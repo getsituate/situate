@@ -135,6 +135,12 @@ export type LayoutIntent =
       readonly tabId: string;
       readonly name: string;
     }
+  | {
+      readonly type: "reorder-tab";
+      readonly tabId: string;
+      readonly targetTabId: string;
+      readonly position: "before" | "after";
+    }
   | { readonly type: "close-tab"; readonly tabId: string }
   | { readonly type: "close-all-tabs" }
   | { readonly type: "close-other-tabs"; readonly tabId: string }
@@ -410,6 +416,22 @@ export function reduceLayout(
           ? tab
           : { ...tab, name: intent.name.trim() },
       );
+    case "reorder-tab": {
+      const from = state.tabs.findIndex((tab) => tab.id === intent.tabId);
+      const target = state.tabs.findIndex(
+        (tab) => tab.id === intent.targetTabId,
+      );
+      if (from < 0 || target < 0 || from === target) return state;
+      const to =
+        target +
+        (intent.position === "after" ? 1 : 0) -
+        (from < target ? 1 : 0);
+      if (from === to) return state;
+      const tabs = [...state.tabs];
+      tabs.splice(from, 1);
+      tabs.splice(to, 0, state.tabs[from]!);
+      return { ...state, tabs };
+    }
     case "close-tab": {
       const index = state.tabs.findIndex((tab) => tab.id === intent.tabId);
       const tab = state.tabs[index];

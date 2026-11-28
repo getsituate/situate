@@ -49,7 +49,7 @@ export function effectiveShortcuts(
       id: entry.id as string,
       title: entry.title(),
       group: entry.group,
-      standard: entry.defaults[platform],
+      standard: entry.defaults[platform] ?? null,
       action: entry.action,
     })),
     ...plugins.map((entry) => ({

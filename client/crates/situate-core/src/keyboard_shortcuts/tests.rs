@@ -22,11 +22,42 @@ fn keys(keys: &str) -> BindingChange {
 fn defaults_are_valid_and_unique_on_each_platform() {
     for platform in [Platform::Macos, Platform::Windows] {
         let mut used = std::collections::BTreeSet::new();
-        for keys in defaults().values().map(|entry| &entry[platform.key()]) {
+        for keys in defaults()
+            .values()
+            .filter_map(|entry| entry.get(platform.key()))
+        {
             assert!(valid_binding(keys, platform), "invalid binding: {keys}");
             assert!(used.insert(keys), "duplicate binding: {keys}");
         }
     }
+}
+
+#[test]
+fn tab_reorder_shortcuts_can_be_set_and_restored_without_defaults() {
+    let root = workspace();
+    for action in ["layout.move-tab-left", "layout.move-tab-right"] {
+        assert!(defaults()[action].is_empty());
+    }
+    let action = "layout.move-tab-left";
+    let assigned = update(
+        root.path(),
+        Platform::Windows,
+        change(action, None, keys("Control+J")),
+        &[],
+    )
+    .unwrap();
+    assert_eq!(
+        snapshot(root.path()).unwrap().bindings["windows"][action].as_deref(),
+        Some("Control+J")
+    );
+    let restored = update(
+        root.path(),
+        Platform::Windows,
+        change(action, assigned.revision, BindingChange::Restore),
+        &[],
+    )
+    .unwrap();
+    assert!(!restored.bindings["windows"].contains_key(action));
 }
 
 #[test]

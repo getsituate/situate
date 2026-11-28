@@ -5,6 +5,58 @@ test.use({
   localizationMode: "real",
   userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64)",
 });
+test("tab move shortcuts are unassigned until configured and stop at the ends", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await workspaceFixture(page, shellState);
+  await page.goto("/");
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  await page
+    .getByRole("button", { name: "Keyboard shortcuts", exact: true })
+    .click();
+
+  const tabs = page.locator(".topic-tabs").getByRole("tab");
+  const settingsTab = page.getByRole("tab", { name: "Settings", exact: true });
+  await page
+    .locator(".tab-header")
+    .getByRole("button", { name: "New tab", exact: true })
+    .click();
+  await settingsTab.click();
+
+  for (const [direction, key] of [
+    ["left", "Control+j"],
+    ["right", "Control+k"],
+  ]) {
+    const row = page.getByRole("button", {
+      name: `Change shortcut for Move active tab ${direction}`,
+    });
+    await expect(row).toHaveAccessibleDescription("Not assigned");
+    await row.click();
+    await page
+      .getByLabel("Press a key combination", { exact: true })
+      .press(key!);
+    await page
+      .getByRole("button", { name: "Save shortcut", exact: true })
+      .click();
+    await expect(row).toBeFocused();
+  }
+  await page.keyboard.press("Control+j");
+  await expect(tabs).toHaveText(["Settings", "New tab"]);
+  await page.keyboard.press("Control+k");
+  await expect(tabs).toHaveText(["New tab", "Settings"]);
+  await expect(settingsTab).toHaveAttribute("aria-selected", "true");
+  await expect(
+    page.getByRole("button", {
+      name: "Change shortcut for Move active tab right",
+    }),
+  ).toBeFocused();
+  await page.keyboard.press("Control+k");
+  await expect(tabs).toHaveText(["New tab", "Settings"]);
+  await page.keyboard.press("Control+j");
+  await expect(tabs).toHaveText(["Settings", "New tab"]);
+});
+
 test("keyboard shortcut settings detect conflicts and change the effective key @visual-desktop", async ({
   page,
   visual,

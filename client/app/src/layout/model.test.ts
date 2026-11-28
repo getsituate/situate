@@ -86,6 +86,32 @@ function driver(tabs: readonly TopicTab[] = []) {
   };
 }
 
+it("reorders tabs without changing selection or pane state", () => {
+  const first = tab(
+    "first",
+    pane("A", [file, conversation]),
+    pane("B", [otherFile]),
+  );
+  const second = tab("second", pane("C", [conversation]));
+  const third = tab("third", pane("D", [file]));
+  const app = driver([first, second, third]);
+  const moveFirst = {
+    type: "reorder-tab",
+    tabId: first.id,
+    targetTabId: third.id,
+    position: "after",
+  } as const;
+  const moved = app.send(moveFirst);
+  expect(moved.tabs).toEqual([second, third, first]);
+  expect(app.active).toBe(first);
+  expect(app.send(moveFirst)).toBe(moved);
+  expect(app.send({ ...moveFirst, targetTabId: "closed" })).toBe(moved);
+  expect(app.send({ ...moveFirst, targetTabId: first.id })).toBe(moved);
+  expect(
+    app.send({ ...moveFirst, targetTabId: second.id, position: "before" }).tabs,
+  ).toEqual([first, second, third]);
+});
+
 describe("layout limits and Files memory", () => {
   it("allows the final tab and pane, then rejects creation and reopening without consuming closed tabs", () => {
     const app = driver();

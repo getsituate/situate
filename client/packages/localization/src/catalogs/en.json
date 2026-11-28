@@ -10,6 +10,8 @@
   "shortcuts.actions.newTab": "New tab",
   "shortcuts.actions.nextTab": "Next tab",
   "shortcuts.actions.previousTab": "Previous tab",
+  "shortcuts.actions.moveTabLeft": "Move active tab left",
+  "shortcuts.actions.moveTabRight": "Move active tab right",
   "shortcuts.actions.splitLeft": "Split left",
   "shortcuts.actions.splitRight": "Split right",
   "shortcuts.actions.splitUp": "Split above",

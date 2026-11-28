@@ -126,7 +126,9 @@ export function createLayoutSession(
       target.conversationId === owner.conversation;
     return (
       !stays &&
-      !["retain-presentation", "resize", "rename-tab"].includes(intent.type)
+      !["retain-presentation", "resize", "rename-tab", "reorder-tab"].includes(
+        intent.type,
+      )
     );
   }
   function dispatch(intent: LayoutIntent, diagnostic?: Context): boolean {

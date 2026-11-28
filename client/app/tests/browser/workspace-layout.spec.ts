@@ -2074,6 +2074,38 @@ test(
   },
 );
 
+test("dragging tabs changes their saved order without switching the active tab", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 920 });
+  await workspaceFixture(page, shellState);
+  await page.goto("/");
+  await rename(page, "Notes");
+  await newTab(page);
+  await rename(page, "Projects");
+  await newTab(page);
+  await rename(page, "Inbox");
+  const tabs = page.locator(".topic-tabs").getByRole("tab");
+  const notes = page.getByRole("tab", { name: "Notes", exact: true });
+  const inbox = page.getByRole("tab", { name: "Inbox", exact: true });
+  await notes.dragTo(inbox, {
+    targetPosition: { x: (await inbox.boundingBox())!.width - 5, y: 15 },
+  });
+  await expect(tabs).toHaveText(["Projects", "Inbox", "Notes"]);
+  await expect(inbox).toHaveAttribute("aria-selected", "true");
+  await expect
+    .poll(async () => (await stored(page))?.layout.tabs.map((tab) => tab.name))
+    .toEqual(["Projects", "Inbox", "Notes"]);
+  await page.reload();
+  await expect(tabs).toHaveText(["Projects", "Inbox", "Notes"]);
+  await expect(inbox).toHaveAttribute("aria-selected", "true");
+
+  await notes.dragTo(page.getByRole("tab", { name: "Projects", exact: true }), {
+    targetPosition: { x: 5, y: 15 },
+  });
+  await expect(tabs).toHaveText(["Notes", "Projects", "Inbox"]);
+});
+
 test("the tab overview button follows strip overflow rather than clipped titles", async ({
   page,
 }) => {

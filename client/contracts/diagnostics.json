@@ -48,6 +48,7 @@
       "new-tab",
       "select-tab",
       "rename-tab",
+      "reorder-tab",
       "close-tab",
       "close-all-tabs",
       "close-other-tabs",
@@ -66,6 +67,7 @@
       "menu",
       "keyboard",
       "tab",
+      "drag",
       "pane",
       "navigation",
       "form"

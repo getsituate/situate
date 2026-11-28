@@ -869,6 +869,109 @@ describe("workspace layout rendering", () => {
     expect(dialog.open).toBe(false);
     expect(wrapper.vm.back()).toBe(false);
   });
+  function renderTwoTabs() {
+    const state = fixture(false);
+    return render({
+      ...state,
+      tabs: [
+        state.tabs[0]!,
+        {
+          ...state.tabs[0]!,
+          id: "inbox",
+          name: "Inbox",
+          activePaneId: "D",
+          panes: [pane("D")],
+          layout: { kind: "pane", id: "D" },
+        },
+      ],
+    });
+  }
+  it("marks the drop side and moves the inactive tab without taking focus from the pane", async () => {
+    const wrapper = renderTwoTabs();
+    const [target, source] = wrapper.findAll(".topic-tab");
+    const title = source!.get('[role="tab"]');
+    vi.spyOn(target!.element, "getBoundingClientRect").mockReturnValue(
+      new DOMRect(10, 0, 100, 48),
+    );
+    const input = wrapper.get<HTMLInputElement>('[aria-label="Body A"]');
+    input.element.focus();
+
+    const dataTransfer = {
+      setData: vi.fn(),
+      effectAllowed: "",
+      dropEffect: "",
+    };
+    await title.trigger("dragstart", { dataTransfer });
+    expect(dataTransfer.effectAllowed).toBe("move");
+    await target!.trigger("dragover", { clientX: 75, dataTransfer });
+    expect(target!.attributes("data-drop-position")).toBe("after");
+    await target!.trigger("dragleave", {
+      relatedTarget: target!.get('[role="tab"]').element,
+    });
+    expect(target!.attributes("data-drop-position")).toBe("after");
+    await target!.trigger("dragover", { clientX: 25, dataTransfer });
+    expect(target!.attributes("data-drop-position")).toBe("before");
+    await target!.trigger("drop", { clientX: 25, dataTransfer });
+    await flushPromises();
+
+    expect(wrapper.findAll('[role="tab"]').map((tab) => tab.text())).toEqual([
+      "Inbox",
+      "A",
+    ]);
+    expect(wrapper.get('[role="tab"][aria-selected="true"]').text()).toBe("A");
+    expect(wrapper.find("[data-drop-position]").exists()).toBe(false);
+    expect(document.activeElement).toBe(input.element);
+  });
+  it("clears cancelled tab drags and ignores later drops", async () => {
+    const wrapper = renderTwoTabs();
+    const [target, source] = wrapper.findAll(".topic-tab");
+    const title = source!.get('[role="tab"]');
+    vi.spyOn(target!.element, "getBoundingClientRect").mockReturnValue(
+      new DOMRect(10, 0, 100, 48),
+    );
+    await target!.trigger("dragover");
+    expect(wrapper.find("[data-drop-position]").exists()).toBe(false);
+
+    const dataTransfer = { setData: vi.fn() };
+    await title.trigger("dragstart", { dataTransfer });
+    await target!.trigger("dragover", { clientX: 25 });
+    expect(target!.attributes("data-drop-position")).toBe("before");
+    await target!.trigger("dragleave");
+    expect(wrapper.find("[data-drop-position]").exists()).toBe(false);
+    await title.trigger("dragend");
+    await target!.trigger("drop", { clientX: 25 });
+    expect(lastIntent(wrapper)).toBeUndefined();
+
+    await title.trigger("dragstart", { dataTransfer });
+    await target!.trigger("dragover", { clientX: 25 });
+    expect(wrapper.vm.back()).toBe(true);
+    await target!.trigger("drop", { clientX: 25 });
+    expect(lastIntent(wrapper)).toBeUndefined();
+    expect(wrapper.find("[data-drop-position]").exists()).toBe(false);
+  });
+  it("moves the selected tab one position by shortcut and keeps its focus", async () => {
+    const wrapper = renderTwoTabs();
+    const active = wrapper.get<HTMLButtonElement>(
+      '[role="tab"][aria-selected="true"]',
+    );
+    active.element.focus();
+    const move = (delta: -1 | 1) =>
+      wrapper.vm.runShortcut({ type: "move-active-tab", delta });
+    expect((await move(-1)).status).toBe("unchanged");
+    expect((await move(1)).status).toBe("applied");
+    expect(wrapper.findAll('[role="tab"]').map((tab) => tab.text())).toEqual([
+      "Inbox",
+      "A",
+    ]);
+    expect(document.activeElement).toBe(active.element);
+    expect((await move(1)).status).toBe("unchanged");
+    expect((await move(-1)).status).toBe("applied");
+    expect(wrapper.findAll('[role="tab"]').map((tab) => tab.text())).toEqual([
+      "A",
+      "Inbox",
+    ]);
+    expect(document.activeElement).toBe(active.element);
+  });
   it("moves a dragged pane to a spatial drop edge using IDs from props", async () => {
     const wrapper = render();
     await wrapper

@@ -10,7 +10,7 @@ type BuiltinShortcut = {
   readonly title: () => string;
   readonly group: "tabs" | "panes" | "chat";
   readonly action: ShortcutAction;
-  readonly defaults: Readonly<Record<ShortcutPlatform, string>>;
+  readonly defaults: Readonly<Partial<Record<ShortcutPlatform, string>>>;
 };
 
 export const builtinShortcuts: readonly BuiltinShortcut[] = [
@@ -41,6 +41,20 @@ export const builtinShortcuts: readonly BuiltinShortcut[] = [
     group: "tabs",
     action: { type: "cycle-tab", delta: -1 },
     defaults: defaults["layout.previous-tab"],
+  },
+  {
+    id: "layout.move-tab-left",
+    title: () => t("shortcuts.actions.moveTabLeft"),
+    group: "tabs",
+    action: { type: "move-active-tab", delta: -1 },
+    defaults: defaults["layout.move-tab-left"],
+  },
+  {
+    id: "layout.move-tab-right",
+    title: () => t("shortcuts.actions.moveTabRight"),
+    group: "tabs",
+    action: { type: "move-active-tab", delta: 1 },
+    defaults: defaults["layout.move-tab-right"],
   },
   {
     id: "layout.split-left",
