@@ -935,10 +935,20 @@ pub fn setup(app: &tauri::AppHandle) -> Result<(), Box<dyn std::error::Error>> {
         if inner.error.is_none() {
             restore(&mut inner, &app);
         }
-        inner.ready = true;
         if inner.sessions.is_empty() || cfg!(mobile) {
             let _ = entry_window(&mut inner, &app);
         }
+        #[cfg(any(target_os = "macos", windows))]
+        {
+            let label = inner
+                .sessions
+                .last()
+                .map_or("main", |session| &session.window);
+            if let Some(window) = app.get_webview_window(label) {
+                crate::window_placement::restore(&window);
+            }
+        }
+        inner.ready = true;
         drop(inner);
         emit(&app);
     });

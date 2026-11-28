@@ -50,6 +50,8 @@ mod recovery_email;
 mod shell_host;
 mod updates;
 mod web_tools;
+#[cfg(any(target_os = "macos", windows))]
+mod window_placement;
 mod windows;
 mod workspace_preparation;
 mod workspaces;
@@ -189,7 +191,10 @@ pub fn run() {
     if !agent_e2e::initialize() {
         return;
     }
-    let builder = tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    #[cfg(any(target_os = "macos", windows))]
+    let builder = builder.manage(window_placement::LastFocused::default());
+    let builder = builder
         .manage(recovery_mode)
         .manage(keyboard_shortcuts::ShortcutPlugins::default())
         .manage(experimental::Preferences::default())
@@ -211,6 +216,8 @@ pub fn run() {
         .plugin(tauri_plugin_provider_platform::init())
         .plugin(tauri_plugin_executor_platform::init())
         .on_window_event(|window, event| {
+            #[cfg(any(target_os = "macos", windows))]
+            window_placement::window_event(window, event);
             if matches!(event, tauri::WindowEvent::Destroyed) {
                 updates::window_changed(window.app_handle(), window.label());
                 recovery::window_changed(window.app_handle(), window.label());

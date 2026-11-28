@@ -178,6 +178,15 @@
     });
     if (phase === "reopen") {
       if (!initial.current) return;
+      await wait(
+        async () => (await invoke("smoke_window_state")).fullscreen,
+        "Relaunch did not restore native fullscreen",
+      );
+      await invoke("smoke_window_state", { fullscreen: false });
+      await wait(
+        async () => !(await invoke("smoke_window_state")).fullscreen,
+        "The restored window did not leave fullscreen",
+      );
       await appearance(
         initial.current.id,
         "tangerine",
@@ -266,6 +275,11 @@
         restore: [created.current.id],
       });
       await act("remove", second.id);
+      await invoke("smoke_window_state", { focus: true, fullscreen: true });
+      await wait(
+        async () => (await invoke("smoke_window_state")).fullscreen,
+        "The window did not enter native fullscreen",
+      );
       await invoke("smoke_checkpoint", { restart: true });
       await invoke("finish_smoke_test", { error: null });
     } else {

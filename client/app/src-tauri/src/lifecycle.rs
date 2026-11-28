@@ -302,6 +302,8 @@ pub fn request_quit(app: &tauri::AppHandle) {
 }
 pub fn exit_requested(app: &tauri::AppHandle, api: &tauri::ExitRequestApi) {
     if app.state::<Quit>().approved.load(Ordering::Acquire) {
+        #[cfg(any(target_os = "macos", windows))]
+        crate::window_placement::remember_on_exit(app);
         crate::workspaces::exiting(app);
     } else {
         api.prevent_exit();
