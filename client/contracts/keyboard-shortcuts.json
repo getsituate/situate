@@ -6,6 +6,8 @@
     "macos": "Control+Shift+Tab",
     "windows": "Control+Shift+Tab"
   },
+  "layout.move-tab-left": {},
+  "layout.move-tab-right": {},
   "layout.split-left": {
     "macos": "Alt+Shift+Meta+ArrowLeft",
     "windows": "Control+Alt+Shift+ArrowLeft"

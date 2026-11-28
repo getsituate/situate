@@ -10,6 +10,8 @@
   "shortcuts.actions.newTab": "Neuer Tab",
   "shortcuts.actions.nextTab": "Nächster Tab",
   "shortcuts.actions.previousTab": "Vorheriger Tab",
+  "shortcuts.actions.moveTabLeft": "Aktiven Tab nach links verschieben",
+  "shortcuts.actions.moveTabRight": "Aktiven Tab nach rechts verschieben",
   "shortcuts.actions.splitLeft": "Links teilen",
   "shortcuts.actions.splitRight": "Rechts teilen",
   "shortcuts.actions.splitUp": "Oben teilen",

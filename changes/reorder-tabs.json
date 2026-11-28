@@ -1,0 +1,34 @@
+{
+  "schemaVersion": 2,
+  "id": "reorder-tabs",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": [
+        {
+          "id": "reorder-tabs",
+          "type": "new",
+          "platforms": ["macos"],
+          "title": "Reorder tabs",
+          "paragraphs": [
+            "Drag tabs into the order you want. In Settings → Keyboard shortcuts, you can also assign shortcuts to move the active tab left or right. Neither shortcut is assigned by default."
+          ]
+        }
+      ]
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": [
+        {
+          "id": "reorder-tabs",
+          "type": "new",
+          "platforms": ["macos"],
+          "title": "Tabs umsortieren",
+          "paragraphs": [
+            "Ziehe Tabs an die gewünschte Stelle. Unter Einstellungen → Tastaturkürzel kannst du auch Kürzel festlegen, um den aktiven Tab nach links oder rechts zu verschieben. Beide Kürzel sind standardmäßig unbelegt."
+          ]
+        }
+      ]
+    }
+  }
+}

@@ -6,6 +6,8 @@ export type LayoutAction =
   | { readonly type: "create-tab"; readonly conversationId?: string }
   | { readonly type: "select-tab"; readonly tabId: string }
   | { readonly type: "cycle-tab"; readonly delta: -1 | 1 }
+  | { readonly type: "move-active-tab"; readonly delta: -1 | 1 }
+  | Extract<LayoutIntent, { type: "reorder-tab" }>
   | { readonly type: "close-tab"; readonly tabId?: string }
   | { readonly type: "close-pane"; readonly paneId?: string }
   | { readonly type: "close-active-view" }
@@ -91,6 +93,19 @@ export function resolveLayoutAction(
           (index + action.delta + state.tabs.length) % state.tabs.length
         ];
       if (next) return { type: "select-tab", tabId: next.id };
+      return;
+    }
+    case "reorder-tab":
+      return action;
+    case "move-active-tab": {
+      const neighbor = state.tabs[state.tabs.indexOf(tab) + action.delta];
+      if (neighbor)
+        return {
+          type: "reorder-tab",
+          tabId: tab.id,
+          targetTabId: neighbor.id,
+          position: action.delta < 0 ? "before" : "after",
+        };
       return;
     }
     case "close-tab":

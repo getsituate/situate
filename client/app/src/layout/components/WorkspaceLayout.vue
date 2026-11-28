@@ -128,6 +128,9 @@ const treeSize = computed(() =>
     : { width: 0, height: 0 },
 );
 const dragging = ref<string | null>(null);
+const draggedTabId = ref<string>();
+const tabDrop = ref<{ tabId: string; position: "before" | "after" }>();
+watch(narrow, clearTabDrag);
 const paneMenuId = `${instanceId}-pane-options`;
 const paneMenu = ref<{
   paneId: string;
@@ -489,6 +492,9 @@ async function applyLayoutAction(
 ): Promise<LayoutActionResult> {
   const anchor =
     action.type === "split-pane" ? paneMenu.value?.anchor : undefined;
+  const reordering =
+    action.type === "reorder-tab" || action.type === "move-active-tab";
+  const focused = reordering ? document.activeElement : null;
   const result = await props.runAction(action, control, isCurrent);
   if (result.status === "limit") {
     if (control !== "plugin") {
@@ -503,6 +509,16 @@ async function applyLayoutAction(
     focusActiveTab();
   }
   if (result.status !== "applied") return result;
+  if (reordering) {
+    await nextTick();
+    if (
+      focused instanceof HTMLElement &&
+      root.value?.contains(focused) &&
+      document.activeElement === document.body
+    )
+      focused.focus({ preventScroll: true });
+    return result;
+  }
   if (control === "menu") dismiss(false);
   await nextTick();
   const address = result.destination.address;
@@ -535,6 +551,55 @@ async function applyLayoutAction(
 }
 function selectTab(id: string, control = "tab") {
   void runLayoutAction({ type: "select-tab", tabId: id }, control);
+}
+function startTabDrag(event: DragEvent, tabId: string) {
+  if (!event.dataTransfer) return;
+  event.dataTransfer.setData("application/x-situate-tab", tabId);
+  event.dataTransfer.effectAllowed = "move";
+  draggedTabId.value = tabId;
+}
+function clearTabDrag() {
+  draggedTabId.value = undefined;
+  tabDrop.value = undefined;
+}
+function tabDropPosition(event: DragEvent) {
+  const { left, width } = (
+    event.currentTarget as HTMLElement
+  ).getBoundingClientRect();
+  return event.clientX < left + width / 2 ? "before" : "after";
+}
+function tabDragOver(event: DragEvent, tabId: string) {
+  if (!draggedTabId.value || draggedTabId.value === tabId) return;
+  event.preventDefault();
+  if (event.dataTransfer) event.dataTransfer.dropEffect = "move";
+  const position = tabDropPosition(event);
+  if (tabDrop.value?.tabId !== tabId || tabDrop.value.position !== position)
+    tabDrop.value = { tabId, position };
+}
+function tabDragLeave(event: DragEvent, tabId: string) {
+  if (
+    tabDrop.value?.tabId === tabId &&
+    !(
+      event.relatedTarget instanceof Node &&
+      (event.currentTarget as HTMLElement).contains(event.relatedTarget)
+    )
+  )
+    tabDrop.value = undefined;
+}
+function dropTab(event: DragEvent, targetTabId: string) {
+  const tabId = draggedTabId.value;
+  clearTabDrag();
+  if (!tabId || tabId === targetTabId) return;
+  event.preventDefault();
+  void runLayoutAction(
+    {
+      type: "reorder-tab",
+      tabId,
+      targetTabId,
+      position: tabDropPosition(event),
+    },
+    "drag",
+  );
 }
 function tabKey(event: KeyboardEvent, index: number) {
   if (event.ctrlKey || event.altKey || event.metaKey || event.shiftKey) return;
@@ -569,6 +634,10 @@ function back(): boolean {
   }
   if (dialog.value?.open) {
     close();
+    return true;
+  }
+  if (draggedTabId.value) {
+    clearTabDrag();
     return true;
   }
   if (dragging.value) {
@@ -649,6 +718,12 @@ defineExpose({
             role="presentation"
             class="topic-tab"
             :class="{ selected: state.activeTabId === item.id }"
+            :data-drop-position="
+              tabDrop?.tabId === item.id ? tabDrop.position : undefined
+            "
+            @dragover="tabDragOver($event, item.id)"
+            @dragleave="tabDragLeave($event, item.id)"
+            @drop="dropTab($event, item.id)"
             @mousedown.middle.prevent="closeTab(item.id)"
           >
             <SituateButton
@@ -660,6 +735,9 @@ defineExpose({
               :aria-controls="`${instanceId}-panel-${item.id}`"
               :tabindex="state.activeTabId === item.id ? 0 : -1"
               :title="t('layoutUi.title', { title: tabName(item) })"
+              :draggable="multipleTabs"
+              @dragstart="startTabDrag($event, item.id)"
+              @dragend="clearTabDrag"
               @click="selectTab(item.id)"
               @dblclick="
                 renameTab(
@@ -1285,6 +1363,20 @@ defineExpose({
 }
 .topic-tab.selected::after {
   visibility: visible;
+}
+.topic-tab[data-drop-position]::before {
+  content: "";
+  position: absolute;
+  inset-block: var(--situate-space-1);
+  width: 2px;
+  background: var(--situate-accent-strong, var(--situate-violet-deep));
+  pointer-events: none;
+}
+.topic-tab[data-drop-position="before"]::before {
+  inset-inline-start: -1px;
+}
+.topic-tab[data-drop-position="after"]::before {
+  inset-inline-end: -1px;
 }
 @media (prefers-reduced-motion: no-preference) {
   .topic-tab::after {
