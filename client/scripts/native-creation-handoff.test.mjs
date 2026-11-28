@@ -19,6 +19,7 @@ async function journey({
   handoff = "create",
 } = {}) {
   let focused = false;
+  let fullscreen = false;
   let screen = "entry";
   let current = initialCurrent ? { id: "unexpected" } : null;
   let waitingForChild = false;
@@ -65,6 +66,7 @@ async function journey({
     windows: secondary ? ["main", "workspace-1"] : ["main"],
     visible: true,
     focused,
+    fullscreen,
   });
   const invoke = async (command, args) => {
     switch (command) {
@@ -93,6 +95,7 @@ async function journey({
           activations.push(screen);
           focused = true;
         }
+        fullscreen = args?.fullscreen ?? fullscreen;
         return state();
       case "dictation_snapshot":
         return { supported: dictationSupported };

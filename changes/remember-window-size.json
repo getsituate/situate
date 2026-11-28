@@ -1,0 +1,34 @@
+{
+  "schemaVersion": 2,
+  "id": "remember-window-size",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": [
+        {
+          "id": "remember-window-size",
+          "type": "fixed",
+          "platforms": ["macos"],
+          "title": "Keep your window size",
+          "paragraphs": [
+            "Situate remembers your window size. If you quit in fullscreen, Situate opens in fullscreen the next time you launch it."
+          ]
+        }
+      ]
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": [
+        {
+          "id": "remember-window-size",
+          "type": "fixed",
+          "platforms": ["macos"],
+          "title": "Fenstergröße bleibt erhalten",
+          "paragraphs": [
+            "Situate merkt sich deine Fenstergröße. Wenn du Situate im Vollbild beendest, öffnet sich die App beim nächsten Start wieder im Vollbild."
+          ]
+        }
+      ]
+    }
+  }
+}

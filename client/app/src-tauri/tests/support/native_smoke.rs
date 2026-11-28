@@ -141,6 +141,7 @@ async fn smoke_window_state(
     app: tauri::AppHandle,
     window: tauri::WebviewWindow,
     focus: Option<bool>,
+    fullscreen: Option<bool>,
 ) -> Result<serde_json::Value, String> {
     tauri::async_runtime::spawn_blocking(move || {
         if focus.unwrap_or(false) {
@@ -151,6 +152,14 @@ async fn smoke_window_state(
             window.unminimize().map_err(|error| error.to_string())?;
             window.set_focus().map_err(|error| error.to_string())?;
         }
+        #[cfg(desktop)]
+        if let Some(fullscreen) = fullscreen {
+            window
+                .set_fullscreen(fullscreen)
+                .map_err(|error| error.to_string())?;
+        }
+        #[cfg(mobile)]
+        let _ = fullscreen;
         #[cfg(target_os = "macos")]
         let identity = {
             let (sender, receiver) = std::sync::mpsc::sync_channel(1);
@@ -177,6 +186,7 @@ async fn smoke_window_state(
             "visible": window.is_visible().map_err(|error| error.to_string())?,
             "focused": window.is_focused().map_err(|error| error.to_string())?,
             "size": window.inner_size().map_err(|error| error.to_string())?,
+            "fullscreen": window.is_fullscreen().map_err(|error| error.to_string())?,
         }))
     })
     .await
