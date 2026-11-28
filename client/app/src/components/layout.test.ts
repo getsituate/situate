@@ -345,6 +345,27 @@ describe("workspace view host", () => {
     },
   );
 
+  it("opens sidebar destinations in new tabs and closes the navigation drawer", async () => {
+    const wrapper = await mountHost();
+    const destinations = [
+      [".settings-action", "settings"],
+      [".plugins-action", "plugins"],
+      [".nav-destination", "files"],
+    ] as const;
+    for (const [selector, name] of destinations) {
+      await openNavigation(wrapper);
+      await wrapper.get(selector).trigger("mousedown", { button: 1 });
+      await settleViews();
+      const tab = wrapper.get('[role="tab"][aria-selected="true"]');
+      expect(tab.text()).toBe(`⟦navigation.${name}⟧`);
+      expect(document.activeElement).toBe(tab.element);
+      expect(
+        wrapper.get<HTMLDialogElement>(".navigation-drawer").element.open,
+      ).toBe(false);
+    }
+    expect(wrapper.findAll('[role="tab"]')).toHaveLength(4);
+  });
+
   it("dispatches desktop shortcuts once and keeps native form controls and modal dialogs in charge of their keys", async () => {
     const agent = vi
       .spyOn(navigator, "userAgent", "get")
@@ -1116,6 +1137,8 @@ describe("active file navigation", () => {
     expect(wrapper.find(".workspace-name").exists()).toBe(false);
     await files.trigger("click");
     expect(wrapper.emitted("files")).toHaveLength(1);
+    await files.trigger("mousedown", { button: 1 });
+    expect(wrapper.emitted("viewInNewTab")).toEqual([["files"]]);
     await wrapper.setProps({ filesActive: false });
     expect(wrapper.find('[aria-current="page"]').exists()).toBe(false);
     await wrapper.setProps({ drawer: true });

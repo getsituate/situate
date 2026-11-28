@@ -128,7 +128,7 @@ export interface PaneAddress {
 }
 
 export type LayoutIntent =
-  | { readonly type: "new-tab"; readonly conversationId?: string }
+  | { readonly type: "new-tab"; readonly target?: ViewTarget }
   | { readonly type: "select-tab"; readonly tabId: string }
   | {
       readonly type: "rename-tab";
@@ -398,13 +398,7 @@ export function reduceLayout(
   if (layoutLimit(state, intent)) return state;
   switch (intent.type) {
     case "new-tab":
-      return addTab(
-        state,
-        intent.conversationId === undefined
-          ? { kind: "empty" }
-          : { kind: "conversation", conversationId: intent.conversationId },
-        nextId,
-      );
+      return addTab(state, intent.target ?? { kind: "empty" }, nextId);
     case "select-tab":
       return state.tabs.some((tab) => tab.id === intent.tabId) &&
         state.activeTabId !== intent.tabId

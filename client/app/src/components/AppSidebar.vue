@@ -61,6 +61,7 @@ const emit = defineEmits<{
   conversationInNewTab: [id: string];
   newConversation: [];
   view: [id: string];
+  viewInNewTab: [id: string];
   pin: [id: string];
 }>();
 const menuOpen = ref(false);
@@ -321,6 +322,7 @@ const views = computed<{ label: string; icon: IconName }[]>(() => [
                 class="nav-destination"
                 :aria-current="activeView === view.id ? 'page' : undefined"
                 @click="emit('view', view.id)"
+                @mousedown.middle.prevent="emit('viewInNewTab', view.id)"
               >
                 <SituateIcon :name="view.icon" /><span
                   data-localization-content="user"
@@ -366,6 +368,7 @@ const views = computed<{ label: string; icon: IconName }[]>(() => [
                   class="nav-destination"
                   :aria-current="activeView === view.id ? 'page' : undefined"
                   @click="emit('view', view.id)"
+                  @mousedown.middle.prevent="emit('viewInNewTab', view.id)"
                 >
                   <SituateIcon :name="view.icon" /><span
                     data-localization-content="user"
@@ -408,6 +411,7 @@ const views = computed<{ label: string; icon: IconName }[]>(() => [
                 class="nav-destination"
                 :aria-current="filesActive ? 'page' : undefined"
                 @click="emit('files')"
+                @mousedown.middle.prevent="emit('viewInNewTab', 'files')"
               >
                 <SituateIcon name="folder" /><span>{{
                   t("navigation.files")
@@ -514,6 +518,7 @@ const views = computed<{ label: string; icon: IconName }[]>(() => [
           pluginsAvailable ? undefined : t('navigation.pluginsAreUnavailable')
         "
         @click="emit('plugins')"
+        @mousedown.middle.prevent="emit('viewInNewTab', 'plugins')"
       >
         <SituateIcon name="plugins" />{{ t("navigation.plugins") }}
       </SituateButton>
@@ -534,6 +539,7 @@ const views = computed<{ label: string; icon: IconName }[]>(() => [
             : undefined
         "
         @click="emit('connect')"
+        @mousedown.middle.prevent="emit('viewInNewTab', 'settings')"
       >
         <SituateIcon name="settings" />{{ t("navigation.settings") }}
       </SituateButton>

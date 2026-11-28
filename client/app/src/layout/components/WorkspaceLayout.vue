@@ -609,8 +609,8 @@ watch(
 defineExpose({
   back,
   focusPaneHeader,
-  openConversationInTab: (conversationId: string) =>
-    runLayoutAction({ type: "create-tab", conversationId }, "sidebar"),
+  openInNewTab: (target: ViewTarget) =>
+    runLayoutAction({ type: "create-tab", target }, "sidebar"),
   runShortcut: (action: LayoutAction) => runLayoutAction(action, "keyboard"),
   runPluginAction: (action: LayoutAction, isCurrent: () => boolean) =>
     runLayoutAction(action, "plugin", isCurrent),

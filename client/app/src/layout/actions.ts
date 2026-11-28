@@ -1,9 +1,10 @@
 import { selectedTab, type LayoutIntent, type LayoutState } from "./model";
+import type { ViewTarget } from "./navigation";
 import type { NavigationTicket } from "./session";
 import type { LayoutNode, PaneEdge } from "./tree";
 
 export type LayoutAction =
-  | { readonly type: "create-tab"; readonly conversationId?: string }
+  | { readonly type: "create-tab"; readonly target?: ViewTarget }
   | { readonly type: "select-tab"; readonly tabId: string }
   | { readonly type: "cycle-tab"; readonly delta: -1 | 1 }
   | { readonly type: "close-tab"; readonly tabId?: string }
@@ -78,7 +79,7 @@ export function resolveLayoutAction(
   action: LayoutAction,
 ): LayoutIntent | undefined {
   if (action.type === "create-tab")
-    return { type: "new-tab", conversationId: action.conversationId };
+    return { type: "new-tab", target: action.target };
   const tab = selectedTab(state);
   if (!tab) return;
   switch (action.type) {
