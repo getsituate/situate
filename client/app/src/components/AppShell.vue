@@ -595,9 +595,9 @@ const sidebar = computed(() => ({
   activeView:
     activeTarget.value?.kind === "view" ? activeTarget.value.viewId : undefined,
 }));
-async function conversationInNewTab(id: string) {
+async function openInNewTab(target: ViewTarget) {
   const surface = layout.value;
-  const result = await surface?.openConversationInTab(id);
+  const result = await surface?.openInNewTab(target);
   if (
     surface === layout.value &&
     result?.status === "applied" &&
@@ -610,7 +610,9 @@ async function conversationInNewTab(id: string) {
 const sidebarActions = {
   conversation: (id: string) =>
     open({ kind: "conversation", conversationId: id }),
-  conversationInNewTab,
+  conversationInNewTab: (id: string) =>
+    openInNewTab({ kind: "conversation", conversationId: id }),
+  viewInNewTab: (id: string) => openInNewTab({ kind: "view", viewId: id }),
   newConversation: () => newConversation(),
   files: () => open({ kind: "view", viewId: "files" }),
   view: (id: string) => open({ kind: "view", viewId: id }),

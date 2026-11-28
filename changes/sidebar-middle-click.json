@@ -1,0 +1,34 @@
+{
+  "schemaVersion": 2,
+  "id": "sidebar-middle-click",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": [
+        {
+          "id": "sidebar-middle-click",
+          "type": "changed",
+          "platforms": ["macos"],
+          "title": "Open sidebar views in new tabs",
+          "paragraphs": [
+            "Middle-click Settings, Plugins, or any view in the sidebar to open it in a new tab."
+          ]
+        }
+      ]
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": [
+        {
+          "id": "sidebar-middle-click",
+          "type": "changed",
+          "platforms": ["macos"],
+          "title": "Ansichten aus der Seitenleiste in neuen Tabs öffnen",
+          "paragraphs": [
+            "Klicke mit der mittleren Maustaste auf Einstellungen, Plugins oder eine Ansicht in der Seitenleiste, um sie in einem neuen Tab zu öffnen."
+          ]
+        }
+      ]
+    }
+  }
+}

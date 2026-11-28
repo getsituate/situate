@@ -1359,6 +1359,42 @@ test("pane grips move between all four edges with real pointer gestures", async 
   }
 });
 
+for (const width of [1440, 1000]) {
+  test(`middle-click opens sidebar views in new tabs at ${width}px`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width, height: 920 });
+    await workspaceFixture(page, shellState);
+    await page.goto("/");
+    const chat = page.getByRole("tab", { name: "New chat", exact: true });
+    const message = page.getByRole("textbox", { name: "Message", exact: true });
+    await message.fill("Keep this draft");
+    await expect(page.getByRole("tab")).toHaveCount(1);
+
+    for (const name of ["Settings", "Plugins", "Files", "Files"]) {
+      const sidebar = await navigation(page);
+      await sidebar.getByRole("button", { name, exact: true }).click({
+        button: "middle",
+      });
+      const tab = page.getByRole("tab", { name, exact: true, selected: true });
+      await expect(tab).toBeFocused();
+      await expect(chat).toHaveAttribute("aria-selected", "false");
+      await expect(
+        name === "Files"
+          ? page.locator(".file-browser")
+          : page.getByRole("heading", { name, exact: true }),
+      ).toBeVisible();
+    }
+
+    await expect(page.getByRole("tab")).toHaveCount(5);
+    await expect(
+      page.getByRole("tab", { name: "Files", exact: true }),
+    ).toHaveCount(2);
+    await chat.click();
+    await expect(message).toHaveValue("Keep this draft");
+  });
+}
+
 test("middle-click closes the tab under the pointer", async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 920 });
   await workspaceFixture(page, shellState);

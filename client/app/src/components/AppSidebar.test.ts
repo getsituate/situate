@@ -118,6 +118,17 @@ it("keeps pinning separate from navigation and retains focus across list changes
   expect(wrapper.emitted("view")).toEqual([["garden:notes"]]);
 });
 
+it("opens an additional plugin view in a new tab on middle-click", async () => {
+  const wrapper = mount(AppSidebar, {
+    props: { availableViews, pinnedViews: ["files"] },
+  });
+  await wrapper.get(".more-views").trigger("click");
+  const view = wrapper.get(".additional-views .nav-destination");
+  await view.trigger("mousedown", { button: 1 });
+  expect(wrapper.emitted("viewInNewTab")).toEqual([["garden:notes"]]);
+  expect(wrapper.emitted("view")).toBeUndefined();
+});
+
 it("closes additional views when switching workspaces or removing their last view", async () => {
   const wrapper = mount(AppSidebar, {
     props: {
