@@ -125,7 +125,7 @@ pub(crate) fn definitions(capabilities: &Value, role: Option<&str>) -> Vec<Value
         ),
         tool(
             "ask_question",
-            "Ask one question to clarify missing task information and wait for the user's answer, not to authorize individual actions. Suggestions are direct answers. Free text remains available. Do not call other tools after this question in the same batch.",
+            "You may use this tool to ask one clarifying question and wait for the user's answer, only when you include at least two distinct suggestions that each answer the question on their own. Put any context, explanation, or recommendation in a normal chat message before calling the tool. Keep the prompt to the short question itself. Ask open-ended questions and questions without multiple direct answers in normal chat. Do not use this tool to seek per-action approval. Free text remains available. Do not call other tools after this question in the same batch.",
             json!({"prompt":{"type":"string","minLength":1,"maxLength":16000},"suggestions":{"type":"array","maxItems":64,"items":{"type":"object","additionalProperties":false,"required":["id","label"],"properties":{"id":{"type":"string","minLength":1,"maxLength":256},"label":{"type":"string","minLength":1,"maxLength":4000}}}}}),
             &["prompt"],
         ),
