@@ -982,6 +982,67 @@ describe("workspace navigation", () => {
   });
 });
 
+describe("file drops", () => {
+  it("suppresses file navigation without cancelling pane drags", async () => {
+    const wrapper = mount(App);
+    await settleViews();
+    const dispatch = (type: string, types: string[]) => {
+      const event = new Event(type, { cancelable: true });
+      Object.defineProperty(event, "dataTransfer", { value: { types } });
+      return window.dispatchEvent(event);
+    };
+    for (const type of ["dragover", "drop"]) {
+      expect(dispatch(type, ["Files"])).toBe(false);
+      expect(dispatch(type, ["application/x-situate-pane"])).toBe(true);
+    }
+    wrapper.unmount();
+    expect(dispatch("drop", ["Files"])).toBe(true);
+  });
+
+  it("routes the native drop only to the uncovered chat at its position", async () => {
+    mount(App);
+    await settleViews();
+    const pane = document.createElement("section");
+    pane.className = "chat-pane";
+    const content = pane.appendChild(document.createElement("textarea"));
+    const dialog = pane.appendChild(document.createElement("dialog"));
+    const dropped = vi.fn();
+    pane.addEventListener("chat-file-drop", dropped);
+    const hitTest = vi
+      .fn()
+      .mockReturnValueOnce(document.body)
+      .mockReturnValueOnce(dialog)
+      .mockReturnValueOnce(content);
+    const original = Object.getOwnPropertyDescriptor(
+      document,
+      "elementFromPoint",
+    );
+    Object.defineProperty(document, "elementFromPoint", {
+      configurable: true,
+      value: hitTest,
+    });
+    try {
+      const callback = vi
+        .mocked(listen)
+        .mock.calls.find(([event]) => event === "chat-file-drop")![1];
+      for (const id of ["outside", "dialog", "chat"])
+        callback({
+          event: "chat-file-drop",
+          id: 1,
+          payload: { id, x: 120, y: 240 },
+        });
+      expect(hitTest).toHaveBeenCalledWith(120, 240);
+      expect(dropped).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ detail: "chat" }),
+      );
+    } finally {
+      if (original)
+        Object.defineProperty(document, "elementFromPoint", original);
+      else Reflect.deleteProperty(document, "elementFromPoint");
+    }
+  });
+});
+
 describe("visual viewport", () => {
   it("overrides the bottom inset only for an unzoomed occluded viewport", async () => {
     vi.stubGlobal("innerHeight", 800);

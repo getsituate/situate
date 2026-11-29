@@ -54,53 +54,201 @@ pub async fn ai_attachment_pick(
         else {
             return Ok(FileSelection::default());
         };
-        tauri::async_runtime::spawn_blocking(move || {
-            crate::workspaces::with_authorization_session(
-                &app,
-                window.label(),
-                &authorization,
-                |location| {
-                    let root = crate::files::local_root(&app, location)?
-                        .ok_or("native.files.workspace.folderUnavailable")?;
-                    let root = root
-                        .canonicalize()
-                        .map_err(|_| "native.files.workspace.folderUnavailable")?;
-                    let mut selection = FileSelection::default();
-                    for file in files {
-                        let result =
-                            selected_path(&root, file.path()).and_then(|(path, relative)| {
-                                if let Some(relative) = relative {
-                                    let session = crate::workspaces::file_session(
-                                        &app,
-                                        window.label(),
-                                        &scope,
-                                    )?;
-                                    let reference = crate::files::with_content_store(
-                                        &app,
-                                        &session,
-                                        |store| {
-                                            store
-                                                .capture_reference(&scope, &relative, None)
-                                                .map_err(|error| error.to_string())
-                                        },
-                                    )?;
-                                    selection.references.push(reference);
-                                } else {
-                                    let storage = crate::ai::unrecovered_storage(&app, location)?;
-                                    selection
-                                        .attachments
-                                        .push(storage.put_path_attachment(&path)?);
-                                }
-                                Ok(())
-                            });
-                        selection.failed |= result.is_err();
-                    }
-                    Ok(selection)
-                },
-            )
-        })
-        .await
-        .map_err(|_| "chat.attachmentFailed".to_owned())?
+        let paths = files.iter().map(|file| file.path().to_path_buf()).collect();
+        select_files(app, window, authorization, paths).await
+    }
+}
+
+#[cfg(desktop)]
+async fn select_files(
+    app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
+    authorization: crate::workspaces::AuthorizationSession,
+    paths: Vec<PathBuf>,
+) -> Result<FileSelection, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::workspaces::with_authorization_session(
+            &app,
+            window.label(),
+            &authorization,
+            |location| {
+                let root = crate::files::local_root(&app, location)?
+                    .ok_or("native.files.workspace.folderUnavailable")?;
+                let root = root
+                    .canonicalize()
+                    .map_err(|_| "native.files.workspace.folderUnavailable")?;
+                let mut selection = FileSelection::default();
+                for path in paths {
+                    let result = selected_path(&root, &path).and_then(|(path, relative)| {
+                        if let Some(relative) = relative {
+                            let reference = crate::files::with_content_store(
+                                &app,
+                                &authorization.file_context(),
+                                |store| {
+                                    store
+                                        .capture_reference(&location.id, &relative, None)
+                                        .map_err(|error| error.to_string())
+                                },
+                            )?;
+                            selection.references.push(reference);
+                        } else {
+                            let storage = crate::ai::unrecovered_storage(&app, location)?;
+                            selection
+                                .attachments
+                                .push(storage.put_path_attachment(&path)?);
+                        }
+                        Ok(())
+                    });
+                    selection.failed |= result.is_err();
+                }
+                Ok(selection)
+            },
+        )
+    })
+    .await
+    .map_err(|_| "chat.attachmentFailed".to_owned())?
+}
+
+#[tauri::command]
+pub async fn ai_attachment_drop(
+    app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
+    scope: String,
+    drop_id: String,
+) -> Result<FileSelection, String> {
+    #[cfg(target_os = "macos")]
+    {
+        use tauri::Manager;
+
+        let drop = app
+            .state::<FileDrops>()
+            .take(window.label(), &scope, &drop_id)?;
+        select_files(app, window, drop.session, drop.paths).await
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (app, window, scope, drop_id);
+        Err("chat.attachmentFailed".into())
+    }
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) use native_drop::{FileDrops, file_dropped, forget_window};
+
+#[cfg(target_os = "macos")]
+mod native_drop {
+    use crate::workspaces::{AuthorizationSession, file_drop_session};
+    use serde::Serialize;
+    use std::{
+        collections::HashMap,
+        path::PathBuf,
+        sync::Mutex,
+        time::{Duration, Instant},
+    };
+    use tauri::{Emitter, Manager};
+    use uuid::Uuid;
+
+    pub(super) struct PendingDrop {
+        id: Uuid,
+        scope: String,
+        expires: Instant,
+        pub(super) session: AuthorizationSession,
+        pub(super) paths: Vec<PathBuf>,
+    }
+
+    #[derive(Default)]
+    pub(crate) struct FileDrops(Mutex<HashMap<String, PendingDrop>>);
+
+    impl FileDrops {
+        pub(super) fn take(
+            &self,
+            window: &str,
+            scope: &str,
+            id: &str,
+        ) -> Result<PendingDrop, String> {
+            let invalid = || "chat.attachmentFailed".to_owned();
+            let id = Uuid::parse_str(id).map_err(|_| invalid())?;
+            let mut pending = self.0.lock().map_err(|_| invalid())?;
+            if !pending.get(window).is_some_and(|drop| {
+                drop.id == id && drop.scope == scope && drop.expires > Instant::now()
+            }) {
+                return Err(invalid());
+            }
+            pending.remove(window).ok_or_else(invalid)
+        }
+    }
+
+    #[derive(Clone, Serialize)]
+    struct FileDrop {
+        id: Uuid,
+        x: f64,
+        y: f64,
+    }
+
+    pub(crate) fn file_dropped(window: &tauri::WebviewWindow, paths: Vec<PathBuf>, x: f64, y: f64) {
+        let app = window.app_handle();
+        let Some(session) = file_drop_session(app, window.label()) else {
+            return;
+        };
+        let (location, _) = session.file_context();
+        let id = Uuid::new_v4();
+        let state = app.state::<FileDrops>();
+        let Ok(mut pending) = state.0.lock() else {
+            return;
+        };
+        pending.insert(
+            window.label().to_owned(),
+            PendingDrop {
+                id,
+                scope: location.id,
+                expires: Instant::now() + Duration::from_secs(30),
+                session,
+                paths,
+            },
+        );
+        drop(pending);
+        let _ = window.emit_to(window.label(), "chat-file-drop", FileDrop { id, x, y });
+    }
+
+    pub(crate) fn forget_window(app: &tauri::AppHandle, window: &str) {
+        let state = app.state::<FileDrops>();
+        if let Ok(mut pending) = state.0.lock() {
+            pending.remove(window);
+        }
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn a_drop_is_redeemable_only_once_by_its_window_and_workspace() {
+        let state = FileDrops::default();
+        let id = Uuid::new_v4();
+        let paths = vec![PathBuf::from("/synthetic/report.pdf")];
+        state.0.lock().unwrap().insert(
+            "owner".into(),
+            PendingDrop {
+                id,
+                scope: "authorization-test".into(),
+                expires: Instant::now() + Duration::from_secs(30),
+                session: AuthorizationSession::for_test(),
+                paths: paths.clone(),
+            },
+        );
+        let id = id.to_string();
+        assert!(
+            state
+                .take("owner", "authorization-test", &Uuid::nil().to_string())
+                .is_err()
+        );
+        assert!(state.take("other", "authorization-test", &id).is_err());
+        assert!(state.take("owner", "other", &id).is_err());
+        assert_eq!(
+            state
+                .take("owner", "authorization-test", &id)
+                .unwrap()
+                .paths,
+            paths
+        );
+        assert!(state.take("owner", "authorization-test", &id).is_err());
     }
 }
 

@@ -1075,6 +1075,51 @@ export function workspaceChat(
       ownsDictation(scope, conversation)
     );
   }
+  function attachFiles(select: () => Promise<FileSelection>): Promise<void> {
+    if (current.state.attachmentBusy) return current.attachmentWrites;
+    current.state.attachmentBusy = true;
+    const task = current.attachmentWrites.then(async () => {
+      try {
+        await load();
+        if (!live()) return;
+        const selection = await select();
+        if (!live()) return;
+        if (
+          !selection.references.length &&
+          !selection.attachments.length &&
+          !selection.failed
+        )
+          return;
+        const references = mergeReferences([
+          ...current.state.draftReferences,
+          ...selection.references,
+        ]);
+        const overLimit = references.length > 32;
+        if (!overLimit) current.state.draftReferences = references;
+        current.state.draftAttachments = [
+          ...current.state.draftAttachments,
+          ...selection.attachments,
+        ];
+        await saveDraft();
+        if (live() && (selection.failed || overLimit))
+          current.state.error = overLimit
+            ? "references.tooMany"
+            : "chat.attachmentFailed";
+      } catch (error) {
+        if (live())
+          current.state.error =
+            typeof error === "string" && error.startsWith("native.")
+              ? error
+              : "chat.attachmentFailed";
+      }
+    });
+    current.attachmentWrites = task;
+    void task.finally(() => {
+      if (current.attachmentWrites === task)
+        current.state.attachmentBusy = false;
+    });
+    return task;
+  }
   if (initialRecord && !current.record) {
     current.record = readConversationRecord(initialRecord, conversation);
     current.runtime = current.record.runtime ?? emptyRuntime();
@@ -1401,53 +1446,12 @@ export function workspaceChat(
       );
       await saveDraft();
     },
-    pickAttachments(): Promise<void> {
-      if (current.state.attachmentBusy) return current.attachmentWrites;
-      current.state.attachmentBusy = true;
-      const task = current.attachmentWrites.then(async () => {
-        try {
-          await load();
-          if (!live()) return;
-          const selection = await invoke<FileSelection>("ai_attachment_pick", {
-            scope,
-          });
-          if (!live()) return;
-          if (
-            !selection.references.length &&
-            !selection.attachments.length &&
-            !selection.failed
-          )
-            return;
-          const references = mergeReferences([
-            ...current.state.draftReferences,
-            ...selection.references,
-          ]);
-          const overLimit = references.length > 32;
-          if (!overLimit) current.state.draftReferences = references;
-          current.state.draftAttachments = [
-            ...current.state.draftAttachments,
-            ...selection.attachments,
-          ];
-          await saveDraft();
-          if (live() && (selection.failed || overLimit))
-            current.state.error = overLimit
-              ? "references.tooMany"
-              : "chat.attachmentFailed";
-        } catch (error) {
-          if (live())
-            current.state.error =
-              typeof error === "string" && error.startsWith("native.")
-                ? error
-                : "chat.attachmentFailed";
-        }
-      });
-      current.attachmentWrites = task;
-      void task.finally(() => {
-        if (current.attachmentWrites === task)
-          current.state.attachmentBusy = false;
-      });
-      return task;
-    },
+    pickAttachments: () =>
+      attachFiles(() => invoke<FileSelection>("ai_attachment_pick", { scope })),
+    attachDroppedFiles: (dropId: string) =>
+      attachFiles(() =>
+        invoke<FileSelection>("ai_attachment_drop", { scope, dropId }),
+      ),
     removeAttachment(id: string) {
       current.state.draftAttachments = current.state.draftAttachments.filter(
         (item) => item.id !== id,

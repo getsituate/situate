@@ -1366,6 +1366,18 @@ export async function workspaceFixture(
         display: "/Documents",
       };
       const callbacks = new Map<number, (event: unknown) => void>();
+      let fileDropListener = 0;
+      Reflect.set(
+        window,
+        "__dropFileAt",
+        (payload: { id: string; x: number; y: number }) => {
+          callbacks.get(fileDropListener)!({
+            event: "chat-file-drop",
+            id: fileDropListener,
+            payload,
+          });
+        },
+      );
       const updateListeners = new Set<number>();
       const updates: UpdateSnapshot = {
         supported: false,
@@ -1539,6 +1551,8 @@ export async function workspaceFixture(
               return structuredClone(updates);
             }
             if (command === "plugin:event|listen") {
+              if (args.event === "chat-file-drop")
+                fileDropListener = Number(args.handler);
               if (args.event === "updates-changed")
                 updateListeners.add(Number(args.handler));
               if (String(args.event).startsWith("dictation-"))
@@ -2798,7 +2812,10 @@ export async function workspaceFixture(
               command === "ai_cancel_close"
             )
               return;
-            if (command === "ai_attachment_pick") {
+            if (
+              command === "ai_attachment_pick" ||
+              command === "ai_attachment_drop"
+            ) {
               return (
                 options.aiFileSelection ?? {
                   attachments: [],

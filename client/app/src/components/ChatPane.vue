@@ -519,6 +519,10 @@ async function attach(): Promise<void> {
   await owner?.pickAttachments();
   if (chat.value === owner) composer.value?.focus();
 }
+function attachDroppedFiles(event: CustomEvent<string>) {
+  if (!composer.value || loadError.value || props.navigationOpen) return;
+  void chat.value?.attachDroppedFiles(event.detail);
+}
 let referenceNavigation = 0;
 async function openReference(
   reference: ContentReference,
@@ -624,6 +628,7 @@ defineExpose({
     ref="root"
     class="chat-pane"
     :aria-labelledby="embedded || development ? undefined : titleId"
+    @chat-file-drop="attachDroppedFiles"
     @select.capture="captureSelection"
     @input.capture="captureSelection"
     @keyup.capture="captureSelection"

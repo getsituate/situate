@@ -1,0 +1,34 @@
+{
+  "schemaVersion": 2,
+  "id": "chat-file-drop",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": [
+        {
+          "id": "chat-file-drop",
+          "type": "fixed",
+          "platforms": ["macos"],
+          "title": "Drop files into a chat",
+          "paragraphs": [
+            "Drag files into a chat to attach them to your next message. Dropping files elsewhere in the window leaves the current view unchanged."
+          ]
+        }
+      ]
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": [
+        {
+          "id": "chat-file-drop",
+          "type": "fixed",
+          "platforms": ["macos"],
+          "title": "Dateien in einen Chat ziehen",
+          "paragraphs": [
+            "Ziehe Dateien in einen Chat, um sie an deine nächste Nachricht anzuhängen. Wenn du Dateien an anderer Stelle im Fenster ablegst, bleibt die aktuelle Ansicht unverändert."
+          ]
+        }
+      ]
+    }
+  }
+}
