@@ -209,7 +209,7 @@ async function native(
     if (initial.developmentPaused) delete value.record.development;
     return stored;
   }
-  if (command === "ai_attachment_pick")
+  if (command === "ai_attachment_pick" || command === "ai_attachment_drop")
     return {
       attachments: [
         {
@@ -1175,6 +1175,25 @@ test("the first submission retains workspace and external selections without upl
   finish("scope", id);
   await send;
 });
+test("a native drop adds attachments to the saved draft without sending", async () => {
+  const chat = await ready();
+  chat.state.draft = "Review";
+  await chat.attachDroppedFiles("native-drop");
+
+  expect(mock.invoke).toHaveBeenCalledWith("ai_attachment_drop", {
+    scope: "scope",
+    dropId: "native-drop",
+  });
+  expect(ensure().record).toMatchObject({
+    draft: "Review",
+    runtime: {
+      draftAttachments: [{ name: "report.pdf" }],
+      draftReferences: [{ path: "files/report.xlsx" }],
+    },
+  });
+  expect(actionCalls("submit")).toHaveLength(0);
+});
+
 test("cancelling a shared file picker leaves the saved draft unchanged", async () => {
   const chat = await ready();
   chat.state.draft = "Keep this draft";

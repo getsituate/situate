@@ -123,6 +123,7 @@ function service() {
     abort: vi.fn(),
     recallPending: vi.fn(),
     pickAttachments: vi.fn(),
+    attachDroppedFiles: vi.fn(),
     retrySave: vi.fn(),
   };
 }
@@ -424,6 +425,32 @@ test("choosing an attachment returns focus to the draft without sending", async 
   expect(chat.pickAttachments).toHaveBeenCalledOnce();
   expect(chat.send).not.toHaveBeenCalled();
   expect(document.activeElement).toBe(wrapper.get("textarea").element);
+});
+
+test("the addressed chat accepts a drop without focusing or sending it", async () => {
+  const focused = pane();
+  const target = pane({ conversationId: "other" });
+  await flushPromises();
+  focused.get("textarea").element.focus();
+
+  target
+    .get(".chat-pane")
+    .element.dispatchEvent(
+      new CustomEvent("chat-file-drop", { detail: "drop-id" }),
+    );
+  const owner = services.get("one:other")!;
+  expect(owner.attachDroppedFiles).toHaveBeenCalledExactlyOnceWith("drop-id");
+  expect(services.get("one:topic")!.attachDroppedFiles).not.toHaveBeenCalled();
+  expect(owner.send).not.toHaveBeenCalled();
+  expect(document.activeElement).toBe(focused.get("textarea").element);
+
+  await target.setProps({ navigationOpen: true });
+  target
+    .get(".chat-pane")
+    .element.dispatchEvent(
+      new CustomEvent("chat-file-drop", { detail: "covered-drop" }),
+    );
+  expect(owner.attachDroppedFiles).toHaveBeenCalledTimes(1);
 });
 
 test("two presentations of one draft show one recovery dialog", async () => {
