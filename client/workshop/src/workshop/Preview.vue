@@ -532,6 +532,7 @@ function openImport() {
           v-else-if="state.feature === 'components'"
           :key="`${host}-${state.epoch}`"
           :state="state.components"
+          :platform="state.environment.profile"
           @patch="dispatch({ type: 'components', patch: $event })"
         />
         <FirstEntry

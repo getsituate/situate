@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, useAttrs } from "vue";
+import type { Shortcut } from "./ShortcutHint.vue";
 import SituateIcon from "./SituateIcon.vue";
 import SituateTooltip from "./SituateTooltip.vue";
 import type { IconName } from "./icons";
@@ -13,6 +14,7 @@ const props = withDefaults(
     icon?: IconName;
     label: string;
     title?: string;
+    shortcut?: Shortcut;
     disabled?: boolean;
     unavailableReason?: string;
     showTooltip?: boolean;
@@ -32,6 +34,9 @@ const tooltip = computed(() =>
 function buttonAttrs(description?: string) {
   return {
     ...attrs,
+    ...(props.shortcut && {
+      "aria-keyshortcuts": props.disabled ? undefined : props.shortcut.keys,
+    }),
     "aria-describedby":
       [attrs["aria-describedby"], description].filter(Boolean).join(" ") ||
       undefined,
@@ -67,6 +72,7 @@ defineExpose({
     <SituateTooltip
       v-if="showTooltip"
       :text="tooltip"
+      :shortcut-label="disabled ? undefined : shortcut?.label"
       :anchor="element"
       @describe="tooltipDescription = $event"
     />

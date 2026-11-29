@@ -8,11 +8,17 @@ import {
   useId,
   watch,
 } from "vue";
+import ShortcutHint from "./ShortcutHint.vue";
 import { selectEnvironment } from "./select-context";
 
 defineOptions({ inheritAttrs: false });
 const props = withDefaults(
-  defineProps<{ text: string; disabled?: boolean; anchor?: HTMLElement }>(),
+  defineProps<{
+    text: string;
+    disabled?: boolean;
+    anchor?: HTMLElement;
+    shortcutLabel?: string;
+  }>(),
   { disabled: false },
 );
 const emit = defineEmits<{ describe: [id: string | undefined] }>();
@@ -212,10 +218,13 @@ onBeforeUnmount(() => {
       role="tooltip"
       popover="manual"
       class="situate-tooltip"
+      :class="{ 'situate-tooltip--with-shortcut': shortcutLabel }"
       @pointerenter="clearTimer"
       @pointerleave="leaveTooltip"
-      >{{ text }}</span
     >
+      <span>{{ text }}</span>
+      <ShortcutHint v-if="shortcutLabel" :label="shortcutLabel" />
+    </span>
   </Teleport>
 </template>
 
@@ -240,6 +249,11 @@ onBeforeUnmount(() => {
   overflow-wrap: anywhere;
   text-align: start;
   z-index: 100;
+}
+.situate-tooltip--with-shortcut {
+  display: flex;
+  align-items: center;
+  gap: var(--situate-space-3);
 }
 @media (forced-colors: active) {
   .situate-tooltip {

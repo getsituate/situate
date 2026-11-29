@@ -23,6 +23,12 @@
     "width": "Example width",
     "available": "Available space",
     "compact": "280 CSS pixels",
+    "shortcutBinding": "Shortcut binding",
+    "bindings": {
+      "default": "Default",
+      "custom": "Customized",
+      "unassigned": "Not assigned"
+    },
     "complete": "Complete example action",
     "fail": "Fail example action",
     "help": "Examples use the workshop’s local library. State changes preserve text; loading a starting state or resetting clears interactions. No files are saved.",
@@ -62,7 +68,6 @@
   "more": "More",
   "plainAction": "Read details",
   "smallAction": "Add tag",
-  "iconAction": "Add to collection",
   "name": "Name",
   "nameHelp": "Use a name you can recognize later.",
   "nameError": "Enter a name before saving.",
