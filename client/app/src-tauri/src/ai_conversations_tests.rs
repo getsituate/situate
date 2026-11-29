@@ -1,6 +1,67 @@
 use super::*;
 use situate_fixtures::FixtureConversations;
 
+#[test]
+fn chat_handoff_prepares_an_ordinary_reopenable_draft_without_submitting_it() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().canonicalize().unwrap();
+    std::fs::create_dir(root.join(".situate")).unwrap();
+    let storage = Storage::open(&root, "workspace").unwrap();
+    assert!(prepare_chat(&storage, "empty", " \n".into()).is_err());
+    assert!(storage.read_conversation("empty").unwrap().is_none());
+    assert!(validate_prompt(&"é".repeat(PROMPT_MAX_BYTES / 2 + 1)).is_err());
+    let prompt = "  Compare these notes.\n";
+    prepare_chat(&storage, "new-chat", prompt.into()).unwrap();
+    assert!(prepare_chat(&storage, "new-chat", "Replace the draft".into()).is_err());
+    let reopened = Storage::open(&root, "workspace").unwrap();
+    let record = reopened.read_conversation("new-chat").unwrap().unwrap();
+    assert_eq!(record.draft, prompt);
+    assert_eq!(record.messages, json!([]));
+    assert!(record.development.is_none());
+}
+
+#[test]
+fn start_chat_is_offered_only_where_an_ordinary_chat_can_be_created() {
+    let has_start_chat = |capabilities: Value, role| {
+        crate::ai_builtin_tools::definitions(&capabilities, role)
+            .iter()
+            .any(|definition| definition["name"] == "start_chat")
+    };
+    assert!(has_start_chat(json!({"conversations":true}), None));
+    assert!(!has_start_chat(json!({"conversations":false}), None));
+    assert!(!has_start_chat(
+        json!({"conversations":true}),
+        Some("import")
+    ));
+    assert!(!crate::ai_builtin_tools::allowed(
+        Some("import"),
+        "start_chat"
+    ));
+}
+
+#[test]
+fn one_shot_returns_only_completed_text_without_tool_or_reasoning_blocks() {
+    let mut response = json!({"stopReason":"stop","content":[
+        {"type":"text","text":"A short"},
+        {"type":"thinking","thinking":"unpublished"},
+        {"type":"text","text":" summary."},
+    ]});
+    assert_eq!(response_text(&response).unwrap(), "A short summary.");
+    response["stopReason"] = json!("length");
+    assert_eq!(
+        response_text(&response).unwrap_err(),
+        "native.ai.prompt.incomplete"
+    );
+    response["stopReason"] = json!("toolUse");
+    assert!(response_text(&response).is_err());
+    response["stopReason"] = json!("stop");
+    response["content"] = json!([{"type":"thinking","thinking":"unpublished"}]);
+    assert_eq!(
+        response_text(&response).unwrap_err(),
+        "native.ai.prompt.noText"
+    );
+}
+
 #[cfg(target_os = "macos")]
 #[test]
 fn unresolved_owner_reads_do_not_initialize_or_recover_after_update_sealing() {

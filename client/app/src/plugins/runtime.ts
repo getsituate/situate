@@ -18,6 +18,7 @@ import {
   resumePlugins,
 } from "../recovery";
 import { gmailRequestError } from "./gmail-errors";
+import { createPluginAi } from "./host";
 import type { WorkspaceTheme } from "../settings/theme-tokens";
 import { importPluginModule, loadHostModules } from "./module";
 import { pluginLayout } from "./layout-actions";
@@ -86,7 +87,9 @@ function safeError(error: unknown, fallback: string): string {
   return typeof message === "string" &&
     (nativeErrors.has(message) ||
       gmailRequestError(message) ||
-      (message.startsWith("native.gmail.") && isMessageKey(message)) ||
+      ((message.startsWith("native.gmail.") ||
+        message.startsWith("native.ai.")) &&
+        isMessageKey(message)) ||
       [
         "plugins.invalidContributions",
         "plugins.providerContributions",
@@ -548,6 +551,28 @@ export function createPluginRuntime(options: PluginRuntimeOptions) {
                 available(id),
               ]),
             );
+            async function runAction<T>(run: () => Promise<T>): Promise<T> {
+              const actionIds = Object.keys(revisions);
+              for (const id of actionIds)
+                activeActions.set(id, (activeActions.get(id) ?? 0) + 1);
+              try {
+                return await run();
+              } catch (error) {
+                recordFailure("view", error, options.scope);
+                throw sanitizedError(error, "plugins.executionFailed");
+              } finally {
+                for (const id of actionIds)
+                  activeActions.set(id, (activeActions.get(id) ?? 1) - 1);
+                for (const [instance, id] of retiring)
+                  closeWhenIdle(id, instance);
+                for (const check of drainListeners) check();
+              }
+            }
+            const canUseUiActions = () =>
+              guard.isCurrent() &&
+              !gates.has(plugin.id) &&
+              loaded.get(plugin.id)?.executorGeneration ===
+                definition.generation;
             const invokeExport = async (
               id: string,
               name: string,
@@ -567,10 +592,7 @@ export function createPluginRuntime(options: PluginRuntimeOptions) {
               )
                 throw new Error("native.plugins.unavailable");
               requireExecutable(id);
-              const actionIds = Object.keys(revisions);
-              for (const id of actionIds)
-                activeActions.set(id, (activeActions.get(id) ?? 0) + 1);
-              try {
+              return runAction(async () => {
                 const reply = await invoke("plugin_executor", {
                   scope: options.scope,
                   request: {
@@ -582,17 +604,8 @@ export function createPluginRuntime(options: PluginRuntimeOptions) {
                     ...(id === plugin.id ? {} : { dependency: id }),
                   },
                 });
-                return await persistence.unwrap(reply, id);
-              } catch (error) {
-                recordFailure("view", error, options.scope);
-                throw sanitizedError(error, "plugins.executionFailed");
-              } finally {
-                for (const id of actionIds)
-                  activeActions.set(id, (activeActions.get(id) ?? 1) - 1);
-                for (const [instance, id] of retiring)
-                  closeWhenIdle(id, instance);
-                for (const check of drainListeners) check();
-              }
+                return persistence.unwrap(reply, id);
+              });
             };
             const host: PluginUiHost = {
               ...modules,
@@ -600,12 +613,24 @@ export function createPluginRuntime(options: PluginRuntimeOptions) {
               layout: pluginLayout(
                 options.coordinator,
                 options.shortcuts,
-                () =>
-                  guard.isCurrent() &&
-                  !gates.has(plugin.id) &&
-                  loaded.get(plugin.id)?.executorGeneration ===
-                    definition.generation,
+                canUseUiActions,
               ),
+              ai: createPluginAi(async (request) => {
+                requireAvailable();
+                if (!canUseUiActions())
+                  throw new Error("native.plugins.unavailable");
+                return runAction(() =>
+                  invoke("plugin_executor", {
+                    scope: options.scope,
+                    request: {
+                      operation: "ai",
+                      pluginId: plugin.id,
+                      generation: definition.generation,
+                      request,
+                    },
+                  }),
+                );
+              }),
               service: {
                 invoke: (name, args) =>
                   invokeExport(plugin.id, name, args, {

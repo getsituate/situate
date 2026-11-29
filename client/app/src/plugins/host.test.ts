@@ -63,6 +63,51 @@ it("requires an observed preview acknowledgement and closes admission after abor
   expect(request).toHaveBeenCalledTimes(1);
 });
 
+it("routes chat starts and one-shot prompts through the admitted service invocation", async () => {
+  const controller = new AbortController();
+  const start = { conversationId: "next", opened: true, started: true };
+  const request = vi
+    .fn()
+    .mockResolvedValueOnce(start)
+    .mockResolvedValueOnce("Summary");
+  const context = createInvocationContext(
+    "ai",
+    controller.signal,
+    request,
+    vi.fn(),
+  );
+  await expect(context.ai.startChat("Review my outline")).resolves.toEqual(
+    start,
+  );
+  await expect(
+    context.ai.prompt("Summarize the outline", {
+      model: "model-a",
+      connectionId: "account",
+    }),
+  ).resolves.toBe("Summary");
+  expect(request.mock.calls).toEqual([
+    [
+      {
+        operation: "ai",
+        request: { kind: "startChat", prompt: "Review my outline" },
+      },
+    ],
+    [
+      {
+        operation: "ai",
+        request: {
+          kind: "prompt",
+          prompt: "Summarize the outline",
+          options: { model: "model-a", connectionId: "account" },
+        },
+      },
+    ],
+  ]);
+  controller.abort();
+  await expect(context.ai.prompt("Do not send")).rejects.toThrow();
+  expect(request).toHaveBeenCalledTimes(2);
+});
+
 it("routes HTTP writes through native admission", async () => {
   const request = vi.fn(async () => ({ status: 200, body: "ok" }));
   const context = createInvocationContext(

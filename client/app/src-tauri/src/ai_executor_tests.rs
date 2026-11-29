@@ -204,6 +204,7 @@ fn generation() -> Generation {
         load_sent: AtomicBool::new(true),
         changed: Notify::new(),
         revoked: AtomicBool::new(false),
+        ui_cancel: CancellationToken::new(),
         terminated: AtomicBool::new(false),
         invocations: Mutex::new(HashMap::new()),
     }

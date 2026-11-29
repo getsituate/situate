@@ -146,6 +146,48 @@ pub(super) fn admit_workspace(
     workspace_choice(storage, &connection.config, &discovery::catalog(connection))
 }
 
+pub(super) fn admit_prompt_model(
+    storage: &Storage,
+    connection: &Connection,
+    model: Option<String>,
+) -> Result<Choice, String> {
+    let Some(model) = model else {
+        return admit_workspace(storage, connection);
+    };
+    if model.trim().is_empty()
+        || model.len() > 256
+        || model.chars().any(char::is_control)
+        || model == "recommended"
+    {
+        return Err("native.ai.prompt.modelUnavailable".into());
+    }
+    let config = &connection.config;
+    let thinking = if config.connection_id.is_some() {
+        inherited_thinking(storage, config, &model)?
+    } else {
+        "recommended".into()
+    };
+    resolve_choice(
+        Choice {
+            version: 1,
+            connection: config.association(),
+            model,
+            thinking,
+            catalog_revision: None,
+            discovered: None,
+        },
+        &discovery::catalog(connection),
+        "chat",
+    )
+    .map_err(|error| {
+        if matches!(error.as_str(), MODEL_ERROR | "native.ai.model.chooseCatalog") {
+            "native.ai.prompt.modelUnavailable".into()
+        } else {
+            error
+        }
+    })
+}
+
 pub(super) fn admit_conversation(
     storage: &Storage,
     connection: &Connection,

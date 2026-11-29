@@ -115,6 +115,7 @@ for (const mutation of [
       sourceConversation: retained.id,
       sourceTranscript: JSON.stringify(retained.messages),
       sourceEvents: retained.runtime.events.length,
+      retainedIds: [retained.id],
     };
     if (mutation === "transcript")
       retained.messages.at(-1).content[0].text = "Changed after restart";

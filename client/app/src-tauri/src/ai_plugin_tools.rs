@@ -2,7 +2,6 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use situate_agent::{ProgressSink, ToolOutcome, ToolRequest, ToolResult};
 use situate_core::conversation_store::Development;
-use tauri::Emitter;
 use tokio_util::sync::CancellationToken;
 
 #[derive(Clone)]
@@ -457,22 +456,20 @@ pub async fn tool(
             }).await {
                 Ok(Ok(mut value)) => {
                     if request_name == "start_plugin_development" {
-                        let _ = handoff.app.emit_to(
-                            &handoff.window,
-                            "ai-conversations-changed",
-                            &handoff.scope,
+                        let context = crate::ai_conversations::Context::new(
+                            handoff.app, handoff.window, handoff.scope, handoff.authorization,
                         );
-                    }
-                    if request_name == "start_plugin_development" && value["ready"] == true {
-                        let record = serde_json::from_value(value["conversation"].clone());
-                        let started = match record {
-                            _ if handoff_cancel.is_cancelled() => Err("native.ai.response.stopped".into()),
-                            Ok(record) => crate::ai_conversations::start_prepared(handoff.app, handoff.window, handoff.scope, handoff.authorization, record).await,
-                            Err(_) => Err("native.ai.conversation.versionInvalid".into()),
-                        };
-                        match started {
-                            Ok(()) => value["started"] = json!(true),
-                            Err(error) => {value["ready"] = json!(false); value["started"] = json!(false); value["error"] = json!(error); value["isError"] = json!(true);}
+                        if value["ready"] == true {
+                            let started = match value["conversation"]["id"].as_str() {
+                                Some(id) => crate::ai_conversations::start_prepared(&context, id, &handoff_cancel).await,
+                                None => Err("native.ai.conversation.versionInvalid".into()),
+                            };
+                            match started {
+                                Ok(()) => value["started"] = json!(true),
+                                Err(error) => {value["ready"] = json!(false); value["started"] = json!(false); value["error"] = json!(error); value["isError"] = json!(true);}
+                            }
+                        } else {
+                            context.conversations_changed();
                         }
                     }
                     ToolOutcome::Completed(ToolResult::json(value))

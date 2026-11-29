@@ -275,7 +275,19 @@ test("onboarding selection reaches both native launches without enabling paid ac
   assert.equal(providers[0].apiKey, undefined);
 });
 
-test("plugins controller requires four development and three ordinary source turns without effect replay", async () => {
+test("plugins controller verifies the source and chat handoffs without replaying effects", async () => {
+  const scenarios = [
+    ...Array(4).fill("plugins"),
+    ...Array(3).fill("source-chat"),
+    "handoff-development-tool",
+    "handoff-development",
+    "handoff-development-tool",
+    "handoff-chat-tool",
+    "handoff-chat",
+    "handoff-chat-tool",
+    "handoff-once",
+    "handoff-plugin",
+  ];
   for (const redispatch of [
     "none",
     "model",
@@ -284,7 +296,7 @@ test("plugins controller requires four development and three ordinary source tur
     "source-missing",
     "wrong-graph",
   ]) {
-    let requests = redispatch === "source-missing" ? 6 : 7;
+    let requests = redispatch === "source-missing" ? 14 : 15;
     const pluginEffects = {
       POST: 1,
       DELETE: redispatch === "missing-manual" ? 0 : 1,
@@ -301,9 +313,9 @@ test("plugins controller requires four development and three ordinary source tur
             records: Array.from({ length: requests }, (_, index) => ({
               kind: "main",
               scenario:
-                index < (redispatch === "wrong-graph" ? 5 : 4)
+                redispatch === "wrong-graph" && index === 4
                   ? "plugins"
-                  : "source-chat",
+                  : scenarios[index],
               outcome: "completed",
             })),
           }),
@@ -334,7 +346,7 @@ test("plugins controller requires four development and three ordinary source tur
           );
         },
       },
-      ["--journey", "plugins", "--max-requests", "7"],
+      ["--journey", "plugins", "--max-requests", "15"],
     );
     assert.equal(result.outcome, redispatch !== "none" ? "product" : "passed");
     if (redispatch !== "none")

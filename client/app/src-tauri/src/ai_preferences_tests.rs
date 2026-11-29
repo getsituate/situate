@@ -462,6 +462,24 @@ fn override_settings_remain_usable_after_the_workspace_default_is_removed() {
     assert!(storage.selected_connection().unwrap().is_none());
 }
 #[test]
+fn one_shot_model_override_leaves_the_workspace_default_and_storage_untouched() {
+    let fixture = Fixture::new();
+    let connection = fixture.connect();
+    let storage = fixture.storage();
+    let mut defaults = settings(&storage, &connection.config).unwrap();
+    defaults.chat.as_mut().unwrap().model = "gpt-4o-mini".into();
+    save_current_settings(&storage, &connection, defaults).unwrap();
+    let before = file_snapshot(fixture.root.path());
+
+    assert_eq!(admit_prompt_model(&storage, &connection, None).unwrap().model, "gpt-4o-mini");
+    assert_eq!(admit_prompt_model(&storage, &connection, Some("gpt-6.1-sol".into())).unwrap().model, "gpt-6.1-sol");
+    let error = admit_prompt_model(&storage, &connection, Some("unknown-model".into())).err();
+    assert_eq!(error.as_deref(), Some("native.ai.prompt.modelUnavailable"));
+    assert_eq!(file_snapshot(fixture.root.path()), before);
+    assert!(storage.list_conversations().unwrap().is_empty());
+}
+
+#[test]
 fn rejected_access_is_scoped_to_the_effective_account_and_workspace() {
     let fixture = Fixture::new();
     let storage = fixture.storage();

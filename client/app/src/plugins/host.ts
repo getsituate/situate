@@ -1,4 +1,7 @@
 import type {
+  PluginAi,
+  PluginAiRequest,
+  PluginChatStart,
   PluginHttpRequest,
   PluginInvocationContext,
   PluginProcessRequest,
@@ -7,6 +10,21 @@ import type {
 export type PluginHostRequest = (
   request: Record<string, unknown>,
 ) => Promise<unknown>;
+
+export function createPluginAi(
+  request: (value: PluginAiRequest) => Promise<unknown>,
+): PluginAi {
+  return Object.freeze<PluginAi>({
+    startChat: async (prompt) =>
+      (await request({ kind: "startChat", prompt })) as PluginChatStart,
+    prompt: async (prompt, options) =>
+      (await request({
+        kind: "prompt",
+        prompt,
+        ...(options === undefined ? {} : { options }),
+      })) as string,
+  });
+}
 
 // Each closure belongs to one admitted invocation; no mutable ambient authority.
 export function createInvocationContext(
@@ -40,6 +58,7 @@ export function createInvocationContext(
     invocationId,
     signal,
     progress,
+    ai: createPluginAi((request) => call({ operation: "ai", request })),
     files: Object.freeze({
       ...files("files"),
       list: (query = {}) => call({ operation: "filesList", query }),

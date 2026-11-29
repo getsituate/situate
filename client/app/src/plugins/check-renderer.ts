@@ -4,6 +4,7 @@ import { createPluginModule, type PluginModule } from "./module-source";
 import { importPluginModule, loadHostModules } from "./module";
 import { validateUiContributions } from "./contributions";
 import { pluginLayout } from "./layout-actions";
+import { createPluginAi } from "./host";
 import {
   validPreviewRequest,
   type PreviewRequest,
@@ -153,6 +154,9 @@ export function startCheckRenderer(
                 ...modules,
                 themeApi: 1,
                 layout: pluginLayout(),
+                ai: createPluginAi(async () => {
+                  throw new Error("native.plugins.aiPreviewUnavailable");
+                }),
                 navigation: owned.preview.navigation,
                 service: { invoke: (name, args) => call(name, args) },
                 dependencies: {

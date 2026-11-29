@@ -15,6 +15,14 @@ use std::sync::{
 };
 use tokio::sync::{Notify, OnceCell};
 
+pub(crate) const START_CHAT: &str = "start_chat";
+pub(crate) const PROMPT_MAX_BYTES: usize = 16_384;
+const PREPARED_RUN_PREFIX: &str = "start-";
+
+pub(crate) fn is_prepared_run(id: &str) -> bool {
+    id.starts_with(PREPARED_RUN_PREFIX)
+}
+
 pub(super) fn now_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -55,7 +63,7 @@ impl Operations {
 }
 
 #[derive(Clone)]
-pub(super) struct Context {
+pub(crate) struct Context {
     pub app: tauri::AppHandle,
     pub window: String,
     pub scope: String,
@@ -63,7 +71,7 @@ pub(super) struct Context {
     operations: Arc<Operations>,
 }
 impl Context {
-    pub(super) fn new(
+    pub(crate) fn new(
         app: tauri::AppHandle,
         window: String,
         scope: String,
@@ -95,6 +103,11 @@ impl Context {
             &self.authorization,
             || Ok(()),
         )
+    }
+    pub(crate) fn conversations_changed(&self) {
+        let _ = self
+            .app
+            .emit_to(&self.window, "ai-conversations-changed", &self.scope);
     }
     pub(super) fn with_location<T>(
         &self,
@@ -668,7 +681,11 @@ impl Host for NativeHost {
         }
         self.context.validate()?;
         let mut state = self.state.lock().map_err(|_| NETWORK_ERROR)?;
-        state.captured.as_mut().ok_or(NETWORK_ERROR)?.development = development;
+        let captured = state.captured.as_mut().ok_or(NETWORK_ERROR)?;
+        if is_prepared_run(&captured.run_id) {
+            tools.retain(|tool| tool["name"] != START_CHAT);
+        }
+        captured.development = development;
         state.tools = tools;
         state.importing = role.as_deref() == Some("import");
         state.services = services;
@@ -1132,6 +1149,25 @@ impl Host for NativeHost {
                 question["id"] = json!(uuid::Uuid::new_v4().to_string());
                 situate_agent::validate_question(&question)?;
                 ToolOutcome::Completed(ToolResult::json(json!({"question":question})))
+            } else if name == START_CHAT {
+                if is_prepared_run(&request.run_id) {
+                    return Err("native.ai.tool.unavailable".into());
+                }
+                let args: ChatPrompt = serde_json::from_value(request.arguments.clone())
+                    .map_err(|_| "native.ai.prompt.invalid")?;
+                let captured = self.context.clone();
+                let conversation = self.conversation.clone();
+                let claim = self.context.blocking(move || {
+                    captured.with_location(|_| {
+                        authorize_tool(&captured.app, &captured.scope, &conversation,
+                            &request.run_id, &request.id, START_CHAT, &request.arguments)
+                    })
+                }).await?;
+                let result = start_chat(&self.context, args.prompt, claim.token()).await?;
+                let failed = result.error.is_some();
+                let mut reply = ToolResult::json(serde_json::to_value(result).map_err(|_| NETWORK_ERROR)?);
+                reply.is_error = failed;
+                ToolOutcome::Completed(reply)
             } else if matches!(
                 name.as_str(),
                 "open_view" | "reveal_content" | "open_conversation"
@@ -1542,6 +1578,7 @@ struct Presentation {
 struct Check {
     context: Context,
     cancel: CancellationToken,
+    model_check: bool,
 }
 struct CheckGuard {
     app: tauri::AppHandle,
@@ -2386,24 +2423,111 @@ pub(crate) async fn ai_conversation_action(
     .map_err(|_| NETWORK_ERROR.to_owned())?
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ChatPrompt {
+    prompt: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ChatStart {
+    conversation_id: String,
+    started: bool,
+    opened: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<String>,
+}
+
+fn validate_prompt(prompt: &str) -> Result<(), String> {
+    if prompt.trim().is_empty() || prompt.len() > PROMPT_MAX_BYTES || prompt.contains('\0') {
+        return Err("native.ai.prompt.invalid".into());
+    }
+    Ok(())
+}
+
+fn prepare_chat(storage: &Storage, id: &str, prompt: String) -> Result<(), String> {
+    validate_prompt(&prompt)?;
+    storage.create_conversation_with_draft(id, "", prompt, Default::default(), None, false)?;
+    Ok(())
+}
+
+pub(crate) async fn start_chat(
+    context: &Context,
+    prompt: String,
+    cancel: CancellationToken,
+) -> Result<ChatStart, String> {
+    validate_prompt(&prompt)?;
+    let conversation_id = uuid::Uuid::new_v4().to_string();
+    let preparation = retain_captured_conversation(context, &conversation_id)?;
+    let captured = context.clone();
+    let id = conversation_id.clone();
+    let token = cancel.clone();
+    context
+        .blocking(move || {
+            captured.with_location(|location| {
+                if token.is_cancelled() {
+                    return Err("native.ai.response.stopped".into());
+                }
+                prepare_chat(&local_storage(&captured.app, location)?, &id, prompt)
+            })
+        })
+        .await?;
+    // Submit before exposing the new chat so the handoff cannot race edits to its draft.
+    let submitted = start_prepared(context, &conversation_id, &cancel).await;
+    let opened = present(
+        context,
+        Navigation::OpenConversation {
+            conversation_id: conversation_id.clone(),
+        },
+        cancel,
+    )
+    .await
+    .is_ok_and(|reply| reply["changed"] == true);
+    drop(preparation);
+    Ok(ChatStart {
+        conversation_id,
+        started: submitted.is_ok(),
+        opened,
+        error: submitted
+            .err()
+            .or_else(|| (!opened).then(|| "native.ai.chat.openFailed".into())),
+    })
+}
+
 pub(crate) async fn start_prepared(
-    app: tauri::AppHandle,
-    window: String,
-    scope: String,
-    authorization: crate::workspaces::AuthorizationSession,
-    record: ConversationRecord,
+    context: &Context,
+    conversation_id: &str,
+    cancel: &CancellationToken,
 ) -> Result<(), String> {
-    let context = Context::new(app.clone(), window, scope, authorization);
-    let action_id = format!("start-{}", record.id);
-    let admission =
-        app.state::<Conversations>()
-            .admit(context, record.id.clone(), None, &action_id, true)?;
+    let result = submit_prepared(context, conversation_id, cancel).await;
+    // The sidebar also needs the retained draft if submission fails before opening the chat.
+    context.conversations_changed();
+    result
+}
+
+async fn submit_prepared(
+    context: &Context,
+    conversation_id: &str,
+    cancel: &CancellationToken,
+) -> Result<(), String> {
+    let action_id = format!("{PREPARED_RUN_PREFIX}{conversation_id}");
+    let admission = context.app.state::<Conversations>().admit(
+        context.clone(),
+        conversation_id.into(),
+        None,
+        &action_id,
+        true,
+    )?;
     let entry = admission.entry.clone();
     let _start = entry.start.lock().await;
     let owner = entry.owner().await?;
     let snapshot = owner.snapshot().await?;
     if snapshot.has_history {
         return Ok(());
+    }
+    if cancel.is_cancelled() {
+        return Err("native.ai.response.stopped".into());
     }
     let runtime = snapshot.record.runtime.clone().unwrap_or_default();
     let action = json!({"version":1,"type":"submit","input":{"text":snapshot.record.draft,"attachments":runtime.draft_attachments,"references":runtime.draft_references},"timestamp":now_ms()});
@@ -2436,9 +2560,10 @@ pub(crate) async fn start_setup_developments(
         );
         let idea = idea.clone();
         let _preparation = retain_captured_conversation(&context, &idea.development_id)?;
+        let captured = context.clone();
         let child = context
-            .clone()
             .blocking(move || {
+                let context = captured;
                 context.with_location(|location| {
                     let root = crate::files::local_root(&context.app, location)?
                         .ok_or("native.plugins.unavailable")?;
@@ -2453,14 +2578,7 @@ pub(crate) async fn start_setup_developments(
                 })
             })
             .await?;
-        start_prepared(
-            app.clone(),
-            window.clone(),
-            scope.clone(),
-            authorization.clone(),
-            child,
-        )
-        .await?;
+        start_prepared(&context, &child.id, &CancellationToken::new()).await?;
     }
     Ok(())
 }
@@ -2484,6 +2602,18 @@ async fn presentation(
                 })
             })
             .await?;
+    }
+    present(context, action, cancel).await
+}
+
+async fn present(
+    context: &Context,
+    action: Navigation,
+    cancel: CancellationToken,
+) -> Result<Value, String> {
+    context.validate()?;
+    if cancel.is_cancelled() {
+        return Err("native.ai.response.stopped".into());
     }
     let id = uuid::Uuid::new_v4().to_string();
     let (send, receive) = tokio::sync::oneshot::channel();
@@ -2638,10 +2768,83 @@ pub(crate) async fn ai_model_check(
     if !situate_core::conversation_runtime::identity(&request_id) {
         return Err("native.ai.conversation.versionInvalid".into());
     }
-    let context = authorized(app.clone(), &window, scope)?;
-    let token = CancellationToken::new();
+    let context = authorized(app, &window, scope)?;
+    let response = transient_model(
+        context,
+        request_id,
+        TransientRequest {
+            messages: vec![json!({"role":"system","content":"Verify that this connection can answer. Reply briefly. Do not use tools or initiate other work."}), json!({"role":"user","content":"Reply briefly to confirm that this connection can answer.","timestamp":now_ms()})],
+            max_tokens: 64,
+            selection: None,
+        },
+        CancellationToken::new(),
+    ).await?;
+    response_text(&response)
+        .map(|_| ())
+        .map_err(|_| "onboarding.modelCheckFailed".into())
+}
+
+struct TransientRequest {
+    messages: Vec<Value>,
+    max_tokens: u64,
+    selection: Option<PromptModel>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct PromptModel {
+    model: Option<String>,
+    connection_id: Option<String>,
+}
+
+pub(crate) async fn prompt_once(
+    context: Context,
+    prompt: String,
+    selection: PromptModel,
+    cancel: CancellationToken,
+) -> Result<String, String> {
+    validate_prompt(&prompt)?;
+    let response = transient_model(
+        context,
+        uuid::Uuid::new_v4().to_string(),
+        TransientRequest {
+            messages: vec![json!({"role":"user","content":prompt,"timestamp":now_ms()})],
+            max_tokens: 8192,
+            selection: Some(selection),
+        },
+        cancel.child_token(),
+    )
+    .await?;
+    response_text(&response)
+}
+
+fn response_text(response: &Value) -> Result<String, String> {
+    if response["stopReason"] != "stop" {
+        return Err("native.ai.prompt.incomplete".into());
+    }
+    let text: String = response["content"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|block| block["type"] == "text")
+        .filter_map(|block| block["text"].as_str())
+        .collect();
+    if text.trim().is_empty() {
+        return Err("native.ai.prompt.noText".into());
+    }
+    Ok(text)
+}
+
+async fn transient_model(
+    context: Context,
+    request_id: String,
+    request: TransientRequest,
+    token: CancellationToken,
+) -> Result<Value, String> {
+    let app = &context.app;
     let check = (context.authorization.identity(), request_id.clone());
     context.control(|| {
+        crate::updates::ensure_mutation_admitted(app)?;
         if app
             .state::<Ai>()
             .closing
@@ -2661,6 +2864,7 @@ pub(crate) async fn ai_model_check(
             Check {
                 context: context.clone(),
                 cancel: token.clone(),
+                model_check: request.selection.is_none(),
             },
         );
         Ok(())
@@ -2673,10 +2877,15 @@ pub(crate) async fn ai_model_check(
                 key: check,
             };
             let key = RunKey::check(&owned.scope, &request_id);
-            let result = tokio::spawn(check_request(owned.clone(), request_id.clone(), token))
-                .await
-                .map_err(|_| NETWORK_ERROR.to_owned())
-                .and_then(|result| result);
+            let result = tokio::spawn(execute_transient(
+                owned.clone(),
+                request_id.clone(),
+                request,
+                token,
+            ))
+            .await
+            .map_err(|_| NETWORK_ERROR.to_owned())
+            .and_then(|result| result);
             owned.operations.settled_below(1).await;
             let state = owned.app.state::<Ai>();
             let pending = state
@@ -2704,16 +2913,18 @@ pub(crate) async fn ai_model_check(
                 }
             }
             state.settle_storage(Some(&owned.scope)).await?;
-            result?;
-            cleanup
+            let response = result?;
+            cleanup?;
+            Ok(response)
         })
         .await
 }
-async fn check_request(
+async fn execute_transient(
     context: Context,
     request_id: String,
+    request: TransientRequest,
     token: CancellationToken,
-) -> Result<(), String> {
+) -> Result<Value, String> {
     let key = RunKey::check(&context.scope, &request_id);
     let captured = context.clone();
     let reserve_key = key.clone();
@@ -2724,7 +2935,7 @@ async fn check_request(
         .state::<Ai>()
         .credential_guard(&context.scope, &token)
         .await?;
-    context
+    let max_tokens = context
         .blocking(move || {
             captured.with_location(|location| {
                 if cancelled.is_cancelled() {
@@ -2732,9 +2943,25 @@ async fn check_request(
                 }
                 let storage = storage(&captured.app, location)?;
                 let _credentials = storage.lock_credentials()?;
-                let connection = load(&storage, &captured.app)?;
-                let choice = model::admit_workspace(&storage, &connection)?;
                 let state = captured.app.state::<Ai>();
+                let choice = if let Some(selection) = request.selection {
+                    login::ensure_idle(&captured.app, &captured.scope)?;
+                    let connection = load_connection_id(
+                        &storage,
+                        &captured.app,
+                        selection.connection_id.as_deref(),
+                    )?;
+                    if state
+                        .is_rejected(&captured.scope, connection.config.connection_id.as_deref())?
+                    {
+                        return Err(REJECTED.into());
+                    }
+                    model::admit_prompt_model(&storage, &connection, selection.model)?
+                } else {
+                    let connection = load(&storage, &captured.app)?;
+                    model::admit_workspace(&storage, &connection)?
+                };
+                let descriptor = super::native_model::descriptor(&choice)?;
                 state.reserve(reserve_key.clone(), reserve_id)?;
                 let mut active = state.active.lock().map_err(|_| NETWORK_ERROR)?;
                 let run = active
@@ -2743,28 +2970,29 @@ async fn check_request(
                 run.transient = true;
                 run.choice = Some(choice);
                 run.location = Some(location.clone());
-                Ok(())
+                Ok(request
+                    .max_tokens
+                    .min(descriptor["maxTokens"].as_u64().unwrap_or(4096)))
             })
         })
         .await?;
     drop(gate);
-    let response=super::native_model::execute(&context,super::native_model::NativeRequest {
-        key,run_id:request_id.clone(),request_id:format!("model-{request_id}"),kind:RequestKind::Main,sequence:1,
-        messages:vec![json!({"role":"system","content":"Verify that this connection can answer. Reply briefly. Do not use tools or initiate other work."}),json!({"role":"user","content":"Reply briefly to confirm that this connection can answer.","timestamp":now_ms()})],definitions:vec![],max_tokens:Some(64),
-    },None,token).await?;
-    if response["stopReason"] != "stop"
-        || !response["content"].as_array().is_some_and(|blocks| {
-            blocks.iter().any(|block| {
-                block["type"] == "text"
-                    && block["text"]
-                        .as_str()
-                        .is_some_and(|text| !text.trim().is_empty())
-            })
-        })
-    {
-        return Err("onboarding.modelCheckFailed".into());
-    }
-    Ok(())
+    super::native_model::execute(
+        &context,
+        super::native_model::NativeRequest {
+            key,
+            run_id: request_id.clone(),
+            request_id: format!("model-{request_id}"),
+            kind: RequestKind::Main,
+            sequence: 1,
+            messages: request.messages,
+            definitions: vec![],
+            max_tokens: Some(max_tokens),
+        },
+        None,
+        token,
+    )
+    .await
 }
 #[tauri::command]
 pub(crate) async fn ai_model_check_cancel(
@@ -2780,7 +3008,8 @@ pub(crate) async fn ai_model_check_cancel(
         .map_err(|_| NETWORK_ERROR)?
         .iter()
         .find(|((_, id), check)| {
-            id == &request_id
+            check.model_check
+                && id == &request_id
                 && check.context.scope == scope
                 && check.context.window == window.label()
         })
