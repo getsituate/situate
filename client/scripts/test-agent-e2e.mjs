@@ -225,15 +225,40 @@ export async function runAgent(
           summary.pluginEffects?.DELETE !== 1
         )
           throw new AgentRunError("product", "plugins-http-effect-count");
-        if (
-          summary.requests !== 7 ||
-          summary.records?.length !== 7 ||
-          summary.records.some(
-            (record, index) =>
-              record.kind !== "main" ||
-              record.scenario !== (index < 4 ? "plugins" : "source-chat") ||
-              record.outcome !== "completed",
+        const compareScenario = (a, b) => a.localeCompare(b);
+        const expected = [
+          "plugins",
+          "plugins",
+          "plugins",
+          "plugins",
+          "source-chat",
+          "source-chat",
+          "source-chat",
+          "handoff-development-tool",
+          "handoff-development-tool",
+          "handoff-development",
+          "handoff-chat-tool",
+          "handoff-chat-tool",
+          "handoff-chat",
+          "handoff-once",
+          "handoff-plugin",
+        ].sort(compareScenario);
+        const actual = summary.records
+          ?.filter(
+            ({ kind, outcome }) => kind === "main" && outcome === "completed",
           )
+          .map(({ scenario }) => scenario)
+          .sort(compareScenario);
+        if (
+          summary.requests !== expected.length ||
+          actual?.length !== expected.length ||
+          expected.some((scenario, index) => actual[index] !== scenario) ||
+          summary.records
+            .slice(0, 7)
+            .some(
+              ({ scenario }, index) =>
+                scenario !== (index < 4 ? "plugins" : "source-chat"),
+            )
         )
           throw new AgentRunError(
             "product",

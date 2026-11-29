@@ -1,0 +1,34 @@
+{
+  "schemaVersion": 2,
+  "id": "plugin-ai-requests",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": [
+        {
+          "id": "plugin-ai-requests",
+          "type": "new",
+          "platforms": ["macos"],
+          "title": "Start a new chat or get an answer in a plugin view",
+          "paragraphs": [
+            "You can ask Situate to start a separate chat with a task. Plugins can start a chat too, or use a model to show an answer in the current view without creating a chat."
+          ]
+        }
+      ]
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": [
+        {
+          "id": "plugin-ai-requests",
+          "type": "new",
+          "platforms": ["macos"],
+          "title": "Neuer Chat oder Antwort direkt in der Plugin-Ansicht",
+          "paragraphs": [
+            "Du kannst Situate bitten, für eine Aufgabe einen eigenen Chat zu starten. Auch Plugins können einen Chat starten oder eine Modellantwort direkt in ihrer Ansicht anzeigen, ohne einen Chat anzulegen."
+          ]
+        }
+      ]
+    }
+  }
+}

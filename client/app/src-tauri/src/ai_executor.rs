@@ -112,6 +112,7 @@ struct Generation {
     load_sent: AtomicBool,
     changed: Notify,
     revoked: AtomicBool,
+    ui_cancel: CancellationToken,
     terminated: AtomicBool,
     invocations: Mutex<HashMap<String, Arc<Invocation>>>,
 }
@@ -301,6 +302,7 @@ impl Generation {
     }
     fn revoke(&self) -> bool {
         let first = !self.revoked.swap(true, Ordering::AcqRel);
+        self.ui_cancel.cancel();
         let _ = self.fail_initialization(&json!(UNAVAILABLE));
         self.changed.notify_waiters();
         if let Ok(invocations) = self.invocations.lock() {
@@ -499,6 +501,7 @@ impl Workspace {
                     load_sent: AtomicBool::new(false),
                     changed: Notify::new(),
                     revoked: AtomicBool::new(false),
+                    ui_cancel: CancellationToken::new(),
                     terminated: AtomicBool::new(false),
                     invocations: Mutex::new(HashMap::new()),
                 });
@@ -779,30 +782,25 @@ impl Workspace {
             return preview_request(self, generation, invocation, request).await;
         }
         let parsed: crate::plugin_host::Request =
-            serde_json::from_value(request.clone()).map_err(|_| INVALID)?;
-        if generation.revoked.load(Ordering::Acquire) || invocation.cancel.is_cancelled() {
-            return Err(CANCELLED.into());
+            serde_json::from_value(request).map_err(|_| INVALID)?;
+        if crate::ai_conversations::is_prepared_run(&invocation.run_id)
+            && matches!(
+                parsed,
+                crate::plugin_host::Request::Ai {
+                    request: crate::plugin_host::AiRequest::StartChat { .. }
+                }
+            )
+        {
+            return Err("native.ai.tool.unavailable".into());
         }
-        let host = crate::plugin_host::open_native(
+        native_host_request(
             &self.context,
-            generation.plugin_id.clone(),
-            generation.test_id.clone(),
-            Some(generation.revisions.clone()),
-            Some(generation.incarnations.clone()),
-        )
-        .await?;
-        let result = crate::plugin_host::request_native(
-            self.context.app.clone(),
-            &self.context.window,
-            &host,
-            uuid::Uuid::new_v4().to_string(),
+            generation,
             parsed,
             invocation.cancel.clone(),
             invocation.original.clone(),
         )
-        .await;
-        let _ = crate::plugin_host::close_native(&self.context.app, &self.context.window, &host);
-        result
+        .await
     }
     async fn wait_stopped(&self, generation: &Generation) -> Result<(), String> {
         let stopped = async {
@@ -2243,10 +2241,48 @@ pub(crate) async fn check_inner(
     outcome
 }
 
+async fn native_host_request(
+    context: &Context,
+    generation: &Generation,
+    request: crate::plugin_host::Request,
+    cancel: CancellationToken,
+    original: Option<Arc<OriginalSlot>>,
+) -> Result<Value, String> {
+    if generation.revoked.load(Ordering::Acquire) || cancel.is_cancelled() {
+        return Err(CANCELLED.into());
+    }
+    let host = crate::plugin_host::open_native(
+        context,
+        generation.plugin_id.clone(),
+        generation.test_id.clone(),
+        Some(generation.revisions.clone()),
+        Some(generation.incarnations.clone()),
+    )
+    .await?;
+    let result = crate::plugin_host::request_native(
+        context.app.clone(),
+        &context.window,
+        &host,
+        uuid::Uuid::new_v4().to_string(),
+        request,
+        cancel,
+        original,
+    )
+    .await;
+    let _ = crate::plugin_host::close_native(&context.app, &context.window, &host);
+    result
+}
+
 #[derive(Deserialize)]
 #[serde(tag = "operation", rename_all = "camelCase", deny_unknown_fields)]
 pub enum Request {
     Snapshot,
+    Ai {
+        #[serde(rename = "pluginId")]
+        plugin_id: String,
+        generation: u64,
+        request: crate::plugin_host::AiRequest,
+    },
     Stop,
     Activity,
     PendingPersistences,
@@ -2301,6 +2337,7 @@ pub async fn plugin_executor(
         request,
         Request::Snapshot
             | Request::Invoke { .. }
+            | Request::Ai { .. }
             | Request::ReserveDocumentRead { .. }
             | Request::CancelDocumentRead { .. }
     );
@@ -2330,6 +2367,39 @@ pub async fn plugin_executor(
         }
     };
     context.validate()?;
+    if let Request::Ai {
+        plugin_id,
+        generation,
+        request,
+    } = request
+    {
+        let tools = capture(&context, CancellationToken::new()).await?;
+        let plugin = tools
+            .plugins
+            .iter()
+            .find(|plugin| {
+                plugin.generation.plugin_id == plugin_id && plugin.generation.id == generation
+            })
+            .ok_or(UNAVAILABLE)?;
+        let generation = &plugin.generation;
+        let _action = crate::plugin_actions::begin_native(
+            &context.app,
+            &context.window,
+            &context.scope,
+            context.authorization.clone(),
+            &generation.plugin_id,
+            &generation.revisions,
+            &generation.incarnations,
+        )?;
+        return native_host_request(
+            &context,
+            generation,
+            crate::plugin_host::Request::Ai { request },
+            generation.ui_cancel.child_token(),
+            None,
+        )
+        .await;
+    }
     let executors = context.app.state::<Executors>();
     let mut read_lease = None;
     let mut document_read = None;
@@ -2449,7 +2519,8 @@ pub async fn plugin_executor(
     }
     let tools = capture(&context, CancellationToken::new()).await?;
     match &request {
-        Request::Stop
+        Request::Ai { .. }
+        | Request::Stop
         | Request::Activity
         | Request::PendingPersistences
         | Request::RetryPersistence { .. }

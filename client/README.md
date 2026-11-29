@@ -129,6 +129,13 @@ Each tool action keeps its captured code and dependency revisions; skill context
 
 Plugins are trusted code in the host UI, not sandboxed extensions. The native content security policy permits local blob modules and dynamic function construction for template compilation, while retaining its existing network and framing restrictions. A synchronous initializer or view can freeze the application; recovery startup remains the escape path.
 
+### Plugin AI requests
+
+Call `host.ai` from an action in a plugin view or `context.ai` from a service invocation. Both methods accept a nonblank text prompt up to 16 KiB in UTF-8. Feature-detect `ai` if your plugin also supports older app versions. Plugin checks and previews reject both calls without opening a chat or contacting a model.
+
+- `await ai.startChat(prompt)` creates a regular chat, submits the prompt as its first message and opens the chat in the workspace. The result is `{ conversationId, started, opened, error? }`. `started` confirms submission, not completion or delivery to the model. If `error` is present, inspect the retained chat by ID before retrying. The new chat runs independently after submission. Use this method for an action the user expects to open a chat, not when a view only needs an answer. The automatically submitted run cannot itself use `start_chat` or `ai.startChat` to start another chat.
+- `await ai.prompt(prompt, { model?, connectionId? })` returns the model's completed text without creating a chat, using tools or including workspace context. You can display the response in the current view. Without options it uses the user's default chat model for the selected connection. Pass a model ID to override it for this request or a connection ID to use another configured connection. If you supply only a connection ID, its chat model is used. Unavailable selections and incomplete responses reject rather than falling back or returning partial text. The request does not change the user's settings.
+
 ### Legacy draft storage API
 
 The macOS host command `plugin_drafts({ scope, request })` provides workspace/window-authorized draft storage. Retained legacy conversations use the bound authoring API below; new assignments use shared editable source. Settings → Plugins uses window-authorized source inspection. Source operations remain available in recovery and never execute or activate plugin code.

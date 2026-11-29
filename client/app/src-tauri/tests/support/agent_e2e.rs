@@ -656,6 +656,32 @@ fn seed_plugin_capabilities(root: &Path, scope: &str) -> Result<(), String> {
     let state = runtime::list(root)?;
     runtime::set_enabled(root, ID, true, state.revision.as_deref())?;
     write(root, "service.js", &service("second", "v2"))?;
+    write(
+        root,
+        "ui.js",
+        r#"
+        export default ({ ai, vue: { h, ref } }) => ({ views: [{
+            id: "e2e-capability:ai", title: () => "Plugin chat actions", icon: "chat",
+            component: { setup() {
+                const result = ref("");
+                return () => h("section", [
+                    h("button", { async onClick() {
+                        try { result.value = await ai.prompt("[e2e:handoff-once] Summarize the plan."); }
+                        catch (error) { result.value = error.message; }
+                    } }, "Summarize in this view"),
+                    h("button", { async onClick() {
+                        try {
+                            const started = await ai.startChat("[e2e:handoff-plugin] Review the plan.");
+                            if (started.error) result.value = started.error;
+                        } catch (error) { result.value = error.message; }
+                    } }, "Review in a new chat"),
+                    h("output", { "aria-label": "Plugin answer" }, result.value),
+                ]);
+            } },
+        }] });
+    "#,
+    )?;
+    manifest["uiEntry"] = json!("ui.js");
     manifest["exports"] = json!([
         "remove",
         "documentSourceDescribe",

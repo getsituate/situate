@@ -1664,6 +1664,79 @@
         "source-chat-open-redispatched",
       );
     }
+    const retainedIds = async () =>
+      (await snapshot()).conversations.map(({ id }) => id).sort();
+    const sidebarRows = () =>
+      [
+        ...document.querySelectorAll(".app-sidebar .conversation-destination"),
+      ].filter(visible);
+    async function expectLatestConversation(child, code) {
+      await navigation();
+      await wait(
+        code,
+        () =>
+          sidebarRows()[0]?.querySelector("span")?.textContent === child.title,
+      );
+    }
+    if (info.phase === "exercise") {
+      for (const [kind, prompt] of [
+        ["development", "Start a separate plugin development conversation."],
+        ["chat", "Start a separate chat to review the plan."],
+      ]) {
+        await navigation();
+        await click("New chat");
+        const parent = `[e2e:handoff-${kind}-tool]`;
+        await send(`${parent} ${prompt}`);
+        await completed(parent);
+        const child = await completed(`[e2e:handoff-${kind}]`);
+        assert(
+          Boolean(child.development) === (kind === "development"),
+          `handoff-${kind}-mode`,
+        );
+        await expectLatestConversation(child, `sidebar-handoff-${kind}`);
+      }
+      await navigation();
+      if (!button("Plugin chat actions")) await click("More");
+      await click("Plugin chat actions");
+      const before = await retainedIds();
+      const rows = sidebarRows().map(buttonText);
+      await click("Summarize in this view");
+      await wait(
+        "plugin-one-shot-answer",
+        () =>
+          query('output[aria-label="Plugin answer"]')?.textContent ===
+          "The garden plan has three tasks.",
+      );
+      assert(
+        JSON.stringify(await retainedIds()) === JSON.stringify(before),
+        "plugin-one-shot-saved-chat",
+      );
+      assert(
+        JSON.stringify(sidebarRows().map(buttonText)) === JSON.stringify(rows),
+        "plugin-one-shot-sidebar-chat",
+      );
+      await click("Review in a new chat");
+      const child = await completed("[e2e:handoff-plugin]");
+      assert(!child.development, "handoff-plugin-mode");
+      await expectLatestConversation(child, "sidebar-handoff-plugin");
+      await wait(
+        "handoff-plugin-opened",
+        () =>
+          field()?.closest(".pane-tile")?.getAttribute("aria-label") ===
+          `Pane: ${child.title}`,
+      );
+      assert(
+        JSON.stringify(await retainedIds()) ===
+          JSON.stringify([...before, child.id].sort()),
+        "plugin-one-shot-saved-chat",
+      );
+    } else {
+      assert(
+        JSON.stringify(await retainedIds()) ===
+          JSON.stringify(info.checkpoint.retainedIds),
+        "plugin-handoff-retained-ids",
+      );
+    }
     await invoke("agent_e2e_ready");
     await wait(
       "plugins-windows-ready",
@@ -1678,6 +1751,7 @@
           sourceConversation: sourceRecord.id,
           sourceTranscript: JSON.stringify(sourceRecord.messages),
           sourceEvents: sourceRecord.runtime.events.length,
+          retainedIds: await retainedIds(),
         },
       });
     await invoke("agent_e2e_finish", {

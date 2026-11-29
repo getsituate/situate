@@ -148,6 +148,14 @@ pub(crate) fn definitions(capabilities: &Value, role: Option<&str>) -> Vec<Value
             &["conversationId"],
         ),
     ];
+    if role.is_none() && capabilities["conversations"] == true {
+        tools.push(tool(
+            crate::ai_conversations::START_CHAT,
+            "Start a separate workspace chat with a self-contained prompt when the user asks for one. Returns the new conversation ID and whether the message was submitted and the chat opened. Inspect the new chat by ID after an error; do not create it again. Use open_conversation to show an existing chat or start_plugin_development for a separate plugin assignment.",
+            json!({"prompt":{"type":"string","minLength":1,"maxLength":crate::ai_conversations::PROMPT_MAX_BYTES}}),
+            &["prompt"],
+        ));
+    }
     if role.is_none() && capabilities["writable"] == true {
         tools.push(tool(
             "load_copy_import_skill",
@@ -213,6 +221,7 @@ pub(crate) fn allowed(role: Option<&str>, name: &str) -> bool {
         Some("import") => !matches!(
             name,
             "start_plugin_development"
+                | crate::ai_conversations::START_CHAT
                 | "enter_plugin_development"
                 | "mutate_plugin_draft"
                 | "activate_plugin"

@@ -89,7 +89,7 @@ export function fixtureTurn(body, kind = "main", pluginEffectsUrl) {
     throw new Error("fixture_working_method_copies");
   const scenario =
     prompt.match(
-      /\[e2e:(greeting|create|edit|queue|consume|stop|comment|image|view|compaction|compact|long|settings|workspace|plugins|source-chat|steering|followup|onboarding-method|onboarding-question|onboarding-sources|onboarding-import|onboarding-repeat)\]/,
+      /\[e2e:(greeting|create|edit|queue|consume|stop|comment|image|view|compaction|compact|long|settings|workspace|plugins|source-chat|steering|followup|onboarding-method|onboarding-question|onboarding-sources|onboarding-import|onboarding-repeat|handoff-[a-z-]+)\]/,
     )?.[1] ?? "unmarked";
   const chain = input.slice(userIndex + 1);
   const outputs = chain.filter((item) => item.type === "function_call_output");
@@ -209,6 +209,35 @@ export function fixtureTurn(body, kind = "main", pluginEffectsUrl) {
         throw new Error("fixture_final_artifact_tool_changed");
       item = final("Final artifact plugin v1 verified.");
     }
+  } else if (
+    scenario === "handoff-development-tool" ||
+    scenario === "handoff-chat-tool"
+  ) {
+    const development = scenario === "handoff-development-tool";
+    if (step === 0) {
+      item = development
+        ? call("start_plugin_development", {
+            assignment:
+              "[e2e:handoff-development] Build a garden plugin that groups planting, watering, and harvest tasks by season.",
+          })
+        : call("start_chat", {
+            prompt: "[e2e:handoff-chat] Review the garden plan.",
+          });
+    } else {
+      const result = latest();
+      if (
+        result.started !== true ||
+        (development
+          ? !result.conversation?.id
+          : !result.conversationId || result.opened !== true)
+      )
+        throw new Error("fixture_chat_handoff_failed");
+      item = final("Started the requested chat.");
+    }
+  } else if (scenario === "handoff-once") {
+    if (input.length !== 1 || input[0]?.role !== "user" || body.tools?.length)
+      throw new Error("fixture_one_shot_context");
+    item = final("The garden plan has three tasks.");
   } else if (scenario === "plugins") {
     if (kind !== "main") throw new Error("fixture_plugins_auxiliary_request");
     const names = (body.tools ?? []).map((tool) => tool.name);

@@ -258,8 +258,24 @@ pub enum Area {
     Data,
 }
 #[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
+pub enum AiRequest {
+    StartChat {
+        prompt: String,
+    },
+    Prompt {
+        prompt: String,
+        #[serde(default)]
+        options: crate::ai_conversations::PromptModel,
+    },
+}
+
+#[derive(Deserialize)]
 #[serde(tag = "operation", rename_all = "camelCase", deny_unknown_fields)]
 pub enum Request {
+    Ai {
+        request: AiRequest,
+    },
     Read {
         area: Area,
         path: String,
@@ -545,6 +561,10 @@ async fn execute_request(
         host: host.clone(),
         id: request_id,
     };
+    if let Request::Ai { request } = request {
+        let _cleanup = cleanup;
+        return execute_ai(app, host, token, request).await;
+    }
     tauri::async_runtime::spawn_blocking(move || {
         let _cleanup = cleanup;
         active(&host, &token)?;
@@ -676,6 +696,58 @@ async fn execute_request(
     .map_err(|_| ERROR.to_owned())
     .and_then(|r| r)
 }
+async fn execute_ai(
+    app: tauri::AppHandle,
+    host: Arc<Host>,
+    token: CancellationToken,
+    request: AiRequest,
+) -> Result<Value, String> {
+    if host.test_id.is_some() {
+        return Err("native.plugins.aiPreviewUnavailable".into());
+    }
+    let context = crate::ai_conversations::Context::new(
+        app.clone(),
+        host.window.clone(),
+        host.scope.clone(),
+        host.authorization.clone(),
+    );
+    let captured = host.clone();
+    let cancel = token.clone();
+    let _lease = tauri::async_runtime::spawn_blocking(move || {
+        crate::workspaces::with_retained_session(
+            &app,
+            &captured.window,
+            &captured.authorization,
+            |location| {
+                active(&captured, &cancel)?;
+                let root = crate::files::local_root(&app, location)?.ok_or(ERROR)?;
+                crate::plugin_actions::lease_request(
+                    &app,
+                    &captured.scope,
+                    &root,
+                    &captured.plugin,
+                    &captured.revisions,
+                    &captured.incarnations,
+                )
+            },
+        )
+    })
+    .await
+    .map_err(|_| ERROR.to_owned())??;
+    active(&host, &token)?;
+    match request {
+        AiRequest::StartChat { prompt } => {
+            let result = crate::ai_conversations::start_chat(&context, prompt, token).await?;
+            serde_json::to_value(result).map_err(|_| ERROR.into())
+        }
+        AiRequest::Prompt { prompt, options } => {
+            let answer =
+                crate::ai_conversations::prompt_once(context, prompt, options, token).await?;
+            Ok(Value::String(answer))
+        }
+    }
+}
+
 fn file_path(path: &str) -> Result<String, String> {
     if path.is_empty()
         || path.len() > 1024
@@ -740,6 +812,7 @@ fn dispatch(
     }
     check_recovery(app, &host.scope, &host.plugin, host.test_id.is_some())?;
     match request {
+        Request::Ai { .. } => unreachable!(),
         Request::FilesList { query } => {
             let _coordination = crate::files::CoordinatedAccess::begin(app, &location)?;
             file_query(host, &files, token, || {

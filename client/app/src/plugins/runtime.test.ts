@@ -735,6 +735,50 @@ describe("plugin UI runtime", () => {
     ).rejects.toThrow("native.plugins.unavailable");
   });
 
+  it("admits plugin AI actions for the live UI generation and returns native results", async () => {
+    const { runtime, coordinator } = setup();
+    await runtime.ready;
+    const { ai } = hosts.get("demo")!;
+    const start = { conversationId: "next", opened: true, started: true };
+    mocks.invoke
+      .mockResolvedValueOnce(start)
+      .mockResolvedValueOnce("A short summary");
+    await expect(ai.startChat("Review my outline")).resolves.toEqual(start);
+    expect(mocks.invoke).toHaveBeenLastCalledWith("plugin_executor", {
+      scope: "scope",
+      request: {
+        operation: "ai",
+        pluginId: "demo",
+        generation: 7,
+        request: { kind: "startChat", prompt: "Review my outline" },
+      },
+    });
+    await expect(ai.prompt("Summarize the outline")).resolves.toBe(
+      "A short summary",
+    );
+    expect(mocks.invoke).toHaveBeenLastCalledWith("plugin_executor", {
+      scope: "scope",
+      request: {
+        operation: "ai",
+        pluginId: "demo",
+        generation: 7,
+        request: { kind: "prompt", prompt: "Summarize the outline" },
+      },
+    });
+    expect(coordinator.open).not.toHaveBeenCalled();
+    mocks.invoke.mockRejectedValueOnce("native.ai.prompt.modelUnavailable");
+    await expect(
+      ai.prompt("Summarize the outline", { model: "unavailable" }),
+    ).rejects.toThrow("native.ai.prompt.modelUnavailable");
+    expect(runtime.runningActions("demo")).toBe(0);
+    runtime.dispose();
+    const calls = mocks.invoke.mock.calls.length;
+    await expect(
+      ai.startChat("A request from the disposed instance"),
+    ).rejects.toThrow("plugins.workspaceUnavailable");
+    expect(mocks.invoke).toHaveBeenCalledTimes(calls);
+  });
+
   it("keeps native invocation failures observable", async () => {
     const { runtime } = setup();
     await runtime.ready;

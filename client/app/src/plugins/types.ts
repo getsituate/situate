@@ -206,7 +206,25 @@ export interface PluginInvocationContext extends PluginHostServices {
     close(): Promise<true>;
   };
 }
+export interface PluginPromptOptions {
+  model?: string;
+  connectionId?: string;
+}
+export type PluginAiRequest =
+  | { kind: "startChat"; prompt: string }
+  | { kind: "prompt"; prompt: string; options?: PluginPromptOptions };
+export interface PluginChatStart {
+  conversationId: string;
+  started: boolean;
+  opened: boolean;
+  error?: string;
+}
+export interface PluginAi {
+  startChat(prompt: string): Promise<PluginChatStart>;
+  prompt(prompt: string, options?: PluginPromptOptions): Promise<string>;
+}
 export interface PluginHostServices {
+  readonly ai: PluginAi;
   readonly dependencies: {
     invoke(
       pluginId: string,
@@ -250,6 +268,7 @@ export type PluginDocumentOriginal = {
     | "too-large";
 };
 export interface PluginUiHost {
+  readonly ai: PluginAi;
   readonly themeApi?: 1;
   readonly localization: {
     text: typeof import("@situate/localization").t;
