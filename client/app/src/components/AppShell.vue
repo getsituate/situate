@@ -42,6 +42,12 @@ import {
 import type { NavigationTicket } from "../layout/session";
 import type { LayoutAction, LayoutActionResult } from "../layout/actions";
 import { keyCombination } from "../layout/shortcut-keys";
+import {
+  viewActionId,
+  type BuiltinActionId,
+  type ShortcutAction,
+} from "../layout/shortcuts";
+import type { ActionSource } from "../layout/workspace-shortcuts";
 import type { Accent, AppearanceSnapshot } from "../settings/accents";
 import { themeDefaults } from "../settings/theme-tokens";
 import { useThemeSelection } from "../settings/useThemeSelection";
@@ -239,11 +245,12 @@ async function open(
   target: ViewTarget,
   ticket?: NavigationTicket,
   presentation?: PresentationValue,
-) {
+  allowed = () => true,
+): Promise<boolean> {
   const owner = ui.value;
-  if (!owner) return;
+  if (!owner || !allowed()) return false;
   const generation = workspaceGeneration;
-  const current = () => generation === workspaceGeneration;
+  const current = () => generation === workspaceGeneration && allowed();
   operationError.value = "";
   try {
     const opened = await owner.coordinator.open(
@@ -252,27 +259,32 @@ async function open(
       { isCurrent: current },
       presentation,
     );
-    if (!current()) return;
+    if (!current()) return opened;
     closeNavigation();
     if (opened || presentation !== undefined) await focusView();
+    return opened;
   } catch (error) {
     if (current()) operationError.value = error;
+    return false;
   }
 }
 async function newConversation(
   address?: PaneAddress,
   reference?: FilePaneReference,
-) {
+  allowed = () => true,
+): Promise<boolean> {
   const owner = ui.value,
     chats = conversations.value;
-  if (!owner || !chats) return;
+  const current = () => ui.value === owner && allowed();
+  if (!owner || !chats || !current()) return false;
   const destination = owner.session.state.document
     ? owner.session.capture(address)
     : undefined;
-  if (!(await guardDictation(owner.session.workspaceId))) return;
+  if (!(await guardDictation(owner.session.workspaceId)) || !current())
+    return false;
   await owner.session.load();
   const ticket = destination ?? owner.session.capture(address);
-  if (ui.value !== owner || !owner.session.current(ticket)) return;
+  if (!current() || !owner.session.current(ticket)) return false;
   closeNavigation();
   operationError.value = "";
   let draftId: string | undefined;
@@ -286,31 +298,33 @@ async function newConversation(
             reference.expectedRevision,
           )
         : reference;
-    if (ui.value !== owner || !owner.session.current(ticket)) return;
+    if (!current() || !owner.session.current(ticket)) return false;
     const id = await chats.create();
     draftId = id;
-    if (!id || !owner.session.current(ticket)) return;
+    if (!id || !current() || !owner.session.current(ticket)) return false;
     if (captured)
       await workspaceChat(owner.session.workspaceId, id).addReference(captured);
-    if (ui.value !== owner || !owner.session.current(ticket)) return;
+    if (!current() || !owner.session.current(ticket)) return false;
     opened = await owner.coordinator.open(
       { kind: "new-conversation", conversationId: id },
       ticket,
+      { isCurrent: current },
     );
     const target = activeTarget.value;
     if (
       opened &&
-      ui.value === owner &&
+      current() &&
       target?.kind === "new-conversation" &&
       target.conversationId === id
     )
       composerFocus.value = id;
   } catch (error) {
-    if (ui.value === owner) operationError.value = error;
+    if (current()) operationError.value = error;
   } finally {
     if (draftId && !opened)
       discardUnsentChat(owner.session.workspaceId, draftId);
   }
+  return opened;
 }
 function reference(value: unknown, address: PaneAddress) {
   const item = value as FilePaneReference;
@@ -453,8 +467,12 @@ function stepHistory(delta: -1 | 1): boolean {
   if (!tab || !pane) return false;
   const { cursor, entries } = pane.navigation;
   if (!entries[cursor + delta]) return false;
-  intent({ type: "history", tabId: tab.id, paneId: pane.id, delta });
-  void focusView();
+  void layout.value?.runShortcut({
+    type: "history",
+    tabId: tab.id,
+    paneId: pane.id,
+    delta,
+  });
   return true;
 }
 function hasOpenOverlay(): boolean {
@@ -526,6 +544,47 @@ watch(
   },
   { flush: "post" },
 );
+async function runBuiltinAction(
+  action: ShortcutAction,
+  source: ActionSource,
+  isCurrent: () => boolean,
+): Promise<boolean> {
+  if (
+    !isCurrent() ||
+    (source === "plugin" && window.document.querySelector("dialog[open]"))
+  )
+    return false;
+  if (action.type === "new-chat")
+    return newConversation(undefined, undefined, isCurrent);
+  if (action.type === "open-view")
+    return open(
+      { kind: "view", viewId: action.viewId },
+      undefined,
+      undefined,
+      isCurrent,
+    );
+  const surface = layout.value;
+  if (action.type === "prompt-tab-name")
+    return surface?.promptRename() ?? false;
+  const result =
+    source === "plugin"
+      ? await surface?.runPluginAction(action, isCurrent)
+      : await surface?.runShortcut(action, isCurrent);
+  return result?.status === "applied";
+}
+watch(
+  ui,
+  (workspace, _, cleanup) => {
+    if (workspace) cleanup(workspace.shortcuts.bindActions(runBuiltinAction));
+  },
+  { immediate: true },
+);
+function shortcut(id: BuiltinActionId) {
+  return !props.mobile ? ui.value?.shortcuts.hint(id) : undefined;
+}
+function runClick(id: BuiltinActionId) {
+  return ui.value?.shortcuts.run(id, "click");
+}
 function handleShortcut(event: KeyboardEvent) {
   const surface = layout.value;
   const workspace = ui.value;
@@ -539,19 +598,14 @@ function handleShortcut(event: KeyboardEvent) {
     return;
   const keys = keyCombination(event);
   if (!keys) return;
-  const entry = workspace.shortcuts.rows.value.find(
-    (item) => item.keys === keys,
-  );
-  if (!entry || event.target instanceof HTMLSelectElement) return;
-  if (hasOpenOverlay()) return;
+  const id = workspace.shortcuts.actionForKey(keys);
+  if (!id || event.target instanceof HTMLSelectElement || hasOpenOverlay())
+    return;
   event.preventDefault();
   if (event.repeat) return;
-  if (typeof entry.action === "function") {
-    void entry.action().catch((error: unknown) => {
-      if (ui.value === workspace) operationError.value = error;
-    });
-  } else if (entry.action.type === "new-chat") void newConversation();
-  else void surface.runShortcut(entry.action);
+  void workspace.shortcuts.run(id, "keyboard").catch((error: unknown) => {
+    if (ui.value === workspace) operationError.value = error;
+  });
 }
 onMounted(() => {
   media.addEventListener("change", updateLayout);
@@ -590,6 +644,7 @@ const sidebar = computed(() => ({
     activeTarget.value?.kind === "view" &&
     activeTarget.value.viewId === "plugins",
   availableViews: viewChoices.value,
+  shortcut,
   pluginsAvailable: !!ui.value,
   pinnedViews: document.value?.pinnedViews ?? [],
   activeView:
@@ -613,17 +668,18 @@ const sidebarActions = {
   conversationInNewTab: (id: string) =>
     openInNewTab({ kind: "conversation", conversationId: id }),
   viewInNewTab: (id: string) => openInNewTab({ kind: "view", viewId: id }),
-  newConversation: () => newConversation(),
-  files: () => open({ kind: "view", viewId: "files" }),
-  view: (id: string) => open({ kind: "view", viewId: id }),
+  newConversation: () => runClick("chat.new"),
+  files: () => runClick("navigation.files"),
+  view: (id: string) => {
+    const action = viewActionId(id);
+    return action ? runClick(action) : open({ kind: "view", viewId: id });
+  },
   pin: (id: string) => ui.value?.session.pin(id),
   workspaces: showWorkspaces,
   closeWorkspace,
   openWorkspace,
-  connect: () => showSettings(),
-  plugins: () => {
-    void showPlugins();
-  },
+  connect: () => runClick("navigation.settings"),
+  plugins: () => runClick("navigation.plugins"),
   collapse: collapseNavigation,
   close: closeNavigation,
 };
@@ -736,6 +792,7 @@ const sidebarActions = {
         :mobile="mobile"
         :title-for="ui.titleFor"
         :run-action="runLayoutAction"
+        :shortcut="shortcut"
         :has-activity="hasActivity"
         :show-navigation="!wide || sidebarCollapsed"
         :navigation-id="navigationId"

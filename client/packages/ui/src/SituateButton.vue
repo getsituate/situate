@@ -1,10 +1,15 @@
 <script setup lang="ts">
-import { ref } from "vue";
+import { computed, ref } from "vue";
+import ShortcutHint, {
+  type ShortcutHint as Shortcut,
+} from "./ShortcutHint.vue";
 import SituateTooltip from "./SituateTooltip.vue";
 defineOptions({ inheritAttrs: false });
-withDefaults(
+const props = withDefaults(
   defineProps<{
     title?: string;
+    shortcut?: Shortcut;
+    shortcutPlacement?: "inline" | "tooltip";
     type?: "button" | "submit" | "reset";
     disabled?: boolean;
     variant?: "primary" | "secondary" | "ghost" | "danger" | "plain";
@@ -18,6 +23,12 @@ withDefaults(
     size: "normal",
     busy: false,
   },
+);
+const enabledShortcut = computed(() =>
+  props.disabled || props.busy ? undefined : props.shortcut,
+);
+const inlineShortcut = computed(() =>
+  props.shortcutPlacement === "tooltip" ? undefined : enabledShortcut.value,
 );
 const element = ref<HTMLButtonElement>();
 const tooltipDescription = ref<string>();
@@ -33,28 +44,40 @@ defineExpose({
     v-bind="{
       ...$attrs,
       'aria-description': $attrs['aria-description'] ?? title,
+      ...(shortcut && { 'aria-keyshortcuts': enabledShortcut?.keys }),
       'aria-describedby':
         [$attrs['aria-describedby'], tooltipDescription]
           .filter(Boolean)
           .join(' ') || undefined,
     }"
-    :class="
+    :class="[
       variant === 'plain'
         ? undefined
         : [
             'situate-button',
             `situate-button--${variant}`,
             `situate-button--${size}`,
-          ]
-    "
+          ],
+      { 'situate-button--with-shortcut': inlineShortcut },
+    ]"
     :type="type"
     :disabled="disabled || busy"
     :aria-busy="busy || undefined"
   >
-    <slot />
+    <template v-if="inlineShortcut">
+      <span class="situate-button-label"><slot /></span>
+      <ShortcutHint
+        class="situate-button-shortcut"
+        :label="inlineShortcut.label"
+      />
+    </template>
+    <slot v-else />
     <SituateTooltip
       v-if="title"
       :text="title"
+      :shortcut-label="
+        shortcutPlacement === 'tooltip' ? enabledShortcut?.label : undefined
+      "
       :anchor="element"
       @describe="tooltipDescription = $event"
     />
@@ -64,6 +87,21 @@ defineExpose({
 <style src="./button-feedback.css"></style>
 
 <style scoped>
+.situate-button--with-shortcut {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--situate-space-3);
+}
+.situate-button-label {
+  display: inline-flex;
+  align-items: center;
+  gap: inherit;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.situate-button-shortcut {
+  margin-inline-start: auto;
+}
 .situate-button {
   min-width: 0;
   max-width: 100%;

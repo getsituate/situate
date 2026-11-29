@@ -15,6 +15,33 @@ export interface PluginShortcutDefinition {
   run(): void | Promise<void>;
 }
 
+export interface PluginActionDefinition extends Omit<
+  PluginShortcutDefinition,
+  "defaults"
+> {
+  shortcut: false | { defaults?: ShortcutDefaults };
+}
+
+export function pluginActions(
+  pluginId: string,
+  shortcuts?: WorkspaceShortcuts,
+  isCurrent = () => false,
+) {
+  const allowed = (id: string) =>
+    typeof id === "string" &&
+    (!id.includes(":") || id.startsWith(`${pluginId}:`)) &&
+    isCurrent();
+  const shortcut = (id: string) =>
+    allowed(id) ? shortcuts?.hint(id) : undefined;
+  const run = async (id: string) =>
+    allowed(id) && (await shortcuts?.run(id, "plugin", isCurrent)) === true;
+  return {
+    shortcut,
+    run,
+    bind: (id: string) => ({ shortcut: shortcut(id), onClick: () => run(id) }),
+  };
+}
+
 declare const paneTarget: unique symbol;
 export type PluginPaneTarget = { readonly [paneTarget]: true };
 export type PluginLayoutResult =

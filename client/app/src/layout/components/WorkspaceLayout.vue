@@ -18,6 +18,7 @@ import {
   SituateIconButton,
   SituateMenu,
   SituateSelect,
+  type ShortcutHint,
 } from "@situate/ui";
 import { diagnosticsFor, type Context } from "../../diagnostics";
 import { layoutAction } from "../../diagnostics/actions";
@@ -44,6 +45,7 @@ import { paneOrder, type PaneEdge } from "../tree";
 import { dimensions } from "./geometry";
 import { edges, edgeTitle } from "./edges";
 import type { LayoutAction, LayoutActionResult } from "../actions";
+import type { BuiltinActionId } from "../shortcuts";
 const props = defineProps<{
   state: LayoutState;
   workspaceId?: string;
@@ -55,6 +57,7 @@ const props = defineProps<{
     isCurrent?: () => boolean,
   ) => Promise<LayoutActionResult>;
   hasActivity?: (tabId: string) => boolean;
+  shortcut?: (id: BuiltinActionId) => ShortcutHint | undefined;
   showNavigation?: boolean;
   navigationId?: string;
   navigationOpen?: boolean;
@@ -375,14 +378,17 @@ function dismissLimitError() {
 }
 function saveName() {
   if (!editedTab.value) return;
-  recordIntent({
-    type: "rename-tab",
-    tabId: editedTab.value.id,
-    name:
-      name.value.trim() === tabName(editedTab.value)
-        ? editedTab.value.name
-        : name.value,
-  });
+  void runLayoutAction(
+    {
+      type: "rename-tab",
+      tabId: editedTab.value.id,
+      name:
+        name.value.trim() === tabName(editedTab.value)
+          ? editedTab.value.name
+          : name.value,
+    },
+    "rename",
+  );
   close();
 }
 function closeTab(id: string) {
@@ -424,6 +430,15 @@ function act(action: LayoutIntent) {
     );
     return;
   }
+  if (
+    action.type === "reopen-tab" ||
+    action.type === "close-all-tabs" ||
+    action.type === "close-other-tabs" ||
+    action.type === "maximize"
+  ) {
+    void runLayoutAction(action, "menu");
+    return;
+  }
   if (!recordIntent(action, "menu")) return;
   dismiss(false);
   void nextTick(() => {
@@ -442,12 +457,12 @@ function paneAction(action: LayoutIntent) {
     );
     return;
   }
+  if (action.type === "history") {
+    void runLayoutAction(action, "pane");
+    return;
+  }
   if (!recordIntent(action, "pane")) return;
-  if (
-    action.type === "open" ||
-    action.type === "move" ||
-    action.type === "history"
-  )
+  if (action.type === "open" || action.type === "move")
     void nextTick(() =>
       focusPaneHeader("paneId" in action ? action.paneId : undefined),
     );
@@ -508,7 +523,8 @@ async function applyLayoutAction(
     await nextTick();
     focusActiveTab();
   }
-  if (result.status !== "applied") return result;
+  if (result.status !== "applied" || action.type === "rename-tab")
+    return result;
   if (reordering) {
     await nextTick();
     if (
@@ -545,7 +561,16 @@ async function applyLayoutAction(
     );
     if (chooser) chooser.focus({ preventScroll: true });
     else focusPaneHeader(address.paneId);
-  } else if (action.type === "focus-pane") focusPaneHeader(address.paneId);
+  } else if (
+    action.type === "history" ||
+    action.type === "maximize" ||
+    action.type === "focus-pane"
+  )
+    focusPaneHeader(
+      action.type === "history"
+        ? (action.paneId ?? address.paneId)
+        : address.paneId,
+    );
   else focusActiveTab();
   return result;
 }
@@ -678,9 +703,18 @@ watch(
 defineExpose({
   back,
   focusPaneHeader,
+  promptRename() {
+    const anchor = root.value?.querySelector<HTMLElement>(
+      '.topic-tab-select[aria-selected="true"], .mobile-tab-trigger',
+    );
+    if (!tab.value || !anchor) return false;
+    renameTab(tab.value.id, "surface", anchor);
+    return true;
+  },
   openInNewTab: (target: ViewTarget) =>
     runLayoutAction({ type: "create-tab", target }, "sidebar"),
-  runShortcut: (action: LayoutAction) => runLayoutAction(action, "keyboard"),
+  runShortcut: (action: LayoutAction, isCurrent?: () => boolean) =>
+    runLayoutAction(action, "keyboard", isCurrent),
   runPluginAction: (action: LayoutAction, isCurrent: () => boolean) =>
     runLayoutAction(action, "plugin", isCurrent),
 });
@@ -765,6 +799,12 @@ defineExpose({
                 t('layoutUi.namedCloseTab', { title: tabName(item) })
               "
               :title="t('layoutUi.closeTab')"
+              :shortcut="
+                state.activeTabId === item.id
+                  ? shortcut?.('layout.close-tab')
+                  : undefined
+              "
+              shortcut-placement="tooltip"
               @click="closeTab(item.id)"
             >
               <SituateIcon name="close" />
@@ -822,11 +862,13 @@ defineExpose({
         icon="plus"
         :label="t('layoutUi.newTab')"
         class="new-tab"
+        :shortcut="shortcut?.('layout.new-tab')"
         @click="createTab"
       />
       <TabActions
         v-if="tab && !narrow"
         ref="surfaceMenu"
+        :shortcut="shortcut"
         bulk
         :can-close-others="multipleTabs"
         @close-all="act({ type: 'close-all-tabs' })"
@@ -841,6 +883,7 @@ defineExpose({
       <div v-if="tab && focusPane && lonePane" class="surface-pane-actions">
         <PaneHistory
           :pane="focusPane"
+          :shortcut="shortcut"
           @navigate="
             paneAction({
               type: 'history',
@@ -868,6 +911,7 @@ defineExpose({
       <TabActions
         v-if="tab && narrow"
         ref="surfaceMenu"
+        :shortcut="shortcut"
         bulk
         :can-close-others="multipleTabs"
         @close-all="act({ type: 'close-all-tabs' })"
@@ -913,6 +957,7 @@ defineExpose({
           :key="tab.id"
           ref="maximizedHeader"
           :pane="focusPane"
+          :shortcut="shortcut"
           :panes="pagerPanes"
           :options-id="paneMenuId"
           :options-open="paneMenu?.paneId === focusPane.id"
@@ -942,6 +987,7 @@ defineExpose({
         >
           <PaneHistory
             :pane="focusPane"
+            :shortcut="shortcut"
             @navigate="
               paneAction({
                 type: 'history',
@@ -1000,6 +1046,7 @@ defineExpose({
             ></PaneTile>
             <SplitLayout
               v-else
+              :shortcut="shortcut"
               :node="tab.layout"
               :tab="tab"
               :title-for="titleFor"
@@ -1029,6 +1076,11 @@ defineExpose({
           variant="plain"
           role="menuitem"
           tabindex="-1"
+          :shortcut="
+            paneMenu.paneId === tab.activePaneId
+              ? shortcut?.('layout.split-right')
+              : undefined
+          "
           @click="
             act({
               type: 'split',
@@ -1044,6 +1096,11 @@ defineExpose({
           variant="plain"
           role="menuitem"
           tabindex="-1"
+          :shortcut="
+            paneMenu.paneId === tab.activePaneId
+              ? shortcut?.('layout.split-down')
+              : undefined
+          "
           @click="
             act({
               type: 'split',
@@ -1069,18 +1126,30 @@ defineExpose({
           variant="plain"
           role="menuitem"
           tabindex="-1"
+          :shortcut="
+            paneMenu.paneId === tab.activePaneId
+              ? shortcut?.('layout.maximize-pane')
+              : undefined
+          "
           @click="
             act({ type: 'maximize', tabId: tab.id, paneId: paneMenu.paneId })
           "
         >
           {{
-            tab.maximizedPaneId ? t("layoutUi.restore") : t("layoutUi.maximize")
+            tab.maximizedPaneId === paneMenu.paneId
+              ? t("layoutUi.restore")
+              : t("layoutUi.maximize")
           }}
         </SituateButton>
         <SituateButton
           variant="plain"
           role="menuitem"
           tabindex="-1"
+          :shortcut="
+            paneMenu.paneId === tab.activePaneId
+              ? shortcut?.('layout.close-only-pane')
+              : undefined
+          "
           @click="
             act({ type: 'close-pane', tabId: tab.id, paneId: paneMenu.paneId })
           "

@@ -1,6 +1,7 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listenInWindow } from "../window-events";
 import { workspaceCoordinator } from "../layout/registry";
+import type { AgentLayoutChange } from "../layout/agent-layout";
 
 type Navigation =
   | { type: "open_view"; arguments: { viewId: string } }
@@ -8,7 +9,12 @@ type Navigation =
       type: "reveal_content";
       arguments: { viewId: string; contentId: string; revision?: string };
     }
-  | { type: "open_conversation"; arguments: { conversationId: string } };
+  | { type: "open_conversation"; arguments: { conversationId: string } }
+  | { type: "inspect_workspace_layout"; arguments: Record<string, never> }
+  | {
+      type: "change_workspace_layout";
+      arguments: { change: AgentLayoutChange };
+    };
 
 export async function startNativePresentation(): Promise<() => void> {
   if (!isTauri()) return () => {};
@@ -19,6 +25,7 @@ export async function startNativePresentation(): Promise<() => void> {
     const controller = new AbortController();
     pending.set(id, controller);
     let changed = false;
+    let details: { layout?: unknown; status?: string } = {};
     let ok: boolean;
     try {
       const action = await invoke<Navigation>("ai_presentation_take", {
@@ -55,6 +62,16 @@ export async function startNativePresentation(): Promise<() => void> {
           undefined,
           guard,
         );
+      } else if (action.type === "inspect_workspace_layout") {
+        const layout = coordinator.inspectLayout(guard);
+        if (!layout) throw new Error("layoutHost.workspaceUnavailable");
+        details = { layout };
+      } else if (action.type === "change_workspace_layout") {
+        const status = document.querySelector("dialog[open]")
+          ? "unavailable"
+          : await coordinator.changeLayout(action.arguments.change, guard);
+        details = { status };
+        changed = status === "applied";
       } else throw new Error("layoutHost.invalidNavigationArguments");
       controller.signal.throwIfAborted();
       ok = guard.isCurrent();
@@ -66,7 +83,7 @@ export async function startNativePresentation(): Promise<() => void> {
     await invoke("ai_presentation_ack", {
       scope,
       id,
-      result: { ok, changed },
+      result: { ok, changed, ...(ok ? details : {}) },
     }).catch(() => undefined);
   }
   const stopRequests = await listenInWindow<{ id: string; scope: string }>(

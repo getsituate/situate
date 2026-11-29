@@ -63,9 +63,21 @@ Mounted view components receive `workspaceId`, `workspaceName`, `embedded`, `tar
 
 Agent tools `open_view`, `reveal_content` and `open_conversation` use the coordinator bound when the tools are created. They cannot choose another workspace, create conversations, send messages or modify files. An unbound or replaced coordinator invalidates those tools; a new workspace lifetime needs newly created tools. When the user requests a new chat with a task, the separate `start_chat` tool uses the same chat handoff as [`host.ai.startChat`](../../client/README.md#plugin-ai-requests).
 
+In an ordinary workspace chat, `inspect_workspace_layout` returns the open tabs and panes, their visible titles and IDs, and their current focus and history availability. `change_workspace_layout` takes explicit IDs to rename or close a tab, close all tabs other than the named one, go back or forward in a pane, close it, or set whether it is maximized. Closing a pane keeps its tab open. Maximization specifies the desired state. These tools do not move panes or close all tabs, and do not modify content or stop conversations.
+
 ## Keyboard shortcuts and plugin actions
 
-A UI entry can return `shortcuts` alongside `views`. Each shortcut has a stable local `id`, a visible `title`, a `run()` handler, and optional `defaults` with `macos` and `windows` bindings. The host stores the user's choices under `<plugin-id>:<id>`. Pick a new ID when adding a different action; keep the ID when only the title or default changes. A default is assigned only when the key is free. Users can assign a different key or remove the binding without changing the plugin. The handler does not run on a suspended, disabled or replaced registration.
+A plugin UI entry can return `actions` alongside `views`. Each action has a stable local `id`, a user-facing `title`, a `run()` callback, and an explicit `shortcut` choice:
+
+- `false`: the action is callable but does not appear in Keyboard shortcuts.
+- `{}`: users can assign a shortcut; it starts unassigned.
+- `{ defaults: { macos: "Control+Shift+J", windows: "Control+Shift+J" } }`: users can keep, change or remove the proposed binding. A proposed key is used only when free.
+
+Use a fully qualified ID such as `example:open-guide`. In a render function, `host.actions.bind(id)` supplies `onClick` and the effective `shortcut` prop for `host.ui.SituateButton` and `host.ui.SituateIconButton`. Call it during rendering so changes to the workspace binding are reflected. For custom controls, use `host.actions.shortcut(id)` and `host.actions.run(id)` separately. The latter works even when no key is assigned and returns `false` when the action cannot be started or a built-in action does not apply. A thrown plugin callback error is reported as a rejected call.
+
+Plugins can call their own contributions and built-in IDs from the [keyboard action catalog](../../client/contracts/keyboard-shortcuts.json). `navigation.files`, `navigation.documents`, `navigation.settings` and `navigation.plugins` open the corresponding views; `chat.new` opens a fresh draft without sending. Layout actions called by ID use the active tab or pane unless the action defines another destination. `layout.close-pane` retains its existing behavior: it closes the active tab if it has only one pane. Use `layout.close-only-pane` to close the pane without closing its tab. `layout.rename-tab` opens the tab name dialog. Use `host.navigation` to pass a specific view target or content ID, and `host.layout` when a layout call needs to return a pane handle. Actions from another plugin are not exposed through this API. Live actions are unavailable in plugin previews, and disabled or replaced plugin instances cannot start actions. Feature-detect `host.actions` when supporting app versions without it.
+
+Existing UI entries can continue to return `shortcuts` alongside `views`. Each shortcut has a stable local `id`, a visible `title`, a `run()` handler, and optional `defaults` with `macos` and `windows` bindings. The host stores the user's choices under `<plugin-id>:<id>`. Pick a new ID when adding a different action; keep the ID when only the title or default changes. A default is assigned only when the key is free. Users can assign a different key or remove the binding without changing the plugin. The handler does not run on a suspended, disabled or replaced registration.
 
 ```js
 export default function createUi(host) {

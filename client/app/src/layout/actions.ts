@@ -9,8 +9,30 @@ export type LayoutAction =
   | { readonly type: "cycle-tab"; readonly delta: -1 | 1 }
   | { readonly type: "move-active-tab"; readonly delta: -1 | 1 }
   | Extract<LayoutIntent, { type: "reorder-tab" }>
-  | { readonly type: "close-tab"; readonly tabId?: string }
-  | { readonly type: "close-pane"; readonly paneId?: string }
+  | { readonly type: "close-tab" | "close-other-tabs"; readonly tabId?: string }
+  | { readonly type: "close-all-tabs" | "reopen-tab" }
+  | {
+      readonly type: "rename-tab";
+      readonly tabId: string;
+      readonly name: string;
+    }
+  | {
+      readonly type: "close-pane";
+      readonly tabId?: string;
+      readonly paneId?: string;
+    }
+  | {
+      readonly type: "history";
+      readonly tabId?: string;
+      readonly paneId?: string;
+      readonly delta: -1 | 1;
+    }
+  | {
+      readonly type: "maximize";
+      readonly tabId?: string;
+      readonly paneId?: string;
+      readonly maximized?: boolean;
+    }
   | { readonly type: "close-active-view" }
   | {
       readonly type: "split-pane";
@@ -82,7 +104,12 @@ export function resolveLayoutAction(
 ): LayoutIntent | undefined {
   if (action.type === "create-tab")
     return { type: "new-tab", target: action.target };
-  const tab = selectedTab(state);
+  if (action.type === "reopen-tab" || action.type === "close-all-tabs")
+    return { type: action.type };
+  const tab =
+    "tabId" in action && action.tabId !== undefined
+      ? state.tabs.find((item) => item.id === action.tabId)
+      : selectedTab(state);
   if (!tab) return;
   switch (action.type) {
     case "select-tab":
@@ -110,7 +137,26 @@ export function resolveLayoutAction(
       return;
     }
     case "close-tab":
-      return { type: "close-tab", tabId: action.tabId ?? tab.id };
+    case "close-other-tabs":
+      return { type: action.type, tabId: tab.id };
+    case "rename-tab":
+      return action;
+    case "history":
+      return {
+        type: "history",
+        tabId: tab.id,
+        paneId: action.paneId ?? tab.activePaneId,
+        delta: action.delta,
+      };
+    case "maximize": {
+      const paneId = action.paneId ?? tab.activePaneId;
+      if (
+        tab.panes.length < 2 ||
+        action.maximized === (tab.maximizedPaneId === paneId)
+      )
+        return;
+      return { type: "maximize", tabId: tab.id, paneId };
+    }
     case "close-active-view":
       return tab.panes.length === 1
         ? { type: "close-tab", tabId: tab.id }

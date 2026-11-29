@@ -1039,8 +1039,10 @@ for (const platform of [
     focus: "Alt+Meta+ArrowLeft",
     focusDown: "Alt+Meta+ArrowDown",
     tab: "Meta+t",
-    closeTab: "Alt+Meta+w",
-    closePane: "Shift+Meta+d",
+    closePane: "Alt+Meta+w",
+    closeActiveView: "Shift+Meta+d",
+    maximize: "Shift+Meta+Enter",
+    settings: "Meta+,",
     newChat: "Meta+n",
   },
   {
@@ -1050,8 +1052,10 @@ for (const platform of [
     focus: "Alt+ArrowLeft",
     focusDown: "Alt+ArrowDown",
     tab: "Control+t",
-    closeTab: "Control+w",
-    closePane: "Control+Shift+w",
+    closePane: "Control+w",
+    closeActiveView: "Control+Shift+w",
+    maximize: "Control+Shift+Enter",
+    settings: "Control+,",
     newChat: "Control+n",
   },
 ]) {
@@ -1093,6 +1097,38 @@ for (const platform of [
       await expect(composer).toHaveValue("A draft to keep");
     });
 
+    test("default shortcuts maximize and restore the active pane and open Settings", async ({
+      page,
+    }) => {
+      await page.setViewportSize({ width: 1440, height: 900 });
+      await workspaceFixture(page, shellState);
+      await page.goto("/");
+      const pane = page.locator(".pane-tile.active");
+      const composer = pane.getByRole("textbox", {
+        name: "Message",
+        exact: true,
+      });
+      await composer.fill("Keep this draft");
+      await composer.press(`${platform.splitModifier}+ArrowRight`);
+      await page.keyboard.press(platform.focus);
+      await composer.press(platform.maximize);
+      const restore = page.getByRole("button", {
+        name: "Restore arrangement",
+        exact: true,
+      });
+      await expect(restore).toBeVisible();
+      await expect(composer).toHaveValue("Keep this draft");
+      await composer.press(platform.maximize);
+      await expect(restore).toBeHidden();
+      await expect(page.locator(".pane-tile")).toHaveCount(2);
+      await expect(composer).toHaveValue("Keep this draft");
+
+      await composer.press(platform.settings);
+      await expect(
+        pane.getByRole("heading", { name: "Settings", exact: true }),
+      ).toBeVisible();
+    });
+
     test("split shortcuts insert and focus an empty pane above and below", async ({
       page,
     }) => {
@@ -1120,7 +1156,7 @@ for (const platform of [
       ).toHaveValue("Keep this draft");
     });
 
-    test("shortcuts create a chat in the current pane and close only the selected pane or tab", async ({
+    test("shortcuts create a chat and close a pane without closing its tab", async ({
       page,
     }) => {
       await page.setViewportSize({ width: 1440, height: 900 });
@@ -1147,12 +1183,22 @@ for (const platform of [
       await page.keyboard.press(platform.tab);
       await expect(tabs).toHaveCount(2);
       await expect(tabs.last()).toHaveAttribute("aria-selected", "true");
-      await page.keyboard.press(platform.closeTab);
+      const selectedTab = tabs.last();
+      const activePane = panes.first();
+      const paneId = (await activePane.getAttribute("data-pane"))!;
+      await page.keyboard.press(platform.closePane);
+      await expect(tabs).toHaveCount(2);
+      await expect(selectedTab).toHaveAttribute("aria-selected", "true");
+      await expect(activePane).not.toHaveAttribute("data-pane", paneId);
+      await page
+        .getByRole("button", { name: /^Close tab:/ })
+        .last()
+        .click();
       await expect(tabs).toHaveCount(1);
       await expect(original).toHaveValue("Original draft");
     });
 
-    test("the close-pane shortcut closes its tab when only one pane remains", async ({
+    test("the close-active-view shortcut closes its tab when only one pane remains", async ({
       page,
     }) => {
       await page.setViewportSize({ width: 1440, height: 900 });
@@ -1167,10 +1213,10 @@ for (const platform of [
       const tabs = page.getByRole("tab");
       await expect(tabs).toHaveCount(2);
       await expect(tabs.last()).toHaveAttribute("aria-selected", "true");
-      await page.keyboard.press(platform.closePane);
+      await page.keyboard.press(platform.closeActiveView);
       await expect(tabs).toHaveCount(1);
       await expect(composer).toHaveValue("Keep the original tab");
-      await page.keyboard.press(platform.closePane);
+      await page.keyboard.press(platform.closeActiveView);
       await expect(tabs).toHaveCount(1);
       await expect(tabs.first()).toHaveText("New tab");
       await expect(

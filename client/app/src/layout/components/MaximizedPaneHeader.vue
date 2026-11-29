@@ -15,12 +15,14 @@ import {
 import { t } from "@situate/localization";
 import PaneHistory from "./PaneHistory.vue";
 import type { Pane } from "../model";
+import type { ShortcutLookup } from "../shortcuts";
 
 const props = defineProps<{
   pane: Pane;
   panes: { id: string; title: string }[];
   optionsId: string;
   optionsOpen: boolean;
+  shortcut?: ShortcutLookup;
 }>();
 const emit = defineEmits<{
   select: [id: string];
@@ -82,7 +84,11 @@ onBeforeUnmount(() => dialog.value?.close());
 <template>
   <header class="maximized-pane-header">
     <div class="maximized-pane-toolbar">
-      <PaneHistory :pane="pane" @navigate="emit('history', $event)" />
+      <PaneHistory
+        :pane="pane"
+        :shortcut="shortcut"
+        @navigate="emit('history', $event)"
+      />
       <SituateButton
         variant="plain"
         ref="triggerControl"
@@ -102,6 +108,8 @@ onBeforeUnmount(() => dialog.value?.close());
         class="restore-pane"
         :aria-label="t('layoutUi.restore')"
         :title="t('layoutUi.restore')"
+        :shortcut="shortcut?.('layout.maximize-pane')"
+        shortcut-placement="tooltip"
         @click="emit('restore')"
       >
         <SituateIcon name="restore" />

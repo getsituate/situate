@@ -1,0 +1,36 @@
+{
+  "schemaVersion": 2,
+  "id": "layout-action-shortcuts",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": [
+        {
+          "id": "layout-action-shortcuts",
+          "type": "new",
+          "platforms": ["macos"],
+          "title": "More ways to control tabs and panes",
+          "paragraphs": [
+            "Press Command–Shift–T to reopen a closed tab. Option–Command–W now closes the active pane and keeps its tab open. Close tab has no default key. Shift–Command–Return toggles between the maximized pane and the previous arrangement. In Settings → Keyboard shortcuts, you can also assign keys for renaming a tab, closing other or all tabs, and moving back or forward within a pane.",
+            "You can also ask in chat to rename or close a tab, close other tabs, or navigate, close, maximize, or restore a specific pane."
+          ]
+        }
+      ]
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": [
+        {
+          "id": "layout-action-shortcuts",
+          "type": "new",
+          "platforms": ["macos"],
+          "title": "Mehr Möglichkeiten für Tabs und Bereiche",
+          "paragraphs": [
+            "Mit ⌘⇧T öffnest du einen geschlossenen Tab wieder. ⌥⌘W schließt jetzt den aktiven Bereich und lässt den Tab offen. Für „Tab schließen“ gibt es kein Standardkürzel. Mit ⇧⌘↩ maximierst du den aktiven Bereich oder stellst die vorige Anordnung wieder her. Unter Einstellungen → Tastaturkürzel kannst du auch eigene Kürzel zum Umbenennen von Tabs, zum Schließen anderer oder aller Tabs und für den Verlauf innerhalb eines Bereichs vergeben.",
+            "Du kannst auch im Chat darum bitten, einen Tab umzubenennen oder zu schließen, andere Tabs zu schließen oder in einem bestimmten Bereich zurück- oder vorzugehen, ihn zu schließen, zu maximieren oder wiederherzustellen."
+          ]
+        }
+      ]
+    }
+  }
+}

@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { invoke, isTauri } from "@tauri-apps/api/core";
+import { keyLabel } from "@situate/localization";
 import { keyCombination, validCombination } from "./shortcut-keys";
 import {
   createWorkspaceShortcuts,
@@ -63,7 +64,7 @@ it("uses separate platform overrides and lets plugins claim only free keys", asy
   expect(binding(mac)).toBe("Meta+J");
   expect(binding(windows)).toBeNull();
   expect(binding(windows, "notebook:explicit")).toBe("Control+W");
-  expect(binding(windows, "layout.close-tab")).toBeNull();
+  expect(binding(windows, "layout.close-only-pane")).toBeNull();
   expect(binding(windows, "notebook:first")).toBe("Control+T");
   expect(binding(windows, "notebook:second")).toBeNull();
   expect(binding(windows, "notebook:manual")).toBeNull();
@@ -75,6 +76,49 @@ it("uses separate platform overrides and lets plugins claim only free keys", asy
       registrations: [],
     }),
   );
+});
+
+it("defaults to closing the pane without replacing an existing tab binding", async () => {
+  const windows = createWorkspaceShortcuts("garden", "windows");
+  const mac = createWorkspaceShortcuts("garden", "macos");
+  await Promise.all([windows.load(), mac.load()]);
+  expect(binding(windows, "layout.close-tab")).toBeNull();
+  expect(binding(mac, "layout.close-tab")).toBeNull();
+  expect(windows.actionForKey("Control+W")).toBe("layout.close-only-pane");
+  expect(mac.actionForKey("Alt+Meta+W")).toBe("layout.close-only-pane");
+
+  ipc.mockResolvedValue({
+    revision: "custom",
+    bindings: { windows: { "layout.close-tab": "Control+W" } },
+  });
+  await windows.load();
+  expect(windows.actionForKey("Control+W")).toBe("layout.close-tab");
+  expect(binding(windows, "layout.close-only-pane")).toBeNull();
+});
+
+it("uses the same assigned key for the control hint and dispatch", async () => {
+  const store = createWorkspaceShortcuts("garden", "windows");
+  const id = "navigation.documents";
+  expect(binding(store, id)).toBeNull();
+  expect(store.hint(newTab)).toBeUndefined();
+  await store.load();
+  expect(store.hint(newTab)).toEqual({
+    keys: "Control+T",
+    label: `${keyLabel("shortcuts.keys.control")}+T`,
+  });
+  expect(store.hint(id)).toBeUndefined();
+  ipc.mockResolvedValue({
+    revision: "custom",
+    bindings: { windows: { [id]: "Control+J", [newTab]: null } },
+  });
+  await store.load();
+  expect(store.hint(id)).toEqual({
+    keys: "Control+J",
+    label: `${keyLabel("shortcuts.keys.control")}+J`,
+  });
+  expect(store.actionForKey("Control+J")).toBe(id);
+  expect(store.hint(newTab)).toBeUndefined();
+  expect(store.actionForKey("Control+T")).toBeUndefined();
 });
 
 it("polls only while started and retries after a failed read without losing the previous bindings", async () => {

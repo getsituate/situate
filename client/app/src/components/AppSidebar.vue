@@ -11,10 +11,12 @@ import {
   SituateDisclosure,
   SituateLoading,
   type IconName,
+  type ShortcutHint,
 } from "@situate/ui";
 import wordmark from "../../../../design/brand/assets/wordmark.svg";
 import lightWordmark from "../../../../design/brand/assets/wordmark-light.svg";
 import type { BrandAssets } from "../settings/theme-tokens";
+import { viewActionId, type BuiltinActionId } from "../layout/shortcuts";
 import { displayWorkspaceName, type Workspace } from "../workspaces/api";
 
 const props = withDefaults(
@@ -38,6 +40,7 @@ const props = withDefaults(
     availableViews?: { id: string; title: string; icon: IconName }[];
     pinnedViews?: readonly string[];
     activeView?: string;
+    shortcut?: (id: BuiltinActionId) => ShortcutHint | undefined;
   }>(),
   {
     drawer: false,
@@ -48,6 +51,11 @@ const props = withDefaults(
     filesActive: false,
   },
 );
+function viewShortcut(viewId: string) {
+  const action = viewActionId(viewId);
+  return action ? props.shortcut?.(action) : undefined;
+}
+
 const emit = defineEmits<{
   close: [];
   collapse: [];
@@ -321,6 +329,9 @@ const views = computed<{ label: string; icon: IconName }[]>(() => [
                 type="button"
                 class="nav-destination"
                 :aria-current="activeView === view.id ? 'page' : undefined"
+                :shortcut="viewShortcut(view.id)"
+                shortcut-placement="tooltip"
+                :title="viewShortcut(view.id) ? view.title : undefined"
                 @click="emit('view', view.id)"
                 @mousedown.middle.prevent="emit('viewInNewTab', view.id)"
               >
@@ -367,6 +378,9 @@ const views = computed<{ label: string; icon: IconName }[]>(() => [
                   type="button"
                   class="nav-destination"
                   :aria-current="activeView === view.id ? 'page' : undefined"
+                  :shortcut="viewShortcut(view.id)"
+                  shortcut-placement="tooltip"
+                  :title="viewShortcut(view.id) ? view.title : undefined"
                   @click="emit('view', view.id)"
                   @mousedown.middle.prevent="emit('viewInNewTab', view.id)"
                 >
@@ -410,6 +424,13 @@ const views = computed<{ label: string; icon: IconName }[]>(() => [
                 type="button"
                 class="nav-destination"
                 :aria-current="filesActive ? 'page' : undefined"
+                :shortcut="shortcut?.('navigation.files')"
+                shortcut-placement="tooltip"
+                :title="
+                  shortcut?.('navigation.files')
+                    ? t('navigation.files')
+                    : undefined
+                "
                 @click="emit('files')"
                 @mousedown.middle.prevent="emit('viewInNewTab', 'files')"
               >
@@ -433,6 +454,9 @@ const views = computed<{ label: string; icon: IconName }[]>(() => [
             :label="t('navigation.newChat')"
             :disabled="!currentWorkspaceId || conversationsLoading"
             :busy="conversationCreating"
+            :shortcut="
+              conversationCreating ? undefined : shortcut?.('chat.new')
+            "
             @click="emit('newConversation')"
           />
         </div>
@@ -512,11 +536,17 @@ const views = computed<{ label: string; icon: IconName }[]>(() => [
         :aria-current="pluginsActive ? 'page' : undefined"
         :disabled="!pluginsAvailable"
         :title="
-          pluginsAvailable ? undefined : t('navigation.pluginsAreUnavailable')
+          !pluginsAvailable
+            ? t('navigation.pluginsAreUnavailable')
+            : shortcut?.('navigation.plugins')
+              ? t('navigation.plugins')
+              : undefined
         "
         :aria-description="
           pluginsAvailable ? undefined : t('navigation.pluginsAreUnavailable')
         "
+        :shortcut="shortcut?.('navigation.plugins')"
+        shortcut-placement="tooltip"
         @click="emit('plugins')"
         @mousedown.middle.prevent="emit('viewInNewTab', 'plugins')"
       >
@@ -531,13 +561,17 @@ const views = computed<{ label: string; icon: IconName }[]>(() => [
         :title="
           !currentWorkspaceId
             ? t('navigation.settingsAreUnavailable')
-            : undefined
+            : shortcut?.('navigation.settings')
+              ? t('navigation.settings')
+              : undefined
         "
         :aria-description="
           !currentWorkspaceId
             ? t('navigation.settingsAreUnavailable')
             : undefined
         "
+        :shortcut="shortcut?.('navigation.settings')"
+        shortcut-placement="tooltip"
         @click="emit('connect')"
         @mousedown.middle.prevent="emit('viewInNewTab', 'settings')"
       >

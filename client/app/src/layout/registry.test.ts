@@ -88,6 +88,81 @@ function entry(ui: Awaited<ReturnType<typeof setup>>) {
   );
 }
 
+describe("agent layout actions", () => {
+  it("describes the open layout and closes an explicit tab without guessing or falling back to the active tab", async () => {
+    const { session, coordinator } = await setup();
+    const first = coordinator.inspectLayout()!.tabs[0]!;
+    session.dispatch({ type: "new-tab" });
+    const active = coordinator.inspectLayout()!.activeTabId;
+    await expect(
+      coordinator.changeLayout(
+        { action: "rename_tab", tabId: first.id, name: "Research" },
+        {},
+      ),
+    ).resolves.toBe("applied");
+    expect(coordinator.inspectLayout()!.tabs[0]?.title).toBe("Research");
+    await expect(
+      coordinator.changeLayout(
+        { action: "close_tab", tabId: "no-longer-open" },
+        {},
+      ),
+    ).resolves.toBe("unavailable");
+    expect(coordinator.inspectLayout()!.tabs).toHaveLength(2);
+    await expect(
+      coordinator.changeLayout({ action: "close_tab", tabId: first.id }, {}),
+    ).resolves.toBe("applied");
+    expect(coordinator.inspectLayout()!.tabs.map(({ id }) => id)).toEqual([
+      active,
+    ]);
+    expect(session.state.document?.layout.closedTabs[0]?.tab.name).toBe(
+      "Research",
+    );
+  });
+
+  it("maximizes idempotently, keeps history local and does not close the last pane's tab", async () => {
+    const { session, coordinator } = await setup();
+    const { id: tabId, activePaneId: paneId } =
+      coordinator.inspectLayout()!.tabs[0]!;
+    await coordinator.open({ kind: "view", viewId: "files" });
+    session.dispatch({ type: "split", tabId, paneId, edge: "right" });
+    const toggle = {
+      action: "set_pane_maximized",
+      tabId,
+      paneId,
+      maximized: true,
+    } as const;
+    await expect(coordinator.changeLayout(toggle, {})).resolves.toBe("applied");
+    await expect(coordinator.changeLayout(toggle, {})).resolves.toBe(
+      "unchanged",
+    );
+    expect(coordinator.inspectLayout()!.tabs[0]?.maximizedPaneId).toBe(paneId);
+    await expect(
+      coordinator.changeLayout({ ...toggle, maximized: false }, {}),
+    ).resolves.toBe("applied");
+    await expect(
+      coordinator.changeLayout(
+        { action: "pane_history", tabId, paneId, direction: "back" },
+        {},
+      ),
+    ).resolves.toBe("applied");
+    const other = coordinator
+      .inspectLayout()!
+      .tabs[0]!.panes.find(({ id }) => id !== paneId)!;
+    expect(other.canGoForward).toBe(false);
+    await coordinator.changeLayout(
+      { action: "close_pane", tabId, paneId: other.id },
+      {},
+    );
+    await coordinator.changeLayout({ action: "close_pane", tabId, paneId }, {});
+    expect(coordinator.inspectLayout()!.tabs).toEqual([
+      expect.objectContaining({
+        id: tabId,
+        panes: [expect.objectContaining({ canGoBack: false })],
+      }),
+    ]);
+  });
+});
+
 describe("registered workspace navigation", () => {
   it("resolves registered views and treats missing registrations as absent targets", () => {
     const registry = createViewRegistry();

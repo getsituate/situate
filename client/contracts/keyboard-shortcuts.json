@@ -1,6 +1,13 @@
 {
   "layout.new-tab": { "macos": "Meta+T", "windows": "Control+T" },
-  "layout.close-tab": { "macos": "Alt+Meta+W", "windows": "Control+W" },
+  "layout.close-tab": {},
+  "layout.rename-tab": {},
+  "layout.close-other-tabs": {},
+  "layout.close-all-tabs": {},
+  "layout.reopen-tab": {
+    "macos": "Shift+Meta+T",
+    "windows": "Control+Shift+T"
+  },
   "layout.next-tab": { "macos": "Control+Tab", "windows": "Control+Tab" },
   "layout.previous-tab": {
     "macos": "Control+Shift+Tab",
@@ -24,6 +31,13 @@
     "macos": "Alt+Shift+Meta+ArrowDown",
     "windows": "Control+Alt+Shift+ArrowDown"
   },
+  "layout.history-back": {},
+  "layout.history-forward": {},
+  "layout.close-only-pane": { "macos": "Alt+Meta+W", "windows": "Control+W" },
+  "layout.maximize-pane": {
+    "macos": "Shift+Meta+Enter",
+    "windows": "Control+Shift+Enter"
+  },
   "layout.close-pane": {
     "macos": "Shift+Meta+D",
     "windows": "Control+Shift+W"
@@ -41,5 +55,9 @@
     "macos": "Alt+Meta+ArrowDown",
     "windows": "Alt+ArrowDown"
   },
-  "chat.new": { "macos": "Meta+N", "windows": "Control+N" }
+  "chat.new": { "macos": "Meta+N", "windows": "Control+N" },
+  "navigation.files": {},
+  "navigation.documents": {},
+  "navigation.settings": { "macos": "Meta+,", "windows": "Control+," },
+  "navigation.plugins": {}
 }

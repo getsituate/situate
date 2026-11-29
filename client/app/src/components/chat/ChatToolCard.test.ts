@@ -60,6 +60,8 @@ test("opens a document result with its exact reference in the originating worksp
     open,
     reveal: vi.fn(),
     dispatch: vi.fn(),
+    inspectLayout: vi.fn(),
+    changeLayout: vi.fn(),
   });
   try {
     const wrapper = mount(ChatToolCard, {

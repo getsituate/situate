@@ -1,5 +1,10 @@
 import type * as Vue from "vue";
-import type { PluginLayout, PluginShortcutDefinition } from "./layout-actions";
+import type {
+  pluginActions,
+  PluginActionDefinition,
+  PluginLayout,
+  PluginShortcutDefinition,
+} from "./layout-actions";
 import type { WorkspaceShortcuts } from "../layout/workspace-shortcuts";
 import type {
   UiCoordinator,
@@ -295,6 +300,7 @@ export interface PluginUiHost {
   readonly ui: typeof import("./ui").ui;
   readonly navigation: Pick<UiCoordinator, "open" | "reveal">;
   readonly layout: PluginLayout;
+  readonly actions: ReturnType<typeof pluginActions>;
   readonly service: {
     invoke(exportName: string, args: unknown): Promise<unknown>;
   };
@@ -311,6 +317,7 @@ export interface PluginUiContributions {
   components?: Record<string, Vue.Component>;
   views?: ViewDefinition[];
   shortcuts?: PluginShortcutDefinition[];
+  actions?: PluginActionDefinition[];
   themes?: import("../settings/theme-tokens").ThemeDefinition[];
   settings?: ViewDefinition;
   dispose?: () => void | Promise<void>;
