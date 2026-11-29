@@ -2,6 +2,7 @@ import callbackCopy from "../localization/en.auth-callback.json" with { type: "j
 import updateCopy from "../localization/en.updates.json" with { type: "json" };
 import dictationCopy from "../localization/en.dictation.json" with { type: "json" };
 import componentCopy from "../localization/en.components.json" with { type: "json" };
+import activityCopy from "../localization/en.scheduled-activity.json" with { type: "json" };
 
 export const scenarioBrowser = {
   selected: "Selected scenario",
@@ -60,6 +61,7 @@ export const scenarioBrowser = {
     files: "File editor",
     conflicts: "Resolve file conflicts",
     plugins: "Installed plugins",
+    scheduledActivity: activityCopy.scenario,
     pluginFiles: "Plugin files",
     pluginSettings: "Plugin settings",
     gmailExperiment: "Gmail experiment",

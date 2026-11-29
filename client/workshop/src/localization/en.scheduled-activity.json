@@ -1,0 +1,41 @@
+{
+  "activity": "Activity",
+  "scenario": "Activity agenda",
+  "examples": "Upcoming runs",
+  "emptyExample": "No schedules",
+  "upcoming": "Next runs",
+  "today": "Today",
+  "tomorrow": "Tomorrow",
+  "exceptions": {
+    "skipped": "Skipped",
+    "failed": "Failed"
+  },
+  "history": "Run history",
+  "paused": "Paused",
+  "disabled": "Disabled",
+  "neverRun": "Hasn’t run yet",
+  "empty": "No schedules yet",
+  "emptyBody": "When a plugin schedules work, it will appear here.",
+  "nothingUpcoming": "No upcoming runs.",
+  "pause": "Pause schedule",
+  "resume": "Resume schedule",
+  "devices": "Devices",
+  "scheduleInfo": "About this schedule",
+  "deviceInfo": "How devices run this schedule",
+  "singleDevice": "Runs on one device while the workspace is open there.",
+  "multipleDevices": "Runs on each selected device while the workspace is open there.",
+  "thisDevice": "This device",
+  "save": "Save",
+  "cancel": "Cancel",
+  "devicesSaved": "Devices updated.",
+  "schedulePaused": "Schedule paused.",
+  "scheduleResumed": "Schedule resumed.",
+  "timeZone": "Central European Time",
+  "timeZoneShort": "CET",
+  "outcomes": {
+    "completed": "Completed",
+    "skipped": "Skipped",
+    "failed": "Failed",
+    "no-change": "Nothing to do"
+  }
+}

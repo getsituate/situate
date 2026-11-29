@@ -895,7 +895,7 @@ test("all-pinned and no-pins navigation omit empty disclosures and retain pin fo
   const preview = await open(page, "tabs-all-pins");
   const sidebar = preview.locator(".desktop-sidebar");
   await expect(sidebar.locator(".more-views")).toHaveCount(0);
-  await expect(sidebar.locator(".destination")).toHaveCount(8);
+  await expect(sidebar.locator(".destination")).toHaveCount(9);
   await preview.screenshot({ path: info.outputPath("all-views-pinned.png") });
   await sidebar
     .getByRole("button", { name: "Unpin Files", exact: true })
@@ -913,7 +913,7 @@ test("all-pinned and no-pins navigation omit empty disclosures and retain pin fo
   ).toBeFocused();
   await selectScenario(page, "tabs-no-pins");
   await expect(sidebar.locator(".more-views")).toHaveCount(0);
-  await expect(sidebar.locator(".destination")).toHaveCount(8);
+  await expect(sidebar.locator(".destination")).toHaveCount(9);
   await expect(
     sidebar.getByRole("button", { name: "Files", exact: true }),
   ).toBeVisible();
@@ -1025,7 +1025,7 @@ test("workspace navigation and new tabs share pinned views and target the active
   ).toBeVisible();
   await backInActivePane(preview);
   await chooser.getByRole("button", { name: "All views", exact: true }).click();
-  await expect(chooser.locator(".choose-view")).toHaveCount(8);
+  await expect(chooser.locator(".choose-view")).toHaveCount(9);
   await preview.screenshot({
     path: info.outputPath("all-views-with-navigation.png"),
   });

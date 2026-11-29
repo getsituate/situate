@@ -9,6 +9,7 @@ defineProps<{
     | "pin"
     | "archive"
     | "clock"
+    | "history"
     | "attention"
     | "calendar"
     | "tasks"
@@ -27,7 +28,12 @@ const paths = {
 </script>
 <template>
   <SituateIcon
-    v-if="name === 'calendar' || name === 'tasks' || name === 'notes'"
+    v-if="
+      name === 'calendar' ||
+      name === 'tasks' ||
+      name === 'notes' ||
+      name === 'history'
+    "
     :name="name"
   />
   <svg

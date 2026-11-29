@@ -29,6 +29,7 @@ export {
   resolveAssignmentActivation,
 } from "./assignment-model";
 import { createCodeBrowser, type CodeBrowserState } from "./code-browser";
+import { createSchedules, type PluginSchedule } from "./scheduled-activity";
 import {
   documentPluginFixtures,
   mailPluginFixtures,
@@ -87,6 +88,7 @@ export interface PluginState {
   returnToDocuments: boolean;
   returnToDevelopment: string;
   screen: "list" | "detail" | "development" | "retained" | "files";
+  schedules: PluginSchedule[];
   fileBrowsers: Record<string, CodeBrowserState>;
   plugins: Plugin[];
   accounts: Record<string, ConnectionAccount[]>;
@@ -294,6 +296,7 @@ export function finishUninstallPlugin(s: PluginState, success: boolean) {
   }
   const plugin = s.plugins.find((p) => p.id === s.target)!;
   s.plugins = s.plugins.filter((p) => p.id !== plugin.id);
+  s.schedules = s.schedules.filter((schedule) => schedule.plugin !== plugin.id);
   delete s.accounts[plugin.id];
   delete s.accountSelections[plugin.id];
   delete s.fileBrowsers[plugin.id];
@@ -515,6 +518,7 @@ export function createPluginState(scenario = "plugins-list"): PluginState {
     returnToDocuments: false,
     returnToDevelopment: "",
     screen: "list",
+    schedules: scenario === "plugins-activity-empty" ? [] : createSchedules(),
     fileBrowsers: {},
     plugins: JSON.parse(JSON.stringify(pluginFixtures)),
     accounts: JSON.parse(
@@ -535,6 +539,15 @@ export function createPluginState(scenario = "plugins-list"): PluginState {
     notice: "",
     nextId: 1,
   };
+  if (scenario.startsWith("plugins-activity")) {
+    s.plugins.push(
+      ...structuredClone([
+        mailPluginFixtures[0],
+        mailPluginFixtures[2],
+        ...documentPluginFixtures.filter((plugin) => plugin.id === "computer"),
+      ]),
+    );
+  }
   if (scenario.startsWith("settings-gmail-")) {
     const ready = scenario === "settings-gmail-accounts";
     s.plugins = mailPluginFixtures
@@ -780,5 +793,8 @@ export function createPluginState(scenario = "plugins-list"): PluginState {
       finishUninstallPlugin(s, false);
     }
   }
+  s.schedules = s.schedules.filter((schedule) =>
+    s.plugins.some((plugin) => plugin.id === schedule.plugin),
+  );
   return s;
 }
