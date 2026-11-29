@@ -826,7 +826,23 @@ function nativeBack(): void {
   if (entry.value?.back() || appShell.value?.back()) return;
   void run("background");
 }
+function preventFileDropNavigation(event: DragEvent) {
+  if (event.dataTransfer?.types.includes("Files")) event.preventDefault();
+}
+function routeFileDrop({
+  payload,
+}: {
+  payload: { id: string; x: number; y: number };
+}) {
+  const target = document.elementFromPoint(payload.x, payload.y);
+  if (target?.closest('dialog, [aria-modal="true"]')) return;
+  target
+    ?.closest(".chat-pane")
+    ?.dispatchEvent(new CustomEvent("chat-file-drop", { detail: payload.id }));
+}
 onMounted(async () => {
+  window.addEventListener("dragover", preventFileDropNavigation, true);
+  window.addEventListener("drop", preventFileDropNavigation, true);
   if (!isTauri()) {
     error.value = "navigation.openSituateInTheInstalledAppToChooseAnd";
     return;
@@ -871,6 +887,12 @@ onMounted(async () => {
       return;
     }
     unlistenQuit = stopQuit;
+    const stopFileDrop = await listenInWindow("chat-file-drop", routeFileDrop);
+    if (!alive) {
+      stopFileDrop();
+      return;
+    }
+    lifecycleListeners.push(stopFileDrop);
     for (const [name, callback, subscribe = listenInWindow] of [
       [
         "mouse-history",
@@ -968,6 +990,8 @@ onMounted(async () => {
   }
 });
 onBeforeUnmount(() => {
+  window.removeEventListener("dragover", preventFileDropNavigation, true);
+  window.removeEventListener("drop", preventFileDropNavigation, true);
   stopDiagnostics();
   stopDictationListeners();
   stopUpdatesListeners();

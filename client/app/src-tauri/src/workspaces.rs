@@ -1605,6 +1605,21 @@ pub(crate) fn storage_authorization_session<R: tauri::Runtime>(
     })
 }
 
+#[cfg(target_os = "macos")]
+pub(crate) fn file_drop_session(
+    app: &tauri::AppHandle,
+    window: &str,
+) -> Option<AuthorizationSession> {
+    let state = app.try_state::<Workspaces>()?;
+    // Window creation can be waiting for the main thread with the registry locked.
+    let inner = state.inner.try_lock().ok()?;
+    let session = inner
+        .sessions
+        .iter()
+        .find(|session| session.window == window)?;
+    Some(AuthorizationSession(session.clone()))
+}
+
 pub(crate) fn authorization_session<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     window: &str,

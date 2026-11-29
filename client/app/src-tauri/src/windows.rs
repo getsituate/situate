@@ -41,10 +41,122 @@ fn build_on_main_thread(
                 msg_send![&configuration, setWritingToolsBehavior: NSWritingToolsBehavior::None];
         }
     }
-    WebviewWindowBuilder::from_config(app, config)?
+    let window = WebviewWindowBuilder::from_config(app, config)?
         .background_throttling(tauri::utils::config::BackgroundThrottlingPolicy::Disabled)
         .with_webview_configuration(configuration)
-        .build()
+        .build()?;
+    file_drop::install(&window)?;
+    Ok(window)
+}
+
+#[cfg(target_os = "macos")]
+mod file_drop {
+    use objc2::{
+        ClassType,
+        runtime::{AnyObject, Bool, Imp, ProtocolObject, Sel},
+        sel,
+    };
+    use objc2_app_kit::{NSDraggingInfo, NSPasteboardTypeFileURL};
+    use objc2_foundation::NSURL;
+    use objc2_web_kit::WKWebView;
+    use std::{iter::successors, mem::transmute, path::PathBuf, sync::OnceLock};
+    use tauri::{AppHandle, Manager, WebviewWindow};
+
+    type Drag = ProtocolObject<dyn NSDraggingInfo>;
+
+    type PerformDrop = unsafe extern "C-unwind" fn(*mut AnyObject, Sel, *const Drag) -> Bool;
+
+    struct FileDropHandler {
+        original: PerformDrop,
+        app: AppHandle,
+    }
+    static FILE_DROP_HANDLER: OnceLock<FileDropHandler> = OnceLock::new();
+
+    pub fn install(window: &WebviewWindow) -> tauri::Result<()> {
+        let app = window.app_handle().clone();
+        window.with_webview(move |webview| {
+            // Tauri provides a live WKWebView on the main thread.
+            let view = unsafe { &*webview.inner().cast::<AnyObject>() };
+            // AppKit can wrap the native view in a runtime subclass. Modify Wry's
+            // own method, not the wrapper or WKWebView, to preserve HTML drags.
+            let method = successors(Some(view.class()), |class| class.superclass())
+                .find(|class| class.superclass() == Some(WKWebView::class()))
+                .and_then(|class| {
+                    class
+                        .instance_methods()
+                        .iter()
+                        .copied()
+                        .find(|method| method.name() == sel!(performDragOperation:))
+                });
+            #[cfg(feature = "native-smoke")]
+            assert!(
+                method.is_some(),
+                "Wry's native file drop method was not found"
+            );
+            if let Some(method) = method {
+                FILE_DROP_HANDLER.get_or_init(|| {
+                    // Both implementations use NSDraggingDestination's method ABI.
+                    let original = unsafe {
+                        let handler = transmute::<PerformDrop, Imp>(perform_drop);
+                        transmute::<Imp, PerformDrop>(method.set_implementation(handler))
+                    };
+                    FileDropHandler { original, app }
+                });
+            }
+        })
+    }
+
+    unsafe extern "C-unwind" fn perform_drop(
+        view: *mut AnyObject,
+        selector: Sel,
+        drag: *const Drag,
+    ) -> Bool {
+        let handler = FILE_DROP_HANDLER
+            .get()
+            .expect("installed file drop handler");
+        // The original method receives a live WKWebView and dragging info from AppKit.
+        let info = unsafe { &*drag };
+        if info.draggingSource().is_none() {
+            let paths: Vec<_> = info
+                .draggingPasteboard()
+                .pasteboardItems()
+                .into_iter()
+                .flat_map(|items| items.to_vec())
+                .filter_map(|item| {
+                    let value = item.stringForType(unsafe { NSPasteboardTypeFileURL })?;
+                    let url = NSURL::URLWithString(&value)?;
+                    if !url.isFileURL() {
+                        return None;
+                    }
+                    Some(PathBuf::from(url.path()?.to_string()))
+                })
+                .collect();
+            if !paths.is_empty() {
+                let webview = unsafe { &*view.cast::<WKWebView>() };
+                if let Some(native) = webview.window()
+                    && let Some(window) =
+                        handler.app.webview_windows().into_values().find(|window| {
+                            (window.label() == "main" || window.label().starts_with("workspace-"))
+                                && window
+                                    .ns_window()
+                                    .is_ok_and(|ptr| std::ptr::eq(ptr.cast(), &*native))
+                        })
+                {
+                    let point = webview.convertPoint_fromView(info.draggingLocation(), None);
+                    let bounds = webview.bounds();
+                    let x = point.x - bounds.origin.x;
+                    let y = if webview.isFlipped() {
+                        point.y - bounds.origin.y
+                    } else {
+                        bounds.origin.y + bounds.size.height - point.y
+                    };
+                    crate::chat_attachments::file_dropped(&window, paths, x, y);
+                    return Bool::YES;
+                }
+            }
+        }
+        unsafe { (handler.original)(view, selector, drag) }
+    }
 }
 
 #[cfg(target_os = "macos")]

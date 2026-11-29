@@ -159,6 +159,7 @@ macro_rules! application_handler {
             crate::ai::ai_attachment_put,
             crate::ai::ai_attachment_read,
             crate::chat_attachments::ai_attachment_pick,
+            crate::chat_attachments::ai_attachment_drop,
             crate::chat_attachments::ai_attachment_preview,
             crate::ai::ai_conversations,
             crate::ai::ai_conversation_read,
@@ -227,10 +228,15 @@ pub fn run() {
                     .detach_window(window.label());
                 plugin_preview::forget_window(window.app_handle(), window.label());
                 diagnostics::forget_window(window.app_handle(), window.label());
+                #[cfg(target_os = "macos")]
+                chat_attachments::forget_window(window.app_handle(), window.label());
                 dictation::forget_window(window.app_handle(), window.label());
             }
             workspaces::window_event(window, event);
         });
+
+    #[cfg(target_os = "macos")]
+    let builder = builder.manage(chat_attachments::FileDrops::default());
 
     #[cfg(not(feature = "native-smoke"))]
     let builder = builder
@@ -244,6 +250,8 @@ pub fn run() {
                     .detach_window(webview.label());
                 plugin_preview::forget_window(webview.app_handle(), webview.label());
                 diagnostics::forget_window(webview.app_handle(), webview.label());
+                #[cfg(target_os = "macos")]
+                chat_attachments::forget_window(webview.app_handle(), webview.label());
                 dictation::forget_window(webview.app_handle(), webview.label());
             }
         })

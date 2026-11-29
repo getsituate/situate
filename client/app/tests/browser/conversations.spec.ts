@@ -90,6 +90,134 @@ for (const viewport of [
   );
 }
 
+test("file drops attach to the chat under the pointer, not the focused chat", async ({
+  page,
+}) => {
+  const attachment = {
+    id: "external-report",
+    name: "report.pdf",
+    mimeType: "text/plain",
+    size: 67,
+  };
+  await page.setViewportSize({ width: 1280, height: 800 });
+  let sequence = 0;
+  const nextId = () => `drop-${++sequence}`;
+  let layout = reduceLayout(emptyLayout(), { type: "new-tab" }, nextId);
+  const { id: tabId, activePaneId: left } = layout.tabs[0]!;
+  layout = reduceLayout(
+    layout,
+    { type: "split", tabId, paneId: left, edge: "right" },
+    nextId,
+  );
+  const right = layout.tabs[0]!.panes.find((pane) => pane.id !== left)!.id;
+  for (const [paneId, conversationId] of [
+    [left, "legacy"],
+    [right, "report"],
+  ] as const) {
+    layout = reduceLayout(
+      layout,
+      {
+        type: "open",
+        target: { kind: "conversation", conversationId },
+        destination: { tabId, paneId },
+      },
+      nextId,
+    );
+  }
+  await workspaceFixture(page, shellState, {
+    layout: {
+      records: {
+        garden: {
+          revision: "split-chat",
+          data: { version: 1, layout, pinnedViews: [] },
+        },
+      },
+    },
+    aiConversations: [
+      { id: "legacy", title: "Garden", draft: "Plan the garden" },
+      { id: "report", title: "Report", draft: "Review this report" },
+    ],
+    aiConnection: { provider: "custom", endpoint: "http://localhost:8888/v1" },
+    aiModel: "test-model",
+    aiFileSelection: {
+      attachments: [attachment],
+      references: [],
+      failed: false,
+    },
+  });
+  await page.goto("/");
+  const leftPane = page.locator(`[data-pane="${left}"]`);
+  const rightPane = page.locator(`[data-pane="${right}"]`);
+  const leftDraft = leftPane.getByRole("textbox", {
+    name: "Message",
+    exact: true,
+  });
+  const draft = rightPane.getByRole("textbox", {
+    name: "Message",
+    exact: true,
+  });
+  await leftDraft.click();
+  await expect(leftDraft).toBeFocused();
+  const tabs = page.getByRole("tablist");
+  for (const type of ["dragover", "drop"]) {
+    const cancelled = await tabs.evaluate((element, type) => {
+      const dataTransfer = new DataTransfer();
+      dataTransfer.items.add(
+        new File(["report"], "report.pdf", { type: "application/pdf" }),
+      );
+      return !element.dispatchEvent(
+        new DragEvent(type, { bubbles: true, cancelable: true, dataTransfer }),
+      );
+    }, type);
+    expect(cancelled).toBe(true);
+  }
+  const drop = async (locator: typeof draft, id: string) => {
+    const bounds = (await locator.boundingBox())!;
+    await page.evaluate(
+      (payload) => {
+        Reflect.get(window, "__dropFileAt")(payload);
+      },
+      { id, x: bounds.x + bounds.width / 2, y: bounds.y + bounds.height / 2 },
+    );
+  };
+  await drop(tabs, "outside-chat");
+  await expect(draft).toHaveValue("Review this report");
+  await expect(page.getByRole("list", { name: "Attachments" })).toHaveCount(0);
+  await drop(rightPane.locator(".chat-pane"), "inside-chat");
+  await expect(rightPane.getByRole("list", { name: "Attachments" })).toHaveText(
+    "report.pdf",
+  );
+  await expect(leftPane.getByRole("list", { name: "Attachments" })).toHaveCount(
+    0,
+  );
+  await expect(leftDraft).toHaveValue("Plan the garden");
+  await expect(leftDraft).toBeFocused();
+  await expect(draft).toHaveValue("Review this report");
+  expect(await nativeRequests(page)).toEqual([]);
+  const redemptions = await page.evaluate(() =>
+    (Reflect.get(window, "__ipcCalls") as { command: string; args: unknown }[])
+      .filter(({ command }) => command === "ai_attachment_drop")
+      .map(({ args }) => args),
+  );
+  expect(redemptions).toEqual([{ scope: "garden", dropId: "inside-chat" }]);
+
+  await rightPane
+    .getByRole("button", { name: "Send message", exact: true })
+    .click();
+  await expect
+    .poll(
+      async () =>
+        (await actions(page)).find(({ args }) => args.action.type === "submit")
+          ?.args,
+    )
+    .toMatchObject({
+      conversation: "report",
+      action: {
+        input: { text: "Review this report", attachments: [attachment] },
+      },
+    });
+});
+
 for (const target of [
   { kind: "conversation", conversationId: "deleted" },
   { kind: "view", viewId: "missing:board", contentId: "old-item" },
