@@ -38,12 +38,12 @@ watch(
 
 <template>
   <template v-if="text">
-    <button type="button" class="reference-open" @click="open = true">
+    <SituateButton variant="plain" class="reference-open" @click="open = true">
       <span class="draft-file">
         <SituateIcon name="notes" />
         <span data-localization-content="user">{{ attachment.name }}</span>
       </span>
-    </button>
+    </SituateButton>
     <SituateDialog
       :open="open"
       :aria-labelledby="titleId"
