@@ -414,6 +414,75 @@ function pane(props: Record<string, unknown> = {}, stubTranscript = true) {
   return wrapper;
 }
 
+test("an existing connection that is not selected leaves the conversation readable", async () => {
+  const chat = service();
+  const saved = chat.state.status!;
+  chat.state.status = {
+    config: null,
+    available: false,
+    reason: null,
+    selectedModel: null,
+    modelError: null,
+  };
+  mocks.chat.mockReturnValue(chat);
+  mocks.invoke.mockResolvedValueOnce([saved]);
+  const wrapper = pane();
+  await flushPromises();
+  expect(wrapper.get(".chat-access").text()).toContain("chat.selectConnection");
+  expect(wrapper.find(".chat-access h2").exists()).toBe(false);
+  expect(
+    wrapper.getComponent({ name: "ChatTranscript" }).props(),
+  ).toMatchObject({
+    messages: [expect.objectContaining({ content: "Earlier message" })],
+  });
+  expect(wrapper.get("textarea").element.value).toBe("Shared draft");
+  expect(wrapper.find(".model-picker").exists()).toBe(false);
+  expect(wrapper.find("dialog[open]").exists()).toBe(false);
+});
+
+test("a failed lookup does not claim there are no connections and the draft survives setup", async () => {
+  const chat = service();
+  const connected = chat.state.status;
+  chat.state.draftReferences = [live];
+  const disconnected = {
+    config: null,
+    available: false,
+    reason: null,
+    selectedModel: null,
+    modelError: null,
+  };
+  chat.state.status = disconnected;
+  mocks.chat.mockReturnValue(chat);
+  mocks.invoke
+    .mockRejectedValueOnce("native.ai.storage.failed")
+    .mockResolvedValueOnce([]);
+  const wrapper = pane();
+  expect(wrapper.find("textarea").exists()).toBe(false);
+  expect(wrapper.text()).not.toContain("Shared draft");
+  await flushPromises();
+  expect(wrapper.find(".chat-access").exists()).toBe(false);
+  expect(wrapper.get("dialog[open]").text()).toContain("chat.accessReadFailed");
+  chat.refresh.mockImplementationOnce(async () => {
+    chat.state.status = { ...disconnected };
+  });
+  await wrapper.get("dialog[open] .situate-button--primary").trigger("click");
+  await flushPromises();
+  expect(wrapper.find("dialog[open]").exists()).toBe(false);
+  expect(wrapper.get(".connection-welcome").text()).toContain(
+    "chat.noConnection",
+  );
+  expect(wrapper.text()).not.toContain("Shared draft");
+  expect(wrapper.text()).not.toContain(live.path);
+  expect(wrapper.find("textarea").exists()).toBe(false);
+  expect(chat.state.draft).toBe("Shared draft");
+  chat.state.status = connected;
+  await flushPromises();
+  expect(wrapper.find(".connection-welcome").exists()).toBe(false);
+  expect(wrapper.get("textarea").element.value).toBe("Shared draft");
+  expect(chat.state.draftReferences).toEqual([live]);
+  expect(chat.send).not.toHaveBeenCalled();
+});
+
 test("choosing an attachment returns focus to the draft without sending", async () => {
   const wrapper = pane();
   await flushPromises();

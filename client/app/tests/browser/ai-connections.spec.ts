@@ -1,16 +1,18 @@
 import { chooseSelect } from "./select";
 import { expect, test, type Page } from "./test";
 import { t } from "@situate/localization";
-import { shellState, workspaceFixture } from "./workspace-fixture";
+import {
+  nativeRequests,
+  shellState,
+  workspaceFixture,
+} from "./workspace-fixture";
 test.use({ localizationMode: "real" });
 async function settings(page: Page) {
   const navigation = page.getByRole("button", {
     name: t("navigation.openNavigation"),
     exact: true,
   });
-  await expect(
-    page.getByRole("textbox", { name: t("navigation.message"), exact: true }),
-  ).toBeVisible();
+  await expect(page.locator(".chat-pane")).toBeVisible();
   if (await navigation.isVisible()) await navigation.click();
   await page
     .getByRole("button", { name: t("navigation.settings"), exact: true })
@@ -357,7 +359,7 @@ test(
   { tag: "@visual-mobile" },
   async ({ page, visual }) => {
     await page.setViewportSize({ width: 375, height: 850 });
-    await workspaceFixture(page, shellState);
+    await workspaceFixture(page, shellState, { aiConnections: [] });
     await page.goto("/");
     await settings(page);
     await page
@@ -441,27 +443,131 @@ test("the native login fixture preserves the cancellation error and does not sav
   expect(results.after).toEqual(results.before);
 });
 
+async function addOpenAiConnection(page: Page) {
+  const connections = page.getByRole("region", {
+    name: "Connections",
+    exact: true,
+  });
+  await connections.getByRole("button", { name: "Add connection" }).click();
+  await page
+    .locator(".ai-provider-grid")
+    .getByRole("button", { name: "OpenAI", exact: true })
+    .click();
+  await page
+    .locator(".ai-choices button")
+    .filter({ has: page.getByText(t("ai.apiKeyMethod"), { exact: true }) })
+    .click();
+  await page.locator("input[id^=ai-key--]").fill("synthetic-test-key");
+  await page
+    .getByRole("button", { name: t("ai.saveAIAccess"), exact: true })
+    .click();
+  await expect(
+    connections.getByText("Selected for this workspace", { exact: true }),
+  ).toBeVisible();
+}
+
+test(
+  "a new chat with no access welcomes the user and opens AI settings directly",
+  { tag: "@visual-desktop" },
+  async ({ page, visual }) => {
+    await page.setViewportSize({ width: 1280, height: 850 });
+    await workspaceFixture(page, shellState, { aiConnections: [] });
+    await page.goto("/");
+    await page
+      .getByRole("navigation", { name: "Workspace navigation" })
+      .getByLabel("New chat", { exact: true })
+      .click();
+    const notice = page.getByRole("heading", {
+      name: "Bend is all ears.",
+      exact: true,
+    });
+    const openAiSettings = page.getByRole("button", {
+      name: "Open AI settings",
+    });
+    const draft = page.getByRole("textbox", { name: "Message", exact: true });
+    const send = page.getByRole("button", {
+      name: "Send message",
+      exact: true,
+    });
+    await expect(notice).toBeVisible();
+    await expect(openAiSettings).toBeFocused();
+    await expect(
+      page.getByText(
+        "To chat in this workspace, set up AI access on this device.",
+        { exact: true },
+      ),
+    ).toBeVisible();
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    await expect(draft).toHaveCount(0);
+    await expect(send).toHaveCount(0);
+    await expect(
+      page.getByRole("button", { name: /^(Model|Attach file|Chat actions)$/u }),
+    ).toHaveCount(0);
+    await visual.capture("ai.connections.chat-unconfigured");
+    expect(await nativeRequests(page)).toHaveLength(0);
+
+    await openAiSettings.press("Enter");
+    await expect(
+      page.getByRole("heading", { name: "AI & models" }),
+    ).toBeVisible();
+    await addOpenAiConnection(page);
+    await page
+      .getByRole("button", { name: "Back in this pane", exact: true })
+      .click();
+    await expect(draft).toBeEditable();
+    await expect(openAiSettings).toHaveCount(0);
+    await draft.fill("Plan the garden path.");
+    await expect(send).toBeEnabled();
+    expect(await nativeRequests(page)).toHaveLength(0);
+  },
+);
+
 test(
   "a new device offers ordinary local setup and retains the conversation draft",
   { tag: "@visual-mobile" },
   async ({ page, visual }) => {
     await page.setViewportSize({ width: 375, height: 850 });
     await workspaceFixture(page, shellState, {
-      aiConversationTitle: "Garden layout",
+      aiConnections: [],
+      aiConversations: [
+        {
+          id: "legacy",
+          title: "Garden layout",
+          draft: "Keep the garden path accessible.",
+          messages: [
+            {
+              role: "user",
+              content: "Where should the garden path go?",
+              timestamp: 1,
+            },
+          ],
+        },
+      ],
     });
     await page.goto("/");
     const draft = page.getByRole("textbox", {
       name: t("navigation.message"),
       exact: true,
     });
-    await draft.fill("Keep the garden path accessible.");
+    const draftText = "Keep the garden path accessible.";
+    const renderedDraft = page.getByText(draftText, { exact: true });
+    await expect(
+      page.getByText(t("chat.noConnection"), { exact: true }),
+    ).toBeVisible();
+    await expect(renderedDraft).toHaveCount(0);
+    await expect(draft).toHaveCount(0);
+    await expect(
+      page.getByText("Where should the garden path go?", { exact: true }),
+    ).toBeVisible();
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    await visual.capture("ai.connections.chat-history-unconfigured");
     await expect(
       page.getByRole("button", {
         name: t("navigation.sendMessage"),
         exact: true,
       }),
-    ).toBeDisabled();
-    await settings(page);
+    ).toHaveCount(0);
+    await page.getByRole("button", { name: t("chat.openAiSettings") }).click();
     await expect(
       page.getByText(t("ai.connections.empty"), { exact: true }),
     ).toBeVisible();
@@ -500,13 +606,21 @@ test(
     await page.keyboard.press("Escape");
     await expect(help).toBeHidden();
     await page
-      .getByRole("button", {
-        name: t("navigation.openNavigation"),
-        exact: true,
-      })
+      .getByRole("button", { name: "Back in this pane", exact: true })
       .click();
-    await page.locator(".conversation-destination").first().click();
-    await expect(draft).toHaveValue("Keep the garden path accessible.");
+    const openAiSettings = page.getByRole("button", {
+      name: t("chat.openAiSettings"),
+    });
+    await expect(openAiSettings).toBeVisible();
+    await expect(renderedDraft).toHaveCount(0);
+    await expect(draft).toHaveCount(0);
+    await openAiSettings.click();
+    await addOpenAiConnection(page);
+    await page
+      .getByRole("button", { name: "Back in this pane", exact: true })
+      .click();
+    await expect(draft).toHaveValue(draftText);
+    expect(await nativeRequests(page)).toEqual([]);
     expect(
       await page.evaluate(() =>
         Reflect.get(window, "__ipcCalls").filter((call: { command: string }) =>

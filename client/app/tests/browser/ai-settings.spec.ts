@@ -159,9 +159,11 @@ for (const width of [375, 1440]) {
     await expect(chatModel).toHaveAttribute("data-value", "");
     await expect(commentModel).toHaveAttribute("data-value", "");
     await openChat(page);
-    await expect(draft).toHaveValue("");
+    await expect(draft).toHaveCount(0);
+    await expect(
+      page.getByRole("button", { name: keyLabel("chat.openAiSettings") }),
+    ).toBeVisible();
     await expect(page.locator(".model-picker")).toHaveCount(0);
-    await draft.fill("Keep the reading draft");
     await switchWorkspace(page, "Garden notes");
     await openChat(page);
     await expect(draft).toHaveValue("Keep the garden draft");

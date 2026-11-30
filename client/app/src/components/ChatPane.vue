@@ -13,6 +13,7 @@ import {
   watch,
 } from "vue";
 import { workspaceChat } from "../ai/chat";
+import { listConnections } from "../ai/api";
 import { modelRequestError } from "../ai/request-errors";
 import { isRetiredSetupQuestion } from "../onboarding/questions";
 import {
@@ -32,6 +33,7 @@ import {
 } from "@situate/ui";
 import SituateErrorScreen from "./SituateErrorScreen.vue";
 import ChatGreeting from "./chat/ChatGreeting.vue";
+import ChatAccessWelcome from "./chat/ChatAccessWelcome.vue";
 import { chooseGreeting } from "./chat/greetings";
 import { useChatScroll } from "./chat/use-chat-scroll";
 import QuestionPrompt from "./chat/QuestionPrompt.vue";
@@ -270,14 +272,137 @@ watch(
   },
   { immediate: true },
 );
+const aiStatus = computed(() => chat.value?.state.status);
 const settings = computed(() =>
-  props.workspaceScope
+  props.workspaceScope && aiStatus.value?.config
     ? workspaceAiSettings(
         props.workspaceScope,
-        chat.value?.state.status?.config?.connectionId,
+        aiStatus.value.config.connectionId,
       )
     : undefined,
 );
+const connectionInventory = ref<"empty" | "present" | "unreadable">();
+const checkingConnections = ref(false);
+watch(
+  [() => props.workspaceScope, aiStatus, () => props.fixedChatMode],
+  async ([scope, status, fixed], [previousScope], onCleanup) => {
+    if (
+      !scope ||
+      fixed ||
+      !status ||
+      status.available ||
+      status.config ||
+      status.reason ||
+      status.modelInherited === false
+    ) {
+      connectionInventory.value = undefined;
+      checkingConnections.value = false;
+      return;
+    }
+    if (scope !== previousScope || connectionInventory.value !== "unreadable")
+      connectionInventory.value = undefined;
+    checkingConnections.value = true;
+    let current = true;
+    onCleanup(() => (current = false));
+    try {
+      const connections = await listConnections(scope);
+      if (current)
+        connectionInventory.value = connections.length ? "present" : "empty";
+    } catch {
+      if (current) connectionInventory.value = "unreadable";
+    } finally {
+      if (current) checkingConnections.value = false;
+    }
+  },
+  { immediate: true },
+);
+const accessNotice = computed(() => {
+  const status = aiStatus.value;
+  if (
+    props.fixedChatMode ||
+    loadError.value ||
+    activeQuestion.value ||
+    !status ||
+    status.available
+  )
+    return undefined;
+  if (
+    status.config ||
+    status.modelInherited === false ||
+    status.reason === "native.ai.storage.associationRequired"
+  )
+    return { text: t("chat.checkConnection") };
+  if (connectionInventory.value === "empty")
+    return { text: t("chat.noConnection"), unconfigured: true };
+  if (connectionInventory.value === "present")
+    return { text: t("chat.selectConnection") };
+  return undefined;
+});
+const canShowAccessWelcome = computed(() => {
+  const state = chat.value?.state;
+  return (
+    state &&
+    !props.fixedChatMode &&
+    !development.value &&
+    !loadError.value &&
+    !activeQuestion.value &&
+    !questionActionPending.value &&
+    !dictationPhase.value &&
+    !state.running &&
+    !state.selectionError &&
+    !state.selectionUncertain
+  );
+});
+const showAccessWelcome = computed(
+  () => canShowAccessWelcome.value && accessNotice.value?.unconfigured,
+);
+const waitingForAccess = computed(
+  () =>
+    canShowAccessWelcome.value &&
+    (checkingConnections.value ||
+      (!aiStatus.value && !chat.value?.state.error)),
+);
+const accessNoticeId = useId();
+const accessReadError = computed(() => {
+  const state = chat.value?.state;
+  const status = aiStatus.value;
+  if (
+    props.fixedChatMode ||
+    loadError.value ||
+    state?.selectionUncertain ||
+    accessNotice.value
+  )
+    return undefined;
+  if (state?.error === "ai.aiAccessOrConversationHistoryCouldNotBeRead")
+    return state.error;
+  if (connectionInventory.value === "unreadable")
+    return "chat.accessReadFailed";
+  if (
+    status &&
+    !status.config &&
+    status.modelInherited !== false &&
+    status.reason !== "native.ai.storage.associationRequired"
+  )
+    return status.reason ?? undefined;
+  return undefined;
+});
+const retryingAccess = ref(false);
+async function retryAccess() {
+  if (retryingAccess.value || checkingConnections.value) return;
+  retryingAccess.value = true;
+  try {
+    await chat.value?.refresh();
+  } finally {
+    retryingAccess.value = false;
+  }
+}
+function openAiSettings() {
+  emit(
+    "navigate",
+    { kind: "view", viewId: "settings" },
+    { page: "ai", detail: true },
+  );
+}
 const waiting = computed(
   () =>
     chat.value?.state.pending.filter(
@@ -319,25 +444,28 @@ const hasHistory = computed(
 );
 const showModel = computed(
   () =>
-    settings.value?.state.settings?.showInlineModel ||
-    settings.value?.state.error ||
-    chat.value?.state.status?.modelError ||
     chat.value?.state.selectionError ||
     chat.value?.state.selectionUncertain ||
-    (chat.value?.state.status?.modelInherited === false &&
-      !chat.value.state.status.available) ||
-    (chat.value?.state.status?.available &&
-      !chat.value.state.status.selectedModel),
+    (aiStatus.value?.modelInherited === false && !aiStatus.value.available) ||
+    (aiStatus.value?.available &&
+      (settings.value?.state.settings?.showInlineModel ||
+        settings.value?.state.error ||
+        aiStatus.value.modelError ||
+        !aiStatus.value.selectedModel)),
 );
 const root = useTemplateRef<HTMLElement>("root");
 const scroll = useTemplateRef<HTMLElement>("scroll");
 const transcriptContent = useTemplateRef<HTMLElement>("transcriptContent");
 const composer = useTemplateRef<InstanceType<typeof ChatComposer>>("composer");
+const accessWelcome =
+  useTemplateRef<InstanceType<typeof ChatAccessWelcome>>("accessWelcome");
 watch(
-  [composer, () => props.focusComposerOnOpen],
-  ([control, requested]) => {
-    if (!requested || !control) return;
-    control.focus();
+  [composer, accessWelcome, () => props.focusComposerOnOpen],
+  ([control, welcome, requested]) => {
+    if (control) restoreSelection();
+    const target = control ?? welcome;
+    if (!requested || !target) return;
+    target.focus();
     emit("composerFocused");
   },
   { flush: "post" },
@@ -365,6 +493,7 @@ const representedWorkError = computed(() => {
 });
 const presentedError = computed(() => {
   if (actionError.value) return actionError.value;
+  if (accessReadError.value) return accessReadError.value;
   const state = chat.value?.state;
   if (
     state?.selectionUncertain &&
@@ -505,9 +634,17 @@ watch(
   { flush: "post" },
 );
 watch(
-  () => settings.value?.state.settings?.chat?.model,
-  () => {
-    if (chat.value && !chat.value.state.running) void chat.value.refresh();
+  [settings, () => settings.value?.state.settings?.chat?.model],
+  ([service, model], [previousService, previousModel]) => {
+    if (
+      service &&
+      service === previousService &&
+      model !== previousModel &&
+      chat.value &&
+      !chat.value.state.running &&
+      !loadError.value
+    )
+      void chat.value.refresh();
   },
 );
 async function recall(): Promise<void> {
@@ -712,7 +849,14 @@ defineExpose({
         />
       </template>
       <ChatActions
-        v-if="!development && canSwitchMode && !awaitingHistory && !loadError"
+        v-if="
+          !development &&
+          canSwitchMode &&
+          !awaitingHistory &&
+          !loadError &&
+          !showAccessWelcome &&
+          !waitingForAccess
+        "
         ref="chatActions"
         class="regular-chat-actions"
         can-switch
@@ -766,7 +910,7 @@ defineExpose({
       >
         <div class="welcome">
           <ChatGreeting
-            v-if="!hasHistory"
+            v-if="!hasHistory && !accessNotice && !waitingForAccess"
             :text="development ? t('pluginDevelopment.welcome') : greetingText"
             :active="!greetingSeen"
             :covered="navigationOpen || (!!development && developmentCovered)"
@@ -875,7 +1019,13 @@ defineExpose({
             >
               <template #header>
                 <h2 :id="`${titleId}-error-title`">
-                  {{ t("chat.actionFailed") }}
+                  {{
+                    t(
+                      accessReadError && presentedError === accessReadError
+                        ? "chat.accessReadFailedTitle"
+                        : "chat.actionFailed",
+                    )
+                  }}
                 </h2>
               </template>
               <p :id="`${titleId}-error-description`" role="alert">
@@ -883,6 +1033,14 @@ defineExpose({
               </p>
               <template #actions>
                 <slot name="error-actions" />
+                <SituateButton
+                  v-if="accessReadError && presentedError === accessReadError"
+                  variant="primary"
+                  :disabled="retryingAccess || checkingConnections"
+                  @click="retryAccess"
+                >
+                  {{ t("localization.retry") }}
+                </SituateButton>
                 <SituateButton
                   variant="secondary"
                   autofocus
@@ -1020,8 +1178,48 @@ defineExpose({
                   @answer="answerQuestion"
                   @preview="questionPreview = $event"
                 />
+                <ChatAccessWelcome
+                  v-if="showAccessWelcome"
+                  ref="accessWelcome"
+                  :compact="hasHistory"
+                  :covered="navigationOpen || !!notice || !!confirmation"
+                  @settings="openAiSettings"
+                />
+                <SituateLoading
+                  v-else-if="waitingForAccess"
+                  placement="inline"
+                  pending
+                  :label="t('ai.readingAIAccess')"
+                />
+                <div v-else :class="{ 'chat-access': accessNotice }">
+                  <div role="status">
+                    <component
+                      v-if="accessNotice"
+                      :is="hasHistory ? 'p' : 'h2'"
+                      :id="accessNoticeId"
+                    >
+                      {{ accessNotice.text }}
+                    </component>
+                  </div>
+                  <SituateButton
+                    v-if="accessNotice"
+                    :variant="hasHistory ? 'secondary' : 'primary'"
+                    @click="openAiSettings"
+                  >
+                    {{ t("chat.openAiSettings") }}
+                  </SituateButton>
+                </div>
+                <SituateButton
+                  v-if="accessReadError && errorDismissed"
+                  class="retry-chat-access"
+                  variant="secondary"
+                  :disabled="retryingAccess || checkingConnections"
+                  @click="retryAccess"
+                >
+                  {{ t("chat.retryAccess") }}
+                </SituateButton>
                 <ChatComposer
-                  v-if="chat"
+                  v-if="chat && !showAccessWelcome && !waitingForAccess"
                   ref="composer"
                   v-model:draft="chat.state.draft"
                   :dictation-phase="dictationPhase"
@@ -1049,7 +1247,14 @@ defineExpose({
                   @attach="attach"
                   @remove-attachment="chat.removeAttachment"
                   :question="!!activeQuestion"
-                  :description="activeQuestion ? questionTextId : undefined"
+                  :description="
+                    activeQuestion
+                      ? questionTextId
+                      : accessNotice
+                        ? accessNoticeId
+                        : undefined
+                  "
+                  :send-unavailable-reason="accessNotice?.text"
                   :connected="chat.state.status?.available"
                   :model-selected="
                     !!chat.state.status?.selectedModel &&
@@ -1145,7 +1350,7 @@ defineExpose({
                       "
                   /></template>
                 </ChatComposer>
-                <ChatComposer v-else />
+                <ChatComposer v-else-if="!chat" />
               </div>
             </div>
           </div>
@@ -1582,6 +1787,30 @@ h1:focus:where(html:not([data-input-modality="pointer"]) *) {
 }
 .development-chat .chat-scroll-to-end {
   inset-inline-end: 28px;
+}
+.chat-access {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--situate-space-4);
+  margin-block-end: var(--situate-space-6);
+  text-align: center;
+}
+.chat-access :is(h2, p) {
+  margin: 0;
+}
+.chat-access h2 {
+  font-size: clamp(1.35rem, 4cqi, 1.85rem);
+}
+.has-history .chat-access {
+  flex-flow: row wrap;
+  justify-content: space-between;
+  gap: var(--situate-space-2) var(--situate-space-4);
+  margin-block-end: var(--situate-space-2);
+  text-align: start;
+}
+.retry-chat-access {
+  margin-block-end: var(--situate-space-2);
 }
 .has-history .chat-footer {
   flex: none;

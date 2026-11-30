@@ -241,10 +241,10 @@ window.runEditorSmoke = async (conversationTitle) => {
     throw new Error(description);
   };
   await invoke("smoke_progress", { stage: "editor-localization" });
-  const draft = document.querySelector(".chat-pane textarea");
-  const originalDraft = draft.value;
-  draft.value = "Keep this draft unchanged.";
-  draft.dispatchEvent(new Event("input", { bubbles: true }));
+  const setupButtonText = () =>
+    document
+      .querySelector(".chat-pane .connection-welcome button")
+      ?.textContent.trim();
   const localized = {
     language: "de",
     formats: { time: "24", date: "ymd", number: "dot-apostrophe" },
@@ -256,7 +256,7 @@ window.runEditorSmoke = async (conversationTitle) => {
   await waitFor(
     () =>
       document.documentElement.lang === "de" &&
-      draft.placeholder === "Nachricht…" &&
+      setupButtonText() === "KI-Einstellungen öffnen" &&
       [
         ...document.querySelectorAll(
           '.pane-title, [role="tab"], .mobile-tab-trigger',
@@ -267,10 +267,17 @@ window.runEditorSmoke = async (conversationTitle) => {
       ),
     "Changed workspace language was not received from storage",
   );
-  assert(
-    draft.isConnected && draft.value === "Keep this draft unchanged.",
-    "Receiving language settings reset the chat draft",
-  );
+  if (conversationTitle) {
+    const draft = await invoke("ai_conversation_read", {
+      scope: workspace.id,
+      conversation: "native-editor",
+    });
+    assert(
+      draft.draft === "Keep this draft unchanged." &&
+        !document.querySelector(".chat-pane").textContent.includes(draft.draft),
+      "Receiving language settings changed or displayed the hidden draft",
+    );
+  }
   const stored = await invoke("localization_snapshot", { scope: workspace.id });
   assert(
     stored.language === "de" &&
@@ -283,7 +290,7 @@ window.runEditorSmoke = async (conversationTitle) => {
   await waitFor(
     () =>
       document.documentElement.lang === "en" &&
-      draft.placeholder === "Message…" &&
+      setupButtonText() === "Open AI settings" &&
       [
         ...document.querySelectorAll(
           '.pane-title, [role="tab"], .mobile-tab-trigger',
@@ -294,8 +301,6 @@ window.runEditorSmoke = async (conversationTitle) => {
       ),
     "English labels were not restored",
   );
-  draft.value = originalDraft;
-  draft.dispatchEvent(new Event("input", { bubbles: true }));
   await invoke("smoke_progress", { stage: "editor-open-file" });
   const navigation = document.querySelector(
     'button[aria-label="Open navigation"]',

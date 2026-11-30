@@ -47,10 +47,10 @@ const props = withDefaults(
 );
 const emit = defineEmits<{ retry: []; "focus-draft": [] }>();
 const service = computed(() =>
-  props.workspaceScope
+  props.workspaceScope && props.status?.config
     ? workspaceAiSettings(
         props.workspaceScope,
-        props.status?.config?.connectionId,
+        props.status.config.connectionId,
       )
     : null,
 );

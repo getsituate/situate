@@ -68,66 +68,24 @@
         document.querySelector(".view-chooser .new-conversation"),
       );
       start.click();
-      await waitFor(() => document.querySelector(".chat-pane textarea"));
-      const input = document.querySelector(".chat-pane textarea");
+      const welcome = await waitFor(() =>
+        document.querySelector(".chat-pane .connection-welcome"),
+      );
       if (
-        input.readOnly ||
+        welcome.querySelector("h2")?.textContent.trim() !==
+          "Bend is all ears." ||
+        document.querySelector(".chat-pane .chat-composer") ||
         ![...document.querySelectorAll('.pane-title, [role="tab"]')].some(
           (title) => title.textContent.trim() === "New chat",
-        ) ||
-        document.querySelector(".chat-pane main, .chat-pane h1")
-      ) {
-        throw new Error("The empty chat did not render");
-      }
-      if (
-        document
-          .querySelector('button[aria-label="Send message"]')
-          ?.getAttribute("aria-disabled") !== "true"
-      ) {
-        throw new Error("Chat is not gated without workspace AI access");
-      }
-      const dictation = await invoke("dictation_snapshot");
-      const microphoneSelector = dictation.supported
-        ? 'button[aria-label="Dictation settings"]'
-        : 'button[aria-label="Dictate text"]';
-      await window.nativeSmokeWait.wait(
-        () =>
-          document.querySelector(microphoneSelector)?.disabled ===
-          !dictation.supported,
-        "Dictation control did not reflect native support",
-        { timeout: 10000 },
+        )
+      )
+        throw new Error("New chat did not welcome the user without AI access");
+      welcome.querySelector("button").click();
+      await waitFor(() => document.querySelector(".ai-settings .connections"));
+      document.querySelector('button[aria-label="Back in this pane"]').click();
+      await waitFor(() =>
+        document.querySelector(".chat-pane .connection-welcome"),
       );
-      if (dictation.supported) {
-        if (dictation.model !== "missing")
-          throw new Error(
-            "Unexpected provisioned speech model in the smoke fixture",
-          );
-        document.querySelector(microphoneSelector).click();
-        await window.nativeSmokeWait.wait(
-          () => document.querySelector(".chat-pane dialog[open]"),
-          "Dictation download notice did not open",
-          { timeout: 10000 },
-        );
-        if (
-          !document
-            .querySelector(".chat-pane dialog[open]")
-            ?.textContent.includes("Dictation needs a download")
-        ) {
-          throw new Error(
-            "Unprepared dictation does not explain its download requirement",
-          );
-        }
-        document
-          .querySelector(
-            '.chat-pane dialog[open] button[aria-label="Close dialog"]',
-          )
-          .click();
-        await window.nativeSmokeWait.wait(
-          () => !document.querySelector(".chat-pane dialog[open]"),
-          "Dictation download notice did not close",
-          { timeout: 10000 },
-        );
-      }
     }
     await waitFor(() =>
       Array.from(document.images).every(
@@ -465,7 +423,9 @@
       ),
     );
     conversation.click();
-    await waitFor(() => document.querySelector(".chat-pane textarea"));
+    await waitFor(() =>
+      document.querySelector(".chat-pane .connection-welcome"),
+    );
     await window.runEditorSmoke(conversationTitle);
     await invoke("smoke_progress", { stage: "editor-finished" });
     await invoke("smoke_shell_ready");
