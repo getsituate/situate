@@ -54,6 +54,7 @@ import { useThemeSelection } from "../settings/useThemeSelection";
 import { protectedThemeStyle } from "../settings/theme-context";
 import type { Workspace } from "../workspaces/api";
 import { workspaceUi } from "../layout/runtime";
+import { MAX_OPEN_TABS, MAX_PANES_PER_TAB } from "../layout/limits";
 import {
   selectedTab,
   tabHasActivity,
@@ -104,6 +105,19 @@ const emit = defineEmits<{
 const ui = computed(() =>
   props.currentWorkspaceId ? workspaceUi(props.currentWorkspaceId) : undefined,
 );
+const placementError = computed(() => {
+  switch (ui.value?.coordinator.placementError) {
+    case "tab_limit":
+      return t("layoutUi.tabLimit", { count: MAX_OPEN_TABS });
+    case "pane_limit":
+      return t("layoutUi.paneLimit", { count: MAX_PANES_PER_TAB });
+    case "target_unavailable":
+    case "unavailable":
+      return t("native.ai.chat.openFailed");
+    default:
+      return "";
+  }
+});
 const themeOptions = computed(() => ui.value?.themes ?? []);
 const themeAccent = computed(() => props.accent ?? "violet");
 const theme = useThemeSelection(
@@ -901,6 +915,11 @@ const sidebarActions = {
           </ViewHost>
         </template>
       </WorkspaceLayout>
+      <ErrorDialog
+        :open="!!placementError && !!document"
+        :message="placementError"
+        @dismiss="ui.coordinator.dismissPlacementError()"
+      />
       <ErrorDialog
         :open="!!themeError"
         :message="themeError ? localizeError(themeError) : ''"

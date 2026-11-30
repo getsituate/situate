@@ -19,6 +19,7 @@ describe("native presentation", () => {
     open: ReturnType<typeof vi.fn>;
     reveal: ReturnType<typeof vi.fn>;
     inspectLayout: ReturnType<typeof vi.fn>;
+    placeChat: ReturnType<typeof vi.fn>;
     changeLayout: ReturnType<typeof vi.fn>;
   };
   beforeEach(() => {
@@ -29,6 +30,7 @@ describe("native presentation", () => {
       open: vi.fn().mockResolvedValue(true),
       reveal: vi.fn().mockResolvedValue(true),
       inspectLayout: vi.fn(),
+      placeChat: vi.fn(),
       changeLayout: vi.fn().mockResolvedValue("applied"),
     };
     mocks.isTauri.mockReturnValue(true);
@@ -83,10 +85,14 @@ describe("native presentation", () => {
     const dispose = await startNativePresentation();
     mocks.invoke.mockResolvedValueOnce({
       type: "inspect_workspace_layout",
-      arguments: {},
+      arguments: { conversationId: "calling-chat" },
     });
     request();
     await flushPromises();
+    expect(coordinator.inspectLayout).toHaveBeenCalledExactlyOnceWith(
+      expect.any(Object),
+      "calling-chat",
+    );
     expect(mocks.invoke).toHaveBeenLastCalledWith("ai_presentation_ack", {
       scope: "workspace",
       id: "navigation",
@@ -110,6 +116,39 @@ describe("native presentation", () => {
     });
     dispose();
   });
+
+  it.each([
+    { status: "opened", destination: { tabId: "target", paneId: "new" } },
+    { status: "pane_limit" },
+  ])(
+    "acknowledges the exact result of a chat placement: $status",
+    async (result) => {
+      const placement = { kind: "new_pane", tabId: "target", edge: "right" };
+      mocks.invoke.mockResolvedValueOnce({
+        type: "place_chat",
+        arguments: { conversationId: "new-chat", placement },
+      });
+      coordinator.placeChat.mockResolvedValue(result);
+      const dispose = await startNativePresentation();
+      request();
+      await flushPromises();
+      expect(coordinator.placeChat).toHaveBeenCalledExactlyOnceWith(
+        "new-chat",
+        placement,
+        expect.objectContaining({ signal: expect.any(AbortSignal) }),
+      );
+      expect(mocks.invoke).toHaveBeenLastCalledWith("ai_presentation_ack", {
+        scope: "workspace",
+        id: "navigation",
+        result: {
+          ok: true,
+          changed: result.status === "opened",
+          placement: result,
+        },
+      });
+      dispose();
+    },
+  );
 
   it("never navigates when native admission rejects the request", async () => {
     mocks.invoke.mockRejectedValue(new Error("native.ai.turn.inactive"));

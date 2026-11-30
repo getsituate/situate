@@ -145,14 +145,25 @@ export function createLayoutSession(
     commitLayout(state.document, layout, intent, diagnostic);
     return true;
   }
-  async function runAction(
+  function runAction(
     action: LayoutAction,
+    control: string,
+    isCurrent?: () => boolean,
+  ): Promise<LayoutActionResult> {
+    const layout = state.document?.layout;
+    return runIntent(
+      layout && resolveLayoutAction(layout, action),
+      control,
+      isCurrent,
+    );
+  }
+  async function runIntent(
+    intent: LayoutIntent | undefined,
     control: string,
     isCurrent: () => boolean = () => true,
   ): Promise<LayoutActionResult> {
     const previous = state.document?.layout;
     if (disposed || !previous || !isCurrent()) return { status: "unavailable" };
-    const intent = resolveLayoutAction(previous, action);
     if (!intent) return { status: "unchanged" };
     const limit = layoutLimit(previous, intent);
     if (limit) return { status: "limit", limit };
@@ -453,6 +464,7 @@ export function createLayoutSession(
     load,
     dispatch,
     runAction,
+    runIntent,
     pin,
     flush,
     retry,

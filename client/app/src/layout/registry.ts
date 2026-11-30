@@ -1,4 +1,4 @@
-import { markRaw, shallowReactive, type Component } from "vue";
+import { markRaw, shallowReactive, shallowRef, type Component } from "vue";
 import type { IconName } from "@situate/ui";
 import { pluginMayExecute } from "../recovery";
 import {
@@ -11,8 +11,12 @@ import { decodeTarget } from "./storage";
 import type { LayoutIntent } from "./model";
 import {
   agentLayoutAction,
+  chatPlacementIntent,
   describeLayout,
   type AgentLayoutChange,
+  type ChatPlacement,
+  type ChatPlacementError,
+  type ChatPlacementResult,
 } from "./agent-layout";
 import { dictation, guardDictation } from "../dictation/runtime";
 
@@ -298,10 +302,54 @@ export function createUiCoordinator(
       );
     return session.dispatch(intent, diagnostic);
   }
-  function inspectLayout(guard?: NavigationGuard) {
+  const placementError = shallowRef<ChatPlacementError>();
+  function rejectPlacement(status: ChatPlacementError): ChatPlacementResult {
+    if (status !== "cancelled" && session.state.document)
+      placementError.value = status;
+    return { status };
+  }
+  async function placeChat(
+    conversationId: string,
+    placement: ChatPlacement,
+    guard: NavigationGuard,
+  ): Promise<ChatPlacementResult> {
+    checkGuard(guard);
+    const target = { kind: "conversation", conversationId } as const;
+    await session.load();
     checkGuard(guard);
     const layout = session.state.document?.layout;
-    return layout ? describeLayout(layout, titleFor) : undefined;
+    if (!layout || !registry.definitions.has(viewType(target)))
+      return rejectPlacement("unavailable");
+    const intent = chatPlacementIntent(layout, target, placement);
+    if (!intent) return rejectPlacement("target_unavailable");
+    const result = await session.runIntent(
+      intent,
+      "agent",
+      () => !guard.signal?.aborted && (guard.isCurrent?.() ?? true),
+    );
+    checkGuard(guard);
+    if (result.status === "applied" && result.destination.address)
+      return { status: "opened", destination: result.destination.address };
+    if (result.status === "limit")
+      return rejectPlacement(
+        result.limit === "tabs" ? "tab_limit" : "pane_limit",
+      );
+    if (
+      result.status === "unchanged" &&
+      intent.type === "open" &&
+      intent.destination
+    )
+      return { status: "opened", destination: intent.destination };
+    return rejectPlacement(
+      result.status === "cancelled" ? "cancelled" : "unavailable",
+    );
+  }
+  function inspectLayout(guard?: NavigationGuard, conversationId?: string) {
+    checkGuard(guard);
+    const layout = session.state.document?.layout;
+    return layout
+      ? describeLayout(layout, titleFor, conversationId)
+      : undefined;
   }
   async function changeLayout(
     change: AgentLayoutChange,
@@ -324,6 +372,13 @@ export function createUiCoordinator(
     reveal,
     dispatch,
     inspectLayout,
+    placeChat,
+    get placementError() {
+      return placementError.value;
+    },
+    dismissPlacementError: () => {
+      placementError.value = undefined;
+    },
     changeLayout,
   };
 }

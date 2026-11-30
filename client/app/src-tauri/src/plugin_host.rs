@@ -737,7 +737,7 @@ async fn execute_ai(
     active(&host, &token)?;
     match request {
         AiRequest::StartChat { prompt } => {
-            let result = crate::ai_conversations::start_chat(&context, prompt, token).await?;
+            let result = crate::ai_conversations::start_chat(&context, prompt, None, token).await?;
             serde_json::to_value(result).map_err(|_| ERROR.into())
         }
         AiRequest::Prompt { prompt, options } => {

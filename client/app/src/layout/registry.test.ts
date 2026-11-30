@@ -21,6 +21,8 @@ import {
 } from "./registry";
 import { emptyLayout, selectedTab } from "./model";
 import { currentEntry } from "./navigation";
+import { MAX_OPEN_TABS, MAX_PANES_PER_TAB } from "./limits";
+import { confirmation, dictation } from "../dictation/runtime";
 import ViewHost from "./ViewHost.vue";
 
 beforeAll(initializeRecovery);
@@ -87,6 +89,142 @@ function entry(ui: Awaited<ReturnType<typeof setup>>) {
     tab.panes.find((pane) => pane.id === tab.activePaneId)!.navigation,
   );
 }
+
+describe("agent chat placement", () => {
+  it("opens beside the specified pane of an inactive tab and reports the geometry and calling chat locations", async () => {
+    const { coordinator, session } = await setup();
+    const { tabId, paneId } = session.capture().address!;
+    const origin = { kind: "conversation", conversationId: "origin" } as const;
+    await coordinator.open(origin);
+    session.dispatch({ type: "new-tab", target: origin });
+    const second = session.capture().address!;
+    await coordinator.open({ kind: "view", viewId: "files" });
+
+    const opened = await coordinator.placeChat(
+      "new-chat",
+      { kind: "new_pane", tabId, anchorPaneId: paneId, edge: "left" },
+      {},
+    );
+    const newPane = session.capture().address!;
+    expect(newPane.tabId).toBe(tabId);
+    expect(newPane.paneId).not.toBe(paneId);
+    expect(opened).toEqual({ status: "opened", destination: newPane });
+    const layout = coordinator.inspectLayout({}, "origin")!;
+    expect(layout.activeTabId).toBe(tabId);
+    expect(layout.conversationPanes).toEqual([{ tabId, paneId }]);
+    expect(layout.tabs[0]!.panes).toMatchObject([
+      {
+        id: newPane.paneId,
+        kind: "conversation",
+        bounds: { left: 0, top: 0, right: 0.5, bottom: 1 },
+        canGoBack: false,
+      },
+      {
+        id: paneId,
+        kind: "conversation",
+        bounds: { left: 0.5, top: 0, right: 1, bottom: 1 },
+      },
+    ]);
+    expect(layout.tabs[1]!.panes).toMatchObject([
+      { id: second.paneId, kind: "view", canGoBack: true },
+    ]);
+    expect(
+      coordinator.inspectLayout({}, "new-chat")?.conversationPanes,
+    ).toEqual([newPane]);
+  });
+
+  it("honors the explicit pane even if the same chat is visible elsewhere, with Back restoring the old view", async () => {
+    const ui = await setup();
+    const { coordinator, session } = ui;
+    const original = session.capture().address!;
+    const target = { kind: "view", viewId: "files" } as const;
+    await coordinator.open(target);
+    const result = await coordinator.placeChat(
+      "new-chat",
+      { kind: "new_tab" },
+      {},
+    );
+    const newTab = session.capture().address!;
+    expect(newTab.tabId).not.toBe(original.tabId);
+    expect(result).toEqual({ status: "opened", destination: newTab });
+    await expect(
+      coordinator.placeChat(
+        "new-chat",
+        { kind: "existing_pane", ...original },
+        {},
+      ),
+    ).resolves.toEqual({ status: "opened", destination: original });
+    expect(
+      coordinator.inspectLayout({}, "new-chat")?.conversationPanes,
+    ).toEqual([original, newTab]);
+    session.dispatch({ type: "history", ...original, delta: -1 });
+    expect(entry(ui).target).toEqual(target);
+    await expect(
+      coordinator.placeChat("replacement", { kind: "current_pane" }, {}),
+    ).resolves.toEqual({ status: "opened", destination: original });
+    expect(
+      coordinator.inspectLayout({}, "new-chat")?.conversationPanes,
+    ).toEqual([newTab]);
+  });
+
+  it.each(["pane_limit", "tab_limit", "target_unavailable"] as const)(
+    "leaves the layout untouched on %s",
+    async (status) => {
+      const { coordinator, session } = await setup();
+      const address = session.capture().address!;
+      if (status === "pane_limit") {
+        for (let i = 1; i < MAX_PANES_PER_TAB; i++)
+          session.dispatch({ type: "split", ...address, edge: "right" });
+      } else if (status === "tab_limit") {
+        for (let i = 1; i < MAX_OPEN_TABS; i++)
+          session.dispatch({ type: "new-tab" });
+      }
+      const before = session.state.document!.layout;
+      await expect(
+        coordinator.placeChat(
+          "retained-chat",
+          status === "tab_limit"
+            ? { kind: "new_tab" }
+            : {
+                kind: "new_pane",
+                edge: "right",
+                ...(status === "target_unavailable"
+                  ? { tabId: "closed-tab" }
+                  : {}),
+              },
+          {},
+        ),
+      ).resolves.toEqual({ status });
+      expect(session.state.document!.layout).toBe(before);
+      expect(coordinator.placementError).toBe(status);
+    },
+  );
+
+  it("does not leave an empty split if the user keeps their current dictation", async () => {
+    const { coordinator, session } = await setup();
+    await coordinator.open({ kind: "conversation", conversationId: "origin" });
+    dictation.owner = {
+      id: "recording",
+      scope: session.workspaceId,
+      conversation: "origin",
+      phase: "permission",
+    };
+    cleanup.push(() => {
+      dictation.owner = null;
+    });
+    const before = session.state.document!.layout;
+    const pending = coordinator.placeChat(
+      "new-chat",
+      { kind: "new_pane", edge: "right" },
+      {},
+    );
+    await flushPromises();
+    confirmation.value!.decide(false);
+    await expect(pending).resolves.toEqual({ status: "cancelled" });
+    expect(session.state.document!.layout).toBe(before);
+    expect(coordinator.placementError).toBeUndefined();
+  });
+});
 
 describe("agent layout actions", () => {
   it("describes the open layout and closes an explicit tab without guessing or falling back to the active tab", async () => {

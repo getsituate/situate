@@ -203,7 +203,11 @@ pub fn instructions(development: &Development) -> String {
     )
 }
 
-pub fn definitions(development: Option<&Development>, conversation: &str) -> Vec<Value> {
+pub fn definitions(
+    development: Option<&Development>,
+    conversation: &str,
+    layout_available: bool,
+) -> Vec<Value> {
     let mut tools = vec![
         definition(
             "inspect_plugin",
@@ -235,7 +239,17 @@ pub fn definitions(development: Option<&Development>, conversation: &str) -> Vec
                 object(json!({}), &[]),
             ));
         }
-        tools.push(definition("start_plugin_development", "Start a plugin assignment in a separate retained conversation when the user wants separate work, the setup workflow requires it, or this chat cannot enter development. If enter_plugin_development is offered, prefer it for a development request in the current chat. A failed handoff retains the new chat; never retry creation to resume it.", object(json!({"pluginId":text(64),"assignment":text(16384),"context":{"type":"string","maxLength":65536}}), &["assignment"])));
+        let mut properties = json!({"pluginId":text(64),"assignment":text(16384),"context":{"type":"string","maxLength":65536}});
+        let mut description = "Start a plugin assignment in a separate retained conversation when the user wants separate work, the setup workflow requires it, or this chat cannot enter development. If enter_plugin_development is offered, prefer it for a development request in the current chat. A failed handoff retains the new chat; use conversation.id to find it, and do not create it again.".to_owned();
+        if layout_available {
+            properties["placement"] = crate::ai_chat_placement::schema();
+            description.push_str(" Use placement to open the new chat, or omit it to keep the current view. With placement, opened and started are reported separately; a placementError does not undo submission.");
+        }
+        tools.push(definition(
+            "start_plugin_development",
+            &description,
+            object(properties, &["assignment"]),
+        ));
     } else {
         let inspect = &mut tools[0];
         inspect["description"] = json!(
@@ -397,7 +411,7 @@ pub async fn tool(
     if cancel.is_cancelled() {
         return ToolOutcome::Failed("native.ai.response.stopped".into());
     }
-    if !definitions(context.development.as_ref(), &context.conversation)
+    if !definitions(context.development.as_ref(), &context.conversation, true)
         .iter()
         .any(|definition| definition["name"].as_str() == Some(request.definition.name.as_str()))
     {
@@ -421,64 +435,144 @@ pub async fn tool(
         "check_plugin_changes" | "activate_plugin_changes" | "inspect_plugin_changes" => {
             crate::plugin_checks::execute_tool(context, request, progress, cancel).await
         }
-        _ => {
-            let request_name = request.definition.name.clone();
-            let handoff_cancel = cancel.clone();
-            let handoff = context.clone();
+        "start_plugin_development" => {
+            match start_development_chat(context, request.arguments, cancel).await {
+                Ok(result) => ToolOutcome::Completed(ToolResult::json(result)),
+                Err(error) => ToolOutcome::Failed(error),
+            }
+        }
+        "inspect_plugin" => {
             let context = context.clone();
             match tauri::async_runtime::spawn_blocking(move || {
-                crate::workspaces::with_retained_session(&context.app, &context.window, &context.authorization, |location| {
-                    if cancel.is_cancelled() { return Err("native.ai.response.stopped".into()); }
-                    let root = crate::files::local_root(&context.app, location)?.ok_or("native.plugins.unavailable")?;
-                    match request.definition.name.as_str() {
-                        "inspect_plugin" => {
-                            if is_source_operation(&request.arguments) {
-                                if context.development.is_none() { return Err("native.plugins.developmentToolDenied".into()); }
-                                crate::plugin_sources::dispatch(&root, decode(request.arguments)?)
-                            } else {
-                                encode(crate::plugins::inspect_cancellable(&root, decode(request.arguments)?, &cancel)?)
-                            }
-                        },
-                        "start_plugin_development" => {
-                            #[derive(serde::Deserialize)]
-                            #[serde(rename_all="camelCase", deny_unknown_fields)]
-                            struct Start { plugin_id: Option<String>, assignment:String, #[serde(default)] context:String }
-                            let args: Start = decode(request.arguments)?;
-                            let start = decode(json!({"developmentId":uuid::Uuid::new_v4().to_string(),"pluginId":args.plugin_id,"assignment":args.assignment,"context":args.context}))?;
-                            let status = crate::plugin_development::start(&root, &context.scope, &context.conversation, start, &cancel)?;
-                            let mut value = encode(status)?;
-                            value["started"] = json!(false);
-                            Ok(value)
+                crate::workspaces::with_retained_session(
+                    &context.app,
+                    &context.window,
+                    &context.authorization,
+                    |location| {
+                        if cancel.is_cancelled() {
+                            return Err("native.ai.response.stopped".into());
                         }
-                        _ => Err("native.ai.tool.unavailable".into()),
-                    }
-                })
-            }).await {
-                Ok(Ok(mut value)) => {
-                    if request_name == "start_plugin_development" {
-                        let context = crate::ai_conversations::Context::new(
-                            handoff.app, handoff.window, handoff.scope, handoff.authorization,
-                        );
-                        if value["ready"] == true {
-                            let started = match value["conversation"]["id"].as_str() {
-                                Some(id) => crate::ai_conversations::start_prepared(&context, id, &handoff_cancel).await,
-                                None => Err("native.ai.conversation.versionInvalid".into()),
-                            };
-                            match started {
-                                Ok(()) => value["started"] = json!(true),
-                                Err(error) => {value["ready"] = json!(false); value["started"] = json!(false); value["error"] = json!(error); value["isError"] = json!(true);}
+                        let root = crate::files::local_root(&context.app, location)?
+                            .ok_or("native.plugins.unavailable")?;
+                        if is_source_operation(&request.arguments) {
+                            if context.development.is_none() {
+                                return Err("native.plugins.developmentToolDenied".into());
                             }
+                            crate::plugin_sources::dispatch(&root, decode(request.arguments)?)
                         } else {
-                            context.conversations_changed();
+                            encode(crate::plugins::inspect_cancellable(
+                                &root,
+                                decode(request.arguments)?,
+                                &cancel,
+                            )?)
                         }
-                    }
-                    ToolOutcome::Completed(ToolResult::json(value))
-                },
+                    },
+                )
+            })
+            .await
+            {
+                Ok(Ok(value)) => ToolOutcome::Completed(ToolResult::json(value)),
                 Ok(Err(error)) => ToolOutcome::Failed(error),
                 Err(_) => ToolOutcome::Failed("native.plugins.developmentOutcomeUnknown".into()),
             }
         }
+        _ => ToolOutcome::Failed("native.ai.tool.unavailable".into()),
     }
+}
+
+async fn start_development_chat(
+    context: &Context,
+    arguments: Value,
+    cancel: CancellationToken,
+) -> Result<Value, String> {
+    use crate::ai_chat_placement::{self, ChatPlacement, ChatPresentation};
+    use crate::ai_conversations;
+
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    struct Start {
+        plugin_id: Option<String>,
+        assignment: String,
+        #[serde(default)]
+        context: String,
+        placement: Option<ChatPlacement>,
+    }
+    #[derive(serde::Serialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Handoff {
+        #[serde(flatten)]
+        status: crate::plugin_development::Status,
+        started: bool,
+        #[serde(flatten, skip_serializing_if = "Option::is_none")]
+        presentation: Option<ChatPresentation>,
+        is_error: bool,
+    }
+    let args: Start = decode(arguments)?;
+    ai_chat_placement::validate(args.placement.as_ref())?;
+    let start = decode(json!({
+        "developmentId":uuid::Uuid::new_v4().to_string(), "pluginId":args.plugin_id,
+        "assignment":args.assignment, "context":args.context
+    }))?;
+    let source = context.clone();
+    let token = cancel.clone();
+    let mut status = tauri::async_runtime::spawn_blocking(move || {
+        crate::workspaces::with_retained_session(
+            &source.app,
+            &source.window,
+            &source.authorization,
+            |location| {
+                if token.is_cancelled() {
+                    return Err("native.ai.response.stopped".into());
+                }
+                let root = crate::files::local_root(&source.app, location)?
+                    .ok_or("native.plugins.unavailable")?;
+                crate::plugin_development::start(
+                    &root,
+                    &source.scope,
+                    &source.conversation,
+                    start,
+                    &token,
+                )
+            },
+        )
+    })
+    .await
+    .map_err(|_| "native.plugins.developmentOutcomeUnknown")??;
+    let context = ai_conversations::Context::new(
+        context.app.clone(),
+        context.window.clone(),
+        context.scope.clone(),
+        context.authorization.clone(),
+    );
+    let mut started = false;
+    if status.ready {
+        match ai_conversations::start_prepared(&context, &status.conversation.id, &cancel).await {
+            Ok(()) => started = true,
+            Err(error) => {
+                status.ready = false;
+                status.error = Some(error);
+            }
+        }
+    } else {
+        context.conversations_changed();
+    }
+    let presentation = if let Some(placement) = args.placement {
+        let result =
+            ai_conversations::place_chat(&context, &status.conversation.id, placement, cancel)
+                .await;
+        if !result.opened && status.error.is_none() {
+            status.error = Some("native.ai.chat.openFailed".into());
+        }
+        Some(result)
+    } else {
+        None
+    };
+    encode(Handoff {
+        is_error: status.error.is_some(),
+        status,
+        started,
+        presentation,
+    })
 }
 
 #[cfg(test)]
