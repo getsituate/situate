@@ -19,9 +19,11 @@ async function journey({
   handoff = "create",
 } = {}) {
   let focused = false;
-  let fullscreen = false;
-  let screen = "entry";
-  let current = initialCurrent ? { id: "unexpected" } : null;
+  const reopened = handoff === "reopen" && initialCurrent;
+  let fullscreen = reopened;
+  let screen = reopened ? "providers" : "entry";
+  let current = initialCurrent ? { id: "created" } : null;
+  let providerSelections = 0;
   let waitingForChild = false;
   let childSteps = 0;
   let childReady = false;
@@ -44,6 +46,7 @@ async function journey({
   const button = (text, click) => ({
     disabled: false,
     click,
+    closest: () => null,
     cloneNode: () => ({
       querySelectorAll: () => [],
       querySelector: () => null,
@@ -56,6 +59,12 @@ async function journey({
   const confirm = button("Create workspace", () => {
     current = { id: "created" };
     screen = "access";
+  });
+  const provider = button("OpenAI-compatible server", () => {
+    assert.equal(focused, true);
+    providerSelections++;
+    screen = "access";
+    focused = false;
   });
   const state = () => ({
     label,
@@ -83,6 +92,7 @@ async function journey({
         };
       case "smoke_window_state":
         if (args?.focus) {
+          if (reopened && providerSelections) return state();
           assert.ok(
             handoff !== "reopen" || current,
             "reopened entry stole workspace foreground",
@@ -134,11 +144,14 @@ async function journey({
         childClosed = true;
         return;
       case "verify_smoke_registry":
-        assert.deepEqual(Array.from(args.known), ["created", "second"]);
+        assert.deepEqual(
+          Array.from(args.known),
+          reopened ? ["created"] : ["created", "second"],
+        );
         assert.deepEqual(Array.from(args.restore), ["created"]);
         return;
       case "smoke_checkpoint":
-        assert.equal(args.restart, true);
+        assert.equal(args.restart, !reopened);
         return;
       case "finish_smoke_test":
         report = args.error;
@@ -179,19 +192,24 @@ async function journey({
         },
       },
       querySelectorAll: () =>
-        screen === "entry" ? [create] : screen === "create" ? [confirm] : [],
+        ({ entry: [create], create: [confirm], providers: [provider] })[
+          screen
+        ] ?? [],
       querySelector: (selector) => {
         if (selector === "#workspace-name")
           return screen === "create" ? name : null;
         if (selector === "#workspace-parent") return { value: "/synthetic" };
         if (selector.startsWith('input[type="radio"]')) return { click() {} };
         if (
+          ["access", "providers"].includes(screen) &&
+          [".setup-access-panel", ".setup-steps .active .badge-fill"].includes(
+            selector,
+          )
+        )
+          return element;
+        if (
           screen === "access" &&
-          [
-            ".setup-access-panel",
-            ".setup-steps .active .badge-fill",
-            ".setup-frame .situate-button--normal",
-          ].includes(selector)
+          selector === '.setup-access-panel button[type="submit"][form]'
         )
           return element;
         return null;
@@ -203,7 +221,7 @@ async function journey({
       color: foreground,
     }),
   });
-  return { report, ready, activations, childReady };
+  return { report, ready, activations, childReady, providerSelections };
 }
 
 test("primary creation activates its entry but yields foreground until the second window is ready", async () => {
@@ -225,6 +243,12 @@ test("the reopened entry waits for registry readiness without taking workspace f
   assert.equal(result.report, undefined);
   assert.equal(result.ready, 0);
   assert.deepEqual(result.activations, []);
+});
+
+test("the reopened workspace observes the form even if focus is lost after choosing a provider", async () => {
+  const result = await journey({ handoff: "reopen", initialCurrent: true });
+  assert.equal(result.providerSelections, 1);
+  assert.equal(result.report, null);
 });
 
 test("the secondary drives its own creation and reports readiness", async () => {

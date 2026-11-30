@@ -55,21 +55,25 @@
         "var(--situate-" + companion + ")",
       "Workspace companion accent differs from the creation choice",
     );
-    if (!document.querySelector(".setup-frame .situate-button--normal")) {
-      const provider = await wait(
-        () => button("OpenAI-compatible server"),
-        "Provider selection did not render",
-      );
-      provider.click();
-      await wait(
-        () => document.querySelector(".setup-frame .situate-button--normal"),
-        "AI connection form did not render",
-      );
+    const saveButton = () =>
+      document.querySelector('.setup-access-panel button[type="submit"][form]');
+    if (!saveButton()) {
+      await wait(() => {
+        const provider = button("OpenAI-compatible server");
+        if (!provider || provider.disabled || provider.closest("[inert]"))
+          return false;
+        provider.click();
+        return true;
+      }, "Provider selection did not become interactive");
     }
-    const fill = document.querySelector(".setup-steps .active .badge-fill");
-    const primary = document.querySelector(
-      ".setup-frame .situate-button--normal",
+    const primary = await wait(
+      saveButton,
+      "AI connection form did not render",
+      {
+        foreground: false,
+      },
     );
+    const fill = document.querySelector(".setup-steps .active .badge-fill");
     assert(
       getComputedStyle(fill).backgroundColor === background,
       "Progress accent differs from the workspace",

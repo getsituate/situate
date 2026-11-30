@@ -92,12 +92,15 @@ export function createQualificationProcess({
     const code = category(command, args);
     const phase = getPhase();
     const started = performance.now();
-    const timeout = deadline(qualificationCommandTimeouts[code]);
+    const confirm = code === "launch" && options.confirmFirstLaunch === true;
+    // First launch must also fit the baseline and delayed confirmation queries.
+    const timeout = deadline(
+      confirm ? 12_000 : qualificationCommandTimeouts[code],
+    );
     const signal = options.signal
       ? AbortSignal.any([options.signal, timeout])
       : timeout;
     reporter.emit(phase, "started", code, 0);
-    const confirm = code === "launch" && options.confirmFirstLaunch === true;
     let stopObservation, cancelUnstarted, confirmation;
     let launchInvoked = false;
     const reportLaunch = (status) =>
