@@ -1,4 +1,4 @@
-import { t, type MessageKey } from "@situate/localization";
+import { t } from "@situate/localization";
 import type { ShortcutHint } from "@situate/ui";
 import defaults from "../../../contracts/keyboard-shortcuts.json";
 import type { LayoutAction } from "./actions";
@@ -26,11 +26,15 @@ export type ShortcutLookup = (id: BuiltinActionId) => ShortcutHint | undefined;
 
 function shortcutGroup(
   group: BuiltinShortcut["group"],
-  entries: readonly (readonly [BuiltinActionId, MessageKey, ShortcutAction])[],
+  entries: readonly (readonly [
+    BuiltinActionId,
+    BuiltinShortcut["title"],
+    ShortcutAction,
+  ])[],
 ): BuiltinShortcut[] {
   return entries.map(([id, title, action]) => ({
     id,
-    title: () => t(title),
+    title,
     group,
     action,
     defaults: defaults[id],
@@ -39,122 +43,142 @@ function shortcutGroup(
 
 export const builtinShortcuts: readonly BuiltinShortcut[] = [
   ...shortcutGroup("tabs", [
-    ["layout.new-tab", "shortcuts.actions.newTab", { type: "create-tab" }],
-    ["layout.close-tab", "layoutUi.closeTab", { type: "close-tab" }],
-    ["layout.rename-tab", "layoutUi.rename", { type: "prompt-tab-name" }],
+    [
+      "layout.new-tab",
+      () => t("shortcuts.actions.newTab"),
+      { type: "create-tab" },
+    ],
+    ["layout.close-tab", () => t("layoutUi.closeTab"), { type: "close-tab" }],
+    [
+      "layout.rename-tab",
+      () => t("layoutUi.rename"),
+      { type: "prompt-tab-name" },
+    ],
     [
       "layout.close-other-tabs",
-      "layoutUi.closeOtherTabs",
+      () => t("layoutUi.closeOtherTabs"),
       { type: "close-other-tabs" },
     ],
     [
       "layout.close-all-tabs",
-      "layoutUi.closeAllTabs",
+      () => t("layoutUi.closeAllTabs"),
       { type: "close-all-tabs" },
     ],
-    ["layout.reopen-tab", "layoutUi.reopenTab", { type: "reopen-tab" }],
+    [
+      "layout.reopen-tab",
+      () => t("layoutUi.reopenTab"),
+      { type: "reopen-tab" },
+    ],
     [
       "layout.next-tab",
-      "shortcuts.actions.nextTab",
+      () => t("shortcuts.actions.nextTab"),
       { type: "cycle-tab", delta: 1 },
     ],
     [
       "layout.previous-tab",
-      "shortcuts.actions.previousTab",
+      () => t("shortcuts.actions.previousTab"),
       { type: "cycle-tab", delta: -1 },
     ],
     [
       "layout.move-tab-left",
-      "shortcuts.actions.moveTabLeft",
+      () => t("shortcuts.actions.moveTabLeft"),
       { type: "move-active-tab", delta: -1 },
     ],
     [
       "layout.move-tab-right",
-      "shortcuts.actions.moveTabRight",
+      () => t("shortcuts.actions.moveTabRight"),
       { type: "move-active-tab", delta: 1 },
     ],
   ]),
   ...shortcutGroup("panes", [
     [
       "layout.split-left",
-      "shortcuts.actions.splitLeft",
+      () => t("shortcuts.actions.splitLeft"),
       { type: "split-pane", edge: "left" },
     ],
     [
       "layout.split-right",
-      "shortcuts.actions.splitRight",
+      () => t("shortcuts.actions.splitRight"),
       { type: "split-pane", edge: "right" },
     ],
     [
       "layout.split-up",
-      "shortcuts.actions.splitUp",
+      () => t("shortcuts.actions.splitUp"),
       { type: "split-pane", edge: "top" },
     ],
     [
       "layout.split-down",
-      "shortcuts.actions.splitDown",
+      () => t("shortcuts.actions.splitDown"),
       { type: "split-pane", edge: "bottom" },
     ],
     [
       "layout.close-pane",
-      "shortcuts.actions.closeActiveView",
+      () => t("shortcuts.actions.closeActiveView"),
       { type: "close-active-view" },
     ],
-    ["layout.close-only-pane", "layoutUi.closePane", { type: "close-pane" }],
-    ["layout.history-back", "layoutUi.back", { type: "history", delta: -1 }],
+    [
+      "layout.close-only-pane",
+      () => t("layoutUi.closePane"),
+      { type: "close-pane" },
+    ],
+    [
+      "layout.history-back",
+      () => t("layoutUi.back"),
+      { type: "history", delta: -1 },
+    ],
     [
       "layout.history-forward",
-      "layoutUi.forward",
+      () => t("layoutUi.forward"),
       { type: "history", delta: 1 },
     ],
     [
       "layout.maximize-pane",
-      "shortcuts.actions.toggleMaximizePane",
+      () => t("shortcuts.actions.toggleMaximizePane"),
       { type: "maximize" },
     ],
     [
       "layout.focus-left",
-      "shortcuts.actions.focusLeft",
+      () => t("shortcuts.actions.focusLeft"),
       { type: "focus-pane", direction: "left" },
     ],
     [
       "layout.focus-right",
-      "shortcuts.actions.focusRight",
+      () => t("shortcuts.actions.focusRight"),
       { type: "focus-pane", direction: "right" },
     ],
     [
       "layout.focus-up",
-      "shortcuts.actions.focusUp",
+      () => t("shortcuts.actions.focusUp"),
       { type: "focus-pane", direction: "top" },
     ],
     [
       "layout.focus-down",
-      "shortcuts.actions.focusDown",
+      () => t("shortcuts.actions.focusDown"),
       { type: "focus-pane", direction: "bottom" },
     ],
   ]),
   ...shortcutGroup("chat", [
-    ["chat.new", "navigation.newChat", { type: "new-chat" }],
+    ["chat.new", () => t("navigation.newChat"), { type: "new-chat" }],
   ]),
   ...shortcutGroup("navigation", [
     [
       "navigation.files",
-      "navigation.files",
+      () => t("navigation.files"),
       { type: "open-view", viewId: "files" },
     ],
     [
       "navigation.documents",
-      "documents.title",
+      () => t("documents.title"),
       { type: "open-view", viewId: "documents" },
     ],
     [
       "navigation.settings",
-      "navigation.settings",
+      () => t("navigation.settings"),
       { type: "open-view", viewId: "settings" },
     ],
     [
       "navigation.plugins",
-      "navigation.plugins",
+      () => t("navigation.plugins"),
       { type: "open-view", viewId: "plugins" },
     ],
   ]),
