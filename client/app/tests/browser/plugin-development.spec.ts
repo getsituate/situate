@@ -1,4 +1,5 @@
 import { readFile } from "node:fs/promises";
+import { initialFormats } from "@situate/localization";
 import { expect, test, type Page } from "./test";
 import { shellState, workspaceFixture } from "./workspace-fixture";
 import { expectDialogText, expectDialogTypography } from "./dialog-typography";
@@ -319,6 +320,57 @@ for (const width of [1440, 1000, 700]) {
     },
   );
 }
+for (const [language, labels] of [
+  [
+    "en",
+    [
+      "Chat actions",
+      "Switch to plugin development",
+      "Switch to chat",
+      "Show changes",
+    ],
+  ],
+  [
+    "de",
+    [
+      "Chat-Aktionen",
+      "Zur Plugin-Entwicklung wechseln",
+      "Zum Chat wechseln",
+      "Änderungen anzeigen",
+    ],
+  ],
+] as const) {
+  test(`chat actions are translated before first opening plugin development (${language})`, async ({
+    page,
+  }) => {
+    const [actions, toDevelopment, toChat, showChanges] = labels;
+    await workspaceFixture(page, shellState, {
+      localization: {
+        language,
+        formats: initialFormats(language),
+        writable: true,
+      },
+      aiConversations: [
+        { id: developmentId, title: "Reading notes", draft: assignment },
+      ],
+    });
+    await page.goto("/");
+    await selectConversation(page, "Reading notes");
+    const trigger = page.locator(
+      '.regular-chat-actions button[aria-haspopup="menu"]',
+    );
+    await trigger.click();
+    const menu = page.getByRole("menu");
+    await expect(menu.getByRole("menuitem")).toHaveText([toDevelopment]);
+    await expect(trigger).toHaveAccessibleName(actions);
+    await menu
+      .getByRole("menuitem", { name: toDevelopment, exact: true })
+      .click();
+    await page.getByRole("button", { name: actions, exact: true }).click();
+    await expect(menu.getByRole("menuitem")).toHaveText([toChat, showChanges]);
+  });
+}
+
 test("the chat menu switches modes without submitting or losing the draft and changes", async ({
   page,
 }) => {

@@ -1,4 +1,11 @@
 {
+  "pluginDevelopment.chatActions": "Chat actions",
+  "pluginDevelopment.switchToChat": "Switch to chat",
+  "pluginDevelopment.switchToDevelopment": "Switch to plugin development",
+  "pluginDevelopment.showChanges": "Show changes",
+  "pluginDevelopment.hideChanges": "Hide changes",
+  "pluginDevelopment.modeBusy": "Wait for the current work to finish or stop it before switching modes.",
+  "pluginDevelopment.modeUnavailable": "The conversation mode can't be changed right now.",
   "chat.archiveConversation": "Archive conversation",
   "chat.archiveConversationNamed": "Archive {title}",
   "chat.restoreConversation": "Restore conversation",
