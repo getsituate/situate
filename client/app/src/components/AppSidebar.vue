@@ -622,7 +622,7 @@ const views = computed<{ label: string; icon: IconName }[]>(() => [
   min-width: 0;
   padding: max(24px, env(safe-area-inset-top, 0px)) 12px
     max(12px, var(--app-safe-area-bottom, env(safe-area-inset-bottom, 0px)));
-  background: var(--app-themed-paper, var(--app-navigation-surface));
+  background: var(--app-sidebar-surface, var(--app-navigation-surface));
 }
 .sidebar-brand {
   display: flex;

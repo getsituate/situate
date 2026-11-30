@@ -2,6 +2,7 @@ import type { LayoutDocument } from "../../src/layout/storage";
 import { test, expect, type Page } from "./test";
 import type { PluginSource } from "../../src/plugins/types";
 import type { ThemeDefinition } from "../../src/settings/theme-tokens";
+import { filesFixture } from "./files-fixture";
 import {
   workspaceFixture,
   shellState,
@@ -130,14 +131,11 @@ test("all six accents have readable controls and leave the wordmark unchanged", 
   await expect(page.getByRole("button", { name: /^Save/ })).toHaveCount(0);
 });
 
-async function themeFixture(
-  page: Page,
+function themePlugin(
   title: string,
   variables: Record<string, string>,
   metadata: Pick<ThemeDefinition, "preview" | "brandAssets"> = {},
-  options: Parameters<typeof workspaceFixture>[2] = {},
 ) {
-  await page.setViewportSize({ width: 1440, height: 900 });
   const source: PluginSource = {
     manifest: {
       schemaVersion: 3,
@@ -152,8 +150,7 @@ async function themeFixture(
     skills: [],
     modules: {},
   };
-  await workspaceFixture(page, shellState, {
-    ...options,
+  return {
     installedPlugins: [
       {
         id: "aurora",
@@ -164,10 +161,76 @@ async function themeFixture(
       },
     ],
     pluginSources: { aurora: source },
+  };
+}
+
+async function themeFixture(
+  page: Page,
+  title: string,
+  variables: Record<string, string>,
+  metadata: Pick<ThemeDefinition, "preview" | "brandAssets"> = {},
+  options: Parameters<typeof workspaceFixture>[2] = {},
+) {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await workspaceFixture(page, shellState, {
+    ...options,
+    ...themePlugin(title, variables, metadata),
   });
   await page.goto("/");
   await openAppearance(page);
 }
+
+test("a plugin theme can set a separate navigation background", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await filesFixture(page, {
+    workspace: themePlugin("Blue navigation", {
+      "--situate-paper": "#f7e6d5",
+      "--situate-surface": "#f6fbf6",
+      "--situate-navigation-surface": "#e2ebfa",
+    }),
+  });
+  await page.goto("/");
+  await openAppearance(page);
+  const theme = page.getByRole("radio", { name: /Blue navigation.*Theme Lab/ });
+  await theme.click();
+  await expect(theme).toBeChecked();
+  const navigation = "rgb(226, 235, 250)";
+  const sidebar = page.locator(".desktop-sidebar .app-sidebar");
+  await expect(sidebar).toHaveCSS("background-color", navigation);
+  await sidebar.getByRole("button", { name: "Files", exact: true }).click();
+  const tree = page.locator(".file-browser");
+  await expect(tree).toBeVisible();
+  await expect(tree).toHaveCSS("background-color", navigation);
+  await expect(page.locator(".files-pane")).toHaveCSS(
+    "background-color",
+    "rgb(246, 251, 246)",
+  );
+  await tree.getByRole("button", { name: "Notes", exact: true }).click();
+  await tree.getByRole("button", { name: "Garden.md", exact: true }).click();
+  await page.getByRole("button", { name: "File actions", exact: true }).click();
+  await page
+    .getByRole("menuitem", { name: "Version history", exact: true })
+    .click();
+  const history = page.locator(".version-panel");
+  await expect(history).toBeVisible();
+  await expect(history).toHaveCSS("background-color", navigation);
+
+  await page.setViewportSize({ width: 520, height: 850 });
+  await expect(sidebar).not.toBeVisible();
+  await expect(history).toBeVisible();
+  await expect(history).toHaveCSS("background-color", navigation);
+  await page
+    .getByRole("button", { name: "Open navigation", exact: true })
+    .click();
+  const drawer = page.getByRole("dialog", {
+    name: "Workspace navigation",
+    exact: true,
+  });
+  await expect(drawer).toBeVisible();
+  await expect(drawer).toHaveCSS("background-color", navigation);
+});
 
 test("applies a low-contrast plugin theme and keeps the built-in theme choice usable", async ({
   page,

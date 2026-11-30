@@ -55,7 +55,7 @@ beforeEach(async () => {
   mocks.invoke.mockResolvedValue(undefined);
   mocks.link.mockReturnValue({ url: "blob:ui", dispose: mocks.dispose });
   mocks.imported.mockResolvedValue({
-    default: async () => ({
+    default: vi.fn(async () => ({
       views: [
         {
           id: "example:main",
@@ -77,7 +77,7 @@ beforeEach(async () => {
           },
         },
       ],
-    }),
+    })),
   });
   startCheckRenderer(mocks.invoke);
 });
@@ -91,10 +91,17 @@ afterEach(async () => {
 });
 
 it("imports only the captured UI graph and acknowledges mounted interactions", async () => {
+  const { default: createUi } = await mocks.imported();
   expect(
     await send("previewOpen", { source, viewId: "example:main" }),
   ).toMatchObject({ ...identity, value: true });
   expect(mocks.link).toHaveBeenCalledWith(source, "ui");
+  expect(createUi).toHaveBeenCalledWith(
+    expect.objectContaining({
+      themeApi: 1,
+      themeVariables: expect.arrayContaining(["--situate-navigation-surface"]),
+    }),
+  );
   expect(await send("previewStep", { action: "read" })).toMatchObject({
     value: "Go",
   });

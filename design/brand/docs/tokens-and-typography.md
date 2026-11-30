@@ -45,7 +45,7 @@ Bend's lavender body is **not** the violet UI token. Its front `#a77bff`, depth 
 
 **Use `surface` for most of the app.** Start with it for the window background, chat, documents, editors, settings, tab bars, and neutral toolbars. Use it for website navigation and reading areas too. Leave the background on `surface` unless another role calls for a tint.
 
-- **Navigation tint:** When a sidebar, file tree, or list of workspaces needs separation from the main content, mix 45% `paper` with 55% `surface` in sRGB. Use the same tint in adjacent navigation columns. This is a derived app color, not a brand token or a public theme variable.
+- **Navigation tint:** When a sidebar, file tree, or list of workspaces needs separation from the main content, mix 45% `paper` with 55% `surface` in sRGB. Use the same tint in adjacent navigation columns. The mix is an app default, not a brand token. [Workspace themes](../../../client/app/src/ai/plugin-design/themes.md) can supply their own navigation background.
 - **Paper:** Use `paper` for a bounded area that benefits from a warmer ground, such as a document preview, a code block, or a distinct website section. Keep it off the default window and page background.
 
 Keep lilac and stronger colors in panels and illustration stages. A screen does not need to use all three light grounds.

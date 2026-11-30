@@ -11,7 +11,7 @@
           "platforms": ["macos"],
           "title": "Lighter workspace backgrounds",
           "paragraphs": [
-            "Built-in themes now use a lighter window background and a subtle tint to set the sidebar and file tree apart from your content."
+            "Built-in themes now use a lighter window background and a subtle tint to set the sidebar and file tree apart from your content. Plugin themes can set the navigation background independently."
           ]
         }
       ]
@@ -25,7 +25,7 @@
           "platforms": ["macos"],
           "title": "Hellere Arbeitsbereiche",
           "paragraphs": [
-            "Die mitgelieferten Themes verwenden jetzt einen helleren Fensterhintergrund. Seitenleiste und Dateibaum heben sich durch eine dezente Tönung vom Inhalt ab."
+            "Die mitgelieferten Themes verwenden jetzt einen helleren Fensterhintergrund. Seitenleiste und Dateibaum heben sich durch eine dezente Tönung vom Inhalt ab. Plugin-Themes können die Navigationsfläche separat einfärben."
           ]
         }
       ]

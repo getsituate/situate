@@ -1006,7 +1006,7 @@ textarea::placeholder {
     flex: 1;
     width: 100%;
     border: 0;
-    background: var(--situate-surface);
+    background: var(--situate-navigation-surface, var(--situate-surface));
   }
   .markdown {
     padding: var(--situate-space-6) var(--situate-space-6) 40px;

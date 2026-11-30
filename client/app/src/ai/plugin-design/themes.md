@@ -16,6 +16,9 @@ export default function createUi(host) {
         },
         variables: {
           "--situate-paper": "#edf4ff",
+          ...(host.themeVariables?.includes("--situate-navigation-surface")
+            ? { "--situate-navigation-surface": "#e2ebfa" }
+            : {}),
           "--situate-text-body": "18px",
           "--situate-space-3": "14px",
         },
@@ -31,6 +34,10 @@ For a theme with a dark sidebar and chat background, set `brandAssets: "on-dark"
 
 `preview` is optional and only affects the card in the theme chooser. Set `color` to a CSS color for the swatch and selection outline. Set `icon` to a shared icon name such as `folder`, or supply `{ path }` with SVG path data drawn in a 24 × 24 view box. Situate draws the path as an outline in the swatch color. Supply path data, not SVG markup or a URL. Without a preview, Situate uses a plug icon and derives the swatch color from the theme.
 
-Use the names returned by the `themes` resource, with its prefix. Each override is a nonempty CSS value string. The catalog shows examples; use any CSS value that fits the property where the variable is used. Situate does not restrict value formats or ranges or block a theme based on contrast. Brand defaults are listed where fixed; the remaining color values depend on the selected built-in theme. Omitted variables keep their built-in values. Check text, links and keyboard focus against any surfaces you change. Themes apply to workspace views, including Settings and Plugins. The recovery interface and error dialogs retain their built-in appearance.
+Use the names returned by the `themes` resource, with its prefix. Each override is a nonempty CSS value string. The catalog shows examples; use any CSS value that fits the property where the variable is used. Situate does not restrict value formats or ranges or block a theme based on contrast. Brand defaults are listed where fixed; the remaining color values depend on the selected built-in theme. Omitted variables use their defaults. Check text, links and keyboard focus against any surfaces you change. Themes apply to workspace views, including Settings and Plugins. The recovery interface and error dialogs retain their built-in appearance.
+
+Set `--situate-navigation-surface` to give the workspace sidebar, navigation drawer, file tree, and file version history a background independent of `paper` and `surface`. The workspace chooser is outside the active theme. If the variable is omitted, the sidebar and drawer use `paper`, the file tree and side-by-side history use a mix of `paper` and `surface`, and full-width history uses `surface`.
+
+`host.themeVariables` lists the full variable names accepted by the current host. Check that it includes `--situate-navigation-surface` before declaring the override. Older hosts may support `themeApi: 1` without this list; omit the override on those hosts because they reject unknown variable names.
 
 Use synthetic data for plugin checks. A plugin view preview does not select a workspace theme. After checked activation, tell the user the theme's title and where to select it.
