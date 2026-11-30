@@ -564,6 +564,47 @@ test("starting dictation never opens permission guidance", async () => {
   ).toBe("recording");
 });
 
+test("only plain Enter stops the chat's recording without submitting the draft", async () => {
+  const wrapper = pane();
+  dictation.owner = {
+    id: "recording",
+    scope: "one",
+    conversation: "topic",
+    phase: "recording",
+  };
+  await flushPromises();
+  const field = wrapper.get("textarea").element;
+  const pressEnter = (options: KeyboardEventInit = {}) =>
+    field.dispatchEvent(
+      new KeyboardEvent("keydown", {
+        key: "Enter",
+        bubbles: true,
+        cancelable: true,
+        ...options,
+      }),
+    );
+  for (const options of [
+    { isComposing: true },
+    { shiftKey: true },
+    { altKey: true },
+    { ctrlKey: true },
+    { metaKey: true },
+    { repeat: true },
+  ])
+    pressEnter(options);
+  expect(mocks.invoke).not.toHaveBeenCalledWith(
+    "dictation_control",
+    expect.anything(),
+  );
+  expect(pressEnter()).toBe(false);
+  expect(mocks.invoke).toHaveBeenCalledWith("dictation_control", {
+    action: "stop",
+    id: "recording",
+  });
+  expect(services.get("one:topic")!.send).not.toHaveBeenCalled();
+  expect(field.value).toBe("Shared draft");
+});
+
 test("dismissing a save failure retains the response and draft until explicit recovery succeeds", async () => {
   const wrapper = pane();
   await flushPromises();

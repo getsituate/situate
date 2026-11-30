@@ -106,7 +106,7 @@ function keydown(event: KeyboardEvent): void {
     emit("recall");
   } else if (event.key === "Enter" && !event.shiftKey) {
     event.preventDefault();
-    submit(event.altKey ? "followUp" : "steering");
+    if (!event.repeat) submit(event.altKey ? "followUp" : "steering");
   }
 }
 </script>
@@ -256,6 +256,9 @@ function keydown(event: KeyboardEvent): void {
                 : t('navigation.sendMessage')
           "
           variant="primary"
+          :shortcut="
+            dictationPhase === 'recording' ? dictationShortcut : undefined
+          "
           :disabled="primaryDisabled"
           :aria-disabled="primaryDisabled"
           :unavailable-reason="
