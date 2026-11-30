@@ -105,7 +105,10 @@ onBeforeUnmount(() => {
 <template>
   <div
     class="app-shell"
-    :class="{ 'sidebar-collapsed': collapsed, 'has-footer': $slots.footer || syncStatus }"
+    :class="{
+      'sidebar-collapsed': collapsed,
+      'has-footer': $slots.footer || syncStatus || $slots['sync-actions'],
+    }"
   >
     <aside v-if="!collapsed" class="desktop-sidebar">
       <AppSidebar
@@ -148,10 +151,15 @@ onBeforeUnmount(() => {
         @open-navigation="openNavigation"
       />
     </slot>
-    <div v-if="$slots.footer || syncStatus" class="shell-footer">
+    <div v-if="$slots.footer || syncStatus || $slots['sync-actions']" class="shell-footer">
       <slot name="footer" />
-      <footer v-if="syncStatus" class="workspace-sync-status">
+      <footer
+        v-if="syncStatus || $slots['sync-actions']"
+        class="workspace-sync-status"
+      >
+        <slot name="sync-actions" />
         <SituateButton
+          v-if="syncStatus"
           variant="ghost"
           size="small"
           :aria-label="syncStatus"
@@ -224,7 +232,10 @@ onBeforeUnmount(() => {
 .workspace-sync-status {
   grid-column: 1 / -1;
   display: flex;
+  flex-wrap: wrap;
+  align-items: center;
   justify-content: end;
+  gap: var(--situate-space-2);
   border-block-start: 1px solid var(--situate-line);
   padding-inline: var(--situate-space-3);
 }

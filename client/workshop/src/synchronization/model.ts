@@ -3,7 +3,8 @@ import type { Workspace } from "../workspaces/api";
 export const personalAccount = "private@example.com";
 export const workAccount = "work@example.com";
 export const emailCode = "123456";
-export const pairingCode = "846 291";
+const firstPairingCode = 846291;
+const requestingDevice = "Studio laptop";
 export const exampleFolder = "/Example/Workspaces";
 
 export const synchronizationScenarios = [
@@ -43,6 +44,7 @@ export type SyncStep =
   | "location"
   | "reconnect-copy"
   | "downloading"
+  | "download-paused"
   | "recovery-options"
   | "restart-confirm"
   | "restart-key"
@@ -56,6 +58,24 @@ type Confirmation =
   | { kind: "stop" | "delete-copy" | "sign-out" | "delete-account" }
   | { kind: "revoke"; device: string };
 
+export type SyncProblem =
+  | "approval-declined"
+  | "approval-expired"
+  | "codes-differ"
+  | "download-interrupted"
+  | "folder-exists";
+
+export type PairingRequest = {
+  id: number;
+  workspace: string;
+  requester: string;
+  approver: string;
+  code: string;
+  approvalCode: string;
+  status:
+    "pending" | "approved" | "declined" | "expired" | "mismatch" | "cancelled";
+};
+
 export type SyncPage = {
   mode: SyncMode;
   workspaceId: string | null;
@@ -66,6 +86,8 @@ export type SyncPage = {
   email: string | null;
   confirmation: Confirmation | null;
   approvalDevice: boolean;
+  pairing: PairingRequest | null;
+  problem: SyncProblem | null;
   location: string | null;
   deleteVerified: boolean;
 };
@@ -73,6 +95,7 @@ export type SyncPage = {
 export type SyncRemote = {
   id: string;
   sourceId: string;
+  localCopyIds?: string[];
   name: string;
   account: string;
   devices: string[];
@@ -87,6 +110,7 @@ export type SyncStore = {
   statuses: Record<string, SyncStatus>;
   resolutions: Record<string, "local" | "remote">;
   nextKey: number;
+  nextPairing: number;
 };
 
 export function createSyncStore(scenario: string): SyncStore {
@@ -144,7 +168,20 @@ export function createSyncStore(scenario: string): SyncStore {
       : {},
     resolutions: {},
     nextKey: 10,
+    nextPairing: 1,
   };
+}
+
+export function matchesLocalCopy(remote: SyncRemote, id: string | null) {
+  return (
+    id === remote.id ||
+    id === remote.sourceId ||
+    (id !== null && remote.localCopyIds?.includes(id) === true)
+  );
+}
+
+export function canDownloadSeparateCopy(store: SyncStore, remote: SyncRemote) {
+  return !Object.values(store.links).includes(remote.id);
 }
 
 export function linkedRemote(store: SyncStore, id: string | undefined) {
@@ -190,6 +227,8 @@ export function openSyncPage(
     email: null,
     confirmation: null,
     approvalDevice: false,
+    pairing: null,
+    problem: null,
     location: null,
     deleteVerified: false,
   };
@@ -226,14 +265,26 @@ export type SyncAction =
       type:
         | "pair"
         | "pair-side"
-        | "approve"
-        | "reject"
+        | "cancel-pair"
+        | "dismiss-problem"
         | "use-key"
         | "recovery-options";
     }
+  | {
+      type: "approve" | "reject" | "expire-pair" | "change-approval-code";
+      requestId: number;
+    }
   | { type: "verify-key"; key: string }
   | { type: "download"; folder: string }
-  | { type: "finish-download" | "open-local-copy" | "download-first" }
+  | {
+      type:
+        | "finish-download"
+        | "interrupt-download"
+        | "resume-download"
+        | "open-local-copy"
+        | "download-separate-copy"
+        | "download-first";
+    }
   | { type: "confirm"; confirmation: Confirmation }
   | {
       type:
@@ -249,6 +300,9 @@ function overview(page: SyncPage) {
   page.email = null;
   page.confirmation = null;
   page.approvalDevice = false;
+  page.pairing = null;
+  page.problem = null;
+  page.location = null;
   page.remoteId = null;
   page.deleteVerified = false;
   if (page.mode === "settings") page.account = null;
@@ -275,9 +329,20 @@ export function applySyncAction(
     else page.step = page.mode === "settings" ? "account" : "overview";
   }
   function unlock() {
-    page.approvalDevice = false;
     page.step =
       page.mode === "settings" || local ? "reconnect-copy" : "location";
+  }
+  const pairing = page.pairing;
+  const isPending = pairing?.status === "pending" && page.step === "pair";
+  function finishPairing(
+    status: PairingRequest["status"],
+    problem: SyncProblem | null = null,
+  ) {
+    if (!pairing) return;
+    pairing.status = status;
+    page.problem = problem;
+    if (status === "approved") unlock();
+    else page.step = "next";
   }
   function link(item: Workspace, remoteId: string, status: SyncStatus) {
     store.links[item.id] = remoteId;
@@ -369,14 +434,18 @@ export function applySyncAction(
       if (
         page.mode === "settings" &&
         (page.intent !== "reconnect" ||
-          (local?.id !== item.sourceId && local?.id !== item.id))
+          !matchesLocalCopy(item, local?.id ?? null))
       )
         break;
       if (page.mode !== "settings")
         page.workspaceId =
-          known.find(({ id }) => id === item.id || id === item.sourceId)?.id ??
+          known.find(({ id }) => store.links[id] === item.id)?.id ??
+          known.find(({ id }) => matchesLocalCopy(item, id))?.id ??
           null;
       page.remoteId = action.id;
+      page.pairing = null;
+      page.problem = null;
+      page.location = null;
       page.step = "next";
       break;
     }
@@ -384,47 +453,125 @@ export function applySyncAction(
       if (page.mode === "settings" && page.account)
         page.step = page.intent === "reconnect" ? "match-copy" : "next";
       break;
-    case "pair":
-      if (!selected?.devices.length) break;
+    case "pair": {
+      if (page.step !== "next" || !selected?.devices.length) break;
+      const id = store.nextPairing++;
+      const digits = String((firstPairingCode + id - 1) % 1000000).padStart(
+        6,
+        "0",
+      );
+      const code = `${digits.slice(0, 3)} ${digits.slice(3)}`;
+      page.pairing = {
+        id,
+        workspace: selected.name,
+        approver: selected.devices[0]!,
+        requester: requestingDevice,
+        code,
+        approvalCode: code,
+        status: "pending",
+      };
+      page.problem = null;
       page.step = "pair";
       page.approvalDevice = false;
       break;
+    }
     case "pair-side":
-      if (page.step === "pair") page.approvalDevice = !page.approvalDevice;
+      if (isPending || page.approvalDevice)
+        page.approvalDevice = !page.approvalDevice;
+      break;
+    case "change-approval-code":
+      if (isPending && pairing?.id === action.requestId)
+        pairing.approvalCode =
+          pairing.approvalCode === pairing.code
+            ? `${pairing.code.slice(0, -1)}${(Number(pairing.code.slice(-1)) + 1) % 10}`
+            : pairing.code;
       break;
     case "approve":
-      if (page.step === "pair" && page.approvalDevice && selected) unlock();
-      break;
     case "reject":
-      if (page.step === "pair" && page.approvalDevice) {
-        page.step = "next";
-        page.approvalDevice = false;
-      }
+      if (
+        !isPending ||
+        pairing?.id !== action.requestId ||
+        !page.approvalDevice ||
+        !selected
+      )
+        break;
+      if (pairing.code !== pairing.approvalCode)
+        finishPairing("mismatch", "codes-differ");
+      else if (action.type === "approve") finishPairing("approved");
+      else finishPairing("declined", "approval-declined");
+      break;
+    case "expire-pair":
+      if (isPending && pairing?.id === action.requestId)
+        finishPairing("expired", "approval-expired");
+      break;
+    case "cancel-pair":
+      if (isPending && !page.approvalDevice) finishPairing("cancelled");
+      break;
+    case "dismiss-problem":
+      page.problem = null;
       break;
     case "use-key":
+      if (isPending && !page.approvalDevice) finishPairing("cancelled");
       page.step = "use-key";
       break;
     case "verify-key":
-      if (selected && action.key.trim() === recoveryKey(selected.key)) unlock();
+      if (
+        page.step === "use-key" &&
+        selected &&
+        action.key.trim() === recoveryKey(selected.key)
+      )
+        unlock();
       break;
     case "download-first":
       if (page.mode === "manage" && selected && !local) page.mode = "bring";
       break;
-    case "download":
+    case "download-separate-copy":
       if (
+        page.mode === "bring" &&
+        page.step === "reconnect-copy" &&
+        local &&
+        selected &&
+        canDownloadSeparateCopy(store, selected)
+      )
+        page.step = "location";
+      break;
+    case "download": {
+      if (
+        page.mode !== "bring" ||
         !selected ||
-        local ||
+        !canDownloadSeparateCopy(store, selected) ||
         page.step !== "location" ||
         !action.folder.trim()
       )
         break;
-      page.location = `${action.folder.trim().replace(/\/+$/, "")}/${selected.name}`;
+      const location = `${action.folder.trim().replace(/\/+$/, "")}/${selected.name}`;
+      if (known.some((workspace) => workspace.display === location)) {
+        page.problem = "folder-exists";
+        break;
+      }
+      page.location = location;
       page.step = "downloading";
+      break;
+    }
+    case "interrupt-download":
+      if (page.step === "downloading") {
+        page.step = "download-paused";
+        page.problem = "download-interrupted";
+      }
+      break;
+    case "resume-download":
+      if (page.step === "download-paused" && !page.problem && page.location)
+        page.step = "downloading";
       break;
     case "finish-download": {
       if (!selected || page.step !== "downloading" || !page.location) break;
+      let id = selected.id;
+      for (let copy = 2; known.some((item) => item.id === id); copy++)
+        id = `${selected.id}-copy-${copy}`;
+      if (id !== selected.id && !selected.localCopyIds?.includes(id))
+        (selected.localCopyIds ??= []).push(id);
       const downloaded = {
-        id: selected.id,
+        id,
         name: selected.name,
         display: page.location,
       };
@@ -438,7 +585,7 @@ export function applySyncAction(
         !local ||
         !selected ||
         page.step !== "reconnect-copy" ||
-        (local.id !== selected.sourceId && local.id !== selected.id)
+        !matchesLocalCopy(selected, local.id)
       )
         break;
       if (!selected.devices.includes("This device"))
@@ -595,8 +742,15 @@ export function applySyncAction(
           page.step = "account-settings";
           break;
         case "pair":
-        case "use-key":
+          finishPairing("cancelled");
+          page.approvalDevice = false;
+          break;
         case "location":
+          page.step = local ? "reconnect-copy" : "next";
+          page.approvalDevice = false;
+          break;
+        case "use-key":
+        case "download-paused":
         case "reconnect-copy":
         case "recovery-options":
           page.step = "next";

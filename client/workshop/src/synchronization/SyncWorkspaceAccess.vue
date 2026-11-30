@@ -1,12 +1,21 @@
 <script setup lang="ts">
-import { ref, useId } from "vue";
-import { SituateButton, SituateInput } from "../ui";
+import { computed, nextTick, ref, useId } from "vue";
+import {
+  SituateButton,
+  SituateDialog,
+  SituateInput,
+  SituateProgress,
+} from "../ui";
 import type { Workspace } from "../workspaces/api";
+import { useWorkspaceFormServices } from "../workspaces/form-services";
+import WorkspaceFolderField from "../workspaces/WorkspaceFolderField.vue";
+import WorkspacePathPreview from "../workspaces/WorkspacePathPreview.vue";
+import folderCopy from "../localization/en.workspace-folders.json";
+import SyncPairingCode from "./SyncPairingCode.vue";
 import SyncRecoveryKey from "./SyncRecoveryKey.vue";
 import copy from "../localization/en.synchronization.json";
 import {
   exampleFolder,
-  pairingCode,
   recoveryKey,
   type SyncAction,
   type SyncPage,
@@ -17,13 +26,75 @@ const props = defineProps<{
   page: SyncPage;
   remote: SyncRemote;
   local?: Workspace;
+  allowSeparateCopy?: boolean;
   nextKey: number;
 }>();
 const emit = defineEmits<{ action: [action: SyncAction] }>();
 const keyField = useId();
 const keyError = useId();
-const folderField = useId();
+const problemTitle = useId();
+const problemBody = useId();
+const parentField = useId();
+const folderHint = useId();
+const folderField = ref<InstanceType<typeof WorkspaceFolderField>>();
 const folder = ref(exampleFolder);
+const recoveryAction = ref<InstanceType<typeof SituateButton>>();
+const folders = useWorkspaceFormServices();
+const reconnecting = computed(
+  () => props.page.step === "reconnect-copy" && !!props.local,
+);
+const existingPath = computed(() => props.local?.display ?? "");
+const existingParent = computed(
+  () => existingPath.value.slice(0, existingPath.value.lastIndexOf("/")) || "/",
+);
+const downloadPath = computed(
+  () => `${folder.value.replace(/\/+$/, "")}/${props.remote.name}`,
+);
+const problem = computed(() => {
+  switch (props.page.problem) {
+    case "approval-declined":
+      return { title: copy.declinedTitle, body: copy.declinedBody };
+    case "approval-expired":
+      return { title: copy.expiredTitle, body: copy.expiredBody };
+    case "codes-differ":
+      return { title: copy.mismatchTitle, body: copy.mismatchBody };
+    case "download-interrupted":
+      return {
+        title: copy.downloadInterrupted,
+        body: copy.downloadInterruptedBody,
+      };
+    case "folder-exists":
+      return {
+        title: copy.downloadFolderExists,
+        body: copy.downloadFolderExistsBody,
+      };
+    default:
+      return null;
+  }
+});
+const approvalInstructions = computed(
+  () =>
+    props.page.pairing &&
+    copy.approvalInstructions
+      .replace("{device}", props.page.pairing.approver)
+      .replace("{workspace}", props.page.pairing.workspace),
+);
+async function chooseFolder() {
+  const chosen = await folders.chooseParent(true);
+  if (chosen) {
+    folder.value = chosen.display;
+    if (reconnecting.value && downloadPath.value !== existingPath.value)
+      emit("action", { type: "download-separate-copy" });
+  }
+  await nextTick();
+  folderField.value?.focusChooser();
+}
+async function dismissProblem() {
+  emit("action", { type: "dismiss-problem" });
+  await nextTick();
+  if (props.page.step === "location") folderField.value?.focusChooser();
+  else recoveryAction.value?.focus();
+}
 const key = ref("");
 const invalidKey = ref(false);
 
@@ -37,9 +108,11 @@ function verifyKey() {
   <section class="sync-access">
     <template v-if="page.step === 'next'">
       <h3>Unlock this workspace</h3>
+      <p v-if="local">{{ copy.existingCopy }}</p>
       <div class="sync-access-actions">
         <SituateButton
           v-if="remote.devices.length"
+          ref="recoveryAction"
           size="small"
           @click="emit('action', { type: 'pair' })"
           >Approve on another device</SituateButton
@@ -58,33 +131,22 @@ function verifyKey() {
         >
       </div>
     </template>
-    <template v-else-if="page.step === 'pair'">
-      <h3>
-        {{
-          page.approvalDevice ? "Approve new device" : "Waiting for approval"
-        }}
-      </h3>
-      <p v-if="page.approvalDevice">
-        Only approve the new device if the codes match.
-      </p>
-      <p v-else>
-        Open this request in Situate on {{ remote.devices[0] }} and compare the
-        codes.
-      </p>
-      <output
-        class="pairing-code"
-        :aria-label="`Verification code: ${pairingCode}`"
-        >{{ pairingCode }}</output
-      >
-      <div v-if="page.approvalDevice" class="sync-access-actions">
-        <SituateButton size="small" @click="emit('action', { type: 'approve' })"
-          >Codes match — approve</SituateButton
+    <template v-else-if="page.step === 'pair' && page.pairing">
+      <h3>{{ copy.approvalPending }}</h3>
+      <p>{{ approvalInstructions }}</p>
+      <SyncPairingCode class="sync-waiting-code" :code="page.pairing.code" />
+      <div class="sync-access-actions">
+        <SituateButton
+          size="small"
+          variant="secondary"
+          @click="emit('action', { type: 'use-key' })"
+          >Use recovery key</SituateButton
         >
         <SituateButton
-          variant="secondary"
           size="small"
-          @click="emit('action', { type: 'reject' })"
-          >Don’t approve</SituateButton
+          variant="ghost"
+          @click="emit('action', { type: 'cancel-pair' })"
+          >{{ copy.cancelRequest }}</SituateButton
         >
       </div>
     </template>
@@ -107,29 +169,85 @@ function verifyKey() {
       }}</span>
       <SituateButton size="small" type="submit">Unlock</SituateButton>
     </form>
-    <form
-      v-else-if="page.step === 'location'"
-      class="sync-access-form"
-      @submit.prevent="emit('action', { type: 'download', folder })"
+    <template
+      v-else-if="
+        page.step === 'location' || (reconnecting && allowSeparateCopy)
+      "
     >
-      <h3>Download workspace</h3>
-      <label :for="folderField">Save in folder</label>
-      <SituateInput :id="folderField" v-model="folder" required />
-      <SituateButton size="small" type="submit"
+      <h3>{{ reconnecting ? copy.reconnectTitle : copy.downloadTitle }}</h3>
+      <WorkspaceFolderField
+        :id="parentField"
+        ref="folderField"
+        class="sync-download-field"
+        :label="copy.downloadParent"
+        :path="reconnecting ? existingParent : folder"
+        :describedby="local ? folderHint : undefined"
+        direct
+        @choose="chooseFolder"
+      />
+      <WorkspacePathPreview
+        :label="
+          reconnecting ? copy.reconnectPath : folderCopy.newWorkspaceFolder
+        "
+        :path="reconnecting ? existingPath : downloadPath"
+        :fields="parentField"
+      />
+      <p v-if="local" :id="folderHint">
+        {{
+          reconnecting ? copy.chooseSeparateFolder : copy.separateCopyDetails
+        }}
+      </p>
+      <SituateButton
+        v-if="reconnecting"
+        size="small"
+        @click="emit('action', { type: 'open-local-copy' })"
+        >Reconnect and open</SituateButton
+      >
+      <SituateButton
+        v-else
+        :class="{ 'sync-download-action': !local }"
+        size="small"
+        @click="emit('action', { type: 'download', folder })"
         >Download and open</SituateButton
       >
-    </form>
-    <template v-else-if="page.step === 'downloading'">
-      <h3>Downloading workspace</h3>
-      <p role="status">{{ page.location }}</p>
-      <progress aria-label="Downloading workspace" />
+    </template>
+    <template
+      v-else-if="page.step === 'downloading' || page.step === 'download-paused'"
+    >
+      <h3>
+        {{
+          page.step === "downloading"
+            ? "Downloading workspace"
+            : copy.downloadPaused
+        }}
+      </h3>
+      <WorkspacePathPreview
+        class="sync-transfer-path"
+        :label="copy.downloadFolder"
+        :path="page.location ?? ''"
+      />
+      <SituateProgress
+        v-if="page.step === 'downloading'"
+        label="Downloading workspace"
+      />
+      <template v-else>
+        <p>{{ copy.downloadPausedBody }}</p>
+        <SituateButton
+          ref="recoveryAction"
+          size="small"
+          @click="emit('action', { type: 'resume-download' })"
+          >{{ copy.resumeDownload }}</SituateButton
+        >
+      </template>
     </template>
     <template v-else-if="page.step === 'reconnect-copy' && local">
-      <h3>Reconnect existing copy</h3>
-      <p>{{ local.display }}</p>
-      <p>
-        Situate keeps this folder and combines its changes with the synced copy.
-      </p>
+      <h3>{{ copy.reconnectTitle }}</h3>
+      <WorkspacePathPreview
+        class="sync-reconnect-path"
+        :label="copy.reconnectPath"
+        :path="local.display"
+      />
+      <p>{{ copy.reconnectDetails }}</p>
       <SituateButton
         size="small"
         @click="emit('action', { type: 'open-local-copy' })"
@@ -175,6 +293,22 @@ function verifyKey() {
         >Start synchronization</SituateButton
       >
     </template>
+    <SituateDialog
+      :open="!!problem"
+      :aria-labelledby="problemTitle"
+      :aria-describedby="problemBody"
+      @cancel.prevent="dismissProblem"
+    >
+      <template #header
+        ><h2 :id="problemTitle">{{ problem?.title }}</h2></template
+      >
+      <p :id="problemBody">{{ problem?.body }}</p>
+      <template #actions
+        ><SituateButton size="small" autofocus @click="dismissProblem"
+          >Dismiss</SituateButton
+        ></template
+      >
+    </SituateDialog>
   </section>
 </template>
 
@@ -198,10 +332,17 @@ function verifyKey() {
   inline-size: 100%;
   max-inline-size: none;
 }
-.pairing-code {
-  display: block;
+.sync-waiting-code {
   margin-block: var(--situate-space-4);
-  font-size: var(--situate-text-lead);
-  font-variant-numeric: tabular-nums;
+}
+.sync-download-field,
+.sync-reconnect-path {
+  margin-block-start: var(--situate-space-4);
+}
+.sync-download-action {
+  margin-block-start: var(--situate-space-4);
+}
+.sync-transfer-path {
+  margin-block: var(--situate-space-4);
 }
 </style>

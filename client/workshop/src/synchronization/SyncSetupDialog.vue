@@ -12,6 +12,7 @@ import SyncCodeForm from "./SyncCodeForm.vue";
 import SyncRecoveryKey from "./SyncRecoveryKey.vue";
 import SyncWorkspaceAccess from "./SyncWorkspaceAccess.vue";
 import {
+  matchesLocalCopy,
   syncedWorkspaces,
   type SyncAction,
   type SyncPage,
@@ -54,9 +55,8 @@ const item = computed(() =>
   props.store.remotes.find(({ id }) => id === props.page.remoteId),
 );
 const matching = computed(() =>
-  syncedWorkspaces(props.store, props.page.account).filter(
-    ({ id, sourceId }) =>
-      props.workspace.id === id || props.workspace.id === sourceId,
+  syncedWorkspaces(props.store, props.page.account).filter((remote) =>
+    matchesLocalCopy(remote, props.workspace.id),
   ),
 );
 const keyStep = computed(() => step.value === "next" && !reconnecting.value);

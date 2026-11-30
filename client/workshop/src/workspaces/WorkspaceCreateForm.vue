@@ -10,6 +10,9 @@ import {
 } from "vue";
 import { SituateButton, SituateField, SituateInput } from "../ui";
 import fieldCopy from "../localization/en.field-feedback.json";
+import folderCopy from "../localization/en.workspace-folders.json";
+import WorkspaceFolderField from "./WorkspaceFolderField.vue";
+import WorkspacePathPreview from "./WorkspacePathPreview.vue";
 import { nameError, type RunAction, type Workspace } from "./api";
 import { useWorkspaceFormServices } from "./form-services";
 
@@ -34,8 +37,8 @@ const checked = ref(false);
 const touched = ref(false);
 const announceValidation = ref(true);
 const preview = ref("");
-const chooseButton =
-  useTemplateRef<InstanceType<typeof SituateButton>>("chooseButton");
+const folderField =
+  useTemplateRef<InstanceType<typeof WorkspaceFolderField>>("folderField");
 const errorBox = useTemplateRef<HTMLElement>("errorBox");
 const nameControl =
   useTemplateRef<InstanceType<typeof SituateInput>>("nameControl");
@@ -102,7 +105,7 @@ async function choose(pick: boolean): Promise<void> {
   } finally {
     choosing.value = false;
     await nextTick();
-    if (pick && alive) chooseButton.value?.element?.focus();
+    if (pick && alive) folderField.value?.focusChooser();
   }
 }
 async function create(): Promise<void> {
@@ -166,37 +169,28 @@ onBeforeUnmount(() => {
             "
           />
         </SituateField>
-        <label for="workspace-parent">Create inside</label>
-        <div class="directory-field">
-          <SituateInput
-            id="workspace-parent"
-            :value="parent?.display ?? ''"
-            readonly
-            placeholder="Choose a folder to continue."
-            aria-describedby="parent-help"
-          />
-          <SituateButton
-            variant="secondary"
-            size="small"
-            ref="chooseButton"
-            type="button"
-            :disabled="busy || choosing"
-            @click="choose(true)"
-          >
-            Choose…
-          </SituateButton>
-        </div>
+        <WorkspaceFolderField
+          id="workspace-parent"
+          ref="folderField"
+          :label="folderCopy.createInside"
+          :path="parent?.display ?? ''"
+          :placeholder="folderCopy.chooseToContinue"
+          describedby="parent-help"
+          :disabled="busy || choosing"
+          @choose="choose(true)"
+        />
         <p v-if="!parent" class="entry-help">Choose a folder to continue.</p>
         <p id="parent-help" class="entry-help">
           Choose a parent folder. Its existing contents won’t become a
           workspace.
         </p>
         <slot name="appearance" />
-        <div class="path-preview" :class="{ 'has-error': !!message }">
-          <span>New workspace folder</span>
-          <output for="workspace-name workspace-parent">{{
-            preview || target || "Enter a name to see the complete path."
-          }}</output>
+        <WorkspacePathPreview
+          :label="folderCopy.newWorkspaceFolder"
+          :path="preview || target || folderCopy.enterNameForPath"
+          fields="workspace-name workspace-parent"
+          :has-error="!!message"
+        >
           <div
             v-if="message"
             id="folder-error"
@@ -234,7 +228,7 @@ onBeforeUnmount(() => {
           <p v-else-if="checking" class="entry-help" role="status">
             Checking folder…
           </p>
-        </div>
+        </WorkspacePathPreview>
       </form>
     </section>
   </div>

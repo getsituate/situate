@@ -15,6 +15,7 @@ import SyncConflictView from "./SyncConflictView.vue";
 import SyncSetupDialog from "./SyncSetupDialog.vue";
 import SyncWorkspaceAccess from "./SyncWorkspaceAccess.vue";
 import {
+  canDownloadSeparateCopy,
   linkedRemote,
   syncedWorkspaces,
   syncStatusLabel,
@@ -98,6 +99,7 @@ watch(
       }
       return;
     }
+    if (previous === "reconnect-copy" && step === "location") return;
     if (step === "sign-in") email.value = props.page.email ?? "";
     await nextTick();
     heading.value?.focus();
@@ -349,7 +351,7 @@ watch(
     <template v-else-if="selected && page.step !== 'overview'">
       <div class="sync-step-heading">
         <SituateIconButton
-          v-if="page.step !== 'downloading'"
+          v-if="page.mode !== 'bring'"
           icon="back"
           label="Back"
           @click="emit('action', { type: 'back' })"
@@ -361,6 +363,7 @@ watch(
         :page="page"
         :remote="selected"
         :local="local"
+        :allow-separate-copy="canDownloadSeparateCopy(store, selected)"
         :next-key="store.nextKey"
         @action="emit('action', $event)"
       />

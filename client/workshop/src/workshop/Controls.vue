@@ -573,19 +573,84 @@ onBeforeUnmount(() => {
       >
         Example recovery key: <code>{{ syncKeyExample }}</code>
       </p>
-      <SituateButton
-        v-if="state.synchronization?.step === 'pair'"
-        size="small"
-        variant="secondary"
-        @click="
-          dispatch({ type: 'sync-action', action: { type: 'pair-side' } })
+      <template
+        v-if="
+          state.synchronization?.pairing &&
+          (state.synchronization.pairing.status === 'pending' ||
+            state.synchronization.approvalDevice)
         "
-        >{{
-          state.synchronization.approvalDevice
-            ? "View requesting device"
-            : "View approval device"
-        }}</SituateButton
       >
+        <SituateButton
+          size="small"
+          variant="secondary"
+          @click="
+            dispatch({ type: 'sync-action', action: { type: 'pair-side' } })
+          "
+        >
+          {{
+            state.synchronization.approvalDevice
+              ? "View requesting device"
+              : "View approval device"
+          }}
+        </SituateButton>
+        <template v-if="state.synchronization.pairing.status === 'pending'">
+          <SituateButton
+            size="small"
+            variant="secondary"
+            @click="
+              dispatch({
+                type: 'sync-action',
+                action: {
+                  type: 'expire-pair',
+                  requestId: state.synchronization.pairing.id,
+                },
+              })
+            "
+            >Expire request</SituateButton
+          >
+          <SituateButton
+            size="small"
+            variant="secondary"
+            @click="
+              dispatch({
+                type: 'sync-action',
+                action: {
+                  type: 'change-approval-code',
+                  requestId: state.synchronization.pairing.id,
+                },
+              })
+            "
+          >
+            {{
+              state.synchronization.pairing.code ===
+              state.synchronization.pairing.approvalCode
+                ? "Show different code"
+                : "Restore matching code"
+            }}
+          </SituateButton>
+        </template>
+      </template>
+      <template
+        v-if="
+          state.synchronization?.step === 'location' ||
+          state.synchronization?.step === 'downloading'
+        "
+      >
+        <label for="sync-download-outcome">Next download result</label>
+        <SituateSelect
+          id="sync-download-outcome"
+          :value="state.interruptNextSyncDownload ? 'interrupt' : 'complete'"
+          @change="
+            dispatch({
+              type: 'sync-download-outcome',
+              interrupt: value($event) === 'interrupt',
+            })
+          "
+        >
+          <option value="complete">Complete</option>
+          <option value="interrupt">Interrupt once</option>
+        </SituateSelect>
+      </template>
       <SituateButton
         v-if="
           currentSyncLink?.ready &&
