@@ -61,6 +61,7 @@ import {
   noticePresentation,
   ownsDictation,
   stopRecording,
+  type Notice,
 } from "../dictation/runtime";
 const PluginDevelopment = defineAsyncComponent(
   () => import("../plugins/PluginDevelopment.vue"),
@@ -193,8 +194,11 @@ const dictationPhase = computed(() =>
     ? dictation.owner?.phase
     : undefined,
 );
+const localNotice = ref<Notice | null>(null);
 const noticeId = Symbol();
-const notice = computed(() => chat.value?.state.dictationNotice);
+const notice = computed(
+  () => chat.value?.state.dictationNotice ?? localNotice.value,
+);
 watch(
   [notice, confirmation, noticePresentation, () => props.navigationOpen],
   () => {
@@ -218,8 +222,15 @@ const dictationStatus = computed(() =>
       ? t("dictation.inserted")
       : "",
 );
+async function dictate() {
+  if (!canDictate.value) return false;
+  if (dictation.model !== "ready") localNotice.value = "model";
+  else await chat.value?.dictate();
+  return true;
+}
 async function dismissNotice() {
   if (chat.value) chat.value.state.dictationNotice = null;
+  localNotice.value = null;
   await nextTick();
   composer.value?.focus();
   restoreSelection();
@@ -447,6 +458,16 @@ const root = useTemplateRef<HTMLElement>("root");
 const scroll = useTemplateRef<HTMLElement>("scroll");
 const transcriptContent = useTemplateRef<HTMLElement>("transcriptContent");
 const composer = useTemplateRef<InstanceType<typeof ChatComposer>>("composer");
+const canDictate = computed(
+  () =>
+    !!composer.value &&
+    !showAccessWelcome.value &&
+    !waitingForAccess.value &&
+    (!activeQuestion.value || !questionCollapsed.value) &&
+    !loadError.value &&
+    dictation.supported &&
+    !dictation.busy,
+);
 const accessWelcome =
   useTemplateRef<InstanceType<typeof ChatAccessWelcome>>("accessWelcome");
 watch(
@@ -740,6 +761,8 @@ watch(
   { flush: "post" },
 );
 defineExpose({
+  canDictate,
+  dictate,
   focusTitle: () =>
     development.value
       ? developmentView.value?.focusTitle()
@@ -1227,7 +1250,7 @@ defineExpose({
                   "
                   :dictation-status="dictationStatus"
                   :dictation-shortcut="dictationShortcut"
-                  @dictate="chat.dictate()"
+                  @dictate="dictate"
                   @stop-dictation="stopRecording"
                   :attachments="chat.state.draftAttachments"
                   :attachment-scope="workspaceScope"

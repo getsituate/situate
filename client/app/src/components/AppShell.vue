@@ -133,16 +133,6 @@ const activeTarget = computed(() => {
   );
   return pane ? currentEntry(pane.navigation).target : undefined;
 });
-const activeChat = computed(() => {
-  const target = activeTarget.value;
-  const scope = props.currentWorkspaceId;
-  if (
-    scope &&
-    (target?.kind === "conversation" || target?.kind === "new-conversation")
-  )
-    return workspaceChat(scope, target.conversationId);
-  return undefined;
-});
 const composerFocus = ref<string>();
 function clearComposerFocus(id: string) {
   if (composerFocus.value === id) composerFocus.value = undefined;
@@ -223,6 +213,7 @@ const drawerControl =
 const drawer = computed(() => drawerControl.value?.element);
 const shell = useTemplateRef<HTMLElement>("shell");
 const layout = useTemplateRef<InstanceType<typeof WorkspaceLayout>>("layout");
+const activeView = useTemplateRef<InstanceType<typeof ViewHost>>("activeView");
 let viewFocusPending = false;
 const reloadDialogControl = useTemplateRef<InstanceType<typeof SituateDialog>>(
   "reloadDialogControl",
@@ -568,7 +559,7 @@ async function runBuiltinAction(
     return newConversation(undefined, undefined, isCurrent);
   if (action.type === "start-dictation")
     return source === "keyboard"
-      ? (activeChat.value?.dictate() ?? false)
+      ? (activeView.value?.dictate() ?? false)
       : false;
   if (action.type === "open-view")
     return open(
@@ -617,7 +608,7 @@ function handleShortcut(event: KeyboardEvent) {
     !id ||
     event.target instanceof HTMLSelectElement ||
     hasOpenOverlay() ||
-    (id === "chat.start-dictation" && !activeChat.value)
+    (id === "chat.start-dictation" && !activeView.value?.canDictate)
   )
     return;
   event.preventDefault();
@@ -825,6 +816,7 @@ const sidebarActions = {
             :pane="pane"
             :tab="tab"
             :workspace-name="workspaceName ?? ''"
+            :ref="active ? 'activeView' : undefined"
             :focus-conversation="active ? composerFocus : undefined"
             :dictation-shortcut="
               active ? shortcut('chat.start-dictation') : undefined

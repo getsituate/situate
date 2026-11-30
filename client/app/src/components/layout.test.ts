@@ -115,8 +115,10 @@ describe("workspace view host", () => {
     "scrollIntoView",
   );
   let conversationRunning = false;
+  let chatAccess: "unconfigured" | "connected" | undefined;
   beforeEach(() => {
     conversationRunning = false;
+    chatAccess = undefined;
     retainWorkspaceUi([]);
     vi.stubGlobal(
       "matchMedia",
@@ -181,10 +183,12 @@ describe("workspace view host", () => {
         if (command === "keyboard_shortcuts_plugins") return;
         if (command === "dictation_snapshot") return { ...dictation };
         if (command === "dictation_start") return;
+        if (command === "ai_connections" && chatAccess === "unconfigured")
+          return [];
         if (command === "ai_status")
           return {
             config: null,
-            available: false,
+            available: chatAccess === "connected",
             reason: null,
             selectedModel: null,
             modelError: null,
@@ -432,6 +436,7 @@ describe("workspace view host", () => {
         .mockReturnValue(`Mozilla/5.0 (${platform})`);
       const previousDictation = { ...dictation };
       Object.assign(dictation, { supported: true, model: "ready" });
+      chatAccess = "unconfigured";
       try {
         const wrapper = await mountHost();
         const { session } = workspaceUi("garden");
@@ -482,6 +487,12 @@ describe("workspace view host", () => {
         });
         await settleViews();
         const chat = wrapper.get(".chat-pane");
+        expect(chat.find("textarea").exists()).toBe(false);
+        expect(await press(chat.element)).toBe(false);
+
+        chatAccess = "connected";
+        await workspaceChat("garden", "legacy").refresh();
+        await settleViews();
         const field = chat.get("textarea").element;
         field.focus();
         expect(chat.find(`[aria-keyshortcuts="${hint}"]`).exists()).toBe(true);
@@ -492,7 +503,7 @@ describe("workspace view host", () => {
         );
 
         expect(await press(field)).toBe(true);
-        expect(await press(field)).toBe(true);
+        expect(await press(field)).toBe(false);
         expect(
           vi
             .mocked(invoke)
