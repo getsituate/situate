@@ -1,4 +1,4 @@
-use super::{Connection, ID, Owner, STORAGE, UNAVAILABLE, access};
+use super::{Connection, Owner, STORAGE, UNAVAILABLE, access};
 use sha2::{Digest, Sha256};
 use situate_core::{
     content::SaveOutcome,
@@ -404,6 +404,7 @@ fn bind_synced_bundle(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::gmail::ID;
     use crate::plugins::{Reply, Request, inspect_cancellable};
     use situate_core::plugins;
     use tokio_util::sync::CancellationToken;
