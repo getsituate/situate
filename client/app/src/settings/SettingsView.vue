@@ -39,11 +39,14 @@ import UpdateSymbol from "../updates/UpdateSymbol.vue";
 import type { Accent, AppearanceSnapshot } from "./accents";
 import type { WorkspaceTheme } from "./theme-tokens";
 import type { WorkspaceAiSettings } from "../ai/settings";
+import type { PluginRuntime } from "../plugins/runtime";
 import "./settings.css";
 const AiSettings = defineAsyncComponent(() => import("./AiSettings.vue"));
 const props = defineProps<{
   mobile?: boolean;
   workspaceScope?: string;
+  plugins?: Promise<PluginRuntime | undefined>;
+  onMigrateGmail?: (assignment: string) => Promise<void>;
   shortcuts?: WorkspaceShortcuts;
   workspaceName?: string;
   appearance?: AppearanceSnapshot | null;
@@ -456,6 +459,9 @@ function change(field: "language" | keyof Formats, event: Event): void {
             v-if="page === 'experimental'"
             :key="workspaceScope"
             :workspace-scope="workspaceScope"
+            connection="google"
+            :plugins="plugins"
+            :on-migrate-gmail="onMigrateGmail"
           />
           <DictationSettings v-if="page === 'dictation'" />
           <AppearanceSettings

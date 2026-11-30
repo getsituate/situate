@@ -1,10 +1,14 @@
-const requestErrors = new Set([
-  "native.gmail.refreshFailed",
-  "native.gmail.refreshReconnect",
-  "native.gmail.apiFailed",
-  "native.gmail.apiReconnect",
-  "native.gmail.apiOutcomeUnknown",
-]);
+const requestErrors = new Set(
+  ["gmail", "google"].flatMap((provider) =>
+    [
+      "refreshFailed",
+      "refreshReconnect",
+      "apiFailed",
+      "apiReconnect",
+      "apiOutcomeUnknown",
+    ].map((key) => `native.${provider}.${key}`),
+  ),
+);
 
 export function gmailRequestError(value: string): boolean {
   if (!value.startsWith("{") || value.length > 256) return false;

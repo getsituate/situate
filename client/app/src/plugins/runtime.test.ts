@@ -591,28 +591,31 @@ describe("plugin UI runtime", () => {
     expect(mocks.importModule).toHaveBeenCalledExactlyOnceWith("demo:ui");
   });
 
-  it.each([false, true])(
-    "uses the verified Gmail bundle and its consumers on Windows only when available (%s)",
-    async (bundledGmailAvailable) => {
+  it.each([
+    ["situate-gmail", "bundledGmailAvailable", false],
+    ["situate-gmail", "bundledGmailAvailable", true],
+    ["situate-google", "bundledGoogleAvailable", false],
+    ["situate-google", "bundledGoogleAvailable", true],
+  ])(
+    "loads %s and its consumers on Windows only when %s is enabled (%s)",
+    async (id, flag, available) => {
       definitions = [
-        definition("situate-gmail", [], ["macos"]),
-        definition("mail-briefing", ["situate-gmail"]),
+        definition(id, [], ["macos"]),
+        definition("calendar-briefing", [id]),
         definition("mac-only", [], ["macos"]),
       ];
       const native = mocks.invoke.getMockImplementation()!;
       mocks.invoke.mockImplementation(async (command, args) => {
         const reply = await native(command, args);
         if (command === "plugin_runtime" && args.request.operation === "list")
-          return { ...reply, platform: "windows", bundledGmailAvailable };
+          return { ...reply, platform: "windows", [flag]: available };
         return reply;
       });
 
       const { runtime } = setup();
       await runtime.ready;
       expect(mocks.importModule.mock.calls).toEqual(
-        bundledGmailAvailable
-          ? [["situate-gmail:ui"], ["mail-briefing:ui"]]
-          : [],
+        available ? [[`${id}:ui`], ["calendar-briefing:ui"]] : [],
       );
     },
   );

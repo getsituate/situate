@@ -368,7 +368,7 @@ test("the desktop CD builds Windows for the reserved version before creating the
   );
   assert.match(
     build,
-    /run: \.\/tools\/build-windows-installer-preview\.ps1\n {8}env:\n(?: {10}[^\n]+\n)*? {10}SITUATE_GMAIL_TEST_CLIENT_ID:.*vars\.SITUATE_GMAIL_TEST_CLIENT_ID.*\n {10}SITUATE_GMAIL_TEST_CLIENT_SECRET:.*secrets\.SITUATE_GMAIL_TEST_CLIENT_SECRET/,
+    /run: \.\/tools\/build-windows-installer-preview\.ps1\n {8}env:\n(?: {10}[^\n]+\n)*? {10}SITUATE_GOOGLE_TEST_CLIENT_ID:.*vars\.SITUATE_GOOGLE_TEST_CLIENT_ID.*\n {10}SITUATE_GOOGLE_TEST_CLIENT_SECRET:.*secrets\.SITUATE_GOOGLE_TEST_CLIENT_SECRET/,
   );
   assert.doesNotMatch(build, /contents: write|SSH/);
   const qualification = job(workflow, "windows-qualification");
@@ -1035,6 +1035,18 @@ test("creator and publisher have gated execution paths with signing scoped to bu
   );
   assert.match(build, /APPLE_API_PRIVATE_KEY/);
   assert.match(build, /TAURI_SIGNING_PRIVATE_KEY/);
+  for (const service of ["GOOGLE", "GMAIL"]) {
+    const prefix = `SITUATE_${service}_TEST_CLIENT`;
+    assert.match(build, new RegExp(`${prefix}_ID:.*vars\\.${prefix}_ID`));
+    assert.match(
+      build,
+      new RegExp(`${prefix}_SECRET:.*secrets\\.${prefix}_SECRET`),
+    );
+    assert.equal(
+      (creator.match(new RegExp(`${prefix}_SECRET:`, "g")) ?? []).length,
+      1,
+    );
+  }
   assert.match(
     build,
     /SITUATE_POSTHOG_TOKEN: \$\{\{ vars\.SITUATE_POSTHOG_TOKEN \}\}/,

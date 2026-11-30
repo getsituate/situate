@@ -1,4 +1,4 @@
-use super::{Permission, requested_scopes};
+use super::{Connection, Permission, requested_scopes};
 use crate::auth_callback::{self, BrowserResponse, Loopback};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use rand::{RngCore, rngs::OsRng};
@@ -28,7 +28,7 @@ pub(super) struct Config {
 impl Config {
     pub fn load() -> Result<Self, String> {
         let pair: Option<(&str, &str)> =
-            include!(concat!(env!("OUT_DIR"), "/gmail-oauth-config.rs"));
+            include!(concat!(env!("OUT_DIR"), "/google-oauth-config.rs"));
         let (id, secret) = pair.ok_or(CONFIG)?;
         Ok(Self {
             id: id.into(),
@@ -141,7 +141,7 @@ struct Identity {
 
 pub(super) async fn authorize(
     app: &tauri::AppHandle,
-    language: Language,
+    (language, connection): (Language, Connection),
     config: &Config,
     permissions: &BTreeSet<Permission>,
     email: Option<&str>,
@@ -181,7 +181,10 @@ pub(super) async fn authorize(
         language,
         Loopback {
             origin: "https://accounts.google.com",
-            page: auth_callback::gmail_response,
+            page: match connection {
+                Connection::Gmail => auth_callback::gmail_response,
+                Connection::Google => auth_callback::google_response,
+            },
             invalid: INVALID,
             failure: LOGIN,
         },
