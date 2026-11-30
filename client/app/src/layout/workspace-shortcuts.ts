@@ -1,11 +1,8 @@
 import { computed, shallowReactive } from "vue";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { builtinShortcuts, type ShortcutAction } from "./shortcuts";
-import {
-  shortcutHint,
-  shortcutPlatform,
-  type ShortcutPlatform,
-} from "./shortcut-keys";
+import { shortcutHint } from "./shortcut-hint";
+import { shortcutPlatform, type ShortcutPlatform } from "./shortcut-keys";
 import type { LayoutAction, LayoutActionResult } from "./actions";
 
 type LayoutRunner = (

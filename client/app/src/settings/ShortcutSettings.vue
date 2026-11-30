@@ -17,11 +17,8 @@ import {
   SituateInput,
 } from "@situate/ui";
 import ErrorDialog from "../errors/ErrorDialog.vue";
-import {
-  displayShortcutKey,
-  keyCombination,
-  validCombination,
-} from "../layout/shortcut-keys";
+import { displayShortcutKey } from "../layout/shortcut-hint";
+import { keyCombination, validCombination } from "../layout/shortcut-keys";
 import type {
   BindingChange,
   ShortcutRow,
