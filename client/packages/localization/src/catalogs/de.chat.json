@@ -1,4 +1,11 @@
 {
+  "pluginDevelopment.chatActions": "Chat-Aktionen",
+  "pluginDevelopment.switchToChat": "Zum Chat wechseln",
+  "pluginDevelopment.switchToDevelopment": "Zur Plugin-Entwicklung wechseln",
+  "pluginDevelopment.showChanges": "Änderungen anzeigen",
+  "pluginDevelopment.hideChanges": "Änderungen ausblenden",
+  "pluginDevelopment.modeBusy": "Warte, bis die laufende Arbeit beendet ist, oder stoppe sie, bevor du den Modus wechselst.",
+  "pluginDevelopment.modeUnavailable": "Der Chatmodus kann gerade nicht gewechselt werden.",
   "chat.archiveConversation": "Gespräch archivieren",
   "chat.archiveConversationNamed": "„{title}“ archivieren",
   "chat.restoreConversation": "Gespräch wiederherstellen",

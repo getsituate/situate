@@ -1,0 +1,34 @@
+{
+  "schemaVersion": 2,
+  "id": "chat-action-labels",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": [
+        {
+          "id": "chat-action-labels",
+          "type": "fixed",
+          "platforms": ["macos"],
+          "title": "Correct labels in the chat menu",
+          "paragraphs": [
+            "The chat menu shows the correct labels even before you first open plugin development. The Changes panel action appears only in plugin development."
+          ]
+        }
+      ]
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": [
+        {
+          "id": "chat-action-labels",
+          "type": "fixed",
+          "platforms": ["macos"],
+          "title": "Korrekte Beschriftungen im Chatmenü",
+          "paragraphs": [
+            "Das Chatmenü zeigt die richtigen Beschriftungen, auch wenn du die Plugin-Entwicklung noch nicht geöffnet hast. Der Menüpunkt für die Änderungsansicht erscheint nur in der Plugin-Entwicklung."
+          ]
+        }
+      ]
+    }
+  }
+}
