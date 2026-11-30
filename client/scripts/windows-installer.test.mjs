@@ -12,7 +12,7 @@ import {
   runtimeArchives,
 } from "./windows-installer.mjs";
 
-test("stable installer builds reject missing Gmail inputs on both architectures", () => {
+test("stable installer builds reject missing Google inputs on both architectures", () => {
   for (const [target, id, secret] of [
     ["x86_64-pc-windows-msvc", "", "synthetic-secret"],
     ["aarch64-pc-windows-msvc", "synthetic.apps.googleusercontent.com", " "],
@@ -27,8 +27,8 @@ test("stable installer builds reject missing Gmail inputs on both architectures"
       {
         env: {
           ...process.env,
-          SITUATE_GMAIL_TEST_CLIENT_ID: id,
-          SITUATE_GMAIL_TEST_CLIENT_SECRET: secret,
+          SITUATE_GOOGLE_TEST_CLIENT_ID: id,
+          SITUATE_GOOGLE_TEST_CLIENT_SECRET: secret,
         },
         encoding: "utf8",
       },
@@ -36,7 +36,7 @@ test("stable installer builds reject missing Gmail inputs on both architectures"
     assert.equal(result.status, 1);
     assert.match(
       result.stderr,
-      /Gmail sign-in configuration is required. In the windows-release environment/,
+      /Google sign-in configuration is required. In the windows-release environment/,
     );
     assert.doesNotMatch(result.stderr, /synthetic/);
   }
@@ -98,8 +98,8 @@ test("the qualification baseline shares the release identity but uses only the i
       SITUATE_DISTRIBUTION: "direct",
       SITUATE_UPDATER_PUBLIC_KEY: "fixture public key",
       SITUATE_UPDATER_ENDPOINT: "https://example.invalid/update.json",
-      SITUATE_GMAIL_TEST_CLIENT_ID: "",
-      SITUATE_GMAIL_TEST_CLIENT_SECRET: "",
+      SITUATE_GOOGLE_TEST_CLIENT_ID: "",
+      SITUATE_GOOGLE_TEST_CLIENT_SECRET: "",
     },
   });
   assert.throws(

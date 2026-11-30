@@ -16,6 +16,16 @@ pub(crate) enum Kind {
     ApiReconnect,
     #[serde(rename = "native.gmail.apiOutcomeUnknown")]
     ApiOutcomeUnknown,
+    #[serde(rename = "native.google.refreshFailed")]
+    GoogleRefresh,
+    #[serde(rename = "native.google.refreshReconnect")]
+    GoogleRefreshReconnect,
+    #[serde(rename = "native.google.apiFailed")]
+    GoogleApi,
+    #[serde(rename = "native.google.apiReconnect")]
+    GoogleApiReconnect,
+    #[serde(rename = "native.google.apiOutcomeUnknown")]
+    GoogleApiOutcomeUnknown,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -61,7 +71,24 @@ impl Failure {
             Kind::Api => "native.gmail.apiFailed",
             Kind::ApiReconnect => "native.gmail.apiReconnect",
             Kind::ApiOutcomeUnknown => "native.gmail.apiOutcomeUnknown",
+            Kind::GoogleRefresh => "native.google.refreshFailed",
+            Kind::GoogleRefreshReconnect => "native.google.refreshReconnect",
+            Kind::GoogleApi => "native.google.apiFailed",
+            Kind::GoogleApiReconnect => "native.google.apiReconnect",
+            Kind::GoogleApiOutcomeUnknown => "native.google.apiOutcomeUnknown",
         }
+    }
+
+    pub(super) fn into_google(mut self) -> String {
+        self.key = match self.key {
+            Kind::Refresh => Kind::GoogleRefresh,
+            Kind::RefreshReconnect => Kind::GoogleRefreshReconnect,
+            Kind::Api => Kind::GoogleApi,
+            Kind::ApiReconnect => Kind::GoogleApiReconnect,
+            Kind::ApiOutcomeUnknown => Kind::GoogleApiOutcomeUnknown,
+            other => other,
+        };
+        situate_core::messages::error(self.code(), json!(self.params))
     }
 }
 

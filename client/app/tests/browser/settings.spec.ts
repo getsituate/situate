@@ -211,7 +211,7 @@ test.describe("Privacy and troubleshooting settings", () => {
   );
 });
 
-test("Gmail stays off until the test notice is accepted and can be paused", async ({
+test("Google stays off until the test notice is accepted and can be paused", async ({
   page,
 }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
@@ -230,7 +230,7 @@ test("Gmail stays off until the test notice is accepted and can be paused", asyn
   };
   await openExperiment();
   const toggle = page.getByRole("switch", {
-    name: keyLabel("settings.experimental.gmail"),
+    name: keyLabel("settings.experimental.google"),
   });
   await expect(toggle).not.toBeChecked();
   await toggle.click();
@@ -242,7 +242,9 @@ test("Gmail stays off until the test notice is accepted and can be paused", asyn
   await toggle.click();
   await page
     .getByRole("dialog")
-    .getByRole("button", { name: keyLabel("settings.experimental.enable") })
+    .getByRole("button", {
+      name: keyLabel("settings.experimental.enableGoogle"),
+    })
     .click();
   await expect(toggle).toBeChecked();
   await expect(
@@ -372,12 +374,12 @@ test.describe("German settings layout", () => {
           .getByRole("button", { name: "Experimentelle Funktionen" })
           .click();
         await expect(
-          page.getByRole("switch", { name: "Gmail" }),
+          page.getByRole("switch", { name: "Google" }),
         ).not.toBeChecked();
         await visual.capture("settings.experimental-off");
-        await page.getByRole("switch", { name: "Gmail" }).click();
+        await page.getByRole("switch", { name: "Google" }).click();
         await expect(
-          page.getByRole("dialog", { name: "Gmail aktivieren?" }),
+          page.getByRole("dialog", { name: "Google aktivieren?" }),
         ).toBeVisible();
         await visual.capture("settings.experimental-notice");
         await page

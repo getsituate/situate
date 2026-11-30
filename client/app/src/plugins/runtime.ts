@@ -91,6 +91,7 @@ function safeError(error: unknown, fallback: string): string {
     (nativeErrors.has(message) ||
       gmailRequestError(message) ||
       ((message.startsWith("native.gmail.") ||
+        message.startsWith("native.google.") ||
         message.startsWith("native.ai.")) &&
         isMessageKey(message)) ||
       [
@@ -410,8 +411,10 @@ export function createPluginRuntime(options: PluginRuntimeOptions) {
             (allowed) => allowed === currentPlatform,
           ) ||
           (currentPlatform === "windows" &&
-            plugin.id === "situate-gmail" &&
-            result.bundledGmailAvailable === true);
+            ((plugin.id === "situate-gmail" &&
+              result.bundledGmailAvailable === true) ||
+              (plugin.id === "situate-google" &&
+                result.bundledGoogleAvailable === true)));
         if (!platform)
           plugin.blockedBy = { reason: "platform", pluginId: plugin.id };
         const usable =

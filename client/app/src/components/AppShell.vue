@@ -27,6 +27,7 @@ import {
   workspaceChat,
   discardUnsentChat,
 } from "../ai/chat";
+import { workspaceAiSettings } from "../ai/settings";
 import { captureReference } from "../files/reference-operations";
 import AppSidebar from "./AppSidebar.vue";
 import SituateErrorScreen from "./SituateErrorScreen.vue";
@@ -192,23 +193,65 @@ function showPlugins(id?: string, ticket?: NavigationTicket) {
   return open({ kind: "view", viewId: "plugins", contentId: id }, ticket);
 }
 let workspaceGeneration = 0;
-async function developPlugin(ticket: NavigationTicket, pluginId?: string) {
+async function developPlugin(
+  ticket: NavigationTicket,
+  pluginId?: string,
+  assignment?: string,
+) {
   const owner = ui.value;
   const chats = conversations.value;
   const generation = workspaceGeneration;
   if (!owner || !chats || !owner.session.current(ticket)) return;
   const id = await chats.createDevelopment(pluginId);
-  if (!id) return;
   const current = () => generation === workspaceGeneration;
+  if (!id) {
+    if (assignment && current()) throw new Error("chat.developmentUnavailable");
+    return;
+  }
   let opened = false;
   try {
+    if (!current()) return;
+    const chat = assignment ? workspaceChat(ticket.workspaceId, id) : undefined;
+    let modelReady = false;
+    if (chat && assignment) {
+      chat.state.draft = assignment;
+      // The chat view refreshes on mount and can supersede a pending status read.
+      await chat.refresh();
+      if (!current()) return;
+      const status = chat.state.status;
+      if (status?.available && status.selectedModel && !status.modelError) {
+        const settings = workspaceAiSettings(
+          ticket.workspaceId,
+          status.config?.connectionId,
+        );
+        if (
+          !settings.state.settings ||
+          settings.state.loading ||
+          settings.state.error
+        )
+          await settings.refresh();
+        modelReady = true;
+      }
+    }
     if (!current()) return;
     opened = await owner.coordinator.open(
       { kind: "new-conversation", conversationId: id },
       ticket,
       { isCurrent: current },
     );
-    if (opened && current()) await focusView();
+    if (!opened || !current()) return;
+    if (
+      chat &&
+      modelReady &&
+      chat.state.draft === assignment &&
+      !chat.state.running &&
+      !chat.state.transcript.length
+    ) {
+      void chat.send().catch((error) => {
+        chat.state.error = error;
+      });
+    }
+    await focusView();
   } finally {
     if (!opened) discardUnsentChat(ticket.workspaceId, id);
   }
@@ -848,6 +891,11 @@ const sidebarActions = {
                 :is="component"
                 :mobile="mobile"
                 :workspace-scope="currentWorkspaceId"
+                :plugins="ui.plugins"
+                :on-migrate-gmail="
+                  (assignment: string) =>
+                    developPlugin(ticket, undefined, assignment)
+                "
                 :shortcuts="ui.shortcuts"
                 :workspace-name="workspaceName"
                 :appearance="appearance"

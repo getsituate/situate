@@ -20,9 +20,9 @@ import {
 import { windowsTarget } from "../../tools/test-windows.mjs";
 import { prepareDependencies } from "../../tools/test.mjs";
 import {
-  requireGmailBuildInputs,
-  withGmailBuildInputs,
-} from "./gmail-build-inputs.mjs";
+  requireGoogleBuildInputs,
+  withGoogleBuildInputs,
+} from "./google-build-inputs.mjs";
 import { updaterSigningConfiguration } from "./updater-signing.mjs";
 import {
   readWindowsInstaller,
@@ -185,10 +185,10 @@ async function main(args) {
   if (version !== undefined && values["update-test"]) {
     throw new Error("Choose either --release-version or --update-test.");
   }
-  const gmailInputs =
+  const googleInputs =
     version === undefined
       ? undefined
-      : requireGmailBuildInputs(process.env, "windows-release");
+      : requireGoogleBuildInputs(process.env, "windows-release");
   if (
     process.platform !== "win32" ||
     !["x64", "arm64"].includes(process.arch)
@@ -206,7 +206,7 @@ async function main(args) {
   const temporary = process.env.RUNNER_TEMP ?? "";
   if (!isAbsolute(temporary)) throw new Error("RUNNER_TEMP must be absolute.");
   const release =
-    version === undefined ? undefined : releaseInputs(version, gmailInputs);
+    version === undefined ? undefined : releaseInputs(version, googleInputs);
   const directory = join(temporary, values["update-test"] ? "swu" : "swp");
   const config = prepareInstaller(
     directory,
@@ -256,14 +256,14 @@ function buildEnvironment() {
   return Object.fromEntries(
     Object.entries(process.env).filter(
       ([key]) =>
-        !/^(?:TAURI_SIGNING_PRIVATE_KEY(?:_PASSWORD)?|SITUATE_GMAIL_(?:TEST_CLIENT_(?:ID|SECRET)|BUILD_INPUT))$/iu.test(
+        !/^(?:TAURI_SIGNING_PRIVATE_KEY(?:_PASSWORD)?|SITUATE_(?:GOOGLE|GMAIL)_(?:TEST_CLIENT_(?:ID|SECRET)|BUILD_INPUT))$/iu.test(
           key,
         ),
     ),
   );
 }
 
-function releaseInputs(version, gmailInputs) {
+function releaseInputs(version, googleInputs) {
   stableWindowsVersion(version);
   const root = resolve(client, "..");
   const git = (...args) =>
@@ -282,7 +282,7 @@ function releaseInputs(version, gmailInputs) {
   return {
     source,
     version,
-    gmailInputs,
+    googleInputs,
     updater: updaterSigningConfiguration(client, {
       ...process.env,
       SITUATE_UPDATER_ENDPOINT: windowsStableEndpoint,
@@ -296,7 +296,7 @@ async function buildRelease(
   directory,
   config,
   target,
-  { source, version, updater, gmailInputs },
+  { source, version, updater, googleInputs },
 ) {
   const overlay = JSON.parse(readFileSync(config, "utf8"));
   overlay.identifier = "com.getsituate.app";
@@ -310,12 +310,12 @@ async function buildRelease(
     SITUATE_UPDATER_ENDPOINT: updater.public.endpoint,
     SITUATE_UPDATER_PUBLIC_KEY: updater.public.publicKey,
   };
-  const scratch = mkdtempSync(join(directory, "gmail-"));
+  const scratch = mkdtempSync(join(directory, "google-"));
   try {
-    await withGmailBuildInputs(scratch, gmailInputs, (gmailEnv) =>
+    await withGoogleBuildInputs(scratch, googleInputs, (googleEnv) =>
       buildInstaller(directory, config, target, {
         ...environment,
-        ...gmailEnv,
+        ...googleEnv,
       }),
     );
   } finally {
@@ -432,8 +432,8 @@ export function qualificationBaseline(version, environment) {
       SITUATE_DISTRIBUTION: "direct",
       SITUATE_UPDATER_PUBLIC_KEY: publicKey,
       SITUATE_UPDATER_ENDPOINT: "https://example.invalid/update.json",
-      SITUATE_GMAIL_TEST_CLIENT_ID: "",
-      SITUATE_GMAIL_TEST_CLIENT_SECRET: "",
+      SITUATE_GOOGLE_TEST_CLIENT_ID: "",
+      SITUATE_GOOGLE_TEST_CLIENT_SECRET: "",
     },
   };
 }

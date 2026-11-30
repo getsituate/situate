@@ -1,5 +1,5 @@
 use super::failure::{Failure, Kind, failure, rejected};
-use super::{Account, CANCELLED, Owner, Permission, UNAVAILABLE, Workspace, now, oauth};
+use super::{Account, CANCELLED, Owner, Permission, UNAVAILABLE, Workspace, calendar, now, oauth};
 use reqwest::{Method, Url};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -161,10 +161,45 @@ struct FilterAction {
 }
 
 pub(super) struct Request {
-    permission: Permission,
+    access: Access,
     method: Method,
     url: Url,
     body: Option<Value>,
+    read_only: bool,
+    confirmation: Option<Confirmation>,
+    pub(super) fixture_path: Option<String>,
+}
+
+enum Confirmation {
+    Mail(String),
+    DeleteCalendar(String),
+    ClearPrimaryCalendar,
+}
+
+#[derive(Clone, Copy)]
+enum Access {
+    Mail(Permission),
+    Calendar(&'static [calendar::Permission]),
+}
+
+impl From<Permission> for Access {
+    fn from(permission: Permission) -> Self {
+        Self::Mail(permission)
+    }
+}
+
+impl Access {
+    fn check(self, account: &Account) -> Result<(), &'static str> {
+        match self {
+            Self::Mail(permission) => (account.requested.contains(&permission)
+                && permission.granted(&account.scopes))
+            .then_some(())
+            .ok_or(DENIED),
+            Self::Calendar(permissions) => {
+                calendar::check_access(&account.requested, &account.scopes, permissions)
+            }
+        }
+    }
 }
 impl Request {
     fn new(permission: Permission, method: Method, path: &[&str]) -> Self {
@@ -174,11 +209,42 @@ impl Request {
             .expect("Gmail URL is hierarchical")
             .pop_if_empty()
             .extend(path);
+        let confirmation = (permission == Permission::Delete)
+            .then(|| Confirmation::Mail(path.last().expect("message ID").to_string()));
         Self {
-            permission,
+            access: permission.into(),
+            read_only: method == Method::GET,
             method,
             url,
+            confirmation,
             body: None,
+            fixture_path: None,
+        }
+    }
+    pub(super) fn calendar(
+        permissions: &'static [calendar::Permission],
+        method: Method,
+        url: Url,
+        body: Option<Value>,
+        name: &str,
+    ) -> Self {
+        Self {
+            access: Access::Calendar(permissions),
+            read_only: method == Method::GET || name == "queryAvailability",
+            confirmation: match name {
+                "deleteCalendar" => Some(Confirmation::DeleteCalendar(
+                    url.path_segments()
+                        .and_then(Iterator::last)
+                        .expect("calendar ID")
+                        .to_owned(),
+                )),
+                "clearPrimaryCalendar" => Some(Confirmation::ClearPrimaryCalendar),
+                _ => None,
+            },
+            method,
+            url,
+            body,
+            fixture_path: Some(format!("calendar/{name}")),
         }
     }
     fn query(mut self, key: &str, value: &str) -> Self {
@@ -412,7 +478,7 @@ pub(super) async fn invoke(
         return Err(CANCELLED.into());
     }
     let gate = owner.clone();
-    let permission = request.permission;
+    let access = request.access;
     let config = oauth::Config::load()?;
     let client_id = config.id.clone();
     let (version, refresh, email) = owner
@@ -421,7 +487,7 @@ pub(super) async fn invoke(
                 gate.enabled(),
                 device.workspaces.get(scope),
                 id,
-                permission,
+                access,
                 &client_id,
                 now(),
             )?;
@@ -435,11 +501,11 @@ pub(super) async fn invoke(
             ))
         })
         .await?;
-    if permission == Permission::Delete {
+    if let Some(confirmation) = &request.confirmation {
         let confirmed = tokio::select! {
             biased;
             _ = cancel.cancelled() => return Err(CANCELLED.into()),
-            accepted = confirm_delete(&owner, &email, request.url.path_segments().and_then(Iterator::last).ok_or(INVALID)?) => accepted?,
+            accepted = confirm_delete(&owner, &email, confirmation) => accepted?,
         };
         if !confirmed {
             return Err(CANCELLED.into());
@@ -468,7 +534,7 @@ pub(super) async fn invoke(
             })
             .await?;
     }
-    let (access, rotated, scopes) = refreshed?;
+    let (access_token, rotated, scopes) = refreshed?;
     let admission = owner.clone();
     owner
         .store(move |device, scope| {
@@ -488,27 +554,22 @@ pub(super) async fn invoke(
                 account.version = Uuid::new_v4();
                 changed = true;
             }
-            Ok((
-                account.requested.contains(&permission) && permission.granted(&account.scopes),
-                changed,
-            ))
+            Ok((access.check(account), changed))
         })
-        .await?
-        .then_some(())
-        .ok_or(DENIED)?;
+        .await??;
     admission.authorized(|_| admission.enabled())?;
     if cancel.is_cancelled() {
         return Err(CANCELLED.into());
     }
     let client = oauth::client().map_err(|_| failure(Kind::Api, None, None))?;
-    send(client, request, &access, cancel).await
+    send(client, request, &access_token, cancel).await
 }
 
 fn authorize<'a>(
     enabled: Result<(), String>,
     workspace: Option<&'a Workspace>,
     id: Uuid,
-    permission: Permission,
+    access: impl Into<Access>,
     client: &str,
     time: u64,
 ) -> Result<&'a Account, String> {
@@ -516,9 +577,7 @@ fn authorize<'a>(
     let account = workspace
         .and_then(|workspace| workspace.accounts.get(&id))
         .ok_or(UNAVAILABLE)?;
-    if !account.requested.contains(&permission) || !permission.granted(&account.scopes) {
-        return Err(DENIED.into());
-    }
+    access.into().check(account)?;
     if account.token.is_none() || account.expires <= time || account.client != client {
         return Err(RECONNECT.into());
     }
@@ -531,7 +590,7 @@ async fn send(
     access: &str,
     cancel: CancellationToken,
 ) -> Result<Value, String> {
-    let read = request.method == Method::GET;
+    let read = request.read_only;
     let uncertain = if read {
         Kind::Api
     } else {
@@ -581,7 +640,11 @@ async fn send(
 }
 
 #[cfg(desktop)]
-async fn confirm_delete(owner: &Owner, email: &str, message: &str) -> Result<bool, String> {
+async fn confirm_delete(
+    owner: &Owner,
+    email: &str,
+    confirmation: &Confirmation,
+) -> Result<bool, String> {
     use situate_core::messages;
     let language =
         owner.authorized(|location| Ok(crate::localization::language(&owner.app, location)))?;
@@ -589,11 +652,28 @@ async fn confirm_delete(owner: &Owner, email: &str, message: &str) -> Result<boo
         .app
         .get_webview_window(&owner.window)
         .ok_or(UNAVAILABLE)?;
-    let question = messages::text(language, "native.gmail.deleteConfirm")
+    let (title, question, id) = match confirmation {
+        Confirmation::Mail(id) => (
+            "native.gmail.deleteTitle",
+            "native.gmail.deleteConfirm",
+            id.as_str(),
+        ),
+        Confirmation::DeleteCalendar(id) => (
+            "native.google.deleteCalendarTitle",
+            "native.google.deleteCalendarConfirm",
+            id.as_str(),
+        ),
+        Confirmation::ClearPrimaryCalendar => (
+            "native.google.clearCalendarTitle",
+            "native.google.clearCalendarConfirm",
+            "",
+        ),
+    };
+    let question = messages::text(language, question)
         .replace("{email}", email)
-        .replace("{id}", message);
+        .replace("{id}", id);
     let result = rfd::AsyncMessageDialog::new()
-        .set_title(messages::text(language, "native.gmail.deleteTitle"))
+        .set_title(messages::text(language, title))
         .set_description(question)
         .set_level(rfd::MessageLevel::Warning)
         .set_buttons(rfd::MessageButtons::OkCancelCustom(
@@ -608,6 +688,10 @@ async fn confirm_delete(owner: &Owner, email: &str, message: &str) -> Result<boo
     )
 }
 #[cfg(not(desktop))]
-async fn confirm_delete(_: &Owner, _: &str, _: &str) -> Result<bool, String> {
+async fn confirm_delete(_: &Owner, _: &str, confirmation: &Confirmation) -> Result<bool, String> {
+    let _ = match confirmation {
+        Confirmation::Mail(id) | Confirmation::DeleteCalendar(id) => Some(id),
+        Confirmation::ClearPrimaryCalendar => None,
+    };
     Err(super::PAUSED.into())
 }

@@ -113,6 +113,7 @@ const emit = defineEmits<{
       @inspect="emit('inspect', $event)"
       @toggle="emit('toggle', $event)"
     />
+    <slot name="device-settings" />
   </article>
 </template>
 <style scoped>
