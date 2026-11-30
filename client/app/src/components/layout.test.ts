@@ -199,6 +199,8 @@ describe("workspace view host", () => {
           };
         if (command === "ai_conversations")
           return [{ id: "legacy", title: "Garden chat", revision: 0 }];
+        if (command === "ai_conversations_activity")
+          return conversationRunning ? ["legacy"] : [];
         if (command === "ai_conversation_subscribe")
           return {
             version: 1,

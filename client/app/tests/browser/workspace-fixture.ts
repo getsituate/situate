@@ -802,6 +802,7 @@ export async function workspaceFixture(
         patch: NativeConversationFixturePatch = {},
       ): ConversationSnapshot {
         const owner = nativeState(scope, id);
+        const wasWorking = owner.taskActive || !!owner.questionBusy;
         Object.assign(owner, structuredClone(patch));
         owner.position++;
         persistNative();
@@ -814,6 +815,8 @@ export async function workspaceFixture(
           type: "snapshot",
           snapshot,
         });
+        if (wasWorking !== (owner.taskActive || !!owner.questionBusy))
+          conversationEvent("ai-conversation-activity-changed", scope);
         return snapshot;
       }
       function nativeSave(
@@ -831,7 +834,9 @@ export async function workspaceFixture(
             revision: (previous?.revision ?? -1) + 1,
           }),
         );
-        return nativePublish(scope, record.id, patch);
+        const snapshot = nativePublish(scope, record.id, patch);
+        if (!previous) conversationEvent("ai-conversations-changed", scope);
+        return snapshot;
       }
       function nativeEvent(
         record: ConversationRecord,
@@ -910,7 +915,7 @@ export async function workspaceFixture(
         actionId: string,
         timestamp: number,
         references: ContentReference[] = [],
-      ) {
+      ): NativeConversationFixturePatch {
         const selected = status(scope, record.id);
         if (
           !selected.available ||
@@ -938,14 +943,14 @@ export async function workspaceFixture(
           startMessageCount: record.messages.length,
           startedAt: timestamp,
         });
-        Object.assign(nativeState(scope, record.id), {
+        return {
           actionId,
           taskActive: true,
           questionBusy: false,
           phase: "running",
           error: null,
           partialMessage: null,
-        });
+        };
       }
       function recallNative(record: ConversationRecord) {
         const pending = runtime(record).pending;
@@ -1078,6 +1083,7 @@ export async function workspaceFixture(
         const record = structuredClone(conversation(scope, id));
         const retained = runtime(record);
         const timestamp = Date.now();
+        let patch: NativeConversationFixturePatch | undefined;
         switch (action.type) {
           case "draft":
             if (
@@ -1096,7 +1102,7 @@ export async function workspaceFixture(
               )
                 .slice(0, 60)
                 .join("");
-            beginNativeRun(
+            patch = beginNativeRun(
               scope,
               record,
               actionId,
@@ -1247,17 +1253,17 @@ export async function workspaceFixture(
               },
               response: action.response,
             });
-            Object.assign(owner, {
+            patch = {
               actionId,
               questionBusy: question.context !== undefined,
               error: null,
-            });
+            };
             if (question.context === undefined) {
               nativeEvent(record, actionId, "question_action_completed", {
                 questionId: question.id,
               });
               if (status(scope, id).available)
-                beginNativeRun(
+                patch = beginNativeRun(
                   scope,
                   record,
                   actionId,
@@ -1284,7 +1290,7 @@ export async function workspaceFixture(
               )
             )
               throw "chatQuestion.stale";
-            Object.assign(owner, { actionId, questionBusy: true, error: null });
+            patch = { actionId, questionBusy: true, error: null };
             break;
           }
           case "supersedeQuestion":
@@ -1317,7 +1323,7 @@ export async function workspaceFixture(
         }
         nativeEvent(record, actionId, "action_accepted", { action });
         nativeReceipts.set(key, payload);
-        return nativeSave(scope, record);
+        return nativeSave(scope, record, patch);
       }
       const nativeFixture: NativeConversationFixture = {
         getRecord(scope, id) {
@@ -1376,6 +1382,12 @@ export async function workspaceFixture(
         display: "/Documents",
       };
       const callbacks = new Map<number, (event: unknown) => void>();
+      const conversationListeners = new Map<number, string>();
+      function conversationEvent(event: string, scope: string) {
+        for (const [id, name] of conversationListeners)
+          if (name === event)
+            callbacks.get(id)?.({ event, id, payload: scope });
+      }
       let fileDropListener = 0;
       Reflect.set(
         window,
@@ -1565,6 +1577,11 @@ export async function workspaceFixture(
             if (command === "plugin:event|listen") {
               if (args.event === "chat-file-drop")
                 fileDropListener = Number(args.handler);
+              if (
+                args.event === "ai-conversations-changed" ||
+                args.event === "ai-conversation-activity-changed"
+              )
+                conversationListeners.set(Number(args.handler), args.event);
               if (args.event === "updates-changed")
                 updateListeners.add(Number(args.handler));
               if (String(args.event).startsWith("dictation-"))
@@ -1582,6 +1599,7 @@ export async function workspaceFixture(
             }
             if (command === "plugin:event|unlisten") {
               updateListeners.delete(Number(args.eventId));
+              conversationListeners.delete(Number(args.eventId));
               appearanceListeners.delete(Number(args.eventId));
               recoveryListeners.delete(Number(args.eventId));
               dictationListeners.delete(Number(args.eventId));
@@ -2596,6 +2614,15 @@ export async function workspaceFixture(
                 aiSettings.delete(scope);
               }
               return;
+            }
+            if (command === "ai_conversations_activity") {
+              const prefix = `${args.scope}:`;
+              return [...nativeOwners].flatMap(([key, owner]) =>
+                key.startsWith(prefix) &&
+                (owner.taskActive || owner.questionBusy)
+                  ? [key.slice(prefix.length)]
+                  : [],
+              );
             }
             if (command === "ai_conversations") {
               await conversationListGate;

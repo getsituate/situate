@@ -103,6 +103,7 @@ beforeEach(() => {
         }
       }
       if (command === "plugin_runtime") return { plugins: [], revision: null };
+      if (command === "ai_conversations_activity") return [];
       if (command === "layout_load") return { revision: null, data: null };
       if (command === "layout_save")
         return { revision: "layout-1", data: (args as { data: unknown }).data };
@@ -165,6 +166,7 @@ test("window requests use the local target and ignore close requests for another
     "dictation-close-requested",
     "ai-models-changed",
     "ai-conversations-changed",
+    "ai-conversation-activity-changed",
     "updates-prepare-requested",
     "files-quit-requested",
     "recovery-prepare",
@@ -226,6 +228,37 @@ test("a native plugin development start refreshes the current conversation list"
   expect(inventory.state.conversations.map((item) => item.title)).toEqual([
     "Build a greenhouse plugin",
   ]);
+});
+
+test("only the current workspace and latest activity snapshot update the navigation", async () => {
+  const implementation = vi.mocked(invoke).getMockImplementation()!;
+  const pending = deferred<string[]>();
+  const activity = vi
+    .fn()
+    .mockResolvedValueOnce(["review"])
+    .mockReturnValueOnce(pending.promise)
+    .mockResolvedValueOnce([]);
+  vi.mocked(invoke).mockImplementation((command, args) =>
+    command === "ai_conversations_activity"
+      ? activity(args)
+      : implementation(command, args),
+  );
+  mountSetup();
+  await flushPromises();
+  const changed = events.get("ai-conversation-activity-changed")!;
+  const inventory = workspaceConversations("garden");
+  changed({ payload: "reading" });
+  expect(activity).not.toHaveBeenCalled();
+  changed({ payload: "garden" });
+  await flushPromises();
+  expect(inventory.running("review")).toBe(true);
+  changed({ payload: "garden" });
+  changed({ payload: "garden" });
+  await flushPromises();
+  expect(inventory.running("review")).toBe(false);
+  pending.resolve(["review"]);
+  await flushPromises();
+  expect(inventory.running("review")).toBe(false);
 });
 
 test.each(["files-close-requested", "ai-close-requested"])(

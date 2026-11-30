@@ -284,6 +284,7 @@ watch(
     operationError.value = "";
     closeNavigation();
     void conversations.value?.refresh();
+    void conversations.value?.refreshActivity();
     void ui.value?.session.load();
   },
   { immediate: true },

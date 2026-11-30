@@ -387,6 +387,13 @@ impl Host for NativeHost {
     fn validate_session(&self) -> Result<(), String> {
         self.context.validate()
     }
+    fn activity_changed(&self) {
+        let _ = self.context.app.emit_to(
+            &self.context.window,
+            "ai-conversation-activity-changed",
+            &self.context.scope,
+        );
+    }
     fn now_ms(&self) -> u64 {
         now_ms()
     }
@@ -2186,6 +2193,28 @@ fn authorized(
         authorization,
     ))
 }
+#[tauri::command]
+pub(crate) async fn ai_conversations_activity(
+    app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
+    scope: String,
+) -> Result<Vec<String>, String> {
+    let authorization =
+        crate::workspaces::control_authorization_session(&app, window.label(), &scope)?;
+    crate::workspaces::with_retained_control(&app, window.label(), &authorization, || {
+        let registry = app.state::<Conversations>();
+        let entries = registry.entries.lock().map_err(|_| NETWORK_ERROR)?;
+        Ok(entries
+            .iter()
+            .filter(|(key, entry)| {
+                key.session == authorization.identity()
+                    && matches!(entry.owner.get(), Some(Ok(owner)) if owner.is_working())
+            })
+            .map(|(key, _)| key.conversation.clone())
+            .collect())
+    })
+}
+
 #[tauri::command]
 pub(crate) async fn ai_conversation_snapshot(
     app: tauri::AppHandle,

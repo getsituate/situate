@@ -150,6 +150,7 @@ interface Session {
 interface WorkspaceChats {
   state: {
     conversations: ConversationSummary[];
+    activeConversationIds: Set<string>;
     deletedConversationIds: Set<string>;
     selected: string;
     loading: boolean;
@@ -159,6 +160,7 @@ interface WorkspaceChats {
   };
   sessions: Map<string, Session>;
   listVersion: number;
+  activityVersion: number;
 }
 const workspaces = new Map<string, WorkspaceChats>();
 function workspace(scope: string): WorkspaceChats {
@@ -167,6 +169,7 @@ function workspace(scope: string): WorkspaceChats {
     value = {
       state: reactive({
         conversations: [],
+        activeConversationIds: new Set<string>(),
         deletedConversationIds: new Set<string>(),
         selected: "legacy",
         loading: false,
@@ -176,6 +179,7 @@ function workspace(scope: string): WorkspaceChats {
       }),
       sessions: shallowReactive(new Map()),
       listVersion: 0,
+      activityVersion: 0,
     };
     workspaces.set(scope, value);
   }
@@ -292,9 +296,21 @@ export function workspaceConversations(scope: string) {
       if (owner.state.conversations.some((item) => item.id === id))
         owner.state.selected = id;
     },
+    async refreshActivity(): Promise<void> {
+      const version = ++owner.activityVersion;
+      const current = () =>
+        version === owner.activityVersion && workspaces.get(scope) === owner;
+      try {
+        const active = await invoke<string[]>("ai_conversations_activity", {
+          scope,
+        });
+        if (current()) owner.state.activeConversationIds = new Set(active);
+      } catch (error) {
+        if (current()) captureIncident("conversation", error, scope, false);
+      }
+    },
     running(id: string): boolean {
-      const state = owner.sessions.get(id)?.state;
-      return !!(state?.running || state?.questionBusy);
+      return owner.state.activeConversationIds.has(id);
     },
   };
 }

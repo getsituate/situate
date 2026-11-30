@@ -111,6 +111,8 @@ pub struct QuestionOutcome {
 /// independently owned work if a model, tool or mutation future panics.
 pub trait Host: Send + Sync + 'static {
     fn validate_session(&self) -> Result<(), String>;
+    /// A working-state transition has been published. Must not call back into the owner.
+    fn activity_changed(&self) {}
     fn now_ms(&self) -> u64;
     fn load(&self) -> impl Future<Output = Result<ConversationContext, String>> + Send;
     fn append(
