@@ -254,7 +254,10 @@ function changes(): Event[] {
   const files = [room, materials];
   const entries = [
     room,
-    { path: materials.path, sourcePath: "/tmp/workshop-export/materials.md" },
+    {
+      path: materials.path,
+      sourcePath: "/Users/example/Documents/Workshop export/materials.md",
+    },
   ];
   return [
     message(
