@@ -30,6 +30,7 @@ import {
   SituateIconButton,
   SituateDialog,
   SituateLoading,
+  type ShortcutHint,
 } from "@situate/ui";
 import SituateErrorScreen from "./SituateErrorScreen.vue";
 import ChatGreeting from "./chat/ChatGreeting.vue";
@@ -77,6 +78,7 @@ const props = withDefaults(
     workspaceScope?: string;
     conversationId?: string;
     focusComposerOnOpen?: boolean;
+    dictationShortcut?: ShortcutHint;
     embedded?: boolean;
     openingInHost?: boolean;
     fixedChatMode?: boolean;
@@ -221,11 +223,10 @@ const dictationStatus = computed(() =>
       : "",
 );
 async function dictate() {
-  if (dictation.model !== "ready") {
-    localNotice.value = "model";
-    return;
-  }
-  await chat.value?.dictate();
+  if (!canDictate.value) return false;
+  if (dictation.model !== "ready") localNotice.value = "model";
+  else await chat.value?.dictate();
+  return true;
 }
 async function dismissNotice() {
   if (chat.value) chat.value.state.dictationNotice = null;
@@ -457,6 +458,16 @@ const root = useTemplateRef<HTMLElement>("root");
 const scroll = useTemplateRef<HTMLElement>("scroll");
 const transcriptContent = useTemplateRef<HTMLElement>("transcriptContent");
 const composer = useTemplateRef<InstanceType<typeof ChatComposer>>("composer");
+const canDictate = computed(
+  () =>
+    !!composer.value &&
+    !showAccessWelcome.value &&
+    !waitingForAccess.value &&
+    (!activeQuestion.value || !questionCollapsed.value) &&
+    !loadError.value &&
+    dictation.supported &&
+    !dictation.busy,
+);
 const accessWelcome =
   useTemplateRef<InstanceType<typeof ChatAccessWelcome>>("accessWelcome");
 watch(
@@ -750,6 +761,8 @@ watch(
   { flush: "post" },
 );
 defineExpose({
+  canDictate,
+  dictate,
   focusTitle: () =>
     development.value
       ? developmentView.value?.focusTitle()
@@ -1236,6 +1249,7 @@ defineExpose({
                     (!!development && developmentCovered)
                   "
                   :dictation-status="dictationStatus"
+                  :dictation-shortcut="dictationShortcut"
                   @dictate="dictate"
                   @stop-dictation="stopRecording"
                   :attachments="chat.state.draftAttachments"

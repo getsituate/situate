@@ -1,0 +1,34 @@
+{
+  "schemaVersion": 2,
+  "id": "chat-dictation-shortcut",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": [
+        {
+          "id": "chat-dictation-shortcut",
+          "type": "new",
+          "platforms": ["macos"],
+          "title": "Start chat dictation with a shortcut",
+          "paragraphs": [
+            "Press Shift–Command–M to start dictating in the focused chat pane. You can change the shortcut under Settings → Keyboard shortcuts."
+          ]
+        }
+      ]
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": [
+        {
+          "id": "chat-dictation-shortcut",
+          "type": "new",
+          "platforms": ["macos"],
+          "title": "Diktat im Chat per Tastatur starten",
+          "paragraphs": [
+            "Drücke ⇧⌘M, um im fokussierten Chat-Bereich ein Diktat zu starten. Unter Einstellungen → Tastaturkürzel kannst du die Belegung ändern."
+          ]
+        }
+      ]
+    }
+  }
+}

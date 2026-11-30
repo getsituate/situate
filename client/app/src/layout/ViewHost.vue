@@ -5,6 +5,7 @@ import {
   onErrorCaptured,
   ref,
   shallowRef,
+  useTemplateRef,
   watch,
 } from "vue";
 import { t, localizeError } from "@situate/localization";
@@ -13,6 +14,7 @@ import {
   SituateIcon,
   SituateIconButton,
   SituateLoading,
+  type ShortcutHint,
 } from "@situate/ui";
 import {
   currentEntry,
@@ -24,6 +26,7 @@ import type { WorkspaceUi } from "./runtime";
 import { resolveViewTarget, viewType } from "./registry";
 import { reportFailure } from "../diagnostics/failures";
 import { recoveryMode, pluginMayExecute } from "../recovery";
+import type ChatPane from "../components/ChatPane.vue";
 
 const props = defineProps<{
   ui: WorkspaceUi;
@@ -31,6 +34,7 @@ const props = defineProps<{
   tab: TopicTab;
   workspaceName: string;
   focusConversation?: string;
+  dictationShortcut?: ShortcutHint;
 }>();
 const emit = defineEmits<{
   newConversation: [];
@@ -94,6 +98,15 @@ async function resume() {
 }
 const failed = ref(false);
 const retry = ref(0);
+const conversationView =
+  useTemplateRef<InstanceType<typeof ChatPane>>("conversationView");
+const canDictate = computed(
+  () => !opening.value && !failed.value && !!conversationView.value?.canDictate,
+);
+defineExpose({
+  canDictate,
+  dictate: () => (canDictate.value ? conversationView.value?.dictate() : false),
+});
 const awaitingView = ref(false);
 const awaitingConversation = ref(false);
 const opening = computed(
@@ -169,6 +182,7 @@ const viewProps = computed(() => {
         if (entry.value.id === entryId) awaitingConversation.value = pending;
       },
       conversationId: target.conversationId,
+      dictationShortcut: props.dictationShortcut,
       focusComposerOnOpen:
         target.kind === "new-conversation" &&
         props.focusConversation === target.conversationId,
@@ -354,6 +368,7 @@ const viewProps = computed(() => {
     <component
       v-else
       :is="definition.component"
+      :ref="definition.id === 'conversation' ? 'conversationView' : undefined"
       v-bind="viewProps"
       @navigate="open"
       @leave="open({ kind: 'empty' })"
