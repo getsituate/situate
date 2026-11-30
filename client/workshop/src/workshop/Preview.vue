@@ -59,6 +59,7 @@ import {
 } from "../synchronization/pane-navigation";
 import SynchronizationView from "../synchronization/SynchronizationView.vue";
 import SyncLifecycleDialogs from "../synchronization/SyncLifecycleDialogs.vue";
+import SyncApprovalDevice from "../synchronization/SyncApprovalDevice.vue";
 import {
   isSynchronizationScenario,
   linkedRemote,
@@ -314,6 +315,9 @@ function openWorkspaceView(view: "files" | "documents") {
       feature: view === "files" ? "editor" : "documents",
     });
 }
+const approvalDeviceVisible = computed(
+  () => !!state.value?.synchronization?.approvalDevice,
+);
 const standaloneSynchronization = computed(
   () =>
     !!state.value?.synchronization &&
@@ -329,6 +333,15 @@ const workspaceSyncStatus = computed(() => {
     ? syncStatusLabel(current.sync.statuses[id] ?? "idle")
     : "Synchronization paused · Not signed in";
 });
+const requesterWorkspaceStep = computed(() => {
+  const page = state.value?.synchronization;
+  return (
+    page?.mode === "bring" &&
+    !!page.remoteId &&
+    page.step !== "downloading" &&
+    page.step !== "overview"
+  );
+});
 const synchronizationTitle = ref<HTMLElement>();
 let synchronizationOrigin: HTMLElement | null = null;
 function openSynchronization(
@@ -340,6 +353,10 @@ function openSynchronization(
   void nextTick(() => synchronizationTitle.value?.focus());
 }
 function closeSynchronization(): void {
+  if (requesterWorkspaceStep.value) {
+    dispatch({ type: "sync-action", action: { type: "back" } });
+    return;
+  }
   dispatch({ type: "sync-close" });
   void nextTick(() => {
     synchronizationOrigin?.focus();
@@ -1090,8 +1107,20 @@ function openImport() {
           :state="state.ai"
           @update:state="dispatch({ type: 'ai', state: $event })"
         />
+        <SyncApprovalDevice
+          v-if="state.synchronization?.pairing"
+          v-show="approvalDeviceVisible"
+          :key="state.synchronization.pairing.id"
+          :request="state.synchronization.pairing"
+          :mobile="state.snapshot.mobile"
+          :visible="approvalDeviceVisible"
+          @decision="
+            (type, requestId) =>
+              dispatch({ type: 'sync-action', action: { type, requestId } })
+          "
+        />
         <div
-          v-if="workspaceVisible"
+          v-if="workspaceVisible && !approvalDeviceVisible"
           class="workspace-destination"
           :class="{ 'show-synchronization': standaloneSynchronization }"
           :style="
@@ -1113,9 +1142,10 @@ function openImport() {
             <div class="settings-content-inner">
               <header class="settings-page-heading">
                 <SituateIconButton
-                  v-if="!state.synchronization.approvalDevice"
                   icon="back"
-                  label="Back to workspaces"
+                  :label="
+                    requesterWorkspaceStep ? 'Back' : 'Back to workspaces'
+                  "
                   @click="closeSynchronization"
                 />
                 <h2
@@ -1124,8 +1154,7 @@ function openImport() {
                   tabindex="-1"
                 >
                   {{
-                    state.synchronization.mode === "bring" &&
-                    !state.synchronization.approvalDevice
+                    state.synchronization.mode === "bring"
                       ? "Bring a workspace from sync"
                       : "Synchronization"
                   }}

@@ -397,6 +397,7 @@ export interface Simulation {
   } | null;
   syncLimit: boolean;
   syncNewDevice: boolean;
+  interruptNextSyncDownload: boolean;
   creating: boolean;
   removingId: string | null;
   draftName: string;
@@ -526,6 +527,7 @@ export type Command =
   | { type: "sync-close-choice"; choice: "show" | "wait" | "close" | "cancel" }
   | { type: "sync-dismiss-limit" }
   | { type: "sync-new-device" }
+  | { type: "sync-download-outcome"; interrupt: boolean }
   | { type: "action"; operation: PendingAction };
 
 export function isScenario(value: string | null): value is Scenario {
@@ -595,6 +597,7 @@ export function createSimulation(
     syncClose: null,
     syncLimit: false,
     syncNewDevice: false,
+    interruptNextSyncDownload: false,
     creating: false,
     removingId: null,
     draftName: "",
@@ -1888,10 +1891,19 @@ export function reduceSimulation(
         });
         break;
       }
+      let syncAction = command.action;
+      if (
+        syncAction.type === "finish-download" &&
+        state.synchronization.step === "downloading" &&
+        state.interruptNextSyncDownload
+      ) {
+        state.interruptNextSyncDownload = false;
+        syncAction = { type: "interrupt-download" };
+      }
       const workspace = applySyncAction(
         state.synchronization,
         state.sync,
-        command.action,
+        syncAction,
         state.snapshot.known,
       );
       if (
@@ -1942,6 +1954,9 @@ export function reduceSimulation(
       break;
     case "sync-dismiss-limit":
       state.syncLimit = false;
+      break;
+    case "sync-download-outcome":
+      state.interruptNextSyncDownload = command.interrupt;
       break;
     case "sync-new-device":
       if (

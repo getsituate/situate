@@ -4,6 +4,7 @@ import {
   createSyncStore,
   emailCode,
   linkedRemote,
+  matchesLocalCopy,
   openSyncPage,
   personalAccount,
   recoveryKey,
@@ -91,6 +92,105 @@ describe("synchronization account context", () => {
     expect(linkedRemote(store, fieldNotes.id)?.devices).toContain(
       "This device",
     );
+  });
+
+  it("downloads a separate copy after approval without changing the existing copy", () => {
+    const { store, page, send } = example(
+      "sync-no-open-workspace-two-accounts",
+      "bring",
+    );
+    send({ type: "choose-account", email: personalAccount });
+    send({ type: "choose-workspace", id: fieldNotes.id });
+    send({ type: "download-separate-copy" });
+    expect(page.step).toBe("next");
+    send({ type: "pair" });
+    send({ type: "pair-side" });
+    send({ type: "approve", requestId: page.pairing!.id });
+    send({ type: "pair-side" });
+    expect(page.step).toBe("reconnect-copy");
+    send({ type: "download-separate-copy" });
+    send({ type: "download", folder: "/Example/Workspaces" });
+    expect(page).toMatchObject({ step: "location", problem: "folder-exists" });
+    send({ type: "dismiss-problem" });
+    send({ type: "back" });
+    expect(page.step).toBe("reconnect-copy");
+    send({ type: "download-separate-copy" });
+    send({ type: "download", folder: "/Example/Another folder" });
+    const newCopy = send({ type: "finish-download" })!;
+    expect(newCopy.display).toBe("/Example/Another folder/Field notes");
+    expect(newCopy.id).not.toBe(fieldNotes.id);
+    expect(linkedRemote(store, fieldNotes.id)).toBeUndefined();
+    const remote = linkedRemote(store, newCopy.id)!;
+    expect(remote.id).toBe(fieldNotes.id);
+    expect(matchesLocalCopy(remote, newCopy.id)).toBe(true);
+    const reopened = openSyncPage("bring", null, store.accounts);
+    reopened.account = personalAccount;
+    applySyncAction(
+      reopened,
+      store,
+      { type: "choose-workspace", id: remote.id },
+      [fieldNotes, newCopy],
+    );
+    expect(reopened.workspaceId).toBe(newCopy.id);
+  });
+
+  it("requires approval for the current request and allows recovery without a pending request", () => {
+    const { store, page, send } = example(
+      "sync-no-open-workspace-two-accounts",
+      "bring",
+    );
+    send({ type: "choose-account", email: personalAccount });
+    send({ type: "choose-workspace", id: "garden-journal" });
+    send({ type: "pair" });
+    const old = page.pairing!;
+    send({ type: "expire-pair", requestId: old.id });
+    expect(page).toMatchObject({ problem: "approval-expired", step: "next" });
+    send({ type: "dismiss-problem" });
+    send({ type: "pair" });
+    expect(page.pairing?.code).not.toBe(old.code);
+    send({ type: "pair-side" });
+    send({ type: "approve", requestId: old.id });
+    expect(page.step).toBe("pair");
+    send({ type: "pair-side" });
+    send({ type: "use-key" });
+    expect(page.pairing?.status).toBe("cancelled");
+    send({ type: "verify-key", key: recoveryKey(3) });
+    expect(page.step).toBe("location");
+    expect(store.links).toEqual({});
+  });
+
+  it("rejects an occupied download folder and retains the new path across interruption", () => {
+    const store = createSyncStore("sync-no-open-workspace-two-accounts");
+    const page = openSyncPage("bring", null, store.accounts);
+    const send = (action: SyncAction) =>
+      applySyncAction(page, store, action, [
+        {
+          id: "unrelated-copy",
+          name: "Garden journal",
+          display: "/Example/Workspaces/Garden journal",
+        },
+      ]);
+    send({ type: "choose-account", email: personalAccount });
+    send({ type: "choose-workspace", id: "garden-journal" });
+    send({ type: "use-key" });
+    send({ type: "verify-key", key: recoveryKey(3) });
+    send({ type: "download", folder: "/Example/Workspaces" });
+    expect(page).toMatchObject({
+      step: "location",
+      problem: "folder-exists",
+      location: null,
+    });
+    send({ type: "dismiss-problem" });
+    send({ type: "download", folder: "/Example/Another folder" });
+    send({ type: "interrupt-download" });
+    expect(send({ type: "finish-download" })).toBeUndefined();
+    expect(store.links).toEqual({});
+    send({ type: "dismiss-problem" });
+    send({ type: "resume-download" });
+    expect(send({ type: "finish-download" })).toMatchObject({
+      id: "garden-journal",
+      display: "/Example/Another folder/Garden journal",
+    });
   });
 
   it("keeps the server copy when stopping locally, and scopes account deletion", () => {

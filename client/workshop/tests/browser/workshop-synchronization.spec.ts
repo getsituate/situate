@@ -300,7 +300,7 @@ test("first sync continues on a second device after code comparison", async ({
   page,
 }, info) => {
   const preview = await open(page, "sync-settings-signed-out");
-  await preview.setViewportSize({ width: 1180, height: 750 });
+  await preview.setViewportSize({ width: 1280, height: 750 });
   await preview.getByRole("button", { name: "Set up synchronization" }).click();
   const setup = preview.getByRole("dialog");
   await signIn(setup, "new@example.com");
@@ -341,20 +341,49 @@ test("first sync continues on a second device after code comparison", async ({
   await expect(
     preview.getByRole("heading", { name: "Waiting for approval" }),
   ).toBeVisible();
-  const code = await preview.locator("output.pairing-code").textContent();
+  const code = await preview
+    .locator(".pairing-code")
+    .filter({ visible: true })
+    .textContent();
   await page.getByRole("button", { name: "View approval device" }).click();
-  await expect(preview.locator("output.pairing-code")).toHaveText(code!);
+  const approval = preview.getByRole("dialog", {
+    name: "Approve device access",
+  });
+  await expect(approval).toBeVisible();
+  expect(await approval.evaluate((dialog) => dialog.matches(":modal"))).toBe(
+    true,
+  );
+  await expect(approval.getByRole("heading")).toBeFocused();
+  await preview.keyboard.press("Enter");
+  await expect(approval).toBeVisible();
+  await expect(approval).toHaveAccessibleDescription(
+    "Studio laptop is asking to open Field notes.",
+  );
+  await expect(approval.locator(".pairing-code")).toHaveText(code!);
   await preview.screenshot({ path: info.outputPath("approve-new-device.png") });
-  await preview.getByRole("button", { name: "Codes match — approve" }).click();
-  await preview
-    .getByRole("textbox", { name: "Save in folder" })
-    .fill("/Example/Notebook");
+  await approval.getByRole("button", { name: "Codes match — approve" }).click();
+  await expect(
+    preview.getByText("Access granted to Studio laptop", { exact: true }),
+  ).toBeVisible();
+  await page.getByRole("button", { name: "View requesting device" }).click();
+  await expect(
+    preview.getByText("/Example/Workspaces/Field notes", { exact: true }),
+  ).toBeVisible();
+  const folder = preview.getByRole("button", { name: /^Save in/ });
+  await expect(folder).toContainText("/Example/Workspaces");
+  await folder.press("Enter");
+  await expect(folder).toBeFocused();
+  await expect(folder).toContainText("/Example/Selected folder");
+  await expect(
+    preview.getByRole("status", { name: "New workspace folder" }),
+  ).toHaveText("/Example/Selected folder/Field notes");
+  await preview.screenshot({ path: info.outputPath("download-location.png") });
   await preview.getByRole("button", { name: "Download and open" }).click();
   await expect(
     preview.getByRole("progressbar", { name: "Downloading workspace" }),
   ).toBeVisible();
   await expect(
-    preview.getByText("/Example/Notebook/Field notes", { exact: true }),
+    preview.getByText("/Example/Selected folder/Field notes", { exact: true }),
   ).toBeVisible();
   await expect(
     preview.getByRole("button", { name: "Synchronization on" }),
@@ -362,6 +391,207 @@ test("first sync continues on a second device after code comparison", async ({
   await expect(
     preview.getByRole("heading", { name: "Bring a workspace from sync" }),
   ).toHaveCount(0);
+});
+
+test("expired, mismatched and declined requests leave the workspace locked", async ({
+  page,
+}, info) => {
+  const preview = await open(page, "sync-no-open-workspace-two-accounts");
+  await preview.setViewportSize({ width: 640, height: 480 });
+  await bring(preview).click();
+  await selectOption(account(preview), "private@example.com");
+  await preview.getByRole("button", { name: "Open Garden journal" }).click();
+  const request = preview.getByRole("button", {
+    name: "Approve on another device",
+  });
+  await request.click();
+  const deviceCode = preview.locator(".pairing-code").filter({ visible: true });
+  const firstCode = await deviceCode.textContent();
+  await page.getByRole("button", { name: "Expire request" }).click();
+  await preview
+    .getByRole("dialog", { name: "Device request expired" })
+    .getByRole("button", { name: "Dismiss" })
+    .click();
+  await expect(request).toBeFocused();
+  await request.click();
+  await expect(deviceCode).not.toHaveText(firstCode!);
+  const nextCode = await deviceCode.textContent();
+  await page.getByRole("button", { name: "Show different code" }).click();
+  await page.getByRole("button", { name: "View approval device" }).click();
+  const approval = preview.getByRole("dialog", {
+    name: "Approve device access",
+  });
+  await expect(approval).toBeInViewport({ ratio: 1 });
+  await preview.screenshot({
+    path: info.outputPath("approve-device-narrow.png"),
+  });
+  await expect(approval.locator(".pairing-code")).not.toHaveText(nextCode!);
+  await approval.getByRole("button", { name: "Codes match — approve" }).click();
+  await expect(
+    preview.getByText("Access not granted to Studio laptop", { exact: true }),
+  ).toBeVisible();
+  await page.getByRole("button", { name: "View requesting device" }).click();
+  await preview
+    .getByRole("dialog", { name: "Device codes don’t match" })
+    .getByRole("button", { name: "Dismiss" })
+    .click();
+  await request.click();
+  await page.getByRole("button", { name: "View approval device" }).click();
+  await expect(
+    approval.getByRole("button", { name: "Don’t approve" }),
+  ).toBeVisible();
+  await preview.keyboard.press("Escape");
+  await expect(approval).toHaveCount(0);
+  await page.getByRole("button", { name: "View requesting device" }).click();
+  await preview
+    .getByRole("dialog", { name: "Device request declined" })
+    .getByRole("button", { name: "Dismiss" })
+    .click();
+  await expect(
+    preview.getByRole("heading", { name: "Unlock this workspace" }),
+  ).toBeVisible();
+  await expect(
+    preview.getByRole("button", { name: "Use recovery key" }),
+  ).toBeVisible();
+});
+
+test("recovery key can unlock directly and an interrupted download resumes to the chosen folder", async ({
+  page,
+}, info) => {
+  const preview = await open(
+    page,
+    "sync-no-open-workspace-two-accounts",
+    "windows",
+  );
+  await preview.setViewportSize({ width: 640, height: 480 });
+  await bring(preview).click();
+  await selectOption(account(preview), "private@example.com");
+  await preview.getByRole("button", { name: "Open Garden journal" }).click();
+  await preview.getByRole("button", { name: "Use recovery key" }).click();
+  await preview
+    .getByRole("textbox", { name: "Workspace recovery key" })
+    .fill("SITUATE-DEMO-0003");
+  await preview.getByRole("button", { name: "Unlock", exact: true }).click();
+  await preview.getByRole("button", { name: /^Save in/ }).click();
+  const path = preview.getByText("/Example/Selected folder/Garden journal", {
+    exact: true,
+  });
+  await expect(path).toBeVisible();
+  await preview.screenshot({
+    path: info.outputPath("download-location-narrow.png"),
+  });
+  await selectOption(
+    page.getByRole("combobox", { name: "Next download result" }),
+    "interrupt",
+  );
+  await preview.getByRole("button", { name: "Download and open" }).click();
+  const interrupted = preview.getByRole("dialog", {
+    name: "Download interrupted",
+  });
+  await interrupted.getByRole("button", { name: "Dismiss" }).click();
+  await expect(
+    preview.getByRole("heading", { name: "Download paused" }),
+  ).toBeVisible();
+  await expect(path).toBeVisible();
+  const resume = preview.getByRole("button", { name: "Resume download" });
+  await expect(resume).toBeFocused();
+  await preview.screenshot({ path: info.outputPath("download-paused.png") });
+  await resume.press("Enter");
+  await expect(
+    preview.getByRole("progressbar", { name: "Downloading workspace" }),
+  ).toBeVisible();
+  await expect(path).toBeVisible();
+  await expect(
+    preview.getByRole("button", { name: "Synchronization on" }),
+  ).toBeVisible();
+});
+
+test("opening an available sync copy reconnects an existing folder instead of downloading again", async ({
+  page,
+}, info) => {
+  const preview = await open(page, "sync-no-open-workspace-two-accounts");
+  await bring(preview).click();
+  await selectOption(account(preview), "private@example.com");
+  await preview.getByRole("button", { name: "Open Field notes" }).click();
+  await expect(
+    preview.getByText(/There’s already a local copy on this device/),
+  ).toBeVisible();
+  await preview.getByRole("button", { name: "Use recovery key" }).click();
+  await preview
+    .getByRole("textbox", { name: "Workspace recovery key" })
+    .fill("SITUATE-DEMO-0001");
+  await preview.getByRole("button", { name: "Unlock", exact: true }).click();
+  const screen = preview.getByRole("main", {
+    name: "Bring a workspace from sync",
+  });
+  await expect(
+    screen.getByText("/Example/Workspaces/Field notes", { exact: true }),
+  ).toBeVisible();
+  await expect(
+    screen.getByRole("button", { name: "Download and open" }),
+  ).toHaveCount(0);
+  await preview.screenshot({
+    path: info.outputPath("reconnect-existing-folder.png"),
+  });
+  await screen.getByRole("button", { name: "Reconnect and open" }).click();
+  await expect(
+    preview.getByRole("button", { name: "Synchronization on" }),
+  ).toBeVisible();
+});
+
+test("device approval lets you download to another folder instead of reconnecting the existing copy", async ({
+  page,
+}, info) => {
+  const preview = await open(
+    page,
+    "sync-no-open-workspace-two-accounts",
+    "windows",
+  );
+  await preview.setViewportSize({ width: 640, height: 480 });
+  await bring(preview).click();
+  await selectOption(account(preview), "private@example.com");
+  await preview.getByRole("button", { name: "Open Field notes" }).click();
+  await preview
+    .getByRole("button", { name: "Approve on another device" })
+    .click();
+  await page.getByRole("button", { name: "View approval device" }).click();
+  await preview
+    .getByRole("dialog", { name: "Approve device access" })
+    .getByRole("button", { name: "Codes match — approve" })
+    .click();
+  await page.getByRole("button", { name: "View requesting device" }).click();
+  const folder = preview.getByRole("button", { name: /^Save in/ });
+  await expect(folder).toBeInViewport({ ratio: 1 });
+  await expect(folder).toContainText("/Example/Workspaces");
+  await expect(
+    preview.getByRole("button", { name: "Reconnect and open" }),
+  ).toBeInViewport({ ratio: 1 });
+  await preview.screenshot({
+    path: info.outputPath("choose-reconnect-or-download.png"),
+  });
+  await folder.getByText("/Example/Workspaces", { exact: true }).click();
+  await expect(folder).toContainText("/Example/Selected folder");
+  await expect(folder).toBeFocused();
+  await preview.mouse.move(0, 0);
+  const destination = preview.getByText(
+    "/Example/Selected folder/Field notes",
+    { exact: true },
+  );
+  await expect(destination).toBeVisible();
+  await expect(preview.getByRole("progressbar")).toHaveCount(0);
+  const download = preview.getByRole("button", { name: "Download and open" });
+  await expect(download).toBeInViewport({ ratio: 1 });
+  await preview.screenshot({
+    path: info.outputPath("new-folder-for-existing-copy.png"),
+  });
+  await download.click();
+  await expect(
+    preview.getByRole("progressbar", { name: "Downloading workspace" }),
+  ).toBeVisible();
+  await expect(destination).toBeVisible();
+  await expect(
+    preview.getByRole("button", { name: "Synchronization on" }),
+  ).toBeVisible();
 });
 
 test("offline close preserves local work and conflict review resumes synchronization", async ({
