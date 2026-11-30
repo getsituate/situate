@@ -261,6 +261,9 @@ test("ordinary note writes keep their confirmed content visible outside tool det
   });
   expect(wrapper.get(".change-added pre").text()).toBe("# Garden notes");
   expect(wrapper.get(".change-added").element.closest("details")).toBeNull();
+  expect(wrapper.get(".call-details > summary").text()).toBe(
+    "⟦chat.technicalDetails⟧",
+  );
   expect(
     wrapper.get<HTMLDetailsElement>("details.call-details").element.open,
   ).toBe(false);
@@ -557,6 +560,6 @@ test.each([
         },
       },
     });
-    expect(wrapper.findAll(".tool-content pre").at(-1)?.text()).toBe(expected);
+    expect(wrapper.get(".tool-result-text").text()).toBe(expected);
   },
 );

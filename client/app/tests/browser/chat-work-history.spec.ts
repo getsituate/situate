@@ -330,9 +330,13 @@ for (const width of [1280, 390]) {
       ).toContainText("Reading evenings.md");
       await groups.last().locator(":scope > summary").click();
       await expect(page.locator(".plugin-name")).toContainText("Book shelf");
-      await expect(
-        page.locator(".plugin-name").locator(".."),
-      ).not.toHaveAttribute("open");
+      const pluginCall = groups
+        .last()
+        .locator(".call-details")
+        .filter({
+          has: page.locator(".plugin-name"),
+        });
+      await expect(pluginCall).not.toHaveAttribute("open");
       await groups.first().locator(".call-details > summary").first().click();
       await expect(
         groups.first().locator(".tool-identifier").first(),
@@ -460,7 +464,16 @@ for (const width of [1040, 390]) {
             await paragraph.evaluate((el) => getComputedStyle(el).fontFamily),
           );
         }
-        await calls.last().scrollIntoViewIfNeeded();
+        const lastCall = calls.last();
+        await expect(lastCall.getByRole("heading")).toHaveText([
+          t("chat.result"),
+          t("chat.input"),
+        ]);
+        await expect(lastCall.locator("p.tool-result-text")).toHaveCSS(
+          "font-family",
+          await paragraph.evaluate((el) => getComputedStyle(el).fontFamily),
+        );
+        await lastCall.scrollIntoViewIfNeeded();
         await visual.capture(`${state}.details`);
         await toggle.click();
         await expect(answer).toBeVisible();
@@ -674,7 +687,7 @@ test.describe("German work history", () => {
       await group.locator(":scope > summary").click();
       const call = group.locator(".call-details").last();
       await call.locator(":scope > summary").click();
-      const result = call.locator(".tool-content pre").last();
+      const result = call.locator(".tool-result-text");
       await expect(result).toContainText("Reading-notes-");
       expect(
         await result.evaluate((el) => el.scrollWidth <= el.clientWidth),

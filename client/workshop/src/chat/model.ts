@@ -148,12 +148,15 @@ export interface Call {
   id: string;
   tool: string;
   args?: Record<string, unknown>;
-  category?: "read" | "search" | "other";
+  category?: "read" | "web" | "search" | "other";
   pluginName?: string;
   state?: Phase;
   label: string;
   input: string;
   result: string;
+  resultFormat?: "prose";
+  resultImage?: { src: string; alt: string };
+  batchFiles?: { path: string; text: string }[];
   visible: boolean;
   file?: string;
   before?: string;

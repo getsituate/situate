@@ -3,7 +3,7 @@ import { computed } from "vue";
 import { SituateDisclosure, SituateIcon } from "@situate/ui";
 import { t } from "@situate/localization";
 import type { ToolView } from "./transcript";
-import type { ToolCategory } from "./work-history";
+import { toolCategoryIcon, type ToolCategory } from "./work-history";
 import ChatToolCard from "./ChatToolCard.vue";
 const props = defineProps<{
   calls: ToolView[];
@@ -72,15 +72,7 @@ const state = computed(() =>
 <template>
   <SituateDisclosure class="history-tools" custom-indicator>
     <template #label>
-      <SituateIcon
-        :name="
-          category === 'web'
-            ? 'globe'
-            : category === 'read'
-              ? 'notes'
-              : 'folder'
-        "
-      />
+      <SituateIcon :name="toolCategoryIcon[category]" />
       <span>{{ label }}</span
       ><span v-if="state" class="group-state">{{ state }}</span>
       <span class="history-chevron" aria-hidden="true" />
@@ -140,9 +132,25 @@ const state = computed(() =>
   flex-shrink: 0;
 }
 .history-calls {
-  margin-inline-start: 22px;
-  padding-inline-start: var(--situate-space-3);
-  border-inline-start: 1px solid var(--situate-line);
+  --tool-rail-inset: var(--situate-space-3);
+  margin-inline-start: calc(var(--situate-space-1-5) + 8px);
+  padding-inline-start: var(--tool-rail-inset);
+  border-inline-start: var(--situate-stroke-divider) solid var(--situate-line);
+}
+.history-calls
+  :deep(.tool-card:not(.change-card) > .call-details[open]::before) {
+  content: "";
+  position: absolute;
+  inset-block-start: 22px;
+  inset-inline-end: 100%;
+  inline-size: calc(var(--tool-rail-inset) + var(--situate-stroke-divider));
+  border-block-start: var(--situate-stroke-divider) solid var(--situate-line);
+  pointer-events: none;
+}
+@container (max-width: 420px) {
+  .history-calls {
+    --tool-rail-inset: var(--situate-space-2);
+  }
 }
 .group-state {
   margin-inline-start: auto;

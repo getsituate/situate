@@ -82,23 +82,58 @@ test("work time opens a chronological history with nested tool details and no an
   await expect(reads).toHaveAttribute("open", "");
   await expect(reads.locator(".history-call")).toHaveCount(2);
   const call = reads.locator(".history-call").first();
-  await call.locator(":scope > summary").click();
-  await expect(call.locator(":scope > summary .call-label")).toHaveText(
+  const summary = call.locator(":scope > summary");
+  const detail = call.locator(".history-call-data");
+  await preview.emulateMedia({ reducedMotion: "no-preference" });
+  await summary.focus();
+  await preview.keyboard.press("Enter");
+  await expect(summary).toBeFocused();
+  await expect(call).toHaveAttribute("open", "");
+  await expect(reads.locator(".history-call").last()).not.toHaveAttribute(
+    "open",
+  );
+  await expect(summary.locator(".call-label")).toHaveText(
     "Reading evenings.md",
   );
-  await expect(call.locator("pre").first()).toHaveText(
+  await expect(detail.getByRole("heading")).toHaveText(["Result", "Input"]);
+  await expect(detail.locator(".call-prose")).toHaveText(
+    "Start at 18:30. Share passages, then leave time for conversation.",
+  );
+  await expect(detail.locator(".history-tool-name")).toHaveText("read");
+  await expect(detail.locator("pre")).toHaveText(
     JSON.stringify({ path: "Reading evenings.md" }, null, 2),
   );
-  await expect(call.locator("pre").last()).toContainText("Start at 18:30");
-  await preview.screenshot({
+  await expect(detail).toHaveCSS("animation-duration", "0.16s");
+  await reads.screenshot({
     path: test.info().outputPath("work-history.tool-details.png"),
+    animations: "disabled",
   });
   await toggle.click();
   await expect(readSummary).toBeHidden();
   await toggle.click();
   await expect(reads).toHaveAttribute("open", "");
   await expect(call).toHaveAttribute("open", "");
-  await expect(call.locator("pre").first()).toBeVisible();
+  await expect(detail.locator("pre")).toBeVisible();
+
+  await preview.emulateMedia({ reducedMotion: "reduce" });
+  await summary.focus();
+  await preview.keyboard.press("Space");
+  await expect(detail).toBeHidden();
+  await preview.keyboard.press("Space");
+  await expect(summary).toBeFocused();
+  await expect(detail.getByRole("heading")).toHaveText(["Result", "Input"]);
+  await expect(detail).toHaveCSS("animation-name", "none");
+  await expect(summary.locator(".call-chevron")).toHaveCSS(
+    "transition-duration",
+    "0s",
+  );
+
+  const search = preview.locator(".history-tools").first();
+  await search.locator(":scope > summary").click();
+  await search.locator(".history-call > summary").click();
+  await expect(search.locator(".call-result pre")).toContainText(
+    "Reading notes.md: The Lantern Orchard",
+  );
   expect(errors).toEqual([]);
 });
 
@@ -323,7 +358,20 @@ test("stopped and interrupted work keeps its history without masquerading as a c
   await page
     .getByRole("button", { name: "Continue the current thought", exact: true })
     .click();
+  await preview.locator(".work-history-toggle").click();
+  const reads = preview.locator(".history-tools").last();
+  await reads.locator(":scope > summary").click();
+  const pending = reads.locator(".history-call").last();
+  await expect(pending.locator(".call-state")).toHaveText("Running");
+  await expect(pending.locator(".history-call-data")).toBeHidden();
+  await pending.locator(":scope > summary").click();
+  await expect(pending.locator(".call-input pre")).toContainText(
+    "Reading notes.md",
+  );
+  await expect(pending.locator(".call-result")).toHaveCount(0);
   await preview.getByRole("button", { name: "Stop", exact: true }).click();
+  await expect(pending.locator(".call-state")).toHaveText("Stopped");
+  await expect(pending.locator(".call-result")).toHaveCount(0);
   await expect(preview.locator(".work-history-toggle")).toContainText(
     "Stopped",
   );
@@ -332,7 +380,6 @@ test("stopped and interrupted work keeps its history without masquerading as a c
   await expect(
     preview.getByRole("article", { name: "Answer", exact: true }),
   ).toHaveCount(0);
-  await preview.locator(".work-history-toggle").click();
   await expect(preview.locator(".history-reasoning").last()).toContainText(
     "Timing check:",
   );
@@ -358,8 +405,14 @@ test("stopped and interrupted work keeps its history without masquerading as a c
   await expect(failed.locator(".call-state")).toHaveText("Failed");
   await expect(failed.locator(":scope > summary")).toContainText("File read");
   await expect(failed.locator(":scope > summary")).toContainText("Failed");
-  await preview.screenshot({
+  const failedCall = failed.locator(".history-call").last();
+  await failedCall.locator(":scope > summary").click();
+  await expect(failedCall.locator(".call-result")).toContainText(
+    "The final plan could not be read.",
+  );
+  await failed.screenshot({
     path: test.info().outputPath("work-history.interrupted.png"),
+    animations: "disabled",
   });
 });
 
@@ -408,6 +461,9 @@ test.describe("mobile work history", () => {
       preview.locator(".history-tools").last().locator(":scope > summary"),
     ).toContainText("2 Dateien gelesen");
     await preview.setViewportSize({ width: 320, height: 700 });
+    await expect(
+      preview.locator(".history-call-data").last().getByRole("heading"),
+    ).toHaveText(["Ergebnis", "Eingabe"]);
     await expect(draft).toHaveValue("Keep my draft");
     expect(
       await preview.evaluate(
