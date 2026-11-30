@@ -105,7 +105,7 @@ it("rejects invalid and occupied keys and cancels a recording without writing", 
   expect(input.attributes("aria-invalid")).toBe("true");
   await input.trigger("keydown", { key: "w", ctrlKey: true });
   await button(wrapper, "Save shortcut").trigger("click");
-  expect(wrapper.get('dialog [role="alert"]').text()).toContain("Close tab");
+  expect(wrapper.get('dialog [role="alert"]').text()).toContain("Close pane");
   expect(document.activeElement).toBe(input.element);
   await wrapper.get("dialog[open]").trigger("cancel");
   expect(wrapper.find(recorder).exists()).toBe(false);

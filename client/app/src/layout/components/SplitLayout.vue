@@ -4,6 +4,7 @@ import { SituateResizeHandle } from "@situate/ui";
 import { t } from "@situate/localization";
 import PaneTile from "./PaneTile.vue";
 import { dimensions } from "./geometry";
+import type { ShortcutLookup } from "../shortcuts";
 import type { LayoutNode } from "../tree";
 import type { LayoutIntent, TopicTab, Pane } from "../model";
 import type { ViewTarget } from "../navigation";
@@ -14,6 +15,7 @@ const props = defineProps<{
   dragging: string | null;
   optionsId: string;
   optionsPaneId?: string;
+  shortcut?: ShortcutLookup;
 }>();
 defineSlots<{
   pane(props: { pane: Pane; tab: TopicTab; active: boolean }): unknown;
@@ -93,6 +95,7 @@ function commitResize(pixels: number) {
 
 <template>
   <PaneTile
+    :shortcut="shortcut"
     v-if="node.kind === 'pane'"
     :pane="tab.panes.find((pane) => pane.id === node.id)!"
     :title-for="titleFor"
@@ -118,6 +121,7 @@ function commitResize(pixels: number) {
   >
     <SplitLayout
       :node="node.first"
+      :shortcut="shortcut"
       :tab="tab"
       :title-for="titleFor"
       :dragging="dragging"
@@ -148,6 +152,7 @@ function commitResize(pixels: number) {
     />
     <SplitLayout
       :node="node.second"
+      :shortcut="shortcut"
       :tab="tab"
       :title-for="titleFor"
       :dragging="dragging"

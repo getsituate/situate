@@ -9,6 +9,11 @@ import {
 import type { LayoutSession, NavigationTicket } from "./session";
 import { decodeTarget } from "./storage";
 import type { LayoutIntent } from "./model";
+import {
+  agentLayoutAction,
+  describeLayout,
+  type AgentLayoutChange,
+} from "./agent-layout";
 import { dictation, guardDictation } from "../dictation/runtime";
 
 export type ViewAvailability =
@@ -191,6 +196,8 @@ function checkGuard(guard?: NavigationGuard): void {
 export function createUiCoordinator(
   session: LayoutSession,
   registry: ViewRegistry,
+  titleFor = (target: ViewTarget) =>
+    registry.definitions.get(viewType(target))?.title() ?? viewType(target),
 ) {
   function commit(
     target: ViewTarget,
@@ -291,7 +298,34 @@ export function createUiCoordinator(
       );
     return session.dispatch(intent, diagnostic);
   }
-  return { workspaceId: session.workspaceId, open, reveal, dispatch };
+  function inspectLayout(guard?: NavigationGuard) {
+    checkGuard(guard);
+    const layout = session.state.document?.layout;
+    return layout ? describeLayout(layout, titleFor) : undefined;
+  }
+  async function changeLayout(
+    change: AgentLayoutChange,
+    guard: NavigationGuard,
+  ) {
+    checkGuard(guard);
+    const layout = session.state.document?.layout;
+    const action = layout && agentLayoutAction(layout, change);
+    if (!action) return "unavailable";
+    const result = await session.runAction(
+      action,
+      "agent",
+      () => !guard.signal?.aborted && (guard.isCurrent?.() ?? true),
+    );
+    return result.status;
+  }
+  return {
+    workspaceId: session.workspaceId,
+    open,
+    reveal,
+    dispatch,
+    inspectLayout,
+    changeLayout,
+  };
 }
 export type UiCoordinator = ReturnType<typeof createUiCoordinator>;
 const coordinators = new Map<string, UiCoordinator>();

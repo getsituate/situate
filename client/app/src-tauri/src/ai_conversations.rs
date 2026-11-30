@@ -1171,6 +1171,7 @@ impl Host for NativeHost {
             } else if matches!(
                 name.as_str(),
                 "open_view" | "reveal_content" | "open_conversation"
+                    | "inspect_workspace_layout" | "change_workspace_layout"
             ) {
                 let reply = presentation(&self.context, &name, request.arguments, cancel).await?;
                 ToolOutcome::Completed(ToolResult::json(reply))
@@ -1536,7 +1537,74 @@ enum Navigation {
     OpenConversation {
         conversation_id: String,
     },
+    InspectWorkspaceLayout {},
+    ChangeWorkspaceLayout {
+        change: LayoutChange,
+    },
 }
+
+#[derive(Serialize, Deserialize)]
+#[serde(
+    tag = "action",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+enum LayoutChange {
+    RenameTab {
+        tab_id: String,
+        name: String,
+    },
+    CloseTab {
+        tab_id: String,
+    },
+    CloseOtherTabs {
+        tab_id: String,
+    },
+    ClosePane {
+        tab_id: String,
+        pane_id: String,
+    },
+    PaneHistory {
+        tab_id: String,
+        pane_id: String,
+        direction: HistoryDirection,
+    },
+    SetPaneMaximized {
+        tab_id: String,
+        pane_id: String,
+        maximized: bool,
+    },
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum HistoryDirection {
+    Back,
+    Forward,
+}
+
+impl LayoutChange {
+    fn valid(&self, valid: impl Fn(&str) -> bool) -> bool {
+        match self {
+            Self::RenameTab { tab_id, name } => {
+                valid(tab_id)
+                    && !name.trim().is_empty()
+                    && name.chars().count() <= 512
+                    && !name.chars().any(char::is_control)
+            }
+            Self::CloseTab { tab_id } | Self::CloseOtherTabs { tab_id } => valid(tab_id),
+            Self::ClosePane { tab_id, pane_id }
+            | Self::PaneHistory {
+                tab_id, pane_id, ..
+            }
+            | Self::SetPaneMaximized {
+                tab_id, pane_id, ..
+            } => valid(tab_id) && valid(pane_id),
+        }
+    }
+}
+
 impl Navigation {
     fn parse(name: &str, arguments: Value) -> Result<Self, String> {
         let action: Self = serde_json::from_value(json!({"type":name,"arguments":arguments}))
@@ -1544,6 +1612,8 @@ impl Navigation {
         let valid = |value: &str| !value.is_empty() && value.len() <= 4096 && !value.contains('\0');
         let accepted = match &action {
             Self::OpenView { view_id } => valid(view_id),
+            Self::InspectWorkspaceLayout {} => true,
+            Self::ChangeWorkspaceLayout { change } => change.valid(valid),
             Self::RevealContent {
                 view_id,
                 content_id,
@@ -2712,7 +2782,19 @@ pub(crate) async fn ai_presentation_ack(
     }
     let pending = presentations.remove(&id).ok_or("native.ai.turn.inactive")?;
     let _ = pending.send.send(if result["ok"] == true {
-        Ok(json!({"changed":result["changed"]==true}))
+        match pending.action {
+            Navigation::InspectWorkspaceLayout {} if result["layout"].is_object() => {
+                Ok(result["layout"].clone())
+            }
+            Navigation::ChangeWorkspaceLayout { .. } => match result["status"].as_str() {
+                Some(status @ ("applied" | "unchanged" | "cancelled" | "unavailable")) => {
+                    Ok(json!({"changed":status == "applied","status":status}))
+                }
+                _ => Err("layoutHost.workspaceUnavailable".into()),
+            },
+            Navigation::InspectWorkspaceLayout {} => Err("layoutHost.workspaceUnavailable".into()),
+            _ => Ok(json!({"changed":result["changed"]==true})),
+        }
     } else {
         Err("layoutHost.workspaceUnavailable".into())
     });

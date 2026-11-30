@@ -85,7 +85,7 @@ function createWorkspaceUi(workspaceId: string) {
       return { status: "loading" };
     },
   });
-  const coordinator = createUiCoordinator(session, registry);
+  const coordinator = createUiCoordinator(session, registry, titleFor);
   const unbind = bindCoordinator(coordinator);
   let previous = new Set<string>();
   const abandoned = new Set<string>();

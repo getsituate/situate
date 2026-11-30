@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { ref } from "vue";
+import type { ShortcutHint } from "./ShortcutHint.vue";
 import SituateTooltip from "./SituateTooltip.vue";
 import { t } from "@situate/localization";
 import SituateIcon from "./SituateIcon.vue";
@@ -17,6 +18,7 @@ withDefaults(
     icon?: IconName;
     label: string;
     title?: string;
+    shortcut?: ShortcutHint;
     showTooltip?: boolean;
     disabled?: boolean;
     unavailableReason?: string;
@@ -37,6 +39,9 @@ withDefaults(
     type="button"
     v-bind="{
       ...$attrs,
+      ...(shortcut && {
+        'aria-keyshortcuts': disabled ? undefined : shortcut.keys,
+      }),
       'aria-describedby':
         [$attrs['aria-describedby'], tooltipDescription]
           .filter(Boolean)
@@ -65,6 +70,7 @@ withDefaults(
           : (title ?? label)
       "
       :anchor="element"
+      :shortcut-label="disabled ? undefined : shortcut?.label"
       @describe="tooltipDescription = $event"
     />
   </button>

@@ -2,7 +2,10 @@ import { isIconName } from "@situate/ui/icons";
 import type { ViewDefinition } from "../layout/registry";
 import type { Component } from "vue";
 import { validCombination } from "../layout/shortcut-keys";
-import type { PluginShortcutDefinition } from "./layout-actions";
+import type {
+  PluginActionDefinition,
+  PluginShortcutDefinition,
+} from "./layout-actions";
 import type { PluginUiContributions, PluginToolDescriptor } from "./types";
 import {
   parseThemeVariables,
@@ -168,7 +171,7 @@ function themePreview(value: unknown): ThemePreview | undefined {
 function hasPluginUi(value: PluginUiContributions): boolean {
   return !!(
     value.views?.length ||
-    value.shortcuts?.length ||
+    value.actions?.length ||
     value.themes?.length ||
     Object.keys(value.components ?? {}).length
   );
@@ -179,7 +182,7 @@ export function validateUiContributions(
   pluginId: string,
   requireViewIcons = false,
   providerOnly = false,
-): PluginUiContributions {
+): Omit<PluginUiContributions, "shortcuts"> {
   if (!object(value)) invalid();
   if (
     Object.keys(value).some(
@@ -190,6 +193,7 @@ export function validateUiContributions(
           "dispose",
           "components",
           "shortcuts",
+          "actions",
           "themes",
         ].includes(key),
     )
@@ -230,12 +234,17 @@ export function validateUiContributions(
     return { ...view, icon: validIcon ? icon : "plugins" } as ViewDefinition;
   }
   const shortcutIds = new Set<string>();
+  const { shortcuts = [], actions = [] } = value;
   if (
-    value.shortcuts !== undefined &&
-    (!Array.isArray(value.shortcuts) || value.shortcuts.length > 64)
+    !Array.isArray(shortcuts) ||
+    !Array.isArray(actions) ||
+    shortcuts.length + actions.length > 64
   )
     invalid();
-  function validateShortcut(item: unknown): PluginShortcutDefinition {
+  function validateAction(
+    item: unknown,
+    legacy: boolean,
+  ): PluginActionDefinition {
     if (
       !object(item) ||
       typeof item.id !== "string" ||
@@ -247,7 +256,14 @@ export function validateUiContributions(
       typeof item.run !== "function"
     )
       invalid();
-    const defaults = item.defaults;
+    const shortcut = legacy ? { defaults: item.defaults } : item.shortcut;
+    if (
+      shortcut !== false &&
+      (!object(shortcut) ||
+        Object.keys(shortcut).some((key) => key !== "defaults"))
+    )
+      invalid();
+    const defaults = shortcut === false ? undefined : shortcut.defaults;
     if (
       defaults !== undefined &&
       (!object(defaults) ||
@@ -264,9 +280,14 @@ export function validateUiContributions(
       id: item.id,
       title: item.title.trim(),
       run: item.run as PluginShortcutDefinition["run"],
-      defaults: defaults
-        ? ({ ...defaults } as PluginShortcutDefinition["defaults"])
-        : undefined,
+      shortcut:
+        shortcut === false
+          ? false
+          : {
+              defaults: defaults
+                ? ({ ...defaults } as PluginShortcutDefinition["defaults"])
+                : undefined,
+            },
     };
   }
   const themeIds = new Set<string>();
@@ -305,11 +326,13 @@ export function validateUiContributions(
       ...(brandAssets ? { brandAssets } : {}),
     };
   });
+  const registeredActions = [
+    ...Array.from(shortcuts, (item) => validateAction(item, true)),
+    ...Array.from(actions, (item) => validateAction(item, false)),
+  ];
   const contributions = {
     ...(themes.length ? { themes } : {}),
-    ...(value.shortcuts === undefined
-      ? {}
-      : { shortcuts: Array.from(value.shortcuts, validateShortcut) }),
+    ...(registeredActions.length ? { actions: registeredActions } : {}),
     ...(value.components === undefined
       ? {}
       : {

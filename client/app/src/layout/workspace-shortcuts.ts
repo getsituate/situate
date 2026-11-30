@@ -1,6 +1,7 @@
 import { computed, shallowReactive } from "vue";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { builtinShortcuts, type ShortcutAction } from "./shortcuts";
+import { shortcutHint } from "./shortcut-hint";
 import { shortcutPlatform, type ShortcutPlatform } from "./shortcut-keys";
 import type { LayoutAction, LayoutActionResult } from "./actions";
 
@@ -8,6 +9,13 @@ type LayoutRunner = (
   action: LayoutAction,
   isCurrent: () => boolean,
 ) => Promise<LayoutActionResult>;
+
+export type ActionSource = "click" | "keyboard" | "plugin";
+type ActionRunner = (
+  action: ShortcutAction,
+  source: ActionSource,
+  isCurrent: () => boolean,
+) => Promise<boolean>;
 
 export type ShortcutDefaults = Partial<Record<ShortcutPlatform, string>>;
 export type BindingChange =
@@ -22,7 +30,7 @@ export interface PluginShortcut {
   id: string;
   title: string;
   plugin: string;
-  defaults: ShortcutDefaults;
+  defaults: ShortcutDefaults | false;
   available(): boolean;
   run(): Promise<void>;
 }
@@ -30,12 +38,11 @@ export interface PluginShortcut {
 export type ShortcutRow = {
   readonly id: string;
   readonly title: string;
-  readonly group: "tabs" | "panes" | "chat" | "plugins";
+  readonly group: "tabs" | "panes" | "chat" | "navigation" | "plugins";
   readonly plugin?: string;
   readonly keys: string | null;
   readonly standard: string | null;
   readonly modified: boolean;
-  readonly action: ShortcutAction | (() => Promise<void>);
 };
 
 export function effectiveShortcuts(
@@ -50,16 +57,20 @@ export function effectiveShortcuts(
       title: entry.title(),
       group: entry.group,
       standard: entry.defaults[platform] ?? null,
-      action: entry.action,
     })),
-    ...plugins.map((entry) => ({
-      id: entry.id,
-      title: entry.title,
-      group: "plugins" as const,
-      plugin: entry.plugin,
-      standard: entry.defaults[platform] ?? null,
-      action: entry.run,
-    })),
+    ...plugins.flatMap((entry) =>
+      entry.defaults === false
+        ? []
+        : [
+            {
+              id: entry.id,
+              title: entry.title,
+              group: "plugins" as const,
+              plugin: entry.plugin,
+              standard: entry.defaults[platform] ?? null,
+            },
+          ],
+    ),
   ];
   const owners = new Map<string, string>();
   for (const [id, keys] of Object.entries(overrides))
@@ -91,6 +102,31 @@ export function createWorkspaceShortcuts(
   let timer: ReturnType<typeof setInterval> | undefined;
   let publication = Promise.resolve();
   let runner: LayoutRunner | undefined;
+  let actionRunner: ActionRunner | undefined;
+  function bindActions(run: ActionRunner) {
+    actionRunner = run;
+    return () => {
+      if (actionRunner === run) actionRunner = undefined;
+    };
+  }
+  async function run(id: string, source: ActionSource, isCurrent = () => true) {
+    if (!isCurrent()) return false;
+    const builtin = builtinShortcuts.find((entry) => entry.id === id);
+    if (builtin) {
+      const owner = actionRunner;
+      return (
+        owner?.(
+          builtin.action,
+          source,
+          () => actionRunner === owner && isCurrent(),
+        ) ?? false
+      );
+    }
+    const action = contributions.get(id);
+    if (!action?.available()) return false;
+    await action.run();
+    return true;
+  }
   function bindLayout(run: LayoutRunner) {
     runner = run;
     return () => {
@@ -117,10 +153,20 @@ export function createWorkspaceShortcuts(
       : [],
   );
 
+  function bindingRows() {
+    return (native && !state.snapshot) || state.loadError ? [] : rows.value;
+  }
+  function hint(id: string) {
+    const keys = bindingRows().find((row) => row.id === id)?.keys;
+    return platform && keys ? shortcutHint(platform, keys) : undefined;
+  }
+  function actionForKey(keys: string) {
+    return bindingRows().find((row) => row.keys === keys)?.id;
+  }
   function publish() {
     if (!native || !platform) return;
-    const registrations = [...contributions.values()].map(
-      ({ id, defaults }) => ({ id, defaults }),
+    const registrations = [...contributions.values()].flatMap(
+      ({ id, defaults }) => (defaults === false ? [] : [{ id, defaults }]),
     );
     publication = publication
       .catch(() => undefined)
@@ -215,6 +261,10 @@ export function createWorkspaceShortcuts(
     stop,
     update,
     register,
+    hint,
+    actionForKey,
+    run,
+    bindActions,
     bindLayout,
     runLayout,
     isActive,

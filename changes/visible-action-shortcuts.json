@@ -1,0 +1,34 @@
+{
+  "schemaVersion": 2,
+  "id": "visible-action-shortcuts",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": [
+        {
+          "id": "visible-action-shortcuts",
+          "type": "new",
+          "platforms": ["macos"],
+          "title": "Shortcuts for workspace navigation",
+          "paragraphs": [
+            "Open Settings with Command–Comma. Under Settings → Keyboard shortcuts, you can change that key or assign your own keys for Files, Documents, and Plugins. Hover over a sidebar entry or focus it with the keyboard to see its shortcut. Menus and tooltips also show shortcuts for actions such as splitting a pane or opening a new tab."
+          ]
+        }
+      ]
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": [
+        {
+          "id": "visible-action-shortcuts",
+          "type": "new",
+          "platforms": ["macos"],
+          "title": "Tastaturkürzel für die Workspace-Navigation",
+          "paragraphs": [
+            "Mit ⌘ + Komma öffnest du die Einstellungen. Unter Einstellungen → Tastaturkürzel kannst du diese Belegung ändern und eigene Kürzel für Dateien, Dokumente und Plugins vergeben. Das Kürzel erscheint, wenn du mit der Maus auf einen Seitenleisteneintrag zeigst oder ihn mit der Tastatur fokussierst. Menüs und Tooltips zeigen auch Kürzel an, etwa zum Teilen eines Bereichs oder zum Öffnen eines neuen Tabs."
+          ]
+        }
+      ]
+    }
+  }
+}

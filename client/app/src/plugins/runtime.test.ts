@@ -487,12 +487,8 @@ describe("plugin UI runtime", () => {
       expect(
         store.rows.value.find((row) => row.id === "demo:contested")?.keys,
       ).toBeNull();
-      const action = store.rows.value.find(
-        (row) => row.keys === "Control+J",
-      )?.action;
-      if (typeof action !== "function")
-        throw new Error("Plugin shortcut was not registered");
-      await action();
+      expect(store.actionForKey("Control+J")).toBe("demo:open");
+      await expect(store.run("demo:open", "keyboard")).resolves.toBe(true);
       expect(session.capture().address).toEqual(original);
       const second = session.state.document?.layout.tabs[0]?.panes[1];
       expect(second).toBeDefined();
@@ -514,6 +510,64 @@ describe("plugin UI runtime", () => {
       unbind();
       session.dispose();
     }
+  });
+  it("calls built-in and owned actions without depending on a shortcut", async () => {
+    definitions = [definition(), definition("other")];
+    const store = createWorkspaceShortcuts("scope", "windows");
+    store.bindLayout(async () => ({ status: "unchanged" }));
+    const builtin = vi.fn(async () => true);
+    store.bindActions(builtin);
+    const own = vi.fn();
+    const other = vi.fn();
+    mocks.importModule.mockImplementation(async (url: string) => ({
+      default: (host: PluginUiHost) => {
+        const id = url.split(":")[0];
+        hosts.set(id, host);
+        return {
+          actions: [
+            {
+              id: "prepare",
+              title: "Prepare a note",
+              shortcut: false,
+              run: id === "demo" ? own : other,
+            },
+            {
+              id: "manual",
+              title: "Read a note",
+              shortcut: {},
+              run: own,
+            },
+          ],
+        };
+      },
+    }));
+    const { runtime } = setup(store);
+    await runtime.ready;
+    const actions = hosts.get("demo")!.actions;
+    expect(store.rows.value.some((row) => row.id === "demo:prepare")).toBe(
+      false,
+    );
+    expect(
+      store.rows.value.find((row) => row.id === "demo:manual")?.keys,
+    ).toBeNull();
+    expect(actions.bind("demo:prepare").shortcut).toBeUndefined();
+    await expect(actions.bind("demo:prepare").onClick()).resolves.toBe(true);
+    expect(own).toHaveBeenCalledTimes(1);
+    await expect(actions.run("navigation.settings")).resolves.toBe(true);
+    expect(builtin).toHaveBeenCalledExactlyOnceWith(
+      { type: "open-view", viewId: "settings" },
+      "plugin",
+      expect.any(Function),
+    );
+    await expect(actions.run("other:prepare")).resolves.toBe(false);
+    expect(other).not.toHaveBeenCalled();
+    mocks.recovery = true;
+    await expect(actions.run("demo:prepare")).resolves.toBe(false);
+    await expect(actions.run("navigation.settings")).resolves.toBe(false);
+    runtime.dispose();
+    mocks.recovery = false;
+    await expect(actions.run("demo:prepare")).resolves.toBe(false);
+    expect(own).toHaveBeenCalledTimes(1);
   });
   it("does not load a macOS-only UI entry on Windows", async () => {
     definitions = [definition(), definition("mac-only", [], ["macos"])];

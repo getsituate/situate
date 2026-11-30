@@ -5,6 +5,7 @@ export interface ComponentLibraryState {
   status: ExampleStatus;
   longLabels: boolean;
   compact: boolean;
+  shortcutBinding: keyof typeof c.controls.bindings;
   name: string;
   notes: string;
   search: string;
@@ -38,6 +39,7 @@ export function createComponentLibraryState(
     status: Object.hasOwn(c.states, status) ? status : "ready",
     longLabels: false,
     compact: false,
+    shortcutBinding: "default",
     name: status === "empty" || status === "error" ? "" : c.sampleTitle,
     notes: status === "empty" ? "" : c.sampleNote,
     search: "",

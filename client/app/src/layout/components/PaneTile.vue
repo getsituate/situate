@@ -5,6 +5,7 @@ import { t } from "@situate/localization";
 import PaneHistory from "./PaneHistory.vue";
 import type { Pane, TopicTab, LayoutIntent } from "../model";
 import { currentEntry, type ViewTarget } from "../navigation";
+import type { ShortcutLookup } from "../shortcuts";
 import type { PaneEdge } from "../tree";
 import { edges, edgeTitle } from "./edges";
 const props = defineProps<{
@@ -17,6 +18,7 @@ const props = defineProps<{
   compact?: boolean;
   optionsId?: string;
   optionsOpen?: boolean;
+  shortcut?: ShortcutLookup;
 }>();
 defineSlots<{
   pane(props: { pane: Pane; tab: TopicTab; active: boolean }): unknown;
@@ -86,6 +88,7 @@ function activate() {
       </SituateButton>
       <PaneHistory
         :pane="pane"
+        :shortcut="active ? shortcut : undefined"
         @navigate="
           emit('intent', {
             type: 'history',
@@ -120,6 +123,7 @@ function activate() {
       <SituateIconButton
         icon="close"
         :label="t('layoutUi.closePane')"
+        :shortcut="active ? shortcut?.('layout.close-only-pane') : undefined"
         @click="
           emit('intent', { type: 'close-pane', tabId: tab.id, paneId: pane.id })
         "

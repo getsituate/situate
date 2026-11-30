@@ -68,6 +68,118 @@ test("loading keeps a readable status without motion and clears on completion", 
   await expect(example.locator("svg")).toHaveCount(0);
 });
 
+test("shows the effective shortcut on a button, menu item and icon tooltip", async ({
+  page,
+}, info) => {
+  const preview = await open(page);
+  const actions = preview.locator("#library-actions");
+  const save = actions.getByRole("button", { name: "Save", exact: true });
+  const cancel = actions.getByRole("button", { name: "Cancel", exact: true });
+  const add = actions.getByRole("button", { name: "Add to reading list" });
+  const trigger = actions.getByRole("button", { name: "Note actions" });
+  const menu = preview.getByRole("menu", { name: "Note actions" });
+  const item = menu.getByRole("menuitem", { name: "Add to reading list" });
+  const tooltip = preview.getByRole("tooltip");
+  const count = actions.locator("output");
+  const binding = page.getByLabel("Shortcut binding", { exact: true });
+
+  await expect(save.locator("kbd")).toHaveText("⌘S");
+  await expect(save).toHaveAttribute("aria-keyshortcuts", "Meta+S");
+  await expect(cancel.locator("kbd")).toHaveCount(0);
+  await expect(add.locator("kbd")).toHaveCount(0);
+  await preview.keyboard.press("Tab");
+  await add.focus();
+  await expect(tooltip.locator("kbd")).toHaveText("⇧⌘L");
+  await expect(add).toHaveAttribute("aria-keyshortcuts", "Shift+Meta+L");
+  await preview.screenshot({ path: info.outputPath("shortcut-tooltip.png") });
+  await preview.keyboard.press("Escape");
+  await expect(tooltip).toHaveCount(0);
+  await expect(add).toBeFocused();
+
+  await trigger.click();
+  await expect(item.locator("kbd")).toHaveText("⇧⌘L");
+  await expect(item).toHaveAttribute("aria-keyshortcuts", "Shift+Meta+L");
+  await expect(menu.getByRole("menuitemcheckbox").locator("kbd")).toHaveCount(
+    0,
+  );
+  await preview.screenshot({ path: info.outputPath("shortcut-menu.png") });
+  await preview.keyboard.press("Shift+Meta+L");
+  await expect(count).toHaveText("Actions taken: 1");
+  await expect(menu).toBeHidden();
+  await expect(trigger).toBeFocused();
+
+  await chooseSelect(binding, "custom");
+  await expect(save.locator("kbd")).toHaveText("⇧⌘S");
+  await expect(add).toHaveAttribute("aria-keyshortcuts", "Shift+Meta+K");
+  await preview.keyboard.press("Shift+Meta+K");
+  await expect(count).toHaveText("Actions taken: 2");
+  await preview.keyboard.press("Shift+Meta+S");
+  await expect(actions.getByRole("button", { name: "Saving…" })).toBeDisabled();
+  await expect(
+    actions.getByRole("button", { name: "Saving…" }).locator("kbd"),
+  ).toHaveCount(0);
+  await page.getByRole("button", { name: "Complete example action" }).click();
+
+  await chooseSelect(binding, "unassigned");
+  await expect(save.locator("kbd")).toHaveCount(0);
+  await expect(add).not.toHaveAttribute("aria-keyshortcuts", /.+/);
+  await trigger.click();
+  await expect(item.locator("kbd")).toHaveCount(0);
+  await item.press("Enter");
+  await expect(count).toHaveText("Actions taken: 3");
+});
+
+test("keeps shortcut hints readable with long labels at narrow widths", async ({
+  page,
+}, info) => {
+  const preview = await open(page);
+  await chooseSelect(
+    page.getByLabel("Platform profile", { exact: true }),
+    "windows",
+  );
+  await preview.setViewportSize({ width: 320, height: 650 });
+  await page.getByLabel("Long labels and content").check();
+  const save = preview.getByRole("button", { name: /^Save the notes/ });
+  const trigger = preview.getByRole("button", { name: "Note actions" });
+  const item = preview.getByRole("menuitem", {
+    name: /^Add to the reading list/,
+  });
+  await expect(save.locator("kbd")).toHaveText("Ctrl+S");
+  await save.scrollIntoViewIfNeeded();
+  await preview.screenshot({
+    path: info.outputPath("shortcut-button-narrow.png"),
+  });
+  await trigger.click();
+  await expect(item.locator("kbd")).toHaveText("Ctrl+Shift+L");
+  await expect(item).toHaveAttribute("aria-keyshortcuts", "Control+Shift+L");
+  for (const element of [save, item]) {
+    expect(
+      await element.evaluate((node) => node.scrollWidth <= node.clientWidth),
+    ).toBe(true);
+  }
+  await preview.screenshot({
+    path: info.outputPath("shortcut-menu-narrow.png"),
+  });
+  await preview.keyboard.press("Escape");
+  await chooseSelect(
+    page.getByLabel("Example state", { exact: true }),
+    "disabled",
+  );
+  await expect(save).toBeDisabled();
+  await expect(save.locator("kbd")).toHaveCount(0);
+  await expect(save).not.toHaveAttribute("aria-keyshortcuts", /.+/);
+  await chooseSelect(
+    page.getByLabel("Example state", { exact: true }),
+    "ready",
+  );
+  await chooseSelect(
+    page.getByLabel("Platform profile", { exact: true }),
+    "ios",
+  );
+  await expect(save).toBeEnabled();
+  await expect(save.locator("kbd")).toHaveCount(0);
+});
+
 const topPressShadow = /0px 3px 2px -1px inset/;
 
 test("buttons acknowledge a press without moving the target or committing early", async ({
@@ -78,7 +190,7 @@ test("buttons acknowledge a press without moving the target or committing early"
   const count = actions.locator("[data-component='SituateIconButton'] output");
   const button = actions.getByRole("button", { name: "Cancel", exact: true });
   const iconButton = actions
-    .getByRole("button", { name: "Add to collection", exact: true })
+    .getByRole("button", { name: "Add to reading list", exact: true })
     .first();
   const icon = iconButton.locator("svg");
 

@@ -62,6 +62,30 @@ fn one_shot_returns_only_completed_text_without_tool_or_reasoning_blocks() {
     );
 }
 
+#[test]
+fn layout_presentation_requires_exact_targets_and_only_admits_known_actions() {
+    let close = json!({"change":{"action":"close_tab","tabId":"tab-1"}});
+    let command = Navigation::parse("change_workspace_layout", close.clone()).unwrap();
+    assert_eq!(
+        serde_json::to_value(command).unwrap(),
+        json!({
+            "type":"change_workspace_layout","arguments":close
+        })
+    );
+    assert!(Navigation::parse("inspect_workspace_layout", json!({})).is_ok());
+    for change in [
+        json!({"action":"close_all_tabs"}),
+        json!({"action":"move_pane","tabId":"tab-1","paneId":"pane-1"}),
+        json!({"action":"close_tab"}),
+        json!({"action":"close_tab","tabId":"tab-1","workspaceId":"elsewhere"}),
+        json!({"action":"close_pane","tabId":"tab-1"}),
+        json!({"action":"rename_tab","tabId":"tab-1","name":"  "}),
+        json!({"action":"set_pane_maximized","tabId":"tab-1","paneId":"pane-1"}),
+    ] {
+        assert!(Navigation::parse("change_workspace_layout", json!({"change":change})).is_err());
+    }
+}
+
 #[cfg(target_os = "macos")]
 #[test]
 fn unresolved_owner_reads_do_not_initialize_or_recover_after_update_sealing() {

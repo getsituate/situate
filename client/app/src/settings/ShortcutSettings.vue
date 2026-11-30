@@ -17,6 +17,7 @@ import {
   SituateInput,
 } from "@situate/ui";
 import ErrorDialog from "../errors/ErrorDialog.vue";
+import { displayShortcutKey } from "../layout/shortcut-hint";
 import { keyCombination, validCombination } from "../layout/shortcut-keys";
 import type {
   BindingChange,
@@ -44,6 +45,7 @@ const groups = [
   { id: "tabs", title: () => t("shortcuts.groups.tabs") },
   { id: "panes", title: () => t("shortcuts.groups.panes") },
   { id: "chat", title: () => t("shortcuts.groups.chat") },
+  { id: "navigation", title: () => t("shortcuts.groups.navigation") },
   { id: "plugins", title: () => t("shortcuts.groups.plugins") },
 ] as const;
 const filtered = computed(() => {
@@ -70,50 +72,11 @@ const draft = computed(() =>
         ? editing.value?.standard
         : editing.value?.keys,
 );
-const modifierLabels: Readonly<Record<string, () => string>> = {
-  Control: () => t("shortcuts.keys.control"),
-  Alt: () => t("shortcuts.keys.alt"),
-  Shift: () => t("shortcuts.keys.shift"),
-  Meta: () => t("shortcuts.keys.command"),
-  Space: () => t("shortcuts.keys.space"),
-  ArrowLeft: () => t("shortcuts.keys.left"),
-  ArrowRight: () => t("shortcuts.keys.right"),
-  ArrowUp: () => t("shortcuts.keys.up"),
-  ArrowDown: () => t("shortcuts.keys.down"),
-};
-const arrows: Readonly<Record<string, string>> = {
-  ArrowLeft: "←",
-  ArrowRight: "→",
-  ArrowUp: "↑",
-  ArrowDown: "↓",
-  Plus: "+",
-};
-const mac: Readonly<Record<string, string>> = {
-  Control: "⌃",
-  Alt: "⌥",
-  Shift: "⇧",
-  Meta: "⌘",
-};
-function displayKey(key: string, visual: boolean) {
-  if (visual)
-    return (
-      (shortcuts.platform === "macos" ? mac[key] : undefined) ??
-      arrows[key] ??
-      spokenKey(key)
-    );
-  return spokenKey(key);
-}
-function spokenKey(key: string) {
-  if (key === "Alt" && shortcuts.platform === "macos")
-    return t("shortcuts.keys.option");
-  const translateKey = modifierLabels[key];
-  return translateKey ? translateKey() : (arrows[key] ?? key);
-}
 function bindingDescription(keys: string | null | undefined, visual = false) {
   return keys
     ? keys
         .split("+")
-        .map((key) => displayKey(key, visual))
+        .map((key) => displayShortcutKey(shortcuts.platform, key, visual))
         .join(" + ")
     : t("shortcuts.unassigned");
 }
@@ -260,7 +223,7 @@ async function clear() {
                 ><kbd
                   v-for="(key, index) in row.keys.split('+')"
                   :key="index"
-                  >{{ displayKey(key, true) }}</kbd
+                  >{{ displayShortcutKey(shortcuts.platform, key, true) }}</kbd
                 ></template
               >
               <small v-else>{{ t("shortcuts.unassigned") }}</small>

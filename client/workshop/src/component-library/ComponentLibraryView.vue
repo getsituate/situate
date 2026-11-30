@@ -1,5 +1,12 @@
 <script setup lang="ts">
-import { computed, nextTick, ref, watch } from "vue";
+import {
+  computed,
+  nextTick,
+  onBeforeUnmount,
+  onMounted,
+  ref,
+  watch,
+} from "vue";
 import {
   SituateBadge,
   SituateButton,
@@ -33,9 +40,14 @@ import c from "../localization/en.components.json";
 import fieldCopy from "../localization/en.field-feedback.json";
 import FieldFeedbackExamples from "./FieldFeedbackExamples.vue";
 import WorkspaceLoading from "../workspaces/WorkspaceLoading.vue";
+import { shortcutKeys } from "../settings/shortcuts";
+import type { PlatformId } from "../workshop/platform/model";
 import type { ComponentLibraryState } from "./model";
 
-const props = defineProps<{ state: ComponentLibraryState }>();
+const props = defineProps<{
+  state: ComponentLibraryState;
+  platform: PlatformId;
+}>();
 const emit = defineEmits<{ patch: [patch: Partial<ComponentLibraryState>] }>();
 const dialog = ref<InstanceType<typeof SituateDialog>>();
 const saveButton = ref<InstanceType<typeof SituateButton>>();
@@ -62,15 +74,78 @@ watch(disabled, (value) => {
   if (value) emit("patch", { menuOpen: false, popoverOpen: false });
 });
 function action() {
-  emit("patch", { actions: props.state.actions + 1 });
+  emit("patch", { actions: props.state.actions + 1, menuOpen: false });
 }
 function save() {
   emit("patch", {
+    menuOpen: false,
     saveFailed: false,
     status: props.state.name.trim() ? "loading" : "error",
   });
   if (!props.state.name.trim()) nameInput.value?.focus();
 }
+function exampleShortcut(key: string, shift: boolean) {
+  const { platform } = props;
+  if (
+    props.state.shortcutBinding === "unassigned" ||
+    (platform !== "mac" && platform !== "windows")
+  )
+    return undefined;
+
+  const keys = [
+    platform === "windows" ? "Control" : "",
+    shift ? "Shift" : "",
+    platform === "mac" ? "Meta" : "",
+    key,
+  ]
+    .filter(Boolean)
+    .join("+");
+
+  return {
+    keys,
+    label: shortcutKeys(keys, platform)
+      .map(([label]) => label)
+      .join(platform === "mac" ? "" : "+"),
+  };
+}
+const saveShortcut = computed(() =>
+  exampleShortcut("S", props.state.shortcutBinding === "custom"),
+);
+const addShortcut = computed(() =>
+  exampleShortcut(props.state.shortcutBinding === "custom" ? "K" : "L", true),
+);
+function runShortcut(event: KeyboardEvent) {
+  if (
+    event.defaultPrevented ||
+    event.isComposing ||
+    event.repeat ||
+    disabled.value ||
+    props.state.dialogOpen ||
+    props.state.saveFailed
+  )
+    return;
+
+  const keys = [
+    event.ctrlKey ? "Control" : "",
+    event.altKey ? "Alt" : "",
+    event.shiftKey ? "Shift" : "",
+    event.metaKey ? "Meta" : "",
+    event.key.toUpperCase(),
+  ]
+    .filter(Boolean)
+    .join("+");
+
+  if (keys === saveShortcut.value?.keys && !busy.value) {
+    event.preventDefault();
+    save();
+  } else if (keys === addShortcut.value?.keys) {
+    event.preventDefault();
+    action();
+  }
+}
+onMounted(() => window.addEventListener("keydown", runShortcut));
+onBeforeUnmount(() => window.removeEventListener("keydown", runShortcut));
+
 function dismissSaveFailure() {
   emit("patch", { saveFailed: false });
 }
@@ -110,6 +185,7 @@ watch([dialog, () => props.state.dialogOpen], async ([element, open]) => {
               ref="saveButton"
               :disabled="disabled"
               :busy="busy"
+              :shortcut="saveShortcut"
               @click="save"
               >{{
                 busy ? c.saving : state.longLabels ? c.saveLong : c.save
@@ -167,7 +243,8 @@ watch([dialog, () => props.state.dialogOpen], async ([element, open]) => {
           <div class="example-row">
             <SituateIconButton
               icon="plus"
-              :label="c.iconAction"
+              :label="c.menuAdd"
+              :shortcut="addShortcut"
               :disabled="disabled"
               :unavailable-reason="c.notice.disabled"
               @click="action"
@@ -208,6 +285,7 @@ watch([dialog, () => props.state.dialogOpen], async ([element, open]) => {
               variant="plain"
               role="menuitem"
               tabindex="-1"
+              :shortcut="addShortcut"
               @click="action"
               >{{ state.longLabels ? c.menuAddLong : c.menuAdd }}</SituateButton
             >
@@ -217,9 +295,10 @@ watch([dialog, () => props.state.dialogOpen], async ([element, open]) => {
               tabindex="-1"
               :aria-checked="state.pinned"
               @click="emit('patch', { pinned: !state.pinned })"
-              ><span aria-hidden="true">{{ state.pinned ? "✓" : "" }}</span
-              >{{ c.menuPin }}</SituateButton
             >
+              {{ c.menuPin }}
+              <span v-if="state.pinned" aria-hidden="true">✓</span>
+            </SituateButton>
             <SituateButton
               variant="plain"
               role="menuitem"

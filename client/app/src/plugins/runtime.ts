@@ -21,7 +21,7 @@ import { gmailRequestError } from "./gmail-errors";
 import { createPluginAi } from "./host";
 import type { WorkspaceTheme } from "../settings/theme-tokens";
 import { importPluginModule, loadHostModules } from "./module";
-import { pluginLayout } from "./layout-actions";
+import { pluginActions, pluginLayout } from "./layout-actions";
 import { observeManualPersistence } from "./manual-persistence";
 import { createPluginModule, type PluginModule } from "./module-source";
 import {
@@ -631,6 +631,11 @@ export function createPluginRuntime(options: PluginRuntimeOptions) {
                   }),
                 );
               }),
+              actions: pluginActions(
+                plugin.id,
+                options.shortcuts,
+                canUseUiActions,
+              ),
               service: {
                 invoke: (name, args) =>
                   invokeExport(plugin.id, name, args, {
@@ -745,7 +750,7 @@ export function createPluginRuntime(options: PluginRuntimeOptions) {
                 })),
               );
             } else themes.delete(plugin.id);
-            if (options.shortcuts && validated.shortcuts?.length) {
+            if (options.shortcuts && validated.actions?.length) {
               const id = plugin.id;
               const available = () =>
                 options.isCurrent() &&
@@ -757,17 +762,20 @@ export function createPluginRuntime(options: PluginRuntimeOptions) {
                 options.shortcuts?.isActive() === true;
               releases.push(
                 options.shortcuts.register(
-                  validated.shortcuts.map((shortcut) => ({
-                    id: `${id}:${shortcut.id}`,
-                    title: shortcut.title,
+                  validated.actions.map((action) => ({
+                    id: `${id}:${action.id}`,
+                    title: action.title,
                     plugin: source.manifest.name,
-                    defaults: shortcut.defaults ?? {},
+                    defaults:
+                      action.shortcut === false
+                        ? false
+                        : (action.shortcut.defaults ?? {}),
                     available,
                     async run() {
                       if (!available()) return;
                       activeActions.set(id, (activeActions.get(id) ?? 0) + 1);
                       try {
-                        await shortcut.run();
+                        await action.run();
                       } catch (error) {
                         recordFailure("view", error, options.scope);
                         throw sanitizedError(error, "plugins.executionFailed");

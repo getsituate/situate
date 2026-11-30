@@ -2,6 +2,7 @@
 import { computed, useTemplateRef, ref, useId } from "vue";
 import { SituateButton, SituateIcon, SituateMenu } from "@situate/ui";
 import { t } from "@situate/localization";
+import type { ShortcutLookup } from "../shortcuts";
 
 withDefaults(
   defineProps<{
@@ -11,6 +12,7 @@ withDefaults(
     canReopen?: boolean;
     bulk?: boolean;
     canCloseOthers?: boolean;
+    shortcut?: ShortcutLookup;
   }>(),
   { includeLayout: true },
 );
@@ -110,6 +112,7 @@ defineExpose({ back });
           type="button"
           role="menuitem"
           tabindex="-1"
+          :shortcut="shortcut?.('layout.new-tab')"
           @click="create"
         >
           {{ t("layoutUi.newTab") }}
@@ -120,6 +123,7 @@ defineExpose({ back });
         type="button"
         role="menuitem"
         tabindex="-1"
+        :shortcut="shortcut?.('layout.rename-tab')"
         @click="rename"
       >
         {{ surface ? t("layoutUi.rename") : t("layoutUi.renameAction") }}
@@ -130,6 +134,7 @@ defineExpose({ back });
         type="button"
         role="menuitem"
         tabindex="-1"
+        :shortcut="shortcut?.('layout.close-tab')"
         @click="closeTab"
       >
         {{ t("layoutUi.closeTab") }}
@@ -140,6 +145,7 @@ defineExpose({ back });
           type="button"
           role="menuitem"
           tabindex="-1"
+          :shortcut="shortcut?.('layout.close-other-tabs')"
           :disabled="!canCloseOthers"
           @click="
             dismiss(false);
@@ -153,6 +159,7 @@ defineExpose({ back });
           type="button"
           role="menuitem"
           tabindex="-1"
+          :shortcut="shortcut?.('layout.close-all-tabs')"
           @click="
             dismiss(false);
             emit('closeAll');
@@ -167,6 +174,7 @@ defineExpose({ back });
         type="button"
         role="menuitem"
         tabindex="-1"
+        :shortcut="shortcut?.('layout.reopen-tab')"
         @click="
           dismiss(false);
           emit('reopen');
@@ -217,6 +225,9 @@ defineExpose({ back });
   border-radius: var(--situate-radius-small);
   background: transparent;
   font-size: var(--situate-text-small);
+}
+.tab-action-menu button[aria-keyshortcuts] {
+  display: flex;
 }
 .tab-action-menu button:disabled {
   color: var(--situate-muted);

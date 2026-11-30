@@ -276,7 +276,12 @@ window.runLayoutSmoke = async () => {
         ...document.querySelectorAll(
           '[popover]:popover-open [role="menuitem"]',
         ),
-      ].find((item) => item.textContent.trim() === label);
+      ].find((item) => {
+        const copy = item.cloneNode(true);
+        for (const hidden of copy.querySelectorAll('[aria-hidden="true"]'))
+          hidden.remove();
+        return copy.textContent.trim() === label;
+      });
     const openTabMenu = async () => {
       document.querySelector(".tab-header .tab-actions-trigger").click();
       await wait(() => {

@@ -49,6 +49,25 @@ const emit = defineEmits<{ patch: [patch: Partial<ComponentLibraryState>] }>();
       <option value="available">{{ c.controls.available }}</option>
       <option value="compact">{{ c.controls.compact }}</option>
     </SituateSelect>
+    <label for="component-shortcuts">{{ c.controls.shortcutBinding }}</label>
+    <SituateSelect
+      id="component-shortcuts"
+      :value="state.shortcutBinding"
+      @change="
+        emit('patch', {
+          shortcutBinding: ($event.target as HTMLSelectElement)
+            .value as ComponentLibraryState['shortcutBinding'],
+        })
+      "
+    >
+      <option
+        v-for="(label, binding) in c.controls.bindings"
+        :key="binding"
+        :value="binding"
+      >
+        {{ label }}
+      </option>
+    </SituateSelect>
     <div v-if="state.status === 'loading'" class="component-outcomes">
       <SituateButton
         size="small"

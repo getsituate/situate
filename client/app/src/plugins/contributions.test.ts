@@ -123,6 +123,30 @@ describe("plugin contribution boundaries", () => {
     ).toThrow("plugins.invalidContributions");
   });
 
+  it("requires an explicit shortcut choice and rejects duplicate action IDs", () => {
+    const action = { id: "go", title: "Open notes", run() {} };
+    expect(() =>
+      validateUiContributions({ actions: [action] }, "demo"),
+    ).toThrow("plugins.invalidContributions");
+    expect(() =>
+      validateUiContributions(
+        {
+          shortcuts: [action],
+          actions: [{ ...action, shortcut: false }],
+        },
+        "demo",
+      ),
+    ).toThrow("plugins.invalidContributions");
+    expect(() =>
+      validateUiContributions(
+        {
+          actions: [{ ...action, shortcut: { defaults: { macos: "Meta+Q" } } }],
+        },
+        "demo",
+      ),
+    ).toThrow("plugins.invalidContributions");
+  });
+
   it("preserves ordinary views, settings and explicit component exports", () => {
     const component = { render: () => null };
     const dispose = vi.fn();

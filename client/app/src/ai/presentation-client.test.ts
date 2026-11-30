@@ -18,6 +18,8 @@ describe("native presentation", () => {
   let coordinator: {
     open: ReturnType<typeof vi.fn>;
     reveal: ReturnType<typeof vi.fn>;
+    inspectLayout: ReturnType<typeof vi.fn>;
+    changeLayout: ReturnType<typeof vi.fn>;
   };
   beforeEach(() => {
     vi.resetAllMocks();
@@ -26,6 +28,8 @@ describe("native presentation", () => {
     coordinator = {
       open: vi.fn().mockResolvedValue(true),
       reveal: vi.fn().mockResolvedValue(true),
+      inspectLayout: vi.fn(),
+      changeLayout: vi.fn().mockResolvedValue("applied"),
     };
     mocks.isTauri.mockReturnValue(true);
     mocks.workspaceCoordinator.mockReturnValue(coordinator);
@@ -66,6 +70,43 @@ describe("native presentation", () => {
       scope: "workspace",
       id: "navigation",
       result: { ok: true, changed: true },
+    });
+    dispose();
+  });
+
+  it("reports layout inspection and the outcome of a targeted tab close", async () => {
+    const layout = {
+      activeTabId: "tab",
+      tabs: [{ id: "tab", title: "Notes", panes: [] }],
+    };
+    coordinator.inspectLayout.mockReturnValue(layout);
+    const dispose = await startNativePresentation();
+    mocks.invoke.mockResolvedValueOnce({
+      type: "inspect_workspace_layout",
+      arguments: {},
+    });
+    request();
+    await flushPromises();
+    expect(mocks.invoke).toHaveBeenLastCalledWith("ai_presentation_ack", {
+      scope: "workspace",
+      id: "navigation",
+      result: { ok: true, changed: false, layout },
+    });
+    const change = { action: "close_tab", tabId: "tab" };
+    mocks.invoke.mockResolvedValueOnce({
+      type: "change_workspace_layout",
+      arguments: { change },
+    });
+    request();
+    await flushPromises();
+    expect(coordinator.changeLayout).toHaveBeenCalledExactlyOnceWith(
+      change,
+      expect.objectContaining({ signal: expect.any(AbortSignal) }),
+    );
+    expect(mocks.invoke).toHaveBeenLastCalledWith("ai_presentation_ack", {
+      scope: "workspace",
+      id: "navigation",
+      result: { ok: true, changed: true, status: "applied" },
     });
     dispose();
   });

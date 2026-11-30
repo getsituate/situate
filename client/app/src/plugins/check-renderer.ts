@@ -3,7 +3,7 @@ import { checkFailureCode } from "./check-errors";
 import { createPluginModule, type PluginModule } from "./module-source";
 import { importPluginModule, loadHostModules } from "./module";
 import { validateUiContributions } from "./contributions";
-import { pluginLayout } from "./layout-actions";
+import { pluginActions, pluginLayout } from "./layout-actions";
 import { createPluginAi } from "./host";
 import {
   validPreviewRequest,
@@ -157,6 +157,7 @@ export function startCheckRenderer(
                 ai: createPluginAi(async () => {
                   throw new Error("native.plugins.aiPreviewUnavailable");
                 }),
+                actions: pluginActions(pluginId),
                 navigation: owned.preview.navigation,
                 service: { invoke: (name, args) => call(name, args) },
                 dependencies: {

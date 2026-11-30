@@ -99,6 +99,34 @@ fn reads_legacy_workspace_without_creating_file_and_reopens_platform_overrides()
 }
 
 #[test]
+fn assign_and_restore_a_navigation_action_without_a_default() {
+    let root = workspace();
+    let action = "navigation.documents";
+    assert!(defaults()[action].is_empty());
+    let assigned = update(
+        root.path(),
+        Platform::Macos,
+        change(action, None, keys("Meta+J")),
+        &[],
+    )
+    .unwrap();
+    let reopened = snapshot(root.path()).unwrap();
+    assert_eq!(
+        reopened.bindings["macos"][action].as_deref(),
+        Some("Meta+J")
+    );
+    assert_eq!(reopened.revision, assigned.revision);
+    let restored = update(
+        root.path(),
+        Platform::Macos,
+        change(action, reopened.revision, BindingChange::Restore),
+        &[],
+    )
+    .unwrap();
+    assert!(!restored.bindings["macos"].contains_key(action));
+}
+
+#[test]
 fn retains_unknown_fields_and_rejects_stale_edits_and_unavailable_keys() {
     let root = workspace();
     let path = root.path().join(".situate").join(FILE);

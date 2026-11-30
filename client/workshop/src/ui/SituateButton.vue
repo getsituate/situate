@@ -1,10 +1,12 @@
 <script setup lang="ts">
-import { ref } from "vue";
+import { computed, ref } from "vue";
+import ShortcutHint, { type Shortcut } from "./ShortcutHint.vue";
 import SituateTooltip from "./SituateTooltip.vue";
 defineOptions({ inheritAttrs: false });
-withDefaults(
+const props = withDefaults(
   defineProps<{
     title?: string;
+    shortcut?: Shortcut;
     type?: "button" | "submit" | "reset";
     disabled?: boolean;
     variant?: "primary" | "secondary" | "ghost" | "danger" | "plain";
@@ -18,6 +20,9 @@ withDefaults(
     size: "normal",
     busy: false,
   },
+);
+const enabledShortcut = computed(() =>
+  props.disabled || props.busy ? undefined : props.shortcut,
 );
 const element = ref<HTMLButtonElement>();
 const tooltipDescription = ref<string>();
@@ -33,25 +38,31 @@ defineExpose({
     v-bind="{
       ...$attrs,
       'aria-description': $attrs['aria-description'] ?? title,
+      ...(shortcut && { 'aria-keyshortcuts': enabledShortcut?.keys }),
       'aria-describedby':
         [$attrs['aria-describedby'], tooltipDescription]
           .filter(Boolean)
           .join(' ') || undefined,
     }"
-    :class="
+    :class="[
       variant === 'plain'
         ? undefined
         : [
             'situate-button',
             `situate-button--${variant}`,
             `situate-button--${size}`,
-          ]
-    "
+          ],
+      { 'situate-button--with-shortcut': enabledShortcut },
+    ]"
     :type="type"
     :disabled="disabled || busy"
     :aria-busy="busy || undefined"
   >
-    <slot />
+    <template v-if="enabledShortcut">
+      <span class="situate-button-label"><slot /></span>
+      <ShortcutHint :label="enabledShortcut.label" />
+    </template>
+    <slot v-else />
     <SituateTooltip
       v-if="title"
       :text="title"
@@ -64,6 +75,15 @@ defineExpose({
 <style src="./button-feedback.css"></style>
 
 <style scoped>
+.situate-button--with-shortcut {
+  display: inline-flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--situate-space-3);
+}
+.situate-button-label {
+  min-width: 0;
+}
 .situate-button {
   min-width: 0;
   max-width: 100%;
