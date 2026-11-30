@@ -429,7 +429,7 @@ describe("workspace view host", () => {
     ["Macintosh", { metaKey: true }, "Shift+Meta+M"],
     ["Windows NT 10.0", { ctrlKey: true }, "Control+Shift+M"],
   ] as const)(
-    "starts dictation in the focused chat on %s without affecting nearby panes",
+    "starts and stops dictation in the focused chat on %s without affecting nearby panes",
     async (platform, modifier, hint) => {
       const agent = vi
         .spyOn(navigator, "userAgent", "get")
@@ -504,6 +504,7 @@ describe("workspace view host", () => {
 
         expect(await press(field)).toBe(true);
         expect(await press(field)).toBe(false);
+        const owner = dictation.owner!;
         expect(
           vi
             .mocked(invoke)
@@ -511,13 +512,44 @@ describe("workspace view host", () => {
         ).toEqual([
           [
             "dictation_start",
-            {
-              scope: "garden",
-              conversation: "legacy",
-              id: expect.any(String),
-            },
+            { scope: "garden", conversation: "legacy", id: owner.id },
           ],
         ]);
+
+        dictation.owner = {
+          ...owner,
+          conversation: "another-chat",
+          phase: "recording",
+        };
+        await settleViews();
+        expect(await press(field)).toBe(false);
+
+        dictation.owner = { ...owner, phase: "recording" };
+        await settleViews();
+        expect(
+          chat
+            .get('button[aria-label="⟦dictation.stop⟧"]')
+            .attributes("aria-keyshortcuts"),
+        ).toBe(hint);
+        expect(await press(field, true)).toBe(true);
+        expect(invoke).not.toHaveBeenCalledWith(
+          "dictation_control",
+          expect.anything(),
+        );
+        expect(await press(field)).toBe(true);
+        expect(invoke).toHaveBeenCalledWith("dictation_control", {
+          action: "stop",
+          id: owner.id,
+        });
+
+        dictation.owner = { ...owner, phase: "transcribing" };
+        await settleViews();
+        expect(await press(field)).toBe(false);
+        expect(
+          vi
+            .mocked(invoke)
+            .mock.calls.filter(([name]) => name === "dictation_control"),
+        ).toHaveLength(1);
       } finally {
         stopDictationListeners();
         Object.assign(dictation, previousDictation);

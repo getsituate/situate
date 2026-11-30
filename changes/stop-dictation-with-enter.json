@@ -1,0 +1,34 @@
+{
+  "schemaVersion": 2,
+  "id": "stop-dictation-with-enter",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": [
+        {
+          "id": "stop-dictation-with-enter",
+          "type": "new",
+          "platforms": ["macos"],
+          "title": "Stop chat dictation from the keyboard",
+          "paragraphs": [
+            "In the chat pane where you started dictating, press Enter or use the dictation shortcut again to stop recording. The transcript appears in your draft without sending it."
+          ]
+        }
+      ]
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": [
+        {
+          "id": "stop-dictation-with-enter",
+          "type": "new",
+          "platforms": ["macos"],
+          "title": "Chat-Diktat per Tastatur beenden",
+          "paragraphs": [
+            "Drücke im Chat-Bereich, in dem du das Diktat gestartet hast, die Eingabetaste oder erneut das Tastaturkürzel fürs Diktieren. Der erkannte Text erscheint im Entwurf und wird nicht gesendet."
+          ]
+        }
+      ]
+    }
+  }
+}
