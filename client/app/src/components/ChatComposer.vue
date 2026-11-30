@@ -31,6 +31,7 @@ const props = defineProps<{
   dictationStatus?: string;
   dictationShortcut?: ShortcutHint;
   connected?: boolean;
+  sendUnavailableReason?: string;
   modelSelected?: boolean;
   running?: boolean;
   busy?: boolean;
@@ -263,7 +264,7 @@ function keydown(event: KeyboardEvent): void {
               : draft === undefined
                 ? t('navigation.messagingIsUnavailable')
                 : !question && !connected
-                  ? t('dictation.offline')
+                  ? (sendUnavailableReason ?? t('dictation.offline'))
                   : undefined
           "
           @click="

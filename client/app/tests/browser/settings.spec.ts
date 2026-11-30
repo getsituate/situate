@@ -160,7 +160,10 @@ test.describe("Privacy and troubleshooting settings", () => {
     { tag: "@visual-desktop" },
     async ({ page, visual }) => {
       await page.setViewportSize({ width: 1440, height: 900 });
-      await workspaceFixture(page, shellState, { analyticsEnabled: true });
+      await workspaceFixture(page, shellState, {
+        analyticsEnabled: true,
+        aiConnections: [],
+      });
       await page.goto("/");
       await page.getByRole("button", { name: "Settings", exact: true }).click();
       await expect(
