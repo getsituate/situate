@@ -107,6 +107,7 @@
   "native.plugins.disabled": "This plugin is disabled or no longer available.",
   "native.plugins.recoveryBlocked": "Plugin execution is unavailable in recovery mode. Quit Situate and start normally to use plugins.",
   "native.plugins.invalidManifest": "The plugin manifest is invalid. Check plugin.json and its declared source files.",
+  "native.plugins.requiresAppVersion": "Requires Situate {version} or later.",
   "native.plugins.invalidPath": "This plugin or source path cannot be opened.",
   "native.plugins.unavailable": "Plugin source access is unavailable here.",
   "native.plugins.readFailed": "The plugin source could not be read. Check access to the workspace.",

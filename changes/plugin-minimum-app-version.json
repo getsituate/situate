@@ -1,0 +1,34 @@
+{
+  "schemaVersion": 2,
+  "id": "plugin-minimum-app-version",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": [
+        {
+          "id": "plugin-minimum-app-version",
+          "type": "new",
+          "platforms": ["macos"],
+          "title": "See when a plugin needs a Situate update",
+          "paragraphs": [
+            "Plugins shows the required Situate version when a plugin cannot run on this device. The restriction does not change which plugins are enabled on other devices."
+          ]
+        }
+      ]
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": [
+        {
+          "id": "plugin-minimum-app-version",
+          "type": "new",
+          "platforms": ["macos"],
+          "title": "Erkennen, wenn ein Plugin eine neuere Situate-Version braucht",
+          "paragraphs": [
+            "In der Plugin-Liste steht die benötigte Situate-Version, wenn ein Plugin auf diesem Gerät nicht laufen kann. Das ändert nicht, welche Plugins auf anderen Geräten aktiviert sind."
+          ]
+        }
+      ]
+    }
+  }
+}

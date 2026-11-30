@@ -9,6 +9,9 @@ const FileEditor = defineAsyncComponent(
 const Documents = defineAsyncComponent(
   () => import("../documents/DocumentsView.vue"),
 );
+const Activity = defineAsyncComponent(
+  () => import("../scheduling/ActivityView.vue"),
+);
 const ChatPane = defineAsyncComponent(
   () => import("../components/ChatPane.vue"),
 );
@@ -48,6 +51,12 @@ function createWorkspaceUi(workspaceId: string) {
     title: () => t("documents.title"),
     icon: "notes",
     component: Documents,
+  });
+  registry.register({
+    id: "activity",
+    title: () => t("scheduling.title"),
+    icon: "history",
+    component: Activity,
   });
   registry.register({
     id: "settings",

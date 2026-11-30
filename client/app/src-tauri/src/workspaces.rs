@@ -87,6 +87,7 @@ struct Session {
     files: Arc<super::files::Session>,
     operations: Arc<Mutex<()>>,
     preparation: Option<Arc<crate::workspace_preparation::PreparedWorkspace>>,
+    opened_at: i64,
     ai_setup: bool,
 }
 #[derive(Clone)]
@@ -95,6 +96,14 @@ pub(crate) struct AuthorizationSession(Session);
 impl AuthorizationSession {
     pub(crate) fn identity(&self) -> usize {
         Arc::as_ptr(&self.0.operations) as usize
+    }
+
+    pub(crate) fn workspace_id(&self) -> &str {
+        &self.0.location.id
+    }
+
+    pub(crate) fn opened_at(&self) -> i64 {
+        self.0.opened_at
     }
 
     pub(crate) fn file_context(&self) -> (Location, Arc<super::files::Session>) {
@@ -118,6 +127,7 @@ impl AuthorizationSession {
             files: Arc::new(super::files::Session::default()),
             operations: Arc::new(Mutex::new(())),
             preparation: None,
+            opened_at: 0,
             ai_setup: false,
         })
     }
@@ -737,18 +747,20 @@ fn open_with_accent(
     window
         .set_title(&format!("{} — Situate", location.name))
         .map_err(|_| "native.workspace.window.presentFailed")?;
-    let (files, operations, diagnostic_identity) = if let Some(index) = existing {
+    let (files, operations, diagnostic_identity, opened_at) = if let Some(index) = existing {
         let session = inner.sessions.remove(index);
         (
             session.files,
             session.operations,
             session.diagnostic_identity,
+            session.opened_at,
         )
     } else {
         (
             Arc::new(super::files::Session::default()),
             Arc::new(Mutex::new(())),
             admit_diagnostic_identity(app, &location),
+            crate::plugin_scheduling::now(),
         )
     };
     super::localization::initialize(app, &location);
@@ -758,6 +770,7 @@ fn open_with_accent(
         operations,
         preparation,
         location,
+        opened_at,
         ai_setup: onboarding,
         #[cfg(desktop)]
         window: window.label().to_owned(),
@@ -1510,6 +1523,28 @@ pub fn file_locations(app: &tauri::AppHandle) -> Vec<Location> {
         .map(|s| s.location.clone())
         .collect()
 }
+pub(crate) fn scheduling_sessions(
+    app: &tauri::AppHandle,
+) -> Vec<(String, String, AuthorizationSession)> {
+    app.state::<Workspaces>()
+        .inner
+        .lock()
+        .map(|inner| {
+            inner
+                .sessions
+                .iter()
+                .map(|session| {
+                    (
+                        session.location.id.clone(),
+                        session.window.clone(),
+                        AuthorizationSession(session.clone()),
+                    )
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 pub(crate) fn with_current<T>(
     app: &tauri::AppHandle,
     window: &str,
@@ -1749,6 +1784,7 @@ pub(crate) fn test_workspaces(sessions: &[(&str, Location)]) -> Workspaces {
                     files: Arc::new(crate::files::Session::default()),
                     operations: Arc::new(Mutex::new(())),
                     preparation: None,
+                    opened_at: 0,
                     ai_setup: false,
                 })
                 .collect(),
@@ -1902,6 +1938,7 @@ mod scope_tests {
             },
             window: window.into(),
             ai_setup: false,
+            opened_at: 0,
             files: Arc::new(crate::files::Session::default()),
             operations: Arc::new(Mutex::new(())),
             preparation: None,

@@ -193,6 +193,7 @@ it("registers the built-in views when plugins may execute", async () => {
   expect([...ui.registry.definitions.keys()]).toEqual([
     "files",
     "documents",
+    "activity",
     "settings",
     "plugins",
     "conversation",
@@ -242,6 +243,7 @@ it("keeps built-in navigation available and suppresses plugins in every workspac
     expect([...ui.registry.definitions.keys()]).toEqual([
       "files",
       "documents",
+      "activity",
       "settings",
       "plugins",
       "conversation",

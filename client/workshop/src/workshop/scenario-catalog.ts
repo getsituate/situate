@@ -257,6 +257,11 @@ const definitions = [
     states: ["files-conflict", "files-conflict-failure", "files-conflict-race"],
   },
   {
+    name: "scheduledActivity",
+    topic: "Plugins",
+    states: ["plugins-activity", "plugins-activity-empty"],
+  },
+  {
     name: "plugins",
     topic: "Plugins",
     states: [

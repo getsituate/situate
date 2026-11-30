@@ -13,6 +13,7 @@ pub mod drafts;
 pub mod folder;
 pub mod publication;
 pub mod runtime;
+pub mod scheduling;
 pub mod sources;
 pub mod storage;
 
@@ -88,6 +89,39 @@ pub struct PluginManifest {
         deserialize_with = "optional_value"
     )]
     pub platforms: Option<Vec<PluginPlatform>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "optional_value"
+    )]
+    pub minimum_app_version: Option<String>,
+}
+
+impl PluginManifest {
+    pub fn required_update(&self) -> Option<&str> {
+        self.required_update_from(crate::application_version())
+    }
+
+    fn required_update_from(&self, installed: &str) -> Option<&str> {
+        let minimum = self.minimum_app_version.as_deref()?;
+        let installed = crate::application_version::version_components(installed);
+        let required = crate::application_version::version_components(minimum)?;
+        (installed.is_none_or(|version| version < required)).then_some(minimum)
+    }
+
+    pub fn require_compatible_app(&self) -> Result<(), String> {
+        match self.required_update() {
+            Some(minimum) => Err(version_error(minimum)),
+            None => Ok(()),
+        }
+    }
+}
+
+fn version_error(minimum: &str) -> String {
+    crate::messages::error(
+        "native.plugins.requiresAppVersion",
+        serde_json::json!({"version": minimum}),
+    )
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -479,13 +513,29 @@ fn validate_code(code: &Dir, id: &str) -> Result<PluginManifest, PluginError> {
     validate_sources(id, |path, limit| read_text(code, path, limit))
 }
 
+fn parse_manifest(id: &str, text: &[u8]) -> Result<PluginManifest, PluginError> {
+    let manifest: PluginManifest =
+        serde_json::from_slice(text).map_err(|_| PluginError::InvalidManifest)?;
+    if manifest.schema_version != 3
+        || manifest.id != id
+        || !valid_id(id)
+        || manifest
+            .minimum_app_version
+            .as_deref()
+            .is_some_and(|version| {
+                crate::application_version::version_components(version).is_none()
+            })
+    {
+        return Err(PluginError::InvalidManifest);
+    }
+    Ok(manifest)
+}
+
 fn validate_sources(
     id: &str,
     mut read: impl FnMut(&str, u64) -> Result<String, PluginError>,
 ) -> Result<PluginManifest, PluginError> {
-    let text = read("plugin.json", MAX_MANIFEST)?;
-    let manifest: PluginManifest =
-        serde_json::from_str(&text).map_err(|_| PluginError::InvalidManifest)?;
+    let manifest = parse_manifest(id, read("plugin.json", MAX_MANIFEST)?.as_bytes())?;
     let provider = matches!(
         manifest.kind,
         Some(PluginKind::Connection | PluginKind::Source)
@@ -500,16 +550,13 @@ fn validate_sources(
         ]
         .iter()
         .all(|required| exports.iter().any(|name| name == required));
-    if manifest.schema_version != 3
-        || (provider
-            && (!manifest.skills.is_empty()
-                || manifest
-                    .components
-                    .as_ref()
-                    .is_some_and(|names| !names.is_empty())))
+    if (provider
+        && (!manifest.skills.is_empty()
+            || manifest
+                .components
+                .as_ref()
+                .is_some_and(|names| !names.is_empty())))
         || (manifest.kind == Some(PluginKind::Source) && !describes_source)
-        || manifest.id != id
-        || !valid_id(&manifest.id)
         || manifest.name.trim().is_empty()
         || manifest.description.trim().is_empty()
         || (manifest.skills.is_empty()

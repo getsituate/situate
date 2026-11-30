@@ -25,7 +25,8 @@ export type PinnedView =
   | "reading"
   | "documents"
   | "review"
-  | "files";
+  | "files"
+  | "activity";
 export type View = "empty" | "note" | "chat" | "views" | PinnedView;
 export type ViewTarget = View | `conversation:${string}`;
 export interface Conversation {
@@ -218,6 +219,7 @@ export const viewIcons = {
   reading: "notes",
   documents: "folder",
   review: "tasks",
+  activity: "history",
 } as const;
 export const pinnableViews: PinnedView[] = [
   "day",
@@ -228,6 +230,7 @@ export const pinnableViews: PinnedView[] = [
   "documents",
   "review",
   "files",
+  "activity",
 ];
 export const availableViews: View[] = [...pinnableViews, "note", "chat"];
 export const currentTarget = (pane: Pane): ViewTarget =>
@@ -410,6 +413,12 @@ export function createTabsState(scenario = "tabs-overview"): TabsState {
     };
     visit(state, tab, pane, "conversation:planting");
     pane.availability = state.conversationsLoading ? "ready" : "loading";
+    return state;
+  }
+  if (scenario.startsWith("plugins-activity")) {
+    addTab(state, "tasks");
+    addTab(state, "files");
+    addTab(state, "activity");
     return state;
   }
   const empty = ["tabs-empty", "tabs-no-pins", "tabs-new-chat"].includes(

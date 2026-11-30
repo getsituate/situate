@@ -478,6 +478,7 @@ pub async fn plugin_disable(
                                     serde_json::json!({"scope": scope, "pluginIds": job.affected, "incarnations": job.incarnations}),
                                 )
                                 .map_err(|_| UNAVAILABLE)?;
+                                    crate::plugin_scheduling::stop_affected(&app, &scope, &job.incarnations);
                                     crate::plugin_host::stop_affected(&app, &scope, &job.incarnations)?;
                                 }
                             }
@@ -670,6 +671,7 @@ mod tests {
                     error: None,
                     revision: None,
                     incarnation: Some(format!("{id}-installation")),
+                    required_app_version: None,
                 })
                 .collect(),
         }

@@ -107,6 +107,7 @@
   "native.plugins.disabled": "Dieses Plugin ist deaktiviert oder nicht mehr verfügbar.",
   "native.plugins.recoveryBlocked": "Plugins können im Wiederherstellungsmodus nicht ausgeführt werden. Beende Situate und starte es normal, um Plugins zu verwenden.",
   "native.plugins.invalidManifest": "Das Plugin-Manifest ist ungültig. Prüfe plugin.json und die darin angegebenen Quelldateien.",
+  "native.plugins.requiresAppVersion": "Benötigt Situate {version} oder neuer.",
   "native.plugins.invalidPath": "Dieses Plugin oder dieser Quellpfad kann nicht geöffnet werden.",
   "native.plugins.unavailable": "Der Zugriff auf Plugin-Quelldateien ist hier nicht verfügbar.",
   "native.plugins.readFailed": "Die Plugin-Quelldateien konnten nicht gelesen werden. Prüfe den Zugriff auf den Arbeitsbereich.",
