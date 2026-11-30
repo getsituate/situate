@@ -268,6 +268,10 @@ pub enum AiRequest {
         #[serde(default)]
         options: crate::ai_conversations::PromptModel,
     },
+    OpenDraft {
+        attachments: Vec<crate::ai_conversations::TextAttachment>,
+        placement: Option<crate::ai_chat_placement::ChatPlacement>,
+    },
 }
 
 #[derive(Deserialize)]
@@ -738,6 +742,15 @@ async fn execute_ai(
     match request {
         AiRequest::StartChat { prompt } => {
             let result = crate::ai_conversations::start_chat(&context, prompt, None, token).await?;
+            serde_json::to_value(result).map_err(|_| ERROR.into())
+        }
+        AiRequest::OpenDraft {
+            attachments,
+            placement,
+        } => {
+            let result =
+                crate::ai_conversations::open_chat_draft(&context, attachments, placement, token)
+                    .await?;
             serde_json::to_value(result).map_err(|_| ERROR.into())
         }
         AiRequest::Prompt { prompt, options } => {

@@ -835,6 +835,43 @@ describe("plugin UI runtime", () => {
     expect(mocks.invoke).toHaveBeenCalledTimes(calls);
   });
 
+  it("opens a draft with text attachments through the live view host", async () => {
+    const { runtime, coordinator } = setup();
+    await runtime.ready;
+    const { chat } = hosts.get("demo")!;
+    const draft = {
+      conversationId: "draft",
+      opened: false,
+      placementError: "pane_limit",
+    };
+    const options = {
+      attachments: [{ label: "Inbox item", text: "Selected note: Ticket 17" }],
+      placement: {
+        kind: "new_pane",
+        edge: "right",
+        anchorPaneId: "inbox",
+      } as const,
+    };
+    mocks.invoke.mockResolvedValueOnce(draft);
+    await expect(chat.openDraft(options)).resolves.toEqual(draft);
+    expect(mocks.invoke).toHaveBeenLastCalledWith("plugin_executor", {
+      scope: "scope",
+      request: {
+        operation: "ai",
+        pluginId: "demo",
+        generation: 7,
+        request: { kind: "openDraft", ...options },
+      },
+    });
+    expect(coordinator.open).not.toHaveBeenCalled();
+    runtime.dispose();
+    const calls = mocks.invoke.mock.calls.length;
+    await expect(chat.openDraft(options)).rejects.toThrow(
+      "plugins.workspaceUnavailable",
+    );
+    expect(mocks.invoke).toHaveBeenCalledTimes(calls);
+  });
+
   it("keeps native invocation failures observable", async () => {
     const { runtime } = setup();
     await runtime.ready;

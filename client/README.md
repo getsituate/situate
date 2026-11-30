@@ -136,6 +136,14 @@ Call `host.ai` from an action in a plugin view or `context.ai` from a service in
 - `await ai.startChat(prompt)` creates a regular chat, submits the prompt as its first message and opens the chat in the workspace. The result is `{ conversationId, started, opened, error? }`. `started` confirms submission, not completion or delivery to the model. If `error` is present, inspect the retained chat by ID before retrying. The new chat runs independently after submission. Use this method for an action the user expects to open a chat, not when a view only needs an answer. The automatically submitted run cannot itself use `start_chat` or `ai.startChat` to start another chat.
 - `await ai.prompt(prompt, { model?, connectionId? })` returns the model's completed text without creating a chat, using tools or including workspace context. You can display the response in the current view. Without options it uses the user's default chat model for the selected connection. Pass a model ID to override it for this request or a connection ID to use another configured connection. If you supply only a connection ID, its chat model is used. Unavailable selections and incomplete responses reject rather than falling back or returning partial text. The request does not change the user's settings.
 
+### Open a chat draft from a plugin view
+
+Call `host.chat.openDraft({ attachments, placement? })` in response to a user action. It opens a regular chat with an empty message field and removable text attachments. It does not send a message or start the agent. Service invocations and previews cannot open drafts.
+
+Supply 1–16 attachments as `{ label, text }`. Labels must be nonblank, at most 256 UTF-8 bytes, and contain no control characters. Text must be nonblank and contain no null characters, with at most 16 KiB of UTF-8 text across all attachments. Use a label that identifies the source. The user can inspect each attachment before sending. The model receives the saved label and text with the user's message; the host does not resolve links or reload the source.
+
+`placement` uses the [chat placement options](../docs/development/workspace-views.md#navigation-and-lifecycle). It defaults to `{ kind: "current_pane" }`. The result is `{ conversationId, opened, destination?, placementError? }`. If `opened` is false, the saved draft is still in the chat list. Inspect or reopen it by ID before retrying. If supporting older app versions, check for `host.chat?.openDraft` before offering the action.
+
 ### Legacy draft storage API
 
 The macOS host command `plugin_drafts({ scope, request })` provides workspace/window-authorized draft storage. Retained legacy conversations use the bound authoring API below; new assignments use shared editable source. Settings → Plugins uses window-authorized source inspection. Source operations remain available in recovery and never execute or activate plugin code.

@@ -16,6 +16,7 @@ import {
 import type { AttachmentRef } from "../ai/queue-runtime";
 import DictationActivity from "../dictation/DictationActivity.vue";
 import ChatAttachmentPreview from "./chat/ChatAttachmentPreview.vue";
+import ChatTextAttachment from "./chat/ChatTextAttachment.vue";
 import type { Phase } from "../dictation/runtime";
 
 const props = defineProps<{
@@ -132,20 +133,24 @@ function keydown(event: KeyboardEvent): void {
         :key="attachment.id"
         class="draft-attachment"
       >
-        <ChatAttachmentPreview
-          :scope="attachmentScope"
-          :enabled="
-            isImageAttachment(attachment.mimeType) ||
-            mayHaveImagePreview(attachment.name)
-          "
-          :target="{ kind: 'attachment', id: attachment.id }"
-          :name="attachment.name"
-        >
-          <span class="draft-file">
-            <SituateIcon name="notes" />
-            <span data-localization-content="user">{{ attachment.name }}</span>
-          </span>
-        </ChatAttachmentPreview>
+        <ChatTextAttachment :scope="attachmentScope" :attachment="attachment">
+          <ChatAttachmentPreview
+            :scope="attachmentScope"
+            :enabled="
+              isImageAttachment(attachment.mimeType) ||
+              mayHaveImagePreview(attachment.name)
+            "
+            :target="{ kind: 'attachment', id: attachment.id }"
+            :name="attachment.name"
+          >
+            <span class="draft-file">
+              <SituateIcon name="notes" />
+              <span data-localization-content="user">{{
+                attachment.name
+              }}</span>
+            </span>
+          </ChatAttachmentPreview>
+        </ChatTextAttachment>
         <SituateIconButton
           class="remove-attachment"
           icon="close"

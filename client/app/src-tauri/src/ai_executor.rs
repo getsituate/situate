@@ -783,15 +783,17 @@ impl Workspace {
         }
         let parsed: crate::plugin_host::Request =
             serde_json::from_value(request).map_err(|_| INVALID)?;
-        if crate::ai_conversations::is_prepared_run(&invocation.run_id)
-            && matches!(
-                parsed,
-                crate::plugin_host::Request::Ai {
-                    request: crate::plugin_host::AiRequest::StartChat { .. }
-                }
-            )
-        {
-            return Err("native.ai.tool.unavailable".into());
+        use crate::plugin_host::{AiRequest, Request};
+        match &parsed {
+            Request::Ai {
+                request: AiRequest::OpenDraft { .. },
+            } => return Err(UNAVAILABLE.into()),
+            Request::Ai {
+                request: AiRequest::StartChat { .. },
+            } if crate::ai_conversations::is_prepared_run(&invocation.run_id) => {
+                return Err("native.ai.tool.unavailable".into());
+            }
+            _ => {}
         }
         native_host_request(
             &self.context,

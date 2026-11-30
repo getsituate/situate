@@ -21,6 +21,88 @@ fn chat_handoff_prepares_an_ordinary_reopenable_draft_without_submitting_it() {
 }
 
 #[test]
+fn plugin_draft_retains_a_text_attachment_without_starting_an_agent_run() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().canonicalize().unwrap();
+    std::fs::create_dir(root.join(".situate")).unwrap();
+    let storage = Storage::open(&root, "workspace").unwrap();
+    let text = "Selected thread: Ticket 17\nReference: inbox-17\n";
+    let request = serde_json::from_value::<crate::plugin_host::AiRequest>(json!({
+        "kind":"openDraft",
+        "attachments":[{"label":"Inbox item","text":text}],
+        "placement":{"kind":"new_pane","edge":"right","anchorPaneId":"inbox"}
+    }))
+    .unwrap();
+    let crate::plugin_host::AiRequest::OpenDraft {
+        attachments,
+        placement,
+    } = request
+    else {
+        panic!("expected a draft request without a prompt");
+    };
+    assert!(matches!(placement, Some(ChatPlacement::NewPane { .. })));
+    prepare_chat_draft(&storage, "plugin-draft", attachments).unwrap();
+    let reopened = Storage::open(&root, "workspace").unwrap();
+    let record = reopened.read_conversation("plugin-draft").unwrap().unwrap();
+    assert_eq!(record.draft, "");
+    assert_eq!(record.messages, json!([]));
+    let runtime = record.runtime.unwrap();
+    assert!(runtime.pending.is_empty());
+    assert!(runtime.runs.is_empty());
+    let [attachment] = runtime.draft_attachments.as_slice() else {
+        panic!("expected one attachment");
+    };
+    assert_eq!(attachment.name, "Inbox item");
+    assert_eq!(attachment.mime_type, "text/plain");
+    let model_block =
+        crate::conversation_projection::model_attachment_block(&reopened, attachment, || {
+            panic!("stored text needs no live source");
+        })
+        .unwrap();
+    assert_eq!(
+        model_block,
+        json!({"type":"text","text":"Inbox item\nSelected thread: Ticket 17\nReference: inbox-17\n"})
+    );
+}
+
+#[test]
+fn invalid_plugin_text_does_not_leave_a_draft_or_store_partial_attachments() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().canonicalize().unwrap();
+    let folder = root.join(".situate");
+    std::fs::create_dir(&folder).unwrap();
+    let storage = Storage::open(&root, "workspace").unwrap();
+    let result = prepare_chat_draft(
+        &storage,
+        "invalid-draft",
+        vec![
+            TextAttachment {
+                label: "First".into(),
+                text: "a".repeat(PROMPT_MAX_BYTES),
+            },
+            TextAttachment {
+                label: "Second".into(),
+                text: "b".into(),
+            },
+        ],
+    );
+    assert_eq!(result.unwrap_err(), "chat.textAttachmentsInvalid");
+    assert!(
+        storage
+            .read_conversation("invalid-draft")
+            .unwrap()
+            .is_none()
+    );
+    assert!(!folder.read_dir().unwrap().any(|entry| {
+        entry
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .starts_with("attachment-")
+    }));
+}
+
+#[test]
 fn start_chat_is_offered_only_where_an_ordinary_chat_can_be_created() {
     let has_start_chat = |capabilities: Value, role| {
         crate::ai_builtin_tools::definitions(&capabilities, role)

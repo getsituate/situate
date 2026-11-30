@@ -256,6 +256,7 @@ mod native_drop {
 #[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
 pub enum PreviewTarget {
     Attachment { id: String },
+    TextAttachment { id: String },
     Reference { reference: ContentReference },
 }
 
@@ -278,6 +279,11 @@ pub async fn ai_attachment_preview(
                     } else {
                         bytes
                     }
+                }
+                PreviewTarget::TextAttachment { id } => {
+                    let storage = crate::ai::local_storage(&app, location)?;
+                    let (reference, bytes) = storage.read_attachment(&id)?;
+                    return text_attachment_preview(&reference, bytes);
                 }
                 PreviewTarget::Reference { reference } => {
                     if reference.workspace_id() != scope || !reference.validate() {
@@ -311,9 +317,48 @@ pub async fn ai_attachment_preview(
     .map_err(|_| "chat.attachmentUnavailable".to_owned())?
 }
 
+fn text_attachment_preview(
+    reference: &situate_core::attachment::AttachmentRef,
+    bytes: Vec<u8>,
+) -> Result<String, String> {
+    if reference.mime_type != "text/plain"
+        || situate_core::attachment::is_path_attachment(reference, &bytes)
+    {
+        return Ok(String::new());
+    }
+    String::from_utf8(bytes).map_err(|_| "chat.attachmentEncoding".into())
+}
+
 #[cfg(all(test, desktop))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn text_preview_reads_the_saved_text_but_not_an_external_path_placeholder() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().canonicalize().unwrap();
+        let workspace = root.join("workspace");
+        let device = root.join("device");
+        std::fs::create_dir_all(workspace.join(".situate")).unwrap();
+        std::fs::create_dir(&device).unwrap();
+        let storage = situate_core::ai_storage::Storage::open(&workspace, "workspace")
+            .unwrap()
+            .with_device_store(&device)
+            .unwrap();
+        let attachment = storage
+            .put_attachment("text/plain", "Inbox item", b"Exact text <context>\n")
+            .unwrap();
+        let external = storage
+            .put_path_attachment(&root.join("outside.pdf"))
+            .unwrap();
+        let (attachment, bytes) = storage.read_attachment(&attachment.id).unwrap();
+        assert_eq!(
+            text_attachment_preview(&attachment, bytes).unwrap(),
+            "Exact text <context>\n"
+        );
+        let (external, bytes) = storage.read_attachment(&external.id).unwrap();
+        assert_eq!(text_attachment_preview(&external, bytes).unwrap(), "");
+    }
 
     #[test]
     fn separates_workspace_paths_and_unfiltered_external_files() {

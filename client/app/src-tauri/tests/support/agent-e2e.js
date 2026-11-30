@@ -1770,6 +1770,29 @@
           JSON.stringify([...before, child.id].sort()),
         "plugin-one-shot-saved-chat",
       );
+      await navigation();
+      if (!button("Plugin chat actions")) await click("More");
+      await click("Plugin chat actions");
+      await click("Discuss garden note");
+      await wait(
+        "plugin-text-draft-opened",
+        () =>
+          activeChatPane()
+            ?.querySelector(".reference-open")
+            ?.textContent.trim() === "Garden note",
+      );
+      assert(
+        activeChatPane().querySelector("textarea").value === "",
+        "plugin-text-draft-filled",
+      );
+      await click("Garden note");
+      await wait(
+        "plugin-text-draft-preview",
+        () =>
+          query("dialog[open] pre")?.textContent ===
+          "Reference: garden-note-17",
+      );
+      await click("Dismiss");
     } else {
       assert(
         JSON.stringify(await retainedIds()) ===
@@ -1777,6 +1800,17 @@
         "plugin-handoff-retained-ids",
       );
     }
+    const draft = (await snapshot()).conversations.find((chat) =>
+      chat.runtime?.draftAttachments?.some(
+        ({ name }) => name === "Garden note",
+      ),
+    );
+    assert(
+      draft?.draft === "" &&
+        !draft.messages.length &&
+        !draft.runtime.runs.length,
+      "plugin-text-draft-submitted",
+    );
     await invoke("agent_e2e_ready");
     await wait(
       "plugins-windows-ready",

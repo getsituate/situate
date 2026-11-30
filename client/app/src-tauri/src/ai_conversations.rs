@@ -2543,6 +2543,97 @@ fn prepare_chat(storage: &Storage, id: &str, prompt: String) -> Result<(), Strin
     Ok(())
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct TextAttachment {
+    label: String,
+    text: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ChatDraft {
+    conversation_id: String,
+    #[serde(flatten)]
+    presentation: ChatPresentation,
+}
+
+fn prepare_chat_draft(
+    storage: &Storage,
+    id: &str,
+    attachments: Vec<TextAttachment>,
+) -> Result<(), String> {
+    if !(1..=16).contains(&attachments.len())
+        || attachments.iter().any(|attachment| {
+            attachment.label.trim().is_empty()
+                || attachment.label.len() > 256
+                || attachment.label.chars().any(char::is_control)
+                || attachment.text.trim().is_empty()
+                || attachment.text.len() > PROMPT_MAX_BYTES
+                || attachment.text.contains('\0')
+        })
+        || attachments
+            .iter()
+            .map(|item| item.text.len())
+            .sum::<usize>()
+            > PROMPT_MAX_BYTES
+    {
+        return Err("chat.textAttachmentsInvalid".into());
+    }
+    let draft_attachments = attachments
+        .into_iter()
+        .map(|item| storage.put_attachment("text/plain", &item.label, item.text.as_bytes()))
+        .collect::<Result<Vec<_>, _>>()?;
+    storage.create_conversation_with_draft(
+        id,
+        "",
+        String::new(),
+        situate_core::conversation_runtime::Runtime {
+            draft_attachments,
+            ..Default::default()
+        },
+        None,
+        false,
+    )?;
+    Ok(())
+}
+
+pub(crate) async fn open_chat_draft(
+    context: &Context,
+    attachments: Vec<TextAttachment>,
+    placement: Option<ChatPlacement>,
+    cancel: CancellationToken,
+) -> Result<ChatDraft, String> {
+    ai_chat_placement::validate(placement.as_ref())?;
+    let conversation_id = uuid::Uuid::new_v4().to_string();
+    let _preparation = retain_captured_conversation(context, &conversation_id)?;
+    let captured = context.clone();
+    let id = conversation_id.clone();
+    let token = cancel.clone();
+    context
+        .blocking(move || {
+            captured.with_location(|location| {
+                if token.is_cancelled() {
+                    return Err("native.ai.response.stopped".into());
+                }
+                prepare_chat_draft(&local_storage(&captured.app, location)?, &id, attachments)
+            })
+        })
+        .await?;
+    context.conversations_changed();
+    let presentation = place_chat(
+        context,
+        &conversation_id,
+        placement.unwrap_or(ChatPlacement::CurrentPane {}),
+        cancel,
+    )
+    .await;
+    Ok(ChatDraft {
+        conversation_id,
+        presentation,
+    })
+}
+
 pub(crate) async fn start_chat(
     context: &Context,
     prompt: String,

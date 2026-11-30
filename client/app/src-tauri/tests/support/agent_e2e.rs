@@ -660,7 +660,7 @@ fn seed_plugin_capabilities(root: &Path, scope: &str) -> Result<(), String> {
         root,
         "ui.js",
         r#"
-        export default ({ ai, vue: { h, ref } }) => ({ views: [{
+        export default ({ ai, chat, vue: { h, ref } }) => ({ views: [{
             id: "e2e-capability:ai", title: () => "Plugin chat actions", icon: "chat",
             component: { setup() {
                 const result = ref("");
@@ -675,6 +675,15 @@ fn seed_plugin_capabilities(root: &Path, scope: &str) -> Result<(), String> {
                             if (started.error) result.value = started.error;
                         } catch (error) { result.value = error.message; }
                     } }, "Review in a new chat"),
+                    h("button", { async onClick() {
+                        try {
+                            const draft = await chat.openDraft({
+                                attachments: [{ label: "Garden note", text: "Reference: garden-note-17" }],
+                                placement: { kind: "new_pane", edge: "right" },
+                            });
+                            if (!draft.opened) result.value = draft.placementError;
+                        } catch (error) { result.value = error.message; }
+                    } }, "Discuss garden note"),
                     h("output", { "aria-label": "Plugin answer" }, result.value),
                 ]);
             } },

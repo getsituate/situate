@@ -41,6 +41,7 @@
   "chat.attachmentCount": "{count} Dateien",
   "chat.removeAttachment": "Anhang {name} entfernen",
   "chat.attachmentUnavailable": "Der Anhang konnte nicht angezeigt werden.",
+  "chat.textAttachmentsInvalid": "Der Chat konnte nicht geöffnet werden, weil seine Textanhänge ungültig oder zu groß sind.",
   "chat.attachmentFailed": "Der Anhang konnte nicht hinzugefügt werden. Prüfe die Datei und versuche es erneut.",
   "chat.activity": "Aktivität",
   "chat.steps": "{count} Schritte",

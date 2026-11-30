@@ -35,6 +35,9 @@ import type {
   InstalledPlugin,
   NativeServiceSnapshot,
   PluginUiHost,
+  PluginAiRequest,
+  PluginChatDraft,
+  PluginChatDraftOptions,
   PluginList,
   PluginRequest,
   PluginRuntimeOptions,
@@ -610,6 +613,26 @@ export function createPluginRuntime(options: PluginRuntimeOptions) {
                 return persistence.unwrap(reply, id);
               });
             };
+            const requestAi = <T>(
+              request:
+                | PluginAiRequest
+                | ({ kind: "openDraft" } & PluginChatDraftOptions),
+            ) => {
+              requireAvailable();
+              if (!canUseUiActions())
+                throw new Error("native.plugins.unavailable");
+              return runAction(() =>
+                invoke<T>("plugin_executor", {
+                  scope: options.scope,
+                  request: {
+                    operation: "ai",
+                    pluginId: plugin.id,
+                    generation: definition.generation,
+                    request,
+                  },
+                }),
+              );
+            };
             const host: PluginUiHost = {
               ...modules,
               ...themeCapabilities,
@@ -618,21 +641,14 @@ export function createPluginRuntime(options: PluginRuntimeOptions) {
                 options.shortcuts,
                 canUseUiActions,
               ),
-              ai: createPluginAi(async (request) => {
-                requireAvailable();
-                if (!canUseUiActions())
-                  throw new Error("native.plugins.unavailable");
-                return runAction(() =>
-                  invoke("plugin_executor", {
-                    scope: options.scope,
-                    request: {
-                      operation: "ai",
-                      pluginId: plugin.id,
-                      generation: definition.generation,
-                      request,
-                    },
+              ai: createPluginAi(async (request) => requestAi(request)),
+              chat: Object.freeze<PluginUiHost["chat"]>({
+                openDraft: async ({ attachments, placement }) =>
+                  requestAi<PluginChatDraft>({
+                    kind: "openDraft",
+                    attachments,
+                    ...(placement === undefined ? {} : { placement }),
                   }),
-                );
               }),
               actions: pluginActions(
                 plugin.id,

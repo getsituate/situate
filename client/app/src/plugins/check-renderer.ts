@@ -158,6 +158,11 @@ export function startCheckRenderer(
                 ai: createPluginAi(async () => {
                   throw new Error("native.plugins.aiPreviewUnavailable");
                 }),
+                chat: Object.freeze({
+                  async openDraft() {
+                    throw new Error("native.plugins.aiPreviewUnavailable");
+                  },
+                }),
                 actions: pluginActions(pluginId),
                 navigation: owned.preview.navigation,
                 service: { invoke: (name, args) => call(name, args) },

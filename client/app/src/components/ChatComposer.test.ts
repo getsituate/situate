@@ -1,8 +1,12 @@
-import { mount } from "@vue/test-utils";
-import { afterEach, expect, test } from "vitest";
+import { flushPromises, mount } from "@vue/test-utils";
+import { invoke } from "@tauri-apps/api/core";
+import { afterEach, expect, test, vi } from "vitest";
 import ChatComposer from "./ChatComposer.vue";
 
+vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
+
 afterEach(() => {
+  vi.resetAllMocks();
   document.body.innerHTML = "";
 });
 
@@ -37,6 +41,39 @@ test("attachment availability and upload state remain independent of provider ac
   await wrapper.setProps({ attaching: false });
   expect(attach.element.disabled).toBe(false);
   expect(attach.attributes("aria-busy")).toBe("false");
+  wrapper.unmount();
+});
+
+test("a text attachment is inspectable and removable without filling or sending the draft", async () => {
+  const text = "Inbox thread <preview>\nID: 17";
+  vi.mocked(invoke).mockResolvedValueOnce(text);
+  const wrapper = mount(ChatComposer, {
+    attachTo: document.body,
+    props: {
+      draft: "",
+      connected: true,
+      modelSelected: true,
+      attachmentScope: "workspace",
+      attachments: [
+        { id: "note", mimeType: "text/plain", name: "Inbox item", size: 29 },
+      ],
+    },
+  });
+  await flushPromises();
+  expect(invoke).toHaveBeenCalledWith("ai_attachment_preview", {
+    scope: "workspace",
+    target: { kind: "textAttachment", id: "note" },
+  });
+  expect(wrapper.get<HTMLTextAreaElement>("textarea").element.value).toBe("");
+  expect(wrapper.get("button.reference-open").text()).toBe("Inbox item");
+  await wrapper.get("button.reference-open").trigger("click");
+  expect(wrapper.get("dialog").attributes("open")).toBeDefined();
+  expect(wrapper.get("pre").element.textContent).toBe(text);
+  await wrapper.get("dialog button").trigger("click");
+  expect(wrapper.get("dialog").attributes("open")).toBeUndefined();
+  await wrapper.get("button.remove-attachment").trigger("click");
+  expect(wrapper.emitted("removeAttachment")).toEqual([["note"]]);
+  expect(wrapper.emitted("send")).toBeUndefined();
   wrapper.unmount();
 });
 

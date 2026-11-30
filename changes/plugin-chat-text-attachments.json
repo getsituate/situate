@@ -1,0 +1,34 @@
+{
+  "schemaVersion": 2,
+  "id": "plugin-chat-text-attachments",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": [
+        {
+          "id": "plugin-chat-text-attachments",
+          "type": "new",
+          "platforms": ["macos"],
+          "title": "Open a chat with context from a plugin",
+          "paragraphs": [
+            "Plugins can open a chat draft with a text attachment. You can inspect or remove it and write your own question before sending."
+          ]
+        }
+      ]
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": [
+        {
+          "id": "plugin-chat-text-attachments",
+          "type": "new",
+          "platforms": ["macos"],
+          "title": "Öffne einen Chat mit Kontext aus einem Plugin",
+          "paragraphs": [
+            "Plugins können einen Chatentwurf mit einem Textanhang öffnen. Du kannst den Anhang ansehen oder entfernen und vor dem Senden deine eigene Frage schreiben."
+          ]
+        }
+      ]
+    }
+  }
+}
