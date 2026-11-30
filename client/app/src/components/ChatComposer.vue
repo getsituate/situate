@@ -6,6 +6,7 @@ import {
   SituateButton,
   SituateIcon,
   SituateIconButton,
+  type ShortcutHint,
 } from "@situate/ui";
 
 import {
@@ -28,6 +29,7 @@ const props = defineProps<{
   dictationElsewhere?: boolean;
   dictationCovered?: boolean;
   dictationStatus?: string;
+  dictationShortcut?: ShortcutHint;
   connected?: boolean;
   modelSelected?: boolean;
   running?: boolean;
@@ -229,6 +231,7 @@ function keydown(event: KeyboardEvent): void {
           :unavailable-reason="
             dictationElsewhere ? t('dictation.elsewhere') : dictationStatus
           "
+          :shortcut="dictationShortcut"
           @click="emit('dictate')"
         />
         <SituateButton

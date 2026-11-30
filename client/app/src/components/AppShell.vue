@@ -133,6 +133,16 @@ const activeTarget = computed(() => {
   );
   return pane ? currentEntry(pane.navigation).target : undefined;
 });
+const activeChat = computed(() => {
+  const target = activeTarget.value;
+  const scope = props.currentWorkspaceId;
+  if (
+    scope &&
+    (target?.kind === "conversation" || target?.kind === "new-conversation")
+  )
+    return workspaceChat(scope, target.conversationId);
+  return undefined;
+});
 const composerFocus = ref<string>();
 function clearComposerFocus(id: string) {
   if (composerFocus.value === id) composerFocus.value = undefined;
@@ -556,6 +566,10 @@ async function runBuiltinAction(
     return false;
   if (action.type === "new-chat")
     return newConversation(undefined, undefined, isCurrent);
+  if (action.type === "start-dictation")
+    return source === "keyboard"
+      ? (activeChat.value?.dictate() ?? false)
+      : false;
   if (action.type === "open-view")
     return open(
       { kind: "view", viewId: action.viewId },
@@ -599,7 +613,12 @@ function handleShortcut(event: KeyboardEvent) {
   const keys = keyCombination(event);
   if (!keys) return;
   const id = workspace.shortcuts.actionForKey(keys);
-  if (!id || event.target instanceof HTMLSelectElement || hasOpenOverlay())
+  if (
+    !id ||
+    event.target instanceof HTMLSelectElement ||
+    hasOpenOverlay() ||
+    (id === "chat.start-dictation" && !activeChat.value)
+  )
     return;
   event.preventDefault();
   if (event.repeat) return;
@@ -807,6 +826,9 @@ const sidebarActions = {
             :tab="tab"
             :workspace-name="workspaceName ?? ''"
             :focus-conversation="active ? composerFocus : undefined"
+            :dictation-shortcut="
+              active ? shortcut('chat.start-dictation') : undefined
+            "
             @composer-focused="clearComposerFocus"
             @new-conversation="
               newConversation({ tabId: tab.id, paneId: pane.id })

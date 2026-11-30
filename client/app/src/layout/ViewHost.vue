@@ -13,6 +13,7 @@ import {
   SituateIcon,
   SituateIconButton,
   SituateLoading,
+  type ShortcutHint,
 } from "@situate/ui";
 import {
   currentEntry,
@@ -31,6 +32,7 @@ const props = defineProps<{
   tab: TopicTab;
   workspaceName: string;
   focusConversation?: string;
+  dictationShortcut?: ShortcutHint;
 }>();
 const emit = defineEmits<{
   newConversation: [];
@@ -169,6 +171,7 @@ const viewProps = computed(() => {
         if (entry.value.id === entryId) awaitingConversation.value = pending;
       },
       conversationId: target.conversationId,
+      dictationShortcut: props.dictationShortcut,
       focusComposerOnOpen:
         target.kind === "new-conversation" &&
         props.focusConversation === target.conversationId,

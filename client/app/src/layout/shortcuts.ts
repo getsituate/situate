@@ -7,6 +7,7 @@ import type { ShortcutPlatform } from "./shortcut-keys";
 export type ShortcutAction =
   | LayoutAction
   | { readonly type: "new-chat" }
+  | { readonly type: "start-dictation" }
   | { readonly type: "prompt-tab-name" }
   | {
       readonly type: "open-view";
@@ -159,6 +160,11 @@ export const builtinShortcuts: readonly BuiltinShortcut[] = [
   ]),
   ...shortcutGroup("chat", [
     ["chat.new", () => t("navigation.newChat"), { type: "new-chat" }],
+    [
+      "chat.start-dictation",
+      () => t("dictation.record"),
+      { type: "start-dictation" },
+    ],
   ]),
   ...shortcutGroup("navigation", [
     [

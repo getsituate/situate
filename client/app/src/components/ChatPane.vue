@@ -29,6 +29,7 @@ import {
   SituateIconButton,
   SituateDialog,
   SituateLoading,
+  type ShortcutHint,
 } from "@situate/ui";
 import SituateErrorScreen from "./SituateErrorScreen.vue";
 import ChatGreeting from "./chat/ChatGreeting.vue";
@@ -58,7 +59,6 @@ import {
   noticePresentation,
   ownsDictation,
   stopRecording,
-  type Notice,
 } from "../dictation/runtime";
 const PluginDevelopment = defineAsyncComponent(
   () => import("../plugins/PluginDevelopment.vue"),
@@ -75,6 +75,7 @@ const props = withDefaults(
     workspaceScope?: string;
     conversationId?: string;
     focusComposerOnOpen?: boolean;
+    dictationShortcut?: ShortcutHint;
     embedded?: boolean;
     openingInHost?: boolean;
     fixedChatMode?: boolean;
@@ -190,11 +191,8 @@ const dictationPhase = computed(() =>
     ? dictation.owner?.phase
     : undefined,
 );
-const localNotice = ref<Notice | null>(null);
 const noticeId = Symbol();
-const notice = computed(
-  () => chat.value?.state.dictationNotice ?? localNotice.value,
-);
+const notice = computed(() => chat.value?.state.dictationNotice);
 watch(
   [notice, confirmation, noticePresentation, () => props.navigationOpen],
   () => {
@@ -218,16 +216,8 @@ const dictationStatus = computed(() =>
       ? t("dictation.inserted")
       : "",
 );
-async function dictate() {
-  if (dictation.model !== "ready") {
-    localNotice.value = "model";
-    return;
-  }
-  await chat.value?.dictate();
-}
 async function dismissNotice() {
   if (chat.value) chat.value.state.dictationNotice = null;
-  localNotice.value = null;
   await nextTick();
   composer.value?.focus();
   restoreSelection();
@@ -1038,7 +1028,8 @@ defineExpose({
                     (!!development && developmentCovered)
                   "
                   :dictation-status="dictationStatus"
-                  @dictate="dictate"
+                  :dictation-shortcut="dictationShortcut"
+                  @dictate="chat.dictate()"
                   @stop-dictation="stopRecording"
                   :attachments="chat.state.draftAttachments"
                   :attachment-scope="workspaceScope"

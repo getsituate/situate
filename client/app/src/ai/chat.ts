@@ -52,7 +52,7 @@ import {
   type ConversationInput,
   type ConversationAction,
 } from "./native-conversation";
-import { ownsDictation } from "../dictation/runtime";
+import { dictation, ownsDictation } from "../dictation/runtime";
 import type { DictationDraft } from "../dictation/draft";
 import { captureIncident } from "../errors/runtime";
 
@@ -1401,11 +1401,24 @@ export function workspaceChat(
       });
     },
     async dictate() {
+      const state = current.state;
+      if (
+        !live() ||
+        (!state.hydrated && !state.ephemeral) ||
+        state.loadError ||
+        !dictation.supported ||
+        dictation.busy
+      )
+        return false;
+      if (dictation.model !== "ready") {
+        state.dictationNotice = "model";
+        return true;
+      }
       await load();
-      if (!live()) return;
       const { dictateDraft } = await import("../dictation/draft");
-      if (live())
-        await dictateDraft(scope, conversation, current.state, live, saveDraft);
+      if (!live() || dictation.busy) return false;
+      await dictateDraft(scope, conversation, state, live, saveDraft);
+      return true;
     },
     async notifyPluginAvailable(
       plugin: { pluginId: string; pluginName: string },
