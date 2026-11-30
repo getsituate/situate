@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { SituateDialog } from "../ui";
+import { SituateButton, SituateDialog, SituateIcon } from "../ui";
 import {
   nextTick,
   onBeforeUnmount,
@@ -14,6 +14,7 @@ import type { Workspace } from "../workspaces/api";
 
 defineProps<{
   workspaceName?: string;
+  syncStatus?: string;
   openWorkspaces?: Workspace[];
   currentWorkspaceId?: string;
   mobile?: boolean;
@@ -26,6 +27,7 @@ const collapsed = defineModel<boolean>("collapsed", { default: false });
 const emit = defineEmits<{
   workspaces: [];
   closeWorkspace: [];
+  syncSettings: [];
   openWorkspace: [id: string];
   settings: [];
   plugins: [];
@@ -112,7 +114,7 @@ onBeforeUnmount(() => {
     :class="{
       wide,
       'sidebar-collapsed': collapsed,
-      'has-footer': $slots.footer,
+      'has-footer': $slots.footer || syncStatus,
     }"
   >
     <aside v-if="!collapsed" class="desktop-sidebar">
@@ -156,7 +158,21 @@ onBeforeUnmount(() => {
         @open-navigation="openNavigation"
       />
     </slot>
-    <div v-if="$slots.footer" class="shell-footer"><slot name="footer" /></div>
+    <div v-if="$slots.footer || syncStatus" class="shell-footer">
+      <slot name="footer" />
+      <footer v-if="syncStatus" class="workspace-sync-status">
+        <SituateButton
+          variant="ghost"
+          size="small"
+          :aria-label="syncStatus"
+          aria-description="Open synchronization settings"
+          @click="emit('syncSettings')"
+        >
+          <SituateIcon name="update" />
+          <span role="status">{{ syncStatus }}</span>
+        </SituateButton>
+      </footer>
+    </div>
     <SituateDialog
       appearance="plain"
       :id="navigationId"
@@ -214,6 +230,23 @@ onBeforeUnmount(() => {
 .shell-footer {
   grid-column: 1 / -1;
   min-width: 0;
+}
+.workspace-sync-status {
+  grid-column: 1 / -1;
+  display: flex;
+  justify-content: end;
+  border-block-start: 1px solid var(--situate-line);
+  padding-inline: var(--situate-space-3);
+}
+.workspace-sync-status button {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--situate-space-2);
+  text-align: start;
+  overflow-wrap: anywhere;
+}
+.workspace-sync-status svg {
+  flex: none;
 }
 .desktop-sidebar {
   display: none;

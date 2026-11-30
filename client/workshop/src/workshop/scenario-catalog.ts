@@ -219,6 +219,22 @@ const definitions = [
     ],
   },
   {
+    name: "synchronization",
+    topic: "Workspaces",
+    states: [
+      "sync-settings-signed-out",
+      "sync-settings-signed-in",
+      "sync-settings-two-accounts",
+      "sync-no-open-workspace",
+      "sync-no-open-workspace-two-accounts",
+    ],
+  },
+  {
+    name: "syncWorking",
+    topic: "Workspaces",
+    states: ["sync-working-offline", "sync-working-conflict"],
+  },
+  {
     name: "createWorkspace",
     topic: "Workspaces",
     states: ["create", "collision", "create-error"],

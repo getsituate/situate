@@ -4,6 +4,7 @@
   display: flex;
   flex-direction: column;
   background: var(--situate-surface);
+  container: settings / inline-size;
 }
 .settings-category-heading,
 .settings-page-heading {
@@ -532,7 +533,7 @@
     background: var(--situate-paper);
   }
 }
-@media (max-width: 760px) {
+@container settings (max-width: 760px) {
   .settings-layout {
     display: block;
     overflow: hidden;
@@ -584,7 +585,7 @@
     margin-bottom: 28px;
   }
 }
-@media (max-width: 480px) {
+@container settings (max-width: 480px) {
   .settings-view select,
   .settings-view input:not([type="checkbox"]) {
     font-size: 16px;

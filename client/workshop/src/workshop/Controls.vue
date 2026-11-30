@@ -36,6 +36,13 @@ import {
   type Viewport,
 } from "./transport";
 import { screenControls } from "./screen-controls";
+import {
+  emailCode,
+  isSynchronizationScenario,
+  linkedRemote,
+  recoveryKey,
+  type SyncStatus,
+} from "../synchronization/model";
 import { scenarioBrowser } from "./content";
 import ChatControls from "../chat/ChatControls.vue";
 import { startWorkClock } from "../chat/work-clock";
@@ -128,6 +135,18 @@ const context = computed(() => screenControls(state.value));
 function simulateDiagnostic(type: "background-failed" | "retry-resolved") {
   dispatch({ type: "diagnostics", action: { type } });
 }
+const syncControlsVisible = computed(() =>
+  isSynchronizationScenario(state.value.scenario),
+);
+const currentSyncLink = computed(() =>
+  linkedRemote(state.value.sync, state.value.snapshot.current?.id),
+);
+const syncKeyExample = computed(() => {
+  const item = state.value.sync.remotes.find(
+    ({ id }) => id === state.value.synchronization?.remoteId,
+  );
+  return item ? recoveryKey(item.key) : null;
+});
 const documentCollectionVisible = computed(() => {
   const viewportWidth = actual.value?.width ?? width.value;
   const contentWidth =
@@ -580,6 +599,66 @@ onBeforeUnmount(() => {
       >
         {{ diagnosticsCopy.workshop.retryResult }}
       </p>
+    </section>
+
+    <section v-if="syncControlsVisible" aria-labelledby="sync-controls-heading">
+      <h2 id="sync-controls-heading">Synchronization examples</h2>
+      <p class="help">
+        Example sign-in code: <code>{{ emailCode }}</code>
+      </p>
+      <p
+        v-if="state.synchronization?.step === 'use-key' && syncKeyExample"
+        class="help"
+      >
+        Example recovery key: <code>{{ syncKeyExample }}</code>
+      </p>
+      <SituateButton
+        v-if="state.synchronization?.step === 'pair'"
+        size="small"
+        variant="secondary"
+        @click="
+          dispatch({ type: 'sync-action', action: { type: 'pair-side' } })
+        "
+        >{{
+          state.synchronization.approvalDevice
+            ? "View requesting device"
+            : "View approval device"
+        }}</SituateButton
+      >
+      <SituateButton
+        v-if="
+          currentSyncLink?.ready &&
+          !state.syncNewDevice &&
+          !state.entryVisible &&
+          !state.syncClose
+        "
+        size="small"
+        variant="secondary"
+        @click="dispatch({ type: 'sync-new-device' })"
+        >Start on another device</SituateButton
+      >
+      <template
+        v-if="currentSyncLink && state.snapshot.current && !state.entryVisible"
+      >
+        <label for="sync-example-status">Sync state</label>
+        <SituateSelect
+          id="sync-example-status"
+          :value="state.sync.statuses[state.snapshot.current.id] ?? 'idle'"
+          @change="
+            dispatch({
+              type: 'sync-status',
+              id: state.snapshot.current.id,
+              status: value($event) as SyncStatus,
+            })
+          "
+        >
+          <option value="idle" disabled>Up to date</option>
+          <option value="sending">Transfer in progress</option>
+          <option value="offline">Offline with pending changes</option>
+          <option value="conflict">Conflict needs review</option>
+          <option value="limit">Storage limit</option>
+        </SituateSelect>
+      </template>
     </section>
 
     <section v-if="context.controls.length" aria-labelledby="state-heading">

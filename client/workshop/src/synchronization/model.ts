@@ -1,0 +1,635 @@
+import type { Workspace } from "../workspaces/api";
+
+export const personalAccount = "private@example.com";
+export const workAccount = "work@example.com";
+export const emailCode = "123456";
+export const pairingCode = "846 291";
+export const exampleFolder = "/Example/Workspaces";
+
+export const synchronizationScenarios = [
+  { id: "sync-settings-signed-out", label: "Settings, signed out" },
+  { id: "sync-settings-signed-in", label: "Settings, signed in, sync off" },
+  {
+    id: "sync-settings-two-accounts",
+    label: "Settings, work and personal accounts",
+  },
+  { id: "sync-no-open-workspace", label: "No workspace open" },
+  {
+    id: "sync-no-open-workspace-two-accounts",
+    label: "No workspace open, two accounts",
+  },
+  { id: "sync-working-offline", label: "Offline changes" },
+  { id: "sync-working-conflict", label: "Sync conflict" },
+] as const;
+
+export function isSynchronizationScenario(id: string | undefined): boolean {
+  return synchronizationScenarios.some((scenario) => scenario.id === id);
+}
+
+export type SyncMode = "settings" | "bring" | "manage";
+export type SyncStatus = "idle" | "sending" | "offline" | "conflict" | "limit";
+export type SyncIntent =
+  "setup" | "resume" | "reconnect" | "replace" | "restart";
+export type SyncStep =
+  | "overview"
+  | "account"
+  | "sign-in"
+  | "verify"
+  | "create-account"
+  | "next"
+  | "match-copy"
+  | "pair"
+  | "use-key"
+  | "location"
+  | "reconnect-copy"
+  | "downloading"
+  | "recovery-options"
+  | "restart-confirm"
+  | "restart-key"
+  | "account-settings"
+  | "change-email"
+  | "verify-email"
+  | "delete-account-code"
+  | "conflicts";
+
+type Confirmation =
+  | { kind: "stop" | "delete-copy" | "sign-out" | "delete-account" }
+  | { kind: "revoke"; device: string };
+
+export type SyncPage = {
+  mode: SyncMode;
+  workspaceId: string | null;
+  remoteId: string | null;
+  account: string | null;
+  step: SyncStep;
+  intent: SyncIntent;
+  email: string | null;
+  confirmation: Confirmation | null;
+  approvalDevice: boolean;
+  location: string | null;
+  deleteVerified: boolean;
+};
+
+export type SyncRemote = {
+  id: string;
+  sourceId: string;
+  name: string;
+  account: string;
+  devices: string[];
+  key: number;
+  ready: boolean;
+};
+export type SyncStore = {
+  accounts: string[];
+  registered: string[];
+  remotes: SyncRemote[];
+  links: Record<string, string>;
+  statuses: Record<string, SyncStatus>;
+  resolutions: Record<string, "local" | "remote">;
+  nextKey: number;
+};
+
+export function createSyncStore(scenario: string): SyncStore {
+  const working = scenario.startsWith("sync-working-");
+  const signedInWithoutSync = scenario === "sync-settings-signed-in";
+  return {
+    accounts: signedInWithoutSync
+      ? [personalAccount]
+      : scenario.endsWith("-two-accounts") || working
+        ? [personalAccount, workAccount]
+        : [],
+    registered: [personalAccount, workAccount],
+    remotes: [
+      {
+        id: "sample-1",
+        sourceId: "sample-1",
+        name: "Field notes",
+        account: personalAccount,
+        devices: ["Home Mac"],
+        key: 1,
+        ready: true,
+      },
+      {
+        id: "garden-journal",
+        sourceId: "garden-journal",
+        name: "Garden journal",
+        account: personalAccount,
+        devices: ["Home Mac"],
+        key: 3,
+        ready: true,
+      },
+      {
+        id: "sample-2",
+        sourceId: "sample-2",
+        name: "Reading room",
+        account: workAccount,
+        devices: ["Office laptop"],
+        key: 2,
+        ready: true,
+      },
+    ].filter(
+      (item) =>
+        item.id !== "sample-1" ||
+        (!signedInWithoutSync && scenario !== "sync-settings-signed-out"),
+    ),
+    links:
+      working || scenario === "sync-settings-two-accounts"
+        ? { "sample-1": "sample-1", "sample-2": "sample-2" }
+        : {},
+    statuses: working
+      ? {
+          "sample-1":
+            scenario === "sync-working-conflict" ? "conflict" : "offline",
+        }
+      : {},
+    resolutions: {},
+    nextKey: 10,
+  };
+}
+
+export function linkedRemote(store: SyncStore, id: string | undefined) {
+  return store.remotes.find((remote) => id && remote.id === store.links[id]);
+}
+
+export function syncedWorkspaces(store: SyncStore, account: string | null) {
+  if (!account || !store.accounts.includes(account)) return [];
+  return store.remotes.filter((item) => item.account === account && item.ready);
+}
+
+export function syncStatusLabel(status: SyncStatus): string {
+  switch (status) {
+    case "sending":
+      return "Synchronizing…";
+    case "offline":
+      return "Offline · Changes pending";
+    case "conflict":
+      return "Sync conflict";
+    case "limit":
+      return "Storage limit · Changes pending";
+    case "idle":
+      return "Synchronization on";
+  }
+}
+
+export function recoveryKey(version: number): string {
+  return `SITUATE-DEMO-${String(version).padStart(4, "0")}`;
+}
+
+export function openSyncPage(
+  mode: SyncMode,
+  workspaceId: string | null,
+  accounts: readonly string[],
+): SyncPage {
+  return {
+    mode,
+    workspaceId,
+    remoteId: null,
+    account: mode !== "settings" && accounts.length === 1 ? accounts[0]! : null,
+    step: mode !== "settings" && !accounts.length ? "sign-in" : "overview",
+    intent: "setup",
+    email: null,
+    confirmation: null,
+    approvalDevice: false,
+    location: null,
+    deleteVerified: false,
+  };
+}
+
+export type SyncAction =
+  | {
+      type:
+        | "setup"
+        | "reconnect"
+        | "replace"
+        | "resume"
+        | "restart"
+        | "cancel-setup"
+        | "back"
+        | "continue";
+    }
+  | {
+      type: "choose-account" | "request-code" | "request-email-change";
+      email: string;
+    }
+  | {
+      type:
+        | "add-account"
+        | "create-account"
+        | "key-saved"
+        | "account-settings"
+        | "conflicts";
+    }
+  | { type: "resolve-conflict"; version: "local" | "remote" }
+  | { type: "verify-code"; code: string }
+  | { type: "choose-workspace"; id: string }
+  | {
+      type:
+        | "pair"
+        | "pair-side"
+        | "approve"
+        | "reject"
+        | "use-key"
+        | "recovery-options";
+    }
+  | { type: "verify-key"; key: string }
+  | { type: "download"; folder: string }
+  | { type: "finish-download" | "open-local-copy" | "download-first" }
+  | { type: "confirm"; confirmation: Confirmation }
+  | {
+      type:
+        | "dismiss-confirm"
+        | "accept-confirm"
+        | "change-email"
+        | "cancel-account-task";
+    };
+
+function overview(page: SyncPage) {
+  page.step = "overview";
+  page.intent = "setup";
+  page.email = null;
+  page.confirmation = null;
+  page.approvalDevice = false;
+  page.remoteId = null;
+  page.deleteVerified = false;
+  if (page.mode === "settings") page.account = null;
+  else page.workspaceId = null;
+}
+
+export function applySyncAction(
+  page: SyncPage,
+  store: SyncStore,
+  action: SyncAction,
+  known: readonly Workspace[],
+): Workspace | undefined {
+  const local = known.find(({ id }) => id === page.workspaceId);
+  const remote =
+    store.remotes.find(({ id }) => id === page.remoteId) ??
+    linkedRemote(store, page.workspaceId ?? undefined);
+  const selected = remote?.account === page.account ? remote : undefined;
+  function signIn() {
+    if (!page.email) return;
+    if (!store.accounts.includes(page.email)) store.accounts.push(page.email);
+    page.account = page.email;
+    page.email = null;
+    if (page.intent === "resume") overview(page);
+    else page.step = page.mode === "settings" ? "account" : "overview";
+  }
+  function unlock() {
+    page.approvalDevice = false;
+    page.step =
+      page.mode === "settings" || local ? "reconnect-copy" : "location";
+  }
+  function link(item: Workspace, remoteId: string, status: SyncStatus) {
+    store.links[item.id] = remoteId;
+    store.statuses[item.id] = status;
+  }
+  function removeRemote(id: string) {
+    store.remotes = store.remotes.filter((item) => item.id !== id);
+    for (const [localId, remoteId] of Object.entries(store.links)) {
+      if (remoteId !== id) continue;
+      delete store.links[localId];
+      delete store.statuses[localId];
+    }
+  }
+  switch (action.type) {
+    case "setup":
+    case "reconnect":
+      if (page.mode !== "settings" || !local || linkedRemote(store, local.id))
+        break;
+      page.intent = action.type;
+      page.step = store.accounts.length ? "account" : "sign-in";
+      page.account = store.accounts.length === 1 ? store.accounts[0]! : null;
+      break;
+    case "replace":
+      if (!local || !remote || !store.accounts.includes(remote.account)) break;
+      page.intent = "replace";
+      page.account = remote.account;
+      page.step = "next";
+      break;
+    case "resume":
+      if (!remote) break;
+      page.intent = "resume";
+      page.email = remote.account;
+      page.step = "sign-in";
+      break;
+    case "choose-account":
+      if (!store.accounts.includes(action.email)) break;
+      page.account = action.email;
+      if (page.mode !== "settings") page.workspaceId = null;
+      break;
+    case "add-account":
+      page.email = null;
+      page.step = "sign-in";
+      break;
+    case "request-code":
+      page.email = action.email.trim().toLowerCase();
+      page.step = "verify";
+      break;
+    case "verify-code":
+      if (action.code.trim() !== emailCode) break;
+      if (page.step === "delete-account-code") {
+        page.step = "account-settings";
+        page.deleteVerified = true;
+        page.confirmation = { kind: "delete-account" };
+      } else if (
+        page.step === "verify-email" &&
+        page.email &&
+        page.account &&
+        !store.registered.includes(page.email)
+      ) {
+        const previousEmail = page.account;
+        const email = page.email;
+        store.accounts = store.accounts.map((address) =>
+          address === previousEmail ? email : address,
+        );
+        store.registered = store.registered.map((address) =>
+          address === previousEmail ? email : address,
+        );
+        for (const item of store.remotes)
+          if (item.account === previousEmail) item.account = email;
+        page.account = email;
+        page.email = null;
+        page.step = "account-settings";
+      } else if (page.step === "verify" && page.email) {
+        if (!store.registered.includes(page.email))
+          page.step = "create-account";
+        else signIn();
+      }
+      break;
+    case "create-account":
+      if (page.step !== "create-account" || !page.email) break;
+      store.registered.push(page.email);
+      signIn();
+      break;
+    case "choose-workspace": {
+      const item = syncedWorkspaces(store, page.account).find(
+        ({ id }) => id === action.id,
+      );
+      if (!item) break;
+      if (
+        page.mode === "settings" &&
+        (page.intent !== "reconnect" ||
+          (local?.id !== item.sourceId && local?.id !== item.id))
+      )
+        break;
+      if (page.mode !== "settings")
+        page.workspaceId =
+          known.find(({ id }) => id === item.id || id === item.sourceId)?.id ??
+          null;
+      page.remoteId = action.id;
+      page.step = "next";
+      break;
+    }
+    case "continue":
+      if (page.mode === "settings" && page.account)
+        page.step = page.intent === "reconnect" ? "match-copy" : "next";
+      break;
+    case "pair":
+      if (!selected?.devices.length) break;
+      page.step = "pair";
+      page.approvalDevice = false;
+      break;
+    case "pair-side":
+      if (page.step === "pair") page.approvalDevice = !page.approvalDevice;
+      break;
+    case "approve":
+      if (page.step === "pair" && page.approvalDevice && selected) unlock();
+      break;
+    case "reject":
+      if (page.step === "pair" && page.approvalDevice) {
+        page.step = "next";
+        page.approvalDevice = false;
+      }
+      break;
+    case "use-key":
+      page.step = "use-key";
+      break;
+    case "verify-key":
+      if (selected && action.key.trim() === recoveryKey(selected.key)) unlock();
+      break;
+    case "download-first":
+      if (page.mode === "manage" && selected && !local) page.mode = "bring";
+      break;
+    case "download":
+      if (
+        !selected ||
+        local ||
+        page.step !== "location" ||
+        !action.folder.trim()
+      )
+        break;
+      page.location = `${action.folder.trim().replace(/\/+$/, "")}/${selected.name}`;
+      page.step = "downloading";
+      break;
+    case "finish-download": {
+      if (!selected || page.step !== "downloading" || !page.location) break;
+      const downloaded = {
+        id: selected.id,
+        name: selected.name,
+        display: page.location,
+      };
+      if (!selected.devices.includes("This device"))
+        selected.devices.push("This device");
+      link(downloaded, selected.id, "idle");
+      return downloaded;
+    }
+    case "open-local-copy":
+      if (
+        !local ||
+        !selected ||
+        page.step !== "reconnect-copy" ||
+        (local.id !== selected.sourceId && local.id !== selected.id)
+      )
+        break;
+      if (!selected.devices.includes("This device"))
+        selected.devices.push("This device");
+      link(local, selected.id, "sending");
+      overview(page);
+      return local;
+    case "recovery-options":
+      page.step = "recovery-options";
+      break;
+    case "restart":
+      if (!local || !selected) break;
+      page.intent = "restart";
+      page.step =
+        page.step === "restart-confirm" ? "restart-key" : "restart-confirm";
+      break;
+    case "key-saved": {
+      if (!local || !page.account || !store.accounts.includes(page.account))
+        break;
+      if (page.intent === "replace" && remote) remote.key = store.nextKey++;
+      else if (page.intent === "restart" && selected) {
+        selected.key = store.nextKey++;
+        selected.devices = ["This device"];
+        selected.ready = false;
+        link(local, selected.id, "sending");
+      } else if (page.intent === "setup") {
+        const key = store.nextKey++;
+        const id = `sync-copy-${key}`;
+        store.remotes.push({
+          id,
+          sourceId: local.id,
+          name: local.name,
+          account: page.account,
+          devices: ["This device"],
+          key,
+          ready: false,
+        });
+        link(local, id, "sending");
+      }
+      if (page.mode === "bring" && page.intent === "restart") return local;
+      overview(page);
+      break;
+    }
+    case "account-settings":
+      page.account ??= remote?.account ?? null;
+      if (page.account && store.accounts.includes(page.account))
+        page.step = "account-settings";
+      break;
+    case "change-email":
+      page.email = null;
+      page.step = "change-email";
+      break;
+    case "cancel-account-task":
+      if (
+        ["change-email", "verify-email", "delete-account-code"].includes(
+          page.step,
+        )
+      ) {
+        page.email = null;
+        page.deleteVerified = false;
+        page.step = "account-settings";
+      }
+      break;
+    case "request-email-change":
+      page.email = action.email.trim().toLowerCase();
+      page.step = "verify-email";
+      break;
+    case "conflicts":
+      page.step = "conflicts";
+      break;
+    case "resolve-conflict":
+      if (!local || store.statuses[local.id] !== "conflict") break;
+      store.resolutions[local.id] = action.version;
+      store.statuses[local.id] = "sending";
+      overview(page);
+      break;
+    case "confirm":
+      page.confirmation = action.confirmation;
+      page.deleteVerified = false;
+      break;
+    case "dismiss-confirm":
+      page.confirmation = null;
+      page.deleteVerified = false;
+      break;
+    case "accept-confirm": {
+      const confirmation = page.confirmation;
+      if (!confirmation) break;
+      page.confirmation = null;
+      switch (confirmation.kind) {
+        case "stop":
+          if (local) {
+            delete store.links[local.id];
+            delete store.statuses[local.id];
+            if (remote)
+              remote.devices = remote.devices.filter(
+                (device) => device !== "This device",
+              );
+          }
+          break;
+        case "delete-copy":
+          if (!remote) break;
+          removeRemote(remote.id);
+          overview(page);
+          break;
+        case "sign-out":
+        case "delete-account":
+          if (!page.account) break;
+          if (confirmation.kind === "delete-account" && !page.deleteVerified) {
+            page.step = "delete-account-code";
+            break;
+          }
+          store.accounts = store.accounts.filter(
+            (address) => address !== page.account,
+          );
+          if (confirmation.kind === "delete-account") {
+            store.registered = store.registered.filter(
+              (address) => address !== page.account,
+            );
+            for (const item of store.remotes.filter(
+              (item) => item.account === page.account,
+            ))
+              removeRemote(item.id);
+          }
+          page.account = null;
+          overview(page);
+          if (page.mode !== "settings" && !store.accounts.length)
+            page.step = "sign-in";
+          break;
+        case "revoke":
+          if (remote)
+            remote.devices = remote.devices.filter(
+              (device) => device !== confirmation.device,
+            );
+          break;
+      }
+      break;
+    }
+    case "cancel-setup":
+      overview(page);
+      break;
+    case "back":
+      switch (page.step) {
+        case "verify":
+          page.step = "sign-in";
+          break;
+        case "create-account":
+          page.step = "verify";
+          break;
+        case "verify-email":
+          page.step = "change-email";
+          break;
+        case "change-email":
+        case "delete-account-code":
+          page.step = "account-settings";
+          break;
+        case "pair":
+        case "use-key":
+        case "location":
+        case "reconnect-copy":
+        case "recovery-options":
+          page.step = "next";
+          page.approvalDevice = false;
+          break;
+        case "restart-confirm":
+          page.step = "recovery-options";
+          break;
+        case "restart-key":
+          page.step = "restart-confirm";
+          break;
+        case "match-copy":
+          page.step = "account";
+          break;
+        case "next":
+          if (page.mode === "settings" && page.intent === "reconnect")
+            page.step = "match-copy";
+          else if (page.mode === "settings" && page.intent === "setup")
+            page.step = "account";
+          else overview(page);
+          break;
+        case "sign-in":
+          if (
+            page.mode === "settings" &&
+            page.intent !== "resume" &&
+            store.accounts.length
+          )
+            page.step = "account";
+          else overview(page);
+          break;
+        default:
+          overview(page);
+      }
+      break;
+  }
+}

@@ -14,6 +14,8 @@ defineProps<{
   retryAvailable: boolean;
   collapsible?: boolean;
   settingsAvailable?: boolean;
+  synchronizationAvailable?: boolean;
+  syncStatus?: string;
   pluginsAvailable?: boolean;
   settingsActive?: boolean;
 }>();
@@ -24,6 +26,8 @@ const emit = defineEmits<{
   workspaces: [];
   retry: [];
   settings: [];
+  synchronization: [mode: "bring" | "manage", trigger: HTMLElement];
+  syncSettings: [];
   plugins: [];
 }>();
 const creating = defineModel<boolean>("creating", { default: false });
@@ -63,6 +67,8 @@ defineExpose({ back: () => entry.value?.back() ?? false });
     :run="run"
     :busy="busy"
     :error="error"
+    :synchronization-available="synchronizationAvailable"
+    @synchronization="(mode, trigger) => emit('synchronization', mode, trigger)"
     @back="emit('back')"
     @opened="emit('opened')"
   />
@@ -90,6 +96,8 @@ defineExpose({ back: () => entry.value?.back() ?? false });
       v-model:collapsed="collapsed"
       :collapsible="collapsible"
       :workspace-name="state.current.name"
+      :sync-status="syncStatus"
+      @sync-settings="emit('syncSettings')"
       :open-workspaces="state.open"
       :current-workspace-id="state.current.id"
       :mobile="state.mobile"
