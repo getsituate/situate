@@ -51,6 +51,7 @@ const props = defineProps<{
 }>();
 defineSlots<{
   pane?(props: { pane: Pane; active: boolean }): unknown;
+  settings?(props: { pane: Pane; active: boolean }): unknown;
   "pane-actions"?(props: { pane: Pane }): unknown;
 }>();
 const emit = defineEmits<{
@@ -696,11 +697,15 @@ defineExpose({ focusPaneHeader });
               :dragging="null"
               :maximized="true"
               compact
+              :settings-available="!!$slots.settings"
               @action="paneAction"
             >
               <template v-if="$slots.pane" #pane="slotProps">
                 <slot name="pane" v-bind="slotProps" />
               </template>
+              <template #settings="scope"
+                ><slot name="settings" v-bind="scope"
+              /></template>
             </PaneTile>
             <SplitLayout
               v-else
@@ -710,6 +715,7 @@ defineExpose({ focusPaneHeader });
               :dragging="dragging"
               :options-id="paneMenuId"
               :options-pane-id="paneMenu?.id"
+              :settings-available="!!$slots.settings"
               @action="paneAction"
               @options="togglePaneMenu"
               @drag="dragging = $event"
@@ -717,6 +723,9 @@ defineExpose({ focusPaneHeader });
               <template v-if="$slots.pane" #pane="slotProps">
                 <slot name="pane" v-bind="slotProps" />
               </template>
+              <template #settings="scope"
+                ><slot name="settings" v-bind="scope"
+              /></template>
             </SplitLayout>
           </div>
         </div>

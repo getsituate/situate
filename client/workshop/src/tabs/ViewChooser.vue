@@ -5,7 +5,12 @@ import NavigationIcon from "../navigation/NavigationIcon.vue";
 import copy from "../localization/en.tabs.json";
 import { catalogView, viewCatalog } from "./catalog";
 import type { Pane, TabsState, TabsAction } from "./model";
-const props = defineProps<{ pane: Pane; state: TabsState; all?: boolean }>();
+const props = defineProps<{
+  pane: Pane;
+  state: TabsState;
+  all?: boolean;
+  settingsAvailable?: boolean;
+}>();
 defineEmits<{ action: [action: TabsAction] }>();
 const choices = computed(() =>
   props.all ? viewCatalog : props.state.pinnedViews.map(catalogView),
@@ -59,6 +64,20 @@ const choices = computed(() =>
               @click="$emit('action', { type: 'pin-view', view: view.id })"
               ><NavigationIcon name="pin"
             /></SituateIconButton>
+          </div>
+          <div v-if="all && settingsAvailable" class="chooser-row">
+            <SituateButton
+              variant="plain"
+              class="choose-view"
+              @click="
+                $emit('action', { type: 'open', id: pane.id, view: 'settings' })
+              "
+            >
+              <SituateIcon name="settings" /><span>{{
+                copy.views.settings
+              }}</span
+              ><SituateIcon name="forward" />
+            </SituateButton>
           </div>
         </div>
         <template v-if="!all && !choices.length"

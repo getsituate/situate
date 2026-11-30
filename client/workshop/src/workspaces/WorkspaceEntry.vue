@@ -2,7 +2,7 @@
 import { computed, nextTick, ref, useId, useTemplateRef, watch } from "vue";
 import SituateMenu from "../ui/SituateMenu.vue";
 import SituateDisclosure from "../ui/SituateDisclosure.vue";
-import { SituateButton, SituateDialog } from "../ui";
+import { SituateButton, SituateDialog, SituateIconButton } from "../ui";
 import wordmark from "../brand/assets/wordmark.svg";
 import bend from "../brand/bend/svg/wave-welcome.svg";
 import WorkspaceCreateForm from "./WorkspaceCreateForm.vue";
@@ -15,8 +15,13 @@ const props = defineProps<{
   run: RunAction;
   busy: boolean;
   error: string;
+  synchronizationAvailable?: boolean;
 }>();
-const emit = defineEmits<{ back: []; opened: [] }>();
+const emit = defineEmits<{
+  back: [];
+  opened: [];
+  synchronization: [mode: "bring" | "manage", trigger: HTMLElement];
+}>();
 const creating = defineModel<boolean>("creating", { default: false });
 const removing = defineModel<Workspace | null>("removing", { default: null });
 const draftName = defineModel<string>("draftName", { default: "" });
@@ -25,10 +30,15 @@ const confirmation =
 const createButton =
   useTemplateRef<InstanceType<typeof SituateButton>>("createButton");
 const appTrigger =
-  useTemplateRef<InstanceType<typeof SituateButton>>("appTrigger");
+  useTemplateRef<InstanceType<typeof SituateIconButton>>("appTrigger");
 const appMenuOpen = ref(false);
 const appMenuId = useId();
 const appInitialFocus = ref<"first" | "last">("first");
+function openSynchronization() {
+  appMenuOpen.value = false;
+  if (appTrigger.value?.element)
+    emit("synchronization", "manage", appTrigger.value.element);
+}
 function showAppMenu(last = false) {
   appInitialFocus.value = last ? "last" : "first";
   appMenuOpen.value = true;
@@ -165,11 +175,11 @@ defineExpose({ back });
           </SituateButton>
           <span>Workspaces</span>
           <template v-if="!state.mobile">
-            <SituateButton
+            <SituateIconButton
               ref="appTrigger"
-              variant="plain"
-              class="entry-app-trigger"
-              aria-label="Application actions"
+              icon="more"
+              label="Application actions"
+              :show-tooltip="false"
               aria-haspopup="menu"
               :aria-expanded="appMenuOpen"
               :aria-controls="appMenuId"
@@ -177,8 +187,7 @@ defineExpose({ back });
               @click.prevent="appMenuOpen = !appMenuOpen"
               @keydown.down.prevent="showAppMenu()"
               @keydown.up.prevent="showAppMenu(true)"
-              >⋯</SituateButton
-            >
+            />
             <SituateMenu
               :id="appMenuId"
               :open="appMenuOpen"
@@ -187,6 +196,16 @@ defineExpose({ back });
               :initial-focus="appInitialFocus"
               @close="appMenuOpen = false"
             >
+              <SituateButton
+                v-if="synchronizationAvailable && !creating"
+                variant="plain"
+                role="menuitem"
+                tabindex="-1"
+                :disabled="busy"
+                @click="openSynchronization"
+              >
+                Synchronization
+              </SituateButton>
               <SituateButton
                 variant="plain"
                 role="menuitem"
@@ -310,8 +329,17 @@ defineExpose({ back });
               variant="plain"
               type="button"
               class="entry-action sync-choice"
-              disabled
-              aria-describedby="sync-unavailable"
+              :disabled="!synchronizationAvailable || busy"
+              :aria-describedby="
+                synchronizationAvailable ? undefined : 'sync-unavailable'
+              "
+              @click="
+                emit(
+                  'synchronization',
+                  'bring',
+                  $event.currentTarget as HTMLElement,
+                )
+              "
             >
               <span class="action-icon" aria-hidden="true">⇄</span>
               <span
@@ -322,7 +350,11 @@ defineExpose({ back });
               >
               <span aria-hidden="true">→</span>
             </SituateButton>
-            <p id="sync-unavailable" class="entry-help sync-help">
+            <p
+              v-if="!synchronizationAvailable"
+              id="sync-unavailable"
+              class="entry-help sync-help"
+            >
               Sync is unavailable.
             </p>
           </div>

@@ -87,6 +87,8 @@ const props = defineProps<{
   updates?: UpdateState;
   diagnostics: DiagnosticsState;
   workspaceName: string;
+  synchronizationAvailable?: boolean;
+  paneNavigation?: boolean;
   showNavigation: boolean;
   navigationId: string;
   navigationOpen: boolean;
@@ -103,6 +105,7 @@ const emit = defineEmits<{
   gmailToggle: [enabled: boolean];
   firstStepsChange: [visible: boolean];
   workspaceContextChat: [document: WorkspaceDocument];
+  navigatePage: [page: SettingsPage | null];
   dictationAction: [action: DictationAction];
   updateAction: [action: UpdateAction];
   diagnosticsAction: [action: DiagnosticsAction];
@@ -176,16 +179,20 @@ async function navigate(page: SettingsPage) {
   if (page === "diagnostics" && props.diagnostics.selected) {
     emit("diagnosticsAction", { type: "history" });
   }
-  update((s) => {
-    s.page = page;
-    s.detail = true;
-    s.notice = "";
-  });
+  if (props.paneNavigation) emit("navigatePage", page);
+  else {
+    update((s) => {
+      s.page = page;
+      s.detail = true;
+      s.notice = "";
+    });
+  }
   await nextTick();
   title.value?.focus();
 }
 async function back() {
-  set("detail", false);
+  if (props.paneNavigation) emit("navigatePage", null);
+  else set("detail", false);
   await nextTick();
   categoryNav.value
     ?.querySelector<HTMLButtonElement>('[aria-current="page"]')
@@ -396,6 +403,7 @@ async function confirmShortcut() {
               (item.id !== 'dictation' || dictation) &&
               (item.id !== 'workspace-context' || state.workspaceDocuments) &&
               (item.id !== 'experimental' || gmailEnabled !== undefined) &&
+              (item.id !== 'synchronization' || synchronizationAvailable) &&
               (item.id !== 'updates' ||
                 (updates?.enabled && updates.channel === 'direct')),
           )"
@@ -414,7 +422,8 @@ async function confirmShortcut() {
               item.id === 'updates' ||
               item.id === 'about' ||
               item.id === 'workspace-context' ||
-              item.id === 'diagnostics'
+              item.id === 'diagnostics' ||
+              item.id === 'synchronization'
             "
             :name="item.icon"
             class="category-symbol"
@@ -457,7 +466,8 @@ async function confirmShortcut() {
           <span class="category-arrow" aria-hidden="true">›</span>
         </SituateButton>
       </nav>
-      <main
+      <component
+        :is="paneNavigation ? 'div' : 'main'"
         ref="scrollArea"
         class="settings-content"
         @focusin="revealFocusedField"
@@ -515,8 +525,12 @@ async function confirmShortcut() {
             {{ state.notice }}
           </p>
 
+          <slot
+            v-if="state.page === 'synchronization'"
+            name="synchronization"
+          />
           <UpdateSettings
-            v-if="state.page === 'updates' && updates"
+            v-else-if="state.page === 'updates' && updates"
             :state="updates"
             @action="emit('updateAction', $event)"
           />
@@ -1199,7 +1213,7 @@ async function confirmShortcut() {
             </div>
           </template>
         </div>
-      </main>
+      </component>
     </div>
 
     <EditorDialog

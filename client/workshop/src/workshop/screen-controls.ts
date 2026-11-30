@@ -13,6 +13,10 @@ import resultCopy from "../localization/en.import-result.json" with { type: "jso
 import supportCopy from "../localization/en.support-plan.json" with { type: "json" };
 import { pluginScreenLabel, pluginIsEditing } from "../plugins/model";
 import { activeTab, conversationId } from "../tabs/model";
+import {
+  settingsDestination,
+  syncPaneAddress,
+} from "../synchronization/pane-navigation";
 import { categories, connectionName } from "../settings/model";
 import { connectionCopy } from "../settings/content";
 import appearanceCopy from "../localization/en.appearance.json" with { type: "json" };
@@ -42,6 +46,7 @@ export type WorkshopScreen =
   | "tabs"
   | "startup"
   | "selection"
+  | "synchronization"
   | "creation"
   | "removal"
   | "workspace"
@@ -108,6 +113,7 @@ const screens: Record<WorkshopScreen, ScreenDefinition> = {
   "chat-queue": { label: "Chat queue", controls: ["chat-queue"] },
   startup: { label: "Startup", controls: [] },
   selection: { label: "Workspace selection", controls: ["content", "error"] },
+  synchronization: { label: "Synchronization", controls: [] },
   creation: { label: "Create workspace", controls: ["error", "folder"] },
   removal: { label: "Remove confirmation", controls: ["error"] },
   workspace: { label: "Open workspace", controls: ["content", "error"] },
@@ -122,7 +128,21 @@ const screens: Record<WorkshopScreen, ScreenDefinition> = {
 export function currentScreen(state: Simulation): WorkshopScreen {
   if (state.feature === "recovery") return "recovery";
   if (!state.snapshot.ready || state.snapshot.error) return "startup";
+  if (state.synchronization && state.synchronization.mode !== "settings")
+    return "synchronization";
   if (state.updates.dialog) return "updates";
+  if (
+    state.feature === "tabs" &&
+    state.snapshot.current &&
+    !state.entryVisible
+  ) {
+    const pane = syncPaneAddress(state.tabs);
+    const settings = pane && settingsDestination(pane.target);
+    if (settings?.page === "synchronization") return "synchronization";
+    if (settings?.page === "about" || settings?.page === "updates")
+      return "updates";
+    if (settings) return "settings";
+  }
   if (
     state.feature === "settings" &&
     ["updates", "about"].includes(state.settings.page)

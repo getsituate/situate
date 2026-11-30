@@ -36,6 +36,30 @@ describe("scenario catalog", () => {
     expect(scenarioForState("plugins-mode-new-chat")).toBe(development);
     expect(scenarioForState("plugins-mode-development")).toBe(development);
   });
+  it("groups both synchronization entries under one scenario", () => {
+    const scenario = scenarioForState("sync-settings-signed-out");
+    expect(scenario.label).toBe("Synchronization settings");
+    expect(scenarioForState("sync-no-open-workspace")).toBe(scenario);
+    expect(scenarioForState("sync-settings-signed-in")).toBe(scenario);
+    const local = createSimulation("sync-settings-signed-in");
+    expect(local.sync.accounts).toEqual(["private@example.com"]);
+    expect(local.sync.links).toEqual({});
+    expect(local.synchronization?.workspaceId).toBe(local.snapshot.current?.id);
+    expect(canonicalScenario("sync-local-workspace")).toBe(
+      "sync-settings-signed-out",
+    );
+    expect(createSimulation("sync-local-workspace").scenario).toBe(
+      "sync-settings-signed-out",
+    );
+  });
+  it("groups offline changes and conflicts under the everyday sync scenario", () => {
+    const scenario = scenarioForState("sync-working-offline");
+    expect(scenario.label).toBe("Work with synchronization");
+    expect(scenarioForState("sync-working-conflict")).toBe(scenario);
+    expect(
+      createSimulation("sync-working-conflict").sync.statuses["sample-1"],
+    ).toBe("conflict");
+  });
   it("keeps unlisted setup bookmarks and their aliases working", () => {
     expect(scenarioForState("onboarding-finale").id).toBe(
       "setup-conversation-brief",

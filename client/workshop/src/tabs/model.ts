@@ -2,7 +2,7 @@ import copy from "../localization/en.tabs.json" with { type: "json" };
 import { createChatState, type ChatRun } from "../chat/model";
 import { greetings } from "../navigation/greetings";
 import { archiveTitles } from "../navigation/fixtures";
-import type { WorkspaceDocument } from "../settings/model";
+import type { SettingsPage, WorkspaceDocument } from "../settings/model";
 import {
   chatGuard,
   choiceGuard,
@@ -29,8 +29,14 @@ export type PinnedView =
   | "review"
   | "files"
   | "activity";
-export type View = "empty" | "note" | "chat" | "views" | PinnedView;
-export type ViewTarget = View | `conversation:${string}`;
+export type View =
+  "empty" | "note" | "chat" | "views" | "settings" | PinnedView;
+export type SettingsTarget =
+  | "settings"
+  | `settings:${SettingsPage}`
+  | `settings:synchronization/account/${string}`
+  | "settings:synchronization/conflicts";
+export type ViewTarget = View | `conversation:${string}` | SettingsTarget;
 export interface Conversation {
   id: string;
   title: string;
@@ -219,6 +225,7 @@ export const tabScenarios = [
 export const viewNames: Record<View, string> = copy.views;
 export const viewIcons = {
   empty: "plus",
+  settings: "settings",
   tasks: "tasks",
   note: "notes",
   chat: "chat",
@@ -248,7 +255,9 @@ export const currentTarget = (pane: Pane): ViewTarget =>
   pane.history[pane.cursor] ?? "empty";
 export const currentView = (pane: Pane): View => {
   const target = currentTarget(pane);
-  return target.startsWith("conversation:") ? "chat" : (target as View);
+  if (target.startsWith("conversation:")) return "chat";
+  if (target.startsWith("settings:")) return "settings";
+  return target as View;
 };
 export const conversationId = (pane: Pane): string => {
   const target = currentTarget(pane);
