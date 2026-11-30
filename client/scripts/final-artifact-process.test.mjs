@@ -213,7 +213,7 @@ test("first install confirms once during a pending launch and drains the confirm
   });
   const execute = createQualificationProcess({
     deadline: (ms) => {
-      assert.equal(ms, 10_000);
+      assert.equal(ms, 12_000);
       return new AbortController().signal;
     },
     progress: (_phase, status) => events.push(status),

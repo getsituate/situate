@@ -56,6 +56,10 @@
     "windows": "Alt+ArrowDown"
   },
   "chat.new": { "macos": "Meta+N", "windows": "Control+N" },
+  "chat.start-dictation": {
+    "macos": "Shift+Meta+M",
+    "windows": "Control+Shift+M"
+  },
   "navigation.files": {},
   "navigation.documents": {},
   "navigation.settings": { "macos": "Meta+,", "windows": "Control+," },

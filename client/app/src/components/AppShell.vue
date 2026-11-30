@@ -213,6 +213,7 @@ const drawerControl =
 const drawer = computed(() => drawerControl.value?.element);
 const shell = useTemplateRef<HTMLElement>("shell");
 const layout = useTemplateRef<InstanceType<typeof WorkspaceLayout>>("layout");
+const activeView = useTemplateRef<InstanceType<typeof ViewHost>>("activeView");
 let viewFocusPending = false;
 const reloadDialogControl = useTemplateRef<InstanceType<typeof SituateDialog>>(
   "reloadDialogControl",
@@ -556,6 +557,10 @@ async function runBuiltinAction(
     return false;
   if (action.type === "new-chat")
     return newConversation(undefined, undefined, isCurrent);
+  if (action.type === "start-dictation")
+    return source === "keyboard"
+      ? (activeView.value?.dictate() ?? false)
+      : false;
   if (action.type === "open-view")
     return open(
       { kind: "view", viewId: action.viewId },
@@ -599,7 +604,12 @@ function handleShortcut(event: KeyboardEvent) {
   const keys = keyCombination(event);
   if (!keys) return;
   const id = workspace.shortcuts.actionForKey(keys);
-  if (!id || event.target instanceof HTMLSelectElement || hasOpenOverlay())
+  if (
+    !id ||
+    event.target instanceof HTMLSelectElement ||
+    hasOpenOverlay() ||
+    (id === "chat.start-dictation" && !activeView.value?.canDictate)
+  )
     return;
   event.preventDefault();
   if (event.repeat) return;
@@ -806,7 +816,11 @@ const sidebarActions = {
             :pane="pane"
             :tab="tab"
             :workspace-name="workspaceName ?? ''"
+            :ref="active ? 'activeView' : undefined"
             :focus-conversation="active ? composerFocus : undefined"
+            :dictation-shortcut="
+              active ? shortcut('chat.start-dictation') : undefined
+            "
             @composer-focused="clearComposerFocus"
             @new-conversation="
               newConversation({ tabId: tab.id, paneId: pane.id })

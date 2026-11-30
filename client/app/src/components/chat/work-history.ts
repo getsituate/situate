@@ -10,6 +10,12 @@ import type { PluginNotice } from "../../ai/plugin-notices";
 import type { RetainedQuestion } from "../../ai/question";
 
 export type ToolCategory = "read" | "web" | "search" | "other";
+export const toolCategoryIcon = {
+  read: "notes",
+  web: "globe",
+  search: "search",
+  other: "folder",
+} as const satisfies Record<ToolCategory, string>;
 export type HistoryEntry =
   | Exclude<TranscriptBlock, { kind: "tools" | "stopped" }>
   | { key: string; kind: "failure"; error: unknown; messageIndex?: number }

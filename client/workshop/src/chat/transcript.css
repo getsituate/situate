@@ -192,6 +192,9 @@
   border-top: 1px solid var(--situate-line);
   padding: 0 18px;
 }
+.change-details[open] {
+  background: var(--situate-paper);
+}
 .change-details > :deep(summary) {
   list-style: none;
   cursor: pointer;

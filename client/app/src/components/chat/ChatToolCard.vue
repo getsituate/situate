@@ -1,11 +1,11 @@
 <script setup lang="ts">
-import { SituateButton, SituateDisclosure } from "@situate/ui";
+import { SituateButton, SituateDisclosure, SituateIcon } from "@situate/ui";
 import { computed, ref, watch } from "vue";
 import { t } from "@situate/localization";
 import ChatToolDetails from "./ChatToolDetails.vue";
 import ChatFileChanges from "./ChatFileChanges.vue";
 import ChatBatchChanges from "./ChatBatchChanges.vue";
-import { toolCaption } from "./work-history";
+import { toolCaption, toolCategory, toolCategoryIcon } from "./work-history";
 import { workspaceCoordinator } from "../../layout/registry";
 import type { DocumentReference } from "../../ai/document-sources/contract.js";
 
@@ -28,16 +28,17 @@ const changes = computed(() => {
   const direct = verifiedChange(props.call);
   return direct ? [direct] : [];
 });
-function stateLabel(): string {
+const status = computed(() => {
   if (["running", "started", "pending", "intent"].includes(props.call.state))
-    return t("chat.running");
+    return { kind: "running", label: t("chat.running") };
   if (["completed", "succeeded"].includes(props.call.state))
-    return t("chat.completed");
-  if (["failed", "error"].includes(props.call.state)) return t("chat.failed");
+    return { kind: "completed", label: t("chat.completed") };
+  if (["failed", "error"].includes(props.call.state))
+    return { kind: "failed", label: t("chat.failed") };
   if (["cancelled", "aborted"].includes(props.call.state))
-    return t("chat.cancelled");
-  return t("chat.interrupted");
-}
+    return { kind: "cancelled", label: t("chat.cancelled") };
+  return { kind: "interrupted", label: t("chat.interrupted") };
+});
 const plugin = computed(() => props.call.pluginName);
 const links = computed(() =>
   batchOpen.value ? documentLinks(props.call) : [],
@@ -68,29 +69,46 @@ function openDocument(document: DocumentReference) {
       custom-indicator
     >
       <template #label>
-        <span class="tool-name" data-localization-content="user">{{
-          isBatch && batch
-            ? t(
-                batch.files.length === 1 ? "files.countOne" : "files.countMany",
-                {
-                  count: batch.files.length,
-                },
-              )
-            : toolCaption(call)
-        }}</span>
-        <span
-          v-if="plugin"
-          class="plugin-name"
-          :aria-label="t('chat.usingPlugin', { name: plugin })"
-          data-localization-content="identity"
-          >{{ plugin }}</span
-        >
-        <span
-          v-if="isBatch || !['completed', 'succeeded'].includes(call.state)"
-          class="tool-state"
-          >{{ stateLabel() }}</span
-        >
-        <span class="history-chevron" aria-hidden="true" />
+        <span class="tool-icon">
+          <SituateIcon
+            :name="
+              plugin
+                ? 'plugins'
+                : changes.length
+                  ? 'code'
+                  : toolCategoryIcon[toolCategory(call)]
+            "
+          />
+        </span>
+        <span class="tool-title">
+          <span v-if="changes.length" class="tool-name">{{
+            t("chat.technicalDetails")
+          }}</span>
+          <span v-else class="tool-name" data-localization-content="user">{{
+            isBatch && batch
+              ? t(
+                  batch.files.length === 1
+                    ? "files.countOne"
+                    : "files.countMany",
+                  { count: batch.files.length },
+                )
+              : toolCaption(call)
+          }}</span>
+          <span
+            v-if="plugin"
+            class="plugin-name"
+            :aria-label="t('chat.usingPlugin', { name: plugin })"
+            data-localization-content="identity"
+            >{{ plugin }}</span
+          >
+          <span
+            v-if="isBatch || status.kind !== 'completed'"
+            class="tool-state"
+            :data-state="status.kind"
+            >{{ status.label }}</span
+          >
+        </span>
+        <SituateIcon name="chevron" class="tool-chevron" />
       </template>
       <ChatBatchChanges
         v-if="isBatch && batchOpen && batch"
@@ -104,7 +122,14 @@ function openDocument(document: DocumentReference) {
         class="batch-technical"
       >
         <template #label>{{ t("chat.technicalDetails") }}</template>
-        <ChatToolDetails v-if="technicalOpen" :call="call" :scope="scope" />
+        <ChatToolDetails
+          v-if="technicalOpen"
+          :call="call"
+          :scope="scope"
+          :aria-label="t('chat.technicalDetails')"
+          role="region"
+          tabindex="0"
+        />
       </SituateDisclosure>
       <ul v-if="links.length">
         <li v-for="{ ref, title } in links" :key="ref.id">
@@ -129,71 +154,132 @@ function openDocument(document: DocumentReference) {
 .tool-card {
   min-width: 0;
 }
+.tool-card:not(.change-card) > .call-details {
+  position: relative;
+  border: var(--situate-stroke-divider) solid transparent;
+  border-radius: var(--situate-radius-control);
+}
+.tool-card:not(.change-card) > .call-details[open] {
+  margin-block-end: var(--situate-space-2);
+  border-color: var(--situate-line);
+  box-shadow: 0 2px 0 var(--situate-paper);
+}
+.call-details[open] {
+  background: color-mix(
+    in srgb,
+    var(--situate-surface) 60%,
+    var(--situate-paper)
+  );
+}
 .call-details > :deep(summary) {
-  display: flex;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
   align-items: center;
-  flex-wrap: wrap;
   gap: var(--situate-space-2);
-  padding: var(--situate-space-1) var(--situate-space-1-5);
-  cursor: pointer;
+  padding: var(--situate-space-2) var(--tool-rail-inset, var(--situate-space-3));
   min-height: 44px;
-  font-size: var(--situate-text-label);
+  font-size: var(--situate-text-caption);
   color: var(--situate-muted);
-  border-radius: var(--situate-radius-tight);
+  border-radius: var(--situate-radius-inset);
   list-style: none;
 }
 .call-details > :deep(summary::-webkit-details-marker) {
   display: none;
 }
-.history-chevron::before {
-  content: "›";
+.call-details[open] > :deep(summary) {
+  border-end-start-radius: 0;
+  border-end-end-radius: 0;
+  border-block-end: var(--situate-stroke-divider) solid var(--situate-line);
+  background: var(--situate-accent-soft, var(--situate-lilac));
+  color: var(--situate-ink);
 }
-.history-chevron {
-  display: inline-block;
-  flex: none;
-  width: 18px;
-  text-align: center;
-  font-size: var(--situate-text-subheading);
-  line-height: 1;
-  margin-inline-start: var(--situate-space-0-5);
+.tool-icon {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border-radius: var(--situate-radius-inset);
 }
-@media (prefers-reduced-motion: no-preference) {
-  .history-chevron {
-    transition: transform var(--situate-duration-feedback)
-      var(--situate-ease-settle);
-  }
+.call-details[open] .tool-icon {
+  background: var(--situate-surface);
+  color: var(--situate-accent-strong, var(--situate-violet-deep));
 }
-.call-details[open] > :deep(summary) > .history-chevron {
-  transform: rotate(90deg);
+.tool-icon .situate-icon,
+.tool-chevron {
+  width: 16px;
+  height: 16px;
 }
-.tool-name {
+.tool-chevron {
+  rotate: -90deg;
+}
+.tool-chevron:dir(rtl) {
+  rotate: 90deg;
+}
+.call-details[open] .tool-chevron {
+  rotate: 0deg;
+}
+.tool-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--situate-space-1) var(--situate-space-2);
   min-width: 0;
   overflow-wrap: anywhere;
 }
-.tool-state {
-  margin-inline-start: auto;
-  color: var(--situate-muted);
-  white-space: nowrap;
-  font-size: var(--situate-text-fine);
+.tool-name {
+  font-weight: var(--situate-weight-emphasis);
 }
-.plugin-name {
+.plugin-name,
+.tool-state {
   color: var(--situate-muted);
-  font-size: var(--situate-text-fine);
-  overflow-wrap: anywhere;
-  max-width: 100%;
+  font-size: var(--situate-text-label);
+}
+.tool-state {
+  padding-inline: var(--situate-space-2);
+  border-radius: var(--situate-radius-pill);
+  background: var(--situate-paper);
+}
+.tool-state[data-state="running"] {
+  background: var(--situate-accent-soft, var(--situate-lilac));
+  color: var(--situate-accent-strong, var(--situate-violet-deep));
+}
+.tool-state[data-state="failed"] {
+  background: var(--situate-note);
+  color: var(--situate-ink);
 }
 .batch-technical {
-  padding: var(--situate-space-2) var(--situate-space-3-5);
-  font-size: var(--situate-text-label);
+  font-size: var(--situate-text-caption);
   color: var(--situate-muted);
+  border-block-start: var(--situate-stroke-divider) solid var(--situate-line);
+}
+.batch-technical > :deep(summary) {
+  padding-inline: var(--situate-space-3);
 }
 .batch-technical :deep(.tool-content) {
-  max-height: 360px;
+  max-block-size: 22.5rem;
   overflow: auto;
 }
 @media (hover: hover) {
-  .call-details > :deep(summary:hover) {
+  .call-details:not([open]) > :deep(summary:hover) {
     background: var(--situate-paper);
+    color: var(--situate-ink);
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .tool-chevron {
+    transition: rotate var(--situate-duration-feedback)
+      var(--situate-ease-settle);
+  }
+  .call-details[open] > :deep(.tool-content),
+  .batch-technical[open] > :deep(.tool-content) {
+    animation: unfold-tool var(--situate-duration-feedback)
+      var(--situate-ease-settle);
+  }
+  @keyframes unfold-tool {
+    from {
+      opacity: 0;
+      transform: translateY(-4px);
+    }
   }
 }
 .change-card {
@@ -202,7 +288,8 @@ function openDocument(document: DocumentReference) {
   background: var(--situate-surface);
   overflow: hidden;
 }
-:deep(summary):focus:where(html:not([data-input-modality="pointer"]) *) {
+:deep(summary):focus:where(html:not([data-input-modality="pointer"]) *),
+.batch-technical :deep(.tool-content:focus-visible) {
   outline: var(--situate-stroke-focus) solid
     var(--situate-accent-strong, var(--situate-cobalt));
   outline-offset: var(--situate-focus-offset);

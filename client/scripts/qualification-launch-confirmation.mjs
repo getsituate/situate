@@ -115,7 +115,7 @@ export async function queryLaunchConsent(
   const baseline = mode === "baseline";
   if (!baseline && mode !== "confirm") return "unavailable";
   if (signal?.aborted) return baseline ? "query_cancelled" : "unavailable";
-  const budgetMs = baseline ? 1500 : 3500;
+  const budgetMs = 3500;
   const expiresAt = Date.now() + budgetMs;
   const timeout = AbortSignal.timeout(budgetMs);
   const combined = signal ? AbortSignal.any([signal, timeout]) : timeout;

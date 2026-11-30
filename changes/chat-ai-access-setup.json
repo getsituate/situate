@@ -1,0 +1,34 @@
+{
+  "schemaVersion": 2,
+  "id": "chat-ai-access-setup",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": [
+        {
+          "id": "chat-ai-access-setup",
+          "type": "fixed",
+          "platforms": ["macos"],
+          "title": "Set up AI access from a chat",
+          "paragraphs": [
+            "Bend welcomes you when a new chat needs AI access on this device. Open AI settings directly from the chat. Earlier messages remain readable. Unsent drafts reappear after you connect."
+          ]
+        }
+      ]
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": [
+        {
+          "id": "chat-ai-access-setup",
+          "type": "fixed",
+          "platforms": ["macos"],
+          "title": "KI-Zugang direkt aus dem Chat einrichten",
+          "paragraphs": [
+            "Fehlt auf diesem Gerät noch der KI-Zugang, begrüßt dich Bend im neuen Chat. Von dort kommst du direkt zu den KI-Einstellungen. Frühere Nachrichten bleiben lesbar. Ungesendete Entwürfe erscheinen wieder, sobald der KI-Zugang eingerichtet ist."
+          ]
+        }
+      ]
+    }
+  }
+}

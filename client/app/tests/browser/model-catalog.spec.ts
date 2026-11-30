@@ -53,18 +53,12 @@ test("a disconnected chat does not load provider metadata", async ({
 }) => {
   const requests: string[] = [];
   page.on("request", (request) => requests.push(request.url()));
-  await workspaceFixture(page, shellState);
+  await workspaceFixture(page, shellState, { aiConnections: [] });
   await page.goto("/");
-  const draft = page.getByRole("textbox", {
-    name: keyLabel("navigation.message"),
-    exact: true,
-  });
-  await draft.fill("Keep this disconnected draft");
-  await draft.press("Enter");
-  await expect(draft).toHaveValue("Keep this disconnected draft");
   await expect(
-    page.getByRole("button", { name: keyLabel("navigation.sendMessage") }),
-  ).toBeDisabled();
+    page.getByRole("heading", { name: keyLabel("chat.connectionWelcome") }),
+  ).toBeVisible();
+  await expect(page.locator(".chat-composer")).toHaveCount(0);
   await expect(page.locator(".model-picker")).toHaveCount(0);
   expect(requests.filter(catalogRequest)).toEqual([]);
 });

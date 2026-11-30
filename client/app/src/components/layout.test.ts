@@ -18,7 +18,11 @@ import { SituateIconButton, SituateTooltip } from "@situate/ui";
 import AppSidebar from "./AppSidebar.vue";
 import ChatPane from "./ChatPane.vue";
 import { updates } from "../updates/runtime";
+import { dictation, stopDictationListeners } from "../dictation/runtime";
 
+vi.mock("@tauri-apps/api/event", () => ({
+  listen: vi.fn(async () => () => undefined),
+}));
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: vi.fn(),
   Channel: class {},
@@ -111,8 +115,10 @@ describe("workspace view host", () => {
     "scrollIntoView",
   );
   let conversationRunning = false;
+  let chatAccess: "unconfigured" | "connected" | undefined;
   beforeEach(() => {
     conversationRunning = false;
+    chatAccess = undefined;
     retainWorkspaceUi([]);
     vi.stubGlobal(
       "matchMedia",
@@ -175,10 +181,14 @@ describe("workspace view host", () => {
         if (command === "keyboard_shortcuts_snapshot")
           return { revision: null, bindings: {} };
         if (command === "keyboard_shortcuts_plugins") return;
+        if (command === "dictation_snapshot") return { ...dictation };
+        if (command === "dictation_start") return;
+        if (command === "ai_connections" && chatAccess === "unconfigured")
+          return [];
         if (command === "ai_status")
           return {
             config: null,
-            available: false,
+            available: chatAccess === "connected",
             reason: null,
             selectedModel: null,
             modelError: null,
@@ -414,6 +424,107 @@ describe("workspace view host", () => {
       agent.mockRestore();
     }
   });
+
+  it.each([
+    ["Macintosh", { metaKey: true }, "Shift+Meta+M"],
+    ["Windows NT 10.0", { ctrlKey: true }, "Control+Shift+M"],
+  ] as const)(
+    "starts dictation in the focused chat on %s without affecting nearby panes",
+    async (platform, modifier, hint) => {
+      const agent = vi
+        .spyOn(navigator, "userAgent", "get")
+        .mockReturnValue(`Mozilla/5.0 (${platform})`);
+      const previousDictation = { ...dictation };
+      Object.assign(dictation, { supported: true, model: "ready" });
+      chatAccess = "unconfigured";
+      try {
+        const wrapper = await mountHost();
+        const { session } = workspaceUi("garden");
+        const tab = session.state.document!.layout.tabs[0]!;
+        session.dispatch({
+          type: "split",
+          tabId: tab.id,
+          paneId: tab.activePaneId,
+          edge: "right",
+        });
+        session.dispatch({
+          type: "open",
+          target: { kind: "conversation", conversationId: "legacy" },
+        });
+        await settleViews();
+        const chatPane = session.state.document!.layout.tabs[0]!.activePaneId;
+        const press = async (target: Element, repeat = false) => {
+          const event = new KeyboardEvent("keydown", {
+            key: "M",
+            ...modifier,
+            shiftKey: true,
+            repeat,
+            bubbles: true,
+            cancelable: true,
+          });
+          target.dispatchEvent(event);
+          await settleViews();
+          return event.defaultPrevented;
+        };
+        session.dispatch({
+          type: "select-pane",
+          tabId: tab.id,
+          paneId: tab.activePaneId,
+        });
+        await settleViews();
+        expect(
+          await press(wrapper.get(`[data-pane="${tab.activePaneId}"]`).element),
+        ).toBe(false);
+        expect(invoke).not.toHaveBeenCalledWith(
+          "dictation_start",
+          expect.anything(),
+        );
+
+        session.dispatch({
+          type: "select-pane",
+          tabId: tab.id,
+          paneId: chatPane,
+        });
+        await settleViews();
+        const chat = wrapper.get(".chat-pane");
+        expect(chat.find("textarea").exists()).toBe(false);
+        expect(await press(chat.element)).toBe(false);
+
+        chatAccess = "connected";
+        await workspaceChat("garden", "legacy").refresh();
+        await settleViews();
+        const field = chat.get("textarea").element;
+        field.focus();
+        expect(chat.find(`[aria-keyshortcuts="${hint}"]`).exists()).toBe(true);
+        expect(await press(field, true)).toBe(true);
+        expect(invoke).not.toHaveBeenCalledWith(
+          "dictation_start",
+          expect.anything(),
+        );
+
+        expect(await press(field)).toBe(true);
+        expect(await press(field)).toBe(false);
+        expect(
+          vi
+            .mocked(invoke)
+            .mock.calls.filter(([name]) => name === "dictation_start"),
+        ).toEqual([
+          [
+            "dictation_start",
+            {
+              scope: "garden",
+              conversation: "legacy",
+              id: expect.any(String),
+            },
+          ],
+        ]);
+      } finally {
+        stopDictationListeners();
+        Object.assign(dictation, previousDictation);
+        agent.mockRestore();
+      }
+    },
+  );
 
   it("dispatches an active plugin shortcut and reports a failed action", async () => {
     const agent = vi

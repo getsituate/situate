@@ -8,6 +8,8 @@ import SituateDisclosure from "../ui/SituateDisclosure.vue";
 import FilePreviewButton from "../components/FilePreviewButton.vue";
 import ChatMessage from "../components/ChatMessage.vue";
 import ChatSystemMessage from "../components/ChatSystemMessage.vue";
+import ChatBatchToolCard from "./ChatBatchToolCard.vue";
+import WorkHistoryToolDetails from "./WorkHistoryToolDetails.vue";
 import { groupEvents, type Event } from "./model";
 import {
   pluginAvailableText,
@@ -122,6 +124,11 @@ const blocks = computed(() => groupEvents(props.events));
         >{{ c.bookShelf }}</span
       >
     </div>
+    <ChatBatchToolCard
+      v-else-if="block.batchFiles?.length"
+      :call="block"
+      :locale="locale"
+    />
     <article
       v-else
       class="change-card"
@@ -155,15 +162,10 @@ const blocks = computed(() => groupEvents(props.events));
       <pre v-else class="write-content">{{ block.after }}</pre>
       <SituateDisclosure class="change-details" custom-indicator>
         <template #label
-          >{{ c.details }} <span aria-hidden="true">›</span></template
+          >{{ historyCopy[locale].technicalDetails }}
+          <span aria-hidden="true">›</span></template
         >
-        <div class="call-data">
-          <span class="tool-name">{{ block.tool }}</span>
-          <h3>{{ c.input }}</h3>
-          <pre>{{ block.input }}</pre>
-          <h3>{{ c.result }}</h3>
-          <pre>{{ block.result }}</pre>
-        </div>
+        <WorkHistoryToolDetails :call="block" :locale="locale" />
       </SituateDisclosure>
     </article>
   </template>

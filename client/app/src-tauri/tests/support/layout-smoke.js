@@ -139,6 +139,7 @@ window.runLayoutSmoke = async () => {
       scope: workspaceId,
       id: "native-editor",
       title: "Native editor conversation",
+      initial: { draft: "Keep this draft unchanged." },
     });
     await invoke("smoke_conversation_fixture", {
       scope: workspaceId,
@@ -253,6 +254,12 @@ window.runLayoutSmoke = async () => {
     throw new Error("The WebView did not restore the persisted topic tab");
   const target = tabs.find((button) => button.textContent.trim() === title);
   if (target) {
+    const conversation = await invoke("ai_conversation_read", {
+      scope,
+      conversation: "native-layout",
+    });
+    if (conversation.draft !== "Layout retained draft")
+      throw new Error("The shared draft did not survive reopening");
     await invoke("smoke_progress", { stage: "layout-tab-activating" });
     target.click();
     await wait(
@@ -262,13 +269,13 @@ window.runLayoutSmoke = async () => {
             `[data-pane="native-layout-${side}"]`,
           );
           const scroll = pane?.querySelector(".transcript-scroll");
-          const draft = pane?.querySelector("textarea");
           return (
             scroll?.scrollTop === (side === "left" ? 17 : 29) &&
-            draft?.value === "Layout retained draft"
+            pane.querySelector(".connection-welcome") &&
+            !pane.textContent.includes(conversation.draft)
           );
         }),
-      "Restored split panes did not recover their independent scroll positions and shared draft",
+      "Restored split panes did not recover their scroll positions with the draft hidden",
     );
     await invoke("smoke_progress", { stage: "layout-panes-restored" });
     const menuItem = (label) =>

@@ -3,12 +3,15 @@ import { ref, useId } from "vue";
 import { t } from "@situate/localization";
 import { SituateButton, SituateIconButton, SituateMenu } from "@situate/ui";
 
-defineProps<{
-  development?: boolean;
-  modeUnavailable?: string;
-  changesVisible?: boolean;
-  canSwitch: boolean;
-}>();
+withDefaults(
+  defineProps<{
+    development?: boolean;
+    modeUnavailable?: string;
+    changesVisible?: boolean;
+    canSwitch: boolean;
+  }>(),
+  { changesVisible: undefined },
+);
 const emit = defineEmits<{ changeMode: []; toggleChanges: [] }>();
 const trigger = ref<InstanceType<typeof SituateIconButton>>();
 const id = useId();

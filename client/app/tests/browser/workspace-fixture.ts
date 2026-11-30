@@ -485,31 +485,37 @@ export async function workspaceFixture(
         formats: { time: "12", date: "mdy", number: "dot-comma" },
         writable: true,
       };
-      if (initial.current) {
-        const items =
-          options.aiConnections ??
-          (options.aiConnection ? [options.aiConnection] : []);
+      const configured =
+        options.aiConnections ??
+        (options.aiConnection ? [options.aiConnection] : undefined);
+      const defaultConnection: Config = { provider: "openai", endpoint: null };
+      const needsSetup = initial.onboarding || initial.aiSetup;
+      const scopes =
+        configured || needsSetup
+          ? initial.current
+            ? [initial.current.id]
+            : []
+          : initial.open.map(({ id }) => id);
+      for (const scope of scopes) {
+        const items = configured ?? (needsSetup ? [] : [defaultConnection]);
         for (const item of items) {
           const config = {
             ...item,
             connectionId:
               item.connectionId ?? `connection-${++connectionSequence}`,
           };
-          if (!records.has(initial.current.id))
-            records.set(initial.current.id, new Map());
-          records.get(initial.current.id)!.set(config.connectionId, config);
+          if (!records.has(scope)) records.set(scope, new Map());
+          records.get(scope)!.set(config.connectionId, config);
           const discovered = options.aiCatalogs?.[config.connectionId];
           if (discovered)
-            catalogs.set(
-              `${initial.current.id}:${config.connectionId}`,
-              discovered,
-            );
-          if (!connections.has(initial.current.id))
-            connections.set(initial.current.id, config);
+            catalogs.set(`${scope}:${config.connectionId}`, discovered);
+          if (!connections.has(scope)) connections.set(scope, config);
         }
+        const model =
+          options.aiModel ??
+          (items.includes(defaultConnection) ? "gpt-4.1" : undefined);
+        if (model) selectedModels.set(scope, model);
       }
-      if (initial.current && options.aiModel)
-        selectedModels.set(initial.current.id, options.aiModel);
       if (initial.current && options.aiModelError)
         modelErrors.set(initial.current.id, options.aiModelError);
       let selectionFailures = options.aiSelectionFailures ?? 0;

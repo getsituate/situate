@@ -1,5 +1,10 @@
 import type { Call, ChatState, Event, Message, Phase } from "./model";
 import { workDurationText } from "./work-time";
+import {
+  isToolCallExample,
+  toolCallExamples,
+  toolCallFixture,
+} from "./tool-call-examples";
 import en from "../localization/en.work-history.json" with { type: "json" };
 import de from "../localization/de.work-history.json" with { type: "json" };
 
@@ -15,6 +20,7 @@ export const historyExamples = [
   "approval",
   "text-only",
   "plugin",
+  ...toolCallExamples,
 ] as const;
 export type HistoryExample = (typeof historyExamples)[number];
 export interface WorkHistoryState {
@@ -141,13 +147,24 @@ export function historyCallLabel(
   call: Call,
   locale: "en" | "de" = "en",
 ): string {
+  if (call.tool === "web_fetch") {
+    const url = captionText(call.args?.url);
+    if (url) {
+      try {
+        const page = new URL(url);
+        return page.hostname + page.pathname;
+      } catch {
+        return call.tool;
+      }
+    }
+  }
   const path = captionText(call.args?.path);
   if (
     ["read", "read_revision", "write", "edit", "ls"].includes(call.tool) &&
     path
   )
     return path;
-  if (call.tool === "find" || call.tool === "grep") {
+  if (["find", "grep", "web_search"].includes(call.tool)) {
     const query = captionText(call.args?.query);
     if (query) return path ? `${query} · ${path}` : query;
     if (path) return path;
@@ -160,6 +177,11 @@ export function historyToolLabel(
   locale: "en" | "de",
 ) {
   const c = historyCopy[locale];
+  if (category === "web")
+    return (calls.length === 1 ? c.webOne : c.webMany).replace(
+      "{count}",
+      String(calls.length),
+    );
   if (category === "read" && calls.every((call) => call.state === "complete")) {
     const paths = calls.map((call) => captionText(call.args?.path));
     if (paths.every((path) => path !== undefined)) {
@@ -225,6 +247,7 @@ const read = (id: string, path: string, result: string): Call => ({
   args: { path },
   input: JSON.stringify({ path }, null, 2),
   result,
+  resultFormat: "prose",
   state: "complete",
   visible: false,
 });
@@ -233,6 +256,8 @@ export function historyFixture(
   phase: Phase,
   locale: "en" | "de" = "en",
 ): Event[] {
+  if (isToolCallExample(example))
+    return toolCallFixture(example, phase === "complete");
   const transcript: Event[] = [
     {
       kind: "message",
@@ -305,17 +330,21 @@ export function historyFixture(
         phase,
       ),
     );
+  const notes = read(
+    "history-read-notes",
+    "Reading notes.md",
+    phase === "working" || phase === "cancelled"
+      ? ""
+      : "Keep the introduction brief. Leave the rest of the evening open.",
+  );
+  if (phase === "working" || phase === "cancelled") notes.state = phase;
   transcript.push(
     read(
       "history-read-plan",
       "Reading evenings.md",
       "Start at 18:30. Share passages, then leave time for conversation.",
     ),
-    read(
-      "history-read-notes",
-      "Reading notes.md",
-      "Keep the introduction brief. Leave the rest of the evening open.",
-    ),
+    notes,
   );
   if (example === "unclassified")
     transcript.push({
@@ -400,9 +429,12 @@ export function historyTransition(state: ChatState, phase: Phase): Event[] {
     state.transcript &&
     (phase === "error" || phase === "cancelled")
   ) {
-    const retained = state.transcript.map((event) =>
-      event.kind === "reasoning" ? { ...event, status: phase } : event,
-    );
+    const retained = state.transcript.map((event): Event => {
+      if (event.kind === "reasoning") return { ...event, status: phase };
+      if (event.kind === "call" && event.state === "working")
+        return { ...event, state: "cancelled" };
+      return event;
+    });
     if (phase === "error")
       retained.push({
         ...read(

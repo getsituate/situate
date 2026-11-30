@@ -2,6 +2,16 @@ window.runWindowsDictationSmoke = async () => {
   const invoke = window.__TAURI_INTERNALS__.invoke;
   const wait = window.nativeSmokeWait.wait;
   const select = (s) => document.querySelector(s);
+  const scope = (await invoke("workspace_snapshot")).current.id;
+  await invoke("ai_save", {
+    scope,
+    config: { provider: "custom", endpoint: "https://127.0.0.1:9/v1" },
+    key: "",
+  });
+  await invoke("ai_select_model", {
+    scope,
+    model: "offline-dictation-fixture",
+  });
   await invoke("smoke_progress", { stage: "dictation-model" });
   await wait(
     async () => (await invoke("dictation_snapshot")).model === "ready",
