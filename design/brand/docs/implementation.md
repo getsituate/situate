@@ -61,7 +61,7 @@ The first command writes generated CSS. The second checks consistency without up
 
 1. **Name the real task.** Decide whether this is daily work or an expressive welcome. Read [principles](principles.md) and identify the product boundary in the relevant requirements before introducing an action.
 2. **Start from content.** Write the title, source, main action, and needed states using [voice](voice.md). Use synthetic data for a reference. Separate any simulation notice from the simulated work surface.
-3. **Choose the composition.** Start with a panel or page recipe from [layout](layout-and-components.md). Use paper/surface and ink first; add one main accent and only the illustration that earns its space.
+3. **Choose the composition.** Pick a panel or page recipe from [layout](layout-and-components.md). Start with surface and ink. Use paper for a warm section or object, and keep stronger color in bounded areas.
 4. **Load canonical CSS.** Link `tokens.css` before page styles. Do not fetch JSON in the browser just to create variables; local `file://` loading and network-free use should work.
 5. **Implement semantics first.** Use a real heading hierarchy, buttons, links, labels, native inputs, and appropriate dialog behavior. Make state understandable in words and native control states.
 6. **Place optional art.** Reuse an SVG object or render Bend; do not trace a screenshot. Keep decoration out of the task's reading and focus order.

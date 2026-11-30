@@ -1843,7 +1843,7 @@ h1:focus:where(html:not([data-input-modality="pointer"]) *) {
   .pane-header {
     min-height: 64px;
     padding: max(8px, env(safe-area-inset-top, 0px)) 16px 8px;
-    background: var(--situate-paper);
+    background: var(--app-themed-paper, var(--situate-surface));
   }
   .welcome {
     padding-bottom: 0;

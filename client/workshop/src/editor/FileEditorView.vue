@@ -1336,11 +1336,7 @@ function shortcut(event: KeyboardEvent) {
   display: flex;
   flex-direction: column;
   border-right: 1px solid var(--situate-line);
-  background: color-mix(
-    in srgb,
-    var(--situate-paper) 45%,
-    var(--situate-surface)
-  );
+  background: var(--app-navigation-surface);
   min-height: 0;
 }
 .browser-header {
@@ -1527,11 +1523,7 @@ function shortcut(event: KeyboardEvent) {
   display: flex;
   flex-direction: column;
   border-left: 1px solid var(--situate-line);
-  background: color-mix(
-    in srgb,
-    var(--situate-paper) 45%,
-    var(--situate-surface)
-  );
+  background: var(--app-navigation-surface);
   overflow: auto;
 }
 .version-panel > header {

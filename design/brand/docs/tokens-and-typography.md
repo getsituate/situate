@@ -8,8 +8,8 @@ Use the CSS variables below rather than copying hex values into each new screen.
 
 | CSS variable            | Value     | Role                                                                 |
 | ----------------------- | --------- | -------------------------------------------------------------------- |
-| `--situate-paper`       | `#f6f3ee` | Page ground; warm neutral outside content surfaces                   |
-| `--situate-surface`     | `#fffefa` | Content cards, dialogs, light buttons; not pure white                |
+| `--situate-paper`       | `#f6f3ee` | Warm tint for selected sections and paper-like objects               |
+| `--situate-surface`     | `#fffefa` | Default light background; also used for cards, dialogs and buttons   |
 | `--situate-ink`         | `#30203e` | Main text, primary button, bounded dark illustration stage           |
 | `--situate-muted`       | `#6a5c70` | Secondary text on paper or surface, never unreadably faint metadata  |
 | `--situate-violet`      | `#8651ed` | Main illustration violet and selected brand accents                  |
@@ -41,9 +41,20 @@ These roles support the main palette without replacing it:
 
 Bend's lavender body is **not** the violet UI token. Its front `#a77bff`, depth `#56329b`, highlight `#d9c6ff`, and inner edge `#7045bd` belong to the character renderer. Recoloring it with a primary-button token changes its identity. Keep artwork shading with its source instead of promoting every shade into the UI palette.
 
+### Light backgrounds
+
+**Use `surface` for most of the app.** Start with it for the window background, chat, documents, editors, settings, tab bars, and neutral toolbars. Use it for website navigation and reading areas too. Leave the background on `surface` unless another role calls for a tint.
+
+- **Navigation tint:** When a sidebar, file tree, or list of workspaces needs separation from the main content, mix 45% `paper` with 55% `surface` in sRGB. Use the same tint in adjacent navigation columns. The mix is an app default, not a brand token. [Workspace themes](../../../client/app/src/ai/plugin-design/themes.md) can supply their own navigation background.
+- **Paper:** Use `paper` for a bounded area that benefits from a warmer ground, such as a document preview, a code block, or a distinct website section. Keep it off the default window and page background.
+
+Keep lilac and stronger colors in panels and illustration stages. A screen does not need to use all three light grounds.
+
+Cards can share the page's `surface`. Use spacing, headings and quiet borders to distinguish groups. Where a control needs a visible edge, use `control-line` rather than relying on the difference between light fills.
+
 ### Color combinations
 
-- **Daily work:** paper ground, surface panel, ink content, muted supporting text, violet-deep selection. Use tangerine or sky in one small emblem rather than filling every section.
+- **Daily work:** surface, ink content, muted supporting text, violet-deep selection. Use tangerine or sky in one small emblem rather than filling every section.
 - **Welcome:** ink stage, violet and cobalt ribbons, a sky highlight, tangerine paper objects, sparse lemon. Keep the headline outside the illustration.
 - **Reading vignette:** sky ground, cobalt depth, violet curve, cream pages, one lemon folded leaf.
 - **Small achievement:** lemon field, ink text, violet Bend, one tangerine accent. This is an occasional composition, not the default task-completion treatment.
@@ -60,7 +71,8 @@ Approximate WCAG relative-luminance contrast for opaque sRGB pairs, rounded to t
 | Ink / surface           | 14.84:1 | Content and labels                            |
 | Muted / paper           |  5.62:1 | Supporting text                               |
 | Muted / surface         |  6.16:1 | Supporting text                               |
-| Violet-deep / paper     |  7.02:1 | Text emphasis and links                       |
+| Violet-deep / paper     |  7.02:1 | Text emphasis and links on paper              |
+| Violet-deep / surface   |  7.70:1 | Text emphasis and links on surface            |
 | Surface / violet-deep   |  7.70:1 | Filled control label                          |
 | Surface / violet        |  4.71:1 | Text can pass at full opacity; do not fade it |
 | Surface / cobalt        |  5.25:1 | Filled control label                          |

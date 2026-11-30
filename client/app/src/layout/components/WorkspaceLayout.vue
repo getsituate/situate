@@ -1340,7 +1340,7 @@ defineExpose({
   display: flex;
   flex-direction: column;
   padding-top: var(--app-safe-area-top, env(safe-area-inset-top, 0px));
-  background: var(--situate-paper);
+  background: var(--app-themed-paper, var(--situate-surface));
 }
 .tab-header {
   display: flex;

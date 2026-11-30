@@ -42,7 +42,7 @@ withDefaults(defineProps<{ pending?: boolean }>(), { pending: true });
 .workspace-loading[data-pending] {
   padding: var(--situate-space-6) var(--situate-space-4);
   gap: var(--situate-space-2);
-  background: var(--situate-paper);
+  background: var(--app-themed-paper, var(--situate-surface));
   color: var(--situate-ink);
   font-size: var(--situate-text-lead);
 }

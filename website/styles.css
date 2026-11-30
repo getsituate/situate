@@ -3,7 +3,6 @@
 }
 :root {
   color-scheme: light;
-  --paper: var(--situate-paper);
   --ink: var(--situate-ink);
   --muted: var(--situate-muted);
   --surface: var(--situate-surface);
@@ -17,7 +16,6 @@ html {
 }
 body {
   margin: 0;
-  background: var(--paper);
   color: var(--ink);
   font-family: var(--situate-font-body);
   font-size: 17px;
@@ -706,6 +704,7 @@ html:not(.enhanced) .story-layout {
 
 .overview {
   padding-block: 64px 72px;
+  background: var(--situate-paper);
   border-bottom: 1px solid var(--line);
 }
 .overview-benefits {
@@ -846,7 +845,7 @@ html:not(.enhanced) .story-layout {
   padding: clamp(32px, 5vw, 72px);
   margin-bottom: 48px;
   border-radius: var(--situate-radius-scene);
-  color: var(--paper);
+  color: var(--surface);
   background: var(--situate-plum);
 }
 .download-invitation {
@@ -1167,7 +1166,7 @@ html:not(.enhanced) .story-layout {
 }
 .screen-viewer {
   border: 1px solid var(--line);
-  background: var(--paper);
+  background: var(--surface);
   padding: 0;
   color: var(--ink);
   border-radius: 18px;
@@ -1211,7 +1210,7 @@ html:not(.enhanced) .story-layout {
   padding: 8px 14px;
   min-height: 44px;
   border-radius: 99px;
-  border: 1px solid var(--line);
+  border: 1px solid var(--situate-control-line);
   background: var(--surface);
   color: var(--ink);
 }

@@ -953,7 +953,7 @@ defineExpose({ focusPaneHeader });
   display: flex;
   flex-direction: column;
   padding-top: var(--app-safe-area-top, 0px);
-  background: var(--situate-paper);
+  background: var(--situate-surface);
 }
 .tab-header {
   display: flex;

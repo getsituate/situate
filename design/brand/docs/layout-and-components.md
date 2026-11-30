@@ -21,7 +21,9 @@ The scene can crop ribbons at its edges. Do not crop Bend's face, the only meani
 
 ### Daily work surface
 
-Use a flat surface panel with a 1 px border and 28 px radius. A top bar uses 20 px vertical and 30 px horizontal padding; its secondary label is 12–13 px. Content is the center of gravity.
+Keep the window, main work area, tabs and neutral toolbars on `surface`. If a sidebar needs a separate ground, use the [navigation tint](tokens-and-typography.md#light-backgrounds) and a quiet divider. Keep the same ground when the sidebar opens as a drawer.
+
+For a standalone content panel, use `surface` with a 1 px border and a 28 px radius. A top bar uses 20 px vertical and 30 px horizontal padding; its secondary label is 12–13 px.
 
 For a personal-content panel with a supporting explanation, start with `minmax(0, 1.3fr) minmax(0, 1fr)`. The larger column contains the person's material, not an activity feed. Give it 38 px side padding, 38 px top, and 42 px bottom. The supporting column uses roughly 30 px padding and a quiet lilac ground (`#eee7f9`). A 1 px divider separates the columns. A tinted panel is an explanation area, not automatically an AI chat or permanent assistant sidebar.
 

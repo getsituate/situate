@@ -6,7 +6,7 @@ html {
 }
 body {
   margin: 0;
-  background: var(--situate-paper);
+  background: var(--situate-surface);
   color: var(--situate-ink);
   font: var(--situate-text-body)/var(--situate-leading-body)
     var(--situate-font-body);
