@@ -61,24 +61,19 @@ The example assumes a module under `client/app/src/`. Production view titles and
 
 Mounted view components receive `workspaceId`, `workspaceName`, `embedded`, `target: { contentId?, revision? }` and retained `presentation`. Emit `presentation` with JSON-compatible view state and `navigate` with a target and optional initial presentation as its second argument. Keep drafts and domain records in their owning stores, not presentation. Layout and navigation presentation are device-local and excluded from workspace synchronization and transfer. Persisted plugin presentation is held in the device-local layout store; host layout retains installation-bound references rather than placing new presentation records in the plugin's portable `.runtime/` directory. Native layout storage resolves those references only against the same installation identity and never recreates a missing owner. Built-in file and conversation presentation remain part of host layout. Clean up subscriptions and other mounted resources with Vue lifecycle hooks. Unmounting a view must not stop workspace-owned execution. Restoring a presentation does not invoke its reveal resolver or start an agent.
 
-Agent tools `open_view`, `reveal_content` and `open_conversation` use the coordinator bound when the tools are created. They cannot choose another workspace, create conversations, send messages or modify files. An unbound or replaced coordinator invalidates those tools; a new workspace lifetime needs newly created tools. When the user requests a new chat with a task, the separate `start_chat` tool uses the same chat handoff as [`host.ai.startChat`](../../client/README.md#plugin-ai-requests).
+Agent tools `open_view`, `reveal_content` and `open_conversation` use the coordinator bound when the tools are created. They cannot choose another workspace, create conversations, send messages or modify files. An unbound or replaced coordinator invalidates those tools; a new workspace lifetime needs newly created tools. When the user requests a new chat with a task, the separate `start_chat` tool uses the same chat handoff as [`host.ai.startChat`](../../client/app/src/plugins/host-api.md#ai-requests).
 
 In a workspace chat, `inspect_workspace_layout({})` returns open tabs and panes with titles, IDs, focus, maximization and history availability. Each pane's `bounds` uses coordinates from 0 (left/top) to 1 (right/bottom) in the underlying tiled layout, even in a maximized or narrow presentation. `conversationPanes` lists `{ tabId, paneId }` for every pane whose current view is the calling chat, including panes in inactive tabs. It does not include history entries. An empty list means the chat is not currently displayed in any pane.
 
-`start_chat` and `start_plugin_development` accept an optional `placement`:
-
-| `kind`          | Destination                                                                                                                                                          |
-| --------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `current_pane`  | Open in the focused pane. Back returns to the previous view.                                                                                                         |
-| `existing_pane` | Open in the pane selected by `tabId` and `paneId`.                                                                                                                   |
-| `new_pane`      | Split next to an existing pane. `edge` is `left`, `right`, `top` or `bottom`. `tabId` defaults to the active tab; `anchorPaneId` defaults to that tab's active pane. |
-| `new_tab`       | Open in a newly created tab.                                                                                                                                         |
+`start_chat` and `start_plugin_development` accept the same [chat placement options](../../client/app/src/plugins/host-api.md#chat-placement) as `host.chat.openDraft`.
 
 With `placement`, `opened` reports whether opening was confirmed. A success returns `destination: { tabId, paneId }`. A rejected placement leaves the chat retained and does not change the layout or undo submission. `placementError: "unconfirmed"` means the host did not receive a usable acknowledgment; inspect the layout and retained chat before acting again. Without `placement`, `start_chat` follows ordinary conversation navigation, while `start_plugin_development` starts the assignment without changing views. Setup offers no placement option. The plugin method `host.ai.startChat` retains its existing behavior.
 
 `change_workspace_layout` takes explicit IDs to rename or close a tab, close all tabs other than the named one, go back or forward in a pane, close it, or set whether it is maximized. Closing a pane keeps its tab open. Maximization specifies the desired state. These layout tools do not move panes or close all tabs, and do not modify content or stop conversations.
 
 ## Keyboard shortcuts and plugin actions
+
+See the [view SDK](../../client/app/src/plugins/reference/view.md) for action and layout method signatures.
 
 A plugin UI entry can return `actions` alongside `views`. Each action has a stable local `id`, a user-facing `title`, a `run()` callback, and an explicit `shortcut` choice:
 

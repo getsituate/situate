@@ -284,6 +284,7 @@ export type PluginDocumentOriginal = {
     | "cancelled"
     | "too-large";
 };
+/** See the [plugin host reference](./host-api.md) for view capabilities and call semantics. */
 export interface PluginUiHost {
   readonly ai: PluginAi;
   readonly chat: {

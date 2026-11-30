@@ -5,6 +5,7 @@ import { importPluginModule, loadHostModules } from "./module";
 import { validateUiContributions } from "./contributions";
 import { pluginActions, pluginLayout } from "./layout-actions";
 import { createPluginAi } from "./host";
+import { expose, viewApi } from "./public-api";
 import { themeCapabilities } from "../settings/theme-tokens";
 import {
   validPreviewRequest,
@@ -182,7 +183,7 @@ export function startCheckRenderer(
                   },
                 },
               };
-              const returned = await imported.default(host);
+              const returned = await imported.default(expose(viewApi, host));
               if (returned && typeof returned.dispose === "function")
                 owned.contributions.push({ dispose: () => returned.dispose() });
               contributions = validateUiContributions(

@@ -245,6 +245,12 @@ test("release-only browser selection still runs both product engines", () => {
   );
 });
 
+test("verify runs the SDK reference check for an isolated generator change", () => {
+  const plan = planPaths(["client/scripts/plugin-api.mjs"], { mode: "verify" });
+  const frontend = plan.lanes.find(({ id }) => id === "frontend");
+  assert.ok(frontend?.suites.includes("client-plugin-sdk-reference"));
+});
+
 test("release source gates are complete, unique and exclude diagnostics and advisory scans", () => {
   const plan = planPaths(["client/app/src/App.vue"], { mode: "release" });
   const ids = suites(plan);
@@ -260,6 +266,7 @@ test("release source gates are complete, unique and exclude diagnostics and advi
     "root-secrets",
     "client-types",
     "client-architecture",
+    "client-plugin-sdk-reference",
   ])
     assert.ok(ids.includes(id), id);
   for (const id of [

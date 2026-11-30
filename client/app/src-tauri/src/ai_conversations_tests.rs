@@ -122,6 +122,28 @@ fn start_chat_is_offered_only_where_an_ordinary_chat_can_be_created() {
 }
 
 #[test]
+fn the_captured_tool_catalog_is_the_call_boundary_and_separates_plugin_descriptions() {
+    let builtin =
+        json!({"name":"read","description":"Read a file.","parameters":{"type":"object"}});
+    let plugin = json!({"definition":{"name":"plugin_test","description":"Plugin-supplied text.","parameters":{"type":"object"}}});
+    let state = HostState {
+        tools: vec![builtin.clone(), plugin.clone()],
+        ..Default::default()
+    };
+    let mut native: situate_agent::ToolDefinition =
+        serde_json::from_value(builtin.clone()).unwrap();
+    let dynamic = serde_json::from_value(plugin["definition"].clone()).unwrap();
+    assert!(state.offers(&native));
+    assert!(state.offers(&dynamic));
+    assert_eq!(state.native_catalog(), vec![builtin]);
+    native.parameters = json!({"type":"string"});
+    assert!(!state.offers(&native));
+    native.name = "not_registered".try_into().unwrap();
+    native.parameters = json!({"type":"object"});
+    assert!(!state.offers(&native));
+}
+
+#[test]
 fn one_shot_returns_only_completed_text_without_tool_or_reasoning_blocks() {
     let mut response = json!({"stopReason":"stop","content":[
         {"type":"text","text":"A short"},

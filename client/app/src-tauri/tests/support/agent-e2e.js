@@ -1773,6 +1773,15 @@
       await navigation();
       if (!button("Plugin chat actions")) await click("More");
       await click("Plugin chat actions");
+      const originId = await wait(
+        "plugin-text-draft-origin",
+        () =>
+          button("Discuss garden note")?.closest(".pane-tile")?.dataset.pane,
+      );
+      const originalPane = () =>
+        document.querySelector(
+          `.pane-tile[data-pane="${CSS.escape(originId)}"]`,
+        );
       await click("Discuss garden note");
       await wait(
         "plugin-text-draft-opened",
@@ -1781,6 +1790,44 @@
             ?.querySelector(".reference-open")
             ?.textContent.trim() === "Garden note",
       );
+      const { destination, conversationId } = await wait(
+        "plugin-text-draft-destination",
+        () => {
+          const value = originalPane()?.querySelector(
+            'output[aria-label="Draft placement"]',
+          )?.textContent;
+          return value && JSON.parse(value);
+        },
+      );
+      await wait("plugin-text-draft-right-pane", () => {
+        const origin = originalPane();
+        const draftPane = activeChatPane();
+        return (
+          visible(origin) &&
+          origin.contains(button("Discuss garden note")) &&
+          draftPane &&
+          draftPane !== origin &&
+          draftPane.dataset.pane === destination.paneId &&
+          draftPane.getBoundingClientRect().left >=
+            origin.getBoundingClientRect().right - 1
+        );
+      });
+      await wait("plugin-text-draft-saved-placement", async () => {
+        const saved = await invoke("layout_load", { workspaceId: info.scope });
+        const layout = saved.data?.layout;
+        const tab = layout?.tabs.find(({ id }) => id === destination.tabId);
+        const currentTarget = (id) => {
+          const navigation = tab?.panes.find(
+            (pane) => pane.id === id,
+          )?.navigation;
+          return navigation?.entries[navigation.cursor]?.target;
+        };
+        return (
+          layout?.activeTabId === destination.tabId &&
+          currentTarget(originId)?.viewId === "e2e-capability:ai" &&
+          currentTarget(destination.paneId)?.conversationId === conversationId
+        );
+      });
       assert(
         activeChatPane().querySelector("textarea").value === "",
         "plugin-text-draft-filled",

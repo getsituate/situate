@@ -1,7 +1,8 @@
+import { checkApi, expose, type CheckBindings } from "./public-api";
+
 export interface CheckScriptContext {
   plugin: unknown;
-  host: unknown;
-  preview: unknown;
+  host: { readonly preview?: unknown };
 }
 
 function equalJson(actual: unknown, expected: unknown): boolean {
@@ -108,22 +109,24 @@ export async function runCheckScript(
     if (!passed) throw new Error("plugins.checkAssertionFailed");
     assertions++;
   }
-  const assert = Object.freeze({
-    ok: (value: unknown) => verify("ok", value, true),
-    equal: (actual: unknown, expected: unknown) =>
-      verify("equal", actual, expected),
+  const assert: CheckBindings["assert"] = {
+    ok: (value) => verify("ok", value, true),
+    equal: (actual, expected) => verify("equal", actual, expected),
+  };
+  const bindings = expose(checkApi, {
+    plugin: context.plugin,
+    host: context.host,
+    preview: context.host.preview,
+    assert,
   });
   const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
   let error: string | undefined;
   try {
     const run = new AsyncFunction(
-      "plugin",
-      "host",
-      "preview",
-      "assert",
+      ...Object.keys(bindings),
       `"use strict";\n${script}`,
     );
-    await run(context.plugin, context.host, context.preview, assert);
+    await run(...Object.values(bindings));
   } catch (cause) {
     error = scriptError(cause);
   }

@@ -8,10 +8,10 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "prebuild": "node ../scripts/ai-catalog.mjs",
+    "prebuild": "node ../scripts/plugin-api.mjs && node ../scripts/ai-catalog.mjs",
     "build": "node ../scripts/localization-check.mjs && vue-tsc --noEmit && vite build",
     "postbuild": "node ../scripts/bundle-report.mjs",
-    "check": "node ../scripts/localization-check.mjs && vue-tsc --noEmit",
+    "check": "node ../scripts/plugin-api.mjs && node ../scripts/localization-check.mjs && vue-tsc --noEmit",
     "test": "vitest run",
     "tauri": "tauri"
   },

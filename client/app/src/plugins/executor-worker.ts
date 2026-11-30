@@ -4,6 +4,7 @@ import { validateToolDescriptors } from "./contributions";
 import { runCheckScript } from "./executor-check-script";
 import type { ExecutorCommand, ExecutorEvent } from "./executor-protocol";
 import type { PluginServiceContributions, PluginToolDescriptor } from "./types";
+import type { CheckBindings } from "./public-api";
 
 export function startExecutorWorker(port: {
   send(event: ExecutorEvent): void;
@@ -81,7 +82,7 @@ export function startExecutorWorker(port: {
       const run =
         command.kind === "check"
           ? runCheckScript(command.script ?? "", {
-              plugin: Object.freeze({
+              plugin: {
                 tools: descriptors(),
                 skills,
                 skill(path: string) {
@@ -91,9 +92,8 @@ export function startExecutorWorker(port: {
                 },
                 invokeTool,
                 invokeExport,
-              }),
+              } satisfies CheckBindings["plugin"],
               host: context,
-              preview: context.preview,
             })
           : command.kind === "tool"
             ? invokeTool(command.name, command.args)

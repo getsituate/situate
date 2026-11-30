@@ -261,6 +261,7 @@ export function fixtureTurn(body, kind = "main", pluginEffectsUrl) {
             pluginId: PLUGIN_ID,
             timeoutMs: 10000,
             script:
+              "assert.ok(preview === host.preview); " +
               "assert.ok(plugin.tools.some(tool => tool.name === 'second')); const result = await plugin.invokeTool('second', {}); assert.equal(result.details.version, 'v2'); " +
               "const descriptor = await plugin.invokeExport('documentSourceDescribe', {}); assert.equal(descriptor.source.instanceId, 'fixture-account'); " +
               "const page = await plugin.invokeExport('documentSourceList', {limit:2}); assert.equal(page.status, 'partial'); assert.equal(page.items[0].ref.revision, 'fixture-r2'); " +

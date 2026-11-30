@@ -1,0 +1,34 @@
+{
+  "schemaVersion": 2,
+  "id": "plugin-sdk-catalog",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": [
+        {
+          "id": "plugin-sdk-catalog",
+          "type": "changed",
+          "platforms": ["macos"],
+          "title": "Current API reference for plugin development",
+          "paragraphs": [
+            "When developing a plugin, Situate can look up which functions views, services and checks can use. It can also inspect the native tools available in the current chat."
+          ]
+        }
+      ]
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": [
+        {
+          "id": "plugin-sdk-catalog",
+          "type": "changed",
+          "platforms": ["macos"],
+          "title": "Aktuelle API-Referenz für die Plugin-Entwicklung",
+          "paragraphs": [
+            "Bei der Plugin-Entwicklung kann Situate nachschlagen, welche Funktionen Ansichten, Dienste und Prüfskripte nutzen können. Situate kann auch die nativen Werkzeuge des aktuellen Chats nachsehen."
+          ]
+        }
+      ]
+    }
+  }
+}

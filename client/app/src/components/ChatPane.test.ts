@@ -114,6 +114,11 @@ function service() {
         (item) => item !== reference,
       );
     }),
+    removeAttachment: vi.fn((id: string) => {
+      state.draftAttachments = state.draftAttachments.filter(
+        (item) => item.id !== id,
+      );
+    }),
     send: vi.fn(),
     setDevelopmentMode: vi.fn(async (enabled: boolean) => {
       state.development = enabled ? { version: 2 } : undefined;
@@ -481,6 +486,52 @@ test("a failed lookup does not claim there are no connections and the draft surv
   expect(wrapper.get("textarea").element.value).toBe("Shared draft");
   expect(chat.state.draftReferences).toEqual([live]);
   expect(chat.send).not.toHaveBeenCalled();
+});
+
+test("a draft with a text attachment is usable without a connection but cannot send", async () => {
+  const chat = service();
+  chat.state.transcript = [];
+  chat.state.draft = "";
+  chat.state.draftAttachments = [
+    { id: "note", name: "Inbox item", mimeType: "text/plain", size: 15 },
+  ];
+  chat.state.status = {
+    config: null,
+    available: false,
+    reason: null,
+    selectedModel: null,
+    modelError: null,
+  };
+  mocks.chat.mockReturnValue(chat);
+  mocks.invoke.mockImplementation(async (command: string) => {
+    if (command === "ai_connections") return [];
+    if (command === "ai_attachment_preview") return "Source: item-17";
+    return { files: [] };
+  });
+  const wrapper = pane();
+  await flushPromises();
+
+  expect(wrapper.get(".connection-welcome").text()).toContain(
+    "chat.noConnection",
+  );
+  const field = wrapper.get<HTMLTextAreaElement>("textarea");
+  expect(field.element.value).toBe("");
+  await field.setValue("What is the next action?");
+  await field.trigger("keydown", { key: "Enter" });
+  expect(
+    wrapper.get<HTMLButtonElement>('[aria-label="⟦navigation.sendMessage⟧"]')
+      .element.disabled,
+  ).toBe(true);
+  expect(chat.send).not.toHaveBeenCalled();
+
+  await wrapper.get("button.reference-open").trigger("click");
+  expect(wrapper.get("dialog[open] pre").text()).toBe("Source: item-17");
+  await wrapper.get("dialog[open] button").trigger("click");
+  await wrapper.get("button.remove-attachment").trigger("click");
+  expect(chat.removeAttachment).toHaveBeenCalledWith("note");
+  expect(wrapper.find(".draft-attachment").exists()).toBe(false);
+  expect(chat.state.draft).toBe("What is the next action?");
+  expect(wrapper.find(".connection-welcome").exists()).toBe(true);
 });
 
 test("choosing an attachment returns focus to the draft without sending", async () => {

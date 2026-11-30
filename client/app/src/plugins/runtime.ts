@@ -19,6 +19,7 @@ import {
 } from "../recovery";
 import { gmailRequestError } from "./gmail-errors";
 import { createPluginAi } from "./host";
+import { expose, viewApi } from "./public-api";
 import {
   themeCapabilities,
   type WorkspaceTheme,
@@ -699,7 +700,7 @@ export function createPluginRuntime(options: PluginRuntimeOptions) {
                 },
               },
             };
-            contributions = await module.default(host);
+            contributions = await module.default(expose(viewApi, host));
             const value = contributions as {
               dispose?: () => void | Promise<void>;
             } | null;

@@ -1,22 +1,22 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { runCheckScript } from "./executor-check-script";
 
-const context = { plugin: {}, host: {}, preview: {} };
+const context = { plugin: {}, host: {} };
 beforeEach(() => vi.stubGlobal("document", undefined));
 afterEach(() => vi.unstubAllGlobals());
 
-it("awaits invocation-bound tools and preview acknowledgements", async () => {
+it("shares the invocation preview with scripts and awaits acknowledgements", async () => {
   const invokeTool = vi.fn().mockResolvedValue({ value: 7 });
   const open = vi.fn().mockResolvedValue(true);
-  const host = { marker: "host" };
+  const host = { preview: { open } };
   await expect(
     runCheckScript(
-      'const result = await plugin.invokeTool("read", {}); await preview.open("view"); assert.equal(result, {value:7}); assert.equal(host.marker, "host");',
-      { plugin: { invokeTool }, host, preview: { open } },
+      'assert.ok(preview === host.preview); const result = await plugin.invokeTool("read", {}); assert.equal(await preview.open({viewId:"sample:main"}), true); assert.equal(result, {value:7});',
+      { plugin: { invokeTool }, host },
     ),
-  ).resolves.toEqual({ passed: true, assertions: 2 });
+  ).resolves.toEqual({ passed: true, assertions: 3 });
   expect(invokeTool).toHaveBeenCalledWith("read", {});
-  expect(open).toHaveBeenCalledWith("view");
+  expect(open).toHaveBeenCalledWith({ viewId: "sample:main" });
 });
 
 it("compares native-sorted nested results independently of object key order", async () => {
@@ -94,9 +94,11 @@ it("reports unknown preview exceptions without exposing their messages", async (
   await expect(
     runCheckScript("await preview.open(); assert.ok(true)", {
       ...context,
-      preview: {
-        open: async () => {
-          throw new Error("unavailable");
+      host: {
+        preview: {
+          open: async () => {
+            throw new Error("unavailable");
+          },
         },
       },
     }),

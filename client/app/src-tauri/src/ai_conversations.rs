@@ -236,6 +236,22 @@ struct HostState {
     origins: HashMap<String, String>,
     cancelled_admissions: HashSet<String>,
 }
+impl HostState {
+    fn offers(&self, tool: &situate_agent::ToolDefinition) -> bool {
+        self.tools.iter().any(|entry| {
+            let definition = entry.get("definition").unwrap_or(entry);
+            definition["name"] == tool.name.as_str() && definition["parameters"] == tool.parameters
+        })
+    }
+
+    fn native_catalog(&self) -> Vec<Value> {
+        self.tools
+            .iter()
+            .filter(|entry| entry.get("definition").is_none())
+            .cloned()
+            .collect()
+    }
+}
 struct NativeHost {
     context: Context,
     conversation: String,
@@ -965,7 +981,21 @@ impl Host for NativeHost {
                 return Err("native.ai.tool.unavailable".into());
             }
             let name = request.definition.name.to_string();
-            let importing = self.state.lock().map_err(|_| NETWORK_ERROR)?.importing;
+            let (importing, native_tools) = {
+                let state = self.state.lock().map_err(|_| NETWORK_ERROR)?;
+                if state.captured.as_ref().is_none_or(|run| run.run_id != request.run_id) {
+                    return Err("native.ai.turn.inactive".into());
+                }
+                if !state.offers(&request.definition) {
+                    return Err("native.ai.tool.unavailable".into());
+                }
+                let native_tools = if name == "read_plugin_development" && request.arguments["resource"] == "agent-tools" {
+                    state.native_catalog()
+                } else {
+                    Vec::new()
+                };
+                (state.importing, native_tools)
+            };
             let outcome = if name == "load_copy_import_skill" {
                 if request.arguments != json!({}) {
                     return Err("native.ai.tool.unavailable".into());
@@ -1209,7 +1239,7 @@ impl Host for NativeHost {
                         authorization: self.context.authorization.clone(),
                         development,
                     };
-                    crate::ai_plugin_tools::tool(&context, request, progress, cancel).await
+                    crate::ai_plugin_tools::tool(&context, request, progress, cancel, &native_tools).await
                 } else if let Some(services) = services {
                     services.invoke(request, progress, cancel).await
                 } else {

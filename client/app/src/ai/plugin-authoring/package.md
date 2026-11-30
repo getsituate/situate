@@ -6,13 +6,21 @@ Use `schemaVersion: 3` for every package. Use `kind: "connection"` for a connect
 
 `plugin.json` includes `id`, `name`, `description`, and optional `skills` (Markdown paths), `serviceEntry` (code-relative .js module), `uiEntry` (a separate code-relative .js module), `dependencies` (local plugin IDs), `exports` (explicit service RPC names), `components` (explicit UI component export names), and `platforms` (`macos` or `ios`). At least one skill, serviceEntry or uiEntry is required. Skills-only packages need neither entry. Paths use ASCII letters/digits/dots/underscores/hyphens without traversal or symlinks. Only declare platforms actually implemented and verified; macOS evidence does not qualify iOS.
 
+## Skills
+
+Give each skill YAML frontmatter with a `name` and `description`. Describe when to use the skill; the assistant sees its body only after selecting it. Older skills without frontmatter use the skill path and plugin description.
+
 ## Service entry
+
+Read `read_plugin_development({resource:"sdk-service"})` for the [service SDK](../../plugins/reference/service.md).
 
 serviceEntry default-exports async function defineService({pluginId}), returning {tools:[{name,description,parameters,execute(args,context)}],exports:{name:(args,context)=>result}}. parameters is an object JSON schema. Tools return {content:[{type:"text",text:string}|{type:"image",data:string,mimeType:string}],details?,structuredContent?,isError?}; service exports return serializable data. The factory receives identity only, not host services. Initialization must have no effects: no network, processes, writes, credential changes, timers or background work. Shared service/UI modules must be pure because they evaluate independently in both realms. Never import the service factory into the UI or retain executable service closures there.
 
 Each invocation receives its own immutable context: {invocationId,signal,files,config,data,credentials,process,network,dependencies:{invoke},progress(value),preview:{open,step,close}}. Use only that invocation's context for its effects; do not retain it for later work or use a global current-invocation variable. Forward context and its signal explicitly through nested calls. context.dependencies.invoke(pluginId,exportName,args) calls only declared dependencies and service exports through native admission. Progress values must be serializable. There is no files.watch API; timers and watchers do not acquire authority by retaining a context. Cancellation can terminate the shared plugin Worker, interrupting other invocations in its generation too. Never automatically redispatch interrupted work.
 
 ## UI entry
+
+Read `read_plugin_development({resource:"sdk-view"})` for the [view SDK](../../plugins/reference/view.md). The [host guide](../../plugins/host-api.md), resource `service-host`, includes examples for opening and placing chat drafts.
 
 uiEntry default-exports function defineUI({vue,ui,navigation,service:{invoke},dependencies:{invoke,component}}), returning {views,settings,components:{name:VueComponent},dispose?}. It has no files, credentials, process or network host. Use await service.invoke(exportName,args) for native-admitted calls to this plugin's explicit service exports. await dependencies.invoke(pluginId,exportName,args) calls a declared dependency's service export. dependencies.component(pluginId,name) synchronously obtains an explicitly exported UI component in the UI realm; components do not cross Worker serialization. The manifest exports and components lists are separate. A shared utility module export is neither a service RPC nor a public component by itself.
 

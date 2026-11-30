@@ -4,7 +4,7 @@
 
 Inspect existing packages, exports and consumers before changing shared behavior. Use `inspect_plugin` for package structure and revision-aware file tools under `.situate/plugins/<pluginId>/code/` for source.
 
-Before writing or changing plugin code, read `read_plugin_development` with `resource: "package"`. Load `service-host` when using host APIs and `document-sources` when building or consuming a document source.
+Before writing or changing plugin code, read `read_plugin_development` with `resource: "package"`. If you do not know which host methods are available, load `index`. Read the relevant `topic` from `sdk-view` for view code, `sdk-service` for service code, or `sdk-check` for check scripts. Use `service-host` for host usage and placement examples and `document-sources` when building or consuming a document source.
 
 For external access, reuse a suitable connection or create one. Put chat tools, skills, and workspace views in a separate plugin that calls declared exports. If the request needs both a new connection and a chat tool, create and check both packages in this conversation. A workspace-only plugin needs no connection.
 

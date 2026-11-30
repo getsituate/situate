@@ -77,6 +77,64 @@ test("a text attachment is inspectable and removable without filling or sending 
   wrapper.unmount();
 });
 
+test("a text-backed file placeholder stays removable without offering a preview", async () => {
+  vi.mocked(invoke).mockResolvedValueOnce("");
+  const wrapper = mount(ChatComposer, {
+    props: {
+      draft: "",
+      attachmentScope: "workspace",
+      attachments: [
+        {
+          id: "external",
+          mimeType: "text/plain",
+          name: "Outside.txt",
+          size: 12,
+        },
+      ],
+    },
+  });
+  await flushPromises();
+  expect(wrapper.get(".draft-attachment").text()).toContain("Outside.txt");
+  expect(wrapper.find("button.reference-open").exists()).toBe(false);
+  expect(wrapper.find(".error-dialog").exists()).toBe(false);
+  await wrapper.get("button.remove-attachment").trigger("click");
+  expect(wrapper.emitted("removeAttachment")).toEqual([["external"]]);
+  wrapper.unmount();
+});
+
+test("a failed text preview reports the error after a click and can be retried", async () => {
+  vi.mocked(invoke)
+    .mockRejectedValueOnce("native.ai.conversation.versionInvalid")
+    .mockRejectedValueOnce("native.ai.conversation.versionInvalid")
+    .mockResolvedValueOnce("Recovered text");
+  const wrapper = mount(ChatComposer, {
+    attachTo: document.body,
+    props: {
+      draft: "",
+      attachmentScope: "workspace",
+      attachments: [
+        { id: "note", mimeType: "text/plain", name: "Inbox item", size: 14 },
+      ],
+    },
+  });
+  await flushPromises();
+  expect(wrapper.find(".error-dialog").exists()).toBe(false);
+
+  await wrapper.get("button.reference-open").trigger("click");
+  await flushPromises();
+  expect(wrapper.get(".error-dialog [role=alert]").text()).toBe(
+    "⟦chat.attachmentUnavailable⟧",
+  );
+  await wrapper.get(".error-dialog button").trigger("click");
+  expect(wrapper.find(".error-dialog").exists()).toBe(false);
+
+  await wrapper.get("button.reference-open").trigger("click");
+  await flushPromises();
+  expect(wrapper.get("dialog[open] pre").text()).toBe("Recovered text");
+  expect(wrapper.find(".error-dialog").exists()).toBe(false);
+  wrapper.unmount();
+});
+
 test("question answers use the full composer without requiring a model", async () => {
   const wrapper = mount(ChatComposer, {
     props: {

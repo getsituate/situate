@@ -1,8 +1,5 @@
 <script lang="ts">
-export interface ShortcutHint {
-  readonly keys: string;
-  readonly label: string;
-}
+export type { ShortcutHint } from "./shortcut-hint";
 </script>
 
 <script setup lang="ts">
