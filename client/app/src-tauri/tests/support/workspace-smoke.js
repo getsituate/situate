@@ -38,26 +38,13 @@
       }
       await wait(
         () =>
-          document.querySelector(".chat-pane") &&
+          document.querySelector(".chat-pane .connection-welcome") &&
           !document.querySelector(".workspace-notice"),
       );
       assert(
-        !document.querySelector("textarea").readOnly,
-        "Draft entry is unavailable",
-      );
-      assert(
-        document
-          .querySelector('button[aria-label="Send message"]')
-          ?.getAttribute("aria-disabled") === "true",
+        !document.querySelector(".chat-pane .chat-composer"),
         "Chat gate is missing",
       );
-      for (const label of ["Dictate text"]) {
-        assert(
-          document.querySelector('button[aria-label="' + label + '"]')
-            ?.disabled,
-          "Unavailable action enabled",
-        );
-      }
       for (const text of [
         "  Hello, world 👋\nSecond line\t  ",
         "Replacement",

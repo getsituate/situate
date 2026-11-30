@@ -348,7 +348,7 @@ for (const loading of [false, true]) {
   });
 }
 
-test("unavailable controls and blocked sending preserve the draft and leave unrelated storage untouched", async ({
+test("disabled controls leave the empty draft and unrelated storage untouched", async ({
   page,
 }) => {
   await page.clock.install();
@@ -368,9 +368,7 @@ test("unavailable controls and blocked sending preserve the draft and leave unre
     exact: true,
   });
   await expect(message).toBeVisible();
-  await message.focus();
-  await page.keyboard.type("Do not send");
-  await page.keyboard.press("Enter");
+  await message.press("Enter");
   await expect(
     page.getByRole("tab", {
       name: keyLabel("navigation.newChat"),
@@ -385,7 +383,7 @@ test("unavailable controls and blocked sending preserve the draft and leave unre
       ),
     }),
   ).toHaveCount(0);
-  await expect(message).toHaveValue("Do not send");
+  await expect(message).toHaveValue("");
   const beforeDisabledClicks = withoutDiagnostics(
     await page.evaluate(() => Reflect.get(window, "__ipcCalls")),
   ).filter(
@@ -474,13 +472,7 @@ test("unavailable controls and blocked sending preserve the draft and leave unre
   const mutations = calls.filter(
     (call) => call.command === "ai_conversation_action",
   );
-  expect(mutations.length).toBeGreaterThan(0);
-  for (const call of mutations)
-    expect(call.args.action).toMatchObject({
-      version: 1,
-      type: "draft",
-      input: { text: "Do not send", attachments: [], references: [] },
-    });
+  expect(mutations).toEqual([]);
   expect(await nativeRequests(page)).toEqual([]);
   const record = await page.evaluate(() =>
     (
@@ -491,7 +483,7 @@ test("unavailable controls and blocked sending preserve the draft and leave unre
     ).getRecord("garden", "legacy"),
   );
   expect(record.messages).toEqual([]);
-  expect(record.draft).toBe("Do not send");
+  expect(record.draft).toBe("");
   const pluginCalls = calls.filter((call) => call.command === "plugin_runtime");
   expect(pluginCalls.length).toBeGreaterThan(1);
   for (const call of pluginCalls)

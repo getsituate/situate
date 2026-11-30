@@ -237,11 +237,10 @@
       pendingToggle.click();
       await wait(() => {
         const pane = document.querySelector(".chat-pane");
-        const draft = pane?.querySelector("textarea");
         const queued = pane?.querySelector(".pending-preview");
         return (
-          draft?.getClientRects().length &&
-          draft.value === "written by A" &&
+          pane?.querySelector(".connection-welcome") &&
+          !pane.textContent.includes("written by A") &&
           pane.textContent.includes("Retained synthetic message") &&
           queued?.getClientRects().length &&
           queued.textContent.trim() === "Retained queued input"

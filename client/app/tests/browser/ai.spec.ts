@@ -8,7 +8,7 @@ import {
 } from "./workspace-fixture";
 
 for (const width of [375, 800, 1280]) {
-  test(`standalone setup, skip confirmation and draft gate at ${width}px`, async ({
+  test(`standalone setup and welcome after skipping at ${width}px`, async ({
     page,
   }, info) => {
     await page.setViewportSize({ width, height: 800 });
@@ -45,8 +45,12 @@ for (const width of [375, 800, 1280]) {
       name: keyLabel("navigation.message"),
       exact: true,
     });
-    await message.fill("Keep my draft");
-    await message.press("Enter");
+    const welcome = page.getByRole("heading", {
+      name: keyLabel("chat.connectionWelcome"),
+      exact: true,
+    });
+    await expect(welcome).toBeVisible();
+    await expect(message).toHaveCount(0);
     await expect(
       page.getByRole("tab", {
         name: keyLabel("navigation.newChat"),
@@ -61,22 +65,11 @@ for (const width of [375, 800, 1280]) {
         ),
       }),
     ).toHaveCount(0);
-    if (
-      await page
-        .getByRole("button", { name: keyLabel("navigation.openNavigation") })
-        .isVisible()
-    )
-      await page
-        .getByRole("button", { name: keyLabel("navigation.openNavigation") })
-        .click();
     await page
       .getByRole("button", {
-        name: keyLabel("navigation.settings"),
+        name: keyLabel("chat.openAiSettings"),
         exact: true,
       })
-      .click();
-    await page
-      .getByRole("button", { name: keyLabel("settings.ai.title"), exact: true })
       .click();
     await page
       .getByRole("button", {
@@ -94,13 +87,11 @@ for (const width of [375, 800, 1280]) {
       .locator(".ai-embedded")
       .getByRole("button", { name: keyLabel("navigation.cancel"), exact: true })
       .click();
-    const navigation = page.getByRole("button", {
-      name: keyLabel("navigation.openNavigation"),
-      exact: true,
-    });
-    if (await navigation.isVisible()) await navigation.click();
-    await page.locator(".conversation-destination").first().click();
-    await expect(message).toHaveValue("Keep my draft");
+    await page
+      .getByRole("button", { name: keyLabel("layoutUi.back"), exact: true })
+      .click();
+    await expect(welcome).toBeVisible();
+    await expect(message).toHaveCount(0);
     const requests = await nativeRequests(page);
     expect(requests).toEqual([]);
   });
@@ -192,8 +183,14 @@ test("custom connection streams a response and stays independent when switching 
     .click();
   await page.getByRole("menuitem", { name: /Reading room/u }).click();
   await expect(
+    page.getByRole("button", {
+      name: keyLabel("chat.openAiSettings"),
+      exact: true,
+    }),
+  ).toBeVisible();
+  await expect(
     page.getByRole("button", { name: keyLabel("navigation.sendMessage") }),
-  ).toBeDisabled();
+  ).toHaveCount(0);
   await expect(
     page.getByText("A streamed test response.", { exact: true }),
   ).toBeHidden();
@@ -202,7 +199,7 @@ test("custom connection streams a response and stays independent when switching 
       name: keyLabel("navigation.message"),
       exact: true,
     }),
-  ).toHaveValue("");
+  ).toHaveCount(0);
 });
 
 async function openOpenAiSignIn(page: Page): Promise<void> {
@@ -339,8 +336,11 @@ for (const outcome of ["pending", "denied"] as const) {
       .getByRole("button", { name: keyLabel("ai.continueWithoutAIDetail") })
       .click();
     await expect(
+      page.getByRole("heading", { name: keyLabel("chat.connectionWelcome") }),
+    ).toBeVisible();
+    await expect(
       page.getByRole("button", { name: keyLabel("navigation.sendMessage") }),
-    ).toBeDisabled();
+    ).toHaveCount(0);
     const calls = await page.evaluate(
       () =>
         (

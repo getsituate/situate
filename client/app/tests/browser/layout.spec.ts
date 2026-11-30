@@ -2,11 +2,14 @@ import { expect, test } from "./test";
 import { shellState, workspaceFixture } from "./workspace-fixture";
 
 test.use({ localizationMode: "real" });
-test.beforeEach(async ({ page }) => workspaceFixture(page, shellState));
 
 test("new chat plays a finite greeting without moving the composer", async ({
   page,
 }) => {
+  await workspaceFixture(page, shellState, {
+    aiConnection: { provider: "openai", endpoint: null },
+    aiModel: "gpt-4.1",
+  });
   await page.emulateMedia({ reducedMotion: "no-preference" });
   await page.clock.install();
   await page.goto("/");
@@ -30,37 +33,48 @@ test("new chat plays a finite greeting without moving the composer", async ({
   ).toBe(0);
 });
 
+test("the connection welcome leaves setup available during the gesture and honors reduced motion", async ({
+  page,
+}) => {
+  await workspaceFixture(page, shellState, { aiConnections: [] });
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  await page.goto("/");
+  const stage = page.locator(".connection-scene");
+  await expect
+    .poll(() =>
+      stage.evaluate(
+        (element) => element.getAnimations({ subtree: true }).length,
+      ),
+    )
+    .toBe(2);
+  const settings = page.getByRole("button", {
+    name: "Open AI settings",
+    exact: true,
+  });
+  await expect(settings).toBeEnabled();
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await expect
+    .poll(() =>
+      stage.evaluate(
+        (element) => element.getAnimations({ subtree: true }).length,
+      ),
+    )
+    .toBe(0);
+  await expect(settings).toBeEnabled();
+});
+
 for (const width of [320, 375, 768, 1183, 1184, 1280, 1440]) {
   test(`shell fits a ${width}px viewport`, async ({ page }) => {
+    await workspaceFixture(page, shellState, { aiConnections: [] });
     await page.setViewportSize({ width, height: 800 });
     await page.goto("/");
     await expect(
       page.getByRole("tab", { name: "New chat", exact: true }),
     ).toBeVisible();
-    await expect(page.locator(".greeting h2")).toBeVisible();
     await expect(
-      page.getByRole("textbox", { name: "Message", exact: true }),
+      page.getByRole("heading", { name: "Bend is all ears." }),
     ).toBeVisible();
-    await expect(
-      page.getByRole("button", { name: "Send message" }),
-    ).toBeDisabled();
-    await expect(
-      page.getByRole("button", { name: "Attach file" }),
-    ).toBeEnabled();
-    await expect(page.locator("textarea")).toBeEditable();
-    await expect(page.locator(".model-picker")).toHaveCount(0);
-    await page
-      .getByRole("textbox", { name: "Message", exact: true })
-      .fill("Keep this disconnected draft");
-    await page
-      .getByRole("textbox", { name: "Message", exact: true })
-      .press("Enter");
-    await expect(
-      page.getByRole("textbox", { name: "Message", exact: true }),
-    ).toHaveValue("Keep this disconnected draft");
-    await expect(
-      page.getByRole("button", { name: "Send message" }),
-    ).toBeDisabled();
+    await expect(page.locator(".chat-composer")).toHaveCount(0);
     expect(
       await page.evaluate(
         () =>
@@ -97,13 +111,8 @@ for (const width of [320, 375, 768, 1183, 1184, 1280, 1440]) {
       ).toBeVisible();
       await page.getByRole("button", { name: "Close navigation" }).click();
     }
-    await expect(page.locator(".welcome-bend")).toBeVisible();
-    await expect(page.locator(".welcome-bend svg")).toBeVisible();
-    const heading = await page.locator(".greeting h2").boundingBox();
-    const composer = await page.locator(".chat-footer").boundingBox();
-    expect(composer!.y - (heading!.y + heading!.height)).toBeGreaterThanOrEqual(
-      20,
-    );
+    const action = page.getByRole("button", { name: "Open AI settings" });
+    await expect(action).toBeInViewport();
     await expect
       .poll(() =>
         page
@@ -117,6 +126,7 @@ for (const width of [320, 375, 768, 1183, 1184, 1280, 1440]) {
 test("navigation remains reachable at fractional viewport widths", async ({
   page,
 }) => {
+  await workspaceFixture(page, shellState);
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto("/");
   await page.evaluate(() => {
@@ -150,6 +160,7 @@ test("navigation remains reachable at fractional viewport widths", async ({
 test("desktop navigation keeps enlarged text within the sidebar", async ({
   page,
 }) => {
+  await workspaceFixture(page, shellState);
   await page.setViewportSize({ width: 1280, height: 800 });
   await page.goto("/");
   await page.evaluate(() => {
@@ -173,6 +184,7 @@ test("desktop navigation keeps enlarged text within the sidebar", async ({
 test("short windows and enlarged text remain scrollable without horizontal overflow", async ({
   page,
 }) => {
+  await workspaceFixture(page, shellState);
   await page.setViewportSize({ width: 320, height: 360 });
   await page.goto("/");
   await page.evaluate(() => {
@@ -214,6 +226,7 @@ test("short windows and enlarged text remain scrollable without horizontal overf
 test("a long workspace name leaves compact navigation actions reachable", async ({
   page,
 }) => {
+  await workspaceFixture(page, shellState);
   await page.setViewportSize({ width: 320, height: 360 });
   await page.goto("/");
   await page.evaluate(() => {
@@ -241,6 +254,7 @@ test("a long workspace name leaves compact navigation actions reachable", async 
 test("long navigation labels reflow and reduced motion stays static", async ({
   page,
 }) => {
+  await workspaceFixture(page, shellState);
   await page.setViewportSize({ width: 1280, height: 800 });
   await page.emulateMedia({ reducedMotion: "reduce" });
   await page.goto("/");

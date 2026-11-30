@@ -1,5 +1,9 @@
 import { expect, test, type Page } from "./test";
-import { shellState, workspaceFixture } from "./workspace-fixture";
+import {
+  nativeRequests,
+  shellState,
+  workspaceFixture,
+} from "./workspace-fixture";
 
 test.use({ localizationMode: "real" });
 async function complete(page: Page, text?: string, notice?: string) {
@@ -227,9 +231,7 @@ for (const notice of ["failed", "interrupted"] as const) {
         f.selectionEnd,
       ]),
     ).toEqual([5, 7]);
-    await expect(
-      page.getByRole("button", { name: "Send message", exact: true }),
-    ).toBeDisabled();
+    expect(await nativeRequests(page)).toEqual([]);
   });
 }
 
