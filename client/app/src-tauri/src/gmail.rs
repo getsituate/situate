@@ -8,11 +8,42 @@ use tauri::Manager;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
+mod calendar;
 pub(crate) mod failure;
 pub(crate) mod installation;
 mod oauth;
-pub(crate) use installation::bundled as is_bundled;
 pub(crate) const ID: &str = "situate-gmail";
+pub(crate) const GOOGLE_ID: &str = "situate-google";
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Connection {
+    Gmail,
+    Google,
+}
+
+impl Connection {
+    fn id(self) -> &'static str {
+        match self {
+            Self::Gmail => ID,
+            Self::Google => GOOGLE_ID,
+        }
+    }
+
+    fn storage(self) -> &'static str {
+        match self {
+            Self::Gmail => "gmail-plugin",
+            Self::Google => "google-plugin",
+        }
+    }
+
+    pub(crate) fn for_plugin(id: &str) -> Option<Self> {
+        match id {
+            ID => Some(Self::Gmail),
+            GOOGLE_ID => Some(Self::Google),
+            _ => None,
+        }
+    }
+}
 mod operations;
 #[cfg(test)]
 mod tests;
@@ -26,7 +57,7 @@ const TEST_LIFETIME: u64 = 7 * 24 * 60 * 60;
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, Debug)]
 #[serde(rename_all = "camelCase")]
-pub(crate) enum Permission {
+enum Permission {
     Labels,
     Metadata,
     Read,
@@ -37,6 +68,8 @@ pub(crate) enum Permission {
     FiltersRead,
     FiltersWrite,
     Delete,
+    #[serde(untagged)]
+    Calendar(calendar::Permission),
 }
 
 const SCOPES: [&str; 9] = [
@@ -65,9 +98,13 @@ impl Permission {
             Self::FiltersRead => (1 << 2) | (1 << 7) | broad,
             Self::FiltersWrite => 1 << 7,
             Self::Delete => 1 << 8,
+            Self::Calendar(_) => 0,
         }
     }
     fn granted(self, scopes: &BTreeSet<String>) -> bool {
+        if let Self::Calendar(permission) = self {
+            return permission.granted(scopes);
+        }
         SCOPES
             .iter()
             .enumerate()
@@ -77,7 +114,8 @@ impl Permission {
 
 fn requested_scopes(permissions: &BTreeSet<Permission>) -> Vec<&'static str> {
     // Request a broad family only if explicitly needed by one of the selected actions.
-    let preferred = permissions.iter().fold(0, |mask, p| {
+    let mail = permissions.iter().filter(|p| p.scopes() != 0);
+    let preferred = mail.clone().fold(0, |mask, p| {
         let index = match p {
             Permission::FiltersRead | Permission::FiltersWrite => 7,
             _ => p.scopes().trailing_zeros(),
@@ -85,16 +123,25 @@ fn requested_scopes(permissions: &BTreeSet<Permission>) -> Vec<&'static str> {
         mask | (1 << index)
     });
     let selected = (1usize..=preferred)
-        .filter(|mask| {
-            mask & preferred == *mask && permissions.iter().all(|p| p.scopes() & mask != 0)
-        })
+        .filter(|mask| mask & preferred == *mask && mail.clone().all(|p| p.scopes() & mask != 0))
         .min_by_key(|mask| (mask.count_ones(), *mask))
         .unwrap_or(0);
     SCOPES
         .iter()
         .enumerate()
         .filter_map(|(i, s)| (selected & (1 << i) != 0).then_some(*s))
+        .chain(calendar::requested_scopes(permissions))
         .collect()
+}
+
+pub(crate) fn google_error(error: String) -> String {
+    if let Some(failure) = failure::Failure::decode(&error) {
+        failure.into_google()
+    } else if let Some(suffix) = error.strip_prefix("native.gmail.") {
+        format!("native.google.{suffix}")
+    } else {
+        error
+    }
 }
 
 fn now() -> u64 {
@@ -192,6 +239,7 @@ pub(crate) fn fixture(
     context: &crate::ai_executor::Context,
     test_id: &str,
     check_owner: &str,
+    connection: Connection,
     name: &str,
     args: serde_json::Value,
 ) -> Result<serde_json::Value, String> {
@@ -202,16 +250,34 @@ pub(crate) fn fixture(
         test_id,
         check_owner,
     )?;
-    fixture_response(&responses, name, args)
+    fixture_response_for(connection, &responses, name, args)
 }
 
+#[cfg(test)]
 fn fixture_response(
     responses: &std::collections::HashMap<String, crate::plugin_checks::HttpFixture>,
     name: &str,
     args: serde_json::Value,
 ) -> Result<serde_json::Value, String> {
-    Call::parse(name, args)?;
-    let key = format!("POST https://gmail.situate.invalid/{name}");
+    fixture_response_for(Connection::Gmail, responses, name, args)
+}
+
+fn fixture_response_for(
+    connection: Connection,
+    responses: &std::collections::HashMap<String, crate::plugin_checks::HttpFixture>,
+    name: &str,
+    args: serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    let call = Call::parse(connection, name, args)?;
+    let service = match connection {
+        Connection::Gmail => "gmail",
+        Connection::Google => "google",
+    };
+    let path = match call {
+        Call::Operation(_, ref operation) => operation.fixture_path.as_deref().unwrap_or(name),
+        _ => name,
+    };
+    let key = format!("POST https://{service}.situate.invalid/{path}");
     let response = responses.get(&key).ok_or("native.gmail.testUnavailable")?;
     if !(200..300).contains(&response.status) {
         return Err("native.gmail.requestFailed".into());
@@ -258,11 +324,11 @@ enum Call {
     CancelSignIn(AttemptId),
     Disconnect(AccountId),
     SelectAccount(Selection),
-    Mail(Uuid, operations::Request),
+    Operation(Uuid, operations::Request),
 }
 
 impl Call {
-    fn parse(name: &str, args: serde_json::Value) -> Result<Self, String> {
+    fn parse(connection: Connection, name: &str, args: serde_json::Value) -> Result<Self, String> {
         fn input<T: serde::de::DeserializeOwned>(args: serde_json::Value) -> Result<T, String> {
             serde_json::from_value(args).map_err(|_| INVALID.into())
         }
@@ -277,13 +343,28 @@ impl Call {
                     Self::SelectedAccount
                 }
             }
-            "authorize" => Self::Authorize(input(args)?),
+            "authorize" => {
+                let request: Authorize = input(args)?;
+                if connection == Connection::Gmail
+                    && request
+                        .permissions
+                        .iter()
+                        .any(|p| matches!(p, Permission::Calendar(_)))
+                {
+                    return Err(INVALID.into());
+                }
+                Self::Authorize(request)
+            }
             "cancelSignIn" => Self::CancelSignIn(input(args)?),
             "disconnect" => Self::Disconnect(input(args)?),
             "selectAccount" => Self::SelectAccount(input(args)?),
+            "calendarRequest" if connection == Connection::Google => {
+                let (account, request) = calendar::parse(args)?;
+                Self::Operation(account, request)
+            }
             _ => {
                 let (account, request) = operations::parse(name, args)?;
-                Self::Mail(account, request)
+                Self::Operation(account, request)
             }
         })
     }
@@ -291,7 +372,7 @@ impl Call {
 
 pub(crate) async fn invoke(
     context: &crate::ai_executor::Context,
-    incarnation: &str,
+    (connection, incarnation): (Connection, &str),
     caller: Option<(&str, &str)>,
     name: &str,
     args: serde_json::Value,
@@ -299,6 +380,7 @@ pub(crate) async fn invoke(
     cancel: CancellationToken,
 ) -> Result<serde_json::Value, String> {
     let owner = Owner {
+        connection,
         app: context.app.clone(),
         scope: context.scope.clone(),
         window: context.window.clone(),
@@ -312,7 +394,7 @@ pub(crate) async fn invoke(
             .map(|(id, incarnation)| consumer_key(id, incarnation))
             .ok_or(INVALID)
     };
-    match Call::parse(name, args)? {
+    match Call::parse(connection, name, args)? {
         Call::ListAccounts if caller.is_some() || interactive => {
             serde_json::to_value(accounts(owner, caller.is_some(), cancel).await?)
                 .map_err(|_| STORAGE.into())
@@ -332,7 +414,7 @@ pub(crate) async fn invoke(
         Call::SelectAccount(input) if interactive => {
             select(owner, consumer()?, input.account_id).await
         }
-        Call::Mail(id, request) => {
+        Call::Operation(id, request) => {
             caller.ok_or(INVALID)?;
             operations::invoke(owner, id, request, cancel).await
         }
@@ -400,12 +482,14 @@ impl KeyStore for Keys {
 }
 
 fn access<T>(
+    connection: Connection,
     app: &tauri::AppHandle,
     action: impl FnOnce(&mut Device) -> Result<(T, bool), String>,
 ) -> Result<T, String> {
-    let dir = crate::provider_platform::credential_dir(app)?.join("gmail-plugin");
+    let dir = crate::provider_platform::credential_dir(app)?.join(connection.storage());
     std::fs::create_dir_all(dir.join(".situate")).map_err(|_| STORAGE)?;
-    let storage = Storage::open(&dir, "gmail-plugin-device-v1").map_err(|_| STORAGE)?;
+    let storage =
+        Storage::open(&dir, &format!("{}-device-v1", connection.storage())).map_err(|_| STORAGE)?;
     with_store(&storage, &Keys(app.clone()), action).map(|(value, _)| value)
 }
 
@@ -432,6 +516,7 @@ fn with_store<T>(
 
 #[derive(Clone)]
 struct Owner {
+    connection: Connection,
     app: tauri::AppHandle,
     window: String,
     scope: String,
@@ -440,12 +525,14 @@ struct Owner {
 }
 impl Owner {
     fn new(
+        connection: Connection,
         app: tauri::AppHandle,
         window: &tauri::WebviewWindow,
         scope: String,
     ) -> Result<Self, String> {
         let session = crate::workspaces::authorization_session(&app, window.label(), &scope)?;
         Ok(Self {
+            connection,
             app,
             window: window.label().into(),
             scope,
@@ -471,7 +558,7 @@ impl Owner {
         let owner = self.clone();
         tauri::async_runtime::spawn_blocking(move || {
             owner.authorized(|_| {
-                access(&owner.app, |state| {
+                access(owner.connection, &owner.app, |state| {
                     if let Some(expected) = &owner.incarnation
                         && !state.owns(&owner.scope, expected)
                     {
@@ -485,7 +572,7 @@ impl Owner {
         .map_err(|_| STORAGE)?
     }
     fn enabled(&self) -> Result<(), String> {
-        if !crate::experimental::enabled(&self.app)? {
+        if !crate::experimental::connection_enabled(self.connection, &self.app)? {
             return Err(PAUSED.into());
         }
         Ok(())
@@ -648,7 +735,7 @@ async fn authorize(
         biased;
         _ = cancel.cancelled() => return Err(CANCELLED.into()),
         result = monitor => { result?; return Err(CANCELLED.into()); },
-        result = tokio::time::timeout(Duration::from_secs(300), oauth::authorize(&owner.app, language, &config, &permissions, previous.as_ref().map(|(_, _, email)| email.as_str()), &mut response)) => result.map_err(|_| "native.gmail.timeout")??,
+        result = tokio::time::timeout(Duration::from_secs(300), oauth::authorize(&owner.app, (language, owner.connection), &config, &permissions, previous.as_ref().map(|(_, _, email)| email.as_str()), &mut response)) => result.map_err(|_| "native.gmail.timeout")??,
     };
     let committing = owner.clone();
     let snapshot = owner

@@ -742,9 +742,12 @@ impl Workspace {
             .map_err(invocation_error);
         }
         if operation == "gmailInvoke" {
-            if generation.plugin_id != crate::gmail::ID {
-                return Err(INVALID.into());
-            }
+            use crate::gmail::{Connection, google_error};
+            let connection = Connection::for_plugin(&generation.plugin_id).ok_or(INVALID)?;
+            let map_error = |error| match connection {
+                Connection::Gmail => error,
+                Connection::Google => google_error(error),
+            };
             let name = request["name"].as_str().ok_or(INVALID)?;
             if !generation.source["manifest"]["exports"]
                 .as_array()
@@ -757,16 +760,25 @@ impl Workspace {
                     &self.context,
                     id,
                     &invocation.check_owner,
+                    connection,
                     name,
                     request["args"].clone(),
-                );
+                )
+                .map_err(map_error);
             }
-            if !crate::gmail::is_bundled(&generation.source) {
-                return Err(UNAVAILABLE.into());
+            if !crate::gmail::installation::bundled_for(connection, &generation.source) {
+                return Err(if connection == Connection::Google
+                    && crate::gmail::installation::outdated_google_settings(&generation.source)
+                {
+                    "native.google.settingsUpdateRequired"
+                } else {
+                    UNAVAILABLE
+                }
+                .into());
             }
             return Box::pin(crate::gmail::invoke(
                 &self.context,
-                &generation.incarnation,
+                (connection, &generation.incarnation),
                 invocation
                     .caller
                     .as_ref()
@@ -776,7 +788,8 @@ impl Workspace {
                 invocation.interactive,
                 invocation.cancel.child_token(),
             ))
-            .await;
+            .await
+            .map_err(map_error);
         }
         if operation.starts_with("preview") {
             return preview_request(self, generation, invocation, request).await;
@@ -847,7 +860,7 @@ fn gmail_error(value: &Value) -> Option<String> {
     if crate::gmail::failure::Failure::decode(error).is_some() {
         return Some(error.into());
     }
-    if error.starts_with("native.gmail.") {
+    if error.starts_with("native.gmail.") || error.starts_with("native.google.") {
         let key = worker_error(value);
         return (key != UNAVAILABLE).then_some(key);
     }
@@ -1120,11 +1133,15 @@ fn observation(request_id: &str, request: &Value, outcome: &Result<Value, String
 
 fn uncertain(request: &Value, outcome: &Result<Value, String>) -> bool {
     if request["operation"] == "gmailInvoke"
-        || (request["operation"] == "dependenciesInvoke" && request["pluginId"] == crate::gmail::ID)
+        || (request["operation"] == "dependenciesInvoke"
+            && request["pluginId"]
+                .as_str()
+                .and_then(crate::gmail::Connection::for_plugin)
+                .is_some())
     {
         use crate::gmail::failure::{Failure, Kind};
-        return matches!(outcome, Err(error) if error == "native.gmail.outcomeUnknown"
-            || Failure::decode(error).is_some_and(|failure| failure.key == Kind::ApiOutcomeUnknown));
+        return matches!(outcome, Err(error) if matches!(error.as_str(), "native.gmail.outcomeUnknown" | "native.google.outcomeUnknown")
+            || Failure::decode(error).is_some_and(|failure| matches!(failure.key, Kind::ApiOutcomeUnknown | Kind::GoogleApiOutcomeUnknown)));
     }
     outcome.is_err() && effectful(request)
 }
@@ -1656,10 +1673,10 @@ async fn workspace(context: &Context) -> Result<Arc<Workspace>, String> {
 
 fn supports_current_platform(
     manifest: &situate_core::plugins::PluginManifest,
-    bundled_gmail: bool,
+    verified_connection: bool,
 ) -> bool {
-    // Published macOS builds require the original packaged manifest, including its platform list.
-    if cfg!(target_os = "windows") && manifest.id == crate::gmail::ID && bundled_gmail {
+    // The versioned manifest platform list does not have a Windows value.
+    if cfg!(target_os = "windows") && verified_connection {
         return true;
     }
     use situate_core::plugins::PluginPlatform;
@@ -1675,7 +1692,7 @@ fn supports_current_platform(
 
 fn supported_plugins(
     listing: &situate_core::plugins::runtime::Listing,
-    bundled_gmail: bool,
+    verified_connection: impl Fn(&str) -> bool,
 ) -> HashSet<String> {
     let candidates = listing
         .plugins
@@ -1683,10 +1700,9 @@ fn supported_plugins(
         .filter(|plugin| {
             plugin.enabled
                 && plugin.error.is_none()
-                && plugin
-                    .manifest
-                    .as_ref()
-                    .is_some_and(|manifest| supports_current_platform(manifest, bundled_gmail))
+                && plugin.manifest.as_ref().is_some_and(|manifest| {
+                    supports_current_platform(manifest, verified_connection(&manifest.id))
+                })
         })
         .map(|plugin| plugin.id.clone())
         .collect::<HashSet<_>>();
@@ -1843,8 +1859,9 @@ pub async fn capture(
         crate::workspaces::with_retained_session(&context_clone.app,&context_clone.window,&context_clone.authorization,|location|{
             let root=crate::files::local_root(&context_clone.app,location)?.ok_or(UNAVAILABLE)?;
             let listing=situate_core::plugins::runtime::prepare(&root)?;
-            let bundled_gmail = cfg!(target_os = "windows") && crate::gmail::installation::active_bundle(&root, &listing).is_some();
-            let supported=supported_plugins(&listing, bundled_gmail);
+            let verified = |id: &str| crate::gmail::Connection::for_plugin(id)
+                .is_some_and(|connection| crate::gmail::installation::windows_bundle(connection, &root, &listing));
+            let supported=supported_plugins(&listing, verified);
             let mut sources=Vec::new();
             let mut unavailable=Vec::new();
             for plugin in listing.plugins.iter().filter(|plugin|plugin.enabled){
@@ -1860,8 +1877,11 @@ pub async fn capture(
                     let source=if let Some(revision)=revision.as_ref(){situate_core::plugins::sources::at_revision(&root,&situate_core::plugins::sources::PackageRevision{plugin_id:plugin.id.clone(),revision:revision.clone(),incarnation:Some(incarnation.clone())})?}else{situate_core::plugins::runtime::load(&root,&plugin.id)?};
                     let platform_supported = supports_current_platform(&source.manifest, false);
                     let source = serde_json::to_value(source).map_err(|_| UNAVAILABLE)?;
-                    if !platform_supported && !(bundled_gmail && crate::gmail::is_bundled(&source)) {
-                        return Err(UNAVAILABLE.into());
+                    if !platform_supported {
+                        let connection = crate::gmail::Connection::for_plugin(&plugin.id).ok_or(UNAVAILABLE)?;
+                        if !verified(&plugin.id) || !crate::gmail::installation::bundled_for(connection, &source) {
+                            return Err(UNAVAILABLE.into());
+                        }
                     }
                     Ok((source,revision,incarnation,revisions,incarnations))
                 })();

@@ -1,5 +1,32 @@
 use super::*;
 use crate::gmail::tests::account;
+
+#[test]
+fn calendar_availability_is_read_only_and_calendar_deletion_requires_confirmation() {
+    use serde_json::json;
+    let id = Uuid::new_v4();
+    let parse = |input| {
+        super::calendar::parse(json!({"accountId":id,"input":input}))
+            .unwrap()
+            .1
+    };
+    let availability =
+        parse(json!({"operation":"queryAvailability","body":{"items":[{"id":"primary"}]}}));
+    assert_eq!(availability.method, Method::POST);
+    assert_eq!(
+        availability.url.as_str(),
+        "https://www.googleapis.com/calendar/v3/freeBusy"
+    );
+    assert!(availability.read_only);
+    let deletion =
+        parse(json!({"operation":"deleteCalendar","path":{"calendarId":"test@example.test"}}));
+    assert_eq!(deletion.method, Method::DELETE);
+    assert!(!deletion.read_only);
+    assert!(matches!(
+        deletion.confirmation,
+        Some(Confirmation::DeleteCalendar(_))
+    ));
+}
 use std::collections::BTreeSet;
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
@@ -10,7 +37,7 @@ use tokio::{
 fn gmail_search_transmits_the_requested_page_size_and_continuation() {
     let account = Uuid::new_v4();
     let (_, request) = parse("listMessages", json!({"accountId":account,"input":{"query":"from:demo@example.test","maxResults":5,"pageToken":"synthetic-token"}})).unwrap();
-    assert_eq!(request.permission, Permission::Read);
+    assert!(matches!(request.access, Access::Mail(Permission::Read)));
     assert_eq!(
         request.url.as_str(),
         "https://gmail.googleapis.com/gmail/v1/users/me/messages?maxResults=5&pageToken=synthetic-token&q=from%3Ademo%40example.test"
@@ -38,7 +65,7 @@ fn read_permission_can_request_headers_without_the_full_message() {
         json!({"id":"demo-msg","format":"full"}),
     ] {
         let (_, full) = parse("getMessage", json!({"accountId":account,"input":input})).unwrap();
-        assert_eq!(full.permission, Permission::Read);
+        assert!(matches!(full.access, Access::Mail(Permission::Read)));
         assert_eq!(full.url.query(), Some("format=full"));
     }
     let (_, headers) = parse(
@@ -46,7 +73,7 @@ fn read_permission_can_request_headers_without_the_full_message() {
         json!({"accountId":account,"input":{"id":"demo-msg","format":"metadata"}}),
     )
     .unwrap();
-    assert_eq!(headers.permission, Permission::Read);
+    assert!(matches!(headers.access, Access::Mail(Permission::Read)));
     let query: std::collections::HashMap<_, _> = headers.url.query_pairs().collect();
     assert_eq!(query["format"], "metadata");
     assert_eq!(
@@ -117,7 +144,7 @@ fn every_operation_family_needs_both_account_permission_and_the_google_grant() {
     ] {
         let (requested, request) = parse(operation, json!({"accountId":id,"input":input})).unwrap();
         assert_eq!(requested, id);
-        assert_eq!(request.permission, permission);
+        assert!(matches!(request.access, Access::Mail(p) if p == permission));
         let scope = if scope.is_empty() {
             "https://mail.google.com/".into()
         } else {

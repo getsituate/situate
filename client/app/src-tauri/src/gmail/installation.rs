@@ -1,4 +1,4 @@
-use super::{ID, Owner, STORAGE, UNAVAILABLE, access};
+use super::{Connection, Owner, STORAGE, UNAVAILABLE, access};
 use sha2::{Digest, Sha256};
 use situate_core::{
     content::SaveOutcome,
@@ -17,42 +17,84 @@ const PACKAGE: [(&str, &str); 4] = [
     ("README.md", include_str!("../../plugins/gmail/README.md")),
 ];
 
+const GOOGLE_PACKAGE: [(&str, &str); 4] = [
+    (
+        "plugin.json",
+        include_str!("../../plugins/google/plugin.json"),
+    ),
+    (
+        "service.js",
+        include_str!("../../plugins/google/service.js"),
+    ),
+    ("ui.js", include_str!("../../plugins/google/ui.js")),
+    ("README.md", include_str!("../../plugins/google/README.md")),
+];
+
+fn bundle(connection: Connection) -> &'static [(&'static str, &'static str); 4] {
+    match connection {
+        Connection::Gmail => &PACKAGE,
+        Connection::Google => &GOOGLE_PACKAGE,
+    }
+}
+
 const PREVIOUS_UI_SHA256: &str = "8dc62e7b2d3d6fdfc27a939e9df433007e14932028bcb96979c6d541d64c069b";
 
-fn matches_package(source: &serde_json::Value) -> bool {
-    let Ok(manifest) = serde_json::from_str::<situate_core::plugins::PluginManifest>(PACKAGE[0].1)
+fn matches_package(bundle: &[(&str, &str); 4], source: &serde_json::Value) -> bool {
+    let Ok(manifest) = serde_json::from_str::<situate_core::plugins::PluginManifest>(bundle[0].1)
     else {
         return false;
     };
     serde_json::to_value(manifest).is_ok_and(|manifest| source["manifest"] == manifest)
-        && source["serviceEntry"] == PACKAGE[1].1
+        && source["serviceEntry"] == bundle[1].1
         && source["modules"]
             .as_object()
             .is_some_and(|modules| modules.is_empty())
 }
 
 fn previous_bundle(source: &serde_json::Value) -> bool {
-    matches_package(source)
+    matches_package(&PACKAGE, source)
         && source["uiEntry"]
             .as_str()
             .is_some_and(|ui| format!("{:x}", Sha256::digest(ui.as_bytes())) == PREVIOUS_UI_SHA256)
 }
 
-fn current_bundle(source: &serde_json::Value) -> bool {
-    matches_package(source) && source["uiEntry"] == PACKAGE[2].1
+fn current_bundle_for(connection: Connection, source: &serde_json::Value) -> bool {
+    let package = bundle(connection);
+    matches_package(package, source) && source["uiEntry"] == package[2].1
 }
 
-pub(crate) fn bundled(source: &serde_json::Value) -> bool {
-    current_bundle(source) || previous_bundle(source)
+pub(crate) fn outdated_google_settings(source: &serde_json::Value) -> bool {
+    matches_package(&GOOGLE_PACKAGE, source)
+        && source["uiEntry"]
+            .as_str()
+            .is_some_and(|ui| ui != GOOGLE_PACKAGE[2].1)
+}
+
+fn can_update_settings(connection: Connection, source: &serde_json::Value) -> bool {
+    match connection {
+        Connection::Gmail => previous_bundle(source),
+        Connection::Google => outdated_google_settings(source),
+    }
+}
+
+#[cfg(test)]
+fn bundled(source: &serde_json::Value) -> bool {
+    bundled_for(Connection::Gmail, source)
+}
+
+pub(crate) fn bundled_for(connection: Connection, source: &serde_json::Value) -> bool {
+    current_bundle_for(connection, source)
+        || (connection == Connection::Gmail && previous_bundle(source))
 }
 
 fn active_package(
     listing: &situate_core::plugins::runtime::Listing,
+    connection: Connection,
 ) -> Option<sources::PackageRevision> {
     let plugin = listing
         .plugins
         .iter()
-        .find(|plugin| plugin.id == ID && plugin.enabled && plugin.error.is_none())?;
+        .find(|plugin| plugin.id == connection.id() && plugin.enabled && plugin.error.is_none())?;
     Some(sources::PackageRevision {
         plugin_id: plugin.id.clone(),
         revision: plugin.revision.clone()?,
@@ -61,35 +103,73 @@ fn active_package(
 }
 
 // Recognize the published package without changing its synchronized manifest.
-pub(crate) fn active_bundle(
+#[cfg(test)]
+fn active_bundle(
     root: &Path,
     listing: &situate_core::plugins::runtime::Listing,
 ) -> Option<sources::PackageRevision> {
-    let revision = active_package(listing)?;
-    bundled(&package(root, &revision).ok()?).then_some(revision)
+    active_bundle_for(root, listing, Connection::Gmail)
 }
 
+fn active_bundle_for(
+    root: &Path,
+    listing: &situate_core::plugins::runtime::Listing,
+    connection: Connection,
+) -> Option<sources::PackageRevision> {
+    let revision = active_package(listing, connection)?;
+    bundled_for(connection, &package(root, &revision).ok()?).then_some(revision)
+}
+
+pub(crate) fn windows_bundle(
+    connection: Connection,
+    root: &Path,
+    listing: &situate_core::plugins::runtime::Listing,
+) -> bool {
+    cfg!(target_os = "windows") && active_bundle_for(root, listing, connection).is_some()
+}
+
+fn install_new_connection(
+    root: &Path,
+    connection: Connection,
+    bind: impl FnOnce(String) -> Result<(), String>,
+) -> Result<(), String> {
+    if connection == Connection::Gmail {
+        return Err("native.gmail.retired".into());
+    }
+    install_package_for(root, connection, bind)
+}
+
+#[cfg(test)]
 fn install_package(
     root: &Path,
     bind: impl FnOnce(String) -> Result<(), String>,
 ) -> Result<(), String> {
-    sources::create(root, ID).map_err(|error| {
+    install_package_for(root, Connection::Gmail, bind)
+}
+
+fn install_package_for(
+    root: &Path,
+    connection: Connection,
+    bind: impl FnOnce(String) -> Result<(), String>,
+) -> Result<(), String> {
+    let id = connection.id();
+    sources::create(root, id).map_err(|error| {
         if error == "native.plugins.stateConflict" {
             "native.gmail.packageExists".into()
         } else {
             error
         }
     })?;
-    for (path, text) in PACKAGE {
+    for &(path, text) in bundle(connection) {
         if !matches!(
-            sources::write(root, ID, path, text, None)?,
+            sources::write(root, id, path, text, None)?,
             SaveOutcome::Saved { .. }
         ) {
             return Err("native.plugins.stateSaveFailed".into());
         }
     }
-    let revision = sources::snapshot(root, ID)?;
-    if !current_bundle(&package(root, &revision)?) {
+    let revision = sources::snapshot(root, id)?;
+    if !current_bundle_for(connection, &package(root, &revision)?) {
         return Err("native.plugins.stateConflict".into());
     }
     let selected = std::slice::from_ref(&revision);
@@ -102,35 +182,46 @@ fn package(root: &Path, revision: &sources::PackageRevision) -> Result<serde_jso
     serde_json::to_value(sources::at_revision(root, revision)?).map_err(|_| UNAVAILABLE.into())
 }
 
-fn update_package(root: &Path, active: &sources::PackageRevision) -> Result<(), String> {
+fn update_package(
+    root: &Path,
+    connection: Connection,
+    active: &sources::PackageRevision,
+) -> Result<(), String> {
+    let id = connection.id();
     let conflict = "native.plugins.stateConflict";
     let summary = situate_core::plugins::runtime::list(root)?
         .plugins
         .into_iter()
-        .find(|entry| entry.id == ID)
+        .find(|entry| entry.id == id)
         .ok_or(UNAVAILABLE)?;
     if !summary.enabled
         || summary.revision.as_ref() != Some(&active.revision)
         || summary.incarnation != active.incarnation
-        || !previous_bundle(&package(root, active)?)
+        || !can_update_settings(connection, &package(root, active)?)
     {
         return Err(conflict.into());
     }
-    let current_ui = sources::read(root, ID, "ui.js")?;
-    let mut revision = sources::snapshot(root, ID)?;
+    let current_ui = sources::read(root, id, "ui.js")?;
+    let mut revision = sources::snapshot(root, id)?;
     if &revision == active {
         if !matches!(
-            sources::write(root, ID, "ui.js", PACKAGE[2].1, Some(&current_ui.revision))?,
+            sources::write(
+                root,
+                id,
+                "ui.js",
+                bundle(connection)[2].1,
+                Some(&current_ui.revision)
+            )?,
             SaveOutcome::Saved { .. }
         ) {
             return Err(conflict.into());
         }
-        revision = sources::snapshot(root, ID)?;
+        revision = sources::snapshot(root, id)?;
     }
     // A retry can finish a staged update but must not publish other source edits.
-    let changes = sources::changes_between(root, ID, &active.revision, &revision.revision)?;
+    let changes = sources::changes_between(root, id, &active.revision, &revision.revision)?;
     if revision.incarnation != active.incarnation
-        || !current_bundle(&package(root, &revision)?)
+        || !current_bundle_for(connection, &package(root, &revision)?)
         || !matches!(changes.as_slice(), [change] if change.path == "ui.js")
     {
         return Err(conflict.into());
@@ -170,19 +261,59 @@ pub(crate) async fn gmail_install(
     install: bool,
     update: Option<bool>,
 ) -> Result<bool, String> {
+    install_connection(
+        Connection::Gmail,
+        app,
+        window,
+        scope,
+        install,
+        update == Some(true),
+    )
+    .await
+}
+
+#[tauri::command]
+pub(crate) async fn google_install(
+    app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
+    scope: String,
+    install: bool,
+    update: Option<bool>,
+) -> Result<bool, String> {
+    install_connection(
+        Connection::Google,
+        app,
+        window,
+        scope,
+        install,
+        update == Some(true),
+    )
+    .await
+    .map_err(super::google_error)
+}
+
+async fn install_connection(
+    connection: Connection,
+    app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
+    scope: String,
+    install: bool,
+    update: bool,
+) -> Result<bool, String> {
     if !cfg!(any(target_os = "macos", target_os = "windows")) {
         return Err(UNAVAILABLE.into());
     }
-    let owner = Owner::new(app, &window, scope)?;
+    let owner = Owner::new(connection, app, &window, scope)?;
+    let id = connection.id();
     tauri::async_runtime::spawn_blocking(move || {
         let installed = owner.authorized(|location| {
             let root = crate::files::local_root(&owner.app, location)?.ok_or(UNAVAILABLE)?;
-            if update == Some(true) {
+            if update {
                 let listing = situate_core::plugins::runtime::list(&root)?;
-                let Some(active) = active_package(&listing) else {
+                let Some(active) = active_package(&listing, connection) else {
                     return unavailable_update(install);
                 };
-                let owned = access(&owner.app, |state| {
+                let owned = access(connection, &owner.app, |state| {
                     Ok((
                         state.owns(
                             &owner.scope,
@@ -191,12 +322,12 @@ pub(crate) async fn gmail_install(
                         false,
                     ))
                 })?;
-                if !owned || !previous_bundle(&package(&root, &active)?) {
+                if !owned || !can_update_settings(connection, &package(&root, &active)?) {
                     return unavailable_update(install);
                 }
                 if install {
                     owner.enabled()?;
-                    update_package(&root, &active)?;
+                    update_package(&root, connection, &active)?;
                 }
                 return Ok(true);
             }
@@ -205,26 +336,26 @@ pub(crate) async fn gmail_install(
                 let Some(incarnation) = listing
                     .plugins
                     .iter()
-                    .find(|plugin| plugin.id == ID && plugin.revision.is_some())
+                    .find(|plugin| plugin.id == id && plugin.revision.is_some())
                     .and_then(|plugin| plugin.incarnation.as_deref())
                 else {
                     return Ok(false);
                 };
-                return access(&owner.app, |state| {
+                return access(connection, &owner.app, |state| {
                     Ok((state.owns(&owner.scope, incarnation), false))
                 });
             }
             owner.enabled()?;
             let listing = situate_core::plugins::runtime::list(&root)?;
-            if let Some(active) = active_bundle(&root, &listing) {
+            if let Some(active) = active_bundle_for(&root, &listing, connection) {
                 let incarnation = active.incarnation.ok_or(UNAVAILABLE)?;
-                access(&owner.app, |state| {
+                access(connection, &owner.app, |state| {
                     bind_synced_bundle(state, &owner.scope, incarnation)
                 })?;
                 return Ok(true);
             }
-            install_package(&root, |incarnation| {
-                access(&owner.app, |state| {
+            install_new_connection(&root, connection, |incarnation| {
+                access(connection, &owner.app, |state| {
                     state.workspaces.insert(
                         owner.scope.clone(),
                         super::Workspace {
@@ -240,7 +371,7 @@ pub(crate) async fn gmail_install(
         if install {
             let _ = owner.app.emit(
                 "plugin-executor-updated",
-                serde_json::json!({"scope":owner.scope,"pluginIds":[ID]}),
+                serde_json::json!({"scope":owner.scope,"pluginIds":[id]}),
             );
         }
         Ok(installed)
@@ -273,22 +404,35 @@ fn bind_synced_bundle(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::gmail::ID;
     use crate::plugins::{Reply, Request, inspect_cancellable};
     use situate_core::plugins;
     use tokio_util::sync::CancellationToken;
 
     fn previous_installation(root: &Path) -> sources::PackageRevision {
-        const UI: &str = include_str!("../../tests/fixtures/gmail/previous-ui.js");
+        create_previous_installation(
+            root,
+            Connection::Gmail,
+            include_str!("../../tests/fixtures/gmail/previous-ui.js"),
+        )
+    }
+
+    fn create_previous_installation(
+        root: &Path,
+        connection: Connection,
+        ui: &str,
+    ) -> sources::PackageRevision {
+        let id = connection.id();
         std::fs::create_dir(root.join(".situate")).unwrap();
-        sources::create(root, ID).unwrap();
-        for (path, text) in PACKAGE {
-            let text = if path == "ui.js" { UI } else { text };
+        sources::create(root, id).unwrap();
+        for &(path, text) in bundle(connection) {
+            let text = if path == "ui.js" { ui } else { text };
             assert!(matches!(
-                sources::write(root, ID, path, text, None).unwrap(),
+                sources::write(root, id, path, text, None).unwrap(),
                 SaveOutcome::Saved { .. }
             ));
         }
-        let previous = sources::snapshot(root, ID).unwrap();
+        let previous = sources::snapshot(root, id).unwrap();
         let selected = std::slice::from_ref(&previous);
         let checked = publication::checked_closure(root, selected).unwrap();
         publication_result(publication::publish(root, selected, &checked, &[]).unwrap()).unwrap();
@@ -296,11 +440,110 @@ mod tests {
     }
 
     #[test]
+    fn gmail_is_no_longer_available_for_new_installations() {
+        let temp = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
+        let root = temp.path();
+        std::fs::create_dir(root.join(".situate")).unwrap();
+        let result = install_new_connection(root, Connection::Gmail, |_| {
+            panic!("unexpected account setup")
+        });
+        assert_eq!(result, Err("native.gmail.retired".into()));
+        assert!(plugins::runtime::list(root).unwrap().plugins.is_empty());
+    }
+
+    #[test]
+    fn google_installs_alongside_the_existing_gmail_package() {
+        let temp = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
+        let root = temp.path();
+        let gmail = previous_installation(root);
+        install_package_for(root, Connection::Google, |_| Ok(())).unwrap();
+
+        let listing = plugins::runtime::list(root).unwrap();
+        let unchanged = active_bundle(root, &listing).unwrap();
+        assert_eq!(unchanged, gmail);
+        let google = active_bundle_for(root, &listing, Connection::Google).unwrap();
+        assert_eq!(google.plugin_id, "situate-google");
+        assert_ne!(google.incarnation, gmail.incarnation);
+        assert!(!bundled(&package(root, &google).unwrap()));
+        assert!(!bundled_for(
+            Connection::Google,
+            &package(root, &gmail).unwrap()
+        ));
+    }
+
+    const OLDER_GOOGLE_UI: &str = "export default () => ({});\n";
+
+    #[test]
+    fn google_settings_update_replaces_only_the_view_without_changing_the_installation() {
+        let temp = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
+        let root = temp.path();
+        let connection = Connection::Google;
+        let previous = create_previous_installation(root, connection, OLDER_GOOGLE_UI);
+        let source = package(root, &previous).unwrap();
+        assert!(outdated_google_settings(&source));
+        assert!(!bundled_for(connection, &source));
+        let mut foreign = source;
+        foreign["serviceEntry"] = serde_json::json!("export default () => ({});");
+        assert!(!outdated_google_settings(&foreign));
+        assert!(!bundled_for(connection, &foreign));
+
+        update_package(root, connection, &previous).unwrap();
+        let listing = plugins::runtime::list(root).unwrap();
+        let current = active_bundle_for(root, &listing, connection).unwrap();
+        assert_eq!(current.incarnation, previous.incarnation);
+        assert_ne!(current.revision, previous.revision);
+        assert!(!outdated_google_settings(&package(root, &current).unwrap()));
+        let changed =
+            sources::changes_between(root, connection.id(), &previous.revision, &current.revision)
+                .unwrap();
+        assert!(matches!(changed.as_slice(), [change] if change.path == "ui.js"));
+        assert_eq!(
+            sources::revision(root, connection.id(), "ui.js", &previous.revision).unwrap(),
+            OLDER_GOOGLE_UI.as_bytes()
+        );
+    }
+
+    #[test]
+    fn google_settings_update_preserves_drafts_and_can_finish_a_staged_update() {
+        let temp = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
+        let root = temp.path();
+        let connection = Connection::Google;
+        let previous = create_previous_installation(root, connection, OLDER_GOOGLE_UI);
+        let id = connection.id();
+        let write = |text: &str| {
+            let ui = sources::read(root, id, "ui.js").unwrap();
+            assert!(matches!(
+                sources::write(root, id, "ui.js", text, Some(&ui.revision)).unwrap(),
+                SaveOutcome::Saved { .. }
+            ));
+        };
+        let draft = "// A local settings draft\nexport default () => ({});\n";
+        write(draft);
+        assert_eq!(
+            update_package(root, connection, &previous),
+            Err("native.plugins.stateConflict".into())
+        );
+        assert_eq!(sources::read(root, id, "ui.js").unwrap().text, draft);
+        assert_eq!(
+            active_package(&plugins::runtime::list(root).unwrap(), connection),
+            Some(previous.clone())
+        );
+
+        write(GOOGLE_PACKAGE[2].1);
+        let staged = sources::snapshot(root, id).unwrap();
+        update_package(root, connection, &previous).unwrap();
+        assert_eq!(
+            active_bundle_for(root, &plugins::runtime::list(root).unwrap(), connection),
+            Some(staged)
+        );
+    }
+
+    #[test]
     fn settings_update_keeps_the_installation_and_trusts_both_bundle_revisions() {
         let temp = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
         let root = temp.path();
         let previous = previous_installation(root);
-        update_package(root, &previous).unwrap();
+        update_package(root, Connection::Gmail, &previous).unwrap();
 
         let installed = plugins::runtime::list(root).unwrap().plugins.remove(0);
         let current = sources::snapshot(root, ID).unwrap();
@@ -308,7 +551,10 @@ mod tests {
         assert_ne!(installed.revision.as_ref(), Some(&previous.revision));
         assert_eq!(installed.revision.as_ref(), Some(&current.revision));
         assert!(installed.enabled);
-        assert!(current_bundle(&package(root, &current).unwrap()));
+        assert!(current_bundle_for(
+            Connection::Gmail,
+            &package(root, &current).unwrap()
+        ));
         assert!(bundled(&package(root, &previous).unwrap()));
         assert_eq!(
             publication::replace_active(root, &previous, &current, std::slice::from_ref(&current))
@@ -328,7 +574,7 @@ mod tests {
             SaveOutcome::Saved { .. }
         ));
         let staged = sources::snapshot(root, ID).unwrap();
-        update_package(root, &previous).unwrap();
+        update_package(root, Connection::Gmail, &previous).unwrap();
         let installed = plugins::runtime::list(root).unwrap().plugins.remove(0);
         assert_eq!(installed.revision.as_ref(), Some(&staged.revision));
     }
@@ -345,7 +591,7 @@ mod tests {
             SaveOutcome::Saved { .. }
         ));
         assert_eq!(
-            update_package(root, &previous).unwrap_err(),
+            update_package(root, Connection::Gmail, &previous).unwrap_err(),
             "native.plugins.stateConflict"
         );
         assert_eq!(sources::read(root, ID, "ui.js").unwrap().text, local);

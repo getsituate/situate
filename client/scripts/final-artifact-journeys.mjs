@@ -275,7 +275,7 @@ export function finalArtifactJourneys({
     );
     await fill({ role: "AXTextField", name: "Workspace name" }, workspaceName);
     await click(button("Choose…"));
-    await key("g", ["command", "shift"]);
+    await actions([{ openFolderPath: true }]);
     await actions([{ folderField: true }]);
     await actions([
       { type: "{{workspace}}" },

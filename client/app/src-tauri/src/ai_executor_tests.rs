@@ -815,7 +815,7 @@ fn native_tool_capture_respects_platforms_and_complete_acyclic_dependencies() {
                 plugins: entries,
                 revision: None
             },
-            false
+            |_| false
         ),
         HashSet::from(["base".into(), "consumer".into()])
     );

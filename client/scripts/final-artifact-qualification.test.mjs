@@ -234,6 +234,45 @@ test("native accessibility actions target owned PIDs and exact unique roles/name
   );
 });
 
+test("the folder path shortcut waits for the owned picker and does not retry an uncertain keypress", async () => {
+  const action = { openFolderPath: true };
+  const script = accessibilityScript(1234, action);
+  assert.match(script, /unix id is 1234/);
+  const picker = script.indexOf(
+    'subrole of front window is not "AXDialog" then return "pending"',
+  );
+  const shortcut = script.indexOf(
+    'keystroke "g" using {command down, shift down}',
+  );
+  assert.ok(picker >= 0 && picker < shortcut);
+  const pending = [];
+  assert.equal(
+    await checkAccessibilityAction(1234, action, {
+      execute: async () => "pending",
+      pending: (observation) => pending.push(observation),
+    }),
+    false,
+  );
+  assert.deepEqual(pending, [
+    { accessibilityObservation: "ax_window_unavailable" },
+  ]);
+  assert.equal(
+    await checkAccessibilityAction(1234, action, {
+      execute: async () => "sent",
+    }),
+    true,
+  );
+  const failure = new Error("Uncertain shortcut delivery");
+  await assert.rejects(
+    checkAccessibilityAction(1234, action, {
+      execute: async () => {
+        throw failure;
+      },
+    }),
+    (error) => error === failure,
+  );
+});
+
 test("folder path input requires the owned picker and exact focused field value", () => {
   const script = accessibilityScript(1234, {
     folderField: "/fixture/workspace",
@@ -700,6 +739,7 @@ test("AX entry, window assertions and chords reject unreviewed roles and keys", 
     { windows: 0 },
     { key: { key: "r", modifiers: ["command"] } },
     { key: { key: "g", modifiers: ["option"] } },
+    { openFolderPath: false },
     { focus: { role: "AXWebArea", name: "anything" } },
   ])
     assert.throws(() => accessibilityScript(123, action));

@@ -1,0 +1,36 @@
+{
+  "schemaVersion": 2,
+  "id": "experimental-google-connection",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": [
+        {
+          "id": "experimental-google-connection",
+          "type": "new",
+          "platforms": ["macos"],
+          "title": "Experimental Google connection",
+          "paragraphs": [
+            "Connect Gmail and Google Calendar in the same workspace connection and choose what plugins can do with each account. Google sign-in is limited to test accounts.",
+            "When you enable Google in a workspace with Gmail already installed, Experimental features offers to switch. You can start a chat there to move dependent plugins to Google."
+          ]
+        }
+      ]
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": [
+        {
+          "id": "experimental-google-connection",
+          "type": "new",
+          "platforms": ["macos"],
+          "title": "Experimentelle Google-Verbindung",
+          "paragraphs": [
+            "Verbinde Gmail und Google Kalender im selben Arbeitsbereich und wähle, was Plugins mit jedem Konto tun dürfen. Die Google-Anmeldung ist auf Testkonten beschränkt.",
+            "Wenn Gmail im Arbeitsbereich installiert ist, wird beim Aktivieren von Google ein Wechsel angeboten. In den experimentellen Funktionen kannst du dafür einen Chat starten, der abhängige Plugins auf Google umstellt."
+          ]
+        }
+      ]
+    }
+  }
+}

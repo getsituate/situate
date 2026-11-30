@@ -14,6 +14,7 @@ import {
   SituateLoading,
   SituateButton,
   SituateDialogActions,
+  SituateDisclosure,
 } from "@situate/ui";
 import type { NavigationTicket } from "../layout/session";
 import { recoveryMode } from "../recovery";
@@ -28,6 +29,7 @@ import FileEditor from "../files/FileEditor.vue";
 import PluginUninstallDialog from "./management/PluginUninstallDialog.vue";
 import DevelopmentHelpDialog from "./DevelopmentHelpDialog.vue";
 import ErrorActions from "../errors/ErrorActions.vue";
+import ExperimentalSettings from "../settings/ExperimentalSettings.vue";
 import bend from "../../../../design/brand/bend/svg/wave-welcome.svg";
 import curiousBend from "../../../../design/brand/bend/svg/point-curious.svg";
 import "./management/layout.css";
@@ -603,7 +605,20 @@ function settings(id: string) {
               @inspect="inspect(plugin.id)"
               @settings="settings(plugin.id)"
               @toggle="toggle(plugin, $event)"
-            />
+            >
+              <template v-if="plugin.id === 'situate-gmail'" #device-settings>
+                <SituateDisclosure
+                  class="plugin-device-settings"
+                  :label="t('pluginManagement.gmailDeviceSettings')"
+                >
+                  <ExperimentalSettings
+                    :key="scope"
+                    :workspace-scope="scope"
+                    connection="gmail"
+                  />
+                </SituateDisclosure>
+              </template>
+            </PluginCard>
           </div>
         </section>
       </template>

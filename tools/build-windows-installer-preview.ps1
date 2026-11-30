@@ -5,7 +5,7 @@ $version = $env:SITUATE_WINDOWS_RELEASE_VERSION
 $releaseInputs = @{}
 if ($null -ne $version) {
     if ($version -notmatch '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$') { throw 'Expected a stable Windows release version' }
-    foreach ($name in 'TAURI_SIGNING_PRIVATE_KEY','TAURI_SIGNING_PRIVATE_KEY_PASSWORD','SITUATE_GMAIL_TEST_CLIENT_ID','SITUATE_GMAIL_TEST_CLIENT_SECRET') {
+    foreach ($name in 'TAURI_SIGNING_PRIVATE_KEY','TAURI_SIGNING_PRIVATE_KEY_PASSWORD','SITUATE_GOOGLE_TEST_CLIENT_ID','SITUATE_GOOGLE_TEST_CLIENT_SECRET','SITUATE_GMAIL_TEST_CLIENT_ID','SITUATE_GMAIL_TEST_CLIENT_SECRET') {
         $releaseInputs[$name] = [Environment]::GetEnvironmentVariable($name)
         [Environment]::SetEnvironmentVariable($name, $null)
     }

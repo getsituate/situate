@@ -15,6 +15,8 @@ export function validateAction(action) {
         action.windows <= 4,
       "Invalid owned window count",
     );
+  } else if (action.openFolderPath !== undefined) {
+    assert.equal(action.openFolderPath, true, "Invalid folder picker shortcut");
   } else if (action.folderField !== undefined) {
     assert(
       action.folderField === true ||
@@ -94,6 +96,18 @@ export function accessibilityScript(pid, action) {
     return `${prefix}keystroke ${quote(action.type)}\nend tell\nend tell`;
   if (action.windows !== undefined)
     return `${prefix}if count of windows is not ${action.windows} then error "Owned window count differs"\nend tell\nend tell`;
+  if (action.openFolderPath)
+    return `${prefix}try
+set panels to windows whose subrole is "AXDialog"
+if count of panels is not 1 then return "pending"
+if subrole of front window is not "AXDialog" then return "pending"
+on error number -1728
+return "pending"
+end try
+keystroke "g" using {command down, shift down}
+return "sent"
+end tell
+end tell`;
   if (action.folderField !== undefined) {
     const checkValue =
       action.folderField === true
@@ -179,6 +193,15 @@ export async function checkAccessibilityAction(
   { execute, options, pending = () => {} },
 ) {
   const script = accessibilityScript(pid, action);
+  if (action.openFolderPath) {
+    const state = await execute("osascript", ["-e", script], options);
+    if (state === "pending") {
+      pending({ accessibilityObservation: "ax_window_unavailable" });
+      return false;
+    }
+    assert.equal(state, "sent", "Folder picker shortcut delivery is unknown");
+    return true;
+  }
   if (action.navigation) {
     const state = await execute("osascript", ["-e", script], options);
     if (state === "pending") {
