@@ -1286,6 +1286,7 @@ test(
     await expect(navigation.locator(".nav-destination")).toHaveText([
       t("navigation.files"),
       t("documents.title"),
+      t("scheduling.title"),
     ]);
     expect(await developmentCalls()).toHaveLength(1);
     expect(
