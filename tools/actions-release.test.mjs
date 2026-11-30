@@ -15,13 +15,14 @@ import { dirname, join } from "node:path";
 import test from "node:test";
 import {
   configureRelease,
-  prepareCreate,
   preparePublish,
   prepareReleaseDependencies,
   requireProvisioned,
   runReleaseStage,
   stageEnvironment,
 } from "./actions-release.mjs";
+import { digest, laneHosts, main } from "./actions-adapter.mjs";
+import { encodeActionsReceipt } from "./actions-receipts.mjs";
 import { operationDirectory, sealPlan } from "./pipeline-state.mjs";
 
 const source = "a".repeat(40);
@@ -166,23 +167,50 @@ function recordGitHubStage(root, plan, status = "passed") {
   );
 }
 
-test("creator retains original receipts and authorizes final staged plan without recovery evidence or rebinding", async (t) => {
+test("CD requires both ARM64 lane receipts and retains them for staged creation", async (t) => {
   const env = environment(t);
-  const receipts = [
-    {
-      source,
-      planDigest: sourcePlan.authorizationDigest,
-      lane: "policy",
-      host: "linux",
-      status: "passed",
-      results: [{ id: "root-secrets", status: "passed", exitCode: 0 }],
-    },
-  ];
+  const selected = sealPlan({
+    ...sourcePlan,
+    lanes: [
+      { id: "macos-code", suites: ["client-rust"] },
+      { id: "macos-native", suites: ["client-native"] },
+    ].map((lane) => ({ ...lane, host: "macos", reasons: [] })),
+  });
+  const receipts = selected.lanes.map(({ id, host, suites }) => ({
+    schemaVersion: 1,
+    source,
+    planDigest: selected.authorizationDigest,
+    lane: id,
+    host,
+    status: "passed",
+    results: [{ id: suites[0], status: "passed", exitCode: 0 }],
+  }));
+  const outputs = {
+    "tooling-macos-result": "skipped",
+    "macos-code-result": "success",
+    "macos-code-receipt": JSON.stringify(encodeActionsReceipt(receipts[0])),
+    "macos-native-result": "success",
+    "macos-native-receipt": JSON.stringify(encodeActionsReceipt(receipts[1])),
+  };
+  const needs = {
+    plan: { result: "success" },
+    ...Object.fromEntries(
+      Object.keys(laneHosts)
+        .filter(
+          (id) => !["tooling-macos", "macos-code", "macos-native"].includes(id),
+        )
+        .map((id) => [id, { result: "skipped" }]),
+    ),
+    "macos-arm64": { result: "success", outputs },
+  };
+  env.PIPELINE_PLAN = JSON.stringify(selected);
+  env.PIPELINE_PLAN_DIGEST = digest(selected);
+  env.PIPELINE_NEEDS = JSON.stringify(needs);
   const calls = [];
   const sealed = sealPlan({
-    ...sourcePlan,
+    ...selected,
     operation: "actions-42-2",
-    verificationPlan: sourcePlan,
+    verificationPlan: selected,
   });
   const execute = (_command, args, options) => {
     assert.equal(options.env.PIPELINE_FRESH_RELEASE, "1");
@@ -191,15 +219,45 @@ test("creator retains original receipts and authorizes final staged plan without
       const original = JSON.parse(
         readFileSync(args[args.indexOf("--verification-plan") + 1], "utf8"),
       );
-      assert.deepEqual(original, sourcePlan);
+      assert.deepEqual(original, selected);
       return JSON.stringify(sealed);
     }
     if (args.at(-1) === "github") recordGitHubStage(env.RUNNER_TEMP, sealed);
   };
-  const { state } = await prepareCreate(env, execute, async (plan) => {
-    assert.deepEqual(plan, sourcePlan);
-    return receipts;
-  });
+  for (const command of ["aggregate", "create-prepare"]) {
+    for (const [invalidJob, error] of [
+      [{ result: "cancelled", outputs }, /Unexpected macos-arm64 job result/],
+      [
+        {
+          result: "success",
+          outputs: { ...outputs, "macos-native-receipt": "" },
+        },
+        /Missing or unexpected lane receipts/,
+      ],
+    ])
+      await assert.rejects(
+        main(
+          [command, "--workflow", "create"],
+          {
+            ...env,
+            PIPELINE_NEEDS: JSON.stringify({
+              ...needs,
+              "macos-arm64": invalidJob,
+            }),
+          },
+          () =>
+            assert.fail(
+              "Invalid source receipts must not reach release planning",
+            ),
+        ),
+        error,
+      );
+  }
+  assert.deepEqual(
+    (await main(["aggregate", "--workflow", "create"], env)).lanes,
+    ["macos-code", "macos-native"],
+  );
+  const { state } = await main(["create-prepare"], env, execute);
   assert.deepEqual(
     JSON.parse(readFileSync(join(state, "receipts.json"), "utf8")),
     receipts,
