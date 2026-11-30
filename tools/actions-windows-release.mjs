@@ -72,6 +72,7 @@ async function download(name) {
       : process.platform === "darwin"
         ? "/opt/homebrew/bin/gh"
         : "/usr/bin/gh";
+  let failedDownloads = 0;
   do {
     const path = mkdtempSync(join(staging, `${name}-`));
     const result = spawnSync(
@@ -91,13 +92,25 @@ async function download(name) {
     );
     if (result.status === 0) return path;
     rmSync(path, { recursive: true, force: true });
+    const stderr = result.stderr ?? "";
     if (
-      !/no (?:valid )?artifacts? (?:found|matches any of the names or patterns provided)/iu.test(
-        result.stderr ?? "",
+      /no (?:valid )?artifacts? (?:found|matches any of the names or patterns provided)/iu.test(
+        stderr,
       )
-    )
-      throw new Error(`Could not download ${artifact}.`);
-    assertProducerCanUpload(gh, name);
+    ) {
+      assertProducerCanUpload(gh, name);
+    } else {
+      const retryable =
+        result.status === 1 || result.error?.code === "ETIMEDOUT";
+      if (!retryable || ++failedDownloads >= 3) {
+        // gh can include signed download URLs in stderr.
+        const httpStatus = /\bHTTP ([45]\d{2})\b/u.exec(stderr)?.[1];
+        const reason = httpStatus
+          ? `HTTP ${httpStatus}`
+          : (result.error?.code ?? result.signal ?? `gh exit ${result.status}`);
+        throw new Error(`Could not download ${artifact} (${reason}).`);
+      }
+    }
     await setTimeout(15_000);
   } while (Date.now() < end);
   throw new Error(`Timed out waiting for ${artifact}.`);
