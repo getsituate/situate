@@ -12,6 +12,32 @@ const script = fileURLToPath(
   new URL("./actions-windows-release.mjs", import.meta.url),
 );
 
+function actionsEnvironment(temp, source) {
+  return {
+    ProgramFiles: process.env.ProgramFiles,
+    GITHUB_REPOSITORY: "getsituate/situate",
+    GITHUB_REF: "refs/heads/main",
+    GITHUB_REF_PROTECTED: "true",
+    GITHUB_EVENT_NAME: "push",
+    GITHUB_WORKFLOW_REF:
+      "getsituate/situate/.github/workflows/release-macos.yml@refs/heads/main",
+    GITHUB_RUN_ID: "123",
+    GITHUB_RUN_ATTEMPT: "2",
+    GITHUB_SHA: source,
+    GITHUB_OUTPUT: join(temp, "github-output"),
+    GITHUB_ENV: join(temp, "github-env"),
+    RUNNER_TEMP: temp,
+  };
+}
+
+function runRelease(mock, stage, env) {
+  return spawnSync(
+    process.execPath,
+    ["--import", pathToFileURL(mock).href, script, stage],
+    { env, encoding: "utf8", timeout: 10_000 },
+  );
+}
+
 test("the Windows build receives the history and migration inputs bound to its reserved version", async (t) => {
   const temp = mkdtempSync(join(tmpdir(), "windows-release-actions-"));
   t.after(() => rmSync(temp, { recursive: true, force: true }));
@@ -51,8 +77,9 @@ syncBuiltinESMExports();
 `,
   );
   const source = "e".repeat(40);
-  const output = join(temp, "github-output");
-  const environmentFile = join(temp, "github-env");
+  const env = actionsEnvironment(temp, source);
+  const output = env.GITHUB_OUTPUT;
+  const environmentFile = env.GITHUB_ENV;
   const reservation = join(temp, "reservation.json");
   const version = "2026.11.23";
   const catalog = {
@@ -96,32 +123,8 @@ syncBuiltinESMExports();
     operationId: "actions-123-2",
     generatedInputDigest: digest(manifestBytes),
   };
-  const env = {
-    ProgramFiles: process.env.ProgramFiles,
-    GITHUB_REPOSITORY: "getsituate/situate",
-    GITHUB_REF: "refs/heads/main",
-    GITHUB_REF_PROTECTED: "true",
-    GITHUB_EVENT_NAME: "push",
-    GITHUB_WORKFLOW_REF:
-      "getsituate/situate/.github/workflows/release-macos.yml@refs/heads/main",
-    GITHUB_RUN_ID: "123",
-    GITHUB_RUN_ATTEMPT: "2",
-    GITHUB_SHA: source,
-    GITHUB_OUTPUT: output,
-    GITHUB_ENV: environmentFile,
-    MOCK_INPUTS: temp,
-    RUNNER_TEMP: temp,
-  };
   const run = (overrides) =>
-    spawnSync(
-      process.execPath,
-      ["--import", pathToFileURL(mock).href, script, "version"],
-      {
-        env: { ...env, ...overrides },
-        encoding: "utf8",
-        timeout: 10_000,
-      },
-    );
+    runRelease(mock, "version", { ...env, MOCK_INPUTS: temp, ...overrides });
   writeFileSync(reservation, JSON.stringify(identity));
   const result = run();
   assert.equal(result.status, 0, result.stderr);
@@ -159,4 +162,81 @@ syncBuiltinESMExports();
   assert.match(tampered.stderr, /Sealed catalog bytes differ/);
   assert.equal(readFileSync(environmentFile, "utf8"), selected);
   assert.equal(readFileSync(output, "utf8"), `version=${version}\n`);
+});
+
+test("collect retries ARM64 download failures without reusing partial files", (t) => {
+  const temp = mkdtempSync(join(tmpdir(), "windows-release-collect-"));
+  t.after(() => rmSync(temp, { recursive: true, force: true }));
+  const mock = join(temp, "mock-collect.mjs");
+  writeFileSync(
+    mock,
+    `import assert from "node:assert/strict";
+import childProcess from "node:child_process";
+import { existsSync, readdirSync, writeFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
+import { join } from "node:path";
+import timers from "node:timers/promises";
+let calls = 0;
+let previousPath;
+timers.setTimeout = async () => {};
+childProcess.spawnSync = (_, args) => {
+  const name = args[6];
+  const path = args.at(-1);
+  assert.deepEqual(args.slice(0, -1), [
+    "run", "download", "123", "--repo", "getsituate/situate", "--name", name, "--dir",
+  ]);
+  assert.deepEqual(readdirSync(path), []);
+  if (name === "windows-arm64-2") {
+    if (previousPath) assert(!existsSync(previousPath));
+    previousPath = path;
+    assert(++calls <= 3);
+    if (calls === 1 || process.env.MOCK_PERSISTENT_FAILURE) {
+      writeFileSync(join(path, "incomplete"), "partial artifact");
+      return { status: 1, stderr: "error downloading windows-arm64-2: HTTP 404 (https://example.invalid/?sig=synthetic-secret)" };
+    }
+    if (calls === 2) return { status: null, error: { code: "ETIMEDOUT" } };
+  } else {
+    assert(["windows-x64-2", "windows-qualification-2"].includes(name));
+  }
+  writeFileSync(join(path, name === "windows-qualification-2" ? "qualification.json" : "installer"), name);
+  return { status: 0 };
+};
+syncBuiltinESMExports();
+`,
+  );
+  const env = actionsEnvironment(temp, "e".repeat(40));
+  const result = runRelease(mock, "collect", env);
+  assert.equal(result.status, 0, result.stderr);
+  const inputs = Object.fromEntries(
+    readFileSync(env.GITHUB_ENV, "utf8")
+      .trim()
+      .split("\n")
+      .map((line) => line.split("=")),
+  );
+  assert.equal(
+    readFileSync(join(inputs.SITUATE_WINDOWS_X64, "installer"), "utf8"),
+    "windows-x64-2",
+  );
+  assert.equal(
+    readFileSync(join(inputs.SITUATE_WINDOWS_ARM64, "installer"), "utf8"),
+    "windows-arm64-2",
+  );
+  assert.equal(
+    readFileSync(inputs.SITUATE_WINDOWS_QUALIFICATION_FILE, "utf8"),
+    "windows-qualification-2",
+  );
+
+  const failedEnv = join(temp, "failed-env");
+  const failed = runRelease(mock, "collect", {
+    ...env,
+    GITHUB_ENV: failedEnv,
+    MOCK_PERSISTENT_FAILURE: "1",
+  });
+  assert.equal(failed.status, 1, failed.stderr);
+  assert.match(
+    failed.stderr,
+    /Could not download windows-arm64-2 \(HTTP 404\)/u,
+  );
+  assert.doesNotMatch(failed.stderr, /synthetic-secret/u);
+  assert.throws(() => readFileSync(failedEnv), { code: "ENOENT" });
 });
