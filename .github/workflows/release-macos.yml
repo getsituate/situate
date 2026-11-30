@@ -76,13 +76,27 @@ jobs:
       - id: lane
         run: python3 tools/pipeline-container.py actions lane --workflow create --lane tooling
 
-  tooling-macos:
+  macos-arm64:
     needs: plan
-    if: needs.plan.outputs.enabled == 'true' && contains(fromJSON(needs.plan.outputs.plan || '{"lanes":[]}').lanes.*.id, 'tooling-macos')
+    if: >-
+      needs.plan.outputs.enabled == 'true' && (
+      contains(fromJSON(needs.plan.outputs.plan || '{"lanes":[]}').lanes.*.id, 'tooling-macos') ||
+      contains(fromJSON(needs.plan.outputs.plan || '{"lanes":[]}').lanes.*.id, 'macos-code') ||
+      contains(fromJSON(needs.plan.outputs.plan || '{"lanes":[]}').lanes.*.id, 'macos-native'))
     runs-on: macos-latest
-    timeout-minutes: 120
+    timeout-minutes: 360
+    permissions:
+      contents: read
+      actions: read
+      attestations: read
+      pull-requests: read
     outputs:
-      receipt: ${{ steps.lane.outputs.receipt }}
+      tooling-macos-result: ${{ steps.tooling-macos.outcome }}
+      tooling-macos-receipt: ${{ steps.tooling-macos.outputs.receipt }}
+      macos-code-result: ${{ steps.reuse-macos-code.outputs.reused == 'true' && steps.reuse-macos-code.outcome || steps.macos-code.outcome }}
+      macos-code-receipt: ${{ steps.reuse-macos-code.outputs.receipt || steps.macos-code.outputs.receipt }}
+      macos-native-result: ${{ steps.reuse-macos-native.outputs.reused == 'true' && steps.reuse-macos-native.outcome || steps.macos-native.outcome }}
+      macos-native-receipt: ${{ steps.reuse-macos-native.outputs.receipt || steps.macos-native.outputs.receipt }}
     env:
       PIPELINE_PLAN: ${{ needs.plan.outputs.plan }}
       PIPELINE_PLAN_DIGEST: ${{ needs.plan.outputs.digest }}
@@ -92,10 +106,50 @@ jobs:
           ref: ${{ github.sha }}
           fetch-depth: 0
           persist-credentials: false
-      - run: python3 tools/pipeline-bootstrap.py
-      - run: node tools/actions-adapter.mjs setup --workflow create --lane tooling-macos
-      - id: lane
+      - id: bootstrap
+        run: python3 tools/pipeline-bootstrap.py
+      - id: setup-tooling-macos
+        if: ${{ !cancelled() && steps.bootstrap.outcome == 'success' && contains(fromJSON(needs.plan.outputs.plan || '{"lanes":[]}').lanes.*.id, 'tooling-macos') }}
+        run: node tools/actions-adapter.mjs setup --workflow create --lane tooling-macos
+      - id: tooling-macos
+        name: tooling-macos
+        if: ${{ !cancelled() && steps.setup-tooling-macos.outcome == 'success' }}
+        timeout-minutes: 120
         run: node tools/actions-adapter.mjs lane --workflow create --lane tooling-macos
+      - id: toolchain
+        if: ${{ !cancelled() && steps.bootstrap.outcome == 'success' && (contains(fromJSON(needs.plan.outputs.plan || '{"lanes":[]}').lanes.*.id, 'macos-code') || contains(fromJSON(needs.plan.outputs.plan || '{"lanes":[]}').lanes.*.id, 'macos-native')) }}
+        run: node tools/actions-adapter.mjs prepare-release-toolchain
+      - id: reuse-macos-code
+        if: ${{ !cancelled() && steps.toolchain.outcome == 'success' && contains(fromJSON(needs.plan.outputs.plan || '{"lanes":[]}').lanes.*.id, 'macos-code') }}
+        run: node tools/actions-adapter.mjs source-reuse --workflow create --lane macos-code
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - id: setup-macos-code
+        if: ${{ !cancelled() && steps.reuse-macos-code.outcome == 'success' && steps.reuse-macos-code.outputs.reused != 'true' }}
+        run: node tools/actions-adapter.mjs setup --workflow create --lane macos-code
+      - id: macos-code
+        name: macos-code
+        if: ${{ !cancelled() && steps.setup-macos-code.outcome == 'success' }}
+        timeout-minutes: 120
+        run: node tools/actions-adapter.mjs lane --workflow create --lane macos-code
+      - id: reuse-macos-native
+        if: ${{ !cancelled() && steps.toolchain.outcome == 'success' && contains(fromJSON(needs.plan.outputs.plan || '{"lanes":[]}').lanes.*.id, 'macos-native') }}
+        run: node tools/actions-adapter.mjs source-reuse --workflow create --lane macos-native
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - id: desktop
+        if: ${{ !cancelled() && steps.reuse-macos-native.outcome == 'success' && steps.reuse-macos-native.outputs.reused != 'true' }}
+        run: node tools/actions-adapter.mjs desktop
+      - id: setup-macos-native
+        if: ${{ !cancelled() && steps.desktop.outcome == 'success' }}
+        run: node tools/actions-adapter.mjs setup --workflow create --lane macos-native
+      - id: macos-native
+        name: macos-native
+        if: ${{ !cancelled() && steps.setup-macos-native.outcome == 'success' }}
+        timeout-minutes: 120
+        run: node tools/actions-adapter.mjs lane --workflow create --lane macos-native
+        env:
+          SITUATE_TOOL_BUILD_SLOTS: "1"
 
   docker-integration:
     needs: plan
@@ -178,40 +232,6 @@ jobs:
         if: steps.reuse.outputs.reused != 'true'
         run: python3 tools/pipeline-container.py actions lane --workflow create --lane rust
 
-  macos-code:
-    needs: plan
-    if: needs.plan.outputs.enabled == 'true' && contains(fromJSON(needs.plan.outputs.plan || '{"lanes":[]}').lanes.*.id, 'macos-code')
-    runs-on: macos-latest
-    timeout-minutes: 120
-    permissions:
-      contents: read
-      actions: read
-      attestations: read
-      pull-requests: read
-    outputs:
-      receipt: ${{ steps.reuse.outputs.receipt || steps.lane.outputs.receipt }}
-      evidence: ${{ steps.lane.outputs.evidence }}
-    env:
-      PIPELINE_PLAN: ${{ needs.plan.outputs.plan }}
-      PIPELINE_PLAN_DIGEST: ${{ needs.plan.outputs.digest }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          ref: ${{ github.sha }}
-          fetch-depth: 0
-          persist-credentials: false
-      - run: python3 tools/pipeline-bootstrap.py
-      - run: node tools/actions-adapter.mjs prepare-release-toolchain
-      - id: reuse
-        run: node tools/actions-adapter.mjs source-reuse --workflow create --lane macos-code
-        env:
-          GH_TOKEN: ${{ github.token }}
-      - if: steps.reuse.outputs.reused != 'true'
-        run: node tools/actions-adapter.mjs setup --workflow create --lane macos-code
-      - id: lane
-        if: steps.reuse.outputs.reused != 'true'
-        run: node tools/actions-adapter.mjs lane --workflow create --lane macos-code
-
   browser:
     needs: plan
     if: needs.plan.outputs.enabled == 'true' && contains(fromJSON(needs.plan.outputs.plan || '{"lanes":[]}').lanes.*.id, 'browser')
@@ -271,43 +291,6 @@ jobs:
       - id: lane
         if: steps.reuse.outputs.reused != 'true'
         run: python3 tools/pipeline-container.py actions lane --workflow create --lane browser-webkit
-
-  macos-native:
-    needs: plan
-    if: needs.plan.outputs.enabled == 'true' && contains(fromJSON(needs.plan.outputs.plan || '{"lanes":[]}').lanes.*.id, 'macos-native')
-    runs-on: macos-latest
-    timeout-minutes: 120
-    permissions:
-      contents: read
-      actions: read
-      attestations: read
-      pull-requests: read
-    outputs:
-      receipt: ${{ steps.reuse.outputs.receipt || steps.lane.outputs.receipt }}
-      evidence: ${{ steps.lane.outputs.evidence }}
-    env:
-      SITUATE_TOOL_BUILD_SLOTS: "1"
-      PIPELINE_PLAN: ${{ needs.plan.outputs.plan }}
-      PIPELINE_PLAN_DIGEST: ${{ needs.plan.outputs.digest }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          ref: ${{ github.sha }}
-          fetch-depth: 0
-          persist-credentials: false
-      - run: python3 tools/pipeline-bootstrap.py
-      - run: node tools/actions-adapter.mjs prepare-release-toolchain
-      - id: reuse
-        run: node tools/actions-adapter.mjs source-reuse --workflow create --lane macos-native
-        env:
-          GH_TOKEN: ${{ github.token }}
-      - if: steps.reuse.outputs.reused != 'true'
-        run: node tools/actions-adapter.mjs desktop
-      - if: steps.reuse.outputs.reused != 'true'
-        run: node tools/actions-adapter.mjs setup --workflow create --lane macos-native
-      - id: lane
-        if: steps.reuse.outputs.reused != 'true'
-        run: node tools/actions-adapter.mjs lane --workflow create --lane macos-native
 
   macos-compatibility:
     needs: plan
@@ -372,14 +355,12 @@ jobs:
         plan,
         policy,
         tooling,
-        tooling-macos,
+        macos-arm64,
         docker-integration,
         frontend,
         rust,
-        macos-code,
         browser,
         browser-webkit,
-        macos-native,
         macos-compatibility,
       ]
     if: ${{ !cancelled() && needs.plan.outputs.enabled == 'true' }}
@@ -394,7 +375,7 @@ jobs:
         env:
           PIPELINE_PLAN: ${{ needs.plan.outputs.plan }}
           PIPELINE_PLAN_DIGEST: ${{ needs.plan.outputs.digest }}
-          PIPELINE_NEEDS: ${{ format('{{"plan":{{"result":{0}}},"policy":{1},"tooling":{2},"tooling-macos":{3},"docker-integration":{4},"frontend":{5},"rust":{6},"macos-code":{7},"browser":{8},"browser-webkit":{9},"macos-native":{10},"macos-compatibility":{11}}}', toJSON(needs.plan.result), toJSON(needs.policy), toJSON(needs.tooling), toJSON(needs.tooling-macos), toJSON(needs.docker-integration), toJSON(needs.frontend), toJSON(needs.rust), toJSON(needs.macos-code), toJSON(needs.browser), toJSON(needs.browser-webkit), toJSON(needs.macos-native), toJSON(needs.macos-compatibility)) }}
+          PIPELINE_NEEDS: ${{ format('{{"plan":{{"result":{0}}},"policy":{1},"tooling":{2},"macos-arm64":{3},"docker-integration":{4},"frontend":{5},"rust":{6},"browser":{7},"browser-webkit":{8},"macos-compatibility":{9}}}', toJSON(needs.plan.result), toJSON(needs.policy), toJSON(needs.tooling), toJSON(needs.macos-arm64), toJSON(needs.docker-integration), toJSON(needs.frontend), toJSON(needs.rust), toJSON(needs.browser), toJSON(needs.browser-webkit), toJSON(needs.macos-compatibility)) }}
 
   hosting-ready:
     name: Wait for verified hosting inputs
@@ -504,14 +485,12 @@ jobs:
         hosting-ready,
         policy,
         tooling,
-        tooling-macos,
+        macos-arm64,
         docker-integration,
         frontend,
         rust,
-        macos-code,
         browser,
         browser-webkit,
-        macos-native,
         macos-compatibility,
       ]
     # Implicit success() rejects skipped lanes; the aggregate verifies selected receipts.
@@ -553,7 +532,7 @@ jobs:
           SITUATE_RELEASE_SSH_KNOWN_HOSTS: ${{ secrets.SITUATE_RELEASE_SSH_KNOWN_HOSTS }}
           PIPELINE_PLAN: ${{ needs.plan.outputs.plan }}
           PIPELINE_PLAN_DIGEST: ${{ needs.plan.outputs.digest }}
-          PIPELINE_NEEDS: ${{ format('{{"plan":{{"result":{0}}},"policy":{1},"tooling":{2},"tooling-macos":{3},"docker-integration":{4},"frontend":{5},"rust":{6},"macos-code":{7},"browser":{8},"browser-webkit":{9},"macos-native":{10},"macos-compatibility":{11}}}', toJSON(needs.plan.result), toJSON(needs.policy), toJSON(needs.tooling), toJSON(needs.tooling-macos), toJSON(needs.docker-integration), toJSON(needs.frontend), toJSON(needs.rust), toJSON(needs.macos-code), toJSON(needs.browser), toJSON(needs.browser-webkit), toJSON(needs.macos-native), toJSON(needs.macos-compatibility)) }}
+          PIPELINE_NEEDS: ${{ format('{{"plan":{{"result":{0}}},"policy":{1},"tooling":{2},"macos-arm64":{3},"docker-integration":{4},"frontend":{5},"rust":{6},"browser":{7},"browser-webkit":{8},"macos-compatibility":{9}}}', toJSON(needs.plan.result), toJSON(needs.policy), toJSON(needs.tooling), toJSON(needs.macos-arm64), toJSON(needs.docker-integration), toJSON(needs.frontend), toJSON(needs.rust), toJSON(needs.browser), toJSON(needs.browser-webkit), toJSON(needs.macos-compatibility)) }}
       - run: node tools/actions-adapter.mjs prepare-release-toolchain
       - id: cache_tool
         continue-on-error: true
