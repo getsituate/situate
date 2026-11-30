@@ -1,4 +1,5 @@
 use super::*;
+use crate::ai_chat_placement::{self, ChatPlacement, ChatPresentation};
 use base64::Engine;
 use serde_json::json;
 use sha2::{Digest, Sha256};
@@ -332,14 +333,18 @@ impl NativeHost {
                 }
                 if role.is_none() || role.as_deref() == Some("support") {
                     tools.extend(
-                        crate::ai_plugin_tools::definitions(development.as_ref(), &conversation)
-                            .into_iter()
-                            .filter(|tool| {
-                                crate::ai_builtin_tools::allowed(
-                                    role.as_deref(),
-                                    tool["name"].as_str().unwrap_or_default(),
-                                )
-                            }),
+                        crate::ai_plugin_tools::definitions(
+                            development.as_ref(),
+                            &conversation,
+                            role.is_none(),
+                        )
+                        .into_iter()
+                        .filter(|tool| {
+                            crate::ai_builtin_tools::allowed(
+                                role.as_deref(),
+                                tool["name"].as_str().unwrap_or_default(),
+                            )
+                        }),
                     );
                 }
                 Ok((tools, role))
@@ -1163,7 +1168,7 @@ impl Host for NativeHost {
                             &request.run_id, &request.id, START_CHAT, &request.arguments)
                     })
                 }).await?;
-                let result = start_chat(&self.context, args.prompt, claim.token()).await?;
+                let result = start_chat(&self.context, args.prompt, args.placement, claim.token()).await?;
                 let failed = result.error.is_some();
                 let mut reply = ToolResult::json(serde_json::to_value(result).map_err(|_| NETWORK_ERROR)?);
                 reply.is_error = failed;
@@ -1173,7 +1178,7 @@ impl Host for NativeHost {
                 "open_view" | "reveal_content" | "open_conversation"
                     | "inspect_workspace_layout" | "change_workspace_layout"
             ) {
-                let reply = presentation(&self.context, &name, request.arguments, cancel).await?;
+                let reply = presentation(&self.context, &self.conversation, &name, request.arguments, cancel).await?;
                 ToolOutcome::Completed(ToolResult::json(reply))
             } else {
                 let services = self
@@ -1189,7 +1194,10 @@ impl Host for NativeHost {
                     .captured
                     .as_ref()
                     .and_then(|c| c.development.clone());
-                if crate::ai_plugin_tools::definitions(development.as_ref(), &self.conversation)
+                if name == "start_plugin_development" && role.is_some() && request.arguments.get("placement").is_some() {
+                    return Err("layoutHost.invalidNavigationArguments".into());
+                }
+                if crate::ai_plugin_tools::definitions(development.as_ref(), &self.conversation, role.is_none())
                     .iter()
                     .any(|definition| definition["name"] == name)
                 {
@@ -1537,7 +1545,13 @@ enum Navigation {
     OpenConversation {
         conversation_id: String,
     },
-    InspectWorkspaceLayout {},
+    PlaceChat {
+        conversation_id: String,
+        placement: ChatPlacement,
+    },
+    InspectWorkspaceLayout {
+        conversation_id: String,
+    },
     ChangeWorkspaceLayout {
         change: LayoutChange,
     },
@@ -1606,13 +1620,18 @@ impl LayoutChange {
 }
 
 impl Navigation {
-    fn parse(name: &str, arguments: Value) -> Result<Self, String> {
+    fn parse(name: &str, arguments: Value, calling_chat: &str) -> Result<Self, String> {
+        if name == "inspect_workspace_layout" && arguments == json!({}) {
+            return Ok(Self::InspectWorkspaceLayout {
+                conversation_id: calling_chat.into(),
+            });
+        }
         let action: Self = serde_json::from_value(json!({"type":name,"arguments":arguments}))
             .map_err(|_| "layoutHost.invalidNavigationArguments")?;
-        let valid = |value: &str| !value.is_empty() && value.len() <= 4096 && !value.contains('\0');
+        let valid = ai_chat_placement::valid_layout_id;
         let accepted = match &action {
             Self::OpenView { view_id } => valid(view_id),
-            Self::InspectWorkspaceLayout {} => true,
+            Self::InspectWorkspaceLayout { .. } | Self::PlaceChat { .. } => false,
             Self::ChangeWorkspaceLayout { change } => change.valid(valid),
             Self::RevealContent {
                 view_id,
@@ -2497,6 +2516,7 @@ pub(crate) async fn ai_conversation_action(
 #[serde(deny_unknown_fields)]
 struct ChatPrompt {
     prompt: String,
+    placement: Option<ChatPlacement>,
 }
 
 #[derive(Serialize)]
@@ -2504,7 +2524,8 @@ struct ChatPrompt {
 pub(crate) struct ChatStart {
     conversation_id: String,
     started: bool,
-    opened: bool,
+    #[serde(flatten)]
+    presentation: ChatPresentation,
     #[serde(skip_serializing_if = "Option::is_none")]
     error: Option<String>,
 }
@@ -2525,9 +2546,11 @@ fn prepare_chat(storage: &Storage, id: &str, prompt: String) -> Result<(), Strin
 pub(crate) async fn start_chat(
     context: &Context,
     prompt: String,
+    placement: Option<ChatPlacement>,
     cancel: CancellationToken,
 ) -> Result<ChatStart, String> {
     validate_prompt(&prompt)?;
+    ai_chat_placement::validate(placement.as_ref())?;
     let conversation_id = uuid::Uuid::new_v4().to_string();
     let preparation = retain_captured_conversation(context, &conversation_id)?;
     let captured = context.clone();
@@ -2545,24 +2568,49 @@ pub(crate) async fn start_chat(
         .await?;
     // Submit before exposing the new chat so the handoff cannot race edits to its draft.
     let submitted = start_prepared(context, &conversation_id, &cancel).await;
-    let opened = present(
-        context,
-        Navigation::OpenConversation {
-            conversation_id: conversation_id.clone(),
-        },
-        cancel,
-    )
-    .await
-    .is_ok_and(|reply| reply["changed"] == true);
+    let presentation = if let Some(placement) = placement {
+        place_chat(context, &conversation_id, placement, cancel).await
+    } else {
+        let mut presentation = ChatPresentation::default();
+        presentation.opened = present(
+            context,
+            Navigation::OpenConversation {
+                conversation_id: conversation_id.clone(),
+            },
+            cancel,
+        )
+        .await
+        .is_ok_and(|reply| reply["changed"] == true);
+        presentation
+    };
     drop(preparation);
     Ok(ChatStart {
         conversation_id,
         started: submitted.is_ok(),
-        opened,
         error: submitted
             .err()
-            .or_else(|| (!opened).then(|| "native.ai.chat.openFailed".into())),
+            .or_else(|| (!presentation.opened).then(|| "native.ai.chat.openFailed".into())),
+        presentation,
     })
+}
+
+pub(crate) async fn place_chat(
+    context: &Context,
+    conversation_id: &str,
+    placement: ChatPlacement,
+    cancel: CancellationToken,
+) -> ChatPresentation {
+    ChatPresentation::from_reply(
+        present(
+            context,
+            Navigation::PlaceChat {
+                conversation_id: conversation_id.into(),
+                placement,
+            },
+            cancel,
+        )
+        .await,
+    )
 }
 
 pub(crate) async fn start_prepared(
@@ -2708,12 +2756,13 @@ pub(crate) async fn start_setup_developments(
 
 async fn presentation(
     context: &Context,
+    calling_chat: &str,
     name: &str,
     arguments: Value,
     cancel: CancellationToken,
 ) -> Result<Value, String> {
     context.validate()?;
-    let action = Navigation::parse(name, arguments)?;
+    let action = Navigation::parse(name, arguments, calling_chat)?;
     if let Navigation::OpenConversation { conversation_id } = &action {
         let captured = context.clone();
         let conversation = conversation_id.clone();
@@ -2836,8 +2885,11 @@ pub(crate) async fn ai_presentation_ack(
     let pending = presentations.remove(&id).ok_or("native.ai.turn.inactive")?;
     let _ = pending.send.send(if result["ok"] == true {
         match pending.action {
-            Navigation::InspectWorkspaceLayout {} if result["layout"].is_object() => {
+            Navigation::InspectWorkspaceLayout { .. } if result["layout"].is_object() => {
                 Ok(result["layout"].clone())
+            }
+            Navigation::PlaceChat { .. } if result["placement"].is_object() => {
+                Ok(result["placement"].clone())
             }
             Navigation::ChangeWorkspaceLayout { .. } => match result["status"].as_str() {
                 Some(status @ ("applied" | "unchanged" | "cancelled" | "unavailable")) => {
@@ -2845,7 +2897,9 @@ pub(crate) async fn ai_presentation_ack(
                 }
                 _ => Err("layoutHost.workspaceUnavailable".into()),
             },
-            Navigation::InspectWorkspaceLayout {} => Err("layoutHost.workspaceUnavailable".into()),
+            Navigation::InspectWorkspaceLayout { .. } | Navigation::PlaceChat { .. } => {
+                Err("layoutHost.workspaceUnavailable".into())
+            }
             _ => Ok(json!({"changed":result["changed"]==true})),
         }
     } else {

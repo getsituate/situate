@@ -224,9 +224,32 @@ const dictationStatus = computed(() =>
 );
 async function dictate() {
   if (!canDictate.value) return false;
-  if (dictation.model !== "ready") localNotice.value = "model";
-  else await chat.value?.dictate();
+  if (dictationPhase.value === "recording") await stopRecording();
+  else if (dictation.model !== "ready") localNotice.value = "model";
+  else {
+    composer.value?.focus();
+    await chat.value?.dictate();
+  }
   return true;
+}
+async function stopDictationOnEnter(event: KeyboardEvent): Promise<void> {
+  if (
+    dictationPhase.value !== "recording" ||
+    event.key !== "Enter" ||
+    event.isComposing ||
+    event.shiftKey ||
+    event.altKey ||
+    event.ctrlKey ||
+    event.metaKey ||
+    (event.target instanceof Element &&
+      event.target.closest(
+        'dialog[open], [popover]:popover-open:not([role="tooltip"])',
+      ))
+  )
+    return;
+  event.preventDefault();
+  event.stopPropagation();
+  if (!event.repeat) await stopRecording();
 }
 async function dismissNotice() {
   if (chat.value) chat.value.state.dictationNotice = null;
@@ -460,13 +483,14 @@ const transcriptContent = useTemplateRef<HTMLElement>("transcriptContent");
 const composer = useTemplateRef<InstanceType<typeof ChatComposer>>("composer");
 const canDictate = computed(
   () =>
-    !!composer.value &&
-    !showAccessWelcome.value &&
-    !waitingForAccess.value &&
-    (!activeQuestion.value || !questionCollapsed.value) &&
-    !loadError.value &&
-    dictation.supported &&
-    !dictation.busy,
+    dictationPhase.value === "recording" ||
+    (!!composer.value &&
+      !showAccessWelcome.value &&
+      !waitingForAccess.value &&
+      (!activeQuestion.value || !questionCollapsed.value) &&
+      !loadError.value &&
+      dictation.supported &&
+      !dictation.busy),
 );
 const accessWelcome =
   useTemplateRef<InstanceType<typeof ChatAccessWelcome>>("accessWelcome");
@@ -779,6 +803,7 @@ defineExpose({
     class="chat-pane"
     :aria-labelledby="embedded || development ? undefined : titleId"
     @chat-file-drop="attachDroppedFiles"
+    @keydown.capture="stopDictationOnEnter"
     @select.capture="captureSelection"
     @input.capture="captureSelection"
     @keyup.capture="captureSelection"

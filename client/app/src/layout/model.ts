@@ -150,6 +150,7 @@ export type LayoutIntent =
       readonly type: "open";
       readonly target: ViewTarget;
       readonly destination?: PaneAddress;
+      readonly revealExisting?: false;
     }
   | ({ readonly type: "history"; readonly delta: -1 | 1 } & PaneAddress)
   | ({
@@ -157,7 +158,11 @@ export type LayoutIntent =
       readonly entryId: string;
       readonly presentation: PresentationValue;
     } & PaneAddress)
-  | ({ readonly type: "split"; readonly edge: PaneEdge } & PaneAddress)
+  | ({
+      readonly type: "split";
+      readonly edge: PaneEdge;
+      readonly target?: ViewTarget;
+    } & PaneAddress)
   | ({
       readonly type: "move";
       readonly targetPaneId: string;
@@ -495,7 +500,10 @@ export function reduceLayout(
         )
       )
         return state;
-      if (intent.target.kind === "conversation") {
+      if (
+        intent.target.kind === "conversation" &&
+        intent.revealExisting !== false
+      ) {
         const found = openConversation(state, intent.target.conversationId);
         if (found) return activate(state, found);
       }
@@ -535,6 +543,26 @@ export function reduceLayout(
           );
       return activate(opened, { tabId: tab.id, paneId });
     }
+    case "split": {
+      const { tabId, paneId, edge, target = { kind: "empty" } } = intent;
+      const split = updateTab(state, tabId, (tab) => {
+        if (!tab.panes.some(({ id }) => id === paneId)) return tab;
+        const added = createPane(target, nextId);
+        return associateConversation(
+          {
+            ...tab,
+            layout: insertPane(tab.layout, paneId, added.id, edge, nextId()),
+            panes: [...tab.panes, added],
+            activePaneId: added.id,
+            maximizedPaneId: null,
+          },
+          target,
+        );
+      });
+      return split !== state && intent.target
+        ? { ...split, activeTabId: tabId }
+        : split;
+    }
     case "resize":
       return updateTab(state, intent.tabId, (tab) => {
         const layout = resizeSplit(tab.layout, intent.splitId, intent.ratio);
@@ -573,22 +601,6 @@ export function reduceLayout(
                   navigation,
                   ...(lastFiles ? { lastFiles } : {}),
                 });
-          }
-          case "split": {
-            const added = createPane({ kind: "empty" }, nextId);
-            return {
-              ...tab,
-              layout: insertPane(
-                tab.layout,
-                pane.id,
-                added.id,
-                intent.edge,
-                nextId(),
-              ),
-              panes: [...tab.panes, added],
-              activePaneId: added.id,
-              maximizedPaneId: null,
-            };
           }
           case "move": {
             if (

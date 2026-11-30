@@ -137,7 +137,7 @@ fn native_development_instructions_format_only_the_starting_plugin_context() {
 #[test]
 fn definitions_follow_conversation_development_mode() {
     let names = |development: Option<&Development>| {
-        definitions(development, "00000000-0000-4000-8000-000000000001")
+        definitions(development, "00000000-0000-4000-8000-000000000001", true)
             .iter()
             .map(|value| value["name"].as_str().unwrap().to_owned())
             .collect::<Vec<_>>()
@@ -146,7 +146,7 @@ fn definitions_follow_conversation_development_mode() {
     assert!(ordinary.contains(&"start_plugin_development".into()));
     assert!(ordinary.contains(&"enter_plugin_development".into()));
     assert!(!ordinary.contains(&"edit_plugin_sources".into()));
-    let legacy = definitions(None, "legacy");
+    let legacy = definitions(None, "legacy", true);
     assert!(
         !legacy
             .iter()
@@ -197,7 +197,11 @@ fn design_resources_are_offline_and_exactly_selected() {
 #[test]
 fn design_tool_ships_the_theme_catalog_and_registration_guide() {
     let development: Development = serde_json::from_value(json!({"version":2})).unwrap();
-    let tools = definitions(Some(&development), "00000000-0000-4000-8000-000000000001");
+    let tools = definitions(
+        Some(&development),
+        "00000000-0000-4000-8000-000000000001",
+        true,
+    );
     let definition = tools
         .iter()
         .find(|tool| tool["name"] == "read_plugin_design")
@@ -230,7 +234,7 @@ fn design_tool_ships_the_theme_catalog_and_registration_guide() {
 fn source_structure_operations_are_advertised_only_in_development() {
     let development: Development = serde_json::from_value(json!({"version":2})).unwrap();
     for (mode, expected) in [(None, false), (Some(&development), true)] {
-        let tools = definitions(mode, "00000000-0000-4000-8000-000000000001");
+        let tools = definitions(mode, "00000000-0000-4000-8000-000000000001", true);
         assert!(
             !tools
                 .iter()
@@ -297,10 +301,14 @@ fn authoring_resources_are_exactly_selected_and_advertised() {
         None,
         Some(serde_json::from_value(json!({"version":2})).unwrap()),
     ] {
-        let definition = definitions(development.as_ref(), "00000000-0000-4000-8000-000000000001")
-            .into_iter()
-            .find(|value| value["name"] == "read_plugin_development")
-            .unwrap();
+        let definition = definitions(
+            development.as_ref(),
+            "00000000-0000-4000-8000-000000000001",
+            true,
+        )
+        .into_iter()
+        .find(|value| value["name"] == "read_plugin_development")
+        .unwrap();
         assert_eq!(
             definition["parameters"]["properties"]["resource"]["enum"],
             json!(resources.map(|(name, _)| name))

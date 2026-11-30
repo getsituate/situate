@@ -83,6 +83,64 @@ test(
   },
 );
 
+for (const focus of ["draft", "transcript"] as const) {
+  test(`Enter stops recording with focus on the ${focus} without sending`, async ({
+    page,
+  }) => {
+    await workspaceFixture(page, shellState, {
+      dictationModel: "ready",
+      aiConnection: {
+        provider: "custom",
+        endpoint: "http://localhost:8888/v1",
+      },
+      aiModel: "test-model",
+      aiConversations: [
+        {
+          id: "44444444-4444-4444-8444-444444444444",
+          title: "Notes",
+          draft: "",
+          messages: [
+            { role: "user", content: "An earlier note", timestamp: 1 },
+          ],
+        },
+      ],
+    });
+    await page.goto("/");
+    await page.getByRole("button", { name: "Notes", exact: true }).click();
+    const field = page.getByRole("textbox", { name: "Message", exact: true });
+    await field.fill("Remember");
+    await select(page, 8);
+    await page
+      .getByRole("button", { name: "Dictate text", exact: true })
+      .click();
+    await expect(page.locator(".dictation-activity.recording")).toBeVisible();
+    if (focus === "transcript") {
+      const tab = page.getByRole("tab", { name: "Notes" });
+      await tab.press("Enter");
+      await expect(page.locator(".dictation-activity.recording")).toBeVisible();
+      const transcript = page.locator(".transcript-scroll");
+      await transcript.focus();
+      await expect(transcript).toBeFocused();
+    } else {
+      await expect(field).toBeFocused();
+      await page.keyboard.press("Shift+Enter");
+      await expect(field).toHaveValue("Remember\n");
+      await expect(page.locator(".dictation-activity.recording")).toBeVisible();
+    }
+    await page.keyboard.down("Enter");
+    await expect(
+      page.locator(".dictation-activity.transcribing"),
+    ).toBeVisible();
+    await complete(page, focus === "draft" ? "this" : " this");
+    const draft = focus === "draft" ? "Remember\nthis" : "Remember this";
+    await expect(field).toHaveValue(draft);
+    await page.keyboard.down("Enter");
+    await page.keyboard.up("Enter");
+    await expect(field).toHaveValue(draft);
+    expect(await nativeRequests(page)).toHaveLength(0);
+  });
+}
+
 test("recording bars react to microphone levels without moving the composer and stop behind a dialog", async ({
   page,
 }, info) => {

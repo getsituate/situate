@@ -2,6 +2,7 @@ use tauri::Manager;
 mod ai;
 pub(crate) use ai::conversations as ai_conversations;
 mod ai_builtin_tools;
+mod ai_chat_placement;
 mod ai_executor;
 mod ai_onboarding;
 mod ai_plugin_tools;

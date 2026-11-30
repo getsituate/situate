@@ -1,0 +1,34 @@
+{
+  "schemaVersion": 2,
+  "id": "chat-placement",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": [
+        {
+          "id": "chat-placement",
+          "type": "new",
+          "platforms": ["macos"],
+          "title": "Choose where a new chat opens",
+          "paragraphs": [
+            "Ask Situate to open a new chat in a new tab, alongside another view, or in an existing pane. This also works when starting a separate plugin development chat."
+          ]
+        }
+      ]
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": [
+        {
+          "id": "chat-placement",
+          "type": "new",
+          "platforms": ["macos"],
+          "title": "Bestimme, wo ein neuer Chat geöffnet wird",
+          "paragraphs": [
+            "Bitte Situate, einen neuen Chat in einem neuen Tab, neben einer anderen Ansicht oder in einem bestehenden Bereich zu öffnen. Das gilt auch für einen separaten Chat zur Plugin-Entwicklung."
+          ]
+        }
+      ]
+    }
+  }
+}

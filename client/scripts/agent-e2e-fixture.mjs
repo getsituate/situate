@@ -219,17 +219,20 @@ export function fixtureTurn(body, kind = "main", pluginEffectsUrl) {
         ? call("start_plugin_development", {
             assignment:
               "[e2e:handoff-development] Build a garden plugin that groups planting, watering, and harvest tasks by season.",
+            placement: { kind: "new_tab" },
           })
         : call("start_chat", {
             prompt: "[e2e:handoff-chat] Review the garden plan.",
+            placement: { kind: "new_pane", edge: "right" },
           });
     } else {
       const result = latest();
       if (
         result.started !== true ||
-        (development
-          ? !result.conversation?.id
-          : !result.conversationId || result.opened !== true)
+        result.opened !== true ||
+        !result.destination?.tabId ||
+        !result.destination?.paneId ||
+        !(development ? result.conversation?.id : result.conversationId)
       )
         throw new Error("fixture_chat_handoff_failed");
       item = final("Started the requested chat.");

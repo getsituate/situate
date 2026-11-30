@@ -65,14 +65,37 @@ fn one_shot_returns_only_completed_text_without_tool_or_reasoning_blocks() {
 #[test]
 fn layout_presentation_requires_exact_targets_and_only_admits_known_actions() {
     let close = json!({"change":{"action":"close_tab","tabId":"tab-1"}});
-    let command = Navigation::parse("change_workspace_layout", close.clone()).unwrap();
+    let command =
+        Navigation::parse("change_workspace_layout", close.clone(), "source-chat").unwrap();
     assert_eq!(
         serde_json::to_value(command).unwrap(),
         json!({
             "type":"change_workspace_layout","arguments":close
         })
     );
-    assert!(Navigation::parse("inspect_workspace_layout", json!({})).is_ok());
+    let inspect = Navigation::parse("inspect_workspace_layout", json!({}), "source-chat").unwrap();
+    assert_eq!(
+        serde_json::to_value(inspect).unwrap(),
+        json!({
+            "type":"inspect_workspace_layout", "arguments":{"conversationId":"source-chat"}
+        })
+    );
+    assert!(
+        Navigation::parse(
+            "inspect_workspace_layout",
+            json!({"conversationId":"other-chat"}),
+            "source-chat"
+        )
+        .is_err()
+    );
+    assert!(
+        Navigation::parse(
+            "place_chat",
+            json!({"conversationId":"existing-chat","placement":{"kind":"new_tab"}}),
+            "source-chat"
+        )
+        .is_err()
+    );
     for change in [
         json!({"action":"close_all_tabs"}),
         json!({"action":"move_pane","tabId":"tab-1","paneId":"pane-1"}),
@@ -82,8 +105,110 @@ fn layout_presentation_requires_exact_targets_and_only_admits_known_actions() {
         json!({"action":"rename_tab","tabId":"tab-1","name":"  "}),
         json!({"action":"set_pane_maximized","tabId":"tab-1","paneId":"pane-1"}),
     ] {
-        assert!(Navigation::parse("change_workspace_layout", json!({"change":change})).is_err());
+        assert!(
+            Navigation::parse(
+                "change_workspace_layout",
+                json!({"change":change}),
+                "source-chat"
+            )
+            .is_err()
+        );
     }
+}
+
+#[test]
+fn chat_tools_share_optional_placement_and_setup_does_not_offer_it() {
+    let ordinary = crate::ai_builtin_tools::definitions(&json!({"conversations":true}), None)
+        .into_iter()
+        .find(|tool| tool["name"] == "start_chat")
+        .unwrap();
+    let development = |has_layout| {
+        crate::ai_plugin_tools::definitions(
+            None,
+            "00000000-0000-4000-8000-000000000001",
+            has_layout,
+        )
+        .into_iter()
+        .find(|tool| tool["name"] == "start_plugin_development")
+        .unwrap()
+    };
+    assert_eq!(ordinary["parameters"]["required"], json!(["prompt"]));
+    assert_eq!(
+        development(true)["parameters"]["required"],
+        json!(["assignment"])
+    );
+    let placement = &ordinary["parameters"]["properties"]["placement"];
+    assert_eq!(placement["oneOf"].as_array().unwrap().len(), 4);
+    assert_eq!(
+        *placement,
+        development(true)["parameters"]["properties"]["placement"]
+    );
+    assert!(
+        development(false)["parameters"]["properties"]
+            .get("placement")
+            .is_none()
+    );
+}
+
+#[test]
+fn chat_placement_accepts_only_known_targets_and_sends_relative_defaults_to_the_layout() {
+    let placement = json!({"kind":"new_pane","edge":"bottom","tabId":"inactive"});
+    let args: ChatPrompt =
+        serde_json::from_value(json!({"prompt":"Organize notes", "placement":placement})).unwrap();
+    assert!(ai_chat_placement::validate(args.placement.as_ref()).is_ok());
+    let request = Navigation::PlaceChat {
+        conversation_id: "new-chat".into(),
+        placement: args.placement.unwrap(),
+    };
+    assert_eq!(
+        serde_json::to_value(request).unwrap(),
+        json!({
+            "type":"place_chat", "arguments":{"conversationId":"new-chat", "placement":placement}
+        })
+    );
+    for invalid in [
+        json!({"kind":"existing_pane","tabId":"tab"}),
+        json!({"kind":"new_tab","workspaceId":"other"}),
+        json!({"kind":"new_pane","edge":"center"}),
+        json!({"kind":"new_pane","edge":"right","anchorPaneId":""}),
+    ] {
+        let valid = serde_json::from_value::<ChatPlacement>(invalid)
+            .is_ok_and(|p| ai_chat_placement::validate(Some(&p)).is_ok());
+        assert!(!valid);
+    }
+}
+
+#[test]
+fn a_placement_failure_keeps_the_chat_id_and_submission_result() {
+    let result = ChatStart {
+        conversation_id: "new-chat".into(),
+        started: true,
+        presentation: ChatPresentation::from_reply(Ok(json!({"status":"pane_limit"}))),
+        error: Some("native.ai.chat.openFailed".into()),
+    };
+    assert_eq!(
+        serde_json::to_value(result).unwrap(),
+        json!({
+            "conversationId":"new-chat", "started":true, "opened":false,
+            "placementError":"pane_limit", "error":"native.ai.chat.openFailed"
+        })
+    );
+    let applied = ChatPresentation::from_reply(Ok(json!({
+        "status":"opened", "destination":{"tabId":"tab","paneId":"new-pane"}
+    })));
+    assert_eq!(
+        serde_json::to_value(applied).unwrap(),
+        json!({"opened":true,"destination":{"tabId":"tab","paneId":"new-pane"}})
+    );
+    let unknown = ChatPresentation::from_reply(Err("layoutHost.workspaceUnavailable".into()));
+    assert_eq!(
+        serde_json::to_value(unknown).unwrap(),
+        json!({"opened":false,"placementError":"unconfirmed"})
+    );
+    assert_eq!(
+        serde_json::to_value(ChatPresentation::default()).unwrap(),
+        json!({"opened":false})
+    );
 }
 
 #[cfg(target_os = "macos")]
