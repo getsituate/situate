@@ -25,6 +25,12 @@ const labels = {
   approval: "approval",
   "text-only": "textOnly",
   plugin: "plugin",
+  "tools-files": "toolsFiles",
+  "tools-changes": "toolsChanges",
+  "tools-web-shell": "toolsWebShell",
+  "tools-navigation": "toolsNavigation",
+  "tools-plugins": "toolsPlugins",
+  "tools-questions": "toolsQuestions",
 } as const;
 </script>
 

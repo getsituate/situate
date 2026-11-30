@@ -734,6 +734,7 @@ test("sending resumes following, but typing and queueing during a response do no
 test("opening tool details keeps the summary in place until the reader returns to the end", async ({
   page,
 }) => {
+  await page.emulateMedia({ reducedMotion: "no-preference" });
   await openChat(page);
   await page.evaluate(() => {
     const state = Reflect.get(window, "__scrollChat").state;
@@ -760,9 +761,16 @@ test("opening tool details keeps the summary in place until the reader returns t
   await settled(page);
   const before = (await summary.boundingBox())!.y;
   await summary.press("Enter");
-  await expect(page.locator(".call-details")).toHaveAttribute("open", "");
+  const disclosure = page.locator(".call-details");
+  await expect(disclosure).toHaveAttribute("open", "");
+  await expect(summary).toBeFocused();
+  const details = disclosure.locator(".tool-content");
+  await expect(details).toHaveCSS("animation-duration", "0.16s");
   await settled(page);
   expect((await summary.boundingBox())!.y).toBeCloseTo(before, 0);
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await expect(details).toHaveCSS("animation-name", "none");
+  await expect(details).toBeVisible();
   await append(page);
   expect((await summary.boundingBox())!.y).toBeCloseTo(before, 0);
   await move(scroll(page), "end");

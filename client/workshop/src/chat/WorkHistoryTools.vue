@@ -2,6 +2,7 @@
 import { computed } from "vue";
 import { SituateDisclosure, SituateIcon } from "../ui";
 import type { Call } from "./model";
+import WorkHistoryToolDetails from "./WorkHistoryToolDetails.vue";
 import {
   historyCallLabel,
   historyCopy,
@@ -16,6 +17,20 @@ const props = withDefaults(
   }>(),
   { locale: "en" },
 );
+const categoryIcon = computed(() =>
+  props.category === "read"
+    ? "notes"
+    : props.category === "search"
+      ? "search"
+      : props.category === "web"
+        ? "globe"
+        : "folder",
+);
+const callStates = {
+  error: "failed",
+  working: "running",
+  cancelled: "stoppedState",
+} as const;
 const groupState = computed(() =>
   props.calls.some((call) => call.state === "error")
     ? "failed"
@@ -30,7 +45,7 @@ const groupState = computed(() =>
 <template>
   <SituateDisclosure class="history-tools" custom-indicator>
     <template #label>
-      <SituateIcon :name="category === 'read' ? 'notes' : 'folder'" />
+      <SituateIcon :name="categoryIcon" />
       <span>{{ historyToolLabel(calls, category, locale) }}</span>
       <span v-if="groupState" class="group-state">{{
         historyCopy[locale][groupState]
@@ -45,44 +60,32 @@ const groupState = computed(() =>
         custom-indicator
       >
         <template #label>
-          <span class="call-label">{{ historyCallLabel(call, locale) }}</span>
-          <span
-            v-if="call.pluginName"
-            class="call-plugin"
-            :aria-label="
-              historyCopy[locale].pluginSource.replace(
-                '{plugin}',
-                call.pluginName,
-              )
-            "
-            >{{ call.pluginName }}</span
-          >
-          <span
-            v-if="
-              call.state === 'error' ||
-              call.state === 'working' ||
-              call.state === 'cancelled'
-            "
-            class="call-state"
-            >{{
-              historyCopy[locale][
-                call.state === "error"
-                  ? "failed"
-                  : call.state === "working"
-                    ? "running"
-                    : "stoppedState"
-              ]
-            }}</span
-          >
-          <span class="history-chevron" aria-hidden="true">›</span>
+          <span class="call-icon">
+            <SituateIcon :name="call.pluginName ? 'plugins' : categoryIcon" />
+          </span>
+          <span class="call-title">
+            <span class="call-label">{{ historyCallLabel(call, locale) }}</span>
+            <span
+              v-if="call.pluginName"
+              class="call-plugin"
+              :aria-label="
+                historyCopy[locale].pluginSource.replace(
+                  '{plugin}',
+                  call.pluginName,
+                )
+              "
+              >{{ call.pluginName }}</span
+            >
+            <span
+              v-if="call.state && call.state !== 'complete'"
+              class="call-state"
+              :data-state="call.state"
+              >{{ historyCopy[locale][callStates[call.state]] }}</span
+            >
+          </span>
+          <SituateIcon name="chevron" class="call-chevron" />
         </template>
-        <div class="history-call-data">
-          <code class="history-tool-name">{{ call.tool }}</code>
-          <h3>{{ historyCopy[locale].input }}</h3>
-          <pre>{{ call.input }}</pre>
-          <h3>{{ historyCopy[locale].result }}</h3>
-          <pre>{{ call.result || historyCopy[locale].waiting }}</pre>
-        </div>
+        <WorkHistoryToolDetails :call="call" :locale="locale" />
       </SituateDisclosure>
     </div>
   </SituateDisclosure>
@@ -93,7 +96,7 @@ const groupState = computed(() =>
   margin: 4px 0;
   min-width: 0;
 }
-.history-tools :deep(summary) {
+.history-tools > :deep(summary) {
   display: flex;
   align-items: center;
   gap: 8px;
@@ -107,7 +110,7 @@ const groupState = computed(() =>
 .history-tools :deep(summary::-webkit-details-marker) {
   display: none;
 }
-.history-tools :deep(svg) {
+.history-tools > :deep(summary > svg) {
   width: 16px;
   height: 16px;
   flex: 0 0 16px;
@@ -124,59 +127,142 @@ const groupState = computed(() =>
       var(--situate-ease-settle);
   }
 }
-.history-tools[open] > :deep(summary) > .history-chevron,
-.history-call[open] > :deep(summary) > .history-chevron {
+.history-tools[open] > :deep(summary) > .history-chevron {
   transform: rotate(90deg);
 }
-.history-calls {
-  margin-inline-start: 22px;
-  padding-inline-start: 12px;
-  border-inline-start: 1px solid var(--situate-line);
-}
-.history-call :deep(summary) {
-  font-size: 12px;
-  flex-wrap: wrap;
-}
-.call-label {
-  min-width: 0;
-  overflow-wrap: anywhere;
-}
-.call-plugin {
-  color: var(--situate-muted);
-  font-size: 11px;
-  overflow-wrap: anywhere;
-  max-width: 100%;
-}
-.group-state,
-.call-state {
+.group-state {
   margin-inline-start: auto;
   font-size: 11px;
 }
-.history-call-data {
-  padding: 12px;
-  margin: 4px 0 12px;
-  border-radius: 8px;
-  background: var(--situate-paper);
+.history-calls {
+  --call-inset: var(--situate-space-3);
+  margin-inline-start: 14px;
+  padding-inline-start: var(--call-inset);
+  border-inline-start: var(--situate-stroke-divider) solid var(--situate-line);
+}
+.history-call {
+  position: relative;
+  border: var(--situate-stroke-divider) solid transparent;
+  border-radius: var(--situate-radius-control);
+}
+.history-call > :deep(summary) {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--situate-space-2);
+  padding: var(--situate-space-2) var(--call-inset);
+  min-height: var(--situate-target-min);
+  list-style: none;
+  border-radius: calc(var(--situate-radius-control) - 1px);
   color: var(--situate-muted);
+  font-size: var(--situate-text-caption);
+}
+.call-icon {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border-radius: var(--situate-radius-small);
+}
+.call-icon .situate-icon,
+.call-chevron {
+  width: 16px;
+  height: 16px;
+}
+.call-chevron {
+  rotate: -90deg;
+}
+.call-chevron:dir(rtl) {
+  rotate: 90deg;
+}
+.call-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--situate-space-1) var(--situate-space-2);
+  min-width: 0;
   overflow-wrap: anywhere;
 }
-.history-tool-name {
-  font: 12px var(--situate-font-mono);
+.call-label {
+  font-weight: var(--situate-weight-emphasis);
 }
-.history-call-data h3 {
-  font-size: 11px;
-  font-weight: 500;
-  margin: 12px 0 5px;
+.call-plugin,
+.call-state {
+  font-size: 0.75rem;
+  color: var(--situate-muted);
 }
-.history-call-data pre {
-  margin: 0;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-  font: 12px/1.6 var(--situate-font-mono);
+.call-state {
+  padding-inline: var(--situate-space-2);
+  border-radius: var(--situate-radius-pill);
+  background: var(--situate-paper);
+}
+.call-state[data-state="working"] {
+  background: var(--situate-lilac);
+  color: var(--situate-violet-deep);
+}
+.call-state[data-state="error"] {
+  background: var(--situate-note);
+  color: var(--situate-ink);
+}
+.history-call[open] {
+  margin-block-end: var(--situate-space-2);
+  border-color: var(--situate-line);
+  background: color-mix(
+    in srgb,
+    var(--situate-surface) 60%,
+    var(--situate-paper)
+  );
+  box-shadow: 0 2px 0 var(--situate-paper);
+}
+.history-call[open]::before {
+  content: "";
+  position: absolute;
+  inset-block-start: 22px;
+  inset-inline-end: 100%;
+  inline-size: calc(var(--call-inset) + 1px);
+  border-block-start: var(--situate-stroke-divider) solid var(--situate-line);
+  pointer-events: none;
+}
+.history-call[open] > :deep(summary) {
+  border-end-start-radius: 0;
+  border-end-end-radius: 0;
+  border-block-end: var(--situate-stroke-divider) solid var(--situate-line);
+  background: var(--situate-lilac);
+  color: var(--situate-ink);
+}
+.history-call[open] .call-icon {
+  background: var(--situate-surface);
+  color: var(--situate-violet-deep);
+}
+.history-call[open] .call-chevron {
+  rotate: 0deg;
 }
 @media (hover: hover) {
-  .history-tools :deep(summary:hover) {
+  .history-tools > :deep(summary:hover),
+  .history-call:not([open]) > :deep(summary:hover) {
     background: var(--situate-paper);
+    color: var(--situate-ink);
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .call-chevron {
+    transition: rotate var(--situate-duration-feedback)
+      var(--situate-ease-settle);
+  }
+  .history-call[open] > .history-call-data {
+    animation: unfold-call var(--situate-duration-feedback)
+      var(--situate-ease-settle);
+  }
+  @keyframes unfold-call {
+    from {
+      opacity: 0;
+      transform: translateY(-4px);
+    }
+  }
+}
+@container (max-width: 420px) {
+  .history-calls {
+    --call-inset: var(--situate-space-2);
   }
 }
 </style>

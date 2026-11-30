@@ -435,6 +435,14 @@ function openImportedFile(key: string) {
   dispatch({ type: "editor", state: editor });
   dispatch({ type: "feature", feature: "editor" });
 }
+function openChatFile(path: string) {
+  const file = state.value?.editor.files.find(
+    (file) =>
+      !file.deleted &&
+      (file.folder ? `${file.folder}/${file.name}` : file.name) === path,
+  );
+  if (file) openImportedFile(file.key);
+}
 function openImport() {
   dispatch({
     type: "onboarding",
@@ -820,6 +828,7 @@ function openImport() {
                 :navigation-open="navigation.navigationOpen"
                 @update:state="dispatch({ type: 'chat', state: $event })"
                 @answer="dispatch({ type: 'chat-answer', response: $event })"
+                @file="openChatFile"
                 @open-navigation="navigation.openNavigation"
               />
               <NavigationView
