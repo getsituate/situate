@@ -11,6 +11,7 @@
     "failed": "Failed"
   },
   "history": "Run history",
+  "loadOlder": "Load older runs",
   "paused": "Paused",
   "disabled": "Disabled",
   "neverRun": "Hasn’t run yet",

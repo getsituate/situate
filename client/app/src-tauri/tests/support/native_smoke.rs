@@ -321,6 +321,7 @@ pub fn configure(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<tauri::W
             super::workspaces::failure_smoke::smoke_unavailable_restore,
             crate::agent_e2e::agent_e2e_info,
             crate::agent_e2e::agent_e2e_snapshot,
+            crate::agent_e2e::agent_e2e_prepare_schedule,
             crate::agent_e2e::agent_e2e_ready,
             crate::agent_e2e::agent_e2e_checkpoint,
             crate::agent_e2e::agent_e2e_control,
@@ -385,6 +386,7 @@ pub fn configure(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<tauri::W
                 crate::dictation::setup(app.handle());
             }
             super::workspaces::setup(app.handle())?;
+            crate::plugin_scheduling::start(app.handle().clone());
             crate::updates::setup(app.handle());
             progress("", "workspaces-configured", serde_json::Value::Null);
             #[cfg(target_os = "macos")]

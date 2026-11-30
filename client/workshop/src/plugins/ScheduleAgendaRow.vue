@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { nextTick, ref } from "vue";
+import { nextTick, ref, watch } from "vue";
 import {
   SituateButton,
   SituateCheckbox,
@@ -30,14 +30,29 @@ const draft = ref<string[] | null>(null);
 const announcement = ref("");
 const editor = ref<HTMLFieldSetElement>();
 const devicesButton = ref<InstanceType<typeof SituateButton>>();
+const runs = ref<HTMLOListElement>();
+const visibleRuns = ref(20);
+function resetHistory(open: boolean) {
+  if (!open) visibleRuns.value = 20;
+}
+watch(
+  () => props.open,
+  (open) => {
+    if (open) return;
+    resetHistory(false);
+    draft.value = null;
+    announcement.value = "";
+  },
+);
 
+async function loadOlderRuns() {
+  const firstAdded = visibleRuns.value;
+  visibleRuns.value += 20;
+  await nextTick();
+  (runs.value?.children.item(firstAdded) as HTMLElement | null)?.focus();
+}
 function deviceName(id: string) {
   return activityDevices.find((device) => device.id === id)?.name ?? id;
-}
-function toggle() {
-  draft.value = null;
-  announcement.value = "";
-  emit("toggle");
 }
 async function editDevices() {
   draft.value = [...props.schedule.devices];
@@ -70,26 +85,23 @@ function saveDevices() {
 </script>
 
 <template>
-  <li
-    class="agenda-item"
-    :class="{ 'agenda-item-held': unscheduled, 'agenda-item-open': open }"
-  >
-    <button
+  <li class="agenda-item" :class="{ 'agenda-item-held': unscheduled }">
+    <SituateButton
       :id="id"
       class="agenda-trigger"
-      type="button"
+      variant="plain"
       :aria-labelledby="`${id}-title`"
       :aria-describedby="unscheduled ? undefined : `${id}-time`"
       :aria-expanded="open"
       :aria-controls="`${id}-detail`"
-      @click="toggle"
+      @click="emit('toggle')"
     >
+      <span :id="`${id}-title`">{{ schedule.title }}</span>
       <time v-if="!unscheduled" :id="`${id}-time`" :datetime="schedule.next">{{
         schedule.next.slice(11)
       }}</time>
-      <span :id="`${id}-title`">{{ schedule.title }}</span>
       <SituateIcon name="chevron" class="agenda-chevron" />
-    </button>
+    </SituateButton>
     <div :id="`${id}-detail`" :hidden="!open" class="agenda-detail">
       <template v-if="open">
         <div class="agenda-context">
@@ -146,8 +158,10 @@ function saveDevices() {
               :model-value="draft[0]"
               @update:model-value="draft = [String($event)]"
             />
-            <span>{{ device.name }}</span>
-            <small v-if="device.current">{{ c.thisDevice }}</small>
+            <span class="agenda-device-name">
+              {{ device.name }}
+              <small v-if="device.current">{{ c.thisDevice }}</small>
+            </span>
           </label>
           <div class="agenda-actions">
             <SituateButton
@@ -165,17 +179,35 @@ function saveDevices() {
           </div>
         </fieldset>
         <p role="status" class="agenda-feedback">{{ announcement }}</p>
-        <SituateDisclosure :label="c.history" class="agenda-history">
-          <ol v-if="schedule.runs.length">
-            <li v-for="run in schedule.runs" :key="`${run.when}-${run.device}`">
-              <strong>{{ c.outcomes[run.status] }}</strong>
-              <div class="agenda-recurrence">
-                {{ run.when }} · {{ deviceName(run.device) }}
+        <SituateDisclosure
+          :label="c.history"
+          class="agenda-history"
+          @update:open="resetHistory"
+        >
+          <ol v-if="schedule.runs.length" ref="runs">
+            <li
+              v-for="run in schedule.runs.slice(0, visibleRuns)"
+              :key="`${run.when}-${run.device}`"
+              tabindex="-1"
+            >
+              <div class="agenda-run-heading">
+                <strong>{{ c.outcomes[run.status] }}</strong>
+                <div class="agenda-run-when">
+                  {{ run.when }} · {{ deviceName(run.device) }}
+                </div>
               </div>
               <p>{{ run.result }}</p>
             </li>
           </ol>
           <p v-else>{{ c.neverRun }}</p>
+          <SituateButton
+            v-if="visibleRuns < schedule.runs.length"
+            size="small"
+            variant="secondary"
+            class="agenda-load-runs"
+            @click="loadOlderRuns"
+            >{{ c.loadOlder }}</SituateButton
+          >
         </SituateDisclosure>
       </template>
     </div>
@@ -184,51 +216,47 @@ function saveDevices() {
 
 <style scoped>
 .agenda-item {
+  container: agenda-row / inline-size;
+}
+.agenda-item + .agenda-item {
   border-block-start: 1px solid var(--situate-line);
-  border-radius: var(--situate-radius-note);
-}
-.agenda-item:not(.agenda-item-open) {
-  border-radius: 0;
-}
-.agenda-item-open {
-  border-color: transparent;
-  border-end-start-radius: var(--situate-radius-small);
-  background: var(--situate-accent-soft, var(--situate-lilac));
-}
-@media (hover: hover) {
-  .agenda-item:not(.agenda-item-open) .agenda-trigger:hover {
-    background: var(--situate-paper);
-  }
 }
 .agenda-trigger {
   display: grid;
-  grid-template-columns: 3rem minmax(0, 1fr) auto;
+  grid-template-columns: minmax(0, 1fr) auto auto;
   align-items: center;
   gap: var(--situate-space-3);
   width: 100%;
   min-height: var(--situate-target-min);
   border: 0;
-  border-radius: var(--situate-radius-note);
-  padding: var(--situate-space-3);
+  padding: var(--situate-space-2) 0;
   background: transparent;
   color: var(--situate-ink);
   font: inherit;
-  font-size: var(--situate-text-small);
-  line-height: 1.4;
+  font-size: var(--situate-text-body);
+  line-height: 1.35;
   text-align: start;
   cursor: pointer;
 }
+.agenda-trigger[aria-expanded="true"] > span {
+  color: var(--situate-violet-deep);
+}
+@media (hover: hover) {
+  .agenda-trigger:hover > span {
+    color: var(--situate-violet-deep);
+  }
+}
 .agenda-trigger:focus-visible {
   outline: var(--situate-stroke-focus) solid var(--situate-cobalt);
-  outline-offset: -2px;
+  outline-offset: var(--situate-focus-offset);
 }
 .agenda-item-held .agenda-trigger {
   grid-template-columns: minmax(0, 1fr) auto;
-  padding-inline: var(--situate-space-2);
 }
 .agenda-trigger time {
-  color: var(--situate-accent-strong, var(--situate-violet-deep));
+  color: var(--situate-muted);
   font-variant-numeric: tabular-nums;
+  font-size: var(--situate-text-small);
   white-space: nowrap;
 }
 .agenda-trigger span {
@@ -249,14 +277,19 @@ function saveDevices() {
   rotate: 0deg;
 }
 .agenda-detail {
-  padding-inline: calc(3rem + 2 * var(--situate-space-3)) var(--situate-space-3);
-  padding-block-end: var(--situate-space-2);
+  padding-block-end: var(--situate-space-4);
   font-size: var(--situate-text-small);
 }
 .agenda-context {
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
+  overflow-wrap: anywhere;
+}
+.agenda-context > :first-child {
+  min-inline-size: 0;
+}
+.agenda-context > :deep(.situate-info-button) {
+  flex: none;
 }
 .agenda-context .agenda-recurrence {
   margin: 0;
@@ -271,14 +304,11 @@ function saveDevices() {
   color: var(--situate-muted);
   font-size: var(--situate-text-caption);
 }
-.agenda-item-held .agenda-detail {
-  padding-inline: var(--situate-space-2);
-}
 .agenda-actions {
   display: flex;
   flex-wrap: wrap;
-  gap: var(--situate-space-1) var(--situate-space-2);
-  margin-block: var(--situate-space-1) var(--situate-space-2);
+  gap: var(--situate-space-2);
+  margin-block: var(--situate-space-1) var(--situate-space-4);
 }
 .agenda-actions button {
   min-height: var(--situate-target-min);
@@ -297,18 +327,35 @@ function saveDevices() {
   list-style: none;
 }
 .agenda-history li {
-  padding: var(--situate-space-2);
+  padding-block: var(--situate-space-3);
+  overflow-wrap: anywhere;
 }
 .agenda-history li + li {
   border-block-start: 1px solid var(--situate-line);
 }
+.agenda-run-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  column-gap: var(--situate-space-4);
+  row-gap: var(--situate-space-1);
+  margin-block-end: var(--situate-space-1);
+}
+.agenda-run-when {
+  color: var(--situate-muted);
+  font-size: var(--situate-text-caption);
+  font-variant-numeric: tabular-nums;
+}
+.agenda-load-runs {
+  min-block-size: var(--situate-target-min);
+  max-inline-size: 100%;
+  white-space: normal;
+}
 .agenda-devices {
-  min-width: 0;
-  margin: var(--situate-space-1) 0 var(--situate-space-3);
+  min-inline-size: 0;
+  margin: 0;
   border: 0;
-  border-radius: var(--situate-radius-control);
-  padding: 0 var(--situate-space-4) var(--situate-space-2);
-  background: var(--situate-surface);
+  padding: 0;
 }
 .agenda-device-legend {
   position: absolute;
@@ -320,17 +367,13 @@ function saveDevices() {
 .agenda-device-heading {
   font-weight: var(--situate-weight-emphasis);
 }
-.agenda-devices .agenda-actions {
-  justify-content: flex-end;
-  margin-block-start: var(--situate-space-3);
-}
 .agenda-devices label {
-  display: flex;
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
   align-items: center;
-  gap: var(--situate-space-1) var(--situate-space-2);
+  gap: var(--situate-space-2);
   min-height: var(--situate-target-min);
-  border-block-end: 1px solid var(--situate-line);
+  padding-block: var(--situate-space-1);
   cursor: pointer;
 }
 .agenda-devices label :is(input[type="checkbox"], input[type="radio"]) {
@@ -339,12 +382,34 @@ function saveDevices() {
   block-size: 1rem;
   margin: 0;
 }
-.agenda-devices small {
-  margin-inline-start: auto;
+.agenda-device-name {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 0 var(--situate-space-2);
+  overflow-wrap: anywhere;
 }
-@container (max-width: 520px) {
-  .agenda-detail {
-    padding-inline: var(--situate-space-3);
+@container agenda-row (max-width: 21rem) {
+  .agenda-item:not(.agenda-item-held) .agenda-trigger {
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas: "title arrow" "time arrow";
+    row-gap: var(--situate-space-1);
+  }
+  .agenda-trigger time {
+    grid-area: time;
+  }
+  .agenda-item:not(.agenda-item-held) .agenda-trigger span {
+    grid-area: title;
+  }
+  .agenda-item:not(.agenda-item-held) .agenda-chevron {
+    grid-area: arrow;
+  }
+}
+@container agenda-row (max-width: 22rem) {
+  .agenda-run-heading {
+    flex-direction: column;
+    align-items: start;
   }
 }
 </style>

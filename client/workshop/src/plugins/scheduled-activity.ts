@@ -29,6 +29,28 @@ export interface PluginSchedule {
   runs: ScheduledRun[];
 }
 
+const briefHistoryDate = new Intl.DateTimeFormat("en-GB", {
+  weekday: "short",
+  day: "numeric",
+  month: "short",
+  year: "numeric",
+  timeZone: "UTC",
+});
+const previousBriefs: ScheduledRun[] = [];
+for (
+  const day = new Date("2026-11-19T08:00:00Z");
+  previousBriefs.length < 22;
+  day.setUTCDate(day.getUTCDate() - 1)
+) {
+  if (day.getUTCDay() === 0 || day.getUTCDay() === 6) continue;
+  previousBriefs.push({
+    status: "completed",
+    when: `${briefHistoryDate.format(day)} · 08:00`,
+    device: "desktop",
+    result: "The morning brief was saved to Daily notes.",
+  });
+}
+
 const schedules: PluginSchedule[] = [
   {
     id: "morning-brief",
@@ -54,6 +76,7 @@ const schedules: PluginSchedule[] = [
         result:
           "Calendar access expired. Sign in again to Calendar connection in Plugins.",
       },
+      ...previousBriefs,
     ],
   },
   {

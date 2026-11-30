@@ -196,6 +196,7 @@ for (const locale of ["en", "de"] as const) {
           await expect(more).toHaveAttribute("aria-expanded", "true");
           await expect(group.locator(".nav-destination")).toHaveText([
             copy["documents.title"],
+            copy["scheduling.title"],
             ...views.map((view) => view.title),
           ]);
           const calendarPin = group.getByRole("button", {
@@ -241,6 +242,7 @@ for (const locale of ["en", "de"] as const) {
           await more.click();
           for (const title of [
             copy["documents.title"],
+            copy["scheduling.title"],
             ...views.slice(1).map((view) => view.title),
           ]) {
             await group
@@ -251,7 +253,7 @@ for (const locale of ["en", "de"] as const) {
               .click();
           }
           await expect(more).toHaveCount(0);
-          await expect(sidebar.locator(".nav-destination")).toHaveCount(7);
+          await expect(sidebar.locator(".nav-destination")).toHaveCount(8);
           await expect(
             sidebar.getByRole("button", {
               name: pinLabel("Weekly review", true),
@@ -278,6 +280,7 @@ for (const locale of ["en", "de"] as const) {
           for (const title of [
             copy["navigation.files"],
             copy["documents.title"],
+            copy["scheduling.title"],
             ...views.slice(1).map((view) => view.title),
           ]) {
             await sidebar
@@ -288,11 +291,16 @@ for (const locale of ["en", "de"] as const) {
               .click();
           }
           await expect(more).toHaveCount(0);
-          await expect(sidebar.locator(".nav-destination")).toHaveCount(7);
+          await expect(sidebar.locator(".nav-destination")).toHaveCount(8);
           await expect(
             sidebar.locator(".view-pin[aria-pressed=true]"),
           ).toHaveCount(0);
           await expect.poll(() => storedPins(page)).toEqual([]);
+          if (viewport.width >= 600) {
+            await page.mouse.move(0, 0);
+            await page.keyboard.press("Escape");
+            await expect(page.getByRole("tooltip")).toHaveCount(0);
+          }
           await visual.capture("navigation.views.no-pins");
           await sidebar
             .getByRole("button", { name: "Calendar", exact: true })

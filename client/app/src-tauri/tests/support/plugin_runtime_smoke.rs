@@ -94,6 +94,99 @@ fn prepare_unavailable_service(root: &std::path::Path, hung: bool) -> Result<(),
     Ok(())
 }
 
+pub(crate) fn prepare_schedule(
+    app: &tauri::AppHandle,
+    root: &std::path::Path,
+    agent: bool,
+) -> Result<(), String> {
+    let id = "native-schedule";
+    let (rule, action) = if agent {
+        let due = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_err(|_| "Fixture clock unavailable")?
+            .as_millis()
+            + 7_000;
+        (
+            serde_json::json!({"kind":"once", "at":due}),
+            serde_json::json!({"kind":"agent", "prompt":"[e2e:scheduled] Report that the scheduled check finished."}),
+        )
+    } else {
+        (
+            serde_json::json!({"kind":"interval","start":0,"seconds":3}),
+            serde_json::json!({"kind":"export","name":"recordRun"}),
+        )
+    };
+    let schedule = serde_json::json!({
+        "id":"record-run", "title":"Scheduled check", "description":"Records a synthetic result.",
+        "rule":rule, "catchUp":"skip", "action":action,
+    });
+    sources::create(root, id)?;
+    write_source(
+        root,
+        id,
+        "plugin.json",
+        &serde_json::json!({
+            "schemaVersion": 3, "id": id, "name": "Scheduled check",
+            "description": "Record a synthetic scheduled result.",
+            "serviceEntry": "service.js", "exports": ["recordRun"],
+        })
+        .to_string(),
+    )?;
+    write_source(
+        root,
+        id,
+        "service.js",
+        &r#"export default () => ({
+      schedules: [SCHEDULE_DEFINITION],
+      exports: {recordRun: async (_, host) => {
+        const before = await host.config.read('scheduled.json');
+        const result = await host.config.write('scheduled.json', 'true', before.revision);
+        if (!result.Saved) throw new Error('plugins.checkFailed');
+        return true;
+      }}
+    });"#
+            .replace("SCHEDULE_DEFINITION", &schedule.to_string()),
+    )?;
+    if !agent
+        && !matches!(
+            storage::write(root, id, Area::Config, "scheduled.json", "false", None)?,
+            SaveOutcome::Saved { .. }
+        )
+    {
+        return Err("Scheduled fixture result was not initialized".into());
+    }
+    let selected = vec![sources::snapshot(root, id)?];
+    let checked = publication::checked_closure(root, &selected)?;
+    if publication::publish(root, &selected, &checked, &[])?.status
+        != publication::PublicationStatus::Published
+    {
+        return Err("Scheduled fixture was not published".into());
+    }
+    crate::plugin_scheduling::remember_activation(app, root, &selected)?;
+    if agent {
+        use situate_core::plugins::scheduling::store::{self, Progress, Run, Status};
+        let devices = store::devices(root)?;
+        let [device] = devices.as_slice() else {
+            return Err("Expected one device in the scheduled fixture".into());
+        };
+        let mut history = Progress::default();
+        for due in 1..=520 {
+            history.advance(
+                uuid::Uuid::nil(),
+                Run {
+                    due,
+                    status: Status::Completed,
+                    conversation: None,
+                },
+            );
+        }
+        store::save_progress(root, id, "record-run", device.id, &history)?;
+    }
+    let listing = runtime::list(root)?;
+    runtime::set_enabled(root, id, true, listing.revision.as_deref())?;
+    Ok(())
+}
+
 #[tauri::command]
 pub fn smoke_plugin_runtime_source(
     app: tauri::AppHandle,
@@ -112,6 +205,11 @@ pub fn smoke_plugin_runtime_source(
             let root = crate::ai::plugin_checks_smoke::owned_workspace(&app, location)?;
             let plugin = root.join(".situate/plugins/native-counter");
             match operation.as_deref().unwrap_or("prepare") {
+                "prepareSchedule" => return prepare_schedule(&app, &root, false).map(|()| None),
+                "scheduledResult" => {
+                    return storage::read(&root, "native-schedule", Area::Config, "scheduled.json")
+                        .map(|saved| Some(saved.text));
+                }
                 "invocationEntered" => {
                     return Ok(Some(
                         storage::read(&root, "native-counter", Area::Config, "invocation.json")?

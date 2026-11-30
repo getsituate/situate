@@ -1,0 +1,34 @@
+{
+  "schemaVersion": 2,
+  "id": "plugin-scheduling",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": [
+        {
+          "id": "plugin-scheduling",
+          "type": "new",
+          "platforms": ["macos"],
+          "title": "See when plugins are scheduled to run",
+          "paragraphs": [
+            "Open Activity from All views to see upcoming runs and load older runs from a schedule’s history. You can pause a schedule or choose which devices run it. Scheduled work runs while the workspace is open on a selected device."
+          ]
+        }
+      ]
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": [
+        {
+          "id": "plugin-scheduling",
+          "type": "new",
+          "platforms": ["macos"],
+          "title": "Geplante Plugin-Läufe im Blick behalten",
+          "paragraphs": [
+            "Unter ‚Alle Ansichten‘ findest du ‚Aktivität‘ mit den nächsten Läufen. Im Verlauf eines Zeitplans kannst du ältere Läufe nachladen. Du kannst Zeitpläne pausieren und die Geräte auswählen, auf denen sie laufen. Ein geplanter Lauf startet nur, wenn der Workspace auf einem ausgewählten Gerät geöffnet ist."
+          ]
+        }
+      ]
+    }
+  }
+}

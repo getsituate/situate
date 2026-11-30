@@ -436,5 +436,23 @@ window.runPluginRuntimeSmoke = async () => {
     "Uninstall did not remove the installed plugin card",
   );
   await fixture("assertAbsent");
+  await fixture("prepareSchedule");
+  const schedule = async () => {
+    const snapshot = await invoke("plugin_schedules", {
+      scope: current.id,
+      request: { operation: "list" },
+    });
+    const row = snapshot.schedules.find(
+      ({ plugin }) => plugin === "native-schedule",
+    );
+    return row && row.devices.includes(snapshot.currentDevice) ? row : null;
+  };
+  await wait(
+    async () =>
+      (await schedule())?.runs.some(({ status }) => status === "completed"),
+    "The scheduled export did not finish independently of its view",
+  );
+  if ((await fixture("scheduledResult")) !== "true")
+    throw new Error("The scheduled export did not write its result");
   await invoke("smoke_progress", { stage: "plugin-runtime-interacted" });
 };

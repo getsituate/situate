@@ -89,7 +89,7 @@ export function fixtureTurn(body, kind = "main", pluginEffectsUrl) {
     throw new Error("fixture_working_method_copies");
   const scenario =
     prompt.match(
-      /\[e2e:(greeting|create|edit|queue|consume|stop|comment|image|view|compaction|compact|long|settings|workspace|plugins|source-chat|steering|followup|onboarding-method|onboarding-question|onboarding-sources|onboarding-import|onboarding-repeat|handoff-[a-z-]+)\]/,
+      /\[e2e:(greeting|create|edit|queue|consume|stop|comment|image|view|compaction|compact|long|settings|workspace|plugins|source-chat|scheduled|steering|followup|onboarding-method|onboarding-question|onboarding-sources|onboarding-import|onboarding-repeat|handoff-[a-z-]+)\]/,
     )?.[1] ?? "unmarked";
   const chain = input.slice(userIndex + 1);
   const outputs = chain.filter((item) => item.type === "function_call_output");
@@ -365,6 +365,10 @@ export function fixtureTurn(body, kind = "main", pluginEffectsUrl) {
         );
       } else throw new Error("fixture_source_chat_unexpected_turn");
     }
+  } else if (scenario === "scheduled" && kind === "main") {
+    if (step !== 0 || input.filter((item) => item.role === "user").length !== 1)
+      throw new Error("fixture_scheduled_conversation_not_fresh");
+    item = final("The scheduled check finished.");
   } else if (kind === "title") {
     item = final(
       prompt.includes("[e2e:final-artifact-plugin-read]")
@@ -556,7 +560,7 @@ export function fixtureTurn(body, kind = "main", pluginEffectsUrl) {
     marker:
       kind === "main"
         ? (prompt.match(
-            /\[e2e:(?:queue|consume|stop|comment|image|compaction|settings|workspace|plugins)[\w-]*\]/,
+            /\[e2e:(?:queue|consume|stop|comment|image|compaction|settings|workspace|plugins|scheduled)[\w-]*\]/,
           )?.[0] ?? null)
         : null,
   };

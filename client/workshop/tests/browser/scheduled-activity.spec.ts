@@ -22,8 +22,10 @@ async function expectNoHorizontalOverflow(locator: Locator) {
     .toBe(true);
 }
 
-async function openActivity(page: Page) {
-  await page.goto("/?workshop=controls&scenario=plugins-activity");
+async function openActivity(page: Page, profile?: "ios" | "android") {
+  await page.goto(
+    `/?workshop=controls&scenario=plugins-activity${profile ? `&profile=${profile}` : ""}`,
+  );
   const popup = page.waitForEvent("popup");
   await page.getByRole("button", { name: "Open preview", exact: true }).click();
   const preview = await popup;
@@ -120,8 +122,8 @@ test("pauses and resumes only the selected run from its inline details", async (
   await paused.getByRole("button", { name: "Resume schedule" }).click();
   const tomorrow = agenda.getByRole("region", { name: /Tomorrow/ });
   await expect(tomorrow.getByRole("button")).toHaveText([
-    /08:00.*Prepare the morning brief/s,
-    /10:00.*Follow up on unanswered mail/s,
+    /Prepare the morning brief.*08:00/s,
+    /Follow up on unanswered mail.*10:00/s,
   ]);
   await expect(tomorrow.getByRole("button", { name: mailName })).toBeFocused();
   await expect(paused).toHaveCount(0);
@@ -172,6 +174,12 @@ test("sets one or several devices inline and discards unsaved changes", async ({
   await expect(studio).toBeChecked();
   await expect(laptop).toBeChecked();
   await laptop.uncheck();
+  await preview.getByRole("button", { name: briefName }).click();
+  await preview.getByRole("button", { name: documentsName }).click();
+  await expect(editor).toBeHidden();
+  await devices.click();
+  await expect(laptop).toBeChecked();
+  await laptop.uncheck();
   await save.click();
   await expect(devices).toBeFocused();
   await expect(
@@ -201,37 +209,170 @@ test("sets one or several devices inline and discards unsaved changes", async ({
   await expect(result).toBeVisible();
 });
 
-test("keeps date labels intact as the workspace narrows", async ({ page }) => {
+test("keeps dates, runs and exceptions on one reading column", async ({
+  page,
+}, info) => {
   const preview = await openActivity(page);
+  await preview.setViewportSize({ width: 1440, height: 860 });
   const view = preview.locator(".activity-view");
   const time = preview.getByText("08:00", { exact: true });
   const date = preview.getByText("24 Nov", { exact: true });
   const next = preview.getByRole("heading", { name: /Today/ });
   const skipped = preview.locator("summary").filter({ hasText: "Skipped" });
-  const nextBox = (await next.boundingBox())!;
-  const skippedBox = (await skipped.boundingBox())!;
-  expect(skippedBox.x).toBeGreaterThan(nextBox.x);
-  expect(Math.abs(skippedBox.y - nextBox.y)).toBeLessThan(18);
-  for (const width of [690, 600, 390, 320]) {
+  const firstRow = preview.getByRole("button", { name: documentsName });
+  const heading = preview.getByRole("heading", {
+    name: "Activity",
+    exact: true,
+  });
+  async function expectAligned() {
+    const day = (await next.boundingBox())!;
+    const row = (await firstRow.boundingBox())!;
+    const review = (await skipped.boundingBox())!;
+    const title = (await heading.boundingBox())!;
+    expect(Math.abs(title.x - day.x)).toBeLessThan(1);
+    expect(Math.abs(day.x - row.x)).toBeLessThan(1);
+    expect(Math.abs(row.x - review.x)).toBeLessThan(1);
+    expect(review.y).toBeGreaterThan((await time.boundingBox())!.y);
+  }
+  await expectAligned();
+  const calendar = view.locator("header img");
+  await expect(calendar).toBeVisible();
+  await expect(calendar).toHaveAttribute("alt", "");
+  await preview.screenshot({
+    path: info.outputPath("activity-wide.png"),
+    animations: "disabled",
+  });
+  for (const width of [1040, 768, 690, 600, 390, 320]) {
     await preview.setViewportSize({ width, height: 760 });
     expect(await lineCount(time)).toBe(1);
     expect(await lineCount(date)).toBe(1);
+    await expectAligned();
     await expectNoHorizontalOverflow(view);
   }
-  expect((await skipped.boundingBox())!.y).toBeGreaterThan(
-    (await time.boundingBox())!.y,
-  );
+  await preview.screenshot({
+    path: info.outputPath("activity-narrow.png"),
+    animations: "disabled",
+  });
   await skipped.click();
   await expect(
     preview.getByText("The workspace was closed.", { exact: true }),
   ).toBeVisible();
   await expectNoHorizontalOverflow(view);
 
-  await preview.setViewportSize({ width: 640, height: 760 });
+  await preview.setViewportSize({ width: 320, height: 760 });
   await preview.evaluate(() => {
     document.documentElement.style.fontSize = "200%";
   });
+  await expect(calendar).toBeHidden();
+  await expect(heading).toBeVisible();
   await expectNoHorizontalOverflow(view);
+
+  await preview.evaluate(() => {
+    document.documentElement.style.fontSize = "";
+  });
+  await preview.setViewportSize({ width: 1440, height: 860 });
+  await preview
+    .getByRole("button", { name: "Pane layout: Activity", exact: true })
+    .click();
+  await preview
+    .getByRole("dialog", { name: "Pane layout", exact: true })
+    .getByRole("button", { name: "Add pane to the right", exact: true })
+    .click();
+  await expect(
+    preview.getByRole("heading", {
+      name: "What would you like here?",
+      exact: true,
+    }),
+  ).toBeVisible();
+  expect((await view.boundingBox())!.width).toBeLessThan(750);
+  await expectAligned();
+  await expectNoHorizontalOverflow(view);
+  await preview.screenshot({
+    path: info.outputPath("activity-split.png"),
+    animations: "disabled",
+  });
+});
+
+for (const [profile, width] of [
+  ["ios", 390],
+  ["android", 412],
+] as const) {
+  test(`keeps the device editor usable when the ${profile} profile narrows`, async ({
+    page,
+  }, info) => {
+    const preview = await openActivity(page, profile);
+    await preview.setViewportSize({ width, height: 844 });
+    const view = preview.locator(".activity-view");
+    const row = preview.getByRole("button", { name: documentsName });
+    const time = row.locator("time");
+    const title = row.getByText(documentsName);
+    expect((await time.boundingBox())!.x).toBeGreaterThan(
+      (await title.boundingBox())!.x,
+    );
+    await row.click();
+    await preview.getByRole("button", { name: "Devices", exact: true }).click();
+    const editor = preview.getByRole("group", { name: "Devices", exact: true });
+    const laptop = editor.getByRole("checkbox", { name: "MacBook Air" });
+    await laptop.uncheck();
+    await preview.screenshot({
+      path: info.outputPath(`activity-devices-${profile}.png`),
+    });
+    await preview.setViewportSize({ width: 320, height: 640 });
+    expect((await time.boundingBox())!.y).toBeGreaterThan(
+      (await title.boundingBox())!.y,
+    );
+    await expect(laptop).not.toBeChecked();
+    await expect(
+      editor.getByRole("button", { name: "Save", exact: true }),
+    ).toBeEnabled();
+    await editor
+      .locator(".agenda-device-name")
+      .last()
+      .evaluate((element) => {
+        element.textContent =
+          "MacBook für Dokumente und Erinnerungen im Homeoffice";
+      });
+    await preview.evaluate(() => {
+      document.documentElement.dir = "rtl";
+      document.documentElement.style.fontSize = "200%";
+    });
+    await expectNoHorizontalOverflow(view);
+    await expect(
+      editor.getByRole("button", { name: "Save", exact: true }),
+    ).toBeVisible();
+    await editor.getByRole("button", { name: "Save", exact: true }).click();
+    await expect(
+      preview.getByRole("button", { name: "Devices", exact: true }),
+    ).toBeFocused();
+  });
+}
+
+test("shows a paged run history without clipping the next action", async ({
+  page,
+}, info) => {
+  const preview = await openActivity(page, "ios");
+  await preview.setViewportSize({ width: 390, height: 844 });
+  await preview.getByRole("button", { name: briefName }).click();
+  const history = preview.locator(".agenda-history");
+  const toggle = history.locator("summary");
+  await toggle.click();
+  await expect(history.getByRole("listitem")).toHaveCount(20);
+  await preview.screenshot({
+    path: info.outputPath("activity-history-ios.png"),
+  });
+  const older = history.getByRole("button", {
+    name: "Load older runs",
+    exact: true,
+  });
+  await older.press("Enter");
+  await expect(history.getByRole("listitem")).toHaveCount(24);
+  await expect(history.getByRole("listitem").nth(20)).toBeFocused();
+  await expect(older).toHaveCount(0);
+  await expectNoHorizontalOverflow(preview.locator(".activity-view"));
+  await toggle.click();
+  await expect(history.getByRole("listitem")).toHaveCount(0);
+  await toggle.click();
+  await expect(history.getByRole("listitem")).toHaveCount(20);
 });
 
 test("opens Activity through All views and lets the user pin it", async ({
@@ -273,7 +414,7 @@ test("opens Activity through All views and lets the user pin it", async ({
 
 test("uses an empty starting state without showing stale schedule groups", async ({
   page,
-}) => {
+}, info) => {
   const preview = await openActivity(page);
   await selectScenario(page, "plugins-activity-empty");
   await expect(
@@ -285,4 +426,8 @@ test("uses an empty starting state without showing stale schedule groups", async
   await expect(
     preview.locator("summary").filter({ hasText: /Skipped|Paused/ }),
   ).toHaveCount(0);
+  await preview.screenshot({
+    path: info.outputPath("activity-empty.png"),
+    animations: "disabled",
+  });
 });

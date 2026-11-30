@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, useId } from "vue";
+import deskCalendar from "../brand/assets/desk-calendar.svg";
 import { SituateDisclosure, SituateEmptyState } from "../ui";
 import type { Plugin } from "./model";
 import ScheduleAgendaRow from "./ScheduleAgendaRow.vue";
@@ -108,7 +109,10 @@ async function togglePause(schedule: PluginSchedule) {
 <template>
   <section class="activity-view" :aria-labelledby="`${id}-heading`">
     <div class="activity-content">
-      <h1 :id="`${id}-heading`">{{ c.activity }}</h1>
+      <header class="activity-heading">
+        <h1 :id="`${id}-heading`">{{ c.activity }}</h1>
+        <img :src="deskCalendar" alt="" width="180" height="148" />
+      </header>
       <div v-if="rows.length" class="agenda">
         <section :aria-labelledby="`${id}-upcoming`" class="agenda-dates">
           <h2 :id="`${id}-upcoming`" class="agenda-announcement">
@@ -119,6 +123,7 @@ async function togglePause(schedule: PluginSchedule) {
             :key="date"
             :aria-labelledby="`${id}-${date}`"
             class="agenda-day"
+            :class="{ 'agenda-day-today': date === activityToday }"
           >
             <h3 :id="`${id}-${date}`">
               {{ dayLabel(date) }}
@@ -209,46 +214,117 @@ async function togglePause(schedule: PluginSchedule) {
 
 <style scoped>
 .activity-view {
+  --agenda-marker: 0.625rem;
+  --agenda-marker-center: -0.6875rem;
   block-size: 100%;
   min-inline-size: 0;
   overflow: auto;
   overscroll-behavior: contain;
-  container-type: inline-size;
+  container: activity-pane / inline-size;
   color: var(--situate-ink);
+  background: var(--situate-surface);
+}
+/* Keep WebKit from counting the vertical scrollbar as horizontal range in RTL. */
+.activity-view:dir(rtl) {
+  direction: ltr;
+}
+.activity-view:dir(rtl) > .activity-content {
+  direction: rtl;
 }
 .activity-content {
-  max-inline-size: 56rem;
+  box-sizing: border-box;
+  max-inline-size: 77.5rem;
   margin-inline: auto;
-  padding: var(--situate-space-8) clamp(1rem, 5cqi, 2.375rem)
-    var(--situate-space-12);
+  padding: var(--situate-space-8) 2.5rem var(--situate-space-12);
 }
-.activity-content h1 {
-  margin: 0 0 var(--situate-space-8);
+.activity-content > * {
+  max-inline-size: 44rem;
+}
+.activity-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--situate-space-4);
+  margin-block-end: var(--situate-space-6);
+}
+.activity-heading h1 {
+  margin: 0;
+  min-inline-size: 0;
   font-family: var(--situate-font-display);
-  font-size: clamp(1.75rem, 5cqi, 2.3125rem);
+  font-size: 2.3125rem;
   font-weight: var(--situate-weight-display);
-  letter-spacing: var(--situate-tracking-heading);
-  line-height: 1.1;
+  letter-spacing: var(--situate-tracking-display);
+  line-height: 1.15;
+  overflow-wrap: anywhere;
+}
+.activity-heading img {
+  box-sizing: border-box;
+  display: block;
+  flex: none;
+  inline-size: clamp(3.75rem, 12cqi, 5rem);
+  block-size: auto;
+  padding: var(--situate-space-1) var(--situate-space-2);
+  border-radius: var(--situate-radius-note);
+  background: var(--situate-content-wash, var(--situate-note));
 }
 .agenda {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, min(16rem, 34%));
-  align-items: start;
-  column-gap: var(--situate-space-12);
-  row-gap: var(--situate-space-8);
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--situate-space-6);
+}
+.agenda-day {
+  position: relative;
+  --heading-midpoint: calc(var(--situate-text-lead) * 0.65);
 }
 .agenda-day + .agenda-day {
-  margin-block-start: var(--situate-space-8);
+  margin-block-start: var(--situate-space-4);
+}
+.agenda-day:not(:last-of-type)::before,
+.agenda-day::after {
+  content: "";
+  position: absolute;
+  pointer-events: none;
+}
+.agenda-day:not(:last-of-type)::before {
+  inset-block: var(--heading-midpoint)
+    calc(-1 * (var(--situate-space-4) + var(--heading-midpoint)));
+  inset-inline-start: var(--agenda-marker-center);
+  border-inline-start: 1px solid var(--situate-line);
+}
+.agenda-day::after {
+  box-sizing: border-box;
+  inset-block-start: calc(var(--heading-midpoint) - var(--agenda-marker) / 2);
+  inset-inline-start: calc(
+    var(--agenda-marker-center) - (var(--agenda-marker) - 1px) / 2
+  );
+  inline-size: var(--agenda-marker);
+  block-size: var(--agenda-marker);
+  border: 1px solid var(--situate-control-line);
+  border-radius: 50%;
+  background: var(--situate-surface);
+}
+.agenda-day-today::after {
+  border-color: var(--situate-violet-deep);
+  background: var(--situate-violet-deep);
+  box-shadow: 0 0 0 var(--situate-space-1) var(--situate-lilac);
 }
 .agenda-day h3 {
   display: flex;
   flex-wrap: wrap;
   align-items: baseline;
-  gap: var(--situate-space-1) var(--situate-space-3);
-  margin: 0 0 var(--situate-space-2);
+  gap: 0 var(--situate-space-3);
+  margin: 0;
   font-family: var(--situate-font-display);
   font-size: var(--situate-text-lead);
   font-weight: var(--situate-weight-display);
+  line-height: 1.3;
+  overflow-wrap: anywhere;
+}
+.agenda-day-today h3 {
+  color: var(--situate-violet-deep);
+}
+.agenda-dates > p {
+  margin: 0;
 }
 .agenda-day h3 time,
 .agenda-exception-date {
@@ -267,27 +343,33 @@ async function togglePause(schedule: PluginSchedule) {
 }
 .agenda-review {
   border-block-start: 1px solid var(--situate-line);
-}
-.agenda-disclosure + .agenda-disclosure {
-  border-block-start: 1px solid var(--situate-line);
+  padding-block-start: var(--situate-space-2);
 }
 .agenda-disclosure :deep(> summary) {
   display: flex;
   align-items: center;
   gap: var(--situate-space-2);
-  padding-inline: var(--situate-space-1);
   font-size: var(--situate-text-small);
   font-weight: var(--situate-weight-emphasis);
+  overflow-wrap: anywhere;
 }
 .agenda-disclosure :deep(> summary) small {
   margin-inline-start: auto;
-  padding-inline-end: var(--situate-space-1);
   font-size: var(--situate-text-caption);
+  font-variant-numeric: tabular-nums;
   font-weight: var(--situate-weight-body);
   color: var(--situate-muted);
 }
+.agenda-disclosure :deep(> summary > .disclosure-chevron) {
+  order: 1;
+  flex: none;
+  inline-size: 1rem;
+  block-size: 1rem;
+  margin: 0;
+  color: var(--situate-muted);
+}
 .agenda-exceptions li {
-  padding: var(--situate-space-1) var(--situate-space-2) var(--situate-space-3);
+  padding-block: var(--situate-space-2) var(--situate-space-3);
 }
 .agenda-exceptions li + li {
   border-block-start: 1px solid var(--situate-line);
@@ -311,20 +393,26 @@ async function togglePause(schedule: PluginSchedule) {
   overflow: hidden;
 }
 .agenda-empty {
-  border-block-start: 1px solid var(--situate-line);
-  padding-inline: 0;
+  padding: 0;
 }
-@container (max-width: 40rem) {
-  .agenda {
-    grid-template-columns: minmax(0, 1fr);
-  }
-}
-@container (max-width: 29rem) {
+@container activity-pane (max-width: 43.75rem) {
   .activity-content {
     padding-block-start: var(--situate-space-6);
+    padding-inline: var(--situate-space-6);
   }
-  .activity-content h1 {
-    margin-block-end: var(--situate-space-6);
+  .activity-heading h1 {
+    font-size: var(--situate-text-title);
+  }
+}
+@container activity-pane (max-width: 25rem) {
+  .activity-content {
+    padding-block-start: var(--situate-space-4);
+    padding-inline: 1.25rem 1rem;
+  }
+}
+@container activity-pane (max-width: 14rem) {
+  .activity-heading img {
+    display: none;
   }
 }
 </style>

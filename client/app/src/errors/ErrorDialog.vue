@@ -3,7 +3,7 @@ import { inject, useId } from "vue";
 import { protectedThemeStyle } from "../settings/theme-context";
 import { t } from "@situate/localization";
 import { SituateButton, SituateDialog } from "@situate/ui";
-defineProps<{ open: boolean; message: string }>();
+defineProps<{ open: boolean; message: string; title?: string }>();
 const emit = defineEmits<{ dismiss: [] }>();
 const id = useId();
 const themeStyle = inject(protectedThemeStyle, undefined);
@@ -21,7 +21,9 @@ const themeStyle = inject(protectedThemeStyle, undefined);
     @cancel.prevent="emit('dismiss')"
   >
     <template #header>
-      <h2 :id="`${id}-title`">{{ t("errorRecovery.operationTitle") }}</h2>
+      <h2 :id="`${id}-title`">
+        {{ title ?? t("errorRecovery.operationTitle") }}
+      </h2>
     </template>
     <p :id="`${id}-message`" role="alert">{{ message }}</p>
     <template #actions>

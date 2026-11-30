@@ -1738,6 +1738,81 @@
       );
     }
     await invoke("agent_e2e_ready");
+    const scheduledMarker = "[e2e:scheduled]";
+    if (info.phase === "exercise") {
+      const activePane = field()
+        ?.closest(".pane-tile")
+        ?.getAttribute("aria-label");
+      await invoke("agent_e2e_prepare_schedule");
+      await invoke("agent_e2e_control", {
+        action: "wait",
+        marker: scheduledMarker,
+      });
+      try {
+        const running = findRecord(await snapshot(), scheduledMarker);
+        assert(running, "sidebar-scheduled-chat");
+        await expectLatestConversation(running, "sidebar-scheduled-chat");
+        assert(
+          activePane &&
+            field()?.closest(".pane-tile")?.getAttribute("aria-label") ===
+              activePane,
+          "scheduled-chat-keeps-active-pane",
+        );
+      } finally {
+        await invoke("agent_e2e_control", {
+          action: "release",
+          marker: scheduledMarker,
+        });
+      }
+    }
+    const scheduledRow = async () => {
+      const { schedules } = await invoke("plugin_schedules", {
+        scope: info.scope,
+        request: { operation: "list" },
+      });
+      return schedules.find(({ plugin }) => plugin === "native-schedule");
+    };
+    const run = await wait("scheduled-run-settled", async () =>
+      (await scheduledRow())?.runs.find(
+        ({ status, conversation }) => status === "completed" && conversation,
+      ),
+    );
+    const scheduled = findRecord(await snapshot(), scheduledMarker);
+    assert(
+      scheduled?.id === run.conversation &&
+        scheduled.messages.filter(({ role }) => role === "user").length === 1 &&
+        allRuns(scheduled).length === 1 &&
+        allRuns(scheduled)[0].state === "completed",
+      "scheduled-run-is-a-fresh-conversation",
+    );
+    stage = "scheduled-history";
+    const row = await scheduledRow();
+    assert(
+      row.runs.length === 20 && row.runs[0].conversation === scheduled.id,
+      "scheduled-history",
+    );
+    const retainedRuns = [];
+    let history = row;
+    for (let i = 0; i < 27; i++) {
+      assert(
+        history.runs.length > 0 && history.runs.length <= 20,
+        "scheduled-history",
+      );
+      retainedRuns.push(...history.runs.map(({ due }) => due));
+      if (!history.olderRuns) break;
+      history = await invoke("plugin_schedule_history", {
+        scope: info.scope,
+        plugin: row.plugin,
+        schedule: row.id,
+        before: history.olderRuns,
+      });
+    }
+    assert(
+      !history.olderRuns &&
+        retainedRuns.length === 521 &&
+        retainedRuns.slice(1).every((due, index) => due === 520 - index),
+      "scheduled-history",
+    );
     await wait(
       "plugins-windows-ready",
       async () => (await invoke("agent_e2e_info")).readyScopes.length === 2,

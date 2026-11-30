@@ -191,6 +191,7 @@ fn closure(
     }
     let mut prospective = BTreeMap::new();
     let mut dependencies = BTreeMap::new();
+    let mut required_versions = BTreeMap::new();
     for plugin in state.plugins.iter().filter(|p| p.enabled) {
         if selected_map.contains_key(&plugin.id) {
             continue;
@@ -211,7 +212,11 @@ fn closure(
             None => {
                 // Unavailable legacy source has never been admitted to the runtime.
                 // Do not initialize or observe its history while checking another package.
-                if super::validate(root, &plugin.id).is_err() {
+                let Ok(manifest) = super::validate(root, &plugin.id) else {
+                    continue;
+                };
+                if let Some(version) = manifest.required_update() {
+                    required_versions.insert(plugin.id.clone(), version.to_owned());
                     continue;
                 }
                 let Ok(captured) = sources::snapshot(root, &plugin.id) else {
@@ -223,6 +228,9 @@ fn closure(
                 (captured.revision, source)
             }
         };
+        if let Some(version) = source.manifest.required_update() {
+            required_versions.insert(plugin.id.clone(), version.to_owned());
+        }
         dependencies.insert(
             plugin.id.clone(),
             source.manifest.dependencies.unwrap_or_default(),
@@ -238,6 +246,7 @@ fn closure(
                 revision: revision.clone(),
             },
         )?;
+        source.manifest.require_compatible_app()?;
         dependencies.insert(id.clone(), source.manifest.dependencies.unwrap_or_default());
         prospective.insert(id.clone(), revision.clone());
     }
@@ -247,9 +256,13 @@ fn closure(
     fn visit(
         id: &str,
         graph: &BTreeMap<String, Vec<String>>,
+        required_versions: &BTreeMap<String, String>,
         visiting: &mut BTreeSet<String>,
         complete: &mut BTreeSet<String>,
     ) -> Result<(), String> {
+        if let Some(version) = required_versions.get(id) {
+            return Err(version_error(version));
+        }
         if complete.contains(id) {
             return Ok(());
         }
@@ -260,18 +273,31 @@ fn closure(
             .get(id)
             .ok_or("native.plugins.dependencyUnavailable")?
         {
-            visit(dependency, graph, visiting, complete)?;
+            visit(dependency, graph, required_versions, visiting, complete)?;
         }
         visiting.remove(id);
         complete.insert(id.into());
         Ok(())
+    }
+    // Incompatible consumers are not running on this device and need no publication check.
+    let mut unavailable: BTreeSet<_> = required_versions.keys().cloned().collect();
+    loop {
+        let before = unavailable.len();
+        for (id, deps) in &dependencies {
+            if deps.iter().any(|dep| unavailable.contains(dep)) {
+                unavailable.insert(id.clone());
+            }
+        }
+        if unavailable.len() == before {
+            break;
+        }
     }
     // Only changed packages propagate compatibility checks to their active consumers.
     let mut affected: BTreeSet<_> = selected_map.keys().cloned().collect();
     loop {
         let before = affected.len();
         for (id, deps) in &dependencies {
-            if deps.iter().any(|d| affected.contains(d)) {
+            if !unavailable.contains(id) && deps.iter().any(|d| affected.contains(d)) {
                 affected.insert(id.clone());
             }
         }
@@ -281,7 +307,13 @@ fn closure(
     }
     let mut complete = BTreeSet::new();
     for id in &affected {
-        visit(id, &dependencies, &mut BTreeSet::new(), &mut complete)?;
+        visit(
+            id,
+            &dependencies,
+            &required_versions,
+            &mut BTreeSet::new(),
+            &mut complete,
+        )?;
     }
     complete
         .into_iter()

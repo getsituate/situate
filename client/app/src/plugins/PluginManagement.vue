@@ -28,6 +28,8 @@ import FileEditor from "../files/FileEditor.vue";
 import PluginUninstallDialog from "./management/PluginUninstallDialog.vue";
 import DevelopmentHelpDialog from "./DevelopmentHelpDialog.vue";
 import ErrorActions from "../errors/ErrorActions.vue";
+import ErrorDialog from "../errors/ErrorDialog.vue";
+import { requiredVersionFromError } from "./version-requirement";
 import bend from "../../../../design/brand/bend/svg/wave-welcome.svg";
 import curiousBend from "../../../../design/brand/bend/svg/point-curious.svg";
 import "./management/layout.css";
@@ -42,6 +44,7 @@ const props = defineProps<{
 const emit = defineEmits<{ opened: [] }>();
 const runtime = shallowRef<PluginRuntime>();
 const error = ref<unknown>();
+const blockedVersion = ref<string>();
 const inventoryError = ref<unknown>();
 let failedAction: string | undefined;
 const loading = ref(true);
@@ -212,6 +215,7 @@ watch(
     attempted.value = false;
     disableError.value = undefined;
     error.value = undefined;
+    blockedVersion.value = undefined;
     failedAction = undefined;
     inventoryError.value = undefined;
     loading.value = true;
@@ -275,8 +279,12 @@ async function perform(key: string, action: () => Promise<unknown>) {
     }
   } catch (cause) {
     if (current === generation) {
-      error.value = cause;
-      failedAction = key;
+      const version = requiredVersionFromError(cause);
+      if (version) blockedVersion.value = version;
+      else {
+        error.value = cause;
+        failedAction = key;
+      }
     }
   } finally {
     if (current === generation) busy.value = false;
@@ -287,6 +295,10 @@ function develop(id?: string) {
 }
 function toggle(plugin: DeepReadonly<RuntimePlugin>, event: MouseEvent) {
   if (busy.value) return;
+  if (plugin.requiredAppVersion) {
+    blockedVersion.value = plugin.requiredAppVersion;
+    return;
+  }
   if (plugin.enabled) {
     invoker = event.currentTarget as HTMLElement;
     invoker.focus();
@@ -609,6 +621,14 @@ function settings(id: string) {
       </template>
     </main>
     <p role="status" class="plugin-announcement">{{ announcement }}</p>
+    <ErrorDialog
+      v-if="blockedVersion"
+      open
+      :message="
+        t('native.plugins.requiresAppVersion', { version: blockedVersion })
+      "
+      @dismiss="blockedVersion = undefined"
+    />
     <PluginUninstallDialog
       v-if="uninstallTarget"
       :name="uninstallTarget.manifest?.name || uninstallTarget.id"

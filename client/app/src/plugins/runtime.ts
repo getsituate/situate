@@ -18,6 +18,7 @@ import {
   resumePlugins,
 } from "../recovery";
 import { gmailRequestError } from "./gmail-errors";
+import { requiredVersionFromError } from "./version-requirement";
 import { createPluginAi } from "./host";
 import type { WorkspaceTheme } from "../settings/theme-tokens";
 import { importPluginModule, loadHostModules } from "./module";
@@ -47,10 +48,12 @@ export type PluginStatus = "disabled" | "suppressed" | "loaded" | "failed";
 export interface RuntimePlugin extends InstalledPlugin {
   status: PluginStatus;
   settingsId?: string;
-  blockedBy?: {
-    reason: "missing" | "cyclic" | "disabled" | "platform" | "dependency";
-    pluginId: string;
-  };
+  blockedBy?:
+    | {
+        reason: "missing" | "cyclic" | "disabled" | "platform" | "dependency";
+        pluginId: string;
+      }
+    | { reason: "version"; pluginId: string; version: string };
 }
 interface LoadedPlugin {
   tools: PluginToolDescriptor[];
@@ -419,6 +422,16 @@ export function createPluginRuntime(options: PluginRuntimeOptions) {
           (plugin.manifest?.dependencies ?? []).every((id) => {
             const dependency = byId.get(id);
             if (dependency && visit(dependency)) return true;
+            const dependencyVersion = dependency?.requiredAppVersion;
+            if (dependencyVersion) {
+              plugin.blockedBy ??= {
+                reason: "version",
+                pluginId: id,
+                version: dependencyVersion,
+              };
+            } else if (dependency?.blockedBy?.reason === "version") {
+              plugin.blockedBy ??= dependency.blockedBy;
+            }
             plugin.blockedBy ??= {
               reason: !dependency
                 ? "missing"
@@ -1136,6 +1149,7 @@ export function createPluginRuntime(options: PluginRuntimeOptions) {
         if (!current()) return;
         revision = result.revision;
       } catch (error) {
+        if (requiredVersionFromError(error)) throw error;
         listed = false;
         block(pluginId);
         if (current()) {

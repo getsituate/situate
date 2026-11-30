@@ -2,12 +2,39 @@ use super::*;
 use tokio::sync::oneshot;
 
 #[test]
+fn scheduled_agent_distinguishes_confirmed_failure_from_interruption() {
+    use situate_agent::Phase;
+    use situate_core::plugins::scheduling::store::Status;
+    assert_eq!(
+        scheduled_agent_status(Phase::Interrupted, true, false),
+        Status::Failed
+    );
+    assert_eq!(
+        scheduled_agent_status(Phase::Interrupted, false, false),
+        Status::Unknown
+    );
+    assert_eq!(
+        scheduled_agent_status(Phase::Interrupted, true, true),
+        Status::Unknown
+    );
+    assert_eq!(
+        scheduled_agent_status(Phase::PersistenceFailed, true, false),
+        Status::Unknown
+    );
+    assert_eq!(
+        scheduled_agent_status(Phase::Idle, false, false),
+        Status::Completed
+    );
+}
+
+#[test]
 fn only_strict_providers_reject_chat_tool_registration() {
     let service = Definitions {
         tools: vec![
             json!({"name":"read","description":"Read the fixture","parameters":{"type":"object"}}),
         ],
         exports: vec!["read".into()],
+        ..Definitions::default()
     };
     assert!(validate_provider_tools(&json!({"schemaVersion":3,"kind":"tool"}), &service).is_ok());
     let strict = json!({"schemaVersion":3,"kind":"connection"});
@@ -336,7 +363,8 @@ fn tool_descriptors_are_bounded_and_names_are_unique() {
     assert!(
         validate_definitions(&Definitions {
             tools: vec![json!({"name":"read","description":"Read","parameters":{"type":"object"}})],
-            exports: vec!["fetch".into()]
+            exports: vec!["fetch".into()],
+            ..Definitions::default()
         })
         .is_ok()
     );
@@ -346,17 +374,34 @@ fn tool_descriptors_are_bounded_and_names_are_unique() {
                 json!({"name":"read","description":"Read","parameters":{}}),
                 json!({"name":"read","description":"Again","parameters":{}})
             ],
-            exports: vec![]
+            ..Definitions::default()
         })
         .is_err()
     );
     assert!(
         validate_definitions(&Definitions {
-            tools: vec![],
-            exports: vec!["fetch".into(), "fetch".into()]
+            exports: vec!["fetch".into(), "fetch".into()],
+            ..Definitions::default()
         })
         .is_err()
     );
+}
+
+#[test]
+fn scheduling_is_optional_and_rejects_duplicate_ids() {
+    let mut service: Definitions =
+        serde_json::from_value(json!({"tools": [], "exports": ["refresh"]})).unwrap();
+    assert!(service.schedules.is_empty());
+    assert!(validate_definitions(&service).is_ok());
+    let schedule = serde_json::from_value(json!({
+        "id": "refresh", "title": "Refresh documents", "description": "Check the folder for updates.",
+        "rule": {"kind": "interval", "start": 0, "seconds": 3600},
+        "catchUp": "latest", "action": {"kind": "export", "name": "refresh"},
+    })).unwrap();
+    service.schedules.push(schedule);
+    assert!(validate_definitions(&service).is_ok());
+    service.schedules.push(service.schedules[0].clone());
+    assert!(validate_definitions(&service).is_err());
 }
 
 fn invocation() -> Invocation {
@@ -792,6 +837,7 @@ fn native_tool_capture_respects_platforms_and_complete_acyclic_dependencies() {
             error: None,
             revision: None,
             incarnation: None,
+            required_app_version: None,
         });
     }
     let excluded = if cfg!(target_os = "ios") {
@@ -799,7 +845,7 @@ fn native_tool_capture_respects_platforms_and_complete_acyclic_dependencies() {
     } else {
         "ios"
     };
-    entries.push(Summary{id:"other-platform".into(),enabled:true,manifest:Some(serde_json::from_value(json!({"schemaVersion":3,"id":"other-platform","name":"Other","description":"Fixture","serviceEntry":"service.js","platforms":[excluded]})).unwrap()),error:None,revision:None,incarnation:None});
+    entries.push(Summary{id:"other-platform".into(),enabled:true,manifest:Some(serde_json::from_value(json!({"schemaVersion":3,"id":"other-platform","name":"Other","description":"Fixture","serviceEntry":"service.js","platforms":[excluded]})).unwrap()),error:None,revision:None,incarnation:None,required_app_version:None});
     let manifest=serde_json::from_value(json!({"schemaVersion":3,"id":"platform-consumer","name":"Consumer","description":"Fixture","serviceEntry":"service.js","dependencies":["other-platform"]})).unwrap();
     entries.push(Summary {
         id: "platform-consumer".into(),
@@ -808,6 +854,7 @@ fn native_tool_capture_respects_platforms_and_complete_acyclic_dependencies() {
         error: None,
         revision: None,
         incarnation: None,
+        required_app_version: None,
     });
     assert_eq!(
         supported_plugins(

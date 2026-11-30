@@ -83,6 +83,117 @@ const calls = (page: Page) =>
       }[],
   );
 
+for (const language of ["en", "de"] as const) {
+  test.describe(`minimum plugin version (${language})`, () => {
+    const german = language === "de";
+    test.use({ locale: german ? "de-DE" : "en-US" });
+    test(
+      "explains a version requirement in Plugins and on an activation attempt",
+      {
+        tag: german ? "@visual-mobile" : "@visual-desktop",
+      },
+      async ({ page, visual }) => {
+        await page.setViewportSize({ width: german ? 390 : 1440, height: 900 });
+        let sequence = 0;
+        const layout = reduceLayout(
+          emptyLayout(),
+          { type: "open", target: { kind: "view", viewId: "plugins" } },
+          () => `plugin-version-${++sequence}`,
+        );
+        const version = "2026.12.1";
+        const future: InstalledPlugin = {
+          ...reading,
+          requiredAppVersion: version,
+          revision: "future-release",
+          manifest: { ...reading.manifest!, minimumAppVersion: version },
+        };
+        const garden = shellState.current!.id;
+        await workspaceFixture(
+          page,
+          { ...shellState, mobile: german },
+          {
+            installedPlugins: [future, planning],
+            layout: {
+              records: {
+                [garden]: {
+                  revision: "plugin-version",
+                  data: { version: 1, layout, pinnedViews: [] },
+                },
+              },
+            },
+            localization: {
+              language,
+              formats: {
+                time: "24",
+                date: german ? "dmy-dot" : "mdy",
+                number: german ? "comma-dot" : "dot-comma",
+              },
+              writable: true,
+            },
+          },
+        );
+        await page.goto("/");
+        const requirement = german
+          ? `Benötigt Situate ${version} oder neuer.`
+          : `Requires Situate ${version} or later.`;
+        const card = page.getByRole("article", {
+          name: "Reading list",
+          exact: true,
+        });
+        await expect(
+          card.getByText(requirement, { exact: true }),
+        ).toBeVisible();
+        await expect(
+          page.getByRole("article", { name: "Weekly planning", exact: true }),
+        ).toBeVisible();
+        await expect(page.getByRole("dialog")).toHaveCount(0);
+        await visual.capture("plugins.management.minimum-version");
+
+        const enable = card.getByRole("button", {
+          name: german ? "Aktivieren" : "Enable",
+          exact: true,
+        });
+        await enable.press("Enter");
+        const error = page.getByRole("dialog", {
+          name: german
+            ? "Aktion konnte nicht ausgeführt werden"
+            : "Action could not be completed",
+        });
+        await expect(
+          error.getByText(requirement, { exact: true }),
+        ).toBeVisible();
+        await visual.capture("plugins.management.minimum-version-activation");
+        await error
+          .getByRole("button", {
+            name: german ? "Schließen" : "Dismiss",
+            exact: true,
+          })
+          .click();
+        await expect(error).toHaveCount(0);
+        expect(
+          (await calls(page)).filter(
+            ({ command, args }) =>
+              command === "plugin_runtime" &&
+              args.request?.operation === "setEnabled",
+          ),
+        ).toHaveLength(0);
+
+        const compatible = { ...reading, revision: "compatible-release" };
+        await page.evaluate(
+          ({ scope, plugin }) =>
+            Reflect.get(window, "__receivePluginRevision")(scope, plugin),
+          { scope: garden, plugin: compatible },
+        );
+        await expect(card.getByText(requirement, { exact: true })).toHaveCount(
+          0,
+        );
+        await expect(enable).toBeEnabled();
+        await expect(page.getByRole("dialog")).toHaveCount(0);
+      },
+    );
+  });
+}
+
 for (const width of [1440, 390]) {
   const tag = width < 600 ? "@visual-mobile" : "@visual-desktop";
   test(

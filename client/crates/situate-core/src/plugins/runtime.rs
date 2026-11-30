@@ -37,6 +37,8 @@ pub struct Summary {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub revision: Option<String>,
     pub incarnation: Option<String>,
+    #[serde(rename = "requiredAppVersion", skip_serializing_if = "Option::is_none")]
+    pub required_app_version: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -494,13 +496,20 @@ pub fn list(root: &Path) -> Result<Listing, String> {
             if pending_publication {
                 error = Some("native.plugins.stateOutcomeUnknown".into());
             }
+            let required_app_version = manifest
+                .as_ref()
+                .and_then(PluginManifest::required_update)
+                .map(str::to_owned);
             Summary {
                 id: package.id,
-                enabled: error.is_none() && retained.is_some_and(|entry| entry.enabled),
+                enabled: error.is_none()
+                    && required_app_version.is_none()
+                    && retained.is_some_and(|entry| entry.enabled),
                 manifest,
                 error,
                 revision: pinned,
                 incarnation,
+                required_app_version,
             }
         })
         .collect();
@@ -536,10 +545,16 @@ pub fn prepare(root: &Path) -> Result<Listing, String> {
     });
     let mut failures = Vec::new();
     let mut changed = false;
+    let unpinned: HashSet<_> = listing
+        .plugins
+        .iter()
+        .filter(|p| p.enabled && p.revision.is_none())
+        .map(|p| p.id.as_str())
+        .collect();
     for plugin in state
         .plugins
         .iter_mut()
-        .filter(|p| p.enabled && p.revision.is_none())
+        .filter(|p| unpinned.contains(p.id.as_str()))
     {
         let result = super::sources::snapshot(root, &plugin.id).and_then(|package| {
             super::sources::at_revision(root, &package)?;
@@ -643,7 +658,16 @@ pub fn check_enabled(root: &Path, id: &str) -> Result<(), String> {
     if !valid_id(id) {
         return Err(PluginError::InvalidPath.to_string());
     }
-    enabled_state(root, id).map(|_| ())
+    match enabled_state(root, id)?.revision {
+        Some(revision) => sources::manifest_at_revision(root, id, &revision)?,
+        None => {
+            let code = code(root, id).map_err(|error| error.to_string())?;
+            let bytes = read_source_bytes(&code, "plugin.json", MAX_MANIFEST)
+                .map_err(|error| error.to_string())?;
+            parse_manifest(id, &bytes).map_err(|error| error.to_string())?
+        }
+    }
+    .require_compatible_app()
 }
 
 fn enabled_state(root: &Path, id: &str) -> Result<EnabledState, String> {
@@ -679,7 +703,7 @@ pub fn load(root: &Path, id: &str) -> Result<Sources, String> {
         return Err(PluginError::InvalidPath.to_string());
     }
     let plugin = enabled_state(root, id)?;
-    match &plugin.revision {
+    let source = match &plugin.revision {
         Some(revision) => super::sources::at_revision(
             root,
             &super::sources::PackageRevision {
@@ -689,7 +713,9 @@ pub fn load(root: &Path, id: &str) -> Result<Sources, String> {
             },
         ),
         None => Err(PluginError::Unavailable.to_string()),
-    }
+    }?;
+    source.manifest.require_compatible_app()?;
+    Ok(source)
 }
 
 fn sources(root: &Path, id: &str) -> Result<Sources, PluginError> {
@@ -785,7 +811,7 @@ pub(super) fn set_enabled_revision(
     }
     retained(root)?;
     if enabled {
-        if let Some(revision) = active_revision.or_else(|| {
+        let source = if let Some(revision) = active_revision.or_else(|| {
             state
                 .plugins
                 .iter()
@@ -799,10 +825,11 @@ pub(super) fn set_enabled_revision(
                     plugin_id: id.into(),
                     revision: revision.into(),
                 },
-            )?;
+            )?
         } else {
-            sources(root, id).map_err(|e| e.to_string())?;
-        }
+            sources(root, id).map_err(|e| e.to_string())?
+        };
+        source.manifest.require_compatible_app()?;
     }
     if !enabled {
         let mut consumers = Vec::new();

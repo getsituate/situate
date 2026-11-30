@@ -6,6 +6,7 @@ These are independent copies for Vue design experiments:
 - `assets/wordmark.svg`: the canonical [wordmark](../../../../design/brand/assets/wordmark.svg).
 - `assets/book.svg`, `page.svg`, `card.svg` and `folded-leaf.svg`: unchanged copies of the [canonical paper objects](../../../../design/brand/docs/provenance.md#asset-manifest). The onboarding welcome composes them with locally authored ribbons and the burst outline from `design/brand/assets/panorama.svg`.
 - `assets/collection-folder.svg`, `linked-notes.svg`, `folded-map.svg`, `paper-tray.svg` and `modular-pieces.svg`: unchanged copies of the [canonical paper objects](../../../../design/brand/docs/provenance.md#asset-manifest), used alongside Bend in workspace setup. The setup illustrations use locally composed saturated ribbons; the canonical objects and character keep their colors.
+- `assets/desk-calendar.svg`: the canonical [desk calendar](../../../../design/brand/assets/desk-calendar.svg).
 - `bend/svg/wave-welcome.svg`: the canonical [wave/welcome Bend export](../../../../design/brand/bend/svg/wave-welcome.svg), including its geometry and motion origins.
 - `bend/svg/point-curious.svg`: the canonical [point/curious Bend export](../../../../design/brand/bend/svg/point-curious.svg), used as a still illustration in the plugin collection’s empty state.
 - `bend/svg/rest-welcome.svg`, `carry-welcome.svg`, `rest-unsure.svg` and `celebrate-pleased.svg`: canonical pose exports copied for the onboarding companion. Their body, face, clipping and motion origins are unchanged; the workshop owns playback.

@@ -58,7 +58,7 @@ test("provider sockets and process teardown run in the integration profile", () 
   }
 });
 
-test("plugins fixture runs in default macOS MVP with source chat and chat handoffs", async (t) => {
+test("plugins fixture covers source chat, chat handoffs, and a scheduled run in the default macOS suite", async (t) => {
   const plan = createPlan({ platform: "darwin" });
   const suite = plan.suites.find(({ id }) => id === "client-plugins-e2e");
   assert.ok(suite);
@@ -73,7 +73,7 @@ test("plugins fixture runs in default macOS MVP with source chat and chat handof
     "--provider",
     "fixture",
     "--max-requests",
-    "15",
+    "16",
   ]);
   assert.equal(needsBuildLease(suite), false);
   for (const profile of ["quick", "unit", "feedback", "checks", "coverage"])

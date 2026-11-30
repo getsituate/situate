@@ -17,6 +17,107 @@ fn fixture() -> tempfile::TempDir {
 }
 
 #[test]
+fn minimum_app_version_blocks_a_received_revision_without_editing_workspace_state() {
+    let root = fixture();
+    let root = root.path();
+    let code = root.join(".situate/plugins/sample/code");
+    let manifest = code.join("plugin.json");
+    let original = fs::read(&manifest).unwrap();
+    let legacy = super::super::validate(root, "sample").unwrap();
+    assert!(legacy.required_update().is_none());
+    assert!(
+        serde_json::to_value(legacy)
+            .unwrap()
+            .get("minimumAppVersion")
+            .is_none()
+    );
+
+    let mut future: serde_json::Value = serde_json::from_slice(&original).unwrap();
+    future["minimumAppVersion"] = json!("9999.10.2");
+    fs::write(&manifest, future.to_string()).unwrap();
+    let package = sources::snapshot(root, "sample").unwrap();
+    let future_manifest = sources::at_revision(root, &package).unwrap().manifest;
+    assert_eq!(
+        future_manifest.required_update_from("9999.9.12"),
+        Some("9999.10.2")
+    );
+    assert_eq!(future_manifest.required_update_from("9999.10.2"), None);
+    assert_eq!(future_manifest.required_update_from("9999.10.10"), None);
+    let error = version_error("9999.10.2");
+    assert_eq!(
+        publication::checked_closure(root, std::slice::from_ref(&package)).unwrap_err(),
+        error
+    );
+
+    // A newer host can publish this revision; installing it here must not change its desired state.
+    let marker = root.join(".situate/plugins/sample/.runtime/runtime-state.json");
+    fs::write(&marker, json!({
+        "version":1,"generation":"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+        "plugins":[{"id":"sample","enabled":true,"incarnation":package.incarnation,"revision":package.revision}],
+    }).to_string()).unwrap();
+    let received = fs::read(&marker).unwrap();
+    for _ in 0..2 {
+        let listing = prepare(root).unwrap();
+        let entry = &listing.plugins[0];
+        assert!(!entry.enabled);
+        assert!(entry.error.is_none());
+        assert_eq!(entry.required_app_version.as_deref(), Some("9999.10.2"));
+        assert_eq!(check_enabled(root, "sample").unwrap_err(), error);
+        assert_eq!(load(root, "sample").unwrap_err(), error);
+        assert_eq!(
+            set_enabled(root, "sample", true, listing.revision.as_deref()).unwrap_err(),
+            error
+        );
+        assert_eq!(fs::read(&marker).unwrap(), received);
+    }
+
+    sources::create(root, "other").unwrap();
+    sources::write(root, "other", "plugin.json", &json!({"schemaVersion":3,"id":"other","name":"Other","description":"Unrelated","serviceEntry":"entry.js"}).to_string(), None).unwrap();
+    sources::write(
+        root,
+        "other",
+        "entry.js",
+        "export default () => ({});",
+        None,
+    )
+    .unwrap();
+    let other = vec![sources::snapshot(root, "other").unwrap()];
+    let checked = publication::checked_closure(root, &other).unwrap();
+    publication::publish(root, &other, &checked, &[]).unwrap();
+    assert!(load(root, "other").is_ok());
+    assert_eq!(load(root, "sample").unwrap_err(), error);
+}
+
+#[test]
+fn minimum_app_version_requires_a_canonical_numeric_triplet() {
+    let root = fixture();
+    let path = root.path().join(".situate/plugins/sample/code/plugin.json");
+    let mut manifest: serde_json::Value =
+        serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    for invalid in [
+        json!(null),
+        json!(42),
+        json!("2026.12"),
+        json!("2026.012.1"),
+        json!("2026.12.1-rc"),
+        json!("18446744073709551616.0.0"),
+    ] {
+        manifest["minimumAppVersion"] = invalid;
+        fs::write(&path, manifest.to_string()).unwrap();
+        assert!(matches!(
+            super::super::validate(root.path(), "sample"),
+            Err(PluginError::InvalidManifest)
+        ));
+    }
+    manifest["minimumAppVersion"] = json!("0.0.1");
+    fs::write(&path, manifest.to_string()).unwrap();
+    let listing = list(root.path()).unwrap();
+    set_enabled(root.path(), "sample", true, listing.revision.as_deref()).unwrap();
+    assert!(prepare(root.path()).unwrap().plugins[0].enabled);
+    assert!(load(root.path(), "sample").is_ok());
+}
+
+#[test]
 fn migration_rewrites_the_active_revision_without_activating_editable_code() {
     use crate::plugins::{
         sources,

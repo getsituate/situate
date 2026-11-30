@@ -29,6 +29,11 @@ const blockedMessage = computed(() => {
       return t("pluginManagement.unavailablePlatform", { name });
     case "dependency":
       return t("pluginManagement.failedDependency", { name });
+    case "version":
+      return t("pluginManagement.dependencyRequiresAppVersion", {
+        name,
+        version: blocked.version,
+      });
   }
   return undefined;
 });
@@ -55,13 +60,17 @@ const emit = defineEmits<{
         class="plugin-availability"
         :class="{ 'plugin-enabled': plugin.status === 'loaded' }"
         >{{
-          plugin.status === "loaded"
-            ? t("pluginManagement.enabled")
-            : plugin.status === "failed"
-              ? t("pluginManagement.failed")
-              : plugin.status === "suppressed"
-                ? t("pluginManagement.suppressed")
-                : t("pluginManagement.disabled")
+          plugin.requiredAppVersion
+            ? t("native.plugins.requiresAppVersion", {
+                version: plugin.requiredAppVersion,
+              })
+            : plugin.status === "loaded"
+              ? t("pluginManagement.enabled")
+              : plugin.status === "failed"
+                ? t("pluginManagement.failed")
+                : plugin.status === "suppressed"
+                  ? t("pluginManagement.suppressed")
+                  : t("pluginManagement.disabled")
         }}</span
       >
     </div>
