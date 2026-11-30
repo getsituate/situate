@@ -2882,7 +2882,17 @@ export async function workspaceFixture(
               );
             }
             if (command === "ai_attachment_preview") {
-              const target = args.target as AttachmentPreviewTarget;
+              const target = args.target as
+                | AttachmentPreviewTarget
+                | { kind: "textAttachment"; id: string };
+              if (target.kind === "textAttachment") {
+                const stored = nativeAttachments.get(target.id);
+                return stored?.reference.mimeType === "text/plain"
+                  ? new TextDecoder("utf-8", { fatal: true }).decode(
+                      new Uint8Array(stored.bytes),
+                    )
+                  : "";
+              }
               const key =
                 target.kind === "attachment"
                   ? target.id

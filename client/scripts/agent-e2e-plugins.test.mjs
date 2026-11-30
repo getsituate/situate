@@ -177,12 +177,21 @@ test("ordinary source chat consumes model-visible checked source results without
   const script = JSON.parse(check.arguments).checks[0].script;
   const execute = (name, args) =>
     service.tools.find((tool) => tool.name === name).execute(args, {});
-  await new Function("plugin", "assert", `return (async () => {${script}})()`)(
+  const host = { preview: {} };
+  await new Function(
+    "plugin",
+    "host",
+    "preview",
+    "assert",
+    `return (async () => {${script}})()`,
+  )(
     {
       tools: service.tools,
       invokeExport: (name, args) => service.exports[name](args, {}),
       invokeTool: execute,
     },
+    host,
+    host.preview,
     assert,
   );
   assert.deepEqual(broker.report().pluginEffects, { POST: 0, DELETE: 0 });
