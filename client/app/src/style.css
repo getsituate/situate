@@ -6,8 +6,20 @@
   font-size: var(--situate-text-body);
   line-height: var(--situate-leading-body);
   color: var(--situate-ink);
-  background: var(--situate-paper);
+  background: var(--situate-surface);
   color-scheme: light;
+}
+:root,
+[data-theme-surface] {
+  --app-navigation-surface: color-mix(
+    in srgb,
+    var(--situate-paper) 45%,
+    var(--situate-surface)
+  );
+}
+[data-theme-surface] {
+  /* Keep the original Paper-backed surfaces for workspace plugin themes. */
+  --app-themed-paper: var(--situate-paper);
 }
 [data-theme-surface],
 [data-theme-defaults] {

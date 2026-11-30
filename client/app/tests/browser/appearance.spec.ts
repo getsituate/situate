@@ -255,11 +255,9 @@ test("plugin themes appear under Theme and can be replaced by a built-in theme @
   await expect(
     choices.locator(".appearance-plugin-option .appearance-option-content"),
   ).toHaveCSS("border-top-color", "rgb(51, 118, 88)");
+  const sidebar = page.locator(".desktop-sidebar .app-sidebar");
+  await expect(sidebar).toHaveCSS("background-color", "rgb(237, 244, 255)");
   await visual.capture("appearance.plugin-theme-selected");
-  await expect(page.locator(".desktop-sidebar")).toHaveCSS(
-    "--situate-paper",
-    "#edf4ff",
-  );
   await page
     .getByRole("button", { name: "Back in this pane", exact: true })
     .click();
@@ -287,6 +285,7 @@ test("plugin themes appear under Theme and can be replaced by a built-in theme @
   await builtin.click();
   await expect(builtin).toBeChecked();
   await expect(page.locator(".app-shell")).toHaveCSS("font-size", "16px");
+  await expect(sidebar).not.toHaveCSS("background-color", "rgb(237, 244, 255)");
   await expect(page.locator("html")).toHaveAttribute(
     "data-workspace-accent",
     "cobalt",

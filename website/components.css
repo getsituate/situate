@@ -2,6 +2,9 @@
   --header: calc(88px + env(safe-area-inset-top, 0px));
   --header-gutter: 56px;
 }
+:where(body) {
+  background: var(--situate-surface);
+}
 .header,
 .site-footer {
   color: var(--situate-ink);
@@ -30,7 +33,7 @@
   position: sticky;
   top: 0;
   z-index: 30;
-  background: var(--situate-paper);
+  background: var(--situate-surface);
   border-bottom: 1px solid var(--situate-line);
 }
 .header-inner {
@@ -241,7 +244,7 @@
     padding: 8px max(var(--header-gutter), env(safe-area-inset-right, 0px))
       max(12px, env(safe-area-inset-bottom, 0px))
       max(var(--header-gutter), env(safe-area-inset-left, 0px));
-    background: var(--situate-paper);
+    background: var(--situate-surface);
     border-bottom: 1px solid var(--situate-line);
     overflow-y: auto;
     overscroll-behavior-y: contain;

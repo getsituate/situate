@@ -1,0 +1,34 @@
+{
+  "schemaVersion": 2,
+  "id": "lighter-workspace-backgrounds",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": [
+        {
+          "id": "lighter-workspace-backgrounds",
+          "type": "changed",
+          "platforms": ["macos"],
+          "title": "Lighter workspace backgrounds",
+          "paragraphs": [
+            "Built-in themes now use a lighter window background and a subtle tint to set the sidebar and file tree apart from your content."
+          ]
+        }
+      ]
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": [
+        {
+          "id": "lighter-workspace-backgrounds",
+          "type": "changed",
+          "platforms": ["macos"],
+          "title": "Hellere Arbeitsbereiche",
+          "paragraphs": [
+            "Die mitgelieferten Themes verwenden jetzt einen helleren Fensterhintergrund. Seitenleiste und Dateibaum heben sich durch eine dezente Tönung vom Inhalt ab."
+          ]
+        }
+      ]
+    }
+  }
+}

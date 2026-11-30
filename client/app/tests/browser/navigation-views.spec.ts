@@ -293,6 +293,11 @@ for (const locale of ["en", "de"] as const) {
             sidebar.locator(".view-pin[aria-pressed=true]"),
           ).toHaveCount(0);
           await expect.poll(() => storedPins(page)).toEqual([]);
+          await page.mouse.move(0, 0);
+          await sidebar.evaluate((navigation) => {
+            navigation.querySelector<HTMLElement>(".view-pin:focus")?.blur();
+          });
+          await expect(page.getByRole("tooltip")).toHaveCount(0);
           await visual.capture("navigation.views.no-pins");
           await sidebar
             .getByRole("button", { name: "Calendar", exact: true })

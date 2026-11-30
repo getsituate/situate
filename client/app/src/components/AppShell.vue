@@ -1011,7 +1011,7 @@ const sidebarActions = {
   padding: 0 0 0 env(safe-area-inset-left, 0px);
   border: 0;
   border-right: 1px solid var(--situate-line);
-  background: var(--situate-paper);
+  background: var(--app-themed-paper, var(--app-navigation-surface));
 }
 .navigation-drawer::backdrop {
   background: rgb(32 20 42 / 30%);

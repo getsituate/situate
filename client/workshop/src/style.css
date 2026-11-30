@@ -6,8 +6,13 @@
   font-size: var(--situate-text-body);
   line-height: var(--situate-leading-body);
   color: var(--situate-ink);
-  background: var(--situate-paper);
+  background: var(--situate-surface);
   color-scheme: light;
+  --app-navigation-surface: color-mix(
+    in srgb,
+    var(--situate-paper) 45%,
+    var(--situate-surface)
+  );
 }
 html,
 body {

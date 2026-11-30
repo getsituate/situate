@@ -10,7 +10,6 @@ html {
 body {
   margin: 0;
   color: var(--situate-ink);
-  background: var(--situate-paper);
   font: 1rem/1.65 var(--situate-font-body);
 }
 .principles {

@@ -282,7 +282,7 @@ const views: { label: string; icon: IconName }[] = [
   padding: max(24px, var(--app-safe-area-top, env(safe-area-inset-top, 0px)))
     12px
     max(12px, var(--app-safe-area-bottom, env(safe-area-inset-bottom, 0px)));
-  background: var(--situate-paper);
+  background: var(--app-navigation-surface);
 }
 .sidebar-brand {
   display: flex;
