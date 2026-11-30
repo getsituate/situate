@@ -65,6 +65,8 @@ pub enum Reply {
         platform: &'static str,
         #[serde(rename = "bundledGmailAvailable")]
         bundled_gmail_available: bool,
+        #[serde(rename = "bundledGoogleAvailable")]
+        bundled_google_available: bool,
     },
     Load(Box<Sources>),
     Check {
@@ -106,8 +108,16 @@ pub(super) fn dispatch(
     }
     match request {
         Request::List {} => prepare_listing(|| runtime::prepare(root)).map(|listing| Reply::List {
-            bundled_gmail_available: cfg!(target_os = "windows")
-                && crate::gmail::installation::active_bundle(root, &listing).is_some(),
+            bundled_gmail_available: crate::gmail::installation::windows_bundle(
+                crate::gmail::Connection::Gmail,
+                root,
+                &listing,
+            ),
+            bundled_google_available: crate::gmail::installation::windows_bundle(
+                crate::gmail::Connection::Google,
+                root,
+                &listing,
+            ),
             listing,
             platform: std::env::consts::OS,
         }),

@@ -59,7 +59,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-it("does not enable Gmail when the test notice is dismissed", async () => {
+it("offers only Google and does not enable it when the test notice is dismissed", async () => {
   vi.mocked(invoke).mockResolvedValueOnce(false);
   const wrapper = mount(SettingsView, { props });
   try {
@@ -69,14 +69,18 @@ it("does not enable Gmail when the test notice is dismissed", async () => {
       .trigger("click");
     await flushPromises();
     const toggle = wrapper.get<HTMLInputElement>('input[role="switch"]');
+    expect(wrapper.findAll('input[role="switch"]')).toHaveLength(1);
+    expect(wrapper.find('label[for="' + toggle.element.id + '"]').text()).toBe(
+      "Google",
+    );
     expect(toggle.element.checked).toBe(false);
     await toggle.setValue(true);
     const notice = wrapper.get("dialog");
-    expect(notice.text()).toContain("every seven days");
+    expect(notice.text()).toContain("expires after seven days");
     expect(toggle.element.checked).toBe(false);
     await notice.get("button").trigger("click");
     expect(wrapper.find("dialog").exists()).toBe(false);
-    expect(invoke).toHaveBeenCalledExactlyOnceWith("gmail_experiment");
+    expect(invoke).toHaveBeenCalledExactlyOnceWith("google_experiment");
   } finally {
     wrapper.unmount();
   }

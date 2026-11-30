@@ -58,10 +58,10 @@ import { validateSourceVerification } from "../../tools/source-verification.mjs"
 import { canonical } from "../../tools/release-catalog.mjs";
 import { assertNoDictationTtsResources } from "./dictation-resources.mjs";
 import {
-  gmailBuildInputs,
-  requireGmailBuildInputs,
-  withGmailBuildInputs,
-} from "./gmail-build-inputs.mjs";
+  googleBuildInputs,
+  requireGoogleBuildInputs,
+  withGoogleBuildInputs,
+} from "./google-build-inputs.mjs";
 
 const macTargets = {
   arm64: "aarch64-apple-darwin",
@@ -488,7 +488,7 @@ async function buildMac({
   provenance,
   historyFile,
   historyBinding,
-  gmailInputs,
+  googleInputs,
 }) {
   const buildConfiguration = updater
     ? { ...updater.public, ...provenance }
@@ -524,7 +524,7 @@ async function buildMac({
     );
     phaseStarted = now;
   };
-  await withGmailBuildInputs(scratch, gmailInputs, (gmailEnv) =>
+  await withGoogleBuildInputs(scratch, googleInputs, (googleEnv) =>
     execute(
       process.execPath,
       [
@@ -564,7 +564,7 @@ async function buildMac({
       {
         ...options,
         cwd: join(root, "app"),
-        env: { ...options.env, ...gmailEnv },
+        env: { ...options.env, ...googleEnv },
       },
     ),
   );
@@ -852,7 +852,7 @@ export async function runAppleRelease(options) {
 export async function buildAppleRelease(options) {
   const environment = options.environment ?? process.env;
   if (environment.GITHUB_ACTIONS === "true")
-    requireGmailBuildInputs(environment, "macos-release");
+    requireGoogleBuildInputs(environment, "macos-release");
   assertExpectedVersion(options);
   applePlan(options);
   verifyReleaseInputs(
@@ -964,7 +964,7 @@ async function buildResolvedAppleRelease({
       "GitHub macOS releases require SITUATE_POSTHOG_TOKEN. Set the public PostHog project token in the repository's Actions variables.",
     );
   if (check) return undefined;
-  const gmailInputs = gmailBuildInputs(resolve(root, ".."), environment);
+  const googleInputs = googleBuildInputs(resolve(root, ".."), environment);
   const cache = join(root, "target/apple-release");
   const locks = join(root, "target/local-release");
   const artifacts = join(root, "artifacts");
@@ -1229,7 +1229,7 @@ async function buildResolvedAppleRelease({
           scratch,
           historyFile,
           historyBinding,
-          gmailInputs,
+          googleInputs,
           plan,
           settings,
           config,
