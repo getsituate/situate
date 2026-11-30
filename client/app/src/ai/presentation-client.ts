@@ -1,7 +1,11 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listenInWindow } from "../window-events";
 import { workspaceCoordinator } from "../layout/registry";
-import type { AgentLayoutChange } from "../layout/agent-layout";
+import type {
+  AgentLayoutChange,
+  ChatPlacement,
+  ChatPlacementResult,
+} from "../layout/agent-layout";
 
 type Navigation =
   | { type: "open_view"; arguments: { viewId: string } }
@@ -10,7 +14,11 @@ type Navigation =
       arguments: { viewId: string; contentId: string; revision?: string };
     }
   | { type: "open_conversation"; arguments: { conversationId: string } }
-  | { type: "inspect_workspace_layout"; arguments: Record<string, never> }
+  | {
+      type: "place_chat";
+      arguments: { conversationId: string; placement: ChatPlacement };
+    }
+  | { type: "inspect_workspace_layout"; arguments: { conversationId: string } }
   | {
       type: "change_workspace_layout";
       arguments: { change: AgentLayoutChange };
@@ -25,7 +33,11 @@ export async function startNativePresentation(): Promise<() => void> {
     const controller = new AbortController();
     pending.set(id, controller);
     let changed = false;
-    let details: { layout?: unknown; status?: string } = {};
+    let details: {
+      layout?: unknown;
+      status?: string;
+      placement?: ChatPlacementResult;
+    } = {};
     let ok: boolean;
     try {
       const action = await invoke<Navigation>("ai_presentation_take", {
@@ -62,8 +74,19 @@ export async function startNativePresentation(): Promise<() => void> {
           undefined,
           guard,
         );
+      } else if (action.type === "place_chat") {
+        const placement = await coordinator.placeChat(
+          action.arguments.conversationId,
+          action.arguments.placement,
+          guard,
+        );
+        details = { placement };
+        changed = placement.status === "opened";
       } else if (action.type === "inspect_workspace_layout") {
-        const layout = coordinator.inspectLayout(guard);
+        const layout = coordinator.inspectLayout(
+          guard,
+          action.arguments.conversationId,
+        );
         if (!layout) throw new Error("layoutHost.workspaceUnavailable");
         details = { layout };
       } else if (action.type === "change_workspace_layout") {

@@ -64,6 +64,8 @@
           buttonText(element) === label),
     );
   const field = () => query(".chat-pane .chat-composer textarea");
+  const activeChatPane = () =>
+    query(".pane-tile.active .chat-composer textarea")?.closest(".pane-tile");
   async function wait(code, check, timeout = 45000) {
     stage = code;
     return window.nativeSmokeWait.wait(
@@ -516,9 +518,7 @@
     target.click();
     await wait(
       "conversation-selected",
-      () =>
-        field()?.closest(".pane-tile")?.getAttribute("aria-label") ===
-        `Pane: ${title}`,
+      () => activeChatPane()?.getAttribute("aria-label") === `Pane: ${title}`,
     );
   }
   const settingControl = (id) => query(`.ai-settings [id^="${id}-"]`);
@@ -1680,20 +1680,60 @@
     }
     if (info.phase === "exercise") {
       for (const [kind, prompt] of [
-        ["development", "Start a separate plugin development conversation."],
-        ["chat", "Start a separate chat to review the plan."],
+        [
+          "development",
+          "Start a separate plugin development conversation in a new tab.",
+        ],
+        [
+          "chat",
+          "Start a separate chat to review the plan in a new pane to the right.",
+        ],
       ]) {
         await navigation();
         await click("New chat");
         const parent = `[e2e:handoff-${kind}-tool]`;
         await send(`${parent} ${prompt}`);
-        await completed(parent);
+        const caller = await completed(parent);
         const child = await completed(`[e2e:handoff-${kind}]`);
         assert(
           Boolean(child.development) === (kind === "development"),
           `handoff-${kind}-mode`,
         );
         await expectLatestConversation(child, `sidebar-handoff-${kind}`);
+        const destination = caller.messages.find(
+          (message) =>
+            message.role === "toolResult" &&
+            message.toolName ===
+              (kind === "development"
+                ? "start_plugin_development"
+                : "start_chat"),
+        )?.details.destination;
+        const shows = (pane, id) =>
+          pane.navigation.entries[pane.navigation.cursor].target
+            .conversationId === id;
+        await wait(`handoff-${kind}-layout`, async () => {
+          const saved = await invoke("layout_load", {
+            workspaceId: info.scope,
+          });
+          const layout = saved.data?.layout;
+          const target = layout?.tabs.find(
+            (tab) => tab.id === destination?.tabId,
+          );
+          const origin = layout?.tabs.find((tab) =>
+            tab.panes.some((pane) => shows(pane, caller.id)),
+          );
+          return (
+            target &&
+            origin &&
+            layout.activeTabId === target.id &&
+            target.panes.some(
+              (pane) => pane.id === destination.paneId && shows(pane, child.id),
+            ) &&
+            (kind === "development"
+              ? target.id !== origin.id
+              : target.id === origin.id)
+          );
+        });
       }
       await navigation();
       if (!button("Plugin chat actions")) await click("More");
@@ -1722,7 +1762,7 @@
       await wait(
         "handoff-plugin-opened",
         () =>
-          field()?.closest(".pane-tile")?.getAttribute("aria-label") ===
+          activeChatPane()?.getAttribute("aria-label") ===
           `Pane: ${child.title}`,
       );
       assert(

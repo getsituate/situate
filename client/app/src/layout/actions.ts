@@ -53,9 +53,9 @@ type Bounds = readonly [
   bottom: number,
 ];
 
-function paneBounds(
+export function paneBounds(
   node: LayoutNode,
-  bounds: Bounds,
+  bounds: Bounds = [0, 0, 1, 1],
 ): { id: string; bounds: Bounds }[] {
   if (node.kind === "pane") return [{ id: node.id, bounds }];
   const [left, top, right, bottom] = bounds;
@@ -74,7 +74,7 @@ function paneBounds(
 }
 
 function neighbor(node: LayoutNode, paneId: string, direction: PaneEdge) {
-  const panes = paneBounds(node, [0, 0, 1, 1]);
+  const panes = paneBounds(node);
   const from = panes.find((pane) => pane.id === paneId)?.bounds;
   if (!from) return;
   const [edge, opposite, crossStart, crossEnd] = (

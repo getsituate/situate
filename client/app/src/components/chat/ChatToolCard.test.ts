@@ -62,6 +62,9 @@ test("opens a document result with its exact reference in the originating worksp
     dispatch: vi.fn(),
     inspectLayout: vi.fn(),
     changeLayout: vi.fn(),
+    placeChat: vi.fn(),
+    placementError: undefined,
+    dismissPlacementError: vi.fn(),
   });
   try {
     const wrapper = mount(ChatToolCard, {

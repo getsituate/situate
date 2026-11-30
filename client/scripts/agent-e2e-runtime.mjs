@@ -484,6 +484,8 @@ const nativeStages = new Set([
   "sidebar-handoff-development",
   "sidebar-handoff-chat",
   "sidebar-handoff-plugin",
+  "handoff-development-layout",
+  "handoff-chat-layout",
   "handoff-plugin-opened",
   "plugin-one-shot-answer",
   "plugin-one-shot-saved-chat",
