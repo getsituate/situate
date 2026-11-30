@@ -70,7 +70,7 @@ export function upgradeWorkspaceJourney({
           role: "AXButton",
           name: "Open a workspace Choose an existing Situate workspace folder.",
         });
-        await key("g", ["command", "shift"]);
+        await actions([{ openFolderPath: true }]);
         await actions([{ folderField: true }]);
         await actions([
           { type: "{{upgradeWorkspace}}" },
