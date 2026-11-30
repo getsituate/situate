@@ -25,7 +25,11 @@ declare global {
 
 export async function filesFixture(
   page: Page,
-  options: {
+  {
+    workspace,
+    ...options
+  }: {
+    workspace?: Parameters<typeof workspaceFixture>[2];
     layout?: LayoutFixtureOptions;
     writable?: boolean;
     failSave?: boolean;
@@ -37,7 +41,11 @@ export async function filesFixture(
   await workspaceFixture(
     page,
     { ...shellState, mobile: options.mobile ?? false },
-    { layout: options.layout ?? { records: { garden: legacyChatLayout() } } },
+    {
+      ...workspace,
+      layout: options.layout ??
+        workspace?.layout ?? { records: { garden: legacyChatLayout() } },
+    },
   );
   await page.addInitScript((options) => {
     const workspace = {
@@ -170,11 +178,10 @@ export async function filesFixture(
         return id;
       },
       invoke: async (command: string, args: Record<string, unknown> = {}) => {
-        if (command.startsWith("ai_")) return nativeInvoke(command, args);
+        if (command.startsWith("ai_") || command === "plugin_runtime")
+          return nativeInvoke(command, args);
         ipcCalls.push({ command, args });
         if (command === "plugin_recovery_mode") return false;
-        if (command === "plugin_runtime")
-          return { plugins: [], revision: null };
         if (command === "plugin:event|listen") {
           (listeners[String(args.event)] ??= []).push(Number(args.handler));
           return Number(args.handler);

@@ -237,6 +237,10 @@ for (const viewport of [
       await expect(
         document.getByRole("heading", { name: "A small garden", exact: true }),
       ).toHaveCount(0);
+      if (viewport.width === 1440)
+        await expect(
+          page.getByRole("button", { name: "Notes", exact: true }),
+        ).toHaveAttribute("aria-current", "true");
       await visual.capture("files.document.loading");
       await page.evaluate(() => window.__filesTest.releaseRead());
       await expect(
@@ -250,6 +254,27 @@ for (const viewport of [
       ).toBeEnabled();
       await expect(page.locator("iframe")).toHaveCount(0);
       await noOverflow(page);
+      await expect(page.locator(".topic-window")).toHaveCSS(
+        "background-color",
+        "rgb(255, 254, 250)",
+      );
+      await expect(page.locator(".files-pane")).toHaveCSS(
+        "background-color",
+        "rgb(255, 254, 250)",
+      );
+      if (viewport.width === 1440) {
+        const tree = page.locator(".file-browser");
+        await expect(tree).toBeVisible();
+        const tint = await tree.evaluate(
+          (element) => getComputedStyle(element).backgroundColor,
+        );
+        expect(tint).not.toBe("rgb(255, 254, 250)");
+        expect(tint).not.toBe("rgb(246, 243, 238)");
+        await expect(page.locator(".desktop-sidebar .app-sidebar")).toHaveCSS(
+          "background-color",
+          tint,
+        );
+      }
       await visual.capture("files.document.read");
       if (viewport.width === 1440) {
         await page.keyboard.press("Tab");

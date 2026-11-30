@@ -275,6 +275,7 @@ export type PluginDocumentOriginal = {
 export interface PluginUiHost {
   readonly ai: PluginAi;
   readonly themeApi?: 1;
+  readonly themeVariables?: readonly string[];
   readonly localization: {
     text: typeof import("@situate/localization").t;
     error: typeof import("@situate/localization").localizeError;

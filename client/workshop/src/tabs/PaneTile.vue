@@ -193,7 +193,7 @@ function activate() {
   padding: 4px;
   border-bottom: 1px solid var(--situate-line);
   border-radius: 11px 11px 0 0;
-  background: var(--situate-paper);
+  background: var(--situate-surface);
 }
 .active .pane-toolbar {
   background: color-mix(

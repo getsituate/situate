@@ -167,8 +167,9 @@ afterEach(() => {
 it("publishes themes under their installation identity and keeps the previous theme if a staged replacement fails", async () => {
   let variable = "--situate-text-body";
   mocks.importModule.mockImplementation(async () => ({
-    default: (host: PluginUiHost) =>
-      host.themeApi === 1
+    default: (host: PluginUiHost) => {
+      expect(host.themeVariables).toContain("--situate-navigation-surface");
+      return host.themeApi === 1
         ? {
             themes: [
               {
@@ -178,7 +179,8 @@ it("publishes themes under their installation identity and keeps the previous th
               },
             ],
           }
-        : {},
+        : {};
+    },
   }));
   const { runtime } = setup();
   await runtime.ready;

@@ -5,6 +5,7 @@ import { importPluginModule, loadHostModules } from "./module";
 import { validateUiContributions } from "./contributions";
 import { pluginActions, pluginLayout } from "./layout-actions";
 import { createPluginAi } from "./host";
+import { themeCapabilities } from "../settings/theme-tokens";
 import {
   validPreviewRequest,
   type PreviewRequest,
@@ -152,7 +153,7 @@ export function startCheckRenderer(
               };
               const host: PluginUiHost = {
                 ...modules,
-                themeApi: 1,
+                ...themeCapabilities,
                 layout: pluginLayout(),
                 ai: createPluginAi(async () => {
                   throw new Error("native.plugins.aiPreviewUnavailable");

@@ -103,7 +103,7 @@
 .workspace-lists {
   min-width: 0;
   padding: 32px 20px;
-  background: var(--situate-paper);
+  background: var(--app-navigation-surface);
   border-right: 1px solid var(--situate-line);
   display: flex;
   flex-direction: column;

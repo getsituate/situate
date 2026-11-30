@@ -212,7 +212,7 @@ onBeforeUnmount(() => {
   border: 0;
   border-right: 1px solid var(--situate-line);
   color: var(--situate-ink);
-  background: var(--situate-paper);
+  background: var(--app-navigation-surface);
 }
 .navigation-drawer::backdrop {
   background: var(--situate-ink);

@@ -19,7 +19,10 @@ import {
 } from "../recovery";
 import { gmailRequestError } from "./gmail-errors";
 import { createPluginAi } from "./host";
-import type { WorkspaceTheme } from "../settings/theme-tokens";
+import {
+  themeCapabilities,
+  type WorkspaceTheme,
+} from "../settings/theme-tokens";
 import { importPluginModule, loadHostModules } from "./module";
 import { pluginActions, pluginLayout } from "./layout-actions";
 import { observeManualPersistence } from "./manual-persistence";
@@ -609,7 +612,7 @@ export function createPluginRuntime(options: PluginRuntimeOptions) {
             };
             const host: PluginUiHost = {
               ...modules,
-              themeApi: 1,
+              ...themeCapabilities,
               layout: pluginLayout(
                 options.coordinator,
                 options.shortcuts,

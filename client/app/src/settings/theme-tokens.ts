@@ -4,11 +4,15 @@ import type { IconName } from "@situate/ui/icons";
 import { accentStyle, type Accent } from "./accents";
 
 const { groups, prefix } = contract;
-const publicVariables = new Set(
-  Object.values(groups).flatMap(({ names }) =>
-    names.map((name) => prefix + name),
+export const themeCapabilities = Object.freeze({
+  themeApi: 1 as const,
+  themeVariables: Object.freeze(
+    Object.values(groups).flatMap(({ names }) =>
+      names.map((name) => prefix + name),
+    ),
   ),
-);
+});
+const publicVariables = new Set(themeCapabilities.themeVariables);
 const brandDefaults: Readonly<Record<string, string>> = Object.assign(
   {},
   ...Object.values(tokens).filter((group) => typeof group === "object"),
@@ -48,9 +52,12 @@ export function parseThemeVariables(input: unknown): ThemeVariables | null {
 export function themeDefaults(accent: Accent): ThemeVariables {
   const accentDefaults: ThemeVariables = accentStyle(accent);
   return Object.fromEntries(
-    [...publicVariables].map((key) => [
+    themeCapabilities.themeVariables.map((key) => [
       key,
-      accentDefaults[key] ?? brandDefaults[key.slice(prefix.length)]!,
+      // Clear the optional override so protected surfaces use their CSS fallback.
+      key === `${prefix}navigation-surface`
+        ? "initial"
+        : (accentDefaults[key] ?? brandDefaults[key.slice(prefix.length)]!),
     ]),
   );
 }

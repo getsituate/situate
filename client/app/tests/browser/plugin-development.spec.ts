@@ -244,6 +244,8 @@ for (const width of [1440, 1000, 700]) {
       await expect(
         changes.locator('[role="tablist"],.code-browser'),
       ).toHaveCount(0);
+      await page.mouse.move(1, 1);
+      await expect(page.getByRole("tooltip")).toHaveCount(0);
       await visual.capture("plugins.development.changes");
       await changes
         .locator(".file-row")

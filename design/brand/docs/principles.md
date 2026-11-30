@@ -10,7 +10,7 @@ Bend is company in that world, not its owner, a manager, or an agent making inde
 
 The visual signature is the combination of five things:
 
-1. **Warm, usable ground:** paper `#f6f3ee` around surface `#fffefa`, with plum ink `#30203e` rather than cold black-on-white chrome.
+1. **Quiet light ground:** surface `#fffefa` for reading, plum ink `#30203e` for text, and paper `#f6f3ee` where a warmer field suits the composition.
 2. **Distinct color:** violet, sky, cobalt, tangerine, peach, and lemon in deliberate groups, not a continuous rainbow treatment on every control.
 3. **Bent, open shapes:** broad arches, looping ribbons, folded paper, and rounded ends. Curves connect objects without enclosing everything in bubbles.
 4. **A recognizable companion:** the refined violet open arch, expressive brows and mouth, slim rounded arms, and visible negative space. Use the [character kit](../bend/README.md), not a generic smiley shape.
@@ -23,7 +23,7 @@ Removing all color, using a tiny mascot badge on a generic dashboard, or replaci
 | Decision           | Brand moment                                                                                            | Daily work                                                                                                                         |
 | ------------------ | ------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
 | Typical context    | Welcome, explanatory page, a deliberate substantial completion                                          | Reading, editing, finding a note, checking a task, reviewing a result                                                              |
-| Page ground        | Paper, with one bounded dark or bright illustration stage                                               | Paper and surface; tinted areas separate context rather than compete                                                               |
+| Page ground        | Surface around a bounded dark or bright illustration stage                                              | Surface for most of the app; tint bounded supporting areas                                                                         |
 | Headline           | 54–94 px desktop hero, often two short lines                                                            | 26–37 px context title; 14–16 px content and actions                                                                               |
 | Color distribution | A scene may use three saturated colors plus paper and ink                                               | One main accent; other colors appear in small content-specific objects                                                             |
 | Bend               | One scene-sized character, typically 185–352 px                                                         | Usually absent; one static 64–96 px character when useful, or the separate [Mini Bend](../bend/mini/README.md) mark at small sizes |
@@ -31,7 +31,7 @@ Removing all color, using a tiny mascot badge on a generic dashboard, or replaci
 | Motion             | Finite character gestures; optional slow ribbon drift in a bounded stage with a prominent pause control | State feedback only; Mini Bend eye frames only during pending work, no idle character or environmental loop                        |
 | Message            | Invite and explain                                                                                      | State the content, result, next action, or uncertainty                                                                             |
 
-These sizes are starting compositions, not a demand to reserve space for Bend. A screen without Bend can be unmistakably Situate through paper, type, color, and shape.
+These sizes are starting compositions, not a demand to reserve space for Bend. A screen without Bend can be unmistakably Situate through type, color, and shape.
 
 ### Attention budget
 
