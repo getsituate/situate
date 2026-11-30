@@ -160,7 +160,7 @@ test("baseline distinguishes a query failure, expired sample and caller cancella
   );
   const deadline = new AbortController();
   clock.mock.mockImplementation((ms) => {
-    assert.equal(ms, 1500);
+    assert.equal(ms, 3500);
     return deadline.signal;
   });
   assert.equal(
