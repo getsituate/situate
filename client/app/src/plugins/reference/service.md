@@ -222,7 +222,7 @@ Call required plugin services.
 
 ## `context.gmail`
 
-Reserved for the bundled Gmail connection; not available to other plugins.
+Reserved for the bundled Gmail and Google connection plugins.
 
 - `context.gmail.invoke`
 
@@ -230,7 +230,7 @@ Reserved for the bundled Gmail connection; not available to other plugins.
   (name: string, args: unknown) => Promise<unknown>
   ```
 
-  Call an admitted operation of the bundled Gmail connection.
+  Call an operation allowed by the bundled connection plugin's manifest.
 
 ## `context.preview`
 

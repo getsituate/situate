@@ -223,10 +223,10 @@ export const invocationApi = {
     },
   },
   gmail: {
-    summary:
-      "Reserved for the bundled Gmail connection; not available to other plugins.",
+    summary: "Reserved for the bundled Gmail and Google connection plugins.",
     members: {
-      invoke: "Call an admitted operation of the bundled Gmail connection.",
+      invoke:
+        "Call an operation allowed by the bundled connection plugin's manifest.",
     },
   },
   preview,
