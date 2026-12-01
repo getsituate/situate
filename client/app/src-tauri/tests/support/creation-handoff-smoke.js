@@ -57,15 +57,18 @@
     );
     const saveButton = () =>
       document.querySelector('.setup-access-panel button[type="submit"][form]');
-    if (!saveButton()) {
-      await wait(() => {
+    await wait(
+      () => {
+        if (saveButton()) return true;
         const provider = button("OpenAI-compatible server");
         if (!provider || provider.disabled || provider.closest("[inert]"))
           return false;
         provider.click();
         return true;
-      }, "Provider selection did not become interactive");
-    }
+      },
+      "Provider selection did not become interactive",
+      { foreground: false },
+    );
     const primary = await wait(
       saveButton,
       "AI connection form did not render",
