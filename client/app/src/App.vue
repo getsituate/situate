@@ -916,6 +916,13 @@ onMounted(async () => {
             void workspaceConversations(scope).refresh();
         },
       ],
+      [
+        "ai-conversation-activity-changed",
+        (scope: string) => {
+          if (state.value?.current?.id === scope)
+            void workspaceConversations(scope).refreshActivity();
+        },
+      ],
       ["dictation-close-requested", continueClose],
       ["files-close-requested", continueClose],
       [

@@ -68,14 +68,19 @@ impl<H: Host> Owner<H> {
         snapshot
     }
 
-    pub(crate) fn publish(&self, state: &mut State) {
+    fn publish_activity(&self, state: &State) {
+        let working = state.snapshot.task_active || state.snapshot.question_busy;
         self.busy.store(
-            state.snapshot.task_active
-                || state.snapshot.phase == Phase::PersistenceFailed
-                || state.cleanup_required
-                || state.snapshot.question_busy,
+            working || state.snapshot.phase == Phase::PersistenceFailed || state.cleanup_required,
             Ordering::SeqCst,
         );
+        if self.working.swap(working, Ordering::SeqCst) != working {
+            self.host.activity_changed();
+        }
+    }
+
+    pub(crate) fn publish(&self, state: &mut State) {
+        self.publish_activity(state);
         state.snapshot.position = state
             .snapshot
             .position
@@ -89,13 +94,7 @@ impl<H: Host> Owner<H> {
     }
 
     pub(crate) fn publish_progress(&self, state: &mut State) {
-        self.busy.store(
-            state.snapshot.task_active
-                || state.snapshot.phase == Phase::PersistenceFailed
-                || state.cleanup_required
-                || state.snapshot.question_busy,
-            Ordering::SeqCst,
-        );
+        self.publish_activity(state);
         state.snapshot.position = state
             .snapshot
             .position

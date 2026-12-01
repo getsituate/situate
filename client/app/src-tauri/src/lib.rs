@@ -149,6 +149,7 @@ macro_rules! application_handler {
             crate::ai::model::ai_settings_save,
             crate::ai::ai_save,
             crate::ai::ai_remove,
+            crate::ai_conversations::ai_conversations_activity,
             crate::ai_conversations::ai_conversation_snapshot,
             crate::ai_conversations::ai_conversation_history,
             crate::ai_conversations::ai_conversation_ancestor,

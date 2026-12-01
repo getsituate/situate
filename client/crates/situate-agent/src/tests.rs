@@ -61,6 +61,7 @@ struct Fixture {
     config: StdMutex<RunConfig>,
     requests: StdMutex<Vec<ModelRequest>>,
     partials: StdMutex<Vec<Progress>>,
+    activity_changes: AtomicUsize,
     model_error: StdMutex<Option<String>>,
     drain_gate: Semaphore,
     drain_entered: Notify,
@@ -137,6 +138,7 @@ impl Fixture {
             }),
             requests: StdMutex::new(vec![]),
             partials: StdMutex::new(vec![]),
+            activity_changes: AtomicUsize::new(0),
             model_error: StdMutex::new(None),
             drain_gate: Semaphore::new(100),
             drain_entered: Notify::new(),
@@ -181,6 +183,9 @@ impl Fixture {
     }
 }
 impl Host for Fixture {
+    fn activity_changed(&self) {
+        self.activity_changes.fetch_add(1, Ordering::SeqCst);
+    }
     fn now_ms(&self) -> u64 {
         20
     }
@@ -747,6 +752,8 @@ async fn onboarding_question_and_outcome_share_one_checkpoint_and_reopen() {
         .await
         .unwrap();
     owner.settled().await.unwrap();
+    assert!(!owner.is_working());
+    assert_eq!(host.activity_changes.load(Ordering::SeqCst), 2);
     let saved = host.durable();
     let result = saved.messages.as_array().unwrap().last().unwrap();
     assert_eq!(result["details"], data);
@@ -1422,11 +1429,14 @@ async fn retained_stop_does_not_wait_for_admission_and_waits_for_model_drain() {
     host.gate.forget_permits(20);
     host.cleanup_gate.forget_permits(20);
     let owner = Owner::open(host.clone()).await.unwrap();
+    assert!(!owner.is_working());
     owner
         .submit("action".into(), "Write it".into(), 10)
         .await
         .unwrap();
     host.entered.notified().await;
+    assert!(owner.is_working());
+    assert_eq!(host.activity_changes.load(Ordering::SeqCst), 1);
     let state = owner.state.lock().await;
     owner.cancel_retained();
     host.draining.notified().await;
@@ -1438,6 +1448,8 @@ async fn retained_stop_does_not_wait_for_admission_and_waits_for_model_drain() {
     assert!(!waiter.is_finished());
     host.cleanup_gate.add_permits(1);
     assert_eq!(waiter.await.unwrap().phase, Phase::Interrupted);
+    assert!(!owner.is_working());
+    assert_eq!(host.activity_changes.load(Ordering::SeqCst), 2);
     assert_eq!(host.effects.load(Ordering::SeqCst), 0);
 }
 

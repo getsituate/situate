@@ -67,6 +67,9 @@ Non-cooperative JavaScript and direct browser operations require effective execu
 |Conversations
 |Frontend → Conversation Gateway & Registry; native IPC
 |Submit domain actions for input, draft/queue edits, answers, cancellation and persistence retry. Bind each action to the authorized workspace/conversation, stable action identity and applicable revision or pending decision. Return snapshots with matching event positions and ordered bounded updates. A gap, overflow or owner-generation change requires a new snapshot, not inferred execution or resubmission with a new identity. A submitted-input receipt follows saving its history entry. Draft edits do not promise crash recovery; transient progress is not a durable save acknowledgement. Subscription acknowledgements release delivery capacity only and grant no effect authority.
+|Workspace conversation activity
+|Frontend → Conversation Gateway & Registry; native IPC
+|Read the active conversation IDs for the authorized workspace session. Native owners notify the workspace window when work starts or stops; the frontend refreshes the activity snapshot without opening a conversation or subscribing to its transcript. The conversation list and tabs read the same snapshot.
 |Owner actions and observations
 |Conversation Gateway & Registry → Conversation Owner; Rust API
 |Serialize domain mutations and expose owner state independently of a view. Repeated Operation Admission of the same action cannot start another run; conflicting reuse fails. Caller authorization stays in the native gateway, and the host revalidates the captured workspace session inside operations. Snapshot and subscription lifetimes do not determine execution lifetime.

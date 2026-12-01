@@ -176,6 +176,7 @@ pub struct Owner<H: Host> {
     cancel_run: std::sync::Mutex<Option<(String, CancellationToken)>>,
     receipts: std::sync::Mutex<std::collections::HashMap<String, Value>>,
     busy: AtomicBool,
+    working: AtomicBool,
     aux_cancel: std::sync::Mutex<Option<CancellationToken>>,
     title_cancel: std::sync::Mutex<Option<CancellationToken>>,
     aux_tasks: Mutex<Vec<tokio::task::JoinHandle<()>>>,
@@ -285,6 +286,7 @@ impl<H: Host> Owner<H> {
             cancel_run: std::sync::Mutex::new(None),
             receipts: std::sync::Mutex::new(receipts),
             busy: AtomicBool::new(false),
+            working: AtomicBool::new(false),
             aux_cancel: std::sync::Mutex::new(None),
             title_cancel: std::sync::Mutex::new(None),
             aux_tasks: Mutex::new(Vec::new()),
@@ -299,6 +301,10 @@ impl<H: Host> Owner<H> {
 
     pub fn is_busy(&self) -> bool {
         self.pending_mutations.load(Ordering::SeqCst) != 0 || self.busy.load(Ordering::SeqCst)
+    }
+
+    pub fn is_working(&self) -> bool {
+        self.working.load(Ordering::SeqCst)
     }
 
     /// Inspects an already captured owner without fresh workspace authorization.

@@ -21,9 +21,11 @@ async function journey({
   let focused = false;
   const reopened = handoff === "reopen" && initialCurrent;
   let fullscreen = reopened;
+  let leavingFullscreen = false;
   let screen = reopened ? "providers" : "entry";
   let current = initialCurrent ? { id: "created" } : null;
   let providerSelections = 0;
+  let accessReady = false;
   let waitingForChild = false;
   let childSteps = 0;
   let childReady = false;
@@ -61,7 +63,7 @@ async function journey({
     screen = "access";
   });
   const provider = button("OpenAI-compatible server", () => {
-    assert.equal(focused, true);
+    assert.equal(focused, !reopened);
     providerSelections++;
     screen = "access";
     focused = false;
@@ -92,7 +94,8 @@ async function journey({
         };
       case "smoke_window_state":
         if (args?.focus) {
-          if (reopened && providerSelections) return state();
+          assert.ok(!leavingFullscreen, "refocused during fullscreen exit");
+          if (reopened && accessReady) return state();
           assert.ok(
             handoff !== "reopen" || current,
             "reopened entry stole workspace foreground",
@@ -105,7 +108,14 @@ async function journey({
           activations.push(screen);
           focused = true;
         }
-        fullscreen = args?.fullscreen ?? fullscreen;
+        if (reopened && args?.fullscreen === false) {
+          leavingFullscreen = true;
+        } else if (leavingFullscreen) {
+          fullscreen = false;
+          leavingFullscreen = false;
+        } else {
+          fullscreen = args?.fullscreen ?? fullscreen;
+        }
         return state();
       case "dictation_snapshot":
         return { supported: dictationSupported };
@@ -183,12 +193,12 @@ async function journey({
       documentElement: {
         dataset: { workspaceAccent: accent },
         style: {
-          getPropertyValue: (name) =>
-            name === "--situate-content-accent"
-              ? secondary
-                ? "var(--situate-peach)"
-                : "var(--situate-sky)"
-              : "",
+          getPropertyValue: (name) => {
+            if (name !== "--situate-content-accent") return "";
+            accessReady = true;
+            if (reopened) focused = false;
+            return secondary ? "var(--situate-peach)" : "var(--situate-sky)";
+          },
         },
       },
       querySelectorAll: () =>
@@ -245,7 +255,7 @@ test("the reopened entry waits for registry readiness without taking workspace f
   assert.deepEqual(result.activations, []);
 });
 
-test("the reopened workspace observes the form even if focus is lost after choosing a provider", async () => {
+test("the reopened workspace opens the form if native focus is lost after setup appears", async () => {
   const result = await journey({ handoff: "reopen", initialCurrent: true });
   assert.equal(result.providerSelections, 1);
   assert.equal(result.report, null);

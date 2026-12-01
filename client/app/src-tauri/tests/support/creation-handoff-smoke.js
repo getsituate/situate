@@ -57,15 +57,18 @@
     );
     const saveButton = () =>
       document.querySelector('.setup-access-panel button[type="submit"][form]');
-    if (!saveButton()) {
-      await wait(() => {
+    await wait(
+      () => {
+        if (saveButton()) return true;
         const provider = button("OpenAI-compatible server");
         if (!provider || provider.disabled || provider.closest("[inert]"))
           return false;
         provider.click();
         return true;
-      }, "Provider selection did not become interactive");
-    }
+      },
+      "Provider selection did not become interactive",
+      { foreground: false },
+    );
     const primary = await wait(
       saveButton,
       "AI connection form did not render",
@@ -185,11 +188,13 @@
       await wait(
         async () => (await invoke("smoke_window_state")).fullscreen,
         "Relaunch did not restore native fullscreen",
+        { foreground: false },
       );
       await invoke("smoke_window_state", { fullscreen: false });
       await wait(
         async () => !(await invoke("smoke_window_state")).fullscreen,
         "The restored window did not leave fullscreen",
+        { foreground: false },
       );
       await appearance(
         initial.current.id,

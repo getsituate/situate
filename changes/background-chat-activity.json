@@ -1,0 +1,34 @@
+{
+  "schemaVersion": 2,
+  "id": "background-chat-activity",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": [
+        {
+          "id": "background-chat-activity",
+          "type": "fixed",
+          "platforms": ["macos"],
+          "title": "Activity in the chat list",
+          "paragraphs": [
+            "When Situate starts another chat, the chat list shows that it is working even if you have not opened it yourself."
+          ]
+        }
+      ]
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": [
+        {
+          "id": "background-chat-activity",
+          "type": "fixed",
+          "platforms": ["macos"],
+          "title": "Arbeitsanzeige in der Chatliste",
+          "paragraphs": [
+            "Wenn Situate einen weiteren Chat startet, zeigt die Chatliste an, dass er arbeitet, auch wenn du ihn nicht selbst geöffnet hast."
+          ]
+        }
+      ]
+    }
+  }
+}

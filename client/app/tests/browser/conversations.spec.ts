@@ -368,6 +368,66 @@ async function openNavigation(page: Page): Promise<void> {
   if (!(await navigation.isVisible())) await trigger.click();
 }
 
+test("a conversation started by the host shows activity without opening its pane", async ({
+  page,
+}) => {
+  const id = "background-review";
+  const title = "Review the garden plan";
+  await workspaceFixture(page, shellState, {
+    aiConversations: [{ id: "legacy", title: "Garden plans", draft: "" }],
+  });
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.goto("/");
+  await expect(
+    page.getByRole("button", { name: "Garden plans", exact: true }),
+  ).toBeVisible();
+  await page.evaluate(
+    ({ id, title }) => {
+      const native = Reflect.get(
+        window,
+        "__nativeConversationFixture",
+      ) as NativeConversationFixture;
+      native.saveRecord(
+        "garden",
+        { version: 2, id, title, revision: 0, messages: [], draft: "" },
+        { phase: "running", taskActive: true },
+      );
+    },
+    { id, title },
+  );
+  const row = page
+    .locator(".conversation-destination")
+    .filter({ hasText: title });
+  const activity = row.getByRole("img", { name: "Responding…", exact: true });
+  await expect(activity).toBeVisible();
+  await page.evaluate((id) => {
+    const native = Reflect.get(
+      window,
+      "__nativeConversationFixture",
+    ) as NativeConversationFixture;
+    native.publish("garden", id, { phase: "idle", taskActive: false });
+  }, id);
+  await expect(activity).toHaveCount(0);
+  await expect(row).toBeVisible();
+  expect(
+    await page.evaluate(
+      (id) =>
+        (
+          Reflect.get(window, "__ipcCalls") as {
+            command: string;
+            args: { conversation?: string };
+          }[]
+        ).filter(
+          ({ command, args }) =>
+            ["ai_conversation_snapshot", "ai_conversation_subscribe"].includes(
+              command,
+            ) && args.conversation === id,
+        ),
+      id,
+    ),
+  ).toEqual([]);
+});
+
 for (const width of [1280, 1000]) {
   test(`middle-click opens and focuses a new conversation tab at ${width}px`, async ({
     page,
@@ -764,7 +824,9 @@ for (const viewport of [
       await expect(rows).toHaveCount(2);
       if (viewport.width >= 600) {
         await page.locator(".conversations .section-heading button").hover();
-        await expect(page.getByRole("tooltip")).toHaveText("New chat");
+        await expect(
+          page.getByRole("tooltip").getByText("New chat", { exact: true }),
+        ).toBeVisible();
       }
       await visual.capture("chat.conversations.draft-navigation");
       await rows.first().click();
@@ -1036,7 +1098,9 @@ for (const viewport of [
       await page.emulateMedia({ reducedMotion: "reduce" });
       if (viewport.width >= 600) {
         await page.locator(".conversations .section-heading button").hover();
-        await expect(page.getByRole("tooltip")).toContainText("New chat");
+        await expect(
+          page.getByRole("tooltip").getByText("New chat", { exact: true }),
+        ).toBeVisible();
         const titles = page.locator(".conversation-title");
         const idleWidth = await titles
           .last()
