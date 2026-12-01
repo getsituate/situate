@@ -713,7 +713,7 @@ function createNativeQualificationHost(
       configuration.account.mode === "ephemeral-host",
     );
   }
-  async function actions(items, phase) {
+  async function actions(items, phase, onPending) {
     for (const original of items) {
       const action = structuredClone(original);
       if (action.type !== undefined)
@@ -732,17 +732,17 @@ function createNativeQualificationHost(
         action.folderField = join(stateRoot, "workspace", upgradeWorkspaceName);
       let lastPending;
       try {
-        await waitFor(
-          () =>
-            checkAccessibilityAction(pid, action, {
-              execute,
-              options,
-              pending: (error) => {
-                lastPending = error;
-              },
-            }),
-          "accessibility assertion",
-        );
+        await waitFor(async () => {
+          const ready = await checkAccessibilityAction(pid, action, {
+            execute,
+            options,
+            pending: (error) => {
+              lastPending = error;
+            },
+          });
+          if (!ready) await onPending?.();
+          return ready;
+        }, "accessibility assertion");
       } catch (error) {
         if (phase === "journeys" || phase === "update") {
           const observed =
@@ -996,7 +996,14 @@ function createNativeQualificationHost(
               // v2026.11.38 starts idle updates directly and offers force after failed preparation.
               legacyRestartFlow:
                 compareVersions(previous.manifest.version, "2026.11.38") < 0,
-              actions: (items) => actions(items, "update"),
+              actions: (items, onPending) =>
+                actions(items, "update", onPending),
+              observe: (target) =>
+                checkAccessibilityAction(
+                  pid,
+                  { assert: target },
+                  { execute, options },
+                ),
               progress: (code) => reporter.emit("update", code, "upgrade_step"),
               verify: (expected) => verifyUpgradeWorkspace(root, expected),
               verifyCancellation: async (expectedDraft) => {
@@ -1024,17 +1031,33 @@ function createNativeQualificationHost(
         update: async () => {
           const previousPid = pid;
           try {
-            if (upgrade) await upgrade.update();
+            let confirmRunning;
+            if (upgrade) confirmRunning = await upgrade.update();
             else await actions(configuration.updateActions, "update");
-            pid = undefined;
             launchPending = true;
-            await waitFor(async () => {
+            const installed = () => {
               try {
                 return bundleDigest(app) === artifact.bundleSha256;
               } catch {
                 return false;
               }
+            };
+            await waitFor(async () => {
+              if (installed()) return true;
+              if (
+                confirmRunning &&
+                (await applicationPids()).includes(previousPid)
+              ) {
+                try {
+                  await confirmRunning();
+                } catch (error) {
+                  if (installed()) return true;
+                  throw error;
+                }
+              }
+              return false;
             }, "production updater installation");
+            pid = undefined;
             await launch(false, previousPid);
           } catch (failure) {
             let installed;

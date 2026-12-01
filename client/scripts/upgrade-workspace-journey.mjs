@@ -8,6 +8,7 @@ import {
 const pendingNote = `${upgradeNoteAfter}\nUnsaved cancellation marker\n`;
 export function upgradeWorkspaceJourney({
   actions,
+  observe,
   verify,
   verifyCancellation,
   writable,
@@ -17,8 +18,9 @@ export function upgradeWorkspaceJourney({
   async function step(name, action) {
     progress(`${name}:started`);
     try {
-      await action();
+      const result = await action();
       progress(`${name}:completed`);
+      return result;
     } catch (error) {
       progress(`${name}:failed`);
       throw error;
@@ -35,7 +37,8 @@ export function upgradeWorkspaceJourney({
       { assert: button(name) },
       { click: button(name) },
     ]);
-  const expect = (target) => actions([{ assert: target }]);
+  const expect = (target, onPending) =>
+    actions([{ assert: target }], onPending);
   const key = (key, modifiers = []) => actions([{ key: { key, modifiers } }]);
   const fill = async (type) => {
     await actions([{ focus: editor }]);
@@ -56,12 +59,22 @@ export function upgradeWorkspaceJourney({
     await click({ role: "AXPopUpButton", name: "File actions", window });
     await click({ role: "AXMenuItem", name: "Edit source", window });
   };
+  const restartConfirmation = text("Restart to update Situate?");
   const requestInstall = async (label) => {
     await click(button(label));
     if (legacyRestartFlow) {
-      await expect(text("Restart to update Situate?"));
+      await expect(restartConfirmation);
       await click(button("Install and restart"));
+      return;
     }
+    let confirmed = false;
+    return async () => {
+      if (confirmed || !(await observe(restartConfirmation))) return;
+      confirmed = true;
+      await step("confirm_running_actions", () =>
+        click(button("Stop actions and restart")),
+      );
+    };
   };
   return {
     open: () =>
@@ -110,11 +123,11 @@ export function upgradeWorkspaceJourney({
           await click(button("Update available"));
           await expect(text("The update is verified and ready to install."));
         });
-        await step("confirm_first_install", () =>
+        const confirmRunning = await step("confirm_first_install", () =>
           requestInstall("Install and restart"),
         );
         await step("observe_unsaved_dialog", async () => {
-          await expect(text("Keep your unsaved changes"));
+          await expect(text("Keep your unsaved changes"), confirmRunning);
           await expect({
             ...editor,
             name: "Retained unsaved source",
@@ -135,7 +148,7 @@ export function upgradeWorkspaceJourney({
       } finally {
         await writable(true);
       }
-      await step("retry_install", () =>
+      return step("retry_install", () =>
         requestInstall("Try installation again"),
       );
     },

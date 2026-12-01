@@ -54,6 +54,7 @@ const upgradeSteps = new Set([
   "verify_unsaved_editor",
   "open_update",
   "confirm_first_install",
+  "confirm_running_actions",
   "observe_unsaved_dialog",
   "find_cancel",
   "press_cancel",
