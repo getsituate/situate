@@ -185,11 +185,13 @@
       await wait(
         async () => (await invoke("smoke_window_state")).fullscreen,
         "Relaunch did not restore native fullscreen",
+        { foreground: false },
       );
       await invoke("smoke_window_state", { fullscreen: false });
       await wait(
         async () => !(await invoke("smoke_window_state")).fullscreen,
         "The restored window did not leave fullscreen",
+        { foreground: false },
       );
       await appearance(
         initial.current.id,

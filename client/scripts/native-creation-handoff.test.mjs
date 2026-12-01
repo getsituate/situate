@@ -21,6 +21,7 @@ async function journey({
   let focused = false;
   const reopened = handoff === "reopen" && initialCurrent;
   let fullscreen = reopened;
+  let leavingFullscreen = false;
   let screen = reopened ? "providers" : "entry";
   let current = initialCurrent ? { id: "created" } : null;
   let providerSelections = 0;
@@ -92,6 +93,7 @@ async function journey({
         };
       case "smoke_window_state":
         if (args?.focus) {
+          assert.ok(!leavingFullscreen, "refocused during fullscreen exit");
           if (reopened && providerSelections) return state();
           assert.ok(
             handoff !== "reopen" || current,
@@ -105,7 +107,14 @@ async function journey({
           activations.push(screen);
           focused = true;
         }
-        fullscreen = args?.fullscreen ?? fullscreen;
+        if (reopened && args?.fullscreen === false) {
+          leavingFullscreen = true;
+        } else if (leavingFullscreen) {
+          fullscreen = false;
+          leavingFullscreen = false;
+        } else {
+          fullscreen = args?.fullscreen ?? fullscreen;
+        }
         return state();
       case "dictation_snapshot":
         return { supported: dictationSupported };
