@@ -6,6 +6,8 @@ import type {
   PluginShortcutDefinition,
 } from "./layout-actions";
 import type { WorkspaceShortcuts } from "../layout/workspace-shortcuts";
+import type { ChatPlacement, ChatPlacementError } from "../layout/agent-layout";
+import type { PaneAddress } from "../layout/model";
 import type {
   UiCoordinator,
   ViewDefinition,
@@ -237,6 +239,16 @@ export interface PluginPromptOptions {
 export type PluginAiRequest =
   | { kind: "startChat"; prompt: string }
   | { kind: "prompt"; prompt: string; options?: PluginPromptOptions };
+export interface PluginChatDraftOptions {
+  attachments: { label: string; text: string }[];
+  placement?: ChatPlacement;
+}
+export interface PluginChatDraft {
+  conversationId: string;
+  opened: boolean;
+  destination?: PaneAddress;
+  placementError?: ChatPlacementError | "unconfirmed";
+}
 export interface PluginChatStart {
   conversationId: string;
   started: boolean;
@@ -291,8 +303,12 @@ export type PluginDocumentOriginal = {
     | "cancelled"
     | "too-large";
 };
+/** See the [plugin host reference](./host-api.md) for view capabilities and call semantics. */
 export interface PluginUiHost {
   readonly ai: PluginAi;
+  readonly chat: {
+    openDraft(options: PluginChatDraftOptions): Promise<PluginChatDraft>;
+  };
   readonly themeApi?: 1;
   readonly themeVariables?: readonly string[];
   readonly localization: {

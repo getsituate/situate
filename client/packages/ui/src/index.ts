@@ -1,5 +1,5 @@
 export { default as SituateButton } from "./SituateButton.vue";
-export type { ShortcutHint } from "./ShortcutHint.vue";
+export type { ShortcutHint } from "./shortcut-hint";
 export { default as SituateIcon } from "./SituateIcon.vue";
 export { default as SituateIconButton } from "./SituateIconButton.vue";
 export { default as SituateInfoButton } from "./SituateInfoButton.vue";

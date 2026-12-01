@@ -2039,6 +2039,7 @@ test("only npm-dependent suites request workspace setup", () => {
   for (const id of [
     "client-scripts-unit",
     "client-vue",
+    "client-plugin-sdk-reference",
     "client-types",
     "client-browser-chromium",
     "client-browser-webkit",

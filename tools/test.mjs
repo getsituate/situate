@@ -429,6 +429,9 @@ export function suiteInventory(files, host = process.platform) {
     "client",
     ...npm("check:architecture"),
   );
+  node("client-plugin-sdk-reference", "client", "check", [
+    "client/scripts/plugin-api.mjs",
+  ]);
   add("client-types", "client", "check", "client/app", process.execPath, [
     "../node_modules/vue-tsc/bin/vue-tsc.js",
     "--noEmit",
@@ -775,6 +778,7 @@ export function suiteInventory(files, host = process.platform) {
         "client-scripts-platform-integration",
         "client-vue",
         "client-executor-integration",
+        "client-plugin-sdk-reference",
         "client-types",
         "client-architecture",
         "client-browser-chromium",

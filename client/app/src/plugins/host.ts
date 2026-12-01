@@ -3,9 +3,9 @@ import type {
   PluginAiRequest,
   PluginChatStart,
   PluginHttpRequest,
-  PluginInvocationContext,
   PluginProcessRequest,
 } from "./types";
+import { expose, invocationApi, type InvocationHost } from "./public-api";
 
 export type PluginHostRequest = (
   request: Record<string, unknown>,
@@ -32,7 +32,7 @@ export function createInvocationContext(
   signal: AbortSignal,
   request: PluginHostRequest,
   progress: (value: unknown) => void,
-): PluginInvocationContext {
+): InvocationHost {
   const call = <T>(value: Record<string, unknown>): Promise<T> => {
     signal.throwIfAborted();
     return request(value) as Promise<T>;
@@ -54,28 +54,28 @@ export function createInvocationContext(
           expectedRevision,
         }),
     });
-  return Object.freeze({
+  return expose(invocationApi, {
     invocationId,
     signal,
     progress,
     ai: createPluginAi((request) => call({ operation: "ai", request })),
-    files: Object.freeze({
+    files: {
       ...files("files"),
       list: (query = {}) => call({ operation: "filesList", query }),
       search: (query: unknown) => call({ operation: "filesSearch", query }),
       readMany: (paths: string[]) =>
         call({ operation: "filesReadMany", paths }),
-    }),
+    },
     config: files("config"),
     data: files("data"),
-    credentials: Object.freeze({
+    credentials: {
       get: (name: string) => call<string>({ operation: "credentialGet", name }),
       set: (name: string, value: string) =>
         call<void>({ operation: "credentialSet", name, value }),
       remove: (name: string) =>
         call<void>({ operation: "credentialRemove", name }),
-    }),
-    process: Object.freeze({
+    },
+    process: {
       capability: () => call({ operation: "processCapability" }),
       run: (input: PluginProcessRequest) =>
         call({
@@ -86,8 +86,8 @@ export function createInvocationContext(
             ? {}
             : { timeoutMs: input.timeoutMs }),
         }),
-    }),
-    documents: Object.freeze({
+    },
+    documents: {
       fromFile: (path: string) => call({ operation: "documentFromFile", path }),
       fromHttp: (input: Pick<PluginHttpRequest, "url" | "headers">) =>
         call({
@@ -95,8 +95,8 @@ export function createInvocationContext(
           url: input.url,
           headers: input.headers ?? {},
         }),
-    }),
-    network: Object.freeze({
+    },
+    network: {
       request: (input: PluginHttpRequest) =>
         call({
           operation: "http",
@@ -105,19 +105,19 @@ export function createInvocationContext(
           ...(input.headers === undefined ? {} : { headers: input.headers }),
           ...(input.body === undefined ? {} : { body: input.body }),
         }),
-    }),
-    dependencies: Object.freeze({
+    },
+    dependencies: {
       invoke: (pluginId: string, exportName: string, args: unknown) =>
         call({ operation: "dependenciesInvoke", pluginId, exportName, args }),
-    }),
-    gmail: Object.freeze({
+    },
+    gmail: {
       invoke: (name: string, args: unknown) =>
         call({ operation: "gmailInvoke", name, args }),
-    }),
-    preview: Object.freeze({
+    },
+    preview: {
       open: (request: unknown) => call({ operation: "previewOpen", request }),
       step: (request: unknown) => call({ operation: "previewStep", request }),
       close: () => call({ operation: "previewClose" }),
-    }),
-  }) as PluginInvocationContext;
+    },
+  } satisfies InvocationHost);
 }

@@ -1770,6 +1770,76 @@
           JSON.stringify([...before, child.id].sort()),
         "plugin-one-shot-saved-chat",
       );
+      await navigation();
+      if (!button("Plugin chat actions")) await click("More");
+      await click("Plugin chat actions");
+      const originId = await wait(
+        "plugin-text-draft-origin",
+        () =>
+          button("Discuss garden note")?.closest(".pane-tile")?.dataset.pane,
+      );
+      const originalPane = () =>
+        document.querySelector(
+          `.pane-tile[data-pane="${CSS.escape(originId)}"]`,
+        );
+      await click("Discuss garden note");
+      await wait(
+        "plugin-text-draft-opened",
+        () =>
+          activeChatPane()
+            ?.querySelector(".reference-open")
+            ?.textContent.trim() === "Garden note",
+      );
+      const { destination, conversationId } = await wait(
+        "plugin-text-draft-destination",
+        () => {
+          const value = originalPane()?.querySelector(
+            'output[aria-label="Draft placement"]',
+          )?.textContent;
+          return value && JSON.parse(value);
+        },
+      );
+      await wait("plugin-text-draft-right-pane", () => {
+        const origin = originalPane();
+        const draftPane = activeChatPane();
+        return (
+          visible(origin) &&
+          origin.contains(button("Discuss garden note")) &&
+          draftPane &&
+          draftPane !== origin &&
+          draftPane.dataset.pane === destination.paneId &&
+          draftPane.getBoundingClientRect().left >=
+            origin.getBoundingClientRect().right - 1
+        );
+      });
+      await wait("plugin-text-draft-saved-placement", async () => {
+        const saved = await invoke("layout_load", { workspaceId: info.scope });
+        const layout = saved.data?.layout;
+        const tab = layout?.tabs.find(({ id }) => id === destination.tabId);
+        const currentTarget = (id) => {
+          const navigation = tab?.panes.find(
+            (pane) => pane.id === id,
+          )?.navigation;
+          return navigation?.entries[navigation.cursor]?.target;
+        };
+        return (
+          layout?.activeTabId === destination.tabId &&
+          currentTarget(originId)?.viewId === "e2e-capability:ai" &&
+          currentTarget(destination.paneId)?.conversationId === conversationId
+        );
+      });
+      assert(
+        activeChatPane().querySelector("textarea").value === "",
+        "plugin-text-draft-filled",
+      );
+      await click("Garden note");
+      await wait(
+        "plugin-text-draft-preview",
+        () =>
+          query("dialog[open] pre")?.textContent ===
+          "Reference: garden-note-17",
+      );
+      await click("Dismiss");
     } else {
       assert(
         JSON.stringify(await retainedIds()) ===
@@ -1777,6 +1847,17 @@
         "plugin-handoff-retained-ids",
       );
     }
+    const draft = (await snapshot()).conversations.find((chat) =>
+      chat.runtime?.draftAttachments?.some(
+        ({ name }) => name === "Garden note",
+      ),
+    );
+    assert(
+      draft?.draft === "" &&
+        !draft.messages.length &&
+        !draft.runtime.runs.length,
+      "plugin-text-draft-submitted",
+    );
     await invoke("agent_e2e_ready");
     const scheduledMarker = "[e2e:scheduled]";
     if (info.phase === "exercise") {

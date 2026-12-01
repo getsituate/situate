@@ -2,6 +2,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { h } from "vue";
 import { startCheckRenderer } from "./check-renderer";
 import type { PreviewRequest } from "./check-renderer-client";
+import type { PluginUiHost } from "./types";
 
 const mocks = vi.hoisted(() => ({
   invoke: vi.fn(),
@@ -116,6 +117,26 @@ it("imports only the captured UI graph and acknowledges mounted interactions", a
   await send("previewClose");
   expect(mocks.dispose).toHaveBeenCalledOnce();
   expect(document.querySelector("[data-plugin-preview]")).toBeNull();
+});
+
+it("does not open real chat drafts from a preview", async () => {
+  let host: PluginUiHost | undefined;
+  const { default: factory } = await mocks.imported();
+  mocks.imported.mockResolvedValueOnce({
+    default: (value: PluginUiHost) => {
+      host = value;
+      return factory();
+    },
+  });
+  expect(
+    await send("previewOpen", { source, viewId: "example:main" }),
+  ).toMatchObject({ value: true });
+  await expect(
+    host!.chat.openDraft({ attachments: [{ label: "Note", text: "Test" }] }),
+  ).rejects.toThrow("native.plugins.aiPreviewUnavailable");
+  expect(mocks.invoke.mock.calls.map(([command]) => command)).toEqual([
+    "plugin_preview_ack",
+  ]);
 });
 
 it("validates a publication without mounting and permits legacy dependency views", async () => {

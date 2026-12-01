@@ -3,7 +3,8 @@
     "purpose": "Show a failed action without replacing a usable view.",
     "props": {
       "open": "Boolean controlling whether the dialog is shown.",
-      "message": "Localized error text."
+      "message": "Localized error text.",
+      "title": "Optional localized heading. Defaults to the standard error heading."
     },
     "events": { "dismiss": "Emitted when the user dismisses the dialog." },
     "slots": { "actions": "Optional recovery actions such as retry." },
@@ -13,6 +14,8 @@
     "purpose": "Labeled action.",
     "props": {
       "title": "Optional supplementary hover/focus help.",
+      "shortcut": "Optional {keys,label} shortcut hint. Use the effective binding from host.actions.bind(id).",
+      "shortcutPlacement": "inline (default) or tooltip. Tooltip placement omits the inline hint.",
       "type": "button (default), submit or reset.",
       "disabled": "Boolean; false by default.",
       "variant": "primary (default), secondary, ghost, danger or plain (unstyled, without shared appearance or focus treatment).",
@@ -31,6 +34,7 @@
       "icon": "Optional host icon name.",
       "label": "Required accessible action name.",
       "title": "Optional supplementary hover/focus help.",
+      "shortcut": "Optional {keys,label} hint for the tooltip and keyboard shortcut accessibility metadata.",
       "showTooltip": "Optional boolean; set to false if the button opens its own help surface.",
       "disabled": "Optional boolean.",
       "unavailableReason": "Optional explanation for a disabled action.",
@@ -218,7 +222,8 @@
     "purpose": "Native modal dialog.",
     "props": {
       "appearance": "default (bounded styled surface) or plain.",
-      "open": "Optional boolean for caller-owned modal state; omit when using showModal()/close()."
+      "open": "Optional boolean for caller-owned modal state; omit when using showModal()/close().",
+      "fadeBackdrop": "Optional boolean. Fade the styled dialog backdrop when reduced motion is not requested."
     },
     "events": {},
     "slots": {
@@ -245,7 +250,8 @@
       "anchor": "Optional native HTMLElement or null; use a component ref's .element.",
       "point": "Optional viewport {x,y} instead of an anchor.",
       "align": "start or end; end by default.",
-      "maxHeight": "Optional pixel height, bounded by available viewport space."
+      "maxHeight": "Optional pixel height, bounded by available viewport space.",
+      "staticSurface": "Optional boolean. Omit anchored surface styling even when an anchor is supplied."
     },
     "events": {
       "close": "Update caller-owned open to false."
@@ -279,7 +285,8 @@
     "purpose": "Expandable supporting content.",
     "props": {
       "label": "Optional summary text.",
-      "open": "Optional boolean v-model:open."
+      "open": "Optional boolean v-model:open.",
+      "customIndicator": "Optional boolean. Hide the built-in chevron when the label slot provides its own indicator."
     },
     "events": {
       "update:open": "New boolean.",
@@ -296,7 +303,8 @@
     "props": {
       "text": "Required help text.",
       "disabled": "Optional boolean.",
-      "anchor": "Optional native HTMLElement."
+      "anchor": "Optional native HTMLElement.",
+      "shortcutLabel": "Optional display label for a keyboard shortcut shown beside the tooltip text."
     },
     "events": {
       "describe": "Description ID or undefined; associate it with an external trigger when using anchor."

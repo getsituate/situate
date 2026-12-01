@@ -143,6 +143,11 @@ const rules = {
   "client-vue-coverage": productUnit,
   "client-executor-integration": product,
   "client-types": product,
+  "client-plugin-sdk-reference": (file) =>
+    /^client\/app\/src\//.test(file) ||
+    appConfig.test(file) ||
+    ui.test(file) ||
+    /^client\/scripts\/plugin-(?:api|components)\.mjs$/.test(file),
   "client-architecture": (file) =>
     app.test(file) || frontend(file) || file === "tools/test.mjs",
   "client-browser-chromium": product,

@@ -5,6 +5,7 @@ import { importPluginModule, loadHostModules } from "./module";
 import { validateUiContributions } from "./contributions";
 import { pluginActions, pluginLayout } from "./layout-actions";
 import { createPluginAi } from "./host";
+import { expose, viewApi } from "./public-api";
 import { themeCapabilities } from "../settings/theme-tokens";
 import {
   validPreviewRequest,
@@ -158,6 +159,11 @@ export function startCheckRenderer(
                 ai: createPluginAi(async () => {
                   throw new Error("native.plugins.aiPreviewUnavailable");
                 }),
+                chat: Object.freeze({
+                  async openDraft() {
+                    throw new Error("native.plugins.aiPreviewUnavailable");
+                  },
+                }),
                 actions: pluginActions(pluginId),
                 navigation: owned.preview.navigation,
                 service: { invoke: (name, args) => call(name, args) },
@@ -177,7 +183,7 @@ export function startCheckRenderer(
                   },
                 },
               };
-              const returned = await imported.default(host);
+              const returned = await imported.default(expose(viewApi, host));
               if (returned && typeof returned.dispose === "function")
                 owned.contributions.push({ dispose: () => returned.dispose() });
               contributions = validateUiContributions(

@@ -1219,7 +1219,7 @@ defineExpose({
                 <ChatAccessWelcome
                   v-if="showAccessWelcome"
                   ref="accessWelcome"
-                  :compact="hasHistory"
+                  :compact="hasHistory || !!chat?.state.draftAttachments.length"
                   :covered="navigationOpen || !!notice || !!confirmation"
                   @settings="openAiSettings"
                 />
@@ -1257,7 +1257,11 @@ defineExpose({
                   {{ t("chat.retryAccess") }}
                 </SituateButton>
                 <ChatComposer
-                  v-if="chat && !showAccessWelcome && !waitingForAccess"
+                  v-if="
+                    chat &&
+                    (chat.state.draftAttachments.length ||
+                      (!showAccessWelcome && !waitingForAccess))
+                  "
                   ref="composer"
                   v-model:draft="chat.state.draft"
                   :dictation-phase="dictationPhase"
@@ -1289,12 +1293,16 @@ defineExpose({
                   :description="
                     activeQuestion
                       ? questionTextId
-                      : accessNotice
+                      : accessNotice && !showAccessWelcome && !waitingForAccess
                         ? accessNoticeId
                         : undefined
                   "
                   :send-unavailable-reason="accessNotice?.text"
-                  :connected="chat.state.status?.available"
+                  :connected="
+                    !showAccessWelcome &&
+                    !waitingForAccess &&
+                    chat.state.status?.available
+                  "
                   :model-selected="
                     !!chat.state.status?.selectedModel &&
                     !chat.state.status?.modelError

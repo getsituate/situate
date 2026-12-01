@@ -1,5 +1,24 @@
 import { expect, it, vi } from "vitest";
 import { createInvocationContext } from "./host";
+import { checkApi, expose, viewApi } from "./public-api";
+
+it("exposes only the registered view and check members, including nested groups", () => {
+  const openDraft = vi.fn();
+  const secret = vi.fn();
+  const view = expose(viewApi, { chat: { openDraft, secret }, secret });
+  expect(view).toEqual({ chat: { openDraft } });
+  expect(Object.isFrozen(view.chat)).toBe(true);
+  expect(
+    expose(checkApi, { plugin: { invokeExport: vi.fn(), secret }, secret }),
+  ).not.toHaveProperty("plugin.secret");
+  const service = createInvocationContext(
+    "service",
+    new AbortController().signal,
+    vi.fn(),
+    vi.fn(),
+  );
+  expect(service).not.toHaveProperty("chat");
+});
 
 it("keeps overlapping invocation authority in distinct immutable closures", async () => {
   const firstRequest = vi.fn(async () => "first");

@@ -263,15 +263,103 @@ fn source_structure_operations_are_advertised_only_in_development() {
 }
 
 #[test]
+fn the_chat_draft_example_accepts_the_documented_right_pane_placement() {
+    use crate::ai_chat_placement::{ChatPlacement, PaneEdge};
+
+    let guide = development_reference(json!({"resource":"service-host"}), &[]).unwrap();
+    let markdown = guide.content[0]["text"].as_str().unwrap();
+    let (_, drafts) = markdown
+        .split_once("## Open a chat draft from a plugin view\n")
+        .unwrap();
+    let (_, code) = drafts.split_once("```json\n").unwrap();
+    let (example, _) = code.split_once("\n```").unwrap();
+    let mut request: Value = serde_json::from_str(example).unwrap();
+    request["kind"] = json!("openDraft");
+    let request = serde_json::from_value::<crate::plugin_host::AiRequest>(request).unwrap();
+    assert!(matches!(
+        request,
+        crate::plugin_host::AiRequest::OpenDraft {
+            placement: Some(ChatPlacement::NewPane {
+                edge: PaneEdge::Right,
+                tab_id: None,
+                anchor_pane_id: None,
+            }),
+            ..
+        }
+    ));
+}
+
+#[test]
+fn native_tool_reference_uses_the_captured_definitions() {
+    let offered = definitions(None, "00000000-0000-4000-8000-000000000001", false);
+    let response = development_reference(json!({"resource":"agent-tools"}), &offered).unwrap();
+    let text = response.content[0]["text"].as_str().unwrap();
+    assert_eq!(serde_json::from_str::<Vec<Value>>(text).unwrap(), offered);
+    let start = offered
+        .iter()
+        .find(|tool| tool["name"] == "start_plugin_development")
+        .unwrap();
+    assert!(start["parameters"]["properties"].get("placement").is_none());
+}
+
+#[test]
+fn sdk_index_lists_topics_and_exact_lookup_returns_their_contract() {
+    let result = development_reference(json!({"resource":"index"}), &[]).unwrap();
+    let index = result.content[0]["text"].as_str().unwrap();
+    for (resource, topic) in [
+        ("sdk-view", "host.chat.openDraft"),
+        ("sdk-service", "context.files.readMany"),
+        ("sdk-check", "assert.ok"),
+    ] {
+        assert!(index.contains(resource));
+        assert!(index.contains(topic));
+        let result =
+            development_reference(json!({"resource":resource,"topic":topic}), &[]).unwrap();
+        assert!(result.content[0]["text"].as_str().unwrap().contains(topic));
+        assert_eq!(result.details, json!({"resource":resource,"topic":topic}));
+    }
+    assert!(!index.contains("PluginChatDraftOptions"));
+    let detail = development_reference(
+        json!({"resource":"sdk-view","topic":"host.chat.openDraft"}),
+        &[],
+    )
+    .unwrap();
+    let contract = detail.content[0]["text"].as_str().unwrap();
+    assert!(contract.contains("PluginChatDraftOptions"));
+    assert!(contract.contains("type ChatPlacement"));
+    assert!(!contract.contains("host.ai.prompt"));
+    let group =
+        development_reference(json!({"resource":"sdk-view","topic":"host.chat"}), &[]).unwrap();
+    assert!(
+        group.content[0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("host.chat.openDraft")
+    );
+    assert!(
+        development_reference(
+            json!({"resource":"sdk-service","topic":"host.chat.openDraft"}),
+            &[]
+        )
+        .is_err()
+    );
+    assert!(development_reference(json!({"resource":"checks","topic":"assert.ok"}), &[]).is_err());
+}
+
+#[test]
 fn authoring_resources_are_exactly_selected_and_advertised() {
     let resources = [
+        (
+            "index",
+            include_str!("../../src/plugins/reference/index.md"),
+        ),
         (
             "package",
             include_str!("../../src/ai/plugin-authoring/package.md"),
         ),
         (
             "service-host",
-            include_str!("../../src/ai/plugin-authoring/service-host.md"),
+            include_str!("../../src/plugins/host-api.md"),
         ),
         (
             "checks",
@@ -285,18 +373,31 @@ fn authoring_resources_are_exactly_selected_and_advertised() {
             "document-source-contract",
             include_str!("../../src/ai/document-sources/contract.js"),
         ),
+        (
+            "sdk-view",
+            include_str!("../../src/plugins/reference/view.md"),
+        ),
+        (
+            "sdk-service",
+            include_str!("../../src/plugins/reference/service.md"),
+        ),
+        (
+            "sdk-check",
+            include_str!("../../src/plugins/reference/check.md"),
+        ),
     ];
     for (resource, content) in resources {
-        let result = development_reference(json!({"resource":resource})).unwrap();
+        let result = development_reference(json!({"resource":resource}), &[]).unwrap();
         assert_eq!(result.content, vec![json!({"type":"text","text":content})]);
         assert_eq!(result.details, json!({"resource":resource}));
         assert!(!result.is_error);
         assert!(result.structured_content.is_none());
     }
     assert!(
-        development_reference(json!({"resource":"document-sources","path":"private"})).is_err()
+        development_reference(json!({"resource":"document-sources","path":"private"}), &[])
+            .is_err()
     );
-    assert!(development_reference(json!({"resource":"../secret"})).is_err());
+    assert!(development_reference(json!({"resource":"../secret"}), &[]).is_err());
     for development in [
         None,
         Some(serde_json::from_value(json!({"version":2})).unwrap()),
@@ -311,8 +412,19 @@ fn authoring_resources_are_exactly_selected_and_advertised() {
         .unwrap();
         assert_eq!(
             definition["parameters"]["properties"]["resource"]["enum"],
-            json!(resources.map(|(name, _)| name))
+            json!(
+                resources
+                    .map(|(name, _)| name)
+                    .into_iter()
+                    .chain(["agent-tools"])
+                    .collect::<Vec<_>>()
+            )
         );
         assert_eq!(definition["parameters"]["additionalProperties"], false);
+        assert_eq!(
+            definition["parameters"]["properties"]["topic"]["type"],
+            "string"
+        );
+        assert_eq!(definition["parameters"]["required"], json!(["resource"]));
     }
 }

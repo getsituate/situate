@@ -49,10 +49,7 @@ const sourceStart = source.indexOf(
   '    const sourceMarker = "[e2e:source-chat]";',
   journeyStart,
 );
-const sourceEnd = source.indexOf(
-  '    await invoke("agent_e2e_ready");',
-  sourceStart,
-);
+const sourceEnd = source.indexOf("    const retainedIds = ", sourceStart);
 before(() => assert.ok(sourceStart > journeyStart && sourceEnd > sourceStart));
 const sourceScript = `(async () => {${source.slice(sourceStart, sourceEnd)}})()`;
 

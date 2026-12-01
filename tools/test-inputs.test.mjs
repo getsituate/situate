@@ -219,6 +219,25 @@ test("plain documents and catalog records do not select builds or runtime journe
     assert.deepEqual(affected("client-vue", file), [file]);
 });
 
+test("plugin SDK reference validation follows generators, references and Vue controls", () => {
+  for (const file of [
+    "client/scripts/plugin-api.mjs",
+    "client/scripts/plugin-components.mjs",
+    "client/app/src/plugins/reference/topics.json",
+    "client/app/src/ai/plugin-design/components.json",
+    "client/packages/ui/src/SituateButton.vue",
+  ]) {
+    assert.deepEqual(affected("client-plugin-sdk-reference", file), [file]);
+  }
+  assert.deepEqual(
+    affected(
+      "client-plugin-sdk-reference",
+      "docs/development/workspace-views.md",
+    ),
+    [],
+  );
+});
+
 test("Markdown fixtures, embedded sources, catalogs and role instructions retain consumers", () => {
   for (const [id, file] of [
     ["client-vue", "client/app/tests/fixtures/README.md"],

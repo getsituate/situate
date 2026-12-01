@@ -22,7 +22,7 @@ test("authoring defers technical contracts to the matching task", () => {
     'Before writing or changing plugin code, read `read_plugin_development` with `resource: "package"`',
   );
   expect(prompt).toContain(
-    "Load `service-host` when using host APIs and `document-sources` when building or consuming a document source",
+    "load `index`. Read the relevant `topic` from `sdk-view` for view code, `sdk-service` for service code, or `sdk-check` for check scripts",
   );
   expect(prompt).toContain(
     "When changing a view or its text, read `read_plugin_design`",
