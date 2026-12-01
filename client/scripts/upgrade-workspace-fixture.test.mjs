@@ -276,38 +276,59 @@ test("the legacy restart flow verifies cancellation before replacing the app", a
   );
 });
 
-test("the direct restart flow declines force and retries normal installation", async () => {
-  const steps = [];
-  const journey = upgradeWorkspaceJourney({
-    legacyRestartFlow: false,
-    actions: async (items) => steps.push(...items),
-    verify: async () => {},
-    verifyCancellation: async () => steps.push({ cancelled: true }),
-    writable: async (value) => steps.push({ writable: value }),
+for (const running of [false, true]) {
+  test(`the update keeps draft protection when actions are ${running ? "running" : "idle"}`, async () => {
+    const steps = [];
+    const journey = upgradeWorkspaceJourney({
+      actions: async (items, onPending) => {
+        if (items[0].assert?.name === "Keep your unsaved changes") {
+          await onPending?.();
+          await onPending?.();
+          if (running)
+            assert.equal(steps.at(-1)?.click?.name, "Stop actions and restart");
+        }
+        steps.push(...items);
+      },
+      observe: async (target) => {
+        assert.deepEqual(target, {
+          role: "AXStaticText",
+          name: "Restart to update Situate?",
+          window: "Upgrade workspace — Situate",
+        });
+        return running;
+      },
+      verify: async () => {},
+      verifyCancellation: async () => steps.push({ cancelled: true }),
+      writable: async (value) => steps.push({ writable: value }),
+    });
+    const confirmRetry = await journey.update();
+    await confirmRetry?.();
+    await confirmRetry?.();
+    assert.deepEqual(
+      steps.flatMap((step) => {
+        if (step.click) return [step.click.name];
+        if (step.assert?.role === "AXStaticText") return [step.assert.name];
+        if (step.cancelled) return ["Cancelled update verified"];
+        if (step.writable === true) return ["Workspace writable again"];
+        return [];
+      }),
+      [
+        "Action could not be completed",
+        "Dismiss",
+        "Not saved",
+        "Update available",
+        "The update is verified and ready to install.",
+        "Install and restart",
+        ...(running ? ["Stop actions and restart"] : []),
+        "Keep your unsaved changes",
+        "Cancel",
+        "Force update and restart?",
+        "Not now",
+        "Cancelled update verified",
+        "Workspace writable again",
+        "Try installation again",
+        ...(running ? ["Stop actions and restart"] : []),
+      ],
+    );
   });
-  await journey.update();
-  assert.deepEqual(
-    steps.flatMap((step) => {
-      if (step.click) return [step.click.name];
-      if (step.assert?.role === "AXStaticText") return [step.assert.name];
-      if (step.cancelled) return ["Cancelled update verified"];
-      if (step.writable === true) return ["Workspace writable again"];
-      return [];
-    }),
-    [
-      "Action could not be completed",
-      "Dismiss",
-      "Not saved",
-      "Update available",
-      "The update is verified and ready to install.",
-      "Install and restart",
-      "Keep your unsaved changes",
-      "Cancel",
-      "Force update and restart?",
-      "Not now",
-      "Cancelled update verified",
-      "Workspace writable again",
-      "Try installation again",
-    ],
-  );
-});
+}
