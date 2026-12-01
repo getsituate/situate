@@ -2459,6 +2459,7 @@ for (const viewport of [
         .poll(async () => (await stored(page))?.layout.tabs[1])
         .toEqual(before);
       await closeTab(page);
+      await expect(page.getByRole("tab")).toHaveCount(1);
       await closeTab(page);
       await expect(
         page.getByRole("heading", {

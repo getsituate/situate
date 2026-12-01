@@ -254,22 +254,46 @@ pub(crate) fn begin_native(
     revisions: &Revisions,
     incarnations: &Incarnations,
 ) -> Result<ActionLease, String> {
+    if authorization.workspace_id() != scope {
+        return Err(UNAVAILABLE.into());
+    }
     crate::workspaces::with_authorization_session(app, window, &authorization, |location| {
         let root = crate::files::local_root(app, location)?.ok_or(UNAVAILABLE)?;
-        let state = app.state::<Actions>().scope(scope)?;
-        let id = state.begin(plugin, window, authorization.clone(), || {
-            let current = active_revisions(&root, plugin, |id| {
-                crate::plugin_recovery::blocked(app, scope, id)
-            })?;
-            validate_captured(Some(revisions), &current)?;
-            validate_incarnations(Some(incarnations), &current_incarnations(&root, &current)?)?;
-            Ok(current.into_keys().collect())
+        begin_native_at_root(
+            app,
+            window,
+            &root,
+            authorization.clone(),
+            plugin,
+            revisions,
+            incarnations,
+        )
+    })
+}
+
+pub(crate) fn begin_native_at_root(
+    app: &tauri::AppHandle,
+    window: &str,
+    root: &std::path::Path,
+    authorization: crate::workspaces::AuthorizationSession,
+    plugin: &str,
+    revisions: &Revisions,
+    incarnations: &Incarnations,
+) -> Result<ActionLease, String> {
+    let scope = authorization.workspace_id();
+    let state = app.state::<Actions>().scope(scope)?;
+    let id = state.begin(plugin, window, authorization.clone(), || {
+        let current = active_revisions(root, plugin, |id| {
+            crate::plugin_recovery::blocked(app, scope, id)
         })?;
-        Ok(ActionLease {
-            scope: state,
-            window: window.into(),
-            id,
-        })
+        validate_captured(Some(revisions), &current)?;
+        validate_incarnations(Some(incarnations), &current_incarnations(root, &current)?)?;
+        Ok(current.into_keys().collect())
+    })?;
+    Ok(ActionLease {
+        scope: state,
+        window: window.into(),
+        id,
     })
 }
 

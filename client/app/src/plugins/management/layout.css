@@ -194,6 +194,7 @@
   max-width: 40%;
   padding-top: 0;
   text-align: end;
+  overflow-wrap: anywhere;
 }
 .plugin-availability {
   max-width: 15ch;

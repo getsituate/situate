@@ -1,6 +1,7 @@
 import developmentText from "../localization/en.plugin-development.json" with { type: "json" };
 
 import uninstallText from "../localization/en.plugin-uninstall.json" with { type: "json" };
+import { activityCopy } from "./scheduled-activity";
 
 export const c = {
   uninstall: uninstallText,
@@ -255,6 +256,8 @@ export const c = {
   assignment: developmentText,
   scenarioLabels: {
     ...developmentText.scenarioLabels,
+    activity: activityCopy.examples,
+    "activity-empty": activityCopy.emptyExample,
     ...uninstallText.states,
     "general-error": "Plugins · general error",
     list: "Plugins · installed",

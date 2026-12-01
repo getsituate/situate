@@ -616,7 +616,10 @@ export function createSimulation(
   if (scenario.startsWith("documents-")) state.feature = "documents";
   if (settingsScenarios.some((item) => item.id === scenario))
     state.feature = "settings";
-  if (scenario.startsWith("plugins-")) state.feature = "plugins";
+  if (scenario.startsWith("plugins-"))
+    state.feature = scenario.startsWith("plugins-activity")
+      ? "tabs"
+      : "plugins";
   const modeConversation = currentDevelopment(state.plugins);
   if (modeConversation?.modeSwitch) {
     state.feature = "tabs";

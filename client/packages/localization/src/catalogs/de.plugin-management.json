@@ -134,6 +134,7 @@
   "pluginManagement.disableWaitsForActions": "Laufende Aktionen werden vor dem Deaktivieren abgeschlossen. Sie werden weder abgebrochen noch wiederholt.",
   "pluginManagement.missingDependency": "Das benötigte Plugin „{name}“ fehlt.",
   "pluginManagement.disabledDependency": "Das benötigte Plugin „{name}“ ist deaktiviert.",
+  "pluginManagement.dependencyRequiresAppVersion": "Das benötigte Plugin „{name}“ setzt Situate {version} oder neuer voraus.",
   "pluginManagement.cyclicDependency": "Ein Abhängigkeitskreis mit „{name}“ verhindert das Laden dieses Plugins.",
   "pluginManagement.unavailablePlatform": "„{name}“ ist auf dieser Plattform nicht verfügbar.",
   "pluginManagement.failedDependency": "Das benötigte Plugin „{name}“ konnte nicht geladen werden.",

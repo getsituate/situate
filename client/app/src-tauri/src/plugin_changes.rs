@@ -412,6 +412,7 @@ fn prepare(root: &Path, changes: &[Selection]) -> Result<PreparedChanges, String
     let mut affected: HashSet<String> = publish.iter().map(|p| p.plugin_id.clone()).collect();
     for package in &checked {
         let source = sources::at_revision(root, package)?;
+        source.manifest.require_compatible_app()?;
         let snapshot = SourceSnapshot {
             plugin_id: package.plugin_id.clone(),
             revision: package.revision.clone(),
@@ -629,6 +630,9 @@ async fn request_inner(
                     let mut outcome=json!({"publication":publication,"plugins":s.publish,"activated":publication.status == publication::PublicationStatus::Published});
                     s.passed=false;
                     if outcome["activated"] == true {
+                        if crate::plugin_scheduling::remember_activation(&app, &root, &s.publish).is_err() {
+                            outcome["followUpError"]=json!("plugins.activationFollowUpFailed");
+                        }
                         match s.gate.as_mut().ok_or(INVALID)?.published() {
                             Ok(_)=>{},
                             Err(_)=>outcome["followUpError"]=json!("plugins.activationFollowUpFailed"),

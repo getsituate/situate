@@ -922,6 +922,57 @@ describe("plugin UI runtime", () => {
     });
   });
 
+  it("preserves a native version rejection without treating the inventory as uncertain", async () => {
+    const { runtime } = setup();
+    await runtime.ready;
+    const failure = JSON.stringify({
+      key: "native.plugins.requiresAppVersion",
+      params: { version: "2026.12.1" },
+    });
+    mocks.invoke.mockRejectedValueOnce(failure);
+    await expect(runtime.setEnabled("demo", true)).rejects.toBe(failure);
+    expect(runtime.state.error).toBeNull();
+    expect(runtime.state.actionError).toBeNull();
+    expect(runtime.getToolDescriptors()).toEqual([descriptor]);
+  });
+
+  it("explains version-blocked dependencies transitively without registering their views", async () => {
+    const future = definition("future");
+    future.source.manifest.minimumAppVersion = "2026.12.1";
+    definitions = [
+      definition(),
+      definition("outer", ["inner"]),
+      definition("inner", ["future"]),
+      future,
+    ];
+    mocks.invoke.mockResolvedValueOnce({
+      revision: "inventory",
+      plugins: definitions.map((entry) => ({
+        id: entry.pluginId,
+        revision: entry.revision,
+        incarnation: entry.incarnation,
+        manifest: entry.source.manifest,
+        enabled: entry !== future,
+        ...(entry === future ? { requiredAppVersion: "2026.12.1" } : {}),
+        error: null,
+      })),
+    });
+    const { registry, runtime } = setup();
+    await runtime.ready;
+    for (const id of ["outer", "inner"]) {
+      expect(
+        runtime.state.plugins.find((entry) => entry.id === id)?.blockedBy,
+      ).toEqual({
+        reason: "version",
+        pluginId: "future",
+        version: "2026.12.1",
+      });
+      expect(registry.definitions.has(`${id}:main`)).toBe(false);
+    }
+    expect(registry.definitions.has("future:main")).toBe(false);
+    expect(registry.definitions.has("demo:main")).toBe(true);
+  });
+
   it("keeps persistence failures local and reconciles unchanged inventory", async () => {
     const { runtime } = setup();
     await runtime.ready;

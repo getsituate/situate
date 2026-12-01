@@ -42,6 +42,7 @@ mod plugin_host;
 mod plugin_preview;
 mod plugin_recovery;
 mod plugin_runtime;
+mod plugin_scheduling;
 mod plugin_source_files;
 mod plugin_sources;
 mod plugins;
@@ -91,6 +92,8 @@ macro_rules! application_handler {
             crate::onboarding::onboarding_development_prepare,
             crate::plugin_development::plugin_development_create,
             crate::ai_executor::plugin_executor,
+            crate::plugin_scheduling::plugin_schedules,
+            crate::plugin_scheduling::plugin_schedule_history,
             crate::ai_executor::plugin_document_chunk,
             crate::ai_executor::plugin_document_open,
             crate::document_thumbnails::document_thumbnail,
@@ -213,6 +216,7 @@ pub fn run() {
         .manage(ai::Ai::default())
         .manage(ai_conversations::Conversations::default())
         .manage(ai_executor::Executors::default())
+        .manage(plugin_scheduling::Scheduling::default())
         .manage(document_thumbnails::Thumbnails::default())
         .manage(dictation::Dictation::default())
         .manage(diagnostics::Diagnostics::default())
@@ -266,6 +270,7 @@ pub fn run() {
             dictation::setup(app.handle());
             ai::setup_model_metadata(app.handle());
             workspaces::setup(app.handle())?;
+            plugin_scheduling::start(app.handle().clone());
             updates::setup(app.handle());
             Ok(())
         })

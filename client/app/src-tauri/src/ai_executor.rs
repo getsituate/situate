@@ -120,6 +120,8 @@ struct Generation {
 struct Definitions {
     tools: Vec<Value>,
     exports: Vec<String>,
+    #[serde(default)]
+    schedules: Vec<situate_core::plugins::scheduling::Definition>,
 }
 struct Invocation {
     id: String,
@@ -246,6 +248,7 @@ struct InvocationRequest<'a> {
     args: Value,
     script: Option<CheckScript<'a>>,
     document_read: Option<(CancellationToken, Arc<OriginalSlot>)>,
+    admission: Option<crate::plugin_actions::ActionLease>,
 }
 struct CheckScript<'a> {
     source: &'a str,
@@ -264,6 +267,140 @@ pub struct CapturedTools {
     plugins: Vec<CapturedPlugin>,
     skills: Vec<Value>,
     unavailable: Vec<Value>,
+}
+
+impl CapturedTools {
+    pub(crate) fn schedule_definitions(
+        &self,
+    ) -> impl Iterator<
+        Item = (
+            &str,
+            &str,
+            Option<&str>,
+            &[situate_core::plugins::scheduling::Definition],
+        ),
+    > {
+        self.plugins.iter().map(|plugin| {
+            (
+                plugin.generation.plugin_id.as_str(),
+                plugin.generation.incarnation.as_str(),
+                plugin.generation.revision.as_deref(),
+                plugin.definitions.schedules.as_slice(),
+            )
+        })
+    }
+
+    pub(crate) fn admit_schedule(
+        &self,
+        context: &Context,
+        root: &std::path::Path,
+        plugin_id: &str,
+        incarnation: &str,
+    ) -> Result<ScheduledAction, String> {
+        let plugin = self
+            .plugins
+            .iter()
+            .find(|plugin| {
+                plugin.generation.plugin_id == plugin_id
+                    && plugin.generation.incarnation == incarnation
+                    && !plugin.generation.revoked.load(Ordering::Acquire)
+            })
+            .ok_or(UNAVAILABLE)?;
+        let lease = crate::plugin_actions::begin_native_at_root(
+            &context.app,
+            &context.window,
+            root,
+            context.authorization.clone(),
+            plugin_id,
+            &plugin.generation.revisions,
+            &plugin.generation.incarnations,
+        )?;
+        Ok(ScheduledAction {
+            plugin: plugin.clone(),
+            lease,
+        })
+    }
+}
+
+pub(crate) struct ScheduledAction {
+    plugin: CapturedPlugin,
+    lease: crate::plugin_actions::ActionLease,
+}
+
+impl ScheduledAction {
+    pub(crate) async fn execute(
+        self,
+        context: &Context,
+        definition: &situate_core::plugins::scheduling::Definition,
+        conversation: Option<&str>,
+        cancel: CancellationToken,
+    ) -> situate_core::plugins::scheduling::store::Status {
+        use situate_core::plugins::scheduling::{Action, store::Status};
+        let Self { plugin, lease } = self;
+        match &definition.action {
+            Action::Export { name, args } => {
+                let run = uuid::Uuid::new_v4().to_string();
+                match plugin
+                    .execute_for(
+                        InvocationRequest {
+                            run_id: &run,
+                            kind: "export",
+                            name,
+                            args: args.clone(),
+                            script: None,
+                            document_read: None,
+                            admission: Some(lease),
+                        },
+                        None,
+                        cancel,
+                        None,
+                        true,
+                        &plugin.generation.plugin_id,
+                    )
+                    .await
+                {
+                    Ok(_) => Status::Completed,
+                    Err(ToolOutcome::Completed(_)) => Status::Failed,
+                    Err(_) => Status::Unknown,
+                }
+            }
+            Action::Agent { prompt } => {
+                let Some(conversation) = conversation else {
+                    return Status::Failed;
+                };
+                let _lease = lease;
+                let result = crate::ai::conversations::run_scheduled(
+                    context,
+                    conversation,
+                    &definition.title,
+                    prompt,
+                    cancel.clone(),
+                )
+                .await;
+                result.map_or(Status::Unknown, |snapshot| {
+                    scheduled_agent_status(
+                        snapshot.phase,
+                        snapshot.error.is_some(),
+                        cancel.is_cancelled(),
+                    )
+                })
+            }
+        }
+    }
+}
+
+fn scheduled_agent_status(
+    phase: situate_agent::Phase,
+    failed: bool,
+    cancelled: bool,
+) -> situate_core::plugins::scheduling::store::Status {
+    use situate_agent::Phase;
+    use situate_core::plugins::scheduling::store::Status;
+    match (phase, failed, cancelled) {
+        (Phase::Idle, false, false) => Status::Completed,
+        (Phase::Idle | Phase::Interrupted, true, false) => Status::Failed,
+        _ => Status::Unknown,
+    }
 }
 
 impl Context {
@@ -510,7 +647,7 @@ impl Workspace {
             }
         };
         if !generation.load_sent.swap(true, Ordering::AcqRel)
-            && let Err(error)=self.send(json!({"type":"load","generation":generation.id,"pluginId":generation.plugin_id,"source":generation.source})).await {
+            && let Err(error)=self.send(json!({"type":"load","generation":generation.id,"pluginId":generation.plugin_id,"source":generation.source,"scheduling":cfg!(desktop)})).await {
                 self.revoke(&generation);
                 self.wait_stopped(&generation).await?;
                 self.prune_generations();
@@ -731,6 +868,7 @@ impl Workspace {
                     args: request["args"].clone(),
                     script: None,
                     document_read: None,
+                    admission: None,
                 },
                 invocation.progress.clone(),
                 invocation.cancel.child_token(),
@@ -1172,6 +1310,14 @@ fn validate_provider_tools(
 }
 
 fn validate_definitions(definitions: &Definitions) -> Result<(), String> {
+    let mut schedule_ids = HashSet::new();
+    if definitions.schedules.len() > 128
+        || definitions.schedules.iter().any(|schedule| {
+            !schedule.valid(&definitions.exports) || !schedule_ids.insert(&schedule.id)
+        })
+    {
+        return Err(INVALID.into());
+    }
     let mut names = HashSet::new();
     if definitions.tools.len() > 128 || definitions.exports.len() > 128 {
         return Err(INVALID.into());
@@ -1240,6 +1386,7 @@ impl CapturedPlugin {
             args,
             script,
             document_read,
+            admission,
         } = request;
         let generation = &self.generation;
         let (read_cancel, slot) = document_read.unzip();
@@ -1300,7 +1447,9 @@ impl CapturedPlugin {
                 return Err(unavailable_before_dispatch());
             }
         }
-        let action = if generation.test_id.is_none() {
+        let action = if admission.is_some() {
+            admission
+        } else if generation.test_id.is_none() {
             match crate::plugin_actions::begin_native(
                 &self.workspace.context.app,
                 &self.workspace.context.window,
@@ -1571,6 +1720,7 @@ impl CapturedTools {
                             args: request.arguments,
                             script: None,
                             document_read: None,
+                            admission: None,
                         },
                         Some(progress),
                         cancel,
@@ -1873,6 +2023,7 @@ pub async fn capture(
                     let incarnation=incarnations.get(&plugin.id).cloned().ok_or(UNAVAILABLE)?;
                     let revision=revisions.get(&plugin.id).cloned().ok_or(UNAVAILABLE)?;
                     let source=if let Some(revision)=revision.as_ref(){situate_core::plugins::sources::at_revision(&root,&situate_core::plugins::sources::PackageRevision{plugin_id:plugin.id.clone(),revision:revision.clone(),incarnation:Some(incarnation.clone())})?}else{situate_core::plugins::runtime::load(&root,&plugin.id)?};
+                    source.manifest.require_compatible_app()?;
                     let platform_supported = supports_current_platform(&source.manifest, false);
                     let source = serde_json::to_value(source).map_err(|_| UNAVAILABLE)?;
                     if !platform_supported {
@@ -2222,6 +2373,7 @@ pub(crate) async fn check_inner(
                         require_view_icons,
                     }),
                     document_read: None,
+                    admission: None,
                 },
                 progress,
                 check_cancel.clone(),
@@ -2608,6 +2760,7 @@ pub async fn plugin_executor(
                         args: args.clone(),
                         script: None,
                         document_read: document_read.clone(),
+                        admission: None,
                     },
                     None,
                     CancellationToken::new(),
@@ -3152,6 +3305,7 @@ pub(crate) async fn preview_service(
                     args,
                     script: None,
                     document_read: None,
+                    admission: None,
                 },
                 invocation.progress.clone(),
                 invocation.cancel.child_token(),
