@@ -5,7 +5,11 @@ export function catalogView(id: PinnedView) {
   return {
     id,
     label: viewNames[id],
-    icon: views.find((view) => view.id === id)?.icon ?? ("documents" as const),
+    icon:
+      id === "activity"
+        ? ("history" as const)
+        : (views.find((view) => view.id === id)?.icon ??
+          ("documents" as const)),
   };
 }
 export const viewCatalog = pinnableViews.map(catalogView);

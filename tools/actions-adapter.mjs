@@ -448,9 +448,10 @@ export async function main(
   }
   if (command === "create-prepare") {
     const { prepareCreate } = await import("./actions-release.mjs");
-    return prepareCreate(env, execute, async (plan, needs) => {
+    return prepareCreate(env, execute, async (plan, jobs) => {
       if (digest(plan) !== env.PIPELINE_PLAN_DIGEST)
         throw new Error("Workflow plan digest mismatch.");
+      const needs = verificationNeeds(plan, jobs);
       const receipts = plan.lanes.map(({ id }) =>
         decodeActionsReceipt(needs[id]?.outputs?.receipt || "null"),
       );
@@ -931,9 +932,7 @@ export async function main(
       return result;
     }
     if (command === "aggregate") {
-      const jobs = JSON.parse(env.PIPELINE_NEEDS);
-      const needs =
-        workflow === "verify" ? verificationNeeds(plan, jobs) : jobs;
+      const needs = verificationNeeds(plan, JSON.parse(env.PIPELINE_NEEDS));
       const receipts = plan.lanes.map(({ id }) =>
         decodeActionsReceipt(needs[id]?.outputs?.receipt || "null"),
       );

@@ -134,6 +134,7 @@
   "pluginManagement.disableWaitsForActions": "Running actions finish before disabling. They are not aborted or repeated.",
   "pluginManagement.missingDependency": "Required plugin “{name}” is missing.",
   "pluginManagement.disabledDependency": "Required plugin “{name}” is disabled.",
+  "pluginManagement.dependencyRequiresAppVersion": "Required plugin “{name}” needs Situate {version} or later.",
   "pluginManagement.cyclicDependency": "A dependency cycle involving “{name}” prevents this plugin from loading.",
   "pluginManagement.unavailablePlatform": "“{name}” is not available on this platform.",
   "pluginManagement.failedDependency": "Required plugin “{name}” could not load.",

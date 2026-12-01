@@ -1,7 +1,17 @@
-import type { PluginSource, PluginToolDescriptor } from "./types";
+import type {
+  PluginScheduleDefinition,
+  PluginSource,
+  PluginToolDescriptor,
+} from "./types";
 
 export type ExecutorCommand =
-  | { type: "load"; generation: number; pluginId: string; source: PluginSource }
+  | {
+      type: "load";
+      generation: number;
+      pluginId: string;
+      source: PluginSource;
+      scheduling?: boolean;
+    }
   | {
       type: "invoke";
       generation: number;
@@ -27,6 +37,7 @@ export type ExecutorEvent =
       generation: number;
       tools: PluginToolDescriptor[];
       exports: string[];
+      schedules?: PluginScheduleDefinition[];
     }
   | {
       type: "result";

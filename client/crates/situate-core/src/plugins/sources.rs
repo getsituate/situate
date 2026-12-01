@@ -304,6 +304,20 @@ pub fn revision(root: &Path, id: &str, path: &str, revision: &str) -> Result<Vec
     Ok(bytes)
 }
 
+pub(super) fn manifest_at_revision(
+    root: &Path,
+    id: &str,
+    revision: &str,
+) -> Result<PluginManifest, String> {
+    if !valid_revision(revision) {
+        return Err(PluginError::InvalidPath.to_string());
+    }
+    let bytes = open_history(root, id)?
+        .read_revision_bounded("plugin.json", revision, MAX_MANIFEST)
+        .map_err(|error| error.to_string())?;
+    parse_manifest(id, &bytes).map_err(|error| error.to_string())
+}
+
 pub fn at_revision(root: &Path, package: &PackageRevision) -> Result<runtime::Sources, String> {
     if let Some(expected) = &package.incarnation
         && folder::incarnation(root, &package.plugin_id)? != *expected

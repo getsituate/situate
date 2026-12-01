@@ -6,6 +6,8 @@ Use `schemaVersion: 3` for every package. Use `kind: "connection"` for a connect
 
 `plugin.json` includes `id`, `name`, `description`, and optional `skills` (Markdown paths), `serviceEntry` (code-relative .js module), `uiEntry` (a separate code-relative .js module), `dependencies` (local plugin IDs), `exports` (explicit service RPC names), `components` (explicit UI component export names), and `platforms` (`macos` or `ios`). At least one skill, serviceEntry or uiEntry is required. Skills-only packages need neither entry. Paths use ASCII letters/digits/dots/underscores/hyphens without traversal or symlinks. Only declare platforms actually implemented and verified; macOS evidence does not qualify iOS.
 
+Declare `minimumAppVersion` in `plugin.json` when a package cannot run without an app capability. Use the first release that supports all required capabilities (three numeric components, no suffix). Situate blocks execution on devices below that version without changing the workspace’s enabled setting. Apps released before this field was introduced reject manifests that use it. Use feature detection instead when the plugin can remain useful on older apps.
+
 ## Skills
 
 Give each skill YAML frontmatter with a `name` and `description`. Describe when to use the skill; the assistant sees its body only after selecting it. Older skills without frontmatter use the skill path and plugin description.
@@ -14,9 +16,18 @@ Give each skill YAML frontmatter with a `name` and `description`. Describe when 
 
 Read `read_plugin_development({resource:"sdk-service"})` for the [service SDK](../../plugins/reference/service.md).
 
-serviceEntry default-exports async function defineService({pluginId}), returning {tools:[{name,description,parameters,execute(args,context)}],exports:{name:(args,context)=>result}}. parameters is an object JSON schema. Tools return {content:[{type:"text",text:string}|{type:"image",data:string,mimeType:string}],details?,structuredContent?,isError?}; service exports return serializable data. The factory receives identity only, not host services. Initialization must have no effects: no network, processes, writes, credential changes, timers or background work. Shared service/UI modules must be pure because they evaluate independently in both realms. Never import the service factory into the UI or retain executable service closures there.
+serviceEntry default-exports async function defineService({pluginId,scheduling}), returning {tools:[{name,description,parameters,execute(args,context)}],exports:{name:(args,context)=>result}}. parameters is an object JSON schema. Tools return {content:[{type:"text",text:string}|{type:"image",data:string,mimeType:string}],details?,structuredContent?,isError?}; service exports return serializable data. The factory receives plugin identity and feature flags, not host services. Initialization must have no effects: no network, processes, writes, credential changes, timers or background work. Shared service/UI modules must be pure because they evaluate independently in both realms. Never import the service factory into the UI or retain executable service closures there.
 
 Each invocation receives its own immutable context: {invocationId,signal,files,config,data,credentials,process,network,dependencies:{invoke},progress(value),preview:{open,step,close}}. Use only that invocation's context for its effects; do not retain it for later work or use a global current-invocation variable. Forward context and its signal explicitly through nested calls. context.dependencies.invoke(pluginId,exportName,args) calls only declared dependencies and service exports through native admission. Progress values must be serializable. There is no files.watch API; timers and watchers do not acquire authority by retaining a context. Cancellation can terminate the shared plugin Worker, interrupting other invocations in its generation too. Never automatically redispatch interrupted work.
+
+### Scheduled work
+
+When the factory receives `scheduling: true`, it can return a `schedules` array next to `tools` and `exports`. Omit the property on older hosts. Use a stable `id`, a short `title` and `description`, a `rule`, a `catchUp` policy, and an `action`. Declare schedules only for work the user has asked to automate. A service initializer or plugin check does not execute the scheduled action.
+
+- Rules: `{kind:"once",at}` or `{kind:"interval",start,seconds}` use Unix milliseconds for `at` and `start`, and whole positive seconds for `seconds`. `{kind:"weekly",time:"08:00",weekdays:[1,2,3,4,5],timeZone:"Europe/Berlin"}` uses Monday = 1 through Sunday = 7. Omit `timeZone` to use the zone at setup. In a daylight-saving gap the occurrence is omitted; in a repeated hour it runs once at the earlier instant.
+- Actions: `{kind:"export",name,args}` calls a declared service export. `{kind:"agent",prompt}` starts a new conversation under its normal workspace access. Make the task and its scope explicit in the prompt. It cannot resume an earlier conversation.
+- Catch-up: `"skip"` skips missed times; `"latest"` runs only the most recent missed time; `"all"` runs them oldest first. A started run with an unconfirmed outcome never retries automatically. Runs on the same device and schedule execute one at a time.
+- A new schedule defaults to the device that activated the plugin revision. If that device is not recorded, the schedule waits for a device to be selected in Activity. `allowMultipleDevices: true` lets the user select several devices. Each runs independently while the workspace is open there. Pausing prevents new starts; resuming starts from that time. A changed rule or action replaces pending times, not work that has already started.
 
 ## UI entry
 

@@ -242,6 +242,7 @@ export async function runAgent(
           "handoff-chat",
           "handoff-once",
           "handoff-plugin",
+          "scheduled",
         ].sort(compareScenario);
         const actual = summary.records
           ?.filter(

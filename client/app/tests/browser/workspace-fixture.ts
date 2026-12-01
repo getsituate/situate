@@ -153,6 +153,12 @@ export const shellState: Snapshot = {
   error: null,
 };
 interface FixtureOptions {
+  scheduling?: {
+    snapshot: Record<string, unknown>;
+    changeError?: string;
+    historyPages?: { before: unknown; page: unknown }[];
+    historyError?: string;
+  };
   analyticsEnabled?: boolean;
   updates?: Partial<UpdateSnapshot>;
   updateCheckError?: string;
@@ -393,6 +399,22 @@ export async function workspaceFixture(
           });
         return pluginStates.get(scope)!;
       }
+      Reflect.set(
+        window,
+        "__receivePluginRevision",
+        (scope: string, plugin: InstalledPlugin) => {
+          const inventory = pluginsFor(scope);
+          const index = inventory.plugins.findIndex(
+            (entry) => entry.id === plugin.id,
+          );
+          if (index < 0) throw new Error("Unknown plugin fixture");
+          inventory.plugins[index] = {
+            ...plugin,
+            incarnation: inventory.plugins[index]!.incarnation,
+          };
+          inventory.revision = `plugins-${++pluginRevision}`;
+        },
+      );
       const documentReads = new Map<
         string,
         { scope: string; base64?: string }
@@ -1486,6 +1508,7 @@ export async function workspaceFixture(
       };
       let callbackId = 0;
       const pluginUpdates = new Set<number>();
+      let requestedHistory = false;
       const gmailAccounts = new Map<
         string,
         NonNullable<FixtureOptions["gmailGrant"]>[]
@@ -1561,6 +1584,44 @@ export async function workspaceFixture(
                 throw "native.updates.changed";
               if (options.updateInstallError) throw options.updateInstallError;
               return structuredClone(updates);
+            }
+            if (command === "plugin_schedules" && options.scheduling) {
+              const request = args.request as {
+                operation: string;
+                schedule?: string;
+                paused?: boolean;
+                devices?: string[];
+              };
+              const rows = options.scheduling.snapshot.schedules as {
+                id: string;
+                paused: boolean;
+                next: number | null;
+                devices: string[];
+              }[];
+              const row = rows.find((row) => row.id === request.schedule);
+              if (row && request.operation === "pause") {
+                row.paused = !!request.paused;
+                row.next = request.paused
+                  ? null
+                  : Date.parse("2026-11-30T07:00:00Z");
+              } else if (row && request.operation === "devices") {
+                if (options.scheduling.changeError)
+                  throw options.scheduling.changeError;
+                row.devices = request.devices ?? [];
+              }
+              return structuredClone(options.scheduling.snapshot);
+            }
+            if (command === "plugin_schedule_history" && options.scheduling) {
+              const { historyPages, historyError } = options.scheduling;
+              const first = !requestedHistory;
+              requestedHistory = true;
+              if (first && historyError) throw historyError;
+              const page = historyPages?.find(
+                ({ before }) =>
+                  JSON.stringify(before) === JSON.stringify(args.before),
+              );
+              if (!page) throw new Error("Unexpected schedule history cursor");
+              return structuredClone(page.page);
             }
             if (command === "plugin:event|listen") {
               if (args.event === "chat-file-drop")

@@ -17,6 +17,18 @@ const fn resolve(release: Option<&'static str>, source: &'static str) -> &'stati
     }
 }
 
+pub(crate) fn version_components(version: &str) -> Option<[u64; 3]> {
+    if !valid_release(version) {
+        return None;
+    }
+    let mut parts = version.split('.');
+    Some([
+        parts.next()?.parse().ok()?,
+        parts.next()?.parse().ok()?,
+        parts.next()?.parse().ok()?,
+    ])
+}
+
 const fn valid_release(version: &str) -> bool {
     let bytes = version.as_bytes();
     let mut index = 0;

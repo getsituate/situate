@@ -1,0 +1,34 @@
+{
+  "schemaVersion": 2,
+  "id": "conversation-title-width",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": [
+        {
+          "id": "conversation-title-width",
+          "type": "fixed",
+          "platforms": ["macos"],
+          "title": "More room for conversation titles",
+          "paragraphs": [
+            "Conversation titles in the sidebar have more room when the working indicator and archive button are hidden."
+          ]
+        }
+      ]
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": [
+        {
+          "id": "conversation-title-width",
+          "type": "fixed",
+          "platforms": ["macos"],
+          "title": "Mehr Platz für Gesprächstitel",
+          "paragraphs": [
+            "In der Seitenleiste bleibt mehr Platz für Titel, solange weder die Aktivitätsanzeige noch die Schaltfläche zum Archivieren sichtbar ist."
+          ]
+        }
+      ]
+    }
+  }
+}

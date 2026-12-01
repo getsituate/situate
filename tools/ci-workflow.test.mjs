@@ -263,8 +263,9 @@ test("verification jobs depend on planning and aggregate every selected receipt"
       /outputs:[\s\S]*plan:.*steps\.plan\.outputs\.plan[\s\S]*digest:/,
     );
     const shared = ["tooling-macos", "macos-code", "macos-native"];
-    const independent = Object.entries(laneHosts).filter(([id, host]) =>
-      name === "verify" ? !shared.includes(id) : host !== "windows",
+    const independent = Object.entries(laneHosts).filter(
+      ([id, host]) =>
+        !shared.includes(id) && (name === "verify" || host !== "windows"),
     );
     for (const [id, host] of independent) {
       const lane = job(workflow, id);
@@ -326,8 +327,7 @@ test("verification jobs depend on planning and aggregate every selected receipt"
       aggregate,
       ...(name === "release-macos" ? [job(workflow, "create")] : []),
     ]) {
-      const jobs = independent.map(([id]) => id);
-      if (name === "verify") jobs.push("macos-arm64");
+      const jobs = [...independent.map(([id]) => id), "macos-arm64"];
       for (const id of jobs) {
         assert.ok(consumer.split("    if:")[0].includes(`        ${id},\n`));
         for (const line of consumer.match(/PIPELINE_NEEDS:.*$/gm) ?? [])
@@ -518,11 +518,55 @@ test("Verify runs selected ARM64 lanes on one runner with independent step resul
   );
 });
 
+test("release ARM64 source lanes share one runner and preserve per-lane reuse and execution receipts", () => {
+  const workflow = read("release-macos");
+  const shared = job(workflow, "macos-arm64");
+  const [header, steps] = shared.split("    steps:\n");
+  assert.match(header, /runs-on: macos-latest\n/);
+  assert.match(header, /needs\.plan\.outputs\.enabled == 'true'/);
+  assert.match(steps, /ref:.*github\.sha/);
+  assert.equal(steps.match(/pipeline-bootstrap\.py/g)?.length, 1);
+  assert.equal(steps.match(/prepare-release-toolchain/g)?.length, 1);
+  for (const id of ["tooling-macos", "macos-code", "macos-native"]) {
+    assert.doesNotMatch(workflow, new RegExp(`^  ${id}:`, "m"));
+    assert.ok(header.includes(`.lanes.*.id, '${id}')`));
+    const reuse =
+      id === "tooling-macos" ? "" : `steps.reuse-${id}.outputs.receipt || `;
+    assert.ok(
+      header.includes(
+        `${id}-receipt: \${{ ${reuse}steps.${id}.outputs.receipt }}`,
+      ),
+    );
+    const reuseResult =
+      id === "tooling-macos"
+        ? ""
+        : `steps.reuse-${id}.outputs.reused == 'true' && steps.reuse-${id}.outcome || `;
+    assert.ok(
+      header.includes(
+        `${id}-result: \${{ ${reuseResult}steps.${id}.outcome }}`,
+      ),
+    );
+    assert.ok(steps.includes(`steps.setup-${id}.outcome == 'success'`));
+    if (reuse) {
+      assert.ok(steps.includes(`source-reuse --workflow create --lane ${id}`));
+      assert.ok(
+        steps.includes(
+          `steps.reuse-${id}.outcome == 'success' && steps.reuse-${id}.outputs.reused != 'true'`,
+        ),
+      );
+    }
+  }
+  assert.match(
+    shared,
+    /tools\/actions-adapter\.mjs desktop\n[\s\S]*?steps\.desktop\.outcome == 'success'/,
+  );
+});
+
 test("native source verification declares one build slot on ARM64 and Intel", () => {
   for (const [workflow, id] of [
     ["verify", "macos-arm64"],
     ["verify", "macos-compatibility"],
-    ["release-macos", "macos-native"],
+    ["release-macos", "macos-arm64"],
     ["release-macos", "macos-compatibility"],
   ])
     assert.match(job(read(workflow), id), /SITUATE_TOOL_BUILD_SLOTS: "1"/);
@@ -583,10 +627,9 @@ test("source reuse controllers can read merged pull-request associations", () =>
   for (const id of [
     "frontend",
     "rust",
-    "macos-code",
+    "macos-arm64",
     "browser",
     "browser-webkit",
-    "macos-native",
   ]) {
     const body = job(text, id);
     assert.match(body, /pull-requests: read/);
@@ -677,8 +720,14 @@ test("paused releases skip planning and source work", () => {
   assert.match(plan, /release-selection --workflow create/);
   assert.match(plan, /PIPELINE_RELEASE_ENABLED:.*vars\.MACOS_RELEASE_ENABLED/);
   assert.match(plan, /if: steps\.selection\.outputs\.enabled == 'true'/);
-  for (const [id, host] of Object.entries(laneHosts)) {
-    if (host === "windows") continue;
+  const sourceJobs = Object.entries(laneHosts)
+    .filter(
+      ([id, host]) =>
+        host !== "windows" &&
+        !["tooling-macos", "macos-code", "macos-native"].includes(id),
+    )
+    .map(([id]) => id);
+  for (const id of [...sourceJobs, "macos-arm64"]) {
     assert.match(job(workflow, id), /needs\.plan\.outputs\.enabled == 'true'/);
     assert.doesNotMatch(job(workflow, id), /concurrency:/);
   }

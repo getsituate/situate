@@ -543,7 +543,7 @@ for (const viewport of [
 test(
   "archives an open conversation and can read and restore it after reopening",
   { tag: "@visual-desktop" },
-  async ({ page, visual }) => {
+  async ({ page, visual, browserName }) => {
     const title = "Garden plans";
     const message = "Keep the herbs by the kitchen.";
     await workspaceFixture(page, shellState, {
@@ -570,11 +570,30 @@ test(
     });
     await item.click();
     await expect(page.getByText(message, { exact: true })).toBeVisible();
+    const titleText = item.locator(".conversation-title");
     await page.mouse.move(0, 0);
+    const idleWidth = await titleText.evaluate((node) => node.clientWidth);
     await expect(shortcut).toHaveCSS("opacity", "0");
     await item.hover();
     await expect(shortcut).toHaveCSS("opacity", "1");
-    await shortcut.click();
+    expect(await titleText.evaluate((node) => node.clientWidth)).toBeLessThan(
+      idleWidth,
+    );
+    await page.mouse.move(0, 0);
+    await expect(shortcut).toHaveCSS("opacity", "0");
+    await expect(titleText).toHaveJSProperty("clientWidth", idleWidth);
+    const tab =
+      process.platform === "darwin" && browserName === "webkit"
+        ? "Alt+Tab"
+        : "Tab";
+    await sidebar
+      .getByRole("button", { name: "New chat", exact: true })
+      .press(tab);
+    await expect(item).toBeFocused();
+    await expect(shortcut).toHaveCSS("opacity", "1");
+    await page.keyboard.press(tab);
+    await expect(shortcut).toBeFocused();
+    await shortcut.press("Enter");
     await expect(summary).toHaveText("Archive");
     await expect(summary).toBeFocused();
     await expect(item).toHaveCount(0);
@@ -1017,7 +1036,14 @@ for (const viewport of [
       await page.emulateMedia({ reducedMotion: "reduce" });
       if (viewport.width >= 600) {
         await page.locator(".conversations .section-heading button").hover();
-        await expect(page.getByRole("tooltip")).toHaveText("New chat");
+        await expect(page.getByRole("tooltip")).toContainText("New chat");
+        const titles = page.locator(".conversation-title");
+        const idleWidth = await titles
+          .last()
+          .evaluate((node) => node.clientWidth);
+        expect(
+          await titles.first().evaluate((node) => node.clientWidth),
+        ).toBeLessThan(idleWidth);
       }
       await visual.capture("chat.conversations.background-response");
       await page.locator(".conversation-destination").first().click();

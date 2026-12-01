@@ -471,7 +471,7 @@ export async function startAgentProvider(options = {}) {
         if (turn.marker) {
           const held =
             heldMarkers.has(turn.marker) ||
-            /\[e2e:(queue|consume|stop|plugins)/.test(turn.marker);
+            /\[e2e:(queue|consume|stop|plugins|scheduled)/.test(turn.marker);
           const entry = barrier(turn.marker);
           entry.reached();
           if (held) {

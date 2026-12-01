@@ -2776,6 +2776,59 @@ async fn submit_prepared(
     Ok(())
 }
 
+pub(crate) async fn run_scheduled(
+    context: &crate::ai_executor::Context,
+    id: &str,
+    title: &str,
+    prompt: &str,
+    cancel: CancellationToken,
+) -> Result<situate_agent::Snapshot, String> {
+    let context = Context::new(
+        context.app.clone(),
+        context.window.clone(),
+        context.scope.clone(),
+        context.authorization.clone(),
+    );
+    let _preparation = retain_captured_conversation(&context, id)?;
+    let (id, title, prompt) = (id.to_owned(), title.to_owned(), prompt.to_owned());
+    let storage_context = context.clone();
+    let conversation = id.clone();
+    storage_context
+        .clone()
+        .blocking(move || {
+            storage_context.with_location(|location| {
+                local_storage(&storage_context.app, location)?
+                    .create_conversation(&conversation, &title)
+                    .map(|_| ())
+            })
+        })
+        .await?;
+    let action_id = format!("start-{id}");
+    let admission =
+        context
+            .app
+            .state::<Conversations>()
+            .admit(context.clone(), id, None, &action_id, true)?;
+    let owner = admission.entry.owner().await?;
+    let action = json!({"version":1,"type":"submit","input":{"text":prompt,"attachments":[],"references":[]},"timestamp":now_ms()});
+    let run = async {
+        let submitted = owner
+            .apply_with_cancel(action_id, action, admission.cancel.clone())
+            .await;
+        context.conversations_changed();
+        submitted?;
+        owner.settled().await
+    };
+    tokio::pin!(run);
+    tokio::select! {
+        result = &mut run => result,
+        _ = cancel.cancelled() => {
+            admission.cancel.cancel();
+            run.await
+        }
+    }
+}
+
 pub(crate) async fn start_setup_developments(
     app: tauri::AppHandle,
     window: String,

@@ -41,7 +41,8 @@ import DictationDialog from "../dictation/DictationDialog.vue";
 import { copy as dictationCopy } from "../dictation/content";
 import QueueView from "../chat-queue/QueueView.vue";
 import TabsView from "../tabs/TabsView.vue";
-import { conversationId } from "../tabs/model";
+import PaneBody from "../tabs/PaneBody.vue";
+import { conversationId, currentView } from "../tabs/model";
 import tabCopy from "../localization/en.tabs.json";
 import NavigationView from "../navigation/NavigationView.vue";
 import NavigationSidebar from "../navigation/NavigationSidebar.vue";
@@ -52,6 +53,8 @@ import { workspaceFormServices } from "../workspaces/form-services";
 import { reduceSimulation, type Command, type Simulation } from "./simulation";
 import { connect, viewport, type Transport } from "./transport";
 import PluginView from "../plugins/PluginView.vue";
+import ScheduledActivity from "../plugins/ScheduledActivity.vue";
+import type { PluginSchedule } from "../plugins/scheduled-activity";
 import PluginDevelopment from "../plugins/PluginDevelopment.vue";
 import ChatModeAction from "../plugins/ChatModeAction.vue";
 import { c as pluginCopy } from "../plugins/content";
@@ -117,9 +120,19 @@ const tabScenario = computed(() => {
   const scenario = state.value?.scenario;
   return (
     !!scenario &&
-    (scenario.startsWith("tabs-") || scenario.startsWith("plugins-mode-"))
+    (scenario.startsWith("tabs-") ||
+      scenario.startsWith("plugins-mode-") ||
+      scenario.startsWith("plugins-activity"))
   );
 });
+function changeSchedule(schedule: PluginSchedule) {
+  if (!state.value) return;
+  const plugins = clonePluginState(state.value.plugins);
+  plugins.schedules = plugins.schedules.map((item) =>
+    item.id === schedule.id ? schedule : item,
+  );
+  dispatch({ type: "plugins", state: plugins });
+}
 function openPluginAccess(id: string) {
   if (!state.value) return;
   const plugins = clonePluginState(state.value.plugins);
@@ -637,9 +650,19 @@ function openImport() {
                 @action="dispatch({ type: 'tabs', action: $event })"
                 @open-navigation="navigation.openNavigation"
               >
-                <template v-if="modeConversation" #pane="{ pane }">
-                  <template
+                <template #pane="{ pane, active }">
+                  <ScheduledActivity
                     v-if="
+                      currentView(pane) === 'activity' &&
+                      pane.availability === 'ready'
+                    "
+                    :schedules="state.plugins.schedules"
+                    :plugins="state.plugins.plugins"
+                    @change="changeSchedule"
+                  />
+                  <template
+                    v-else-if="
+                      modeConversation &&
                       conversationId(pane) === modeConversation.id &&
                       pane.availability === 'ready'
                     "
@@ -678,6 +701,13 @@ function openImport() {
                       </template>
                     </PluginDevelopment>
                   </template>
+                  <PaneBody
+                    v-else
+                    :pane="pane"
+                    :active="active"
+                    :state="state.tabs"
+                    @action="dispatch({ type: 'tabs', action: $event })"
+                  />
                 </template>
                 <template #pane-actions="{ pane }">
                   <template

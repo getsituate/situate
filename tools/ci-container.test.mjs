@@ -709,8 +709,7 @@ test("verification delegates selected lanes directly from planning without optio
       "macos-compatibility",
       ...(name === "verify" ? ["windows-native"] : []),
     ]) {
-      const job =
-        name === "verify" && arm64Lanes.includes(lane) ? "macos-arm64" : lane;
+      const job = arm64Lanes.includes(lane) ? "macos-arm64" : lane;
       const block = source
         .split(`  ${job}:\n`)[1]
         ?.split(/\n {2}[a-z][a-z0-9-]*:\n/)[0];
@@ -774,7 +773,8 @@ test("verification delegates selected lanes directly from planning without optio
         .filter(Boolean)
         .sort(),
       [
-        ...(name === "verify" ? ["architecture", "macos-arm64"] : arm64Lanes),
+        ...(name === "verify" ? ["architecture"] : []),
+        "macos-arm64",
         "plan",
         "policy",
         "tooling",

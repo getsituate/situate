@@ -748,6 +748,29 @@ fn read_fixture_file(directory: &cap_std::fs::Dir, path: &str) -> Result<Value, 
 }
 
 #[tauri::command]
+pub(crate) fn agent_e2e_prepare_schedule(
+    app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
+) -> Result<(), String> {
+    let env = environment()?;
+    let location = current(&app, &window)?.ok_or(ERROR)?;
+    if env.config.mode != "fixture"
+        || env.config.journey != "plugins"
+        || env.config.phase != "exercise"
+        || location.name != "Alpha"
+    {
+        return Err(ERROR.into());
+    }
+    crate::workspaces::with_current(&app, window.label(), &location.id, |location| {
+        crate::native_smoke::plugin_runtime::prepare_schedule(
+            &app,
+            Path::new(&location.handle),
+            true,
+        )
+    })
+}
+
+#[tauri::command]
 pub(crate) async fn agent_e2e_snapshot(
     app: tauri::AppHandle,
     window: tauri::WebviewWindow,
@@ -863,9 +886,16 @@ fn permits_control(mode: &str, action: &str, marker: &str) -> bool {
         && match action {
             "wait" => matches!(
                 marker,
-                "[e2e:queue]" | "[e2e:consume]" | "[e2e:stop]" | "[e2e:plugins]"
+                "[e2e:queue]"
+                    | "[e2e:consume]"
+                    | "[e2e:stop]"
+                    | "[e2e:plugins]"
+                    | "[e2e:scheduled]"
             ),
-            "release" => matches!(marker, "[e2e:queue]" | "[e2e:consume]" | "[e2e:plugins]"),
+            "release" => matches!(
+                marker,
+                "[e2e:queue]" | "[e2e:consume]" | "[e2e:plugins]" | "[e2e:scheduled]"
+            ),
             _ => false,
         }
 }

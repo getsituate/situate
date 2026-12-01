@@ -251,7 +251,15 @@ describe("scenario browser", () => {
       .find((item) => item.text().startsWith("Plugins"))!;
     await button.trigger("click");
     expect(button.attributes("aria-pressed")).toBe("true");
-    expect(view.findAll("#scenario + select option")).toHaveLength(4);
+    expect(
+      view
+        .findAll<HTMLOptionElement>("#scenario + select option")
+        .map((option) => option.element.value),
+    ).toEqual(
+      scenarioCatalog
+        .filter((entry) => entry.group === "Plugins")
+        .map((entry) => entry.id),
+    );
     expect(
       view.get<HTMLSelectElement>("#scenario-state + select").element.value,
     ).toBe("plugins-development");

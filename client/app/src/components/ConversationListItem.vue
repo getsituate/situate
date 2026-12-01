@@ -267,12 +267,11 @@ async function save() {
             :data-localization-content="item.title ? 'user' : undefined"
             >{{ title }}</span
           >
-          <span class="conversation-activity">
-            <WorkingIndicator
-              v-if="running"
-              :label="t('navigation.responding')"
-            />
-          </span>
+          <WorkingIndicator
+            v-if="running"
+            class="conversation-activity"
+            :label="t('navigation.responding')"
+          />
         </SituateButton>
       </SituateTooltip>
       <SituateIconButton
@@ -424,14 +423,11 @@ async function save() {
   border-radius: 3px;
   background: var(--situate-accent-strong, var(--situate-violet-deep));
 }
-.conversation-activity {
-  display: inline-flex;
-  flex: 0 0 16px;
-  width: 16px;
-  height: 16px;
+.conversation-destination .conversation-activity {
   color: var(--situate-muted);
 }
-.conversation-actions {
+.conversation-actions,
+.quick-archive {
   flex: none;
 }
 .quick-archive.situate-icon-button {
@@ -441,11 +437,14 @@ async function save() {
   @container conversation-list (min-width: 14rem) {
     .quick-archive.situate-icon-button {
       display: inline-grid;
+      position: absolute;
+      inset-inline-end: 0;
       opacity: 0;
       pointer-events: none;
     }
     .conversation-row:hover .quick-archive.situate-icon-button,
     .conversation-row:has(:focus-visible) .quick-archive.situate-icon-button {
+      position: static;
       opacity: 1;
       pointer-events: auto;
     }

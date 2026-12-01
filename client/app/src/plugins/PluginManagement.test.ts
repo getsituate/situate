@@ -172,6 +172,39 @@ test("waits for lazy runtime initialization then renders icon-free cards includi
   expect(wrapper.get('[data-plugin-id="broken"] h3').text()).toBe("broken");
   expect(wrapper.find(".plugin-card-artwork").exists()).toBe(false);
 });
+test.each(["inventory", "activation"] as const)(
+  "shows a minimum version from %s in the error dialog only after Enable",
+  async (source) => {
+    const version = "2026.12.1";
+    const message = `⟦native.plugins.requiresAppVersion:${JSON.stringify({ version })}⟧`;
+    const entry = plugin("weekly", false);
+    if (source === "inventory") entry.requiredAppVersion = version;
+    const fixture = setup([entry]);
+    if (source === "activation") {
+      fixture.runtime.setEnabled.mockRejectedValueOnce(
+        new Error(
+          JSON.stringify({
+            key: "native.plugins.requiresAppVersion",
+            params: { version },
+          }),
+        ),
+      );
+    }
+    const wrapper = fixture.render();
+    await flushPromises();
+    expect(wrapper.find(".error-dialog").exists()).toBe(false);
+    expect(wrapper.get(".plugin-availability").text()).toBe(
+      source === "inventory" ? message : "⟦pluginManagement.disabled⟧",
+    );
+    await action(wrapper, "enable").trigger("click");
+    await flushPromises();
+    expect(wrapper.get('.error-dialog [role="alert"]').text()).toBe(message);
+    expect(fixture.runtime.setEnabled).toHaveBeenCalledTimes(
+      source === "inventory" ? 0 : 1,
+    );
+  },
+);
+
 test("opens a selected plugin directly and returns to its collection without Settings", async () => {
   const fixture = setup();
   const wrapper = fixture.render("weekly");

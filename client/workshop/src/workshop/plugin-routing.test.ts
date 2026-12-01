@@ -11,21 +11,23 @@ import {
   pluginScenarios,
   startPluginDevelopment,
 } from "../plugins/model";
-import { activeTab, conversationId } from "../tabs/model";
+import { activeTab, conversationId, currentView } from "../tabs/model";
 
 const clone = <T>(state: T): T => JSON.parse(JSON.stringify(state));
 
 describe("plugin workshop routing and lifecycle", () => {
-  it.each(pluginScenarios.filter(({ id }) => !id.startsWith("plugins-mode-")))(
-    "opens $id with only its visible controls",
-    ({ id }) => {
-      const state = createSimulation(id as Scenario);
-      expect(state.feature).toBe("plugins");
-      expect(state.entryVisible).toBe(false);
-      expect(screenControls(state).controls).toEqual(["plugins"]);
-      expect(screenControls(state).canSetOutcome).toBe(false);
-    },
-  );
+  it.each(
+    pluginScenarios.filter(
+      ({ id }) =>
+        !id.startsWith("plugins-mode-") && !id.startsWith("plugins-activity"),
+    ),
+  )("opens $id with only its visible controls", ({ id }) => {
+    const state = createSimulation(id as Scenario);
+    expect(state.feature).toBe("plugins");
+    expect(state.entryVisible).toBe(false);
+    expect(screenControls(state).controls).toEqual(["plugins"]);
+    expect(screenControls(state).canSetOutcome).toBe(false);
+  });
   it.each([
     "plugins-mode-chat",
     "plugins-mode-new-chat",
@@ -40,6 +42,18 @@ describe("plugin workshop routing and lifecycle", () => {
     );
     expect(screenControls(state).controls).toEqual(["tabs", "plugins"]);
   });
+  it.each(["plugins-activity", "plugins-activity-empty"] as const)(
+    "opens %s as an unpinned workspace view",
+    (scenario) => {
+      const state = createSimulation(scenario);
+      expect(state.feature).toBe("tabs");
+      expect(state.entryVisible).toBe(false);
+      const tab = activeTab(state.tabs)!;
+      expect(currentView(tab.panes[tab.active]!)).toBe("activity");
+      expect(state.tabs.pinnedViews).not.toContain("activity");
+      expect(screenControls(state).controls).toEqual(["tabs"]);
+    },
+  );
   it("keeps drafts and development state when the environment or visible feature changes", () => {
     const state = createSimulation("plugins-list");
     startPluginDevelopment(

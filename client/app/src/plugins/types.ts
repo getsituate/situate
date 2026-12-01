@@ -27,12 +27,14 @@ export interface PluginManifest {
   exports?: string[];
   components?: string[];
   platforms?: ("macos" | "ios")[];
+  minimumAppVersion?: string;
 }
 export interface InstalledPlugin {
   id: string;
   incarnation?: string;
   revision?: string;
   enabled: boolean;
+  requiredAppVersion?: string;
   manifest: PluginManifest | null;
   error: string | null;
 }
@@ -194,7 +196,23 @@ export interface NativeServiceEntry {
   exports: string[];
   source: PluginSource;
 }
+export type PluginScheduleRule =
+  | { kind: "once"; at: number }
+  | { kind: "interval"; start: number; seconds: number }
+  | { kind: "weekly"; time: string; weekdays: number[]; timeZone?: string };
+export interface PluginScheduleDefinition {
+  id: string;
+  title: string;
+  description: string;
+  rule: PluginScheduleRule;
+  catchUp: "skip" | "latest" | "all";
+  allowMultipleDevices?: boolean;
+  action:
+    | { kind: "export"; name: string; args?: unknown }
+    | { kind: "agent"; prompt: string };
+}
 export interface PluginServiceContributions {
+  schedules?: PluginScheduleDefinition[];
   tools?: (PluginToolDescriptor & { execute: PluginExport })[];
   exports?: Record<string, PluginExport>;
 }

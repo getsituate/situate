@@ -3,7 +3,8 @@
     "purpose": "Show a failed action without replacing a usable view.",
     "props": {
       "open": "Boolean controlling whether the dialog is shown.",
-      "message": "Localized error text."
+      "message": "Localized error text.",
+      "title": "Optional localized heading. Defaults to the standard error heading."
     },
     "events": { "dismiss": "Emitted when the user dismisses the dialog." },
     "slots": { "actions": "Optional recovery actions such as retry." },

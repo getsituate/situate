@@ -145,8 +145,10 @@ pub(super) fn dispatch(
                         revision,
                     },
                 )
-                .map(Box::new)
-                .map(Reply::Load)
+                .and_then(|source| {
+                    source.manifest.require_compatible_app()?;
+                    Ok(Reply::Load(Box::new(source)))
+                })
             } else {
                 runtime::check_enabled(root, &plugin_id)?;
                 let listing = runtime::prepare(root)?;

@@ -149,7 +149,10 @@ export function startExecutorWorker(port: {
             if (typeof module.default !== "function")
               throw new Error("plugins.invalidContributions");
             definitions = await module.default(
-              Object.freeze({ pluginId: command.pluginId }),
+              Object.freeze({
+                pluginId: command.pluginId,
+                scheduling: command.scheduling === true,
+              }),
             );
           }
           validateService(definitions);
@@ -158,6 +161,9 @@ export function startExecutorWorker(port: {
             generation: command.generation,
             tools: descriptors(),
             exports: Object.keys(definitions!.exports ?? {}),
+            ...(definitions?.schedules
+              ? { schedules: definitions.schedules }
+              : {}),
           });
         } catch (cause) {
           send({
@@ -189,7 +195,12 @@ function validateService(
   if (!value || typeof value !== "object" || Array.isArray(value))
     throw new Error("plugins.invalidContributions");
   const service = value as PluginServiceContributions;
-  if (Object.keys(value).some((key) => !["tools", "exports"].includes(key)))
+  if (
+    Object.keys(value).some(
+      (key) => !["tools", "exports", "schedules"].includes(key),
+    ) ||
+    (service.schedules !== undefined && !Array.isArray(service.schedules))
+  )
     throw new Error("plugins.invalidContributions");
   const names = new Set<string>();
   if (service.tools !== undefined && !Array.isArray(service.tools))
