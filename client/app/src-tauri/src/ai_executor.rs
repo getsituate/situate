@@ -39,8 +39,6 @@ pub struct Executors {
     dispatched: Mutex<HashSet<(String, String, String)>>,
     unavailable: Mutex<HashMap<String, HashMap<String, Unavailable>>>,
     reads: Mutex<HashMap<String, DocumentRead>>,
-    #[cfg(desktop)]
-    external_copies: crate::document_original::Copies,
 }
 struct DocumentRead {
     window: String,
@@ -2925,7 +2923,7 @@ pub async fn plugin_document_open(
     {
         let (context, access) = document_access(app.clone(), window.label(), scope, &id)?;
         let expires = tauri::async_runtime::spawn_blocking(move || {
-            let copies = &context.app.state::<Executors>().external_copies;
+            let copies = context.app.state::<crate::document_original::Copies>();
             copies.open(
                 &access.file,
                 access.mime_type.as_deref().ok_or(UNAVAILABLE)?,
@@ -2935,23 +2933,13 @@ pub async fn plugin_document_open(
         })
         .await
         .map_err(|_| UNAVAILABLE)??;
-        tauri::async_runtime::spawn(async move {
-            tokio::time::sleep_until(expires.into()).await;
-            app.state::<Executors>().external_copies.expire();
-        });
+        crate::document_original::expire_copy_at(app, expires);
         Ok(())
     }
     #[cfg(mobile)]
     {
         let _ = (app, window, scope, id);
         Err("documents.openUnsupported".into())
-    }
-}
-
-#[cfg(desktop)]
-impl Executors {
-    pub(crate) fn close_document_copies(&self) {
-        self.external_copies.clear();
     }
 }
 

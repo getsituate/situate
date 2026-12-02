@@ -136,7 +136,7 @@ impl Original {
 }
 
 #[cfg(desktop)]
-pub(crate) use external::Copies;
+pub(crate) use external::{Copies, expire_copy_at};
 
 #[cfg(desktop)]
 mod external {
@@ -145,6 +145,7 @@ mod external {
         io,
         time::{Duration, Instant},
     };
+    use tauri::Manager;
     use tempfile::TempDir;
 
     const MAX_COPIES: usize = 16;
@@ -163,6 +164,21 @@ mod external {
             launch: impl FnOnce(&Path) -> io::Result<()>,
         ) -> Result<Instant, String> {
             let suffix = suffix(mime_type).ok_or("documents.openUnsupported")?;
+            self.open_named(
+                &format!("Document.{suffix}"),
+                |path| copy(original, path),
+                authorized,
+                launch,
+            )
+        }
+
+        pub(crate) fn open_named(
+            &self,
+            name: &str,
+            write: impl FnOnce(&Path) -> io::Result<()>,
+            authorized: impl FnOnce() -> Result<(), String>,
+            launch: impl FnOnce(&Path) -> io::Result<()>,
+        ) -> Result<Instant, String> {
             let mut copies = self.0.lock().map_err(|_| OPEN_FAILED)?;
             copies.retain(|(expires, _)| *expires > Instant::now());
             if copies.len() >= MAX_COPIES {
@@ -176,8 +192,8 @@ mod external {
                 builder.permissions(std::fs::Permissions::from_mode(0o700));
             }
             let directory = builder.tempdir().map_err(|_| OPEN_FAILED)?;
-            let path = directory.path().join(format!("Document.{suffix}"));
-            copy(original, &path).map_err(|_| OPEN_FAILED)?;
+            let path = directory.path().join(name);
+            write(&path).map_err(|_| OPEN_FAILED)?;
             authorized()?;
             launch(&path).map_err(|_| OPEN_FAILED)?;
             let expires = Instant::now() + LIFETIME;
@@ -186,7 +202,7 @@ mod external {
             Ok(expires)
         }
 
-        pub(crate) fn expire(&self) {
+        fn expire(&self) {
             if let Ok(mut copies) = self.0.lock() {
                 copies.retain(|(expires, _)| *expires > Instant::now());
             }
@@ -197,6 +213,13 @@ mod external {
                 copies.clear();
             }
         }
+    }
+
+    pub(crate) fn expire_copy_at(app: tauri::AppHandle, expires: Instant) {
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep_until(expires.into()).await;
+            app.state::<Copies>().expire();
+        });
     }
 
     fn suffix(mime_type: &str) -> Option<&'static str> {
