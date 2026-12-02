@@ -744,47 +744,114 @@ test("sync details work inside the narrow navigation drawer", async ({
   );
 });
 
-test("offline close preserves local work and conflict review resumes synchronization", async ({
+test("a short sync shows closing feedback without asking for a decision", async ({
+  page,
+}, info) => {
+  const preview = await open(page, "sync-working-offline", "windows");
+  await preview.setViewportSize({ width: 640, height: 480 });
+  await preview.emulateMedia({ reducedMotion: "reduce" });
+  const navigation = preview.getByRole("button", {
+    name: "Workspace navigation: Field notes",
+  });
+  const workspaceMenu = preview.getByRole("button", {
+    name: "Workspace menu",
+    exact: true,
+  });
+  const closeWorkspace = preview.getByRole("menuitem", {
+    name: "Close workspace",
+    exact: true,
+  });
+  const checking = preview
+    .getByRole("status")
+    .filter({ hasText: "Getting your workspace ready to close…" });
+  await navigation.click();
+  await workspaceMenu.click();
+  await closeWorkspace.click();
+  await expect(checking).toBeFocused();
+  await preview.keyboard.press("Escape");
+  await expect(navigation).toBeFocused();
+  await expect(checking).toHaveCount(0);
+
+  await navigation.click();
+  await workspaceMenu.click();
+  await selectOption(
+    page.getByRole("combobox", { name: "Sync state" }),
+    "sending",
+  );
+  await closeWorkspace.click();
+  await expect(checking).toBeVisible();
+  await expect(checking.locator("svg")).toHaveCSS("animation-name", "none");
+  await expect(preview.getByRole("dialog")).toHaveCount(0);
+  await preview.screenshot({
+    path: info.outputPath("closing-reduced-motion.png"),
+  });
+  await expect(
+    preview.getByRole("button", { name: /Bring a workspace from sync/ }),
+  ).toBeVisible();
+  await expect(checking).toHaveCount(0);
+  await expect(preview.getByRole("dialog")).toHaveCount(0);
+});
+
+test("offline and blocked sync can be cancelled or closed without losing local work", async ({
   page,
 }, info) => {
   const preview = await open(page, "sync-working-offline");
   await preview.setViewportSize({ width: 1280, height: 750 });
+  await preview.emulateMedia({ reducedMotion: "no-preference" });
   await expect(
     syncIndicator(preview, "Offline · Changes pending"),
   ).toBeVisible();
-  await preview
-    .getByRole("button", { name: "Workspace menu", exact: true })
-    .click();
+  const workspaceMenu = preview.getByRole("button", {
+    name: "Workspace menu",
+    exact: true,
+  });
+  await workspaceMenu.click();
   await preview
     .getByRole("menuitem", { name: "Close workspace", exact: true })
     .click();
-  const close = preview.getByRole("dialog", { name: "Changes still to sync" });
+  const checking = preview
+    .getByRole("status")
+    .filter({ hasText: "Getting your workspace ready to close…" });
+  await expect(checking).toBeFocused();
+  await expect(checking.locator("svg")).toHaveCSS(
+    "animation-name",
+    /^sync-close-activity/,
+  );
+  await expect(preview.getByRole("dialog")).toHaveCount(0);
+  await preview.screenshot({ path: info.outputPath("closing-checking.png") });
+  const close = preview.getByRole("dialog", {
+    name: "Some changes haven’t synced yet",
+  });
   await expect(close).toBeVisible();
+  await expect(checking).toHaveCount(0);
+  await expect(close).toHaveAccessibleDescription(
+    /You’re offline.*your changes stay on this device/,
+  );
+  await expect(close.locator(".sync-close-activity")).toHaveCount(0);
   await preview.screenshot({ path: info.outputPath("close-offline.png") });
   await close.getByRole("button", { name: "Keep waiting" }).click();
   const waiting = preview.getByRole("dialog", {
-    name: "Waiting for synchronization",
+    name: "Closing when sync is done",
   });
-  await waiting.getByRole("button", { name: "Cancel closing" }).click();
-  await expect(
-    syncIndicator(preview, "Offline · Changes pending"),
-  ).toBeVisible();
-  await selectOption(
-    page.getByRole("combobox", { name: "Sync state" }),
-    "conflict",
+  const keepOpen = waiting.getByRole("button", { name: "Keep open" });
+  await expect(keepOpen).toBeFocused();
+  await expect(waiting.getByRole("status")).toContainText("You’re offline");
+  const state = page.getByRole("combobox", { name: "Sync state" });
+  await selectOption(state, "sending");
+  await expect(waiting.getByRole("status")).toContainText(
+    "still syncing your changes in Field notes",
   );
-  await syncIndicator(preview, "Sync conflict").click();
-  await preview.getByRole("radio", { name: /Other device/ }).check();
-  await preview.screenshot({ path: info.outputPath("conflict.png") });
-  await preview.getByRole("button", { name: "Keep selected version" }).click();
-  await expect(
-    preview.getByText("Kept the other device’s version of Weekend plan.md."),
-  ).toBeVisible();
-  await expectSyncStatus(preview, "private@example.com");
-  await selectOption(
-    page.getByRole("combobox", { name: "Sync state" }),
-    "limit",
+  await expect(waiting.locator(".sync-close-activity")).toHaveCSS(
+    "animation-name",
+    /^sync-close-activity/,
   );
+  await preview.screenshot({
+    path: info.outputPath("close-waiting-for-sync.png"),
+  });
+  await keepOpen.click();
+  await expect(workspaceMenu).toBeFocused();
+  await expect(syncIndicator(preview, "Up to date")).toBeVisible();
+  await selectOption(state, "limit");
   const limit = preview.getByRole("dialog", {
     name: "Synchronization storage limit reached",
   });
@@ -803,6 +870,299 @@ test("offline close preserves local work and conflict review resumes synchroniza
     .click();
   await close.getByRole("button", { name: "Close now" }).click();
   await expect(preview.getByText("Field notes", { exact: true })).toBeVisible();
+});
+
+test("sync stays paused until every conflict is reviewed and applied", async ({
+  page,
+}, info) => {
+  const preview = await open(page, "sync-working-conflict");
+  await preview.setViewportSize({ width: 1280, height: 750 });
+  const indicator = syncIndicator(preview, "Sync conflict");
+  await indicator.click();
+  const list = preview.getByRole("region", { name: "Sync conflicts" });
+  await expect(list.getByRole("listitem")).toHaveCount(3);
+  await preview.screenshot({
+    path: info.outputPath("sync-conflicts-list.png"),
+  });
+
+  const note = list.getByRole("button", {
+    name: "Compare versions of Weekend plan.md",
+  });
+  const noteReview = preview.getByRole("dialog", { name: "Weekend plan.md" });
+  await note.click();
+  await expect(noteReview.getByRole("heading")).toBeFocused();
+  const apply = noteReview.getByRole("button", { name: "Apply choice" });
+  await expect(apply).toBeDisabled();
+  const localCard = noteReview.getByRole("columnheader", {
+    name: /This device/,
+  });
+  const remoteCard = noteReview.getByRole("columnheader", {
+    name: /Other device/,
+  });
+  await expect(noteReview.getByRole("cell", { name: /10:00/ })).toBeVisible();
+  await expect(noteReview.getByRole("cell", { name: /11:00/ })).toBeVisible();
+  const local = localCard.getByRole("radio", {
+    name: "Keep this device’s version",
+  });
+  const remote = remoteCard.getByRole("radio", {
+    name: "Keep the other device’s version",
+  });
+  await noteReview
+    .locator("td[data-side=local]")
+    .getByText("Bring a water bottle.", { exact: true })
+    .click();
+  await expect(local).toBeChecked();
+  await expect(localCard).toHaveClass(/selected-version/);
+  await expect(apply).toBeEnabled();
+  await remoteCard.getByText("Other device", { exact: true }).click();
+  await expect(remote).toBeChecked();
+  await expect(remoteCard).toHaveClass(/selected-version/);
+  await remote.press("ArrowLeft");
+  await expect(local).toBeChecked();
+  await expect(localCard).toHaveClass(/selected-version/);
+  await expect(remoteCard).not.toHaveClass(/selected-version/);
+  await preview.screenshot({ path: info.outputPath("compare-sync-text.png") });
+  await noteReview.getByRole("button", { name: "Decide later" }).click();
+  await expect(note).toBeFocused();
+  await expect(list.getByRole("listitem")).toHaveCount(3);
+  await note.click();
+  await remote.check();
+  await page.getByRole("button", { name: "Change incoming note" }).click();
+  await expect(noteReview.getByRole("cell", { name: /12:00/ })).toBeVisible();
+  await expect(noteReview.getByRole("status")).toContainText("changed");
+  await expect(remote).not.toBeChecked();
+  await expect(apply).toBeDisabled();
+
+  await preview.setViewportSize({ width: 600, height: 500 });
+  await expect(noteReview).toBeInViewport({ ratio: 1 });
+  await expect(apply).toBeInViewport({ ratio: 1 });
+  await preview.screenshot({
+    path: info.outputPath("compare-sync-text-updated-narrow.png"),
+  });
+  await remote.scrollIntoViewIfNeeded();
+  await expect(remote).toBeInViewport({ ratio: 1 });
+  await expect(apply).toBeInViewport({ ratio: 1 });
+  await selectOption(
+    page.getByRole("combobox", { name: "Next conflict resolution" }),
+    "fail",
+  );
+  await remote.check();
+  await apply.click();
+  const failed = preview.getByRole("dialog", {
+    name: "Couldn’t apply your choice",
+  });
+  await expect(failed).toBeVisible();
+  await failed.getByRole("button", { name: "Dismiss" }).click();
+  await expect(apply).toBeFocused();
+  await expect(remote).toBeChecked();
+  await apply.click();
+  await expect(list.getByRole("listitem")).toHaveCount(2);
+  await expect(list.getByRole("heading")).toBeFocused();
+
+  await list
+    .getByRole("button", { name: "Compare versions of Field photos.zip" })
+    .click();
+  const archive = preview.getByRole("dialog", { name: "Field photos.zip" });
+  await expect(
+    archive.getByText(/Field photos \(other device\).zip/),
+  ).toBeVisible();
+  await archive.getByRole("radio", { name: "Keep both files" }).check();
+  await preview.screenshot({
+    path: info.outputPath("compare-sync-binary-narrow.png"),
+  });
+  await archive.getByRole("button", { name: "Apply choice" }).click();
+  await expect(list.getByRole("listitem")).toHaveCount(1);
+
+  await list
+    .getByRole("button", { name: "Compare versions of Reading list" })
+    .click();
+  const plugin = preview.getByRole("dialog", { name: "Reading list" });
+  await expect(plugin.getByText(/won’t activate the plugin/)).toBeVisible();
+  await plugin
+    .getByRole("radio", { name: "Keep this device’s version" })
+    .check();
+  await preview.screenshot({
+    path: info.outputPath("compare-sync-plugin-narrow.png"),
+  });
+  await plugin.getByRole("button", { name: "Apply choice" }).click();
+  const resolved = preview.getByRole("region", {
+    name: "All conflicts resolved",
+  });
+  await expect(resolved.getByRole("status")).toHaveText(
+    "Situate is syncing your changes.",
+  );
+  await expect(resolved.getByRole("status")).toHaveText(
+    "Your changes are up to date.",
+  );
+  await preview.screenshot({
+    path: info.outputPath("sync-conflicts-resolved.png"),
+  });
+});
+
+test("long note comparison folds context, stays aligned and navigates between changes", async ({
+  page,
+}, info) => {
+  const preview = await open(page, "sync-working-long-conflict");
+  await preview.setViewportSize({ width: 1280, height: 750 });
+  await syncIndicator(preview, "Sync conflict").click();
+  const compare = preview.getByRole("button", {
+    name: "Compare versions of Community garden handbook.md",
+  });
+  await compare.click();
+  const review = preview.getByRole("dialog", {
+    name: "Community garden handbook.md",
+  });
+  const view = review.getByRole("region", { name: "Compare versions" });
+  const local = view.locator("td[data-side=local]");
+  const remote = view.locator("td[data-side=remote]");
+  const firstLocal = local.getByText("Open the gate at 09:00 on Sundays.");
+  const firstRemote = remote.getByText("Open the gate at 10:00 on Sundays.");
+  const secondLocal = local.getByText(
+    "Water the seedling trays on Wednesdays.",
+  );
+  const secondRemote = remote.getByText(
+    "Water the seedling trays on Tuesdays and Fridays.",
+  );
+  const third = remote.getByText("Turn the second compost bay in early May.");
+  const apply = review.getByRole("button", { name: "Apply choice" });
+  const previous = review.getByRole("button", { name: "Previous change" });
+  const next = review.getByRole("button", { name: "Next change" });
+  const position = review.getByRole("status");
+  await expect(position).toHaveText("Change 1 of 3");
+  await expect(previous).toHaveAttribute("aria-disabled", "true");
+  await expect(firstLocal).toBeInViewport({ ratio: 1 });
+  await expect(firstRemote).toBeInViewport({ ratio: 1 });
+  await expect(apply).toBeDisabled();
+  await preview.screenshot({
+    path: info.outputPath("compare-long-sync-note.png"),
+  });
+
+  const fold = view
+    .getByRole("button", { name: /Show \d+ unchanged lines/ })
+    .nth(1);
+  const hiddenContext = "### Bed 12 · Spring";
+  await expect(view.getByText(hiddenContext, { exact: true })).toHaveCount(0);
+  await fold.press("Enter");
+  const collapse = view.getByRole("button", {
+    name: /Hide \d+ unchanged lines/,
+  });
+  await expect(collapse).toHaveAttribute("aria-expanded", "true");
+  await expect(collapse).toBeFocused();
+  await expect(local.getByText(hiddenContext, { exact: true })).toHaveCount(1);
+  await expect(remote.getByText(hiddenContext, { exact: true })).toHaveCount(1);
+  await expect(apply).toBeDisabled();
+  await preview.screenshot({
+    path: info.outputPath("compare-long-sync-note-expanded-context.png"),
+  });
+  await collapse.press("Enter");
+  await expect(view.getByText(hiddenContext, { exact: true })).toHaveCount(0);
+  await next.press("Enter");
+  await expect(position).toHaveText("Change 2 of 3");
+  await expect(secondLocal).toBeInViewport({ ratio: 1 });
+  await expect(secondRemote).toBeInViewport({ ratio: 1 });
+  await expect(
+    view.getByText(
+      "Check the trays by the shed separately; they dry faster than the beds.",
+    ),
+  ).toHaveCount(1);
+
+  const getScroll = () => view.evaluate((element) => element.scrollTop);
+  const beforeScroll = await getScroll();
+  await secondRemote.hover();
+  await preview.mouse.wheel(0, 60);
+  await expect.poll(getScroll).toBeGreaterThan(beforeScroll);
+  const remoteScroll = await getScroll();
+  await local.filter({ hasText: "Check the soil below the surface" }).hover();
+  await preview.mouse.wheel(0, -60);
+  await expect.poll(getScroll).toBeLessThan(remoteScroll);
+  await expect(apply).toBeDisabled();
+
+  await next.press("Enter");
+  await expect(position).toHaveText("Change 3 of 3");
+  await expect(third).toBeInViewport({ ratio: 1 });
+  await expect(next).toHaveAttribute("aria-disabled", "true");
+  await expect(next).toBeFocused();
+  await previous.click();
+  await expect(position).toHaveText("Change 2 of 3");
+
+  await secondRemote.click();
+  const keepRemote = review.getByRole("radio", {
+    name: "Keep the other device’s version",
+  });
+  await expect(keepRemote).toBeChecked();
+  const compactWidth = (await review.boundingBox())!.width;
+  const compactHeight = (await view.boundingBox())!.height;
+  await review
+    .getByRole("button", { name: "Expand comparison" })
+    .press("Enter");
+  const restore = review.getByRole("button", {
+    name: "Restore comparison size",
+  });
+  await expect(restore).toBeFocused();
+  expect((await review.boundingBox())!.width).toBeGreaterThan(compactWidth);
+  expect((await view.boundingBox())!.height).toBeGreaterThan(compactHeight);
+  await expect(position).toHaveText("Change 2 of 3");
+  await expect(secondRemote).toBeInViewport({ ratio: 1 });
+  await expect(keepRemote).toBeChecked();
+  await preview.screenshot({
+    path: info.outputPath("compare-long-sync-note-wide.png"),
+  });
+  await restore.click();
+  expect((await review.boundingBox())!.width).toBe(compactWidth);
+  await expect(secondRemote).toBeInViewport({ ratio: 1 });
+
+  await preview.setViewportSize({ width: 600, height: 500 });
+  await previous.click();
+  await next.click();
+  const aligned = await secondLocal.evaluate(
+    (cell) =>
+      cell.getBoundingClientRect().top ===
+      cell.nextElementSibling?.getBoundingClientRect().top,
+  );
+  expect(aligned).toBe(true);
+  await expect(apply).toBeInViewport({ ratio: 1 });
+  await expect(keepRemote).toBeChecked();
+  await preview.screenshot({
+    path: info.outputPath("compare-long-sync-note-narrow.png"),
+  });
+  await review.getByRole("button", { name: "Decide later" }).click();
+  await expect(compare).toBeFocused();
+});
+
+test("the expanded comparison keeps both versions and actions visible in a narrow Windows preview", async ({
+  page,
+}, info) => {
+  const preview = await open(page, "sync-working-long-conflict", "windows");
+  await preview.setViewportSize({ width: 1280, height: 750 });
+  await syncIndicator(preview, "Sync conflict").click();
+  await preview
+    .getByRole("button", {
+      name: "Compare versions of Community garden handbook.md",
+    })
+    .click();
+  await preview.setViewportSize({ width: 640, height: 480 });
+  const review = preview.getByRole("dialog", {
+    name: "Community garden handbook.md",
+  });
+  await review.getByRole("button", { name: "Expand comparison" }).click();
+  await review.getByRole("button", { name: "Next change" }).click();
+  await expect(review.getByRole("status")).toHaveText("Change 2 of 3");
+  await expect(
+    review.getByRole("radio", { name: "Keep this device’s version" }),
+  ).toBeInViewport({ ratio: 1 });
+  await expect(
+    review.getByRole("radio", { name: "Keep the other device’s version" }),
+  ).toBeInViewport({ ratio: 1 });
+  await expect(
+    review.getByRole("button", { name: "Apply choice" }),
+  ).toBeInViewport({ ratio: 1 });
+  await preview.screenshot({
+    path: info.outputPath("compare-long-sync-note-windows.png"),
+  });
+  await review
+    .getByRole("button", { name: "Restore comparison size" })
+    .press("Escape");
+  await expect(review).toHaveCount(0);
 });
 
 test("device revocation, key replacement, and local stop affect only the targeted workspace", async ({

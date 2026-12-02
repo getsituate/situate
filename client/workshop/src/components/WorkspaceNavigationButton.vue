@@ -10,6 +10,7 @@ const notice = inject(workspaceNavigationNotice, undefined);
 
 <template>
   <SituateIconButton
+    class="workspace-navigation-button"
     :class="{ 'has-attention': notice }"
     :label="label"
     :aria-description="notice"

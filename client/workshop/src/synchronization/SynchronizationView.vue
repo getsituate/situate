@@ -121,10 +121,21 @@ watch(
     />
     <template v-else-if="page.step === 'conflicts'">
       <SyncConflictView
-        v-if="status === 'conflict'"
-        @back="emit('action', { type: 'back' })"
-        @resolve="emit('action', { type: 'resolve-conflict', version: $event })"
+        v-if="signedIn"
+        :active="active ?? true"
+        :conflicts="store.conflicts[workspace.id] ?? []"
+        :status="status"
+        :resolved="!!store.resolutions[workspace.id]?.length"
+        :failed="page.problem === 'conflict-apply'"
+        @resolve="
+          (id, revision, choice) =>
+            emit('action', { type: 'resolve-conflict', id, revision, choice })
+        "
+        @dismiss-error="emit('action', { type: 'dismiss-problem' })"
       />
+      <p v-else-if="bound">
+        {{ copy.accountSignedOut.replace("{account}", bound.account) }}
+      </p>
       <p v-else>{{ copy.noConflicts }}</p>
     </template>
     <template v-else>
@@ -179,26 +190,9 @@ watch(
           class="sync-overview-action"
           @click="emit('action', { type: 'conflicts' })"
         >
-          Review conflicts
+          {{ copy.reviewSyncConflicts }}
         </SituateButton>
       </section>
-      <p
-        v-if="
-          bound &&
-          signedIn &&
-          status !== 'conflict' &&
-          store.resolutions[workspace.id]
-        "
-        class="settings-section-help"
-      >
-        Kept
-        {{
-          store.resolutions[workspace.id] === "local"
-            ? "this device’s version"
-            : "the other device’s version"
-        }}
-        of <strong>Weekend plan.md</strong>.
-      </p>
       <p v-if="bound && signedIn && !bound.ready" class="settings-section-help">
         The first upload must finish before you can open this workspace on
         another device.

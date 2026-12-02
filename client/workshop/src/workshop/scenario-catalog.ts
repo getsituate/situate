@@ -232,6 +232,7 @@ const definitions = [
       "sync-working-current",
       "sync-working-offline",
       "sync-working-conflict",
+      "sync-working-long-conflict",
     ],
   },
   {
