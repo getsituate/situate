@@ -76,7 +76,7 @@ impl Store {
         Ok(())
     }
 
-    /// Removes one batch of expired unpublished units and releases their storage charge.
+    /// Cleans up a bounded batch of expired staging and releases any discarded byte charges.
     pub fn expire_staged_batch(&mut self) -> Result<i64> {
         // Keep cleanup from waiting indefinitely while it holds the shared writer lock.
         let mut tx = self.write_with_timeout(Some("1s"))?;
@@ -173,7 +173,7 @@ pub(crate) fn charge_staging(
             SELECT u.byte_length, u.retained
             FROM copies c JOIN units u ON u.copy_id = c.id WHERE c.account_id = $1
             UNION ALL
-            SELECT u.byte_length, FALSE
+            SELECT u.byte_length, u.retained
             FROM v1_reservations r JOIN v1_staged_units u ON u.copy_id = r.copy_id
             WHERE r.account_id = $1 AND u.unit IS NOT NULL
          ) AS usage",

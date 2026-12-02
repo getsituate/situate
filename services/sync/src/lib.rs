@@ -5,6 +5,7 @@ mod reservations;
 mod restart_capacity;
 mod schema;
 mod units;
+mod v1_publication;
 mod v1_staging;
 
 #[cfg(all(test, feature = "postgres-tests"))]
@@ -17,11 +18,12 @@ use postgres::{Client, IsolationLevel, Row, Transaction};
 use thiserror::Error;
 use uuid::Uuid;
 
-pub use genesis::{V1GenesisOutcome, V1ProvisionalGenesis};
+pub use genesis::{V1CreatorLog, V1GenesisOutcome, V1ProvisionalGenesis};
 pub use publication::{Head, Publication, PublicationOutcome, Rejection};
 pub use reservations::V1AccountScope;
 pub use schema::DatabaseIdentity;
 pub use units::{Digest, MAX_UNIT_BYTES, StagedUnit, UnitInfo};
+pub use v1_publication::{V1FirstPublicationOutcome, V1FirstPublicationRejection};
 
 const MAX_ID_BYTES: usize = 128;
 const MAX_RECOVERY_BYTES: usize = 64 * 1024;
@@ -163,6 +165,11 @@ impl Store {
     /// Adds ordinary provisional staging to an offline v4 database.
     pub fn migrate_v4_to_v5(database_url: &str, expected: DatabaseIdentity) -> Result<()> {
         schema::migrate(database_url, expected, 4)
+    }
+
+    /// Adds first publication and retention to an offline v5 database.
+    pub fn migrate_v5_to_v6(database_url: &str, expected: DatabaseIdentity) -> Result<()> {
+        schema::migrate(database_url, expected, 5)
     }
 
     fn connect(

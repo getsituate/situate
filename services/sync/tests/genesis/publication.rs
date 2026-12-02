@@ -1,0 +1,754 @@
+use situate_sync::{
+    V1FirstPublicationOutcome::{Committed, Rejected},
+    V1FirstPublicationRejection::{InvalidTransition, MissingMaterial, StaleState},
+};
+use situate_sync_protocol::{Head, SealedUnit, UnitPosition, UnitRef, seal};
+
+use super::*;
+
+const REVISION: [u8; 32] = [40; 32];
+
+struct CopyFixture {
+    scope: Scope,
+    genesis: SignedEntry,
+    manifest: SealedUnit,
+    payload: SealedUnit,
+}
+
+impl CopyFixture {
+    fn new(store: &mut Store, owner: &Session, creation: u8) -> Self {
+        let scope = reserve(store, owner, creation);
+        let (genesis, recovery) = genesis(scope, owner.device_id().parse().unwrap(), 10, None);
+        store
+            .install_v1_genesis(owner, scope, &genesis, attach(&recovery))
+            .unwrap();
+        Self {
+            scope,
+            genesis,
+            manifest: seal(
+                &scope,
+                NonZeroU64::MIN,
+                &[3; 32],
+                REVISION,
+                UnitPosition::Manifest,
+                b"inventory",
+            )
+            .unwrap(),
+            payload: seal(
+                &scope,
+                NonZeroU64::MIN,
+                &[3; 32],
+                REVISION,
+                UnitPosition::Payload(0),
+                b"payload",
+            )
+            .unwrap(),
+        }
+    }
+
+    fn stage(&self, store: &mut Store, owner: &Session, unit: &SealedUnit) {
+        assert_eq!(
+            store
+                .put_v1_unit(owner, self.scope, None, unit.reference.id, &unit.bytes)
+                .unwrap(),
+            unit.reference
+        );
+    }
+
+    fn head(&self) -> Head {
+        Head::new(
+            REVISION,
+            self.manifest.reference,
+            vec![self.payload.reference],
+        )
+        .unwrap()
+    }
+
+    fn entry(&self, operation: u8, head: Head) -> SignedEntry {
+        self.sign(EntryBody {
+            actor: self.genesis.body().actor,
+            operation: [operation; 32],
+            transition: Transition::Publication {
+                counter: NonZeroU64::MIN,
+                previous: self.genesis.hash(&self.scope),
+                head,
+            },
+        })
+    }
+
+    fn sign(&self, body: EntryBody) -> SignedEntry {
+        body.sign(
+            &self.scope,
+            &Ed25519KeyPair::from_seed_unchecked(&[7; 32]).unwrap(),
+        )
+        .unwrap()
+    }
+}
+
+#[test]
+fn concurrent_first_heads_pin_only_the_winners_material_and_reopen_its_receipt() {
+    let db = TestDatabase::new();
+    let mut store = Store::open(db.url(), true).unwrap();
+    let owner = support::register(&mut store, OWNER);
+    let outsider = support::register(&mut store, "other@example.test");
+    let copy = CopyFixture::new(&mut store, &owner, 1);
+    let alternative = seal(
+        &copy.scope,
+        NonZeroU64::MIN,
+        &[3; 32],
+        REVISION,
+        UnitPosition::Manifest,
+        b"other inventory",
+    )
+    .unwrap();
+    for unit in [&copy.manifest, &copy.payload, &alternative] {
+        copy.stage(&mut store, &owner, unit);
+    }
+    let provisional = store
+        .read_v1_creator_log(&owner, copy.scope)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        (provisional.tip.counter, provisional.tip.hash),
+        (0, copy.genesis.hash(&copy.scope))
+    );
+    assert_eq!(provisional.genesis.entry, copy.genesis);
+    assert!(provisional.first_publication.is_none());
+    let first = copy.entry(1, copy.head());
+    let second = copy.entry(
+        2,
+        Head::new(
+            REVISION,
+            alternative.reference,
+            vec![copy.payload.reference],
+        )
+        .unwrap(),
+    );
+    let barrier = Barrier::new(2);
+    let url = db.url();
+    let run = |entry: &SignedEntry| {
+        let mut store = Store::open(url, false).unwrap();
+        barrier.wait();
+        store.publish_v1_first(&owner, copy.scope, entry).unwrap()
+    };
+    let [a, b] = thread::scope(|scope| {
+        let a = scope.spawn(|| run(&first));
+        let b = scope.spawn(|| run(&second));
+        [a.join().unwrap(), b.join().unwrap()]
+    });
+    let (winner, loser, winning_manifest, losing_manifest) = match [a, b] {
+        [Committed(hash), Rejected(StaleState)] if hash == first.hash(&copy.scope) => {
+            (&first, &second, &copy.manifest, &alternative)
+        }
+        [Rejected(StaleState), Committed(hash)] if hash == second.hash(&copy.scope) => {
+            (&second, &first, &alternative, &copy.manifest)
+        }
+        outcomes => panic!("expected one winner and one stale request, got {outcomes:?}"),
+    };
+    let committed = Committed(winner.hash(&copy.scope));
+    let op = winner.body().operation;
+    let mut pg = connect(db.url());
+    let row = pg.query_one(
+        "SELECT entry, ciphertext_bytes FROM v1_first_publications CROSS JOIN limits WHERE rejection IS NULL",
+        &[],
+    ).unwrap();
+    assert_eq!(row.get::<_, Vec<u8>>(0), winner.encode());
+    let pinned_bytes = (winning_manifest.bytes.len() + copy.payload.bytes.len()) as i64;
+    assert_eq!(
+        row.get::<_, i64>(1),
+        pinned_bytes + losing_manifest.bytes.len() as i64
+    );
+    assert!(matches!(
+        store.read_v1_provisional_genesis(&owner, copy.scope),
+        Err(Error::Denied)
+    ));
+    assert!(matches!(
+        store.put_v1_unit(
+            &owner,
+            copy.scope,
+            None,
+            losing_manifest.reference.id,
+            &losing_manifest.bytes
+        ),
+        Err(Error::Denied)
+    ));
+    assert!(matches!(
+        store.inspect_v1_unit(&owner, copy.scope, winning_manifest.reference.id),
+        Err(Error::Denied)
+    ));
+    let other_copy = reserve(&mut store, &owner, 2);
+    assert_eq!(
+        store
+            .v1_first_publication_receipt(&owner, other_copy, op)
+            .unwrap(),
+        None
+    );
+    drop(store);
+
+    pg.batch_execute(
+        "UPDATE v1_deployment SET clock_floor = (SELECT max(expires_at) FROM v1_reservations)",
+    )
+    .unwrap();
+    let mut store = Store::open(db.url(), false).unwrap();
+    let log = store
+        .read_v1_creator_log(&owner, copy.scope)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        (log.tip.counter, log.tip.hash),
+        (1, winner.hash(&copy.scope))
+    );
+    assert_eq!(log.genesis, provisional.genesis);
+    assert_eq!(log.first_publication.as_ref(), Some(winner));
+    assert_eq!(store.expire_staged_batch().unwrap(), 1);
+    assert_eq!(store.expire_staged_batch().unwrap(), 0);
+    let units = pg
+        .query("SELECT id, retained, unit FROM v1_staged_units", &[])
+        .unwrap();
+    assert_eq!(units.len(), 3);
+    for (unit, retained) in [
+        (winning_manifest, true),
+        (&copy.payload, true),
+        (losing_manifest, false),
+    ] {
+        let row = units
+            .iter()
+            .find(|row| row.get::<_, &[u8]>(0) == unit.reference.id)
+            .unwrap();
+        assert_eq!(row.get::<_, bool>(1), retained);
+        assert_eq!(
+            row.get::<_, Option<&[u8]>>(2),
+            retained.then_some(unit.bytes.as_slice())
+        );
+    }
+    assert_eq!(
+        pg.query_one("SELECT ciphertext_bytes FROM limits", &[])
+            .unwrap()
+            .get::<_, i64>(0),
+        pinned_bytes
+    );
+    assert_eq!(
+        store
+            .v1_first_publication_receipt(&owner, copy.scope, op)
+            .unwrap(),
+        Some(committed)
+    );
+    assert_eq!(
+        store.publish_v1_first(&owner, copy.scope, winner).unwrap(),
+        committed
+    );
+    assert_eq!(
+        store.publish_v1_first(&owner, copy.scope, loser).unwrap(),
+        Rejected(StaleState)
+    );
+    let mut changed = loser.body().clone();
+    changed.operation = op;
+    assert!(matches!(
+        store.publish_v1_first(&owner, copy.scope, &copy.sign(changed)),
+        Err(Error::Conflict)
+    ));
+    let new = copy.entry(3, copy.head());
+    assert!(matches!(
+        store.publish_v1_first(&owner, copy.scope, &new),
+        Err(Error::Denied)
+    ));
+    assert_eq!(
+        store
+            .v1_first_publication_receipt(&owner, copy.scope, [3; 32])
+            .unwrap(),
+        None
+    );
+
+    pg.batch_execute("UPDATE email_requests SET requested_at = 0")
+        .unwrap();
+    let VerifiedCode::SignedIn(other_device) =
+        support::verify(&mut store, OWNER, &support::fresh_device())
+    else {
+        panic!("expected a second device on this account");
+    };
+    let other_device = store.authenticate(other_device.expose()).unwrap();
+    for (caller, scope) in [
+        (&other_device, copy.scope),
+        (&outsider, copy.scope),
+        (
+            &owner,
+            Scope {
+                service: [0; 32],
+                ..copy.scope
+            },
+        ),
+    ] {
+        assert!(matches!(
+            store.v1_first_publication_receipt(caller, scope, op),
+            Err(Error::Denied)
+        ));
+        assert!(matches!(
+            store.publish_v1_first(caller, scope, winner),
+            Err(Error::Denied)
+        ));
+        assert!(matches!(
+            store.read_v1_creator_log(caller, scope),
+            Err(Error::Denied)
+        ));
+    }
+    store.sign_out_all(&other_device).unwrap();
+    assert!(matches!(
+        store.v1_first_publication_receipt(&owner, copy.scope, op),
+        Err(Error::Denied)
+    ));
+}
+
+#[test]
+fn unresolved_material_is_bound_as_rejected_without_pinning_or_deleting_staging() {
+    let db = TestDatabase::new();
+    let mut store = Store::open(db.url(), true).unwrap();
+    let owner = support::register(&mut store, OWNER);
+    let copy = CopyFixture::new(&mut store, &owner, 1);
+    let other = CopyFixture::new(&mut store, &owner, 2);
+    other.stage(&mut store, &owner, &copy.payload);
+    copy.stage(&mut store, &owner, &copy.manifest);
+    let missing = copy.entry(1, copy.head());
+    assert_eq!(
+        store
+            .publish_v1_first(&owner, copy.scope, &missing)
+            .unwrap(),
+        Rejected(MissingMaterial)
+    );
+    copy.stage(&mut store, &owner, &copy.payload);
+    let mut pg = connect(db.url());
+    pg.execute(
+        "UPDATE v1_staged_units SET expires_at = 1 WHERE id = $1 AND copy_id = $2",
+        &[
+            &copy.payload.reference.id.as_slice(),
+            &Uuid::from_bytes(*copy.scope.copy.as_bytes()).to_string(),
+        ],
+    )
+    .unwrap();
+    let expired = copy.entry(2, copy.head());
+    assert_eq!(
+        store
+            .publish_v1_first(&owner, copy.scope, &expired)
+            .unwrap(),
+        Rejected(MissingMaterial)
+    );
+    let row = pg
+        .query_one(
+            "SELECT count(*) FILTER (WHERE retained), count(unit) FROM v1_staged_units",
+            &[],
+        )
+        .unwrap();
+    assert_eq!((row.get::<_, i64>(0), row.get::<_, i64>(1)), (0, 3));
+    assert_eq!(store.expire_staged_batch().unwrap(), 1);
+    assert_eq!(
+        store
+            .publish_v1_first(&owner, copy.scope, &copy.entry(3, copy.head()))
+            .unwrap(),
+        Rejected(MissingMaterial)
+    );
+    copy.stage(&mut store, &owner, &copy.payload);
+    assert_eq!(
+        store
+            .publish_v1_first(&owner, copy.scope, &missing)
+            .unwrap(),
+        Rejected(MissingMaterial)
+    );
+    assert_eq!(
+        store
+            .v1_first_publication_receipt(&owner, copy.scope, expired.body().operation)
+            .unwrap(),
+        Some(Rejected(MissingMaterial))
+    );
+    let valid = copy.entry(4, copy.head());
+    assert_eq!(
+        store.publish_v1_first(&owner, copy.scope, &valid).unwrap(),
+        Committed(valid.hash(&copy.scope))
+    );
+}
+
+#[test]
+fn forged_entries_do_not_bind_and_signed_mismatches_cannot_publish() {
+    let db = TestDatabase::new();
+    let mut store = Store::open(db.url(), true).unwrap();
+    let owner = support::register(&mut store, OWNER);
+    let copy = CopyFixture::new(&mut store, &owner, 1);
+    for unit in [&copy.manifest, &copy.payload] {
+        copy.stage(&mut store, &owner, unit);
+    }
+    let entry = copy.entry(1, copy.head());
+    let mut stale = copy.entry(2, copy.head()).body().clone();
+    let Transition::Publication { previous, .. } = &mut stale.transition else {
+        unreachable!()
+    };
+    *previous = [0; 32];
+    for body in [entry.body(), &stale] {
+        let forged = SignedEntry::from_parts(body.clone(), [0; 64]).unwrap();
+        assert!(matches!(
+            store.publish_v1_first(&owner, copy.scope, &forged),
+            Err(Error::Invalid(_))
+        ));
+        assert_eq!(
+            store
+                .v1_first_publication_receipt(&owner, copy.scope, body.operation)
+                .unwrap(),
+            None
+        );
+    }
+    let mut different_actor = entry.body().clone();
+    different_actor.actor = Uuid::new_v4().to_string().parse().unwrap();
+    assert!(matches!(
+        store.publish_v1_first(&owner, copy.scope, &copy.sign(different_actor)),
+        Err(Error::Denied)
+    ));
+    assert_eq!(
+        store
+            .publish_v1_first(&owner, copy.scope, &copy.sign(stale))
+            .unwrap(),
+        Rejected(StaleState)
+    );
+    let wrong = UnitRef::new(copy.payload.reference.id, copy.payload.bytes.len(), [9; 32]).unwrap();
+    let wrong_digest = copy.entry(
+        3,
+        Head::new(REVISION, copy.manifest.reference, vec![wrong]).unwrap(),
+    );
+    assert_eq!(
+        store
+            .publish_v1_first(&owner, copy.scope, &wrong_digest)
+            .unwrap(),
+        Rejected(InvalidTransition)
+    );
+    let wrong_origin = copy.entry(
+        4,
+        Head::new(
+            [41; 32],
+            copy.manifest.reference,
+            vec![copy.payload.reference],
+        )
+        .unwrap(),
+    );
+    assert_eq!(
+        store
+            .publish_v1_first(&owner, copy.scope, &wrong_origin)
+            .unwrap(),
+        Rejected(InvalidTransition)
+    );
+    let mut pg = connect(db.url());
+    let mut changed = copy.payload.bytes.clone();
+    *changed.last_mut().unwrap() ^= 1;
+    let id = copy.payload.reference.id.as_slice();
+    pg.execute(
+        "UPDATE v1_staged_units SET unit = $1 WHERE id = $2",
+        &[&changed, &id],
+    )
+    .unwrap();
+    assert_eq!(
+        store
+            .publish_v1_first(&owner, copy.scope, &copy.entry(5, copy.head()))
+            .unwrap(),
+        Rejected(InvalidTransition)
+    );
+    let row = pg.query_one("SELECT count(*) FILTER (WHERE rejection IS NULL), (SELECT count(*) FROM v1_staged_units WHERE retained) FROM v1_first_publications", &[]).unwrap();
+    assert_eq!((row.get::<_, i64>(0), row.get::<_, i64>(1)), (0, 0));
+    pg.execute(
+        "UPDATE v1_staged_units SET unit = $1 WHERE id = $2",
+        &[&copy.payload.bytes, &id],
+    )
+    .unwrap();
+    assert_eq!(
+        store.publish_v1_first(&owner, copy.scope, &entry).unwrap(),
+        Committed(entry.hash(&copy.scope))
+    );
+}
+
+#[test]
+fn receipt_limit_leaves_room_to_commit_and_does_not_evict_old_outcomes() {
+    let db = TestDatabase::new();
+    let mut store = Store::open(db.url(), true).unwrap();
+    let owner = support::register(&mut store, OWNER);
+    let copy = CopyFixture::new(&mut store, &owner, 1);
+    for operation in 1..=8 {
+        assert_eq!(
+            store
+                .publish_v1_first(&owner, copy.scope, &copy.entry(operation, copy.head()))
+                .unwrap(),
+            Rejected(MissingMaterial)
+        );
+    }
+    let overflow = copy.entry(9, copy.head());
+    assert!(matches!(
+        store.publish_v1_first(&owner, copy.scope, &overflow),
+        Err(Error::Capacity(_))
+    ));
+    assert_eq!(
+        store
+            .v1_first_publication_receipt(&owner, copy.scope, [9; 32])
+            .unwrap(),
+        None
+    );
+    for unit in [&copy.manifest, &copy.payload] {
+        copy.stage(&mut store, &owner, unit);
+    }
+    assert_eq!(
+        store
+            .publish_v1_first(&owner, copy.scope, &copy.entry(1, copy.head()))
+            .unwrap(),
+        Rejected(MissingMaterial)
+    );
+    let changed = copy.entry(
+        1,
+        Head::new(REVISION, copy.manifest.reference, vec![]).unwrap(),
+    );
+    assert!(matches!(
+        store.publish_v1_first(&owner, copy.scope, &changed),
+        Err(Error::Conflict)
+    ));
+    assert_eq!(
+        store
+            .publish_v1_first(&owner, copy.scope, &overflow)
+            .unwrap(),
+        Committed(overflow.hash(&copy.scope))
+    );
+}
+
+#[test]
+fn receipt_write_failure_rolls_back_retention() {
+    let db = TestDatabase::new();
+    let mut store = Store::open(db.url(), true).unwrap();
+    let owner = support::register(&mut store, OWNER);
+    let copy = CopyFixture::new(&mut store, &owner, 1);
+    copy.stage(&mut store, &owner, &copy.manifest);
+    copy.stage(&mut store, &owner, &copy.payload);
+    let entry = copy.entry(1, copy.head());
+    let mut pg = connect(db.url());
+    pg.batch_execute(
+        "ALTER TABLE v1_first_publications ADD CONSTRAINT refuse_receipt CHECK (FALSE) NOT VALID",
+    )
+    .unwrap();
+    assert!(matches!(
+        store.publish_v1_first(&owner, copy.scope, &entry),
+        Err(Error::Database(_))
+    ));
+    pg.batch_execute("ALTER TABLE v1_first_publications DROP CONSTRAINT refuse_receipt")
+        .unwrap();
+    assert_eq!(
+        store
+            .v1_first_publication_receipt(&owner, copy.scope, [1; 32])
+            .unwrap(),
+        None
+    );
+    assert_eq!(
+        pg.query_one("SELECT count(*) FROM v1_staged_units WHERE retained", &[])
+            .unwrap()
+            .get::<_, i64>(0),
+        0
+    );
+    assert_eq!(
+        store.publish_v1_first(&owner, copy.scope, &entry).unwrap(),
+        Committed(entry.hash(&copy.scope))
+    );
+}
+
+#[test]
+fn creator_log_and_committed_receipt_reject_corrupt_signed_state() {
+    let db = TestDatabase::new();
+    let mut store = Store::open(db.url(), true).unwrap();
+    let owner = support::register(&mut store, OWNER);
+    let copy = CopyFixture::new(&mut store, &owner, 1);
+    for unit in [&copy.manifest, &copy.payload] {
+        copy.stage(&mut store, &owner, unit);
+    }
+    let entry = copy.entry(1, copy.head());
+    store.publish_v1_first(&owner, copy.scope, &entry).unwrap();
+    let mut wrong_previous = entry.body().clone();
+    let Transition::Publication { previous, .. } = &mut wrong_previous.transition else {
+        unreachable!()
+    };
+    *previous = [7; 32];
+    let wrong_previous = copy.sign(wrong_previous);
+    let wrong_signature = SignedEntry::from_parts(entry.body().clone(), [0; 64]).unwrap();
+    let wrong_operation = copy.entry(2, copy.head());
+    let mut pg = connect(db.url());
+    for (stored_entry, digest) in [
+        (&entry, [0; 32]),
+        (&wrong_previous, wrong_previous.hash(&copy.scope)),
+        (&wrong_signature, wrong_signature.hash(&copy.scope)),
+        (&wrong_operation, wrong_operation.hash(&copy.scope)),
+    ] {
+        pg.execute(
+            "UPDATE v1_first_publications SET entry = $1, input_digest = $2",
+            &[&stored_entry.encode(), &digest.as_slice()],
+        )
+        .unwrap();
+        assert!(matches!(
+            store.read_v1_creator_log(&owner, copy.scope),
+            Err(Error::CorruptData)
+        ));
+        assert!(matches!(
+            store.v1_first_publication_receipt(&owner, copy.scope, [1; 32]),
+            Err(Error::CorruptData)
+        ));
+        assert!(matches!(
+            store.publish_v1_first(&owner, copy.scope, &entry),
+            Err(Error::CorruptData)
+        ));
+    }
+}
+
+#[test]
+fn ordinary_publication_fails_closed_for_restart_genesis() {
+    let db = TestDatabase::new();
+    let mut store = Store::open(db.url(), true).unwrap();
+    let owner = support::register(&mut store, OWNER);
+    let old = reserve(&mut store, &owner, 1);
+    let mut successor = CopyFixture::new(&mut store, &owner, 2);
+    for unit in [&successor.manifest, &successor.payload] {
+        successor.stage(&mut store, &owner, unit);
+    }
+    let (entry, recovery) = genesis(
+        successor.scope,
+        owner.device_id().parse().unwrap(),
+        10,
+        Some(RestartBinding {
+            old_copy: old.copy,
+            old_tip: [6; 32],
+            cutover_operation: [7; 32],
+        }),
+    );
+    // Simulate an ordinary reservation incorrectly pointing to a valid restart genesis.
+    let mut pg = connect(db.url());
+    pg.execute(
+        "UPDATE v1_genesis SET entry = $1, attachment = $2, entry_hash = $3",
+        &[
+            &entry.encode(),
+            &attach(&recovery).encode(),
+            &entry.hash(&successor.scope).as_slice(),
+        ],
+    )
+    .unwrap();
+    successor.genesis = entry;
+    let publication = successor.entry(1, successor.head());
+    assert!(matches!(
+        store.publish_v1_first(&owner, successor.scope, &publication),
+        Err(Error::CorruptData)
+    ));
+    assert_eq!(
+        store
+            .v1_first_publication_receipt(&owner, successor.scope, [1; 32])
+            .unwrap(),
+        None
+    );
+    assert_eq!(
+        pg.query_one("SELECT count(*) FROM v1_staged_units WHERE retained", &[])
+            .unwrap()
+            .get::<_, i64>(0),
+        0
+    );
+}
+
+#[test]
+fn v5_upgrade_preserves_live_and_cleared_staging_and_keeps_its_identity() {
+    let db = TestDatabase::new();
+    let mut store = Store::open(db.url(), true).unwrap();
+    let owner = support::register(&mut store, OWNER);
+    let copy = CopyFixture::new(&mut store, &owner, 1);
+    copy.stage(&mut store, &owner, &copy.manifest);
+    copy.stage(&mut store, &owner, &copy.payload);
+    let unused = seal(
+        &copy.scope,
+        NonZeroU64::MIN,
+        &[3; 32],
+        REVISION,
+        UnitPosition::Payload(1),
+        b"unused",
+    )
+    .unwrap();
+    copy.stage(&mut store, &owner, &unused);
+    let mut pg = connect(db.url());
+    pg.execute(
+        "UPDATE v1_staged_units SET expires_at = 1 WHERE id = $1",
+        &[&unused.reference.id.as_slice()],
+    )
+    .unwrap();
+    assert_eq!(store.expire_staged_batch().unwrap(), 1);
+    drop(store);
+    let mut fixture = pg.transaction().unwrap();
+    fixture
+        .batch_execute(
+            "CREATE TEMP TABLE staged_fixture ON COMMIT DROP AS
+             SELECT copy_id, id, byte_length, digest, expires_at, unit FROM v1_staged_units;
+         DROP TABLE v1_first_publications, v1_staged_units;
+         DROP INDEX v1_reservation_expiry;",
+        )
+        .unwrap();
+    let (.., staging_ddl) = include_str!("../../src/schema/v5.sql")
+        .split_once("CREATE TABLE public.v1_staged_units")
+        .unwrap();
+    fixture
+        .batch_execute(&format!("CREATE TABLE public.v1_staged_units{staging_ddl}"))
+        .unwrap();
+    fixture
+        .batch_execute(
+            "INSERT INTO v1_staged_units SELECT * FROM staged_fixture;
+         UPDATE store_format SET version = 5, fingerprint = decode(CASE
+             WHEN current_setting('server_version_num')::int >= 180000
+               THEN 'ec0fb5a9a680c793f860e4b9890ae19c3668797f257183ac646156904c54beb0'
+             ELSE '651661d408c94ae11240ee369796772094adc717b1efddc629cebc5aeaf14d9c' END, 'hex')",
+        )
+        .unwrap();
+    fixture.commit().unwrap();
+    let snapshot = |pg: &mut postgres::Client| {
+        pg.query_one(
+            "SELECT jsonb_build_array((SELECT to_jsonb(d) FROM v1_deployment d),
+                 (SELECT to_jsonb(r) FROM v1_reservations r), (SELECT to_jsonb(g) FROM v1_genesis g),
+                 (SELECT to_jsonb(l) FROM limits l),
+                 (SELECT jsonb_agg(to_jsonb(u) - 'retained' ORDER BY id) FROM v1_staged_units u))::text",
+            &[],
+        ).unwrap().get::<_, String>(0)
+    };
+    let before = snapshot(&mut pg);
+    let row = pg.query_one("SELECT system_identifier, oid FROM pg_control_system(), pg_database WHERE datname = current_database()", &[]).unwrap();
+    let (system, oid) = (row.get::<_, i64>(0), row.get::<_, u32>(1));
+    let migrate = || Store::migrate_v5_to_v6(db.url(), format!("{system}:{oid}").parse().unwrap());
+    assert!(matches!(
+        Store::open(db.url(), false),
+        Err(Error::IncompatibleStore)
+    ));
+    assert!(matches!(
+        Store::migrate_v5_to_v6(db.url(), format!("{}:{oid}", !system).parse().unwrap()),
+        Err(Error::WrongDatabase)
+    ));
+    let lock = 0x5359_4e43_0000_0002_i64;
+    pg.query_one("SELECT pg_advisory_lock($1)", &[&lock])
+        .unwrap();
+    assert!(matches!(migrate(), Err(Error::StoreLocked)));
+    pg.query_one("SELECT pg_advisory_unlock($1)", &[&lock])
+        .unwrap();
+    pg.batch_execute("CREATE INDEX unexpected ON v1_staged_units(digest)")
+        .unwrap();
+    assert!(matches!(migrate(), Err(Error::IncompatibleStore)));
+    pg.batch_execute("DROP INDEX unexpected").unwrap();
+    assert!(
+        pg.query_one(
+            "SELECT version = 5 AND to_regclass('v1_first_publications') IS NULL FROM store_format",
+            &[]
+        )
+        .unwrap()
+        .get::<_, bool>(0)
+    );
+    assert_eq!(snapshot(&mut pg), before);
+    migrate().unwrap();
+    assert!(matches!(migrate(), Err(Error::IncompatibleStore)));
+    assert_eq!(snapshot(&mut pg), before);
+    let mut store = Store::open(db.url(), false).unwrap();
+    assert_eq!(store.v1_service_namespace(), copy.scope.service);
+    assert_eq!(
+        store
+            .inspect_v1_unit(&owner, copy.scope, unused.reference.id)
+            .unwrap(),
+        None
+    );
+    let entry = copy.entry(1, copy.head());
+    assert_eq!(
+        store.publish_v1_first(&owner, copy.scope, &entry).unwrap(),
+        Committed(entry.hash(&copy.scope))
+    );
+}

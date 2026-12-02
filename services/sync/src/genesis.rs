@@ -1,7 +1,7 @@
 use postgres::{Row, Transaction};
 use sha2::{Digest as _, Sha256};
 use situate_sync_protocol::{
-    GenesisAttachment, OperationBinding, RECOVERY_CIPHERTEXT_BYTES, RecoveryRecord, Scope,
+    GenesisAttachment, LogPin, OperationBinding, RECOVERY_CIPHERTEXT_BYTES, RecoveryRecord, Scope,
     SignedEntry, Transition, UuidV4, VerifiedLog,
 };
 use uuid::Uuid;
@@ -9,6 +9,7 @@ use uuid::Uuid;
 use crate::{
     Digest, Error, Result, Session, Store, read_digest,
     reservations::{V1AccountScope, authorize, observe_time},
+    v1_publication::committed_entry,
 };
 
 const MAX_STALE_GENESIS_RECEIPTS_PER_COPY: i64 = 8;
@@ -25,7 +26,51 @@ pub struct V1ProvisionalGenesis {
     pub record: RecoveryRecord,
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub struct V1CreatorLog {
+    pub tip: LogPin,
+    pub genesis: V1ProvisionalGenesis,
+    pub first_publication: Option<SignedEntry>,
+}
+
 impl Store {
+    /// Reads the creator's verified signed log and public recovery descriptor. Published
+    /// metadata remains available to that creator after the original reservation expires.
+    pub fn read_v1_creator_log(
+        &mut self,
+        session: &Session,
+        scope: Scope,
+    ) -> Result<Option<V1CreatorLog>> {
+        let namespace = self.namespace;
+        let mut tx = self.write()?;
+        let reservation = OrdinaryReservation::load(&mut tx, session, scope, namespace)?;
+        let record = reservation.committed(&mut tx)?;
+        let published = reservation.is_published(&mut tx)?;
+        if !published && reservation.expires_at <= observe_time(&mut tx)? {
+            tx.commit()?;
+            return Err(Error::Denied);
+        }
+        let Some(mut record) = record else {
+            return Ok(None);
+        };
+        let first_publication = if published {
+            Some(committed_entry(
+                &mut tx,
+                &reservation,
+                &mut record.verified,
+            )?)
+        } else {
+            None
+        };
+        let (counter, hash) = record.verified.tip();
+        tx.commit()?;
+        Ok(Some(V1CreatorLog {
+            tip: LogPin { counter, hash },
+            genesis: record.log,
+            first_publication,
+        }))
+    }
+
     /// Installs ordinary genesis, without granting access or making a copy available.
     /// An exact retry returns the recorded outcome even after reservation expiry.
     /// A valid but stale submission binds its outcome unless receipt capacity is exhausted.
@@ -63,7 +108,9 @@ impl Store {
             tx.commit()?;
             return Err(Error::Denied);
         }
-        let hash = verify_genesis(scope, reservation.creator, entry, attachment)?;
+        let hash = verify_genesis(scope, reservation.creator, entry, attachment)?
+            .tip()
+            .1;
         let outcome = if committed.is_some() {
             let count: i64 = tx
                 .query_one(
@@ -127,7 +174,7 @@ impl Store {
         let namespace = self.namespace;
         let mut tx = self.write()?;
         let reservation = OrdinaryReservation::load(&mut tx, session, scope, namespace)?;
-        if reservation.expires_at <= observe_time(&mut tx)? {
+        if reservation.expires_at <= observe_time(&mut tx)? || reservation.is_published(&mut tx)? {
             tx.commit()?;
             return Err(Error::Denied);
         }
@@ -140,7 +187,7 @@ impl Store {
 pub(crate) struct OrdinaryReservation {
     scope: Scope,
     pub(crate) copy: String,
-    creator: UuidV4,
+    pub(crate) creator: UuidV4,
     pub(crate) expires_at: i64,
 }
 
@@ -182,9 +229,15 @@ impl OrdinaryReservation {
         })
     }
 
-    pub(crate) fn require_verified_genesis(&self, tx: &mut Transaction<'_>) -> Result<()> {
-        self.committed(tx)?.ok_or(Error::Denied)?;
-        Ok(())
+    pub(crate) fn verified_genesis(&self, tx: &mut Transaction<'_>) -> Result<VerifiedLog> {
+        Ok(self.committed(tx)?.ok_or(Error::Denied)?.verified)
+    }
+
+    pub(crate) fn is_published(&self, tx: &mut Transaction<'_>) -> Result<bool> {
+        Ok(tx.query_one(
+            "SELECT EXISTS (SELECT 1 FROM v1_first_publications WHERE copy_id = $1 AND rejection IS NULL)",
+            &[&self.copy],
+        )?.try_get(0)?)
     }
 
     fn committed(&self, tx: &mut Transaction<'_>) -> Result<Option<RecordedGenesis>> {
@@ -276,6 +329,7 @@ struct RecordedGenesis {
     hash: Digest,
     log: V1ProvisionalGenesis,
     ciphertext: [u8; RECOVERY_CIPHERTEXT_BYTES],
+    verified: VerifiedLog,
 }
 
 impl RecordedGenesis {
@@ -283,8 +337,9 @@ impl RecordedGenesis {
         let entry = SignedEntry::decode(row.try_get(2)?).map_err(|_| Error::CorruptData)?;
         let attachment =
             GenesisAttachment::decode(row.try_get(3)?).map_err(|_| Error::CorruptData)?;
-        let hash = verify_genesis(reservation.scope, reservation.creator, &entry, attachment)
+        let verified = verify_genesis(reservation.scope, reservation.creator, &entry, attachment)
             .map_err(|_| Error::CorruptData)?;
+        let hash = verified.tip().1;
         if entry.body().operation != read_digest(row, 0)? || hash != read_digest(row, 1)? {
             return Err(Error::CorruptData);
         }
@@ -295,6 +350,7 @@ impl RecordedGenesis {
                 record: attachment.record,
             },
             ciphertext: *attachment.ciphertext,
+            verified,
         })
     }
 
@@ -315,12 +371,12 @@ fn verify_genesis(
     caller: UuidV4,
     entry: &SignedEntry,
     attachment: GenesisAttachment<'_>,
-) -> Result<Digest> {
+) -> Result<VerifiedLog> {
     let Transition::Genesis { creator, .. } = &entry.body().transition else {
         return Err(Error::Invalid("v1 genesis entry"));
     };
     // The authenticated reservation authorizes its creator to introduce the first key.
-    let log = VerifiedLog::admit_genesis(
+    VerifiedLog::admit_genesis(
         scope,
         creator.signing_key,
         caller,
@@ -329,6 +385,5 @@ fn verify_genesis(
         entry,
         attachment,
     )
-    .map_err(|_| Error::Invalid("v1 genesis"))?;
-    Ok(log.tip().1)
+    .map_err(|_| Error::Invalid("v1 genesis"))
 }
