@@ -89,12 +89,15 @@ impl Store {
     ) -> Result<Option<UnitRef>> {
         let (mut tx, reservation, now) = self.provisional_staging(session, scope)?;
         let row = tx.query_opt(
-            "SELECT byte_length, digest FROM v1_staged_units
+            "SELECT byte_length, digest, pg_catalog.sha256(unit) = digest FROM v1_staged_units
              WHERE copy_id = $1 AND id = $2 AND expires_at > $3 AND unit IS NOT NULL",
             &[&reservation.copy, &unit_id.as_slice(), &now],
         )?;
         let reference = row
             .map(|row| {
+                if !row.try_get::<_, bool>(2)? {
+                    return Err(Error::CorruptData);
+                }
                 UnitRef::new(
                     unit_id,
                     row.try_get::<_, i32>(0)? as usize,
