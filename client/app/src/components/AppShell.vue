@@ -34,10 +34,17 @@ import AppSidebar from "./AppSidebar.vue";
 import SituateErrorScreen from "./SituateErrorScreen.vue";
 import ErrorActions from "../errors/ErrorActions.vue";
 import ErrorDialog from "../errors/ErrorDialog.vue";
+import { recoveryState } from "../errors/runtime";
+import {
+  createIncidentHistory,
+  useIncidentIndicator,
+  type DiagnosticIncident,
+} from "../diagnostics/incidents";
 import {
   SituateDialog,
   SituateDialogActions,
   SituateButton,
+  SituateIcon,
   SituateIconButton,
   SituateResizeHandle,
 } from "@situate/ui";
@@ -84,6 +91,7 @@ const props = defineProps<{
   openWorkspaces?: Workspace[];
   currentWorkspaceId?: string;
   mobile?: boolean;
+  diagnosticsPaused?: boolean;
   localization?: LocalizationSnapshot | null;
   localizationLoading?: boolean;
   localizationSaving?: boolean;
@@ -143,12 +151,40 @@ const document = computed(() => ui.value?.session.state.document);
 const activeTab = computed(() =>
   document.value ? selectedTab(document.value.layout) : undefined,
 );
-const activeTarget = computed(() => {
+const activeEntry = computed(() => {
   const pane = activeTab.value?.panes.find(
     (pane) => pane.id === activeTab.value?.activePaneId,
   );
-  return pane ? currentEntry(pane.navigation).target : undefined;
+  return pane ? currentEntry(pane.navigation) : undefined;
 });
+const activeTarget = computed(() => activeEntry.value?.target);
+const incidentHistory = createIncidentHistory();
+const incidentIndicator = useIncidentIndicator(
+  incidentHistory,
+  () => !!document.value && !props.diagnosticsPaused,
+);
+const visibleIncident = computed(() =>
+  recoveryState.page ? undefined : incidentIndicator.value,
+);
+const incidentRequest = ref<{
+  entryId: string;
+  incident: DiagnosticIncident;
+}>();
+
+async function reviewIncident() {
+  const incident = visibleIncident.value;
+  const owner = ui.value;
+  if (!incident || !owner) return;
+  const presentation = Object.freeze({ page: "incidents", detail: true });
+  await open(
+    { kind: "view", viewId: "settings" },
+    owner.session.capture(),
+    presentation,
+  );
+  const entry = activeEntry.value;
+  if (owner !== ui.value || entry?.presentation !== presentation) return;
+  incidentRequest.value = { entryId: entry.id, incident };
+}
 const composerFocus = ref<string>();
 const investigationFocus = ref<string>();
 function clearComposerFocus(id: string) {
@@ -1013,6 +1049,13 @@ const sidebarActions = {
                 :saving="localizationSaving ?? false"
                 :error="localizationError ?? ''"
                 :presentation="entry.presentation"
+                :incident-history="incidentHistory"
+                :incident-request="
+                  active && incidentRequest?.entryId === entry.id
+                    ? incidentRequest?.incident
+                    : undefined
+                "
+                @incident-reviewed="incidentRequest = undefined"
                 @presentation="retain"
                 @accent="chooseAccent"
                 @theme="theme.select($event)"
@@ -1065,6 +1108,19 @@ const sidebarActions = {
           </ViewHost>
         </template>
       </WorkspaceLayout>
+      <span class="sr-only" role="status">{{
+        visibleIncident ? t("diagnostics.newIncident") : ""
+      }}</span>
+      <div v-if="visibleIncident" class="incident-indicator">
+        <SituateButton
+          variant="ghost"
+          size="small"
+          :aria-label="t('diagnostics.viewIncident')"
+          @click="reviewIncident"
+        >
+          <SituateIcon name="info" />{{ t("diagnostics.newIncident") }}
+        </SituateButton>
+      </div>
       <ErrorDialog
         :open="!!placementError && !!document"
         :message="placementError"
@@ -1157,6 +1213,27 @@ const sidebarActions = {
 .workspace-content > :deep(.topic-window) {
   flex: 1;
   min-height: 0;
+}
+.incident-indicator {
+  display: flex;
+  justify-content: flex-end;
+  flex: none;
+  padding-inline: var(--situate-space-3);
+  border-top: 1px solid var(--situate-line);
+  background: var(--situate-surface);
+}
+:global(body:has(.update-notice) .incident-indicator) {
+  padding-inline-end: calc(var(--situate-space-3) + 60px);
+}
+.incident-indicator button {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--situate-space-2);
+  min-height: 44px;
+}
+.incident-indicator svg {
+  width: 16px;
+  height: 16px;
 }
 .layout-recovery-header {
   flex-shrink: 0;

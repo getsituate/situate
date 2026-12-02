@@ -68,6 +68,7 @@ export const scenarioBrowser = {
     development: "Develop a plugin",
     appearance: "Workspace appearance",
     formats: "Language and formats",
+    diagnostics: "Diagnostics",
     models: "AI settings",
     shortcuts: "Keyboard shortcuts",
     aiSetup: "Connect an AI provider",

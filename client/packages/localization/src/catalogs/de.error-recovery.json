@@ -31,6 +31,8 @@
   "errorRecovery.assignment": "Vorbereiteter Auftrag",
   "errorRecovery.retryRepair": "Reparatur erneut versuchen",
   "errorRecovery.unavailable": "Dieser Teil von Situate ist nicht verfügbar.",
+  "errorRecovery.evidenceOmitted": "Weitere technische Details wurden weggelassen.",
+  "errorRecovery.reportTechnical": "Bereich: {boundary}\nCode: {code}\nApp: {version}\nAusgang: unbekannt",
   "errorRecovery.technical": "Vorfall: {id}\nBereich: {boundary}\nCode: {code}\nApp: {version}\nAusgang: unbekannt",
   "errorRecovery.subject": "Situate: unerwarteter Fehler",
   "errorRecovery.summary": "Ein unerwarteter Anwendungsfehler ist aufgetreten. Die Ursache ist unbekannt.",

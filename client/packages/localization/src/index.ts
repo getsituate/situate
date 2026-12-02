@@ -36,7 +36,10 @@ import releaseHistoryEn from "./catalogs/en.release-history.json" with { type: "
 import releaseHistoryDe from "./catalogs/de.release-history.json" with { type: "json" };
 import schedulingEn from "./catalogs/en.scheduling.json" with { type: "json" };
 import schedulingDe from "./catalogs/de.scheduling.json" with { type: "json" };
+import diagnosticsEn from "./catalogs/en.diagnostics.json" with { type: "json" };
+import diagnosticsDe from "./catalogs/de.diagnostics.json" with { type: "json" };
 export const en = {
+  ...diagnosticsEn,
   ...schedulingEn,
   ...errorRepairEn,
   ...recoveryEn,
@@ -55,6 +58,7 @@ export const en = {
   ...referencesEn,
 };
 export const de = {
+  ...diagnosticsDe,
   ...schedulingDe,
   ...errorRepairDe,
   ...recoveryDe,

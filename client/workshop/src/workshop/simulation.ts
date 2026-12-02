@@ -107,6 +107,12 @@ import {
   settingsScenarios,
   type SettingsState,
 } from "../settings/model";
+import {
+  createDiagnostics,
+  reduceDiagnostics,
+  type DiagnosticsAction,
+  type DiagnosticsState,
+} from "../settings/diagnostics";
 
 import { createChatState, type ChatState } from "../chat/model";
 import {
@@ -362,6 +368,7 @@ export interface Simulation {
 
   plugins: PluginState;
   pluginsByWorkspace: Record<string, PluginState>;
+  diagnostics: DiagnosticsState;
   settings: SettingsState;
   settingsByWorkspace: Record<string, SettingsState>;
   chat: ChatState;
@@ -412,6 +419,7 @@ export type Command =
       workspaceId: string;
     }
   | { type: "settings"; state: SettingsState; base?: SettingsState }
+  | { type: "diagnostics"; action: DiagnosticsAction }
   | { type: "chat-queue"; action: QueueAction }
   | { type: "chat"; state: ChatState; base?: ChatState }
   | { type: "navigation"; state: NavigationState; base?: NavigationState }
@@ -519,6 +527,7 @@ export function createSimulation(
     ai: createAiState(),
     environment: createPlatformState(),
     sidebarCollapsed: false,
+    diagnostics: createDiagnostics(scenario),
     settings: createSettingsState(scenario),
     settingsByWorkspace: {},
   };
@@ -1098,6 +1107,14 @@ export function reduceSimulation(
     state.documentsByWorkspace[previousWorkspace] = state.documents;
   }
   switch (command.type) {
+    case "diagnostics":
+      reduceDiagnostics(state.diagnostics, command.action);
+      if (command.action.type === "review" && state.diagnostics.selected) {
+        state.feature = "settings";
+        state.settings.page = "diagnostics";
+        state.settings.detail = true;
+      }
+      break;
     case "recovery":
       if (command.action.type !== "restart" || !state.snapshot.mobile)
         reduceRecovery(state.recovery, command.action);
@@ -1467,6 +1484,13 @@ export function reduceSimulation(
       if (state.nextOutcome !== "wait")
         finish(state, state.nextOutcome === "success");
       break;
+  }
+  if (
+    state.feature !== "settings" ||
+    state.settings.page !== "diagnostics" ||
+    !state.settings.detail
+  ) {
+    state.diagnostics.selected = null;
   }
   if (
     state.feature === "onboarding" &&

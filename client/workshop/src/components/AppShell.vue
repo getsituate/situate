@@ -101,7 +101,10 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="app-shell" :class="{ 'sidebar-collapsed': collapsed }">
+  <div
+    class="app-shell"
+    :class="{ 'sidebar-collapsed': collapsed, 'has-footer': $slots.footer }"
+  >
     <aside v-if="!collapsed" class="desktop-sidebar">
       <AppSidebar
         :plugins-available="pluginsAvailable"
@@ -143,6 +146,7 @@ onBeforeUnmount(() => {
         @open-navigation="openNavigation"
       />
     </slot>
+    <div v-if="$slots.footer" class="shell-footer"><slot name="footer" /></div>
     <SituateDialog
       appearance="plain"
       :id="navigationId"
@@ -193,6 +197,13 @@ onBeforeUnmount(() => {
   padding-right: var(--app-safe-area-right, env(safe-area-inset-right, 0px));
   padding-bottom: var(--app-safe-area-bottom, env(safe-area-inset-bottom, 0px));
   background: var(--situate-surface);
+}
+.app-shell.has-footer {
+  grid-template-rows: minmax(0, 1fr) auto;
+}
+.shell-footer {
+  grid-column: 1 / -1;
+  min-width: 0;
 }
 .desktop-sidebar {
   display: none;

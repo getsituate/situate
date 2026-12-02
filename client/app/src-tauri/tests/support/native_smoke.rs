@@ -221,6 +221,7 @@ fn smoke_phase(app: tauri::AppHandle) -> serde_json::Value {
         "dictationLock": directory.join("smoke-dictation-lock").is_file(),
         "handoff": std::env::var("SITUATE_ONBOARDING_HANDOFF_PHASE").ok(),
         "diagnostics": diagnostics_selected(&directory, std::env::var_os("SITUATE_DIAGNOSTICS_SMOKE").is_some()),
+        "diagnosticsPreferenceProbe": std::env::var("SITUATE_DIAGNOSTICS_SMOKE").ok(),
         "diagnosticsProfile": std::env::var("SITUATE_DIAGNOSTICS_PROFILE").ok(),
         "picker": path.with_file_name("smoke-use-picker").exists() })
 }

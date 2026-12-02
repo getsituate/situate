@@ -285,7 +285,12 @@ impl Host for Fixture {
                 };
                 return Err(error.to_owned().into());
             }
-            return Err("save-failed".to_owned().into());
+            let code = if point == "final" {
+                situate_core::ai_storage::CONVERSATION_STORAGE_UNAVAILABLE
+            } else {
+                "save-failed"
+            };
+            return Err(code.to_owned().into());
         }
         self.panic_if(point);
         let saved = self.storage.append_conversation_entries(

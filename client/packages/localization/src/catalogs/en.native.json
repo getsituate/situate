@@ -203,6 +203,7 @@
   "native.ai.conversation.unsupportedMessages": "The conversation contains unsupported messages.",
   "native.ai.conversation.saveFailed": "The conversation could not be saved.",
   "native.ai.conversation.readFailed": "The saved conversation could not be read.",
+  "native.ai.conversation.busy": "This conversation is busy. Wait a moment and try again.",
   "native.ai.conversation.storageUnavailable": "The conversation storage is unavailable.",
   "native.ai.response.finishFirst": "Finish or save the current response first.",
   "native.ai.response.closing": "Finish the workspace closure decision before starting another response.",

@@ -31,6 +31,8 @@
   "errorRecovery.assignment": "Prepared assignment",
   "errorRecovery.retryRepair": "Retry repair",
   "errorRecovery.unavailable": "This part of Situate is unavailable.",
+  "errorRecovery.evidenceOmitted": "Additional technical details were omitted.",
+  "errorRecovery.reportTechnical": "Boundary: {boundary}\nCode: {code}\nApp: {version}\nOutcome: unknown",
   "errorRecovery.technical": "Incident: {id}\nBoundary: {boundary}\nCode: {code}\nApp: {version}\nOutcome: unknown",
   "errorRecovery.subject": "Situate: unexpected error",
   "errorRecovery.summary": "An unexpected application error occurred. Cause unknown.",

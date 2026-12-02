@@ -1204,6 +1204,9 @@ onBeforeUnmount(() => {
           celebration ? { transform: `scale(${celebration.scale})` } : undefined
         "
         :aria-hidden="celebration ? true : undefined"
+        :diagnostics-paused="
+          busy || chatQuitPending || recoveryPreparing || !!celebration
+        "
         :inert="
           busy ||
           chatQuitPending ||

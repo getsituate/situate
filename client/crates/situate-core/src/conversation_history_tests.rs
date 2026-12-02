@@ -18,6 +18,116 @@ fn message(id: &str, parent: Option<&str>) -> HistoryEntry {
         json!({"message":{"role":"user","content":id,"timestamp":1}}),
     )
 }
+fn wait_for_contention(storage: &Storage) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    while storage.conversation_lock_wait().is_none() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "expected lock contention"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+}
+
+#[test]
+fn conversation_append_waits_while_listing_and_history_read_the_previous_revision() {
+    let (temp, storage) = workspace();
+    storage.set_conversation_archived("one", true).unwrap();
+    let writer = Storage::open(&temp.path().canonicalize().unwrap(), "test").unwrap();
+    std::thread::scope(|threads| {
+        let listing_lock = storage.lock_conversation(false).unwrap();
+        let append = threads.spawn(|| {
+            writer.append_conversation_entries("one", 0, &[message("a", None)], Some("a"))
+        });
+        wait_for_contention(&writer);
+        let rows = storage.list_conversations_for_navigation().unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].revision, 0);
+        assert!(rows[0].archived);
+        assert!(
+            storage
+                .read_conversation_history("one", None, 10)
+                .unwrap()
+                .entries
+                .is_empty()
+        );
+        assert!(storage.conversation_lock_wait().is_none());
+        drop(listing_lock);
+        assert_eq!(append.join().unwrap().unwrap().revision, 1);
+    });
+    let reopened = Storage::open(&temp.path().canonicalize().unwrap(), "test").unwrap();
+    let page = reopened.read_conversation_history("one", None, 10).unwrap();
+    assert_eq!(page.metadata.revision, 1);
+    assert_eq!(page.entries, [message("a", None)]);
+    let rows = reopened.list_conversations_for_navigation().unwrap();
+    assert_eq!(rows[0].revision, 1);
+    assert!(rows[0].archived);
+    assert!(writer.conversation_lock_wait().unwrap().as_nanos() > 0);
+}
+
+#[test]
+fn conversation_listing_and_entry_projection_wait_for_an_exclusive_writer() {
+    let (temp, storage) = workspace();
+    let first = message("a", None);
+    storage
+        .append_conversation_entries("one", 0, std::slice::from_ref(&first), Some("a"))
+        .unwrap();
+    let path = temp.path().canonicalize().unwrap();
+    let list_store = Storage::open(&path, "test").unwrap();
+    let read_store = Storage::open(&path, "test").unwrap();
+    std::thread::scope(|threads| {
+        let writer = storage.lock_conversation(true).unwrap();
+        let listing = threads.spawn(|| list_store.list_conversations_for_navigation());
+        let read = threads.spawn(|| read_store.find_conversation_entry("one", "a"));
+        wait_for_contention(&list_store);
+        wait_for_contention(&read_store);
+        drop(writer);
+        assert_eq!(listing.join().unwrap().unwrap()[0].revision, 1);
+        assert_eq!(read.join().unwrap().unwrap(), Some(first));
+    });
+}
+
+#[test]
+fn conversation_lock_timeout_and_non_retryable_io_do_not_mutate_history() {
+    use crate::ai_storage::CONVERSATION_BUSY;
+    let (temp, storage) = workspace();
+    let path = temp.path().canonicalize().unwrap();
+    let writer = Storage::open(&path, "test").unwrap();
+    let lock = storage.lock_conversation(false).unwrap();
+    let entries = [message("a", None)];
+    assert_eq!(
+        writer.append_conversation_entries("one", 0, &entries, Some("a")),
+        Err(CONVERSATION_BUSY.into())
+    );
+    assert!(writer.conversation_lock_wait().is_some());
+    drop(lock);
+
+    let lock_path = path.join(".situate/conversations.lock");
+    fs::remove_file(&lock_path).unwrap();
+    fs::create_dir(&lock_path).unwrap();
+    let writer = Storage::open(&path, "test").unwrap();
+    assert_eq!(
+        writer.append_conversation_entries("one", 0, &entries, Some("a")),
+        Err(STORAGE.into())
+    );
+    assert!(writer.conversation_lock_wait().is_none());
+    fs::remove_dir(lock_path).unwrap();
+    let page = storage.read_conversation_history("one", None, 10).unwrap();
+    assert_eq!(page.metadata.revision, 0);
+    assert!(page.entries.is_empty());
+    let metadata = writer
+        .append_conversation_entries("one", 0, &entries, Some("a"))
+        .unwrap();
+    assert_eq!(metadata.revision, 1);
+    assert_eq!(
+        storage
+            .read_conversation_history("one", None, 10)
+            .unwrap()
+            .entries,
+        entries
+    );
+}
+
 #[test]
 fn archive_and_restore_leave_released_conversation_files_readable_and_unchanged() {
     let temp = tempfile::tempdir().unwrap();

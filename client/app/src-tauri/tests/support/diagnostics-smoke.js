@@ -60,8 +60,14 @@ window.runDiagnosticsSmoke = async () => {
       document.body.textContent.includes("PRIVATE_DIAGNOSTIC_CONTENT_SENTINEL"),
     "The native file did not render",
   );
+  const {
+    diagnosticsProfile: profile,
+    diagnosticsPreferenceProbe: preferenceProbe,
+  } = await invoke("smoke_phase");
+  const reopening = preferenceProbe === "reopen";
+  const probe = !profile && (preferenceProbe === "initial" || reopening);
+  const baseline = probe ? await invoke("diagnostic_incidents_snapshot") : null;
   await window.runScriptFailureFixture();
-  const profile = (await invoke("smoke_phase")).diagnosticsProfile;
   if (profile) {
     await invoke("workspace_action", { action: "open", id: scope, name: null });
     await wait(
@@ -133,6 +139,52 @@ window.runDiagnosticsSmoke = async () => {
     await invoke("smoke_progress", { stage: "diagnostics-measured" });
   } else {
     await invoke("smoke_verify_diagnostics");
+    if (baseline) {
+      const snapshot = () => invoke("diagnostic_incidents_snapshot");
+      const current = await snapshot();
+      if (
+        baseline.indicatorEnabled !== reopening ||
+        current.indicatorEnabled !== reopening
+      )
+        throw new Error("Diagnostic indicators have the wrong startup setting");
+      if (
+        JSON.stringify(current).includes("PRIVATE_DIAGNOSTIC_CONTENT_SENTINEL")
+      )
+        throw new Error("Private content reached the diagnostic incident view");
+      const isScriptFailure = ({ source, code }) =>
+        source === "script" && code === "unknown";
+      if (reopening && !baseline.incidents.some(isScriptFailure))
+        throw new Error("Previous local incidents were not retained");
+      const earlier = new Set(
+        baseline.incidents.map(({ latestOccurrenceId }) => latestOccurrenceId),
+      );
+      const incident = current.incidents.find(
+        (item) =>
+          isScriptFailure(item) &&
+          !earlier.has(item.latestOccurrenceId) &&
+          !item.latestOccurrenceSeen,
+      );
+      if (!incident)
+        throw new Error("The script failure is missing from local incidents");
+      await invoke("diagnostic_incidents_set_indicator", {
+        enabled: !reopening,
+      });
+      await invoke("diagnostic_incidents_mark_seen", {
+        occurrenceId: incident.latestOccurrenceId,
+      });
+      const reviewed = await snapshot();
+      if (
+        reviewed.indicatorEnabled === reopening ||
+        !reviewed.incidents.some(
+          ({ latestOccurrenceId, latestOccurrenceSeen }) =>
+            latestOccurrenceId === incident.latestOccurrenceId &&
+            latestOccurrenceSeen,
+        )
+      )
+        throw new Error(
+          "Diagnostic incident settings or review state were lost",
+        );
+    }
     await invoke("smoke_progress", { stage: "diagnostics-verified" });
   }
 };

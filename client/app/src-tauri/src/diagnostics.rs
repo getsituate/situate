@@ -639,6 +639,7 @@ pub fn parse_context(value: Value) -> Option<OperationContext> {
 
 pub enum OperationKind {
     File(&'static str),
+    Conversation { save: bool, initiator: &'static str },
     Model,
     OpenAiLogin,
     Tool { shell: bool },
@@ -647,6 +648,12 @@ impl OperationKind {
     fn fields(&self) -> (&'static str, &'static str, &'static str, &'static str) {
         match self {
             Self::File(action) => ("storage", action, "files", "user"),
+            Self::Conversation { save, initiator } => (
+                "storage",
+                if *save { "save" } else { "read" },
+                "conversation",
+                initiator,
+            ),
             Self::Model => ("model", "request", "model", "agent"),
             Self::OpenAiLogin => ("model", "connect", "openai_login", "user"),
             Self::Tool { shell } => (
@@ -715,7 +722,10 @@ impl Operation {
             task_failure: AtomicU8::new(0),
             finished: false,
         };
-        operation.record("operation.started", "success", None, Map::new());
+        // Conversation storage spans are emitted retrospectively for retries and failures.
+        if !matches!(operation.kind, OperationKind::Conversation { .. }) {
+            operation.record("operation.started", "success", None, Map::new());
+        }
         operation
     }
     pub(crate) fn observe_join<T>(&self, result: &tauri::Result<T>) {
@@ -799,14 +809,13 @@ impl Operation {
         let (category, action, component, _) = self.kind.fields();
         attributes.insert("action".into(), json!(action));
         attributes.insert("component".into(), json!(component));
-        if name == "operation.finished" || error.is_some() {
+        if name == "operation.finished" || (error.is_some() && name != "operation.retry") {
             attributes.insert("outcome".into(), json!(outcome));
         }
-        if sequence != 0 {
-            attributes.insert(
-                "duration_ms".into(),
-                json!((self.started.elapsed().as_secs_f64() * 1000.0).min(86_400_000.0)),
-            );
+        if name != "operation.started" {
+            attributes.entry("duration_ms").or_insert_with(|| {
+                json!((self.started.elapsed().as_secs_f64() * 1000.0).min(86_400_000.0))
+            });
         }
         if let Some(error) = error {
             attributes.insert("error_code".into(), json!(error));
@@ -814,20 +823,65 @@ impl Operation {
         self.producer.emit(event(
             name,
             category,
-            if outcome == "failure" {
-                Level::Error
-            } else if outcome == "interrupted" || (error.is_some() && outcome != "cancelled") {
-                Level::Warn
-            } else if name == "operation.progress" {
-                Level::Debug
-            } else {
-                Level::Info
+            match name {
+                "operation.retry" => Level::Debug,
+                _ if outcome == "failure" => Level::Error,
+                _ if outcome == "interrupted" || (error.is_some() && outcome != "cancelled") => {
+                    Level::Warn
+                }
+                "operation.progress" => Level::Debug,
+                _ => Level::Info,
             },
             sequence,
             Some(self.context.clone()),
             attributes,
         ));
     }
+    pub(crate) fn report_conversation_storage<T>(
+        started: Instant,
+        result: &Result<T, String>,
+        lock_wait: Option<Duration>,
+        begin: impl FnOnce() -> Option<Self>,
+    ) {
+        use situate_core::ai_storage::{CONVERSATION_BUSY, CONVERSATION_STORAGE_UNAVAILABLE};
+        let (outcome, error) = match result {
+            Ok(_) => ("success", None),
+            Err(error) => match error.as_str() {
+                CONVERSATION_BUSY => ("failure", Some("contention")),
+                CONVERSATION_STORAGE_UNAVAILABLE
+                | "native.ai.storage.failed"
+                | "native.ai.conversation.durability" => ("failure", Some("io")),
+                "native.ai.conversation.conflict" | "native.ai.conversation.otherTurn" => {
+                    ("rejected", Some("conflict"))
+                }
+                "native.ai.conversation.invalidId" | "native.ai.conversation.readFailed" => {
+                    ("rejected", Some("not_found"))
+                }
+                "native.workspace.session.inactive"
+                | "native.workspace.quitting"
+                | "native.ai.turn.inactive" => ("cancelled", Some("cancelled")),
+                _ => ("failure", Some("unknown")),
+            },
+        };
+        if lock_wait.is_none() && outcome != "failure" {
+            return;
+        }
+        let Some(mut operation) = begin() else { return };
+        operation.started = started;
+        if let Some(wait) = lock_wait {
+            operation.record(
+                "operation.retry",
+                "success",
+                Some("contention"),
+                Map::from_iter([(
+                    "duration_ms".into(),
+                    json!((wait.as_secs_f64() * 1000.0).min(86_400_000.0)),
+                )]),
+            );
+        }
+        operation.finish(outcome, error);
+    }
+
     pub fn result<T>(self, result: &Result<T, String>) {
         match result {
             Ok(_) => self.finish("success", None),
@@ -878,6 +932,89 @@ impl Drop for Operation {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn conversation_storage_logs_only_contention_or_final_failures() {
+        use crate::openai_oauth::diagnostic_tests::Capture;
+        use situate_core::ai_storage::{CONVERSATION_BUSY, CONVERSATION_STORAGE_UNAVAILABLE};
+
+        let capture = Capture::new();
+        let started = Instant::now() - Duration::from_millis(25);
+        Operation::report_conversation_storage(started, &Ok::<_, String>(()), None, || {
+            panic!("an uncontended success must not create a diagnostics span")
+        });
+        Operation::report_conversation_storage(
+            started,
+            &Ok::<_, String>(()),
+            Some(Duration::from_millis(18)),
+            || {
+                Some(capture.operation_kind(
+                    OperationKind::Conversation {
+                        save: true,
+                        initiator: "agent",
+                    },
+                    None,
+                ))
+            },
+        );
+        Operation::report_conversation_storage(
+            started,
+            &Err::<(), _>("native.ai.conversation.conflict".into()),
+            None,
+            || panic!("an expected rejection must not create a diagnostics span"),
+        );
+        for (error, wait) in [
+            (CONVERSATION_STORAGE_UNAVAILABLE, None),
+            (CONVERSATION_BUSY, Some(Duration::from_millis(18))),
+            ("PRIVATE_CONVERSATION_ERROR_SENTINEL", None),
+        ] {
+            Operation::report_conversation_storage(
+                started,
+                &Err::<(), _>(error.to_owned()),
+                wait,
+                || {
+                    Some(capture.operation_kind(
+                        OperationKind::Conversation {
+                            save: false,
+                            initiator: "background",
+                        },
+                        None,
+                    ))
+                },
+            );
+        }
+
+        let records = capture.records_in("storage");
+        assert_eq!(records.len(), 6);
+        assert!(
+            !serde_json::to_string(&records)
+                .unwrap()
+                .contains("PRIVATE_CONVERSATION_ERROR_SENTINEL")
+        );
+        for (retry, finished) in [(&records[0], &records[1]), (&records[3], &records[4])] {
+            assert_eq!(retry["event"], "operation.retry");
+            assert_eq!(retry["level"], "debug");
+            assert_eq!(retry["attributes"]["error_code"], "contention");
+            assert_eq!(retry["attributes"]["duration_ms"], 18.0);
+            assert!(retry["attributes"].get("outcome").is_none());
+            assert_eq!(retry["context"], finished["context"]);
+            assert_eq!(retry["sequence"], 0);
+            assert_eq!(finished["sequence"], 1);
+            assert!(finished["attributes"]["duration_ms"].as_f64().unwrap() >= 25.0);
+        }
+        for (record, action, outcome, error) in [
+            (&records[1], "save", "success", None),
+            (&records[2], "read", "failure", Some("io")),
+            (&records[4], "read", "failure", Some("contention")),
+            (&records[5], "read", "failure", Some("unknown")),
+        ] {
+            assert_eq!(record["event"], "operation.finished");
+            assert_eq!(record["attributes"]["component"], "conversation");
+            assert_eq!(record["attributes"]["action"], action);
+            assert_eq!(record["attributes"]["outcome"], outcome);
+            assert_eq!(record["attributes"]["error_code"].as_str(), error);
+        }
+    }
 
     #[test]
     fn command_failures_admit_only_known_operational_errors() {

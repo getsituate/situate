@@ -1,0 +1,51 @@
+{
+  "title": "Diagnostics",
+  "history": "Recent incidents",
+  "localHistory": "Incident history stays on this device.",
+  "empty": "No unexpected incidents recorded.",
+  "indicatorPreference": "Show new incident indicator",
+  "indicatorHelp": "This changes only what you see on this device, not what’s recorded or shared.",
+  "newIncident": "New incident",
+  "viewIncident": "View new incident",
+  "back": "Recent incidents",
+  "technical": "Technical details",
+  "source": "Source",
+  "code": "Code",
+  "version": "App version",
+  "firstSeen": "First seen",
+  "lastSeen": "Last seen",
+  "occurred": "Occurred",
+  "related": "Related events",
+  "latestRelated": "Related events · latest occurrence",
+  "occurrences": "{count} occurrences",
+  "subjectLabel": "Subject",
+  "cancel": "Cancel",
+  "eventHeader": "Related events (UTC)",
+  "index": {
+    "title": "Background indexing stopped",
+    "area": "Search",
+    "source": "Background indexer",
+    "summary": "The search index couldn’t finish updating. Search results may be incomplete.",
+    "started": "Index update started",
+    "failed": "Index update failed",
+    "stopped": "Index update stopped"
+  },
+  "view": {
+    "title": "A view closed unexpectedly",
+    "area": "Workspace",
+    "source": "View renderer",
+    "summary": "A workspace view stopped responding and was closed.",
+    "started": "View opened",
+    "failed": "View stopped responding",
+    "stopped": "View closed"
+  },
+  "workshop": {
+    "title": "Diagnostics",
+    "recorded": "Recorded incidents",
+    "empty": "No incidents",
+    "failure": "Simulate background failure",
+    "retry": "Simulate resolved retry",
+    "retryResult": "Retry resolved. No incident added.",
+    "note": "Incidents and email drafts use example data. No email app is opened and nothing is sent."
+  }
+}

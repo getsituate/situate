@@ -171,6 +171,32 @@ impl Context {
             Err(_) => Err("native.ai.request.failed".into()),
         }
     }
+    async fn conversation_storage<T, F>(
+        &self,
+        kind: crate::diagnostics::OperationKind,
+        cache: Option<situate_core::ai_storage::ConversationCache>,
+        operation: F,
+    ) -> Result<T, String>
+    where
+        T: Send + 'static,
+        F: FnOnce(&Storage) -> Result<T, String> + Send + 'static,
+    {
+        let context = self.clone();
+        self.blocking(move || {
+            context.with_location(|location| {
+                observed_conversation_storage(
+                    &context.app,
+                    &context.window,
+                    location,
+                    kind,
+                    cache,
+                    operation,
+                )
+            })
+        })
+        .await
+    }
+
     async fn owned<T, F>(&self, operation: F) -> Result<T, String>
     where
         T: Send + 'static,
@@ -261,21 +287,20 @@ struct NativeHost {
     state: Arc<Mutex<HostState>>,
 }
 impl NativeHost {
-    async fn with_storage<T, F>(&self, operation: F) -> Result<T, String>
+    async fn with_storage<T, F>(&self, save: bool, operation: F) -> Result<T, String>
     where
         T: Send + 'static,
         F: FnOnce(&Storage) -> Result<T, String> + Send + 'static,
     {
-        let context = self.context.clone();
-        let cache = self.cache.clone();
         self.context
-            .blocking(move || {
-                context.with_location(|location| {
-                    let storage =
-                        local_storage(&context.app, location)?.with_conversation_cache(cache);
-                    operation(&storage)
-                })
-            })
+            .conversation_storage(
+                crate::diagnostics::OperationKind::Conversation {
+                    save,
+                    initiator: "agent",
+                },
+                Some(self.cache.clone()),
+                operation,
+            )
             .await
     }
     async fn present_snapshot(&self, snapshot: Snapshot) -> Result<Snapshot, String> {
@@ -283,11 +308,22 @@ impl NativeHost {
             snapshot,
             || self.context.validate(),
             |mut snapshot| async move {
-                self.with_storage(move |storage| {
-                    crate::conversation_projection::hydrate_snapshot(storage, &mut snapshot)?;
-                    Ok(snapshot)
-                })
-                .await
+                self.context
+                    .conversation_storage(
+                        crate::diagnostics::OperationKind::Conversation {
+                            save: false,
+                            initiator: "background",
+                        },
+                        Some(self.cache.clone()),
+                        move |storage| {
+                            crate::conversation_projection::hydrate_snapshot(
+                                storage,
+                                &mut snapshot,
+                            )?;
+                            Ok(snapshot)
+                        },
+                    )
+                    .await
             },
         )
         .await
@@ -417,7 +453,7 @@ impl Host for NativeHost {
     }
     async fn load(&self) -> Result<ConversationContext, String> {
         let conversation = self.conversation.clone();
-        self.with_storage(move |storage| {
+        self.with_storage(false, move |storage| {
             storage
                 .read_conversation_context(&conversation)?
                 .ok_or_else(|| "native.ai.conversation.invalidId".into())
@@ -433,7 +469,7 @@ impl Host for NativeHost {
         let context = self.context.clone();
         let conversation = self.conversation.clone();
         let key = self.key();
-        self.with_storage(move |storage| {
+        self.with_storage(true, move |storage| {
             let state = context.app.state::<Ai>();
             let mut run = state
                 .active
@@ -482,7 +518,7 @@ impl Host for NativeHost {
         }
         let context = self.context.clone();
         let key = self.key();
-        self.with_storage(move |storage| {
+        self.with_storage(true, move |storage| {
             let state = context.app.state::<Ai>();
             let run = state
                 .active
@@ -499,26 +535,28 @@ impl Host for NativeHost {
     }
     async fn entry(&self, entry_id: String) -> Result<Option<HistoryEntry>, String> {
         let conversation = self.conversation.clone();
-        self.with_storage(move |storage| storage.find_conversation_entry(&conversation, &entry_id))
-            .await
+        self.with_storage(false, move |storage| {
+            storage.find_conversation_entry(&conversation, &entry_id)
+        })
+        .await
     }
     async fn input_state(&self, input_id: String) -> Result<Option<String>, String> {
         let conversation = self.conversation.clone();
-        self.with_storage(move |storage| {
+        self.with_storage(false, move |storage| {
             storage.find_conversation_input_state(&conversation, &input_id)
         })
         .await
     }
     async fn action(&self, action_id: String) -> Result<Option<HistoryEntry>, String> {
         let conversation = self.conversation.clone();
-        self.with_storage(move |storage| {
+        self.with_storage(false, move |storage| {
             storage.find_conversation_action(&conversation, &action_id)
         })
         .await
     }
     async fn history(&self, before: Option<String>, limit: usize) -> Result<HistoryPage, String> {
         let conversation = self.conversation.clone();
-        self.with_storage(move |storage| {
+        self.with_storage(false, move |storage| {
             storage.read_conversation_history(&conversation, before.as_deref(), limit)
         })
         .await
@@ -2302,17 +2340,15 @@ pub(crate) async fn ai_conversation_ancestor(
     selected: String,
 ) -> Result<bool, String> {
     let context = conversation_context(app, &window, scope, &conversation, true)?;
-    let captured = context.clone();
     context
-        .blocking(move || {
-            captured.with_location(|location| {
-                local_storage(&captured.app, location)?.is_conversation_ancestor(
-                    &conversation,
-                    &ancestor,
-                    &selected,
-                )
-            })
-        })
+        .conversation_storage(
+            crate::diagnostics::OperationKind::Conversation {
+                save: false,
+                initiator: "user",
+            },
+            None,
+            move |storage| storage.is_conversation_ancestor(&conversation, &ancestor, &selected),
+        )
         .await
 }
 #[tauri::command]
@@ -2325,23 +2361,26 @@ pub(crate) async fn ai_conversation_history(
     limit: usize,
 ) -> Result<HistoryPage, String> {
     let context = conversation_context(app, &window, scope, &conversation, true)?;
-    let captured = context.clone();
     context
-        .blocking(move || {
-            captured.with_location(|location| {
-                let storage = local_storage(&captured.app, location)?;
+        .conversation_storage(
+            crate::diagnostics::OperationKind::Conversation {
+                save: false,
+                initiator: "user",
+            },
+            None,
+            move |storage| {
                 let mut page = storage.read_conversation_history(
                     &conversation,
                     before.as_deref(),
                     limit.clamp(1, 200),
                 )?;
                 for entry in &mut page.entries {
-                    crate::conversation_projection::hydrate_event(&storage, &conversation, entry)?;
-                    crate::conversation_projection::present_input(&storage, entry)?;
+                    crate::conversation_projection::hydrate_event(storage, &conversation, entry)?;
+                    crate::conversation_projection::present_input(storage, entry)?;
                 }
                 Ok(page)
-            })
-        })
+            },
+        )
         .await
 }
 #[tauri::command]
@@ -2520,7 +2559,9 @@ pub(crate) async fn ai_conversation_delete(
         let conversation = entry.host.conversation.clone();
         entry
             .host
-            .with_storage(move |storage| storage.delete_conversation(&conversation))
+            .with_storage(true, move |storage| {
+                storage.delete_conversation(&conversation)
+            })
             .await?;
         deletion.commit();
         let key = OwnerKey {

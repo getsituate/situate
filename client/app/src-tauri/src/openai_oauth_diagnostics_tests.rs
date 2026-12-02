@@ -106,13 +106,16 @@ impl Capture {
         assert!(self.collector.shutdown(Duration::from_secs(1)));
     }
     pub(crate) fn records(self) -> Vec<Value> {
+        self.records_in("model")
+    }
+    pub(crate) fn records_in(self, category: &str) -> Vec<Value> {
         self.stop();
         self.memory
             .0
             .lock()
             .unwrap()
             .iter()
-            .filter(|record| record["category"] == "model")
+            .filter(|record| record["category"] == category)
             .cloned()
             .collect()
     }

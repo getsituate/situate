@@ -299,9 +299,22 @@ test("diagnostics and ordinary profile phases keep their deadlines", async () =>
     ],
   );
   const { phases } = await controller({ diagnosticsOnly: true });
-  assert.equal(phases.length, 1);
-  assert.equal(phases[0].phase, "diagnostics");
-  assert.equal(phases[0].timeout, 105000);
+  assert.deepEqual(
+    phases.map(({ phase, timeout, env }) => [
+      phase,
+      timeout,
+      env.SITUATE_DIAGNOSTICS_SMOKE,
+    ]),
+    [
+      ["diagnostics", 105000, "initial"],
+      ["diagnostic settings reopen", 105000, "reopen"],
+    ],
+  );
+  assert.equal(
+    (await controller({ diagnosticsOnly: true, profile: "healthy" })).phases
+      .length,
+    1,
+  );
   await assert.rejects(
     controller({ processOnly: true, diagnosticsOnly: true }),
     /without diagnostics/,

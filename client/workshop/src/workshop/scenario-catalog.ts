@@ -346,6 +346,11 @@ const definitions = [
   },
   { name: "formats", topic: "Settings", states: ["settings-formats"] },
   {
+    name: "diagnostics",
+    topic: "Settings",
+    states: ["settings-diagnostics", "settings-diagnostics-empty"],
+  },
+  {
     name: "gmailExperiment",
     topic: "Settings",
     states: ["settings-gmail-off", "settings-gmail-accounts"],

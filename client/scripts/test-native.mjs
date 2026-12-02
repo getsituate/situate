@@ -152,7 +152,7 @@ export async function runNative(
       cwd: root,
       env: {
         ...isolated.env,
-        ...(diagnosticsOnly ? { SITUATE_DIAGNOSTICS_SMOKE: "1" } : {}),
+        ...(diagnosticsOnly ? { SITUATE_DIAGNOSTICS_SMOKE: "initial" } : {}),
         SITUATE_DIAGNOSTICS_PROFILE: profile,
         SITUATE_PLUGIN_CHECKS_PHASE: undefined,
         SITUATE_PROCESS_CONNECTION_ONLY: undefined,
@@ -233,6 +233,12 @@ export async function runNative(
       await processPhase("block");
     } else if (diagnosticsOnly) {
       await phase(executable, { ...options, phase: "diagnostics" });
+      if (!profile)
+        await phase(executable, {
+          ...options,
+          phase: "diagnostic settings reopen",
+          env: { ...options.env, SITUATE_DIAGNOSTICS_SMOKE: "reopen" },
+        });
     } else {
       await phase(executable, {
         ...options,

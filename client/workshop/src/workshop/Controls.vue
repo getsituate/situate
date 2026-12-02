@@ -51,6 +51,8 @@ import FirstEntryControls from "../workspaces/FirstEntryControls.vue";
 import OnboardingImportControls from "../onboarding/OnboardingImportControls.vue";
 import PluginsControls from "../plugins/PluginsControls.vue";
 import SettingsControls from "../settings/SettingsControls.vue";
+import diagnosticsCopy from "../localization/en.diagnostics.json";
+import { isDiagnosticsScenario } from "../settings/diagnostics";
 import UpdateControls from "../updates/UpdateControls.vue";
 import NavigationControls from "../navigation/NavigationControls.vue";
 import EnvironmentControls from "./platform/EnvironmentControls.vue";
@@ -112,6 +114,9 @@ const currentPreset = computed(
     )?.name ?? "Custom",
 );
 const context = computed(() => screenControls(state.value));
+function simulateDiagnostic(type: "background-failed" | "retry-resolved") {
+  dispatch({ type: "diagnostics", action: { type } });
+}
 const documentCollectionVisible = computed(() => {
   const viewportWidth = actual.value?.width ?? width.value;
   const contentWidth =
@@ -460,6 +465,35 @@ onBeforeUnmount(() => {
         @resize="applyPreset"
         @platform="dispatch({ type: 'platform', mobile: $event })"
       />
+    </section>
+
+    <section
+      v-if="isDiagnosticsScenario(state.scenario)"
+      aria-labelledby="diagnostic-examples"
+    >
+      <h2 id="diagnostic-examples">{{ diagnosticsCopy.workshop.title }}</h2>
+      <p class="help">{{ diagnosticsCopy.workshop.note }}</p>
+      <div class="actions">
+        <SituateButton
+          variant="secondary"
+          size="small"
+          @click="simulateDiagnostic('background-failed')"
+          >{{ diagnosticsCopy.workshop.failure }}</SituateButton
+        >
+        <SituateButton
+          variant="secondary"
+          size="small"
+          @click="simulateDiagnostic('retry-resolved')"
+          >{{ diagnosticsCopy.workshop.retry }}</SituateButton
+        >
+      </div>
+      <p
+        v-if="state.diagnostics.lastSimulation === 'retry-resolved'"
+        class="help"
+        role="status"
+      >
+        {{ diagnosticsCopy.workshop.retryResult }}
+      </p>
     </section>
 
     <section v-if="context.controls.length" aria-labelledby="state-heading">

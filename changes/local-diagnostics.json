@@ -1,0 +1,52 @@
+{
+  "schemaVersion": 2,
+  "id": "local-diagnostics",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": [
+        {
+          "id": "review-diagnostic-incidents",
+          "type": "new",
+          "platforms": ["macos"],
+          "title": "Review and report unexpected problems",
+          "paragraphs": [
+            "Open Diagnostics in Settings to review recent incidents on this device. Choose whether to see a notice for new incidents, and review the technical details before opening an email draft. Situate does not send the report automatically."
+          ]
+        },
+        {
+          "id": "save-chat-during-history-reads",
+          "type": "fixed",
+          "platforms": ["macos"],
+          "title": "Keep chats running while reading conversation history",
+          "paragraphs": [
+            "If reading the conversation list briefly delays saving a chat, Situate retries the save instead of showing an AI access error."
+          ]
+        }
+      ]
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": [
+        {
+          "id": "review-diagnostic-incidents",
+          "type": "new",
+          "platforms": ["macos"],
+          "title": "Unerwartete Probleme ansehen und melden",
+          "paragraphs": [
+            "Unter Diagnose in den Einstellungen findest du die jüngsten Vorfälle auf diesem Gerät. Du kannst einen Hinweis für neue Vorfälle einschalten und die technischen Details prüfen, bevor du einen E-Mail-Entwurf öffnest. Situate sendet den Bericht nicht automatisch."
+          ]
+        },
+        {
+          "id": "save-chat-during-history-reads",
+          "type": "fixed",
+          "platforms": ["macos"],
+          "title": "Chats laufen beim Lesen des Gesprächsverlaufs weiter",
+          "paragraphs": [
+            "Wenn das Lesen der Gesprächsliste das Speichern eines Chats kurz verzögert, versucht Situate das Speichern erneut, statt einen Fehler beim KI-Zugang anzuzeigen."
+          ]
+        }
+      ]
+    }
+  }
+}

@@ -89,6 +89,9 @@
 .settings-page-heading {
   margin-bottom: 36px;
 }
+.settings-view .settings-incident-heading {
+  margin-bottom: 12px;
+}
 .settings-page-heading h2 {
   font-size: 30px;
   letter-spacing: -0.04em;

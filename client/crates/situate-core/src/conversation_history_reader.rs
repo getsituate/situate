@@ -78,7 +78,7 @@ impl ConversationHistoryReader<'_> {
     }
     pub fn validate(&self) -> Result<(), String> {
         self.validate_generation()?;
-        let _lock = self.storage.lock_named("conversations.lock")?;
+        let _lock = self.storage.lock_conversation(false)?;
         let dir = self
             .storage
             .conversation_dir(&self.metadata.id, false)?
@@ -118,7 +118,7 @@ impl Storage {
         id: &str,
         revision: Option<u64>,
     ) -> Result<ConversationHistoryReader<'_>, String> {
-        let _lock = self.lock_named("conversations.lock")?;
+        let _lock = self.lock_conversation(false)?;
         let dir = self
             .conversation_dir(id, false)?
             .ok_or("native.ai.conversation.invalidId")?;
