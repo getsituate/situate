@@ -391,13 +391,15 @@ async fn response_head(stream: &mut TcpStream) -> String {
 }
 
 #[test]
-fn workspace_upload_checks_grant_before_reading_and_rechecks_session_after_sign_out() {
+fn workspace_writes_check_the_grant_before_reading_and_recheck_session_after_sign_out() {
     fixture(async |state| {
         let app = local_router(state.clone());
         let bearer = sign_in(&app, &state, EMAIL, 1).await;
         let foreign = sign_in(&app, &state, "other@example.test", 2).await;
         let copy = copy_id(&app, &bearer).await;
         let unit_path = format!("{COPIES}/{copy}/units/manifest");
+        let publication_path = format!("{COPIES}/{copy}/publications/first");
+        let publication_body = r#"{"expectedHead":null,"manifest":"manifest","payloads":[]}"#;
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let server_app = app.clone();
@@ -416,6 +418,22 @@ fn workspace_upload_checks_grant_before_reading_and_rechecks_session_after_sign_
             response_head(&mut refused)
                 .await
                 .starts_with("HTTP/1.1 403 ")
+        );
+        let publication_head = |bearer| {
+            format!(
+                "PUT {publication_path} HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {bearer}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nExpect: 100-continue\r\n\r\n",
+                publication_body.len()
+            )
+        };
+        let mut refused_publication = TcpStream::connect(addr).await.unwrap();
+        refused_publication
+            .write_all(publication_head(&foreign).as_bytes())
+            .await
+            .unwrap();
+        let response = response_head(&mut refused_publication).await;
+        assert!(
+            response.starts_with("HTTP/1.1 403 "),
+            "unexpected publication response: {response}"
         );
         let mut duplicate = TcpStream::connect(addr).await.unwrap();
         let malformed = request_head(&bearer).replace(
@@ -438,19 +456,100 @@ fn workspace_upload_checks_grant_before_reading_and_rechecks_session_after_sign_
                 .await
                 .starts_with("HTTP/1.1 100 ")
         );
+        let mut publication = TcpStream::connect(addr).await.unwrap();
+        publication
+            .write_all(publication_head(&bearer).as_bytes())
+            .await
+            .unwrap();
+        assert!(
+            response_head(&mut publication)
+                .await
+                .starts_with("HTTP/1.1 100 ")
+        );
         empty(
             sign_out(&app, Some(&format!("Bearer {bearer}"))).await,
             StatusCode::NO_CONTENT,
         )
         .await;
         upload.write_all(b"abc").await.unwrap();
-        let denied = response_head(&mut upload).await.to_ascii_lowercase();
-        assert!(denied.starts_with("http/1.1 401 "));
-        assert!(denied.contains("\r\ncache-control: no-store\r\n"));
-        assert!(denied.contains("\r\nwww-authenticate: bearer\r\n"));
+        publication
+            .write_all(publication_body.as_bytes())
+            .await
+            .unwrap();
+        for stream in [&mut upload, &mut publication] {
+            let denied = response_head(stream).await.to_ascii_lowercase();
+            assert!(denied.starts_with("http/1.1 401 "));
+            assert!(denied.contains("\r\ncache-control: no-store\r\n"));
+            assert!(denied.contains("\r\nwww-authenticate: bearer\r\n"));
+        }
         empty(get(&app, COPIES, &bearer).await, StatusCode::UNAUTHORIZED).await;
         server.abort();
         let _ = server.await;
+    });
+}
+
+#[test]
+fn workspace_download_slots_follow_response_bytes_without_blocking_uploads() {
+    fixture(async |state| {
+        let app = local_router(state.clone());
+        let bearer = sign_in(&app, &state, EMAIL, 1).await;
+        let copy = copy_id(&app, &bearer).await;
+        let manifest = format!("{COPIES}/{copy}/units/manifest");
+        let operation = format!("{COPIES}/{copy}/publications/first");
+        empty(
+            send(&app, unit(&manifest, &bearer, ABC_SHA256), "abc").await,
+            StatusCode::NO_CONTENT,
+        )
+        .await;
+        let outcome = object(
+            json_request(
+                &app,
+                Method::PUT,
+                &operation,
+                &bearer,
+                json!({"expectedHead": null, "manifest": "manifest", "payloads": []}),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(outcome["kind"], "committed");
+
+        let mut responses = Vec::new();
+        for _ in 0..4 {
+            let response = get(&app, &manifest, &bearer).await;
+            assert_eq!(response.status(), StatusCode::OK);
+            responses.push(response);
+        }
+        empty(
+            get(&app, &manifest, &bearer).await,
+            StatusCode::SERVICE_UNAVAILABLE,
+        )
+        .await;
+        let bytes = to_bytes(responses.pop().unwrap().into_body(), 3)
+            .await
+            .unwrap();
+        assert_eq!(bytes, "abc");
+        let retained = bytes.slice(1..);
+        drop(bytes);
+        empty(
+            get(&app, &manifest, &bearer).await,
+            StatusCode::SERVICE_UNAVAILABLE,
+        )
+        .await;
+
+        let staged = format!("{COPIES}/{copy}/units/staged");
+        empty(
+            send(&app, unit(&staged, &bearer, ABC_SHA256), "abc").await,
+            StatusCode::NO_CONTENT,
+        )
+        .await;
+        drop(retained);
+        empty(get(&app, &staged, &bearer).await, StatusCode::NOT_FOUND).await;
+        let last = get(&app, &manifest, &bearer).await;
+        assert_eq!(last.status(), StatusCode::OK);
+        drop(last);
+        assert_eq!(get(&app, &manifest, &bearer).await.status(), StatusCode::OK);
+        drop(responses);
     });
 }
 

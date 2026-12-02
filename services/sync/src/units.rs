@@ -23,17 +23,6 @@ pub struct StagedUnit<'a> {
 }
 
 impl Store {
-    pub fn check_upload_scope(
-        &mut self,
-        session: &Session,
-        copy: &str,
-        unit_id: &str,
-    ) -> Result<()> {
-        check_id(copy)?;
-        check_id(unit_id)?;
-        check_grant(&mut self.read()?, session, copy)
-    }
-
     pub fn stage_unit(
         &mut self,
         session: &Session,

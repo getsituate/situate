@@ -24,6 +24,7 @@ const UNIT_LENGTH: &str = "x-situate-unit-length";
 const OCTET_STREAM: &str = "application/octet-stream";
 const MAX_JSON_BYTES: usize = 1024 * 1024;
 const BODY_SLOTS: usize = 4;
+const DOWNLOAD_SLOTS: usize = 4;
 const BAD_REQUEST: HttpError = HttpError(StatusCode::BAD_REQUEST);
 const TOO_LARGE: HttpError = HttpError(StatusCode::PAYLOAD_TOO_LARGE);
 const NOT_FOUND: HttpError = HttpError(StatusCode::NOT_FOUND);
@@ -41,6 +42,9 @@ pub(super) fn routes<M: MailDelivery + Send + 'static>(state: AccountState<M>) -
             get(publication_status::<M>).put(publish::<M>),
         )
         .layer(Extension(Arc::new(Semaphore::new(BODY_SLOTS))))
+        .layer(Extension(DownloadSlots(Arc::new(Semaphore::new(
+            DOWNLOAD_SLOTS,
+        )))))
         .route_layer(middleware::from_fn_with_state(
             state.clone(),
             authorize::<M>,
@@ -90,6 +94,19 @@ async fn authorize<M: Send + 'static>(
 }
 
 impl Authorized {
+    async fn check_transfer_scope<M: Send + 'static>(
+        &self,
+        state: &AccountState<M>,
+        (copy, id): (String, String),
+    ) -> HttpResult<(String, String)> {
+        self.clone()
+            .run(state.clone(), move |store, session| {
+                store.check_transfer_scope(session, &copy, &id)?;
+                Ok((copy, id))
+            })
+            .await
+    }
+
     async fn run<M: Send + 'static, T: Send + 'static>(
         self,
         state: AccountState<M>,
@@ -294,15 +311,9 @@ async fn upload<M: Send + 'static>(
     unit: Result<Path<(String, String)>, PathRejection>,
     request: Request,
 ) -> HttpResult<StatusCode> {
-    let (copy, unit) = path(unit)?;
+    let unit = path(unit)?;
     let digest = upload_digest(request.headers())?;
-    let (copy, unit) = auth
-        .clone()
-        .run(state.clone(), move |store, session| {
-            store.check_upload_scope(session, &copy, &unit)?;
-            Ok((copy, unit))
-        })
-        .await?;
+    let (copy, unit) = auth.check_transfer_scope(&state, unit).await?;
     let (slot, bytes) = collect(request, MAX_UNIT_BYTES, slots).await?;
     auth.run(state, move |store, session| {
         // A timed-out reply does not cancel a write already dispatched to the worker.
@@ -352,12 +363,30 @@ async fn unit_status<M: Send + 'static>(
     Ok(unit_headers(info))
 }
 
+#[derive(Clone)]
+struct DownloadSlots(Arc<Semaphore>);
+
+struct DownloadBuffer {
+    bytes: Vec<u8>,
+    _slot: OwnedSemaphorePermit,
+}
+
+impl AsRef<[u8]> for DownloadBuffer {
+    fn as_ref(&self) -> &[u8] {
+        &self.bytes
+    }
+}
+
 async fn download<M: Send + 'static>(
     State(state): State<AccountState<M>>,
     Extension(auth): Extension<Authorized>,
+    Extension(DownloadSlots(slots)): Extension<DownloadSlots>,
     unit: Result<Path<(String, String)>, PathRejection>,
 ) -> HttpResult<impl IntoResponse> {
-    let (copy, unit) = path(unit)?;
+    let (copy, unit) = auth.check_transfer_scope(&state, path(unit)?).await?;
+    let slot = slots
+        .try_acquire_owned()
+        .map_err(|_| HttpError(StatusCode::SERVICE_UNAVAILABLE))?;
     let download = auth
         .run(state, move |store, session| {
             Ok(store.read_unit(session, &copy, &unit)?.map(|bytes| {
@@ -365,7 +394,10 @@ async fn download<M: Send + 'static>(
                     byte_length: bytes.len(),
                     digest: Sha256::digest(&bytes).into(),
                 };
-                (info, bytes)
+                (
+                    info,
+                    Bytes::from_owner(DownloadBuffer { bytes, _slot: slot }),
+                )
             }))
         })
         .await?;
@@ -423,7 +455,7 @@ async fn publish<M: Send + 'static>(
     operation: Result<Path<(String, String)>, PathRejection>,
     request: Request,
 ) -> HttpResult<Json<Outcome>> {
-    let (copy, operation) = path(operation)?;
+    let (copy, operation) = auth.check_transfer_scope(&state, path(operation)?).await?;
     let (slot, input) = json::<Publish>(request, slots).await?;
     let outcome = auth
         .run(state, move |store, session| {
