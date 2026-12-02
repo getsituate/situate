@@ -624,6 +624,10 @@ test(
     const archive = sidebar.locator(".conversation-archive");
     const summary = archive.locator("summary");
     const item = sidebar.getByRole("button", { name: title, exact: true });
+    const options = sidebar.getByRole("button", {
+      name: `Conversation options: ${title}`,
+      exact: true,
+    });
     const shortcut = sidebar.getByRole("button", {
       name: `Archive ${title}`,
       exact: true,
@@ -634,13 +638,16 @@ test(
     await page.mouse.move(0, 0);
     const idleWidth = await titleText.evaluate((node) => node.clientWidth);
     await expect(shortcut).toHaveCSS("opacity", "0");
+    await expect(options).toHaveCSS("opacity", "0");
     await item.hover();
     await expect(shortcut).toHaveCSS("opacity", "1");
+    await expect(options).toHaveCSS("opacity", "1");
     expect(await titleText.evaluate((node) => node.clientWidth)).toBeLessThan(
       idleWidth,
     );
     await page.mouse.move(0, 0);
     await expect(shortcut).toHaveCSS("opacity", "0");
+    await expect(options).toHaveCSS("opacity", "0");
     await expect(titleText).toHaveJSProperty("clientWidth", idleWidth);
     const tab =
       process.platform === "darwin" && browserName === "webkit"
@@ -651,6 +658,7 @@ test(
       .press(tab);
     await expect(item).toBeFocused();
     await expect(shortcut).toHaveCSS("opacity", "1");
+    await expect(options).toHaveCSS("opacity", "1");
     await page.keyboard.press(tab);
     await expect(shortcut).toBeFocused();
     await shortcut.press("Enter");

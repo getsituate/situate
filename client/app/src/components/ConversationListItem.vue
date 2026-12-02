@@ -434,6 +434,10 @@ async function save() {
   display: none;
 }
 @media (hover: hover) and (pointer: fine) {
+  .conversation-row:not(:hover, :has(:focus-visible))
+    .conversation-actions[aria-expanded="false"] {
+    opacity: 0;
+  }
   @container conversation-list (min-width: 14rem) {
     .quick-archive.situate-icon-button {
       display: inline-grid;

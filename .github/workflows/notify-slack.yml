@@ -17,11 +17,11 @@ on:
     types: [completed]
     branches: [main]
 
-permissions:
-  contents: read
-
 jobs:
   notify:
+    permissions:
+      actions: read
+      checks: read
     if: >-
       github.repository == 'getsituate/situate' &&
       github.event.workflow_run.head_repository.full_name == github.repository &&
