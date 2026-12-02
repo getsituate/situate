@@ -10,6 +10,7 @@ mod client;
 mod genesis_wire;
 mod log;
 mod pairing;
+mod publication_wire;
 #[cfg(feature = "client")]
 mod recovery;
 mod reservation_wire;
@@ -25,7 +26,7 @@ mod tests;
 #[cfg(feature = "client")]
 pub use client::{SealedUnit, open, seal};
 pub use genesis_wire::{
-    GenesisReceipt, GenesisRequest, GenesisSubmission, MAX_GENESIS_REQUEST_BYTES,
+    EntryReceipt, GenesisReceipt, GenesisRequest, GenesisSubmission, MAX_GENESIS_REQUEST_BYTES,
     ProvisionalLogPage, ProvisionalLogRequest,
 };
 pub use log::{
@@ -33,6 +34,7 @@ pub use log::{
     RECOVERY_CIPHERTEXT_BYTES, RecoveryRecord, RestartBinding, SignedEntry, Transition,
 };
 pub use pairing::{PairingComparison, PairingContext, PairingRole, PairingTranscript, PairingView};
+pub use publication_wire::{MAX_PUBLICATION_REQUEST_BYTES, PublicationRequest};
 #[cfg(feature = "client")]
 pub use recovery::{OpenedRecovery, RecoveryEnvelope, RecoveryKey, create_recovery, open_recovery};
 pub use reservation_wire::{

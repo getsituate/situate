@@ -1,16 +1,6 @@
 use super::*;
 
-fn fixture(name: &str) -> Vec<u8> {
-    let hex = include_str!("../../tests/vectors/log_v1.txt")
-        .lines()
-        .find_map(|line| line.split_once(' ').filter(|(key, _)| *key == name))
-        .unwrap()
-        .1;
-    (0..hex.len())
-        .step_by(2)
-        .map(|index| u8::from_str_radix(&hex[index..index + 2], 16).unwrap())
-        .collect()
-}
+use crate::tests::log_fixture as fixture;
 
 #[test]
 fn ordinary_genesis_and_receipt_lookup_match_independent_bytes() {

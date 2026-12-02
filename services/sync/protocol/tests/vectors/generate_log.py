@@ -90,6 +90,10 @@ def main():
     head = [revision, manifest, [chunk1, chunk2]]
     publication = [1, genesis_hash, actor, b"G" * 32, 4, [head]]
     pub_hash = entry_vector("publication", publication)
+    emit("publish", encode([1, scope, 4, [signed(publication), []]]))
+    emit("publish_reply", encode([1, scope, 4, [0, pub_hash]]))
+    emit("publish_lookup", encode([1, scope, 51, [4, publication[3]]]))
+    emit("publish_missing", encode([1, scope, 51, [1, 2]]))
     emit("first_fork", encode(signed([*publication[:3], b"F" * 32, *publication[4:]])))
     entry_vector("restart_publication", [1, restart_hash, *publication[2:]])
 

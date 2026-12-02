@@ -119,33 +119,39 @@ impl<'a> GenesisRequest<'a> {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum GenesisReceipt {
+pub enum EntryReceipt {
     Committed { entry_hash: Digest },
     Rejected(ReservationRejection),
     NotRecorded,
 }
 
-impl GenesisReceipt {
+pub type GenesisReceipt = EntryReceipt;
+
+impl EntryReceipt {
     pub fn encode(self, request: &GenesisRequest<'_>) -> Result<Vec<u8>, Error> {
         self.check_request(request)?;
         let mut out = request.envelope();
+        self.write(&mut out);
+        Ok(out)
+    }
+
+    pub(crate) fn write(self, out: &mut Vec<u8>) {
         match self {
             Self::Committed { entry_hash } => {
-                cbor::array(&mut out, 2);
-                cbor::uint(&mut out, 0);
-                cbor::bytes(&mut out, &entry_hash);
+                cbor::array(out, 2);
+                cbor::uint(out, 0);
+                cbor::bytes(out, &entry_hash);
             }
             Self::Rejected(reason) => {
-                cbor::array(&mut out, 2);
-                cbor::uint(&mut out, 1);
-                reason.write(&mut out);
+                cbor::array(out, 2);
+                cbor::uint(out, 1);
+                reason.write(out);
             }
             Self::NotRecorded => {
-                cbor::array(&mut out, 1);
-                cbor::uint(&mut out, 2);
+                cbor::array(out, 1);
+                cbor::uint(out, 2);
             }
         }
-        Ok(out)
     }
 
     pub fn decode(request: &GenesisRequest<'_>, bytes: &[u8]) -> Result<Self, Error> {
@@ -153,29 +159,38 @@ impl GenesisReceipt {
         if read_envelope(&mut input)? != (request.scope(), request.action()) {
             return Err(Error::InvalidCbor);
         }
-        let receipt = match (input.array_len()?, input.uint()?) {
-            (2, 0) => Self::Committed {
-                entry_hash: input.bytes_fixed()?,
-            },
-            (2, 1) => Self::Rejected(ReservationRejection::read(&mut input)?),
-            (1, 2) => Self::NotRecorded,
-            _ => return Err(Error::InvalidCbor),
-        };
+        let receipt = Self::read(&mut input)?;
         input.finish()?;
         receipt.check_request(request)?;
         Ok(receipt)
     }
 
-    fn check_request(self, request: &GenesisRequest<'_>) -> Result<(), Error> {
-        match (self, request) {
-            (Self::NotRecorded, GenesisRequest::Submit(_)) => Err(Error::InvalidCbor),
-            (Self::Committed { entry_hash }, GenesisRequest::Submit(submission))
-                if submission.entry.hash(&submission.scope) != entry_hash =>
-            {
+    pub(crate) fn read(input: &mut Decoder<'_>) -> Result<Self, Error> {
+        match (input.array_len()?, input.uint()?) {
+            (2, 0) => Ok(Self::Committed {
+                entry_hash: input.bytes_fixed()?,
+            }),
+            (2, 1) => Ok(Self::Rejected(ReservationRejection::read(input)?)),
+            (1, 2) => Ok(Self::NotRecorded),
+            _ => Err(Error::InvalidCbor),
+        }
+    }
+
+    pub(crate) fn check_submission(self, entry: &SignedEntry, scope: &Scope) -> Result<(), Error> {
+        match self {
+            Self::NotRecorded => Err(Error::InvalidCbor),
+            Self::Committed { entry_hash } if entry.hash(scope) != entry_hash => {
                 Err(Error::InvalidCbor)
             }
             _ => Ok(()),
         }
+    }
+
+    fn check_request(self, request: &GenesisRequest<'_>) -> Result<(), Error> {
+        if let GenesisRequest::Submit(submission) = request {
+            self.check_submission(&submission.entry, &submission.scope)?;
+        }
+        Ok(())
     }
 }
 
