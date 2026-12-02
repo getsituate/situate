@@ -7,6 +7,9 @@ use super::*;
 const ALICE: &str = "alice@example.test";
 const BOB: &str = "bob@example.test";
 const START: i64 = 10_000;
+const DEVICE_A: &str = "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1";
+const DEVICE_B: &str = "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2";
+const SECOND_DEVICE: &str = "c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3";
 
 fn at(now: i64) -> AccountAuth {
     AccountAuth {
@@ -39,7 +42,7 @@ fn verify(
     store: &mut Store,
     email: &str,
     attempt: &(String, String),
-    device: Option<&str>,
+    device: &str,
 ) -> Result<VerifiedCode> {
     auth.verify_code(store, email, &attempt.0, &attempt.1, device)
 }
@@ -49,25 +52,22 @@ fn ticket(
     store: &mut Store,
     email: &str,
     attempt: &(String, String),
+    device: &str,
 ) -> Secret {
-    match verify(auth, store, email, attempt, None).unwrap() {
+    match verify(auth, store, email, attempt, device).unwrap() {
         VerifiedCode::CreationRequired(ticket) => ticket,
         VerifiedCode::SignedIn(_) => panic!("unknown address signed in without confirmation"),
     }
 }
 
-fn register(auth: &AccountAuth, store: &mut Store, email: &str) -> IssuedSession {
+fn register(auth: &AccountAuth, store: &mut Store, email: &str, device: &str) -> Secret {
     let attempt = send(auth, store, email);
-    let ticket = ticket(auth, store, email, &attempt);
-    auth.confirm_creation(store, ticket.expose()).unwrap()
+    let ticket = ticket(auth, store, email, &attempt, device);
+    auth.confirm_creation(store, ticket.expose(), device)
+        .unwrap()
 }
 
-fn sign_in(
-    auth: &AccountAuth,
-    store: &mut Store,
-    email: &str,
-    device: Option<&str>,
-) -> IssuedSession {
+fn sign_in(auth: &AccountAuth, store: &mut Store, email: &str, device: &str) -> Secret {
     let attempt = send(auth, store, email);
     match verify(auth, store, email, &attempt, device).unwrap() {
         VerifiedCode::SignedIn(issued) => issued,
@@ -82,9 +82,9 @@ fn verification_and_confirmation_are_separate_one_time_steps_across_restarts() {
     let attempt = send(&at(START), &mut store, " alice@EXAMPLE.TEST ");
     drop(store);
     let mut store = Store::open(dir.path(), false).unwrap();
-    let pending = ticket(&at(START + 1), &mut store, ALICE, &attempt);
+    let pending = ticket(&at(START + 1), &mut store, ALICE, &attempt, DEVICE_A);
     assert!(matches!(
-        verify(&at(START + 1), &mut store, ALICE, &attempt, None),
+        verify(&at(START + 1), &mut store, ALICE, &attempt, DEVICE_A),
         Err(Error::Denied)
     ));
     assert!(matches!(
@@ -94,47 +94,38 @@ fn verification_and_confirmation_are_separate_one_time_steps_across_restarts() {
     drop(store);
     let mut store = Store::open(dir.path(), false).unwrap();
     let issued = at(START + 2)
-        .confirm_creation(&mut store, pending.expose())
+        .confirm_creation(&mut store, pending.expose(), DEVICE_A)
         .unwrap();
     assert!(matches!(
-        at(START + 2).confirm_creation(&mut store, pending.expose()),
+        at(START + 2).confirm_creation(&mut store, pending.expose(), DEVICE_A),
         Err(Error::Denied)
     ));
-    let session = store.authenticate(issued.bearer.expose()).unwrap();
+    let session = store.authenticate(issued.expose()).unwrap();
     assert!(store.published_copies(&session).unwrap().is_empty());
 
-    let credential = issued.new_device_credential.as_ref().unwrap();
-    assert!(matches!(
-        store.authenticate(credential.expose()),
-        Err(Error::Denied)
-    ));
+    assert!(matches!(store.authenticate(DEVICE_A), Err(Error::Denied)));
     assert!(matches!(
         store.authenticate(session.device_id()),
         Err(Error::Denied)
     ));
     let db_bytes = fs::read(dir.path().join("sync.sqlite3")).unwrap();
-    for secret in [
-        pending.expose(),
-        issued.bearer.expose(),
-        credential.expose(),
-    ] {
-        assert!(
-            !db_bytes
-                .windows(secret.len())
-                .any(|bytes| bytes == secret.as_bytes())
-        );
+    for secret in [pending.expose(), issued.expose(), DEVICE_A] {
+        let decoded = hex::decode(secret).unwrap();
+        for plaintext in [secret.as_bytes(), decoded.as_slice()] {
+            assert!(
+                !db_bytes
+                    .windows(plaintext.len())
+                    .any(|bytes| bytes == plaintext)
+            );
+        }
     }
     drop(store);
     let mut store = Store::open(dir.path(), false).unwrap();
-    assert!(store.authenticate(issued.bearer.expose()).is_ok());
+    assert!(store.authenticate(issued.expose()).is_ok());
     let later = at(START + 90 * 24 * 3600);
-    let resumed = sign_in(&later, &mut store, ALICE, Some(credential.expose()));
-    assert!(resumed.new_device_credential.is_none());
+    let resumed = sign_in(&later, &mut store, ALICE, DEVICE_A);
     assert_eq!(
-        store
-            .authenticate(resumed.bearer.expose())
-            .unwrap()
-            .device_id(),
+        store.authenticate(resumed.expose()).unwrap().device_id(),
         session.device_id()
     );
     assert!(matches!(
@@ -148,12 +139,12 @@ fn no_confirmation_creates_nothing_and_a_ticket_cannot_be_used_at_its_deadline()
     let dir = tempdir().unwrap();
     let mut store = Store::open(dir.path(), true).unwrap();
     let attempt = send(&at(START), &mut store, ALICE);
-    let abandoned = ticket(&at(START), &mut store, ALICE, &attempt);
+    let abandoned = ticket(&at(START), &mut store, ALICE, &attempt, DEVICE_A);
     drop(store);
     let mut store = Store::open(dir.path(), false).unwrap();
     let now = at(START + 600);
     assert!(matches!(
-        now.confirm_creation(&mut store, abandoned.expose()),
+        now.confirm_creation(&mut store, abandoned.expose(), DEVICE_A),
         Err(Error::Denied)
     ));
     assert_eq!(
@@ -165,8 +156,127 @@ fn no_confirmation_creates_nothing_and_a_ticket_cannot_be_used_at_its_deadline()
         0
     );
     let retry = send(&now, &mut store, ALICE);
-    let pending = ticket(&now, &mut store, ALICE, &retry);
-    assert!(now.confirm_creation(&mut store, pending.expose()).is_ok());
+    let pending = ticket(&now, &mut store, ALICE, &retry, DEVICE_A);
+    assert!(
+        now.confirm_creation(&mut store, pending.expose(), DEVICE_A)
+            .is_ok()
+    );
+}
+
+#[test]
+fn rolled_back_clock_cannot_revive_expired_codes_or_tickets_after_restart() {
+    let dir = tempdir().unwrap();
+    let mut store = Store::open(dir.path(), true).unwrap();
+    let code = send(&at(START), &mut store, ALICE);
+    let attempt = send(&at(START + 1), &mut store, BOB);
+    let pending = ticket(&at(START + 1), &mut store, BOB, &attempt, DEVICE_B);
+
+    assert!(matches!(
+        verify(&at(START + 600), &mut store, ALICE, &code, DEVICE_A),
+        Err(Error::Denied)
+    ));
+    drop(store);
+    let mut store = Store::open(dir.path(), false).unwrap();
+    assert!(matches!(
+        verify(&at(START + 599), &mut store, ALICE, &code, DEVICE_A),
+        Err(Error::Denied)
+    ));
+
+    assert!(matches!(
+        at(START + 601).confirm_creation(&mut store, pending.expose(), DEVICE_B),
+        Err(Error::Denied)
+    ));
+    drop(store);
+    let mut store = Store::open(dir.path(), false).unwrap();
+    assert!(matches!(
+        at(START + 600).confirm_creation(&mut store, pending.expose(), DEVICE_B),
+        Err(Error::Denied)
+    ));
+}
+
+#[test]
+fn creation_ticket_requires_its_device_and_rechecks_ownership_at_confirmation() {
+    let dir = tempdir().unwrap();
+    let mut store = Store::open(dir.path(), true).unwrap();
+    let now = at(START);
+    let alice_code = send(&now, &mut store, ALICE);
+    let alice = ticket(&now, &mut store, ALICE, &alice_code, DEVICE_A);
+    let bob_code = send(&now, &mut store, BOB);
+    let bob = ticket(&now, &mut store, BOB, &bob_code, DEVICE_A);
+    assert!(matches!(
+        now.confirm_creation(&mut store, alice.expose(), DEVICE_B),
+        Err(Error::Denied)
+    ));
+    let bearer = now
+        .confirm_creation(&mut store, alice.expose(), DEVICE_A)
+        .unwrap();
+    assert!(store.authenticate(bearer.expose()).is_ok());
+    assert!(matches!(
+        now.confirm_creation(&mut store, bob.expose(), DEVICE_A),
+        Err(Error::Denied)
+    ));
+    let later = at(START + 60);
+    let bob_code = send(&later, &mut store, BOB);
+    assert!(matches!(
+        verify(&later, &mut store, BOB, &bob_code, DEVICE_A),
+        Err(Error::Denied)
+    ));
+    let later = at(START + 120);
+    let retry = send(&later, &mut store, BOB);
+    ticket(&later, &mut store, BOB, &retry, DEVICE_B);
+}
+
+#[test]
+fn lost_enrollment_reply_can_be_recovered_at_device_capacity_after_restart() {
+    let dir = tempdir().unwrap();
+    let mut store = Store::open(dir.path(), true).unwrap();
+    let owner = register(&at(START), &mut store, ALICE, DEVICE_A);
+    let owner = store.authenticate(owner.expose()).unwrap();
+    let tx = store.write().unwrap();
+    for id in 1..=62 {
+        tx.execute(
+            "INSERT INTO devices VALUES (?1, ?2, ?3)",
+            params![owner.account, format!("fixture-{id}"), [id as u8; 32]],
+        )
+        .unwrap();
+    }
+    tx.commit().unwrap();
+
+    let lost = sign_in(&at(START + 60), &mut store, ALICE, SECOND_DEVICE);
+    let committed_device = store
+        .authenticate(lost.expose())
+        .unwrap()
+        .device_id()
+        .to_owned();
+    drop(lost);
+    drop(store);
+    let mut store = Store::open(dir.path(), false).unwrap();
+    let now = at(START + 120);
+    let attempt = send(&now, &mut store, ALICE);
+    assert!(matches!(
+        verify(&now, &mut store, ALICE, &attempt, DEVICE_B),
+        Err(Error::Capacity("devices"))
+    ));
+    let now = at(START + 180);
+    let attempt = send(&now, &mut store, ALICE);
+    assert!(matches!(
+        verify(&now, &mut store, ALICE, &attempt, &committed_device),
+        Err(Error::Denied)
+    ));
+    let VerifiedCode::SignedIn(resumed) =
+        verify(&now, &mut store, ALICE, &attempt, SECOND_DEVICE).unwrap()
+    else {
+        panic!("expected sign-in on the enrolled device");
+    };
+    assert_eq!(
+        store.authenticate(resumed.expose()).unwrap().device_id(),
+        committed_device
+    );
+    let devices: i64 = store
+        .db
+        .query_row("SELECT count(*) FROM devices", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(devices, 64);
 }
 
 #[test]
@@ -185,12 +295,12 @@ fn codes_are_six_ascii_digits_and_keep_leading_zeroes() {
     assert!(attempt.1.len() == 6 && attempt.1.bytes().all(|byte| byte.is_ascii_digit()));
     for invalid in ["12345", "1234567", "12345A", "１２３４５６"] {
         assert!(matches!(
-            now.verify_code(&mut store, ALICE, &attempt.0, invalid, None),
+            now.verify_code(&mut store, ALICE, &attempt.0, invalid, DEVICE_A),
             Err(Error::Denied)
         ));
     }
     assert!(matches!(
-        verify(&now, &mut store, ALICE, &attempt, None),
+        verify(&now, &mut store, ALICE, &attempt, DEVICE_A),
         Ok(VerifiedCode::CreationRequired(_))
     ));
 }
@@ -202,7 +312,7 @@ fn attempts_and_code_expiry_are_enforced_after_reopen() {
     let now = at(START);
     let attempt = send(&now, &mut store, ALICE);
     assert!(matches!(
-        verify(&now, &mut store, BOB, &attempt, None),
+        verify(&now, &mut store, BOB, &attempt, DEVICE_A),
         Err(Error::Denied)
     ));
     let wrong = if attempt.1 == "000000" {
@@ -212,18 +322,18 @@ fn attempts_and_code_expiry_are_enforced_after_reopen() {
     };
     for _ in 0..4 {
         assert!(matches!(
-            now.verify_code(&mut store, ALICE, &attempt.0, wrong, None),
+            now.verify_code(&mut store, ALICE, &attempt.0, wrong, DEVICE_A),
             Err(Error::Denied)
         ));
     }
     drop(store);
     let mut store = Store::open(dir.path(), false).unwrap();
     assert!(matches!(
-        now.verify_code(&mut store, ALICE, &attempt.0, wrong, None),
+        now.verify_code(&mut store, ALICE, &attempt.0, wrong, DEVICE_A),
         Err(Error::Denied)
     ));
     assert!(matches!(
-        verify(&now, &mut store, ALICE, &attempt, None),
+        verify(&now, &mut store, ALICE, &attempt, DEVICE_A),
         Err(Error::Denied)
     ));
     assert_eq!(
@@ -233,17 +343,17 @@ fn attempts_and_code_expiry_are_enforced_after_reopen() {
     );
     let second = send(&at(START + 60), &mut store, ALICE);
     assert!(matches!(
-        verify(&at(START + 660), &mut store, ALICE, &second, None),
+        verify(&at(START + 660), &mut store, ALICE, &second, DEVICE_A),
         Err(Error::Denied)
     ));
     let now = at(START + 661);
     let third = send(&now, &mut store, ALICE);
     assert!(matches!(
-        now.verify_code(&mut store, ALICE, &third.0, "bad", None),
+        now.verify_code(&mut store, ALICE, &third.0, "bad", DEVICE_A),
         Err(Error::Denied)
     ));
     assert!(matches!(
-        verify(&now, &mut store, ALICE, &third, None),
+        verify(&now, &mut store, ALICE, &third, DEVICE_A),
         Ok(VerifiedCode::CreationRequired(_))
     ));
 }
@@ -253,7 +363,7 @@ fn request_limits_apply_to_any_address_and_expired_rows_can_be_pruned() {
     let dir = tempdir().unwrap();
     let mut store = Store::open(dir.path(), true).unwrap();
     let known_at = at(START);
-    register(&known_at, &mut store, ALICE);
+    register(&known_at, &mut store, ALICE, DEVICE_A);
     send(&known_at, &mut store, BOB);
     for n in 1..5 {
         let now = at(START + n * 60);
@@ -274,7 +384,7 @@ fn request_limits_apply_to_any_address_and_expired_rows_can_be_pruned() {
     let now = at(START + 3600);
     send(&now, &mut store, ALICE);
     let attempt = send(&now, &mut store, BOB);
-    ticket(&now, &mut store, BOB, &attempt);
+    ticket(&now, &mut store, BOB, &attempt, DEVICE_B);
     for n in 0..502 {
         send(&now, &mut store, &format!("user{n}@example.test"));
     }
@@ -327,11 +437,11 @@ fn a_failed_resend_invalidates_the_previous_code_and_preserves_cooldown() {
     drop(store);
     let mut store = Store::open(dir.path(), false).unwrap();
     assert!(matches!(
-        verify(&now, &mut store, ALICE, &first, None),
+        verify(&now, &mut store, ALICE, &first, DEVICE_A),
         Err(Error::Denied)
     ));
     assert!(matches!(
-        now.verify_code(&mut store, ALICE, &failed, &mail.0, None),
+        now.verify_code(&mut store, ALICE, &failed, &mail.0, DEVICE_A),
         Err(Error::Denied)
     ));
     assert_eq!(
@@ -342,7 +452,7 @@ fn a_failed_resend_invalidates_the_previous_code_and_preserves_cooldown() {
     let now = at(START + 120);
     let retry = send(&now, &mut store, ALICE);
     assert!(matches!(
-        verify(&now, &mut store, ALICE, &retry, None),
+        verify(&now, &mut store, ALICE, &retry, DEVICE_A),
         Ok(VerifiedCode::CreationRequired(_))
     ));
 }
@@ -378,72 +488,69 @@ fn an_older_delivery_cannot_overwrite_a_newer_challenge() {
             &mut store,
             ALICE,
             &mail.replacement.unwrap(),
-            None
+            DEVICE_A
         ),
         Ok(VerifiedCode::CreationRequired(_))
     ));
 }
 
 #[test]
-fn concurrent_confirmation_issues_only_one_session() {
+fn concurrent_use_of_one_code_and_one_ticket_has_one_winner_at_each_step() {
+    fn race<T: Send>(dir: &Path, operation: impl Fn(&mut Store) -> Result<T> + Sync) -> T {
+        let connections = [(), ()].map(|()| Store::open(dir, false).unwrap());
+        let barrier = Barrier::new(2);
+        let [first, second] = thread::scope(|scope| {
+            connections
+                .map(|mut store| {
+                    let (barrier, operation) = (&barrier, &operation);
+                    scope.spawn(move || {
+                        barrier.wait();
+                        operation(&mut store)
+                    })
+                })
+                .map(|thread| thread.join().unwrap())
+        });
+        match (first, second) {
+            (Ok(winner), Err(Error::Denied)) | (Err(Error::Denied), Ok(winner)) => winner,
+            _ => panic!("expected exactly one accepted submission and one denial"),
+        }
+    }
     let dir = tempdir().unwrap();
     let mut store = Store::open(dir.path(), true).unwrap();
-    let now = at(START);
-    let attempt = send(&now, &mut store, ALICE);
-    let pending = ticket(&now, &mut store, ALICE, &attempt);
-    let barrier = Barrier::new(2);
-    let results = thread::scope(|scope| {
-        [(), ()]
-            .map(|()| {
-                scope.spawn(|| {
-                    let mut store = Store::open(dir.path(), false).unwrap();
-                    barrier.wait();
-                    at(START + 1).confirm_creation(&mut store, pending.expose())
-                })
-            })
-            .map(|thread| thread.join().unwrap())
+    let attempt = send(&at(START), &mut store, ALICE);
+    let VerifiedCode::CreationRequired(pending) = race(dir.path(), |store| {
+        verify(&at(START + 1), store, ALICE, &attempt, DEVICE_A)
+    }) else {
+        panic!("expected a creation ticket");
+    };
+    let bearer = race(dir.path(), |store| {
+        at(START + 2).confirm_creation(store, pending.expose(), DEVICE_A)
     });
-    assert_eq!(results.iter().filter(|result| result.is_ok()).count(), 1);
-    assert_eq!(
-        results
-            .iter()
-            .filter(|result| matches!(result, Err(Error::Denied)))
-            .count(),
-        1
-    );
-    let issued = results.into_iter().find_map(Result::ok).unwrap();
-    assert!(store.authenticate(issued.bearer.expose()).is_ok());
+    assert!(store.authenticate(bearer.expose()).is_ok());
 }
 
 #[test]
 fn sign_out_all_revokes_materialized_sessions_but_preserves_grants_for_the_same_device() {
     let dir = tempdir().unwrap();
     let mut store = Store::open(dir.path(), true).unwrap();
-    let first = register(&at(START), &mut store, ALICE);
-    let owner = store.authenticate(first.bearer.expose()).unwrap();
+    let first = register(&at(START), &mut store, ALICE, DEVICE_A);
+    let owner = store.authenticate(first.expose()).unwrap();
     let copy = store
         .create_copy(&owner, "setup", b"sealed recovery")
         .unwrap();
-    let second = sign_in(&at(START + 60), &mut store, ALICE, None);
-    let other = store.authenticate(second.bearer.expose()).unwrap();
+    let second = sign_in(&at(START + 60), &mut store, ALICE, SECOND_DEVICE);
+    let other = store.authenticate(second.expose()).unwrap();
     assert_ne!(other.device_id(), owner.device_id());
     assert!(matches!(store.head(&other, &copy), Err(Error::Denied)));
-    let foreign = register(&at(START + 60), &mut store, BOB);
-    let foreign_credential = foreign.new_device_credential.as_ref().unwrap();
+    let foreign = register(&at(START + 60), &mut store, BOB, DEVICE_B);
     let auth = at(START + 120);
     let attempt = send(&auth, &mut store, ALICE);
     assert!(matches!(
-        verify(
-            &auth,
-            &mut store,
-            ALICE,
-            &attempt,
-            Some(foreign_credential.expose())
-        ),
+        verify(&auth, &mut store, ALICE, &attempt, DEVICE_B),
         Err(Error::Denied)
     ));
     assert!(matches!(
-        verify(&auth, &mut store, ALICE, &attempt, None),
+        verify(&auth, &mut store, ALICE, &attempt, DEVICE_A),
         Err(Error::Denied)
     ));
 
@@ -453,7 +560,7 @@ fn sign_out_all_revokes_materialized_sessions_but_preserves_grants_for_the_same_
         .unwrap();
     for (session, issued) in [(&owner, &first), (&other, &second)] {
         assert!(matches!(
-            store.authenticate(issued.bearer.expose()),
+            store.authenticate(issued.expose()),
             Err(Error::Denied)
         ));
         assert!(matches!(
@@ -480,15 +587,10 @@ fn sign_out_all_revokes_materialized_sessions_but_preserves_grants_for_the_same_
         ),
         Err(Error::Denied)
     ));
-    assert!(store.authenticate(foreign.bearer.expose()).is_ok());
+    assert!(store.authenticate(foreign.expose()).is_ok());
 
-    let resumed = sign_in(
-        &at(START + 180),
-        &mut store,
-        ALICE,
-        Some(first.new_device_credential.as_ref().unwrap().expose()),
-    );
-    let resumed = store.authenticate(resumed.bearer.expose()).unwrap();
+    let resumed = sign_in(&at(START + 180), &mut store, ALICE, DEVICE_A);
+    let resumed = store.authenticate(resumed.expose()).unwrap();
     assert_eq!(resumed.device_id(), owner.device_id());
     assert!(matches!(store.head(&owner, &copy), Err(Error::Denied)));
     assert!(store.head(&resumed, &copy).unwrap().is_none());
