@@ -509,6 +509,17 @@ const canDictate = computed(
 );
 const accessWelcome =
   useTemplateRef<InstanceType<typeof ChatAccessWelcome>>("accessWelcome");
+watch(showAccessWelcome, async (show) => {
+  const owner = chat.value;
+  if (!show || !composer.value?.$el.contains(document.activeElement)) return;
+  await nextTick();
+  if (
+    owner === chat.value &&
+    !composer.value &&
+    document.activeElement === document.body
+  )
+    accessWelcome.value?.focus();
+});
 watch(
   [composer, accessWelcome, () => props.focusComposerOnOpen],
   ([control, welcome, requested]) => {
