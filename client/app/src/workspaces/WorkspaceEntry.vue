@@ -111,7 +111,7 @@ async function dismissOpeningError(): Promise<void> {
 }
 const {
   enabled: pilotEnabled,
-  availability: syncAvailable,
+  available: syncAvailable,
   setEnabled: setPilotEnabled,
 } = useSyncPilot(() => !props.state.mobile);
 const appDialog = ref<"experimental" | "sync" | null>(null);
@@ -124,10 +124,6 @@ async function closeAppDialog() {
   await nextTick();
   appMenuTrigger.value?.focus();
 }
-watch([pilotEnabled, syncAvailable], ([enabled, available]) => {
-  if ((!enabled || !available) && appDialog.value === "sync")
-    void closeAppDialog();
-});
 const appMenuOpen = ref(false);
 const appMenuId = useId();
 const appMenuTrigger =
@@ -381,6 +377,7 @@ defineExpose({ back });
               {{ t("settings.analytics.title") }}
             </SituateButton>
             <SituateButton
+              v-if="syncAvailable"
               variant="plain"
               type="button"
               role="menuitem"
@@ -391,7 +388,7 @@ defineExpose({ back });
               {{ t("syncPilot.experimentalFeatures") }}
             </SituateButton>
             <SituateButton
-              v-if="pilotEnabled && syncAvailable"
+              v-if="pilotEnabled"
               variant="plain"
               type="button"
               role="menuitem"
@@ -590,14 +587,13 @@ defineExpose({ back });
       </p>
     </div>
     <ExperimentalFeatures
-      v-if="appDialog === 'experimental'"
+      v-if="appDialog === 'experimental' && syncAvailable"
       :enabled="pilotEnabled"
-      :availability="syncAvailable"
       :set-enabled="setPilotEnabled"
       @close="closeAppDialog"
     />
     <SyncSignIn
-      v-else-if="appDialog === 'sync' && pilotEnabled && syncAvailable"
+      v-else-if="appDialog === 'sync' && pilotEnabled"
       @close="closeAppDialog"
     />
     <SituateDialog

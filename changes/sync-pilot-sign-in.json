@@ -9,9 +9,9 @@
           "id": "sync-pilot-sign-in",
           "type": "changed",
           "platforms": ["macos"],
-          "title": "Synchronization pilot in the workspace chooser",
+          "title": "Only available actions in the workspace chooser",
           "paragraphs": [
-            "To test account sign-in, opt in under Experimental Features in the workspace chooser menu. Sign-in requires a local test service. The pilot does not transfer or synchronize workspaces."
+            "The workspace chooser no longer offers to import a workspace from sync, which was unavailable. You can still create or open a workspace on this device."
           ]
         }
       ]
@@ -23,9 +23,9 @@
           "id": "sync-pilot-sign-in",
           "type": "changed",
           "platforms": ["macos"],
-          "title": "Pilot für die Synchronisierung in der Arbeitsbereichsauswahl",
+          "title": "Nur verfügbare Aktionen in der Arbeitsbereichsauswahl",
           "paragraphs": [
-            "Wenn du die Kontoanmeldung testen möchtest, aktiviere den Piloten unter „Experimentelle Funktionen“ im Menü der Arbeitsbereichsauswahl. Die Anmeldung setzt einen lokalen Testdienst voraus. Der Pilot überträgt und synchronisiert keine Arbeitsbereiche."
+            "Die Arbeitsbereichsauswahl zeigt die bisher nicht verfügbare Option zur Übernahme eines synchronisierten Arbeitsbereichs nicht mehr an. Du kannst weiterhin Arbeitsbereiche auf diesem Gerät erstellen oder öffnen."
           ]
         }
       ]

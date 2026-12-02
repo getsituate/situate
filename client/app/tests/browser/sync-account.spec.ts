@@ -18,7 +18,20 @@ async function start(
   page: Page,
   available: boolean,
   answers: Record<string, Answer[]> = {},
+  failSave = false,
 ) {
+  let enabled = false;
+  await page.exposeFunction(
+    "__syncPilotPreference",
+    (value: boolean | undefined) => {
+      if (!available) return null;
+      if (typeof value === "boolean") {
+        if (failSave) throw new Error("Cannot write device preference");
+        enabled = value;
+      }
+      return enabled;
+    },
+  );
   await workspaceFixture(page, {
     ready: true,
     mobile: false,
@@ -28,31 +41,26 @@ async function start(
     failures: [],
     error: null,
   });
-  await page.addInitScript(
-    ({ available, answers }) => {
-      Reflect.set(
-        window,
-        "__syncAccountInvoke",
-        (request: { action: string }) => {
-          if (request.action === "availability")
-            return { kind: "availability", available };
-          const answer = answers[request.action]?.shift();
-          if (!answer)
-            throw new Error(`Unexpected sync action: ${request.action}`);
-          if ("error" in answer) throw answer.error;
-          if ("defer" in answer) {
-            return new Promise((resolve) => {
-              Reflect.set(window, "__finishSyncRequest", () =>
-                resolve(answer.defer),
-              );
-            });
-          }
-          return answer.reply;
-        },
-      );
-    },
-    { available, answers },
-  );
+  await page.addInitScript((answers) => {
+    Reflect.set(
+      window,
+      "__syncAccountInvoke",
+      (request: { action: string }) => {
+        const answer = answers[request.action]?.shift();
+        if (!answer)
+          throw new Error(`Unexpected sync action: ${request.action}`);
+        if ("error" in answer) throw answer.error;
+        if ("defer" in answer) {
+          return new Promise((resolve) => {
+            Reflect.set(window, "__finishSyncRequest", () =>
+              resolve(answer.defer),
+            );
+          });
+        }
+        return answer.reply;
+      },
+    );
+  }, answers);
   await page.goto("/");
 }
 
@@ -91,10 +99,10 @@ async function enable(page: Page) {
 }
 
 test(
-  "discloses pilot risks before enabling, remembers the choice, and keeps local workspaces usable without a service",
+  "discloses pilot risks before enabling on a supported build",
   { tag: "@visual-desktop" },
   async ({ page, visual }) => {
-    await start(page, false);
+    await start(page, true);
     await menu(page).click();
     await expect(
       page.getByRole("menuitem", { name: "Sign in to Situate" }),
@@ -108,39 +116,96 @@ test(
       ),
     ).toBeVisible();
     await expect(button(page, "Enable on this device")).toBeEnabled();
-    expect(await requests(page)).toEqual([]);
     await visual.capture("workspaces.sync-pilot-off");
     await button(page, "Enable on this device").focus();
     await page.keyboard.press("Space");
     await expect(features.getByRole("status")).toContainText(
-      "not connected to a local test service",
+      "You can now sign in from the workspace chooser menu.",
     );
-    await visual.capture("workspaces.sync-pilot-unavailable");
+    await visual.capture("workspaces.sync-pilot-enabled");
     await page.keyboard.press("Escape");
     await expect(features).not.toBeVisible();
     await expect(menu(page)).toBeFocused();
     await menu(page).click();
     await expect(
       page.getByRole("menuitem", { name: "Sign in to Situate" }),
-    ).toHaveCount(0);
-    await page.keyboard.press("Escape");
-    await expect(
-      page.getByRole("button", { name: /^Open a workspace/ }),
-    ).toBeEnabled();
-    await expect(
-      page.getByRole("button", { name: /^Create a workspace/ }),
-    ).toBeEnabled();
-    expect(await requests(page)).toEqual([{ action: "availability" }]);
-    await page.reload();
-    await experimental(page);
-    await expect(button(page, "Disable on this device")).toBeVisible();
-    await button(page, "Disable on this device").click();
-    await page.reload();
-    await experimental(page);
-    await expect(button(page, "Enable on this device")).toBeVisible();
+    ).toBeVisible();
     expect(await requests(page)).toEqual([]);
   },
 );
+
+test("hides the pilot without native capability and leaves local actions available", async ({
+  page,
+}) => {
+  await start(page, false);
+  await menu(page).click();
+  await expect(
+    page.getByRole("menuitem", { name: "Quit Situate" }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("menuitem", { name: "Experimental Features" }),
+  ).toHaveCount(0);
+  await expect(
+    page.getByRole("menuitem", { name: "Sign in to Situate" }),
+  ).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await expect(
+    page.getByRole("button", { name: /^Open a workspace/ }),
+  ).toBeEnabled();
+  await expect(
+    page.getByRole("button", { name: /^Create a workspace/ }),
+  ).toBeEnabled();
+  expect(await requests(page)).toEqual([]);
+});
+
+test("reopens the device opt-in on a different development origin", async ({
+  page,
+  baseURL,
+}) => {
+  await start(page, true);
+  await enable(page);
+
+  const firstOrigin = new URL(baseURL!);
+  const nextOrigin = new URL(firstOrigin);
+  nextOrigin.port = firstOrigin.port === "1420" ? "1421" : "1420";
+  await page.route(`${nextOrigin.origin}/**`, async (route) => {
+    const url = new URL(route.request().url());
+    const response = await route.fetch({
+      url: new URL(url.pathname + url.search, firstOrigin).href,
+    });
+    await route.fulfill({ response });
+  });
+
+  await page.goto(nextOrigin.origin);
+  expect(new URL(page.url()).origin).toBe(nextOrigin.origin);
+  await experimental(page);
+  await expect(button(page, "Disable on this device")).toBeEnabled();
+  await button(page, "Disable on this device").click();
+  await expect(button(page, "Enable on this device")).toBeEnabled();
+
+  await page.goto(firstOrigin.origin);
+  await experimental(page);
+  await expect(button(page, "Enable on this device")).toBeEnabled();
+  expect(await requests(page)).toEqual([]);
+});
+
+test("keeps opt-in off when the device preference cannot be written", async ({
+  page,
+}) => {
+  await start(page, true, {}, true);
+  await experimental(page);
+  await button(page, "Enable on this device").click();
+  await expect(page.getByRole("alert")).toContainText(
+    "Could not confirm your choice was saved",
+  );
+  await page.keyboard.press("Escape");
+  await expect(button(page, "Enable on this device")).toBeEnabled();
+  await button(page, "Close").click();
+  await menu(page).click();
+  await expect(
+    page.getByRole("menuitem", { name: "Sign in to Situate" }),
+  ).toHaveCount(0);
+});
 
 test("verifies a code before asking to create an account; Back cancels the challenge", async ({
   page,
@@ -185,7 +250,6 @@ test("verifies a code before asking to create an account; Back cancels the chall
   await button(page, "Close").click();
   await expect(menu(page)).toBeFocused();
   expect(await requests(page)).toEqual([
-    { action: "availability" },
     { action: "requestCode", email },
     { action: "verifyCode", email, challengeId, code: "001234" },
     { action: "verifyCode", email, challengeId, code: "001234" },
@@ -213,7 +277,6 @@ test("cancels a pending code request without advancing after a late response", a
   await signIn(page);
   await expect(dialog(page, "Sign in to Situate")).toBeVisible();
   expect(await requests(page)).toEqual([
-    { action: "availability" },
     { action: "requestCode", email },
     { action: "cancel" },
   ]);
@@ -305,17 +368,13 @@ for (const [outcome, answer, message, next] of [
     await expect(dialog(page, "Situate account")).toBeVisible();
     await button(page, "Sign out on all devices").click();
     await expect(dialog(page, "Sign out on all devices")).toContainText(email);
-    expect(await requests(page)).toEqual([
-      { action: "availability" },
-      { action: "session", email },
-    ]);
+    expect(await requests(page)).toEqual([{ action: "session", email }]);
     await button(page, "Sign out on all devices").click();
     await expect(page.getByRole("alert")).toContainText(message);
     await page.keyboard.press("Escape");
     if (next) await expect(dialog(page, next)).toBeVisible();
     else await expect(menu(page)).toBeFocused();
     expect(await requests(page)).toEqual([
-      { action: "availability" },
       { action: "session", email },
       { action: "signOutAll", email },
     ]);
