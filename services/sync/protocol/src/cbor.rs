@@ -10,6 +10,23 @@ pub(crate) fn binding(domain: u64, scope: &Scope) -> Vec<u8> {
     out
 }
 
+pub(crate) fn record_envelope(scope: Scope, action: u64) -> Vec<u8> {
+    let mut out = Vec::new();
+    array(&mut out, 4);
+    uint(&mut out, 1);
+    scope.write(&mut out);
+    uint(&mut out, action);
+    out
+}
+
+pub(crate) fn read_record_envelope(input: &mut Decoder<'_>) -> Result<(Scope, u64), Error> {
+    input.array(4)?;
+    if input.uint()? != 1 {
+        return Err(Error::InvalidCbor);
+    }
+    Ok((Scope::read(input)?, input.uint()?))
+}
+
 pub(crate) fn array(out: &mut Vec<u8>, count: u64) {
     head(out, 4, count);
 }
