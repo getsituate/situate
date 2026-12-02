@@ -72,6 +72,48 @@ fn returns_the_published_tip_on_every_page_with_contiguous_entries() {
     }
 }
 
+#[cfg(feature = "verify")]
+#[test]
+fn complete_pages_require_an_independent_key_and_cannot_roll_back_a_saved_tip() {
+    let scope = Scope::decode(&fixture("scope")).unwrap();
+    let read = ProvisionalLogRequest::new(scope, None, 2).unwrap();
+    let genesis_key = fixture("rfc8032_key").try_into().unwrap();
+    let published = CreatorLogPage::decode(read, &fixture("published_log")).unwrap();
+    let prior = CreatorLogPage::decode(read, &fixture("genesis_page")).unwrap();
+    let pin = crate::LogPin {
+        counter: 1,
+        hash: published.tip,
+    };
+    assert_eq!(
+        published
+            .verify_complete(scope, genesis_key, Some(pin))
+            .unwrap()
+            .tip(),
+        (1, published.tip)
+    );
+    assert!(matches!(
+        prior.verify_complete(scope, genesis_key, Some(pin)),
+        Err(Error::PinNotReached)
+    ));
+    assert!(matches!(
+        published.verify_complete(scope, [0; 32], None),
+        Err(Error::InvalidSigner)
+    ));
+
+    let fake_entry =
+        SignedEntry::from_parts(published.publication.unwrap().body().clone(), [0; 64]).unwrap();
+    let fake_tip = fake_entry.hash(&scope);
+    let forged = CreatorLogPage {
+        tip: fake_tip,
+        publication: Some(fake_entry),
+        ..published
+    };
+    assert!(matches!(
+        forged.verify_complete(scope, genesis_key, None),
+        Err(Error::InvalidSignature)
+    ));
+}
+
 #[test]
 fn refuses_inconsistent_page_contents_and_incomplete_full_pages() {
     let scope = Scope::decode(&fixture("scope")).unwrap();

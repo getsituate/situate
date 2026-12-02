@@ -76,6 +76,38 @@ impl CreatorLogPage {
         Ok(page)
     }
 
+    /// Verify a complete page with a separately trusted genesis key and any saved pin.
+    /// A valid chain does not prove that the relay offered its newest state.
+    #[cfg(feature = "verify")]
+    pub fn verify_complete(
+        &self,
+        scope: crate::Scope,
+        genesis_key: [u8; 32],
+        saved: Option<crate::LogPin>,
+    ) -> Result<crate::VerifiedLog, Error> {
+        self.check(ProvisionalLogRequest::new(scope, None, 2)?)?;
+        let (genesis, record) = self.genesis.as_ref().ok_or(Error::InvalidRecord)?;
+        let verified = match saved {
+            Some(pin) => {
+                let mut log =
+                    crate::ReturningLog::from_genesis(scope, genesis_key, pin, genesis, *record)?;
+                if let Some(entry) = &self.publication {
+                    log.replay_publication(entry)?;
+                }
+                log.finish()?
+            }
+            None => {
+                let mut log =
+                    crate::VerifiedLog::from_genesis(scope, genesis_key, genesis, *record)?;
+                if let Some(entry) = &self.publication {
+                    log.replay_publication(entry)?;
+                }
+                log
+            }
+        };
+        Ok(verified)
+    }
+
     fn count(&self) -> u64 {
         u64::from(self.genesis.is_some()) + u64::from(self.publication.is_some())
     }
