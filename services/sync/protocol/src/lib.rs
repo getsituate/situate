@@ -1,6 +1,6 @@
 //! Wire records for the proposed Situate sync v1 protocol.
 //! The default build is keyless. The `verify` feature enables log verification;
-//! `client` also enables entry signing and unit encryption and decryption.
+//! `client` also enables entry signing, pairing envelopes and content encryption.
 
 #![forbid(unsafe_code)]
 
@@ -15,6 +15,8 @@ mod log;
 #[cfg(feature = "client")]
 pub mod manifest;
 mod pairing;
+#[cfg(feature = "client")]
+pub mod pairing_envelope;
 mod publication_wire;
 #[cfg(feature = "client")]
 mod recovery;
@@ -117,9 +119,9 @@ impl std::fmt::Display for Error {
             Self::EpochMismatch => "unexpected unit epoch",
             Self::HeaderMismatch => "unexpected unit header",
             Self::DigestMismatch => "unit digest mismatch",
-            Self::Randomness => "failed to generate a unit ID",
-            Self::Encryption => "unit encryption failed",
-            Self::Authentication => "unit authentication failed",
+            Self::Randomness => "failed to generate random bytes",
+            Self::Encryption => "encryption failed",
+            Self::Authentication => "authentication failed",
             Self::LogItemTooLarge => "log item exceeds the size limit",
             Self::LogCapacityExceeded => "publication log exceeds the entry limit",
             Self::TooManyPayloadRefs => "publication head exceeds the payload reference limit",
@@ -130,7 +132,7 @@ impl std::fmt::Display for Error {
             Self::PinMismatch => "log does not match the saved checkpoint",
             Self::InvalidSigner => "unexpected log entry signer",
             Self::InvalidPublicKey => "invalid public key encoding",
-            Self::InvalidSignature => "log entry signature verification failed",
+            Self::InvalidSignature => "signature verification failed",
             Self::InvalidRecord => "recovery record does not match the entry or attachment",
             Self::InvalidHead => "invalid publication head references",
             Self::RestartMismatch => "publication or genesis does not match the restart binding",

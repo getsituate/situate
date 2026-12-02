@@ -27,21 +27,25 @@ impl PairingContext {
     /// Checks the wire shape, not public-key validity, roster membership or freshness.
     pub fn decode(bytes: &[u8]) -> Result<Self, Error> {
         let mut input = Decoder(bytes);
+        let context = Self::read(&mut input)?;
+        input.finish()?;
+        Ok(context)
+    }
+
+    pub(crate) fn read(input: &mut Decoder<'_>) -> Result<Self, Error> {
         input.array(7)?;
-        let context = Self {
+        Ok(Self {
             attempt: input.bytes_fixed()?,
             expires: input.uint()?,
             pin: input.bytes_fixed()?,
             epoch: NonZeroU64::new(input.uint()?).ok_or(Error::InvalidCbor)?,
             recovery_generation: NonZeroU64::new(input.uint()?).ok_or(Error::InvalidCbor)?,
-            approver: DeviceRecord::read(&mut input)?,
-            recipient: DeviceRecord::read(&mut input)?,
-        };
-        input.finish()?;
-        Ok(context)
+            approver: DeviceRecord::read(input)?,
+            recipient: DeviceRecord::read(input)?,
+        })
     }
 
-    fn write(&self, out: &mut Vec<u8>) {
+    pub(crate) fn write(&self, out: &mut Vec<u8>) {
         cbor::array(out, 7);
         cbor::bytes(out, &self.attempt);
         cbor::uint(out, self.expires);
