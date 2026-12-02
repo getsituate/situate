@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 2,
+  "id": "local-sync-account-client",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": []
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": []
+    }
+  },
+  "emptyReason": "Adds native account operations for the local development synchronization service. Released builds do not connect to a synchronization service."
+}

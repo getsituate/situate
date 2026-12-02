@@ -200,119 +200,40 @@ pub(crate) fn desktop_browser(url: &str) -> Result<(), String> {
     situate_host::external::open(url.as_ref()).map_err(|_| "native.ai.browser.openFailed".into())
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(desktop)]
 mod platform {
     use super::*;
-    use security_framework::passwords::{
-        PasswordOptions, delete_generic_password_options, generic_password,
-        set_generic_password_options,
-    };
-    fn options(account: &str) -> PasswordOptions {
-        let mut options = PasswordOptions::new_generic_password(SERVICE, account);
-        options.set_access_synchronized(Some(false));
-        options
-    }
-    fn error(error: security_framework::base::Error) -> String {
-        match error.code() {
-            -25300 => MISSING,
-            -25308 | -25293 => LOCKED,
-            -25291 => UNAVAILABLE,
-            _ => FAILED,
+    use crate::device_secret::{Error, Store};
+
+    const STORE: Store = Store::new(SERVICE, "Situate provider wrapping key");
+
+    fn error(error: Error) -> String {
+        match error {
+            Error::Missing => MISSING,
+            Error::Locked => LOCKED,
+            Error::Unavailable => UNAVAILABLE,
+            Error::Failed => FAILED,
+            Error::Invalid => INVALID,
         }
         .into()
     }
-    pub(super) fn get(_: &tauri::AppHandle, account: &str) -> Result<Vec<u8>, String> {
-        generic_password(options(account)).map_err(error)
-    }
-    pub(super) fn set(_: &tauri::AppHandle, account: &str, key: &[u8]) -> Result<(), String> {
-        set_generic_password_options(key, options(account)).map_err(error)
-    }
-    pub(super) fn delete(_: &tauri::AppHandle, account: &str) -> Result<(), String> {
-        match delete_generic_password_options(options(account)) {
-            Ok(()) => Ok(()),
-            Err(e) if e.code() == -25300 => Ok(()),
-            Err(e) => Err(error(e)),
-        }
-    }
-    pub(super) fn available(app: &tauri::AppHandle) -> Result<(), String> {
-        match get(app, "availability-probe") {
-            Ok(_) => Ok(()),
-            Err(e) if e == MISSING => Ok(()),
-            Err(e) => Err(e),
-        }
-    }
-}
 
-#[cfg(target_os = "linux")]
-mod platform {
-    use super::*;
-    use secret_service::{EncryptionType, blocking::SecretService};
-    use std::collections::HashMap;
-    fn service() -> Result<SecretService<'static>, String> {
-        SecretService::connect(EncryptionType::Dh).map_err(|_| UNAVAILABLE.into())
-    }
-    fn collection<'a>(
-        service: &'a SecretService<'a>,
-    ) -> Result<secret_service::blocking::Collection<'a>, String> {
-        let collection = service
-            .get_default_collection()
-            .map_err(|_| UNAVAILABLE.to_string())?;
-        if collection.is_locked().map_err(|_| FAILED.to_string())? {
-            return Err(LOCKED.into());
-        }
-        Ok(collection)
-    }
-    fn attributes(account: &str) -> HashMap<&str, &str> {
-        HashMap::from([("service", SERVICE), ("account", account)])
-    }
-    pub(super) fn available(_: &tauri::AppHandle) -> Result<(), String> {
-        let service = service()?;
-        collection(&service)?;
-        Ok(())
-    }
     pub(super) fn get(_: &tauri::AppHandle, account: &str) -> Result<Vec<u8>, String> {
-        let service = service()?;
-        let collection = collection(&service)?;
-        let items = collection
-            .search_items(attributes(account))
-            .map_err(|_| FAILED.to_string())?;
-        if items.len() > 1 {
-            return Err(INVALID.into());
-        }
-        let item = items.first().ok_or_else(|| MISSING.to_string())?;
-        if item.is_locked().map_err(|_| FAILED.to_string())? {
-            return Err(LOCKED.into());
-        }
-        item.get_secret().map_err(|_| FAILED.into())
+        STORE.get(account).map(|key| key.to_vec()).map_err(error)
     }
+
     pub(super) fn set(_: &tauri::AppHandle, account: &str, key: &[u8]) -> Result<(), String> {
-        let service = service()?;
-        collection(&service)?
-            .create_item(
-                "Situate provider wrapping key",
-                attributes(account),
-                key,
-                true,
-                "application/octet-stream",
-            )
-            .map_err(|_| FAILED.to_string())?;
-        Ok(())
+        STORE
+            .set(account, key.try_into().map_err(|_| error(Error::Invalid))?)
+            .map_err(error)
     }
+
     pub(super) fn delete(_: &tauri::AppHandle, account: &str) -> Result<(), String> {
-        let service = service()?;
-        let collection = collection(&service)?;
-        let items = collection
-            .search_items(attributes(account))
-            .map_err(|_| FAILED.to_string())?;
-        for item in &items {
-            if item.is_locked().map_err(|_| FAILED.to_string())? {
-                return Err(LOCKED.into());
-            }
-        }
-        for item in items {
-            item.delete().map_err(|_| FAILED.to_string())?;
-        }
-        Ok(())
+        STORE.delete(account).map_err(error)
+    }
+
+    pub(super) fn available(_: &tauri::AppHandle) -> Result<(), String> {
+        STORE.available().map_err(error)
     }
 }
 
@@ -322,28 +243,6 @@ mod windows;
 #[cfg(all(test, target_os = "windows"))]
 pub(crate) fn open_browser_for_test(url: &str) -> bool {
     desktop_browser(url).is_ok()
-}
-
-#[cfg(target_os = "windows")]
-mod platform {
-    use super::*;
-
-    pub(super) fn get(_: &tauri::AppHandle, account: &str) -> Result<Vec<u8>, String> {
-        windows::get(account)
-    }
-    pub(super) fn set(_: &tauri::AppHandle, account: &str, key: &[u8]) -> Result<(), String> {
-        windows::set(account, key)
-    }
-    pub(super) fn delete(_: &tauri::AppHandle, account: &str) -> Result<(), String> {
-        windows::delete(account)
-    }
-    pub(super) fn available(_: &tauri::AppHandle) -> Result<(), String> {
-        match windows::get("availability-probe") {
-            Ok(_) => Ok(()),
-            Err(e) if e == MISSING => Ok(()),
-            Err(e) => Err(e),
-        }
-    }
 }
 
 #[cfg(mobile)]
