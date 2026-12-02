@@ -9,6 +9,7 @@ mod cbor;
 mod client;
 mod genesis_wire;
 mod log;
+mod pairing;
 #[cfg(feature = "client")]
 mod recovery;
 mod reservation_wire;
@@ -30,6 +31,7 @@ pub use log::{
     DeviceRecord, EntryBody, GenesisAttachment, Head, MAX_LOG_ITEM_BYTES, MAX_PAYLOAD_REFS,
     RECOVERY_CIPHERTEXT_BYTES, RecoveryRecord, RestartBinding, SignedEntry, Transition,
 };
+pub use pairing::{PairingComparison, PairingContext, PairingRole, PairingTranscript, PairingView};
 #[cfg(feature = "client")]
 pub use recovery::{OpenedRecovery, RecoveryEnvelope, RecoveryKey, create_recovery, open_recovery};
 pub use reservation_wire::{
@@ -74,6 +76,12 @@ pub enum Error {
     DuplicateOperation,
     DuplicateRevision,
     MissingUnit,
+    PairingViewMismatch,
+    PairingRoleMismatch,
+    PairingPhaseOutOfOrder,
+    PairingPhaseConflict,
+    PairingOpeningMismatch,
+    PairingStopped,
 }
 
 impl std::fmt::Display for Error {
@@ -107,6 +115,12 @@ impl std::fmt::Display for Error {
             Self::DuplicateOperation => "log operation is already bound",
             Self::DuplicateRevision => "revision is already in the log",
             Self::MissingUnit => "publication unit is missing",
+            Self::PairingViewMismatch => "pairing scope or context changed",
+            Self::PairingRoleMismatch => "unexpected device for pairing role",
+            Self::PairingPhaseOutOfOrder => "pairing opening arrived before both commitments",
+            Self::PairingPhaseConflict => "pairing phase value changed",
+            Self::PairingOpeningMismatch => "pairing salt does not match its commitment",
+            Self::PairingStopped => "pairing transcript is no longer active",
         })
     }
 }

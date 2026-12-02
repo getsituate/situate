@@ -20,14 +20,14 @@ pub struct DeviceRecord {
 }
 
 impl DeviceRecord {
-    fn write(&self, out: &mut Vec<u8>) {
+    pub(crate) fn write(&self, out: &mut Vec<u8>) {
         cbor::array(out, 3);
         cbor::bytes(out, self.device.as_bytes());
         cbor::bytes(out, &self.signing_key);
         cbor::bytes(out, &self.hpke_key);
     }
 
-    fn read(input: &mut Decoder<'_>) -> Result<Self, Error> {
+    pub(crate) fn read(input: &mut Decoder<'_>) -> Result<Self, Error> {
         input.array(3)?;
         Ok(Self {
             device: UuidV4::from_bytes(input.bytes_fixed()?)?,
