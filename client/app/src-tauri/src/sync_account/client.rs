@@ -15,7 +15,7 @@ use tokio_util::sync::CancellationToken;
 
 use flow::{Challenge, LIFETIME, SignIn};
 
-use super::{Action, Failure, Reason, Reply, local_http::LocalHttp};
+use super::{Action, Failure, Reason, Reply, local_http::LocalHttp, records::Records};
 use crate::device_secret::{Error as SecretError, Store};
 
 type Secret = [u8; 32];
@@ -129,7 +129,7 @@ impl Client {
             | Action::SignOutAll { email } => canonical_email(email)?,
         };
         let _lock = self.lock(data)?;
-        let scope = format!("{}:{:x}", self.worktree, Sha256::digest(email.as_bytes()));
+        let scope = self.account_scope(&email);
         let continuity = format!("{scope}:continuity");
         let session = format!("{scope}:bearer");
         let markers = SessionMarkers::new(data, &scope);
@@ -236,6 +236,35 @@ impl Client {
                 }
             }
         }
+    }
+
+    pub(super) fn records(
+        &self,
+        data: &Path,
+        vault: &impl Vault,
+        email: &str,
+    ) -> Result<Records<'_>, Reason> {
+        if !self.http.is_https() {
+            return Err(Reason::Unavailable);
+        }
+        let scope = self.account_scope(&canonical_email(email)?);
+        let lock = self.lock(data)?;
+        if !SessionMarkers::new(data, &scope).usable()? {
+            return Err(Reason::SessionExpired);
+        }
+        let bearer = vault
+            .read(&format!("{scope}:bearer"))?
+            .ok_or(Reason::SessionExpired)?;
+        Ok(Records::new(&self.http, encode_secret(&bearer), lock))
+    }
+
+    fn account_scope(&self, email: &str) -> String {
+        let digest = Sha256::new()
+            .chain_update(self.worktree.as_bytes())
+            .chain_update(self.http.service_namespace())
+            .chain_update(email.as_bytes())
+            .finalize();
+        format!("store:{digest:x}")
     }
 
     async fn request_code(

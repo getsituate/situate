@@ -7,6 +7,8 @@ use tokio::{
 
 use super::*;
 
+mod records;
+
 struct TlsFixture {
     child: Child,
     input: ChildStdin,
@@ -42,11 +44,7 @@ impl TlsFixture {
         serde_json::from_str(&line).expect("TLS fixture result")
     }
 
-    async fn run(
-        &mut self,
-        mode: &str,
-        operation: impl Future<Output = Result<Reply, Failure>>,
-    ) -> (Result<Reply, Failure>, Value) {
+    async fn run<T>(&mut self, mode: &str, operation: impl Future<Output = T>) -> (T, Value) {
         self.input
             .write_all(format!("{mode}\n").as_bytes())
             .await

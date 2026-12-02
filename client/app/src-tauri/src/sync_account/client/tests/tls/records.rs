@@ -1,0 +1,330 @@
+use situate_sync_protocol::{
+    AccountScope, GenesisAttachment, GenesisReceipt, GenesisSubmission, ReservationReceipt, Scope,
+    SessionIdentity, SignedEntry, UuidV4,
+};
+
+use super::*;
+use crate::sync_account::records::RecordError;
+
+const NAMESPACE: &str = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f";
+const ACCOUNT: &str = "00112233445546778899aabbccddeeff";
+const DEVICE: &str = "123456789abc4def80123456789abcde";
+const COPY: &str = "12223242425242728292a2b2c2d2e2f2";
+
+fn unhex(hex: &str) -> Vec<u8> {
+    let (pairs, remainder) = hex.as_bytes().as_chunks::<2>();
+    assert!(remainder.is_empty());
+    pairs
+        .iter()
+        .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap())
+        .collect()
+}
+
+fn vector(name: &str) -> &'static str {
+    include_str!("../../../../../../../../services/sync/protocol/tests/vectors/log_v1.txt")
+        .lines()
+        .find_map(|line| {
+            let (key, hex) = line.split_once(' ')?;
+            (key == name).then_some(hex)
+        })
+        .unwrap()
+}
+
+fn fixture_client(launch: &Value, ca: &str, namespace: &str) -> Client {
+    let url = format!("https://127.0.0.1:{}", launch["port"].as_u64().unwrap());
+    let http = LocalHttp::from_handoff(Some(&url), launch[ca].as_str(), Some(namespace)).unwrap();
+    Client::new(http, b"worktree-a")
+}
+
+async fn sign_in(
+    fixture: &mut TlsFixture,
+    authority: &str,
+    client: &Client,
+    data: &Path,
+    vault: &TestVault,
+) -> Value {
+    request_tls_challenge(fixture, &format!("{authority} code"), client, data, vault).await;
+    let (result, observed) = fixture
+        .run(
+            &format!("{authority} verify"),
+            client.execute(data, vault, verify(ADDRESS, CHALLENGE)),
+        )
+        .await;
+    assert_eq!(result, Ok(Reply::SignedIn));
+    observed
+}
+
+async fn exchange_record<T>(
+    fixture: &mut TlsFixture,
+    request: &str,
+    response: &[u8],
+    operation: impl Future<Output = T>,
+) -> T {
+    let mut reply = String::new();
+    for byte in response {
+        write!(reply, "{byte:02x}").unwrap();
+    }
+    let (result, observed) = fixture
+        .run(
+            &format!(
+                "a records {request} {}",
+                if reply.is_empty() { "-" } else { &reply }
+            ),
+            operation,
+        )
+        .await;
+    assert_eq!(observed, json!({"recordRequest": true}));
+    result
+}
+
+fn canonical_reply(hex: &str) -> Vec<u8> {
+    let body = unhex(hex);
+    let mut response = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: application/vnd.situate.sync+cbor\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        body.len()
+    ).into_bytes();
+    response.extend(body);
+    response
+}
+
+#[tokio::test]
+#[ignore = "requires Python 3 and OpenSSL CLI to generate ephemeral private TLS fixtures"]
+async fn posts_typed_records_and_never_resolves_an_uncertain_mutation_by_retrying() {
+    let pki = tempfile::tempdir().unwrap();
+    let data = tempfile::tempdir().unwrap();
+    let credentials = tempfile::tempdir().unwrap();
+    let vault = TestVault(credentials.path().to_owned());
+    let mut fixture = TlsFixture::start(pki.path());
+    let launch = fixture.read().await;
+    let client = fixture_client(&launch, "a", NAMESPACE);
+    sign_in(&mut fixture, "a", &client, data.path(), &vault).await;
+    let records = client.records(data.path(), &vault, ADDRESS).unwrap();
+
+    let identify = format!("8401835820{NAMESPACE}f6f61834");
+    let identity = format!("{identify}8250{ACCOUNT}50{DEVICE}");
+    let request = format!("{identify}80");
+    let scope = Scope::decode(&unhex(vector("scope"))).unwrap();
+    let account = AccountScope {
+        service: scope.service,
+        account: scope.account,
+    };
+    assert_eq!(
+        exchange_record(
+            &mut fixture,
+            &request,
+            &canonical_reply(&identity),
+            records.identify()
+        )
+        .await,
+        Ok(SessionIdentity {
+            account: scope.account,
+            device: UuidV4::from_bytes(unhex(DEVICE).try_into().unwrap()).unwrap()
+        })
+    );
+
+    let wrong = identity.replacen(NAMESPACE, &"7a".repeat(32), 1);
+    assert_eq!(
+        exchange_record(
+            &mut fixture,
+            &request,
+            &canonical_reply(&wrong),
+            records.identify()
+        )
+        .await,
+        Err(RecordError::ReadFailed)
+    );
+    assert_eq!(
+        exchange_record(
+            &mut fixture,
+            &request,
+            &canonical_reply(&identity),
+            records.identify()
+        )
+        .await
+        .unwrap()
+        .account,
+        scope.account
+    );
+
+    let wrong_scope = AccountScope {
+        service: [0x7a; 32],
+        ..account
+    };
+    assert_eq!(
+        records.reserve(wrong_scope, [b'R'; 32]).await,
+        Err(RecordError::InvalidInput)
+    );
+    let reserve = format!("8401835820{NAMESPACE}50{ACCOUNT}f61820");
+    let reserve_request = format!("{reserve}825820{}80", "52".repeat(32));
+    let reserve_response = format!("{reserve}820050{COPY}");
+    let copy = UuidV4::from_bytes(unhex(COPY).try_into().unwrap()).unwrap();
+    assert_eq!(
+        exchange_record(
+            &mut fixture,
+            &reserve_request,
+            &canonical_reply(&reserve_response),
+            records.reserve(account, [b'R'; 32])
+        )
+        .await,
+        Ok(ReservationReceipt::Committed { copy })
+    );
+
+    for (response, error) in [
+        (b"HTTP/1.1 507 Insufficient Storage\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec(), RecordError::Rejected(StatusCode::INSUFFICIENT_STORAGE)),
+        (Vec::new(), RecordError::Indeterminate),
+        (b"HTTP/1.1 408 Request Timeout\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec(), RecordError::Indeterminate),
+        (b"HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec(), RecordError::Indeterminate),
+        (b"HTTP/1.1 307 Temporary Redirect\r\nLocation: /v1/account/email-code\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec(), RecordError::Indeterminate),
+        (b"HTTP/1.1 200 OK\r\nContent-Type: application/vnd.situate.sync+cbor\r\nContent-Length: 129\r\nConnection: close\r\n\r\n".to_vec(), RecordError::Indeterminate),
+        (format!("HTTP/1.1 200 OK\r\nContent-Type: application/vnd.situate.sync+cbor\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n81\r\n{}\r\n0\r\n\r\n", "a".repeat(129)).into_bytes(), RecordError::Indeterminate),
+        (b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}".to_vec(), RecordError::Indeterminate),
+        (canonical_reply(&format!("{reserve_response}00")), RecordError::Indeterminate),
+    ] {
+        assert_eq!(exchange_record(&mut fixture, &reserve_request, &response, records.reserve(account, [b'R'; 32])).await, Err(error));
+    }
+    let lookup = format!("8401835820{NAMESPACE}50{ACCOUNT}f61833");
+    let lookup_request = format!("{lookup}8218205820{}", "52".repeat(32));
+    assert_eq!(
+        exchange_record(
+            &mut fixture,
+            &lookup_request,
+            &canonical_reply(&format!("{lookup}8102")),
+            records.read_reservation_receipt(account, [b'R'; 32])
+        )
+        .await,
+        Ok(ReservationReceipt::NotRecorded)
+    );
+
+    let attachment_bytes = unhex(vector("attachment"));
+    let attachment = GenesisAttachment::decode(&attachment_bytes).unwrap();
+    let restart = SignedEntry::decode(&unhex(vector("restart_genesis"))).unwrap();
+    let restart = GenesisSubmission::new(scope, restart, attachment).unwrap();
+    assert_eq!(
+        records.submit_genesis(restart).await,
+        Err(RecordError::InvalidInput)
+    );
+
+    let entry = SignedEntry::decode(&unhex(vector("genesis"))).unwrap();
+    let genesis = GenesisSubmission::new(scope, entry, attachment).unwrap();
+    let committed = vector("genesis_committed");
+    assert_eq!(
+        exchange_record(
+            &mut fixture,
+            vector("genesis_submit"),
+            &canonical_reply(committed),
+            records.submit_genesis(genesis.clone())
+        )
+        .await,
+        Ok(GenesisReceipt::Committed {
+            entry_hash: unhex(vector("genesis_hash")).try_into().unwrap()
+        })
+    );
+    let wrong_hash = format!("{}00", &committed[..committed.len() - 2]);
+    assert_eq!(
+        exchange_record(
+            &mut fixture,
+            vector("genesis_submit"),
+            &canonical_reply(&wrong_hash),
+            records.submit_genesis(genesis)
+        )
+        .await,
+        Err(RecordError::Indeterminate)
+    );
+    assert_eq!(
+        exchange_record(
+            &mut fixture,
+            vector("genesis_receipt_lookup"),
+            &canonical_reply(vector("genesis_receipt_pending")),
+            records.read_genesis_receipt(scope, [b'G'; 32])
+        )
+        .await,
+        Ok(GenesisReceipt::NotRecorded)
+    );
+    fixture.stop().await;
+}
+
+#[tokio::test]
+#[ignore = "requires Python 3 and OpenSSL CLI to generate ephemeral private TLS fixtures"]
+async fn replacement_store_requires_sign_in_without_changing_old_credentials_or_markers() {
+    let pki = tempfile::tempdir().unwrap();
+    let data = tempfile::tempdir().unwrap();
+    let credentials = tempfile::tempdir().unwrap();
+    let vault = TestVault(credentials.path().to_owned());
+    let mut fixture = TlsFixture::start(pki.path());
+    let launch = fixture.read().await;
+    let store_a = fixture_client(&launch, "a", NAMESPACE);
+    let email = "Person+sync@example.test";
+    let legacy_scope = format!(
+        "{:x}:{:x}",
+        Sha256::digest(b"worktree-a"),
+        Sha256::digest(email)
+    );
+    let legacy_bearer = format!("{legacy_scope}:bearer");
+    let legacy_continuity = format!("{legacy_scope}:continuity");
+    vault.write(&legacy_bearer, &[1; 32]).unwrap();
+    vault.write(&legacy_continuity, &[2; 32]).unwrap();
+    let legacy_markers = SessionMarkers::new(data.path(), &legacy_scope);
+    {
+        let _lock = store_a.lock(data.path()).unwrap();
+        legacy_markers.begin_sign_out().unwrap();
+    }
+    let session = || Action::Session {
+        email: ADDRESS.into(),
+    };
+    let sign_out = || Action::SignOutAll {
+        email: ADDRESS.into(),
+    };
+    assert_eq!(
+        store_a.execute(data.path(), &vault, session()).await,
+        Ok(Reply::Session {
+            has_saved_session: false
+        })
+    );
+    assert!(matches!(
+        store_a.records(data.path(), &vault, ADDRESS),
+        Err(Reason::SessionExpired)
+    ));
+    sign_in(&mut fixture, "a", &store_a, data.path(), &vault).await;
+    let rotated_ca = fixture_client(&launch, "b", NAMESPACE);
+    assert!(rotated_ca.records(data.path(), &vault, ADDRESS).is_ok());
+    assert_eq!(
+        sign_in(&mut fixture, "b", &rotated_ca, data.path(), &vault).await,
+        json!({"accountRequest": true, "sameContinuity": true})
+    );
+
+    let old_scope = store_a.account_scope(email);
+    let old_markers = SessionMarkers::new(data.path(), &old_scope);
+    old_markers.begin_sign_out().unwrap();
+    assert!(matches!(
+        rotated_ca.records(data.path(), &vault, ADDRESS),
+        Err(Reason::SessionExpired)
+    ));
+    let replacement = fixture_client(&launch, "b", &"7a".repeat(32));
+    assert_eq!(
+        replacement.execute(data.path(), &vault, session()).await,
+        Ok(Reply::Session {
+            has_saved_session: false
+        })
+    );
+    assert_eq!(
+        replacement.execute(data.path(), &vault, sign_out()).await,
+        Err(Reason::SessionExpired.into())
+    );
+    assert!(matches!(
+        replacement.records(data.path(), &vault, ADDRESS),
+        Err(Reason::SessionExpired)
+    ));
+    assert_eq!(
+        sign_in(&mut fixture, "b", &replacement, data.path(), &vault).await,
+        json!({"accountRequest": true, "sameContinuity": false})
+    );
+    assert!(replacement.records(data.path(), &vault, ADDRESS).is_ok());
+    assert_eq!(vault.read(&legacy_bearer).unwrap(), Some([1; 32]));
+    assert_eq!(vault.read(&legacy_continuity).unwrap(), Some([2; 32]));
+    assert_eq!(
+        vault.read(&format!("{old_scope}:bearer")).unwrap(),
+        Some([0xab; 32])
+    );
+    assert!(legacy_markers.pending.is_file() && old_markers.pending.is_file());
+    fixture.stop().await;
+}

@@ -1035,11 +1035,7 @@ async fn sign_out_cannot_dispatch_without_a_pending_marker_and_failed_cleanup_st
     let action = || Action::SignOutAll {
         email: ADDRESS.into(),
     };
-    let scope = format!(
-        "{}:{:x}",
-        client.worktree,
-        Sha256::digest(b"Person+sync@example.test")
-    );
+    let scope = client.account_scope("Person+sync@example.test");
     let markers = SessionMarkers::new(data.path(), &scope);
     request_challenge(&client, &listener, data.path(), &vault, ADDRESS, CHALLENGE).await;
     let (login, _) = exchange(

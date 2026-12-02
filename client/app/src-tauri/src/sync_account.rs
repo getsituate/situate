@@ -5,6 +5,8 @@ use uuid::Uuid;
 mod client;
 #[cfg(desktop)]
 pub(crate) mod local_http;
+#[cfg(desktop)]
+pub(crate) mod records;
 
 #[derive(Deserialize)]
 #[serde(
@@ -121,6 +123,23 @@ impl Service {
     #[cfg(desktop)]
     pub(crate) fn local_http(&self) -> Option<&local_http::LocalHttp> {
         self.client.as_ref().map(|client| &client.http)
+    }
+
+    /// Opens a saved session from the device vault and holds its account lock until dropped.
+    #[cfg(desktop)]
+    #[expect(
+        dead_code,
+        reason = "Only the native sync coordinator may dispatch records."
+    )]
+    pub(crate) fn records(
+        &self,
+        data: &std::path::Path,
+        email: &str,
+    ) -> Result<records::Records<'_>, Failure> {
+        let client = self.client.as_deref().ok_or(Reason::Unavailable)?;
+        client
+            .records(data, &client::VAULT, email)
+            .map_err(Into::into)
     }
 }
 
