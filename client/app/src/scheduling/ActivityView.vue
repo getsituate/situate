@@ -24,9 +24,11 @@ import AgendaRow from "./AgendaRow.vue";
 import {
   dateKey,
   dateLabel,
+  runKey,
   scheduleEvents,
   scheduleKey,
   scheduleSnapshot,
+  startScheduleRun,
   statusLabel,
   timeLabel,
   weekdayLabel,
@@ -44,9 +46,12 @@ const pausedOpen = ref(false);
 const failure = ref<unknown>();
 const loading = computed(() => !scope.value && !failure.value);
 const actionError = ref<unknown>();
+let focusAfterError: string | undefined;
 const incompleteListNotice = ref(false);
 const busy = ref(false);
+const starting = ref("");
 const root = ref<HTMLElement>();
+const heading = ref<HTMLElement>();
 const now = ref(Date.now());
 const today = computed(() => dateKey(now.value));
 let serial = 0;
@@ -74,6 +79,7 @@ watch(
     failure.value = undefined;
     incompleteListNotice.value = false;
     actionError.value = undefined;
+    focusAfterError = undefined;
     // Listen first so a schedule change cannot fall between the read and subscription.
     await listener.catch(() => {});
     if (!disposed && request === serial) void load();
@@ -90,13 +96,58 @@ function acceptSnapshot(snapshot: NonNullable<typeof scope.value>) {
   scope.value = snapshot;
 }
 
+function scheduleElement(key: string) {
+  return [
+    ...(root.value?.querySelectorAll<HTMLElement>("[data-schedule-key]") ?? []),
+  ].find((item) => item.dataset.scheduleKey === key);
+}
+
+function focusedRunKey() {
+  const focused = document.activeElement;
+  if (
+    focused instanceof HTMLElement &&
+    root.value?.contains(focused) &&
+    focused.matches(".activity-run")
+  ) {
+    return focused.closest<HTMLElement>("[data-schedule-key]")?.dataset
+      .scheduleKey;
+  }
+}
+
+function restoreRunFocus(key: string) {
+  if (disposed || document.activeElement !== document.body) return;
+  const row = scheduleElement(key);
+  for (const selector of [".activity-run", ".activity-trigger"]) {
+    const control = row?.querySelector<HTMLElement>(selector);
+    if (!control) continue;
+    control.focus();
+    if (document.activeElement === control) return;
+  }
+  heading.value?.focus();
+}
+
+async function dismissError() {
+  if (actionError.value) actionError.value = undefined;
+  else incompleteListNotice.value = false;
+  if (incompleteListNotice.value || !focusAfterError) return;
+  const key = focusAfterError;
+  focusAfterError = undefined;
+  await nextTick();
+  restoreRunFocus(key);
+}
+
 async function load() {
   const request = ++serial;
   try {
     const snapshot = await scheduleSnapshot(props.workspaceId);
     if (!disposed && request === serial) {
+      const key = focusedRunKey();
       acceptSnapshot(snapshot);
       failure.value = undefined;
+      if (key) {
+        await nextTick();
+        if (request === serial) restoreRunFocus(key);
+      }
     }
   } catch (error) {
     if (!disposed && request === serial) failure.value = error;
@@ -115,13 +166,7 @@ async function change(update: Change, complete: (ok: boolean) => void) {
       selected.value = "";
       if (update.paused) pausedOpen.value = true;
       await nextTick();
-      [
-        ...(root.value?.querySelectorAll<HTMLElement>("[data-schedule-key]") ??
-          []),
-      ]
-        .find((item) => item.dataset.scheduleKey === key)
-        ?.querySelector("button")
-        ?.focus();
+      scheduleElement(key)?.querySelector("button")?.focus();
     }
     complete(true);
   } catch (error) {
@@ -130,11 +175,37 @@ async function change(update: Change, complete: (ok: boolean) => void) {
       complete(false);
     }
   } finally {
-    busy.value = false;
-    if (refreshAfterAction && !disposed) {
+    finishAction();
+  }
+}
+function finishAction() {
+  busy.value = false;
+  if (refreshAfterAction && !disposed) {
+    refreshAfterAction = false;
+    void load();
+  }
+}
+async function runNow(row: ScheduleRow) {
+  if (busy.value) return;
+  busy.value = true;
+  starting.value = scheduleKey(row);
+  const request = ++serial;
+  try {
+    await startScheduleRun(props.workspaceId, row);
+    if (!disposed && request === serial) {
       refreshAfterAction = false;
-      void load();
+      await load();
     }
+  } catch (error) {
+    if (!disposed && request === serial) {
+      const key = focusedRunKey();
+      if (key === starting.value) focusAfterError = key;
+      actionError.value = error;
+      if (error === "native.scheduling.changed") refreshAfterAction = true;
+    }
+  } finally {
+    starting.value = "";
+    finishAction();
   }
 }
 function toggle(row: ScheduleRow) {
@@ -186,14 +257,18 @@ const exceptions = computed(() => {
     unknown: [] as Exception[],
   };
   for (const row of scope.value?.schedules ?? []) {
-    const run = row.runs[0];
-    if (
-      run &&
-      (run.status === "skipped" ||
-        run.status === "failed" ||
-        run.status === "unknown")
-    )
-      groups[run.status].push({ row, run });
+    for (const manual of [false, true]) {
+      const run = (row.latestRuns ?? row.runs).find(
+        (run) => Boolean(run.manual) === manual,
+      );
+      if (
+        run &&
+        (run.status === "skipped" ||
+          run.status === "failed" ||
+          run.status === "unknown")
+      )
+        groups[run.status].push({ row, run });
+    }
   }
   return groups;
 });
@@ -213,7 +288,9 @@ function openConversation(conversationId: string) {
   <section ref="root" class="activity-view" :aria-labelledby="`${id}-title`">
     <div class="activity-content">
       <header class="activity-heading">
-        <h1 :id="`${id}-title`">{{ t("scheduling.title") }}</h1>
+        <h1 :id="`${id}-title`" ref="heading" tabindex="-1">
+          {{ t("scheduling.title") }}
+        </h1>
         <img
           v-if="!failure"
           :src="deskCalendar"
@@ -281,8 +358,10 @@ function openConversation(conversationId: string) {
                   :current-device="scope.currentDevice"
                   :open="selected === scheduleKey(row)"
                   :busy="busy"
+                  :starting="starting === scheduleKey(row)"
                   @toggle="toggle(row)"
                   @change="change"
+                  @run-now="runNow(row)"
                   @conversation="openConversation"
                   @error="actionError = $event"
                 />
@@ -309,12 +388,14 @@ function openConversation(conversationId: string) {
                 <ul>
                   <li
                     v-for="{ row, run } in items"
-                    :key="scheduleKey(row)"
+                    :key="`${scheduleKey(row)}/${runKey(run)}`"
                     class="activity-exception"
                   >
                     <small
-                      >{{ dateLabel(run.due) }} ·
-                      {{ timeLabel(run.due) }}</small
+                      >{{ dateLabel(run.due) }} · {{ timeLabel(run.due)
+                      }}<template v-if="run.manual">
+                        · {{ t("scheduling.manualRun") }}</template
+                      ></small
                     >
                     <strong data-localization-content="user">{{
                       row.title
@@ -367,9 +448,11 @@ function openConversation(conversationId: string) {
                     :current-device="scope.currentDevice"
                     :open="selected === scheduleKey(row)"
                     :busy="busy"
+                    :starting="starting === scheduleKey(row)"
                     held
                     @toggle="toggle(row)"
                     @change="change"
+                    @run-now="runNow(row)"
                     @conversation="openConversation"
                     @error="actionError = $event"
                   />
@@ -388,9 +471,7 @@ function openConversation(conversationId: string) {
           ? localizeError(actionError)
           : t('scheduling.incompleteListHelp')
       "
-      @dismiss="
-        actionError ? (actionError = undefined) : (incompleteListNotice = false)
-      "
+      @dismiss="dismissError"
     />
   </section>
 </template>

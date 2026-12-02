@@ -10,6 +10,11 @@
   "scheduling.unavailable": "Unavailable",
   "scheduling.pause": "Pause schedule",
   "scheduling.resume": "Resume schedule",
+  "scheduling.runNow": "Run now",
+  "scheduling.startingRun": "Starting…",
+  "scheduling.runningRun": "Running…",
+  "scheduling.manualRun": "Manually started",
+  "scheduling.runsOnDevices": "Runs on {devices}.",
   "scheduling.devices": "Devices",
   "scheduling.currentDevice": "This device",
   "scheduling.deviceInfo": "How devices run this schedule",
@@ -40,6 +45,8 @@
   "scheduling.save": "Save",
   "scheduling.cancel": "Cancel",
   "native.scheduling.unavailable": "The schedule is currently unavailable.",
+  "native.scheduling.alreadyRunning": "This activity is already running on this device.",
+  "native.scheduling.changed": "This activity changed before it could start. Check the updated schedule before trying again.",
   "native.scheduling.storageUnavailable": "The schedules could not be read or saved safely.",
   "native.scheduling.invalidSelection": "Choose valid devices for this schedule."
 }

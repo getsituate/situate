@@ -23,6 +23,7 @@ const schedules = [
     },
     paused: false,
     unavailable: false,
+    runVersion: "fixture-version",
     allowMultipleDevices: true,
     devices: ["local"],
     next,
@@ -418,6 +419,241 @@ test(
     await expect(loadOlder).toBeVisible();
   },
 );
+
+for (const paused of [false, true]) {
+  test(
+    paused
+      ? "runs a paused Activity without resuming its schedule"
+      : "runs a recurring Activity without changing its next scheduled time",
+    { tag: paused ? "@visual-mobile" : "@visual-desktop" },
+    async ({ page, visual }) => {
+      await page.setViewportSize(
+        paused ? { width: 390, height: 844 } : { width: 1440, height: 900 },
+      );
+      await page.clock.setFixedTime(new Date("2026-11-29T17:00:00Z"));
+      await workspaceFixture(
+        page,
+        { ...shellState, mobile: paused },
+        {
+          layout: {},
+          scheduling: {
+            snapshot: {
+              currentDevice: "local",
+              devices,
+              schedules: [
+                { ...schedules[0], paused, next: paused ? null : next },
+              ],
+            },
+          },
+        },
+      );
+      await page.goto("/");
+      const chooser = page.locator(".view-chooser");
+      await chooser
+        .getByRole("button", { name: "All views", exact: true })
+        .click();
+      await chooser
+        .getByRole("button", { name: "Activity", exact: true })
+        .click();
+      if (paused)
+        await page.locator("summary").filter({ hasText: "Paused" }).click();
+      const row = page.getByRole("button", {
+        name: "Morning brief",
+        exact: true,
+      });
+      const run = page.getByRole("button", { name: "Run now", exact: true });
+      await expect(run).toBeHidden();
+      await row.click();
+      await expect(run).toBeEnabled();
+      if (!paused) await expect(row).toHaveAccessibleDescription("02:00 AM");
+      await visual.capture(
+        paused ? "activity.run-now-paused" : "activity.run-now",
+      );
+
+      await run.focus();
+      await page.keyboard.down("Enter");
+      const running = page.getByRole("button", {
+        name: "Running…",
+        exact: true,
+      });
+      await expect(running).toBeDisabled();
+      await expect(running).toBeFocused();
+      await expect(
+        page.locator(".activity-review summary").filter({ hasText: "Skipped" }),
+      ).toBeVisible();
+      await page.keyboard.down("Enter");
+      if (!paused) await visual.capture("activity.run-now-running");
+      await page.evaluate(() => Reflect.get(window, "__finishScheduleRun")());
+      await expect(run).toBeEnabled();
+      await expect(run).toBeFocused();
+      await page.keyboard.down("Enter");
+      await page.keyboard.up("Enter");
+      await expect(run).toBeEnabled();
+      if (paused) {
+        await expect(
+          page.getByText("No upcoming runs", { exact: true }),
+        ).toBeVisible();
+        await expect(
+          page.getByRole("button", { name: "Resume schedule" }),
+        ).toBeVisible();
+        await expect(row.locator("time")).toHaveCount(0);
+      } else {
+        await expect(row).toHaveAccessibleDescription("02:00 AM");
+      }
+      await page.getByText("Run history", { exact: true }).click();
+      const entries = page.locator(".activity-history").getByRole("listitem");
+      await expect(entries).toHaveCount(2);
+      await expect(entries.first()).toContainText("Completed");
+      await expect(entries.first()).toContainText("Manually started");
+      await expect(entries.last()).toContainText("Skipped");
+      await expect(page.getByRole("dialog")).toHaveCount(0);
+    },
+  );
+}
+
+test("keeps focus on Run now when the schedule moves to a later date", async ({
+  page,
+}) => {
+  await page.clock.setFixedTime(new Date("2026-11-29T17:00:00Z"));
+  await workspaceFixture(page, shellState, {
+    layout: {},
+    scheduling: {
+      snapshot: { currentDevice: "local", devices, schedules },
+      nextAfterRun: Date.parse("2026-12-07T07:00:00Z"),
+    },
+  });
+  await page.goto("/");
+  const chooser = page.locator(".view-chooser");
+  await chooser.getByRole("button", { name: "All views", exact: true }).click();
+  await chooser.getByRole("button", { name: "Activity", exact: true }).click();
+  await page
+    .getByRole("button", { name: "Morning brief", exact: true })
+    .click();
+  await expect(
+    page.getByRole("heading", { name: "Tomorrow Nov 30" }),
+  ).toBeVisible();
+  await page
+    .getByRole("button", { name: "Run now", exact: true })
+    .press("Enter");
+  const nextDay = page.getByRole("region", { name: "Monday Dec 7" });
+  const running = nextDay.getByRole("button", {
+    name: "Running…",
+    exact: true,
+  });
+  await expect(running).toBeFocused();
+  await expect(
+    page.getByRole("heading", { name: "Tomorrow Nov 30" }),
+  ).toHaveCount(0);
+  await page.evaluate(() => Reflect.get(window, "__finishScheduleRun")());
+  await expect(
+    nextDay.getByRole("button", { name: "Run now", exact: true }),
+  ).toBeFocused();
+});
+
+for (const moved of [true, false]) {
+  test(`restores focus after a stale-start error when the old row is ${moved ? "moved" : "no longer visible"}`, async ({
+    page,
+  }) => {
+    await page.clock.setFixedTime(new Date("2026-11-29T17:00:00Z"));
+    await workspaceFixture(page, shellState, {
+      layout: {},
+      scheduling: {
+        snapshot: { currentDevice: "local", devices, schedules },
+        runError: "native.scheduling.changed",
+        nextAfterRun: moved ? Date.parse("2026-12-07T07:00:00Z") : null,
+      },
+    });
+    await page.goto("/");
+    const chooser = page.locator(".view-chooser");
+    await chooser
+      .getByRole("button", { name: "All views", exact: true })
+      .click();
+    await chooser
+      .getByRole("button", { name: "Activity", exact: true })
+      .click();
+    await page
+      .getByRole("button", { name: "Morning brief", exact: true })
+      .click();
+    await page
+      .getByRole("button", { name: "Run now", exact: true })
+      .press("Enter");
+    const dialog = page.getByRole("dialog", {
+      name: "Action could not be completed",
+    });
+    await expect(dialog).toContainText(
+      "This activity changed before it could start.",
+    );
+    await expect(
+      page.getByRole("heading", {
+        name: "Tomorrow Nov 30",
+        includeHidden: true,
+      }),
+    ).toHaveCount(0);
+    await page.keyboard.press("Escape");
+    await expect(dialog).toBeHidden();
+    const target = moved
+      ? page
+          .getByRole("region", { name: "Monday Dec 7" })
+          .getByRole("button", { name: "Run now", exact: true })
+      : page.getByRole("heading", { name: "Activity", exact: true });
+    await expect(target).toBeFocused();
+  });
+}
+
+test("shows a rejected start in the standard dialog and identifies schedules on another device", async ({
+  page,
+}) => {
+  const remote = {
+    ...schedules[0],
+    id: "remote",
+    title: "Laptop review",
+    devices: ["other"],
+  };
+  const once = {
+    ...schedules[0],
+    id: "once",
+    title: "One-time review",
+    rule: { kind: "once", at: next },
+  };
+  await workspaceFixture(page, shellState, {
+    layout: {},
+    scheduling: {
+      snapshot: {
+        currentDevice: "local",
+        devices,
+        schedules: [...schedules, remote, once],
+      },
+      runError: "native.scheduling.alreadyRunning",
+    },
+  });
+  await page.goto("/");
+  const chooser = page.locator(".view-chooser");
+  await chooser.getByRole("button", { name: "All views", exact: true }).click();
+  await chooser.getByRole("button", { name: "Activity", exact: true }).click();
+  const run = page.getByRole("button", { name: "Run now", exact: true });
+  await page.getByRole("button", { name: remote.title, exact: true }).click();
+  await expect(page.getByText("Runs on Notebook.")).toBeVisible();
+  await expect(run).toHaveCount(0);
+  await page.getByRole("button", { name: once.title, exact: true }).click();
+  await expect(run).toHaveCount(0);
+  await page
+    .getByRole("button", { name: "Morning brief", exact: true })
+    .click();
+  await run.press("Enter");
+  const dialog = page.getByRole("dialog", {
+    name: "Action could not be completed",
+  });
+  await expect(dialog).toContainText(
+    "This activity is already running on this device.",
+  );
+  await page.keyboard.press("Escape");
+  await expect(dialog).toBeHidden();
+  await expect(run).toBeFocused();
+  await page.getByText("Run history", { exact: true }).click();
+  await expect(
+    page.locator(".activity-history").getByRole("listitem"),
+  ).toHaveCount(1);
+});
 
 test("keeps a readable schedule usable when other schedule data cannot be read", async ({
   page,

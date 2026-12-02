@@ -9,6 +9,7 @@ export interface Device {
 export interface ScheduleRun {
   device: string;
   position: number;
+  manual?: boolean;
   due: number;
   status: "running" | "completed" | "failed" | "skipped" | "unknown";
   conversation: string | null;
@@ -16,9 +17,11 @@ export interface ScheduleRun {
 interface HistoryCursor {
   incarnation: string;
   positions: Record<string, number>;
+  manualPositions?: Record<string, number>;
 }
 export interface RunPage {
   runs: ScheduleRun[];
+  latestRuns?: ScheduleRun[];
   olderRuns: HistoryCursor | null;
 }
 export interface ScheduleRow extends RunPage {
@@ -33,6 +36,8 @@ export interface ScheduleRow extends RunPage {
   historyUnavailable?: boolean;
   devices: string[];
   next: number | null;
+  runningHere?: boolean;
+  runVersion: string | null;
 }
 interface Snapshot {
   currentDevice: string;
@@ -52,6 +57,13 @@ export const scheduleSnapshot = (
   scope: string,
   request: Change | { operation: "list" } = { operation: "list" },
 ) => invoke<Snapshot>("plugin_schedules", { scope, request });
+export const startScheduleRun = (scope: string, row: ScheduleRow) =>
+  invoke<void>("plugin_schedule_run_now", {
+    scope,
+    plugin: row.plugin,
+    schedule: row.id,
+    expectedVersion: row.runVersion,
+  });
 export const loadScheduleHistory = (
   scope: string,
   row: ScheduleRow,
@@ -63,7 +75,8 @@ export const loadScheduleHistory = (
     schedule: row.id,
     before,
   });
-export const runKey = (run: ScheduleRun) => `${run.device}/${run.position}`;
+export const runKey = (run: ScheduleRun) =>
+  `${run.device}/${run.manual ? "manual" : "scheduled"}/${run.position}`;
 export const scheduleEvents = "plug-in-schedules-changed";
 export function statusLabel(
   status:

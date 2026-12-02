@@ -269,24 +269,29 @@ pub struct CapturedTools {
     unavailable: Vec<Value>,
 }
 
+pub(crate) struct CapturedSchedules<'a> {
+    pub plugin: &'a str,
+    pub incarnation: &'a str,
+    pub revision: Option<&'a str>,
+    pub definitions: &'a [situate_core::plugins::scheduling::Definition],
+    pub admission_version: String,
+}
+
 impl CapturedTools {
-    pub(crate) fn schedule_definitions(
-        &self,
-    ) -> impl Iterator<
-        Item = (
-            &str,
-            &str,
-            Option<&str>,
-            &[situate_core::plugins::scheduling::Definition],
-        ),
-    > {
+    pub(crate) fn schedule_definitions(&self) -> impl Iterator<Item = CapturedSchedules<'_>> {
         self.plugins.iter().map(|plugin| {
-            (
-                plugin.generation.plugin_id.as_str(),
-                plugin.generation.incarnation.as_str(),
-                plugin.generation.revision.as_deref(),
-                plugin.definitions.schedules.as_slice(),
-            )
+            let generation = &plugin.generation;
+            CapturedSchedules {
+                plugin: &generation.plugin_id,
+                incarnation: &generation.incarnation,
+                revision: generation.revision.as_deref(),
+                definitions: &plugin.definitions.schedules,
+                admission_version: source_fingerprint(
+                    &Value::Null,
+                    &generation.revisions,
+                    &generation.incarnations,
+                ),
+            }
         })
     }
 

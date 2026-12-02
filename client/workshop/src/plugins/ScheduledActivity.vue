@@ -1,23 +1,39 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, useId } from "vue";
 import deskCalendar from "../brand/assets/desk-calendar.svg";
-import { SituateDisclosure, SituateEmptyState } from "../ui";
+import {
+  SituateButton,
+  SituateDialog,
+  SituateDisclosure,
+  SituateEmptyState,
+} from "../ui";
 import type { Plugin } from "./model";
 import ScheduleAgendaRow from "./ScheduleAgendaRow.vue";
 import {
   activityCopy as c,
   activityToday,
   activityTomorrow,
+  exceptionLabel,
+  formatActivityDate,
+  formatActivityTime,
   type PluginSchedule,
   type ScheduledRun,
 } from "./scheduled-activity";
 
-const props = defineProps<{ schedules: PluginSchedule[]; plugins: Plugin[] }>();
+const props = defineProps<{
+  schedules: PluginSchedule[];
+  plugins: Plugin[];
+  startRun: (id: string) => string | undefined;
+}>();
 const emit = defineEmits<{ change: [schedule: PluginSchedule] }>();
 const id = useId();
 const selected = ref("");
 const pausedOpen = ref(false);
 const announcement = ref("");
+const startError = ref("");
+function runNow(schedule: PluginSchedule) {
+  startError.value = props.startRun(schedule.id) ?? "";
+}
 const rows = computed(() =>
   props.schedules.flatMap((schedule) => {
     const plugin = props.plugins.find((item) => item.id === schedule.plugin);
@@ -31,23 +47,25 @@ const heldGroups = computed(() =>
     {
       label: c.paused,
       disabled: false,
-      items: rows.value.filter(
-        ({ schedule, disabled }) => schedule.paused && !disabled,
-      ),
+      items: rows.value.filter(({ schedule }) => schedule.paused),
     },
     {
-      label: c.disabled,
+      label: c.unavailable,
       disabled: true,
-      items: rows.value.filter(({ disabled }) => disabled),
+      items: rows.value.filter(
+        ({ schedule, disabled }) => !schedule.paused && disabled,
+      ),
     },
   ].filter(({ items }) => items.length),
 );
 const exceptions = computed(() =>
   rows.value.flatMap(({ schedule }) => {
-    const run = schedule.runs[0];
-    return run && isException(run)
-      ? [{ title: schedule.title, id: schedule.id, run }]
-      : [];
+    return [false, true].flatMap((manual) => {
+      const run = schedule.runs.find((run) => Boolean(run.manual) === manual);
+      return run && isException(run)
+        ? [{ title: schedule.title, id: `${schedule.id}/${manual}`, run }]
+        : [];
+    });
   }),
 );
 const dates = computed(() => {
@@ -68,10 +86,14 @@ const dates = computed(() => {
 function isException(
   run: ScheduledRun,
 ): run is ScheduledRun & { status: keyof typeof c.exceptions } {
-  return run.status === "skipped" || run.status === "failed";
+  return (
+    run.status === "skipped" ||
+    run.status === "failed" ||
+    run.status === "unknown"
+  );
 }
 const reviewGroups = computed(() =>
-  (["skipped", "failed"] as const)
+  (["skipped", "failed", "unknown"] as const)
     .map((status) => ({
       label: c.exceptions[status],
       items: exceptions.value.filter(({ run }) => run.status === status),
@@ -79,12 +101,7 @@ const reviewGroups = computed(() =>
     .filter(({ items }) => items.length),
 );
 
-const shortDate = new Intl.DateTimeFormat("en-GB", {
-  day: "numeric",
-  month: "short",
-  timeZone: "UTC",
-});
-const weekday = new Intl.DateTimeFormat("en-GB", {
+const weekday = new Intl.DateTimeFormat("en-US", {
   weekday: "long",
   timeZone: "UTC",
 });
@@ -123,13 +140,13 @@ async function togglePause(schedule: PluginSchedule) {
             :key="date"
             :aria-labelledby="`${id}-${date}`"
             class="agenda-day"
-            :class="{ 'agenda-day-today': date === activityToday }"
           >
-            <h3 :id="`${id}-${date}`">
+            <h3
+              :id="`${id}-${date}`"
+              :aria-current="date === activityToday ? 'date' : undefined"
+            >
               {{ dayLabel(date) }}
-              <time :datetime="date">{{
-                shortDate.format(new Date(date))
-              }}</time>
+              <span>{{ formatActivityDate(date) }}</span>
             </h3>
             <ul>
               <ScheduleAgendaRow
@@ -140,6 +157,7 @@ async function togglePause(schedule: PluginSchedule) {
                 :open="selected === schedule.id"
                 @toggle="toggle(schedule.id)"
                 @toggle-pause="togglePause(schedule)"
+                @run-now="runNow(schedule)"
                 @change="emit('change', $event)"
               />
             </ul>
@@ -162,9 +180,15 @@ async function togglePause(schedule: PluginSchedule) {
             </template>
             <ul class="agenda-exceptions">
               <li v-for="item in group.items" :key="item.id">
-                <span class="agenda-exception-date">{{ item.run.when }}</span>
-                <h3>{{ item.title }}</h3>
-                <p>{{ item.run.result }}</p>
+                <small>
+                  {{ formatActivityDate(item.run.at) }} ·
+                  {{ formatActivityTime(item.run.at)
+                  }}<template v-if="item.run.manual">
+                    · {{ c.manual }}</template
+                  >
+                </small>
+                <strong>{{ item.title }}</strong>
+                <p>{{ exceptionLabel(item.run.status) }}</p>
               </li>
             </ul>
           </SituateDisclosure>
@@ -194,6 +218,7 @@ async function togglePause(schedule: PluginSchedule) {
                 unscheduled
                 @toggle="toggle(schedule.id)"
                 @toggle-pause="togglePause(schedule)"
+                @run-now="runNow(schedule)"
                 @change="emit('change', $event)"
               />
             </ul>
@@ -203,17 +228,36 @@ async function togglePause(schedule: PluginSchedule) {
           announcement
         }}</span>
       </div>
-      <SituateEmptyState v-else class="agenda-empty" :description="c.emptyBody">
-        <template #title
-          ><h2>{{ c.empty }}</h2></template
-        >
-      </SituateEmptyState>
+      <SituateEmptyState
+        v-else
+        class="agenda-empty"
+        :title="c.empty"
+        :description="c.emptyBody"
+      />
     </div>
+    <SituateDialog
+      :open="!!startError"
+      :aria-labelledby="`${id}-error-title`"
+      :aria-describedby="`${id}-error-message`"
+      @cancel.prevent="startError = ''"
+    >
+      <template #header>
+        <h2 :id="`${id}-error-title`">{{ c.rejectedTitle }}</h2>
+      </template>
+      <p :id="`${id}-error-message`" role="alert">{{ startError }}</p>
+      <template #actions>
+        <SituateButton variant="secondary" autofocus @click="startError = ''">{{
+          c.dismiss
+        }}</SituateButton>
+      </template>
+    </SituateDialog>
   </section>
 </template>
 
 <style scoped>
 .activity-view {
+  --agenda-today-ink: var(--situate-accent-strong, var(--situate-violet-deep));
+  --agenda-today-halo: var(--situate-accent-soft, var(--situate-lilac));
   --agenda-marker: 0.625rem;
   --agenda-marker-center: -0.6875rem;
   block-size: 100%;
@@ -232,12 +276,9 @@ async function togglePause(schedule: PluginSchedule) {
   direction: rtl;
 }
 .activity-content {
-  box-sizing: border-box;
-  max-inline-size: 77.5rem;
+  box-sizing: content-box;
   margin-inline: auto;
   padding: var(--situate-space-8) 2.5rem var(--situate-space-12);
-}
-.activity-content > * {
   max-inline-size: 44rem;
 }
 .activity-heading {
@@ -280,7 +321,7 @@ async function togglePause(schedule: PluginSchedule) {
   margin-block-start: var(--situate-space-4);
 }
 .agenda-day:not(:last-of-type)::before,
-.agenda-day::after {
+.agenda-day h3::before {
   content: "";
   position: absolute;
   pointer-events: none;
@@ -291,7 +332,7 @@ async function togglePause(schedule: PluginSchedule) {
   inset-inline-start: var(--agenda-marker-center);
   border-inline-start: 1px solid var(--situate-line);
 }
-.agenda-day::after {
+.agenda-day h3::before {
   box-sizing: border-box;
   inset-block-start: calc(var(--heading-midpoint) - var(--agenda-marker) / 2);
   inset-inline-start: calc(
@@ -303,10 +344,10 @@ async function togglePause(schedule: PluginSchedule) {
   border-radius: 50%;
   background: var(--situate-surface);
 }
-.agenda-day-today::after {
-  border-color: var(--situate-violet-deep);
-  background: var(--situate-violet-deep);
-  box-shadow: 0 0 0 var(--situate-space-1) var(--situate-lilac);
+.agenda-day h3[aria-current="date"]::before {
+  border-color: var(--agenda-today-ink);
+  background: var(--agenda-today-ink);
+  box-shadow: 0 0 0 var(--situate-space-1) var(--agenda-today-halo);
 }
 .agenda-day h3 {
   display: flex;
@@ -320,20 +361,22 @@ async function togglePause(schedule: PluginSchedule) {
   line-height: 1.3;
   overflow-wrap: anywhere;
 }
-.agenda-day-today h3 {
-  color: var(--situate-violet-deep);
+.agenda-day h3[aria-current="date"] {
+  color: var(--agenda-today-ink);
 }
 .agenda-dates > p {
   margin: 0;
 }
-.agenda-day h3 time,
-.agenda-exception-date {
+.agenda-day h3 span,
+.agenda-review small {
   color: var(--situate-muted);
   font-family: var(--situate-font-body);
   font-size: var(--situate-text-caption);
   font-weight: var(--situate-weight-body);
-  white-space: nowrap;
   font-variant-numeric: tabular-nums;
+}
+.agenda-day h3 span {
+  white-space: nowrap;
 }
 .agenda-day ul,
 .agenda-review ul {
@@ -341,8 +384,11 @@ async function togglePause(schedule: PluginSchedule) {
   padding: 0;
   list-style: none;
 }
-.agenda-review {
+.agenda-review,
+.agenda-exceptions li + li {
   border-block-start: 1px solid var(--situate-line);
+}
+.agenda-review {
   padding-block-start: var(--situate-space-2);
 }
 .agenda-disclosure :deep(> summary) {
@@ -355,10 +401,6 @@ async function togglePause(schedule: PluginSchedule) {
 }
 .agenda-disclosure :deep(> summary) small {
   margin-inline-start: auto;
-  font-size: var(--situate-text-caption);
-  font-variant-numeric: tabular-nums;
-  font-weight: var(--situate-weight-body);
-  color: var(--situate-muted);
 }
 .agenda-disclosure :deep(> summary > .disclosure-chevron) {
   order: 1;
@@ -369,21 +411,15 @@ async function togglePause(schedule: PluginSchedule) {
   color: var(--situate-muted);
 }
 .agenda-exceptions li {
+  display: grid;
+  justify-items: start;
+  gap: var(--situate-space-1);
   padding-block: var(--situate-space-2) var(--situate-space-3);
-}
-.agenda-exceptions li + li {
-  border-block-start: 1px solid var(--situate-line);
-}
-.agenda-exceptions h3 {
   font-size: var(--situate-text-small);
-  margin: var(--situate-space-1) 0 0;
-  line-height: 1.35;
-  text-wrap: pretty;
+  overflow-wrap: anywhere;
 }
 .agenda-exceptions p {
-  font-size: var(--situate-text-small);
-  margin: var(--situate-space-1) 0 0;
-  text-wrap: pretty;
+  margin: 0;
 }
 .agenda-announcement {
   position: absolute;

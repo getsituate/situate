@@ -259,7 +259,12 @@ const definitions = [
   {
     name: "scheduledActivity",
     topic: "Plugins",
-    states: ["plugins-activity", "plugins-activity-empty"],
+    states: [
+      "plugins-activity",
+      "plugins-activity-start-rejected",
+      "plugins-activity-outcome-unknown",
+      "plugins-activity-empty",
+    ],
   },
   {
     name: "plugins",

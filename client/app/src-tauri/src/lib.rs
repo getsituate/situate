@@ -94,6 +94,7 @@ macro_rules! application_handler {
             crate::ai_executor::plugin_executor,
             crate::plugin_scheduling::plugin_schedules,
             crate::plugin_scheduling::plugin_schedule_history,
+            crate::plugin_scheduling::plugin_schedule_run_now,
             crate::ai_executor::plugin_document_chunk,
             crate::ai_executor::plugin_document_open,
             crate::document_thumbnails::document_thumbnail,

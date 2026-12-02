@@ -1,14 +1,14 @@
-use crate::ai_executor::{self, CapturedTools, Context, ScheduledAction};
+use crate::ai_executor::{self, CapturedSchedules, CapturedTools, Context, ScheduledAction};
 use serde::{Deserialize, Serialize};
 use situate_core::plugins::{
     folder, runtime,
     scheduling::{
         self, Action, Definition, Due, Rule, history,
-        store::{self, ActivationOrigin, Device, Progress, Run, Schedule, Status},
+        store::{self, ActivationOrigin, Device, Progress, Run, Schedule, Status, Stream},
     },
 };
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{BTreeMap, HashMap},
     path::Path,
     sync::{
         Arc, Mutex,
@@ -23,15 +23,25 @@ use uuid::Uuid;
 const UNAVAILABLE: &str = "native.scheduling.unavailable";
 const STORAGE_UNAVAILABLE: &str = "native.scheduling.storageUnavailable";
 const INVALID: &str = "native.scheduling.invalidSelection";
+const ALREADY_RUNNING: &str = "native.scheduling.alreadyRunning";
+const CHANGED: &str = "native.scheduling.changed";
 const EVENT: &str = "plug-in-schedules-changed";
 type Result<T> = std::result::Result<T, String>;
 
 #[derive(Default)]
 pub(crate) struct Scheduling {
-    active: Mutex<HashMap<Key, CancellationToken>>,
-    known: Mutex<HashMap<String, HashSet<(String, String)>>>,
+    active: Mutex<ActiveJobs>,
+    known: Mutex<HashMap<String, KnownSchedules>>,
     device: Mutex<Option<Device>>,
 }
+type ActiveJobs = HashMap<Key, ActiveJob>;
+type KnownSchedules = HashMap<(String, String), String>;
+
+struct ActiveJob {
+    stream: Stream,
+    cancel: CancellationToken,
+}
+
 #[derive(Clone, Debug, Hash, PartialEq, Eq)]
 struct Key {
     scope: String,
@@ -80,6 +90,8 @@ struct Row {
     allow_multiple_devices: bool,
     devices: Vec<Uuid>,
     next: Option<i64>,
+    running_here: bool,
+    run_version: Option<String>,
     history_unavailable: bool,
     #[serde(flatten)]
     history: RunPage,
@@ -88,26 +100,31 @@ struct Row {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct RunPage {
     runs: Vec<history::Entry>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    latest_runs: Vec<history::Entry>,
     older_runs: Option<HistoryCursor>,
 }
 #[derive(Serialize, Deserialize)]
 pub(crate) struct HistoryCursor {
     incarnation: String,
+    #[serde(flatten)]
     positions: history::Positions,
 }
 
-fn run_page(
-    mut page: history::Page,
-    incarnation: Option<&str>,
-    active_device: Option<Uuid>,
-) -> RunPage {
-    for entry in &mut page.runs {
-        if entry.run.status == Status::Running && active_device != Some(entry.device) {
+fn run_page(mut page: history::Page, incarnation: Option<&str>, active: Option<Stream>) -> RunPage {
+    for entry in page.runs.iter_mut().chain(&mut page.latest) {
+        let stream = if entry.manual {
+            Stream::manual(entry.device)
+        } else {
+            Stream::scheduled(entry.device)
+        };
+        if entry.run.status == Status::Running && active != Some(stream) {
             entry.run.status = Status::Unknown;
         }
     }
     RunPage {
         runs: page.runs,
+        latest_runs: page.latest,
         older_runs: incarnation
             .filter(|_| !page.older.is_empty())
             .map(|incarnation| HistoryCursor {
@@ -117,23 +134,20 @@ fn run_page(
     }
 }
 
-fn active_device(
-    active: &HashMap<Key, CancellationToken>,
+fn active_stream(
+    active: &ActiveJobs,
     scope: &str,
     plugin: &str,
     schedule: &str,
     incarnation: Option<&str>,
-    device: Uuid,
-) -> Option<Uuid> {
-    active
-        .keys()
-        .any(|job| {
-            job.scope == scope
-                && job.plugin == plugin
-                && job.schedule == schedule
-                && Some(job.incarnation.as_str()) == incarnation
-        })
-        .then_some(device)
+) -> Option<Stream> {
+    active.iter().find_map(|(key, job)| {
+        (key.scope == scope
+            && key.plugin == plugin
+            && key.schedule == schedule
+            && Some(key.incarnation.as_str()) == incarnation)
+            .then_some(job.stream)
+    })
 }
 
 pub(crate) fn now() -> i64 {
@@ -300,10 +314,52 @@ struct Job {
     key: Key,
     definition: Definition,
     run: Run,
-    device: Uuid,
+    stream: Stream,
     cancel: CancellationToken,
     action: ScheduledAction,
 }
+
+fn running_run(at: i64, definition: &Definition) -> Run {
+    Run {
+        due: at,
+        status: Status::Running,
+        conversation: matches!(definition.action, Action::Agent { .. })
+            .then(|| Uuid::new_v4().to_string()),
+    }
+}
+
+fn launch(context: &Context, active: &mut ActiveJobs, job: Job) {
+    active.insert(
+        job.key.clone(),
+        ActiveJob {
+            stream: job.stream,
+            cancel: job.cancel.clone(),
+        },
+    );
+    tauri::async_runtime::spawn(execute(context.clone(), job));
+}
+
+fn recover_interrupted(progress: &mut Progress) -> bool {
+    if let Some(last) = progress
+        .runs
+        .last_mut()
+        .filter(|run| run.status == Status::Running)
+    {
+        last.status = Status::Unknown;
+        true
+    } else {
+        false
+    }
+}
+
+fn version_prefix(incarnation: &str, revision: Option<&str>, epoch: Uuid) -> String {
+    format!("{incarnation}/{}/{epoch}/", revision.unwrap_or_default())
+}
+
+fn run_version(captured: &CapturedSchedules<'_>, epoch: Uuid) -> String {
+    version_prefix(captured.incarnation, captured.revision, epoch) + &captured.admission_version
+}
+
 fn claim(
     context: &Context,
     tools: &CapturedTools,
@@ -311,12 +367,20 @@ fn claim(
     opened: &AtomicI64,
 ) -> Result<()> {
     let state = context.app.state::<Scheduling>();
-    let mut known = HashSet::new();
+    let mut known = KnownSchedules::new();
     let mut updated = false;
+    let stream = Stream::scheduled(device.id);
     location(context, true, |root| {
         let mut active = state.active.lock().map_err(|_| UNAVAILABLE)?;
         let at = now();
-        for (plugin, incarnation, revision, definitions) in tools.schedule_definitions() {
+        for captured in tools.schedule_definitions() {
+            let CapturedSchedules {
+                plugin,
+                incarnation,
+                revision,
+                definitions,
+                ..
+            } = captured;
             if folder::incarnation(root, plugin).as_deref() != Ok(incarnation) {
                 continue;
             }
@@ -348,23 +412,22 @@ fn claim(
                     incarnation: incarnation.into(),
                     schedule: id,
                 };
+                let remember = |known: &mut KnownSchedules| {
+                    known.insert(
+                        (plugin.to_owned(), key.schedule.clone()),
+                        run_version(&captured, schedule.epoch),
+                    );
+                };
                 if active.contains_key(&key) {
-                    known.insert((plugin.to_owned(), key.schedule.clone()));
+                    remember(&mut known);
                     continue;
                 }
-                let Ok(mut progress) = store::progress(root, plugin, &key.schedule, device.id)
-                else {
+                let Ok(mut progress) = store::progress(root, plugin, &key.schedule, stream) else {
                     continue;
                 };
-                known.insert((plugin.to_owned(), key.schedule.clone()));
-                if let Some(last) = progress
-                    .runs
-                    .last_mut()
-                    .filter(|r| r.status == Status::Running)
-                {
-                    last.status = Status::Unknown;
-                    if store::save_progress(root, plugin, &key.schedule, device.id, &progress)
-                        .is_err()
+                remember(&mut known);
+                if recover_interrupted(&mut progress) {
+                    if store::save_progress(root, plugin, &key.schedule, stream, &progress).is_err()
                     {
                         continue;
                     }
@@ -389,12 +452,7 @@ fn claim(
                         status: Status::Skipped,
                         conversation: None,
                     },
-                    Due::Run(due) => Run {
-                        due,
-                        status: Status::Running,
-                        conversation: matches!(schedule.definition.action, Action::Agent { .. })
-                            .then(|| Uuid::new_v4().to_string()),
-                    },
+                    Due::Run(due) => running_run(due, &schedule.definition),
                 };
                 let action = if run.status == Status::Running {
                     let Ok(action) = tools.admit_schedule(context, root, plugin, incarnation)
@@ -406,23 +464,23 @@ fn claim(
                     None
                 };
                 progress.advance(schedule.epoch, run.clone());
-                if store::save_progress(root, plugin, &key.schedule, device.id, &progress).is_err()
-                {
+                if store::save_progress(root, plugin, &key.schedule, stream, &progress).is_err() {
                     continue;
                 }
                 updated = true;
                 if let Some(action) = action {
-                    let cancel = CancellationToken::new();
-                    active.insert(key.clone(), cancel.clone());
-                    let job = Job {
-                        key,
-                        run,
-                        definition: schedule.definition,
-                        device: device.id,
-                        cancel,
-                        action,
-                    };
-                    tauri::async_runtime::spawn(execute(context.clone(), job));
+                    launch(
+                        context,
+                        &mut active,
+                        Job {
+                            key,
+                            run,
+                            definition: schedule.definition,
+                            stream,
+                            cancel: CancellationToken::new(),
+                            action,
+                        },
+                    );
                 }
             }
         }
@@ -437,14 +495,25 @@ fn claim(
     Ok(())
 }
 
-fn selected_since(schedule: &Schedule, id: Uuid) -> Option<i64> {
+fn assigned_since(schedule: &Schedule, id: Uuid) -> Option<i64> {
     if schedule.withdrawn
-        || schedule.paused
         || (schedule.selected.len() > 1 && !schedule.definition.allow_multiple_devices)
     {
         return None;
     }
     schedule.selected.get(&id).copied()
+}
+
+fn selected_since(schedule: &Schedule, id: Uuid) -> Option<i64> {
+    if schedule.paused {
+        None
+    } else {
+        assigned_since(schedule, id)
+    }
+}
+
+fn manually_runnable(schedule: &Schedule, device: Uuid) -> bool {
+    !matches!(schedule.rule, Rule::Once { .. }) && assigned_since(schedule, device).is_some()
 }
 fn cursor(schedule: &Schedule, progress: &Progress, since: i64) -> i64 {
     if progress.epoch == Some(schedule.epoch) {
@@ -470,14 +539,14 @@ async fn execute(context: Context, job: Job) {
         if folder::incarnation(root, plugin).as_deref() != Ok(job.key.incarnation.as_str()) {
             return Err(UNAVAILABLE.into());
         }
-        let mut progress = store::progress(root, plugin, id, job.device)?;
+        let mut progress = store::progress(root, plugin, id, job.stream)?;
         let last = progress
             .runs
             .last_mut()
             .filter(|run| **run == job.run)
             .ok_or(UNAVAILABLE)?;
         last.status = result;
-        store::save_progress(root, plugin, id, job.device, &progress)
+        store::save_progress(root, plugin, id, job.stream, &progress)
     });
     if let Ok(mut active) = context.app.state::<Scheduling>().active.lock() {
         active.remove(&job.key);
@@ -493,9 +562,9 @@ pub(crate) fn stop_affected(
     if let Some(state) = app.try_state::<Scheduling>()
         && let Ok(active) = state.active.lock()
     {
-        for (key, cancel) in active.iter() {
+        for (key, job) in active.iter() {
             if key.scope == scope && affected.get(&key.plugin) == Some(&key.incarnation) {
-                cancel.cancel();
+                job.cancel.cancel();
             }
         }
     }
@@ -588,6 +657,86 @@ fn context(app: tauri::AppHandle, window: tauri::WebviewWindow, scope: String) -
 }
 
 #[tauri::command]
+pub(crate) async fn plugin_schedule_run_now(
+    app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
+    scope: String,
+    plugin: String,
+    schedule: String,
+    expected_version: String,
+) -> Result<()> {
+    if !cfg!(desktop) {
+        return Err(UNAVAILABLE.into());
+    }
+    let context = context(app, window, scope)?;
+    let tools = ai_executor::capture(&context, CancellationToken::new()).await?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let device = local_device(&context.app)?;
+        let stream = Stream::manual(device.id);
+        location(&context, true, |root| {
+            let captured = tools
+                .schedule_definitions()
+                .find(|captured| captured.plugin == plugin)
+                .ok_or(UNAVAILABLE)?;
+            let incarnation = captured.incarnation;
+            let key = Key {
+                scope: context.scope.clone(),
+                plugin,
+                incarnation: incarnation.into(),
+                schedule,
+            };
+            let state = context.app.state::<Scheduling>();
+            let mut active = state.active.lock().map_err(|_| UNAVAILABLE)?;
+            let schedule = store::schedules(root, &key.plugin)?
+                .remove(&key.schedule)
+                .ok_or(CHANGED)?;
+            if expected_version != run_version(&captured, schedule.epoch)
+                || !captured.definitions.contains(&schedule.definition)
+            {
+                return Err(CHANGED.into());
+            }
+            if !manually_runnable(&schedule, device.id) {
+                return Err(UNAVAILABLE.into());
+            }
+            if active.contains_key(&key) {
+                return Err(ALREADY_RUNNING.into());
+            }
+            let mut progress = store::progress(root, &key.plugin, &key.schedule, stream)?;
+            let action = tools
+                .admit_schedule(&context, root, &key.plugin, incarnation)
+                .map_err(|error| {
+                    if error == "native.plugins.stateConflict" {
+                        CHANGED.into()
+                    } else {
+                        error
+                    }
+                })?;
+            let run = running_run(now(), &schedule.definition);
+            recover_interrupted(&mut progress);
+            progress.runs.push(run.clone());
+            store::save_progress(root, &key.plugin, &key.schedule, stream, &progress)?;
+            launch(
+                &context,
+                &mut active,
+                Job {
+                    key,
+                    run,
+                    definition: schedule.definition,
+                    stream,
+                    cancel: CancellationToken::new(),
+                    action,
+                },
+            );
+            Ok(())
+        })?;
+        changed(&context);
+        Ok(())
+    })
+    .await
+    .map_err(|_| UNAVAILABLE.to_owned())?
+}
+
+#[tauri::command]
 pub(crate) async fn plugin_schedule_history(
     app: tauri::AppHandle,
     window: tauri::WebviewWindow,
@@ -598,7 +747,6 @@ pub(crate) async fn plugin_schedule_history(
 ) -> Result<RunPage> {
     let context = context(app, window, scope)?;
     tauri::async_runtime::spawn_blocking(move || {
-        let device = local_device(&context.app)?;
         location(&context, false, |root| {
             let incarnation = before.incarnation.as_str();
             if folder::incarnation(root, &plugin).as_deref() != Ok(incarnation)
@@ -610,20 +758,19 @@ pub(crate) async fn plugin_schedule_history(
             let active = state.active.lock().map_err(|_| UNAVAILABLE)?;
             let progress = before
                 .positions
-                .keys()
-                .map(|&device| Ok((device, store::progress(root, &plugin, &schedule, device)?)))
+                .streams()
+                .map(|stream| Ok((stream, store::progress(root, &plugin, &schedule, stream)?)))
                 .collect::<Result<BTreeMap<_, _>>>()?;
             let page = history::page(root, &plugin, &schedule, &progress, Some(&before.positions))?;
             Ok(run_page(
                 page,
                 Some(incarnation),
-                active_device(
+                active_stream(
                     &active,
                     &context.scope,
                     &plugin,
                     &schedule,
                     Some(incarnation),
-                    device.id,
                 ),
             ))
         })
@@ -693,48 +840,58 @@ pub(crate) async fn plugin_schedules(
                     continue;
                 };
                 for (id, schedule) in schedules {
-                    let mut by_device = BTreeMap::new();
+                    let mut streams = BTreeMap::new();
                     let mut next = None;
                     let mut history_unavailable = false;
-                    let unavailable = schedule.withdrawn
-                        || !plugin.enabled
-                        || !available.is_some_and(|k| k.contains(&(plugin.id.clone(), id.clone())));
-                    for d in &devices {
-                        let Ok(progress) = store::progress(root, &plugin.id, &id, d.id) else {
-                            history_unavailable = true;
-                            continue;
-                        };
-                        if !unavailable
-                            && let Some(since) = selected_since(&schedule, d.id)
-                            && let Some(due) = schedule
-                                .rule
-                                .next(cursor(&schedule, &progress, since).max(now()))
-                        {
-                            next = Some(next.map_or(due, |old: i64| old.min(due)));
-                        }
-                        by_device.insert(d.id, progress);
-                    }
                     let incarnation = plugin.incarnation.as_deref();
-                    let page = history::page(root, &plugin.id, &id, &by_device, None)
-                        .unwrap_or_else(|_| {
+                    let version = incarnation
+                        .filter(|_| plugin.enabled && !schedule.withdrawn)
+                        .and_then(|incarnation| {
+                            let prefix = version_prefix(
+                                incarnation,
+                                plugin.revision.as_deref(),
+                                schedule.epoch,
+                            );
+                            available?
+                                .get(&(plugin.id.clone(), id.clone()))
+                                .filter(|version| version.starts_with(&prefix))
+                                .cloned()
+                        });
+                    let unavailable = version.is_none();
+                    for d in &devices {
+                        let scheduled = Stream::scheduled(d.id);
+                        if let Ok(progress) = store::progress(root, &plugin.id, &id, scheduled) {
+                            if !unavailable
+                                && let Some(since) = selected_since(&schedule, d.id)
+                                && let Some(due) = schedule
+                                    .rule
+                                    .next(cursor(&schedule, &progress, since).max(now()))
+                            {
+                                next = Some(next.map_or(due, |old: i64| old.min(due)));
+                            }
+                            streams.insert(scheduled, progress);
+                        } else {
+                            history_unavailable = true;
+                        }
+                        let manual = Stream::manual(d.id);
+                        if let Ok(progress) = store::progress(root, &plugin.id, &id, manual) {
+                            streams.insert(manual, progress);
+                        } else {
+                            history_unavailable = true;
+                        }
+                    }
+                    let running =
+                        active_stream(&active, &context.scope, &plugin.id, &id, incarnation);
+                    let page =
+                        history::page(root, &plugin.id, &id, &streams, None).unwrap_or_else(|_| {
                             history_unavailable = true;
                             history::Page {
                                 runs: Vec::new(),
-                                older: BTreeMap::new(),
+                                latest: Vec::new(),
+                                older: history::Positions::default(),
                             }
                         });
-                    let history = run_page(
-                        page,
-                        incarnation,
-                        active_device(
-                            &active,
-                            &context.scope,
-                            &plugin.id,
-                            &id,
-                            incarnation,
-                            device.id,
-                        ),
-                    );
+                    let history = run_page(page, incarnation, running);
                     rows.push(Row {
                         plugin: plugin.id.clone(),
                         id,
@@ -746,6 +903,8 @@ pub(crate) async fn plugin_schedules(
                         allow_multiple_devices: schedule.definition.allow_multiple_devices,
                         devices: schedule.selected.into_keys().collect(),
                         next,
+                        running_here: running.is_some(),
+                        run_version: version,
                         history_unavailable,
                         history,
                     });
@@ -784,6 +943,59 @@ mod tests {
             "rule":{"kind":"once","at":100}, "catchUp":"skip"
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn manual_start_allows_a_paused_recurring_schedule_only_on_an_assigned_device() {
+        let at = 100;
+        let mut schedules = store::Schedules::new();
+        let mut definition = definition();
+        let current = Uuid::from_u128(1);
+        let other = Uuid::from_u128(2);
+        let origin = ActivationOrigin {
+            device: current,
+            time_zone: None,
+        };
+        reconcile(
+            &mut schedules,
+            std::slice::from_ref(&definition),
+            Some(&origin),
+            at,
+        )
+        .unwrap();
+        assert!(!manually_runnable(&schedules["brief"], current));
+        definition.rule =
+            serde_json::from_value(serde_json::json!({"kind":"interval","start":0,"seconds":60}))
+                .unwrap();
+        reconcile(&mut schedules, &[definition], Some(&origin), at).unwrap();
+        let schedule = schedules.get_mut("brief").unwrap();
+        schedule.set_paused(true, at);
+        assert_eq!(selected_since(schedule, current), None);
+        assert!(manually_runnable(schedule, current));
+        assert!(!manually_runnable(schedule, other));
+        schedule.selected.insert(other, at);
+        assert!(!manually_runnable(schedule, current));
+        schedule.selected.remove(&other);
+        schedule.withdrawn = true;
+        assert!(!manually_runnable(schedule, current));
+    }
+
+    #[test]
+    fn an_active_manual_run_does_not_confirm_an_interrupted_automatic_run() {
+        let device = Uuid::from_u128(1);
+        let mut interrupted = Progress::default();
+        interrupted.runs.push(running_run(50, &definition()));
+        let history = BTreeMap::from([
+            (Stream::scheduled(device), interrupted.clone()),
+            (Stream::manual(device), interrupted.clone()),
+        ]);
+        let page = history::page(Path::new(""), "sample", "brief", &history, None).unwrap();
+        let runs = run_page(page, None, Some(Stream::manual(device))).runs;
+        assert!(runs[0].manual);
+        assert_eq!(runs[0].run.status, Status::Running);
+        assert_eq!(runs[1].run.status, Status::Unknown);
+        assert!(recover_interrupted(&mut interrupted));
+        assert_eq!(interrupted.runs[0].status, Status::Unknown);
     }
 
     #[test]

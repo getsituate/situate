@@ -54,7 +54,13 @@ import { reduceSimulation, type Command, type Simulation } from "./simulation";
 import { connect, viewport, type Transport } from "./transport";
 import PluginView from "../plugins/PluginView.vue";
 import ScheduledActivity from "../plugins/ScheduledActivity.vue";
-import type { PluginSchedule } from "../plugins/scheduled-activity";
+import {
+  activityCopy,
+  activityCurrentDevice,
+  activityToday,
+  isRunningHere,
+  type PluginSchedule,
+} from "../plugins/scheduled-activity";
 import PluginDevelopment from "../plugins/PluginDevelopment.vue";
 import ChatModeAction from "../plugins/ChatModeAction.vue";
 import { c as pluginCopy } from "../plugins/content";
@@ -133,6 +139,70 @@ function changeSchedule(schedule: PluginSchedule) {
   );
   dispatch({ type: "plugins", state: plugins });
 }
+function startScheduleRun(id: string) {
+  const current = state.value;
+  const schedule = current?.plugins.schedules.find((item) => item.id === id);
+  const plugin = current?.plugins.plugins.find(
+    (item) => item.id === schedule?.plugin,
+  );
+  if (
+    !current ||
+    !schedule ||
+    !plugin?.enabled ||
+    plugin.blocked ||
+    schedule.once ||
+    !schedule.devices.includes(activityCurrentDevice)
+  ) {
+    return activityCopy.startUnavailable;
+  }
+  if (isRunningHere(schedule)) return activityCopy.alreadyRunning;
+  if (current.scenario === "plugins-activity-start-rejected")
+    return activityCopy.startRejected;
+  changeSchedule({
+    ...schedule,
+    runs: [
+      {
+        at: `${activityToday}T12:00:00Z`,
+        device: activityCurrentDevice,
+        status: "running",
+        manual: { id: crypto.randomUUID(), finishAt: Date.now() + 2000 },
+      },
+      ...schedule.runs,
+    ],
+  });
+}
+const nextRunCompletion = computed(() =>
+  Math.min(
+    Infinity,
+    ...(state.value?.plugins.schedules ?? []).flatMap(({ runs }) =>
+      runs.map((run) => run.manual?.finishAt ?? Infinity),
+    ),
+  ),
+);
+watch(nextRunCompletion, (deadline, _, onCleanup) => {
+  if (!Number.isFinite(deadline)) return;
+  const timeout = setTimeout(
+    () => {
+      const current = state.value;
+      if (!current) return;
+      const status =
+        current.scenario === "plugins-activity-outcome-unknown"
+          ? "unknown"
+          : "completed";
+      const plugins = clonePluginState(current.plugins);
+      for (const schedule of plugins.schedules) {
+        schedule.runs = schedule.runs.map((run) =>
+          run.manual?.finishAt !== undefined && run.manual.finishAt <= deadline
+            ? { ...run, status, manual: { id: run.manual.id } }
+            : run,
+        );
+      }
+      dispatch({ type: "plugins", state: plugins });
+    },
+    Math.max(0, deadline - Date.now()),
+  );
+  onCleanup(() => clearTimeout(timeout));
+});
 function openPluginAccess(id: string) {
   if (!state.value) return;
   const plugins = clonePluginState(state.value.plugins);
@@ -656,8 +726,10 @@ function openImport() {
                       currentView(pane) === 'activity' &&
                       pane.availability === 'ready'
                     "
+                    :key="state.epoch"
                     :schedules="state.plugins.schedules"
                     :plugins="state.plugins.plugins"
+                    :start-run="startScheduleRun"
                     @change="changeSchedule"
                   />
                   <template
