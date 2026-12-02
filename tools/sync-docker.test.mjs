@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
+import { X509Certificate } from "node:crypto";
 import { once } from "node:events";
 import {
   existsSync,
@@ -154,6 +155,11 @@ function fixture(t, options = {}) {
       `#!/usr/bin/env bash
 url="\${@: -1}"
 printf 'curl %s\\n' "$url" >> "$TRACE"
+if [[ "$url" == https://* ]]; then
+  while (( $# )) && [[ "$1" != --cacert ]]; do shift; done
+  [[ $# -ge 2 && -f "$2" ]] || exit 90
+  printf 'curl trusted authority\\n' >> "$TRACE"
+fi
 if [[ "$url" == *:43211/readyz && ! -e "$TMPDIR/mail-ready" ]]; then echo 503; else echo 200; fi
 `,
     ],
@@ -211,7 +217,7 @@ async function until(predicate) {
 }
 
 for (const collision of [false, true]) {
-  test(`supervisor ${collision ? "preserves a file created during startup" : "publishes both ready URLs and handles TERM"}`, async (t) => {
+  test(`supervisor ${collision ? "preserves a file created during startup" : "publishes the ready origins and CA and handles TERM"}`, async (t) => {
     const { args, env, root, ready, trace } = fixture(t, {
       INITIALIZED: collision ? "t" : "f",
       SYNC_STACK_INITIALIZE: "ambient",
@@ -235,10 +241,19 @@ for (const collision of [false, true]) {
       assert.equal(readFileSync(ready, "utf8"), "existing\n");
     } else {
       await until(() => existsSync(ready));
-      assert.equal(
-        readFileSync(ready, "utf8"),
-        "http://127.0.0.1:43210\nhttp://127.0.0.1:43211\n",
-      );
+      const receipt = readFileSync(ready, "utf8").split("\n");
+      assert.deepEqual(receipt.slice(0, 2), [
+        "https://127.0.0.1:43210",
+        "http://127.0.0.1:43211",
+      ]);
+      assert.equal(receipt.length, 4);
+      assert.equal(receipt[3], "");
+      const der = Buffer.from(receipt[2], "base64");
+      assert.equal(der.toString("base64"), receipt[2]);
+      const ca = new X509Certificate(der);
+      assert.equal(ca.ca, true);
+      assert.equal(ca.verify(ca.publicKey), true);
+      assert.match(commands(), /^curl trusted authority$/m);
       child.kill("SIGTERM");
       assert.deepEqual(await close, [0, null]);
     }
