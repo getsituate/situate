@@ -77,16 +77,7 @@ async fn request_tls_challenge(
     vault: &TestVault,
 ) {
     let (result, observed) = fixture
-        .run(
-            mode,
-            client.execute(
-                data,
-                vault,
-                Action::RequestCode {
-                    email: ADDRESS.into(),
-                },
-            ),
-        )
+        .run(mode, client.execute(data, vault, request_code(ADDRESS)))
         .await;
     assert_eq!(
         result,

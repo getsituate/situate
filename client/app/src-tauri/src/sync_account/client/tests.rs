@@ -22,6 +22,7 @@ impl Client {
     }
 }
 
+const ATTEMPT_ID: uuid::Uuid = uuid::uuid!("efa92861-02fe-488a-a204-0861f8fe298e");
 const CHALLENGE: &str = "0123456789abcdef0123456789abcdef";
 const FRESH_CHALLENGE: &str = "fedcba9876543210fedcba9876543210";
 const TICKET: &str = "a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0";
@@ -120,6 +121,13 @@ async fn setup(worktree: &[u8]) -> (Client, TcpListener) {
     (Client::new(http, worktree), listener)
 }
 
+fn request_code(email: &str) -> Action {
+    Action::RequestCode {
+        email: email.into(),
+        attempt_id: ATTEMPT_ID,
+    }
+}
+
 fn verify(email: &str, challenge: &str) -> Action {
     Action::VerifyCode {
         email: email.into(),
@@ -150,21 +158,12 @@ async fn request_challenge(
     email: &str,
     challenge: &str,
 ) {
-    let (result, _) = exchange(
-        client.execute(
-            data,
-            vault,
-            Action::RequestCode {
-                email: email.into(),
-            },
-        ),
-        async {
-            Call::receive(listener, "email-code")
-                .await
-                .json(json!({"challengeId": challenge}))
-                .await;
-        },
-    )
+    let (result, _) = exchange(client.execute(data, vault, request_code(email)), async {
+        Call::receive(listener, "email-code")
+            .await
+            .json(json!({"challengeId": challenge}))
+            .await;
+    })
     .await;
     assert_eq!(
         result,
@@ -181,13 +180,7 @@ async fn lost_creation_reply_reopens_with_same_continuity_at_new_port() {
     let vault = TestVault(credentials.path().to_owned());
     let (client, listener) = setup(b"worktree-a").await;
     let (response, _) = exchange(
-        client.execute(
-            data.path(),
-            &vault,
-            Action::RequestCode {
-                email: ADDRESS.into(),
-            },
-        ),
+        client.execute(data.path(), &vault, request_code(ADDRESS)),
         async {
             let call = Call::receive(&listener, "email-code").await;
             assert_eq!(call.body, json!({"email": "Person+sync@example.test"}));
@@ -256,13 +249,7 @@ async fn lost_creation_reply_reopens_with_same_continuity_at_new_port() {
     );
     let vault = TestVault(credentials.path().to_owned());
     let (result, _) = exchange(
-        reopened.execute(
-            data.path(),
-            &vault,
-            Action::RequestCode {
-                email: ADDRESS.into(),
-            },
-        ),
+        reopened.execute(data.path(), &vault, request_code(ADDRESS)),
         async {
             Call::receive(&restarted, "email-code")
                 .await
@@ -545,13 +532,7 @@ async fn refuses_redirect_and_caps_responses_even_with_no_declared_length() {
     assert!(futures_util::FutureExt::now_or_never(wrong.accept()).is_none());
     let bytes = format!("{}{}", json!({"challengeId": CHALLENGE}), " ".repeat(4097));
     let (result, _) = exchange(
-        client.execute(
-            dir.path(),
-            &vault,
-            Action::RequestCode {
-                email: ADDRESS.into(),
-            },
-        ),
+        client.execute(dir.path(), &vault, request_code(ADDRESS)),
         async {
             Call::receive(&listener, "email-code")
                 .await
@@ -582,7 +563,7 @@ async fn classifies_status_without_forwarding_server_error_content() {
         ),
     ] {
         let (result, _) = exchange(
-            client.execute(dir.path(), &vault, Action::RequestCode { email: ADDRESS.into() }),
+            client.execute(dir.path(), &vault, request_code(ADDRESS)),
             async {
                 Call::receive(&listener, "email-code").await.send(&format!(
                     "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{BEARER}", BEARER.len()
@@ -669,13 +650,17 @@ async fn cancellation_discards_in_flight_code_request_and_pending_creation() {
     let dir = tempfile::tempdir().unwrap();
     let vault = TestVault(dir.path().to_owned());
     let (client, listener) = setup(b"worktree-a").await;
-    let queued = client
-        .prepare(Action::RequestCode {
-            email: ADDRESS.into(),
-        })
-        .await;
+    let queued = client.prepare(request_code(ADDRESS)).await;
     assert_eq!(
-        client.execute(dir.path(), &vault, Action::Cancel).await,
+        client
+            .execute(
+                dir.path(),
+                &vault,
+                Action::Cancel {
+                    attempt_id: ATTEMPT_ID
+                }
+            )
+            .await,
         Ok(Reply::Cancelled)
     );
     assert_eq!(
@@ -685,16 +670,18 @@ async fn cancellation_discards_in_flight_code_request_and_pending_creation() {
     assert!(futures_util::FutureExt::now_or_never(listener.accept()).is_none());
 
     let (result, cancelled) = exchange(
-        client.execute(
-            dir.path(),
-            &vault,
-            Action::RequestCode {
-                email: ADDRESS.into(),
-            },
-        ),
+        client.execute(dir.path(), &vault, request_code(ADDRESS)),
         async {
             let _waiting = Call::receive(&listener, "email-code").await;
-            client.execute(dir.path(), &vault, Action::Cancel).await
+            client
+                .execute(
+                    dir.path(),
+                    &vault,
+                    Action::Cancel {
+                        attempt_id: ATTEMPT_ID,
+                    },
+                )
+                .await
         },
     )
     .await;
@@ -720,7 +707,15 @@ async fn cancellation_discards_in_flight_code_request_and_pending_creation() {
     .await;
     assert_eq!(result, Ok(Reply::CreationRequired));
     assert_eq!(
-        client.execute(dir.path(), &vault, Action::Cancel).await,
+        client
+            .execute(
+                dir.path(),
+                &vault,
+                Action::Cancel {
+                    attempt_id: ATTEMPT_ID
+                }
+            )
+            .await,
         Ok(Reply::Cancelled)
     );
     assert_eq!(
@@ -918,7 +913,7 @@ async fn distinguishes_remote_signout_confirmation_from_stale_bearer_and_local_c
 #[tokio::test]
 async fn cancel_waits_if_completion_already_started_vault_persistence() {
     let sign_in = std::sync::Arc::new(SignIn::default());
-    let token = sign_in.start().await;
+    let token = sign_in.start(ATTEMPT_ID).await;
     let (started_tx, started_rx) = tokio::sync::oneshot::channel();
     let (release_tx, release_rx) = std::sync::mpsc::channel();
     let runtime = tokio::runtime::Handle::current();
@@ -938,7 +933,7 @@ async fn cancel_waits_if_completion_already_started_vault_persistence() {
     });
 
     started_rx.await.unwrap();
-    let cancel = sign_in.cancel();
+    let cancel = sign_in.cancel(ATTEMPT_ID);
     tokio::pin!(cancel);
     assert!(futures_util::FutureExt::now_or_never(cancel.as_mut()).is_none());
     release_tx.send(()).unwrap();
@@ -1102,4 +1097,110 @@ async fn sign_out_cannot_dispatch_without_a_pending_marker_and_failed_cleanup_st
             has_saved_session: false
         })
     );
+}
+
+#[test]
+fn cancel_and_code_request_require_the_dialog_uuid_over_ipc() {
+    for action in [
+        json!({"action": "cancel"}),
+        json!({"action": "requestCode", "email": ADDRESS}),
+        json!({"action": "cancel", "attemptId": "not-a-uuid"}),
+    ] {
+        assert!(serde_json::from_value::<Action>(action).is_err());
+    }
+    let code = json!({"action": "requestCode", "email": ADDRESS, "attemptId": ATTEMPT_ID});
+    assert!(matches!(serde_json::from_value::<Action>(code).unwrap(),
+        Action::RequestCode { attempt_id, .. } if attempt_id == ATTEMPT_ID));
+    let cancel = json!({"action": "cancel", "attemptId": ATTEMPT_ID});
+    assert!(matches!(serde_json::from_value::<Action>(cancel).unwrap(),
+        Action::Cancel { attempt_id } if attempt_id == ATTEMPT_ID));
+}
+
+#[tokio::test]
+async fn stale_dialog_cancel_does_not_invalidate_the_replacement_during_dispatch() {
+    const REPLACEMENT: uuid::Uuid = uuid::uuid!("e08b364f-eb56-4da9-be39-9282efb825e5");
+    let dir = tempfile::tempdir().unwrap();
+    let vault = TestVault(dir.path().to_owned());
+    let (client, listener) = setup(b"worktree-a").await;
+    request_challenge(
+        &client,
+        &listener,
+        dir.path(),
+        &vault,
+        OTHER_ADDRESS,
+        CHALLENGE,
+    )
+    .await;
+
+    let (result, _) = exchange(
+        client.execute(
+            dir.path(),
+            &vault,
+            Action::RequestCode {
+                email: ADDRESS.into(),
+                attempt_id: REPLACEMENT,
+            },
+        ),
+        async {
+            let call = Call::receive(&listener, "email-code").await;
+            assert_eq!(
+                client
+                    .execute(
+                        dir.path(),
+                        &vault,
+                        Action::Cancel {
+                            attempt_id: ATTEMPT_ID
+                        }
+                    )
+                    .await,
+                Ok(Reply::Cancelled)
+            );
+            call.json(json!({"challengeId": FRESH_CHALLENGE})).await;
+        },
+    )
+    .await;
+    assert_eq!(
+        result,
+        Ok(Reply::CodeSent {
+            challenge_id: FRESH_CHALLENGE.into()
+        })
+    );
+
+    let (verified, _) = exchange(
+        client.execute(dir.path(), &vault, verify(ADDRESS, FRESH_CHALLENGE)),
+        async {
+            Call::receive(&listener, "verify-code")
+                .await
+                .json(json!({"kind": "creationRequired", "ticket": TICKET}))
+                .await;
+        },
+    )
+    .await;
+    assert_eq!(verified, Ok(Reply::CreationRequired));
+    assert_eq!(
+        client
+            .execute(
+                dir.path(),
+                &vault,
+                Action::Cancel {
+                    attempt_id: REPLACEMENT
+                }
+            )
+            .await,
+        Ok(Reply::Cancelled)
+    );
+    assert_eq!(
+        client
+            .execute(
+                dir.path(),
+                &vault,
+                Action::ConfirmCreation {
+                    email: ADDRESS.into(),
+                    challenge_id: FRESH_CHALLENGE.into()
+                }
+            )
+            .await,
+        Err(Reason::Rejected.into())
+    );
+    assert!(futures_util::FutureExt::now_or_never(listener.accept()).is_none());
 }

@@ -2,6 +2,7 @@ use std::time::Duration;
 
 use tokio::{sync::Mutex, time::Instant};
 use tokio_util::sync::CancellationToken;
+use uuid::Uuid;
 
 use super::{Failure, Reason, Secret};
 
@@ -13,6 +14,7 @@ pub(super) const LIFETIME: Duration = Duration::from_secs(10 * 60);
 pub(super) struct SignIn(Mutex<Option<Attempt>>);
 
 struct Attempt {
+    id: Uuid,
     token: CancellationToken,
     challenge: Option<Challenge>,
 }
@@ -25,10 +27,11 @@ pub(super) struct Challenge {
 }
 
 impl SignIn {
-    pub async fn start(&self) -> CancellationToken {
+    pub async fn start(&self, id: Uuid) -> CancellationToken {
         let mut current = self.0.lock().await;
         let token = CancellationToken::new();
         if let Some(previous) = current.replace(Attempt {
+            id,
             token: token.clone(),
             challenge: None,
         }) {
@@ -37,18 +40,23 @@ impl SignIn {
         token
     }
 
-    pub async fn cancel(&self) {
-        if let Some(previous) = self.0.lock().await.take() {
-            previous.token.cancel();
-        }
+    pub async fn cancel(&self, id: Uuid) {
+        self.cancel_matching(|attempt| attempt.id == id).await;
     }
 
     pub async fn cancel_for(&self, email: &str) {
+        self.cancel_matching(|attempt| {
+            attempt
+                .challenge
+                .as_ref()
+                .is_some_and(|challenge| challenge.email == email)
+        })
+        .await;
+    }
+
+    async fn cancel_matching(&self, matches: impl FnOnce(&Attempt) -> bool) {
         let mut current = self.0.lock().await;
-        if current
-            .as_ref()
-            .and_then(|a| a.challenge.as_ref())
-            .is_some_and(|c| c.email == email)
+        if current.as_ref().is_some_and(matches)
             && let Some(previous) = current.take()
         {
             previous.token.cancel();

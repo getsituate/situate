@@ -94,13 +94,13 @@ impl Client {
     pub(super) async fn prepare(&self, action: Action) -> Prepared {
         match action {
             Action::Availability => Prepared::Complete(Reply::Availability { available: true }),
-            Action::Cancel => {
-                self.sign_in.cancel().await;
+            Action::Cancel { attempt_id } => {
+                self.sign_in.cancel(attempt_id).await;
                 Prepared::Complete(Reply::Cancelled)
             }
-            Action::RequestCode { email } => Prepared::RequestCode {
+            Action::RequestCode { email, attempt_id } => Prepared::RequestCode {
                 email,
-                token: self.sign_in.start().await,
+                token: self.sign_in.start(attempt_id).await,
             },
             action => Prepared::UseAccount(action),
         }
@@ -120,7 +120,9 @@ impl Client {
             Prepared::UseAccount(action) => action,
         };
         let email = match &request {
-            Action::Availability | Action::Cancel | Action::RequestCode { .. } => unreachable!(),
+            Action::Availability | Action::Cancel { .. } | Action::RequestCode { .. } => {
+                unreachable!()
+            }
             Action::VerifyCode { email, .. }
             | Action::ConfirmCreation { email, .. }
             | Action::Session { email }
@@ -133,7 +135,9 @@ impl Client {
         let markers = SessionMarkers::new(data, &scope);
 
         match request {
-            Action::Availability | Action::Cancel | Action::RequestCode { .. } => unreachable!(),
+            Action::Availability | Action::Cancel { .. } | Action::RequestCode { .. } => {
+                unreachable!()
+            }
             Action::VerifyCode {
                 challenge_id, code, ..
             } => {
