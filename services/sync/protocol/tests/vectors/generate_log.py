@@ -59,6 +59,10 @@ def main():
     creator = [actor, public, hpke_key]
     genesis = [0, None, actor, b"G" * 32, 0, [creator, record_hash, None]]
     genesis_hash = entry_vector("genesis", genesis)
+    emit("genesis_submit", encode([1, scope, 0, [signed(genesis), [record, ct]]]))
+    emit("genesis_committed", encode([1, scope, 0, [0, genesis_hash]]))
+    emit("genesis_receipt_lookup", encode([1, scope, 51, [0, genesis[3]]]))
+    emit("genesis_receipt_pending", encode([1, scope, 51, [2]]))
     restart_genesis = [*genesis[:5], [creator, record_hash, restart]]
     restart_hash = entry_vector("restart_genesis", restart_genesis)
 

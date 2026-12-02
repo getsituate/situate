@@ -211,10 +211,15 @@ impl<'a> GenesisAttachment<'a> {
 
     pub fn decode(bytes: &'a [u8]) -> Result<Self, Error> {
         let mut input = Decoder(bytes);
-        input.array(2)?;
-        let record = RecoveryRecord::read(&mut input)?;
-        let ciphertext = input.bytes(RECOVERY_CIPHERTEXT_BYTES, RECOVERY_CIPHERTEXT_BYTES)?;
+        let attachment = Self::read(&mut input)?;
         input.finish()?;
+        Ok(attachment)
+    }
+
+    pub(crate) fn read(input: &mut Decoder<'a>) -> Result<Self, Error> {
+        input.array(2)?;
+        let record = RecoveryRecord::read(input)?;
+        let ciphertext = input.bytes(RECOVERY_CIPHERTEXT_BYTES, RECOVERY_CIPHERTEXT_BYTES)?;
         Ok(Self {
             record,
             ciphertext: ciphertext.try_into().map_err(|_| Error::InvalidRecord)?,
@@ -304,7 +309,7 @@ impl EntryBody {
         }
     }
 
-    fn read(input: &mut Decoder<'_>) -> Result<Self, Error> {
+    fn read_kind(input: &mut Decoder<'_>, expected_kind: Option<u64>) -> Result<Self, Error> {
         input.array(6)?;
         let counter = NonZeroU64::new(input.uint()?);
         let previous = if input.consume_null() {
@@ -314,7 +319,11 @@ impl EntryBody {
         };
         let actor = UuidV4::from_bytes(input.bytes_fixed()?)?;
         let operation = input.bytes_fixed()?;
-        let transition = match (input.uint()?, counter, previous) {
+        let kind = input.uint()?;
+        if expected_kind.is_some_and(|expected| expected != kind) {
+            return Err(Error::UnsupportedEntryKind);
+        }
+        let transition = match (kind, counter, previous) {
             (0, None, None) => {
                 input.array(3)?;
                 let creator = DeviceRecord::read(input)?;
@@ -381,12 +390,18 @@ impl SignedEntry {
             return Err(Error::LogItemTooLarge);
         }
         let mut input = Decoder(bytes);
-        input.array(2)?;
-        let body = EntryBody::read(&mut input)?;
-        let signature = input.bytes_fixed()?;
+        let entry = Self::read(&mut input, None)?;
         input.finish()?;
+        Ok(entry)
+    }
+
+    pub(crate) fn read(input: &mut Decoder<'_>, expected_kind: Option<u64>) -> Result<Self, Error> {
+        let size_before = input.0.len();
+        input.array(2)?;
+        let body = EntryBody::read_kind(input, expected_kind)?;
+        let signature = input.bytes_fixed()?;
         let entry = Self { body, signature };
-        entry.check_size(bytes.len())?;
+        entry.check_size(size_before - input.0.len())?;
         Ok(entry)
     }
 

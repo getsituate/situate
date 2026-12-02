@@ -7,6 +7,7 @@
 mod cbor;
 #[cfg(feature = "client")]
 mod client;
+mod genesis_wire;
 mod log;
 #[cfg(feature = "client")]
 mod recovery;
@@ -21,6 +22,9 @@ mod tests;
 
 #[cfg(feature = "client")]
 pub use client::{SealedUnit, open, seal};
+pub use genesis_wire::{
+    GenesisReceipt, GenesisRequest, GenesisSubmission, MAX_GENESIS_REQUEST_BYTES,
+};
 pub use log::{
     DeviceRecord, EntryBody, GenesisAttachment, Head, MAX_LOG_ITEM_BYTES, MAX_PAYLOAD_REFS,
     RECOVERY_CIPHERTEXT_BYTES, RecoveryRecord, RestartBinding, SignedEntry, Transition,
