@@ -34,7 +34,7 @@ pub use reservation_wire::{
 pub use scope::{Scope, UuidV4};
 pub use unit::{Digest, Id, MAX_UNIT_BYTES, ParsedUnit, UnitHeader, UnitPosition, UnitRef};
 #[cfg(feature = "verify")]
-pub use verify::{OperationBinding, PublicationRoute, VerifiedLog};
+pub use verify::{LogPin, OperationBinding, PublicationRoute, ReturningLog, VerifiedLog};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Error {
@@ -52,6 +52,8 @@ pub enum Error {
     LogItemTooLarge,
     UnsupportedEntryKind,
     InvalidPredecessor,
+    PinNotReached,
+    PinMismatch,
     InvalidSigner,
     InvalidPublicKey,
     InvalidSignature,
@@ -80,6 +82,8 @@ impl std::fmt::Display for Error {
             Self::LogItemTooLarge => "log item exceeds the size limit",
             Self::UnsupportedEntryKind => "unsupported log entry kind",
             Self::InvalidPredecessor => "log entry does not extend the expected predecessor",
+            Self::PinNotReached => "log does not reach the saved checkpoint",
+            Self::PinMismatch => "log does not match the saved checkpoint",
             Self::InvalidSigner => "unexpected log entry signer",
             Self::InvalidPublicKey => "invalid public key encoding",
             Self::InvalidSignature => "log entry signature verification failed",

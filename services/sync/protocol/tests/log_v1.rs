@@ -97,7 +97,9 @@ fn malformed_and_unsupported_entries_are_rejected_without_crypto() {
 #[cfg(feature = "verify")]
 mod verification {
     use super::*;
-    use situate_sync_protocol::{OperationBinding, PublicationRoute, VerifiedLog};
+    use situate_sync_protocol::{
+        LogPin, OperationBinding, PublicationRoute, ReturningLog, VerifiedLog,
+    };
 
     fn genesis_key() -> [u8; 32] {
         vector("rfc8032_key").try_into().unwrap()
@@ -272,6 +274,65 @@ mod verification {
         assert_eq!(log.tip(), (2, vector("second_hash").try_into().unwrap()));
         assert_eq!(log.head().unwrap().revision(), [b'S'; 32]);
         assert_eq!(*log.record(), record());
+    }
+
+    #[test]
+    fn returning_replay_rejects_a_valid_prefix_shorter_than_the_saved_pin() {
+        let pin = LogPin {
+            counter: 2,
+            hash: vector("second_hash").try_into().unwrap(),
+        };
+        let mut returning =
+            ReturningLog::from_genesis(scope(), genesis_key(), pin, &entry("genesis"), record())
+                .unwrap();
+        returning.replay_publication(&entry("publication")).unwrap();
+        assert_eq!(returning.finish().err(), Some(Error::PinNotReached));
+    }
+
+    #[test]
+    fn returning_replay_requires_the_exact_pin_then_allows_a_contiguous_extension() {
+        let pin = LogPin {
+            counter: 1,
+            hash: vector("publication_hash").try_into().unwrap(),
+        };
+        let mut returning =
+            ReturningLog::from_genesis(scope(), genesis_key(), pin, &entry("genesis"), record())
+                .unwrap();
+        let fork = entry("first_fork");
+        log("genesis").replay_publication(&fork).unwrap();
+        assert_eq!(returning.replay_publication(&fork), Err(Error::PinMismatch));
+
+        returning.replay_publication(&entry("publication")).unwrap();
+        returning.replay_publication(&entry("second")).unwrap();
+        let ready = returning.finish().unwrap();
+        assert_eq!(ready.tip(), (2, vector("second_hash").try_into().unwrap()));
+        assert_eq!(ready.head().unwrap().revision(), [b'S'; 32]);
+    }
+
+    #[test]
+    fn returning_replay_checks_genesis_when_the_saved_pin_is_at_zero() {
+        let genesis = entry("genesis");
+        let pin = LogPin {
+            counter: 0,
+            hash: vector("genesis_hash").try_into().unwrap(),
+        };
+        let ready = ReturningLog::from_genesis(scope(), genesis_key(), pin, &genesis, record())
+            .unwrap()
+            .finish()
+            .unwrap();
+        assert_eq!(ready.tip(), (pin.counter, pin.hash));
+        assert!(ready.head().is_none());
+        assert_eq!(
+            ReturningLog::from_genesis(
+                scope(),
+                genesis_key(),
+                pin,
+                &entry("restart_genesis"),
+                record()
+            )
+            .err(),
+            Some(Error::PinMismatch)
+        );
     }
 
     #[test]
