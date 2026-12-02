@@ -28,7 +28,7 @@ pub enum Error {
     Capacity(&'static str),
     #[error("synchronization store is not initialized")]
     UninitializedStore,
-    /// Unpublished v1 stores must be retained for use with the v1 binary; there is no upgrade.
+    /// Unpublished v1 and v2 stores must be retained for use with their matching binaries.
     #[error("incompatible synchronization store")]
     IncompatibleStore,
     #[error("cannot initialize a store in a non-empty data directory")]
@@ -88,6 +88,8 @@ pub struct Store {
 }
 
 impl Store {
+    /// Opens a connection to a trusted store, or initializes a new one. SQLite may recover its
+    /// journal before schema validation. Use `open_for_service` for initial runtime preflight.
     pub fn open(data_dir: impl AsRef<Path>, initialize: bool) -> Result<Self> {
         let (db, limits) = schema::open(data_dir.as_ref(), initialize, Limits::default(), false)?;
         Ok(Self { db, limits })
@@ -101,7 +103,7 @@ impl Store {
         Ok(Self { db, limits })
     }
 
-    /// Selects limits at initialization; an existing store must already have these limits.
+    /// Like `open`, for trusted stores only. An existing store must already have these limits.
     pub fn open_with_limits(
         data_dir: impl AsRef<Path>,
         initialize: bool,

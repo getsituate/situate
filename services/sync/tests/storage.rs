@@ -19,11 +19,12 @@ fn another_device(store: &mut Store, path: &Path) -> situate_sync::Session {
             [OWNER],
         )
         .unwrap();
-    let situate_sync::account::VerifiedCode::SignedIn(issued) = support::verify(store, OWNER)
+    let situate_sync::account::VerifiedCode::SignedIn(bearer) =
+        support::verify(store, OWNER, &support::fresh_device())
     else {
         panic!("expected sign-in to the existing account");
     };
-    store.authenticate(issued.bearer.expose()).unwrap()
+    store.authenticate(bearer.expose()).unwrap()
 }
 
 fn unit(id: &str) -> StagedUnit<'_> {
@@ -614,17 +615,20 @@ fn initialization_never_replaces_an_unknown_or_incompatible_store() {
     fs::remove_file(data.join("sync.sqlite3")).unwrap();
     drop(Store::open(&data, true).unwrap());
     let db = sqlite(&data);
+    for incompatible_version in [2, 4] {
+        db.pragma_update(None, "user_version", incompatible_version)
+            .unwrap();
+        assert!(matches!(
+            Store::open(&data, true),
+            Err(Error::IncompatibleStore)
+        ));
+        assert_eq!(
+            db.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))
+                .unwrap(),
+            incompatible_version
+        );
+    }
     db.pragma_update(None, "user_version", 3).unwrap();
-    assert!(matches!(
-        Store::open(&data, true),
-        Err(Error::IncompatibleStore)
-    ));
-    assert_eq!(
-        db.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))
-            .unwrap(),
-        3
-    );
-    db.pragma_update(None, "user_version", 2).unwrap();
     db.execute("DROP TABLE revision_units", []).unwrap();
     assert!(matches!(
         Store::open(&data, true),
@@ -632,11 +636,8 @@ fn initialization_never_replaces_an_unknown_or_incompatible_store() {
     ));
 }
 
-#[test]
-fn refuses_unpublished_v1_without_replacing_it() {
-    let dir = tempdir().unwrap();
-    let path = dir.path().join("sync.sqlite3");
-    sqlite(dir.path())
+fn v1_fixture(path: &Path) {
+    sqlite(path)
         .execute_batch(
             "PRAGMA page_size = 4096;
              PRAGMA application_id = 0x53594e43;
@@ -651,6 +652,13 @@ fn refuses_unpublished_v1_without_replacing_it() {
              INSERT INTO devices VALUES ('legacy-account', 'legacy-device');",
         )
         .unwrap();
+}
+
+#[test]
+fn refuses_unpublished_v1_without_replacing_it() {
+    let dir = tempdir().unwrap();
+    v1_fixture(dir.path());
+    let path = dir.path().join("sync.sqlite3");
     let before = fs::read(&path).unwrap();
     let guard = fs::File::open(dir.path()).unwrap();
     guard.try_lock().unwrap();
@@ -687,7 +695,7 @@ fn interrupted_sqlite_write_fixture() {
 }
 
 #[test]
-fn opening_recovers_a_compatible_hot_journal_but_does_not_touch_a_foreign_one() {
+fn preflight_recovers_only_a_compatible_hot_journal() {
     let compatible = tempdir().unwrap();
     let mut store = Store::open(compatible.path(), true).unwrap();
     let device = support::register(&mut store, OWNER);
@@ -701,7 +709,13 @@ fn opening_recovers_a_compatible_hot_journal_but_does_not_touch_a_foreign_one() 
         )
         .unwrap();
 
-    for (path, is_compatible) in [(compatible.path(), true), (foreign.path(), false)] {
+    let legacy = tempdir().unwrap();
+    v1_fixture(legacy.path());
+    for (path, is_compatible) in [
+        (compatible.path(), true),
+        (foreign.path(), false),
+        (legacy.path(), false),
+    ] {
         let db_path = path.join("sync.sqlite3");
         let journal_path = path.join("sync.sqlite3-journal");
         let clean_db = fs::read(&db_path).unwrap();
@@ -733,11 +747,11 @@ fn opening_recovers_a_compatible_hot_journal_but_does_not_touch_a_foreign_one() 
             ));
             assert!(
                 fs::read(&db_path).unwrap() == dirty_db,
-                "foreign database changed"
+                "incompatible database changed"
             );
             assert!(
                 fs::read(&journal_path).unwrap() == journal,
-                "foreign journal changed"
+                "incompatible journal changed"
             );
         }
     }

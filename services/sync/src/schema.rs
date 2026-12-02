@@ -11,9 +11,9 @@ use tempfile::NamedTempFile;
 use crate::{Error, Limits, Result};
 
 const APPLICATION_ID: i64 = 0x5359_4e43;
-// V1 has no verified account addresses or device credentials. It is not safe to
-// enroll its existing records by email. Leave those stores intact for the V1 binary.
-const VERSION: i64 = 2;
+// Earlier unpublished stores are opened only by their matching binaries. V1 has
+// no verified email bindings, and V2 creation tickets are not bound to a device.
+const VERSION: i64 = 3;
 const PAGE_SIZE: i64 = 4096;
 const MAX_PAGES: i64 = 2_097_152;
 const FILE_NAME: &str = "sync.sqlite3";
@@ -60,7 +60,12 @@ CREATE TABLE email_challenges (
 CREATE TABLE creation_tickets (
     email TEXT PRIMARY KEY NOT NULL,
     digest BLOB NOT NULL UNIQUE CHECK (length(digest) = 32),
+    device_digest BLOB NOT NULL CHECK (length(device_digest) = 32),
     expires_at INTEGER NOT NULL
+) STRICT;
+CREATE TABLE auth_clock (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    floor INTEGER NOT NULL CHECK (floor >= 0)
 ) STRICT;
 CREATE TABLE copies (
     id TEXT PRIMARY KEY NOT NULL,
@@ -239,6 +244,7 @@ fn initialize_store(data_dir: &Path, path: &Path, limits: Limits) -> Result<()> 
         "INSERT INTO limits VALUES (1, ?1, ?2)",
         params![limits.account_bytes, limits.staging_bytes],
     )?;
+    tx.execute("INSERT INTO auth_clock VALUES (1, 0)", [])?;
     tx.pragma_update(None, "application_id", APPLICATION_ID)?;
     tx.pragma_update(None, "user_version", VERSION)?;
     tx.commit()?;

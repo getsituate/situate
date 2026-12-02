@@ -13,23 +13,36 @@ impl MailDelivery for Inbox {
     }
 }
 
-pub fn verify(store: &mut Store, address: &str) -> VerifiedCode {
+pub fn fresh_device() -> String {
+    let mut secret = [0; 32];
+    getrandom::fill(&mut secret).unwrap();
+    hex::encode(secret)
+}
+
+pub fn verify(store: &mut Store, address: &str, credential: &str) -> VerifiedCode {
     let auth = AccountAuth::new([42; 32]);
     let mut inbox = Inbox::default();
     let CodeRequest::Sent(challenge) = auth.request_code(store, &mut inbox, address).unwrap()
     else {
         panic!("expected a delivered code");
     };
-    auth.verify_code(store, address, &challenge, inbox.0.as_ref().unwrap(), None)
-        .unwrap()
+    auth.verify_code(
+        store,
+        address,
+        &challenge,
+        inbox.0.as_ref().unwrap(),
+        credential,
+    )
+    .unwrap()
 }
 
 pub fn register(store: &mut Store, address: &str) -> Session {
-    let VerifiedCode::CreationRequired(ticket) = verify(store, address) else {
+    let credential = fresh_device();
+    let VerifiedCode::CreationRequired(ticket) = verify(store, address, &credential) else {
         panic!("expected an account creation ticket");
     };
-    let issued = AccountAuth::new([42; 32])
-        .confirm_creation(store, ticket.expose())
+    let bearer = AccountAuth::new([42; 32])
+        .confirm_creation(store, ticket.expose(), &credential)
         .unwrap();
-    store.authenticate(issued.bearer.expose()).unwrap()
+    store.authenticate(bearer.expose()).unwrap()
 }
