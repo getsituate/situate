@@ -25,6 +25,25 @@ fn open_note(dir: &Dir) -> io::Result<(Vec<u8>, same_file::Handle)> {
 use crate::test_support::restricted_context;
 
 #[test]
+fn cap_std_mutation_paths_allow_local_roots_but_reject_unc() {
+    for path in [r"C:\Situate\data", r"\\?\C:\Situate\data", r"relative\data"] {
+        check_cap_std_mutation_path(Path::new(path)).unwrap();
+    }
+    for path in [
+        r"\\localhost\share",
+        r"\\?\UNC\localhost\share\app",
+        r"\\?\unc\localhost\share",
+    ] {
+        assert_eq!(
+            check_cap_std_mutation_path(Path::new(path))
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::Unsupported
+        );
+    }
+}
+
+#[test]
 fn detached_identity_comparison_uses_all_identifier_bytes_and_volume() {
     use windows_sys::Win32::Storage::FileSystem::{FILE_ID_128, FILE_ID_INFO};
     let original = FILE_ID_INFO {

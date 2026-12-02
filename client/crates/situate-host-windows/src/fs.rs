@@ -107,6 +107,31 @@ fn directory_path(dir: &Dir) -> io::Result<PathBuf> {
     Ok(std::ffi::OsString::from_wide(&buffer[..size as usize]).into())
 }
 
+/// `cap-primitives` strips `\\?\` when reconstructing paths for some mutations.
+/// A UNC handle then resolves to a relative `UNC\…` path instead of its share.
+pub fn check_cap_std_mutation_path(path: &Path) -> io::Result<()> {
+    use std::path::Prefix;
+
+    if let Some(Component::Prefix(prefix)) = path.components().next() {
+        let unc = match prefix.kind() {
+            Prefix::UNC(..) | Prefix::VerbatimUNC(..) => true,
+            Prefix::Verbatim(name) | Prefix::DeviceNS(name) => {
+                name.eq_ignore_ascii_case(OsStr::new("UNC"))
+            }
+            _ => false,
+        };
+        if unc {
+            return Err(io::ErrorKind::Unsupported.into());
+        }
+    }
+    Ok(())
+}
+
+/// Check the held directory too: drive mappings and reparse points can hide UNC roots.
+pub fn check_cap_std_mutation_dir(dir: &Dir) -> io::Result<()> {
+    check_cap_std_mutation_path(&directory_path(dir)?)
+}
+
 pub fn rename_noreplace(from: &Dir, old: &str, to: &Dir, new: &str) -> io::Result<()> {
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::Storage::FileSystem::MoveFileExW;
