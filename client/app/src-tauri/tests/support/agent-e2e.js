@@ -2373,7 +2373,21 @@
       ),
       (char) => char.charCodeAt(0),
     );
-    await attachRetained(record.id, "pixel.png", "image/png", png);
+    const clipboardData = new DataTransfer();
+    clipboardData.items.add(
+      new File([png], "pixel.png", { type: "image/png" }),
+    );
+    field().dispatchEvent(
+      new ClipboardEvent("paste", {
+        clipboardData,
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+    await wait("pasted-image-preview", () => {
+      const preview = query(".chat-composer img[alt='pixel.png']");
+      return preview?.complete && preview.naturalWidth === 1;
+    });
     await send(
       "[e2e:image] A small image is attached. Acknowledge it briefly; do not change files or use shell.",
     );

@@ -1,5 +1,89 @@
-use serde_json::json;
-use situate_core::{ai_storage::Storage, conversation_history::HistoryEntry};
+use crate::chat_attachments::PreviewTarget;
+use serde::Deserialize;
+use serde_json::{Value, json};
+use situate_core::{
+    ai_storage::Storage, conversation_history::HistoryEntry, conversation_runtime::ContentReference,
+};
+
+// Resolved messages can carry selectors until rendering or provider preparation.
+const FILE_IMAGE_PREFIX: &str = "file-image:";
+
+#[derive(Deserialize)]
+struct FileImage {
+    target: PreviewTarget,
+    name: String,
+}
+
+fn file_image(target: PreviewTarget, name: &str) -> Option<Value> {
+    let mime = match name.rsplit_once('.')?.1.to_ascii_lowercase().as_str() {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        _ => return None,
+    };
+    let source = json!({"target":target,"name":name});
+    Some(json!({"type":"image","mimeType":mime,"data":format!("{FILE_IMAGE_PREFIX}{source}")}))
+}
+
+pub(crate) fn reference_image(reference: &ContentReference) -> Option<Value> {
+    let path = match reference {
+        ContentReference::Live { path, .. } | ContentReference::Historical { path, .. } => path,
+    };
+    file_image(
+        PreviewTarget::Reference {
+            reference: reference.clone(),
+        },
+        path.rsplit('/').next()?,
+    )
+}
+
+// Only selectors prepared from this owner's inputs can redeem a file for a model request.
+#[derive(Clone)]
+pub(crate) struct ModelFileImages(String);
+
+impl ModelFileImages {
+    pub(crate) fn new() -> Self {
+        Self(format!("{FILE_IMAGE_PREFIX}{}:", uuid::Uuid::new_v4()))
+    }
+
+    pub(crate) fn bind(&self, blocks: &mut [Value]) {
+        for block in blocks {
+            if let Some(selector) = block["data"]
+                .as_str()
+                .and_then(|data| data.strip_prefix(FILE_IMAGE_PREFIX))
+            {
+                block["data"] = json!(format!("{}{selector}", self.0));
+            }
+        }
+    }
+
+    pub(crate) fn resolve(
+        &self,
+        block: &Value,
+        supports_images: bool,
+        read: impl FnOnce(PreviewTarget) -> Result<Vec<u8>, String>,
+    ) -> Option<Value> {
+        use base64::{Engine, engine::general_purpose::STANDARD};
+        let selector = block["data"].as_str()?.strip_prefix(&self.0)?;
+        let Ok(source) = serde_json::from_str::<FileImage>(selector) else {
+            return Some(json!({"type":"text","text":"[Attached image unavailable]"}));
+        };
+        if supports_images
+            && let Ok(bytes) = read(source.target)
+            && bytes.len() <= situate_core::attachment::MAX_ATTACHMENT_BYTES
+            && let Ok(mime) = crate::files::image_mime_type(&bytes)
+        {
+            return Some(json!({"type":"image","mimeType":mime,"data":STANDARD.encode(bytes)}));
+        }
+        let status = if supports_images {
+            "unavailable"
+        } else {
+            "not sent: model does not support images"
+        };
+        Some(json!({"type":"text","text":format!("Attached image ({status}): {}",source.name)}))
+    }
+}
 
 pub(crate) fn hydrate_event(
     storage: &Storage,
@@ -52,7 +136,6 @@ pub(crate) fn model_reference(
     reference: &situate_core::conversation_runtime::ContentReference,
     scope: &str,
 ) -> Result<serde_json::Value, String> {
-    use situate_core::conversation_runtime::ContentReference;
     if reference.workspace_id() != scope || !reference.validate() {
         return Err("native.content.reference.invalid".into());
     }
@@ -80,6 +163,14 @@ pub(crate) fn model_attachment_block(
         return Err("chat.attachmentUnsupported".into());
     }
     if situate_core::attachment::is_path_attachment(attachment, &bytes) {
+        if let Some(image) = file_image(
+            PreviewTarget::Attachment {
+                id: attachment.id.clone(),
+            },
+            &attachment.name,
+        ) {
+            return Ok(image);
+        }
         let target = match path()? {
             Some(path) => json!({"kind":"external","path":path}),
             None => json!({"kind":"external","name":attachment.name,"available":false}),
@@ -90,16 +181,36 @@ pub(crate) fn model_attachment_block(
 }
 
 pub(crate) fn hydrate_input(storage: &Storage, entry: &mut HistoryEntry) -> Result<(), String> {
+    project_input(storage, entry, false)
+}
+
+pub(crate) fn present_input(storage: &Storage, entry: &mut HistoryEntry) -> Result<(), String> {
+    project_input(storage, entry, true)
+}
+
+fn project_input(
+    storage: &Storage,
+    entry: &mut HistoryEntry,
+    show_file_images: bool,
+) -> Result<(), String> {
     if entry.kind != "message" || entry.data["message"]["role"] != "user" {
         return Ok(());
     }
-    let Some(attachments) = entry.data["input"].get("attachments") else {
+    let Some(input) = entry.data.get("input") else {
         return Ok(());
     };
     let attachments: Vec<situate_core::attachment::AttachmentRef> =
-        serde_json::from_value(attachments.clone())
+        serde_json::from_value(input.get("attachments").cloned().unwrap_or(json!([])))
             .map_err(|_| "native.ai.conversation.versionInvalid")?;
-    if attachments.is_empty() {
+    let reference_images = if show_file_images {
+        let references: Vec<ContentReference> =
+            serde_json::from_value(input.get("references").cloned().unwrap_or(json!([])))
+                .map_err(|_| "native.ai.conversation.versionInvalid")?;
+        references.iter().filter_map(reference_image).collect()
+    } else {
+        Vec::new()
+    };
+    if attachments.is_empty() && reference_images.is_empty() {
         return Ok(());
     }
     let content = &entry.data["message"]["content"];
@@ -124,6 +235,14 @@ pub(crate) fn hydrate_input(storage: &Storage, entry: &mut HistoryEntry) -> Resu
                         return Err("chat.attachmentUnsupported".into());
                     }
                     if situate_core::attachment::is_path_attachment(&retained, &bytes) {
+                        if show_file_images
+                            && let Some(image) = file_image(
+                                PreviewTarget::Attachment { id: retained.id },
+                                &retained.name,
+                            )
+                        {
+                            return Ok(image);
+                        }
                         return Ok(json!({"type":"text","text":retained.name}));
                     }
                     attachment_content(&retained, bytes)
@@ -132,6 +251,7 @@ pub(crate) fn hydrate_input(storage: &Storage, entry: &mut HistoryEntry) -> Resu
         });
         blocks.push(block);
     }
+    blocks.extend(reference_images);
     entry.data["message"]["content"] = json!(blocks);
     Ok(())
 }
@@ -192,7 +312,7 @@ pub(crate) fn hydrate_snapshot(
                 continue;
             }
             entry.data["message"] = message.clone();
-            hydrate_input(storage, &mut entry)?;
+            present_input(storage, &mut entry)?;
             *message = entry.data["message"].clone();
         }
     }
@@ -282,6 +402,139 @@ mod tests {
                 .unwrap(),
             json!({"type":"text","text":"old.txt\nRetained input"})
         );
+    }
+
+    #[test]
+    fn external_image_is_prepared_as_pixels_without_exposing_its_path() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let workspace = root.join("workspace");
+        let device = root.join("device");
+        std::fs::create_dir_all(workspace.join(".situate")).unwrap();
+        std::fs::create_dir(&device).unwrap();
+        let storage = Storage::open(&workspace, "scope")
+            .unwrap()
+            .with_device_store(&device)
+            .unwrap();
+        use base64::{Engine, engine::general_purpose::STANDARD};
+        let source = root.join("screenshot.PNG");
+        let pixel = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC";
+        std::fs::write(&source, STANDARD.decode(pixel).unwrap()).unwrap();
+        let attachment = storage.put_path_attachment(&source).unwrap();
+
+        let mut prepared = model_attachment_block(&storage, &attachment, || {
+            panic!("image inputs must not expose the absolute path")
+        })
+        .unwrap();
+        assert!(!prepared.to_string().contains(source.to_str().unwrap()));
+        let images = ModelFileImages::new();
+        assert_eq!(
+            images.resolve(&prepared, true, |_| panic!("unbound selector")),
+            None
+        );
+        images.bind(std::slice::from_mut(&mut prepared));
+        assert_eq!(
+            ModelFileImages::new().resolve(&prepared, true, |_| panic!("different owner")),
+            None
+        );
+        let read = |target| {
+            let PreviewTarget::Attachment { id } = target else {
+                panic!("expected an attachment selector");
+            };
+            assert_eq!(id, attachment.id);
+            let (stored, _) = storage.read_attachment(&id)?;
+            storage.read_path_attachment_preview(&stored)
+        };
+        assert_eq!(
+            images.resolve(&prepared, true, read),
+            Some(json!({"type":"image","mimeType":"image/png","data":pixel}))
+        );
+        assert_eq!(
+            images.resolve(&prepared, false, |_| panic!(
+                "no file read for a text-only model"
+            )),
+            Some(
+                json!({"type":"text","text":"Attached image (not sent: model does not support images): screenshot.PNG"})
+            )
+        );
+        std::fs::remove_file(source).unwrap();
+        assert_eq!(
+            images.resolve(&prepared, true, read),
+            Some(json!({"type":"text","text":"Attached image (unavailable): screenshot.PNG"}))
+        );
+    }
+
+    #[test]
+    fn file_image_presentation_keeps_the_prompt_and_selectors_next_to_the_message() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let workspace = root.join("workspace");
+        let device = root.join("device");
+        std::fs::create_dir_all(workspace.join(".situate")).unwrap();
+        std::fs::create_dir(&device).unwrap();
+        let storage = Storage::open(&workspace, "scope")
+            .unwrap()
+            .with_device_store(&device)
+            .unwrap();
+        let attachment = storage
+            .put_path_attachment(&root.join("photo.png"))
+            .unwrap();
+        let reference = ContentReference::Historical {
+            workspace_id: "scope".into(),
+            path: "Images/map.webp".into(),
+            revision: "a".repeat(40),
+        };
+        let original = HistoryEntry::new(
+            "input",
+            None,
+            "message",
+            json!({
+                "message":{"role":"user","content":"Compare the images","timestamp":1},
+                "input":{"attachments":[attachment],"references":[reference]},
+            }),
+        );
+        let mut displayed = original.clone();
+        present_input(&storage, &mut displayed).unwrap();
+        let content = displayed.data["message"]["content"].as_array().unwrap();
+        assert_eq!(content.len(), 3);
+        assert_eq!(
+            content[0],
+            json!({"type":"text","text":"Compare the images"})
+        );
+        for (block, kind, expected) in [
+            (&content[1], "attachment", json!(attachment.id)),
+            (&content[2], "reference", json!(reference)),
+        ] {
+            assert_eq!(block["type"], "image");
+            let selector: Value = serde_json::from_str(
+                block["data"]
+                    .as_str()
+                    .unwrap()
+                    .strip_prefix("file-image:")
+                    .unwrap(),
+            )
+            .unwrap();
+            assert_eq!(selector["target"]["kind"], kind);
+            assert_eq!(
+                selector["target"][if kind == "attachment" {
+                    "id"
+                } else {
+                    "reference"
+                }],
+                expected
+            );
+        }
+
+        let mut tool = original.clone();
+        hydrate_input(&storage, &mut tool).unwrap();
+        assert_eq!(
+            tool.data["message"]["content"],
+            json!([
+                {"type":"text","text":"Compare the images"},
+                {"type":"text","text":"photo.png"},
+            ])
+        );
+        assert_eq!(displayed.data["input"], original.data["input"]);
     }
 
     fn attachment_fixture() -> (tempfile::TempDir, Storage) {

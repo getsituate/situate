@@ -1376,6 +1376,7 @@ defineExpose({
                   :has-references="!!chat.state.draftReferences.length"
                   @recall="recall"
                   @attach="attach"
+                  @paste-images="chat.attachPastedImages"
                   @remove-attachment="chat.removeAttachment"
                   :question="!!activeQuestion"
                   :description="

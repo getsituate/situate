@@ -135,6 +135,29 @@ test("a failed text preview reports the error after a click and can be retried",
   wrapper.unmount();
 });
 
+test("paste intercepts image-only clipboard data but leaves plain text paste to the textarea", () => {
+  const wrapper = mount(ChatComposer, { props: { draft: "Keep typing" } });
+  const field = wrapper.get("textarea").element;
+  const image = new File(["image bytes"], "screenshot.png", {
+    type: "image/png",
+  });
+  for (const [files, types] of [
+    [[], ["text/plain"]],
+    [[image], ["Files", "text/plain"]],
+    [[image], ["Files"]],
+  ] as const) {
+    const paste = new Event("paste", { bubbles: true, cancelable: true });
+    Object.defineProperty(paste, "clipboardData", { value: { files, types } });
+    field.dispatchEvent(paste);
+    expect(paste.defaultPrevented).toBe(
+      !types.some((type) => type === "text/plain"),
+    );
+  }
+  expect(wrapper.emitted("pasteImages")).toEqual([[[image]], [[image]]]);
+  expect(wrapper.emitted("send")).toBeUndefined();
+  wrapper.unmount();
+});
+
 test("question answers use the full composer without requiring a model", async () => {
   const wrapper = mount(ChatComposer, {
     props: {

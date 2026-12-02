@@ -1,7 +1,9 @@
 <script setup lang="ts">
 import { ref, watch } from "vue";
-import { invoke } from "@tauri-apps/api/core";
-import type { AttachmentPreviewTarget } from "../../ai/attachment-runtime";
+import {
+  attachmentPreviewSource,
+  type AttachmentPreviewTarget,
+} from "../../ai/attachment-runtime";
 import { referenceKey } from "../../files/content-reference";
 
 const props = defineProps<{
@@ -28,10 +30,7 @@ watch(
     source.value = "";
     if (!props.scope || !props.enabled) return;
     try {
-      const data = await invoke<string>("ai_attachment_preview", {
-        scope: props.scope,
-        target: props.target,
-      });
+      const data = await attachmentPreviewSource(props.scope, props.target);
       if (current) source.value = data;
     } catch {
       // The file remains attached when a thumbnail is unavailable.

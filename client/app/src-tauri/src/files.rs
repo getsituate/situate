@@ -1966,8 +1966,8 @@ fn image_data(
     let bytes = read_bytes(app, location, root, path)?;
     image_bytes(&bytes)
 }
-pub(crate) fn image_bytes(bytes: &[u8]) -> Result<String, String> {
-    let mime = if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+pub(crate) fn image_mime_type(bytes: &[u8]) -> Result<&'static str, String> {
+    Ok(if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
         "image/png"
     } else if bytes.starts_with(b"\xff\xd8\xff") {
         "image/jpeg"
@@ -1977,7 +1977,10 @@ pub(crate) fn image_bytes(bytes: &[u8]) -> Result<String, String> {
         "image/webp"
     } else {
         return Err("native.files.image.unsupported".into());
-    };
+    })
+}
+pub(crate) fn image_bytes(bytes: &[u8]) -> Result<String, String> {
+    let mime = image_mime_type(bytes)?;
     Ok(format!("data:{mime};base64,{}", STANDARD.encode(bytes)))
 }
 fn provider_list(

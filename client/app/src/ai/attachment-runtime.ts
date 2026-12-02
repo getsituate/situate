@@ -11,6 +11,28 @@ export interface FileSelection {
 export type AttachmentPreviewTarget =
   | { kind: "attachment"; id: string }
   | { kind: "reference"; reference: ContentReference };
+export function fileImagePreview(
+  data: string,
+): { target: AttachmentPreviewTarget; name: string } | undefined {
+  const prefix = "file-image:";
+  if (!data.startsWith(prefix)) return;
+  try {
+    const preview = JSON.parse(data.slice(prefix.length));
+    if (
+      typeof preview?.name === "string" &&
+      ["attachment", "reference"].includes(preview.target?.kind)
+    )
+      return preview;
+  } catch {
+    return;
+  }
+}
+export function attachmentPreviewSource(
+  scope: string,
+  target: AttachmentPreviewTarget,
+): Promise<string> {
+  return invoke("ai_attachment_preview", { scope, target });
+}
 export function mayHaveImagePreview(name: string): boolean {
   return /\.(png|jpe?g|gif|webp)$/i.test(name);
 }
@@ -26,6 +48,35 @@ const imageTypes = new Set([
 ]);
 export function isImageAttachment(mimeType: string): boolean {
   return imageTypes.has(mimeType);
+}
+export async function storePastedImages(
+  scope: string,
+  images: File[],
+): Promise<FileSelection> {
+  const selection: FileSelection = {
+    attachments: [],
+    references: [],
+    failed: false,
+  };
+  for (const image of images) {
+    if (!isImageAttachment(image.type) || image.size > 8 * 1024 * 1024) {
+      selection.failed = true;
+      continue;
+    }
+    try {
+      selection.attachments.push(
+        await invoke<AttachmentRef>("ai_attachment_put", {
+          scope,
+          name: image.name,
+          mimeType: image.type,
+          bytes: Array.from(new Uint8Array(await image.arrayBuffer())),
+        }),
+      );
+    } catch {
+      selection.failed = true;
+    }
+  }
+  return selection;
 }
 function decodeText(bytes: Uint8Array): string {
   try {

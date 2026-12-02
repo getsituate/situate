@@ -252,7 +252,7 @@ mod native_drop {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
 pub enum PreviewTarget {
     Attachment { id: String },
@@ -269,52 +269,58 @@ pub async fn ai_attachment_preview(
 ) -> Result<String, String> {
     tauri::async_runtime::spawn_blocking(move || {
         crate::workspaces::with_open_storage(&app, window.label(), &scope, |location| {
-            let bytes = match target {
-                PreviewTarget::Attachment { id } => {
-                    let storage = crate::ai::local_storage(&app, location)?;
-                    let (reference, bytes) = storage.read_attachment(&id)?;
-                    if situate_core::attachment::is_path_attachment(&reference, &bytes) {
-                        crate::ai::unrecovered_storage(&app, location)?
-                            .read_path_attachment_preview(&reference)?
-                    } else {
-                        bytes
-                    }
-                }
-                PreviewTarget::TextAttachment { id } => {
-                    let storage = crate::ai::local_storage(&app, location)?;
-                    let (reference, bytes) = storage.read_attachment(&id)?;
-                    return text_attachment_preview(&reference, bytes);
-                }
-                PreviewTarget::Reference { reference } => {
-                    if reference.workspace_id() != scope || !reference.validate() {
-                        return Err("native.content.reference.invalid".into());
-                    }
-                    let session = crate::workspaces::file_session(&app, window.label(), &scope)?;
-                    crate::files::with_content_store(&app, &session, |store| match &reference {
-                        ContentReference::Live { .. } => {
-                            let path = store
-                                .resolve_reference_path(&reference)
-                                .map_err(|error| error.to_string())?
-                                .ok_or("references.unavailable")?;
-                            let root = crate::files::local_root(&app, location)?
-                                .ok_or("references.unavailable")?;
-                            crate::files::read_local(&root, &path)
-                        }
-                        ContentReference::Historical { path, revision, .. } => store
-                            .read_revision_bounded(
-                                path,
-                                revision,
-                                situate_core::attachment::MAX_ATTACHMENT_BYTES as u64,
-                            )
-                            .map_err(|error| error.to_string()),
-                    })?
-                }
-            };
-            crate::files::image_bytes(&bytes)
+            if let PreviewTarget::TextAttachment { id } = target {
+                let storage = crate::ai::local_storage(&app, location)?;
+                let (reference, bytes) = storage.read_attachment(&id)?;
+                return text_attachment_preview(&reference, bytes);
+            }
+            crate::files::image_bytes(&read_image_target(&app, window.label(), location, target)?)
         })
     })
     .await
     .map_err(|_| "chat.attachmentUnavailable".to_owned())?
+}
+
+pub(crate) fn read_image_target(
+    app: &tauri::AppHandle,
+    window: &str,
+    location: &situate_core::workspaces::Location,
+    target: PreviewTarget,
+) -> Result<Vec<u8>, String> {
+    use situate_core::attachment::MAX_ATTACHMENT_BYTES;
+    match target {
+        PreviewTarget::Attachment { id } => {
+            let storage = crate::ai::local_storage(app, location)?;
+            let (reference, bytes) = storage.read_attachment(&id)?;
+            if situate_core::attachment::is_path_attachment(&reference, &bytes) {
+                crate::ai::unrecovered_storage(app, location)?
+                    .read_path_attachment_preview(&reference)
+            } else {
+                Ok(bytes)
+            }
+        }
+        PreviewTarget::Reference { reference } => {
+            if reference.workspace_id() != location.id || !reference.validate() {
+                return Err("native.content.reference.invalid".into());
+            }
+            let session = crate::workspaces::file_session(app, window, &location.id)?;
+            crate::files::with_content_store(app, &session, |store| match &reference {
+                ContentReference::Live { .. } => {
+                    let path = store
+                        .resolve_reference_path(&reference)
+                        .map_err(|error| error.to_string())?
+                        .ok_or("references.unavailable")?;
+                    let root =
+                        crate::files::local_root(app, location)?.ok_or("references.unavailable")?;
+                    crate::files::read_local(&root, &path)
+                }
+                ContentReference::Historical { path, revision, .. } => store
+                    .read_revision_bounded(path, revision, MAX_ATTACHMENT_BYTES as u64)
+                    .map_err(|error| error.to_string()),
+            })
+        }
+        PreviewTarget::TextAttachment { .. } => Err("chat.attachmentUnsupported".into()),
+    }
 }
 
 fn text_attachment_preview(
