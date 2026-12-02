@@ -1,0 +1,409 @@
+use std::num::NonZeroU64;
+
+use sha2::{Digest as _, Sha256};
+
+use crate::cbor::{self, Decoder};
+use crate::{Digest, Error, Id, Scope, UnitRef, UuidV4};
+
+pub const MAX_LOG_ITEM_BYTES: usize = 8 * 1024 * 1024;
+// E([W_e,G]) is one array byte and two 34-byte strings, plus the AEAD tag.
+pub const RECOVERY_CIPHERTEXT_BYTES: usize = 69 + crate::unit::TAG_BYTES;
+const MIN_UNIT_REF_BYTES: usize = 71;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct DeviceRecord {
+    pub device: UuidV4,
+    pub signing_key: [u8; 32],
+    pub hpke_key: [u8; 32],
+}
+
+impl DeviceRecord {
+    fn write(&self, out: &mut Vec<u8>) {
+        cbor::array(out, 3);
+        cbor::bytes(out, self.device.as_bytes());
+        cbor::bytes(out, &self.signing_key);
+        cbor::bytes(out, &self.hpke_key);
+    }
+
+    fn read(input: &mut Decoder<'_>) -> Result<Self, Error> {
+        input.array(3)?;
+        Ok(Self {
+            device: UuidV4::from_bytes(input.bytes_fixed()?)?,
+            signing_key: input.bytes_fixed()?,
+            hpke_key: input.bytes_fixed()?,
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct RestartBinding {
+    pub old_copy: UuidV4,
+    pub old_tip: Digest,
+    pub cutover_operation: Id,
+}
+
+impl RestartBinding {
+    fn write(&self, out: &mut Vec<u8>) {
+        cbor::array(out, 3);
+        cbor::bytes(out, self.old_copy.as_bytes());
+        cbor::bytes(out, &self.old_tip);
+        cbor::bytes(out, &self.cutover_operation);
+    }
+
+    fn read(input: &mut Decoder<'_>) -> Result<Self, Error> {
+        input.array(3)?;
+        Ok(Self {
+            old_copy: UuidV4::from_bytes(input.bytes_fixed()?)?,
+            old_tip: input.bytes_fixed()?,
+            cutover_operation: input.bytes_fixed()?,
+        })
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Head {
+    revision: Id,
+    manifest: UnitRef,
+    payload: Vec<UnitRef>,
+}
+
+impl Head {
+    pub fn new(revision: Id, manifest: UnitRef, payload: Vec<UnitRef>) -> Result<Self, Error> {
+        if payload.len() > MAX_LOG_ITEM_BYTES / MIN_UNIT_REF_BYTES {
+            return Err(Error::LogItemTooLarge);
+        }
+        if payload.windows(2).any(|pair| pair[0].id >= pair[1].id)
+            || payload
+                .binary_search_by_key(&manifest.id, |unit| unit.id)
+                .is_ok()
+        {
+            return Err(Error::InvalidHead);
+        }
+        Ok(Self {
+            revision,
+            manifest,
+            payload,
+        })
+    }
+
+    pub fn revision(&self) -> Id {
+        self.revision
+    }
+
+    pub fn manifest(&self) -> &UnitRef {
+        &self.manifest
+    }
+
+    pub fn payload(&self) -> &[UnitRef] {
+        &self.payload
+    }
+
+    fn write(&self, out: &mut Vec<u8>) {
+        cbor::array(out, 3);
+        cbor::bytes(out, &self.revision);
+        self.manifest.write(out);
+        cbor::array(out, self.payload.len() as u64);
+        for unit in &self.payload {
+            unit.write(out);
+        }
+    }
+
+    fn read(input: &mut Decoder<'_>) -> Result<Self, Error> {
+        input.array(3)?;
+        let revision = input.bytes_fixed()?;
+        let manifest = UnitRef::read(input)?;
+        let count = input.array_len()?;
+        if count > (input.0.len() / MIN_UNIT_REF_BYTES) as u64 {
+            return Err(Error::InvalidCbor);
+        }
+        let payload = (0..count)
+            .map(|_| UnitRef::read(input))
+            .collect::<Result<Vec<_>, _>>()?;
+        Self::new(revision, manifest, payload)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct RecoveryRecord {
+    pub epoch: NonZeroU64,
+    pub generation: NonZeroU64,
+    pub id: Id,
+    pub recovery_key: [u8; 32],
+    pub ciphertext_hash: Digest,
+}
+
+impl RecoveryRecord {
+    pub fn encode(&self) -> Vec<u8> {
+        let mut out = Vec::new();
+        self.write(&mut out);
+        out
+    }
+
+    pub fn decode(bytes: &[u8]) -> Result<Self, Error> {
+        let mut input = Decoder(bytes);
+        let record = Self::read(&mut input)?;
+        input.finish()?;
+        Ok(record)
+    }
+
+    pub fn hash(&self, scope: &Scope) -> Digest {
+        let mut out = cbor::binding(16, scope);
+        self.write(&mut out);
+        Sha256::digest(out).into()
+    }
+
+    pub fn ciphertext_hash(scope: &Scope, ciphertext: &[u8; RECOVERY_CIPHERTEXT_BYTES]) -> Digest {
+        let mut out = cbor::binding(24, scope);
+        cbor::bytes(&mut out, ciphertext);
+        Sha256::digest(out).into()
+    }
+
+    fn write(&self, out: &mut Vec<u8>) {
+        cbor::array(out, 2);
+        cbor::array(out, 4);
+        cbor::uint(out, self.epoch.get());
+        cbor::uint(out, self.generation.get());
+        cbor::bytes(out, &self.id);
+        cbor::bytes(out, &self.recovery_key);
+        cbor::bytes(out, &self.ciphertext_hash);
+    }
+
+    fn read(input: &mut Decoder<'_>) -> Result<Self, Error> {
+        input.array(2)?;
+        input.array(4)?;
+        Ok(Self {
+            epoch: NonZeroU64::new(input.uint()?).ok_or(Error::InvalidRecord)?,
+            generation: NonZeroU64::new(input.uint()?).ok_or(Error::InvalidRecord)?,
+            id: input.bytes_fixed()?,
+            recovery_key: input.bytes_fixed()?,
+            ciphertext_hash: input.bytes_fixed()?,
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct GenesisAttachment<'a> {
+    pub record: RecoveryRecord,
+    pub ciphertext: &'a [u8; RECOVERY_CIPHERTEXT_BYTES],
+}
+
+impl<'a> GenesisAttachment<'a> {
+    /// Checks the attachment digest, not the AEAD tag or the signed record hash.
+    pub fn verify_ciphertext(&self, scope: &Scope) -> Result<(), Error> {
+        if RecoveryRecord::ciphertext_hash(scope, self.ciphertext) != self.record.ciphertext_hash {
+            return Err(Error::InvalidRecord);
+        }
+        Ok(())
+    }
+
+    pub fn encode(&self) -> Vec<u8> {
+        let mut out = Vec::new();
+        cbor::array(&mut out, 2);
+        self.record.write(&mut out);
+        cbor::bytes(&mut out, self.ciphertext);
+        out
+    }
+
+    pub fn decode(bytes: &'a [u8]) -> Result<Self, Error> {
+        let mut input = Decoder(bytes);
+        input.array(2)?;
+        let record = RecoveryRecord::read(&mut input)?;
+        let ciphertext = input.bytes(RECOVERY_CIPHERTEXT_BYTES, RECOVERY_CIPHERTEXT_BYTES)?;
+        input.finish()?;
+        Ok(Self {
+            record,
+            ciphertext: ciphertext.try_into().map_err(|_| Error::InvalidRecord)?,
+        })
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Transition {
+    Genesis {
+        creator: DeviceRecord,
+        record_hash: Digest,
+        restart: Option<RestartBinding>,
+    },
+    Publication {
+        counter: NonZeroU64,
+        previous: Digest,
+        head: Head,
+    },
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct EntryBody {
+    pub actor: UuidV4,
+    pub operation: Id,
+    pub transition: Transition,
+}
+
+impl EntryBody {
+    pub fn signing_bytes(&self, scope: &Scope) -> Vec<u8> {
+        let mut out = cbor::binding(1, scope);
+        self.write(&mut out);
+        out
+    }
+
+    #[cfg(feature = "client")]
+    pub fn sign(
+        self,
+        scope: &Scope,
+        key: &ring::signature::Ed25519KeyPair,
+    ) -> Result<SignedEntry, Error> {
+        let sig = key.sign(&self.signing_bytes(scope));
+        SignedEntry::from_parts(
+            self,
+            sig.as_ref()
+                .try_into()
+                .map_err(|_| Error::InvalidSignature)?,
+        )
+    }
+
+    fn write(&self, out: &mut Vec<u8>) {
+        cbor::array(out, 6);
+        match &self.transition {
+            Transition::Genesis { .. } => {
+                cbor::uint(out, 0);
+                cbor::null(out);
+            }
+            Transition::Publication {
+                counter, previous, ..
+            } => {
+                cbor::uint(out, counter.get());
+                cbor::bytes(out, previous);
+            }
+        }
+        cbor::bytes(out, self.actor.as_bytes());
+        cbor::bytes(out, &self.operation);
+        match &self.transition {
+            Transition::Genesis {
+                creator,
+                record_hash,
+                restart,
+            } => {
+                cbor::uint(out, 0);
+                cbor::array(out, 3);
+                creator.write(out);
+                cbor::bytes(out, record_hash);
+                match restart {
+                    Some(binding) => binding.write(out),
+                    None => cbor::null(out),
+                }
+            }
+            Transition::Publication { head, .. } => {
+                cbor::uint(out, 4);
+                cbor::array(out, 1);
+                head.write(out);
+            }
+        }
+    }
+
+    fn read(input: &mut Decoder<'_>) -> Result<Self, Error> {
+        input.array(6)?;
+        let counter = NonZeroU64::new(input.uint()?);
+        let previous = if input.consume_null() {
+            None
+        } else {
+            Some(input.bytes_fixed()?)
+        };
+        let actor = UuidV4::from_bytes(input.bytes_fixed()?)?;
+        let operation = input.bytes_fixed()?;
+        let transition = match (input.uint()?, counter, previous) {
+            (0, None, None) => {
+                input.array(3)?;
+                let creator = DeviceRecord::read(input)?;
+                let record_hash = input.bytes_fixed()?;
+                let restart = if input.consume_null() {
+                    None
+                } else {
+                    Some(RestartBinding::read(input)?)
+                };
+                Transition::Genesis {
+                    creator,
+                    record_hash,
+                    restart,
+                }
+            }
+            (4, Some(counter), Some(previous)) => {
+                input.array(1)?;
+                Transition::Publication {
+                    counter,
+                    previous,
+                    head: Head::read(input)?,
+                }
+            }
+            (0 | 4, _, _) => return Err(Error::InvalidPredecessor),
+            _ => return Err(Error::UnsupportedEntryKind),
+        };
+        Ok(Self {
+            actor,
+            operation,
+            transition,
+        })
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SignedEntry {
+    body: EntryBody,
+    signature: [u8; 64],
+}
+
+impl SignedEntry {
+    pub fn from_parts(body: EntryBody, signature: [u8; 64]) -> Result<Self, Error> {
+        let entry = Self { body, signature };
+        entry.check_size(entry.encode().len())?;
+        Ok(entry)
+    }
+
+    pub fn body(&self) -> &EntryBody {
+        &self.body
+    }
+
+    pub fn signature(&self) -> &[u8; 64] {
+        &self.signature
+    }
+
+    pub fn encode(&self) -> Vec<u8> {
+        let mut out = Vec::new();
+        self.write(&mut out);
+        out
+    }
+
+    pub fn decode(bytes: &[u8]) -> Result<Self, Error> {
+        if bytes.len() > MAX_LOG_ITEM_BYTES {
+            return Err(Error::LogItemTooLarge);
+        }
+        let mut input = Decoder(bytes);
+        input.array(2)?;
+        let body = EntryBody::read(&mut input)?;
+        let signature = input.bytes_fixed()?;
+        input.finish()?;
+        let entry = Self { body, signature };
+        entry.check_size(bytes.len())?;
+        Ok(entry)
+    }
+
+    pub fn hash(&self, scope: &Scope) -> Digest {
+        let mut out = cbor::binding(2, scope);
+        self.write(&mut out);
+        Sha256::digest(out).into()
+    }
+
+    fn write(&self, out: &mut Vec<u8>) {
+        cbor::array(out, 2);
+        self.body.write(out);
+        cbor::bytes(out, &self.signature);
+    }
+
+    fn check_size(&self, len: usize) -> Result<(), Error> {
+        // Genesis and its fixed-width descriptor fit; publication uses E([entry,null]).
+        if matches!(self.body.transition, Transition::Publication { .. })
+            && len + 2 > MAX_LOG_ITEM_BYTES
+        {
+            return Err(Error::LogItemTooLarge);
+        }
+        Ok(())
+    }
+}

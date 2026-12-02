@@ -86,20 +86,29 @@ impl UnitRef {
 
     pub fn encode(&self) -> Vec<u8> {
         let mut out = Vec::new();
-        cbor::array(&mut out, 3);
-        cbor::bytes(&mut out, &self.id);
-        cbor::uint(&mut out, self.byte_length as u64);
-        cbor::bytes(&mut out, &self.digest);
+        self.write(&mut out);
         out
     }
 
     pub fn decode(bytes: &[u8]) -> Result<Self, Error> {
         let mut input = Decoder(bytes);
+        let reference = Self::read(&mut input)?;
+        input.finish()?;
+        Ok(reference)
+    }
+
+    pub(crate) fn write(&self, out: &mut Vec<u8>) {
+        cbor::array(out, 3);
+        cbor::bytes(out, &self.id);
+        cbor::uint(out, self.byte_length as u64);
+        cbor::bytes(out, &self.digest);
+    }
+
+    pub(crate) fn read(input: &mut Decoder<'_>) -> Result<Self, Error> {
         input.array(3)?;
         let id = input.bytes_fixed()?;
         let byte_length = usize::try_from(input.uint()?).map_err(|_| Error::InvalidLength)?;
         let digest = input.bytes_fixed()?;
-        input.finish()?;
         Self::new(id, byte_length, digest)
     }
 

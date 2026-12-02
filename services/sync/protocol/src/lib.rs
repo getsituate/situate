@@ -1,26 +1,36 @@
-//! Wire records for the proposed Situate sync v1 ciphertext unit protocol.
-//! The default build is keyless. Enable the `client` feature to seal and open units.
+//! Wire records for the proposed Situate sync v1 protocol.
+//! The default build is keyless. The `verify` feature enables log verification;
+//! `client` also enables entry signing and unit encryption and decryption.
 
 #![forbid(unsafe_code)]
 
 mod cbor;
 #[cfg(feature = "client")]
 mod client;
+mod log;
 mod reservation_wire;
 mod scope;
 mod unit;
+#[cfg(feature = "verify")]
+mod verify;
 
 #[cfg(test)]
 mod tests;
 
 #[cfg(feature = "client")]
 pub use client::{SealedUnit, open, seal};
+pub use log::{
+    DeviceRecord, EntryBody, GenesisAttachment, Head, MAX_LOG_ITEM_BYTES,
+    RECOVERY_CIPHERTEXT_BYTES, RecoveryRecord, RestartBinding, SignedEntry, Transition,
+};
 pub use reservation_wire::{
     AccountScope, ReservationReceipt, ReservationRejection, ReservationRequest,
     ReservationResponse, SessionIdentity,
 };
 pub use scope::{Scope, UuidV4};
 pub use unit::{Digest, Id, MAX_UNIT_BYTES, ParsedUnit, UnitHeader, UnitPosition, UnitRef};
+#[cfg(feature = "verify")]
+pub use verify::{OperationBinding, PublicationRoute, VerifiedLog};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Error {
@@ -35,6 +45,18 @@ pub enum Error {
     Randomness,
     Encryption,
     Authentication,
+    LogItemTooLarge,
+    UnsupportedEntryKind,
+    InvalidPredecessor,
+    InvalidSigner,
+    InvalidPublicKey,
+    InvalidSignature,
+    InvalidRecord,
+    InvalidHead,
+    RestartMismatch,
+    DuplicateOperation,
+    DuplicateRevision,
+    MissingUnit,
 }
 
 impl std::fmt::Display for Error {
@@ -51,6 +73,18 @@ impl std::fmt::Display for Error {
             Self::Randomness => "failed to generate a unit ID",
             Self::Encryption => "unit encryption failed",
             Self::Authentication => "unit authentication failed",
+            Self::LogItemTooLarge => "log item exceeds the size limit",
+            Self::UnsupportedEntryKind => "unsupported log entry kind",
+            Self::InvalidPredecessor => "log entry does not extend the expected predecessor",
+            Self::InvalidSigner => "unexpected log entry signer",
+            Self::InvalidPublicKey => "invalid public key encoding",
+            Self::InvalidSignature => "log entry signature verification failed",
+            Self::InvalidRecord => "recovery record does not match the entry or attachment",
+            Self::InvalidHead => "invalid publication head references",
+            Self::RestartMismatch => "publication or genesis does not match the restart binding",
+            Self::DuplicateOperation => "log operation is already bound",
+            Self::DuplicateRevision => "revision is already in the log",
+            Self::MissingUnit => "publication unit is missing",
         })
     }
 }

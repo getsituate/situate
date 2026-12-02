@@ -1,0 +1,437 @@
+use situate_sync_protocol::{Error, GenesisAttachment, RecoveryRecord, Scope, SignedEntry};
+
+fn vector(name: &str) -> Vec<u8> {
+    let hex = include_str!("vectors/log_v1.txt")
+        .lines()
+        .find_map(|line| {
+            let (key, hex) = line.split_once(' ')?;
+            (key == name).then_some(hex)
+        })
+        .unwrap_or_else(|| panic!("missing vector {name}"));
+    let (pairs, remainder) = hex.as_bytes().as_chunks::<2>();
+    assert!(remainder.is_empty(), "odd-length vector {name}");
+    pairs
+        .iter()
+        .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap())
+        .collect()
+}
+
+fn scope() -> Scope {
+    Scope::decode(&vector("scope")).unwrap()
+}
+
+fn entry(name: &str) -> SignedEntry {
+    SignedEntry::decode(&vector(name)).unwrap()
+}
+
+#[test]
+fn canonical_log_entries_and_domains_match_independent_vectors() {
+    let scope = scope();
+    for name in [
+        "genesis",
+        "restart_genesis",
+        "publication",
+        "restart_publication",
+        "second",
+    ] {
+        let entry = entry(name);
+        assert_eq!(entry.encode(), vector(name));
+        assert_eq!(
+            entry.body().signing_bytes(&scope),
+            vector(&format!("{name}_message"))
+        );
+        assert_eq!(
+            entry.hash(&scope).as_slice(),
+            vector(&format!("{name}_hash"))
+        );
+    }
+    let attachment_wire = vector("attachment");
+    let attachment = GenesisAttachment::decode(&attachment_wire).unwrap();
+    assert_eq!(attachment.encode(), attachment_wire);
+    assert_eq!(
+        RecoveryRecord::decode(&vector("record")).unwrap(),
+        attachment.record
+    );
+    assert_eq!(attachment.record.encode(), vector("record"));
+    assert_eq!(
+        attachment.record.hash(&scope).as_slice(),
+        vector("record_hash")
+    );
+    assert_eq!(
+        RecoveryRecord::ciphertext_hash(&scope, attachment.ciphertext).as_slice(),
+        vector("ct_hash")
+    );
+}
+
+#[test]
+fn malformed_and_unsupported_entries_are_rejected_without_crypto() {
+    for (name, error) in [
+        ("unknown_kind", Error::UnsupportedEntryKind),
+        ("unimplemented_kind", Error::UnsupportedEntryKind),
+        ("genesis_parent", Error::InvalidPredecessor),
+        ("genesis_counter", Error::InvalidPredecessor),
+        ("publication_null_parent", Error::InvalidPredecessor),
+        ("publication_zero_counter", Error::InvalidPredecessor),
+        ("head_unordered", Error::InvalidHead),
+        ("head_duplicate", Error::InvalidHead),
+        ("head_overlap", Error::InvalidHead),
+        ("nonminimal_counter", Error::InvalidCbor),
+        ("truncated_signature", Error::InvalidCbor),
+        ("trailing_entry", Error::InvalidCbor),
+        ("huge_head_count", Error::InvalidCbor),
+    ] {
+        assert_eq!(SignedEntry::decode(&vector(name)), Err(error), "{name}");
+    }
+    assert_eq!(
+        RecoveryRecord::decode(&vector("trailing_record")),
+        Err(Error::InvalidCbor)
+    );
+    assert_eq!(
+        GenesisAttachment::decode(&vector("short_attachment")),
+        Err(Error::InvalidLength)
+    );
+    let oversized = vec![0; situate_sync_protocol::MAX_LOG_ITEM_BYTES + 1];
+    assert_eq!(SignedEntry::decode(&oversized), Err(Error::LogItemTooLarge));
+}
+
+#[cfg(feature = "verify")]
+mod verification {
+    use super::*;
+    use situate_sync_protocol::{OperationBinding, PublicationRoute, VerifiedLog};
+
+    fn genesis_key() -> [u8; 32] {
+        vector("rfc8032_key").try_into().unwrap()
+    }
+
+    fn record() -> RecoveryRecord {
+        RecoveryRecord::decode(&vector("record")).unwrap()
+    }
+
+    fn log(name: &str) -> VerifiedLog {
+        VerifiedLog::from_genesis(scope(), genesis_key(), &entry(name), record()).unwrap()
+    }
+
+    #[test]
+    fn genesis_requires_an_independent_key_canonical_keys_and_the_exact_descriptor() {
+        let genesis = entry("genesis");
+        for (name, key, record, error) in [
+            ("genesis", [4; 32], record(), Error::InvalidSigner),
+            (
+                "signed_wrong_genesis_actor",
+                genesis_key(),
+                record(),
+                Error::InvalidSigner,
+            ),
+            (
+                "signed_same_copy_restart",
+                genesis_key(),
+                record(),
+                Error::RestartMismatch,
+            ),
+            (
+                "signed_weak_hpke_key",
+                genesis_key(),
+                record(),
+                Error::InvalidPublicKey,
+            ),
+            (
+                "signed_wrong_generation",
+                genesis_key(),
+                RecoveryRecord::decode(&vector("wrong_generation_record")).unwrap(),
+                Error::InvalidRecord,
+            ),
+            (
+                "genesis",
+                genesis_key(),
+                RecoveryRecord {
+                    id: [0; 32],
+                    ..record()
+                },
+                Error::InvalidRecord,
+            ),
+        ] {
+            assert_eq!(
+                VerifiedLog::from_genesis(scope(), key, &entry(name), record).err(),
+                Some(error),
+                "{name}"
+            );
+        }
+        let other_scope = Scope {
+            service: [2; 32],
+            ..scope()
+        };
+        assert_eq!(
+            VerifiedLog::from_genesis(other_scope, genesis_key(), &genesis, record()).err(),
+            Some(Error::InvalidRecord)
+        );
+        let fake = SignedEntry::from_parts(genesis.body().clone(), [0; 64]).unwrap();
+        assert_eq!(
+            VerifiedLog::from_genesis(scope(), genesis_key(), &fake, record()).err(),
+            Some(Error::InvalidSignature)
+        );
+    }
+
+    #[test]
+    fn genesis_admission_checks_caller_reservation_operation_and_ciphertext() {
+        let genesis = entry("restart_genesis");
+        let attachment_wire = vector("attachment");
+        let attachment = GenesisAttachment::decode(&attachment_wire).unwrap();
+        let expected = log("restart_genesis").restart();
+        let caller = genesis.body().actor;
+        let mut modified = *attachment.ciphertext;
+        modified[0] ^= 1;
+        for (caller, restart, operation, ct, error) in [
+            (
+                scope().copy,
+                expected,
+                OperationBinding::Unused,
+                attachment.ciphertext,
+                Error::InvalidSigner,
+            ),
+            (
+                caller,
+                None,
+                OperationBinding::Unused,
+                attachment.ciphertext,
+                Error::RestartMismatch,
+            ),
+            (
+                caller,
+                expected,
+                OperationBinding::AlreadyBound,
+                attachment.ciphertext,
+                Error::DuplicateOperation,
+            ),
+            (
+                caller,
+                expected,
+                OperationBinding::Unused,
+                &modified,
+                Error::InvalidRecord,
+            ),
+        ] {
+            let result = VerifiedLog::admit_genesis(
+                scope(),
+                genesis_key(),
+                caller,
+                restart,
+                operation,
+                &genesis,
+                GenesisAttachment {
+                    ciphertext: ct,
+                    ..attachment
+                },
+            );
+            assert_eq!(result.err(), Some(error));
+        }
+        let admitted = VerifiedLog::admit_genesis(
+            scope(),
+            genesis_key(),
+            caller,
+            expected,
+            OperationBinding::Unused,
+            &genesis,
+            attachment,
+        )
+        .unwrap();
+        assert_eq!(
+            admitted.tip(),
+            (0, vector("restart_genesis_hash").try_into().unwrap())
+        );
+        assert!(admitted.head().is_none());
+        assert_eq!(*admitted.record(), attachment.record);
+    }
+
+    #[test]
+    fn only_a_contiguous_same_scope_publication_with_fresh_ids_advances_the_log() {
+        let mut log = log("genesis");
+        assert_eq!(
+            log.replay_publication(&entry("second")),
+            Err(Error::InvalidPredecessor)
+        );
+        log.replay_publication(&entry("publication")).unwrap();
+        let first = log.tip();
+        for (name, error) in [
+            ("publication", Error::DuplicateOperation),
+            ("genesis", Error::InvalidPredecessor),
+            ("signed_gap", Error::InvalidPredecessor),
+            ("signed_fork", Error::InvalidPredecessor),
+            ("signed_duplicate_operation", Error::DuplicateOperation),
+            ("signed_duplicate_revision", Error::DuplicateRevision),
+            ("signed_payload_as_manifest", Error::InvalidHead),
+            ("signed_changed_payload", Error::InvalidHead),
+            ("signed_wrong_actor", Error::InvalidSigner),
+            ("wrong_signer", Error::InvalidSignature),
+            ("wrong_scope_signature", Error::InvalidSignature),
+        ] {
+            assert_eq!(log.replay_publication(&entry(name)), Err(error), "{name}");
+            assert_eq!(log.tip(), first);
+            assert_eq!(log.head().unwrap().revision(), [b'R'; 32]);
+        }
+        log.replay_publication(&entry("second")).unwrap();
+        assert_eq!(log.tip(), (2, vector("second_hash").try_into().unwrap()));
+        assert_eq!(log.head().unwrap().revision(), [b'S'; 32]);
+        assert_eq!(*log.record(), record());
+    }
+
+    #[test]
+    fn publication_admission_checks_complete_scoped_bytes_and_preserves_state_on_failure() {
+        let mut log = log("genesis");
+        let before = log.tip();
+        let publication = entry("publication");
+        let actor = publication.body().actor;
+        let manifest = vector("manifest");
+        let chunk1 = vector("chunk1");
+        let chunk2 = vector("chunk2");
+        let mut changed_chunk2 = chunk2.clone();
+        *changed_chunk2.last_mut().unwrap() ^= 1;
+        for (bad_bytes, expected) in [
+            (None, Error::MissingUnit),
+            (Some(&changed_chunk2[..]), Error::DigestMismatch),
+        ] {
+            let result = log.admit_publication(
+                &publication,
+                actor,
+                OperationBinding::Unused,
+                PublicationRoute::Ordinary,
+                |_, _, unit| match unit.id[0] {
+                    b'M' => Some(&manifest),
+                    b'A' => Some(&chunk1),
+                    _ => bad_bytes,
+                },
+            );
+            assert_eq!(result, Err(expected));
+            assert_eq!(log.tip(), before);
+        }
+        for (name, error) in [
+            ("wrong_origin", Error::HeaderMismatch),
+            ("wrong_kind", Error::HeaderMismatch),
+            ("wrong_epoch", Error::EpochMismatch),
+        ] {
+            let wire = vector(&format!("{name}_unit"));
+            assert_eq!(
+                log.admit_publication(
+                    &entry(name),
+                    actor,
+                    OperationBinding::Unused,
+                    PublicationRoute::Ordinary,
+                    |_, _, _| Some(&wire)
+                ),
+                Err(error)
+            );
+            assert_eq!(log.tip(), before);
+        }
+        for (caller, operation, error) in [
+            (scope().copy, OperationBinding::Unused, Error::InvalidSigner),
+            (
+                actor,
+                OperationBinding::AlreadyBound,
+                Error::DuplicateOperation,
+            ),
+        ] {
+            assert_eq!(
+                log.admit_publication(
+                    &publication,
+                    caller,
+                    operation,
+                    PublicationRoute::Ordinary,
+                    |_, _, _| panic!("invalid admission must not fetch units")
+                ),
+                Err(error)
+            );
+        }
+        assert!(log.head().is_none());
+
+        let manifest2 = vector("manifest2");
+        let lookup = |scope_arg: &Scope,
+                      epoch: std::num::NonZeroU64,
+                      unit: &situate_sync_protocol::UnitRef| {
+            assert_eq!(*scope_arg, scope());
+            assert_eq!(epoch.get(), 1);
+            match unit.id[0] {
+                b'M' => Some(manifest.as_slice()),
+                b'A' => Some(chunk1.as_slice()),
+                b'B' => Some(chunk2.as_slice()),
+                b'N' => Some(manifest2.as_slice()),
+                _ => None,
+            }
+        };
+        log.admit_publication(
+            &publication,
+            actor,
+            OperationBinding::Unused,
+            PublicationRoute::Ordinary,
+            lookup,
+        )
+        .unwrap();
+        log.admit_publication(
+            &entry("second"),
+            actor,
+            OperationBinding::Unused,
+            PublicationRoute::Ordinary,
+            lookup,
+        )
+        .unwrap();
+        assert_eq!(log.tip(), (2, vector("second_hash").try_into().unwrap()));
+    }
+
+    #[test]
+    fn restart_first_publication_requires_the_exact_cutover_binding_at_admission() {
+        let mut successor = log("restart_genesis");
+        let first = entry("restart_publication");
+        let actor = first.body().actor;
+        let restart = successor.restart().unwrap();
+        let wrong = PublicationRoute::RestartCutover(situate_sync_protocol::RestartBinding {
+            old_tip: [0; 32],
+            ..restart
+        });
+        for route in [PublicationRoute::Ordinary, wrong] {
+            assert_eq!(
+                successor.admit_publication(
+                    &first,
+                    actor,
+                    OperationBinding::Unused,
+                    route,
+                    |_, _, _| panic!("wrong route must not fetch units")
+                ),
+                Err(Error::RestartMismatch)
+            );
+            assert_eq!(successor.tip().0, 0);
+        }
+        let manifest = vector("manifest");
+        let chunk1 = vector("chunk1");
+        let chunk2 = vector("chunk2");
+        successor
+            .admit_publication(
+                &first,
+                actor,
+                OperationBinding::Unused,
+                PublicationRoute::RestartCutover(restart),
+                |_, _, unit| match unit.id[0] {
+                    b'M' => Some(&manifest),
+                    b'A' => Some(&chunk1),
+                    b'B' => Some(&chunk2),
+                    _ => None,
+                },
+            )
+            .unwrap();
+
+        let mut replayed = log("restart_genesis");
+        replayed.replay_publication(&first).unwrap();
+        assert_eq!(successor.tip(), replayed.tip());
+        assert_eq!(successor.head(), replayed.head());
+    }
+}
+
+#[cfg(feature = "client")]
+#[test]
+fn client_signing_matches_independent_entry_vectors() {
+    use ring::signature::Ed25519KeyPair;
+
+    let key = Ed25519KeyPair::from_seed_unchecked(&vector("rfc8032_seed")).unwrap();
+    assert_eq!(key.sign(b"").as_ref(), vector("rfc8032_signature"));
+    for name in ["genesis", "restart_genesis", "publication"] {
+        let signed = entry(name).body().clone().sign(&scope(), &key).unwrap();
+        assert_eq!(signed.encode(), vector(name));
+    }
+}
