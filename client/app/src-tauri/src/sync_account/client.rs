@@ -12,7 +12,11 @@ use rand::{RngCore, rngs::OsRng};
 use reqwest::{Method, StatusCode};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
-use tokio::time::Instant;
+use tokio::{
+    sync::{OwnedSemaphorePermit, Semaphore},
+    task::JoinSet,
+    time::Instant,
+};
 use tokio_util::sync::CancellationToken;
 
 use flow::{Challenge, LIFETIME, SignIn};
@@ -60,6 +64,7 @@ pub(super) struct Client {
     pub(super) http: LocalHttp,
     worktree: String,
     sign_in: SignIn,
+    record_vault: Arc<Semaphore>,
 }
 
 pub(super) enum Prepared {
@@ -95,6 +100,7 @@ impl Client {
             http,
             worktree: format!("{:x}", Sha256::digest(worktree)),
             sign_in: SignIn::default(),
+            record_vault: Arc::new(Semaphore::new(1)),
         }
     }
 
@@ -262,6 +268,7 @@ impl Client {
                 markers: SessionMarkers::new(data, &scope),
                 bearer_key: format!("{scope}:bearer"),
                 vault,
+                worker: Arc::clone(&self.record_vault),
             },
         ))
     }
@@ -357,33 +364,65 @@ pub(super) struct RecordSession {
     markers: SessionMarkers,
     bearer_key: String,
     vault: Arc<dyn Vault>,
+    worker: Arc<Semaphore>,
 }
 
 impl RecordSession {
-    pub(super) async fn admit(&self) -> Result<(File, String), RecordError> {
+    pub(super) async fn admit(&self) -> Result<(File, String, OwnedSemaphorePermit), RecordError> {
         let lock = lock_account(&self.lock_path).map_err(|error| match error {
             Reason::Busy => RecordError::Busy,
             _ => RecordError::LocalStorage,
         })?;
 
-        // Keep the lock in the async exchange so cancellation can drop it even during a vault read.
+        let permit = Arc::clone(&self.worker)
+            .try_acquire_owned()
+            .map_err(|_| RecordError::Busy)?;
         let markers = self.markers.clone();
         let key = self.bearer_key.clone();
         let vault = Arc::clone(&self.vault);
-        let read = tokio::task::spawn_blocking(move || {
+        // Keep the lock here, but the permit in the worker. Dropping the JoinSet aborts queued reads.
+        let mut read = JoinSet::new();
+        read.spawn_blocking(move || {
             if !markers.usable().map_err(|_| RecordError::LocalStorage)? {
                 return Err(RecordError::SessionExpired);
             }
-            vault
+            let bearer = vault
                 .read(&key)
                 .map_err(|_| RecordError::LocalStorage)?
-                .ok_or(RecordError::SessionExpired)
+                .ok_or(RecordError::SessionExpired)?;
+            Ok((bearer, permit))
         });
-        let bearer = tokio::time::timeout(RECORD_VAULT_TIMEOUT, read)
+        let (bearer, permit) = tokio::time::timeout(RECORD_VAULT_TIMEOUT, read.join_next())
             .await
             .map_err(|_| RecordError::LocalStorage)?
+            .ok_or(RecordError::LocalStorage)?
             .map_err(|_| RecordError::LocalStorage)??;
-        Ok((lock, encode_secret(&bearer)))
+        Ok((lock, encode_secret(&bearer), permit))
+    }
+
+    pub(super) async fn retire(
+        &self,
+        lock: File,
+        permit: OwnedSemaphorePermit,
+    ) -> Result<(), RecordError> {
+        let marker = self.markers.retired.clone();
+        let key = self.bearer_key.clone();
+        let vault = Arc::clone(&self.vault);
+        // A confirmed refusal is terminal even if the caller drops the exchange during cleanup.
+        let cleanup = tokio::task::spawn_blocking(move || {
+            let (_lock, _permit) = (lock, permit);
+            let marked = persist_marker(&marker).is_ok();
+            let removed = vault.remove(&key).is_ok();
+            if marked || removed {
+                Ok(())
+            } else {
+                Err(RecordError::SessionRetirementFailed)
+            }
+        });
+        tokio::time::timeout(RECORD_VAULT_TIMEOUT, cleanup)
+            .await
+            .map_err(|_| RecordError::SessionRetirementFailed)?
+            .map_err(|_| RecordError::SessionRetirementFailed)?
     }
 }
 

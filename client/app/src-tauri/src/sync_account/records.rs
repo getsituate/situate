@@ -17,6 +17,8 @@ pub(crate) enum RecordError {
     InvalidInput,
     Busy,
     SessionExpired,
+    /// The server refused the session, but local retirement was not confirmed.
+    SessionRetirementFailed,
     LocalStorage,
     /// This HTTP request was refused; the status is not a durable operation receipt.
     Rejected(StatusCode),
@@ -199,7 +201,7 @@ impl<'a> Records<'a> {
         if service != self.http.service_namespace() {
             return Err(RecordError::InvalidInput);
         }
-        let (_account_lock, bearer) = self.session.admit().await?;
+        let (account_lock, bearer, permit) = self.session.admit().await?;
         let failed = unconfirmed(mutation);
         let mut response = self
             .http
@@ -214,8 +216,11 @@ impl<'a> Records<'a> {
             .map_err(|_| failed)?;
         match response.status() {
             StatusCode::OK => (),
+            StatusCode::UNAUTHORIZED => {
+                self.session.retire(account_lock, permit).await?;
+                return Err(RecordError::Rejected(StatusCode::UNAUTHORIZED));
+            }
             status @ (StatusCode::BAD_REQUEST
-            | StatusCode::UNAUTHORIZED
             | StatusCode::FORBIDDEN
             | StatusCode::NOT_FOUND
             | StatusCode::CONFLICT
