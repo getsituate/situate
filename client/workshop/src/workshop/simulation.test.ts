@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { linkedRemote, syncedWorkspaces } from "../synchronization/model";
+import {
+  linkedRemote,
+  syncedWorkspaces,
+  type SyncAction,
+} from "../synchronization/model";
 import {
   createSimulation,
   reduceSimulation,
@@ -78,6 +82,85 @@ describe("synchronization uploads", () => {
     );
     expect(linkedRemote(done.sync, id)?.upload).toBeUndefined();
   });
+});
+
+describe("synchronization restarts", () => {
+  const sync = (action: SyncAction): Command => ({
+    type: "sync-action",
+    action,
+  });
+
+  const leave: Record<string, Command> = {
+    "closing the workspace": {
+      type: "action",
+      operation: { request: "close-1", action: "close", id: "sample-1" },
+    },
+    "opening another workspace": {
+      type: "action",
+      operation: { request: "switch-1", action: "open", id: "sample-2" },
+    },
+    "navigating away from Synchronization": {
+      type: "tabs",
+      action: { type: "navigate", view: "settings:appearance" },
+    },
+    "showing the workspace picker": { type: "entry", visible: true },
+  };
+
+  it.each(Object.keys(leave))(
+    "discards staged work on %s and ignores queued commands",
+    (reason) => {
+      const saving = step(
+        createSimulation("sync-settings-disconnected-copy"),
+        sync({ type: "reconnect" }),
+        sync({ type: "continue" }),
+        sync({ type: "choose-workspace", id: "sample-1" }),
+        sync({ type: "recovery-options" }),
+        sync({ type: "restart" }),
+        sync({ type: "restart" }),
+      );
+      expect(saving.synchronization?.step).toBe("restart-key");
+      const key = saving.synchronization!.restart!.key;
+      const start = sync({ type: "start-restart-upload", key });
+      const tick = sync({ type: "restart-upload-step", key, now: 1_000 });
+      const verify = sync({
+        type: "verify-restart-code",
+        key,
+        code: "710001",
+        now: 2_000,
+      });
+      const publish = sync({ type: "publish-restart", key, now: 3_000 });
+      const uploading = step(saving, start, ...Array<Command>(7).fill(tick));
+      const verifying = step(uploading, tick);
+      const confirming = step(verifying, verify);
+      expect(uploading.synchronization?.restart?.upload.uploadedMegabytes).toBe(
+        560,
+      );
+      expect(verifying.synchronization?.step).toBe("restart-code");
+      expect(confirming.synchronization?.step).toBe("restart-replace");
+
+      for (const [before, queued] of [
+        [saving, start],
+        [uploading, tick],
+        [verifying, verify],
+        [confirming, publish],
+      ] as const) {
+        const left = step(before, leave[reason]!);
+        expect(left.synchronization?.restart).toBeUndefined();
+        expect(left.sync).toEqual(before.sync);
+        const late = step(left, queued);
+        expect(late.synchronization).toEqual(left.synchronization);
+        expect(late.sync).toEqual(left.sync);
+        const returned = step(
+          late,
+          open,
+          { type: "sync-open", mode: "settings" },
+          queued,
+        );
+        expect(returned.synchronization?.step).toBe("overview");
+        expect(returned.sync).toEqual(before.sync);
+      }
+    },
+  );
 });
 
 describe("design scenarios", () => {

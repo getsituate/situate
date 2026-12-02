@@ -8,7 +8,7 @@ const props = withDefaults(
   defineProps<{ id: string; email: string | null; expectedCode?: string }>(),
   { expectedCode: emailCode },
 );
-const emit = defineEmits<{ verify: [code: string] }>();
+const emit = defineEmits<{ attempt: [code: string]; verify: [code: string] }>();
 const field = useId();
 const hint = useId();
 const error = useId();
@@ -17,6 +17,7 @@ const code = ref("");
 const rejected = ref(false);
 
 async function verify() {
+  emit("attempt", code.value);
   if (code.value.trim() === props.expectedCode) {
     emit("verify", code.value);
     return;

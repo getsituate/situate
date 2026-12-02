@@ -6,6 +6,7 @@ import {
   emailCode,
   linkedRemote,
   matchesLocalCopy,
+  needsSyncReconciliation,
   openSyncPage,
   personalAccount,
   recoveryKey,
@@ -330,6 +331,21 @@ describe("synchronization account context", () => {
     expect(store.links).toEqual({});
   });
 
+  function startRestart(send: (action: SyncAction) => unknown) {
+    send({ type: "reconnect" });
+    send({ type: "continue" });
+    send({ type: "choose-workspace", id: fieldNotes.id });
+    send({ type: "recovery-options" });
+    send({ type: "restart" });
+    send({ type: "restart" });
+  }
+
+  function uploadRestart(send: (action: SyncAction) => unknown, key: number) {
+    send({ type: "start-restart-upload", key });
+    for (let unit = 0; unit < 8; unit++)
+      send({ type: "restart-upload-step", key, now: 20 });
+  }
+
   it("replaces the selected server copy only after upload, fresh verification and confirmation", () => {
     const { store, page, send } = example("sync-settings-disconnected-copy");
     const remote = store.remotes.find(({ id }) => id === fieldNotes.id)!;
@@ -349,10 +365,23 @@ describe("synchronization account context", () => {
     expect(remote.devices).toEqual(["Home Mac"]);
     expect(remote.ready).toBe(true);
 
-    store.links["another-copy"] = remote.id;
-    store.statuses["another-copy"] = "offline";
+    const other = {
+      ...fieldNotes,
+      id: "another-copy",
+      display: "/Other/Field notes",
+    };
+    store.links[other.id] = remote.id;
+    store.statuses[other.id] = "conflict";
+    store.lastSyncedAt[other.id] = 5;
+    store.conflicts[other.id] = createSyncStore(
+      "sync-working-conflict",
+    ).conflicts[fieldNotes.id]!;
+    const retainedConflicts = structuredClone(store.conflicts[other.id]);
     send({ type: "restart" });
-    send({ type: "key-saved" });
+    const key = page.restart!.key;
+    send({ type: "start-restart-upload", key: key - 1 });
+    expect(page.step).toBe("restart-key");
+    send({ type: "start-restart-upload", key });
     expect(page.step).toBe("restart-upload");
     expect(remote).toMatchObject({
       ready: true,
@@ -360,69 +389,129 @@ describe("synchronization account context", () => {
       devices: ["Home Mac"],
     });
     expect(store.links).toEqual({ "another-copy": remote.id });
-    send({ type: "publish-restart", completedAt: 12 });
+    send({ type: "publish-restart", key, now: 12 });
     expect(store.links).toEqual({ "another-copy": remote.id });
 
-    const key = page.restart!.key;
-    send({ type: "restart-upload-step", key: key - 1 });
+    send({ type: "restart-upload-step", key: key - 1, now: 20 });
     expect(page.restart?.upload.uploadedMegabytes).toBe(0);
-    for (let unit = 0; unit < 8; unit++)
-      send({ type: "restart-upload-step", key });
+    uploadRestart(send, key);
     expect(page.step).toBe("restart-code");
-    send({ type: "verify-restart-code", code: emailCode });
+    send({ type: "verify-restart-code", key, code: emailCode, now: 20 });
     expect(page.step).toBe("restart-code");
     expect(store.lastSyncedAt[fieldNotes.id]).toBeUndefined();
-    send({ type: "verify-restart-code", code: "710001" });
+    send({ type: "verify-restart-code", key, code: "710001", now: 21 });
     expect(page.step).toBe("restart-replace");
     expect(store.remotes).toContain(remote);
+    expect(needsSyncReconciliation(store, other.id)).toBe(false);
 
-    send({ type: "publish-restart", completedAt: 24 });
+    send({ type: "publish-restart", key, now: 600_019 });
     expect(page.step).toBe("overview");
     const successor = linkedRemote(store, fieldNotes.id);
     expect(successor?.id).not.toBe(remote.id);
     expect(successor).toMatchObject({
       ready: true,
       devices: ["This device"],
-      key: 10,
+      key: 11,
     });
     expect(store.remotes).not.toContain(remote);
     expect(store.links["another-copy"]).toBe(remote.id);
-    expect(store.statuses["another-copy"]).toBe("offline");
-    expect(store.lastSyncedAt[fieldNotes.id]).toBe(24);
+    expect(store.statuses[other.id]).toBe("conflict");
+    expect(store.lastSyncedAt[fieldNotes.id]).toBe(600_019);
+    expect(store.lastSyncedAt[other.id]).toBe(5);
+    expect(needsSyncReconciliation(store, other.id)).toBe(true);
+    expect(needsSyncReconciliation(store, fieldNotes.id)).toBe(false);
     expect(
       store.remotes.find(({ id }) => id === "garden-journal"),
     ).toMatchObject({ ready: true, key: 3 });
+
+    for (const mode of ["settings", "bring"] as const) {
+      const reconnect = openSyncPage(
+        mode,
+        mode === "settings" ? other.id : null,
+        store.accounts,
+      );
+      const act = (action: SyncAction) =>
+        applySyncAction(reconnect, store, action, [other]);
+      if (mode === "settings") {
+        act({ type: "reconnect" });
+        act({ type: "continue" });
+      }
+      act({ type: "choose-workspace", id: successor!.id });
+      if (mode === "settings") {
+        act({ type: "use-key" });
+        act({ type: "verify-key", key: "SITUATE-DEMO-0011" });
+      } else {
+        act({ type: "pair" });
+        const requestId = reconnect.pairing!.id;
+        act({ type: "pair-side" });
+        act({ type: "approve", requestId });
+      }
+      expect(reconnect.problem).toBe("copy-needs-reconciliation");
+      expect(reconnect.step).toBe("next");
+      expect(act({ type: "open-local-copy" })).toBeUndefined();
+      expect(store.links[other.id]).toBe(remote.id);
+      expect(store.statuses[other.id]).toBe("conflict");
+      expect(store.lastSyncedAt[other.id]).toBe(5);
+      expect(store.conflicts[other.id]).toEqual(retainedConflicts);
+    }
   });
 
-  it("leaves the old copy unchanged on cancel and rejects a prior restart's code", () => {
+  it("leaves the old copy unchanged on cancel and rejects a prior restart's code and publication", () => {
     const { store, page, send } = example("sync-settings-disconnected-copy");
-    const start = () => {
-      send({ type: "reconnect" });
-      send({ type: "continue" });
-      send({ type: "choose-workspace", id: fieldNotes.id });
-      send({ type: "recovery-options" });
-      send({ type: "restart" });
-      send({ type: "restart" });
-      send({ type: "key-saved" });
-      const key = page.restart!.key;
-      for (let unit = 0; unit < 8; unit++)
-        send({ type: "restart-upload-step", key });
-    };
     const before = structuredClone(store.remotes);
-    start();
-    send({ type: "verify-restart-code", code: "710001" });
+    startRestart(send);
+    const oldKey = page.restart!.key;
+    uploadRestart(send, oldKey);
+    send({ type: "verify-restart-code", key: oldKey, code: "710001", now: 21 });
     expect(page.step).toBe("restart-replace");
     send({ type: "cancel-setup" });
-    send({ type: "publish-restart", completedAt: 1 });
-    expect(store.remotes).toEqual(before);
-    expect(store.links).toEqual({});
-    start();
-    send({ type: "verify-restart-code", code: "710001" });
+    send({ type: "publish-restart", key: oldKey, now: 22 });
+    startRestart(send);
+    const key = page.restart!.key;
+    uploadRestart(send, key);
+    send({ type: "verify-restart-code", key: oldKey, code: "710002", now: 21 });
+    send({ type: "verify-restart-code", key, code: "710001", now: 21 });
     expect(page.step).toBe("restart-code");
-    send({ type: "verify-restart-code", code: "710002" });
+    send({ type: "verify-restart-code", key, code: "710002", now: 21 });
+    expect(page.step).toBe("restart-replace");
+    send({ type: "publish-restart", key: oldKey, now: 22 });
     expect(page.step).toBe("restart-replace");
     expect(store.remotes).toEqual(before);
+    expect(store.links).toEqual({});
   });
+
+  it.each(["verify", "publish"])(
+    "keeps the previous copy when verification expires at %s",
+    (stage) => {
+      const { store, page, send } = example("sync-settings-disconnected-copy");
+      const before = structuredClone(store.remotes);
+      startRestart(send);
+      const key = page.restart!.key;
+      uploadRestart(send, key);
+      if (stage === "verify") {
+        send({
+          type: "verify-restart-code",
+          key,
+          code: "710001",
+          now: 600_020,
+        });
+      } else {
+        send({
+          type: "verify-restart-code",
+          key,
+          code: "710001",
+          now: 600_019,
+        });
+        expect(page.step).toBe("restart-replace");
+        send({ type: "publish-restart", key, now: 600_020 });
+      }
+      expect(page.problem).toBe("restart-verification-expired");
+      expect(page.step).toBe("overview");
+      expect(page.restart).toBeUndefined();
+      expect(store.remotes).toEqual(before);
+      expect(store.links).toEqual({});
+    },
+  );
 
   it("revokes only a confirmed device grant in the selected workspace without linking it", () => {
     const { store, page, send } = example(

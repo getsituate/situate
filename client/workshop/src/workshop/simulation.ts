@@ -1124,6 +1124,19 @@ function pauseImport(state: OnboardingState): void {
     action: { type: "stop" },
   }).sourceConversation;
 }
+function hasRestartScope(state: Simulation): boolean {
+  const page = state.synchronization;
+  return (
+    page?.mode === "settings" &&
+    isSynchronizationScenario(state.scenario) &&
+    state.feature === "tabs" &&
+    !state.entryVisible &&
+    state.snapshot.current?.id === page.workspaceId &&
+    state.snapshot.open.some(({ id }) => id === page.workspaceId) &&
+    syncPaneAddress(state.tabs)?.target === settingsTarget("synchronization")
+  );
+}
+
 function finish(state: Simulation, ok: boolean): void {
   const pending = state.pending;
   if (!pending) return;
@@ -1874,6 +1887,16 @@ export function reduceSimulation(
       break;
     case "sync-action": {
       if (!state.synchronization) break;
+      if (
+        (state.synchronization.intent === "restart" ||
+          command.action.type === "restart" ||
+          command.action.type === "start-restart-upload" ||
+          command.action.type === "restart-upload-step" ||
+          command.action.type === "verify-restart-code" ||
+          command.action.type === "publish-restart") &&
+        !hasRestartScope(state)
+      )
+        break;
       const mode = state.synchronization.mode;
       const pane = syncPaneAddress(state.tabs);
       if (
@@ -2300,6 +2323,8 @@ export function reduceSimulation(
       }
     }
   }
+  if (state.synchronization?.intent === "restart" && !hasRestartScope(state))
+    state.synchronization = null;
   state.onboarding.imported = state.onboarding.imported.flatMap((file) => {
     const current = state.editor.files.find((item) => item.key === file.key);
     return current && !current.deleted ? [structuredClone(current)] : [];

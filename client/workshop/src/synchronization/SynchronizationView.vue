@@ -22,6 +22,7 @@ import SyncWorkspaceAccess from "./SyncWorkspaceAccess.vue";
 import {
   canDownloadSeparateCopy,
   linkedRemote,
+  needsSyncReconciliation,
   syncedWorkspaces,
   syncStatusLabel,
   type SyncAction,
@@ -45,6 +46,7 @@ const overviewHeading = ref<HTMLElement>();
 const workspacesHeading = ref<HTMLElement>();
 const manageAccount = ref<InstanceType<typeof SituateButton>>();
 const recoveryKeyButton = ref<InstanceType<typeof SituateButton>>();
+const reconnectButton = ref<InstanceType<typeof SituateButton>>();
 let setupOrigin: HTMLElement | null = null;
 const email = ref(props.page.email ?? "");
 const workspaces = computed(() =>
@@ -57,6 +59,11 @@ const local = computed(() =>
   props.known.find(({ id }) => id === props.page.workspaceId),
 );
 const bound = computed(() => linkedRemote(props.store, props.workspace?.id));
+const needsReconciliation = computed(
+  () =>
+    !!props.workspace &&
+    needsSyncReconciliation(props.store, props.workspace.id),
+);
 const signedIn = computed(
   () => !!bound.value && props.store.accounts.includes(bound.value.account),
 );
@@ -96,9 +103,14 @@ function confirmSyncChange(kind: "stop" | "delete-copy", event: MouseEvent) {
 watch(
   () => props.page.problem,
   async (problem, previous) => {
-    if (problem || !previous?.startsWith("key-replacement-")) return;
-    await nextTick();
-    recoveryKeyButton.value?.focus({ preventScroll: true });
+    if (problem) return;
+    if (previous?.startsWith("key-replacement-")) {
+      await nextTick();
+      recoveryKeyButton.value?.focus({ preventScroll: true });
+    } else if (previous === "restart-verification-expired") {
+      await nextTick();
+      reconnectButton.value?.focus({ preventScroll: true });
+    }
   },
 );
 watch(
@@ -181,18 +193,24 @@ watch(
         aria-label="Synchronization status"
       >
         <h3 ref="overviewHeading" tabindex="-1">{{ copy.localStatus }}</h3>
-        <p class="sync-overview-copy">{{ copy.localDescription }}</p>
-        <p class="sync-overview-copy">{{ copy.syncBenefit }}</p>
-        <SituateButton
-          size="small"
-          class="sync-overview-action"
-          @click="openSetup('setup', $event)"
-        >
-          Set up synchronization
-        </SituateButton>
-        <div class="sync-reconnect">
-          <p>{{ copy.reconnectQuestion }}</p>
+        <p v-if="needsReconciliation" class="sync-overview-copy">
+          {{ copy.reconnectNeedsReconciliationBody }}
+        </p>
+        <template v-else>
+          <p class="sync-overview-copy">{{ copy.localDescription }}</p>
+          <p class="sync-overview-copy">{{ copy.syncBenefit }}</p>
           <SituateButton
+            size="small"
+            class="sync-overview-action"
+            @click="openSetup('setup', $event)"
+          >
+            Set up synchronization
+          </SituateButton>
+        </template>
+        <div class="sync-reconnect">
+          <p v-if="!needsReconciliation">{{ copy.reconnectQuestion }}</p>
+          <SituateButton
+            ref="reconnectButton"
             variant="secondary"
             size="small"
             @click="openSetup('reconnect', $event)"
@@ -405,7 +423,6 @@ watch(
         :remote="selected"
         :local="local"
         :allow-separate-copy="canDownloadSeparateCopy(store, selected)"
-        :next-key="store.nextKey"
         @action="emit('action', $event)"
       />
       <template v-else>

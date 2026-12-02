@@ -27,7 +27,6 @@ const props = defineProps<{
   remote: SyncRemote;
   local?: Workspace;
   allowSeparateCopy?: boolean;
-  nextKey: number;
   restartForm?: string;
 }>();
 const emit = defineEmits<{ action: [action: SyncAction] }>();
@@ -288,13 +287,20 @@ function verifyKey() {
       <p>{{ copy.restartSyncContents }}</p>
       <p>{{ copy.restartSyncOtherDevices }}</p>
     </template>
-    <template v-else-if="page.step === 'restart-key' && restartForm">
+    <template
+      v-else-if="page.step === 'restart-key' && restartForm && page.restart"
+    >
       <SyncRecoveryKey
         :form="restartForm"
-        :version="nextKey"
+        :version="page.restart.key"
         :workspace="remote.name"
         :replacing="false"
-        @saved="emit('action', { type: 'key-saved' })"
+        @saved="
+          emit('action', {
+            type: 'start-restart-upload',
+            key: page.restart.key,
+          })
+        "
       />
     </template>
     <SituateDialog

@@ -1858,18 +1858,10 @@ test("bringing a workspace never offers to restart synchronization from a local 
   }
 });
 
-test("restarting sync starts in the settings of the open local copy", async ({
-  page,
-}, info) => {
-  const preview = await open(
-    page,
-    "sync-settings-disconnected-copy",
-    "windows",
-  );
-  await preview.setViewportSize({ width: 640, height: 520 });
+async function openRestartConfirmation(preview: Page) {
   await preview.getByRole("button", { name: "Reconnect this copy" }).click();
   const dialog = preview.getByRole("dialog");
-  await expect(account(dialog)).toHaveText("private@example.com");
+  await selectOption(account(dialog), "private@example.com");
   await dialog.getByRole("button", { name: "Continue", exact: true }).click();
   await dialog
     .getByRole("button", { name: "Field notes", exact: true })
@@ -1881,9 +1873,30 @@ test("restarting sync starts in the settings of the open local copy", async ({
     .getByRole("button", { name: "Restart sync from a local copy" })
     .click();
 
-  const confirm = preview.getByRole("dialog", {
-    name: "Restart synchronization?",
-  });
+  return preview.getByRole("dialog", { name: "Restart synchronization?" });
+}
+
+async function uploadRestart(preview: Page) {
+  const confirm = await openRestartConfirmation(preview);
+  await confirm.getByRole("button", { name: "Continue", exact: true }).click();
+  const key = preview.getByRole("dialog", { name: "Save a recovery key" });
+  await key
+    .getByRole("checkbox", { name: "I saved this recovery key" })
+    .check();
+  await key.getByRole("button", { name: "Start upload" }).click();
+  return preview.getByRole("dialog", { name: "Verify this restart" });
+}
+
+test("restarting sync starts in the settings of the open local copy", async ({
+  page,
+}, info) => {
+  const preview = await open(
+    page,
+    "sync-settings-disconnected-copy",
+    "windows",
+  );
+  await preview.setViewportSize({ width: 640, height: 520 });
+  const confirm = await openRestartConfirmation(preview);
   await expect(
     confirm.getByText("/Example/Workspaces/Field notes", { exact: true }),
   ).toBeVisible();
@@ -1936,6 +1949,128 @@ test("restarting sync starts in the settings of the open local copy", async ({
   ).toBeVisible();
   await replace.getByRole("button", { name: "Replace synced copy" }).click();
   await expectSyncStatus(preview, "private@example.com");
+});
+
+for (const stage of ["verification", "replacement"] as const) {
+  test(`expired restart ${stage} keeps the old copy active`, async ({
+    page,
+  }) => {
+    const preview = await open(page, "sync-settings-disconnected-copy");
+    const issuedAt = Date.UTC(2026, 9, 14, 9, 35);
+    await preview.clock.setFixedTime(issuedAt);
+    const verification = await uploadRestart(preview);
+    await expect(
+      verification.getByText(/expires after 10 minutes/),
+    ).toBeVisible();
+    await verification.getByLabel("Email code").fill("710001");
+    const verify = verification.getByRole("button", { name: "Verify code" });
+    let attempt = verify;
+    if (stage === "replacement") {
+      await verify.click();
+      attempt = preview
+        .getByRole("dialog", { name: "Replace the old synced copy?" })
+        .getByRole("button", { name: "Replace synced copy" });
+      await expect(attempt).toBeVisible();
+    }
+    await preview.clock.setFixedTime(issuedAt + 600_000);
+    await attempt.click();
+    const error = preview.getByRole("dialog", {
+      name: "Restart verification expired",
+    });
+    await expect(error).toHaveAccessibleDescription(
+      /The old synced copy is still active/,
+    );
+    await error.getByRole("button", { name: "Close" }).click();
+    const reconnect = preview.getByRole("button", {
+      name: "Reconnect this copy",
+    });
+    await expect(reconnect).toBeFocused();
+    await reconnect.click();
+    const setup = preview.getByRole("dialog");
+    await setup.getByRole("button", { name: "Continue", exact: true }).click();
+    await setup
+      .getByRole("button", { name: "Field notes", exact: true })
+      .click();
+    await setup.getByRole("button", { name: "Use recovery key" }).click();
+    await setup.getByLabel("Workspace recovery key").fill("SITUATE-DEMO-0001");
+    await setup.getByRole("button", { name: "Unlock", exact: true }).click();
+    await expect(
+      setup.getByRole("button", { name: "Reconnect and open" }),
+    ).toBeVisible();
+  });
+}
+
+test("unlocking a replacement does not reconnect a retained local binding", async ({
+  page,
+}) => {
+  const preview = await open(page, "sync-no-open-workspace-two-accounts");
+  await preview.setViewportSize({ width: 1280, height: 800 });
+  await bring(preview).click();
+  await selectOption(account(preview), "private@example.com");
+  await preview.getByRole("button", { name: "Open Field notes" }).click();
+  await preview.getByRole("button", { name: "Use recovery key" }).click();
+  await preview.getByLabel("Workspace recovery key").fill("SITUATE-DEMO-0001");
+  await preview.getByRole("button", { name: "Unlock", exact: true }).click();
+  await preview.getByRole("button", { name: /^Save in/ }).click();
+  await preview.getByRole("button", { name: "Download and open" }).click();
+  await expectSyncIndicatorReady(preview);
+
+  const workspaceMenu = preview.getByRole("button", {
+    name: "Workspace menu",
+    exact: true,
+  });
+  const syncSettings = preview
+    .getByRole("navigation", { name: "Settings categories" })
+    .getByRole("button", { name: "Synchronization" });
+  async function openCopySettings(parent: string) {
+    await workspaceMenu.click();
+    await preview.getByRole("menuitem", { name: "Open workspace…" }).click();
+    await preview
+      .getByRole("button", { name: `Field notes ${parent}/Field notes` })
+      .click();
+    await preview
+      .getByRole("button", { name: "Settings", exact: true })
+      .click();
+    await syncSettings.click();
+  }
+  await openCopySettings("/Example/Workspaces");
+  const verify = await uploadRestart(preview);
+  await verify.getByLabel("Email code").fill("710001");
+  await verify.getByRole("button", { name: "Verify code" }).click();
+  await preview.getByRole("button", { name: "Replace synced copy" }).click();
+  await expectSyncStatus(preview, "private@example.com");
+
+  await openCopySettings("/Example/Selected folder");
+
+  const status = overview(preview);
+  await expect(status).toContainText("Your local files are still available");
+  await expect(
+    status.getByRole("button", { name: "Set up synchronization" }),
+  ).toHaveCount(0);
+  await status.getByRole("button", { name: "Reconnect this copy" }).click();
+  const setup = preview.getByRole("dialog", { name: "Choose an account" });
+  await selectOption(account(setup), "private@example.com");
+  await setup.getByRole("button", { name: "Continue", exact: true }).click();
+  await preview
+    .getByRole("dialog")
+    .getByRole("button", { name: "Field notes", exact: true })
+    .click();
+  const access = preview.getByRole("dialog", { name: "Reconnect local copy" });
+  await access.getByRole("button", { name: "Use recovery key" }).click();
+  await access.getByLabel("Workspace recovery key").fill("SITUATE-DEMO-0010");
+  await access.getByRole("button", { name: "Unlock", exact: true }).click();
+  const error = preview.getByRole("dialog", {
+    name: "This copy couldn’t reconnect",
+  });
+  await expect(error).toHaveAccessibleDescription(
+    /Your local files are still available/,
+  );
+  await error.getByRole("button", { name: "Close" }).click();
+  await expect(
+    access.getByRole("button", { name: "Reconnect and open" }),
+  ).toHaveCount(0);
+  await access.getByRole("button", { name: "Close setup" }).click();
+  await expect(status).toContainText("Your local files are still available");
 });
 
 test("settings categories use the history of the pane they are opened in", async ({
