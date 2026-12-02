@@ -3,11 +3,14 @@ use std::num::NonZeroU64;
 use ring::signature::{Ed25519KeyPair, KeyPair};
 use situate_sync_protocol::{
     AccountScope, CreatorLogPage, DeviceRecord, EntryBody, EntryReceipt, GenesisAttachment,
-    GenesisReceipt, GenesisRequest, GenesisSubmission, Head, MAX_CREATOR_LOG_PAGE_BYTES,
-    MAX_GENESIS_REQUEST_BYTES, MAX_RETAINED_UNIT_RESPONSE_BYTES, MAX_STAGED_UNIT_REQUEST_BYTES,
-    ProvisionalLogRequest, PublicationRequest, ReservationReceipt, ReservationRejection,
-    ReservationRequest, ReservationResponse, RetainedUnitRequest, Scope, SignedEntry,
-    StagedUnitRequest, Transition, UnitPosition, create_recovery, seal,
+    GenesisReceipt, GenesisRequest, GenesisSubmission, Head, LocalRecoveryRecipient,
+    MAX_CREATOR_LOG_PAGE_BYTES, MAX_GENESIS_REQUEST_BYTES, MAX_RECOVERY_LOG_BYTES,
+    MAX_RECOVERY_OPENING_BYTES, MAX_RETAINED_UNIT_RESPONSE_BYTES, MAX_STAGED_UNIT_REQUEST_BYTES,
+    OpenRecoveryRequest, ProvisionalLogRequest, PublicationRequest, ReceivedRecoveryChallenge,
+    RecoveryAdmissionRequest, RecoveryKey, RecoveryLogPage, RecoveryLogRequest, RecoveryOpening,
+    ReservationReceipt, ReservationRejection, ReservationRequest, ReservationResponse,
+    RetainedUnitRequest, Scope, SignedEntry, StagedUnitRequest, Transition, UnitPosition, UnitRef,
+    create_recovery, open_recovery, seal,
 };
 
 use super::{
@@ -143,6 +146,124 @@ async fn log_page(app: &Router, caller: &str, request: ProvisionalLogRequest) ->
     CreatorLogPage::decode(request, &bytes).unwrap()
 }
 
+async fn recover_device(
+    app: &Router,
+    scope: Scope,
+    candidate: &str,
+    outsider: &str,
+    key: &RecoveryKey,
+    published_tip: [u8; 32],
+    unit: UnitRef,
+) {
+    let identify = ReservationRequest::Identify {
+        service: scope.service,
+    };
+    let ReservationResponse::Identity(identity) = reply(app, candidate, identify).await else {
+        panic!("expected authenticated identity")
+    };
+    let signing = Ed25519KeyPair::from_seed_unchecked(&[0x72; 32]).unwrap();
+    let local =
+        LocalRecoveryRecipient::from_local_keys(identity.device, &signing, &[0x59; 32]).unwrap();
+    let open = OpenRecoveryRequest {
+        scope,
+        recipient: local.record(),
+    };
+    empty(
+        call_records(app, Some(outsider), CBOR, open.encode()).await,
+        StatusCode::FORBIDDEN,
+    )
+    .await;
+    let response = call_records(app, Some(candidate), CBOR, open.encode()).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let bytes = to_bytes(response.into_body(), MAX_RECOVERY_OPENING_BYTES)
+        .await
+        .unwrap();
+    let opening = RecoveryOpening::decode(open, &bytes).unwrap();
+    let received_at = std::time::Instant::now();
+    assert_eq!(opening.challenge.pin, published_tip);
+    let download = RetainedUnitRequest { scope, id: unit.id };
+    empty(
+        call_records(app, Some(candidate), CBOR, download.encode()).await,
+        StatusCode::FORBIDDEN,
+    )
+    .await;
+    let candidate_log =
+        RecoveryLogRequest::new(scope, None, 128, Some(opening.challenge.id)).unwrap();
+    let response = call_records(app, Some(candidate), CBOR, candidate_log.encode()).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let page = to_bytes(response.into_body(), MAX_RECOVERY_LOG_BYTES)
+        .await
+        .unwrap();
+    let page = RecoveryLogPage::decode(candidate_log, &page, Some(opening.challenge.pin)).unwrap();
+    let opened = open_recovery(&scope, key, opening.attachment).unwrap();
+    let log = page
+        .verify_complete(scope, opened.genesis_signing_key, None)
+        .unwrap();
+    let operation = [0x53; 32];
+    let proof = ReceivedRecoveryChallenge::new(scope, opening.challenge, received_at)
+        .sign_proof(
+            &log,
+            &local,
+            key,
+            opening.attachment,
+            &operation,
+            std::time::Instant::now(),
+        )
+        .unwrap();
+    let admission = EntryBody {
+        actor: identity.device,
+        operation,
+        transition: Transition::RecoveryAdmission {
+            counter: NonZeroU64::new(log.tip().0 + 1).unwrap(),
+            previous: log.tip().1,
+            challenge: opening.challenge,
+            proof,
+            recipient: local.record(),
+        },
+    }
+    .sign(&scope, &signing)
+    .unwrap();
+    let expected_tip = admission.hash(&scope);
+    let submit = RecoveryAdmissionRequest::admit(scope, admission).unwrap();
+    empty(
+        call_records(app, Some(outsider), CBOR, submit.encode()).await,
+        StatusCode::FORBIDDEN,
+    )
+    .await;
+    let lookup = RecoveryAdmissionRequest::read_receipt(scope, operation);
+    for request in [&submit, &submit, &lookup] {
+        let response = call_records(app, Some(candidate), CBOR, request.encode()).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let bytes = to_bytes(response.into_body(), MAX_GENESIS_REQUEST_BYTES)
+            .await
+            .unwrap();
+        assert_eq!(
+            request.decode_receipt(&bytes).unwrap(),
+            EntryReceipt::Committed {
+                entry_hash: expected_tip
+            }
+        );
+    }
+    let member_log = RecoveryLogRequest::new(scope, None, 128, None).unwrap();
+    let response = call_records(app, Some(candidate), CBOR, member_log.encode()).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let bytes = to_bytes(response.into_body(), MAX_RECOVERY_LOG_BYTES)
+        .await
+        .unwrap();
+    let page = RecoveryLogPage::decode(member_log, &bytes, None).unwrap();
+    let log = page
+        .verify_complete(scope, opened.genesis_signing_key, None)
+        .unwrap();
+    assert_eq!(log.tip(), (2, expected_tip));
+    assert_eq!(log.device(identity.device), Some(&local.record()));
+    let response = call_records(app, Some(candidate), CBOR, download.encode()).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let bytes = to_bytes(response.into_body(), MAX_RETAINED_UNIT_RESPONSE_BYTES)
+        .await
+        .unwrap();
+    assert!(download.decode_unit(&bytes, NonZeroU64::MIN, &unit).is_ok());
+}
+
 #[test]
 fn creator_publishes_only_a_complete_first_head_and_resolves_exact_outcomes() {
     fixture_with_limits(Limits::default(), async |state, url| {
@@ -176,7 +297,7 @@ fn creator_publishes_only_a_complete_first_head_and_resolves_exact_outcomes() {
         };
         let keys = Ed25519KeyPair::from_seed_unchecked(&[0x41; 32]).unwrap();
         let genesis_public: [u8; 32] = keys.public_key().as_ref().try_into().unwrap();
-        let (_, sealed) = create_recovery(
+        let (recovery_key, sealed) = create_recovery(
             &scope,
             NonZeroU64::MIN,
             NonZeroU64::MIN,
@@ -474,6 +595,16 @@ fn creator_publishes_only_a_complete_first_head_and_resolves_exact_outcomes() {
         empty(
             call_records(&app, Some(&owner), CBOR, absent_anchor.encode()).await,
             StatusCode::NOT_FOUND,
+        )
+        .await;
+        recover_device(
+            &app,
+            scope,
+            &second,
+            &other,
+            &recovery_key,
+            published_tip,
+            unit.reference,
         )
         .await;
         empty(

@@ -13,10 +13,11 @@ use situate_sync::{
     V1GenesisOutcome, account::MailDelivery,
 };
 use situate_sync_protocol::{
-    AccountScope, CreatorLogPage, EntryReceipt, GenesisReceipt, GenesisRequest,
-    MAX_STAGED_UNIT_REQUEST_BYTES, ProvisionalLogRequest, PublicationRequest, ReservationReceipt,
-    ReservationRejection, ReservationRequest, ReservationResponse, RetainedUnitRequest,
-    SessionIdentity, StagedUnitRequest, UuidV4,
+    AccountScope, EntryReceipt, GenesisAttachment, GenesisReceipt, GenesisRequest,
+    MAX_STAGED_UNIT_REQUEST_BYTES, OpenRecoveryRequest, PublicationRequest,
+    RecoveryAdmissionRequest, RecoveryLogPage, RecoveryLogRequest, RecoveryOpening,
+    ReservationReceipt, ReservationRejection, ReservationRequest, ReservationResponse,
+    RetainedUnitRequest, SessionIdentity, StagedUnitRequest, UuidV4,
 };
 use tokio::sync::Semaphore;
 
@@ -169,6 +170,34 @@ fn dispatch(
         };
         return request.encode_receipt(reply).map_err(encoding_error);
     }
+    if let Ok(request) = OpenRecoveryRequest::decode(bytes) {
+        require_deployment(store, request.scope.service)?;
+        let opened = store
+            .open_v1_recovery(session, request.scope, request.recipient)
+            .map_err(|error| record_error(store, bearer, error))?;
+        return RecoveryOpening {
+            challenge: opened.challenge,
+            attachment: GenesisAttachment {
+                record: opened.record,
+                ciphertext: &opened.ciphertext,
+            },
+        }
+        .encode(request)
+        .map_err(encoding_error);
+    }
+    if let Ok(request) = RecoveryAdmissionRequest::decode(bytes) {
+        let scope = request.scope();
+        require_deployment(store, scope.service)?;
+        let committed = match request.entry() {
+            Some(entry) => store.admit_v1_recovery(session, scope, entry).map(Some),
+            None => store.v1_recovery_receipt(session, scope, request.operation()),
+        }
+        .map_err(|error| record_error(store, bearer, error))?;
+        let receipt = committed.map_or(EntryReceipt::NotRecorded, |entry_hash| {
+            EntryReceipt::Committed { entry_hash }
+        });
+        return request.encode_receipt(receipt).map_err(encoding_error);
+    }
     if let Ok(request) = StagedUnitRequest::decode(bytes) {
         let scope = request.scope();
         require_deployment(store, scope.service)?;
@@ -183,31 +212,19 @@ fn dispatch(
         return request.encode_reference(reference).map_err(encoding_error);
     }
     let request =
-        ProvisionalLogRequest::decode(bytes).map_err(|_| HttpError(StatusCode::BAD_REQUEST))?;
+        RecoveryLogRequest::decode(bytes).map_err(|_| HttpError(StatusCode::BAD_REQUEST))?;
     let scope = request.scope();
     require_deployment(store, scope.service)?;
-    let log = store
-        .read_v1_creator_log(session, scope)
-        .map_err(|error| record_error(store, bearer, error))?
-        .ok_or(HttpError(StatusCode::NOT_FOUND))?;
-    let tip = log.tip.hash;
-    let (genesis, publication) = match request.anchor() {
-        None => (
-            Some((log.genesis.entry, log.genesis.record)),
-            if request.limit() > 1 {
-                log.first_publication
-            } else {
-                None
-            },
-        ),
-        Some(anchor) if anchor == tip => (None, None),
-        Some(anchor) if anchor == log.genesis.entry.hash(&scope) => (None, log.first_publication),
-        _ => return Err(HttpError(StatusCode::NOT_FOUND)),
-    };
-    CreatorLogPage {
-        tip,
-        genesis,
-        publication,
+    let anchor = request.anchor();
+    let limit = usize::from(request.limit());
+    let page = match request.challenge() {
+        Some(challenge) => store.read_v1_recovery_log(session, scope, challenge, anchor, limit),
+        None => store.read_v1_member_log(session, scope, anchor, limit),
+    }
+    .map_err(|error| record_error(store, bearer, error))?;
+    RecoveryLogPage {
+        tip: page.tip.hash,
+        entries: page.entries,
     }
     .encode(request)
     .map_err(encoding_error)

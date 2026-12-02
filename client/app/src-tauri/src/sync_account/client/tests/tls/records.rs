@@ -1,7 +1,7 @@
 use situate_sync_protocol::{
     AccountScope, CreatorLogPage, EntryReceipt, GenesisAttachment, GenesisReceipt,
-    GenesisSubmission, RecoveryRecord, ReservationReceipt, Scope, SessionIdentity, SignedEntry,
-    UuidV4,
+    GenesisSubmission, OpenRecoveryRequest, RecoveryAdmissionRequest, RecoveryLogRequest,
+    RecoveryRecord, ReservationReceipt, Scope, SessionIdentity, SignedEntry, UuidV4,
 };
 
 use super::*;
@@ -22,7 +22,14 @@ fn unhex(hex: &str) -> Vec<u8> {
 }
 
 fn vector(name: &str) -> &'static str {
-    include_str!("../../../../../../../../services/sync/protocol/tests/vectors/log_v1.txt")
+    fixture(
+        include_str!("../../../../../../../../services/sync/protocol/tests/vectors/log_v1.txt"),
+        name,
+    )
+}
+
+fn fixture(source: &'static str, name: &str) -> &'static str {
+    source
         .lines()
         .find_map(|line| {
             let (key, hex) = line.split_once(' ')?;
@@ -86,6 +93,88 @@ fn canonical_reply(hex: &str) -> Vec<u8> {
     ).into_bytes();
     response.extend(body);
     response
+}
+
+#[tokio::test]
+#[ignore = "requires Python 3 and OpenSSL CLI to generate ephemeral private TLS fixtures"]
+async fn transports_bound_recovery_records_without_retrying_an_admission() {
+    let pki = tempfile::tempdir().unwrap();
+    let data = tempfile::tempdir().unwrap();
+    let vault_dir = tempfile::tempdir().unwrap();
+    let vault = Arc::new(TestVault(vault_dir.path().to_owned()));
+    let mut tls = TlsFixture::start(pki.path());
+    let launch = tls.read().await;
+    let client = fixture_client(&launch, "a", NAMESPACE);
+    sign_in(&mut tls, "a", &client, data.path(), &vault).await;
+    let records = client.records(data.path(), vault, ADDRESS).unwrap();
+    let wire = |name| {
+        fixture(
+            include_str!(
+                "../../../../../../../../services/sync/protocol/tests/vectors/recovery_wire_v1.txt"
+            ),
+            name,
+        )
+    };
+    let request = OpenRecoveryRequest::decode(&unhex(wire("open"))).unwrap();
+    let opened = exchange_record(
+        &mut tls,
+        wire("open"),
+        &canonical_reply(wire("opening")),
+        records.open_recovery(request.scope, request.recipient),
+    )
+    .await
+    .unwrap();
+    assert_eq!(opened.challenge.recipient, request.recipient);
+    let attachment = GenesisAttachment {
+        record: opened.record,
+        ciphertext: &opened.ciphertext,
+    };
+    attachment.verify_ciphertext(&request.scope).unwrap();
+
+    let log_request =
+        RecoveryLogRequest::new(request.scope, None, 128, Some(opened.challenge.id)).unwrap();
+    let log = exchange_record(
+        &mut tls,
+        wire("candidate_log"),
+        &canonical_reply(wire("full_page")),
+        records.read_recovery_log(log_request, Some(opened.challenge.pin)),
+    )
+    .await
+    .unwrap();
+    assert_eq!(log.tip, opened.challenge.pin);
+    assert_eq!(log.entries.len(), 2);
+
+    let admission = |name| {
+        fixture(
+            include_str!(
+                "../../../../../../../../services/sync/protocol/tests/vectors/recovery_admission_v1.txt"
+            ),
+            name,
+        )
+    };
+    let submitted = RecoveryAdmissionRequest::decode(&unhex(admission("submit"))).unwrap();
+    let entry = submitted.entry().unwrap();
+    assert_eq!(
+        exchange_record(
+            &mut tls,
+            admission("submit"),
+            &[],
+            records.submit_recovery_admission(submitted.scope(), entry.clone()),
+        )
+        .await,
+        Err(RecordError::Indeterminate)
+    );
+    assert_eq!(
+        exchange_record(
+            &mut tls,
+            admission("lookup"),
+            &canonical_reply(admission("lookup_pending")),
+            records.read_recovery_receipt(submitted.scope(), submitted.operation()),
+        )
+        .await,
+        Ok(EntryReceipt::NotRecorded)
+    );
+    tls.stop().await;
 }
 
 #[test]

@@ -9,11 +9,13 @@ use tokio::{sync::OwnedSemaphorePermit, task::JoinSet};
 
 use reqwest::{Method, StatusCode, header};
 use situate_sync_protocol::{
-    AccountScope, CreatorLogPage, EntryReceipt, GenesisReceipt, GenesisRequest, GenesisSubmission,
-    Id, MAX_CREATOR_LOG_PAGE_BYTES, MAX_RETAINED_UNIT_RESPONSE_BYTES, ProvisionalLogRequest,
-    PublicationRequest, ReservationReceipt, ReservationRequest, ReservationResponse,
-    RetainedUnitRequest, Scope, SessionIdentity, SignedEntry, StagedUnitRequest, Transition,
-    UnitRef, UuidV4,
+    AccountScope, CreatorLogPage, DeviceRecord, Digest, EntryReceipt, GenesisReceipt,
+    GenesisRequest, GenesisSubmission, Id, MAX_CREATOR_LOG_PAGE_BYTES, MAX_RECOVERY_LOG_BYTES,
+    MAX_RECOVERY_OPENING_BYTES, MAX_RETAINED_UNIT_RESPONSE_BYTES, OpenRecoveryRequest,
+    ProvisionalLogRequest, PublicationRequest, RECOVERY_CIPHERTEXT_BYTES, RecoveryAdmissionRequest,
+    RecoveryChallenge, RecoveryLogPage, RecoveryLogRequest, RecoveryOpening, RecoveryRecord,
+    ReservationReceipt, ReservationRequest, ReservationResponse, RetainedUnitRequest, Scope,
+    SessionIdentity, SignedEntry, StagedUnitRequest, Transition, UnitRef, UuidV4,
 };
 
 use super::{client::RecordSession, local_http::LocalHttp};
@@ -36,6 +38,19 @@ pub(crate) enum RecordError {
     ReadFailed,
     /// No confirmed outcome. Resolve the original journaled operation before replacing it.
     Indeterminate,
+}
+
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "Only the native recovery coordinator may consume the pending challenge."
+    )
+)]
+pub(crate) struct PendingRecovery {
+    pub challenge: RecoveryChallenge,
+    pub record: RecoveryRecord,
+    pub ciphertext: [u8; RECOVERY_CIPHERTEXT_BYTES],
 }
 
 pub(crate) struct Records<'a> {
@@ -198,6 +213,85 @@ impl<'a> Records<'a> {
     ) -> Result<GenesisReceipt, RecordError> {
         self.genesis(GenesisRequest::ReadReceipt { scope, operation })
             .await
+    }
+
+    pub(crate) async fn open_recovery(
+        &self,
+        scope: Scope,
+        recipient: DeviceRecord,
+    ) -> Result<PendingRecovery, RecordError> {
+        let request = OpenRecoveryRequest { scope, recipient };
+        let bytes = self
+            .post(
+                scope.service,
+                request.encode(),
+                false,
+                MAX_RECOVERY_OPENING_BYTES,
+            )
+            .await?;
+        let opening =
+            RecoveryOpening::decode(request, &bytes).map_err(|_| RecordError::ReadFailed)?;
+        Ok(PendingRecovery {
+            challenge: opening.challenge,
+            record: opening.attachment.record,
+            ciphertext: *opening.attachment.ciphertext,
+        })
+    }
+
+    pub(crate) async fn read_recovery_log(
+        &self,
+        request: RecoveryLogRequest,
+        challenge_tip: Option<Digest>,
+    ) -> Result<RecoveryLogPage, RecordError> {
+        if request.challenge().is_some() != challenge_tip.is_some() {
+            return Err(RecordError::InvalidInput);
+        }
+        let bytes = self
+            .post(
+                request.scope().service,
+                request.encode(),
+                false,
+                MAX_RECOVERY_LOG_BYTES,
+            )
+            .await?;
+        RecoveryLogPage::decode(request, &bytes, challenge_tip).map_err(|_| RecordError::ReadFailed)
+    }
+
+    pub(crate) async fn submit_recovery_admission(
+        &self,
+        scope: Scope,
+        entry: SignedEntry,
+    ) -> Result<EntryReceipt, RecordError> {
+        let request =
+            RecoveryAdmissionRequest::admit(scope, entry).map_err(|_| RecordError::InvalidInput)?;
+        self.recovery_admission(request).await
+    }
+
+    pub(crate) async fn read_recovery_receipt(
+        &self,
+        scope: Scope,
+        operation: Id,
+    ) -> Result<EntryReceipt, RecordError> {
+        self.recovery_admission(RecoveryAdmissionRequest::read_receipt(scope, operation))
+            .await
+    }
+
+    async fn recovery_admission(
+        &self,
+        request: RecoveryAdmissionRequest,
+    ) -> Result<EntryReceipt, RecordError> {
+        let mutation = request.entry().is_some();
+        let bytes = self
+            .post(
+                request.scope().service,
+                request.encode(),
+                mutation,
+                MAX_RECEIPT_BYTES,
+            )
+            .await?;
+        request
+            .decode_receipt(&bytes)
+            .map_err(|_| unconfirmed(mutation))
     }
 
     /// Reads the complete creator log. The caller must verify it against its own trust anchor.
