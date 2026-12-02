@@ -40,6 +40,7 @@ import syncCopy from "../localization/en.synchronization.json";
 import {
   canSimulateManagementOutcome,
   emailCode,
+  isRestartVerificationCurrent,
   isSynchronizationScenario,
   linkedRemote,
   recoveryKey,
@@ -137,6 +138,15 @@ const syncCopyDeletionCode = computed(() => {
   if (confirmation?.kind !== "delete-copy") return null;
   const verification = confirmation.verification;
   return typeof verification === "object" ? verification?.code : null;
+});
+const syncRestartCode = computed(() => {
+  const page = state.value.synchronization;
+  const verification = page?.restart?.verification;
+  return page?.step === "restart-code" &&
+    verification &&
+    isRestartVerificationCurrent(verification.issuedAt, now.value)
+    ? verification.code
+    : null;
 });
 const currentSyncLink = computed(() =>
   linkedRemote(state.value.sync, state.value.snapshot.current?.id),
@@ -579,6 +589,10 @@ onBeforeUnmount(() => {
       <p v-if="syncCopyDeletionCode" class="help">
         {{ syncCopy.exampleCopyDeletionCode }}
         <code>{{ syncCopyDeletionCode }}</code>
+      </p>
+      <p v-if="syncRestartCode" class="help">
+        {{ syncCopy.exampleRestartCode }}
+        <code>{{ syncRestartCode }}</code>
       </p>
       <p
         v-if="state.synchronization?.step === 'use-key' && syncKeyExample"

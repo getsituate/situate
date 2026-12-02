@@ -1103,6 +1103,15 @@ function pauseImport(state: OnboardingState): void {
     action: { type: "stop" },
   }).sourceConversation;
 }
+function openSyncBinding(state: Simulation, id: string) {
+  const remote = linkedRemote(state.sync, id);
+  return remote &&
+    state.sync.accounts.includes(remote.account) &&
+    state.snapshot.open.some((workspace) => workspace.id === id)
+    ? remote
+    : undefined;
+}
+
 function hasRestartScope(state: Simulation): boolean {
   const page = state.synchronization;
   return (
@@ -1968,12 +1977,10 @@ export function reduceSimulation(
       break;
     }
     case "sync-transfer-step": {
-      const item = linkedRemote(state.sync, command.id);
+      const item = openSyncBinding(state, command.id);
       if (
         !item ||
         item.id !== command.remoteId ||
-        !state.sync.accounts.includes(item.account) ||
-        !state.snapshot.open.some(({ id }) => id === command.id) ||
         state.sync.statuses[command.id] !== "sending"
       )
         break;
@@ -2138,7 +2145,11 @@ export function reduceSimulation(
       if (state.pending || state.syncClose) break;
       if (command.operation.action === "close" && command.operation.id) {
         const status = state.sync.statuses[command.operation.id];
-        if (status && status !== "idle") {
+        if (
+          status &&
+          status !== "idle" &&
+          openSyncBinding(state, command.operation.id)
+        ) {
           state.syncClose = { operation: command.operation, phase: "trying" };
           break;
         }

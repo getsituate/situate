@@ -294,6 +294,10 @@ export function linkedRemote(store: SyncStore, id: string | undefined) {
   return store.remotes.find((remote) => id && remote.id === store.links[id]);
 }
 
+export function isRestartVerificationCurrent(issuedAt: number, now: number) {
+  return now >= issuedAt && now - issuedAt < 10 * 60 * 1000;
+}
+
 export function needsSyncReconciliation(store: SyncStore, id: string) {
   return store.supersededCopies.includes(store.links[id] ?? "");
 }
@@ -541,7 +545,7 @@ export function applySyncAction(
     return String(store.nextCopyVerificationCode++ % 1000000).padStart(6, "0");
   }
   function expireRestartVerification(issuedAt: number, now: number) {
-    if (now >= issuedAt && now - issuedAt < 10 * 60 * 1000) return false;
+    if (isRestartVerificationCurrent(issuedAt, now)) return false;
     overview(page);
     page.problem = "restart-verification-expired";
     return true;
