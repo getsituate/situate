@@ -7,7 +7,7 @@ use axum::{
     http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, header},
     middleware::{self, Next},
     response::{IntoResponse, Response},
-    routing::get,
+    routing::{delete, get},
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use sha2::{Digest as _, Sha256};
@@ -33,6 +33,11 @@ pub(super) fn routes<M: MailDelivery + Send + 'static>(state: AccountState<M>) -
     Router::new()
         .route("/v1/copies", get(list_copies::<M>).post(create_copy::<M>))
         .route("/v1/copies/{copy}/head", get(head::<M>))
+        .route("/v1/copies/{copy}/devices", get(devices::<M>))
+        .route(
+            "/v1/copies/{copy}/devices/{device}",
+            delete(revoke_device::<M>),
+        )
         .route(
             "/v1/copies/{copy}/units/{unit}",
             get(download::<M>).head(unit_status::<M>).put(upload::<M>),
@@ -79,7 +84,10 @@ async fn authorize<M: Send + 'static>(
         Ok(Authorized { bearer, session })
     })
     .await?;
-    if matches!(*request.method(), Method::GET | Method::HEAD) {
+    if matches!(
+        *request.method(),
+        Method::GET | Method::HEAD | Method::DELETE
+    ) {
         let (parts, body) = request.into_parts();
         if declared_length(&parts.headers)?.is_some_and(|length| length != 0)
             || parts.headers.contains_key(header::TRANSFER_ENCODING)
@@ -223,6 +231,43 @@ async fn list_copies<M: Send + 'static>(
 ) -> HttpResult<Json<CopiesResponse>> {
     let copies = auth.run(state, Store::published_copies).await?;
     Ok(Json(CopiesResponse { copies }))
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DevicesResponse {
+    devices: Vec<String>,
+    current_device_id: String,
+}
+
+async fn devices<M: Send + 'static>(
+    State(state): State<AccountState<M>>,
+    Extension(auth): Extension<Authorized>,
+    copy: Result<Path<String>, PathRejection>,
+) -> HttpResult<Json<DevicesResponse>> {
+    let copy = path(copy)?;
+    let response = auth
+        .run(state, move |store, session| {
+            Ok(DevicesResponse {
+                devices: store.granted_devices(session, &copy)?,
+                current_device_id: session.device_id().to_owned(),
+            })
+        })
+        .await?;
+    Ok(Json(response))
+}
+
+async fn revoke_device<M: Send + 'static>(
+    State(state): State<AccountState<M>>,
+    Extension(auth): Extension<Authorized>,
+    scope: Result<Path<(String, String)>, PathRejection>,
+) -> HttpResult<StatusCode> {
+    let (copy, device) = path(scope)?;
+    auth.run(state, move |store, session| {
+        store.revoke_grant(session, &copy, &device)
+    })
+    .await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 #[derive(Deserialize)]
