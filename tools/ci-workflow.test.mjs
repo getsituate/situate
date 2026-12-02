@@ -845,6 +845,122 @@ test("Slack notifications skip message composition and delivery without a webhoo
   assert.match(notifier, /id: post\s+if: steps\.message\.outcome == 'success'/);
 });
 
+test("Slack distinguishes macOS runner shortages from other failures", (t) => {
+  if (spawnSync("jq", ["--version"]).error?.code === "ENOENT")
+    return t.skip("jq is not installed");
+  const script = read("slack-notify").match(
+    / {10}(payload="\$RUNNER_TEMP\/slack-message\.json"\n[\s\S]*?^ {10}esac$)/m,
+  )?.[1];
+  assert.ok(script);
+  const root = mkdtempSync(join(tmpdir(), "situate-slack-failure-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const gh = `gh() {
+    case "$*" in
+      'api --paginate --slurp repos/example/app/actions/runs/12/attempts/2/jobs?per_page=100')
+        : > "$RUNNER_TEMP/jobs-requested"
+        [[ -n "$JOBS" ]] && printf '%s\\n' "$JOBS";;
+      'api --paginate --slurp repos/example/app/check-runs/31/annotations?per_page=100')
+        [[ -n "$ANNOTATIONS" ]] && printf '%s\\n' "$ANNOTATIONS";;
+      *) return 1;;
+    esac
+  }`;
+  const unassigned = {
+    id: 31,
+    name: "macos-arm64",
+    labels: ["macos-latest"],
+    conclusion: "cancelled",
+    runner_id: 0,
+    steps: [],
+  };
+  const failed = { ...unassigned, id: 32, conclusion: "failure", runner_id: 9 };
+  const gate = {
+    ...failed,
+    name: "Integrated verification",
+    steps: [
+      {
+        name: "Run python3 tools/pipeline-container.py actions aggregate --workflow create",
+        conclusion: "failure",
+      },
+    ],
+  };
+  const annotation = {
+    annotation_level: "failure",
+    message:
+      "The job was not acquired by Runner of type hosted even after multiple attempts",
+  };
+  const cases = [
+    { jobs: [unassigned, gate], expected: "Retry the run later" },
+    {
+      jobs: [unassigned, gate, failed],
+      expected: "Check the other unsuccessful jobs",
+    },
+    {
+      jobs: [
+        unassigned,
+        { ...gate, steps: [{ name: "Checkout", conclusion: "failure" }] },
+      ],
+      expected: "Check the other unsuccessful jobs",
+    },
+    {
+      jobs: [unassigned],
+      workflow: "Publish macOS",
+      expected: "Retry the run later",
+    },
+    { jobs: [failed], expected: "failed on main" },
+    {
+      jobs: [unassigned],
+      annotations: [[{ ...annotation, annotation_level: "notice" }]],
+      expected: "failed on main",
+    },
+    { jobs: [unassigned], annotations: null, expected: "failed on main" },
+    { jobs: null, expected: "failed on main" },
+    { jobs: [unassigned], workflow: "Verify", expected: "failed on main" },
+  ];
+  for (const {
+    jobs,
+    annotations = [[], [annotation]],
+    workflow = "Release macOS",
+    expected,
+  } of cases) {
+    const request = join(root, "jobs-requested");
+    rmSync(request, { force: true });
+    const result = spawnSync(
+      "bash",
+      ["-eo", "pipefail", "-c", `${gh}\n${script}`],
+      {
+        encoding: "utf8",
+        env: {
+          ...process.env,
+          KIND: "failure",
+          WORKFLOW_NAME: workflow,
+          RUN_ID: "12",
+          RUN_ATTEMPT: "2",
+          RUNNER_TEMP: root,
+          GITHUB_REPOSITORY: "example/app",
+          GITHUB_SERVER_URL: "https://github.com",
+          JOBS: (jobs && JSON.stringify([{ jobs: [] }, { jobs }])) || "",
+          ANNOTATIONS: (annotations && JSON.stringify(annotations)) || "",
+        },
+      },
+    );
+    assert.ifError(result.error);
+    assert.equal(result.status, 0, result.stderr);
+    const payload = JSON.parse(
+      readFileSync(join(root, "slack-message.json"), "utf8"),
+    );
+    assert.ok(payload.text.includes(expected), payload.text);
+    assert.equal(
+      payload.text.includes("could not assign a macOS runner"),
+      expected !== "failed on main",
+    );
+    assert.equal(existsSync(request), workflow !== "Verify");
+    assert.equal(
+      payload.blocks.at(-1).text.text,
+      "<https://github.com/example/app/actions/runs/12/attempts/2|Open failed run>",
+    );
+  }
+});
+
 test("Slack release notes preserve formatting and flag shortened messages", (t) => {
   const notifier = read("slack-notify");
   const filter = notifier.match(
