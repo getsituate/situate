@@ -27,7 +27,6 @@ describe("conversation starting states", () => {
   it("offers distinct situations rather than output and question variants", () => {
     const ids = scenarioForState("chat-work-history").states.map((s) => s.id);
     expect(ids).toEqual(conversationScenarios.map((s) => s.id));
-    expect(ids).toHaveLength(10);
     expect(new Set(ids).size).toBe(ids.length);
   });
   it.each(

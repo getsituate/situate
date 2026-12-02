@@ -1,5 +1,7 @@
 import copy from "../localization/en.conversation-presets.json" with { type: "json" };
 
+import { recoveryPresets } from "./recovery";
+
 export const conversationScenarios = [
   { id: "chat-work-history", label: copy.ready },
   { id: "chat-empty", label: copy.empty },
@@ -11,6 +13,7 @@ export const conversationScenarios = [
   { id: "chat-work-history-cancelled", label: copy.stopped },
   { id: "chat-work-history-error", label: copy.error },
   { id: "ai-chat-unconfigured", label: copy.unavailable },
+  ...recoveryPresets,
 ] as const;
 
 export const conversationAliases = {
