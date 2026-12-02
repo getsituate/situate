@@ -172,6 +172,61 @@ fn import_stops_reading_at_the_byte_limit_plus_one() {
     assert_eq!(imported.repository().find_commit(root).unwrap().id(), root);
 }
 
+#[test]
+fn packed_byte_budget_is_independent_of_the_size_of_reconstructed_documents() {
+    let source = tempdir().unwrap();
+    let repo = Repository::init_bare(source.path()).unwrap();
+    let mut builder = repo.treebuilder(None).unwrap();
+    let documents = [
+        ("a.md", "An ordinary weekly planning note.\n".repeat(4096)),
+        ("b.md", "An ordinary weekly review note.\n".repeat(4096)),
+    ];
+    for (name, content) in &documents {
+        let id = repo.blob(content.as_bytes()).unwrap();
+        builder.insert(name, id, 0o100644).unwrap();
+    }
+    let tree = repo.find_tree(builder.write().unwrap()).unwrap();
+    let signature = Signature::new("Test", "test@example.invalid", &Time::new(1, 0)).unwrap();
+    let root = repo
+        .commit(
+            None,
+            &signature,
+            &signature,
+            "Planning documents",
+            &tree,
+            &[],
+        )
+        .unwrap();
+    let staging = tempdir().unwrap();
+    let mut bytes = Vec::new();
+    export_commits(&repo, source.path(), &[root], staging.path(), u64::MAX)
+        .unwrap()
+        .read_to_end(&mut bytes)
+        .unwrap();
+
+    let packed = bytes.len() as u64;
+    assert_eq!(&bytes[8..12], &4_u32.to_be_bytes());
+    let document_bytes: usize = documents.iter().map(|(_, document)| document.len()).sum();
+    assert!(packed < document_bytes as u64);
+    assert_eq!(
+        import_error(bytes.as_slice(), &[root], staging.path(), packed - 1).kind(),
+        io::ErrorKind::FileTooLarge
+    );
+    let staged = import_commits(bytes.as_slice(), &[root], staging.path(), packed).unwrap();
+    let target = staged.repository();
+    let tree = target.find_commit(root).unwrap().tree().unwrap();
+    for (name, document) in documents {
+        let entry = tree.get_name(name).unwrap();
+        assert_eq!(
+            target.find_blob(entry.id()).unwrap().content(),
+            document.as_bytes()
+        );
+    }
+    drop(tree);
+    drop(staged);
+    assert!(staging.path().read_dir().unwrap().next().is_none());
+}
+
 fn pack_objects(repo: &Repository, objects: &[Oid]) -> git2::Buf {
     let mut builder = repo.packbuilder().unwrap();
     for &id in objects {

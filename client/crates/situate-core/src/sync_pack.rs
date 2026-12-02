@@ -131,11 +131,10 @@ impl StagedPack {
     }
 }
 
-/// Indexes exactly one authenticated, decrypted, standalone version 2 SHA-1 Git
-/// pack in a fresh bare repository with no populated refs. The caller must supply
-/// at least one commit ID and keep `private_staging` private, stable, and outside
-/// all live workspaces and repositories. No source repository or alternate ODB
-/// is used.
+/// Indexes one locally generated standalone version 2 SHA-1 Git pack in a fresh
+/// bare repository with no populated refs. The caller must supply at least one
+/// commit ID and keep `private_staging` private, stable, and outside all live
+/// workspaces and repositories. No source repository or alternate ODB is used.
 ///
 /// Every packed object must be a readable commit, tree or blob with its Git
 /// dependencies present and correctly typed. Trees must have unique entry names
@@ -145,10 +144,10 @@ impl StagedPack {
 /// The byte limit bounds received pack data written to disk, not index,
 /// repository or filesystem allocation overhead. The header may declare up to
 /// 1,000,000 entries, and ingestion stops if the actual count exceeds the
-/// declaration. Neither limit bounds inflated object size, memory use or CPU
-/// time. Before accepting network-sourced packs, even from authenticated peers,
-/// the caller needs separate resource controls and recovery for orphaned staging
-/// directories. This does not authenticate ciphertext, check workspace
+/// declaration. libgit2 can inflate an object before reporting it through the
+/// progress callback and can resolve deltas in `commit`. Neither limit bounds
+/// expansion, memory or CPU time. Do not pass network-sourced packs, even after
+/// successful decryption and authentication. This does not check workspace
 /// compatibility, reconcile history, or activate data in a workspace.
 pub fn import_commits(
     mut pack: impl Read,
