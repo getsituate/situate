@@ -2,7 +2,7 @@ use reqwest::{Method, StatusCode, header};
 use situate_sync_protocol::{
     AccountScope, GenesisReceipt, GenesisRequest, GenesisSubmission, Id, MAX_GENESIS_REQUEST_BYTES,
     ProvisionalLogPage, ProvisionalLogRequest, ReservationReceipt, ReservationRequest,
-    ReservationResponse, Scope, SessionIdentity, Transition,
+    ReservationResponse, Scope, SessionIdentity, StagedUnitRequest, Transition, UnitRef,
 };
 
 use super::{client::RecordSession, local_http::LocalHttp};
@@ -10,6 +10,7 @@ use super::{client::RecordSession, local_http::LocalHttp};
 const PATH: &str = "/v1/sync/records";
 const MEDIA_TYPE: &str = "application/vnd.situate.sync+cbor";
 const MAX_RECEIPT_BYTES: usize = 128;
+const MAX_REFERENCE_BYTES: usize = 256;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum RecordError {
@@ -108,6 +109,42 @@ impl<'a> Records<'a> {
             )
             .await?;
         ProvisionalLogPage::decode(request, &bytes).map_err(|_| RecordError::ReadFailed)
+    }
+
+    /// Persist the exact sealed bytes before sending. A lost reply does not prove rejection.
+    pub(crate) async fn put_staged_unit(
+        &self,
+        scope: Scope,
+        id: Id,
+        bytes: &[u8],
+    ) -> Result<UnitRef, RecordError> {
+        self.staged_unit(StagedUnitRequest::Put { scope, id, bytes })
+            .await
+    }
+
+    pub(crate) async fn inspect_staged_unit(
+        &self,
+        scope: Scope,
+        id: Id,
+    ) -> Result<UnitRef, RecordError> {
+        self.staged_unit(StagedUnitRequest::Inspect { scope, id })
+            .await
+    }
+
+    async fn staged_unit(&self, request: StagedUnitRequest<'_>) -> Result<UnitRef, RecordError> {
+        let mutation = matches!(request, StagedUnitRequest::Put { .. });
+        let record = request.encode().map_err(|_| RecordError::InvalidInput)?;
+        let bytes = self
+            .post(
+                request.scope().service,
+                record,
+                mutation,
+                MAX_REFERENCE_BYTES,
+            )
+            .await?;
+        request
+            .decode_reference(&bytes)
+            .map_err(|_| unconfirmed(mutation))
     }
 
     async fn reservation_receipt(
