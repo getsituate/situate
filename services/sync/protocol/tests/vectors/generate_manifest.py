@@ -34,17 +34,19 @@ def main():
     def signed(body):
         return [body, signer.sign(domain(1, body))]
 
-    def seal(origin, unit_id, kind, index, plaintext):
+    def seal(origin, unit_id, kind, index, plaintext, unit_scope=scope):
         header = [1, origin, unit_id, kind, index]
-        key = hkdf(epoch_key, bytes(32), domain(18, header), 32)
-        wire = encode([header, ChaCha20Poly1305(key).encrypt(bytes(12), plaintext, domain(19, header))])
+        info = encode([b"SITUATE-SYNC", 1, 18, unit_scope, header])
+        aad = encode([b"SITUATE-SYNC", 1, 19, unit_scope, header])
+        key = hkdf(epoch_key, bytes(32), info, 32)
+        wire = encode([header, ChaCha20Poly1305(key).encrypt(bytes(12), plaintext, aad)])
         return wire, [unit_id, len(wire), digest(wire)]
 
-    def payload(chunks):
+    def payload(chunks, origin=revision):
         references = []
         for index, (id_byte, plaintext) in enumerate(chunks):
-            _, reference = seal(revision, id_byte * 32, 1, index, plaintext)
-            references.append([revision, reference])
+            _, reference = seal(origin, id_byte * 32, 1, index, plaintext)
+            references.append([origin, reference])
         plaintext = b"".join(chunk for _, chunk in chunks)
         return [len(plaintext), digest(plaintext), references]
 
@@ -79,6 +81,10 @@ def main():
     publication("wrong_ref_digest", reference, [[*refs[0][:2], bytes(32)], *refs[1:]])
     publication("wrong_ref_length", reference, [[refs[0][0], refs[0][1] + 1, refs[0][2]], *refs[1:]])
     publication("extra_ref", reference, [*refs, [b"\xff" * 32, 100, bytes(32)]])
+    other_scope = [bytes(reversed(scope[0])), *scope[1:]]
+    wire, reference = seal(revision, b"U" * 32, 0, 0, plaintext, other_scope)
+    emit("wrong_scope_unit", wire)
+    publication("wrong_scope", reference, refs)
     for name, unit_id, value, payload_refs in (
         ("wrong_revision", b"V" * 32, [b"S" * 32, *manifest[1:5], [], []], []),
         ("wrong_parent", b"W" * 32, [revision, b"Q" * 32, *manifest[2:]], refs),
@@ -103,12 +109,27 @@ def main():
     emit("noncanonical", b"\x98\x07" + encode(manifest)[1:])
     emit("huge_ref_count", b"\x87" + encode(manifest[:4])[1:] + b"\x9b" + b"\xff" * 8)
     later_revision = b"S" * 32
-    later = [later_revision, revision, *manifest[2:]]
-    wire, reference = seal(later_revision, b"N" * 32, 0, 0, encode(later))
-    later_entry = signed([2, digest(domain(2, first_entry)), actor, b"L" * 32, 4, [[later_revision, reference, refs]]])
-    emit("later", encode(later))
-    emit("later_unit", wire)
-    emit("later_entry", encode(later_entry))
+    first_hash = digest(domain(2, first_entry))
+
+    def successor(name, unit_id, parent, new_packs, new_exports):
+        value = [later_revision, parent, *manifest[2:5], new_packs, new_exports]
+        new_refs = sorted([chunk[1] for entry in [*new_packs, *new_exports] for chunk in entry[-1]])
+        wire, reference = seal(later_revision, unit_id, 0, 0, encode(value))
+        entry = signed([2, first_hash, actor, b"L" * 32, 4, [[later_revision, reference, new_refs]]])
+        emit(f"{name}_unit", wire)
+        emit(f"{name}_entry", encode(entry))
+        return entry
+
+    def relabel(entry):
+        return [*entry[:-1], [[later_revision, ref] for _, ref in entry[-1]]]
+
+    successor("later", b"N" * 32, revision, [first_pack, second_pack], [export])
+    successor("relabeled", b"O" * 32, revision, [relabel(first_pack), relabel(second_pack)], [relabel(export)])
+    packs = [payload([(b"I", b"ab"), (b"J", b"c")], later_revision), payload([(b"K", b"empty")], later_revision)]
+    exports = [[*export[:3], *payload([(b"L", b"portable bytes")], later_revision)]]
+    second = successor("fresh_second", b"F" * 32, revision, packs, exports)
+    emit("fresh_second_hash", digest(domain(2, second)))
+    successor("wrong_second_parent", b"Y" * 32, b"Q" * 32, packs, exports)
 
 
 if __name__ == "__main__":

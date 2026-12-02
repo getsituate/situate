@@ -2,7 +2,8 @@
 
 use situate_sync_protocol::manifest::{Manifest, ManifestError, ManifestPolicy, RetainedRoot};
 use situate_sync_protocol::{
-    Error, MAX_PAYLOAD_REFS, MAX_UNIT_BYTES, RecoveryRecord, Scope, SignedEntry, VerifiedLog,
+    Error, LogPin, MAX_PAYLOAD_REFS, MAX_UNIT_BYTES, RecoveryRecord, ReturningLog, Scope,
+    SignedEntry, VerifiedLog,
 };
 
 fn vector(name: &str) -> Vec<u8> {
@@ -53,11 +54,8 @@ fn open_head(
     policy: &ManifestPolicy<'_>,
 ) -> Result<Manifest, ManifestError> {
     Manifest::open_current(
-        log.scope(),
-        log.record().epoch,
+        &log.manifest_head().unwrap(),
         &vector("epoch_key").try_into().unwrap(),
-        log.head().unwrap(),
-        None,
         bytes,
         policy,
     )
@@ -119,18 +117,11 @@ fn rejects_truncated_modified_or_other_scope_ciphertext() {
         open_head(&log, &bytes[..bytes.len() - 1], &policy()),
         Err(Error::InvalidLength.into())
     );
-    let key = vector("epoch_key").try_into().unwrap();
-    let mut other_scope = vector("scope");
-    other_scope[3] ^= 1;
     assert_eq!(
-        Manifest::open_current(
-            &Scope::decode(&other_scope).unwrap(),
-            log.record().epoch,
-            &key,
-            log.head().unwrap(),
-            None,
-            &bytes,
-            &policy(),
+        open_head(
+            &log_at(&["wrong_scope_entry"]),
+            &vector("wrong_scope_unit"),
+            &policy()
         ),
         Err(Error::Authentication.into())
     );
@@ -142,23 +133,97 @@ fn rejects_truncated_modified_or_other_scope_ciphertext() {
 }
 
 #[test]
-fn ancestor_references_in_a_verified_log_are_not_verified_descriptors() {
-    let log = log_at(&["manifest_entry", "later_entry"]);
-    let encoded = vector("later");
-    let manifest = Manifest::decode(&encoded, &policy()).unwrap();
-    assert_eq!(manifest.parent, Some([b'R'; 32]));
-    assert_eq!(manifest.encode(&policy()), Ok(encoded));
+fn returning_replay_can_open_only_after_reaching_the_saved_checkpoint() {
+    assert!(log_at(&[]).manifest_head().is_none());
+    let pin = LogPin {
+        counter: 2,
+        hash: vector("fresh_second_hash").try_into().unwrap(),
+    };
+    let start = || {
+        ReturningLog::from_genesis(
+            Scope::decode(&vector("scope")).unwrap(),
+            vector("genesis_key").try_into().unwrap(),
+            pin,
+            &SignedEntry::decode(&vector("genesis")).unwrap(),
+            RecoveryRecord::decode(&vector("record")).unwrap(),
+        )
+    };
+    let replay = || {
+        let mut replay = start().unwrap();
+        replay
+            .replay_publication(&SignedEntry::decode(&vector("manifest_entry")).unwrap())
+            .unwrap();
+        replay
+    };
+    assert!(matches!(replay().finish(), Err(Error::PinNotReached)));
+    let mut replay = replay();
     assert_eq!(
-        Manifest::open_current(
-            log.scope(),
-            log.record().epoch,
-            &vector("epoch_key").try_into().unwrap(),
-            log.head().unwrap(),
-            manifest.parent,
-            &vector("later_unit"),
-            &policy(),
+        replay.replay_publication(&SignedEntry::decode(&vector("later_entry")).unwrap()),
+        Err(Error::PinMismatch)
+    );
+    replay
+        .replay_publication(&SignedEntry::decode(&vector("fresh_second_entry")).unwrap())
+        .unwrap();
+    let manifest = open_head(
+        &replay.finish().unwrap(),
+        &vector("fresh_second_unit"),
+        &policy(),
+    )
+    .unwrap();
+    assert_eq!(manifest.revision, [b'S'; 32]);
+    assert_eq!(manifest.parent, Some([b'R'; 32]));
+}
+
+#[test]
+fn rejects_a_parent_that_differs_from_the_verified_preceding_revision() {
+    let log = log_at(&["manifest_entry", "wrong_second_parent_entry"]);
+    assert_eq!(
+        open_head(&log, &vector("wrong_second_parent_unit"), &policy()),
+        Err(ManifestError::HeadMismatch)
+    );
+}
+
+#[test]
+fn rejects_ancestor_units_even_if_relabeled_as_current() {
+    for (entry, unit) in [
+        ("later_entry", "later_unit"),
+        ("relabeled_entry", "relabeled_unit"),
+    ] {
+        let log = log_at(&["manifest_entry", entry]);
+        assert_eq!(
+            open_head(&log, &vector(unit), &policy()),
+            Err(ManifestError::UnverifiedReuse),
+            "{entry}"
+        );
+    }
+}
+
+#[test]
+fn framed_plaintext_cap_is_checked_before_aead_open() {
+    let log = log_at(&["wrong_scope_entry"]);
+    let bytes = vector("wrong_scope_unit");
+    let exact = vector("manifest").len();
+    assert_eq!(
+        open_head(
+            &log,
+            &bytes,
+            &ManifestPolicy {
+                max_manifest_bytes: exact - 1,
+                ..policy()
+            }
         ),
-        Err(ManifestError::UnverifiedReuse)
+        Err(ManifestError::LimitExceeded)
+    );
+    assert_eq!(
+        open_head(
+            &log,
+            &bytes,
+            &ManifestPolicy {
+                max_manifest_bytes: exact,
+                ..policy()
+            }
+        ),
+        Err(Error::Authentication.into())
     );
 }
 
