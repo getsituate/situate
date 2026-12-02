@@ -723,6 +723,35 @@ onBeforeUnmount(() => {
           <option value="conflict">Conflict needs review</option>
           <option value="limit">Storage limit</option>
         </SituateSelect>
+        <template
+          v-if="state.sync.conflicts[state.snapshot.current.id]?.length"
+        >
+          <label for="sync-conflict-outcome">Next conflict resolution</label>
+          <SituateSelect
+            id="sync-conflict-outcome"
+            :value="state.failNextConflictResolution ? 'fail' : 'apply'"
+            @change="
+              dispatch({
+                type: 'sync-conflict-outcome',
+                fail: value($event) === 'fail',
+              })
+            "
+          >
+            <option value="apply">Apply</option>
+            <option value="fail">Fail once</option>
+          </SituateSelect>
+          <SituateButton
+            v-if="
+              state.sync.conflicts[state.snapshot.current.id]?.some(
+                ({ id }) => id === 'weekend-plan',
+              )
+            "
+            size="small"
+            variant="secondary"
+            @click="dispatch({ type: 'sync-change-incoming-note' })"
+            >Change incoming note</SituateButton
+          >
+        </template>
       </template>
     </section>
 

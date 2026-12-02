@@ -57,6 +57,12 @@ describe("scenario catalog", () => {
     expect(scenario.label).toBe("Work with synchronization");
     expect(scenarioForState("sync-working-offline")).toBe(scenario);
     expect(scenarioForState("sync-working-conflict")).toBe(scenario);
+    expect(scenarioForState("sync-working-long-conflict")).toBe(scenario);
+    const longNote = createSimulation("sync-working-long-conflict").sync;
+    expect(longNote.statuses["sample-1"]).toBe("conflict");
+    expect(
+      longNote.conflicts["sample-1"]?.[0]?.versions.local.length,
+    ).toBeGreaterThan(200);
     expect(
       createSimulation("sync-working-current").sync.statuses["sample-1"],
     ).toBe("idle");

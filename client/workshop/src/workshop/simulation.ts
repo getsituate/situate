@@ -93,6 +93,7 @@ import type { Action, Snapshot, Workspace } from "../workspaces/api";
 import {
   applySyncAction,
   createSyncStore,
+  startSyncConflictReview,
   isSynchronizationScenario,
   linkedRemote,
   openSyncPage,
@@ -398,6 +399,7 @@ export interface Simulation {
   syncLimit: boolean;
   syncNewDevice: boolean;
   interruptNextSyncDownload: boolean;
+  failNextConflictResolution: boolean;
   creating: boolean;
   removingId: string | null;
   draftName: string;
@@ -528,6 +530,8 @@ export type Command =
   | { type: "sync-dismiss-limit" | "sync-review-limit" }
   | { type: "sync-new-device" }
   | { type: "sync-download-outcome"; interrupt: boolean }
+  | { type: "sync-conflict-outcome"; fail: boolean }
+  | { type: "sync-change-incoming-note" }
   | { type: "action"; operation: PendingAction };
 
 export function isScenario(value: string | null): value is Scenario {
@@ -598,6 +602,7 @@ export function createSimulation(
     syncLimit: false,
     syncNewDevice: false,
     interruptNextSyncDownload: false,
+    failNextConflictResolution: false,
     creating: false,
     removingId: null,
     draftName: "",
@@ -1900,12 +1905,22 @@ export function reduceSimulation(
         state.interruptNextSyncDownload = false;
         syncAction = { type: "interrupt-download" };
       }
+      if (
+        syncAction.type === "resolve-conflict" &&
+        state.failNextConflictResolution
+      )
+        syncAction = { ...syncAction, fail: true };
       const workspace = applySyncAction(
         state.synchronization,
         state.sync,
         syncAction,
         state.snapshot.known,
       );
+      if (
+        syncAction.type === "resolve-conflict" &&
+        state.synchronization.problem === "conflict-apply"
+      )
+        state.failNextConflictResolution = false;
       if (
         route &&
         route.section !== "overview" &&
@@ -1950,11 +1965,31 @@ export function reduceSimulation(
     case "sync-status":
       if (linkedRemote(state.sync, command.id)) {
         const previous = state.sync.statuses[command.id];
-        state.sync.statuses[command.id] = command.status;
+        if (command.status === "conflict")
+          startSyncConflictReview(state.sync, command.id);
+        else if (state.sync.conflicts[command.id]?.length) break;
+        else state.sync.statuses[command.id] = command.status;
         if (command.id === previousWorkspace && command.status !== previous)
           state.syncLimit = command.status === "limit";
       }
       break;
+    case "sync-conflict-outcome":
+      state.failNextConflictResolution = command.fail;
+      break;
+    case "sync-change-incoming-note": {
+      const conflict =
+        previousWorkspace &&
+        state.sync.conflicts[previousWorkspace]?.find(
+          ({ id }) => id === "weekend-plan",
+        );
+      if (conflict && conflict.changedLine !== undefined) {
+        conflict.revision++;
+        const hour = conflict.revision % 2 ? 11 : 12;
+        conflict.versions.remote[conflict.changedLine] =
+          `Meet at the station, ${hour}:00.`;
+      }
+      break;
+    }
     case "sync-review-limit":
       if (
         previousWorkspace &&
@@ -1989,7 +2024,9 @@ export function reduceSimulation(
       state.sync.links = {};
       state.sync.statuses = {};
       state.sync.lastSyncedAt = {};
+      state.sync.conflicts = {};
       state.sync.resolutions = {};
+      state.failNextConflictResolution = false;
       state.syncLimit = false;
       for (const remote of state.sync.remotes) {
         remote.devices = remote.devices.map((device) =>

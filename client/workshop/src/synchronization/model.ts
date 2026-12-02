@@ -1,4 +1,10 @@
 import type { Workspace } from "../workspaces/api";
+import {
+  exampleLongNoteConflict,
+  exampleSyncConflicts,
+  type SyncConflict,
+  type SyncConflictChoice,
+} from "./conflicts";
 
 export const personalAccount = "private@example.com";
 export const workAccount = "work@example.com";
@@ -22,6 +28,7 @@ export const synchronizationScenarios = [
   { id: "sync-working-current", label: "Up to date" },
   { id: "sync-working-offline", label: "Offline changes" },
   { id: "sync-working-conflict", label: "Sync conflict" },
+  { id: "sync-working-long-conflict", label: "Long note conflict" },
 ] as const;
 
 export function isSynchronizationScenario(id: string | undefined): boolean {
@@ -64,7 +71,8 @@ export type SyncProblem =
   | "approval-expired"
   | "codes-differ"
   | "download-interrupted"
-  | "folder-exists";
+  | "folder-exists"
+  | "conflict-apply";
 
 export type PairingRequest = {
   id: number;
@@ -110,7 +118,11 @@ export type SyncStore = {
   links: Record<string, string>;
   statuses: Record<string, SyncStatus>;
   lastSyncedAt: Record<string, number>;
-  resolutions: Record<string, "local" | "remote">;
+  conflicts: Record<string, SyncConflict[]>;
+  resolutions: Record<
+    string,
+    { conflict: SyncConflict; choice: SyncConflictChoice }[]
+  >;
   nextKey: number;
   nextPairing: number;
 };
@@ -119,6 +131,12 @@ export function createSyncStore(scenario: string): SyncStore {
   const working = scenario.startsWith("sync-working-");
   const signedInWithoutSync = scenario === "sync-settings-signed-in";
   const linked = working || scenario === "sync-settings-two-accounts";
+  const conflicts =
+    scenario === "sync-working-long-conflict"
+      ? [exampleLongNoteConflict()]
+      : scenario === "sync-working-conflict"
+        ? exampleSyncConflicts()
+        : null;
   return {
     accounts: signedInWithoutSync
       ? [personalAccount]
@@ -162,12 +180,11 @@ export function createSyncStore(scenario: string): SyncStore {
     links: linked ? { "sample-1": "sample-1", "sample-2": "sample-2" } : {},
     statuses: working
       ? {
-          "sample-1":
-            scenario === "sync-working-conflict"
-              ? "conflict"
-              : scenario === "sync-working-offline"
-                ? "offline"
-                : "idle",
+          "sample-1": conflicts
+            ? "conflict"
+            : scenario === "sync-working-offline"
+              ? "offline"
+              : "idle",
         }
       : {},
     lastSyncedAt: linked
@@ -176,10 +193,19 @@ export function createSyncStore(scenario: string): SyncStore {
           "sample-2": Date.UTC(2026, 9, 14, 9, 23),
         }
       : {},
+    conflicts: conflicts ? { "sample-1": conflicts } : {},
     resolutions: {},
     nextKey: 10,
     nextPairing: 1,
   };
+}
+
+export function startSyncConflictReview(store: SyncStore, workspaceId: string) {
+  if (!store.conflicts[workspaceId]?.length) {
+    store.conflicts[workspaceId] = exampleSyncConflicts();
+    delete store.resolutions[workspaceId];
+  }
+  store.statuses[workspaceId] = "conflict";
 }
 
 export function matchesLocalCopy(remote: SyncRemote, id: string | null) {
@@ -268,7 +294,13 @@ export type SyncAction =
         | "account-settings"
         | "conflicts";
     }
-  | { type: "resolve-conflict"; version: "local" | "remote" }
+  | {
+      type: "resolve-conflict";
+      id: string;
+      revision: number;
+      choice: SyncConflictChoice;
+      fail?: boolean;
+    }
   | { type: "verify-code"; code: string }
   | { type: "choose-workspace"; id: string }
   | {
@@ -354,8 +386,13 @@ export function applySyncAction(
     if (status === "approved") unlock();
     else page.step = "next";
   }
+  function clearSyncHistory(id: string) {
+    delete store.lastSyncedAt[id];
+    delete store.conflicts[id];
+    delete store.resolutions[id];
+  }
   function link(item: Workspace, remoteId: string, status: SyncStatus) {
-    if (store.links[item.id] !== remoteId) delete store.lastSyncedAt[item.id];
+    if (store.links[item.id] !== remoteId) clearSyncHistory(item.id);
     store.links[item.id] = remoteId;
     store.statuses[item.id] = status;
   }
@@ -365,7 +402,7 @@ export function applySyncAction(
       if (remoteId !== id) continue;
       delete store.links[localId];
       delete store.statuses[localId];
-      delete store.lastSyncedAt[localId];
+      clearSyncHistory(localId);
     }
   }
   switch (action.type) {
@@ -623,7 +660,7 @@ export function applySyncAction(
         selected.key = store.nextKey++;
         selected.devices = ["This device"];
         selected.ready = false;
-        delete store.lastSyncedAt[local.id];
+        clearSyncHistory(local.id);
         link(local, selected.id, "sending");
       } else if (page.intent === "setup") {
         const key = store.nextKey++;
@@ -670,12 +707,39 @@ export function applySyncAction(
     case "conflicts":
       page.step = "conflicts";
       break;
-    case "resolve-conflict":
-      if (!local || store.statuses[local.id] !== "conflict") break;
-      store.resolutions[local.id] = action.version;
-      store.statuses[local.id] = "sending";
-      overview(page);
+    case "resolve-conflict": {
+      if (
+        page.step !== "conflicts" ||
+        !local ||
+        !remote ||
+        !store.accounts.includes(remote.account) ||
+        store.statuses[local.id] !== "conflict" ||
+        page.problem
+      )
+        break;
+      const conflicts = store.conflicts[local.id] ?? [];
+      const conflict = conflicts.find(({ id }) => id === action.id);
+      if (
+        !conflict ||
+        conflict.revision !== action.revision ||
+        (action.choice === "both" && conflict.kind !== "binary")
+      )
+        break;
+      if (action.fail) {
+        page.problem = "conflict-apply";
+        break;
+      }
+      (store.resolutions[local.id] ??= []).push({
+        conflict,
+        choice: action.choice,
+      });
+      store.conflicts[local.id] = conflicts.filter(
+        ({ id }) => id !== conflict.id,
+      );
+      if (!store.conflicts[local.id].length)
+        store.statuses[local.id] = "sending";
       break;
+    }
     case "confirm":
       page.confirmation = action.confirmation;
       page.deleteVerified = false;
@@ -693,7 +757,7 @@ export function applySyncAction(
           if (local) {
             delete store.links[local.id];
             delete store.statuses[local.id];
-            delete store.lastSyncedAt[local.id];
+            clearSyncHistory(local.id);
             if (remote)
               remote.devices = remote.devices.filter(
                 (device) => device !== "This device",

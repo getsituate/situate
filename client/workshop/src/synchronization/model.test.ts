@@ -37,6 +37,53 @@ function example(scenario: string, mode: SyncMode = "settings") {
   };
 }
 
+describe("conflict review", () => {
+  it("keeps sync paused until every current conflict has an applied choice", () => {
+    const { store, page, send } = example("sync-working-conflict");
+    const id = fieldNotes.id;
+    page.step = "conflicts";
+    const note = {
+      type: "resolve-conflict",
+      id: "weekend-plan",
+      revision: 1,
+      choice: "remote",
+    } as const;
+    send({ ...note, revision: 0 });
+    send({ ...note, choice: "both" });
+    send({ ...note, fail: true });
+    expect(page.problem).toBe("conflict-apply");
+    expect(store.conflicts[id]).toHaveLength(3);
+    expect(store.resolutions[id]).toBeUndefined();
+    send({ type: "dismiss-problem" });
+    send(note);
+    send({
+      type: "resolve-conflict",
+      id: "field-photos",
+      revision: 1,
+      choice: "both",
+    });
+    expect(store.statuses[id]).toBe("conflict");
+    expect(store.conflicts[id]).toHaveLength(1);
+    send({
+      type: "resolve-conflict",
+      id: "reading-list",
+      revision: 1,
+      choice: "local",
+    });
+    expect(store.conflicts[id]).toEqual([]);
+    expect(store.statuses[id]).toBe("sending");
+    expect(store.resolutions[id]?.map(({ choice }) => choice)).toEqual([
+      "remote",
+      "both",
+      "local",
+    ]);
+    expect(store.resolutions[id]?.at(-1)?.conflict.versions.remote).toEqual([
+      "Sort saved articles by the author's name.",
+    ]);
+    expect(page.step).toBe("conflicts");
+  });
+});
+
 describe("synchronization account context", () => {
   it("waits for verification, account creation and a saved key before linking", () => {
     const { store, page, send } = example("sync-settings-signed-out");

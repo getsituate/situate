@@ -505,9 +505,8 @@ defineExpose({ focusPaneHeader });
     <header class="tab-header" :class="{ 'mobile-topbar': narrow }">
       <WorkspaceNavigationButton
         v-if="showNavigation || narrow"
-        icon="menu"
         :class="{ 'unread-navigation': unreadChats }"
-        :aria-description="unreadChats ? copy.unreadChats : undefined"
+        :unread-description="unreadChats ? copy.unreadChats : undefined"
         :label="`${copy.navigation}: ${workspaceName}`"
         data-guide-anchor="workspace-navigation"
         :aria-controls="navigationId"
@@ -1178,6 +1177,10 @@ defineExpose({ focusPaneHeader });
 }
 .unread-navigation {
   position: relative;
+}
+.unread-navigation.has-attention::after {
+  inset-block-start: auto;
+  inset-block-end: 5px;
 }
 .unread-navigation::after {
   content: "";

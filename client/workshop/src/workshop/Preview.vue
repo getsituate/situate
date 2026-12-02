@@ -365,6 +365,21 @@ function openSynchronization(
   dispatch({ type: "sync-open", mode });
   void nextTick(() => synchronizationTitle.value?.focus());
 }
+const workspaceDestination = ref<HTMLElement>();
+function chooseSyncClose(choice: "wait" | "close" | "cancel"): void {
+  dispatch({ type: "sync-close-choice", choice });
+  if (choice !== "cancel") return;
+  void nextTick(() => {
+    const buttons =
+      workspaceDestination.value?.querySelectorAll<HTMLButtonElement>(
+        ".workspace-menu, .workspace-navigation-button",
+      );
+    [...(buttons ?? [])]
+      .find((button) => button.getClientRects().length)
+      ?.focus();
+  });
+}
+
 function closeSynchronization(): void {
   if (requesterWorkspaceStep.value) {
     dispatch({ type: "sync-action", action: { type: "back" } });
@@ -1013,7 +1028,9 @@ function openImport() {
         ref="sceneContent"
         class="scene-content"
         :class="{ 'with-handoff': firstDayHandoff }"
-        :inert="!!guide || !!pendingEntry"
+        :inert="
+          !!guide || !!pendingEntry || state.syncClose?.phase === 'trying'
+        "
         :aria-hidden="guide ? true : undefined"
       >
         <ConversationSetup
@@ -1145,6 +1162,7 @@ function openImport() {
         />
         <div
           v-if="workspaceVisible && !approvalDeviceVisible"
+          ref="workspaceDestination"
           class="workspace-destination"
           :class="{ 'show-synchronization': standaloneSynchronization }"
           :style="
@@ -1764,7 +1782,7 @@ function openImport() {
         :workspace="state.snapshot.current?.name"
         :status="state.sync.statuses[state.syncClose?.operation.id ?? '']"
         :storage-limit="state.syncLimit"
-        @choose="dispatch({ type: 'sync-close-choice', choice: $event })"
+        @choose="chooseSyncClose"
         @dismiss-limit="dispatch({ type: 'sync-dismiss-limit' })"
       />
       <ImportStatus
