@@ -190,6 +190,12 @@ pub async fn execute(
         .process_group(0);
     command.env_remove(crate::application_logs::MANIFEST_ENV);
     command.env_remove("SITUATE_TEST_WORKSPACES_DIR");
+    command.env_remove("SITUATE_DEV_SYNC_API_URL");
+    if let Some((api, stopped)) = &spec.desktop_sync
+        && !*stopped.borrow()
+    {
+        command.args(["--", &format!("--dev-sync-api-url={api}")]);
+    }
     if let Some(path) = &spec.diagnostics_manifest {
         command.env(crate::application_logs::MANIFEST_ENV, path);
     }

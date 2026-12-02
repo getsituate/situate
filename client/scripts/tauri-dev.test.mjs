@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
+import { desktopDevLaunch } from "./desktop-dev.mjs";
 import { desktopDevProductName } from "./desktop-dev-name.mjs";
 import { macosDesktopDevRunner } from "./macos-desktop-dev.mjs";
 import { runTauriDev, tauriDevCommand } from "./tauri-dev.mjs";
@@ -60,6 +61,44 @@ test("launch uses the requested root, environment and running server URL", () =>
     build: { beforeDevCommand: "", devUrl: "http://127.0.0.1:49152" },
   });
   assert.deepEqual(command.args.slice(3), ["--no-watch"]);
+});
+
+test("only an explicit desktop endpoint reaches the Tauri child", async (t) => {
+  const key = "SITUATE_DEV_SYNC_API_URL";
+  const ambient = "http://127.0.0.1:49001";
+  const previous = process.env[key];
+  process.env[key] = ambient;
+  t.after(() => {
+    if (previous === undefined) delete process.env[key];
+    else process.env[key] = previous;
+  });
+  const selected = "http://127.0.0.1:41231";
+  const { args, syncApiUrl } = desktopDevLaunch([
+    `--dev-sync-api-url=${selected}`,
+    "--no-watch",
+  ]);
+  await runTauriDev({
+    root: "/worktrees/desktop/client/app",
+    args,
+    syncApiUrl,
+    start: async () => ({ url: "http://127.0.0.1:49152", close() {} }),
+    launch: (command) => {
+      assert.deepEqual(command.args.slice(3), ["--no-watch"]);
+      assert.equal(command.env[key], selected);
+      const child = new EventEmitter();
+      queueMicrotask(() => child.emit("exit", 0, null));
+      return child;
+    },
+  });
+  assert.deepEqual(desktopDevLaunch(["--no-watch"]), { args: ["--no-watch"] });
+  for (const root of ["/client/app", "/client/workshop"]) {
+    const command = tauriDevCommand(root, "http://127.0.0.1:49152", [], {
+      [key.toLowerCase()]: ambient,
+    });
+    assert.equal(Object.hasOwn(command.env, key), false);
+    assert.equal(Object.hasOwn(command.env, key.toLowerCase()), false);
+  }
+  assert.equal(process.env[key], ambient);
 });
 
 for (const outcome of ["exit", "error", "signal"]) {

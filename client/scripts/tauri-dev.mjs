@@ -9,7 +9,7 @@ export function tauriDevCommand(
   url,
   args = [],
   env = {},
-  { appDataRoot, productName, runner } = {},
+  { appDataRoot, productName, runner, syncApiUrl } = {},
 ) {
   if (
     appDataRoot &&
@@ -23,6 +23,12 @@ export function tauriDevCommand(
     throw new Error(
       "Custom Tauri configuration is not supported for isolated desktop development.",
     );
+  const childEnv = { ...process.env, ...env };
+  const syncKey = "SITUATE_DEV_SYNC_API_URL";
+  for (const key of Object.keys(childEnv)) {
+    if (key.toUpperCase() === syncKey) delete childEnv[key];
+  }
+  if (syncApiUrl !== undefined) childEnv[syncKey] = syncApiUrl;
   return {
     args: [
       "dev",
@@ -37,7 +43,7 @@ export function tauriDevCommand(
       ...args,
     ],
     cwd: root,
-    env: compilerCacheEnvironment({ ...process.env, ...env }),
+    env: compilerCacheEnvironment(childEnv),
     stdio: "inherit",
   };
 }
@@ -51,6 +57,7 @@ export async function runTauriDev({
   appDataRoot,
   productName,
   runner,
+  syncApiUrl,
 }) {
   let child;
   let stopping;
@@ -73,6 +80,7 @@ export async function runTauriDev({
       appDataRoot,
       productName,
       runner,
+      syncApiUrl,
     });
     console.log(`Development server: ${server.url}`);
     child = launch(command);
@@ -94,7 +102,7 @@ export async function startTauriDev(
   root,
   env = {},
   args = process.argv.slice(2),
-  { appDataRoot, productName, runner } = {},
+  { appDataRoot, productName, runner, syncApiUrl } = {},
 ) {
   const vite = await import("vite");
   return runTauriDev({
@@ -103,6 +111,7 @@ export async function startTauriDev(
     appDataRoot,
     productName,
     runner,
+    syncApiUrl,
     start: () =>
       startBrowserServer(vite, {
         root,
