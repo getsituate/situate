@@ -63,6 +63,9 @@ def main():
     emit("genesis_committed", encode([1, scope, 0, [0, genesis_hash]]))
     emit("genesis_receipt_lookup", encode([1, scope, 51, [0, genesis[3]]]))
     emit("genesis_receipt_pending", encode([1, scope, 51, [2]]))
+    emit("genesis_read_log", encode([1, scope, 41, [None, 128]]))
+    emit("genesis_page", encode([1, scope, 41, [genesis_hash, [[signed(genesis), record]]]]))
+    emit("genesis_empty_page", encode([1, scope, 41, [genesis_hash, []]]))
     restart_genesis = [*genesis[:5], [creator, record_hash, restart]]
     restart_hash = entry_vector("restart_genesis", restart_genesis)
 

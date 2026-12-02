@@ -54,6 +54,44 @@ fn ordinary_genesis_and_receipt_lookup_match_independent_bytes() {
 }
 
 #[test]
+fn provisional_pages_use_the_exact_anchor_and_only_public_log_metadata() {
+    let scope = Scope::decode(&fixture("scope")).unwrap();
+    let request = ProvisionalLogRequest::new(scope, None, 128).unwrap();
+    assert_eq!(request.encode(), fixture("genesis_read_log"));
+    assert_eq!(
+        ProvisionalLogRequest::decode(&request.encode()).unwrap(),
+        request
+    );
+    assert!(ProvisionalLogRequest::new(scope, None, 0).is_err());
+    assert!(ProvisionalLogRequest::new(scope, None, 129).is_err());
+
+    let page = ProvisionalLogPage {
+        tip: fixture("genesis_hash").try_into().unwrap(),
+        genesis: Some((
+            SignedEntry::decode(&fixture("genesis")).unwrap(),
+            RecoveryRecord::decode(&fixture("record")).unwrap(),
+        )),
+    };
+    assert_eq!(page.encode(request).unwrap(), fixture("genesis_page"));
+    assert_eq!(
+        ProvisionalLogPage::decode(request, &fixture("genesis_page")).unwrap(),
+        page
+    );
+    let mut altered = fixture("genesis_page");
+    *altered.last_mut().unwrap() ^= 1;
+    assert!(ProvisionalLogPage::decode(request, &altered).is_err());
+    assert!(ProvisionalLogPage::decode(request, &fixture("genesis_empty_page")).is_err());
+    let anchored = ProvisionalLogRequest::new(scope, Some(page.tip), 1).unwrap();
+    assert!(ProvisionalLogPage::decode(anchored, &fixture("genesis_page")).is_err());
+    assert!(
+        ProvisionalLogPage::decode(anchored, &fixture("genesis_empty_page"))
+            .unwrap()
+            .genesis
+            .is_none()
+    );
+}
+
+#[test]
 fn rejects_unsupported_envelopes_wrong_kind_and_surplus_or_short_bytes() {
     let submitted = fixture("genesis_submit");
     let mut overlong = submitted.clone();
