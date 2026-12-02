@@ -1309,7 +1309,67 @@ async fn observed_partial_survives_model_failure_and_cancellation_with_unknown_u
             if cancelled { "aborted" } else { "error" }
         );
         assert_eq!(saved.messages[1]["responseId"], "partial");
+        let runtime = saved.runtime.unwrap();
+        let end = runtime
+            .events
+            .iter()
+            .find(|e| e.kind == "work_block_end")
+            .unwrap();
+        assert_eq!(
+            end.data["outcome"],
+            if cancelled { "cancelled" } else { "error" }
+        );
+        let finished = runtime
+            .events
+            .iter()
+            .find(|e| e.kind == "execution_finished")
+            .unwrap();
+        assert_eq!(
+            finished.data["state"],
+            if cancelled { "interrupted" } else { "error" }
+        );
     }
+}
+
+#[tokio::test]
+async fn response_recovery_reuses_saved_context_without_replaying_tools_or_consuming_input() {
+    tokio::time::timeout(std::time::Duration::from_secs(8), async {
+        let host = Fixture::new();
+        host.tool_gate.forget_permits(20);
+        let owner = Owner::open(host.clone()).await.unwrap();
+        owner.submit("original".into(), "Make the change".into(), 10).await.unwrap();
+        host.tool_entered.notified().await;
+        let waiting = json!({"text":"Queued separately","attachments":[],"references":[]});
+        owner.apply("queued".into(), json!({"version":1,"type":"enqueue","kind":"followUp","input":waiting,"timestamp":11})).await.unwrap();
+        *host.model_error.lock().unwrap() = Some("native.ai.protocol.providerRejected".into());
+        host.tool_gate.add_permits(1);
+        assert_eq!(owner.settled().await.unwrap().phase, Phase::Interrupted);
+        let owner = Owner::open(host.clone()).await.unwrap();
+        owner.apply("draft".into(), json!({"version":1,"type":"draft","expected":{"text":"","attachments":[],"references":[]},"input":{"text":"Unsent draft","attachments":[],"references":[]}})).await.unwrap();
+
+        let resume = json!({"version":1,"type":"resumeResponse","runId":"original"});
+        host.turns.lock().unwrap().push_front(turn(true));
+        owner.apply("retry-one".into(), resume.clone()).await.unwrap();
+        assert_eq!(owner.settled().await.unwrap().error.as_deref(), Some("native.ai.response.invalid"));
+        owner.apply("retry-one".into(), resume.clone()).await.unwrap();
+        assert!(owner.apply("stale".into(), resume).await.is_err());
+        owner.apply("retry-two".into(), json!({"version":1,"type":"resumeResponse","runId":"retry-one"})).await.unwrap();
+        assert_eq!(owner.settled().await.unwrap().phase, Phase::Idle);
+
+        let saved = host.durable();
+        let snapshot = owner.snapshot().await.unwrap();
+        assert_eq!(snapshot.record.draft, "Unsent draft");
+        assert_eq!(snapshot.record.runtime.unwrap().pending[0].text, "Queued separately");
+        assert_eq!(host.effects.load(Ordering::SeqCst), 1);
+        let requests = host.requests.lock().unwrap();
+        assert_eq!(requests.len(), 4);
+        for request in &requests[2..] {
+            assert!(request.definitions.is_empty());
+            assert!(request.context.iter().any(|message| message["role"] == "toolResult"));
+            assert!(!request.context.iter().any(|message| persistence::message_text(message).contains("Queued separately")));
+        }
+        assert_eq!(saved.messages.as_array().unwrap().iter().filter(|message| message["role"] == "user" && message["content"] == "Make the change").count(), 1);
+    }).await.expect("response recovery must settle");
 }
 
 #[tokio::test]

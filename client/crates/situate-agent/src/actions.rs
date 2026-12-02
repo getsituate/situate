@@ -28,6 +28,9 @@ enum Action {
         run_id: String,
     },
     RetryPersistence,
+    ResumeResponse {
+        run_id: String,
+    },
     SetDevelopmentMode {
         enabled: bool,
     },
@@ -243,6 +246,9 @@ impl<H: Host> Owner<H> {
         }
         if let Action::Submit { input, timestamp } = action {
             return self.admit(id, input, timestamp, cancel, raw).await;
+        }
+        if let Action::ResumeResponse { run_id } = action {
+            return self.resume_response(id, &run_id, cancel, raw).await;
         }
         if let Action::AnswerQuestion {
             response,

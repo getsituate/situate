@@ -1,5 +1,9 @@
 import { expect, test, type Page } from "./test";
-import { shellState, workspaceFixture } from "./workspace-fixture";
+import {
+  nativeRequests,
+  shellState,
+  workspaceFixture,
+} from "./workspace-fixture";
 import { de, t } from "@situate/localization";
 import type { AssistantMessage } from "../../src/ai/contracts";
 
@@ -223,6 +227,162 @@ async function showConversation(page: Page, language: "en" | "de" = "en") {
 }
 
 test.use({ localizationMode: "real" });
+
+for (const width of [1280, 390]) {
+  test(
+    `chat recovery preserves the original draft at ${width}px`,
+    {
+      tag: width < 600 ? "@visual-mobile" : "@visual-desktop",
+    },
+    async ({ page, visual }) => {
+      await page.setViewportSize({ width, height: 900 });
+      const failure = "native.ai.protocol.providerRejected";
+      const unconfirmed = width < 600;
+      const actionStatus = unconfirmed
+        ? "Board connector action wasn’t confirmed. It may already have made changes."
+        : "Board connector action failed.";
+      await workspaceFixture(
+        page,
+        { ...shellState, mobile: width < 600 },
+        {
+          aiConnection: { provider: "openai", endpoint: null, auth: "api_key" },
+          aiModel: "gpt-4o-mini",
+          aiResponseText: "The start time could not be verified.",
+          aiConversations: [
+            {
+              id,
+              title: "Reading evening",
+              draft: "Keep the original draft",
+              messages: [
+                { role: "user", content: "Check the start time", timestamp: 1 },
+              ],
+              runtime: {
+                draftAttachments: [],
+                pending: [],
+                runs: [{ id: "run", state: "error", startedAt: 1, endedAt: 2 }],
+                events: [
+                  {
+                    id: "start",
+                    runId: "run",
+                    sequence: 1,
+                    type: "work_block_start",
+                    data: { workId: "run", startMessageCount: 0 },
+                  },
+                  {
+                    id: "intent",
+                    runId: "run",
+                    sequence: 2,
+                    type: "tool_intent",
+                    data: {
+                      pluginId: "board",
+                      pluginName: "Board connector",
+                      name: "board_read",
+                      toolCallId: "lookup",
+                      args: { target: "private-fixture" },
+                    },
+                  },
+                  {
+                    id: "result",
+                    runId: "run",
+                    sequence: 3,
+                    type: "tool_execution_end",
+                    data: {
+                      toolCallId: "lookup",
+                      isError: true,
+                      outcome: unconfirmed ? "unknown" : "observed",
+                    },
+                  },
+                  {
+                    id: "model",
+                    runId: "run",
+                    sequence: 4,
+                    type: "model_intent",
+                    data: { requestId: "response", kind: "main" },
+                  },
+                  {
+                    id: "end",
+                    runId: "run",
+                    sequence: 5,
+                    type: "work_block_end",
+                    data: {
+                      workId: "run",
+                      startMessageCount: 0,
+                      messageCount: 1,
+                      durationMs: 1200,
+                      outcome: "cancelled",
+                    },
+                  },
+                  {
+                    id: "finished",
+                    runId: "run",
+                    sequence: 6,
+                    type: "execution_finished",
+                    data: { state: "error", error: failure },
+                  },
+                ],
+              },
+            },
+          ],
+        },
+      );
+      await showConversation(page);
+      const original = page.getByRole("textbox", {
+        name: "Message",
+        exact: true,
+      });
+      await expect(page.getByText(actionStatus)).toBeVisible();
+      await expect(page.getByText("Response interrupted.")).toBeVisible();
+      if (unconfirmed)
+        await expect(
+          page.locator(".work-issue").first().getByRole("button"),
+        ).toHaveText("Investigate in development chat");
+      await expect(page.getByRole("dialog")).toHaveCount(0);
+      await visual.capture(
+        unconfirmed ? "chat.recovery.unconfirmed" : "chat.recovery.combined",
+      );
+      await page.getByRole("button", { name: "Continue", exact: true }).click();
+      await expect(
+        page.getByText("The start time could not be verified."),
+      ).toBeVisible();
+      await expect(original).toHaveValue("Keep the original draft");
+      const investigate = page.getByRole("button", {
+        name: "Investigate in development chat",
+      });
+      await investigate.click();
+      const draft = page
+        .getByRole("textbox", { name: "Message", exact: true })
+        .filter({ visible: true })
+        .last();
+      await expect(draft).toHaveValue(
+        /Investigate the action board_read from the plugin board/,
+      );
+      await expect(draft).not.toHaveValue(
+        /private-fixture|Keep the original draft/,
+      );
+      await expect(draft).toBeFocused();
+      expect(
+        await draft.evaluate((field) => field.clientHeight),
+      ).toBeGreaterThan(44);
+      expect(await nativeRequests(page)).toHaveLength(1);
+      await visual.capture("chat.recovery.investigation");
+      await draft.fill("Use the supported status interface first.");
+      if (width > 760) {
+        await expect(original.first()).toHaveValue("Keep the original draft");
+      } else {
+        await page.getByRole("button", { name: "Back in this pane" }).click();
+        await expect(original).toHaveValue("Keep the original draft");
+        await expect(page.getByText(actionStatus)).toBeVisible();
+        await expect(investigate).toBeFocused();
+      }
+      await investigate.click();
+      await expect(draft).toHaveValue(
+        "Use the supported status interface first.",
+      );
+      await expect(original).toHaveCount(width > 760 ? 2 : 1);
+      expect(await nativeRequests(page)).toHaveLength(1);
+    },
+  );
+}
 for (const width of [1280, 390]) {
   test(
     `chronological work history keeps the answer and saved change visible at ${width}px`,

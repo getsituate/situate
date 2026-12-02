@@ -77,6 +77,7 @@ export interface ChatState extends DictationDraft {
   messageOffset?: number;
   historyLoading?: boolean;
   workBlocks: WorkBlock[];
+  recoveryFocus?: string;
   activeWork?: ActiveWorkBlock;
   toolActivity: ToolActivity[];
   compacting: boolean;
@@ -1220,6 +1221,9 @@ export function workspaceChat(
         });
       current.deletion = deletion;
       return deletion;
+    },
+    async resumeResponse(runId: string): Promise<void> {
+      await action({ version: 1, type: "resumeResponse", runId });
     },
     async persistPreparedAssignment(canStart: () => boolean): Promise<void> {
       if (!live() || !canStart())

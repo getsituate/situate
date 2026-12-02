@@ -236,6 +236,7 @@ impl<H: Host> Owner<H> {
             state.snapshot.partial_message = None;
             self.publish_progress(&mut state);
         }
+        let response_only = kind == RequestKind::Main && definitions.is_empty();
         let request = ModelRequest {
             run_id: action.into(),
             request_id: request_id.clone(),
@@ -270,7 +271,13 @@ impl<H: Host> Owner<H> {
             }
             return Err(error);
         }
-        if response["role"] != "assistant" {
+        if response["role"] != "assistant"
+            || (response_only
+                && (response["stopReason"] == "toolUse"
+                    || response["content"].as_array().is_some_and(|blocks| {
+                        blocks.iter().any(|block| block["type"] == "toolCall")
+                    })))
+        {
             return Err("native.ai.response.invalid".into());
         }
         self.retain_outcome(action, |record| {
@@ -465,6 +472,26 @@ impl<H: Host> Owner<H> {
                 run_id: action.into(),
             }),
         ))
+    }
+
+    pub(crate) async fn drive_response(
+        self: &Arc<Self>,
+        action: &str,
+        cancel: &CancellationToken,
+    ) -> Result<(), String> {
+        let metadata = self.state.lock().await.metadata.clone();
+        let mut config = self
+            .host
+            .capture(action.into(), metadata, cancel.clone())
+            .await?;
+        if config.context_window < 256 || config.max_tokens == 0 {
+            return Err("native.ai.model.invalid".into());
+        }
+        config.instructions.push(json!({"role":"system","content":"Continue the interrupted response from the conversation history. Report confirmed results and identify any action whose outcome is unknown. No tools are available on this turn."}));
+        let context = self.context_plan(action, &config, &[], cancel).await?;
+        self.request(action, RequestKind::Main, context, vec![], &config, cancel)
+            .await?;
+        Ok(())
     }
 
     pub(crate) async fn drive_steps(

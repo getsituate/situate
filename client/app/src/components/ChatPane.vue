@@ -15,6 +15,7 @@ import {
 import { workspaceChat } from "../ai/chat";
 import { listConnections } from "../ai/api";
 import { modelRequestError } from "../ai/request-errors";
+import type { ActionIssue } from "../ai/chat-recovery";
 import { isRetiredSetupQuestion } from "../onboarding/questions";
 import {
   referenceKey,
@@ -92,6 +93,7 @@ const emit = defineEmits<{
   opening: [pending: boolean];
   presentation: [value: PresentationValue];
   navigate: [target: ViewTarget, presentation?: PresentationValue];
+  investigate: [issue: ActionIssue, workKey: string, split: boolean];
 }>();
 const chat = computed(() =>
   props.workspaceScope
@@ -507,10 +509,78 @@ watch(
 );
 const actionError = ref<unknown>("");
 const errorDismissed = ref(false);
+const resumingResponse = ref(false);
+const responseWork = computed(() => {
+  const state = chat.value?.state;
+  const work = state?.workBlocks.at(-1);
+  if (
+    !work ||
+    work.startMessageCount === undefined ||
+    work.messageCount !== state?.transcript.length
+  )
+    return;
+  return work.issues?.some((issue) => issue.kind === "response")
+    ? work
+    : undefined;
+});
+const resumableRun = computed(() => {
+  const state = chat.value?.state;
+  const status = state?.status;
+  return !resumingResponse.value &&
+    !state?.running &&
+    !unsaved.value &&
+    !state?.selectionUncertain &&
+    !activeQuestion.value &&
+    !questionActionPending.value &&
+    status?.available &&
+    status.selectedModel &&
+    !status.modelError
+    ? responseWork.value?.id
+    : undefined;
+});
+async function resumeResponse(runId: string) {
+  const owner = chat.value;
+  if (!owner || resumableRun.value !== runId) return;
+  resumingResponse.value = true;
+  actionError.value = "";
+  chatScroll.follow();
+  try {
+    await owner.resumeResponse(runId);
+  } catch (error) {
+    if (owner === chat.value) actionError.value = error;
+  } finally {
+    resumingResponse.value = false;
+    await nextTick();
+    if (owner === chat.value && document.activeElement === document.body)
+      composer.value?.focus();
+  }
+}
+function investigate(issue: ActionIssue, workKey: string) {
+  emit("investigate", issue, workKey, (scroll.value?.clientWidth ?? 0) > 760);
+}
+watch(
+  [scroll, () => chat.value?.state.workBlocks],
+  ([container], _, onCleanup) => {
+    const state = chat.value?.state;
+    if (!container || !state?.recoveryFocus) return;
+    const frame = requestAnimationFrame(() => {
+      if (!container.isConnected) return;
+      const trigger = Array.from(
+        container.querySelectorAll<HTMLButtonElement>("[data-recovery-key]"),
+      ).find((button) => button.dataset.recoveryKey === state.recoveryFocus);
+      if (!trigger) return;
+      state.recoveryFocus = undefined;
+      trigger.focus();
+    });
+    onCleanup(() => cancelAnimationFrame(frame));
+  },
+  { flush: "post" },
+);
 const representedWorkError = computed(() => {
   const state = chat.value?.state;
   const work = state?.workBlocks?.at(-1);
   return !state?.running &&
+    !responseWork.value &&
     !questionActionPending.value &&
     work?.outcome === "error" &&
     work.startMessageCount !== undefined &&
@@ -535,7 +605,13 @@ const presentedError = computed(() => {
     state.error === "ai.aiAccessOrConversationHistoryCouldNotBeRead"
   )
     return undefined;
-  if (representedWorkError.value) return undefined;
+  if (
+    representedWorkError.value ||
+    responseWork.value?.issues?.some(
+      (issue) => issue.kind === "response" && issue.error === state?.error,
+    )
+  )
+    return undefined;
   return !unsaved.value && state?.error;
 });
 watch([chat, presentedError], () => {
@@ -1010,6 +1086,9 @@ defineExpose({
                 :work-blocks="chat.state.workBlocks"
                 :active-work="chat.state.activeWork"
                 :work-error="representedWorkError"
+                :resumable-run="resumableRun"
+                @resume="resumeResponse"
+                @investigate="investigate"
                 :running="chat.state.running"
                 :scope="workspaceScope!"
               />

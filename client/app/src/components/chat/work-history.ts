@@ -39,6 +39,7 @@ export interface HistoryPeriod {
   entries: HistoryEntry[];
   outcome?: WorkBlock["outcome"];
   durationMs?: number;
+  issues?: WorkBlock["issues"];
   active?: ActiveWorkBlock;
 }
 export type ConversationEntry = HistoryEntry | HistoryPeriod;
@@ -208,6 +209,7 @@ export function conversationHistory(
       entries: [],
       outcome: item.outcome,
       durationMs: item.durationMs,
+      issues: item.issues,
       start,
       end: item.messageCount,
     });

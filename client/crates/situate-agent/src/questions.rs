@@ -429,7 +429,7 @@ impl<H: Host> Owner<H> {
         drop(state);
         let owner = self.clone();
         let worker = tokio::spawn(owner.clone().drive(
-            AgentRun::new("Continue the admitted conversation").max_turns(128),
+            Some(AgentRun::new("Continue the admitted conversation").max_turns(128)),
             id,
             timestamp,
             cancel,
