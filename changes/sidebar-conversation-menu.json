@@ -1,0 +1,34 @@
+{
+  "schemaVersion": 2,
+  "id": "sidebar-conversation-menu",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": [
+        {
+          "id": "sidebar-conversation-menu",
+          "type": "changed",
+          "platforms": ["macos"],
+          "title": "Conversation options in the sidebar",
+          "paragraphs": [
+            "The three-dot menu appears when you hover over a conversation or focus it with the keyboard. On touchscreens, it stays visible."
+          ]
+        }
+      ]
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": [
+        {
+          "id": "sidebar-conversation-menu",
+          "type": "changed",
+          "platforms": ["macos"],
+          "title": "Gesprächsoptionen in der Seitenleiste",
+          "paragraphs": [
+            "Das Drei-Punkte-Menü erscheint, wenn du mit der Maus auf ein Gespräch zeigst oder sie mit der Tastatur fokussierst. Auf Touchscreens bleibt es sichtbar."
+          ]
+        }
+      ]
+    }
+  }
+}
