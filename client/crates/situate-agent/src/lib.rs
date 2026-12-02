@@ -459,6 +459,7 @@ impl<H: Host> Owner<H> {
             &action_id,
             state.metadata.message_count,
             timestamp,
+            None,
         );
         append_event(
             &mut record,
@@ -490,15 +491,14 @@ impl<H: Host> Owner<H> {
         }
         let mut record = state.snapshot.record.clone();
         let runtime = record.runtime.as_mut().ok_or("native.ai.turn.inactive")?;
-        if !runtime
+        let run = runtime
             .runs
             .last()
-            .is_some_and(|run| run.id == previous && run.state == "error")
-        {
-            return Err("native.ai.turn.inactive".into());
-        }
+            .filter(|run| run.id == previous)
+            .ok_or("native.ai.turn.inactive")?;
         let mut main = None;
         let mut resuming = false;
+        let mut finished = None;
         for entry in runtime
             .events
             .iter()
@@ -509,28 +509,25 @@ impl<H: Host> Owner<H> {
                     main = entry.data["requestId"].as_str()
                 }
                 "model_completed" if entry.data["requestId"].as_str() == main => main = None,
-                "action_accepted" if entry.data["action"]["type"] == "resumeResponse" => {
-                    resuming = true
-                }
+                "work_block_start" => resuming |= entry.data["resumesRunId"].is_string(),
+                "execution_finished" => finished = Some(&entry.data),
                 _ => {}
             }
         }
-        let error = runtime
-            .events
-            .iter()
-            .rev()
-            .find(|entry| entry.run_id == previous && entry.kind == "execution_finished")
-            .and_then(|entry| entry.data["error"].as_str());
-        if !resuming
-            && !(main.is_some()
-                && error.is_some_and(|error| {
-                    !error.starts_with("native.ai.response.stopped")
-                        && (error.starts_with("native.ai.protocol.")
-                            || error.starts_with("native.ai.request.")
-                            || error.starts_with("native.ai.response.")
-                            || error == "native.ai.access.rejected")
-                }))
-        {
+        let response_interrupted = match (run.state.as_str(), finished) {
+            ("interrupted", None) => main.is_some() || resuming,
+            ("error", Some(result)) => result["error"].as_str().is_some_and(|error| {
+                !error.starts_with("native.ai.response.stopped")
+                    && (resuming
+                        || (main.is_some()
+                            && (error.starts_with("native.ai.protocol.")
+                                || error.starts_with("native.ai.request.")
+                                || error.starts_with("native.ai.response.")
+                                || error == "native.ai.access.rejected")))
+            }),
+            _ => false,
+        };
+        if !response_interrupted {
             return Err("native.ai.turn.inactive".into());
         }
         let timestamp = self.host.now_ms();
@@ -553,6 +550,7 @@ impl<H: Host> Owner<H> {
             &action_id,
             state.metadata.message_count,
             timestamp,
+            Some(previous),
         );
         self.launch(state, record, action_id, timestamp, cancel, None)
             .await
@@ -1036,13 +1034,18 @@ impl<H: Host> Owner<H> {
     }
 }
 
-fn work_started(record: &mut ConversationRecord, action: &str, count: usize, timestamp: u64) {
-    append_event(
-        record,
-        action,
-        "work_block_start",
-        json!({"workId":action,"startMessageCount":count,"startedAt":timestamp}),
-    );
+fn work_started(
+    record: &mut ConversationRecord,
+    action: &str,
+    count: usize,
+    timestamp: u64,
+    resumed_from: Option<&str>,
+) {
+    let mut data = json!({"workId":action,"startMessageCount":count,"startedAt":timestamp});
+    if let Some(previous) = resumed_from {
+        data["resumesRunId"] = json!(previous);
+    }
+    append_event(record, action, "work_block_start", data);
 }
 
 fn append_event(record: &mut ConversationRecord, action: &str, kind: &str, data: Value) {

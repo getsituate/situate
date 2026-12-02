@@ -573,7 +573,7 @@ onBeforeUnmount(() => clearInterval(timer));
 </template>
 
 <style scoped>
-.chat-recovery-panes {
+.chat-screen.chat-recovery-panes {
   flex-direction: row;
 }
 .chat-recovery-panes > * {

@@ -31,7 +31,7 @@ export function workBlocks(
   function decorate(block: WorkBlock, runId: string): WorkBlock {
     if (block.id !== runId) return block;
     const run = runs.get(runId) ?? [];
-    const issues = workIssues(run);
+    const issues = workIssues(run, block.outcome === "interrupted");
     const terminal = run.find((event) => event.type === "execution_finished")
       ?.data as { state?: unknown } | undefined;
     return {

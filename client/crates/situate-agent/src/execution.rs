@@ -480,6 +480,7 @@ impl<H: Host> Owner<H> {
         cancel: &CancellationToken,
     ) -> Result<(), String> {
         let metadata = self.state.lock().await.metadata.clone();
+        let development = metadata.active_development().cloned();
         let mut config = self
             .host
             .capture(action.into(), metadata, cancel.clone())
@@ -487,6 +488,11 @@ impl<H: Host> Owner<H> {
         if config.context_window < 256 || config.max_tokens == 0 {
             return Err("native.ai.model.invalid".into());
         }
+        config.instructions.extend(
+            self.host
+                .response_instructions(development.as_ref())
+                .await?,
+        );
         config.instructions.push(json!({"role":"system","content":"Continue the interrupted response from the conversation history. Report confirmed results and identify any action whose outcome is unknown. No tools are available on this turn."}));
         let context = self.context_plan(action, &config, &[], cancel).await?;
         self.request(action, RequestKind::Main, context, vec![], &config, cancel)

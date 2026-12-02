@@ -14,14 +14,16 @@ export type ActionIssue = {
 export type ChatIssue =
   ActionIssue | { kind: "response"; id: string; error: string };
 
-export function workIssues(events: readonly RuntimeEvent[]): ChatIssue[] {
-  const calls = new Map<
-    string,
-    { started: boolean; ended?: End; issue?: ActionIssue; args?: string }
-  >();
+export function workIssues(
+  events: readonly RuntimeEvent[],
+  unfinished: boolean,
+): ChatIssue[] {
+  const attempts: ActionAttempt[] = [];
+  const calls = new Map<string, ActionAttempt>();
   const pending = new Set<string>();
   let responseError: string | undefined;
   let resuming = false;
+  let finished = false;
   for (const event of events) {
     if (!event.data || typeof event.data !== "object") continue;
     const data = event.data as Record<string, unknown>;
@@ -29,6 +31,7 @@ export function workIssues(events: readonly RuntimeEvent[]): ChatIssue[] {
       typeof data.toolCallId === "string" ? data.toolCallId : undefined;
     switch (event.type) {
       case "tool_intent": {
+        if (callId) calls.delete(callId);
         if (
           callId &&
           typeof data.pluginId === "string" &&
@@ -36,12 +39,12 @@ export function workIssues(events: readonly RuntimeEvent[]): ChatIssue[] {
           typeof data.name === "string" &&
           data.name
         ) {
-          calls.set(callId, {
+          const attempt: ActionAttempt = {
             started: false,
             args: JSON.stringify(data.args),
             issue: {
               kind: "action",
-              id: callId,
+              id: event.id,
               pluginId: data.pluginId,
               pluginName:
                 typeof data.pluginName === "string" && data.pluginName
@@ -51,7 +54,9 @@ export function workIssues(events: readonly RuntimeEvent[]): ChatIssue[] {
               outcome: "failed",
               accessDenied: false,
             },
-          });
+          };
+          attempts.push(attempt);
+          calls.set(callId, attempt);
         }
         break;
       }
@@ -73,11 +78,11 @@ export function workIssues(events: readonly RuntimeEvent[]): ChatIssue[] {
         if (data.kind === "main" && typeof data.requestId === "string")
           pending.delete(data.requestId);
         break;
-      case "action_accepted":
-        resuming ||=
-          (data.action as { type?: unknown } | null)?.type === "resumeResponse";
+      case "work_block_start":
+        resuming ||= typeof data.resumesRunId === "string";
         break;
       case "execution_finished":
+        finished = true;
         if (
           data.state === "error" &&
           (pending.size || resuming) &&
@@ -94,10 +99,11 @@ export function workIssues(events: readonly RuntimeEvent[]): ChatIssue[] {
         break;
     }
   }
+  if (unfinished && !finished && (pending.size || resuming))
+    responseError = "native.ai.response.interrupted";
   const confirmed = new Set<string>();
   const issues: ChatIssue[] = [];
-  for (const { started, ended, issue, args } of [...calls.values()].reverse()) {
-    if (!issue) continue;
+  for (const { started, ended, issue, args } of attempts.reverse()) {
     const key = JSON.stringify([issue.pluginId, issue.action, args]);
     if (
       ended?.outcome === "unknown" ||
@@ -122,6 +128,12 @@ export function workIssues(events: readonly RuntimeEvent[]): ChatIssue[] {
 }
 
 type End = { outcome?: unknown; isError?: unknown; result?: unknown };
+type ActionAttempt = {
+  started: boolean;
+  ended?: End;
+  issue: ActionIssue;
+  args?: string;
+};
 function reportedCode(result: unknown, pattern: RegExp): boolean {
   const { content, details } =
     (result as { content?: unknown; details?: { error?: unknown } } | null) ??

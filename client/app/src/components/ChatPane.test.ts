@@ -1062,6 +1062,48 @@ test("interruptions stay visible in work history while save and access errors re
   );
 });
 
+test("a recorded executor disconnect does not duplicate its unconfirmed action in a dialog", async () => {
+  const wrapper = mount(ChatPane, {
+    attachTo: document.body,
+    props: { workspaceScope: "one", conversationId: "topic", embedded: true },
+    global: { stubs: { ChatActivity: true } },
+  });
+  await flushPromises();
+  const chat = services.get("one:topic")!;
+  chat.state.workBlocks = [
+    {
+      id: "work",
+      startMessageCount: 0,
+      messageCount: 1,
+      durationMs: 1200,
+      outcome: "cancelled",
+      issues: [
+        {
+          kind: "action",
+          id: "attempt",
+          pluginId: "board",
+          pluginName: "Board",
+          action: "board_update",
+          outcome: "unconfirmed",
+          accessDenied: false,
+        },
+      ],
+    },
+  ];
+  chat.state.error = "executor-disconnected";
+  await flushPromises();
+  expect(wrapper.get(".work-issue").text()).toContain(
+    "⟦chat.recoveryActionUnconfirmed",
+  );
+  expect(wrapper.find(".chat-footer [role=alert]").exists()).toBe(false);
+
+  chat.state.error = "native.ai.access.rejected";
+  await flushPromises();
+  expect(wrapper.get(".chat-footer [role=alert]").text()).toBe(
+    "⟦native.ai.access.rejected⟧",
+  );
+});
+
 test("development welcome and navigation remain available around a load error", async () => {
   const wrapper = pane({ showNavigation: true });
   await flushPromises();

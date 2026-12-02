@@ -1344,16 +1344,31 @@ async fn response_recovery_reuses_saved_context_without_replaying_tools_or_consu
         *host.model_error.lock().unwrap() = Some("native.ai.protocol.providerRejected".into());
         host.tool_gate.add_permits(1);
         assert_eq!(owner.settled().await.unwrap().phase, Phase::Interrupted);
+        let mut saved = host.durable();
+        saved.draft = "Unsent draft".into();
+        save_record(&host.storage, &saved).unwrap();
         let owner = Owner::open(host.clone()).await.unwrap();
-        owner.apply("draft".into(), json!({"version":1,"type":"draft","expected":{"text":"","attachments":[],"references":[]},"input":{"text":"Unsent draft","attachments":[],"references":[]}})).await.unwrap();
 
         let resume = json!({"version":1,"type":"resumeResponse","runId":"original"});
-        host.turns.lock().unwrap().push_front(turn(true));
+        *host.resume_instructions.lock().unwrap() = Err("instructions-unavailable".into());
         owner.apply("retry-one".into(), resume.clone()).await.unwrap();
-        assert_eq!(owner.settled().await.unwrap().error.as_deref(), Some("native.ai.response.invalid"));
+        assert_eq!(owner.settled().await.unwrap().error.as_deref(), Some("instructions-unavailable"));
+        drop(owner);
+
+        let owner = Owner::open(host.clone()).await.unwrap();
+        let reopened = owner.snapshot().await.unwrap();
+        assert_eq!(reopened.record.draft, "Unsent draft");
+        assert_eq!(reopened.phase, Phase::Interrupted);
+        let working_method = json!({"role":"system","content":"Use the workspace terminology."});
+        *host.resume_instructions.lock().unwrap() = Ok(vec![working_method.clone()]);
         owner.apply("retry-one".into(), resume.clone()).await.unwrap();
+        assert_eq!(host.models.load(Ordering::SeqCst), 2);
         assert!(owner.apply("stale".into(), resume).await.is_err());
+
+        host.turns.lock().unwrap().push_front(turn(true));
         owner.apply("retry-two".into(), json!({"version":1,"type":"resumeResponse","runId":"retry-one"})).await.unwrap();
+        assert_eq!(owner.settled().await.unwrap().error.as_deref(), Some("native.ai.response.invalid"));
+        owner.apply("retry-three".into(), json!({"version":1,"type":"resumeResponse","runId":"retry-two"})).await.unwrap();
         assert_eq!(owner.settled().await.unwrap().phase, Phase::Idle);
 
         let saved = host.durable();
@@ -1365,6 +1380,7 @@ async fn response_recovery_reuses_saved_context_without_replaying_tools_or_consu
         assert_eq!(requests.len(), 4);
         for request in &requests[2..] {
             assert!(request.definitions.is_empty());
+            assert!(request.config.instructions.contains(&working_method));
             assert!(request.context.iter().any(|message| message["role"] == "toolResult"));
             assert!(!request.context.iter().any(|message| persistence::message_text(message).contains("Queued separately")));
         }

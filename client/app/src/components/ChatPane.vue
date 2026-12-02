@@ -605,7 +605,16 @@ const presentedError = computed(() => {
     state.error === "ai.aiAccessOrConversationHistoryCouldNotBeRead"
   )
     return undefined;
+  const lastWork = state?.workBlocks.at(-1);
+  const knownDisconnect =
+    state?.error === "executor-disconnected" &&
+    lastWork?.messageCount === state.transcript.length &&
+    lastWork.startMessageCount !== undefined &&
+    lastWork.issues?.some(
+      (issue) => issue.kind === "action" && issue.outcome === "unconfirmed",
+    );
   if (
+    knownDisconnect ||
     representedWorkError.value ||
     responseWork.value?.issues?.some(
       (issue) => issue.kind === "response" && issue.error === state?.error,

@@ -171,6 +171,13 @@ pub trait Host: Send + Sync + 'static {
     ) -> impl Future<Output = Result<(), String>> + Send {
         std::future::ready(Ok(()))
     }
+    /// Load conversation instructions without initializing or advertising tools.
+    fn response_instructions(
+        &self,
+        _development: Option<&situate_core::conversation_store::Development>,
+    ) -> impl Future<Output = Result<Vec<Value>, String>> + Send {
+        std::future::ready(Ok(vec![]))
+    }
     /// Resolve references against their captured identities and retain attachment
     /// references rather than provider-sized image bytes in the returned user message.
     fn input(

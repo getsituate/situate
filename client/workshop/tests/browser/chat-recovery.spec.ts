@@ -214,6 +214,26 @@ for (const width of [1440, 460]) {
     );
     if (width > 760) {
       await expect(chat).toBeVisible();
+      const bounds = await preview
+        .locator(".chat-recovery-panes")
+        .evaluate((container) => {
+          const original = container
+            .querySelector(".chat-mode-surface")!
+            .getBoundingClientRect();
+          const development = container
+            .querySelector(".recovery-development")!
+            .getBoundingClientRect();
+          return {
+            originalRight: original.right,
+            developmentLeft: development.left,
+            originalTop: original.top,
+            developmentTop: development.top,
+          };
+        });
+      expect(bounds.developmentLeft).toBeGreaterThanOrEqual(
+        bounds.originalRight,
+      );
+      expect(bounds.developmentTop).toBe(bounds.originalTop);
       await chat.fill("Edited while development is open.");
       await expect(status(preview)).toBeVisible();
     } else {

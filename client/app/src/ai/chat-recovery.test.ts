@@ -62,7 +62,7 @@ test("retains separate action and model failures for older work marked cancelled
   expect(work?.issues).toEqual([
     {
       kind: "action",
-      id: "read",
+      id: "e1",
       pluginId: "board",
       pluginName: "Board",
       action: "board_read",
@@ -112,6 +112,58 @@ test("a successful repeat of the same read settles the observed error, unlike a 
     ],
   );
   expect(workBlocks(retried, 6)[0]?.issues).toBeUndefined();
+});
+
+test("reused provider call IDs do not hide failures on a different target", () => {
+  const [work] = workBlocks(
+    events(
+      [...start],
+      ["tool_intent", tool],
+      [...startCall],
+      ["tool_execution_end", toolError],
+      ["tool_intent", { ...tool, args: { value: "different" } }],
+      [...startCall],
+      ["tool_execution_end", { ...toolError, isError: false }],
+      [...end],
+    ),
+  );
+  expect(work?.issues).toEqual([
+    expect.objectContaining({ kind: "action", id: "e1", outcome: "failed" }),
+  ]);
+});
+
+test("reopening an unfinished main request exposes response recovery", () => {
+  const [work] = workBlocks(
+    events([...start], ["model_intent", { kind: "main", requestId: "main" }]),
+    3,
+  );
+  expect(work?.issues).toEqual([
+    {
+      kind: "response",
+      id: "response",
+      error: "native.ai.response.interrupted",
+    },
+  ]);
+});
+
+test("a failed continuation retains its recovery path without a live action event", () => {
+  const [work] = workBlocks(
+    events(
+      ["work_block_start", { ...start[1], resumesRunId: "previous" }],
+      [...end],
+      [
+        "execution_finished",
+        { state: "error", error: "instructions-unavailable" },
+      ],
+    ),
+  );
+  expect(work?.issues).toEqual([
+    {
+      kind: "response",
+      id: "response",
+      error: "ai.theResponseFailedCheckAIAccessReconnectIfYour",
+    },
+  ]);
 });
 
 test("background model requests and user stops do not produce a response issue", () => {

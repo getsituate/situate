@@ -685,6 +685,12 @@ impl Host for NativeHost {
         });
         Ok(config)
     }
+    async fn response_instructions(
+        &self,
+        development: Option<&situate_core::conversation_store::Development>,
+    ) -> Result<Vec<Value>, String> {
+        self.capture_instructions(development, None).await
+    }
     async fn prepare_model(
         &self,
         config: &mut RunConfig,

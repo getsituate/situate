@@ -259,7 +259,14 @@ for (const width of [1280, 390]) {
               runtime: {
                 draftAttachments: [],
                 pending: [],
-                runs: [{ id: "run", state: "error", startedAt: 1, endedAt: 2 }],
+                runs: [
+                  {
+                    id: "run",
+                    state: unconfirmed ? "interrupted" : "error",
+                    startedAt: 1,
+                    ...(unconfirmed ? {} : { endedAt: 2 }),
+                  },
+                ],
                 events: [
                   {
                     id: "start",
@@ -299,26 +306,30 @@ for (const width of [1280, 390]) {
                     type: "model_intent",
                     data: { requestId: "response", kind: "main" },
                   },
-                  {
-                    id: "end",
-                    runId: "run",
-                    sequence: 5,
-                    type: "work_block_end",
-                    data: {
-                      workId: "run",
-                      startMessageCount: 0,
-                      messageCount: 1,
-                      durationMs: 1200,
-                      outcome: "cancelled",
-                    },
-                  },
-                  {
-                    id: "finished",
-                    runId: "run",
-                    sequence: 6,
-                    type: "execution_finished",
-                    data: { state: "error", error: failure },
-                  },
+                  ...(unconfirmed
+                    ? []
+                    : [
+                        {
+                          id: "end",
+                          runId: "run",
+                          sequence: 5,
+                          type: "work_block_end",
+                          data: {
+                            workId: "run",
+                            startMessageCount: 0,
+                            messageCount: 1,
+                            durationMs: 1200,
+                            outcome: "cancelled",
+                          },
+                        },
+                        {
+                          id: "finished",
+                          runId: "run",
+                          sequence: 6,
+                          type: "execution_finished",
+                          data: { state: "error", error: failure },
+                        },
+                      ]),
                 ],
               },
             },
