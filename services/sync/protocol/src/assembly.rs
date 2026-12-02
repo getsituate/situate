@@ -9,7 +9,7 @@ use zeroize::Zeroizing;
 use crate::client::open_bounded;
 use crate::manifest::{Manifest, ManifestError, ManifestPolicy, Payload};
 use crate::{
-    Digest, Error, Id, MAX_UNIT_BYTES, Scope, UnitHeader, UnitPosition, UnitRef,
+    AuthenticatedPack, Digest, Error, Id, MAX_UNIT_BYTES, Scope, UnitHeader, UnitPosition, UnitRef,
     VerifiedManifestHead,
 };
 
@@ -124,10 +124,18 @@ impl<'a> AuthenticatedInventory<'a> {
         assembled: AssembledPayload,
     ) -> Result<impl Read, AssemblyError> {
         let (expected, _) = self.select(descriptor)?;
-        if assembled.binding != expected {
-            return Err(AssemblyError::DescriptorMismatch);
-        }
-        Ok(assembled.file)
+        assembled.open(&expected)
+    }
+
+    /// Releases the same staged file for bounded pack preflight, without a write handle.
+    pub fn open_assembled_pack(
+        &self,
+        index: usize,
+        assembled: AssembledPayload,
+    ) -> Result<AuthenticatedPack, AssemblyError> {
+        let (expected, _) = self.select(Descriptor::Pack(index))?;
+        let file = assembled.open(&expected)?;
+        Ok(AuthenticatedPack::new(file, expected.byte_length))
     }
 
     fn select(&self, descriptor: Descriptor) -> Result<(PayloadBinding, &Payload), AssemblyError> {
@@ -176,6 +184,15 @@ impl<'a> AuthenticatedInventory<'a> {
 pub struct AssembledPayload {
     file: File,
     binding: PayloadBinding,
+}
+
+impl AssembledPayload {
+    fn open(self, expected: &PayloadBinding) -> Result<File, AssemblyError> {
+        if self.binding != *expected {
+            return Err(AssemblyError::DescriptorMismatch);
+        }
+        Ok(self.file)
+    }
 }
 
 #[derive(PartialEq, Eq)]

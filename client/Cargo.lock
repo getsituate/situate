@@ -4659,6 +4659,7 @@ dependencies = [
  "situate-host",
  "situate-host-api",
  "situate-migrations",
+ "situate-sync-protocol",
  "tempfile",
  "uuid",
  "yaml-rust2",

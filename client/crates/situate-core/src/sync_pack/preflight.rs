@@ -82,8 +82,8 @@ fn read_entry_size(input: &mut PackInput<impl Read>) -> io::Result<u64> {
         }
         [byte] = input.read_array::<1>(true)?;
         let group = u64::from(byte & 0x7f);
-        if group > u64::MAX >> shift {
-            return Err(invalid_pack("Git pack entry size overflow"));
+        if group > u64::MAX >> shift || byte == 0 {
+            return Err(invalid_pack("Invalid Git pack entry size encoding"));
         }
         size |= group << shift;
         shift += 7;

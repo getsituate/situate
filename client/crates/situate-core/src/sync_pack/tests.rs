@@ -54,7 +54,7 @@ fn reconstructs_selected_revisions_and_ancestors_without_changing_source() {
     assert_eq!(export(12).unwrap_err().kind(), io::ErrorKind::FileTooLarge);
     assert!(staging.path().read_dir().unwrap().next().is_none());
     let pack = export(1024 * 1024).unwrap();
-    let size = pack.metadata().unwrap().len();
+    let size = pack.0.metadata().unwrap().len();
     let imported = import_commits(pack, &[pinned, side], staging.path(), size).unwrap();
     let target = imported.repository();
     assert!(target.is_bare());
@@ -101,7 +101,7 @@ fn reconstructs_selected_revisions_and_ancestors_without_changing_source() {
 }
 
 fn import_error(pack: impl Read, roots: &[Oid], staging: &Path, limit: u64) -> io::Error {
-    let error = import_commits(pack, roots, staging, limit)
+    let error = index_commits(pack, roots, staging, limit)
         .err()
         .expect("pack should be rejected");
     assert!(staging.read_dir().unwrap().next().is_none());
@@ -115,6 +115,18 @@ fn import_rejects_excessive_object_count_from_header_alone() {
     let error = import_error(&header[..], &[Oid::ZERO_SHA1], staging.path(), 12);
     assert_eq!(error.kind(), io::ErrorKind::FileTooLarge);
     assert!(error.to_string().contains("object count"));
+    let error = prepare_ordinary_pack(
+        io::Cursor::new(header),
+        12,
+        PackPreflightLimits {
+            pack_bytes: 12,
+            objects: u32::MAX,
+            object_bytes: 1024,
+            inflated_bytes: 1024,
+        },
+    )
+    .unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::FileTooLarge);
 }
 
 #[test]
@@ -144,7 +156,7 @@ fn import_rejects_corruption_truncation_trailing_data_and_unsupported_version() 
     assert_eq!(repo.refname_to_id("refs/heads/main").unwrap(), root);
 }
 
-struct Chunked(File);
+struct Chunked(LocalPack);
 
 impl Read for Chunked {
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
@@ -160,15 +172,14 @@ fn import_stops_reading_at_the_byte_limit_plus_one() {
     let root = commit(&repo, None, &[], "note");
     let staging = tempdir().unwrap();
     let pack = export_commits(&repo, workspace.path(), &[root], staging.path(), u64::MAX).unwrap();
-    let limit = pack.metadata().unwrap().len() / 2;
+    let limit = pack.0.metadata().unwrap().len() / 2;
     let mut pack = Chunked(pack);
     assert_eq!(
         import_error(&mut pack, &[root], staging.path(), limit).kind(),
         io::ErrorKind::FileTooLarge
     );
     assert_eq!(pack.0.stream_position().unwrap(), limit + 1);
-    pack.0.rewind().unwrap();
-    let imported = import_commits(pack, &[root], staging.path(), u64::MAX).unwrap();
+    let imported = import_commits(pack.0, &[root], staging.path(), u64::MAX).unwrap();
     assert_eq!(imported.repository().find_commit(root).unwrap().id(), root);
 }
 
@@ -212,7 +223,7 @@ fn packed_byte_budget_is_independent_of_the_size_of_reconstructed_documents() {
         import_error(bytes.as_slice(), &[root], staging.path(), packed - 1).kind(),
         io::ErrorKind::FileTooLarge
     );
-    let staged = import_commits(bytes.as_slice(), &[root], staging.path(), packed).unwrap();
+    let staged = index_commits(bytes.as_slice(), &[root], staging.path(), packed).unwrap();
     let target = staged.repository();
     let tree = target.find_commit(root).unwrap().tree().unwrap();
     for (name, document) in documents {
@@ -237,7 +248,7 @@ fn pack_objects(repo: &Repository, objects: &[Oid]) -> git2::Buf {
     pack
 }
 
-fn ordinary_pack() -> (Vec<u8>, PackPreflightLimits) {
+fn ordinary_pack() -> (Vec<u8>, Oid, PackPreflightLimits) {
     let source = tempdir().unwrap();
     let repo = Repository::init_bare(source.path()).unwrap();
     let root = commit(
@@ -263,12 +274,41 @@ fn ordinary_pack() -> (Vec<u8>, PackPreflightLimits) {
         inflated_bytes: sizes.into_iter().sum(),
     };
     assert!(exact.object_bytes > 8 * 1024);
-    (pack, exact)
+    (pack, root, exact)
+}
+
+#[test]
+fn ordinary_import_uses_the_preflighted_file_at_exact_budgets() {
+    let (pack, root, exact) = ordinary_pack();
+    let staging = tempdir().unwrap();
+    let mut file = staging_file(staging.path()).unwrap();
+    file.write_all(&pack).unwrap();
+    let (checked, summary) = prepare_ordinary_pack(file, exact.pack_bytes, exact).unwrap();
+    let staged = index_commits(checked, &[root], staging.path(), exact.pack_bytes).unwrap();
+    let oid = staged
+        .repository()
+        .find_commit(root)
+        .unwrap()
+        .tree()
+        .unwrap()
+        .get_path(Path::new("notes/note.md"))
+        .unwrap()
+        .id();
+    let blob = staged.repository().find_blob(oid).unwrap();
+    assert_eq!(
+        blob.content(),
+        b"notes from an ordinary planning session\n".repeat(1024)
+    );
+    assert_eq!(summary.objects, 5);
+    assert_eq!(summary.inflated_bytes, exact.inflated_bytes);
+    drop(blob);
+    drop(staged);
+    assert_eq!(staging.path().read_dir().unwrap().count(), 0);
 }
 
 #[test]
 fn preflight_accepts_a_locally_generated_pack_at_exact_budgets() {
-    let (pack, exact) = ordinary_pack();
+    let (pack, _, exact) = ordinary_pack();
     let summary = preflight_ordinary_pack(pack.as_slice(), exact).unwrap();
     assert_eq!(
         summary,
@@ -296,7 +336,7 @@ impl<R: Read> Read for OneByte<R> {
 
 #[test]
 fn preflight_rejects_each_budget_one_below_exact_usage() {
-    let (pack, exact) = ordinary_pack();
+    let (pack, _, exact) = ordinary_pack();
     for tighter in [
         PackPreflightLimits {
             pack_bytes: exact.pack_bytes - 1,
@@ -316,7 +356,7 @@ fn preflight_rejects_each_budget_one_below_exact_usage() {
         },
     ] {
         assert_eq!(
-            preflight_ordinary_pack(pack.as_slice(), tighter)
+            prepare_ordinary_pack(io::Cursor::new(pack.as_slice()), exact.pack_bytes, tighter)
                 .unwrap_err()
                 .kind(),
             io::ErrorKind::FileTooLarge
@@ -338,7 +378,17 @@ fn preflight_rejects_each_budget_one_below_exact_usage() {
 
 #[test]
 fn preflight_requires_a_complete_pack_and_exact_trailer() {
-    let (pack, exact) = ordinary_pack();
+    let (pack, _, exact) = ordinary_pack();
+    assert_eq!(
+        prepare_ordinary_pack(
+            io::Cursor::new(&pack[..pack.len() - 1]),
+            exact.pack_bytes,
+            exact
+        )
+        .unwrap_err()
+        .kind(),
+        io::ErrorKind::InvalidData
+    );
     let mut changed_checksum = pack.clone();
     *changed_checksum.last_mut().unwrap() ^= 1;
     let doubled = [pack.as_slice(), pack.as_slice()].concat();
@@ -437,7 +487,7 @@ fn import_checks_tree_names_in_canonical_git_order() {
             assert_eq!(error.kind(), io::ErrorKind::InvalidData);
             assert!(error.to_string().contains(message), "{error}");
         } else {
-            let imported = import_commits(&pack[..], &[root], staging.path(), u64::MAX).unwrap();
+            let imported = index_commits(&pack[..], &[root], staging.path(), u64::MAX).unwrap();
             assert_eq!(
                 imported.repository().find_commit(root).unwrap().tree_id(),
                 tree.id()
@@ -460,7 +510,7 @@ fn import_does_not_follow_gitlinks() {
         .unwrap();
     let pack = pack_objects(&repo, &[root, tree.id()]);
     let staging = tempdir().unwrap();
-    let imported = import_commits(&pack[..], &[root], staging.path(), u64::MAX).unwrap();
+    let imported = index_commits(&pack[..], &[root], staging.path(), u64::MAX).unwrap();
     let target = imported.repository();
     let commit = target.find_commit(root).unwrap();
     assert_eq!(
@@ -512,6 +562,25 @@ fn import_requires_delta_bases_in_the_same_pack() {
     checksum(&mut standalone);
 
     let staging = tempdir().unwrap();
+    let mut file = staging_file(staging.path()).unwrap();
+    file.write_all(&standalone).unwrap();
+    let pack_bytes = standalone.len() as u64;
+    assert_eq!(
+        prepare_ordinary_pack(
+            file,
+            pack_bytes,
+            PackPreflightLimits {
+                pack_bytes,
+                objects: 6,
+                object_bytes: 4096,
+                inflated_bytes: 4096,
+            },
+        )
+        .unwrap_err()
+        .kind(),
+        io::ErrorKind::InvalidData
+    );
+    assert_eq!(staging.path().read_dir().unwrap().count(), 0);
     // Five ordinary objects and one deferred delta. Counting only indexed
     // objects during append would miss the excess before resolving the delta.
     let error = import_error(&undercounted[..], &[root], staging.path(), u64::MAX);
@@ -525,7 +594,7 @@ fn import_requires_delta_bases_in_the_same_pack() {
         io::ErrorKind::InvalidData
     );
     assert_eq!(repo.find_blob(base).unwrap().content(), b"a");
-    let imported = import_commits(&standalone[..], &[root], staging.path(), u64::MAX).unwrap();
+    let imported = index_commits(&standalone[..], &[root], staging.path(), u64::MAX).unwrap();
     let delta_object = repo.blob(b"b").unwrap();
     assert_eq!(
         imported
@@ -582,8 +651,8 @@ fn enforces_byte_limit_and_discards_partial_output() {
     let root = commit(&repo, None, &[], "note");
     let staging = tempdir().unwrap();
     let export = |limit| export_commits(&repo, workspace.path(), &[root], staging.path(), limit);
-    let size = export(u64::MAX).unwrap().metadata().unwrap().len();
-    assert_eq!(export(size).unwrap().metadata().unwrap().len(), size);
+    let size = export(u64::MAX).unwrap().seek(SeekFrom::End(0)).unwrap();
+    assert_eq!(export(size).unwrap().seek(SeekFrom::End(0)).unwrap(), size);
     assert_eq!(
         export(size - 1).unwrap_err().kind(),
         io::ErrorKind::FileTooLarge
