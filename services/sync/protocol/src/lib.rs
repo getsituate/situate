@@ -22,6 +22,7 @@ mod publication_wire;
 mod recovery;
 mod recovery_admission_wire;
 mod recovery_challenge;
+mod recovery_wire;
 mod reservation_wire;
 mod restart_verification_wire;
 mod scope;
@@ -53,6 +54,10 @@ pub use recovery::{
 };
 pub use recovery_admission_wire::{MAX_RECOVERY_ADMISSION_REQUEST_BYTES, RecoveryAdmissionRequest};
 pub use recovery_challenge::RecoveryChallenge;
+pub use recovery_wire::{
+    MAX_RECOVERY_LOG_BYTES, MAX_RECOVERY_OPENING_BYTES, OpenRecoveryRequest, RecoveryLogPage,
+    RecoveryLogRequest, RecoveryOpening,
+};
 pub use reservation_wire::{
     AccountScope, ReservationReceipt, ReservationRejection, ReservationRequest,
     ReservationResponse, SessionIdentity,
