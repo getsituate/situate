@@ -29,6 +29,7 @@ mod reference_storage_tests;
 pub mod rendering;
 pub mod sync_mutation_journal;
 pub mod sync_pack;
+pub mod sync_pin;
 pub mod workspace_identity;
 pub mod workspace_registry;
 pub mod workspaces;
