@@ -1,9 +1,6 @@
 ifndef::architecture-repository-root[]
 :architecture-repository-root: ../../..
 endif::[]
-ifndef::architecture-diagrams-root[]
-:architecture-diagrams-root: ../diagrams
-endif::[]
 
 === Product environments
 
@@ -49,17 +46,6 @@ Optional service rows describe required boundaries, not an operational service i
 The native conversation owner requests model work through link:{architecture-repository-root}/docs/architecture/index.adoc#glossary-model-access[Model Access], an internal host capability.
 Native adapters perform link:{architecture-repository-root}/docs/architecture/index.adoc#glossary-provider-transport[Provider Transport]: authentication, requests and streamed responses to the selected endpoint.
 See link:{architecture-repository-root}/requirements/data/requirements/REQ-0015-connect-user-provided-models.md[REQ-0015], link:{architecture-repository-root}/requirements/data/requirements/REQ-0016-managed-ai-access.md[REQ-0016] and link:{architecture-repository-root}/requirements/data/foundations.md#hosting-and-data-processing[hosting and processing constraints].
-[[synchronization-service-deployment]]
-==== Synchronization service deployment
-
-.Local synchronization stack. DevTui starts and stops one Compose project per worktree.
-image::{architecture-diagrams-root}/local-synchronization-stack.svg["DevTui starts the Rust service, PostgreSQL and Mailpit together. The service stores state in PostgreSQL and sends development email to Mailpit."]
-
-The <<synchronization-service-building-blocks,official service>> has one Rust implementation. Locally, Docker Compose runs it with PostgreSQL and Mailpit. Only the API and Mailpit inbox are published on device loopback; SQL and SMTP stay within the Compose network. Mailpit captures mail to synthetic addresses without relaying it to the internet. Stopping the stack retains the worktree's PostgreSQL data. The hosted instance uses separately configured infrastructure and does not run Mailpit or use development credentials.
-
-The delivery pipeline verifies and rolls out the service image independently of website and direct-release publication. Deployments identify the image by digest. A single PostgreSQL database stores account and authorization state, revision metadata and ciphertext on a persistent volume outside the backend container. A replacement must preserve that state, and only a ready instance may receive requests. An image rollback must not rewind the published revisions or reintroduce deleted access. The <<strategy-sync-pilot,pilot>> has no backups of server copies.
-
-Configuration, access control and release readiness belong to the service deployment. The desktop feature flag controls client visibility only and has no effect on service authorization. See <<adr-0028>> for the hosting boundary.
 
 ==== Storage and configuration boundaries
 
