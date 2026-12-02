@@ -68,14 +68,18 @@ impl Scope {
 
     pub fn decode(bytes: &[u8]) -> Result<Self, Error> {
         let mut input = Decoder(bytes);
+        let scope = Self::read(&mut input)?;
+        input.finish()?;
+        Ok(scope)
+    }
+
+    pub(crate) fn read(input: &mut Decoder<'_>) -> Result<Self, Error> {
         input.array(3)?;
-        let scope = Self {
+        Ok(Self {
             service: input.bytes_fixed()?,
             account: UuidV4::from_bytes(input.bytes_fixed()?)?,
             copy: UuidV4::from_bytes(input.bytes_fixed()?)?,
-        };
-        input.finish()?;
-        Ok(scope)
+        })
     }
 
     pub(crate) fn write(&self, out: &mut Vec<u8>) {

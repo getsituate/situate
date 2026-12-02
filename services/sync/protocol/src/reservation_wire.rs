@@ -205,14 +205,7 @@ impl ReservationReceipt {
             (2, 0) => Self::Committed {
                 copy: UuidV4::from_bytes(input.bytes_fixed()?)?,
             },
-            (2, 1) => Self::Rejected(match input.uint()? {
-                0 => ReservationRejection::StaleState,
-                1 => ReservationRejection::UnusableProof,
-                2 => ReservationRejection::MissingMaterial,
-                3 => ReservationRejection::Capacity,
-                4 => ReservationRejection::InvalidTransition,
-                _ => return Err(Error::InvalidCbor),
-            }),
+            (2, 1) => Self::Rejected(ReservationRejection::read(input)?),
             (1, 2) => Self::NotRecorded,
             _ => return Err(Error::InvalidCbor),
         };
@@ -229,20 +222,37 @@ impl ReservationReceipt {
             Self::Rejected(reason) => {
                 cbor::array(out, 2);
                 cbor::uint(out, 1);
-                let reason = match reason {
-                    ReservationRejection::StaleState => 0,
-                    ReservationRejection::UnusableProof => 1,
-                    ReservationRejection::MissingMaterial => 2,
-                    ReservationRejection::Capacity => 3,
-                    ReservationRejection::InvalidTransition => 4,
-                };
-                cbor::uint(out, reason);
+                reason.write(out);
             }
             Self::NotRecorded => {
                 cbor::array(out, 1);
                 cbor::uint(out, 2);
             }
         }
+    }
+}
+
+impl ReservationRejection {
+    pub(crate) fn read(input: &mut Decoder<'_>) -> Result<Self, Error> {
+        match input.uint()? {
+            0 => Ok(Self::StaleState),
+            1 => Ok(Self::UnusableProof),
+            2 => Ok(Self::MissingMaterial),
+            3 => Ok(Self::Capacity),
+            4 => Ok(Self::InvalidTransition),
+            _ => Err(Error::InvalidCbor),
+        }
+    }
+
+    pub(crate) fn write(self, out: &mut Vec<u8>) {
+        let reason = match self {
+            Self::StaleState => 0,
+            Self::UnusableProof => 1,
+            Self::MissingMaterial => 2,
+            Self::Capacity => 3,
+            Self::InvalidTransition => 4,
+        };
+        cbor::uint(out, reason);
     }
 }
 
