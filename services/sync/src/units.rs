@@ -66,29 +66,7 @@ impl Store {
             }
             return Ok(());
         }
-        let usage = tx.query_one(
-            "SELECT count(*), coalesce(sum(u.byte_length), 0),
-                    coalesce(sum(u.byte_length) FILTER (WHERE NOT u.retained), 0)
-             FROM copies c JOIN units u ON u.copy_id = c.id WHERE c.account_id = $1",
-            &[&session.account],
-        )?;
-        let count: i64 = usage.try_get(0)?;
-        let total: i64 = usage.try_get(1)?;
-        let staged: i64 = usage.try_get(2)?;
-        let size = i64::from(length);
-        if count >= MAX_UNITS_PER_ACCOUNT {
-            return Err(Error::Capacity("account ciphertext"));
-        }
-        check_staging(limits, total, staged, size, RestartUsage::default(), false)?;
-        // Publication changes retention, not the charge for the stored bytes.
-        let changed = tx.execute(
-            "UPDATE limits SET ciphertext_bytes = ciphertext_bytes + $1
-             WHERE id = 1 AND ciphertext_bytes <= $2",
-            &[&size, &(MAX_STORE_CIPHERTEXT_BYTES - size)],
-        )?;
-        if changed != 1 {
-            return Err(Error::Capacity("store ciphertext"));
-        }
+        charge_staging(&mut tx, limits, &session.account, length)?;
         tx.execute(
             "INSERT INTO units (copy_id, id, byte_length, digest, ciphertext, retained, expires_at)
              VALUES ($1, $2, $3, $4, $5, FALSE, statement_timestamp() + make_interval(secs => $6::bigint))",
@@ -100,7 +78,7 @@ impl Store {
 
     /// Removes one batch of expired unpublished units and releases their storage charge.
     pub fn expire_staged_batch(&mut self) -> Result<i64> {
-        // Earlier v2 stores lack the referencing index, so FK checks can scan history.
+        // Keep cleanup from waiting indefinitely while it holds the shared writer lock.
         let mut tx = self.write_with_timeout(Some("1s"))?;
         let deleted = tx.query_one(
             "WITH expired AS (
@@ -113,17 +91,22 @@ impl Store {
              SELECT count(*), coalesce(sum(byte_length), 0) FROM removed",
             &[&EXPIRY_BATCH_UNITS],
         )?;
-        let count: i64 = deleted.try_get(0)?;
-        if count > 0 {
-            let released: i64 = deleted.try_get(1)?;
-            if tx.execute(
+        let mut count: i64 = deleted.try_get(0)?;
+        let mut released: i64 = deleted.try_get(1)?;
+        if count < EXPIRY_BATCH_UNITS {
+            let (v1_count, v1_bytes) =
+                crate::v1_staging::expire(&mut tx, EXPIRY_BATCH_UNITS - count)?;
+            count += v1_count;
+            released += v1_bytes;
+        }
+        if count > 0
+            && tx.execute(
                 "UPDATE limits SET ciphertext_bytes = ciphertext_bytes - $1
                  WHERE id = 1 AND ciphertext_bytes >= $1",
                 &[&released],
             )? != 1
-            {
-                return Err(Error::CorruptData);
-            }
+        {
+            return Err(Error::CorruptData);
         }
         tx.commit()?;
         Ok(count)
@@ -168,6 +151,48 @@ impl Store {
         check_grant(&mut tx, session, copy)?;
         read_verified_unit(&mut tx, copy, unit_id, true)
     }
+}
+
+pub(crate) fn charge_staging(
+    tx: &mut Transaction<'_>,
+    limits: crate::Limits,
+    account: &str,
+    length: i32,
+) -> Result<()> {
+    let usage = tx.query_one(
+        "SELECT count(*), coalesce(sum(byte_length), 0),
+                coalesce(sum(byte_length) FILTER (WHERE NOT retained), 0)
+         FROM (
+            SELECT u.byte_length, u.retained
+            FROM copies c JOIN units u ON u.copy_id = c.id WHERE c.account_id = $1
+            UNION ALL
+            SELECT u.byte_length, FALSE
+            FROM v1_reservations r JOIN v1_staged_units u ON u.copy_id = r.copy_id
+            WHERE r.account_id = $1 AND u.unit IS NOT NULL
+         ) AS usage",
+        &[&account],
+    )?;
+    if usage.try_get::<_, i64>(0)? >= MAX_UNITS_PER_ACCOUNT {
+        return Err(Error::Capacity("account ciphertext"));
+    }
+    let size = i64::from(length);
+    check_staging(
+        limits,
+        usage.try_get(1)?,
+        usage.try_get(2)?,
+        size,
+        RestartUsage::default(),
+        false,
+    )?;
+    if tx.execute(
+        "UPDATE limits SET ciphertext_bytes = ciphertext_bytes + $1
+         WHERE id = 1 AND ciphertext_bytes <= $2",
+        &[&size, &(MAX_STORE_CIPHERTEXT_BYTES - size)],
+    )? != 1
+    {
+        return Err(Error::Capacity("store ciphertext"));
+    }
+    Ok(())
 }
 
 pub(crate) fn read_verified_unit(

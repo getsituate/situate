@@ -810,6 +810,37 @@ fn offline_upgrade_preserves_v1_data_and_rolls_back_on_interruption() {
         .get::<_, bool>(0)
     );
     refuse_v4(&expected, "incompatible synchronization store");
+
+    let step = "--migrate-v4-to-v5";
+    let assert_v4 = |pg: &mut postgres::Client| {
+        assert!(matches!(
+            Store::open(db.url(), false),
+            Err(Error::IncompatibleStore)
+        ));
+        assert!(
+            pg.query_one(
+                "SELECT version = 4 AND to_regclass('v1_staged_units') IS NULL
+             AND to_regclass('v1_genesis_rejections_v4') IS NULL FROM store_format",
+                &[],
+            )
+            .unwrap()
+            .get::<_, bool>(0)
+        );
+        assert_eq!(v3_state(pg), reservation);
+    };
+    let mut wrong = spawn_upgrade(step, &format!("{system}:{other_oid}"));
+    assert!(!wrong.wait_exit().success());
+    assert!(
+        wrong
+            .stderr()
+            .contains("database identity does not match the upgrade target")
+    );
+    interrupt(&mut pg, step);
+    assert_v4(&mut pg);
+    let mut upgrade = spawn_upgrade(step, &expected);
+    assert!(upgrade.wait_exit().success(), "{}", upgrade.stderr());
+    assert_eq!(v3_state(&mut pg), reservation);
+    assert!(!spawn_upgrade(step, &expected).wait_exit().success());
     drop(Store::open(other_db.url(), true).unwrap());
     let installed_layout = |pg: &mut postgres::Client| {
         let row = pg.query_one(
