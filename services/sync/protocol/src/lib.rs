@@ -20,6 +20,7 @@ pub mod pairing_envelope;
 mod publication_wire;
 #[cfg(feature = "client")]
 mod recovery;
+mod recovery_challenge;
 mod reservation_wire;
 mod restart_verification_wire;
 mod scope;
@@ -45,7 +46,11 @@ pub use log::{
 pub use pairing::{PairingComparison, PairingContext, PairingRole, PairingTranscript, PairingView};
 pub use publication_wire::{MAX_PUBLICATION_REQUEST_BYTES, PublicationRequest};
 #[cfg(feature = "client")]
-pub use recovery::{OpenedRecovery, RecoveryEnvelope, RecoveryKey, create_recovery, open_recovery};
+pub use recovery::{
+    OpenedRecovery, ReceivedRecoveryChallenge, RecoveryEnvelope, RecoveryKey, RecoveryProofError,
+    create_recovery, open_recovery,
+};
+pub use recovery_challenge::RecoveryChallenge;
 pub use reservation_wire::{
     AccountScope, ReservationReceipt, ReservationRejection, ReservationRequest,
     ReservationResponse, SessionIdentity,
