@@ -1,4 +1,5 @@
 use postgres::{Row, Transaction};
+use sha2::{Digest as _, Sha256};
 use situate_sync_protocol::{
     GenesisAttachment, OperationBinding, RECOVERY_CIPHERTEXT_BYTES, RecoveryRecord, Scope,
     SignedEntry, Transition, UuidV4, VerifiedLog,
@@ -51,8 +52,10 @@ impl Store {
                 record.require_exact(entry, attachment)?;
                 return Ok(V1GenesisOutcome::Committed(record.hash));
             }
-            if let Some(record) = reservation.rejected(&mut tx, operation)? {
-                record.require_exact(entry, attachment)?;
+            if let Some(digest) = reservation.rejected(&mut tx, operation)? {
+                if digest != reservation.input_digest(&entry.encode(), &attachment.encode()) {
+                    return Err(Error::Conflict);
+                }
                 return Ok(V1GenesisOutcome::RejectedStaleState);
             }
         }
@@ -61,7 +64,7 @@ impl Store {
             return Err(Error::Denied);
         }
         let hash = verify_genesis(scope, reservation.creator, entry, attachment)?;
-        let (insert, outcome) = if committed.is_some() {
+        let outcome = if committed.is_some() {
             let count: i64 = tx
                 .query_one(
                     "SELECT count(*) FROM v1_genesis_rejections WHERE copy_id = $1",
@@ -72,28 +75,23 @@ impl Store {
                 tx.commit()?;
                 return Err(Error::Capacity("v1 genesis receipts"));
             }
-            (
-                "INSERT INTO v1_genesis_rejections (copy_id, operation, entry_hash, entry, attachment)
-                 VALUES ($1, $2, $3, $4, $5)",
-                V1GenesisOutcome::RejectedStaleState,
-            )
+            let input_digest = reservation.input_digest(&entry.encode(), &attachment.encode());
+            insert_rejection(&mut tx, &reservation.copy, operation, input_digest)?;
+            V1GenesisOutcome::RejectedStaleState
         } else {
-            (
+            tx.execute(
                 "INSERT INTO v1_genesis (copy_id, operation, entry_hash, entry, attachment)
                  VALUES ($1, $2, $3, $4, $5)",
-                V1GenesisOutcome::Committed(hash),
-            )
+                &[
+                    &reservation.copy,
+                    &operation.as_slice(),
+                    &hash.as_slice(),
+                    &entry.encode(),
+                    &attachment.encode(),
+                ],
+            )?;
+            V1GenesisOutcome::Committed(hash)
         };
-        tx.execute(
-            insert,
-            &[
-                &reservation.copy,
-                &operation.as_slice(),
-                &hash.as_slice(),
-                &entry.encode(),
-                &attachment.encode(),
-            ],
-        )?;
         tx.commit()?;
         Ok(outcome)
     }
@@ -139,15 +137,15 @@ impl Store {
     }
 }
 
-struct OrdinaryReservation {
+pub(crate) struct OrdinaryReservation {
     scope: Scope,
-    copy: String,
+    pub(crate) copy: String,
     creator: UuidV4,
-    expires_at: i64,
+    pub(crate) expires_at: i64,
 }
 
 impl OrdinaryReservation {
-    fn load(
+    pub(crate) fn load(
         tx: &mut Transaction<'_>,
         session: &Session,
         scope: Scope,
@@ -184,6 +182,11 @@ impl OrdinaryReservation {
         })
     }
 
+    pub(crate) fn require_verified_genesis(&self, tx: &mut Transaction<'_>) -> Result<()> {
+        self.committed(tx)?.ok_or(Error::Denied)?;
+        Ok(())
+    }
+
     fn committed(&self, tx: &mut Transaction<'_>) -> Result<Option<RecordedGenesis>> {
         tx.query_opt(
             "SELECT operation, entry_hash, entry, attachment FROM v1_genesis WHERE copy_id = $1",
@@ -193,19 +196,80 @@ impl OrdinaryReservation {
         .transpose()
     }
 
-    fn rejected(
-        &self,
-        tx: &mut Transaction<'_>,
-        operation: Digest,
-    ) -> Result<Option<RecordedGenesis>> {
+    fn rejected(&self, tx: &mut Transaction<'_>, operation: Digest) -> Result<Option<Digest>> {
         tx.query_opt(
-            "SELECT operation, entry_hash, entry, attachment FROM v1_genesis_rejections
-             WHERE copy_id = $1 AND operation = $2",
+            "SELECT input_digest FROM v1_genesis_rejections WHERE copy_id = $1 AND operation = $2",
             &[&self.copy, &operation.as_slice()],
         )?
-        .map(|row| RecordedGenesis::verify(&row, self))
+        .map(|row| read_digest(&row, 0))
         .transpose()
     }
+
+    fn input_digest(&self, entry: &[u8], attachment: &[u8]) -> Digest {
+        let mut hash = Sha256::new();
+        hash.update(b"situate-sync genesis rejection v1\0");
+        hash.update(self.scope.encode());
+        hash.update(self.creator.as_bytes());
+        hash.update((entry.len() as u32).to_be_bytes());
+        hash.update(entry);
+        hash.update(attachment);
+        hash.finalize().into()
+    }
+}
+
+fn insert_rejection(
+    tx: &mut Transaction<'_>,
+    copy: &str,
+    operation: Digest,
+    input_digest: Digest,
+) -> Result<()> {
+    tx.execute(
+        "INSERT INTO v1_genesis_rejections (copy_id, operation, input_digest) VALUES ($1, $2, $3)",
+        &[&copy, &operation.as_slice(), &input_digest.as_slice()],
+    )?;
+    Ok(())
+}
+
+pub(crate) fn migrate_v4_rejections(tx: &mut Transaction<'_>, namespace: Digest) -> Result<()> {
+    tx.batch_execute(
+        "DECLARE v4_rejections NO SCROLL CURSOR FOR
+         SELECT j.operation, j.entry_hash, j.entry, j.attachment,
+                r.copy_id, r.account_id, r.creator_id, r.expires_at
+         FROM v1_genesis_rejections_v4 j LEFT JOIN v1_reservations r ON r.copy_id = j.copy_id",
+    )?;
+    loop {
+        let rows = tx.query("FETCH FORWARD 64 FROM v4_rejections", &[])?;
+        if rows.is_empty() {
+            break;
+        }
+        for row in rows {
+            let uuid = |index| -> Result<UuidV4> {
+                row.try_get::<_, &str>(index)?
+                    .parse()
+                    .map_err(|_| Error::CorruptData)
+            };
+            let reservation = OrdinaryReservation {
+                scope: Scope {
+                    service: namespace,
+                    account: uuid(5)?,
+                    copy: uuid(4)?,
+                },
+                copy: row.try_get(4)?,
+                creator: uuid(6)?,
+                expires_at: row.try_get(7)?,
+            };
+            let record = RecordedGenesis::verify(&row, &reservation)?;
+            let digest = reservation.input_digest(row.try_get(2)?, row.try_get(3)?);
+            insert_rejection(
+                tx,
+                &reservation.copy,
+                record.log.entry.body().operation,
+                digest,
+            )?;
+        }
+    }
+    tx.batch_execute("CLOSE v4_rejections; DROP TABLE v1_genesis_rejections_v4")?;
+    Ok(())
 }
 
 struct RecordedGenesis {

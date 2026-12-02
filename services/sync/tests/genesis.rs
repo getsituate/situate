@@ -21,6 +21,8 @@ use uuid::Uuid;
 
 #[path = "support/postgres.rs"]
 mod fixture;
+#[path = "genesis/staging.rs"]
+mod staging;
 mod support;
 
 use fixture::{TestDatabase, connect};
@@ -483,6 +485,130 @@ fn stale_genesis_capacity_never_evicts_or_binds_an_overflow_operation() {
         store.v1_genesis_receipt(&outsider, target, earliest.body().operation),
         Err(Error::Denied)
     ));
+}
+
+#[test]
+fn both_v4_layouts_preserve_committed_genesis_and_convert_stale_receipts() {
+    for with_rejections in [false, true] {
+        let db = TestDatabase::new();
+        let mut store = Store::open(db.url(), true).unwrap();
+        let owner = support::register(&mut store, OWNER);
+        let scope = reserve(&mut store, &owner, 1);
+        let creator = owner.device_id().parse().unwrap();
+        let (committed, current) = genesis(scope, creator, 1, None);
+        let (stale, unused) = genesis(scope, creator, 2, None);
+        store
+            .install_v1_genesis(&owner, scope, &committed, attach(&current))
+            .unwrap();
+        drop(store);
+
+        let mut pg = connect(db.url());
+        let modern: bool = pg
+            .query_one(
+                "SELECT current_setting('server_version_num')::integer >= 180000",
+                &[],
+            )
+            .unwrap()
+            .get(0);
+        let hash = match (with_rejections, modern) {
+            (false, false) => "5b6b39dc6c52171dbf8ca35b381fd711db5e4a0cb543dde228b4681feab5a0c6",
+            (false, true) => "7813c03edb8b1924253b051eacc7766e350c8a285c253019be5d340c71292ee9",
+            (true, false) => "6e606951fb74b3045f51bd01d0ad249bb66c3d8a0a7ebbe312b788d6225aab0a",
+            (true, true) => "6209ca9bddbe1a6b0c72921889cd0d1937697b1fe319cb556afde4293f1471a8",
+        };
+        pg.batch_execute("DROP TABLE v1_staged_units, v1_genesis_rejections")
+            .unwrap();
+        if with_rejections {
+            let (_, ddl) = include_str!("../src/schema/v4.sql")
+                .split_once("CREATE TABLE public.v1_genesis_rejections")
+                .unwrap();
+            pg.batch_execute(&format!("CREATE TABLE public.v1_genesis_rejections{ddl}"))
+                .unwrap();
+            pg.execute(
+                "INSERT INTO v1_genesis_rejections
+                 SELECT copy_id, $1, $2, $3, $4 FROM v1_genesis",
+                &[
+                    &stale.body().operation.as_slice(),
+                    &stale.hash(&scope).as_slice(),
+                    &stale.encode(),
+                    &attach(&unused).encode(),
+                ],
+            )
+            .unwrap();
+        }
+        pg.execute(
+            "UPDATE store_format SET version = 4, fingerprint = decode($1, 'hex')",
+            &[&hash],
+        )
+        .unwrap();
+        let target: String = pg.query_one(
+            "SELECT system_identifier::text || ':' || oid::text FROM pg_control_system(), pg_database
+             WHERE datname = current_database()", &[],
+        ).unwrap().get(0);
+        let migrate = || Store::migrate_v4_to_v5(db.url(), target.parse().unwrap());
+        assert!(matches!(
+            Store::open(db.url(), false),
+            Err(Error::IncompatibleStore)
+        ));
+        if with_rejections {
+            let mut corrupted = unused;
+            corrupted.ciphertext[0] ^= 1;
+            pg.execute(
+                "UPDATE v1_genesis_rejections SET attachment = $1",
+                &[&attach(&corrupted).encode()],
+            )
+            .unwrap();
+            assert!(matches!(migrate(), Err(Error::CorruptData)));
+            assert_eq!(
+                pg.query_one("SELECT version FROM store_format", &[])
+                    .unwrap()
+                    .get::<_, i32>(0),
+                4
+            );
+            pg.execute(
+                "UPDATE v1_genesis_rejections SET attachment = $1",
+                &[&attach(&unused).encode()],
+            )
+            .unwrap();
+        }
+        migrate().unwrap();
+
+        let mut store = Store::open(db.url(), false).unwrap();
+        let actual = store
+            .read_v1_provisional_genesis(&owner, scope)
+            .unwrap()
+            .unwrap();
+        assert_eq!((actual.entry, actual.record), (committed, current.record));
+        assert_eq!(
+            store
+                .v1_genesis_receipt(&owner, scope, stale.body().operation)
+                .unwrap(),
+            with_rejections.then_some(RejectedStaleState)
+        );
+        if with_rejections {
+            assert_eq!(
+                store
+                    .install_v1_genesis(&owner, scope, &stale, attach(&unused))
+                    .unwrap(),
+                RejectedStaleState
+            );
+            let mut changed = unused;
+            changed.ciphertext[0] ^= 1;
+            assert!(matches!(
+                store.install_v1_genesis(&owner, scope, &stale, attach(&changed)),
+                Err(Error::Conflict)
+            ));
+            let row = pg
+                .query_one(
+                    "SELECT to_jsonb(j) - 'copy_id' - 'operation' - 'input_digest' = '{}'::jsonb,
+                                 length(input_digest) FROM v1_genesis_rejections j",
+                    &[],
+                )
+                .unwrap();
+            assert!(row.get::<_, bool>(0));
+            assert_eq!(row.get::<_, i32>(1), 32);
+        }
+    }
 }
 
 #[test]

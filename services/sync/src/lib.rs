@@ -5,6 +5,7 @@ mod reservations;
 mod restart_capacity;
 mod schema;
 mod units;
+mod v1_staging;
 
 #[cfg(all(test, feature = "postgres-tests"))]
 #[path = "../tests/support/postgres.rs"]
@@ -157,6 +158,11 @@ impl Store {
     /// Adds ordinary genesis storage to an offline v3 database.
     pub fn migrate_v3_to_v4(database_url: &str, expected: DatabaseIdentity) -> Result<()> {
         schema::migrate(database_url, expected, 3)
+    }
+
+    /// Adds ordinary provisional staging to an offline v4 database.
+    pub fn migrate_v4_to_v5(database_url: &str, expected: DatabaseIdentity) -> Result<()> {
+        schema::migrate(database_url, expected, 4)
     }
 
     fn connect(

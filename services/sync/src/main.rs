@@ -15,7 +15,7 @@ use std::{
 use situate_sync::{Limits, Store};
 use tempfile::NamedTempFile;
 
-const USAGE: &str = "Usage: situate-sync --listen <IPv4:PORT> [--initialize] [--ready-file <NEW_PATH>] [--allow-local-http]\n       situate-sync --migrate-v1-to-v2 <system-identifier>:<database-oid>\n       situate-sync --migrate-v2-to-v3 <system-identifier>:<database-oid>\n       situate-sync --migrate-v3-to-v4 <system-identifier>:<database-oid>";
+const USAGE: &str = "Usage: situate-sync --listen <IPv4:PORT> [--initialize] [--ready-file <NEW_PATH>] [--allow-local-http]\n       situate-sync --migrate-v1-to-v2 <system-identifier>:<database-oid>\n       situate-sync --migrate-v2-to-v3 <system-identifier>:<database-oid>\n       situate-sync --migrate-v3-to-v4 <system-identifier>:<database-oid>\n       situate-sync --migrate-v4-to-v5 <system-identifier>:<database-oid>";
 
 struct Options {
     listen: SocketAddrV4,
@@ -111,6 +111,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         )),
         Some("--migrate-v2-to-v3") => Some((Store::migrate_v2_to_v3 as _, "v2 to v3")),
         Some("--migrate-v3-to-v4") => Some((Store::migrate_v3_to_v4 as _, "v3 to v4")),
+        Some("--migrate-v4-to-v5") => Some((Store::migrate_v4_to_v5 as _, "v4 to v5")),
         _ => None,
     };
     if let Some((migrate, step)) = migration {
