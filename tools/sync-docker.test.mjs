@@ -41,6 +41,10 @@ test("the sync image uses pinned bases and an allowlisted build context", () => 
     "!Cargo.lock",
     "!src/",
     "!src/**",
+    "!protocol/",
+    "!protocol/Cargo.toml",
+    "!protocol/src/",
+    "!protocol/src/**",
   ]);
 });
 

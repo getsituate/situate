@@ -12,7 +12,12 @@ const XYZ_SHA256: &str = "3608bca1e44ea6c4d268eb6db02260269892c0b42b86bbf1e77a6f
 const SHA256: &str = "x-situate-sha256";
 const OCTET_STREAM: &str = "application/octet-stream";
 
-async fn sign_in(app: &Router, state: &AccountState<Inbox>, email: &str, device: u8) -> String {
+pub(super) async fn sign_in(
+    app: &Router,
+    state: &AccountState<Inbox>,
+    email: &str,
+    device: u8,
+) -> String {
     let challenge = object(call(app, EMAIL_CODE, json!({"email": email})).await).await;
     let (_, code) = state.lock().await.mail.delivery.take().unwrap();
     let device = hex::encode([device; 32]);

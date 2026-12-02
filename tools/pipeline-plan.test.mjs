@@ -167,15 +167,26 @@ test("sync input selects only service suites and shared policy", () => {
   }
 });
 
-test("standalone sync protocol changes run the wire tests without building the service image", () => {
-  const path = "services/sync/protocol/src/unit.rs";
-  const plan = planPaths([path]);
-  assert.equal(plan.appImpact, false);
+test("sync wire code checks the protocol and service; protocol-only test vectors do not build the image", () => {
+  const code = planPaths(["services/sync/protocol/src/unit.rs"]);
+  assert.equal(code.appImpact, false);
   assert.deepEqual(
-    plan.lanes.map(({ id }) => id),
+    code.lanes.map(({ id }) => id),
+    ["policy", "tooling", "docker-integration"],
+  );
+  assert.deepEqual(code.lanes[1].suites, [
+    "sync-format",
+    "sync-clippy",
+    "sync-test",
+    "sync-protocol",
+  ]);
+  assert.deepEqual(code.lanes[2].suites, ["sync-docker"]);
+  const vectors = planPaths(["services/sync/protocol/tests/vectors/v1.txt"]);
+  assert.deepEqual(
+    vectors.lanes.map(({ id }) => id),
     ["policy", "tooling"],
   );
-  assert.deepEqual(plan.lanes[1].suites, ["sync-protocol"]);
+  assert.deepEqual(vectors.lanes[1].suites, ["sync-protocol"]);
 });
 
 test("sync preflight changes verify rollout evidence without building or releasing the app", () => {

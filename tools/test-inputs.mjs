@@ -64,7 +64,10 @@ const rust =
 const tools = /^tools\/(?!dev-tui\/)/;
 const sync = (file) => file.startsWith("services/sync/");
 const syncProtocol = (file) => file.startsWith("services/sync/protocol/");
-const syncBackend = (file) => sync(file) && !syncProtocol(file);
+const syncBackend = (file) =>
+  sync(file) &&
+  (!syncProtocol(file) ||
+    /^services\/sync\/protocol\/(?:src\/|Cargo\.toml$)/.test(file));
 const syncPreflight = (file) => file.startsWith("infrastructure/sync/");
 const syncRustSuites = ["sync-format", "sync-clippy", "sync-test"];
 const syncRunnerInput =

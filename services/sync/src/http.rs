@@ -1,3 +1,4 @@
+mod reservations;
 #[cfg(all(test, feature = "postgres-tests"))]
 mod tests;
 mod workspace;
@@ -114,6 +115,7 @@ fn local_router<M: MailDelivery + Send + 'static>(state: AccountState<M>) -> Rou
         .layer(RequestBodyLimitLayer::new(MAX_BODY_BYTES))
         .with_state(state.clone())
         .merge(workspace::routes(state.clone()))
+        .merge(reservations::routes(state.clone()))
         .layer(TimeoutLayer::with_status_code(
             StatusCode::REQUEST_TIMEOUT,
             REQUEST_TIMEOUT,
