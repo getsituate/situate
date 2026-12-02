@@ -153,9 +153,11 @@ fn receipt(
 }
 
 fn observe_time(tx: &mut Transaction<'_>) -> Result<i64> {
+    // A reservation can expire while this transaction waits for the row.
+    tx.query_one("SELECT id FROM v1_deployment WHERE id = 1 FOR UPDATE", &[])?;
     // Persist observed time so a clock rollback cannot make an expired reservation live again.
     Ok(tx.query_one(
-        "UPDATE v1_deployment SET clock_floor = greatest(clock_floor, floor(extract(epoch FROM statement_timestamp()))::bigint)
+        "UPDATE v1_deployment SET clock_floor = greatest(clock_floor, floor(extract(epoch FROM clock_timestamp()))::bigint)
          WHERE id = 1 RETURNING clock_floor",
         &[],
     )?.try_get(0)?)
