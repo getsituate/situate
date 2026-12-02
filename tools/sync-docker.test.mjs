@@ -421,10 +421,10 @@ test("preexisting project resources are not removed", (t) => {
   }
 });
 
-test("v3-to-v4 upgrades only the retained project volume without launching sync or Mailpit", (t) => {
+test("an upgrade only mounts the retained project volume and does not launch sync or Mailpit", (t) => {
   const { root, trace, env, project } = fixture(t);
   writeFileSync(join(root, "retained-volume"), project);
-  const migration = "--migrate-v3-to-v4";
+  const migration = "--migrate-v4-to-v5";
   const args = ["--project", project, migration];
   const result = run(supervisor, args, env);
   assert.equal(result.status, 0, result.stderr);
@@ -449,15 +449,15 @@ test("v3-to-v4 upgrades only the retained project volume without launching sync 
   assert.doesNotMatch(commands.join("\n"), /curl |volume rm|--initialize/);
 });
 
-test("v3-to-v4 refuses missing or foreign volumes, active project locks, and an unverified target", (t) => {
+test("an upgrade refuses missing or foreign volumes, active project locks, and an unverified target", (t) => {
   const { root, trace, env, project, ready } = fixture(t);
-  const migration = "--migrate-v3-to-v4";
+  const migration = "--migrate-v4-to-v5";
   const args = ["--project", project, migration];
 
   assert.ok(run(supervisor, ["--help"], env).stdout.includes(migration));
   for (const extra of [
     [migration],
-    ["--migrate-v2-to-v3"],
+    ["--migrate-v3-to-v4"],
     ["--ready-file", ready],
   ]) {
     assert.match(run(supervisor, [...args, ...extra], env).stderr, /Usage:/);

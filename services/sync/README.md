@@ -24,10 +24,10 @@ Keep the script running while you use the stack. Ctrl-C stops and removes its co
 Stop the local stack with Ctrl-C and wait for it to exit. In the same worktree, use the same project name:
 
 ```sh
-bash services/sync/local-stack.sh --project situate-sync-my-worktree --migrate-v3-to-v4
+bash services/sync/local-stack.sh --project situate-sync-my-worktree --migrate-v4-to-v5
 ```
 
-For an earlier store, finish each preceding step in order: `--migrate-v1-to-v2` if needed, then `--migrate-v2-to-v3`. Each command reads the database identity from the PostgreSQL container that mounts the project's volume, runs a one-shot upgrade, and stops PostgreSQL when it finishes. Normal startup does not migrate the store. After the last step succeeds, start the stack with a new readiness file. If an upgrade fails, keep the volume and check the reported error. Do not remove the volume or try `--initialize` on it.
+For an earlier store, finish each preceding step in order: `--migrate-v1-to-v2`, `--migrate-v2-to-v3`, then `--migrate-v3-to-v4`, as applicable. Each command reads the database identity from the PostgreSQL container that mounts the project's volume, runs a one-shot upgrade, and stops PostgreSQL when it finishes. Normal startup does not migrate the store. After the last step succeeds, start the stack with a new readiness file. If an upgrade fails, keep the volume and check the reported error. Do not remove the volume or try `--initialize` on it.
 
 ## Smoke tests
 
@@ -55,15 +55,15 @@ FROM pg_catalog.pg_control_system() c, pg_catalog.pg_database d
 WHERE d.datname = pg_catalog.current_database();
 ```
 
-Run the new image with `--migrate-v3-to-v4 <system-identifier>:<database-oid>` and a direct `SITUATE_SYNC_DATABASE_URL` to that server, not a transaction pooler. For earlier stores, run each preceding step in order (`--migrate-v1-to-v2`, then `--migrate-v2-to-v3`, as applicable) with the same identity and URL. These commands open no HTTP listener. Each compares both identity values on the upgrade connection. A physical clone or promoted replica can share both values with the original; independently verify the server and volume as well.
+Run the new image with `--migrate-v4-to-v5 <system-identifier>:<database-oid>` and a direct `SITUATE_SYNC_DATABASE_URL` to that server, not a transaction pooler. For earlier stores, run each preceding step in order (`--migrate-v1-to-v2`, `--migrate-v2-to-v3`, then `--migrate-v3-to-v4`, as applicable) with the same identity and URL. These commands open no HTTP listener. Each compares both identity values on the upgrade connection. A physical clone or promoted replica can share both values with the original; independently verify the server and volume as well.
 
 The upgrade login needs permission to create tables and indexes and to write the affected store tables. For v1 to v2 it must also be able to alter existing tables. The upgrade also requires `EXECUTE` on `pg_catalog.pg_control_system()`. A lookup failure, identity mismatch, running service, wrong schema version, or unrecognized schema stops the upgrade.
 
-All steps preserve limits, sessions, ciphertext and publication outcomes. The v1-to-v2 step gives existing unpublished bytes a fresh seven-day grace period. The v2-to-v3 step adds a separate reservation store without converting legacy copies or grants. The v3-to-v4 step adds ordinary genesis storage without rewriting reservations, their deadlines, or the deployment namespace. Each step commits as a single transaction. If the outcome is uncertain, check `SELECT version FROM public.store_format WHERE id = 1` on the intended database before retrying. Start the new image after confirming v4; older images cannot open it.
+All steps preserve limits, sessions, ciphertext and publication outcomes. The v1-to-v2 step gives existing unpublished bytes a fresh seven-day grace period. The v2-to-v3 step adds a separate reservation store without converting legacy copies or grants. The v3-to-v4 step adds ordinary genesis storage without rewriting reservations, their deadlines, or the deployment namespace. The v4-to-v5 step adds v1 staging. It preserves committed genesis and replaces any rejected genesis attachment with an exact request digest so receipts remain usable without retaining the rejected ciphertext. Each step commits as a single transaction. If the outcome is uncertain, check `SELECT version FROM public.store_format WHERE id = 1` on the intended database before retrying. Start the new image after confirming v5; older images cannot open it.
 
 ### Unpublished uploads
 
-The service checks for expired uploads on startup and once a minute while running. Each pass removes up to 64 unpublished units that have not been accepted for seven days, freeing their account and staging usage. Re-uploading the same bytes refreshes a staged unit's deadline; checking for it does not. Published units and publication receipts do not expire.
+The service checks for expired uploads on startup and once a minute while running. Each pass removes up to 64 expired units and releases their account and staging usage. On `/v1/sync/records`, provisional units expire after 24 hours or at reservation expiry, whichever comes first. Exact retries do not extend their lifetime, and an expired unit ID remains bound to its original length and digest. On `/v1/copies`, unpublished units have a seven-day lifetime that an accepted exact retry can refresh. Inspection never extends a deadline. Published units and publication receipts do not expire.
 
 ## Publishing the image
 

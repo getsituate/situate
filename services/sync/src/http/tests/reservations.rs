@@ -3,9 +3,10 @@ use std::num::NonZeroU64;
 use ring::signature::{Ed25519KeyPair, KeyPair};
 use situate_sync_protocol::{
     AccountScope, DeviceRecord, EntryBody, GenesisAttachment, GenesisReceipt, GenesisRequest,
-    GenesisSubmission, MAX_GENESIS_REQUEST_BYTES, ProvisionalLogPage, ProvisionalLogRequest,
-    ReservationReceipt, ReservationRejection, ReservationRequest, ReservationResponse, Scope,
-    SignedEntry, Transition, create_recovery,
+    GenesisSubmission, MAX_GENESIS_REQUEST_BYTES, MAX_STAGED_UNIT_REQUEST_BYTES,
+    ProvisionalLogPage, ProvisionalLogRequest, ReservationReceipt, ReservationRejection,
+    ReservationRequest, ReservationResponse, Scope, SignedEntry, StagedUnitRequest, Transition,
+    UnitPosition, create_recovery, seal,
 };
 
 use super::{
@@ -195,6 +196,29 @@ fn accepts_only_the_reservation_creators_genesis_and_reads_its_exact_result() {
             scope,
             operation: entry.body().operation,
         };
+        let unit = seal(
+            &scope,
+            NonZeroU64::MIN,
+            &[0x21; 32],
+            [0x12; 32],
+            UnitPosition::Payload(0),
+            b"synthetic content",
+        )
+        .unwrap();
+        let put = StagedUnitRequest::Put {
+            scope,
+            id: unit.reference.id,
+            bytes: &unit.bytes,
+        };
+        let inspect = StagedUnitRequest::Inspect {
+            scope,
+            id: unit.reference.id,
+        };
+        empty(
+            call_records(&app, Some(&owner), CBOR, put.encode().unwrap()).await,
+            StatusCode::FORBIDDEN,
+        )
+        .await;
         assert_eq!(
             genesis_reply(&app, &owner, &genesis_lookup).await,
             GenesisReceipt::NotRecorded
@@ -209,6 +233,8 @@ fn accepts_only_the_reservation_creators_genesis_and_reads_its_exact_result() {
                 submit(entry.clone()).encode(),
                 genesis_lookup.encode(),
                 read.encode(),
+                put.encode().unwrap(),
+                inspect.encode().unwrap(),
             ] {
                 empty(
                     call_records(&app, Some(caller), CBOR, body).await,
@@ -253,6 +279,37 @@ fn accepts_only_the_reservation_creators_genesis_and_reads_its_exact_result() {
             genesis_reply(&app, &owner, &submit(competing)).await,
             refused
         );
+
+        empty(
+            call_records(&app, Some(&owner), CBOR, inspect.encode().unwrap()).await,
+            StatusCode::NOT_FOUND,
+        )
+        .await;
+        for request in [put, put, inspect] {
+            let response = call_records(&app, Some(&owner), CBOR, request.encode().unwrap()).await;
+            assert_eq!(response.status(), StatusCode::OK);
+            let bytes = to_bytes(response.into_body(), MAX_GENESIS_REQUEST_BYTES)
+                .await
+                .unwrap();
+            assert_eq!(request.decode_reference(&bytes).unwrap(), unit.reference);
+        }
+        let mut changed = unit.bytes.clone();
+        *changed.last_mut().unwrap() ^= 1;
+        let conflicting = StagedUnitRequest::Put {
+            scope,
+            id: unit.reference.id,
+            bytes: &changed,
+        };
+        empty(
+            call_records(&app, Some(&owner), CBOR, conflicting.encode().unwrap()).await,
+            StatusCode::CONFLICT,
+        )
+        .await;
+        empty(
+            call_records(&app, Some(&second), CBOR, inspect.encode().unwrap()).await,
+            StatusCode::FORBIDDEN,
+        )
+        .await;
 
         let after = ProvisionalLogRequest::new(scope, Some(hash), 1).unwrap();
         for (request, genesis) in [(read, Some((entry, sealed.record))), (after, None)] {
@@ -316,7 +373,7 @@ fn refuses_unknown_service_malformed_bodies_and_other_media_types() {
         )
         .await;
         empty(
-            call_records(&app, None, CBOR, vec![0; MAX_GENESIS_REQUEST_BYTES + 1]).await,
+            call_records(&app, None, CBOR, vec![0; MAX_STAGED_UNIT_REQUEST_BYTES + 1]).await,
             StatusCode::UNAUTHORIZED,
         )
         .await;
@@ -325,7 +382,7 @@ fn refuses_unknown_service_malformed_bodies_and_other_media_types() {
                 &app,
                 Some(&owner),
                 CBOR,
-                vec![0; MAX_GENESIS_REQUEST_BYTES + 1],
+                vec![0; MAX_STAGED_UNIT_REQUEST_BYTES + 1],
             )
             .await,
             StatusCode::PAYLOAD_TOO_LARGE,

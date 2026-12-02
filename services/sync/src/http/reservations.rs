@@ -12,9 +12,9 @@ use situate_sync::{
     Error, Session, Store, V1AccountScope, V1GenesisOutcome, account::MailDelivery,
 };
 use situate_sync_protocol::{
-    AccountScope, GenesisReceipt, GenesisRequest, MAX_GENESIS_REQUEST_BYTES, ProvisionalLogPage,
-    ProvisionalLogRequest, ReservationReceipt, ReservationRejection, ReservationRequest,
-    ReservationResponse, SessionIdentity, UuidV4,
+    AccountScope, GenesisReceipt, GenesisRequest, MAX_STAGED_UNIT_REQUEST_BYTES,
+    ProvisionalLogPage, ProvisionalLogRequest, ReservationReceipt, ReservationRejection,
+    ReservationRequest, ReservationResponse, SessionIdentity, StagedUnitRequest, UuidV4,
 };
 use tokio::sync::Semaphore;
 
@@ -58,7 +58,7 @@ async fn records<M: Send + 'static>(
     let slot = slots
         .try_acquire_owned()
         .map_err(|_| HttpError(StatusCode::SERVICE_UNAVAILABLE))?;
-    let bytes = to_bytes(request.into_body(), MAX_GENESIS_REQUEST_BYTES)
+    let bytes = to_bytes(request.into_body(), MAX_STAGED_UNIT_REQUEST_BYTES)
         .await
         .map_err(|_| HttpError(StatusCode::PAYLOAD_TOO_LARGE))?;
     let bytes = blocking(state, move |account| {
@@ -105,6 +105,19 @@ fn dispatch(
             None => GenesisReceipt::NotRecorded,
         };
         return receipt.encode(&input).map_err(encoding_error);
+    }
+    if let Ok(request) = StagedUnitRequest::decode(bytes) {
+        let scope = request.scope();
+        require_deployment(store, scope.service)?;
+        let reference = match request {
+            StagedUnitRequest::Put { id, bytes, .. } => {
+                store.put_v1_unit(session, scope, None, id, bytes).map(Some)
+            }
+            StagedUnitRequest::Inspect { id, .. } => store.inspect_v1_unit(session, scope, id),
+        }
+        .map_err(|error| record_error(store, bearer, error))?
+        .ok_or(HttpError(StatusCode::NOT_FOUND))?;
+        return request.encode_reference(reference).map_err(encoding_error);
     }
     let request =
         ProvisionalLogRequest::decode(bytes).map_err(|_| HttpError(StatusCode::BAD_REQUEST))?;
