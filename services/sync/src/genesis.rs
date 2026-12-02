@@ -229,6 +229,41 @@ impl OrdinaryReservation {
         })
     }
 
+    pub(crate) fn verify_published_for_cleanup(
+        tx: &mut Transaction<'_>,
+        namespace: Digest,
+        copy: &str,
+    ) -> Result<()> {
+        let row = tx
+            .query_opt(
+                "SELECT account_id, creator_id, expires_at FROM v1_reservations WHERE copy_id = $1",
+                &[&copy],
+            )?
+            .ok_or(Error::CorruptData)?;
+        let reservation = Self {
+            scope: Scope {
+                service: namespace,
+                account: row
+                    .try_get::<_, &str>(0)?
+                    .parse()
+                    .map_err(|_| Error::CorruptData)?,
+                copy: copy.parse().map_err(|_| Error::CorruptData)?,
+            },
+            copy: copy.to_owned(),
+            creator: row
+                .try_get::<_, &str>(1)?
+                .parse()
+                .map_err(|_| Error::CorruptData)?,
+            expires_at: row.try_get(2)?,
+        };
+        let mut log = reservation
+            .committed(tx)?
+            .ok_or(Error::CorruptData)?
+            .verified;
+        committed_entry(tx, &reservation, &mut log)?;
+        Ok(())
+    }
+
     pub(crate) fn verified_genesis(&self, tx: &mut Transaction<'_>) -> Result<VerifiedLog> {
         Ok(self.committed(tx)?.ok_or(Error::Denied)?.verified)
     }

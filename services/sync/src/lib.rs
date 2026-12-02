@@ -106,6 +106,7 @@ pub struct Store {
     db: RefCell<Client>,
     limits: Limits,
     namespace: Digest,
+    published_cleanup_after: String,
 }
 
 impl Store {
@@ -183,6 +184,7 @@ impl Store {
             db: RefCell::new(db),
             limits,
             namespace,
+            published_cleanup_after: String::new(),
         })
     }
 
