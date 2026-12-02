@@ -5,6 +5,21 @@ use nix::{
     unistd::Pid,
 };
 use std::{collections::BTreeMap, io, process::Command};
+use tokio::process::Child;
+
+pub fn kill_child_group(child: &mut Child) -> io::Result<()> {
+    let mut error = None;
+    if let Some(pid) = child.id() {
+        // Spawn made this child its own group leader. Until it is reaped its PID
+        // cannot be reused, even if the leader has exited and ps is unavailable.
+        record(
+            killpg(Pid::from_raw(pid as i32), Signal::SIGKILL),
+            &mut error,
+        );
+    }
+    let direct = child.start_kill();
+    error.map_or(direct, Err)
+}
 
 #[derive(Debug)]
 struct Process {
@@ -119,6 +134,12 @@ impl OwnedProcesses {
             }
         }
         error.map_or(Ok(()), Err)
+    }
+
+    pub fn forget_root(&mut self) {
+        // After wait, even a matching second-resolution birth time can be a reused PID.
+        self.identities.remove(&self.root);
+        self.root_birth = None;
     }
 
     pub fn disarm(&mut self) {
@@ -250,6 +271,20 @@ mod tests {
         ]));
         assert_eq!(pids(&owned), [300]);
         assert_ne!(owned.identities.get(&400), owned.root_birth.as_ref());
+    }
+
+    #[test]
+    fn reaped_root_cannot_reclaim_its_group_even_with_the_same_birth_time() {
+        let mut owned = owned(400, &[(400, 1, "same second"), (300, 400, "known")]);
+        owned.forget_root();
+        let mut snapshot = table(&[
+            (400, 1, "same second"),
+            (300, 1, "known"),
+            (200, 400, "new"),
+        ]);
+        snapshot.get_mut(&200).unwrap().group = 400;
+        owned.observe(&snapshot);
+        assert_eq!(pids(&owned), [300]);
     }
 
     #[test]

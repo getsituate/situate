@@ -1,13 +1,13 @@
 use crate::{
     actions::{CommandSpec, browser_target},
-    owned::OwnedProcesses,
+    owned::{OwnedProcesses, kill_child_group},
     text,
 };
 use nix::sys::signal::Signal;
 use std::{io, process::Stdio, time::Duration};
 use tokio::{
     io::{AsyncRead, AsyncReadExt},
-    process::Command,
+    process::{Child, Command},
     sync::{mpsc, watch},
     task::JoinHandle,
 };
@@ -121,6 +121,18 @@ async fn read_output(
     Ok(capture)
 }
 
+fn force_stop(child: &mut Child, outcome: &mut Outcome) {
+    if let Err(error) = kill_child_group(child) {
+        let detail = format!("{}: {error}", text::PROCESS_STOP_FAILED);
+        if let Some(previous) = &mut outcome.error {
+            previous.push_str("; ");
+            previous.push_str(&detail);
+        } else {
+            outcome.error = Some(detail);
+        }
+    }
+}
+
 async fn cancelled(stop: &mut watch::Receiver<bool>) {
     if *stop.borrow() {
         return;
@@ -184,15 +196,15 @@ pub async fn execute(
             };
         }
     };
+    let mut outcome = Outcome::default();
     let _foreground = if spec.interactive {
         match Foreground::give_to(child.id().expect("spawned editor")) {
             Ok(guard) => Some(guard),
             Err(error) => {
-                let _ = child.kill().await;
-                return Outcome {
-                    error: Some(error.to_string()),
-                    ..Outcome::default()
-                };
+                outcome.error = Some(error.to_string());
+                force_stop(&mut child, &mut outcome);
+                let _ = child.wait().await;
+                return outcome;
             }
         }
     } else {
@@ -201,11 +213,10 @@ pub async fn execute(
     let mut owned = match OwnedProcesses::new(child.id().expect("spawned child has an id")) {
         Ok(owned) => owned,
         Err(error) => {
-            let _ = child.kill().await;
-            return Outcome {
-                error: Some(format!("{}: {error}", text::PROCESS_TABLE)),
-                ..Outcome::default()
-            };
+            outcome.error = Some(format!("{}: {error}", text::PROCESS_TABLE));
+            force_stop(&mut child, &mut outcome);
+            let _ = child.wait().await;
+            return outcome;
         }
     };
     let stdout: Box<dyn AsyncRead + Send + Unpin> = child.stdout.take().map_or_else(
@@ -224,7 +235,6 @@ pub async fn execute(
         spec.events,
     ));
     let mut stderr = tokio::spawn(read_output(stderr, id, tx.clone(), false, false));
-    let mut outcome = Outcome::default();
     let mut ready = false;
     let mut refresh = tokio::time::interval(Duration::from_millis(200));
     refresh.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -238,7 +248,7 @@ pub async fn execute(
             _ = refresh.tick() => {
                 if let Err(error) = owned.refresh() {
                     outcome.error = Some(format!("{}: {error}", text::PROCESS_TABLE));
-                    let _ = child.start_kill();
+                    force_stop(&mut child, &mut outcome);
                     break Some(child.wait().await);
                 }
                 if !ready && let Some(sync) = &spec.sync_service {
@@ -266,22 +276,25 @@ pub async fn execute(
         let deadline = tokio::time::Instant::now() + STOP_GRACE;
         stop_deadline = Some(deadline);
         if let Err(error) = owned.signal(Signal::SIGTERM) {
-            outcome.error = Some(error.to_string());
-        }
-        match tokio::time::timeout_at(deadline, child.wait()).await {
-            Ok(status) => status,
-            Err(_) => {
-                if let Err(error) = owned.signal(Signal::SIGKILL) {
-                    outcome.error = Some(error.to_string());
+            outcome.error.get_or_insert_with(|| error.to_string());
+            force_stop(&mut child, &mut outcome);
+            child.wait().await
+        } else {
+            match tokio::time::timeout_at(deadline, child.wait()).await {
+                Ok(status) => status,
+                Err(_) => {
+                    force_stop(&mut child, &mut outcome);
+                    child.wait().await
                 }
-                let _ = child.start_kill();
-                child.wait().await
             }
         }
     };
+    owned.forget_root();
     match status {
         Ok(status) => outcome.code = status.code(),
-        Err(e) => outcome.error = Some(e.to_string()),
+        Err(e) => {
+            outcome.error.get_or_insert_with(|| e.to_string());
+        }
     }
     outcome.cancelled |= *stop.borrow();
     // Launchers can exit before their applications finish flushing on SIGTERM.
@@ -290,7 +303,7 @@ pub async fn execute(
             match owned.has_live_processes() {
                 Ok(false) => break,
                 Err(error) => {
-                    outcome.error = Some(error.to_string());
+                    outcome.error.get_or_insert_with(|| error.to_string());
                     break;
                 }
                 Ok(true) => tokio::time::sleep(Duration::from_millis(50)).await,
@@ -301,7 +314,7 @@ pub async fn execute(
     if !(spec.handoff && outcome.success())
         && let Err(error) = owned.signal(Signal::SIGKILL)
     {
-        outcome.error = Some(error.to_string());
+        outcome.error.get_or_insert_with(|| error.to_string());
     }
     owned.disarm();
     let drained = tokio::time::timeout(Duration::from_secs(2), async {

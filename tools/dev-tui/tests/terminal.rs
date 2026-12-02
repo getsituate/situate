@@ -300,7 +300,7 @@ impl Console {
         // Exceed the refresh interval to exercise yielding between inspections.
         script(
             &root.path().join("bin/ps"),
-            "if [ -f slow-process-inspection ]; then /bin/sleep 0.3; fi\nexec /bin/ps \"$@\"",
+            "if [ -f fail-process-inspection ]; then exit 1; fi\nif [ -f slow-process-inspection ]; then /bin/sleep 0.3; fi\nexec /bin/ps \"$@\"",
         );
         script(
             &root.path().join("bin/npm"),
@@ -345,6 +345,8 @@ impl Console {
             .current_dir(root.path())
             .env("TERM", "xterm-256color")
             .env("SITUATE_SYNC_TEST_SECRET", "synthetic-parent-value")
+            .env("RUSTUP_TOOLCHAIN", "synthetic-parent-toolchain")
+            .env("CARGO_TARGET_DIR", "synthetic-parent-target")
             .env("NO_COLOR", if color { "" } else { "1" })
             .env(
                 "PATH",
@@ -980,15 +982,19 @@ fn sync_fixture(console: &Console) -> std::path::PathBuf {
     )
     .unwrap();
     script(
-        &console.root.path().join("bin/cargo"),
+        &console.root.path().join("bin/rustup"),
         r#"set -eu
-if [ "${SITUATE_SYNC_TEST_SECRET+x}" ]; then echo unexpected-env >&2; exit 1; fi
+if [ "${SITUATE_SYNC_TEST_SECRET+x}${RUSTUP_TOOLCHAIN+x}${CARGO_TARGET_DIR+x}" ]; then
+    echo unexpected-env >&2; exit 1
+fi
 printf '%s\n' "$@" > args
+[ "$1 $2 $3" = 'run 1.98.1 cargo' ]
+shift 3
 printf '%s\n' "$HOME" "$CARGO_HOME" > homes
 echo 'http://127.0.0.1:11111'
 if [ -f fail ]; then echo storage-open-failed >&2; exit 1; fi
 printf 'keep\n' >> "${9}/database"
-sleep 600 &
+sleep 15 &
 echo $! > descendant.pid
 echo $$ > service.pid
 while [ ! -f endpoint ]; do sleep 0.05; done
@@ -1011,10 +1017,13 @@ fn assert_sync_launch(
     let data = state.join("data");
     let args = fs::read_to_string(project.join("args")).unwrap();
     let args: Vec<_> = args.lines().collect();
-    let ready = std::path::PathBuf::from(args[11]);
+    let ready = std::path::PathBuf::from(args[14]);
     assert_eq!(
         args,
         [
+            "run",
+            "1.98.1",
+            "cargo",
             "run",
             "--locked",
             "--bin",
@@ -1104,6 +1113,39 @@ fn sync_launches_are_isolated_and_stop_only_owned_processes() {
         fs::read_to_string(other_data.join("database")).unwrap(),
         "keep\n"
     );
+}
+
+#[test]
+fn sync_stops_its_group_when_process_inspection_fails() {
+    let mut console = Console::start();
+    let project = sync_fixture(&console);
+    fs::write(project.join("endpoint"), "http://127.0.0.1:41231\n").unwrap();
+    console.keys(b"S");
+    console.wait_for(|s| s.text().contains("Ready · http://127.0.0.1:41231"));
+    let pid = fs::read_to_string(project.join("service.pid")).unwrap();
+    let descendant = fs::read_to_string(project.join("descendant.pid")).unwrap();
+    assert!(!process_stopped(&descendant));
+
+    let mut other = Console::start();
+    let other_project = sync_fixture(&other);
+    fs::write(other_project.join("endpoint"), "http://127.0.0.1:41232\n").unwrap();
+    other.keys(b"S");
+    other.wait_for(|s| s.text().contains("Ready · http://127.0.0.1:41232"));
+    let other_pid = fs::read_to_string(other_project.join("service.pid")).unwrap();
+
+    fs::write(console.root.path().join("fail-process-inspection"), "").unwrap();
+    console
+        .wait_for(|s| s.text().contains("Sync service · Failed") && s.text().contains("ps exited"));
+    assert!(process_stopped(&pid));
+    assert!(
+        process_stopped(&descendant),
+        "the worker outlived its launcher"
+    );
+    assert!(!process_stopped(&other_pid));
+    console.keys(b"q");
+    console.finish();
+    other.keys(b"qy");
+    other.finish();
 }
 
 #[test]
