@@ -12,7 +12,8 @@ AXUIElementSetMessagingTimeout(app, 0.5)
 
 func attribute(_ element: AXUIElement, _ key: String) -> CFTypeRef? {
     var result: CFTypeRef?
-    return AXUIElementCopyAttributeValue(element, key as CFString, &result) == .success ? result : nil
+    return AXUIElementCopyAttributeValue(element, key as CFString, &result) == .success
+        ? result : nil
 }
 
 func children(_ element: AXUIElement) -> [AXUIElement] {
@@ -24,9 +25,13 @@ func hasLabel(_ element: AXUIElement) -> Bool {
         guard let label = attribute(element, key) as? String else { continue }
         if kind == "search" {
             if label == "Searched 1 source" { return true }
-        } else if label == "Work history" || label == "Completed" ||
-            label.range(of: #"^(?:Worked for )?(?:less than 1 sec|(?:\d+ min )?\d+ sec)$"#,
-                        options: .regularExpression) != nil { return true }
+        } else if label == "Work history" || label == "Completed"
+            || label.range(
+                of: #"^(?:Worked for )?(?:less than 1 sec|(?:\d+ min )?\d+ sec)$"#,
+                options: .regularExpression) != nil
+        {
+            return true
+        }
     }
     return false
 }
@@ -43,10 +48,13 @@ while let element = pending.popLast() {
     let descendants = children(element)
     let role = attribute(element, kAXRoleAttribute) as? String
     if role == kAXButtonRole || (kind == "search" && role == kAXDisclosureTriangleRole),
-       hasLabel(element) || descendants.contains(where: hasLabel) {
+        hasLabel(element) || descendants.contains(where: hasLabel)
+    {
         last = element
     }
     pending.append(contentsOf: descendants.reversed())
 }
-guard let last, AXUIElementPerformAction(last, kAXPressAction as CFString) == .success else { exit(1) }
+guard let last, AXUIElementPerformAction(last, kAXPressAction as CFString) == .success else {
+    exit(1)
+}
 print("expanded")
