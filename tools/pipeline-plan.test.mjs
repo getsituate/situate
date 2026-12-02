@@ -166,7 +166,26 @@ test("sync input selects only service suites and shared policy", () => {
   }
 });
 
-test("tool image and container runtime inputs verify sync Rust, not the service image", () => {
+test("sync preflight changes verify rollout evidence without building or releasing the app", () => {
+  const path = "infrastructure/sync/preflight.py";
+  const plan = planPaths([path]);
+  assert.equal(plan.appImpact, false);
+  assert.deepEqual(
+    plan.lanes.map(({ id }) => id),
+    ["policy", "tooling"],
+  );
+  assert.deepEqual(plan.lanes[1].suites, ["sync-preflight"]);
+  assert.ok(
+    !suites(planPaths([path], { mode: "release" })).includes("sync-preflight"),
+  );
+  assert.ok(
+    suites(planPaths([".github/workflows/publish-sync-image.yml"])).includes(
+      "sync-preflight",
+    ),
+  );
+});
+
+test("tool image and container runtime inputs verify portable sync tools, not the service image", () => {
   const inputs = [
     ...imageInputs(root),
     "tools/ci-image.lock.json",
@@ -176,14 +195,19 @@ test("tool image and container runtime inputs verify sync Rust, not the service 
     "tools/pipeline-container-entry.mjs",
     "tools/pipeline-environment.mjs",
   ];
-  for (const id of ["sync-format", "sync-clippy", "sync-test"])
+  for (const id of [
+    "sync-format",
+    "sync-clippy",
+    "sync-test",
+    "sync-preflight",
+  ])
     assert.deepEqual(suiteAffectedFiles(id, inputs), inputs);
   assert.deepEqual(suiteAffectedFiles("sync-docker", inputs), ["package.json"]);
   const plan = planPaths(["tools/ci-image.lock.json"]);
   assert.equal(plan.appImpact, false);
   assert.deepEqual(
     suites(plan).filter((id) => id.startsWith("sync-")),
-    ["sync-format", "sync-clippy", "sync-test"],
+    ["sync-format", "sync-clippy", "sync-test", "sync-preflight"],
   );
 });
 
@@ -201,7 +225,13 @@ test("Verify reruns sync suites when their runner or workflow changes", () => {
     const plan = planPaths([path]);
     assert.deepEqual(
       suites(plan).filter((id) => id.startsWith("sync-")),
-      ["sync-format", "sync-clippy", "sync-test", "sync-docker"],
+      [
+        "sync-format",
+        "sync-clippy",
+        "sync-test",
+        "sync-preflight",
+        "sync-docker",
+      ],
       path,
     );
   }
@@ -209,7 +239,13 @@ test("Verify reruns sync suites when their runner or workflow changes", () => {
 
 test("lane validation fails if a declared sync suite is absent or not supported", () => {
   const inventory = suiteInventory(sourceFiles(root), "darwin");
-  for (const id of ["sync-format", "sync-clippy", "sync-test", "sync-docker"]) {
+  for (const id of [
+    "sync-format",
+    "sync-clippy",
+    "sync-test",
+    "sync-preflight",
+    "sync-docker",
+  ]) {
     assert.throws(
       () => validateLaneInventory(inventory.filter((suite) => suite.id !== id)),
       new RegExp(`Expected supported suite missing from inventory: ${id}`),
