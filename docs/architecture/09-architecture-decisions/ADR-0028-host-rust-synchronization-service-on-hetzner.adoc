@@ -14,7 +14,7 @@ The official synchronization service accepts and stores encrypted revisions unde
 
 == Decision
 
-Implement the official synchronization backend in Rust, package it as a Docker image and run it as a separate container in the existing EU Hetzner environment. Local development uses the same service implementation with separate configuration and data. Deployment and persistent state are independent of the website and direct releases. The container implements the responsibilities in <<synchronization-service-building-blocks>>; workspace plaintext and usable keys stay on the clients.
+Implement the official synchronization backend in Rust, package it as a Docker image and run it as a separate container in the existing EU Hetzner environment. Use a single PostgreSQL database for durable service state. Local development uses the same service image in Docker Compose with its own PostgreSQL volume and Mailpit for email capture. Deployment and persistent state are independent of the website and direct releases. The container implements the responsibilities in <<synchronization-service-building-blocks>>; workspace plaintext and usable keys stay on the clients.
 
 A dedicated host would improve resource and failure isolation but add an environment to operate before demand is known. Folding synchronization into the website or release publisher would couple distinct state, access and recovery responsibilities. A separate container keeps the application and rollout boundaries distinct without requiring another host.
 
