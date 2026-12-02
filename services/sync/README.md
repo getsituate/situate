@@ -20,11 +20,11 @@ Stop the local stack with Ctrl-C and wait for it to exit. In the same worktree, 
 bash services/sync/local-stack.sh --project situate-sync-my-worktree --migrate-v1-to-v2
 ```
 
-This runs a one-shot upgrade against the existing volume and stops PostgreSQL when it finishes. After it succeeds, start the stack normally with a new readiness file. If it fails, keep the volume and check the reported error. Do not remove the volume or try `--initialize` on it.
+The script reads the database identity from the PostgreSQL container that mounts the project's volume, runs a one-shot upgrade, and stops PostgreSQL when it finishes. After it succeeds, start the stack normally with a new readiness file. If it fails, keep the volume and check the reported error. Do not remove the volume or try `--initialize` on it.
 
 ## Smoke tests
 
-Run `bash services/sync/docker-smoke.sh` with the local stack prerequisites, `jq`, and curl 7.82 or newer. The test builds, saves and reloads the sync image. It checks that an empty database requires explicit initialization and creates two synthetic accounts with Mailpit. It stages synthetic binary units, checks publication and retry behavior, and reads back the published head, receipts, and bytes after replacing the PostgreSQL and backend containers while keeping the data volume. It also checks account isolation and session revocation. These checks cover the service HTTP interface, not client encryption or recovery from a network failure.
+Run `bash services/sync/docker-smoke.sh` with the local stack prerequisites, `jq`, and curl 7.82 or newer. The test builds, saves and reloads the sync image. It checks that an empty database requires explicit initialization and creates two synthetic accounts with Mailpit. It stages synthetic binary units, checks publication and retry behavior, and replaces both the PostgreSQL and backend containers without replacing the volume. It then verifies that cleanup released an abandoned upload's quota and that the published head, receipts, and bytes survived. It also checks account isolation and session revocation. These checks cover the service HTTP interface, not client encryption or recovery from a network failure.
 
 Pass `--image sha256:<local-image-id>` to run the same smoke test without rebuilding, reloading, or modifying that image. In both modes, the script runs the `postgres-tests` Cargo feature against a separate database on the disposable PostgreSQL instance and removes its test data on exit.
 
@@ -38,7 +38,25 @@ When initializing a new store with the image or `local-stack.sh`, set `SITUATE_S
 
 `GET /healthz` checks liveness; `GET /readyz` checks readiness. If startup refuses a store, verify the database connection before attempting recovery. Normal startup does not upgrade or replace an incompatible store.
 
-To upgrade a v1 database outside the local stack, stop all sync processes that use it, then run the new image with the same database URL and `--migrate-v1-to-v2` as its only argument. It does not open an HTTP listener. The upgrade rejects a running service, a different version, or an unrecognized schema. It preserves stored limits, sessions, ciphertext and publication outcomes. Existing unpublished bytes receive seven days before they are eligible for cleanup. A failed transaction leaves v1 intact; if the upgrade's outcome is uncertain, check `SELECT version FROM public.store_format WHERE id = 1` before retrying. Start the new image after confirming v2. A v1 image cannot open v2.
+### Upgrade a v1 database
+
+Stop all sync processes that use the database. From a trusted admin connection to the intended database, independent of the upgrade URL, run:
+
+```sql
+SELECT c.system_identifier || ':' || d.oid
+FROM pg_catalog.pg_control_system() c, pg_catalog.pg_database d
+WHERE d.datname = pg_catalog.current_database();
+```
+
+Run the new image with `--migrate-v1-to-v2 <system-identifier>:<database-oid>` and a direct `SITUATE_SYNC_DATABASE_URL` to that server, not a transaction pooler. The command opens no HTTP listener. It compares both values on the same connection it uses for the upgrade. A physical clone or promoted replica can share both values with the original; independently verify the server and volume as well.
+
+The upgrade login must be able to alter the store's tables, create the expiry index and update the affected rows. It also needs `EXECUTE` on `pg_catalog.pg_control_system()`. If needed, grant that permission to the upgrade role and revoke it when done. A lookup failure, identity mismatch, running service, different schema version, or unrecognized v1 schema stops the upgrade.
+
+The upgrade preserves limits, sessions, ciphertext and publication outcomes. Existing unpublished bytes get a fresh seven-day grace period. A failed transaction leaves v1 intact. If the upgrade's outcome is uncertain, check `SELECT version FROM public.store_format WHERE id = 1` on the intended database before retrying. Start the new image after confirming v2; a v1 image cannot open it.
+
+### Unpublished uploads
+
+The service checks for expired uploads on startup and once a minute while running. Each pass removes up to 64 unpublished units that have not been accepted for seven days, freeing their account and staging usage. Re-uploading the same bytes refreshes a staged unit's deadline; checking for it does not. Published units and publication receipts do not expire.
 
 ## Publishing the image
 

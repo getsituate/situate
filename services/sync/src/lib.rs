@@ -10,6 +10,7 @@ use thiserror::Error;
 use uuid::Uuid;
 
 pub use publication::{Head, Publication, PublicationOutcome, Rejection};
+pub use schema::DatabaseIdentity;
 pub use units::{Digest, MAX_UNIT_BYTES, StagedUnit, UnitInfo};
 
 const MAX_ID_BYTES: usize = 128;
@@ -30,6 +31,12 @@ pub enum Error {
     UninitializedStore,
     #[error("incompatible synchronization store")]
     IncompatibleStore,
+    #[error("PostgreSQL database identity does not match the upgrade target")]
+    WrongDatabase,
+    #[error(
+        "reading the upgrade target identity requires EXECUTE on pg_catalog.pg_control_system()"
+    )]
+    DatabaseIdentityPermission,
     #[error("cannot initialize a store in a non-empty database")]
     NonEmptyDatabase,
     #[error("synchronization store is locked by another service instance")]
@@ -128,8 +135,8 @@ impl Store {
     }
 
     /// Requires an offline v1 store and commits the schema upgrade as one transaction.
-    pub fn migrate_v1_to_v2(database_url: &str) -> Result<()> {
-        schema::migrate_v1_to_v2(database_url)
+    pub fn migrate_v1_to_v2(database_url: &str, expected: DatabaseIdentity) -> Result<()> {
+        schema::migrate_v1_to_v2(database_url, expected)
     }
 
     fn connect(

@@ -9,6 +9,7 @@ pub const MAX_UNIT_BYTES: usize = 8 * 1024 * 1024;
 pub(crate) const STAGING_GRACE_SECONDS: i64 = 7 * 24 * 60 * 60;
 const MAX_UNITS_PER_ACCOUNT: i64 = 65_536;
 const MAX_STORE_CIPHERTEXT_BYTES: i64 = 8 * 1024 * 1024 * 1024;
+const EXPIRY_BATCH_UNITS: i64 = 64;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct UnitInfo {
@@ -96,6 +97,36 @@ impl Store {
         )?;
         tx.commit()?;
         Ok(())
+    }
+
+    /// Removes one batch of expired unpublished units and releases their storage charge.
+    pub fn expire_staged_batch(&mut self) -> Result<i64> {
+        let mut tx = self.write()?;
+        let deleted = tx.query_one(
+            "WITH expired AS (
+                SELECT copy_id, id FROM units WHERE NOT retained AND expires_at <= statement_timestamp()
+                ORDER BY expires_at, copy_id, id LIMIT $1
+             ), removed AS (
+                DELETE FROM units u USING expired e WHERE u.copy_id = e.copy_id AND u.id = e.id
+                RETURNING u.byte_length
+             )
+             SELECT count(*), coalesce(sum(byte_length), 0) FROM removed",
+            &[&EXPIRY_BATCH_UNITS],
+        )?;
+        let count: i64 = deleted.try_get(0)?;
+        if count > 0 {
+            let released: i64 = deleted.try_get(1)?;
+            if tx.execute(
+                "UPDATE limits SET ciphertext_bytes = ciphertext_bytes - $1
+                 WHERE id = 1 AND ciphertext_bytes >= $1",
+                &[&released],
+            )? != 1
+            {
+                return Err(Error::CorruptData);
+            }
+        }
+        tx.commit()?;
+        Ok(count)
     }
 
     pub fn unit_info(

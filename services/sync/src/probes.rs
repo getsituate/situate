@@ -8,6 +8,8 @@ use std::{
 
 use situate_sync::Store;
 
+use crate::retention;
+
 const MAX_HEADER_BYTES: usize = 4096;
 const MAX_HEADERS: usize = 32;
 const WORKERS: usize = 4;
@@ -20,6 +22,16 @@ pub(crate) fn serve(listener: TcpListener, store: Store) -> io::Result<()> {
         let store = store.clone();
         thread::Builder::new().spawn(move || accept(worker, &store))?;
     }
+    let maintenance = store.clone();
+    thread::Builder::new().spawn(move || {
+        loop {
+            thread::sleep(retention::SWEEP_INTERVAL);
+            match maintenance.lock() {
+                Ok(mut store) => retention::sweep(&mut store),
+                Err(_) => break,
+            }
+        }
+    })?;
     accept(listener, &store)
 }
 

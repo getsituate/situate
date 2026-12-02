@@ -1,4 +1,4 @@
-use std::time::Duration;
+use std::{str::FromStr, time::Duration};
 
 use postgres::{Client, Config, IsolationLevel, NoTls, Transaction, config::TargetSessionAttrs};
 use sha2::{Digest as _, Sha256};
@@ -17,13 +17,65 @@ pub(crate) const WRITE_LOCK: i64 = 0x5359_4e43_0000_0003;
 
 const V1_SCHEMA: &str = include_str!("schema/v1.sql");
 
+#[derive(PartialEq, Eq)]
+pub struct DatabaseIdentity {
+    system_identifier: i64,
+    database_oid: u32,
+}
+
+impl FromStr for DatabaseIdentity {
+    type Err = Error;
+
+    fn from_str(value: &str) -> Result<Self> {
+        const INVALID: &str = "database identity; expected <system-identifier>:<database-oid>";
+        let (system, database) = value.split_once(':').ok_or(Error::Invalid(INVALID))?;
+        match (system.parse::<i64>(), database.parse::<u32>()) {
+            (Ok(system_identifier), Ok(database_oid))
+                if system_identifier != 0 && database_oid != 0 =>
+            {
+                Ok(Self {
+                    system_identifier,
+                    database_oid,
+                })
+            }
+            _ => Err(Error::Invalid(INVALID)),
+        }
+    }
+}
+
+impl DatabaseIdentity {
+    fn read(db: &mut Client) -> Result<Self> {
+        let row = db
+            .query_one(
+                "SELECT c.system_identifier, d.oid
+             FROM pg_catalog.pg_control_system() c, pg_catalog.pg_database d
+             WHERE d.datname = pg_catalog.current_database()",
+                &[],
+            )
+            .map_err(|error| {
+                if error.code() == Some(&postgres::error::SqlState::INSUFFICIENT_PRIVILEGE) {
+                    Error::DatabaseIdentityPermission
+                } else {
+                    error.into()
+                }
+            })?;
+        Ok(Self {
+            system_identifier: row.try_get(0)?,
+            database_oid: row.try_get(1)?,
+        })
+    }
+}
+
 pub(crate) fn open(
     database_url: &str,
     initialize: bool,
     new_limits: Limits,
     service: bool,
 ) -> Result<(Client, Limits)> {
-    let mut db = connect(database_url, service)?;
+    let mut db = connect(database_url)?;
+    if service {
+        lock_service(&mut db)?;
+    }
     let mut tx = startup(&mut db)?;
     let limits = if initialize {
         if !is_empty(&mut tx)? {
@@ -50,18 +102,26 @@ pub(crate) fn open(
     Ok((db, limits))
 }
 
-pub(crate) fn migrate_v1_to_v2(database_url: &str) -> Result<()> {
-    let mut db = connect(database_url, true)?;
+pub(crate) fn migrate_v1_to_v2(database_url: &str, expected: DatabaseIdentity) -> Result<()> {
+    let mut db = connect(database_url)?;
+    if DatabaseIdentity::read(&mut db)? != expected {
+        return Err(Error::WrongDatabase);
+    }
+    lock_service(&mut db)?;
     let mut tx = startup(&mut db)?;
     tx.query_one("SELECT pg_advisory_xact_lock($1)", &[&WRITE_LOCK])?;
-    check_schema(&mut tx, 1)?;
+    let prior = check_schema(&mut tx, 1)?;
     read_limits(&mut tx)?;
     add_expiry(&mut tx)?;
     let fingerprint = schema_fingerprint(&mut tx)?;
-    tx.execute(
-        "UPDATE store_format SET version = $1, fingerprint = $2 WHERE id = 1",
-        &[&VERSION, &fingerprint.as_slice()],
-    )?;
+    if tx.execute(
+        "UPDATE store_format SET version = $1, fingerprint = $2
+         WHERE id = 1 AND version = 1 AND fingerprint = $3",
+        &[&VERSION, &fingerprint.as_slice(), &prior.as_slice()],
+    )? != 1
+    {
+        return Err(Error::IncompatibleStore);
+    }
     tx.commit()?;
     Ok(())
 }
@@ -80,7 +140,7 @@ fn add_expiry(tx: &mut Transaction<'_>) -> Result<()> {
     Ok(())
 }
 
-fn connect(database_url: &str, service: bool) -> Result<Client> {
+fn connect(database_url: &str) -> Result<Client> {
     let mut config: Config = database_url.parse()?;
     if config.get_dbname().is_none_or(str::is_empty) {
         return Err(Error::Invalid("database name"));
@@ -94,15 +154,17 @@ fn connect(database_url: &str, service: bool) -> Result<Client> {
          SET synchronous_commit TO on;
          SET lock_timeout TO '5s';",
     )?;
-    if service
-        && !db
-            .query_one("SELECT pg_try_advisory_lock($1)", &[&SERVICE_LOCK])?
-            .try_get::<_, bool>(0)?
+    Ok(db)
+}
+
+fn lock_service(db: &mut Client) -> Result<()> {
+    if !db
+        .query_one("SELECT pg_try_advisory_lock($1)", &[&SERVICE_LOCK])?
+        .try_get::<_, bool>(0)?
     {
         return Err(Error::StoreLocked);
     }
-
-    Ok(db)
+    Ok(())
 }
 
 fn startup(db: &mut Client) -> Result<Transaction<'_>> {
@@ -165,7 +227,7 @@ fn is_empty(tx: &mut Transaction<'_>) -> Result<bool> {
         .try_get(0)?)
 }
 
-fn check_schema(tx: &mut Transaction<'_>, version: i32) -> Result<()> {
+fn check_schema(tx: &mut Transaction<'_>, version: i32) -> Result<[u8; 32]> {
     let marker_exists: bool = tx
         .query_one(
             "SELECT EXISTS (SELECT 1 FROM pg_class WHERE relnamespace = to_regnamespace('public')
@@ -190,11 +252,13 @@ fn check_schema(tx: &mut Transaction<'_>, version: i32) -> Result<()> {
     {
         return Err(Error::IncompatibleStore);
     }
+    let marker_query = if version == 1 {
+        "SELECT version, fingerprint FROM store_format WHERE id = 1 FOR UPDATE"
+    } else {
+        "SELECT version, fingerprint FROM store_format WHERE id = 1"
+    };
     let marker = tx
-        .query_opt(
-            "SELECT version, fingerprint FROM store_format WHERE id = 1",
-            &[],
-        )
+        .query_opt(marker_query, &[])
         .map_err(|error| match error.code() {
             Some(code)
                 if *code == postgres::error::SqlState::UNDEFINED_COLUMN
@@ -212,7 +276,7 @@ fn check_schema(tx: &mut Transaction<'_>, version: i32) -> Result<()> {
     {
         return Err(Error::IncompatibleStore);
     }
-    Ok(())
+    Ok(fingerprint)
 }
 
 fn schema_fingerprint(tx: &mut Transaction<'_>) -> Result<[u8; 32]> {

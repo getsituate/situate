@@ -1,6 +1,7 @@
 mod http;
 mod mail;
 mod probes;
+mod retention;
 
 use std::{
     env,
@@ -13,7 +14,7 @@ use std::{
 use situate_sync::{Limits, Store};
 use tempfile::NamedTempFile;
 
-const USAGE: &str = "Usage: situate-sync --listen <IPv4:PORT> [--initialize] [--ready-file <NEW_PATH>]\n       situate-sync --migrate-v1-to-v2";
+const USAGE: &str = "Usage: situate-sync --listen <IPv4:PORT> [--initialize] [--ready-file <NEW_PATH>]\n       situate-sync --migrate-v1-to-v2 <system-identifier>:<database-oid>";
 const MIGRATE: &str = "--migrate-v1-to-v2";
 
 struct Options {
@@ -100,10 +101,13 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = env::args_os().skip(1).peekable();
     let migrate = args.peek().is_some_and(|arg| arg == MIGRATE);
     if migrate {
-        if args.count() != 1 {
+        args.next();
+        let identity = args.next().ok_or(USAGE)?;
+        if args.next().is_some() {
             return Err(USAGE.into());
         }
-        Store::migrate_v1_to_v2(&database_url()?)
+        let expected = identity.to_str().ok_or(USAGE)?.parse()?;
+        Store::migrate_v1_to_v2(&database_url()?, expected)
             .map_err(|error| format!("cannot migrate store from v1 to v2: {error}"))?;
         println!("Synchronization store upgraded from v1 to v2.");
         return Ok(());
@@ -118,8 +122,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         .map_err(|name| format!("{name} must be a positive decimal byte count"))?;
     let listener = TcpListener::bind(options.listen)
         .map_err(|error| format!("cannot bind listener: {error}"))?;
-    let store = Store::open_for_service_with_limits(&database_url, limits)
+    let mut store = Store::open_for_service_with_limits(&database_url, limits)
         .map_err(|error| format!("cannot open store: {error}"))?;
+    retention::sweep(&mut store);
     if let Some(path) = options.ready_file {
         let std::net::SocketAddr::V4(bound) = listener.local_addr()? else {
             unreachable!("listener bound to an IPv4 address");

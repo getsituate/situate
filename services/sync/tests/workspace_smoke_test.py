@@ -150,6 +150,7 @@ exec "$WORKSPACE_FIXTURE_CURL" "$@"
                       printf '%s\\n' "$account_response" > "$response"
                       save_session_header "$work_dir/$account.header"
                     done
+                    age_abandoned_unit() { :; }
                     recreate_postgres() { touch "$work_dir/replaced"; }
                     start_backend() { mv "$work_dir/replaced" "$work_dir/restarted"; }
                     workspace_round_trip "$work_dir/owner.header" "$work_dir/other.header"
@@ -200,8 +201,10 @@ class WorkspaceSmokeTest(unittest.TestCase):
             Step("GET", first, 200, {"kind": "notRecorded"}), publish("incomplete", MISSING),
             upload("payload-b", 204, PAYLOAD_B), publish("incomplete", MISSING),
             unpublished, empty, publish("first", COMMITTED), discover,
+            upload("abandoned", 204, PAYLOAD_A), upload("extra", 507, PAYLOAD_A),
         ]
         persisted = [
+            Step("HEAD", f"{COPY}/units/abandoned", 404), upload("abandoned", 204, PAYLOAD_A),
             Step("GET", first, 200, COMMITTED), Step("GET", incomplete, 200, MISSING),
             published, discover,
         ]
