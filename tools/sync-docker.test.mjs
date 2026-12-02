@@ -4,9 +4,11 @@ import { X509Certificate } from "node:crypto";
 import { once } from "node:events";
 import {
   existsSync,
+  mkdirSync,
   mkdtempSync,
   readFileSync,
   rmSync,
+  rmdirSync,
   statSync,
   writeFileSync,
 } from "node:fs";
@@ -121,7 +123,9 @@ case "$1" in
   volume)
     if [[ "$2" == ls ]]; then
       if [[ "$FOREIGN" == volume ]]; then echo another-project/foreign; fi
-      if [[ -f "$TMPDIR/up" ]]; then
+      if [[ -f "$TMPDIR/retained-volume" ]]; then
+        echo "$(<"$TMPDIR/retained-volume")/$SYNC_STACK_VOLUME_OWNER"
+      elif [[ -f "$TMPDIR/up" ]]; then
         echo "$(<"$TMPDIR/project")/$SYNC_STACK_VOLUME_OWNER"
       fi
     fi ;;
@@ -141,15 +145,32 @@ case "$1" in
       up) touch "$TMPDIR/up"; printf 'initialize=%s\n' "$SYNC_STACK_INITIALIZE" >> "$TRACE" ;;
       exec) echo "$INITIALIZED" ;;
       port) if [[ "$2" == sync ]]; then echo "$API_ADDRESS"; else echo 127.0.0.1:43211; fi ;;
-      ps) if [[ "$2" == --all ]]; then echo 123456789abc; else printf '%s\n' sync postgres mailpit; fi ;;
+      ps)
+        case "$2" in
+          --all) echo 123456789abc ;;
+          --quiet) [[ "$3" == postgres ]]; echo "$POSTGRES_ID" ;;
+          *) printf '%s\n' sync postgres mailpit ;;
+        esac ;;
       *) exit 88 ;;
     esac ;;
   exec)
-    [[ "$2" == "$POSTGRES_ID" && "$*" == *"psql -X -U situate -d situate"* &&
-       "$*" == *"FROM public.v1_deployment WHERE id = 1"* ]]
-    [[ "$STORE_NAMESPACE" != unavailable ]] || exit 1
-    printf '%s\\n' "$STORE_NAMESPACE" ;;
-  inspect) echo 'exited:1:false:' ;;
+    [[ "$2" == "$POSTGRES_ID" && "$*" == *"psql -X -U situate -d situate"* ]]
+    if [[ "$*" == *pg_catalog.pg_control_system* ]]; then
+      [[ "$DATABASE_IDENTITY" != unavailable ]] || exit 1
+      echo "$DATABASE_IDENTITY"
+    else
+      [[ "$*" == *"FROM public.v1_deployment WHERE id = 1"* ]]
+      [[ "$STORE_NAMESPACE" != unavailable ]] || exit 1
+      printf '%s\\n' "$STORE_NAMESPACE"
+    fi ;;
+  inspect)
+    if [[ "\${*: -1}" == "$POSTGRES_ID" ]]; then
+      echo "\${MOUNTED_VOLUME:-$(<"$TMPDIR/project")_pgdata}"
+    else
+      echo 'exited:1:false:'
+    fi ;;
+  run)
+    [[ "$SITUATE_SYNC_DATABASE_URL" == postgres://situate:local-only@127.0.0.1:5432/situate ]] ;;
   logs) echo 'situate-sync: cannot open store: synchronization store is not initialized' ;;
   stop|rm) ;;
   *) exit 88 ;;
@@ -186,6 +207,7 @@ if [[ "$url" == *:43211/readyz && ! -e "$TMPDIR/mail-ready" ]]; then echo 503; e
     trace,
     ready,
     image,
+    project,
     args: ["--project", project, "--ready-file", ready],
     env: {
       ...process.env,
@@ -209,6 +231,7 @@ if [[ "$url" == *:43211/readyz && ! -e "$TMPDIR/mail-ready" ]]; then echo 503; e
       INITIALIZED: "f",
       POSTGRES_ID: "a1".repeat(32),
       STORE_NAMESPACE: "ab".repeat(32),
+      DATABASE_IDENTITY: "76259304758002:16384",
       CLEANUP: "",
       ...options,
     },
@@ -283,7 +306,7 @@ for (const collision of [false, true]) {
     assert.match(commands(), /stop --time 1 owned-1 owned-2 owned-3/);
     assert.match(commands(), /rm -f owned-1 owned-2 owned-3/);
     assert.match(commands(), /network rm owned-net/);
-    assert.doesNotMatch(commands(), /volume rm|--volumes/);
+    assert.doesNotMatch(commands(), /volume rm|--volumes|--migrate-/);
   });
 }
 
@@ -396,6 +419,76 @@ test("preexisting project resources are not removed", (t) => {
       / build | up | stop | rm /,
     );
   }
+});
+
+test("v3-to-v4 upgrades only the retained project volume without launching sync or Mailpit", (t) => {
+  const { root, trace, env, project } = fixture(t);
+  writeFileSync(join(root, "retained-volume"), project);
+  const migration = "--migrate-v3-to-v4";
+  const args = ["--project", project, migration];
+  const result = run(supervisor, args, env);
+  assert.equal(result.status, 0, result.stderr);
+  const commands = readFileSync(trace, "utf8").split("\n");
+  assert.deepEqual(
+    commands
+      .filter((command) => command.includes(" up "))
+      .map((command) => command.split(" up ")[1]),
+    ["--detach --no-build --wait --wait-timeout 60 postgres"],
+  );
+  const upgrade = commands.find((command) =>
+    command.startsWith("--host unix:///test/docker.sock run "),
+  );
+  assert.ok(upgrade);
+  assert.ok(upgrade.includes(`--network container:${env.POSTGRES_ID} `));
+  assert.ok(upgrade.endsWith(` ${migration} ${env.DATABASE_IDENTITY}`));
+  assert.ok(
+    commands.some((command) =>
+      command.endsWith("stop --time 1 owned-1 owned-2 owned-3"),
+    ),
+  );
+  assert.doesNotMatch(commands.join("\n"), /curl |volume rm|--initialize/);
+});
+
+test("v3-to-v4 refuses missing or foreign volumes, active project locks, and an unverified target", (t) => {
+  const { root, trace, env, project, ready } = fixture(t);
+  const migration = "--migrate-v3-to-v4";
+  const args = ["--project", project, migration];
+
+  assert.ok(run(supervisor, ["--help"], env).stdout.includes(migration));
+  for (const extra of [
+    [migration],
+    ["--migrate-v2-to-v3"],
+    ["--ready-file", ready],
+  ]) {
+    assert.match(run(supervisor, [...args, ...extra], env).stderr, /Usage:/);
+    assert.equal(existsSync(trace), false);
+  }
+  assert.match(run(supervisor, args, env).stderr, /No PostgreSQL volume found/);
+  assert.match(
+    run(supervisor, args, { ...env, FOREIGN: "volume" }).stderr,
+    /volume belongs to another stack/,
+  );
+  writeFileSync(join(root, "retained-volume"), project);
+  const lock = `/tmp/situate-sync-${project}.lock`;
+  mkdirSync(lock);
+  try {
+    assert.match(
+      run(supervisor, args, env).stderr,
+      /Cannot acquire the synchronization project lock/,
+    );
+  } finally {
+    rmdirSync(lock);
+  }
+  assert.doesNotMatch(readFileSync(trace, "utf8"), / build | up | run /);
+  assert.match(
+    run(supervisor, args, { ...env, MOUNTED_VOLUME: "other_pgdata" }).stderr,
+    /did not mount the project volume/,
+  );
+  assert.equal(
+    run(supervisor, args, { ...env, DATABASE_IDENTITY: "unavailable" }).status,
+    1,
+  );
+  assert.doesNotMatch(readFileSync(trace, "utf8"), / run |volume rm/);
 });
 
 test("smoke uses the supplied image ID unchanged and disposes its own volume on failure", (t) => {

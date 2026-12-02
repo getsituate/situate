@@ -24,10 +24,10 @@ Keep the script running while you use the stack. Ctrl-C stops and removes its co
 Stop the local stack with Ctrl-C and wait for it to exit. In the same worktree, use the same project name:
 
 ```sh
-bash services/sync/local-stack.sh --project situate-sync-my-worktree --migrate-v2-to-v3
+bash services/sync/local-stack.sh --project situate-sync-my-worktree --migrate-v3-to-v4
 ```
 
-For a v1 store, run `--migrate-v1-to-v2` first. The script reads the database identity from the PostgreSQL container that mounts the project's volume, runs a one-shot upgrade, and stops PostgreSQL when it finishes. Before starting the stack with the new image, complete the [v3-to-v4 database upgrade](#upgrade-an-existing-database). If an upgrade fails, keep the volume and check the reported error. Do not remove the volume or try `--initialize` on it.
+For an earlier store, finish each preceding step in order: `--migrate-v1-to-v2` if needed, then `--migrate-v2-to-v3`. Each command reads the database identity from the PostgreSQL container that mounts the project's volume, runs a one-shot upgrade, and stops PostgreSQL when it finishes. Normal startup does not migrate the store. After the last step succeeds, start the stack with a new readiness file. If an upgrade fails, keep the volume and check the reported error. Do not remove the volume or try `--initialize` on it.
 
 ## Smoke tests
 
