@@ -26,7 +26,10 @@ pub struct CommandSpec {
     pub report: bool,
     pub handoff: bool,
     pub diagnostics_manifest: Option<PathBuf>,
-    pub desktop_sync: Option<(String, tokio::sync::watch::Receiver<bool>)>,
+    pub desktop_sync: Option<(
+        crate::sync_service::DesktopApi,
+        tokio::sync::watch::Receiver<bool>,
+    )>,
     pub open_browser: bool,
     pub events: bool,
     pub interactive: bool,
@@ -91,7 +94,12 @@ impl Task {
         match self {
             Self::Workflow(action) => crate::release::command(root, action, &[]),
             Self::SyncService => unreachable!("synchronization requires per-run preparation"),
-            Self::Desktop => CommandSpec::new("npm", &["run", "dev:client"], &root.join("client")),
+            Self::Desktop => CommandSpec::new(
+                "npm",
+                // The run's CA is a launch argument, not console or npm log output.
+                &["--silent", "--logs-max=0", "run", "dev:client"],
+                &root.join("client"),
+            ),
             Self::FixtureCreate | Self::FixtureApply => CommandSpec::new(
                 "cargo",
                 &["run", "--locked", "-p", "situate-fixtures", "--"],

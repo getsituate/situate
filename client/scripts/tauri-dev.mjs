@@ -1,15 +1,40 @@
 import { spawn } from "node:child_process";
+import { X509Certificate } from "node:crypto";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { startBrowserServer } from "../../tools/browser-server.mjs";
 import { compilerCacheEnvironment } from "../../tools/compiler-cache.mjs";
+
+const syncUrlEnv = "SITUATE_DEV_SYNC_API_URL";
+const syncCaEnv = "SITUATE_DEV_SYNC_API_CA";
+
+function validSyncApi({ url, ca }) {
+  const match = /^https:\/\/127\.0\.0\.1:([1-9][0-9]{0,4})$/u.exec(url);
+  if (
+    !match ||
+    url !== match[0] ||
+    Number(match[1]) > 65535 ||
+    typeof ca !== "string" ||
+    ca.length > 8192
+  ) {
+    return false;
+  }
+  const der = Buffer.from(ca, "base64");
+  if (der.toString("base64") !== ca) return false;
+  try {
+    const cert = new X509Certificate(der);
+    return cert.ca && cert.raw.equals(der);
+  } catch {
+    return false;
+  }
+}
 
 export function tauriDevCommand(
   root,
   url,
   args = [],
   env = {},
-  { appDataRoot, productName, runner, syncApiUrl } = {},
+  { appDataRoot, productName, runner, syncApi } = {},
 ) {
   if (
     appDataRoot &&
@@ -24,11 +49,16 @@ export function tauriDevCommand(
       "Custom Tauri configuration is not supported for isolated desktop development.",
     );
   const childEnv = { ...process.env, ...env };
-  const syncKey = "SITUATE_DEV_SYNC_API_URL";
   for (const key of Object.keys(childEnv)) {
-    if (key.toUpperCase() === syncKey) delete childEnv[key];
+    const upper = key.toUpperCase();
+    if (upper === syncUrlEnv || upper === syncCaEnv) delete childEnv[key];
   }
-  if (syncApiUrl !== undefined) childEnv[syncKey] = syncApiUrl;
+  if (syncApi !== undefined) {
+    if (!validSyncApi(syncApi))
+      throw new Error("Invalid local sync API URL or CA.");
+    childEnv[syncUrlEnv] = syncApi.url;
+    childEnv[syncCaEnv] = syncApi.ca;
+  }
   return {
     args: [
       "dev",
@@ -57,7 +87,7 @@ export async function runTauriDev({
   appDataRoot,
   productName,
   runner,
-  syncApiUrl,
+  syncApi,
 }) {
   let child;
   let stopping;
@@ -80,7 +110,7 @@ export async function runTauriDev({
       appDataRoot,
       productName,
       runner,
-      syncApiUrl,
+      syncApi,
     });
     console.log(`Development server: ${server.url}`);
     child = launch(command);
@@ -102,7 +132,7 @@ export async function startTauriDev(
   root,
   env = {},
   args = process.argv.slice(2),
-  { appDataRoot, productName, runner, syncApiUrl } = {},
+  { appDataRoot, productName, runner, syncApi } = {},
 ) {
   const vite = await import("vite");
   return runTauriDev({
@@ -111,7 +141,7 @@ export async function startTauriDev(
     appDataRoot,
     productName,
     runner,
-    syncApiUrl,
+    syncApi,
     start: () =>
       startBrowserServer(vite, {
         root,

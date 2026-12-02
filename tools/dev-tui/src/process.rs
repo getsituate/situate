@@ -190,11 +190,22 @@ pub async fn execute(
         .process_group(0);
     command.env_remove(crate::application_logs::MANIFEST_ENV);
     command.env_remove("SITUATE_TEST_WORKSPACES_DIR");
-    command.env_remove("SITUATE_DEV_SYNC_API_URL");
+    for (name, _) in std::env::vars_os() {
+        if name.to_str().is_some_and(|name| {
+            name.eq_ignore_ascii_case(sync_service::API_URL_ENV)
+                || name.eq_ignore_ascii_case(sync_service::API_CA_ENV)
+        }) {
+            command.env_remove(name);
+        }
+    }
     if let Some((api, stopped)) = &spec.desktop_sync
         && !*stopped.borrow()
     {
-        command.args(["--", &format!("--dev-sync-api-url={api}")]);
+        command.args([
+            "--",
+            &format!("--dev-sync-api-url={}", api.url),
+            &format!("--dev-sync-api-ca={}", api.ca),
+        ]);
     }
     if let Some(path) = &spec.diagnostics_manifest {
         command.env(crate::application_logs::MANIFEST_ENV, path);
