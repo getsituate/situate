@@ -19,6 +19,7 @@ mod publication_wire;
 #[cfg(feature = "client")]
 mod recovery;
 mod reservation_wire;
+mod restart_verification_wire;
 mod scope;
 mod staged_unit_wire;
 mod unit;
@@ -46,6 +47,10 @@ pub use recovery::{OpenedRecovery, RecoveryEnvelope, RecoveryKey, create_recover
 pub use reservation_wire::{
     AccountScope, ReservationReceipt, ReservationRejection, ReservationRequest,
     ReservationResponse, SessionIdentity,
+};
+pub use restart_verification_wire::{
+    ManagementCode, RestartTarget, RestartVerificationReply, RestartVerificationRequest,
+    VerificationDeadline, VerificationState,
 };
 pub use scope::{Scope, UuidV4};
 pub use staged_unit_wire::{
