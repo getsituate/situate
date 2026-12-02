@@ -49,6 +49,7 @@ export const projects = [
   "design",
   "pi",
   "dev-tui",
+  "sync",
 ];
 
 function git(directory, args) {
@@ -104,6 +105,10 @@ export function affectedProjects(files) {
   for (const file of files) {
     if (file.startsWith("tools/dev-tui/")) {
       affected.add("dev-tui");
+      continue;
+    }
+    if (file.startsWith("services/sync/")) {
+      affected.add("sync");
       continue;
     }
     if (file.startsWith("tools/")) return [...projects];
@@ -292,6 +297,23 @@ export function suiteInventory(files, host = process.platform) {
       "warnings",
     ]);
   }
+  const syncCargo = (id, kind, args) =>
+    add(id, "sync", kind, "services/sync", "cargo", args);
+  const syncTarget = ["--target-dir", "../../test-results/sync-target"];
+  syncCargo("sync-format", "check", ["fmt", "--all", "--", "--check"]);
+  syncCargo("sync-clippy", "check", [
+    "clippy",
+    "--all-targets",
+    "--locked",
+    ...syncTarget,
+    "--",
+    "-D",
+    "warnings",
+  ]);
+  syncCargo("sync-test", "unit", ["test", "--locked", ...syncTarget]);
+  add("sync-docker", "sync", "integration", "services/sync", "bash", [
+    "docker-smoke.sh",
+  ]);
   const npm = (script) =>
     host === "win32"
       ? ["cmd.exe", ["/d", "/s", "/c", `npm run ${script}`]]
@@ -1048,6 +1070,8 @@ export function suiteEnvironment(
     ...(cacheRust ? compilerCacheEnvironment(cargo) : cargo),
     CI: "true",
   };
+  if (suite.project === "sync" && suite.command === "cargo")
+    env.RUSTUP_TOOLCHAIN = "1.98.1";
   if (suite.id === "client-native-compatibility") {
     env.SITUATE_ONBOARDING_HANDOFF_ONLY = "1";
     delete env.SITUATE_PROCESS_CONNECTION_ONLY;

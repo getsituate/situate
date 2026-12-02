@@ -127,7 +127,7 @@ test("optional diagnostics separate portable coverage, native coverage and Docke
     (await diagnosticPlan("design", "docker")).suites
       .map(({ id }) => id)
       .sort(),
-    ["client-docker-context", "design-website-hosting"],
+    ["client-docker-context", "design-website-hosting", "sync-docker"],
   );
   await assert.rejects(diagnosticPlan("provider", "portable"), /selection/);
 });
@@ -703,6 +703,42 @@ test("selected browser jobs must each succeed and return their own receipt", () 
       }),
     /Unexpected browser-webkit job result/,
   );
+});
+
+test("sync verification requires passing Rust and Docker lane receipts", () => {
+  const lanes = [
+    { id: "tooling", suites: ["sync-format", "sync-clippy", "sync-test"] },
+    { id: "docker-integration", suites: ["sync-docker"] },
+  ].map((lane) => ({ ...lane, host: "linux", reasons: ["Sync changes"] }));
+  const input = { ...plan, workflow: "verify", lanes };
+  const receipts = lanes.map((lane) => ({
+    ...receipt,
+    lane: lane.id,
+    results: lane.suites.map((id) => ({ id, status: "passed", exitCode: 0 })),
+  }));
+  const needs = {
+    ...statuses(),
+    policy: { result: "skipped" },
+    tooling: { result: "success" },
+    "docker-integration": { result: "success" },
+  };
+  assert.equal(aggregate(input, receipts, needs).status, "passed");
+  for (const [index, { id }] of lanes.entries()) {
+    assert.throws(
+      () =>
+        aggregate(
+          input,
+          receipts.filter((_, i) => i !== index),
+          needs,
+        ),
+      /Missing or unexpected lane receipts/,
+    );
+    for (const result of ["failure", "skipped", "cancelled"])
+      assert.throws(
+        () => aggregate(input, receipts, { ...needs, [id]: { result } }),
+        new RegExp(`Unexpected ${id} job result`),
+      );
+  }
 });
 
 test("the Actions adapter does not accept a plan path", async () => {
