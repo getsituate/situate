@@ -1,0 +1,226 @@
+import { enableAutoUnmount, flushPromises, mount } from "@vue/test-utils";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import {
+  createIncidentHistory,
+  type DiagnosticIncident,
+} from "../diagnostics/incidents";
+import DiagnosticsSettings from "./DiagnosticsSettings.vue";
+
+const invoke = vi.hoisted(() => vi.fn());
+vi.mock("@tauri-apps/api/core", () => ({ invoke }));
+enableAutoUnmount(afterEach);
+beforeEach(() => {
+  Reflect.set(globalThis, "__SITUATE_LOCALIZATION_KEYS__", false);
+  invoke.mockReset();
+});
+
+const occurredAt = Date.UTC(2026, 9, 14, 14, 32);
+const incident: DiagnosticIncident = {
+  id: "private-review-group",
+  latestOccurrenceId: "private-review-occurrence",
+  latestOccurrenceSeen: false,
+  occurredAt,
+  firstOccurredAt: occurredAt - 60_000,
+  count: 3,
+  source: "conversation",
+  code: "io",
+  appVersion: "1.2.3",
+  events: [
+    {
+      occurredAt,
+      event: "operation.finished",
+      action: "save",
+      outcome: "failure",
+      code: "io",
+    },
+  ],
+};
+
+function render(requested?: DiagnosticIncident) {
+  const history = createIncidentHistory();
+  const view = mount(DiagnosticsSettings, {
+    attachTo: document.body,
+    props: { history, requested },
+  });
+  const button = (text: string) =>
+    view.findAll("button").find((control) => control.text() === text)!;
+  return { view, history, button };
+}
+
+test("retries unavailable history, distinguishes an empty list and labels partial history", async () => {
+  invoke
+    .mockRejectedValueOnce(new Error("private storage location"))
+    .mockResolvedValueOnce({
+      indicatorEnabled: false,
+      truncated: false,
+      incidents: [],
+    })
+    .mockResolvedValueOnce({
+      indicatorEnabled: false,
+      truncated: true,
+      incidents: [incident],
+    });
+  const { view, button, history } = render();
+  expect(view.get<HTMLInputElement>('[role="switch"]').element.disabled).toBe(
+    true,
+  );
+  await flushPromises();
+  expect(view.text()).toContain("Incident history is unavailable.");
+  expect(view.text()).not.toContain("No unexpected incidents recorded.");
+  expect(view.find("dialog").exists()).toBe(false);
+  await button("Retry").trigger("click");
+  await flushPromises();
+  expect(view.text()).toContain("No unexpected incidents recorded.");
+  expect(view.text()).not.toContain("Incident history is unavailable.");
+  await history.refresh();
+  await flushPromises();
+  expect(view.text()).toContain("Only the most recent records are shown.");
+  expect(view.get("li").text()).toContain("3 occurrences");
+});
+
+test("reviews a grouped occurrence, focuses its detail, and returns focus to its row", async () => {
+  invoke.mockImplementation(async (command: string) => {
+    if (command === "diagnostic_incidents_snapshot")
+      return {
+        indicatorEnabled: false,
+        truncated: false,
+        incidents: [incident],
+      };
+    throw new Error("mark unavailable");
+  });
+  const { view, button } = render();
+  await flushPromises();
+  const row = view.get("li button");
+  expect(row.text()).toContain("Conversation storage error");
+  expect(row.text()).toContain("Chats");
+  expect(row.get("time").attributes("datetime")).toBe(
+    "2026-10-14T14:32:00.000Z",
+  );
+  await row.trigger("click");
+  await flushPromises();
+  expect(view.get("article h3").element).toBe(document.activeElement);
+  expect(view.get("article").text()).toContain(
+    "operation.finished · save · failure · io",
+  );
+  expect(view.get("dl").text()).toContain("First seen");
+  expect(view.get("dl").text()).toContain("Last seen");
+  expect(view.find("dialog").exists()).toBe(false);
+  expect(invoke).toHaveBeenCalledWith("diagnostic_incidents_mark_seen", {
+    occurrenceId: "private-review-occurrence",
+  });
+  await button("Recent incidents").trigger("click");
+  expect(view.get("li button").element).toBe(document.activeElement);
+});
+
+test("opens a requested incident even if it is no longer in history", async () => {
+  const requested = { ...incident, count: 1, source: "task", events: [] };
+  invoke.mockImplementation(async (command: string) =>
+    command === "diagnostic_incidents_snapshot"
+      ? { indicatorEnabled: false, truncated: false, incidents: [] }
+      : undefined,
+  );
+  const { view, button } = render(requested);
+  await flushPromises();
+  const heading = view.get("article h3");
+  expect(heading.text()).toBe("Unexpected background error");
+  expect(heading.element).toBe(document.activeElement);
+  expect(view.text()).toContain("No related events are available.");
+  expect(view.emitted("reviewed")).toHaveLength(1);
+  await button("Report a problem").trigger("click");
+  expect(view.get("pre").text()).toContain("No related events are available.");
+  await button("Cancel").trigger("click");
+  expect(view.find("dialog").exists()).toBe(false);
+  expect(button("Report a problem").element).toBe(document.activeElement);
+  await button("Recent incidents").trigger("click");
+  expect(view.get("h3").element).toBe(document.activeElement);
+});
+
+test("only displays a confirmed switch value and explains a failed change", async () => {
+  let confirm!: (enabled: boolean) => void;
+  const change = new Promise<boolean>((resolve) => {
+    confirm = resolve;
+  });
+  let enabled = false;
+  invoke.mockImplementation(
+    async (command: string, args: { enabled: boolean }) => {
+      if (command === "diagnostic_incidents_snapshot")
+        return { indicatorEnabled: enabled, truncated: false, incidents: [] };
+      if (!args.enabled) throw new Error("private preference location");
+      enabled = await change;
+      return enabled;
+    },
+  );
+  const { view, button } = render();
+  await flushPromises();
+  const toggle = view.get<HTMLInputElement>('[role="switch"]');
+  expect(toggle.element.checked).toBe(false);
+  await toggle.setValue(true);
+  expect(toggle.element.checked).toBe(false);
+  expect(toggle.element.disabled).toBe(true);
+  expect(invoke).toHaveBeenCalledWith("diagnostic_incidents_set_indicator", {
+    enabled: true,
+  });
+  confirm(true);
+  await flushPromises();
+  expect(toggle.element.checked).toBe(true);
+  expect(toggle.element.disabled).toBe(false);
+  await toggle.setValue(false);
+  await flushPromises();
+  expect(invoke).toHaveBeenCalledWith("diagnostic_incidents_set_indicator", {
+    enabled: false,
+  });
+  expect(toggle.element.checked).toBe(true);
+  expect(view.get("dialog").text()).toContain(
+    "The incident indicator setting couldn’t be changed.",
+  );
+  expect(view.text()).not.toContain("private preference location");
+  await button("Dismiss").trigger("click");
+  expect(view.find("dialog").exists()).toBe(false);
+});
+
+test("previews a bounded, frozen report without review identifiers or private event fields", async () => {
+  const events = Array.from({ length: 8 }, (_, index) => ({
+    occurredAt,
+    event: `event${index}`,
+    component: "c".repeat(96),
+    action: "a".repeat(96),
+    outcome: "o".repeat(96),
+    code: "e".repeat(96),
+    details: "private event details",
+  }));
+  let recorded = { ...incident, events, scope: "private workspace scope" };
+  invoke.mockImplementation(async (command: string) =>
+    command === "diagnostic_incidents_snapshot"
+      ? { indicatorEnabled: false, truncated: false, incidents: [recorded] }
+      : undefined,
+  );
+  const { view, history, button } = render();
+  await flushPromises();
+  await view.get("li button").trigger("click");
+  await button("Report a problem").trigger("click");
+  await view.get("textarea").setValue("界".repeat(2001));
+  const preview = view.get("pre");
+  const body = preview.element.textContent!;
+  expect(body).toContain("界".repeat(2000));
+  expect(body).not.toContain("界".repeat(2001));
+  expect(body).toContain("Code: io");
+  expect(body).toContain("event0");
+  expect(body).not.toContain("event7");
+  expect(body).toContain("Additional technical details were omitted.");
+  expect(body).not.toMatch(/private[- ]/);
+  expect(new TextEncoder().encode(body).length).toBeLessThanOrEqual(8192);
+  expect(
+    `mailto:bugs@getsituate.com?subject=Situate%20problem%20report&body=${encodeURIComponent(body)}`
+      .length,
+  ).toBeLessThanOrEqual(24576);
+  recorded = { ...recorded, code: "panic" };
+  await history.refresh();
+  await flushPromises();
+  expect(view.get("article dl").text()).toContain("panic");
+  expect(preview.element.textContent).toBe(body);
+  await view.get("dialog").trigger("cancel");
+  expect(view.find("dialog").exists()).toBe(false);
+  expect(invoke.mock.calls.map(([command]) => command)).not.toContain(
+    "recovery_open_email",
+  );
+});
