@@ -317,6 +317,8 @@ export function suiteInventory(files, host = process.platform) {
   add("sync-protocol", "sync", "unit", "services/sync/protocol", "cargo", [
     "test",
     "--locked",
+    "--features",
+    "client",
     "--target-dir",
     "../../../test-results/sync-protocol-target",
   ]);
