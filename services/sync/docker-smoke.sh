@@ -58,8 +58,14 @@ response_value() {
   jq -er "$@" "$response" 2>/dev/null || die 'Unexpected JSON response.'
 }
 
+save_session_header() {
+  local bearer
+  bearer="$(response_value '.bearer | strings | select(test("^[0-9a-f]{64}$"))')"
+  printf 'Authorization: Bearer %s\n' "$bearer" > "$1"
+}
+
 create_account() {
-  local email="$1" device challenge code wrong payload ticket
+  local email="$1" session_header="$2" device challenge code wrong payload ticket
   device="$(openssl rand -hex 32)"
   post email-code "$(jq -cn --arg email "$email" '{$email}')" 200
   challenge="$(response_value '.challengeId | strings | select(length > 0)')"
@@ -72,6 +78,7 @@ create_account() {
   post verify-code "$(jq -c --arg code "$code" '. + {$code}' <<< "$payload")" 200
   ticket="$(response_value 'select(.kind == "creationRequired") | .ticket | strings | select(length > 0)')"
   post confirm-creation "$(jq -cn --arg ticket "$ticket" --arg deviceCredential "$device" '{$ticket, $deviceCredential}')" 200
+  save_session_header "$session_header"
 }
 
 require_header() {
@@ -83,12 +90,12 @@ require_header() {
 }
 
 workspace_request() {
-  local bearer="$1" method="$2" path="/v1/copies$3" expected="$4" status method_args
+  local session_header="$1" method="$2" path="/v1/copies$3" expected="$4" status method_args
   shift 4
   last_workspace_request="$method $path"
   if [[ "$method" == HEAD ]]; then method_args=(--head); else method_args=(--request "$method"); fi
   status="$(http --max-time 12 --path-as-is --output "$response" --dump-header "$work_dir/headers" \
-    --write-out '%{http_code}' --header "Authorization: Bearer $bearer" \
+    --write-out '%{http_code}' --header "@$session_header" \
     "${method_args[@]}" "$@" "$api_url$path")" || die "$last_workspace_request failed."
   [[ "$status" == "$expected" ]] || die "$last_workspace_request: expected HTTP $expected, got $status."
   require_header cache-control no-store
@@ -198,9 +205,9 @@ workspace_round_trip() {
   require_json '{"copies":[]}'
   workspace_request "$other" GET "/$copy/units/manifest" 403
   workspace_request "$other" PUT "/$copy/publications/stale" 403 --json "$publication"
-  post sign-out-all '' 204 --header "Authorization: Bearer $owner"
+  post sign-out-all '' 204 --header "@$owner"
   workspace_request "$owner" GET "/$copy/units/manifest" 401
-  post sign-out-all '' 401 --header "Authorization: Bearer $owner"
+  post sign-out-all '' 401 --header "@$owner"
 }
 
 postgres_id() {
@@ -246,7 +253,7 @@ postgres_tests() {
 }
 
 main() {
-  local usage="Usage: ${0##*/} [--image sha256:<local-image-id>]" image='' health owner other
+  local usage="Usage: ${0##*/} [--image sha256:<local-image-id>]" image='' health owner_header other_header
   if [[ $# == 1 && "$1" == --help ]]; then
     printf '%s\nTest account access, workspace transfer and store reuse with disposable Docker resources.\n' "$usage"
     return
@@ -268,11 +275,11 @@ main() {
   start_backend
   health="$(http --output /dev/null --write-out '%{http_code}' "$api_url/healthz")"
   [[ "$health" == 200 ]] || die "Expected HTTP 200 on /healthz, got $health."
-  create_account smoke@example.test
-  owner="$(response_value '.bearer | strings | select(test("^[0-9a-f]{64}$"))')"
-  create_account smoke-other@example.test
-  other="$(response_value '.bearer | strings | select(test("^[0-9a-f]{64}$"))')"
-  workspace_round_trip "$owner" "$other"
+  owner_header="$work_dir/owner.header"
+  other_header="$work_dir/other.header"
+  create_account smoke@example.test "$owner_header"
+  create_account smoke-other@example.test "$other_header"
+  workspace_round_trip "$owner_header" "$other_header"
   postgres_tests
   printf '%s\n' 'Sync account access, workspace transfer and store reuse passed.'
 }
