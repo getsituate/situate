@@ -64,9 +64,18 @@ export type SyncStep =
   | "delete-account-code"
   | "conflicts";
 
-type Confirmation =
-  | { kind: "stop" | "delete-copy" | "sign-out" | "delete-account" }
+type OtherConfirmation =
+  | { kind: "stop" | "sign-out" | "delete-account" }
   | { kind: "revoke"; device: string; remoteId: string };
+
+type Confirmation =
+  | OtherConfirmation
+  | {
+      kind: "delete-copy";
+      remoteId: string;
+      account: string;
+      verification: null | { code: string } | "verified";
+    };
 
 export type SyncProblem =
   | "approval-declined"
@@ -118,7 +127,8 @@ export function canSimulateManagementOutcome(page: SyncPage | null) {
   return (
     kind === "revoke" ||
     kind === "sign-out" ||
-    kind === "delete-copy" ||
+    (kind === "delete-copy" &&
+      page.confirmation?.verification === "verified") ||
     (kind === "delete-account" && page.deleteVerified)
   );
 }
@@ -158,6 +168,7 @@ export type SyncStore = {
   >;
   nextKey: number;
   nextPairing: number;
+  nextCopyDeletionCode: number;
 };
 
 export function createSyncStore(scenario: string): SyncStore {
@@ -241,6 +252,7 @@ export function createSyncStore(scenario: string): SyncStore {
     resolutions: {},
     nextKey: 10,
     nextPairing: 1,
+    nextCopyDeletionCode: 710001,
   };
 }
 
@@ -370,7 +382,10 @@ export type SyncAction =
         | "download-separate-copy"
         | "download-first";
     }
-  | { type: "confirm"; confirmation: Confirmation }
+  | {
+      type: "confirm";
+      confirmation: OtherConfirmation | { kind: "delete-copy" };
+    }
   | { type: "accept-confirm"; unconfirmed?: boolean }
   | {
       type: "dismiss-confirm" | "change-email" | "cancel-account-task";
@@ -405,6 +420,21 @@ export function applySyncAction(
     store.remotes.find(({ id }) => id === page.remoteId) ??
     linkedRemote(store, page.workspaceId ?? undefined);
   const selected = remote?.account === page.account ? remote : undefined;
+  const deletableCopy =
+    page.mode === "settings" && page.step === "overview"
+      ? linkedRemote(store, page.workspaceId ?? undefined)
+      : page.mode === "manage" &&
+          page.step === "next" &&
+          selected?.id === page.remoteId
+        ? selected
+        : undefined;
+  const copyDeletion =
+    page.confirmation?.kind === "delete-copy" ? page.confirmation : null;
+  const matchesCopyDeletion =
+    !!copyDeletion &&
+    deletableCopy?.id === copyDeletion.remoteId &&
+    deletableCopy.account === copyDeletion.account &&
+    store.accounts.includes(copyDeletion.account);
   const canReplaceKey = !!(
     page.mode === "settings" &&
     local &&
@@ -516,6 +546,8 @@ export function applySyncAction(
       break;
     case "choose-account":
       if (!store.accounts.includes(action.email)) break;
+      if (copyDeletion && action.email !== copyDeletion.account)
+        page.confirmation = null;
       page.account = action.email;
       if (page.mode !== "settings") page.workspaceId = null;
       break;
@@ -528,6 +560,17 @@ export function applySyncAction(
       page.step = "verify";
       break;
     case "verify-code":
+      if (copyDeletion) {
+        const verification = copyDeletion.verification;
+        if (
+          matchesCopyDeletion &&
+          verification &&
+          verification !== "verified" &&
+          action.code.trim() === verification.code
+        )
+          copyDeletion.verification = "verified";
+        break;
+      }
       if (action.code.trim() !== emailCode) break;
       if (page.step === "delete-account-code") {
         if (!page.account || !store.accounts.includes(page.account)) break;
@@ -581,6 +624,8 @@ export function applySyncAction(
           known.find(({ id }) => store.links[id] === item.id)?.id ??
           known.find(({ id }) => matchesLocalCopy(item, id))?.id ??
           null;
+      if (copyDeletion && item.id !== copyDeletion.remoteId)
+        page.confirmation = null;
       page.remoteId = action.id;
       page.pairing = null;
       page.problem = null;
@@ -887,7 +932,16 @@ export function applySyncAction(
       break;
     }
     case "confirm":
-      page.confirmation = action.confirmation;
+      if (action.confirmation.kind === "delete-copy") {
+        if (!deletableCopy || !store.accounts.includes(deletableCopy.account))
+          break;
+        page.confirmation = {
+          kind: "delete-copy",
+          remoteId: deletableCopy.id,
+          account: deletableCopy.account,
+          verification: null,
+        };
+      } else page.confirmation = action.confirmation;
       page.deleteVerified = false;
       break;
     case "dismiss-confirm":
@@ -921,18 +975,24 @@ export function applySyncAction(
           }
           break;
         case "delete-copy":
-          if (
-            !remote ||
-            !store.accounts.includes(remote.account) ||
-            (page.mode === "manage" ? !selected : page.mode !== "settings")
-          )
-            break;
-          if (action.unconfirmed) {
-            page.problem = "deletion-unconfirmed";
+          if (!matchesCopyDeletion) break;
+          if (confirmation.verification !== "verified") {
+            confirmation.verification ??= {
+              code: String(store.nextCopyDeletionCode++ % 1000000).padStart(
+                6,
+                "0",
+              ),
+            };
             page.confirmation = confirmation;
             break;
           }
-          removeRemote(remote.id);
+          if (action.unconfirmed) {
+            page.problem = "deletion-unconfirmed";
+            confirmation.verification = null;
+            page.confirmation = confirmation;
+            break;
+          }
+          removeRemote(confirmation.remoteId);
           overview(page);
           break;
         case "sign-out":

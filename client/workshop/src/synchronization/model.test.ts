@@ -13,6 +13,7 @@ import {
   workAccount,
   type SyncAction,
   type SyncMode,
+  type SyncPage,
 } from "./model";
 
 const completedAt = Date.UTC(2026, 9, 14, 9, 35);
@@ -36,6 +37,15 @@ function example(scenario: string, mode: SyncMode = "settings") {
     send: (action: SyncAction) =>
       applySyncAction(page, store, action, [fieldNotes]),
   };
+}
+
+function copyDeletionCode(page: SyncPage) {
+  const confirmation = page.confirmation;
+  const verification =
+    confirmation?.kind === "delete-copy" ? confirmation.verification : null;
+  if (!verification || verification === "verified")
+    throw new Error("Expected a pending synced copy deletion code");
+  return verification.code;
 }
 
 describe("conflict review", () => {
@@ -427,7 +437,7 @@ describe("synchronization account context", () => {
     expect(linked.devices).toContain("This device");
   });
 
-  it("keeps a synced copy until confirmed, and allows downloading before deleting", () => {
+  it("offers download first and keeps the selected copy until deletion is confirmed", () => {
     const { store, page, send } = example(
       "sync-no-open-workspace-two-accounts",
       "manage",
@@ -449,15 +459,63 @@ describe("synchronization account context", () => {
     expect(page).toMatchObject({ mode: "manage", remoteId: "garden-journal" });
 
     send(confirmation);
+    expect(canSimulateManagementOutcome(page)).toBe(false);
+    send({ type: "accept-confirm", unconfirmed: true });
+    send({ type: "verify-code", code: emailCode });
+    send({ type: "accept-confirm" });
+    expect(canSimulateManagementOutcome(page)).toBe(false);
+    expect(page.problem).toBeNull();
+    expect(page.workspaceId).toBeNull();
+    const firstCode = copyDeletionCode(page);
+    send({ type: "verify-code", code: firstCode });
+    expect(canSimulateManagementOutcome(page)).toBe(true);
+    expect(store.remotes.map(({ id }) => id)).toContain("garden-journal");
     send({ type: "accept-confirm", unconfirmed: true });
     expect(page.problem).toBe("deletion-unconfirmed");
-    expect(store.remotes.map(({ id }) => id)).toContain("garden-journal");
     send({ type: "accept-confirm" });
     expect(store.remotes.map(({ id }) => id)).toContain("garden-journal");
     send({ type: "dismiss-confirm" });
     send(confirmation);
     send({ type: "accept-confirm" });
+    send({ type: "verify-code", code: firstCode });
+    expect(canSimulateManagementOutcome(page)).toBe(false);
+    send({ type: "verify-code", code: copyDeletionCode(page) });
+    send({ type: "accept-confirm" });
     expect(store.remotes.map(({ id }) => id)).toEqual(["sample-1", "sample-2"]);
+    expect(store.accounts).toEqual([personalAccount, workAccount]);
+  });
+
+  it("does not carry deletion verification to another copy or to account deletion", () => {
+    const { store, page, send } = example(
+      "sync-no-open-workspace-two-accounts",
+      "manage",
+    );
+    send({ type: "choose-account", email: personalAccount });
+    const startDeletion = (id: string) => {
+      send({ type: "choose-workspace", id });
+      send({ type: "confirm", confirmation: { kind: "delete-copy" } });
+      send({ type: "accept-confirm" });
+      return copyDeletionCode(page);
+    };
+    const gardenCode = startDeletion("garden-journal");
+    send({ type: "verify-code", code: gardenCode });
+    send({ type: "choose-workspace", id: "sample-1" });
+    send({ type: "accept-confirm" });
+    const fieldNotesCode = startDeletion("sample-1");
+    send({ type: "verify-code", code: gardenCode });
+    expect(canSimulateManagementOutcome(page)).toBe(false);
+    send({ type: "dismiss-confirm" });
+    send({ type: "account-settings" });
+    send({ type: "confirm", confirmation: { kind: "delete-account" } });
+    send({ type: "accept-confirm" });
+    send({ type: "verify-code", code: fieldNotesCode });
+    expect(page.step).toBe("delete-account-code");
+    expect(canSimulateManagementOutcome(page)).toBe(false);
+    expect(store.remotes.map(({ id }) => id).sort()).toEqual([
+      "garden-journal",
+      "sample-1",
+      "sample-2",
+    ]);
     expect(store.accounts).toEqual([personalAccount, workAccount]);
   });
 
