@@ -15,6 +15,7 @@ pub enum Task {
     Website,
     Requirements,
     ScreenshotReview,
+    SyncService,
 }
 
 #[derive(Clone, Debug)]
@@ -28,6 +29,7 @@ pub struct CommandSpec {
     pub open_browser: bool,
     pub events: bool,
     pub interactive: bool,
+    pub sync_service: Option<crate::sync_service::Launch>,
 }
 
 impl CommandSpec {
@@ -42,6 +44,7 @@ impl CommandSpec {
             open_browser: false,
             events: false,
             interactive: false,
+            sync_service: None,
         }
     }
     pub fn display(&self) -> String {
@@ -67,6 +70,7 @@ impl Task {
             Self::Website => text::TASK_NAMES[6],
             Self::Requirements => text::REQUIREMENTS,
             Self::ScreenshotReview => text::SCREENSHOT_REVIEW,
+            Self::SyncService => text::SYNC_SERVICE,
         }
     }
     pub fn is_test(self) -> bool {
@@ -84,6 +88,7 @@ impl Task {
     pub fn command(self, root: &Path) -> CommandSpec {
         match self {
             Self::Workflow(action) => crate::release::command(root, action, &[]),
+            Self::SyncService => unreachable!("synchronization requires per-run preparation"),
             Self::Desktop => CommandSpec::new("npm", &["run", "dev:client"], &root.join("client")),
             Self::FixtureCreate | Self::FixtureApply => CommandSpec::new(
                 "cargo",

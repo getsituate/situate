@@ -19,8 +19,11 @@ pub const LOG_LIMIT: usize = 3000;
 const RUN_LIMIT: usize = 24;
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Status {
+    Starting,
+    Ready,
     Running,
     Stopping,
+    Stopped,
     Passed,
     Failed,
     Cancelled,
@@ -29,6 +32,9 @@ pub enum Status {
 impl Status {
     pub fn label(self) -> &'static str {
         match self {
+            Self::Starting => text::STARTING,
+            Self::Ready => text::READY,
+            Self::Stopped => text::STOPPED,
             Self::Running => text::RUNNING,
             Self::Stopping => text::STOPPING,
             Self::Passed => text::PASSED,
@@ -38,7 +44,10 @@ impl Status {
         }
     }
     pub fn active(self) -> bool {
-        matches!(self, Self::Running | Self::Stopping)
+        matches!(
+            self,
+            Self::Starting | Self::Ready | Self::Running | Self::Stopping
+        )
     }
 }
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -59,6 +68,7 @@ pub struct Run {
     pub id: usize,
     pub task: Task,
     pub status: Status,
+    pub ready_url: Option<String>,
     pub started: Instant,
     pub duration: Option<std::time::Duration>,
     pub code: Option<i32>,
@@ -89,11 +99,13 @@ impl Run {
     fn stop(&mut self) {
         if self.status.active() {
             self.status = Status::Stopping;
+            self.ready_url = None;
             let _ = self.stop.send(true);
         }
     }
     pub(crate) fn finish(&mut self, outcome: Outcome) {
         self.preparing = false;
+        self.ready_url = None;
         self.duration = Some(self.started.elapsed());
         self.code = outcome.code;
         let mut failed = !outcome.success();
@@ -109,6 +121,7 @@ impl Run {
                 }
             }
         }
+        let has_error = outcome.error.is_some();
         if let Some(error) = outcome.error {
             self.log(error);
         }
@@ -120,7 +133,13 @@ impl Run {
             }
         }
         self.raw_report = outcome.report;
-        self.status = if outcome.cancelled {
+        self.status = if self.task == Task::SyncService && outcome.cancelled {
+            if has_error {
+                Status::Failed
+            } else {
+                Status::Stopped
+            }
+        } else if outcome.cancelled {
             Status::Cancelled
         } else if failed {
             Status::Failed
@@ -260,7 +279,15 @@ impl App {
             self.notice = reason.into();
             return;
         }
-        let mut spec = if install {
+        let mut spec = if task == Task::SyncService {
+            match crate::sync_service::prepare(&self.root) {
+                Ok(spec) => spec,
+                Err(error) => {
+                    self.notice = format!("{}: {error}", text::SYNC_PREPARE_FAILED);
+                    return;
+                }
+            }
+        } else if install {
             prepare_client(&self.root)
         } else {
             task.command(&self.root)
@@ -328,14 +355,21 @@ impl App {
         let id = self.next_id;
         self.next_id += 1;
         let (stop, stopped) = watch::channel(false);
-        let commands = std::iter::once(spec.clone())
+        let mut recorded = spec.clone();
+        recorded.sync_service = None;
+        let commands = std::iter::once(recorded)
             .chain(after_success.iter().cloned())
             .collect();
         let worker = process::start(id, spec, after_success, self.tx.clone(), stopped);
         self.runs.push(Run {
             id,
             task,
-            status: Status::Running,
+            status: if task == Task::SyncService {
+                Status::Starting
+            } else {
+                Status::Running
+            },
+            ready_url: None,
             started: Instant::now(),
             duration: None,
             code: None,
@@ -408,6 +442,14 @@ impl App {
                     && !self.show_application
                 {
                     self.log_view.discard(1);
+                }
+            }
+            Event::Ready(id, url) => {
+                if let Some(run) = self.runs.iter_mut().find(|r| r.id == id)
+                    && run.status == Status::Starting
+                {
+                    run.status = Status::Ready;
+                    run.ready_url = Some(url);
                 }
             }
             Event::Finished(id, outcome) => {
@@ -598,6 +640,7 @@ impl App {
             }
             KeyCode::Char('t') => self.dialog = Some(Dialog::Tests),
             KeyCode::Char('f') => self.open_fixtures(),
+            KeyCode::Char('S') => self.launch(Task::SyncService),
             KeyCode::Char('a') => self.launch(Task::Docs),
             KeyCode::Char('?') => self.dialog = Some(Dialog::Help),
             KeyCode::Tab => self.output_focus = !self.output_focus,
@@ -611,6 +654,7 @@ impl App {
                     5 => self.launch(Task::Requirements),
                     7 => self.open_fixtures(),
                     8 => self.launch(Task::ScreenshotReview),
+                    9 => self.launch(Task::SyncService),
                     _ => {
                         self.notice.clear();
                         self.dialog = Some(Dialog::Releases);
@@ -718,6 +762,7 @@ pub(crate) mod tests {
             id: 0,
             task,
             status: Status::Running,
+            ready_url: None,
             started: Instant::now(),
             duration: None,
             code: None,

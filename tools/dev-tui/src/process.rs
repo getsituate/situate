@@ -46,6 +46,7 @@ const STOP_GRACE: Duration = Duration::from_secs(5);
 
 #[derive(Debug)]
 pub enum Event {
+    Ready(usize, String),
     Followup(usize),
     Output(usize, String),
     Finished(usize, Outcome),
@@ -140,6 +141,9 @@ pub async fn execute(
         };
     }
     let mut command = Command::new(&spec.program);
+    if let Some(sync) = &spec.sync_service {
+        sync.configure(&mut command);
+    }
     command
         .args(&spec.args)
         .current_dir(&spec.cwd)
@@ -219,36 +223,59 @@ pub async fn execute(
         spec.report,
         spec.events,
     ));
-    let mut stderr = tokio::spawn(read_output(stderr, id, tx, false, false));
+    let mut stderr = tokio::spawn(read_output(stderr, id, tx.clone(), false, false));
     let mut outcome = Outcome::default();
-    let mut stop_deadline = None;
+    let mut ready = false;
     let mut refresh = tokio::time::interval(Duration::from_millis(200));
     refresh.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-    let status = loop {
+    let exited = loop {
         tokio::select! {
-            status = child.wait() => break status,
+            status = child.wait() => break Some(status),
             () = cancelled(&mut stop) => {
                 outcome.cancelled = true;
-                let deadline = tokio::time::Instant::now() + STOP_GRACE;
-                stop_deadline = Some(deadline);
-                if let Err(error) = owned.signal(Signal::SIGTERM) { outcome.error = Some(error.to_string()); }
-                break match tokio::time::timeout_at(deadline, child.wait()).await {
-                    Ok(status) => status,
-                    Err(_) => {
-                        if let Err(error) = owned.signal(Signal::SIGKILL) { outcome.error = Some(error.to_string()); }
-                        let _ = child.start_kill();
-                        child.wait().await
-                    }
-                };
+                break None;
             }
             _ = refresh.tick() => {
                 if let Err(error) = owned.refresh() {
                     outcome.error = Some(format!("{}: {error}", text::PROCESS_TABLE));
                     let _ = child.start_kill();
-                    break child.wait().await;
+                    break Some(child.wait().await);
+                }
+                if !ready && let Some(sync) = &spec.sync_service {
+                    match sync.ready_url() {
+                        Ok(Some(url)) => {
+                            ready = true;
+                            let _ = tx.send(Event::Ready(id, url)).await;
+                        }
+                        Ok(None) => {}
+                        Err(error) => {
+                            outcome.error = Some(format!("{}: {error}", text::SYNC_READY_FAILED));
+                            break None;
+                        }
+                    }
                 }
                 // Slow inspections must yield before the enclosing browser loop polls cancellation.
                 refresh.reset();
+            }
+        }
+    };
+    let mut stop_deadline = None;
+    let status = if let Some(status) = exited {
+        status
+    } else {
+        let deadline = tokio::time::Instant::now() + STOP_GRACE;
+        stop_deadline = Some(deadline);
+        if let Err(error) = owned.signal(Signal::SIGTERM) {
+            outcome.error = Some(error.to_string());
+        }
+        match tokio::time::timeout_at(deadline, child.wait()).await {
+            Ok(status) => status,
+            Err(_) => {
+                if let Err(error) = owned.signal(Signal::SIGKILL) {
+                    outcome.error = Some(error.to_string());
+                }
+                let _ = child.start_kill();
+                child.wait().await
             }
         }
     };
@@ -302,6 +329,16 @@ pub async fn execute(
         }
     }
     outcome.cancelled |= *stop.borrow();
+    if spec.sync_service.is_some() && !outcome.cancelled && outcome.error.is_none() {
+        outcome.error = Some(
+            if ready {
+                text::SYNC_EXITED
+            } else {
+                text::SYNC_EXITED_EARLY
+            }
+            .into(),
+        );
+    }
     outcome
 }
 

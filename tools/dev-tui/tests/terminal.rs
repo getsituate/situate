@@ -344,6 +344,7 @@ impl Console {
         command
             .current_dir(root.path())
             .env("TERM", "xterm-256color")
+            .env("SITUATE_SYNC_TEST_SECRET", "synthetic-parent-value")
             .env("NO_COLOR", if color { "" } else { "1" })
             .env(
                 "PATH",
@@ -967,6 +968,180 @@ fn preview_actions_open_once_and_support_stop_rerun_and_quit() {
         console.finish();
         assert!(process_stopped(&pid));
     }
+}
+
+fn sync_fixture(console: &Console) -> std::path::PathBuf {
+    let project = console.root.path().join("services/sync");
+    fs::create_dir_all(&project).unwrap();
+    fs::create_dir_all(console.root.path().join("tools/dev-tui")).unwrap();
+    fs::write(
+        console.root.path().join(".env"),
+        "SITUATE_SYNC_TEST_SECRET=synthetic-dotenv-value\n",
+    )
+    .unwrap();
+    script(
+        &console.root.path().join("bin/cargo"),
+        r#"set -eu
+if [ "${SITUATE_SYNC_TEST_SECRET+x}" ]; then echo unexpected-env >&2; exit 1; fi
+printf '%s\n' "$@" > args
+printf '%s\n' "$HOME" "$CARGO_HOME" > homes
+echo 'http://127.0.0.1:11111'
+if [ -f fail ]; then echo storage-open-failed >&2; exit 1; fi
+printf 'keep\n' >> "${9}/database"
+sleep 600 &
+echo $! > descendant.pid
+echo $$ > service.pid
+while [ ! -f endpoint ]; do sleep 0.05; done
+[ ! -e "${12}" ]
+[ ! -L "${12}" ]
+cp endpoint "${12}.tmp"
+ln "${12}.tmp" "${12}"
+rm "${12}.tmp"
+while [ ! -f exit ]; do sleep 0.05; done"#,
+    );
+    project
+}
+
+fn assert_sync_launch(
+    console: &Console,
+    project: &Path,
+) -> (std::path::PathBuf, std::path::PathBuf) {
+    let root = console.root.path().canonicalize().unwrap();
+    let state = root.join("tools/dev-tui/.sync");
+    let data = state.join("data");
+    let args = fs::read_to_string(project.join("args")).unwrap();
+    let args: Vec<_> = args.lines().collect();
+    let ready = std::path::PathBuf::from(args[11]);
+    assert_eq!(
+        args,
+        [
+            "run",
+            "--locked",
+            "--bin",
+            "situate-sync",
+            "--",
+            "--listen",
+            "127.0.0.1:0",
+            "--data-dir",
+            data.to_str().unwrap(),
+            "--initialize",
+            "--ready-file",
+            ready.to_str().unwrap(),
+        ]
+    );
+    let ready_dir = ready.parent().unwrap();
+    assert_eq!(ready_dir.parent(), Some(state.as_path()));
+    for private in [state.as_path(), data.as_path(), ready_dir] {
+        assert_eq!(
+            fs::metadata(private).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+    }
+    assert!(!ready.exists());
+    assert_eq!(
+        fs::read_to_string(project.join("homes")).unwrap(),
+        format!("{0}/home\n{0}/home/.cargo\n", state.display()),
+    );
+    (data, ready)
+}
+
+#[test]
+fn sync_launches_are_isolated_and_stop_only_owned_processes() {
+    let mut first = Console::start();
+    let mut second = Console::start();
+    let project = sync_fixture(&first);
+    let other_project = sync_fixture(&second);
+    first.click("[S] Sync service");
+    second.keys(b"S");
+    for console in [&mut first, &mut second] {
+        console.wait_for(|s| s.file("services/sync/service.pid") && s.text().contains("Starting"));
+        assert!(!console.text().contains("Ready ·"));
+        assert!(!console.file("setup.started"));
+        assert!(!console.file("client.pid"));
+    }
+    let (data, receipt) = assert_sync_launch(&first, &project);
+    let (other_data, other_receipt) = assert_sync_launch(&second, &other_project);
+    assert_ne!(data, other_data);
+    assert_ne!(receipt, other_receipt);
+    fs::write(project.join("endpoint"), "http://127.0.0.1:41231\n").unwrap();
+    fs::write(other_project.join("endpoint"), "http://127.0.0.1:41232").unwrap();
+    first.wait_for(|s| s.text().contains("Ready · http://127.0.0.1:41231"));
+    second.wait_for(|s| s.text().contains("Ready · http://127.0.0.1:41232"));
+    first.keys(b"S");
+    first.wait_for(|s| s.text().contains("already running"));
+    let pid = fs::read_to_string(project.join("service.pid")).unwrap();
+    let descendant = fs::read_to_string(project.join("descendant.pid")).unwrap();
+    let other_pid = fs::read_to_string(other_project.join("service.pid")).unwrap();
+    first.keys(b"s");
+    first.wait_for(|s| s.text().contains("Sync service · Stopped"));
+    assert!(!first.text().contains("http://127.0.0.1:41231"));
+    assert!(process_stopped(&pid));
+    assert!(process_stopped(&descendant));
+    assert!(!process_stopped(&other_pid));
+    assert_eq!(fs::read_to_string(data.join("database")).unwrap(), "keep\n");
+
+    fs::remove_file(project.join("service.pid")).unwrap();
+    fs::remove_file(project.join("endpoint")).unwrap();
+    fs::create_dir(receipt.parent().unwrap()).unwrap();
+    fs::write(&receipt, "http://127.0.0.1:41231\n").unwrap();
+    first.keys(b"\x12");
+    first.wait_for(|s| s.file("services/sync/service.pid") && s.text().contains("Starting"));
+    assert_ne!(assert_sync_launch(&first, &project).1, receipt);
+    assert!(!first.text().contains("http://127.0.0.1:41231"));
+    let pid = fs::read_to_string(project.join("service.pid")).unwrap();
+    first.keys(b"qy");
+    first.finish();
+    assert!(process_stopped(&pid));
+    assert!(!process_stopped(&other_pid));
+    assert_eq!(
+        fs::read_to_string(data.join("database")).unwrap(),
+        "keep\nkeep\n"
+    );
+    second.keys(b"qy");
+    second.finish();
+    assert!(process_stopped(&other_pid));
+    assert_eq!(
+        fs::read_to_string(other_data.join("database")).unwrap(),
+        "keep\n"
+    );
+}
+
+#[test]
+fn sync_reports_startup_and_receipt_failures() {
+    let mut console = Console::start();
+    let project = sync_fixture(&console);
+    fs::write(project.join("fail"), "").unwrap();
+    console.keys(b"S");
+    console.wait_for(|s| s.text().contains("Sync service · Failed"));
+    assert!(console.text().contains("storage-open-failed"));
+    assert!(
+        console
+            .text()
+            .contains("exited before it reported readiness")
+    );
+
+    fs::remove_file(project.join("fail")).unwrap();
+    fs::write(project.join("endpoint"), "http://192.0.2.1:41231\n").unwrap();
+    console.keys(b"\x12");
+    console.wait_for(|s| {
+        s.text().contains("Sync service · Failed")
+            && s.text().contains("Invalid sync service readiness file")
+    });
+    let pid = fs::read_to_string(project.join("service.pid")).unwrap();
+    assert!(process_stopped(&pid));
+    assert!(!console.text().contains("Ready ·"));
+
+    fs::write(project.join("endpoint"), "http://127.0.0.1:41231\n").unwrap();
+    console.keys(b"\x12");
+    console.wait_for(|s| s.text().contains("Ready · http://127.0.0.1:41231"));
+    fs::write(project.join("exit"), "").unwrap();
+    console.wait_for(|s| {
+        s.text().contains("Sync service · Failed")
+            && s.text().contains("exited without a stop request")
+    });
+    assert!(!console.text().contains("http://127.0.0.1:41231"));
+    console.keys(b"q");
+    console.finish();
 }
 
 #[test]
