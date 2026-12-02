@@ -103,13 +103,17 @@ fn prepare_schedule_dependency(
     sources::create(root, SCHEDULE_DEPENDENCY)?;
     write_source(root, SCHEDULE_DEPENDENCY, "plugin.json", &serde_json::json!({
         "schemaVersion": 3, "id": SCHEDULE_DEPENDENCY, "name": "Schedule helper",
-        "description": "Provides a synthetic increment.", "serviceEntry": "service.js", "exports": ["increment"],
+        "description": "Provides a synthetic increment and observes scheduling.", "serviceEntry": "service.js", "exports": ["increment", "canary"],
     }).to_string())?;
     write_source(
         root,
         SCHEDULE_DEPENDENCY,
         "service.js",
-        "export default () => ({exports: {increment: () => 1}});",
+        r#"export default () => ({
+          schedules: [{id: 'canary', title: 'Scheduler canary', description: 'Records a scheduler pass.',
+            rule: {kind: 'interval', start: 0, seconds: 3}, catchUp: 'skip', action: {kind: 'export', name: 'canary'}}],
+          exports: {increment: () => 1, canary: () => true},
+        });"#,
     )?;
     publish_schedule_package(app, root, SCHEDULE_DEPENDENCY)?;
     let listing = runtime::list(root)?;
@@ -139,17 +143,12 @@ pub(crate) fn prepare_schedule(
             serde_json::json!({"kind":"export","name":"recordRun"}),
         )
     };
-    let mut schedules = vec![serde_json::json!({
+    let schedule = serde_json::json!({
         "id":"record-run", "title":"Scheduled check", "description":"Records a synthetic result.",
         "rule":rule, "catchUp":"skip", "action":action,
-    })];
+    });
     if !agent {
         prepare_schedule_dependency(app, root)?;
-        schedules.push(serde_json::json!({
-            "id":"canary", "title":"Scheduler canary", "description":"Records a scheduler pass.",
-            "rule":{"kind":"interval", "start":0, "seconds":3},
-            "catchUp":"skip", "action":{"kind":"export", "name":"canary"},
-        }));
     }
     let dependencies = if agent {
         vec![]
@@ -164,7 +163,7 @@ pub(crate) fn prepare_schedule(
         &serde_json::json!({
             "schemaVersion": 3, "id": id, "name": "Scheduled check",
             "description": "Record a synthetic scheduled result.",
-            "serviceEntry": "service.js", "exports": ["recordRun", "releaseRun", "canary"],
+            "serviceEntry": "service.js", "exports": ["recordRun", "releaseRun"],
             "dependencies": dependencies,
         })
         .to_string(),
@@ -175,8 +174,7 @@ pub(crate) fn prepare_schedule(
         "service.js",
         &r#"export default () => {
       let release;
-      return {schedules: SCHEDULE_DEFINITIONS, exports: {
-        canary: () => true,
+      return {schedules: [SCHEDULE_DEFINITION], exports: {
         recordRun: async (_, host) => {
           const gate = await host.config.read('scheduled-gate.json');
           if (gate.text === 'hold') {
@@ -201,7 +199,7 @@ pub(crate) fn prepare_schedule(
         }
       }};
     };"#
-            .replace("SCHEDULE_DEFINITIONS", &serde_json::json!(schedules).to_string()),
+            .replace("SCHEDULE_DEFINITION", &schedule.to_string()),
     )?;
     if !agent {
         for (file, text) in [("scheduled.json", "0"), ("scheduled-gate.json", "open")] {
