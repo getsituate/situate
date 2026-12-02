@@ -1,6 +1,6 @@
 use situate_sync_protocol::{
-    AccountScope, GenesisAttachment, GenesisReceipt, GenesisSubmission, ProvisionalLogPage,
-    ProvisionalLogRequest, RecoveryRecord, ReservationReceipt, Scope, SessionIdentity, SignedEntry,
+    AccountScope, CreatorLogPage, EntryReceipt, GenesisAttachment, GenesisReceipt,
+    GenesisSubmission, RecoveryRecord, ReservationReceipt, Scope, SessionIdentity, SignedEntry,
     UuidV4,
 };
 
@@ -86,6 +86,20 @@ fn canonical_reply(hex: &str) -> Vec<u8> {
     ).into_bytes();
     response.extend(body);
     response
+}
+
+#[test]
+fn native_creator_log_requires_a_complete_page() {
+    let scope = Scope::decode(&unhex(vector("scope"))).unwrap();
+    let request = crate::sync_account::records::creator_log_request(scope);
+    assert_eq!(request.encode(), unhex(vector("genesis_read_log")));
+    assert!(CreatorLogPage::decode(request, &unhex(vector("published_log_first_page"))).is_err());
+    let full = CreatorLogPage::decode(request, &unhex(vector("published_log"))).unwrap();
+    assert!(full.genesis.is_some());
+    assert_eq!(
+        full.publication.unwrap().hash(&scope).as_slice(),
+        unhex(vector("publication_hash"))
+    );
 }
 
 #[tokio::test]
@@ -241,21 +255,21 @@ async fn posts_typed_records_and_never_resolves_an_uncertain_mutation_by_retryin
         .await,
         Ok(GenesisReceipt::NotRecorded)
     );
-    let read = ProvisionalLogRequest::new(scope, None, 128).unwrap();
     assert_eq!(
         exchange_record(
             &mut fixture,
             vector("genesis_read_log"),
             &canonical_reply(vector("genesis_page")),
-            records.read_provisional_log(read)
+            records.read_creator_log(scope)
         )
         .await,
-        Ok(ProvisionalLogPage {
+        Ok(CreatorLogPage {
             tip: unhex(vector("genesis_hash")).try_into().unwrap(),
             genesis: Some((
                 SignedEntry::decode(&unhex(vector("genesis"))).unwrap(),
                 RecoveryRecord::decode(&unhex(vector("record"))).unwrap(),
             )),
+            publication: None,
         })
     );
     let unit = unhex(vector("manifest"));
@@ -290,6 +304,51 @@ async fn posts_typed_records_and_never_resolves_an_uncertain_mutation_by_retryin
         )
         .await,
         Err(RecordError::Indeterminate)
+    );
+    let publication = SignedEntry::decode(&unhex(vector("publication"))).unwrap();
+    assert_eq!(
+        exchange_record(
+            &mut fixture,
+            vector("publish"),
+            &canonical_reply(vector("publish_reply")),
+            records.publish(scope, publication.clone()),
+        )
+        .await,
+        Ok(EntryReceipt::Committed {
+            entry_hash: unhex(vector("publication_hash")).try_into().unwrap(),
+        })
+    );
+    assert_eq!(
+        exchange_record(
+            &mut fixture,
+            vector("publish_lookup"),
+            &canonical_reply(vector("publish_missing")),
+            records.read_publication_receipt(scope, [b'G'; 32]),
+        )
+        .await,
+        Ok(EntryReceipt::Rejected(
+            situate_sync_protocol::ReservationRejection::MissingMaterial
+        ))
+    );
+    let published = exchange_record(
+        &mut fixture,
+        vector("genesis_read_log"),
+        &canonical_reply(vector("published_log")),
+        records.read_creator_log(scope),
+    )
+    .await
+    .unwrap();
+    assert!(published.genesis.is_some());
+    assert_eq!(published.publication, Some(publication));
+    assert_eq!(
+        exchange_record(
+            &mut fixture,
+            vector("read_unit"),
+            &canonical_reply(vector("read_unit_reply")),
+            records.read_retained_unit(scope, std::num::NonZeroU64::MIN, &reference),
+        )
+        .await,
+        Ok(unit)
     );
     fixture.stop().await;
 }
@@ -389,21 +448,17 @@ fn cancelled_vault_read_aborts_queued_work_and_keeps_stalled_worker_budgeted() {
 #[tokio::test]
 #[ignore = "requires Python 3 and OpenSSL CLI to generate ephemeral private TLS fixtures"]
 async fn unauthorized_retires_only_the_current_session_while_forbidden_leaves_it_usable() {
-    struct LockCheckingVault {
-        inner: Arc<TestVault>,
-        lock_path: PathBuf,
-    }
+    struct NoDeleteVault(Arc<TestVault>);
 
-    impl Vault for LockCheckingVault {
+    impl Vault for NoDeleteVault {
         fn read(&self, key: &str) -> Result<Option<Secret>, Reason> {
-            self.inner.read(key)
+            self.0.read(key)
         }
         fn write(&self, key: &str, secret: &Secret) -> Result<(), Reason> {
-            self.inner.write(key, secret)
+            self.0.write(key, secret)
         }
-        fn remove(&self, key: &str) -> Result<(), Reason> {
-            assert!(matches!(lock_account(&self.lock_path), Err(Reason::Busy)));
-            self.inner.remove(key)
+        fn remove(&self, _: &str) -> Result<(), Reason> {
+            unreachable!("retirement must not wait for vault deletion");
         }
     }
 
@@ -424,15 +479,9 @@ async fn unauthorized_retires_only_the_current_session_while_forbidden_leaves_it
     vault.write(&other_bearer, &[0xcd; 32]).unwrap();
     sign_in(&mut fixture, "a", &client, data.path(), &vault).await;
     let original_continuity = vault.read(&continuity).unwrap().unwrap();
+    let original_bearer = vault.read(&bearer).unwrap().unwrap();
     let records = client
-        .records(
-            data.path(),
-            Arc::new(LockCheckingVault {
-                inner: vault.clone(),
-                lock_path: client.lock_path(data.path()),
-            }),
-            ADDRESS,
-        )
+        .records(data.path(), Arc::new(NoDeleteVault(vault.clone())), ADDRESS)
         .unwrap();
 
     let prefix = format!("8401835820{NAMESPACE}f6f61834");
@@ -467,7 +516,7 @@ async fn unauthorized_retires_only_the_current_session_while_forbidden_leaves_it
         .records(data.path(), vault.clone(), ADDRESS)
         .unwrap();
     assert_eq!(saved.identify().await, Err(RecordError::SessionExpired));
-    assert_eq!(vault.read(&bearer).unwrap(), None);
+    assert_eq!(vault.read(&bearer).unwrap(), Some(original_bearer));
     assert_eq!(vault.read(&other_bearer).unwrap(), Some([0xcd; 32]));
     assert_eq!(vault.read(&continuity).unwrap(), Some(original_continuity));
     let markers = SessionMarkers::new(data.path(), &scope);

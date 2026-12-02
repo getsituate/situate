@@ -1,8 +1,12 @@
+use std::num::NonZeroU64;
+
 use reqwest::{Method, StatusCode, header};
 use situate_sync_protocol::{
-    AccountScope, GenesisReceipt, GenesisRequest, GenesisSubmission, Id, MAX_GENESIS_REQUEST_BYTES,
-    ProvisionalLogPage, ProvisionalLogRequest, ReservationReceipt, ReservationRequest,
-    ReservationResponse, Scope, SessionIdentity, StagedUnitRequest, Transition, UnitRef,
+    AccountScope, CreatorLogPage, EntryReceipt, GenesisReceipt, GenesisRequest, GenesisSubmission,
+    Id, MAX_CREATOR_LOG_PAGE_BYTES, MAX_RETAINED_UNIT_RESPONSE_BYTES, ProvisionalLogRequest,
+    PublicationRequest, ReservationReceipt, ReservationRequest, ReservationResponse,
+    RetainedUnitRequest, Scope, SessionIdentity, SignedEntry, StagedUnitRequest, Transition,
+    UnitRef,
 };
 
 use super::{client::RecordSession, local_http::LocalHttp};
@@ -97,20 +101,21 @@ impl<'a> Records<'a> {
             .await
     }
 
-    /// The caller must verify the returned entry against its own trust anchor.
-    pub(crate) async fn read_provisional_log(
+    /// Reads the complete creator log. The caller must verify it against its own trust anchor.
+    pub(crate) async fn read_creator_log(
         &self,
-        request: ProvisionalLogRequest,
-    ) -> Result<ProvisionalLogPage, RecordError> {
+        scope: Scope,
+    ) -> Result<CreatorLogPage, RecordError> {
+        let request = creator_log_request(scope);
         let bytes = self
             .post(
                 request.scope().service,
                 request.encode(),
                 false,
-                MAX_GENESIS_REQUEST_BYTES,
+                MAX_CREATOR_LOG_PAGE_BYTES,
             )
             .await?;
-        ProvisionalLogPage::decode(request, &bytes).map_err(|_| RecordError::ReadFailed)
+        CreatorLogPage::decode(request, &bytes).map_err(|_| RecordError::ReadFailed)
     }
 
     /// Persist the exact sealed bytes before sending. A lost reply does not prove rejection.
@@ -133,6 +138,31 @@ impl<'a> Records<'a> {
             .await
     }
 
+    /// Reads the exact ciphertext named by an authenticated reference, not plaintext.
+    pub(crate) async fn read_retained_unit(
+        &self,
+        scope: Scope,
+        epoch: NonZeroU64,
+        expected: &UnitRef,
+    ) -> Result<Vec<u8>, RecordError> {
+        let request = RetainedUnitRequest {
+            scope,
+            id: expected.id,
+        };
+        let bytes = self
+            .post(
+                scope.service,
+                request.encode(),
+                false,
+                MAX_RETAINED_UNIT_RESPONSE_BYTES,
+            )
+            .await?;
+        request
+            .decode_unit(&bytes, epoch, expected)
+            .map(<[u8]>::to_vec)
+            .map_err(|_| RecordError::ReadFailed)
+    }
+
     async fn staged_unit(&self, request: StagedUnitRequest<'_>) -> Result<UnitRef, RecordError> {
         let mutation = matches!(request, StagedUnitRequest::Put { .. });
         let record = request.encode().map_err(|_| RecordError::InvalidInput)?;
@@ -146,6 +176,41 @@ impl<'a> Records<'a> {
             .await?;
         request
             .decode_reference(&bytes)
+            .map_err(|_| unconfirmed(mutation))
+    }
+
+    /// A committed receipt must be verified against the signed log before local integration.
+    pub(crate) async fn publish(
+        &self,
+        scope: Scope,
+        entry: SignedEntry,
+    ) -> Result<EntryReceipt, RecordError> {
+        let request =
+            PublicationRequest::publish(scope, entry).map_err(|_| RecordError::InvalidInput)?;
+        self.publication(request).await
+    }
+
+    pub(crate) async fn read_publication_receipt(
+        &self,
+        scope: Scope,
+        operation: Id,
+    ) -> Result<EntryReceipt, RecordError> {
+        self.publication(PublicationRequest::read_receipt(scope, operation))
+            .await
+    }
+
+    async fn publication(&self, request: PublicationRequest) -> Result<EntryReceipt, RecordError> {
+        let mutation = request.entry().is_some();
+        let bytes = self
+            .post(
+                request.scope().service,
+                request.encode(),
+                mutation,
+                MAX_RECEIPT_BYTES,
+            )
+            .await?;
+        request
+            .decode_receipt(&bytes)
             .map_err(|_| unconfirmed(mutation))
     }
 
@@ -252,6 +317,10 @@ impl<'a> Records<'a> {
         }
         Ok(bytes)
     }
+}
+
+pub(super) fn creator_log_request(scope: Scope) -> ProvisionalLogRequest {
+    ProvisionalLogRequest::new(scope, None, 128).expect("fixed creator log limit is valid")
 }
 
 fn unconfirmed(mutation: bool) -> RecordError {

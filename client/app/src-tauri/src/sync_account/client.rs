@@ -406,18 +406,10 @@ impl RecordSession {
         permit: OwnedSemaphorePermit,
     ) -> Result<(), RecordError> {
         let marker = self.markers.retired.clone();
-        let key = self.bearer_key.clone();
-        let vault = Arc::clone(&self.vault);
-        // A confirmed refusal is terminal even if the caller drops the exchange during cleanup.
+        // A rejected bearer stays unavailable until a new sign-in replaces it.
         let cleanup = tokio::task::spawn_blocking(move || {
             let (_lock, _permit) = (lock, permit);
-            let marked = persist_marker(&marker).is_ok();
-            let removed = vault.remove(&key).is_ok();
-            if marked || removed {
-                Ok(())
-            } else {
-                Err(RecordError::SessionRetirementFailed)
-            }
+            persist_marker(&marker).map_err(|_| RecordError::SessionRetirementFailed)
         });
         tokio::time::timeout(RECORD_VAULT_TIMEOUT, cleanup)
             .await
@@ -478,15 +470,27 @@ impl SessionMarkers {
 }
 
 fn persist_marker(path: &Path) -> std::io::Result<()> {
+    let parent = path.parent().expect("marker directory");
+    #[cfg(windows)]
+    let directory = {
+        use cap_std::{ambient_authority, fs::Dir};
+        use situate_host_windows::fs::{
+            check_cap_std_mutation_dir, check_cap_std_mutation_path, directory_for_sync,
+        };
+        check_cap_std_mutation_path(parent)?;
+        let dir = Dir::open_ambient_dir(parent, ambient_authority())?;
+        check_cap_std_mutation_dir(&dir)?;
+        directory_for_sync(&dir)?
+    };
+    #[cfg(unix)]
+    let directory = File::open(parent)?;
     File::options()
         .write(true)
         .create(true)
         .truncate(false)
         .open(path)?
         .sync_all()?;
-    #[cfg(unix)]
-    File::open(path.parent().expect("marker directory"))?.sync_all()?;
-    Ok(())
+    directory.sync_all()
 }
 
 fn check_reply_deadline(deadline: Instant) -> Result<(), Reason> {
