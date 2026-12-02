@@ -53,6 +53,55 @@ impl RecoveryChallenge {
         out
     }
 
+    /// Verify the signed proof against the exact authenticated predecessor.
+    /// A service must separately check the saved challenge, caller, lifetime and non-reuse.
+    #[cfg(feature = "verify")]
+    pub fn verify_proof(
+        &self,
+        log: &crate::VerifiedLog,
+        recipient: &DeviceRecord,
+        operation: &Id,
+        signature: &[u8; 64],
+    ) -> Result<(), Error> {
+        self.check_predecessor(log, recipient)?;
+        crate::verify::verify_signature(
+            &log.record().recovery_key,
+            &self.proof_message(log.scope(), operation),
+            signature,
+        )
+    }
+
+    #[cfg(feature = "verify")]
+    pub(crate) fn check_predecessor(
+        &self,
+        log: &crate::VerifiedLog,
+        recipient: &DeviceRecord,
+    ) -> Result<(), Error> {
+        if log.head().is_none() {
+            return Err(Error::InvalidPredecessor);
+        }
+        if self.pin != log.tip().1 {
+            return Err(Error::PinMismatch);
+        }
+        let record = log.record();
+        if self.epoch != record.epoch
+            || self.generation != record.generation
+            || self.record_hash != record.hash(log.scope())
+        {
+            return Err(Error::InvalidRecord);
+        }
+        let creator = log.creator();
+        if &self.recipient != recipient
+            || recipient.device == creator.device
+            || recipient.signing_key == creator.signing_key
+            || recipient.hpke_key == creator.hpke_key
+        {
+            return Err(Error::InvalidSigner);
+        }
+        crate::verify::check_ed25519_key(recipient.signing_key)?;
+        crate::verify::check_x25519_encoding(recipient.hpke_key)
+    }
+
     fn write(&self, out: &mut Vec<u8>) {
         cbor::array(out, 7);
         cbor::bytes(out, &self.id);

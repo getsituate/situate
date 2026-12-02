@@ -64,6 +64,45 @@ fn rejects_malformed_noncanonical_or_oversized_challenges() {
     );
 }
 
+#[cfg(feature = "verify")]
+#[test]
+fn verifier_accepts_only_the_proof_for_the_exact_published_predecessor_and_operation() {
+    use situate_sync_protocol::{GenesisAttachment, SignedEntry, VerifiedLog};
+
+    let scope = Scope::decode(&vector("scope")).unwrap();
+    let challenge = RecoveryChallenge::decode(&vector("challenge")).unwrap();
+    let genesis = SignedEntry::decode(&vector("genesis")).unwrap();
+    let publication = SignedEntry::decode(&vector("publication")).unwrap();
+    let attachment = vector("attachment");
+    let record = GenesisAttachment::decode(&attachment).unwrap().record;
+    let mut log = VerifiedLog::from_genesis(
+        scope,
+        vector("genesis_key").try_into().unwrap(),
+        &genesis,
+        record,
+    )
+    .unwrap();
+    let operation = vector("operation").try_into().unwrap();
+    let proof = vector("proof").try_into().unwrap();
+    assert_eq!(
+        challenge.verify_proof(&log, &challenge.recipient, &operation, &proof),
+        Err(Error::InvalidPredecessor)
+    );
+    log.replay_publication(&publication).unwrap();
+    assert_eq!(
+        challenge.verify_proof(&log, &challenge.recipient, &operation, &proof),
+        Ok(())
+    );
+    assert_eq!(
+        challenge.verify_proof(&log, &challenge.recipient, &[0; 32], &proof),
+        Err(Error::InvalidSignature)
+    );
+    assert_eq!(
+        challenge.verify_proof(&log, log.creator(), &operation, &proof),
+        Err(Error::InvalidSigner)
+    );
+}
+
 #[cfg(feature = "client")]
 mod proofs {
     use std::{
