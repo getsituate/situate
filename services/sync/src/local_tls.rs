@@ -13,8 +13,11 @@ use tokio_rustls::{
     server::TlsStream,
 };
 
+use crate::http::write_deadline::DeadlineStream;
+
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_HANDSHAKES: usize = 64;
+type TlsConnection = TlsStream<DeadlineStream<TcpStream>>;
 
 pub(crate) fn from_env() -> Result<Option<TlsAcceptor>, &'static str> {
     let (cert, key) = match (
@@ -45,21 +48,23 @@ pub(crate) fn from_env() -> Result<Option<TlsAcceptor>, &'static str> {
 pub(crate) struct TlsListener {
     tcp: TcpListener,
     tls: TlsAcceptor,
-    pending: JoinSet<Option<(TlsStream<TcpStream>, SocketAddr)>>,
+    write_timeout: Duration,
+    pending: JoinSet<Option<(TlsConnection, SocketAddr)>>,
 }
 
 impl TlsListener {
-    pub(crate) fn new(tcp: TcpListener, tls: TlsAcceptor) -> Self {
+    pub(crate) fn new(tcp: TcpListener, tls: TlsAcceptor, write_timeout: Duration) -> Self {
         Self {
             tcp,
             tls,
+            write_timeout,
             pending: JoinSet::new(),
         }
     }
 }
 
 impl Listener for TlsListener {
-    type Io = TlsStream<TcpStream>;
+    type Io = TlsConnection;
     type Addr = SocketAddr;
 
     async fn accept(&mut self) -> (Self::Io, Self::Addr) {
@@ -72,6 +77,8 @@ impl Listener for TlsListener {
                 }
                 (tcp, addr) = Listener::accept(&mut self.tcp), if self.pending.len() < MAX_HANDSHAKES => {
                     let tls = self.tls.clone();
+                    // A TLS buffer accepting bytes is not progress on the socket.
+                    let tcp = DeadlineStream::new(tcp, self.write_timeout);
                     self.pending.spawn(async move {
                         let stream = timeout(HANDSHAKE_TIMEOUT, tls.accept(tcp)).await.ok()?.ok()?;
                         Some((stream, addr))

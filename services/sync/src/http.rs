@@ -2,7 +2,7 @@ mod reservations;
 #[cfg(all(test, feature = "postgres-tests"))]
 mod tests;
 mod workspace;
-mod write_deadline;
+pub(crate) mod write_deadline;
 
 use std::{env, ffi::OsStr, io, net::TcpListener, sync::Arc, time::Duration};
 
@@ -93,14 +93,7 @@ pub(crate) fn serve(
         let router = local_router(state.clone());
         match tls {
             Some(tls) => {
-                axum::serve(
-                    write_deadline::WriteDeadline::new(
-                        TlsListener::new(listener, tls),
-                        WRITE_STALL_TIMEOUT,
-                    ),
-                    router,
-                )
-                .await
+                axum::serve(TlsListener::new(listener, tls, WRITE_STALL_TIMEOUT), router).await
             }
             None => {
                 axum::serve(

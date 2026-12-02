@@ -32,7 +32,10 @@ async fn actual_write_progress_starts_a_new_stall_deadline() {
     assert!(Pin::new(&mut writer).poll_write(&mut cx, b"b").is_pending());
     tokio::time::advance(Duration::from_secs(9)).await;
     assert_eq!(reader.read_u8().await.unwrap(), b'a');
-    writer.write_all(b"b").await.unwrap();
+    assert!(matches!(
+        Pin::new(&mut writer).poll_write(&mut cx, b"bc"),
+        Poll::Ready(Ok(1))
+    ));
     assert!(Pin::new(&mut writer).poll_write(&mut cx, b"c").is_pending());
     tokio::time::advance(Duration::from_secs(9)).await;
     assert!(Pin::new(&mut writer).poll_write(&mut cx, b"c").is_pending());

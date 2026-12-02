@@ -40,7 +40,7 @@ impl<L: Listener> Listener for WriteDeadline<L> {
     }
 }
 
-pub(super) struct DeadlineStream<Io> {
+pub(crate) struct DeadlineStream<Io> {
     inner: Io,
     stall_timeout: Duration,
     write: Option<Pin<Box<Sleep>>>,
@@ -49,7 +49,7 @@ pub(super) struct DeadlineStream<Io> {
 }
 
 impl<Io> DeadlineStream<Io> {
-    fn new(inner: Io, stall_timeout: Duration) -> Self {
+    pub(crate) fn new(inner: Io, stall_timeout: Duration) -> Self {
         Self {
             inner,
             stall_timeout,
@@ -101,7 +101,7 @@ impl<Io: AsyncWrite + Unpin> AsyncWrite for DeadlineStream<Io> {
         bytes: &[u8],
     ) -> Poll<io::Result<usize>> {
         let progress = Pin::new(&mut self.inner).poll_write(cx, bytes);
-        if bytes.is_empty() {
+        if bytes.is_empty() || matches!(progress, Poll::Ready(Ok(0))) {
             return progress;
         }
         Self::check_progress(self.stall_timeout, &mut self.write, cx, progress)
@@ -113,7 +113,7 @@ impl<Io: AsyncWrite + Unpin> AsyncWrite for DeadlineStream<Io> {
         buffers: &[IoSlice<'_>],
     ) -> Poll<io::Result<usize>> {
         let progress = Pin::new(&mut self.inner).poll_write_vectored(cx, buffers);
-        if buffers.iter().all(|buf| buf.is_empty()) {
+        if buffers.iter().all(|buf| buf.is_empty()) || matches!(progress, Poll::Ready(Ok(0))) {
             return progress;
         }
         Self::check_progress(self.stall_timeout, &mut self.write, cx, progress)
