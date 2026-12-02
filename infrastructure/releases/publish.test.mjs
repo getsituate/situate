@@ -29,6 +29,7 @@ import {
   assertReviewedRevision,
   metadata,
   sshArguments,
+  stageRelease,
   verifyStagedRelease,
   verifyImmutableInputs,
   verifyDownloadReceipt,
@@ -504,6 +505,64 @@ test("staged bytes and metadata remain bound to the original approved manifest",
   );
 });
 
+test("combined staging copies only the verified Windows installers and rejects changed copies", (t) => {
+  const { directory, manifest, artifact } = fixture(t);
+  const { version } = manifest;
+  const manifestBytes = Buffer.from(JSON.stringify(manifest));
+  writeFileSync(join(directory, "manifest.json"), manifestBytes);
+  const windows = {
+    update: { version, distribution: "direct", platforms: {} },
+    download: { version, distribution: "direct", installers: {} },
+    artifacts: [],
+  };
+  for (const architecture of ["x64", "arm64"]) {
+    const file = `Situate-${version}-windows-${architecture}-setup.exe`;
+    const bytes = Buffer.from(`synthetic ${architecture} installer`);
+    const expected = { size: bytes.length, sha256: sha256(bytes) };
+    windows.artifacts.push({ file, ...expected });
+    windows.download.installers[architecture] = {
+      url: `https://getsituate.com/releases/${version}/${file}`,
+      ...expected,
+    };
+    writeFileSync(join(directory, file), bytes);
+    writeFileSync(
+      join(directory, `${file}.sig`),
+      "synthetic updater signature",
+    );
+  }
+  const destination = join(directory, "staged");
+  stageRelease(directory, destination, manifest, artifact, windows);
+  const verify = () =>
+    verifyStagedRelease(
+      destination,
+      manifest,
+      artifact,
+      sha256(manifestBytes),
+      undefined,
+      windows,
+    );
+  const staged = verify();
+  for (const { file, size, sha256 } of windows.artifacts) {
+    assert.deepEqual(staged[file], { size, sha256 });
+    assert.deepEqual(
+      readFileSync(join(destination, file)),
+      readFileSync(join(directory, file)),
+    );
+    assert.equal(existsSync(join(destination, `${file}.sig`)), false);
+  }
+  assert.deepEqual(
+    JSON.parse(
+      readFileSync(join(destination, "metadata/windows-download.json"), "utf8"),
+    ),
+    windows.download,
+  );
+  writeFileSync(
+    join(destination, windows.artifacts[0].file),
+    "modified installer",
+  );
+  assert.throws(verify, /Staged Windows installer changed/);
+});
+
 test("explicit history destination needs neither Actions nor ambient publication configuration", () => {
   let invocation;
   const result = readPublicationHistory("/synthetic/root", {
@@ -666,14 +725,24 @@ test("promotion removes interrupted transfer scratch without a recovery journal"
   );
 });
 
-test("combined promotion activates an immutable Windows feed and resumes an interrupted pointer switch", (t) => {
+test("combined promotion activates both Windows descriptors and resumes an interrupted pointer switch", (t) => {
   const feed = JSON.stringify({
     version: "1.2.3",
     distribution: "direct",
     platforms: {},
   });
+  const x64 = "Situate-1.2.3-windows-x64-setup.exe";
+  const arm64 = "Situate-1.2.3-windows-arm64-setup.exe";
+  const download = JSON.stringify({
+    version: "1.2.3",
+    distribution: "direct",
+    installers: {},
+  });
   const { invoke, host, request } = remoteHarness(t, {
     "metadata/windows-update.json": feed,
+    "metadata/windows-download.json": download,
+    [x64]: "synthetic x64 installer",
+    [arm64]: "synthetic ARM64 installer",
   });
   const partial = invoke(
     "promote",
@@ -699,6 +768,21 @@ test("combined promotion activates an immutable Windows feed and resumes an inte
       "utf8",
     ),
     feed,
+  );
+  assert.equal(
+    readFileSync(
+      join(host, "current-windows-release", "windows-download.json"),
+      "utf8",
+    ),
+    download,
+  );
+  assert.equal(
+    readFileSync(join(host, "releases/1.2.3", x64), "utf8"),
+    "synthetic x64 installer",
+  );
+  assert.equal(
+    readFileSync(join(host, "releases/1.2.3", arm64), "utf8"),
+    "synthetic ARM64 installer",
   );
   assert.equal(
     readFileSync(join(host, "current-release", "download.json"), "utf8"),

@@ -1,6 +1,12 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { join } from "node:path";
+import {
+  windowsDownloadPath,
+  windowsDownloadsFor,
+  windowsInstallerUrl,
+  windowsVersion,
+} from "./download-fixtures.mjs";
 
 export function checkDownload(browser, origin, proofs) {
   return test("Download availability and installer choices", async () => {
@@ -47,6 +53,8 @@ export function checkDownload(browser, origin, proofs) {
             contentType: "application/json",
             body: JSON.stringify(metadata),
           });
+        } else if (url.pathname === windowsDownloadPath) {
+          await route.fulfill({ json: windowsDownloadsFor(artifactOrigin) });
         } else if (siteOrigin !== origin) {
           await route.fulfill({
             response: await route.fetch({
@@ -81,7 +89,7 @@ export function checkDownload(browser, origin, proofs) {
           await link.evaluate((element) => document.activeElement === element),
           true,
         );
-        assert.equal(await page.locator("[data-waitlist-platform]").count(), 4);
+        assert.equal(await page.locator("[data-waitlist-platform]").count(), 3);
         assert.equal(
           await page.evaluate(
             () => document.documentElement.scrollWidth <= innerWidth + 1,
@@ -248,7 +256,7 @@ export function checkDownload(browser, origin, proofs) {
                 .getAttribute("data-download-platform"),
               profile.name,
             );
-            const action = featured.locator(".download-button");
+            const action = featured.locator(".download-button").first();
             const featureBounds = await featured.boundingBox();
             const actionBounds = await action.boundingBox();
             assert.ok(
@@ -264,6 +272,12 @@ export function checkDownload(browser, origin, proofs) {
             if (profile.name === "macos") {
               assert.equal(await action.getAttribute("href"), null);
               assert.equal(await action.getAttribute("aria-disabled"), "true");
+            } else if (profile.name === "windows") {
+              assert.equal(await featured.getByRole("button").count(), 2);
+              assert.equal(
+                await featured.locator(".is-recommended").count(),
+                0,
+              );
             } else {
               assert.equal(
                 await action.getAttribute("href"),
@@ -327,5 +341,254 @@ export function checkDownload(browser, origin, proofs) {
         }
       }
     }
+    await checkWindowsDownload(browser, origin);
   });
+}
+
+async function checkWindowsDownload(browser, origin) {
+  const siteOrigin = "https://getsituate.com";
+  const windowsDownloads = windowsDownloadsFor(siteOrigin);
+  const profiles = [
+    {
+      width: 1440,
+      hints: { architecture: "x86", bitness: "64", wow64: false },
+      expected: "x64",
+    },
+    {
+      width: 320,
+      hints: { architecture: "arm", bitness: "64", wow64: false },
+      expected: "arm64",
+    },
+    { width: 390, hints: { architecture: "x86", bitness: "32", wow64: true } },
+    { width: 390, hints: { architecture: "arm" } },
+    { width: 390, rejectHints: true },
+  ];
+  for (const profile of profiles) {
+    const context = await browser.newContext({
+      viewport: { width: profile.width, height: 900 },
+      reducedMotion: "reduce",
+    });
+    try {
+      await context.addInitScript(({ hints, rejectHints }) => {
+        Object.defineProperty(navigator, "userAgentData", {
+          value: {
+            platform: "Windows",
+            async getHighEntropyValues() {
+              if (rejectHints) throw new Error("Unavailable");
+              return hints;
+            },
+          },
+        });
+      }, profile);
+      let descriptor = windowsDownloads;
+      let responseStatus = 200;
+      const downloads = [];
+      await context.route("**/*", async (route) => {
+        const request = route.request();
+        const url = new URL(request.url());
+        if (url.origin === siteOrigin && url.pathname === windowsDownloadPath) {
+          assert.equal(request.headers().cookie, undefined);
+          assert.equal(request.headers().referer, undefined);
+          await route.fulfill({ status: responseStatus, json: descriptor });
+        } else if (
+          [windowsInstallerUrl("x64"), windowsInstallerUrl("arm64")].includes(
+            url.href,
+          )
+        ) {
+          assert.equal(request.headers().referer, undefined);
+          downloads.push(url.href);
+          await route.fulfill({
+            headers: {
+              "content-disposition": "attachment; filename=fixture.exe",
+            },
+            contentType: "application/octet-stream",
+            body: "synthetic installer",
+          });
+        } else if (url.origin === siteOrigin) {
+          await route.fulfill({
+            response: await route.fetch({
+              url: origin + url.pathname + url.search,
+            }),
+          });
+        } else {
+          await route.abort();
+          assert.fail(`Unexpected external request: ${url.href}`);
+        }
+      });
+      const page = await context.newPage();
+      await page.goto(siteOrigin + "/#download");
+      await page.evaluate(() => {
+        window.downloadEvents = [];
+        window.situateAnalytics = {
+          capture: (...args) => window.downloadEvents.push(args),
+        };
+      });
+      const windows = page.locator(
+        '.download-featured [data-download-platform="windows"]',
+      );
+      const buttons = windows.getByRole("button");
+      const x64 = windows.getByRole("button", { name: "Download x64" });
+      const arm64 = windows.getByRole("button", { name: "Download ARM64" });
+      const dialog = page.getByRole("dialog");
+      const confirmLink = page.locator("[data-download-confirm]");
+      await page.waitForFunction(() =>
+        [...document.querySelectorAll("[data-windows-architecture]")].every(
+          (button) => !button.disabled,
+        ),
+      );
+      assert.equal(
+        await windows.locator("[role=status]").innerText(),
+        `Version ${windowsVersion} · Windows 10 (22H2) or later`,
+      );
+      assert.equal(await x64.isEnabled(), true);
+      assert.equal(await arm64.isEnabled(), true);
+      assert.equal(await confirmLink.getAttribute("href"), null);
+      assert.equal(
+        await windows.locator(".is-recommended").count(),
+        profile.expected ? 1 : 0,
+      );
+      if (!profile.expected) continue;
+      assert.equal(
+        await buttons.first().getAttribute("data-windows-architecture"),
+        profile.expected,
+      );
+      assert.equal(
+        await buttons.first().getAttribute("aria-describedby"),
+        "windows-download-recommendation",
+      );
+      const [chosen, other, label] =
+        profile.expected === "x64"
+          ? [x64, arm64, "x64"]
+          : [arm64, x64, "ARM64"];
+      await chosen.press("Enter");
+      await dialog.waitFor();
+      assert.equal(
+        await dialog.getByRole("heading").innerText(),
+        `Download for Windows (${label})`,
+      );
+      assert.match(
+        await dialog.innerText(),
+        /isn’t signed yet.*security warning or block installation/s,
+      );
+      assert.match(
+        await dialog.innerText(),
+        /fully supported.*all features are available.*future release/s,
+      );
+      assert.equal(
+        await dialog
+          .getByRole("button", { name: "Cancel" })
+          .evaluate((button) => button === document.activeElement),
+        true,
+      );
+      assert.equal(
+        await page.evaluate(
+          () => document.documentElement.scrollWidth <= innerWidth + 1,
+        ),
+        true,
+      );
+      assert.deepEqual(
+        downloads,
+        [],
+        "opening the dialog does not start a download",
+      );
+      await page.keyboard.press("Escape");
+      await dialog.waitFor({ state: "hidden" });
+      assert.equal(
+        await chosen.evaluate((button) => button === document.activeElement),
+        true,
+      );
+      await other.click();
+      await dialog.getByRole("button", { name: "Cancel" }).click();
+      assert.equal(
+        await other.evaluate((button) => button === document.activeElement),
+        true,
+      );
+      assert.deepEqual(
+        downloads,
+        [],
+        "dismissing the dialog does not download anything",
+      );
+      assert.deepEqual(await page.evaluate(() => window.downloadEvents), []);
+      await chosen.click();
+      const [download] = await Promise.all([
+        page.waitForEvent("download"),
+        dialog.getByRole("link", { name: "Download installer" }).click(),
+      ]);
+      assert.equal(download.url(), windowsInstallerUrl(profile.expected));
+      assert.deepEqual(downloads, [windowsInstallerUrl(profile.expected)]);
+      assert.deepEqual(await page.evaluate(() => window.downloadEvents), [
+        ["download_clicked", { version: windowsVersion }],
+      ]);
+      await dialog.waitFor({ state: "hidden" });
+
+      if (profile.expected === "x64") {
+        await other.click();
+        descriptor = null;
+        responseStatus = 503;
+        await page.evaluate(() =>
+          window.dispatchEvent(
+            new PageTransitionEvent("pageshow", { persisted: true }),
+          ),
+        );
+        await dialog.waitFor({ state: "hidden" });
+        assert.equal(await confirmLink.getAttribute("href"), null);
+        assert.equal(await x64.isDisabled(), true);
+        assert.equal(await arm64.isDisabled(), true);
+        for (const payload of [
+          { ...windowsDownloads, version: `${windowsVersion} ` },
+          {
+            ...windowsDownloads,
+            installers: { x64: windowsDownloads.installers.x64 },
+          },
+          ...[
+            { url: windowsInstallerUrl("x64") },
+            { url: windowsInstallerUrl("arm64") + "?track=1" },
+            { url: windowsInstallerUrl("arm64").replace("/2.4.6/", "/2.4.5/") },
+            {
+              url: windowsInstallerUrl(
+                "arm64",
+                "https://reboot.getsituate.com",
+              ),
+            },
+            {
+              url: "https://github.com/getsituate/situate/releases/download/v2.4.6/Situate-2.4.6-windows-arm64-setup.exe",
+            },
+            { size: 0 },
+            { sha256: "invalid" },
+          ].map((overrides) => ({
+            ...windowsDownloads,
+            installers: {
+              ...windowsDownloads.installers,
+              arm64: { ...windowsDownloads.installers.arm64, ...overrides },
+            },
+          })),
+        ]) {
+          descriptor = payload;
+          responseStatus = 200;
+          await page.reload();
+          await page.waitForLoadState("networkidle");
+          assert.equal(
+            await page
+              .getByRole("button", { name: "Download x64" })
+              .isDisabled(),
+            true,
+          );
+          assert.equal(
+            await page
+              .getByRole("button", { name: "Download ARM64" })
+              .isDisabled(),
+            true,
+          );
+          assert.match(
+            await page.locator("#windows-availability").innerText(),
+            /currently unavailable/,
+          );
+          assert.equal(await confirmLink.getAttribute("href"), null);
+        }
+        assert.deepEqual(downloads, [windowsInstallerUrl("x64")]);
+      }
+    } finally {
+      await context.close();
+    }
+  }
 }

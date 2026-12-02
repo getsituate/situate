@@ -1,7 +1,8 @@
 import { windowsAssetNames } from "../../client/scripts/windows-release.mjs";
 import {
+  verifyPublicWindowsDownloads,
   verifyPublicWindowsFeed,
-  windowsFeedForRelease,
+  windowsPublicationForRelease,
 } from "./windows-feed.mjs";
 import { createHash, randomUUID } from "node:crypto";
 import {
@@ -537,14 +538,23 @@ async function preflight(directory, revision, config) {
   };
 }
 
-function releaseMetadata(manifest, artifact, windowsFeed) {
+function releaseMetadata(manifest, artifact, windows) {
   return {
     ...metadata(manifest, artifact),
-    ...(windowsFeed ? { "windows-update.json": windowsFeed } : {}),
+    ...(windows && {
+      "windows-update.json": windows.update,
+      "windows-download.json": windows.download,
+    }),
   };
 }
 
-function stage(directory, destination, manifest, artifact, windowsFeed) {
+export function stageRelease(
+  directory,
+  destination,
+  manifest,
+  artifact,
+  windows,
+) {
   mkdirSync(destination, { recursive: false, mode: 0o700 });
   mkdirSync(join(destination, "metadata"));
   for (const name of [
@@ -553,13 +563,14 @@ function stage(directory, destination, manifest, artifact, windowsFeed) {
     artifact.updater.signaturePath,
     "manifest.json",
     ...publicInputFiles(manifest),
+    ...(windows?.artifacts.map(({ file }) => file) ?? []),
   ])
     cpSync(join(directory, name), join(destination, name), {
       errorOnExist: true,
       force: false,
     });
   for (const [name, value] of Object.entries(
-    releaseMetadata(manifest, artifact, windowsFeed),
+    releaseMetadata(manifest, artifact, windows),
   ))
     writeFileSync(
       join(destination, "metadata", name),
@@ -833,7 +844,7 @@ async function runPublication(
     await preflight(directory, values["reviewed-revision"], config);
   let releaseIdentity;
   let releaseReceiptSha256;
-  let windowsFeed;
+  let windows;
   if (action === "publish" || action === "reconcile") {
     const publication = verifyPublicationInputs(directory, manifest, {
       action,
@@ -845,7 +856,7 @@ async function runPublication(
         throw new Error(
           "Use the hosted publisher for a combined desktop release.",
         );
-      windowsFeed = windowsFeedForRelease(
+      windows = windowsPublicationForRelease(
         directory,
         releaseIdentity,
         configuration(["SITUATE_WINDOWS_UPDATER_PUBLIC_KEY"])
@@ -863,7 +874,7 @@ async function runPublication(
     );
   const destination = resolve(values.stage);
   if (action === "stage") {
-    stage(directory, destination, manifest, artifact);
+    stageRelease(directory, destination, manifest, artifact);
     verifyStagedRelease(
       destination,
       manifest,
@@ -895,7 +906,7 @@ async function runPublication(
       );
   } else {
     if (!existsSync(destination))
-      stage(directory, destination, manifest, artifact, windowsFeed);
+      stageRelease(directory, destination, manifest, artifact, windows);
     journal = {
       host: config.WEBSITE_DEPLOY_HOST,
       stage: destination,
@@ -916,7 +927,7 @@ async function runPublication(
     artifact,
     manifestSha256,
     qualificationSha256,
-    windowsFeed,
+    windows,
   );
   if (JSON.stringify(staged) !== JSON.stringify(journal.request.files))
     throw new Error("Staged inventory differs from the publication journal.");
@@ -961,7 +972,10 @@ async function runPublication(
     },
   );
   await verifyPublicAvailability(manifest, artifact);
-  if (windowsFeed) await verifyPublicWindowsFeed(windowsFeed);
+  if (windows) {
+    await verifyPublicWindowsFeed(windows.update);
+    await verifyPublicWindowsDownloads(windows.download);
+  }
   if (values.fresh) {
     console.log(JSON.stringify(result));
     return;
@@ -982,9 +996,9 @@ export function verifyStagedRelease(
   artifact,
   manifestSha256,
   qualificationSha256,
-  windowsFeed,
+  windows,
 ) {
-  const expectedMetadata = releaseMetadata(manifest, artifact, windowsFeed);
+  const expectedMetadata = releaseMetadata(manifest, artifact, windows);
   const staged = inventory(destination);
   const expectedNames = [
     artifact.path,
@@ -992,6 +1006,7 @@ export function verifyStagedRelease(
     artifact.updater.signaturePath,
     "manifest.json",
     ...publicInputFiles(manifest),
+    ...(windows?.artifacts.map(({ file }) => file) ?? []),
     ...Object.keys(expectedMetadata).map((name) => `metadata/${name}`),
   ].sort(compareCodeUnits);
   if (
@@ -1031,6 +1046,9 @@ export function verifyStagedRelease(
   for (const [name, approvedHash] of Object.entries(approvedHashes))
     if (approvedHash !== staged[name]?.sha256)
       throw new Error("Staged payload changed after approval.");
+  for (const { file, size, sha256 } of windows?.artifacts ?? [])
+    if (size !== staged[file]?.size || sha256 !== staged[file]?.sha256)
+      throw new Error("Staged Windows installer changed after approval.");
   return staged;
 }
 

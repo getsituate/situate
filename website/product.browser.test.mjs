@@ -110,7 +110,10 @@ export function checkProduct(browser, origin, proofs, inspect) {
             response.status() >= 400 &&
             !(
               response.status() === 404 &&
-              response.url() === `${origin}/releases/current/download.json`
+              [
+                "/releases/current/download.json",
+                "/releases/windows/current/download.json",
+              ].some((path) => response.url() === origin + path)
             )
           )
             failures.push(response.url());

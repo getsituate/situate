@@ -6,8 +6,9 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { createUpdaterSignerFixture } from "../../client/scripts/updater-signing-fixture.mjs";
 import {
+  verifyPublicWindowsDownloads,
   verifyPublicWindowsFeed,
-  windowsFeedForRelease,
+  windowsPublicationForRelease,
 } from "./windows-feed.mjs";
 
 const version = "2026.11.20";
@@ -24,7 +25,9 @@ function fixture(t) {
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   const signer = createUpdaterSignerFixture();
   const feed = { version, distribution: "direct", platforms: {} };
+  const download = { version, distribution: "direct", installers: {} };
   const artifacts = [];
+  const downloads = new Map();
   for (const [arch, rust, update] of [
     ["x64", "x86_64", "windows-x86_64"],
     ["arm64", "aarch64", "windows-aarch64"],
@@ -38,25 +41,25 @@ function fixture(t) {
       url: `https://github.com/getsituate/situate/releases/download/v${version}/${file}`,
       signature,
     };
-    artifacts.push({
-      target: `${rust}-pc-windows-msvc`,
-      file,
-      size: bytes.length,
-      sha256: createHash("sha256").update(bytes).digest("hex"),
-    });
+    const size = bytes.length;
+    const sha256 = createHash("sha256").update(bytes).digest("hex");
+    const url = `https://getsituate.com/releases/${version}/${file}`;
+    download.installers[arch] = { url, size, sha256 };
+    downloads.set(url, bytes);
+    artifacts.push({ target: `${rust}-pc-windows-msvc`, file, size, sha256 });
   }
   writeFileSync(
     join(directory, "windows-release.json"),
     JSON.stringify({ source, version, artifacts }),
   );
-  return { directory, feed, signer, artifacts };
+  return { directory, feed, signer, artifacts, download, downloads };
 }
 
-test("the feed routes both architectures to the exact signed files in the common release", (t) => {
-  const { directory, feed, signer, artifacts } = fixture(t);
+test("Windows publication keeps the updater on GitHub and binds website downloads to the verified installers", (t) => {
+  const { directory, feed, signer, artifacts, download } = fixture(t);
   const create = (release = identity) =>
-    windowsFeedForRelease(directory, release, signer.publicKey);
-  assert.deepEqual(create(), feed);
+    windowsPublicationForRelease(directory, release, signer.publicKey);
+  assert.deepEqual(create(), { update: feed, download, artifacts });
   assert.throws(() => create({ ...identity, tag: "v2026.11.19" }));
   assert.throws(() => create({ ...identity, sourceRevision: "8".repeat(40) }));
   writeFileSync(
@@ -95,5 +98,54 @@ test("the public feed must match both architecture entries and prohibit caching"
       headers,
     ),
     /differs from the activated release/,
+  );
+});
+
+test("public Windows downloads match the active descriptor and both exact installer payloads", async (t) => {
+  const { download, downloads } = fixture(t);
+  const endpoint =
+    "https://getsituate.com/releases/windows/current/download.json";
+  const [x64, arm64] = downloads.keys();
+  const check = ({ responseForInstaller, responseForMetadata } = {}) => {
+    const requests = [];
+    const result = verifyPublicWindowsDownloads(download, {
+      fetchImpl: async (url, options) => {
+        requests.push(url);
+        assert.equal(options.redirect, "error");
+        if (url === endpoint)
+          return (
+            responseForMetadata?.(requests.length) ??
+            Response.json(download, {
+              headers: { "Cache-Control": "no-store" },
+            })
+          );
+        assert(downloads.has(url));
+        return responseForInstaller?.(url) ?? new Response(downloads.get(url));
+      },
+    });
+    return { result, requests };
+  };
+  const valid = check();
+  await valid.result;
+  assert.deepEqual(valid.requests, [endpoint, x64, arm64, endpoint]);
+  await assert.rejects(
+    check({
+      responseForInstaller: (url) =>
+        url === arm64 ? new Response(downloads.get(x64)) : undefined,
+    }).result,
+    /installer bytes differ/,
+  );
+  await assert.rejects(
+    check({
+      responseForInstaller: () => new Response(null, { status: 404 }),
+    }).result,
+    /installer is unavailable/,
+  );
+  await assert.rejects(
+    check({
+      responseForMetadata: (count) =>
+        count === 4 ? new Response(null, { status: 404 }) : undefined,
+    }).result,
+    /download descriptor is unavailable/,
   );
 });

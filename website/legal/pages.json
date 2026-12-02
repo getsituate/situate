@@ -179,7 +179,11 @@
         "blocks": [
           {
             "type": "paragraph",
-            "key": "privacy.delivery.macos"
+            "key": "privacy.delivery.direct"
+          },
+          {
+            "type": "paragraph",
+            "key": "privacy.delivery.windows"
           },
           {
             "type": "paragraph",

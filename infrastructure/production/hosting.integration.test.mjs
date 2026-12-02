@@ -598,11 +598,34 @@ test(
     await stage(directory);
     const data = join(directory, "distribution");
     const metadata = join(data, "releases/1.2.3/metadata");
+    const windows = "releases/1.2.2";
     const jobs = join(
       data,
       "public-pages/jobs/studentische-aushilfe-social-media-community",
     );
     mkdirSync(metadata, { recursive: true, mode: 0o755 });
+    mkdirSync(join(data, windows, "metadata"), {
+      recursive: true,
+      mode: 0o755,
+    });
+    const windowsExecutables = {
+      "Situate-1.2.2-windows-x64-setup.exe": "x64 installer",
+      "Situate-1.2.2-windows-arm64-setup.exe": "ARM64 installer",
+    };
+    for (const [file, contents] of Object.entries({
+      ...windowsExecutables,
+      "Situate-1.2.3-windows-x64-setup.exe": "wrong version",
+      "Situate-1.2.2-windows-x86-setup.exe": "wrong architecture",
+      "unknown.exe": "unrelated executable",
+    }))
+      writeFileSync(join(data, windows, file), contents, { mode: 0o644 });
+    for (const file of ["windows-update.json", "windows-download.json"])
+      writeFileSync(
+        join(data, windows, "metadata", file),
+        '{"version":"1.2.2"}',
+        { mode: 0o644 },
+      );
+    symlinkSync(`${windows}/metadata`, join(data, "current-windows-release"));
     mkdirSync(jobs, { recursive: true, mode: 0o755 });
     writeFileSync(join(jobs, "index.html"), "<p>Open role</p>", {
       mode: 0o644,
@@ -740,6 +763,41 @@ test(
       assert.equal(response.headers.get("x-content-type-options"), "nosniff");
       assert.equal((await response.json()).version, "1.2.3");
     }
+    for (const file of ["update.json", "download.json"]) {
+      const response = await fetch(
+        `${origin}/releases/windows/current/${file}`,
+      );
+      assert.equal(response.status, 200);
+      assert.equal(
+        response.headers.get("cache-control"),
+        "no-store, max-age=0",
+      );
+      assert.match(response.headers.get("content-type"), /application\/json/);
+      assert.equal((await response.json()).version, "1.2.2");
+    }
+    for (const [file, contents] of Object.entries(windowsExecutables)) {
+      const url = `${origin}/${windows}/${file}`;
+      const response = await fetch(url);
+      assert.equal(response.status, 200);
+      assert.equal(
+        response.headers.get("content-type"),
+        "application/octet-stream",
+      );
+      assert.equal(response.headers.get("content-disposition"), "attachment");
+      assert.equal(
+        response.headers.get("cache-control"),
+        "public, max-age=31536000, immutable",
+      );
+      assert.equal(await response.text(), contents);
+      const chunk = await fetch(url, { headers: { Range: "bytes=1-3" } });
+      assert.equal(chunk.status, 206);
+      assert.equal(await chunk.text(), contents.slice(1, 4));
+    }
+    const missingWindows = await fetch(
+      `${origin}/releases/1.2.3/Situate-1.2.3-windows-x64-setup.exe`,
+    );
+    assert.equal(missingWindows.status, 404);
+    assert.equal(missingWindows.headers.get("cache-control"), "no-store");
     const artifact = `${origin}/releases/1.2.3/Situate-1.2.3.dmg`;
     const head = await fetch(artifact, { method: "HEAD" });
     assert.equal(head.status, 200);
@@ -773,6 +831,10 @@ test(
       "/releases/current/",
       "/current-release/update.json",
       "/releases/1.2.3/missing.dmg",
+      `/${windows}/unknown.exe`,
+      `/${windows}/Situate-1.2.2-windows-x86-setup.exe`,
+      `/${windows}/Situate-1.2.3-windows-x64-setup.exe`,
+      `/${windows}/metadata/windows-download.json`,
       "/public-pages/analytics.js",
       "/public-pages/style.css",
       "/public-pages/jobs/studentische-aushilfe-social-media-community/",
