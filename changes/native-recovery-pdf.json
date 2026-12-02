@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 2,
+  "id": "native-recovery-pdf",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": []
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": []
+    }
+  },
+  "emptyReason": "Recovery PDF generation is not exposed in the app."
+}
