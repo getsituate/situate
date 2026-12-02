@@ -6,6 +6,7 @@
 mod cbor;
 #[cfg(feature = "client")]
 mod client;
+mod reservation_wire;
 mod scope;
 mod unit;
 
@@ -14,6 +15,10 @@ mod tests;
 
 #[cfg(feature = "client")]
 pub use client::{SealedUnit, open, seal};
+pub use reservation_wire::{
+    AccountScope, ReservationReceipt, ReservationRejection, ReservationRequest,
+    ReservationResponse, SessionIdentity,
+};
 pub use scope::{Scope, UuidV4};
 pub use unit::{Digest, Id, MAX_UNIT_BYTES, ParsedUnit, UnitHeader, UnitPosition, UnitRef};
 
