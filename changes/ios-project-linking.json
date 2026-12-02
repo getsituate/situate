@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 2,
+  "id": "ios-project-linking",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": []
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": []
+    }
+  },
+  "emptyReason": "Restore iOS simulator build configuration; no change to released app behavior."
+}

@@ -79,6 +79,45 @@ test("screenshot review changes run the browser check in the tooling lane", () =
   assert.ok(!plan.lanes.some(({ id }) => id === "browser"));
 });
 
+test("Verify selects the iOS Simulator for shared and iOS build inputs only", () => {
+  for (const path of [
+    ".github/workflows/verify.yml",
+    "client/app/src/App.vue",
+    "client/app/src-tauri/ios-project.yml.template",
+    "client/app/src-tauri/tests/support/mobile-smoke.js",
+    "client/crates/situate-core/src/workspace_registry.rs",
+    "client/crates/tauri-plugin-workspace-access/ios/Sources/WorkspaceContent.swift",
+    "client/packages/ui/package.json",
+    "client/rust-toolchain.toml",
+    "client/scripts/agent-e2e-fixture.mjs",
+    "client/scripts/plugin-api.mjs",
+    "client/scripts/test-native-ios.mjs",
+    "tools/verify-ios-simulator.sh",
+  ]) {
+    assert.equal(planPaths([path]).iosSimulator, true, path);
+    assert.equal(
+      planPaths([path], { mode: "release" }).iosSimulator,
+      undefined,
+      path,
+    );
+  }
+  assert.equal(planPaths([]).iosSimulator, false);
+  for (const path of [
+    ".github/workflows/release-macos.yml",
+    "changes/ios-project-linking.json",
+    "client/app/src-tauri/tauri.windows.conf.json",
+    "client/app/tests/browser/layout.spec.ts",
+    "client/crates/situate-host-macos/src/dictation.rs",
+    "client/crates/tauri-plugin-workspace-access/android/build.gradle.kts",
+    "client/workshop/src/App.vue",
+    "docs/development/testing.md",
+    "tools/release-qualification.mjs",
+    "website/styles.css",
+  ]) {
+    assert.equal(planPaths([path]).iosSimulator, false, path);
+  }
+});
+
 test("large visual updates keep the Actions plan small without changing suite selection", () => {
   const snapshots = Array.from(
     { length: 1_000 },
@@ -528,6 +567,7 @@ test("exact source planning includes rename/deletion and ignores dirty checkout 
   assert.equal(plan.source, source);
   assert.equal(plan.base, base);
   assert.equal(plan.appImpact, true);
+  assert.equal(plan.iosSimulator, true);
   assert.ok(
     plan.lanes
       .flatMap((lane) => lane.reasons)

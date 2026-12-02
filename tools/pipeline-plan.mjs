@@ -8,6 +8,7 @@ import {
 import {
   appAffected,
   hasSuiteInputRule,
+  iosSimulatorAffected,
   requiresFullSelection,
   suiteSelectionReasons,
 } from "./test-inputs.mjs";
@@ -238,6 +239,9 @@ function select(paths, { mode, inventory, appImpact }) {
   });
   return {
     appImpact,
+    ...(mode === "verify"
+      ? { iosSimulator: paths.some(iosSimulatorAffected) }
+      : {}),
     lanes,
     reasons: [
       ...paths

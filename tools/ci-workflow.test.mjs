@@ -39,6 +39,34 @@ function job(workflow, id) {
   return body;
 }
 
+test("Verify runs the advisory iOS journey separately from release and required checks", () => {
+  const verify = read("verify");
+  const ios = job(verify, "ios-simulator");
+  assert.match(
+    job(verify, "plan"),
+    /ios_simulator: \$\{\{ steps\.plan\.outputs\.ios_simulator \}\}/,
+  );
+  assert.match(ios, /if: needs\.plan\.outputs\.ios_simulator == 'true'/);
+  assert.match(ios, /runs-on: macos-26/);
+  assert.match(
+    ios,
+    /DEVELOPER_DIR: \/Applications\/Xcode_26\.5\.app\/Contents\/Developer/,
+  );
+  assert.match(ios, /ref: \$\{\{ github\.sha \}\}/);
+  assert.match(ios, /persist-credentials: false/);
+  assert.match(ios, /permissions:\n {6}contents: read/);
+  assert.match(
+    ios,
+    /pipeline-bootstrap\.py\n {6}- run: bash tools\/verify-ios-simulator\.sh/,
+  );
+  assert.doesNotMatch(
+    ios,
+    /secrets\.|environment:|continue-on-error|actions\/upload-|contents: write/,
+  );
+  assert.doesNotMatch(job(verify, "required"), /ios-simulator|ios_simulator/);
+  assert.doesNotMatch(read("release-macos"), /ios-simulator|ios_simulator/);
+});
+
 const workflowActions = new Map([
   [
     "deploy-architecture",
@@ -118,7 +146,11 @@ test("workflows use the shared CLI and pinned actions", () => {
         ].includes(match[1])
       )
         continue;
-      if (name === "verify" && match[1] === "exit 1") continue;
+      if (
+        name === "verify" &&
+        ["exit 1", "bash tools/verify-ios-simulator.sh"].includes(match[1])
+      )
+        continue;
       assert.match(
         match[1],
         name === "deploy-hosting" &&
@@ -184,6 +216,12 @@ test("workflows use the shared CLI and pinned actions", () => {
         body.includes("Build unsigned ARM64 installer preview")
       ) {
         assert.match(body, /run: python tools\/pipeline-bootstrap\.py/);
+      } else if (body.includes("run: bash tools/verify-ios-simulator.sh")) {
+        assert.equal(name, "verify");
+        assert.match(
+          body,
+          /run: python3 tools\/pipeline-bootstrap\.py\n {6}- run: bash tools\/verify-ios-simulator\.sh/,
+        );
       } else if (body.includes("run: node ")) {
         const python = body.includes("runs-on: windows-2025")
           ? "python"

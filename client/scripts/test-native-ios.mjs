@@ -505,13 +505,25 @@ export async function startProvider(runId, supervisor) {
           );
         if (!previous) {
           const source = JSON.stringify(input);
+          const hasReference = input.some(
+            ({ role, content }) =>
+              role === "user" &&
+              Array.isArray(content) &&
+              content.some(
+                ({ type, text }) =>
+                  type === "input_text" &&
+                  typeof text === "string" &&
+                  text.includes('{"kind":"live","path":"ios-reference.txt"}'),
+              ),
+          );
           if (
+            !hasReference ||
+            source.includes("Synthetic iOS referenced source") ||
             !source.includes("Synthetic iOS attachment: retained Unicode") ||
-            !source.includes("Synthetic iOS referenced source") ||
             !source.includes("data:image/png;base64,")
           )
             fail(
-              "Native submitted sources were not resolved for the provider.",
+              "Expected a workspace reference and inline text and image attachments.",
             );
           item = call("write", {
             path: "ios-smoke-note.txt",

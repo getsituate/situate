@@ -686,6 +686,7 @@ export async function main(
           ? {
               plan: encodeVerifyPlan(plan),
               lanes: plan.lanes.map(({ id }) => id),
+              ios_simulator: String(plan.iosSimulator === true),
             }
           : { plan }),
         digest: digest(plan),

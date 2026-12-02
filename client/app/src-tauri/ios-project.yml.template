@@ -129,6 +129,9 @@ targets:
       - sdk: UIKit.framework{{#if this.ios-frameworks}}{{~#each ios-frameworks}}
       - sdk: {{this}}.framework{{/each}}{{/if}}
       - sdk: WebKit.framework
+      # Xcode links libapp.a separately from Cargo and needs libgit2's system libraries.
+      - sdk: libz.tbd
+      - sdk: libiconv.tbd
     preBuildScripts:
       - script: |
           node "$SRCROOT/../../../../scripts/generate-mobile-permissions.mjs" --plist "$SRCROOT/{{app.name}}_iOS/Info.plist"
