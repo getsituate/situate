@@ -22,6 +22,7 @@ private struct AccessArgs: Decodable {
     var operation: String
     var location: Location?
     var name: String?
+    var initialOnboarding: String?
 }
 private struct ContentArgs: Decodable {
     var operation: String
@@ -408,7 +409,7 @@ class WorkspaceAccessPlugin: Plugin, UIDocumentPickerDelegate {
                         at: marker, includingPropertiesForKeys: nil)
                     return try self.location(parent)
                 }
-                guard ["preflight", "create"].contains(args.operation),
+                guard ["preflight", "create", "createForOnboarding"].contains(args.operation),
                     let name = args.name,
                     !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
                     name != ".", name != "..", !name.contains("/"), !name.contains("\\"),
@@ -423,9 +424,19 @@ class WorkspaceAccessPlugin: Plugin, UIDocumentPickerDelegate {
                     throw AccessError(message: "native.provider.create.checkFailed")
                 }
                 if args.operation == "preflight" { return try self.location(parent) }
+                let onboarding: Data?
+                if args.operation == "createForOnboarding" {
+                    guard args.location?.kind == "ios-documents",
+                        let initial = args.initialOnboarding,
+                        !initial.isEmpty, initial.utf8.count <= 4096
+                    else { throw AccessError(message: "native.onboarding.storage.invalid") }
+                    onboarding = Data(initial.utf8)
+                } else {
+                    onboarding = nil
+                }
                 let directory = try NewWorkspaceDirectory(parentURL: parent, name: name)
                 do {
-                    try directory.initialize()
+                    try directory.initialize(onboarding: onboarding)
                     let result = try self.location(directory.url)
                     try directory.requireCurrent()
                     return result

@@ -437,9 +437,11 @@ The full run defaults to 15 minutes. Use `--timeout <seconds>` if a cold build n
 
 The controller owns its worktree, build and simulator reservations. It refuses any pre-existing smoke app/data container before installation, never erases a simulator or uninstalls an app, and marks its new container before the first launch. Simulator builds use a valid ad-hoc signature without a developer account; unsigned simulator apps cannot exercise Keychain custody correctly.
 
-Two launches must complete four local fixture requests, native file and Worker results, CPU-loop termination, unchanged durable conversation state and verified deletion of the run's exact credential accounts. No paid provider is contacted. A failed cleanup retains the simulator reservation and inventory for recovery; do not clear them or rerun against an unknown existing container. Other simulator applications and credentials are outside the journey's authority.
+The first launch starts with no workspaces. The test drives the visible flow in WKWebView: create a local workspace at the suggested location, save a synthetic API key, check the connection, confirm a working method without importing data, and finish setup. The next launch must open that workspace with its saved connection and instructions, without replaying setup or making another onboarding request. A local HTTP server supplies the model list and responses; the test does not contact a live provider.
 
-A passing run qualifies that debug application/runtime only. Physical-device background expiration, surviving-process suspension, locked/protected storage, minimum supported OS versions and production signing/distribution still require separate evidence. Browser and macOS VM passes cannot supply it.
+The second launch also exercises native files and Workers in a separate workspace through four fixture requests. The third launch verifies unchanged conversation state and deletion of the run's exact credential accounts. A failed cleanup retains the simulator reservation and inventory for recovery; do not clear them or rerun against an unknown existing container. Other simulator applications and credentials are outside the journey's authority.
+
+The test drives WebView controls, not system dialogs or the software keyboard. A passing run qualifies that debug application/runtime only. Physical-device background expiration, surviving-process suspension, locked/protected storage, minimum supported OS versions and production signing/distribution still require separate evidence. Browser and macOS VM passes cannot supply it.
 
 ## Frontend bundles
 

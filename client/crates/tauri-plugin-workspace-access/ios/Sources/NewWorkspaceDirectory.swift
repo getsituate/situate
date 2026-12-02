@@ -106,20 +106,47 @@ final class NewWorkspaceDirectory {
                     "native.provider.create.partialDirectory", path: url.path, error: error))
         }
     }
-    func initialize() throws {
+    func initialize(onboarding: Data? = nil) throws {
         try requireCurrent()
         // mkdirat cannot return a handle atomically. Reject nonempty replacements
         // acquired before openat; subsequent writes use only the held child.
         try child.requireEmpty()
-        guard mkdirat(child.fd, ".situate", 0o700) == 0 else {
-            throw DirectoryCreationError(message: "native.workspace.create.markerFailed")
+        let markerError = DirectoryCreationError(message: "native.workspace.create.markerFailed")
+        if let onboarding, onboarding.isEmpty { throw markerError }
+        let markerName = onboarding == nil ? ".situate" : ".situate-\(UUID().uuidString).tmp"
+        guard mkdirat(child.fd, markerName, 0o700) == 0 else { throw markerError }
+        let marker = try DirectoryHandle(at: markerName, relativeTo: child.fd)
+        guard WorkspaceIdentity.admit(root: child, marker: marker) != nil else { throw markerError }
+        if let onboarding {
+            try writeOnboarding(onboarding, in: marker)
+            guard fsync(marker.fd) == 0 else { throw markerError }
+            try requireCurrent()
+            try marker.requireAt(markerName, relativeTo: child.fd)
+            // Publish the identity and required setup together without replacing another marker.
+            guard renameatx_np(child.fd, markerName, child.fd, ".situate", UInt32(RENAME_EXCL)) == 0
+            else { throw markerError }
+            try marker.requireAt(".situate", relativeTo: child.fd)
         }
-        guard WorkspaceIdentity.admit(root: child) != nil,
-            fsync(child.fd) == 0, fsync(parent.fd) == 0
-        else {
-            throw DirectoryCreationError(message: "native.workspace.create.markerFailed")
-        }
+        guard fsync(child.fd) == 0, fsync(parent.fd) == 0 else { throw markerError }
         try requireCurrent()
+    }
+
+    private func writeOnboarding(_ data: Data, in marker: DirectoryHandle) throws {
+        let error = DirectoryCreationError(message: "native.workspace.create.markerFailed")
+        let fd = openat(
+            marker.fd, "native-onboarding.json",
+            O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
+        guard fd >= 0 else { throw error }
+        defer { close(fd) }
+        var count = 0
+        while count < data.count {
+            let length = data.withUnsafeBytes {
+                Darwin.write(fd, $0.baseAddress!.advanced(by: count), $0.count - count)
+            }
+            guard length > 0 else { throw error }
+            count += length
+        }
+        guard fsync(fd) == 0 else { throw error }
     }
     func requireCurrent() throws {
         try parent.requireAt(parentURL.path)
@@ -177,6 +204,10 @@ enum WorkspaceIdentity {
         guard let marker = try? DirectoryHandle(at: ".situate", relativeTo: root.fd) else {
             return nil
         }
+        return admit(root: root, marker: marker)
+    }
+
+    static func admit(root: DirectoryHandle, marker: DirectoryHandle) -> String? {
         var info = stat()
         if fstatat(marker.fd, "workspace.json", &info, AT_SYMLINK_NOFOLLOW) == 0 {
             return read(marker: marker)

@@ -507,11 +507,18 @@ fn native(
 ) -> Result<Option<Location>, String> {
     #[cfg(mobile)]
     {
+        let payload = serde_json::json!({"operation": operation, "location": location, "name": name.unwrap_or("")});
+        #[cfg(target_os = "ios")]
+        let payload = if operation == "createForOnboarding" {
+            let mut payload = payload;
+            payload["initialOnboarding"] = situate_core::onboarding::initial_record_json()?.into();
+            payload
+        } else {
+            payload
+        };
         let response = app
             .state::<tauri_plugin_workspace_access::Access>()
-            .request(
-                serde_json::json!({"operation": operation, "location": location, "name": name.unwrap_or("")}),
-            )?;
+            .request(payload)?;
         serde_json::from_value(
             response
                 .get("location")
@@ -1230,7 +1237,12 @@ fn act(
                 .parents
                 .get(id.ok_or("native.workspace.parent.choose")?)
                 .ok_or("native.workspace.parent.chooseAgain")?;
-            let created = native(app, "create", Some(parent), Some(name))?
+            let operation = if cfg!(target_os = "ios") && parent.kind == "ios-documents" {
+                "createForOnboarding"
+            } else {
+                "create"
+            };
+            let created = native(app, operation, Some(parent), Some(name))?
                 .ok_or("native.workspace.create.none")?;
             let display = created.display.clone();
             let creation_window = is_entry_window(inner, window).then_some(window);
