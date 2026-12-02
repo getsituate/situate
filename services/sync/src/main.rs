@@ -1,3 +1,5 @@
+mod http;
+mod mail;
 mod probes;
 
 use std::{
@@ -95,11 +97,12 @@ fn lock_data_dir(path: &Path, initialize: bool) -> Result<File, Box<dyn std::err
 
 fn run() -> Result<(), Box<dyn std::error::Error>> {
     let options = Options::parse()?;
+    let http_config = http::Config::from_env()?;
     let listener = TcpListener::bind(options.listen)
         .map_err(|error| format!("cannot bind listener: {error}"))?;
     let _runtime_lock = lock_data_dir(&options.data_dir, options.initialize)
         .map_err(|error| format!("cannot open store: {error}"))?;
-    let _store = Store::open_for_service(options.data_dir, options.initialize)
+    let store = Store::open_for_service(options.data_dir, options.initialize)
         .map_err(|error| format!("cannot open store: {error}"))?;
     if let Some(path) = options.ready_file {
         let std::net::SocketAddr::V4(bound) = listener.local_addr()? else {
@@ -107,7 +110,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         };
         write_ready(&path, bound).map_err(|error| format!("cannot publish readiness: {error}"))?;
     }
-    probes::serve(listener)?;
+    http::serve(listener, store, http_config)?;
     Ok(())
 }
 
