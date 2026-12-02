@@ -152,6 +152,7 @@
   "restartUploadTitle": "Uploading the new copy",
   "restartUploadBody": "The old synced copy stays available until you confirm replacement and the new copy is ready.",
   "restartVerifyTitle": "Verify this restart",
+  "exampleRestartCode": "Example restart verification code:",
   "restartVerifyExpiry": "The code expires after 10 minutes. Confirm the replacement before it expires.",
   "restartExpiredTitle": "Restart verification expired",
   "restartExpiredBody": "The old synced copy is still active. Start the restart again to get a new code.",

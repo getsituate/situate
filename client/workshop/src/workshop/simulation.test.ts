@@ -60,6 +60,38 @@ describe("synchronization uploads", () => {
     expect(done.sync.statuses[id]).toBe("idle");
   });
 
+  it.each(["superseded", "signed out"])(
+    "closes a pending local copy without waiting when its binding is %s",
+    (binding) => {
+      const state = createSimulation("sync-working-conflict");
+      const previousCopy = linkedRemote(state.sync, id)!;
+      if (binding === "superseded") {
+        state.sync.remotes = state.sync.remotes.filter(
+          (copy) => copy.id !== previousCopy.id,
+        );
+        state.sync.remotes.push({ ...previousCopy, id: "sync-copy-10" });
+        state.sync.supersededCopies.push(previousCopy.id);
+      } else {
+        state.sync.accounts = state.sync.accounts.filter(
+          (account) => account !== previousCopy.account,
+        );
+      }
+      const close: Command = {
+        type: "action",
+        operation: { request: "close-sync-copy", action: "close", id },
+      };
+      const closed = step(state, close);
+      expect(closed.syncClose).toBeNull();
+      expect(closed.completion).toEqual({
+        request: "close-sync-copy",
+        ok: true,
+      });
+      expect(closed.snapshot.open).toEqual([]);
+      expect(closed.snapshot.known).toEqual(state.snapshot.known);
+      expect(closed.sync).toEqual(state.sync);
+    },
+  );
+
   it("publishes a newly linked copy only after its upload completes", () => {
     const initial = step(
       createSimulation("sync-settings-signed-in"),

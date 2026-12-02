@@ -1957,12 +1957,28 @@ for (const stage of ["verification", "replacement"] as const) {
   }) => {
     const preview = await open(page, "sync-settings-disconnected-copy");
     const issuedAt = Date.UTC(2026, 9, 14, 9, 35);
+    await page.clock.setFixedTime(issuedAt);
     await preview.clock.setFixedTime(issuedAt);
+    const exampleCode = page
+      .locator("p", { hasText: "Example restart verification code:" })
+      .locator("code");
+    await expect(exampleCode).toHaveCount(0);
     const verification = await uploadRestart(preview);
+    await expect(exampleCode).toHaveText("710001");
+    if (stage === "verification") {
+      await verification
+        .getByRole("button", { name: "Cancel", exact: true })
+        .click();
+      await expect(exampleCode).toHaveCount(0);
+      await uploadRestart(preview);
+      await expect(exampleCode).toHaveText("710002");
+    }
     await expect(
       verification.getByText(/expires after 10 minutes/),
     ).toBeVisible();
-    await verification.getByLabel("Email code").fill("710001");
+    await verification
+      .getByLabel("Email code")
+      .fill(stage === "verification" ? "710002" : "710001");
     const verify = verification.getByRole("button", { name: "Verify code" });
     let attempt = verify;
     if (stage === "replacement") {
@@ -1971,8 +1987,11 @@ for (const stage of ["verification", "replacement"] as const) {
         .getByRole("dialog", { name: "Replace the old synced copy?" })
         .getByRole("button", { name: "Replace synced copy" });
       await expect(attempt).toBeVisible();
+      await expect(exampleCode).toHaveCount(0);
     }
+    await page.clock.setFixedTime(issuedAt + 600_000);
     await preview.clock.setFixedTime(issuedAt + 600_000);
+    await expect(exampleCode).toHaveCount(0);
     await attempt.click();
     const error = preview.getByRole("dialog", {
       name: "Restart verification expired",
@@ -1997,6 +2016,11 @@ for (const stage of ["verification", "replacement"] as const) {
     await expect(
       setup.getByRole("button", { name: "Reconnect and open" }),
     ).toBeVisible();
+    if (stage === "verification") {
+      await setup.getByRole("button", { name: "Close setup" }).click();
+      await uploadRestart(preview);
+      await expect(exampleCode).toHaveText("710003");
+    }
   });
 }
 
