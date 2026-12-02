@@ -188,6 +188,7 @@ impl From<Error> for HttpError {
     fn from(error: Error) -> Self {
         Self(match error {
             Error::Denied => StatusCode::FORBIDDEN,
+            Error::NotFound => StatusCode::NOT_FOUND,
             Error::Invalid(_) => StatusCode::BAD_REQUEST,
             Error::Capacity(_) | Error::Conflict => StatusCode::CONFLICT,
             Error::InvalidClock => StatusCode::SERVICE_UNAVAILABLE,

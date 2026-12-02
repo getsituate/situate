@@ -194,13 +194,15 @@ test("sync wire code is a shared service and native client build input", () => {
   );
   assert.deepEqual(vectors.lanes[1].suites, ["sync-protocol"]);
 
-  const embedded = "services/sync/protocol/tests/vectors/log_v1.txt";
-  const fixture = planPaths([embedded]);
-  assert.equal(fixture.appImpact, false);
-  assert.deepEqual(suiteAffectedFiles("client-host", [embedded]), [embedded]);
-  assert.ok(suites(fixture).includes("client-host"));
-  assert.ok(suites(fixture).includes("sync-protocol"));
-  assert.ok(!suites(fixture).includes("sync-docker"));
+  for (const name of ["log", "recovery_wire", "recovery_admission"]) {
+    const embedded = `services/sync/protocol/tests/vectors/${name}_v1.txt`;
+    const fixture = planPaths([embedded]);
+    assert.equal(fixture.appImpact, false);
+    assert.deepEqual(suiteAffectedFiles("client-host", [embedded]), [embedded]);
+    assert.ok(suites(fixture).includes("client-host"));
+    assert.ok(suites(fixture).includes("sync-protocol"));
+    assert.ok(!suites(fixture).includes("sync-docker"));
+  }
 });
 
 test("sync preflight changes verify rollout evidence without building or releasing the app", () => {
