@@ -225,7 +225,6 @@ function advance() {
         <SyncRecoveryKey
           :form="formId"
           :version="page.replacementKey ?? store.nextKey"
-          :workspace="workspace.name"
           :replacing="page.intent === 'replace'"
           @saved="emit('action', { type: 'key-saved' })"
         />

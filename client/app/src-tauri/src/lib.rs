@@ -56,9 +56,6 @@ mod plugins;
 mod provider_platform;
 mod recovery;
 mod recovery_email;
-#[cfg(desktop)]
-#[allow(dead_code)]
-mod recovery_pdf;
 mod shell_host;
 mod sync_account;
 mod sync_pilot;

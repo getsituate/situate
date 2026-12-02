@@ -293,7 +293,6 @@ function verifyKey() {
       <SyncRecoveryKey
         :form="restartForm"
         :version="page.restart.key"
-        :workspace="remote.name"
         :replacing="false"
         @saved="
           emit('action', {

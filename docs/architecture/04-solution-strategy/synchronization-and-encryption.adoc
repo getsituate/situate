@@ -85,7 +85,7 @@ Separate device sessions must not share rotating refresh tokens or silently disp
 
 For the official service, a new device signs in and is provisioned for each workspace through an existing device authorized for it or its user-held recovery key.
 Account login alone does not unlock content, and a recovery key unlocks only its own workspace.
-Situate shows a newly generated key and offers PDF export during setup or replacement only. The user must confirm that the key is secured before it takes effect.
+Situate shows a newly generated key during setup or replacement only. The user must confirm that they saved it before proceeding. The pilot has no built-in PDF export.
 A device with decryption access to the workspace can replace its recovery key without knowing the previous key. It cannot reveal an existing key.
 Ordinary use requires no extra Situate password, default application lock or routine biometric prompts beyond OS storage access restrictions.
 Without a usable local copy or authorized device and without the recovery key, Situate cannot recover the encrypted server content.

@@ -1,6 +1,6 @@
 {
   "schemaVersion": 2,
-  "id": "native-recovery-pdf",
+  "id": "sync-recovery-key-pilot",
   "locales": {
     "en": {
       "title": "Changes",
@@ -11,5 +11,5 @@
       "entries": []
     }
   },
-  "emptyReason": "Recovery PDF generation is not exposed in the app."
+  "emptyReason": "The recovery key flow is only available in the Design Workshop."
 }

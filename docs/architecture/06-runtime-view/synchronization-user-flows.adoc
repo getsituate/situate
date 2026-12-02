@@ -24,12 +24,12 @@ Within a workspace, settings, synchronization, account settings and conflict rev
 
 A user wants to use an existing local workspace on another device. They open that workspace’s <<synchronization-settings,Synchronization settings>> and choose *Set up synchronization*. Workspace creation does not start synchronization. The experimental pilot does not require a purchase or payment.
 
-image::{architecture-diagrams-root}/first-workspace-sync.svg["With the workspace selected on the Synchronization page, the user signs in if needed, then saves or prints the recovery key. Cancelling leaves the workspace local. Confirming starts the first background upload. Once the service confirms the upload, the workspace is ready to add on another device."]
+image::{architecture-diagrams-root}/first-workspace-sync.svg["With the workspace selected on the Synchronization page, the user signs in if needed, then saves the displayed recovery key. Cancelling leaves the workspace local. Confirming starts the first background upload. Once the service confirms the upload, the workspace is ready to add on another device."]
 
 ===== Before the first upload
 
 * The user can see which Situate account will be connected and switch it before starting. If the user signs in or creates an account, Situate returns to setup for the same workspace. Signing in does not start an upload.
-* Situate shows a new recovery key for this workspace. *Open PDF* generates a document and opens it in the system’s default PDF application, where the user can save or print it. Opening the PDF does not confirm that the key is secured. The user keeps the key apart from the workspace. Situate does not show or export the key again after setup. With access to the account, the key can unlock this workspace even if no previously authorized device is available.
+* Situate shows a new recovery key for this workspace. The user saves it somewhere safe apart from the workspace and confirms they saved it before starting synchronization. The pilot has no built-in PDF export. Situate does not show the key again after setup. With access to the account, the key can unlock this workspace even if no previously authorized device is available.
 * Confirming that the key is saved also starts synchronization. The local folder stays in place. Workspace content and history are transferred with end-to-end encryption. Device-local AI settings and credentials do not transfer.
 
 ===== While uploading and after completion
@@ -256,9 +256,9 @@ To keep a copy of workspace content already on the device, the user closes the w
 
 The user no longer has the recovery key but can still open the workspace on an authorized device. They select that workspace on the <<synchronization-settings,Synchronization page>> and choose *Replace recovery key*. A device that is only signed in cannot do this.
 
-image::{architecture-diagrams-root}/replace-workspace-recovery-key.svg["From a device that can decrypt the workspace, the user generates a new recovery key and saves or prints it. Cancelling before submission leaves the previous key valid. The new key replaces the old one only after the service confirms the change."]
+image::{architecture-diagrams-root}/replace-workspace-recovery-key.svg["From a device that can decrypt the workspace, the user generates a new recovery key and saves it. Cancelling before submission leaves the previous key valid. The new key replaces the old one only after the service confirms the change."]
 
-Situate shows the new key and offers *Open PDF* so the user can save or print the key in the system’s PDF application. The user confirms that the new key is secured; the previous key is not needed. Situate does not show or export the new key again after the replacement flow ends.
+Situate shows the new key. The user confirms they saved it before submitting the replacement; the previous key is not needed. Situate does not show the new key again after the replacement flow ends.
 
 Cancelling or failing before the replacement takes effect leaves the previous key valid. If Situate cannot confirm the outcome, it does not say which key is active. The user should keep any copies of both keys and use *Check recovery key status* in Synchronization settings before discarding either key. Once the service confirms the replacement, only the new key can recover this workspace through the current service state. Other workspaces are unaffected. See <<authorizing-a-synchronization-device>> for how replacement takes effect.
 
@@ -271,7 +271,7 @@ image::{architecture-diagrams-root}/restart-sync-from-local-copy.svg["If no devi
 
 Before proceeding, the user sees the local folder that will be the source. Situate explains that a restart does not recover changes that exist only in the old synced copy. If the user cancels before starting, the local folder stays usable and the existing sync state is unchanged.
 
-The user saves or prints a <<set-up-sync-for-an-existing-workspace,new workspace recovery key>> and confirms it is secured before the first upload. Synchronization starts from the selected folder; it does not restore the previous encrypted state. When the upload is ready, Situate asks the user to enter a fresh email code for this restart and then confirm replacement. The old server copy remains active until the new copy's first publication succeeds. During the pilot, the new copy can temporarily use extra space up to the size of the old copy, capped at 1 GB. This space is not available to other uploads. If the result is unclear, the initiating device checks that same request. Other devices keep their files and original connection; they must explicitly reconnect and reconcile with the new sync state before publishing.
+The user saves a <<set-up-sync-for-an-existing-workspace,new workspace recovery key>> and confirms it is secured before the first upload. Synchronization starts from the selected folder; it does not restore the previous encrypted state. When the upload is ready, Situate asks the user to enter a fresh email code for this restart and then confirm replacement. The old server copy remains active until the new copy's first publication succeeds. During the pilot, the new copy can temporarily use extra space up to the size of the old copy, capped at 1 GB. This space is not available to other uploads. If the result is unclear, the initiating device checks that same request. Other devices keep their files and original connection; they must explicitly reconnect and reconcile with the new sync state before publishing.
 
 Without a usable local copy or a way to unlock the encrypted workspace, Situate and support cannot recover the content. Recovering the account, restoring a file from its local history, and repairing damaged local history are separate tasks. See link:{architecture-repository-root}/requirements/data/requirements/REQ-0013-synchronization-service.md[REQ-0013] for the restart and recovery boundaries.
 
