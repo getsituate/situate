@@ -13,6 +13,8 @@ mod auth_callback;
 mod change_history;
 mod chat_attachments;
 mod keyboard_shortcuts;
+#[cfg(all(test, not(target_os = "ios")))]
+mod legacy_secret_fixture;
 mod theme_selection;
 
 mod conversation_projection;

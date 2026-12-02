@@ -22,6 +22,14 @@ impl KeyStore for Keys {
 fn temp() -> tempfile::TempDir {
     tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap()
 }
+fn private_plugin_envelope(base: &Path) -> PathBuf {
+    std::fs::read_dir(base.join(".situate"))
+        .unwrap()
+        .filter_map(Result::ok)
+        .find(|entry| entry.file_name().to_string_lossy().starts_with("plugin-"))
+        .unwrap()
+        .path()
+}
 fn credential_root() -> tempfile::TempDir {
     let root = temp();
     for id in ["demo", "other"] {
@@ -72,9 +80,13 @@ fn credentials_are_encrypted_isolated_bounded_and_fail_closed() {
             .keys()
             .all(|account| account.starts_with("plugin-"))
     );
-    let envelope = root
-        .path()
-        .join(".situate/plugins/demo/.runtime/credentials.json");
+    let envelope = private_plugin_envelope(&root.path().join("master"));
+    assert!(
+        !root
+            .path()
+            .join(".situate/plugins/demo/.runtime/credentials.json")
+            .exists()
+    );
     let before = std::fs::read(&envelope).unwrap();
     assert!(!String::from_utf8_lossy(&before).contains("synthetic-value"));
     #[cfg(unix)]
@@ -160,6 +172,7 @@ fn removing_one_credential_preserves_other_entries() {
     );
 }
 #[test]
+#[cfg(not(target_os = "ios"))]
 fn legacy_credentials_migrate_durably_and_fresh_installations_do_not_inherit_them() {
     let root = credential_root();
     let keys = Keys::default();
@@ -167,10 +180,12 @@ fn legacy_credentials_migrate_durably_and_fresh_installations_do_not_inherit_the
     let master_base = root.path().join("master");
     let (legacy_path, legacy_identity) = credential_location(&legacy_base, "one", "demo");
     private_directory(&legacy_path.join(".situate")).unwrap();
-    let old = Storage::open(&legacy_path, &legacy_identity).unwrap();
-    old.save(&keys, br#"{"service":"synthetic-secret"}"#)
-        .unwrap();
-    drop(old);
+    let old_account = crate::legacy_secret_fixture::standalone(
+        &legacy_path,
+        &legacy_identity,
+        br#"{"service":"synthetic-secret"}"#,
+        &keys,
+    );
     let code = root.path().join(".situate/plugins/demo/code");
     std::fs::create_dir(&code).unwrap();
     std::fs::write(code.join("plugin.json"), json!({"schemaVersion":3,"id":"demo","name":"Demo","description":"Synthetic","serviceEntry":"entry.js"}).to_string()).unwrap();
@@ -188,6 +203,41 @@ fn legacy_credentials_migrate_durably_and_fresh_installations_do_not_inherit_the
     situate_core::plugins::runtime::prepare(root.path()).unwrap();
     let pending = situate_core::plugins::credentials::pending_migration(root.path()).unwrap();
     assert_eq!(pending, vec!["demo"]);
+
+    struct RetireLater<'a>(&'a Keys, &'a str);
+    impl KeyStore for RetireLater<'_> {
+        fn get(&self, account: &str) -> Result<Vec<u8>, String> {
+            self.0.get(account)
+        }
+        fn set(&self, account: &str, key: &[u8]) -> Result<(), String> {
+            self.0.set(account, key)
+        }
+        fn delete(&self, account: &str) -> Result<(), String> {
+            if account == self.1 {
+                Err(ERROR.into())
+            } else {
+                self.0.delete(account)
+            }
+        }
+    }
+    assert!(
+        migrate_credentials(
+            root.path(),
+            "one",
+            &pending,
+            &legacy_base,
+            &master_base,
+            &RetireLater(&keys, &old_account),
+        )
+        .is_err()
+    );
+    assert!(!legacy_path.join(".situate/ai-connection.json").exists());
+    assert!(
+        legacy_path
+            .join(".situate/ai-connection-keys.json")
+            .exists()
+    );
+    assert!(keys.get(&old_account).is_ok());
     migrate_credentials(
         root.path(),
         "one",
@@ -208,12 +258,9 @@ fn legacy_credentials_migrate_durably_and_fresh_installations_do_not_inherit_the
         json!("synthetic-secret")
     );
     assert_eq!(keys.0.lock().unwrap().len(), 1);
-    let envelope = std::fs::read(
-        root.path()
-            .join(".situate/plugins/demo/.runtime/credentials.json"),
-    )
-    .unwrap();
+    let envelope = std::fs::read(private_plugin_envelope(&master_base)).unwrap();
     assert!(!String::from_utf8_lossy(&envelope).contains("synthetic-secret"));
+    assert!(keys.get(&old_account).is_err());
     std::fs::remove_dir_all(root.path().join(".situate/plugins/demo")).unwrap();
     assert!(credentials(root.path(), "one", "demo", set("late"), &keys).is_err());
     assert!(!root.path().join(".situate/plugins/demo").exists());
@@ -226,6 +273,7 @@ fn legacy_credentials_migrate_durably_and_fresh_installations_do_not_inherit_the
 }
 
 #[test]
+#[cfg(not(target_os = "ios"))]
 fn damaged_owner_credentials_preserve_the_legacy_envelope_on_migration_failure() {
     let root = credential_root();
     let keys = Keys::default();
@@ -262,6 +310,66 @@ fn damaged_owner_credentials_preserve_the_legacy_envelope_on_migration_failure()
         )
         .unwrap(),
         "corrupt"
+    );
+}
+
+#[test]
+#[cfg(not(target_os = "ios"))]
+fn published_workspace_envelope_moves_to_device_storage_and_is_not_transferred() {
+    let source = credential_root();
+    let app_data = temp();
+    let destination = credential_root();
+    let keys = Keys::default();
+    let master_base = app_data.path().join("master");
+    private_directory(&master_base.join(".situate")).unwrap();
+    let master = [5; 32];
+    let account = crate::legacy_secret_fixture::standalone(
+        &master_base,
+        "plugin-credential-master-v1",
+        &master,
+        &keys,
+    );
+    let incarnation = situate_core::plugins::folder::incarnation(source.path(), "demo").unwrap();
+    let relative = ".situate/plugins/demo/.runtime";
+    let aad = format!("plugin:one:demo:{incarnation}");
+    let v1 = crate::legacy_secret_fixture::envelope(
+        &master,
+        aad.as_bytes(),
+        br#"{"service":"published"}"#,
+    );
+    let legacy = source.path().join(relative).join("credentials.json");
+    std::fs::write(&legacy, v1.to_string()).unwrap();
+    assert_eq!(
+        super::credentials(source.path(), "one", "demo", get(), &keys, &master_base).unwrap(),
+        json!("published")
+    );
+    assert!(!legacy.exists());
+    assert!(keys.get(&account).is_err());
+    let sealed: Value =
+        serde_json::from_slice(&std::fs::read(private_plugin_envelope(&master_base)).unwrap())
+            .unwrap();
+    assert_eq!(sealed["version"], 2);
+    std::fs::create_dir_all(destination.path().join(relative)).unwrap();
+    std::fs::copy(
+        source.path().join(relative).join("identity"),
+        destination.path().join(relative).join("identity"),
+    )
+    .unwrap();
+    assert_eq!(
+        super::credentials(
+            destination.path(),
+            "copy",
+            "demo",
+            get(),
+            &keys,
+            &master_base
+        )
+        .unwrap_err(),
+        "native.plugins.credentialMissing"
+    );
+    assert_eq!(
+        super::credentials(source.path(), "one", "demo", get(), &keys, &master_base).unwrap(),
+        json!("published")
     );
 }
 

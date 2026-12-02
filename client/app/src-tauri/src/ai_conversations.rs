@@ -3318,7 +3318,7 @@ async fn execute_transient(
                 let state = captured.app.state::<Ai>();
                 let choice = if let Some(selection) = request.selection {
                     login::ensure_idle(&captured.app, &captured.scope)?;
-                    let connection = load_connection_id(
+                    let connection = load_connection_for_use(
                         &storage,
                         &captured.app,
                         selection.connection_id.as_deref(),

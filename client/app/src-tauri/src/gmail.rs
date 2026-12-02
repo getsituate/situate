@@ -499,7 +499,7 @@ fn with_store<T>(
     action: impl FnOnce(&mut Device) -> Result<(T, bool), String>,
 ) -> Result<(T, bool), String> {
     let _lock = storage.lock_credentials().map_err(|_| STORAGE)?;
-    let mut device: Device = match storage.load(keys).map_err(|_| STORAGE)? {
+    let mut device: Device = match storage.load_and_upgrade(keys).map_err(|_| STORAGE)? {
         Some(bytes) => serde_json::from_slice(&bytes).map_err(|_| STORAGE)?,
         None => Device::default(),
     };

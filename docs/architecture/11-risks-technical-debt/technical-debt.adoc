@@ -17,3 +17,10 @@ This register records known implementation and verification gaps that affect mai
 *Status:* Open. Both desktop updaters check `getsituate.com` for new versions. The macOS updater also downloads its package from there, but the Windows updater downloads its installer from GitHub Releases. As a result, a GitHub download outage can interrupt Windows updates even while the update check and macOS downloads remain available. See the link:{architecture-repository-root}/infrastructure/releases/README.md#windows-direct-releases[Windows release flow].
 
 *Owner and follow-up:* The desktop release owner should use `getsituate.com` as the primary package host for both updaters. Serve the exact published Windows installer and retain version-bound signature checks. Verify update discovery, download and installation on x64 and ARM64, including that a paused feed does not advertise an update. Evaluate automatic fallback separately: it must not bypass a publication pause or substitute a different version.
+
+[[debt-desktop-xchacha-reader]]
+==== Legacy XChaCha20-Poly1305 reader on desktop
+
+*Status:* Open. macOS and Windows still ship a read-only XChaCha20-Poly1305 path so upgrades can recover local secrets written by older releases, even when users skip versions. New writes use AES-256-GCM. The legacy reader adds a cryptographic dependency and migration paths to maintain and test. iOS does not ship this reader (<<adr-0026,ADR-0026>>).
+
+*Owner and follow-up:* The client maintainers should review the remaining upgrade paths when revising desktop release compatibility. Remove the reader and its dependency only after verifying that no supported upgrade needs it, including direct upgrades that skip intermediate releases. The time since the AES-256-GCM rollout alone does not establish that old records have been migrated.

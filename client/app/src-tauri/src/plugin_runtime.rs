@@ -218,7 +218,7 @@ pub async fn plugin_runtime(
             ),
             _ => None,
         };
-        if publication.is_some() {
+        let removed = if publication.is_some() {
             let (plugin_id, expected) = match &request {
                 Request::Uninstall {
                     plugin_id,
@@ -255,7 +255,13 @@ pub async fn plugin_runtime(
                 },
             )?;
             crate::ai_executor::retire_affected(&app, &scope, &captured).await?;
-        }
+            match &request {
+                Request::Uninstall { .. } => captured.into_iter().next(),
+                _ => None,
+            }
+        } else {
+            None
+        };
         tauri::async_runtime::spawn_blocking(move || {
             let _publication = publication;
             let root = |location: &situate_core::workspaces::Location| {
@@ -278,6 +284,10 @@ pub async fn plugin_runtime(
                 };
                 let preparing = matches!(request, Request::List {});
                 let reply = dispatch(root, recovery, request)?;
+                if let Some((id, incarnation)) = removed {
+                    crate::plugin_host::forget_credentials(&app, &scope, &id, &incarnation)
+                        .map_err(|_| "native.plugins.stateOutcomeUnknown".to_owned())?;
+                }
                 if preparing {
                     crate::plugin_host::prepare_credentials(&app, root, &scope)?;
                 }
