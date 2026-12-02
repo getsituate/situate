@@ -1,6 +1,9 @@
 import hashlib
 import json
+import os
 import secrets
+import shutil
+import stat
 import subprocess
 import unittest
 from dataclasses import dataclass
@@ -64,7 +67,26 @@ def run_flow(test, before, after):
     errors = []
     owner, other = (secrets.token_hex(32) for _ in range(2))
     with TemporaryDirectory(prefix="sync-workspace-smoke-") as work:
-        restarted = Path(work) / "restarted"
+        work_dir = Path(work)
+        restarted = work_dir / "restarted"
+        curl = shutil.which("curl")
+        test.assertIsNotNone(curl, "curl is required for the fixture")
+        curl_guard = work_dir / "curl"
+        curl_guard.write_text('''#!/usr/bin/env bash
+set -euo pipefail
+work_dir="${BASH_SOURCE[0]%/*}"
+IFS= read -r owner < "$work_dir/owner.header"
+IFS= read -r other < "$work_dir/other.header"
+for argument in "$@"; do
+  case "$argument" in
+    *"${owner##* }"*|*"${other##* }"*)
+      printf '%s\\n' 'curl argument exposed an account token' >&2
+      exit 1 ;;
+  esac
+done
+exec "$WORKSPACE_FIXTURE_CURL" "$@"
+''')
+        curl_guard.chmod(0o700)
 
         class Handler(BaseHTTPRequestHandler):
             def log_message(self, *_):
@@ -122,17 +144,30 @@ def run_flow(test, before, after):
                     work_dir="$2"
                     response="$work_dir/response"
                     api_url="$3"
+                    umask 077
+                    for account in owner other; do
+                      IFS= read -r account_response
+                      printf '%s\\n' "$account_response" > "$response"
+                      save_session_header "$work_dir/$account.header"
+                    done
                     recreate_postgres() { touch "$work_dir/replaced"; }
                     start_backend() { mv "$work_dir/replaced" "$work_dir/restarted"; }
-                    workspace_round_trip "$4" "$5"
+                    workspace_round_trip "$work_dir/owner.header" "$work_dir/other.header"
                     ''',
-                    "workspace-fixture", SMOKE, work, f"http://127.0.0.1:{server.server_port}", owner, other,
-                ], capture_output=True, text=True, timeout=10)
+                    "workspace-fixture", SMOKE, work, f"http://127.0.0.1:{server.server_port}",
+                ],
+                    input="".join(json.dumps({"bearer": token}) + "\n" for token in (owner, other)),
+                    capture_output=True, text=True, timeout=10,
+                    env={**os.environ, "PATH": work + os.pathsep + os.environ["PATH"],
+                         "WORKSPACE_FIXTURE_CURL": str(Path(curl).resolve())},
+                )
             except subprocess.TimeoutExpired:
                 test.fail("Workspace smoke fixture timed out.")
             finally:
                 server.shutdown()
                 thread.join()
+        for account in ("owner", "other"):
+            test.assertEqual(stat.S_IMODE((work_dir / f"{account}.header").stat().st_mode), 0o600)
     output = result.stdout + result.stderr
     test.assertTrue(owner not in output and other not in output, "Output exposed an account token")
     if errors:
