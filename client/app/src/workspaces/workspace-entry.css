@@ -296,15 +296,6 @@
   border-color: var(--situate-line);
   cursor: not-allowed;
 }
-.workspace-entry .sync-choice,
-.workspace-entry .sync-choice:hover:not(:disabled) {
-  background: var(--situate-paper);
-}
-.workspace-entry
-  .sync-choice
-  :is(.action-icon, strong, small, span:last-child) {
-  color: var(--situate-muted);
-}
 .workspace-entry .creation {
   padding: var(--situate-space-7) 40px;
   grid-column: 1/-1;

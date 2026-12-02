@@ -271,7 +271,9 @@ test("removing a closed listing focuses its next neighbor", async ({
   ).toHaveCount(0);
 });
 
-test("empty welcome and disabled sync produce no actions", async ({ page }) => {
+test("empty welcome leaves local workspace actions available", async ({
+  page,
+}) => {
   await workspaceFixture(page, { ...initial(), known: [], open: [] });
   await page.goto("/");
   await expect(
@@ -280,11 +282,12 @@ test("empty welcome and disabled sync produce no actions", async ({ page }) => {
   await expect(
     page.getByRole("heading", { name: keyLabel("workspace.yourWorkspaces") }),
   ).toHaveCount(0);
-  await page
-    .getByRole("button", {
-      name: keyLabel("workspace.bringAWorkspaceFromSync"),
-    })
-    .evaluate((e) => (e as HTMLButtonElement).click());
+  await expect(
+    page.getByRole("button", { name: keyLabel("workspace.openAWorkspace") }),
+  ).toBeEnabled();
+  await expect(
+    page.getByRole("button", { name: keyLabel("workspace.createAWorkspace") }),
+  ).toBeEnabled();
   expect(
     await page.evaluate(() =>
       Reflect.get(window, "__ipcCalls").filter(
