@@ -164,33 +164,53 @@ function laneReasons(suites) {
   return [...reasons];
 }
 
-function select(paths, { mode, inventory, appImpact }) {
-  validateMode(mode);
-  const mandatory = inventory.filter(
-    (suite) =>
-      supportedSuiteEnabled(suite) ||
-      (mode === "verify" && suite.id === "client-visual"),
-  );
-  for (const suite of mandatory) {
+export function validateLaneInventory(inventory) {
+  const mandatory = new Map();
+  for (const suite of inventory.filter(
+    (suite) => supportedSuiteEnabled(suite) || suite.id === "client-visual",
+  )) {
+    if (mandatory.has(suite.id))
+      throw new Error(`Duplicate supported suite: ${suite.id}`);
     if (!hasSuiteInputRule(suite))
       throw new Error(`Missing input rule: ${suite.id}`);
-    const assignments = families.filter(([, , ids]) => ids.includes(suite.id));
-    if (assignments.length !== 1)
-      throw new Error(`Missing or ambiguous lane assignment: ${suite.id}`);
-    if (assignments[0][1] !== suiteHost(suite))
-      throw new Error(`Inconsistent suite host assignment: ${suite.id}`);
-    const execution =
-      assignments[0][3] ??
-      (assignments[0][1] === "macos" ? "native" : "container");
-    if (execution !== suiteExecution(suite))
-      throw new Error(`Inconsistent suite execution assignment: ${suite.id}`);
+    mandatory.set(suite.id, suite);
   }
+  const assigned = new Set();
+  for (const [lane, host, ids, execution] of families) {
+    for (const id of ids) {
+      const suite = mandatory.get(id);
+      if (!suite)
+        throw new Error(
+          `Expected supported suite missing from inventory: ${id} (${lane})`,
+        );
+      if (assigned.has(id)) throw new Error(`Ambiguous lane assignment: ${id}`);
+      if (host !== suiteHost(suite))
+        throw new Error(`Inconsistent suite host assignment: ${id}`);
+      if (
+        (execution ?? (host === "macos" ? "native" : "container")) !==
+        suiteExecution(suite)
+      )
+        throw new Error(`Inconsistent suite execution assignment: ${id}`);
+      assigned.add(id);
+    }
+  }
+  for (const id of mandatory.keys()) {
+    if (!assigned.has(id)) throw new Error(`Missing lane assignment: ${id}`);
+  }
+  return [...mandatory.values()];
+}
+
+function select(paths, { mode, inventory, appImpact }) {
+  validateMode(mode);
+  const mandatory = validateLaneInventory(inventory);
   const full = mode === "release" && appImpact;
   const selected = mandatory.flatMap((suite) => {
     // macOS release verification does not qualify the sync service.
     if (
       mode === "release" &&
-      (suiteHost(suite) === "windows" || suite.project === "sync")
+      (suiteHost(suite) === "windows" ||
+        suite.project === "sync" ||
+        suite.id === "client-visual")
     )
       return [];
     const reasons = suiteSelectionReasons(suite, paths);

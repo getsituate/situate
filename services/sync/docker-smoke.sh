@@ -2,6 +2,7 @@
 set -euo pipefail
 
 readonly DATA_DIR=/var/lib/situate-sync
+readonly MISSING_STORE='synchronization store is not initialized'
 work_dir=
 image=
 volume=
@@ -43,16 +44,17 @@ remove_container() {
 }
 
 require_store_refusal() {
-  local attempt status
+  local attempt logs status
   create_container
   for (( attempt=0; attempt<30; attempt++ )); do
     status="$(docker inspect --format '{{.State.Status}}' "$container")"
     if [[ "$status" == exited ]]; then
       status="$(docker inspect --format '{{.State.ExitCode}}:{{.State.OOMKilled}}:{{.State.Error}}' "$container")"
-      if ! [[ "$status" =~ ^[1-9][0-9]{0,2}:false:$ ]] ||
-        (( ${status%%:*} >= 125 )); then
+      [[ "$status" == '1:false:' ]] ||
         die "Expected the service to reject an uninitialized store; got $status."
-      fi
+      logs="$(docker logs "$container" 2>&1)"
+      grep -Fxq -- "situate-sync: cannot open store: $MISSING_STORE" <<< "$logs" ||
+        die 'The service exited without reporting a missing store.'
       remove_container
       return
     fi
@@ -92,6 +94,7 @@ main() {
   [[ $# == 0 ]] || die "Usage: ${0##*/}"
   command -v docker >/dev/null || die 'Docker is required.'
   command -v curl >/dev/null || die 'curl is required.'
+  command -v grep >/dev/null || die 'grep is required.'
 
   local context tag
   context="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
