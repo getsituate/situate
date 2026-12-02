@@ -234,17 +234,15 @@ impl WireRequest {
                 destination,
                 reference,
                 plugin_id,
-                ..
+                workspace_id,
             } => {
                 if let Some(reference) = reference {
                     plugin_id.is_none()
                         && path.is_none()
                         && href.is_none()
                         && destination.is_none()
-                        && matches!(
-                            reference,
-                            situate_core::conversation_runtime::ContentReference::Live { .. }
-                        )
+                        && reference.validate()
+                        && workspace_id == reference.workspace_id()
                 } else {
                     (path.is_some() && href.is_none() && destination.is_none())
                         || (path.is_none() && href.is_some() && destination.is_some())

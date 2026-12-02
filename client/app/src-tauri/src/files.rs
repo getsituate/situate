@@ -445,6 +445,33 @@ fn dispatch(
         }
     }
     if request.operation == Operation::OpenExternal {
+        if let Some(situate_core::conversation_runtime::ContentReference::Historical {
+            path,
+            revision,
+            ..
+        }) = &request.reference
+        {
+            #[cfg(desktop)]
+            {
+                let expires = open_historical_binary(
+                    &app.state::<crate::document_original::Copies>(),
+                    content
+                        .store
+                        .as_ref()
+                        .ok_or("native.files.provider.readOnly")?,
+                    path,
+                    revision,
+                    |path| situate_host::external::open(path.as_os_str()),
+                )?;
+                crate::document_original::expire_copy_at(app.clone(), expires);
+                return Ok(json!({"status":"ok"}));
+            }
+            #[cfg(mobile)]
+            {
+                let _ = (path, revision);
+                return Err("native.files.provider.unavailableOnDevice".into());
+            }
+        }
         let target = if let Some(reference) = &request.reference {
             external_reference_path(&location.id, content.store.as_ref(), reference)?
         } else {
@@ -678,6 +705,37 @@ fn require_external_binary(path: &str, bytes: &[u8]) -> Result<(), String> {
         return Err("native.files.external.openFailed".into());
     }
     Ok(())
+}
+
+#[cfg(desktop)]
+fn open_historical_binary(
+    copies: &crate::document_original::Copies,
+    store: &ContentStore,
+    path: &str,
+    revision: &str,
+    launch: impl FnOnce(&Path) -> std::io::Result<()>,
+) -> Result<std::time::Instant, String> {
+    use crate::document_original::MAX_BYTES;
+    use std::io::Write;
+
+    let parts = situate_core::content::validate_portable_path(path).map_err(err)?;
+    let name = parts.last().ok_or("native.files.choose")?;
+    let bytes = store
+        .read_revision_bounded(path, revision, MAX_BYTES)
+        .map_err(err)?;
+    require_external_binary(path, &bytes)?;
+    copies.open_named(
+        name,
+        |target| {
+            std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(target)?
+                .write_all(&bytes)
+        },
+        || Ok(()),
+        launch,
+    )
 }
 
 #[cfg(desktop)]

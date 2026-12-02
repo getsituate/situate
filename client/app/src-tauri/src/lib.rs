@@ -243,6 +243,9 @@ pub fn run() {
             workspaces::window_event(window, event);
         });
 
+    #[cfg(desktop)]
+    let builder = builder.manage(document_original::Copies::default());
+
     #[cfg(target_os = "macos")]
     let builder = builder.manage(chat_attachments::FileDrops::default());
 
@@ -299,8 +302,7 @@ pub fn run() {
             if matches!(event, tauri::RunEvent::Exit) {
                 diagnostics::shutdown(app);
                 #[cfg(desktop)]
-                app.state::<ai_executor::Executors>()
-                    .close_document_copies();
+                app.state::<document_original::Copies>().clear();
             }
             #[cfg(feature = "native-smoke")]
             if matches!(event, tauri::RunEvent::Exit) {
