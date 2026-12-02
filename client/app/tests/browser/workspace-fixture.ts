@@ -1,5 +1,6 @@
 import type { Page } from "@playwright/test";
 import type { UpdateSnapshot } from "../../src/updates/runtime";
+import type { ScheduleRow, ScheduleRun } from "../../src/scheduling/model";
 import {
   layoutFixture,
   legacyChatLayout,
@@ -156,6 +157,8 @@ interface FixtureOptions {
   scheduling?: {
     snapshot: Record<string, unknown>;
     changeError?: string;
+    runError?: string;
+    nextAfterRun?: number | null;
     historyPages?: { before: unknown; page: unknown }[];
     historyError?: string;
   };
@@ -1448,6 +1451,7 @@ export async function workspaceFixture(
         display: "/Documents",
       };
       const callbacks = new Map<number, (event: unknown) => void>();
+      const scheduleListeners = new Set<number>();
       const conversationListeners = new Map<number, string>();
       function conversationEvent(event: string, scope: string) {
         for (const [id, name] of conversationListeners)
@@ -1667,6 +1671,49 @@ export async function workspaceFixture(
               }
               return structuredClone(options.scheduling.snapshot);
             }
+            if (command === "plugin_schedule_run_now" && options.scheduling) {
+              const snapshot = options.scheduling.snapshot;
+              const device = String(snapshot.currentDevice);
+              const row = (snapshot.schedules as ScheduleRow[]).find(
+                (item) =>
+                  item.plugin === args.plugin && item.id === args.schedule,
+              );
+              if (
+                !row ||
+                row.unavailable ||
+                row.rule.kind === "once" ||
+                !row.devices.includes(device)
+              )
+                throw "native.scheduling.unavailable";
+              if (row.runVersion !== args.expectedVersion)
+                throw "native.scheduling.changed";
+              if (row.runningHere) throw "native.scheduling.alreadyRunning";
+              if (options.scheduling.nextAfterRun !== undefined)
+                row.next = options.scheduling.nextAfterRun;
+              if (options.scheduling.runError)
+                throw options.scheduling.runError;
+              const run: ScheduleRun = {
+                device,
+                due: Date.now(),
+                position: row.runs.filter(({ manual }) => manual).length,
+                manual: true,
+                status: "running",
+                conversation: null,
+              };
+              row.runningHere = true;
+              row.runs.unshift(run);
+              Reflect.set(window, "__finishScheduleRun", () => {
+                run.status = "completed";
+                row.runningHere = false;
+                for (const id of scheduleListeners)
+                  callbacks.get(id)?.({
+                    event: "plug-in-schedules-changed",
+                    id,
+                    payload: args.scope,
+                  });
+              });
+              return;
+            }
             if (command === "plugin_schedule_history" && options.scheduling) {
               const { historyPages, historyError } = options.scheduling;
               const first = !requestedHistory;
@@ -1689,6 +1736,8 @@ export async function workspaceFixture(
                 conversationListeners.set(Number(args.handler), args.event);
               if (args.event === "updates-changed")
                 updateListeners.add(Number(args.handler));
+              if (args.event === "plug-in-schedules-changed")
+                scheduleListeners.add(Number(args.handler));
               if (String(args.event).startsWith("dictation-"))
                 dictationListeners.set(
                   Number(args.handler),
@@ -1704,6 +1753,7 @@ export async function workspaceFixture(
             }
             if (command === "plugin:event|unlisten") {
               updateListeners.delete(Number(args.eventId));
+              scheduleListeners.delete(Number(args.eventId));
               conversationListeners.delete(Number(args.eventId));
               appearanceListeners.delete(Number(args.eventId));
               recoveryListeners.delete(Number(args.eventId));

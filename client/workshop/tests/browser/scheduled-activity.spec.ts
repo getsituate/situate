@@ -45,14 +45,14 @@ test("scans the next runs by date and opens only the skipped result", async ({
   const preview = await openActivity(page);
   const agenda = preview.getByRole("region", { name: "Next runs" });
   await expect(agenda.getByRole("heading", { level: 3 })).toHaveText([
-    /Today\s+23 Nov/,
-    /Tomorrow\s+24 Nov/,
-    /Friday\s+27 Nov/,
+    /Today\s+Nov 23/,
+    /Tomorrow\s+Nov 24/,
+    /Friday\s+Nov 27/,
   ]);
   for (const [day, name, time] of [
-    ["Today", documentsName, "18:00"],
-    ["Tomorrow", briefName, "08:00"],
-    ["Friday", reviewName, "16:00"],
+    ["Today", documentsName, "06:00 PM"],
+    ["Tomorrow", briefName, "08:00 AM"],
+    ["Friday", reviewName, "04:00 PM"],
   ]) {
     const run = agenda
       .getByRole("region", { name: new RegExp(day, "i") })
@@ -64,13 +64,16 @@ test("scans the next runs by date and opens only the skipped result", async ({
   const paused = preview.locator("summary").filter({ hasText: "Paused" });
   await expect(skipped).toHaveAccessibleName("Skipped 1");
   await expect(paused).toHaveAccessibleName("Paused 1");
-  const reason = preview.getByText("The workspace was closed.", {
-    exact: true,
-  });
+  const reason = preview.getByText(
+    "The workspace wasn’t available when the run was due.",
+    {
+      exact: true,
+    },
+  );
   await expect(reason).toBeHidden();
   await expect(preview.getByRole("button", { name: mailName })).toBeHidden();
   await expect(
-    preview.getByText("Fridays at 16:00", { exact: false }),
+    preview.getByText("Fri at 04:00 PM", { exact: false }),
   ).toBeHidden();
   await expect(
     preview.getByRole("button", { name: "Devices", exact: true }),
@@ -79,7 +82,7 @@ test("scans the next runs by date and opens only the skipped result", async ({
   await skipped.press("Enter");
   await expect(skipped).toBeFocused();
   await expect(reason).toBeVisible();
-  await expect(preview.getByText("Fri, 20 Nov at 16:00")).toBeVisible();
+  await expect(preview.getByText("Nov 20 · 04:00 PM")).toBeVisible();
   await expect(preview.getByRole("button", { name: mailName })).toBeHidden();
   await expect(agenda.getByRole("button", { name: reviewName })).toBeVisible();
 });
@@ -95,8 +98,10 @@ test("pauses and resumes only the selected run from its inline details", async (
   await expect(weekly).toBeFocused();
   await expect(weekly).toHaveAttribute("aria-expanded", "true");
   await expect(preview.getByRole("dialog")).toHaveCount(0);
-  await expect(agenda.getByText("Fridays at 16:00 CET")).toBeVisible();
-  const lastRun = agenda.getByText(/Fri, 20 Nov at 16:00/);
+  await expect(
+    agenda.getByText("Fri at 04:00 PM · Europe/Berlin"),
+  ).toBeVisible();
+  const lastRun = agenda.getByText(/Nov 20, 2026 · 04:00 PM/);
   await expect(lastRun).toBeHidden();
   await agenda.getByText("Run history", { exact: true }).press("Enter");
   await expect(lastRun).toBeVisible();
@@ -113,7 +118,7 @@ test("pauses and resumes only the selected run from its inline details", async (
   await pausedWeekly.press("Enter");
   await paused.getByRole("button", { name: "Resume schedule" }).click();
   await expect(weekly).toBeFocused();
-  await expect(weekly).toHaveAccessibleDescription("16:00");
+  await expect(weekly).toHaveAccessibleDescription("04:00 PM");
   await expect(weekly).toHaveAttribute("aria-expanded", "false");
   await expect(paused.getByRole("button", { name: mailName })).toBeVisible();
   await expect(paused.locator("summary")).toHaveAccessibleName("Paused 1");
@@ -122,8 +127,8 @@ test("pauses and resumes only the selected run from its inline details", async (
   await paused.getByRole("button", { name: "Resume schedule" }).click();
   const tomorrow = agenda.getByRole("region", { name: /Tomorrow/ });
   await expect(tomorrow.getByRole("button")).toHaveText([
-    /Prepare the morning brief.*08:00/s,
-    /Follow up on unanswered mail.*10:00/s,
+    /Prepare the morning brief.*08:00 AM/s,
+    /Follow up on unanswered mail.*10:00 AM/s,
   ]);
   await expect(tomorrow.getByRole("button", { name: mailName })).toBeFocused();
   await expect(paused).toHaveCount(0);
@@ -152,7 +157,9 @@ test("sets one or several devices inline and discards unsaved changes", async ({
   });
   await expect(helpDetails).toBeHidden();
   await help.press("Enter");
-  await expect(helpDetails).toContainText("Runs on each selected device");
+  await expect(helpDetails).toContainText(
+    "Runs separately on each selected device",
+  );
   await expect(helpDetails).toBeVisible();
   await preview.keyboard.press("Escape");
   await expect(helpDetails).toBeHidden();
@@ -203,10 +210,161 @@ test("sets one or several devices inline and discards unsaved changes", async ({
   await expect(mailLaptop).toBeChecked();
   await expect(mailStudio).not.toBeChecked();
   await editor.getByRole("button", { name: "Cancel", exact: true }).click();
-  const result = preview.getByText("No email was sent.", { exact: false });
+  await expect(preview.getByRole("button", { name: "Run now" })).toBeHidden();
+  await expect(preview.getByText("Runs on MacBook Air.")).toBeVisible();
+  const result = preview.getByText("Nov 23, 2026 · 10:00 AM · Studio Mac", {
+    exact: true,
+  });
   await expect(result).toBeHidden();
   await preview.getByText("Run history", { exact: true }).click();
   await expect(result).toBeVisible();
+});
+
+async function pausePreviewClock(preview: Page) {
+  const time = new Date("2026-11-23T12:00:00Z");
+  await preview.clock.install({ time });
+  await preview.clock.pauseAt(new Date(time.getTime() + 1000));
+}
+
+test("runs an activity now without changing its next scheduled time", async ({
+  page,
+}, info) => {
+  const preview = await openActivity(page);
+  await preview.setViewportSize({ width: 1440, height: 900 });
+  const row = preview.getByRole("button", { name: briefName });
+  const run = preview.getByRole("button", { name: "Run now" });
+  const running = preview.getByRole("button", { name: "Running…" });
+  await expect(run).toBeHidden();
+  await row.click();
+  await expect(run).toBeVisible();
+  await expect(row).toHaveAccessibleDescription("08:00 AM");
+  await preview.screenshot({
+    path: info.outputPath("activity-run-now.png"),
+    animations: "disabled",
+  });
+  await pausePreviewClock(preview);
+  await run.press("Enter");
+  await expect(running).toBeFocused();
+  await expect(running).toBeDisabled();
+  await running.press("Enter");
+  await expect(row).toHaveAccessibleDescription("08:00 AM");
+  await preview.screenshot({
+    path: info.outputPath("activity-run-running.png"),
+    animations: "disabled",
+  });
+
+  await preview.getByRole("tab", { name: "Files", exact: true }).press("Enter");
+  await expect(row).toBeHidden();
+  await preview.clock.runFor(2500);
+  await preview
+    .getByRole("tab", { name: "Activity", exact: true })
+    .press("Enter");
+  if ((await row.getAttribute("aria-expanded")) === "false")
+    await row.press("Enter");
+  await expect(run).toBeEnabled();
+  await expect(row).toHaveAccessibleDescription("08:00 AM");
+  const history = preview.locator(".agenda-history");
+  await history.locator("summary").press("Enter");
+  await expect(history.getByText(/Manually started/)).toHaveCount(1);
+  await expect(history.getByRole("listitem").first()).toContainText(
+    "Completed",
+  );
+  await expect(preview.getByRole("dialog")).toHaveCount(0);
+});
+
+test("runs a paused activity without resuming the schedule in a narrow pane", async ({
+  page,
+}, info) => {
+  const preview = await openActivity(page);
+  await preview.setViewportSize({ width: 390, height: 760 });
+  const disclosure = preview.locator("summary").filter({ hasText: "Paused" });
+  const paused = preview.locator("details").filter({ has: disclosure });
+  await disclosure.click();
+  const row = paused.getByRole("button", { name: mailName });
+  await row.click();
+  const run = paused.getByRole("button", { name: "Run now" });
+  await expectNoHorizontalOverflow(preview.locator(".activity-view"));
+  await preview.screenshot({
+    path: info.outputPath("activity-run-paused.png"),
+    animations: "disabled",
+  });
+  await pausePreviewClock(preview);
+  await run.focus();
+  await preview.keyboard.down("Enter");
+  await expect(paused.getByRole("button", { name: "Running…" })).toBeVisible();
+  await preview.clock.runFor(2500);
+  await expect(run).toBeFocused();
+  await preview.keyboard.down("Enter");
+  await preview.keyboard.up("Enter");
+  await expect(run).toBeEnabled();
+  await expect(
+    paused.getByRole("button", { name: "Resume schedule" }),
+  ).toBeVisible();
+  await expect(disclosure).toHaveAccessibleName("Paused 1");
+  const history = paused.locator(".agenda-history");
+  await history.locator("summary").press("Enter");
+  await expect(history.getByRole("listitem").first()).toContainText(
+    "Manually started",
+  );
+  await expect(
+    preview
+      .getByRole("region", { name: "Next runs" })
+      .getByRole("button", { name: mailName }),
+  ).toHaveCount(0);
+});
+
+test("reports a rejected start without adding a run", async ({ page }) => {
+  const preview = await openActivity(page);
+  await selectScenario(page, "plugins-activity-start-rejected");
+  await preview.getByRole("button", { name: briefName }).click();
+  const run = preview.getByRole("button", { name: "Run now" });
+  await run.press("Enter");
+  const dialog = preview.getByRole("dialog", {
+    name: "Action could not be completed",
+  });
+  await expect(dialog).toContainText(
+    "The activity couldn’t start because its run history couldn’t be saved.",
+  );
+  await expect(dialog.getByRole("button", { name: "Dismiss" })).toBeFocused();
+  await preview.keyboard.press("Escape");
+  await expect(dialog).toBeHidden();
+  await expect(run).toBeFocused();
+  const history = preview.locator(".agenda-history");
+  await history.locator("summary").press("Enter");
+  await expect(history.getByRole("listitem").first()).toContainText(
+    "Nov 23, 2026 · 08:00 AM",
+  );
+  await expect(history.getByText(/Manually started/)).toHaveCount(0);
+  await run.press("Enter");
+  await expect(dialog).toBeVisible();
+  await page.getByRole("button", { name: "Reset scenario" }).click();
+  await expect(dialog).toBeHidden();
+  await expect(
+    preview.getByRole("button", { name: briefName }),
+  ).toHaveAttribute("aria-expanded", "false");
+});
+
+test("records an unknown outcome without starting again", async ({ page }) => {
+  const preview = await openActivity(page);
+  await selectScenario(page, "plugins-activity-outcome-unknown");
+  await preview.getByRole("button", { name: briefName }).click();
+  await pausePreviewClock(preview);
+  await preview.getByRole("button", { name: "Run now" }).press("Enter");
+  await preview.clock.runFor(5000);
+  const history = preview.locator(".agenda-history");
+  await history.locator("summary").press("Enter");
+  await expect(history.getByText(/Manually started/)).toHaveCount(1);
+  await expect(history.getByRole("listitem").first()).toContainText(
+    "Outcome unknown",
+  );
+  const outcome = preview.getByRole("group").filter({
+    has: preview.locator("summary").filter({ hasText: "Outcome unknown" }),
+  });
+  await outcome.locator("summary").press("Enter");
+  await expect(outcome).toContainText("Manually started");
+  await expect(outcome).toContainText(
+    "The run started, but its outcome could not be confirmed.",
+  );
 });
 
 test("keeps dates, runs and exceptions on one reading column", async ({
@@ -215,8 +373,8 @@ test("keeps dates, runs and exceptions on one reading column", async ({
   const preview = await openActivity(page);
   await preview.setViewportSize({ width: 1440, height: 860 });
   const view = preview.locator(".activity-view");
-  const time = preview.getByText("08:00", { exact: true });
-  const date = preview.getByText("24 Nov", { exact: true });
+  const time = preview.getByText("08:00 AM", { exact: true });
+  const date = preview.getByText("Nov 24", { exact: true });
   const next = preview.getByRole("heading", { name: /Today/ });
   const skipped = preview.locator("summary").filter({ hasText: "Skipped" });
   const firstRow = preview.getByRole("button", { name: documentsName });
@@ -238,6 +396,12 @@ test("keeps dates, runs and exceptions on one reading column", async ({
   const calendar = view.locator("header img");
   await expect(calendar).toBeVisible();
   await expect(calendar).toHaveAttribute("alt", "");
+  const pane = (await view.boundingBox())!;
+  const left = (await heading.boundingBox())!.x;
+  const art = (await calendar.boundingBox())!;
+  expect(
+    Math.abs(left - pane.x - (pane.x + pane.width - art.x - art.width)),
+  ).toBeLessThan(2);
   await preview.screenshot({
     path: info.outputPath("activity-wide.png"),
     animations: "disabled",
@@ -255,7 +419,9 @@ test("keeps dates, runs and exceptions on one reading column", async ({
   });
   await skipped.click();
   await expect(
-    preview.getByText("The workspace was closed.", { exact: true }),
+    preview.getByText("The workspace wasn’t available when the run was due.", {
+      exact: true,
+    }),
   ).toBeVisible();
   await expectNoHorizontalOverflow(view);
 

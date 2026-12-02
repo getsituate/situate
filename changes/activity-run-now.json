@@ -1,0 +1,34 @@
+{
+  "schemaVersion": 2,
+  "id": "activity-run-now",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": [
+        {
+          "id": "activity-run-now",
+          "type": "new",
+          "platforms": ["macos"],
+          "title": "Run recurring activities on demand",
+          "paragraphs": [
+            "Expand a recurring schedule in Activity and choose Run now on an assigned device. The schedule can stay paused, and a manual run doesn’t change the next scheduled time."
+          ]
+        }
+      ]
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": [
+        {
+          "id": "activity-run-now",
+          "type": "new",
+          "platforms": ["macos"],
+          "title": "Wiederkehrende Aktivitäten sofort ausführen",
+          "paragraphs": [
+            "Klappe unter Aktivität einen wiederkehrenden Zeitplan auf und wähle auf einem zugewiesenen Gerät „Jetzt ausführen“. Der Zeitplan kann pausiert bleiben. Ein manueller Lauf ändert den nächsten geplanten Termin nicht."
+          ]
+        }
+      ]
+    }
+  }
+}

@@ -42,18 +42,20 @@ describe("plugin workshop routing and lifecycle", () => {
     );
     expect(screenControls(state).controls).toEqual(["tabs", "plugins"]);
   });
-  it.each(["plugins-activity", "plugins-activity-empty"] as const)(
-    "opens %s as an unpinned workspace view",
-    (scenario) => {
-      const state = createSimulation(scenario);
-      expect(state.feature).toBe("tabs");
-      expect(state.entryVisible).toBe(false);
-      const tab = activeTab(state.tabs)!;
-      expect(currentView(tab.panes[tab.active]!)).toBe("activity");
-      expect(state.tabs.pinnedViews).not.toContain("activity");
-      expect(screenControls(state).controls).toEqual(["tabs"]);
-    },
-  );
+  it.each([
+    "plugins-activity",
+    "plugins-activity-start-rejected",
+    "plugins-activity-outcome-unknown",
+    "plugins-activity-empty",
+  ] as const)("opens %s as an unpinned workspace view", (scenario) => {
+    const state = createSimulation(scenario);
+    expect(state.feature).toBe("tabs");
+    expect(state.entryVisible).toBe(false);
+    const tab = activeTab(state.tabs)!;
+    expect(currentView(tab.panes[tab.active]!)).toBe("activity");
+    expect(state.tabs.pinnedViews).not.toContain("activity");
+    expect(screenControls(state).controls).toEqual(["tabs"]);
+  });
   it("keeps drafts and development state when the environment or visible feature changes", () => {
     const state = createSimulation("plugins-list");
     startPluginDevelopment(

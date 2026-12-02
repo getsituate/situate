@@ -10,6 +10,11 @@
   "scheduling.unavailable": "Nicht verfügbar",
   "scheduling.pause": "Zeitplan pausieren",
   "scheduling.resume": "Zeitplan fortsetzen",
+  "scheduling.runNow": "Jetzt ausführen",
+  "scheduling.startingRun": "Startet …",
+  "scheduling.runningRun": "Läuft …",
+  "scheduling.manualRun": "Manuell gestartet",
+  "scheduling.runsOnDevices": "Läuft auf {devices}.",
   "scheduling.devices": "Geräte",
   "scheduling.currentDevice": "Dieses Gerät",
   "scheduling.deviceInfo": "Wie der Zeitplan auf Geräten ausgeführt wird",
@@ -40,6 +45,8 @@
   "scheduling.save": "Speichern",
   "scheduling.cancel": "Abbrechen",
   "native.scheduling.unavailable": "Der Zeitplan ist derzeit nicht verfügbar.",
+  "native.scheduling.alreadyRunning": "Diese Aktivität läuft bereits auf diesem Gerät.",
+  "native.scheduling.changed": "Diese Aktivität hat sich vor dem Start geändert. Prüfe den aktualisierten Zeitplan, bevor du es erneut versuchst.",
   "native.scheduling.storageUnavailable": "Die Zeitpläne konnten nicht sicher gelesen oder gespeichert werden.",
   "native.scheduling.invalidSelection": "Wähle gültige Geräte für diesen Zeitplan aus."
 }

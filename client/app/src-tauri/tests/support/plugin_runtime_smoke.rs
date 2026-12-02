@@ -94,6 +94,33 @@ fn prepare_unavailable_service(root: &std::path::Path, hung: bool) -> Result<(),
     Ok(())
 }
 
+const SCHEDULE_DEPENDENCY: &str = "native-schedule-helper";
+
+fn prepare_schedule_dependency(
+    app: &tauri::AppHandle,
+    root: &std::path::Path,
+) -> Result<(), String> {
+    sources::create(root, SCHEDULE_DEPENDENCY)?;
+    write_source(root, SCHEDULE_DEPENDENCY, "plugin.json", &serde_json::json!({
+        "schemaVersion": 3, "id": SCHEDULE_DEPENDENCY, "name": "Schedule helper",
+        "description": "Provides a synthetic increment and observes scheduling.", "serviceEntry": "service.js", "exports": ["increment", "canary"],
+    }).to_string())?;
+    write_source(
+        root,
+        SCHEDULE_DEPENDENCY,
+        "service.js",
+        r#"export default () => ({
+          schedules: [{id: 'canary', title: 'Scheduler canary', description: 'Records a scheduler pass.',
+            rule: {kind: 'interval', start: 0, seconds: 3}, catchUp: 'skip', action: {kind: 'export', name: 'canary'}}],
+          exports: {increment: () => 1, canary: () => true},
+        });"#,
+    )?;
+    publish_schedule_package(app, root, SCHEDULE_DEPENDENCY)?;
+    let listing = runtime::list(root)?;
+    runtime::set_enabled(root, SCHEDULE_DEPENDENCY, true, listing.revision.as_deref())?;
+    Ok(())
+}
+
 pub(crate) fn prepare_schedule(
     app: &tauri::AppHandle,
     root: &std::path::Path,
@@ -120,6 +147,14 @@ pub(crate) fn prepare_schedule(
         "id":"record-run", "title":"Scheduled check", "description":"Records a synthetic result.",
         "rule":rule, "catchUp":"skip", "action":action,
     });
+    if !agent {
+        prepare_schedule_dependency(app, root)?;
+    }
+    let dependencies = if agent {
+        vec![]
+    } else {
+        vec![SCHEDULE_DEPENDENCY]
+    };
     sources::create(root, id)?;
     write_source(
         root,
@@ -128,7 +163,8 @@ pub(crate) fn prepare_schedule(
         &serde_json::json!({
             "schemaVersion": 3, "id": id, "name": "Scheduled check",
             "description": "Record a synthetic scheduled result.",
-            "serviceEntry": "service.js", "exports": ["recordRun"],
+            "serviceEntry": "service.js", "exports": ["recordRun", "releaseRun"],
+            "dependencies": dependencies,
         })
         .to_string(),
     )?;
@@ -136,35 +172,48 @@ pub(crate) fn prepare_schedule(
         root,
         id,
         "service.js",
-        &r#"export default () => ({
-      schedules: [SCHEDULE_DEFINITION],
-      exports: {recordRun: async (_, host) => {
-        const before = await host.config.read('scheduled.json');
-        const result = await host.config.write('scheduled.json', 'true', before.revision);
-        if (!result.Saved) throw new Error('plugins.checkFailed');
-        return true;
-      }}
-    });"#
+        &r#"export default () => {
+      let release;
+      return {schedules: [SCHEDULE_DEFINITION], exports: {
+        recordRun: async (_, host) => {
+          const gate = await host.config.read('scheduled-gate.json');
+          if (gate.text === 'hold') {
+            const pending = new Promise((resolve) => { release = resolve; });
+            const entered = await host.config.write('scheduled-gate.json', 'entered', gate.revision);
+            if (!entered.Saved) throw new Error('plugins.checkFailed');
+            await pending;
+          }
+          const before = await host.config.read('scheduled.json');
+          const increment = await host.dependencies.invoke('native-schedule-helper', 'increment', {});
+          const result = await host.config.write('scheduled.json', String(Number(before.text) + increment), before.revision);
+          if (!result.Saved) throw new Error('plugins.checkFailed');
+          return true;
+        },
+        releaseRun: async (_, host) => {
+          const gate = await host.config.read('scheduled-gate.json');
+          const opened = await host.config.write('scheduled-gate.json', 'open', gate.revision);
+          if (!opened.Saved || !release) throw new Error('plugins.checkFailed');
+          release();
+          release = undefined;
+          return true;
+        }
+      }};
+    };"#
             .replace("SCHEDULE_DEFINITION", &schedule.to_string()),
     )?;
-    if !agent
-        && !matches!(
-            storage::write(root, id, Area::Config, "scheduled.json", "false", None)?,
-            SaveOutcome::Saved { .. }
-        )
-    {
-        return Err("Scheduled fixture result was not initialized".into());
+    if !agent {
+        for (file, text) in [("scheduled.json", "0"), ("scheduled-gate.json", "open")] {
+            if !matches!(
+                storage::write(root, id, Area::Config, file, text, None)?,
+                SaveOutcome::Saved { .. }
+            ) {
+                return Err("Scheduled fixture state was not initialized".into());
+            }
+        }
     }
-    let selected = vec![sources::snapshot(root, id)?];
-    let checked = publication::checked_closure(root, &selected)?;
-    if publication::publish(root, &selected, &checked, &[])?.status
-        != publication::PublicationStatus::Published
-    {
-        return Err("Scheduled fixture was not published".into());
-    }
-    crate::plugin_scheduling::remember_activation(app, root, &selected)?;
+    publish_schedule_package(app, root, id)?;
     if agent {
-        use situate_core::plugins::scheduling::store::{self, Progress, Run, Status};
+        use situate_core::plugins::scheduling::store::{self, Progress, Run, Status, Stream};
         let devices = store::devices(root)?;
         let [device] = devices.as_slice() else {
             return Err("Expected one device in the scheduled fixture".into());
@@ -180,11 +229,32 @@ pub(crate) fn prepare_schedule(
                 },
             );
         }
-        store::save_progress(root, id, "record-run", device.id, &history)?;
+        store::save_progress(
+            root,
+            id,
+            "record-run",
+            Stream::scheduled(device.id),
+            &history,
+        )?;
     }
     let listing = runtime::list(root)?;
     runtime::set_enabled(root, id, true, listing.revision.as_deref())?;
     Ok(())
+}
+
+fn publish_schedule_package(
+    app: &tauri::AppHandle,
+    root: &std::path::Path,
+    id: &str,
+) -> Result<(), String> {
+    let selected = vec![sources::snapshot(root, id)?];
+    let checked = publication::checked_closure(root, &selected)?;
+    if publication::publish(root, &selected, &checked, &[])?.status
+        != publication::PublicationStatus::Published
+    {
+        return Err("Scheduled fixture was not published".into());
+    }
+    crate::plugin_scheduling::remember_activation(app, root, &selected)
 }
 
 #[tauri::command]
@@ -206,9 +276,56 @@ pub fn smoke_plugin_runtime_source(
             let plugin = root.join(".situate/plugins/native-counter");
             match operation.as_deref().unwrap_or("prepare") {
                 "prepareSchedule" => return prepare_schedule(&app, &root, false).map(|()| None),
-                "scheduledResult" => {
-                    return storage::read(&root, "native-schedule", Area::Config, "scheduled.json")
-                        .map(|saved| Some(saved.text));
+                "replaceSchedule" | "replaceScheduleDependency" => {
+                    let dependency = operation.as_deref() == Some("replaceScheduleDependency");
+                    let (id, before, after) = if dependency {
+                        (
+                            SCHEDULE_DEPENDENCY,
+                            "increment: () => 1",
+                            "increment: () => 2",
+                        )
+                    } else {
+                        (
+                            "native-schedule",
+                            "Number(before.text) + increment",
+                            "Number(before.text) + increment * 10",
+                        )
+                    };
+                    let source = sources::read(&root, id, "service.js")?;
+                    let replacement = source.text.replace(before, after);
+                    if replacement == source.text {
+                        return Err("Scheduled fixture contains no action to replace".into());
+                    }
+                    write_source(&root, id, "service.js", &replacement)?;
+                    return publish_schedule_package(&app, &root, id).map(|()| None);
+                }
+                "scheduledResult" | "scheduleGate" | "holdSchedule" | "releaseSchedule" => {
+                    let id = "native-schedule";
+                    let file = if operation.as_deref() == Some("scheduledResult") {
+                        "scheduled.json"
+                    } else {
+                        "scheduled-gate.json"
+                    };
+                    let current = storage::read(&root, id, Area::Config, file)?;
+                    let next = match operation.as_deref() {
+                        Some("holdSchedule") => "hold",
+                        Some("releaseSchedule") => "open",
+                        _ => return Ok(Some(current.text)),
+                    };
+                    if !matches!(
+                        storage::write(
+                            &root,
+                            id,
+                            Area::Config,
+                            file,
+                            next,
+                            Some(&current.revision)
+                        )?,
+                        SaveOutcome::Saved { .. }
+                    ) {
+                        return Err("Could not change the scheduled fixture gate".into());
+                    }
+                    return Ok(None);
                 }
                 "invocationEntered" => {
                     return Ok(Some(

@@ -124,7 +124,10 @@ async function loadOlder() {
               {{ dateLabel(run.due, "numeric") }} · {{ timeLabel(run.due) }} ·
               <span data-localization-content="user">{{
                 devices.find((device) => device.id === run.device)?.name
-              }}</span>
+              }}</span
+              ><template v-if="run.manual">
+                · {{ t("scheduling.manualRun") }}</template
+              >
             </div>
           </div>
           <SituateButton

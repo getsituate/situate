@@ -40,6 +40,7 @@ const brief: ScheduleRow = {
   },
   paused: false,
   unavailable: false,
+  runVersion: "fixture-version",
   next: day(0),
   devices: ["local"],
   allowMultipleDevices: true,
@@ -316,6 +317,7 @@ it("uses a single device when required and discards the draft when the row close
       currentDevice: "local",
       open: true,
       busy: false,
+      starting: false,
     },
   });
   await button(view, "scheduling.devices").trigger("click");
@@ -332,6 +334,211 @@ it("uses a single device when required and discards the draft when the row close
   await view.get("fieldset").trigger("keydown", { key: "Escape" });
   expect(view.find("fieldset").exists()).toBe(false);
   expect(view.emitted("change")).toBeUndefined();
+});
+
+it("identifies a schedule assigned elsewhere and offers no manual start when no device is selected", async () => {
+  const view = mount(AgendaRow, {
+    props: {
+      workspaceId: "garden",
+      row: { ...brief, devices: ["other"] },
+      devices,
+      currentDevice: "local",
+      open: true,
+      busy: false,
+      starting: false,
+    },
+  });
+  expect(view.get(".activity-device-notice").text()).toBe(
+    '⟦scheduling.runsOnDevices:{"devices":"Notebook"}⟧',
+  );
+  expect(view.text()).not.toContain("⟦scheduling.runNow⟧");
+  await view.setProps({ row: { ...brief, devices: [] } });
+  expect(view.text()).toContain("⟦scheduling.unassigned⟧");
+  expect(view.text()).not.toContain("⟦scheduling.runNow⟧");
+});
+
+it("selects the local manual result without treating an automatic run as manual", async () => {
+  const view = mount(AgendaRow, {
+    props: {
+      workspaceId: "garden",
+      row: {
+        ...brief,
+        runs: [
+          run("skipped"),
+          { ...run("failed"), manual: true, device: "other" },
+          { ...run("completed"), manual: true },
+        ],
+      },
+      devices,
+      currentDevice: "local",
+      open: true,
+      busy: false,
+      starting: false,
+    },
+  });
+  const control = button(view, "scheduling.runNow").element;
+  const repeat = new KeyboardEvent("keydown", {
+    key: "Enter",
+    repeat: true,
+    cancelable: true,
+  });
+  const firstPress = new KeyboardEvent("keydown", {
+    key: "Enter",
+    cancelable: true,
+  });
+  expect(control.dispatchEvent(repeat)).toBe(false);
+  expect(control.dispatchEvent(firstPress)).toBe(true);
+  expect(view.get(".activity-run-status").text()).toBe(
+    "⟦scheduling.completed⟧",
+  );
+});
+
+it("keeps manual and automatic exceptions visible even outside the first page of history", async () => {
+  const manual = { ...run("unknown"), manual: true };
+  vi.mocked(invoke).mockResolvedValue(
+    snapshot({
+      ...brief,
+      runs: [run("skipped")],
+      latestRuns: [run("skipped"), manual],
+    }),
+  );
+  const view = mount(ActivityView, { props: { workspaceId: "garden" } });
+  await flushPromises();
+  const groups = view.findAll(".activity-review details");
+  expect(groups.map((group) => group.get("summary").text())).toEqual([
+    "⟦scheduling.skipped⟧1",
+    "⟦scheduling.unknown⟧1",
+  ]);
+  expect(groups[0]?.text()).not.toContain("⟦scheduling.manualRun⟧");
+  expect(groups[1]?.text()).toContain("⟦scheduling.manualRun⟧");
+});
+
+it("waits for native admission before showing a run as running", async () => {
+  vi.mocked(invoke).mockResolvedValue(snapshot(brief));
+  const view = mount(ActivityView, { props: { workspaceId: "garden" } });
+  await flushPromises();
+  await view.get(".activity-trigger").trigger("click");
+  const accepted = deferred<void>();
+  vi.mocked(invoke)
+    .mockReturnValueOnce(accepted.promise)
+    .mockResolvedValueOnce(snapshot({ ...brief, runningHere: true }));
+  const runNow = button(view, "scheduling.runNow");
+  runNow.element.dispatchEvent(new MouseEvent("click", { detail: 2 }));
+  expect(invoke).toHaveBeenCalledTimes(1);
+  await runNow.trigger("click");
+  const starting = button(view, "scheduling.startingRun");
+  expect(starting.attributes("aria-disabled")).toBe("true");
+  await starting.trigger("click");
+  expect(invoke).toHaveBeenCalledTimes(2);
+  expect(invoke).toHaveBeenLastCalledWith("plugin_schedule_run_now", {
+    scope: "garden",
+    plugin: "notes",
+    schedule: "brief",
+    expectedVersion: "fixture-version",
+  });
+  accepted.resolve();
+  await flushPromises();
+  expect(
+    button(view, "scheduling.runningRun").attributes("aria-disabled"),
+  ).toBe("true");
+});
+
+it("restores focus when native readback moves the running schedule to a different day", async () => {
+  vi.mocked(invoke).mockResolvedValueOnce(snapshot(brief));
+  const view = mount(ActivityView, {
+    props: { workspaceId: "garden" },
+    attachTo: document.body,
+  });
+  await flushPromises();
+  await view.get(".activity-trigger").trigger("click");
+  const old = button(view, "scheduling.runNow");
+  (old.element as HTMLButtonElement).focus();
+  vi.mocked(invoke)
+    .mockResolvedValueOnce(undefined)
+    .mockResolvedValueOnce(
+      snapshot({ ...brief, next: day(7), runningHere: true }),
+    );
+  await old.trigger("click");
+  await flushPromises();
+  expect(old.element.isConnected).toBe(false);
+  expect(document.activeElement).toBe(
+    button(view, "scheduling.runningRun").element,
+  );
+});
+
+it("allows a paused activity to start without sending a resume request", async () => {
+  vi.mocked(invoke).mockResolvedValueOnce(
+    snapshot({ ...brief, paused: true, next: null }),
+  );
+  const view = mount(ActivityView, {
+    props: { workspaceId: "garden" },
+    attachTo: document.body,
+  });
+  await flushPromises();
+  const held = view.get<HTMLDetailsElement>(".activity-review details");
+  held.element.open = true;
+  await held.trigger("toggle");
+  await view.get(".activity-trigger").trigger("click");
+  vi.mocked(invoke).mockRejectedValueOnce("native.scheduling.alreadyRunning");
+  await button(view, "scheduling.runNow").trigger("click");
+  await flushPromises();
+  expect(invoke).toHaveBeenCalledTimes(2);
+  expect(invoke).toHaveBeenLastCalledWith("plugin_schedule_run_now", {
+    scope: "garden",
+    plugin: "notes",
+    schedule: "brief",
+    expectedVersion: "fixture-version",
+  });
+  expect(view.getComponent(ErrorDialog).props("message")).toBe(
+    "⟦native.scheduling.alreadyRunning⟧",
+  );
+  expect(button(view, "scheduling.resume").exists()).toBe(true);
+});
+
+it("returns focus to Activity if a stale start refresh removes the schedule", async () => {
+  vi.mocked(invoke).mockResolvedValueOnce(snapshot(brief));
+  const view = mount(ActivityView, {
+    props: { workspaceId: "garden" },
+    attachTo: document.body,
+  });
+  await flushPromises();
+  await view.get(".activity-trigger").trigger("click");
+  const runNow = button(view, "scheduling.runNow");
+  (runNow.element as HTMLButtonElement).focus();
+  vi.mocked(invoke)
+    .mockRejectedValueOnce("native.scheduling.changed")
+    .mockResolvedValueOnce(empty);
+  await runNow.trigger("click");
+  await flushPromises();
+  const dialog = view.getComponent(ErrorDialog);
+  expect(dialog.props("open")).toBe(true);
+  expect(view.find(".activity-trigger").exists()).toBe(false);
+  dialog.vm.$emit("dismiss");
+  await flushPromises();
+  expect(dialog.props("open")).toBe(false);
+  expect(document.activeElement).toBe(view.get("h1").element);
+});
+
+it("rejects a stale start and refreshes the schedule before another attempt", async () => {
+  vi.mocked(invoke).mockResolvedValueOnce(snapshot(brief));
+  const view = mount(ActivityView, { props: { workspaceId: "garden" } });
+  await flushPromises();
+  await view.get(".activity-trigger").trigger("click");
+  vi.mocked(invoke)
+    .mockRejectedValueOnce("native.scheduling.changed")
+    .mockResolvedValueOnce(
+      snapshot({ ...brief, title: "Revised brief", runVersion: "updated" }),
+    );
+  await button(view, "scheduling.runNow").trigger("click");
+  await flushPromises();
+  expect(view.getComponent(ErrorDialog).props("message")).toBe(
+    "⟦native.scheduling.changed⟧",
+  );
+  expect(view.get(".activity-trigger").text()).toContain("Revised brief");
+  expect(invoke).toHaveBeenLastCalledWith("plugin_schedules", {
+    scope: "garden",
+    request: { operation: "list" },
+  });
 });
 
 it("offers recovery without showing an empty agenda after a failed read", async () => {
