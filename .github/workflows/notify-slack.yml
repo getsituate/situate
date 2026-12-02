@@ -31,7 +31,11 @@ jobs:
     uses: ./.github/workflows/slack-notify.yml
     with:
       kind: failure
-      workflow_name: ${{ github.event.workflow_run.name }}
+      workflow_name: >-
+        ${{ (github.event.workflow_run.event == 'dynamic' &&
+        startsWith(github.event.workflow_run.path, 'dynamic/dependabot/') && 'Dependabot Updates') ||
+        github.event.workflow_run.name }}
+      run_title: ${{ github.event.workflow_run.display_title || github.event.workflow_run.name }}
       run_id: ${{ github.event.workflow_run.id }}
       run_attempt: ${{ github.event.workflow_run.run_attempt }}
     secrets:
