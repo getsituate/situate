@@ -1,53 +1,52 @@
 use std::{
     fs,
-    io::{Read, Write},
-    net::{Ipv4Addr, SocketAddrV4, TcpListener, TcpStream},
-    path::Path,
+    io::Read,
     process::{Child, Command, ExitStatus, Stdio},
     thread,
     time::{Duration, Instant},
 };
 
-use situate_sync::Store;
 use tempfile::tempdir;
 
+#[cfg(feature = "postgres-tests")]
+use std::{
+    io::Write,
+    net::{Ipv4Addr, SocketAddrV4, TcpListener, TcpStream},
+    path::Path,
+};
+
+#[cfg(feature = "postgres-tests")]
+use situate_sync::Store;
+
+#[cfg(feature = "postgres-tests")]
+#[path = "support/postgres.rs"]
+mod fixture;
+#[cfg(feature = "postgres-tests")]
 mod support;
+
+#[cfg(feature = "postgres-tests")]
+use fixture::{TestDatabase, connect};
 
 const TIMEOUT: Duration = Duration::from_secs(8);
 
 struct Service(Child);
 
 impl Service {
-    fn start(listen: &str, data: &Path, ready: &Path, initialize: bool) -> Self {
-        Self::start_with_mail_env(listen, data, ready, initialize, None, None)
-    }
-
-    fn start_with_mail_env(
-        listen: &str,
-        data: &Path,
-        ready: &Path,
-        initialize: bool,
-        local_mail: Option<&str>,
-        code_key: Option<&str>,
-    ) -> Self {
+    #[cfg(feature = "postgres-tests")]
+    fn start(listen: &str, database_url: &str, ready: &Path, initialize: bool) -> Self {
         let mut command = Command::new(env!("CARGO_BIN_EXE_situate-sync"));
-        for (name, value) in [
-            ("SITUATE_SYNC_LOCAL_MAIL", local_mail),
-            ("SITUATE_SYNC_CODE_KEY", code_key),
-        ] {
-            match value {
-                Some(value) => command.env(name, value),
-                None => command.env_remove(name),
-            };
-        }
         command
-            .args(["--listen", listen, "--data-dir"])
-            .arg(data)
+            .args(["--listen", listen])
+            .env("SITUATE_SYNC_DATABASE_URL", database_url)
             .arg("--ready-file")
             .arg(ready);
         if initialize {
             command.arg("--initialize");
         }
+        Self::spawn(&mut command)
+    }
+
+    fn spawn(command: &mut Command) -> Self {
         Self(
             command
                 .stdout(Stdio::null())
@@ -57,6 +56,7 @@ impl Service {
         )
     }
 
+    #[cfg(feature = "postgres-tests")]
     fn wait_ready(&mut self, path: &Path) -> SocketAddrV4 {
         let deadline = Instant::now() + TIMEOUT;
         loop {
@@ -116,6 +116,7 @@ impl Drop for Service {
     }
 }
 
+#[cfg(feature = "postgres-tests")]
 fn request(address: SocketAddrV4, request: &[u8]) -> String {
     let mut stream = TcpStream::connect_timeout(&address.into(), TIMEOUT).unwrap();
     stream.set_read_timeout(Some(TIMEOUT)).unwrap();
@@ -126,11 +127,12 @@ fn request(address: SocketAddrV4, request: &[u8]) -> String {
 }
 
 #[test]
+#[cfg(feature = "postgres-tests")]
 fn initializes_binds_and_restarts_without_replacing_readiness() {
     let dir = tempdir().unwrap();
-    let data = dir.path().join("parent").join("data dir");
+    let db = TestDatabase::new();
     let ready = dir.path().join("first.ready");
-    let mut service = Service::start("127.0.0.1:0", &data, &ready, true);
+    let mut service = Service::start("127.0.0.1:0", db.url(), &ready, true);
     let address = service.wait_ready(&ready);
     assert_eq!(
         request(address, b"GET /healthz HTTP/1.1\r\nHost: localhost\r\n\r\n"),
@@ -158,16 +160,13 @@ fn initializes_binds_and_restarts_without_replacing_readiness() {
     drop(service);
 
     let original = fs::read(&ready).unwrap();
-    let db = data.join("sync.sqlite3");
-    let original_db = fs::read(&db).unwrap();
-    let mut service = Service::start("127.0.0.1:0", &data, &ready, false);
+    let mut service = Service::start("127.0.0.1:0", db.url(), &ready, false);
     assert!(!service.wait_exit().success());
     assert!(service.stderr().contains("cannot publish readiness"));
     assert_eq!(fs::read(&ready).unwrap(), original);
-    assert_eq!(fs::read(&db).unwrap(), original_db);
 
     let new_ready = dir.path().join("second.ready");
-    let mut service = Service::start("127.0.0.1:0", &data, &new_ready, false);
+    let mut service = Service::start("127.0.0.1:0", db.url(), &new_ready, false);
     let new_address = service.wait_ready(&new_ready);
     assert_eq!(
         request(
@@ -180,18 +179,93 @@ fn initializes_binds_and_restarts_without_replacing_readiness() {
 }
 
 #[test]
+fn the_database_url_is_required_and_legacy_data_paths_are_not_opened() {
+    let dir = tempdir().unwrap();
+    let ready = dir.path().join("ready");
+    for url in [None, Some(" ")] {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_situate-sync"));
+        command
+            .args(["--listen", "127.0.0.1:0", "--ready-file"])
+            .arg(&ready);
+        match url {
+            None => command.env_remove("SITUATE_SYNC_DATABASE_URL"),
+            Some(url) => command.env("SITUATE_SYNC_DATABASE_URL", url),
+        };
+        let mut service = Service::spawn(&mut command);
+        assert!(!service.wait_exit().success());
+        assert_eq!(
+            service.stderr(),
+            "situate-sync: SITUATE_SYNC_DATABASE_URL is required\n"
+        );
+        assert!(!ready.exists());
+    }
+    let old_store = dir.path().join("sync.sqlite3");
+    let original = b"SQLite format 3\0legacy sync fixture";
+    fs::write(&old_store, original).unwrap();
+    let mut service = Service::spawn(
+        Command::new(env!("CARGO_BIN_EXE_situate-sync"))
+            .args(["--listen", "127.0.0.1:0", "--data-dir"])
+            .arg(dir.path())
+            .arg("--initialize")
+            .env_remove("SITUATE_SYNC_DATABASE_URL"),
+    );
+    assert!(!service.wait_exit().success());
+    assert!(service.stderr().contains("Usage: situate-sync"));
+    assert_eq!(fs::read(&old_store).unwrap(), original);
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+}
+
+#[test]
+fn connection_errors_never_report_readiness_or_echo_credentials() {
+    let dir = tempdir().unwrap();
+    let ready = dir.path().join("ready");
+    let mut service = Service::spawn(
+        Command::new(env!("CARGO_BIN_EXE_situate-sync"))
+            .args(["--listen", "127.0.0.1:0", "--ready-file"])
+            .arg(&ready)
+            .env(
+                "SITUATE_SYNC_DATABASE_URL",
+                "postgresql://test:fixture-secret@127.0.0.1/db?invalid=fixture-secret",
+            ),
+    );
+    assert!(!service.wait_exit().success());
+    assert_eq!(
+        service.stderr(),
+        "situate-sync: cannot open store: PostgreSQL operation failed\n"
+    );
+    assert!(!ready.exists());
+}
+
+#[test]
+#[cfg(feature = "postgres-tests")]
 fn local_account_routes_require_exact_opt_in_and_a_hex_key() {
     let dir = tempdir().unwrap();
-    let data = dir.path().join("data");
+    let db = TestDatabase::new();
+    Store::open(db.url(), true).unwrap();
     let ready = dir.path().join("ready");
     let email = r#"{"email":"user@external.invalid"}"#;
     let post = format!(
         "POST /v1/account/email-code HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{email}",
         email.len()
     );
+    let start = |flag: Option<&str>, key: Option<&str>| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_situate-sync"));
+        command
+            .args(["--listen", "127.0.0.1:0", "--ready-file"])
+            .arg(&ready)
+            .env("SITUATE_SYNC_DATABASE_URL", db.url())
+            .env_remove("SITUATE_SYNC_LOCAL_MAIL")
+            .env_remove("SITUATE_SYNC_CODE_KEY");
+        if let Some(flag) = flag {
+            command.env("SITUATE_SYNC_LOCAL_MAIL", flag);
+        }
+        if let Some(key) = key {
+            command.env("SITUATE_SYNC_CODE_KEY", key);
+        }
+        Service::spawn(&mut command)
+    };
     for flag in [None, Some("true"), Some("1 ")] {
-        let mut disabled =
-            Service::start_with_mail_env("127.0.0.1:0", &data, &ready, true, flag, None);
+        let mut disabled = start(flag, None);
         let address = disabled.wait_ready(&ready);
         assert_eq!(
             request(address, post.as_bytes()),
@@ -200,11 +274,8 @@ fn local_account_routes_require_exact_opt_in_and_a_hex_key() {
         drop(disabled);
         fs::remove_file(&ready).unwrap();
     }
-    let non_hex_key = "z".repeat(64);
-    let short_key = "ab".repeat(31);
-    for key in [None, Some(short_key.as_str()), Some(non_hex_key.as_str())] {
-        let mut invalid =
-            Service::start_with_mail_env("127.0.0.1:0", &data, &ready, false, Some("1"), key);
+    for key in [None, Some(&"ab".repeat(31)), Some(&"z".repeat(64))] {
+        let mut invalid = start(Some("1"), key.map(String::as_str));
         assert!(!invalid.wait_exit().success());
         assert_eq!(
             invalid.stderr(),
@@ -212,14 +283,7 @@ fn local_account_routes_require_exact_opt_in_and_a_hex_key() {
         );
         assert!(!ready.exists());
     }
-    let mut enabled = Service::start_with_mail_env(
-        "127.0.0.1:0",
-        &data,
-        &ready,
-        false,
-        Some("1"),
-        Some(&support::fresh_device()),
-    );
+    let mut enabled = start(Some("1"), Some(&support::fresh_device()));
     let address = enabled.wait_ready(&ready);
     assert_eq!(
         request(address, post.as_bytes()),
@@ -235,93 +299,88 @@ fn local_account_routes_require_exact_opt_in_and_a_hex_key() {
 }
 
 #[test]
+#[cfg(feature = "postgres-tests")]
 fn failed_bind_or_open_never_reports_readiness() {
     let dir = tempdir().unwrap();
-    let data = dir.path().join("data");
+    let db = TestDatabase::new();
     let ready = dir.path().join("ready");
-    let mut missing = Service::start("127.0.0.1:0", &data, &ready, false);
+    let mut missing = Service::start("127.0.0.1:0", db.url(), &ready, false);
     assert!(!missing.wait_exit().success());
     assert_eq!(
         missing.stderr(),
         "situate-sync: cannot open store: synchronization store is not initialized\n"
     );
     assert!(!ready.exists());
-    assert!(!data.exists());
 
     let occupied = TcpListener::bind("127.0.0.1:0").unwrap();
     let mut bad_bind = Service::start(
         &occupied.local_addr().unwrap().to_string(),
-        &data,
+        db.url(),
         &ready,
         true,
     );
     assert!(!bad_bind.wait_exit().success());
     assert!(bad_bind.stderr().contains("cannot bind listener"));
     assert!(!ready.exists());
-    assert!(!data.exists());
-
-    fs::create_dir(&data).unwrap();
-    let mut empty = Service::start("127.0.0.1:0", &data, &ready, false);
-    assert!(!empty.wait_exit().success());
-    assert_eq!(
-        empty.stderr(),
-        "situate-sync: cannot open store: synchronization store is not initialized\n"
+    let mut connection = connect(db.url());
+    assert!(
+        !connection
+            .query_one("SELECT to_regclass('public.store_format') IS NOT NULL", &[])
+            .unwrap()
+            .get::<_, bool>(0)
     );
-    assert!(!ready.exists());
-    assert_eq!(fs::read_dir(&data).unwrap().count(), 0);
 
-    fs::write(data.join("sync.sqlite3"), b"not a database").unwrap();
-    let mut corrupt = Service::start("127.0.0.1:0", &data, &ready, true);
-    assert!(!corrupt.wait_exit().success());
-    let error = corrupt.stderr();
-    assert_eq!(
-        error,
-        "situate-sync: cannot open store: stored synchronization data failed validation\n"
-    );
-    assert!(!ready.exists());
-    assert_eq!(
-        fs::read(data.join("sync.sqlite3")).unwrap(),
-        b"not a database"
-    );
-    assert_eq!(fs::read_dir(&data).unwrap().count(), 1);
-
-    let foreign_db = data.join("sync.sqlite3");
-    fs::remove_file(&foreign_db).unwrap();
-    rusqlite::Connection::open(&foreign_db)
-        .unwrap()
-        .execute("CREATE TABLE foreign_contents (value TEXT)", [])
+    connection
+        .batch_execute(
+            "CREATE TABLE foreign_contents (value TEXT);
+                              INSERT INTO foreign_contents VALUES ('untouched')",
+        )
         .unwrap();
-    let original_db = fs::read(&foreign_db).unwrap();
-    let mut wrong = Service::start("127.0.0.1:0", &data, &ready, true);
-    assert!(!wrong.wait_exit().success());
+    for (initialize, expected) in [
+        (false, "incompatible synchronization store"),
+        (true, "cannot initialize a store in a non-empty database"),
+    ] {
+        let mut refused = Service::start("127.0.0.1:0", db.url(), &ready, initialize);
+        assert!(!refused.wait_exit().success());
+        assert_eq!(
+            refused.stderr(),
+            format!("situate-sync: cannot open store: {expected}\n")
+        );
+        assert!(!ready.exists());
+    }
     assert_eq!(
-        wrong.stderr(),
-        "situate-sync: cannot open store: incompatible synchronization store\n"
+        connection
+            .query_one("SELECT value FROM foreign_contents", &[])
+            .unwrap()
+            .get::<_, String>(0),
+        "untouched"
     );
-    assert!(!ready.exists());
-    assert_eq!(fs::read(&foreign_db).unwrap(), original_db);
-    assert_eq!(fs::read_dir(&data).unwrap().count(), 1);
+    assert!(
+        !connection
+            .query_one("SELECT to_regclass('public.store_format') IS NOT NULL", &[])
+            .unwrap()
+            .get::<_, bool>(0)
+    );
 }
 
 #[test]
+#[cfg(feature = "postgres-tests")]
 fn a_running_service_excludes_other_instances_until_exit() {
     let dir = tempdir().unwrap();
-    let data = dir.path().join("data");
+    let db = TestDatabase::new();
     let ready = dir.path().join("first.ready");
     let denied_ready = dir.path().join("denied.ready");
-    let db = data.join("sync.sqlite3");
-    let mut store = Store::open(&data, true).unwrap();
+    let mut store = Store::open(db.url(), true).unwrap();
     let session = support::register(&mut store, "owner@example.test");
     let copy = store
         .create_copy(&session, "setup", b"recovery record")
         .unwrap();
     drop(store);
-    let original_db = fs::read(&db).unwrap();
 
-    let mut first = Service::start("127.0.0.1:0", &data, &ready, false);
+    let mut first = Service::start("127.0.0.1:0", db.url(), &ready, false);
     let address = first.wait_ready(&ready);
     for initialize in [false, true] {
-        let mut second = Service::start("127.0.0.1:0", &data, &denied_ready, initialize);
+        let mut second = Service::start("127.0.0.1:0", db.url(), &denied_ready, initialize);
         assert!(!second.wait_exit().success());
         assert!(
             second
@@ -334,15 +393,11 @@ fn a_running_service_excludes_other_instances_until_exit() {
         let probe = format!("GET {path} HTTP/1.1\r\nHost: localhost\r\n\r\n");
         assert_eq!(request(address, probe.as_bytes()), "HTTP/1.1 200 OK");
     }
-    assert_eq!(fs::read(&db).unwrap(), original_db);
-    assert_eq!(fs::read_dir(&data).unwrap().count(), 1);
     drop(first);
 
-    let mut restarted = Service::start("127.0.0.1:0", &data, &denied_ready, false);
+    let mut restarted = Service::start("127.0.0.1:0", db.url(), &denied_ready, false);
     restarted.wait_ready(&denied_ready);
-    assert_eq!(fs::read(&db).unwrap(), original_db);
-    drop(restarted);
-    let mut store = Store::open(&data, false).unwrap();
+    let mut store = Store::open(db.url(), false).unwrap();
     assert_eq!(
         store.recovery_record(&session, &copy).unwrap(),
         b"recovery record"
@@ -350,14 +405,16 @@ fn a_running_service_excludes_other_instances_until_exit() {
 }
 
 #[test]
-fn initialization_requires_the_runtime_lock_before_writing() {
+#[cfg(feature = "postgres-tests")]
+fn initialization_requires_the_service_lock_before_writing() {
     let dir = tempdir().unwrap();
-    let data = dir.path().join("data");
-    fs::create_dir(&data).unwrap();
-    let guard = fs::File::open(&data).unwrap();
-    guard.try_lock().unwrap();
+    let db = TestDatabase::new();
+    let mut connection = connect(db.url());
+    connection
+        .query_one("SELECT pg_advisory_lock($1)", &[&0x5359_4e43_0000_0002_i64])
+        .unwrap();
     let ready = dir.path().join("ready");
-    let mut blocked = Service::start("127.0.0.1:0", &data, &ready, true);
+    let mut blocked = Service::start("127.0.0.1:0", db.url(), &ready, true);
     assert!(!blocked.wait_exit().success());
     assert!(
         blocked
@@ -365,9 +422,12 @@ fn initialization_requires_the_runtime_lock_before_writing() {
             .contains("synchronization store is locked by another service instance")
     );
     assert!(!ready.exists());
-    assert_eq!(fs::read_dir(&data).unwrap().count(), 0);
+    assert!(matches!(
+        Store::open(db.url(), false),
+        Err(situate_sync::Error::UninitializedStore)
+    ));
 
-    drop(guard);
-    let mut initialized = Service::start("127.0.0.1:0", &data, &ready, true);
+    drop(connection);
+    let mut initialized = Service::start("127.0.0.1:0", db.url(), &ready, true);
     initialized.wait_ready(&ready);
 }

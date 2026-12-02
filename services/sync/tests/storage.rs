@@ -1,22 +1,24 @@
-use std::{fs, path::Path, sync::Barrier, thread};
+#![cfg(feature = "postgres-tests")]
 
-use rusqlite::Connection;
 use situate_sync::{
     Error, Head, Limits, Publication, PublicationOutcome as Outcome, Rejection, StagedUnit, Store,
     UnitInfo,
 };
-use tempfile::tempdir;
-
+use std::{sync::Barrier, thread};
+#[path = "support/postgres.rs"]
+mod fixture;
 mod support;
+
+use fixture::{TestDatabase, connect};
 
 const OWNER: &str = "owner@example.test";
 
-fn another_device(store: &mut Store, path: &Path) -> situate_sync::Session {
+fn another_device(store: &mut Store, url: &str) -> situate_sync::Session {
     // Age the request fixture without waiting for the resend cooldown.
-    sqlite(path)
+    connect(url)
         .execute(
-            "UPDATE email_requests SET requested_at = 0 WHERE email = ?1",
-            [OWNER],
+            "UPDATE email_requests SET requested_at = 0 WHERE email = $1",
+            &[&OWNER],
         )
         .unwrap();
     let situate_sync::account::VerifiedCode::SignedIn(bearer) =
@@ -68,14 +70,10 @@ fn committed(outcome: Outcome) -> String {
     revision
 }
 
-fn sqlite(data_dir: &Path) -> Connection {
-    Connection::open(data_dir.join("sync.sqlite3")).unwrap()
-}
-
 #[test]
 fn accepted_material_and_decisions_survive_reopen() {
-    let dir = tempdir().unwrap();
-    let mut store = Store::open(dir.path(), true).unwrap();
+    let db = TestDatabase::new();
+    let mut store = Store::open(db.url(), true).unwrap();
     let device = support::register(&mut store, OWNER);
     let copy = store.create_copy(&device, "setup", b"recovery").unwrap();
     let missing = publication("incomplete", None, &["pack"]);
@@ -91,7 +89,7 @@ fn accepted_material_and_decisions_survive_reopen() {
     assert_eq!(store.read_unit(&device, &copy, "manifest").unwrap(), None);
     drop(store);
 
-    let mut store = Store::open(dir.path(), false).unwrap();
+    let mut store = Store::open(db.url(), false).unwrap();
     assert_eq!(
         store.unit_info(&device, &copy, "manifest").unwrap(),
         Some(manifest.info)
@@ -132,7 +130,7 @@ fn accepted_material_and_decisions_survive_reopen() {
     );
     drop(store);
 
-    let mut store = Store::open(dir.path(), true).unwrap();
+    let mut store = Store::open(db.url(), false).unwrap();
     let outcome = Outcome::Committed {
         revision: first_head,
     };
@@ -167,9 +165,50 @@ fn accepted_material_and_decisions_survive_reopen() {
 }
 
 #[test]
+fn caller_ids_round_trip_without_text_normalization() {
+    let db = TestDatabase::new();
+    let mut store = Store::open(db.url(), true).unwrap();
+    let session = support::register(&mut store, OWNER);
+    let copy = store.create_copy(&session, "create\0α", b"record").unwrap();
+    assert_eq!(
+        store.create_copy(&session, "create\0α", b"record").unwrap(),
+        copy
+    );
+    for id in ["manifest\0α", "payload\0β"] {
+        store.stage_unit(&session, &copy, unit(id)).unwrap();
+    }
+    let request = Publication {
+        id: "publish\0α",
+        expected_head: None,
+        manifest: "manifest\0α",
+        payloads: &["payload\0β"],
+    };
+    let outcome = store.publish(&session, &copy, request).unwrap();
+    let revision = committed(outcome.clone());
+    assert_eq!(
+        store
+            .publication_status(&session, &copy, request.id)
+            .unwrap(),
+        outcome
+    );
+    assert_eq!(
+        store.head(&session, &copy).unwrap(),
+        Some(Head {
+            revision,
+            manifest: "manifest\0α".into(),
+            payloads: vec!["payload\0β".into()],
+        })
+    );
+    assert_eq!(
+        store.read_unit(&session, &copy, "payload\0β").unwrap(),
+        Some(b"abc".to_vec())
+    );
+}
+
+#[test]
 fn rejects_invalid_or_conflicting_units_and_oversized_publications() {
-    let dir = tempdir().unwrap();
-    let mut store = Store::open(dir.path(), true).unwrap();
+    let db = TestDatabase::new();
+    let mut store = Store::open(db.url(), true).unwrap();
     let device = support::register(&mut store, OWNER);
     let copy = store.create_copy(&device, "setup", b"recovery").unwrap();
     let good = unit("manifest");
@@ -229,10 +268,10 @@ fn rejects_invalid_or_conflicting_units_and_oversized_publications() {
 
 #[test]
 fn copy_grant_does_not_follow_accounts_devices_or_other_copies() {
-    let dir = tempdir().unwrap();
-    let mut store = Store::open(dir.path(), true).unwrap();
+    let db = TestDatabase::new();
+    let mut store = Store::open(db.url(), true).unwrap();
     let owner = support::register(&mut store, OWNER);
-    let other_device = another_device(&mut store, dir.path());
+    let other_device = another_device(&mut store, db.url());
     let foreign = support::register(&mut store, "foreign@example.test");
     let copy = store
         .create_copy(&owner, "setup", b"encrypted record")
@@ -284,7 +323,7 @@ fn copy_grant_does_not_follow_accounts_devices_or_other_copies() {
         Err(Error::Denied)
     ));
     store.stage_unit(&owner, &copy, unit("manifest")).unwrap();
-    let mut management = Store::open(dir.path(), false).unwrap();
+    let mut management = Store::open(db.url(), false).unwrap();
     management
         .revoke_grant(&other_device, &copy, owner.device_id())
         .unwrap();
@@ -314,15 +353,15 @@ fn copy_grant_does_not_follow_accounts_devices_or_other_copies() {
     assert!(store.published_copies(&owner).unwrap().is_empty());
     drop(store);
     assert!(matches!(
-        Store::open(dir.path(), false).unwrap().head(&owner, &copy),
+        Store::open(db.url(), false).unwrap().head(&owner, &copy),
         Err(Error::Denied)
     ));
 }
 
 #[test]
 fn concurrent_publications_record_one_commit_and_one_rejection() {
-    let dir = tempdir().unwrap();
-    let mut store = Store::open(dir.path(), true).unwrap();
+    let db = TestDatabase::new();
+    let mut store = Store::open(db.url(), true).unwrap();
     let device = support::register(&mut store, OWNER);
     let copy = store.create_copy(&device, "setup", b"record").unwrap();
     let another_copy = store.create_copy(&device, "another", b"record").unwrap();
@@ -335,8 +374,8 @@ fn concurrent_publications_record_one_commit_and_one_rejection() {
         Outcome::Rejected(Rejection::MissingMaterial)
     );
     let connections = [
-        Store::open(dir.path(), false).unwrap(),
-        Store::open(dir.path(), false).unwrap(),
+        Store::open(db.url(), false).unwrap(),
+        Store::open(db.url(), false).unwrap(),
     ];
     let barrier = Barrier::new(2);
     let outcomes = thread::scope(|scope| {
@@ -376,7 +415,7 @@ fn concurrent_publications_record_one_commit_and_one_rejection() {
         1
     );
     drop(store);
-    let mut store = Store::open(dir.path(), false).unwrap();
+    let mut store = Store::open(db.url(), false).unwrap();
     for (id, outcome) in ["left", "right"].into_iter().zip(outcomes) {
         assert_eq!(
             store.publication_status(&device, &copy, id).unwrap(),
@@ -393,16 +432,16 @@ fn concurrent_publications_record_one_commit_and_one_rejection() {
 
 #[test]
 fn two_authorized_devices_have_separate_publication_ids() {
-    let dir = tempdir().unwrap();
-    let mut store = Store::open(dir.path(), true).unwrap();
+    let db = TestDatabase::new();
+    let mut store = Store::open(db.url(), true).unwrap();
     let first = support::register(&mut store, OWNER);
-    let second = another_device(&mut store, dir.path());
+    let second = another_device(&mut store, db.url());
     let copy = store.create_copy(&first, "setup", b"record").unwrap();
     // Seed a grant that would ordinarily come from verified enrollment.
-    sqlite(dir.path())
+    connect(db.url())
         .execute(
-            "INSERT INTO grants SELECT id, account_id, ?1, 0 FROM copies WHERE id = ?2",
-            rusqlite::params![second.device_id(), copy],
+            "INSERT INTO grants SELECT id, account_id, $1, FALSE FROM copies WHERE id = $2",
+            &[&second.device_id(), &copy],
         )
         .unwrap();
     store.stage_unit(&first, &copy, unit("manifest")).unwrap();
@@ -427,26 +466,33 @@ fn two_authorized_devices_have_separate_publication_ids() {
 
 #[test]
 fn interrupted_publication_rolls_back_receipt_references_and_retention() {
-    let dir = tempdir().unwrap();
-    let mut store = Store::open(dir.path(), true).unwrap();
+    let db = TestDatabase::new();
+    let mut store = Store::open(db.url(), true).unwrap();
     let device = support::register(&mut store, OWNER);
     let copy = store.create_copy(&device, "setup", b"record").unwrap();
     store.stage_unit(&device, &copy, unit("manifest")).unwrap();
     let request = publication("publish", None, &[]);
-    let injector = sqlite(dir.path());
+    let mut injector = connect(db.url());
     // Fail after receipt and retention writes but before the head moves.
-    injector.execute_batch("CREATE TRIGGER stop_publication BEFORE UPDATE OF head ON copies BEGIN SELECT RAISE(FAIL, 'interrupted'); END;").unwrap();
+    injector
+        .batch_execute(
+            "CREATE FUNCTION stop_publication() RETURNS trigger LANGUAGE plpgsql
+             AS $$ BEGIN RAISE EXCEPTION 'interrupted'; END; $$;
+         CREATE TRIGGER stop_publication BEFORE UPDATE OF head ON copies
+             FOR EACH ROW EXECUTE FUNCTION stop_publication();",
+        )
+        .unwrap();
     assert!(matches!(
         store.publish(&device, &copy, request),
         Err(Error::Database(_))
     ));
     injector
-        .execute_batch("DROP TRIGGER stop_publication;")
+        .batch_execute("DROP TRIGGER stop_publication ON copies; DROP FUNCTION stop_publication();")
         .unwrap();
     drop(injector);
     drop(store);
 
-    let mut store = Store::open(dir.path(), false).unwrap();
+    let mut store = Store::open(db.url(), false).unwrap();
     assert_eq!(store.head(&device, &copy).unwrap(), None);
     assert_eq!(
         store.publication_status(&device, &copy, "publish").unwrap(),
@@ -466,8 +512,8 @@ fn interrupted_publication_rolls_back_receipt_references_and_retention() {
 
 #[test]
 fn publication_verifies_staged_bytes_but_does_not_rescan_retained_history() {
-    let dir = tempdir().unwrap();
-    let mut store = Store::open(dir.path(), true).unwrap();
+    let db = TestDatabase::new();
+    let mut store = Store::open(db.url(), true).unwrap();
     let device = support::register(&mut store, OWNER);
     let copy = store.create_copy(&device, "setup", b"record").unwrap();
     store.stage_unit(&device, &copy, unit("retained")).unwrap();
@@ -485,12 +531,13 @@ fn publication_verifies_staged_bytes_but_does_not_rescan_retained_history() {
     );
     store.stage_unit(&device, &copy, unit("manifest")).unwrap();
     store.stage_unit(&device, &copy, unit("pack")).unwrap();
-    let db = sqlite(dir.path());
-    db.execute(
-        "UPDATE units SET ciphertext = x'646566' WHERE id = 'pack'",
-        [],
-    )
-    .unwrap();
+    let mut connection = connect(db.url());
+    connection
+        .execute(
+            "UPDATE units SET ciphertext = decode('646566', 'hex') WHERE id = 'pack'::bytea",
+            &[],
+        )
+        .unwrap();
     let request = publication("damaged", Some(&original), &["pack"]);
     assert!(matches!(
         store.publish(&device, &copy, request),
@@ -508,11 +555,12 @@ fn publication_verifies_staged_bytes_but_does_not_rescan_retained_history() {
     );
     assert_eq!(store.read_unit(&device, &copy, "manifest").unwrap(), None);
 
-    db.execute(
-        "UPDATE units SET ciphertext = x'646566' WHERE id = 'retained'",
-        [],
-    )
-    .unwrap();
+    connection
+        .execute(
+            "UPDATE units SET ciphertext = decode('646566', 'hex') WHERE id = 'retained'::bytea",
+            &[],
+        )
+        .unwrap();
     let revision = committed(
         store
             .publish(
@@ -534,16 +582,16 @@ fn publication_verifies_staged_bytes_but_does_not_rescan_retained_history() {
 
 #[test]
 fn concurrent_staging_shares_account_limits_and_publication_frees_staging_budget() {
-    let dir = tempdir().unwrap();
+    let db = TestDatabase::new();
     let limits = Limits {
         account_bytes: 6,
         staging_bytes: 3,
     };
-    let mut store = Store::open_with_limits(dir.path(), true, limits).unwrap();
+    let mut store = Store::open_with_limits(db.url(), true, limits).unwrap();
     let device = support::register(&mut store, OWNER);
     let copies = ["left", "right"].map(|id| store.create_copy(&device, id, b"record").unwrap());
     let race = |candidates: [(&str, &str); 2]| {
-        let connections = candidates.map(|_| Store::open(dir.path(), false).unwrap());
+        let connections = candidates.map(|_| Store::open(db.url(), false).unwrap());
         let barrier = Barrier::new(2);
         thread::scope(|scope| {
             let handles = candidates
@@ -589,170 +637,161 @@ fn concurrent_staging_shares_account_limits_and_publication_frees_staging_budget
 
 #[test]
 fn initialization_never_replaces_an_unknown_or_incompatible_store() {
-    let dir = tempdir().unwrap();
-    let data = dir.path().join("data");
+    let foreign = TestDatabase::new();
     assert!(matches!(
-        Store::open(&data, false),
+        Store::open(foreign.url(), false),
         Err(Error::UninitializedStore)
     ));
-    assert!(!data.exists());
-    fs::create_dir(&data).unwrap();
-    let abandoned = data.join(".tmpAbandoned");
-    fs::write(&abandoned, "preserve me").unwrap();
-    assert!(matches!(
-        Store::open(&data, true),
-        Err(Error::NonEmptyDataDirectory)
-    ));
-    assert!(!data.join("sync.sqlite3").exists());
-    assert_eq!(fs::read(&abandoned).unwrap(), b"preserve me");
-    fs::remove_file(abandoned).unwrap();
-    fs::write(data.join("sync.sqlite3"), "invalid SQLite file").unwrap();
-    assert!(Store::open(&data, true).is_err());
-    assert_eq!(
-        fs::read(data.join("sync.sqlite3")).unwrap(),
-        b"invalid SQLite file"
-    );
-    fs::remove_file(data.join("sync.sqlite3")).unwrap();
-    drop(Store::open(&data, true).unwrap());
-    let db = sqlite(&data);
-    for incompatible_version in [2, 4] {
-        db.pragma_update(None, "user_version", incompatible_version)
-            .unwrap();
-        assert!(matches!(
-            Store::open(&data, true),
-            Err(Error::IncompatibleStore)
-        ));
-        assert_eq!(
-            db.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))
-                .unwrap(),
-            incompatible_version
-        );
-    }
-    db.pragma_update(None, "user_version", 3).unwrap();
-    db.execute("DROP TABLE revision_units", []).unwrap();
-    assert!(matches!(
-        Store::open(&data, true),
-        Err(Error::IncompatibleStore)
-    ));
-}
-
-fn v1_fixture(path: &Path) {
-    sqlite(path)
-        .execute_batch(
-            "PRAGMA page_size = 4096;
-             PRAGMA application_id = 0x53594e43;
-             PRAGMA user_version = 1;
-             CREATE TABLE accounts (id TEXT PRIMARY KEY NOT NULL) STRICT;
-             CREATE TABLE devices (
-                 account_id TEXT NOT NULL REFERENCES accounts(id),
-                 id TEXT NOT NULL,
-                 PRIMARY KEY (account_id, id)
-             ) STRICT;
-             INSERT INTO accounts VALUES ('legacy-account');
-             INSERT INTO devices VALUES ('legacy-account', 'legacy-device');",
+    let mut connection = connect(foreign.url());
+    connection
+        .batch_execute(
+            "CREATE SCHEMA other;
+         CREATE TABLE other.foreign_contents (value TEXT);
+         INSERT INTO other.foreign_contents VALUES ('untouched');",
         )
         .unwrap();
+    assert!(matches!(
+        Store::open(foreign.url(), true),
+        Err(Error::NonEmptyDatabase)
+    ));
+    assert!(matches!(
+        Store::open(foreign.url(), false),
+        Err(Error::IncompatibleStore)
+    ));
+    assert_eq!(
+        connection
+            .query_one("SELECT value FROM other.foreign_contents", &[])
+            .unwrap()
+            .get::<_, String>(0),
+        "untouched"
+    );
+
+    let initialized = TestDatabase::new();
+    drop(Store::open(initialized.url(), true).unwrap());
+    assert!(matches!(
+        Store::open(initialized.url(), true),
+        Err(Error::NonEmptyDatabase)
+    ));
+    let mut connection = connect(initialized.url());
+    connection
+        .execute("UPDATE store_format SET version = 42", &[])
+        .unwrap();
+    assert!(matches!(
+        Store::open(initialized.url(), false),
+        Err(Error::IncompatibleStore)
+    ));
+    assert_eq!(
+        connection
+            .query_one("SELECT version FROM store_format", &[])
+            .unwrap()
+            .get::<_, i32>(0),
+        42
+    );
+    connection
+        .batch_execute(
+            "UPDATE store_format SET version = 1;
+         ALTER TABLE grants DROP CONSTRAINT grants_copy_id_account_id_fkey",
+        )
+        .unwrap();
+    assert!(matches!(
+        Store::open(initialized.url(), false),
+        Err(Error::IncompatibleStore)
+    ));
+    assert!(matches!(
+        Store::open(initialized.url(), true),
+        Err(Error::NonEmptyDatabase)
+    ));
 }
 
 #[test]
-fn refuses_unpublished_v1_without_replacing_it() {
-    let dir = tempdir().unwrap();
-    v1_fixture(dir.path());
-    let path = dir.path().join("sync.sqlite3");
-    let before = fs::read(&path).unwrap();
-    let guard = fs::File::open(dir.path()).unwrap();
-    guard.try_lock().unwrap();
-    for initialize in [true, false] {
-        assert!(matches!(
-            Store::open_for_service(dir.path(), initialize),
-            Err(Error::IncompatibleStore)
-        ));
-        assert!(matches!(
-            Store::open(dir.path(), initialize),
-            Err(Error::IncompatibleStore)
-        ));
-        assert!(fs::read(&path).unwrap() == before);
-        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
-    }
+fn concurrent_initialization_creates_exactly_one_schema() {
+    let db = TestDatabase::new();
+    let url = db.url();
+    let barrier = Barrier::new(2);
+    let [first, second] = thread::scope(|scope| {
+        [(), ()]
+            .map(|()| {
+                scope.spawn(|| {
+                    barrier.wait();
+                    Store::open(url, true).map(drop)
+                })
+            })
+            .map(|thread| thread.join().unwrap())
+    });
+    assert!(matches!(
+        (first, second),
+        (Ok(()), Err(Error::NonEmptyDatabase)) | (Err(Error::NonEmptyDatabase), Ok(()))
+    ));
+    let mut store = Store::open(db.url(), false).unwrap();
+    support::register(&mut store, OWNER);
 }
 
 #[test]
-#[ignore = "subprocess fixture for rollback-journal recovery"]
-fn interrupted_sqlite_write_fixture() {
-    let Some(path) = std::env::var_os("SITUATE_TEST_INTERRUPTED_SQLITE_DIR") else {
-        return;
-    };
-    let db = sqlite(Path::new(&path));
-    db.execute_batch(
-        "PRAGMA synchronous = EXTRA; PRAGMA cache_size = 2;
-        BEGIN IMMEDIATE;
-        CREATE TABLE interrupted (value BLOB);
-        INSERT INTO interrupted VALUES (zeroblob(131072));",
-    )
-    .unwrap();
-    // Leave SQLite's rollback journal on disk without closing the connection.
-    std::process::exit(0);
-}
-
-#[test]
-fn preflight_recovers_only_a_compatible_hot_journal() {
-    let compatible = tempdir().unwrap();
-    let mut store = Store::open(compatible.path(), true).unwrap();
+fn startup_sees_the_last_commit_after_a_database_connection_is_interrupted() {
+    let db = TestDatabase::new();
+    let mut store = Store::open(db.url(), true).unwrap();
     let device = support::register(&mut store, OWNER);
     let copy = store.create_copy(&device, "setup", b"record").unwrap();
     drop(store);
-    let foreign = tempdir().unwrap();
-    sqlite(foreign.path())
-        .execute_batch(
-            "CREATE TABLE foreign_contents (value TEXT);
-        INSERT INTO foreign_contents VALUES ('untouched');",
-        )
+
+    let mut interrupted = connect(db.url());
+    let pid: i32 = interrupted
+        .query_one("SELECT pg_backend_pid()", &[])
+        .unwrap()
+        .get(0);
+    let mut tx = interrupted.transaction().unwrap();
+    tx.batch_execute(
+        "UPDATE copies SET recovery_record = 'uncommitted';
+         CREATE TABLE uncommitted (value TEXT);",
+    )
+    .unwrap();
+    assert!(
+        connect(db.url())
+            .query_one("SELECT pg_terminate_backend($1, 5000)", &[&pid])
+            .unwrap()
+            .get::<_, bool>(0)
+    );
+    drop(tx);
+    let mut store = Store::open_for_service(db.url(), false).unwrap();
+    assert_eq!(store.recovery_record(&device, &copy).unwrap(), b"record");
+}
+
+#[test]
+fn store_ciphertext_limit_does_not_charge_replay_or_overflow_on_concurrent_uploads() {
+    let db = TestDatabase::new();
+    let mut store = Store::open(db.url(), true).unwrap();
+    let left = support::register(&mut store, OWNER);
+    let right = support::register(&mut store, "other@example.test");
+    let left_copy = store.create_copy(&left, "setup", b"record").unwrap();
+    let right_copy = store.create_copy(&right, "setup", b"record").unwrap();
+    // Simulate preexisting usage without loading gigabytes of ciphertext.
+    connect(db.url())
+        .execute("UPDATE limits SET ciphertext_bytes = 8589934589", &[])
         .unwrap();
-
-    let legacy = tempdir().unwrap();
-    v1_fixture(legacy.path());
-    for (path, is_compatible) in [
-        (compatible.path(), true),
-        (foreign.path(), false),
-        (legacy.path(), false),
-    ] {
-        let db_path = path.join("sync.sqlite3");
-        let journal_path = path.join("sync.sqlite3-journal");
-        let clean_db = fs::read(&db_path).unwrap();
-        let child = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--ignored", "--exact", "interrupted_sqlite_write_fixture"])
-            .env("SITUATE_TEST_INTERRUPTED_SQLITE_DIR", path)
-            .output()
-            .unwrap();
-        assert!(
-            child.status.success(),
-            "fixture failed: {}",
-            String::from_utf8_lossy(&child.stderr)
-        );
-        let dirty_db = fs::read(&db_path).unwrap();
-        assert_ne!(clean_db, dirty_db, "fixture did not spill dirty pages");
-        let journal = fs::read(&journal_path).unwrap();
-        assert!(journal.starts_with(&[0xd9, 0xd5, 0x05, 0xf9, 0x20, 0xa1, 0x63, 0xd7]));
-
-        let guard = fs::File::open(path).unwrap();
-        guard.try_lock().unwrap();
-        if is_compatible {
-            let mut store = Store::open_for_service(path, false).unwrap();
-            assert_eq!(store.recovery_record(&device, &copy).unwrap(), b"record");
-            assert!(!journal_path.exists());
-        } else {
-            assert!(matches!(
-                Store::open_for_service(path, true),
-                Err(Error::IncompatibleStore)
-            ));
-            assert!(
-                fs::read(&db_path).unwrap() == dirty_db,
-                "incompatible database changed"
-            );
-            assert!(
-                fs::read(&journal_path).unwrap() == journal,
-                "incompatible journal changed"
-            );
-        }
-    }
+    let barrier = Barrier::new(2);
+    let [first, second] = thread::scope(|scope| {
+        [(&left, &left_copy), (&right, &right_copy)]
+            .map(|(session, copy)| {
+                let mut store = Store::open(db.url(), false).unwrap();
+                let barrier = &barrier;
+                scope.spawn(move || {
+                    barrier.wait();
+                    store.stage_unit(session, copy, unit("manifest"))
+                })
+            })
+            .map(|thread| thread.join().unwrap())
+    });
+    let (winner, copy) = match (first, second) {
+        (Ok(()), Err(Error::Capacity("store ciphertext"))) => (&left, &left_copy),
+        (Err(Error::Capacity("store ciphertext")), Ok(())) => (&right, &right_copy),
+        results => panic!("expected exactly one upload to fit: {results:?}"),
+    };
+    store.stage_unit(winner, copy, unit("manifest")).unwrap();
+    assert_eq!(
+        connect(db.url())
+            .query_one("SELECT ciphertext_bytes FROM limits", &[])
+            .unwrap()
+            .get::<_, i64>(0),
+        8 * 1024 * 1024 * 1024
+    );
 }

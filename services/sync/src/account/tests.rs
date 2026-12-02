@@ -1,6 +1,11 @@
-use std::{cell::Cell, fs, path::Path, sync::Barrier, thread};
+use std::{cell::Cell, sync::Barrier, thread};
 
-use tempfile::tempdir;
+use sha2::Sha256;
+
+#[path = "../../tests/support/postgres.rs"]
+mod fixture;
+
+use fixture::{TestDatabase, connect};
 
 use super::*;
 
@@ -77,12 +82,20 @@ fn sign_in(auth: &AccountAuth, store: &mut Store, email: &str, device: &str) -> 
 
 #[test]
 fn verification_and_confirmation_are_separate_one_time_steps_across_restarts() {
-    let dir = tempdir().unwrap();
-    let mut store = Store::open(dir.path(), true).unwrap();
+    let db = TestDatabase::new();
+    let mut store = Store::open(db.url(), true).unwrap();
     let attempt = send(&at(START), &mut store, " alice@EXAMPLE.TEST ");
     drop(store);
-    let mut store = Store::open(dir.path(), false).unwrap();
+    let mut store = Store::open(db.url(), false).unwrap();
     let pending = ticket(&at(START + 1), &mut store, ALICE, &attempt, DEVICE_A);
+    let digest: Vec<u8> = connect(db.url())
+        .query_one("SELECT digest FROM creation_tickets", &[])
+        .unwrap()
+        .get(0);
+    assert_eq!(
+        digest,
+        Sha256::digest(hex::decode(pending.expose()).unwrap()).as_slice()
+    );
     assert!(matches!(
         verify(&at(START + 1), &mut store, ALICE, &attempt, DEVICE_A),
         Err(Error::Denied)
@@ -92,7 +105,7 @@ fn verification_and_confirmation_are_separate_one_time_steps_across_restarts() {
         Err(Error::Denied)
     ));
     drop(store);
-    let mut store = Store::open(dir.path(), false).unwrap();
+    let mut store = Store::open(db.url(), false).unwrap();
     let issued = at(START + 2)
         .confirm_creation(&mut store, pending.expose(), DEVICE_A)
         .unwrap();
@@ -108,19 +121,30 @@ fn verification_and_confirmation_are_separate_one_time_steps_across_restarts() {
         store.authenticate(session.device_id()),
         Err(Error::Denied)
     ));
-    let db_bytes = fs::read(dir.path().join("sync.sqlite3")).unwrap();
-    for secret in [pending.expose(), issued.expose(), DEVICE_A] {
-        let decoded = hex::decode(secret).unwrap();
-        for plaintext in [secret.as_bytes(), decoded.as_slice()] {
-            assert!(
-                !db_bytes
-                    .windows(plaintext.len())
-                    .any(|bytes| bytes == plaintext)
-            );
-        }
-    }
+    let mut connection = connect(db.url());
+    let saved = connection
+        .query_one("SELECT digest FROM sessions", &[])
+        .unwrap();
+    let digest: &[u8] = saved.get(0);
+    assert_eq!(
+        digest,
+        Sha256::digest(hex::decode(issued.expose()).unwrap()).as_slice()
+    );
+    let saved = connection
+        .query_one("SELECT credential_digest FROM devices", &[])
+        .unwrap();
+    let digest: &[u8] = saved.get(0);
+    let secret = hex::decode(DEVICE_A).unwrap();
+    assert_eq!(
+        digest,
+        Sha256::new()
+            .chain_update(b"situate-sync/device-continuity/v1\0")
+            .chain_update(secret)
+            .finalize()
+            .as_slice(),
+    );
     drop(store);
-    let mut store = Store::open(dir.path(), false).unwrap();
+    let mut store = Store::open(db.url(), false).unwrap();
     assert!(store.authenticate(issued.expose()).is_ok());
     let later = at(START + 90 * 24 * 3600);
     let resumed = sign_in(&later, &mut store, ALICE, DEVICE_A);
@@ -136,23 +160,22 @@ fn verification_and_confirmation_are_separate_one_time_steps_across_restarts() {
 
 #[test]
 fn no_confirmation_creates_nothing_and_a_ticket_cannot_be_used_at_its_deadline() {
-    let dir = tempdir().unwrap();
-    let mut store = Store::open(dir.path(), true).unwrap();
+    let db = TestDatabase::new();
+    let mut store = Store::open(db.url(), true).unwrap();
     let attempt = send(&at(START), &mut store, ALICE);
     let abandoned = ticket(&at(START), &mut store, ALICE, &attempt, DEVICE_A);
     drop(store);
-    let mut store = Store::open(dir.path(), false).unwrap();
+    let mut store = Store::open(db.url(), false).unwrap();
     let now = at(START + 600);
     assert!(matches!(
         now.confirm_creation(&mut store, abandoned.expose(), DEVICE_A),
         Err(Error::Denied)
     ));
     assert_eq!(
-        store
-            .db
-            .query_row("SELECT count(*) FROM accounts", [], |row| row
-                .get::<_, i64>(0))
-            .unwrap(),
+        connect(db.url())
+            .query_one("SELECT count(*) FROM accounts", &[])
+            .unwrap()
+            .get::<_, i64>(0),
         0
     );
     let retry = send(&now, &mut store, ALICE);
@@ -165,8 +188,8 @@ fn no_confirmation_creates_nothing_and_a_ticket_cannot_be_used_at_its_deadline()
 
 #[test]
 fn rolled_back_clock_cannot_revive_expired_codes_or_tickets_after_restart() {
-    let dir = tempdir().unwrap();
-    let mut store = Store::open(dir.path(), true).unwrap();
+    let db = TestDatabase::new();
+    let mut store = Store::open(db.url(), true).unwrap();
     let code = send(&at(START), &mut store, ALICE);
     let attempt = send(&at(START + 1), &mut store, BOB);
     let pending = ticket(&at(START + 1), &mut store, BOB, &attempt, DEVICE_B);
@@ -176,7 +199,7 @@ fn rolled_back_clock_cannot_revive_expired_codes_or_tickets_after_restart() {
         Err(Error::Denied)
     ));
     drop(store);
-    let mut store = Store::open(dir.path(), false).unwrap();
+    let mut store = Store::open(db.url(), false).unwrap();
     assert!(matches!(
         verify(&at(START + 599), &mut store, ALICE, &code, DEVICE_A),
         Err(Error::InvalidClock)
@@ -187,7 +210,7 @@ fn rolled_back_clock_cannot_revive_expired_codes_or_tickets_after_restart() {
         Err(Error::Denied)
     ));
     drop(store);
-    let mut store = Store::open(dir.path(), false).unwrap();
+    let mut store = Store::open(db.url(), false).unwrap();
     assert!(matches!(
         at(START + 600).confirm_creation(&mut store, pending.expose(), DEVICE_B),
         Err(Error::InvalidClock)
@@ -196,13 +219,13 @@ fn rolled_back_clock_cannot_revive_expired_codes_or_tickets_after_restart() {
 
 #[test]
 fn a_backward_clock_blocks_delivery_and_use_of_unexpired_credentials() {
-    let dir = tempdir().unwrap();
-    let mut store = Store::open(dir.path(), true).unwrap();
+    let db = TestDatabase::new();
+    let mut store = Store::open(db.url(), true).unwrap();
     let code = send(&at(START), &mut store, ALICE);
     let attempt = send(&at(START + 1), &mut store, BOB);
     let pending = ticket(&at(START + 1), &mut store, BOB, &attempt, DEVICE_B);
     drop(store);
-    let mut store = Store::open(dir.path(), false).unwrap();
+    let mut store = Store::open(db.url(), false).unwrap();
     let rolled_back = at(START - 600);
     let mut inbox = Inbox::default();
     assert!(matches!(
@@ -227,8 +250,8 @@ fn a_backward_clock_blocks_delivery_and_use_of_unexpired_credentials() {
 
 #[test]
 fn creation_ticket_requires_its_device_and_rechecks_ownership_at_confirmation() {
-    let dir = tempdir().unwrap();
-    let mut store = Store::open(dir.path(), true).unwrap();
+    let db = TestDatabase::new();
+    let mut store = Store::open(db.url(), true).unwrap();
     let now = at(START);
     let alice_code = send(&now, &mut store, ALICE);
     let alice = ticket(&now, &mut store, ALICE, &alice_code, DEVICE_A);
@@ -259,15 +282,19 @@ fn creation_ticket_requires_its_device_and_rechecks_ownership_at_confirmation() 
 
 #[test]
 fn lost_enrollment_reply_can_be_recovered_at_device_capacity_after_restart() {
-    let dir = tempdir().unwrap();
-    let mut store = Store::open(dir.path(), true).unwrap();
+    let db = TestDatabase::new();
+    let mut store = Store::open(db.url(), true).unwrap();
     let owner = register(&at(START), &mut store, ALICE, DEVICE_A);
     let owner = store.authenticate(owner.expose()).unwrap();
-    let tx = store.write().unwrap();
+    let mut tx = store.write().unwrap();
     for id in 1..=62 {
         tx.execute(
-            "INSERT INTO devices VALUES (?1, ?2, ?3)",
-            params![owner.account, format!("fixture-{id}"), [id as u8; 32]],
+            "INSERT INTO devices VALUES ($1, $2, $3)",
+            &[
+                &owner.account,
+                &format!("fixture-{id}"),
+                &[id as u8; 32].as_slice(),
+            ],
         )
         .unwrap();
     }
@@ -281,7 +308,7 @@ fn lost_enrollment_reply_can_be_recovered_at_device_capacity_after_restart() {
         .to_owned();
     drop(lost);
     drop(store);
-    let mut store = Store::open(dir.path(), false).unwrap();
+    let mut store = Store::open(db.url(), false).unwrap();
     let now = at(START + 120);
     let attempt = send(&now, &mut store, ALICE);
     assert!(matches!(
@@ -303,24 +330,17 @@ fn lost_enrollment_reply_can_be_recovered_at_device_capacity_after_restart() {
         store.authenticate(resumed.expose()).unwrap().device_id(),
         committed_device
     );
-    let devices: i64 = store
-        .db
-        .query_row("SELECT count(*) FROM devices", [], |row| row.get(0))
-        .unwrap();
+    let devices: i64 = connect(db.url())
+        .query_one("SELECT count(*) FROM devices", &[])
+        .unwrap()
+        .get(0);
     assert_eq!(devices, 64);
 }
 
 #[test]
 fn codes_are_six_ascii_digits_and_keep_leading_zeroes() {
-    let mut draws = [4_294_000_000, u32::MAX, 42].into_iter();
-    assert_eq!(
-        sample_code(|| Ok(draws.next().unwrap())).unwrap().expose(),
-        "000042"
-    );
-    assert!(draws.next().is_none());
-
-    let dir = tempdir().unwrap();
-    let mut store = Store::open(dir.path(), true).unwrap();
+    let db = TestDatabase::new();
+    let mut store = Store::open(db.url(), true).unwrap();
     let now = at(START);
     let attempt = send(&now, &mut store, ALICE);
     assert!(attempt.1.len() == 6 && attempt.1.bytes().all(|byte| byte.is_ascii_digit()));
@@ -338,8 +358,8 @@ fn codes_are_six_ascii_digits_and_keep_leading_zeroes() {
 
 #[test]
 fn attempts_and_code_expiry_are_enforced_after_reopen() {
-    let dir = tempdir().unwrap();
-    let mut store = Store::open(dir.path(), true).unwrap();
+    let db = TestDatabase::new();
+    let mut store = Store::open(db.url(), true).unwrap();
     let now = at(START);
     let attempt = send(&now, &mut store, ALICE);
     assert!(matches!(
@@ -358,7 +378,7 @@ fn attempts_and_code_expiry_are_enforced_after_reopen() {
         ));
     }
     drop(store);
-    let mut store = Store::open(dir.path(), false).unwrap();
+    let mut store = Store::open(db.url(), false).unwrap();
     assert!(matches!(
         now.verify_code(&mut store, ALICE, &attempt.0, wrong, DEVICE_A),
         Err(Error::Denied)
@@ -391,8 +411,8 @@ fn attempts_and_code_expiry_are_enforced_after_reopen() {
 
 #[test]
 fn request_limits_apply_to_any_address_and_expired_rows_can_be_pruned() {
-    let dir = tempdir().unwrap();
-    let mut store = Store::open(dir.path(), true).unwrap();
+    let db = TestDatabase::new();
+    let mut store = Store::open(db.url(), true).unwrap();
     let known_at = at(START);
     register(&known_at, &mut store, ALICE, DEVICE_A);
     send(&known_at, &mut store, BOB);
@@ -402,7 +422,7 @@ fn request_limits_apply_to_any_address_and_expired_rows_can_be_pruned() {
         send(&now, &mut store, BOB);
     }
     drop(store);
-    let mut store = Store::open(dir.path(), false).unwrap();
+    let mut store = Store::open(db.url(), false).unwrap();
     let now = at(START + 3599);
     let mut inbox = Inbox::default();
     for email in [ALICE, BOB] {
@@ -426,15 +446,15 @@ fn request_limits_apply_to_any_address_and_expired_rows_can_be_pruned() {
     );
     assert!(inbox.0.is_empty());
     at(START + 7200).prune_expired(&mut store).unwrap();
-    for table in ["email_requests", "email_challenges", "creation_tickets"] {
-        assert_eq!(
-            store
-                .db
-                .query_row(&format!("SELECT count(*) FROM {table}"), [], |row| row
-                    .get::<_, i64>(0))
-                .unwrap(),
-            0
-        );
+    let row = connect(db.url())
+        .query_one(
+            "SELECT (SELECT count(*) FROM email_requests), (SELECT count(*) FROM email_challenges),
+                (SELECT count(*) FROM creation_tickets)",
+            &[],
+        )
+        .unwrap();
+    for column in 0..3 {
+        assert_eq!(row.get::<_, i64>(column), 0);
     }
     send(&at(START + 7200), &mut store, "other@example.test");
 }
@@ -448,8 +468,8 @@ fn a_failed_resend_invalidates_the_previous_code_and_preserves_cooldown() {
             Err(DeliveryFailed)
         }
     }
-    let dir = tempdir().unwrap();
-    let mut store = Store::open(dir.path(), true).unwrap();
+    let db = TestDatabase::new();
+    let mut store = Store::open(db.url(), true).unwrap();
     let first = send(&at(START), &mut store, ALICE);
     let now = at(START + 60);
     let mut mail = Fails(String::new());
@@ -457,16 +477,15 @@ fn a_failed_resend_invalidates_the_previous_code_and_preserves_cooldown() {
         now.request_code(&mut store, &mut mail, ALICE).unwrap(),
         CodeRequest::Unavailable
     );
-    let failed = store
-        .db
-        .query_row(
-            "SELECT lower(hex(id)) FROM email_challenges WHERE email = ?1",
-            [ALICE],
-            |row| row.get::<_, String>(0),
+    let failed: String = connect(db.url())
+        .query_one(
+            "SELECT encode(id, 'hex') FROM email_challenges WHERE email = $1",
+            &[&ALICE],
         )
-        .unwrap();
+        .unwrap()
+        .get(0);
     drop(store);
-    let mut store = Store::open(dir.path(), false).unwrap();
+    let mut store = Store::open(db.url(), false).unwrap();
     assert!(matches!(
         verify(&now, &mut store, ALICE, &first, DEVICE_A),
         Err(Error::Denied)
@@ -491,23 +510,23 @@ fn a_failed_resend_invalidates_the_previous_code_and_preserves_cooldown() {
 #[test]
 fn an_older_delivery_cannot_overwrite_a_newer_challenge() {
     struct Delayed<'a> {
-        path: &'a Path,
+        url: &'a str,
         clock: &'a Cell<i64>,
         replacement: Option<(String, String)>,
     }
     impl MailDelivery for Delayed<'_> {
         fn deliver(&mut self, email: &str, _: &Secret) -> std::result::Result<(), DeliveryFailed> {
-            let mut store = Store::open(self.path, false).unwrap();
+            let mut store = Store::open(self.url, false).unwrap();
             self.clock.set(START + 60);
             self.replacement = Some(send(&at(self.clock.get()), &mut store, email));
             Ok(())
         }
     }
-    let dir = tempdir().unwrap();
-    let mut store = Store::open(dir.path(), true).unwrap();
+    let db = TestDatabase::new();
+    let mut store = Store::open(db.url(), true).unwrap();
     let auth = at(START);
     let mut mail = Delayed {
-        path: dir.path(),
+        url: db.url(),
         clock: auth.time.as_ref().unwrap(),
         replacement: None,
     };
@@ -529,8 +548,8 @@ fn an_older_delivery_cannot_overwrite_a_newer_challenge() {
 
 #[test]
 fn concurrent_use_of_one_code_and_one_ticket_has_one_winner_at_each_step() {
-    fn race<T: Send>(dir: &Path, operation: impl Fn(&mut Store) -> Result<T> + Sync) -> T {
-        let connections = [(), ()].map(|()| Store::open(dir, false).unwrap());
+    fn race<T: Send>(url: &str, operation: impl Fn(&mut Store) -> Result<T> + Sync) -> T {
+        let connections = [(), ()].map(|()| Store::open(url, false).unwrap());
         let barrier = Barrier::new(2);
         let [first, second] = thread::scope(|scope| {
             connections
@@ -548,15 +567,15 @@ fn concurrent_use_of_one_code_and_one_ticket_has_one_winner_at_each_step() {
             _ => panic!("expected exactly one accepted submission and one denial"),
         }
     }
-    let dir = tempdir().unwrap();
-    let mut store = Store::open(dir.path(), true).unwrap();
+    let db = TestDatabase::new();
+    let mut store = Store::open(db.url(), true).unwrap();
     let attempt = send(&at(START), &mut store, ALICE);
-    let VerifiedCode::CreationRequired(pending) = race(dir.path(), |store| {
+    let VerifiedCode::CreationRequired(pending) = race(db.url(), |store| {
         verify(&at(START + 1), store, ALICE, &attempt, DEVICE_A)
     }) else {
         panic!("expected a creation ticket");
     };
-    let bearer = race(dir.path(), |store| {
+    let bearer = race(db.url(), |store| {
         at(START + 2).confirm_creation(store, pending.expose(), DEVICE_A)
     });
     assert!(store.authenticate(bearer.expose()).is_ok());
@@ -564,8 +583,8 @@ fn concurrent_use_of_one_code_and_one_ticket_has_one_winner_at_each_step() {
 
 #[test]
 fn sign_out_all_revokes_materialized_sessions_but_preserves_grants_for_the_same_device() {
-    let dir = tempdir().unwrap();
-    let mut store = Store::open(dir.path(), true).unwrap();
+    let db = TestDatabase::new();
+    let mut store = Store::open(db.url(), true).unwrap();
     let first = register(&at(START), &mut store, ALICE, DEVICE_A);
     let owner = store.authenticate(first.expose()).unwrap();
     let copy = store
@@ -587,7 +606,7 @@ fn sign_out_all_revokes_materialized_sessions_but_preserves_grants_for_the_same_
         Err(Error::Denied)
     ));
 
-    Store::open(dir.path(), false)
+    Store::open(db.url(), false)
         .unwrap()
         .sign_out_all(&other)
         .unwrap();

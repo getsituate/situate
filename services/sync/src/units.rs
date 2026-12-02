@@ -1,12 +1,13 @@
-use rusqlite::{OptionalExtension, Transaction, params};
+use postgres::Transaction;
 use sha2::{Digest as _, Sha256};
 
-use crate::{Error, Result, Session, Store, check_grant, check_id};
+use crate::{Error, Result, Session, Store, check_grant, check_id, read_digest};
 
 pub type Digest = [u8; 32];
 
 const MAX_UNIT_BYTES: usize = 8 * 1024 * 1024;
 const MAX_UNITS_PER_ACCOUNT: i64 = 65_536;
+const MAX_STORE_CIPHERTEXT_BYTES: i64 = 8 * 1024 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct UnitInfo {
@@ -35,46 +36,53 @@ impl Store {
             return Err(Error::Invalid("ciphertext digest"));
         }
         let limits = self.limits;
-        let tx = self.write()?;
-        check_grant(&tx, session, copy)?;
-        let same_bytes = tx
-            .query_row(
-                "SELECT byte_length = ?3 AND digest = ?4 AND ciphertext = ?5
-             FROM units WHERE copy_id = ?1 AND id = ?2",
-                params![
-                    copy,
-                    unit.id,
-                    unit.info.byte_length,
-                    unit.info.digest,
-                    unit.ciphertext
-                ],
-                |row| row.get::<_, bool>(0),
-            )
-            .optional()?;
-        if let Some(same_bytes) = same_bytes {
-            return if same_bytes {
+        let length = unit.info.byte_length as i32;
+        let mut tx = self.write()?;
+        check_grant(&mut tx, session, copy)?;
+        let id = unit.id.as_bytes();
+        let digest = unit.info.digest.as_slice();
+        let unit_values: &[&(dyn postgres::types::ToSql + Sync)] =
+            &[&copy, &id, &length, &digest, &unit.ciphertext];
+        let existing = tx.query_opt(
+            "SELECT byte_length = $3 AND digest = $4 AND ciphertext = $5
+             FROM units WHERE copy_id = $1 AND id = $2",
+            unit_values,
+        )?;
+        if let Some(row) = existing {
+            return if row.try_get::<_, bool>(0)? {
                 Ok(())
             } else {
                 Err(Error::Conflict)
             };
         }
-        let (count, total, staged): (i64, i64, i64) = tx.query_row(
+        let usage = tx.query_one(
             "SELECT count(*), coalesce(sum(u.byte_length), 0),
-                    coalesce(sum(CASE WHEN u.retained = 0 THEN u.byte_length ELSE 0 END), 0)
-             FROM copies c JOIN units u ON u.copy_id = c.id WHERE c.account_id = ?1",
-            [&session.account],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                    coalesce(sum(u.byte_length) FILTER (WHERE NOT u.retained), 0)
+             FROM copies c JOIN units u ON u.copy_id = c.id WHERE c.account_id = $1",
+            &[&session.account],
         )?;
-        let length = unit.info.byte_length as i64;
-        if count >= MAX_UNITS_PER_ACCOUNT || total + length > limits.account_bytes {
+        let count: i64 = usage.try_get(0)?;
+        let total: i64 = usage.try_get(1)?;
+        let staged: i64 = usage.try_get(2)?;
+        let size = i64::from(length);
+        if count >= MAX_UNITS_PER_ACCOUNT || total + size > limits.account_bytes {
             return Err(Error::Capacity("account ciphertext"));
         }
-        if staged + length > limits.staging_bytes {
+        if staged + size > limits.staging_bytes {
             return Err(Error::Capacity("staged ciphertext"));
         }
+        // Publication changes retention, not the charge for an append-only unit.
+        let changed = tx.execute(
+            "UPDATE limits SET ciphertext_bytes = ciphertext_bytes + $1
+             WHERE id = 1 AND ciphertext_bytes <= $2",
+            &[&size, &(MAX_STORE_CIPHERTEXT_BYTES - size)],
+        )?;
+        if changed != 1 {
+            return Err(Error::Capacity("store ciphertext"));
+        }
         tx.execute(
-            "INSERT INTO units VALUES (?1, ?2, ?3, ?4, ?5, 0)",
-            params![copy, unit.id, length, unit.info.digest, unit.ciphertext],
+            "INSERT INTO units VALUES ($1, $2, $3, $4, $5, FALSE)",
+            unit_values,
         )?;
         tx.commit()?;
         Ok(())
@@ -88,20 +96,23 @@ impl Store {
     ) -> Result<Option<UnitInfo>> {
         check_id(copy)?;
         check_id(unit_id)?;
-        let tx = self.db.transaction()?;
-        check_grant(&tx, session, copy)?;
-        Ok(tx
-            .query_row(
-                "SELECT byte_length, digest FROM units WHERE copy_id = ?1 AND id = ?2",
-                params![copy, unit_id],
-                |row| {
-                    Ok(UnitInfo {
-                        byte_length: row.get(0)?,
-                        digest: row.get(1)?,
-                    })
-                },
-            )
-            .optional()?)
+        let mut tx = self.read()?;
+        check_grant(&mut tx, session, copy)?;
+        tx.query_opt(
+            "SELECT byte_length, digest FROM units WHERE copy_id = $1 AND id = $2",
+            &[&copy, &unit_id.as_bytes()],
+        )?
+        .map(|row| {
+            let length = row.try_get::<_, i32>(0)?;
+            if !(1..=MAX_UNIT_BYTES as i32).contains(&length) {
+                return Err(Error::CorruptData);
+            }
+            Ok(UnitInfo {
+                byte_length: length as usize,
+                digest: read_digest(&row, 1)?,
+            })
+        })
+        .transpose()
     }
 
     pub fn read_unit(
@@ -112,30 +123,34 @@ impl Store {
     ) -> Result<Option<Vec<u8>>> {
         check_id(copy)?;
         check_id(unit_id)?;
-        let tx = self.db.transaction()?;
-        check_grant(&tx, session, copy)?;
-        read_verified_unit(&tx, copy, unit_id, true)
+        let mut tx = self.read()?;
+        check_grant(&mut tx, session, copy)?;
+        read_verified_unit(&mut tx, copy, unit_id, true)
     }
 }
 
 pub(crate) fn read_verified_unit(
-    tx: &Transaction<'_>,
+    tx: &mut Transaction<'_>,
     copy: &str,
     unit_id: &str,
     retained: bool,
 ) -> Result<Option<Vec<u8>>> {
-    let unit: Option<(Digest, Option<Vec<u8>>)> = tx.prepare_cached(
-        "SELECT digest, CASE WHEN byte_length BETWEEN 1 AND ?4 AND length(ciphertext) = byte_length
+    let unit = tx.query_opt(
+        "SELECT digest, CASE WHEN byte_length BETWEEN 1 AND $4 AND length(ciphertext) = byte_length
                                 THEN ciphertext END
-         FROM units WHERE copy_id = ?1 AND id = ?2 AND retained = ?3",
-    )?.query_row(
-        params![copy, unit_id, retained, MAX_UNIT_BYTES],
-        |row| Ok((row.get(0)?, row.get(1)?)),
-    ).optional()?;
-    let Some((expected_digest, ciphertext)) = unit else {
+         FROM units WHERE copy_id = $1 AND id = $2 AND retained = $3",
+        &[
+            &copy,
+            &unit_id.as_bytes(),
+            &retained,
+            &(MAX_UNIT_BYTES as i32),
+        ],
+    )?;
+    let Some(row) = unit else {
         return Ok(None);
     };
-    let ciphertext = ciphertext.ok_or(Error::CorruptData)?;
+    let expected_digest = read_digest(&row, 0)?;
+    let ciphertext: Vec<u8> = row.try_get::<_, Option<_>>(1)?.ok_or(Error::CorruptData)?;
     if digest(&ciphertext) != expected_digest {
         return Err(Error::CorruptData);
     }

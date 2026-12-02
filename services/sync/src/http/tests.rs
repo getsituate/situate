@@ -4,10 +4,13 @@ use axum::{
 };
 use serde_json::{Value, json};
 use situate_sync::account::{DeliveryFailed, Secret};
-use tempfile::tempdir;
 use tower::ServiceExt as _;
 
 use super::*;
+
+#[allow(dead_code)]
+#[path = "../../tests/support/postgres.rs"]
+mod fixture_database;
 
 const EMAIL_CODE: &str = "/v1/account/email-code";
 const VERIFY: &str = "/v1/account/verify-code";
@@ -32,9 +35,9 @@ impl MailDelivery for Inbox {
 }
 
 fn fixture(test: impl AsyncFnOnce(AccountState<Inbox>)) {
-    let dir = tempdir().unwrap();
+    let db = fixture_database::TestDatabase::new();
     let state = Arc::new(Mutex::new(LocalAccount {
-        store: Store::open(dir.path(), true).unwrap(),
+        store: Store::open(db.url(), true).unwrap(),
         auth: AccountAuth::new([42; 32]),
         mail: Inbox::default(),
     }));
