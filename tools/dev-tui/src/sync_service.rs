@@ -8,13 +8,11 @@ use std::{
     os::unix::{ffi::OsStrExt, fs::PermissionsExt},
     path::{Path, PathBuf},
     sync::Arc,
-    time::Duration,
 };
 use tempfile::TempDir;
 use tokio::process::Command;
 
 const MAX_READY_BYTES: u64 = 128;
-pub const STOP_GRACE: Duration = Duration::from_secs(30);
 
 #[derive(Clone, Debug)]
 pub struct Launch {
@@ -93,23 +91,28 @@ impl Launch {
             return Err(invalid());
         }
         let mut lines = std::str::from_utf8(&bytes).map_err(|_| invalid())?.lines();
-        let api = lines.next().and_then(loopback_url).ok_or_else(invalid)?;
-        let mailpit = lines.next().and_then(loopback_url).ok_or_else(invalid)?;
-        if lines.next().is_some() {
+        let api = lines.next().ok_or_else(invalid)?;
+        let mailpit = lines.next().ok_or_else(invalid)?;
+        let api_socket = loopback_socket(api).ok_or_else(invalid)?;
+        let mailpit_socket = loopback_socket(mailpit).ok_or_else(invalid)?;
+        if api_socket == mailpit_socket || lines.next().is_some() {
             return Err(invalid());
         }
-        Ok(Some(Endpoints { api, mailpit }))
+        Ok(Some(Endpoints {
+            api: api.into(),
+            mailpit: mailpit.into(),
+        }))
     }
 }
 
-fn loopback_url(line: &str) -> Option<String> {
+fn loopback_socket(line: &str) -> Option<SocketAddr> {
     let authority = line.strip_prefix("http://")?;
     let address: SocketAddr = authority
         .strip_suffix('/')
         .unwrap_or(authority)
         .parse()
         .ok()?;
-    (address.ip().is_loopback() && address.port() != 0).then(|| line.to_owned())
+    (address.ip().is_loopback() && address.port() != 0).then_some(address)
 }
 
 #[cfg(test)]
@@ -131,6 +134,9 @@ mod tests {
 
         for invalid in [
             format!("{api}\n"),
+            format!("{api}\n{api}\n"),
+            format!("{api}\n{api}/\n"),
+            "http://[::1]:41231\nhttp://[0:0:0:0:0:0:0:1]:41231/\n".into(),
             format!("{api}\n{mailpit}\n\n"),
             format!("{api}\n{mailpit}\n{api}"),
             format!("{api}\nhttps://127.0.0.1:48131"),
