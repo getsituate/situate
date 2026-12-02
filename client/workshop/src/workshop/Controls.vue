@@ -569,7 +569,7 @@ onBeforeUnmount(() => {
         "
       />
       <ChatControls
-        v-if="context.controls.includes('chat')"
+        v-if="context.controls.includes('chat') && !state.chat.recovery"
         :state="state.chat"
         @update:state="dispatch({ type: 'chat', state: $event })"
       />

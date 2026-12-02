@@ -3,7 +3,7 @@ import { selectScenario } from "./scenarios";
 import { selectOption, selectOptions } from "./select";
 import { conversationScenarios } from "../../src/chat/conversation-presets";
 
-test("Conversation has ten starting states with one transcript style", async ({
+test("Conversation shares one transcript style across starting states", async ({
   page,
 }) => {
   await page.goto("/?workshop=controls&scenario=chat-work-history");

@@ -65,7 +65,11 @@ const label = computed(() =>
     @file="emit('file', $event)"
   />
   <section class="work-history" :aria-label="historyCopy[locale].history">
-    <div class="work-history-heading">
+    <slot />
+    <div
+      v-if="targets.length || Number.isFinite(history.milliseconds)"
+      class="work-history-heading"
+    >
       <SituateButton
         v-if="targets.length"
         variant="plain"

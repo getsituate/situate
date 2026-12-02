@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import type { ActionIssue } from "../../ai/chat-recovery";
 import type { ActiveWorkBlock, WorkBlock } from "../../ai/work-blocks";
 import { computed } from "vue";
 import { t } from "@situate/localization";
@@ -17,6 +18,7 @@ const props = defineProps<{
   workBlocks?: WorkBlock[];
   activeWork?: ActiveWorkBlock;
   workError?: unknown;
+  resumableRun?: string;
   activity: ToolActivity[];
   running: boolean;
   scope: string;
@@ -27,7 +29,13 @@ const props = defineProps<{
 }>();
 const emit = defineEmits<{
   preview: [preview: NonNullable<RetainedQuestion["preview"]>];
+  investigate: [issue: ActionIssue, workKey: string];
+  resume: [runId: string];
 }>();
+const latestIssue = computed(() => {
+  const work = props.workBlocks?.at(-1);
+  return !props.running && work?.issues?.length ? work : undefined;
+});
 const blocks = computed(() =>
   conversationHistory(
     props.messages,
@@ -52,7 +60,10 @@ const blocks = computed(() =>
       <ChatWorkHistory
         v-if="block.kind === 'history'"
         :period="block"
+        :resumable-run="resumableRun"
         :scope="scope"
+        @investigate="emit('investigate', $event, block.key)"
+        @resume="emit('resume', $event)"
         :open-reference="openReference"
         @preview="emit('preview', $event)"
       />
@@ -72,6 +83,10 @@ const blocks = computed(() =>
         ? t('chat.pluginAvailable', { pluginName: announcement.pluginName })
         : ''
     "
+  />
+  <ChatSystemAnnouncement
+    :id="latestIssue?.id"
+    :message="t('chat.recoveryAnnouncement')"
   />
 </template>
 <style scoped>

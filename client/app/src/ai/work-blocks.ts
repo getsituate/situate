@@ -1,4 +1,5 @@
 import type { RuntimeEvent } from "./queue-runtime";
+import { workIssues, type ChatIssue } from "./chat-recovery";
 
 export interface ActiveWorkBlock {
   id: string;
@@ -12,6 +13,7 @@ export interface WorkBlock {
   startMessageCount?: number;
   durationMs?: number;
   outcome: "complete" | "cancelled" | "error" | "interrupted";
+  issues?: ChatIssue[];
 }
 
 export function workBlocks(
@@ -20,6 +22,26 @@ export function workBlocks(
 ): WorkBlock[] {
   const ended = new Map<string, WorkBlock>();
   const starts = new Map<RuntimeEvent, number>();
+  const runs = new Map<string, RuntimeEvent[]>();
+  for (const event of events) {
+    const run = runs.get(event.runId);
+    if (run) run.push(event);
+    else runs.set(event.runId, [event]);
+  }
+  function decorate(block: WorkBlock, runId: string): WorkBlock {
+    if (block.id !== runId) return block;
+    const run = runs.get(runId) ?? [];
+    const issues = workIssues(run, block.outcome === "interrupted");
+    const terminal = run.find((event) => event.type === "execution_finished")
+      ?.data as { state?: unknown } | undefined;
+    return {
+      ...block,
+      ...(block.outcome === "cancelled" && terminal?.state === "error"
+        ? { outcome: "error" }
+        : {}),
+      ...(issues.length ? { issues } : {}),
+    };
+  }
   const key = (event: RuntimeEvent, id: string) =>
     JSON.stringify([event.runId, id]);
   for (const event of events) {
@@ -80,18 +102,21 @@ export function workBlocks(
     const completed = ended.get(identity);
     if (completed) {
       emitted.add(identity);
-      return [completed];
+      return [decorate(completed, event.runId)];
     }
     const messageCount = interruptedEnds.get(event);
     if (messageCount === undefined) return [];
     emitted.add(identity);
     return [
-      {
-        id,
-        startMessageCount: data.startMessageCount as number,
-        messageCount,
-        outcome: "interrupted",
-      },
+      decorate(
+        {
+          id,
+          startMessageCount: data.startMessageCount as number,
+          messageCount,
+          outcome: "interrupted",
+        },
+        event.runId,
+      ),
     ];
   });
 }

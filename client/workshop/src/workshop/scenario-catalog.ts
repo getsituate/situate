@@ -6,6 +6,8 @@ import {
 } from "./simulation";
 import { scenarioBrowser as c } from "./content";
 
+import { recoveryPresets } from "../chat/recovery";
+
 type Definition = {
   name: keyof typeof c.screens;
   topic: (typeof scenarios)[number]["group"];
@@ -192,6 +194,7 @@ const definitions = [
       "chat-work-history-cancelled",
       "chat-work-history-error",
       "ai-chat-unconfigured",
+      ...recoveryPresets.map(({ id }) => id),
     ],
   },
   {

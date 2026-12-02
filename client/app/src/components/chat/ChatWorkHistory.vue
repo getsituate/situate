@@ -2,6 +2,7 @@
 import { computed, onBeforeUnmount, ref, useId, watch } from "vue";
 import { SituateButton, SituateIcon } from "@situate/ui";
 import { t } from "@situate/localization";
+import { investigationContext, type ActionIssue } from "../../ai/chat-recovery";
 import type { RetainedQuestion } from "../../ai/question";
 import type { ContentReference } from "../../files/content-reference";
 import {
@@ -14,10 +15,13 @@ import TranscriptEntries from "./TranscriptEntries.vue";
 const props = defineProps<{
   period: HistoryPeriod;
   scope: string;
+  resumableRun?: string;
   openReference?: (reference: ContentReference) => void;
 }>();
 const emit = defineEmits<{
   preview: [preview: NonNullable<RetainedQuestion["preview"]>];
+  investigate: [issue: ActionIssue];
+  resume: [runId: string];
 }>();
 const id = useId();
 const expanded = ref(false);
@@ -92,6 +96,48 @@ const elapsed = computed(() =>
         />
       </component>
     </div>
+    <ul v-if="period.issues?.length" class="work-issues">
+      <li v-for="issue in period.issues" :key="issue.id" class="work-issue">
+        <p>
+          <SituateIcon name="issue" />
+          <template v-if="issue.kind === 'action'">
+            {{
+              t(
+                issue.outcome === "unconfirmed"
+                  ? "chat.recoveryActionUnconfirmed"
+                  : "chat.recoveryActionFailed",
+                { plugin: issue.pluginName },
+              )
+            }}
+            <template v-if="issue.accessDenied">
+              {{ t("chat.recoveryAccessDenied") }}
+            </template>
+          </template>
+          <template v-else>{{
+            t("chat.recoveryResponseInterrupted")
+          }}</template>
+        </p>
+        <SituateButton
+          v-if="issue.kind === 'action' && investigationContext(issue)"
+          variant="plain"
+          class="work-issue-action"
+          :data-recovery-key="JSON.stringify([period.key, issue.id])"
+          @click="emit('investigate', issue)"
+          >{{ t("chat.recoveryInvestigate") }}</SituateButton
+        >
+        <SituateButton
+          v-else-if="
+            issue.kind === 'response' &&
+            resumableRun &&
+            period.key === `work:${resumableRun}`
+          "
+          variant="plain"
+          class="work-issue-action"
+          @click="emit('resume', resumableRun)"
+          >{{ t("chat.recoveryContinue") }}</SituateButton
+        >
+      </li>
+    </ul>
     <div
       v-for="segment in sections.segments"
       :id="`${id}-${segment.entry.key}`"
@@ -118,6 +164,47 @@ const elapsed = computed(() =>
   gap: var(--chat-block-gap);
   min-width: 0;
   margin: 0 0 var(--situate-space-1-5);
+}
+.work-issues {
+  display: grid;
+  gap: var(--situate-space-1);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font: var(--situate-text-small)/1.5 var(--situate-font-body);
+}
+.work-issue {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  column-gap: var(--situate-space-3);
+  padding-inline-start: 1.6em;
+  overflow-wrap: anywhere;
+}
+.work-issue p {
+  position: relative;
+  margin: 0;
+}
+.work-issue p svg {
+  position: absolute;
+  inset-inline-start: -1.6em;
+  inset-block-start: 0.2em;
+  inline-size: 1.15em;
+  block-size: 1.15em;
+  color: var(--situate-muted);
+}
+.work-issue .work-issue-action {
+  min-block-size: 44px;
+  max-inline-size: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  text-align: start;
+  text-decoration: underline;
+  text-underline-offset: 0.18em;
 }
 .work-history-heading {
   border-bottom: 1px solid var(--situate-line);

@@ -28,6 +28,7 @@ import {
   discardUnsentChat,
 } from "../ai/chat";
 import { workspaceAiSettings } from "../ai/settings";
+import { investigationContext, type ActionIssue } from "../ai/chat-recovery";
 import { captureReference } from "../files/reference-operations";
 import AppSidebar from "./AppSidebar.vue";
 import SituateErrorScreen from "./SituateErrorScreen.vue";
@@ -149,8 +150,10 @@ const activeTarget = computed(() => {
   return pane ? currentEntry(pane.navigation).target : undefined;
 });
 const composerFocus = ref<string>();
+const investigationFocus = ref<string>();
 function clearComposerFocus(id: string) {
   if (composerFocus.value === id) composerFocus.value = undefined;
+  if (investigationFocus.value === id) investigationFocus.value = undefined;
 }
 watch(
   activeTarget,
@@ -256,6 +259,100 @@ async function developPlugin(
     if (!opened) discardUnsentChat(ticket.workspaceId, id);
   }
 }
+const investigationDrafts = new Map<string, string>();
+const openingInvestigations = new Set<string>();
+async function investigateAction(
+  issue: ActionIssue,
+  workKey: string,
+  split: boolean,
+  ticket: NavigationTicket,
+  origin: string,
+) {
+  const owner = ui.value;
+  const chats = conversations.value;
+  const evidence = investigationContext(issue);
+  const address = ticket.address;
+  if (!owner || !chats || !evidence || !address) return;
+  const current = () => {
+    if (ui.value !== owner || !owner.session.current(ticket)) return false;
+    const pane = owner.session.state.document?.layout.tabs
+      .find((tab) => tab.id === address.tabId)
+      ?.panes.find((pane) => pane.id === address.paneId);
+    const target = pane && currentEntry(pane.navigation).target;
+    return target?.kind === "conversation" && target.conversationId === origin;
+  };
+  const key = JSON.stringify([ticket.workspaceId, origin, workKey, issue.id]);
+  if (!current() || openingInvestigations.has(key)) return;
+  openingInvestigations.add(key);
+  operationError.value = "";
+  try {
+    let id = investigationDrafts.get(key);
+    if (!id) {
+      id = await chats.createDevelopment(evidence.pluginId);
+      if (!id) throw new Error("chat.developmentUnavailable");
+      if (!current()) {
+        discardUnsentChat(ticket.workspaceId, id);
+        return;
+      }
+      const chat = workspaceChat(ticket.workspaceId, id);
+      await chat.renameTitle(
+        t("chat.recoveryInvestigationTitle", { plugin: evidence.pluginId }),
+      );
+      chat.state.draft = t("chat.recoveryInvestigation", {
+        plugin: evidence.pluginId,
+        action: evidence.action,
+        evidence: {
+          "chat.recoveryEvidenceUnconfirmed": t(
+            "chat.recoveryEvidenceUnconfirmed",
+          ),
+          "chat.recoveryEvidenceAccessDenied": t(
+            "chat.recoveryEvidenceAccessDenied",
+          ),
+          "chat.recoveryEvidenceUnknown": t("chat.recoveryEvidenceUnknown"),
+        }[evidence.evidence],
+      });
+      investigationDrafts.set(key, id);
+    }
+    await workspaceChat(ticket.workspaceId, id).persistPreparedAssignment(
+      current,
+    );
+    if (!current()) return;
+    const target = { kind: "conversation", conversationId: id } as const;
+    const alreadyOpen = owner.session.state.document?.layout.tabs.some((tab) =>
+      tab.panes.some((pane) => {
+        const visible = currentEntry(pane.navigation).target;
+        return visible.kind === "conversation" && visible.conversationId === id;
+      }),
+    );
+    if (wide.value && !props.mobile && split && !alreadyOpen) {
+      const result = await owner.session.runIntent(
+        { type: "split", ...address, edge: "right", target },
+        "button",
+        current,
+      );
+      if (result.status === "limit") {
+        operationError.value = {
+          key: "layoutUi.paneLimit",
+          params: { count: MAX_PANES_PER_TAB },
+        };
+        return;
+      }
+      if (result.status === "applied") investigationFocus.value = id;
+      return;
+    }
+    const opened = await open(target, ticket, undefined, current);
+    if (opened && ui.value === owner) {
+      if (!alreadyOpen)
+        workspaceChat(ticket.workspaceId, origin).state.recoveryFocus =
+          JSON.stringify([workKey, issue.id]);
+      investigationFocus.value = id;
+    }
+  } catch (error) {
+    if (current()) operationError.value = error;
+  } finally {
+    openingInvestigations.delete(key);
+  }
+}
 const operationError = ref<unknown>("");
 const layoutError = computed(
   () => operationError.value || ui.value?.session.state.error,
@@ -281,6 +378,7 @@ watch(
   () => {
     ++workspaceGeneration;
     composerFocus.value = undefined;
+    investigationFocus.value = undefined;
     operationError.value = "";
     closeNavigation();
     void conversations.value?.refresh();
@@ -875,7 +973,9 @@ const sidebarActions = {
             :tab="tab"
             :workspace-name="workspaceName ?? ''"
             :ref="active ? 'activeView' : undefined"
-            :focus-conversation="active ? composerFocus : undefined"
+            :focus-conversation="
+              investigationFocus ?? (active ? composerFocus : undefined)
+            "
             :dictation-shortcut="
               active ? shortcut('chat.start-dictation') : undefined
             "
@@ -884,6 +984,7 @@ const sidebarActions = {
               newConversation({ tabId: tab.id, paneId: pane.id })
             "
             @reference="reference($event, { tabId: tab.id, paneId: pane.id })"
+            @investigate="investigateAction"
             @identity="identity"
             @error="operationError = $event"
           >

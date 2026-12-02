@@ -1,3 +1,5 @@
+import recoveryCopy from "../localization/en.chat-recovery.json" with { type: "json" };
+import { recoveryPresets, type ChatRecovery } from "./recovery";
 import { workTimeFixture, type WorkDuration } from "./work-time";
 import { workClockTime } from "./work-clock";
 import {
@@ -39,6 +41,7 @@ export interface ChatRun {
   thinking: ThinkingLevel | null;
 }
 export interface ChatState {
+  recovery?: ChatRecovery;
   transcriptStyle?: "history";
   questionVariant?: string;
   workHistory?: WorkHistoryState;
@@ -188,9 +191,13 @@ export function createChatState(scenario: string): ChatState {
   );
   currentWorkspace(ai).draft = "";
   currentWorkspace(ai).history = [];
+  const recovery = recoveryPresets.find(({ id }) => id === scenario);
   return changePhase(
     {
       phase: "complete",
+      ...(recovery
+        ? { recovery: { preset: recovery.id }, title: recoveryCopy.title }
+        : {}),
       ...(scenario.startsWith("chat-work-history") ||
       scenario.startsWith("ai-chat")
         ? {

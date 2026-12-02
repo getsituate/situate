@@ -27,6 +27,7 @@ import { resolveViewTarget, viewType } from "./registry";
 import { reportFailure } from "../diagnostics/failures";
 import { recoveryMode, pluginMayExecute } from "../recovery";
 import type ChatPane from "../components/ChatPane.vue";
+import type { ActionIssue } from "../ai/chat-recovery";
 
 const props = defineProps<{
   ui: WorkspaceUi;
@@ -38,6 +39,13 @@ const props = defineProps<{
 }>();
 const emit = defineEmits<{
   newConversation: [];
+  investigate: [
+    issue: ActionIssue,
+    workKey: string,
+    split: boolean,
+    ticket: typeof ticket,
+    conversationId: string,
+  ];
   composerFocused: [id: string];
   reference: [value: unknown];
   identity: [value: unknown];
@@ -158,6 +166,11 @@ function retain(entryId: string, value: PresentationValue) {
     presentation: value,
   });
 }
+function investigate(issue: ActionIssue, workKey: string, split: boolean) {
+  const target = entry.value.target;
+  if (target.kind === "conversation")
+    emit("investigate", issue, workKey, split, ticket, target.conversationId);
+}
 function open(target: ViewTarget, presentation?: PresentationValue) {
   void props.ui.coordinator
     .open(target, ticket, undefined, presentation)
@@ -183,9 +196,7 @@ const viewProps = computed(() => {
       },
       conversationId: target.conversationId,
       dictationShortcut: props.dictationShortcut,
-      focusComposerOnOpen:
-        target.kind === "new-conversation" &&
-        props.focusConversation === target.conversationId,
+      focusComposerOnOpen: props.focusConversation === target.conversationId,
       onComposerFocused: () => emit("composerFocused", target.conversationId),
       navigationId: "",
       navigationOpen: false,
@@ -371,6 +382,7 @@ const viewProps = computed(() => {
       :ref="definition.id === 'conversation' ? 'conversationView' : undefined"
       v-bind="viewProps"
       @navigate="open"
+      @investigate="investigate"
       @leave="open({ kind: 'empty' })"
       @reference="emit('reference', $event)"
       @identity="emit('identity', $event)"

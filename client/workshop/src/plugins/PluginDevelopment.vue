@@ -36,6 +36,7 @@ const props = defineProps<{
   title?: string;
   embedded?: boolean;
   contextEvents?: Event[];
+  reviewAssignment?: boolean;
   closeLabel?: string;
   navigationId?: string;
   navigationOpen?: boolean;
@@ -46,6 +47,7 @@ const emit = defineEmits<{
   openNavigation: [event: MouseEvent];
   close: [];
   access: [id: string];
+  submitAssignment: [];
 }>();
 const d = computed(() => currentDevelopment(props.state)!);
 const transcript = computed(() => [
@@ -214,7 +216,8 @@ async function closeFiles() {
   else toggle.value?.element?.focus();
 }
 async function send() {
-  update(sendPluginRequest);
+  if (props.reviewAssignment) emit("submitAssignment");
+  else update(sendPluginRequest);
   await nextTick();
   composer.value?.focus();
   if (thread.value) thread.value.scrollTop = thread.value.scrollHeight;
@@ -361,6 +364,7 @@ defineExpose({
           ref="cornerActions"
           :mode="normalChat ? 'chat' : 'development'"
           :working="working"
+          :fixed-mode="reviewAssignment"
           :changes-visible="filesVisible"
           :status-id="`${id}-mode`"
           :close-label="

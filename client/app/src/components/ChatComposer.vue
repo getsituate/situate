@@ -71,6 +71,7 @@ const primaryDisabled = computed(
 );
 function focus(): void {
   field.value?.focus();
+  fit();
 }
 defineExpose({ focus });
 function fit(): void {

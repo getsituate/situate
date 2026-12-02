@@ -454,14 +454,12 @@ impl<H: Host> Owner<H> {
             "action_accepted",
             json!({"action":action}),
         );
-        let start_count = state.metadata.message_count;
-        append_event(
+        work_started(
             &mut record,
             &action_id,
-            "work_block_start",
-            json!({
-                "workId":action_id,"startMessageCount":start_count,"startedAt":timestamp
-            }),
+            state.metadata.message_count,
+            timestamp,
+            None,
         );
         append_event(
             &mut record,
@@ -469,6 +467,104 @@ impl<H: Host> Owner<H> {
             "input_accepted",
             json!({"input":input}),
         );
+        let run = AgentRun::new("Continue the admitted conversation").max_turns(128);
+        self.launch(state, record, action_id, timestamp, cancel, Some(run))
+            .await
+    }
+
+    async fn resume_response(
+        self: &Arc<Self>,
+        action_id: String,
+        previous: &str,
+        cancel: CancellationToken,
+        action: Value,
+    ) -> Result<Snapshot, String> {
+        let state = self.state.lock().await;
+        self.host.validate_session()?;
+        if state.snapshot.task_active
+            || state.snapshot.question_busy
+            || state.snapshot.phase != Phase::Interrupted
+            || questions::pending(&state.snapshot.record).is_some()
+            || questions::action_pending(&state.snapshot.record).is_some()
+        {
+            return Err("native.ai.response.finishFirst".into());
+        }
+        let mut record = state.snapshot.record.clone();
+        let runtime = record.runtime.as_mut().ok_or("native.ai.turn.inactive")?;
+        let run = runtime
+            .runs
+            .last()
+            .filter(|run| run.id == previous)
+            .ok_or("native.ai.turn.inactive")?;
+        let mut main = None;
+        let mut resuming = false;
+        let mut finished = None;
+        for entry in runtime
+            .events
+            .iter()
+            .filter(|entry| entry.run_id == previous)
+        {
+            match entry.kind.as_str() {
+                "model_intent" if entry.data["kind"] == "main" => {
+                    main = entry.data["requestId"].as_str()
+                }
+                "model_completed" if entry.data["requestId"].as_str() == main => main = None,
+                "work_block_start" => resuming |= entry.data["resumesRunId"].is_string(),
+                "execution_finished" => finished = Some(&entry.data),
+                _ => {}
+            }
+        }
+        let response_interrupted = match (run.state.as_str(), finished) {
+            ("interrupted", None) => main.is_some() || resuming,
+            ("error", Some(result)) => result["error"].as_str().is_some_and(|error| {
+                !error.starts_with("native.ai.response.stopped")
+                    && (resuming
+                        || (main.is_some()
+                            && (error.starts_with("native.ai.protocol.")
+                                || error.starts_with("native.ai.request.")
+                                || error.starts_with("native.ai.response.")
+                                || error == "native.ai.access.rejected")))
+            }),
+            _ => false,
+        };
+        if !response_interrupted {
+            return Err("native.ai.turn.inactive".into());
+        }
+        let timestamp = self.host.now_ms();
+        runtime.runs.push(Run {
+            id: action_id.clone(),
+            state: "running".into(),
+            started_at: timestamp,
+            ended_at: None,
+            usage: None,
+            references: vec![],
+        });
+        append_event(
+            &mut record,
+            &action_id,
+            "action_accepted",
+            json!({"action":action}),
+        );
+        work_started(
+            &mut record,
+            &action_id,
+            state.metadata.message_count,
+            timestamp,
+            Some(previous),
+        );
+        self.launch(state, record, action_id, timestamp, cancel, None)
+            .await
+    }
+
+    async fn launch(
+        self: &Arc<Self>,
+        mut state: tokio::sync::MutexGuard<'_, State>,
+        record: ConversationRecord,
+        action_id: String,
+        timestamp: u64,
+        cancel: CancellationToken,
+        run: Option<AgentRun>,
+    ) -> Result<Snapshot, String> {
         state.cancel = cancel;
         state.snapshot.action_id = Some(action_id.clone());
         *self.cancel_run.lock().unwrap_or_else(|e| e.into_inner()) =
@@ -480,7 +576,6 @@ impl<H: Host> Owner<H> {
         let snapshot = state.snapshot.clone();
         let cancel = state.cancel.clone();
         drop(state);
-        let run = AgentRun::new("Continue the admitted conversation").max_turns(128);
         let owner = self.clone();
         let worker = tokio::spawn(owner.clone().drive(run, action_id, timestamp, cancel));
         tokio::spawn(async move {
@@ -823,14 +918,18 @@ impl<H: Host> Owner<H> {
 
     async fn drive(
         self: Arc<Self>,
-        mut run: AgentRun,
+        run: Option<AgentRun>,
         action: String,
         timestamp: u64,
         cancel: CancellationToken,
     ) {
-        let result = self
-            .drive_steps(&mut run, &action, timestamp, &cancel)
-            .await;
+        let result = match run {
+            Some(mut run) => {
+                self.drive_steps(&mut run, &action, timestamp, &cancel)
+                    .await
+            }
+            None => self.drive_response(&action, &cancel).await,
+        };
         if matches!(result.as_ref(),Err(error) if error=="native.ai.worker.failed") {
             return;
         }
@@ -905,7 +1004,11 @@ impl<H: Host> Owner<H> {
                 &mut record,
                 &action,
                 "work_block_end",
-                json!({"workId":action,"startMessageCount":start_count,"messageCount":count,"durationMs":self.host.now_ms().saturating_sub(start),"outcome":if terminal == "completed" {"complete"} else {"cancelled"}}),
+                json!({"workId":action,"startMessageCount":start_count,"messageCount":count,"durationMs":self.host.now_ms().saturating_sub(start),"outcome":match terminal {
+                    "completed" => "complete",
+                    "error" => "error",
+                    _ => "cancelled",
+                }}),
             );
             append_event(
                 &mut record,
@@ -929,6 +1032,20 @@ impl<H: Host> Owner<H> {
         state.snapshot.partial_message = None;
         self.publish(&mut state);
     }
+}
+
+fn work_started(
+    record: &mut ConversationRecord,
+    action: &str,
+    count: usize,
+    timestamp: u64,
+    resumed_from: Option<&str>,
+) {
+    let mut data = json!({"workId":action,"startMessageCount":count,"startedAt":timestamp});
+    if let Some(previous) = resumed_from {
+        data["resumesRunId"] = json!(previous);
+    }
+    append_event(record, action, "work_block_start", data);
 }
 
 fn append_event(record: &mut ConversationRecord, action: &str, kind: &str, data: Value) {

@@ -55,6 +55,7 @@ struct Fixture {
     provenance: StdMutex<Value>,
     preparations: StdMutex<Vec<RunConfig>>,
     prepare_model: StdMutex<Option<Box<PrepareModel>>>,
+    resume_instructions: StdMutex<Result<Vec<Value>, String>>,
     tool_configs: StdMutex<Vec<RunConfig>>,
     model_definitions: StdMutex<Vec<Vec<ToolDefinition>>>,
     dispatched_definitions: StdMutex<Vec<ToolDefinition>>,
@@ -125,6 +126,7 @@ impl Fixture {
             provenance: StdMutex::new(json!({"pluginId":"fixture","pluginName":"Fixture"})),
             preparations: StdMutex::new(vec![]),
             prepare_model: StdMutex::new(None),
+            resume_instructions: StdMutex::new(Ok(vec![])),
             tool_configs: StdMutex::new(vec![]),
             model_definitions: StdMutex::new(vec![]),
             dispatched_definitions: StdMutex::new(vec![]),
@@ -388,6 +390,12 @@ impl Host for Fixture {
             prepare(self, config, cancel)?;
         }
         Ok(())
+    }
+    async fn response_instructions(
+        &self,
+        _development: Option<&situate_core::conversation_store::Development>,
+    ) -> Result<Vec<Value>, String> {
+        self.resume_instructions.lock().unwrap().clone()
     }
     async fn capture(
         &self,
@@ -1313,6 +1321,59 @@ async fn terminated_owner_running_state_is_interrupted_without_replay() {
     assert_eq!(host.durable().runtime.unwrap().runs[0].state, "interrupted");
     assert_eq!(host.models.load(Ordering::SeqCst), 0);
     assert_eq!(host.effects.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn an_unfinished_main_request_can_be_continued_after_reopen_but_a_recorded_stop_cannot() {
+    for stopped in [false, true] {
+        let host = Fixture::new();
+        let mut record = host.durable();
+        record.messages = json!([{"role":"user","content":"Explain the plan","timestamp":1}]);
+        record.runtime.get_or_insert_default().runs.push(Run {
+            id: "original".into(),
+            state: if stopped { "interrupted" } else { "running" }.into(),
+            started_at: 1,
+            ended_at: stopped.then_some(2),
+            usage: None,
+            references: vec![],
+        });
+        work_started(&mut record, "original", 0, 1, None);
+        append_event(
+            &mut record,
+            "original",
+            "model_intent",
+            json!({"kind":"main","requestId":"old-request"}),
+        );
+        if stopped {
+            append_event(
+                &mut record,
+                "original",
+                "execution_finished",
+                json!({"state":"interrupted","error":null}),
+            );
+        }
+        save_record(&host.storage, &record).unwrap();
+        let owner = Owner::open(host.clone()).await.unwrap();
+        assert_eq!(owner.snapshot().await.unwrap().phase, Phase::Interrupted);
+        assert_eq!(host.models.load(Ordering::SeqCst), 0);
+        *host.turns.lock().unwrap() = VecDeque::from([turn(false)]);
+        let result = owner
+            .apply(
+                "continue".into(),
+                json!({"version":1,"type":"resumeResponse","runId":"original"}),
+            )
+            .await;
+        if stopped {
+            assert_eq!(result.unwrap_err(), "native.ai.turn.inactive");
+            assert_eq!(host.models.load(Ordering::SeqCst), 0);
+        } else {
+            result.unwrap();
+            assert_eq!(owner.settled().await.unwrap().phase, Phase::Idle);
+            assert_eq!(host.models.load(Ordering::SeqCst), 1);
+            assert_eq!(host.durable().messages.as_array().unwrap().len(), 2);
+        }
+        assert_eq!(host.effects.load(Ordering::SeqCst), 0);
+    }
 }
 
 #[tokio::test]

@@ -32,7 +32,9 @@ const blocks = computed(() =>
     :started-at="startedAt"
     :locale="locale"
     @file="emit('file', $event)"
-  />
+  >
+    <slot />
+  </WorkHistory>
   <template v-else v-for="block in blocks" :key="block.id">
     <WorkHistory
       v-if="

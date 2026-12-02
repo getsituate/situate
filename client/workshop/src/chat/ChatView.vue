@@ -32,6 +32,14 @@ import { systemMessageCopy } from "./system-message";
 import ChatModeSurface from "./ChatModeSurface.vue";
 import ChatWorkingIndicator from "../components/ChatWorkingIndicator.vue";
 import ChatWelcome from "./ChatWelcome.vue";
+import ChatRecoveryStatus from "./ChatRecoveryStatus.vue";
+import RecoveryDevelopment from "./RecoveryDevelopment.vue";
+import {
+  recoveryInvestigation,
+  recoveryFixture,
+  type ChatRecovery,
+} from "./recovery";
+import type { WorkHistoryState } from "./work-history";
 import { SituateButton, SituateIconButton } from "../ui";
 const props = defineProps<{
   state: ChatState;
@@ -65,11 +73,52 @@ const emit = defineEmits<{
   answer: [response: QuestionResponse];
   file: [path: string];
 }>();
+const recoveryHistory: WorkHistoryState = {
+  example: "mixed",
+  milliseconds: Number.NaN,
+};
+const investigation = computed(() => props.state.recovery?.investigation);
+const investigationContext = computed(() => {
+  const recovery = props.state.recovery;
+  return recovery && recoveryInvestigation(recovery);
+});
+const development = ref<InstanceType<typeof RecoveryDevelopment>>();
+const recoveryStatus = ref<InstanceType<typeof ChatRecoveryStatus>>();
+function updateRecovery(update: Partial<ChatRecovery>) {
+  const recovery = props.state.recovery;
+  if (recovery)
+    emit("update:state", {
+      ...props.state,
+      recovery: { ...recovery, ...update },
+    });
+}
+function investigate() {
+  const draft = investigationContext.value?.draft;
+  if (!draft) return;
+  updateRecovery({
+    investigation: {
+      draft,
+      submissions: [],
+      ...investigation.value,
+      open: true,
+    },
+  });
+}
+watch(
+  () => investigation.value?.open,
+  (open, wasOpen) => {
+    if (open) development.value?.focus();
+    else if (wasOpen) recoveryStatus.value?.focusInvestigation();
+  },
+  { flush: "post" },
+);
 const transcript = computed(() => {
   if (props.conversation) return props.conversation.events;
   if (props.state.empty && !props.state.transcript) return [];
   return [
-    ...(props.state.transcript ??
+    ...((props.state.recovery
+      ? recoveryFixture(props.state.recovery)
+      : props.state.transcript) ??
       (props.state.phase === "complete" ? events : events.slice(0, -1))),
     ...currentWorkspace(props.state.ai).history.map((text, index) => ({
       kind: "message" as const,
@@ -212,7 +261,11 @@ onBeforeUnmount(() => clearInterval(timer));
 </script>
 
 <template>
-  <section class="chat-screen" aria-label="Conversation">
+  <section
+    class="chat-screen"
+    :class="{ 'chat-recovery-panes': investigation?.open }"
+    aria-label="Conversation"
+  >
     <ChatModeSurface
       ref="surface"
       :title="title"
@@ -277,10 +330,12 @@ onBeforeUnmount(() => clearInterval(timer));
             <ConversationTranscript
               v-if="
                 !conversation &&
-                (state.workHistory || state.transcriptStyle === 'history')
+                (state.recovery ||
+                  state.workHistory ||
+                  state.transcriptStyle === 'history')
               "
               :events="transcriptEvents"
-              :history="state.workHistory"
+              :history="state.recovery ? recoveryHistory : state.workHistory"
               :phase="state.phase"
               :milliseconds="state.workTimeMs"
               :started-at="state.workClockStartedAt"
@@ -290,7 +345,16 @@ onBeforeUnmount(() => clearInterval(timer));
                   : state.composerLocale
               "
               @file="emit('file', $event)"
-            />
+            >
+              <ChatRecoveryStatus
+                v-if="state.recovery"
+                ref="recoveryStatus"
+                :recovery="state.recovery"
+                @investigate="investigate"
+                @check="updateRecovery({ checked: true })"
+                @resume="updateRecovery({ resumed: true })"
+              />
+            </ConversationTranscript>
             <ChatTranscript
               v-else
               :events="transcriptEvents"
@@ -486,7 +550,43 @@ onBeforeUnmount(() => clearInterval(timer));
         </footer>
       </template>
     </ChatModeSurface>
+    <RecoveryDevelopment
+      v-if="investigation?.open && investigationContext"
+      ref="development"
+      :investigation="investigation"
+      :title="investigationContext.title"
+      :reply="investigationContext.reply"
+      @update="updateRecovery({ investigation: $event })"
+    >
+      <template v-if="showNavigation" #navigation>
+        <SituateIconButton
+          icon="menu"
+          label="Open navigation"
+          aria-haspopup="dialog"
+          :aria-controls="navigationId"
+          :aria-expanded="navigationOpen"
+          @click="emit('open-navigation', $event)"
+        />
+      </template>
+    </RecoveryDevelopment>
   </section>
 </template>
+
+<style scoped>
+.chat-screen.chat-recovery-panes {
+  flex-direction: row;
+}
+.chat-recovery-panes > * {
+  flex: 1 1 0;
+}
+.chat-recovery-panes > .chat-mode-surface {
+  container-type: inline-size;
+}
+@container (max-width: 760px) {
+  .chat-recovery-panes > .chat-mode-surface {
+    display: none;
+  }
+}
+</style>
 
 <style scoped src="./chat.css"></style>

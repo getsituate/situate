@@ -1151,6 +1151,24 @@ export async function workspaceFixture(
               input: action.input,
             });
             break;
+          case "resumeResponse": {
+            const previous = retained.runs.at(-1);
+            const interrupted =
+              previous?.state === "interrupted" &&
+              !retained.events.some(
+                (event) =>
+                  event.runId === action.runId &&
+                  event.type === "execution_finished",
+              );
+            if (
+              owner.taskActive ||
+              previous?.id !== action.runId ||
+              (previous.state !== "error" && !interrupted)
+            )
+              throw "native.ai.turn.inactive";
+            patch = beginNativeRun(scope, record, actionId, timestamp, []);
+            break;
+          }
           case "enqueue":
             retained.pending.push({
               id: actionId,
@@ -2921,7 +2939,9 @@ export async function workspaceFixture(
               const snapshot = await acceptNative(scope, id, actionId, action);
               if (
                 !duplicate &&
-                ["submit", "answerQuestion"].includes(action.type) &&
+                ["submit", "answerQuestion", "resumeResponse"].includes(
+                  action.type,
+                ) &&
                 snapshot.taskActive
               )
                 setTimeout(() => respondNative(scope, id), 0);
