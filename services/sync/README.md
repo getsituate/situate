@@ -25,6 +25,8 @@ docker run --rm --read-only --cap-drop=ALL --security-opt no-new-privileges \
 
 Use the same volume and omit `--initialize` for all later starts. If startup refuses the store, check the volume name and mount before taking any recovery action. If an interrupted initialization left files but no database, preserve the volume for inspection. Use a new empty volume only after confirming that the old one contains no usable server data. The service runs as UID and GID `65532`; a bind-mounted directory must already be writable by that identity.
 
+An incompatible store is not upgraded or replaced. Keep its volume and use a build that supports that schema to inspect it.
+
 `GET /healthz` checks liveness; `GET /readyz` checks readiness. Keep the volume when replacing or removing the container.
 
 ## Publishing the image
