@@ -151,7 +151,8 @@ impl PinStore {
     ///
     /// At the same checkpoint, attach a key reference only if none is pinned and
     /// the caller has verified the key for that epoch. An unchanged pin is also
-    /// accepted. `AlreadyExists` means the expected state is stale.
+    /// accepted. Same-epoch advances retain any already attached reference.
+    /// `AlreadyExists` means the expected state is stale.
     /// Only success or a successful reload of the required authenticated pin
     /// permits clearing a committed journal entry. An error after rename leaves
     /// durability uncertain: reload, reverify, and keep the journal and keys until
@@ -180,6 +181,9 @@ impl PinStore {
                 || next.counter <= current.counter
                 || next.entry_hash == current.entry_hash
                 || next.epoch < current.epoch
+                || (next.epoch == current.epoch
+                    && current.key_ref.is_some()
+                    && next.key_ref != current.key_ref)
                 || (next.epoch != current.epoch
                     && next.key_ref.is_some()
                     && next.key_ref == current.key_ref)
