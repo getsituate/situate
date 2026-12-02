@@ -96,7 +96,7 @@ test("native permission resources use catalogs and preserve unrelated plist sett
   }
 });
 
-test("Tauri includes permission translations as native bundle resources", async () => {
+test("Tauri includes permission translations and the privacy manifest as iOS bundle resources", async () => {
   const app = fileURLToPath(new URL("../app/", import.meta.url));
   const config = JSON.parse(
     await readFile(join(app, "src-tauri/tauri.ios.conf.json"), "utf8"),
@@ -108,6 +108,10 @@ test("Tauri includes permission translations as native bundle resources", async 
   assert.match(
     template,
     /path: \.\.\/\.\.\/ios-permissions\r?\n\s+buildPhase: resources/,
+  );
+  assert.match(
+    template,
+    /path: \.\.\/\.\.\/PrivacyInfo\.xcprivacy\r?\n\s+buildPhase: resources/,
   );
   assert.match(template, /generate-mobile-permissions\.mjs.*--plist/);
   assert.match(
