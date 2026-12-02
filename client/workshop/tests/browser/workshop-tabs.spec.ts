@@ -150,16 +150,12 @@ async function options(preview: Page, title: string) {
       .getByRole("button", { name: `Pane layout: ${title}`, exact: true })
       .click();
   }
-  const dialog = preview.getByRole("dialog", {
+  const menu = preview.getByRole("menu", {
     name: "Pane layout",
     exact: true,
   });
-  await expect(
-    dialog.getByRole("button", {
-      name: /Back in this pane|Forward in this pane|Open a view/,
-    }),
-  ).toHaveCount(0);
-  return dialog;
+  await expect(menu).toBeVisible();
+  return menu;
 }
 
 async function navigateFromMenu(preview: Page, name: string) {
@@ -357,7 +353,7 @@ test("visible history controls stay local through single panes, tabs and splits"
   await expect(back).toBeEnabled();
   await options(preview, "Tasks");
   await preview
-    .getByRole("button", { name: "Add pane to the right", exact: true })
+    .getByRole("menuitem", { name: "Add pane to the right", exact: true })
     .click();
   await navigateFromMenu(preview, "Files");
   const original = preview.locator(`[data-pane="${paneId}"]`);
@@ -448,16 +444,15 @@ test("mobile overflow keeps tab and layout actions inside keyboard space", async
   });
   await preview.keyboard.press("Home");
   await preview.keyboard.press("Enter");
-  const layout = preview.getByRole("dialog", {
+  const layout = preview.getByRole("menu", {
     name: "Pane layout",
     exact: true,
   });
-  await expect(layout).toBeVisible();
-  await expect(
-    layout.getByRole("button", {
-      name: /Back in this pane|Forward in this pane|Open a view/,
-    }),
-  ).toHaveCount(0);
+  await expect(layout.getByRole("menuitem")).toHaveText([
+    "Add pane to the right",
+    "Add pane below",
+    "Close pane",
+  ]);
   await preview.keyboard.press("Escape");
   await expect(trigger).toBeFocused();
   await expect(draft).toHaveValue("Keep this draft");
@@ -539,17 +534,74 @@ test("a lone conversation keeps its tab row and gains local headers only when sp
   });
   const draft = preview.getByRole("textbox", { name: "Message", exact: true });
   await draft.fill("Keep this context");
-  await options(preview, "New conversation");
-  await preview
-    .getByRole("button", { name: "Add pane to the right", exact: true })
-    .click();
+  const controls = (container: string) =>
+    preview.locator(`${container} .pane-controls`).first();
+  const buttons = (container: string) =>
+    controls(container)
+      .getByRole("button")
+      .evaluateAll((buttons) =>
+        buttons.map((button) => ({
+          label: button.getAttribute("aria-label")?.split(":")[0],
+          icon: button.querySelector("path")?.getAttribute("d"),
+          width: button.getBoundingClientRect().width,
+          height: button.getBoundingClientRect().height,
+          x:
+            button.getBoundingClientRect().x -
+            button
+              .parentElement!.closest(".pane-controls")!
+              .getBoundingClientRect().x,
+        })),
+      );
+  const originalControls = await buttons(".tab-header");
+  expect(originalControls.map(({ label }) => label)).toEqual([
+    "Back in this pane",
+    "Forward in this pane",
+    "Pane layout",
+  ]);
+  const trigger = controls(".tab-header").getByRole("button", {
+    name: "Pane layout: New conversation",
+  });
+  await trigger.press("ArrowUp");
+  const layout = preview.getByRole("menu", {
+    name: "Pane layout",
+    exact: true,
+  });
+  const splitRight = layout.getByRole("menuitem", {
+    name: "Add pane to the right",
+  });
+  await expect(
+    layout.getByRole("menuitem", { name: "Close pane" }),
+  ).toBeFocused();
+  await expect(
+    preview.getByRole("dialog", { name: "Pane layout" }),
+  ).toHaveCount(0);
+  await preview.keyboard.press("Escape");
+  await expect(trigger).toBeFocused();
+  await trigger.press("ArrowDown");
+  await expect(splitRight).toBeFocused();
+  const anchor = (await trigger.boundingBox())!;
+  const popup = (await layout.boundingBox())!;
+  expect(popup.y).toBeGreaterThanOrEqual(anchor.y + anchor.height);
+  expect(popup.x + popup.width).toBeCloseTo(anchor.x + anchor.width, 0);
+  await preview.screenshot({ path: info.outputPath("lone-pane-menu.png") });
+  await splitRight.click();
   await expect(preview.getByRole("tablist")).toHaveCount(1);
   await expect(preview.locator(".pane-toolbar")).toHaveCount(2);
+  await expect(preview.locator(".tab-header .pane-controls")).toHaveCount(0);
+  expect(await buttons(".pane-toolbar")).toEqual(originalControls);
   await expect(draft).toHaveValue("Keep this context");
   await preview.screenshot({ path: info.outputPath("one-tab-two-panes.png") });
   await options(preview, "New pane");
-  await preview
-    .getByRole("button", { name: "Close pane", exact: true })
+  await expect(layout.getByRole("menuitem")).toHaveText([
+    "Add pane to the right",
+    "Add pane below",
+    "Move pane",
+    "Maximize pane",
+    "Close pane",
+  ]);
+  await preview.screenshot({ path: info.outputPath("split-pane-menu.png") });
+  await layout
+    .getByRole("menuitem", { name: "Close pane", exact: true })
     .click();
   await expect(preview.locator(".pane-toolbar")).toHaveCount(0);
   await expect(activeTabControl(preview)).toBeFocused();
@@ -720,13 +772,13 @@ test("a lone mobile tab keeps one header row and adds a pane row only when split
   );
   await options(preview, "New conversation");
   await preview
-    .getByRole("button", { name: "Add pane below", exact: true })
+    .getByRole("menuitem", { name: "Add pane below", exact: true })
     .click();
   await expect(preview.locator(".pane-pager")).toBeVisible();
   await expect(preview.locator(".mobile-tab-trigger")).toBeVisible();
   await options(preview, "New pane");
   await preview
-    .getByRole("button", { name: "Close pane", exact: true })
+    .getByRole("menuitem", { name: "Close pane", exact: true })
     .click();
   await expect(preview.locator(".pane-pager")).toHaveCount(0);
   await expect(activeTabControl(preview)).toBeFocused();
@@ -1269,7 +1321,7 @@ test("nested panes split, resize, move and maximize without losing their arrange
   );
   await options(preview, "Garden chat");
   await preview
-    .getByRole("button", { name: "Maximize pane", exact: true })
+    .getByRole("menuitem", { name: "Maximize pane", exact: true })
     .click();
   await expect(preview.locator(".pane-tile")).toHaveCount(1);
   await preview
@@ -1277,7 +1329,9 @@ test("nested panes split, resize, move and maximize without losing their arrange
     .click();
   await expect(preview.locator(".pane-tile")).toHaveCount(3);
   await options(preview, "Garden chat");
-  await preview.getByRole("button", { name: "Move pane", exact: true }).click();
+  await preview
+    .getByRole("menuitem", { name: "Move pane", exact: true })
+    .click();
   await selectOption(preview.getByLabel("Beside pane"), originalIds[0]!);
   await selectOption(preview.getByLabel("Position", { exact: true }), "top");
   await preview.screenshot({ path: info.outputPath("tabs-move.png") });
@@ -1289,7 +1343,7 @@ test("nested panes split, resize, move and maximize without losing their arrange
   ).toEqual([originalIds[2], originalIds[0], originalIds[1]]);
   await options(preview, "Tasks");
   await preview
-    .getByRole("button", { name: "Add pane to the right", exact: true })
+    .getByRole("menuitem", { name: "Add pane to the right", exact: true })
     .click();
   await expect(preview.locator(".pane-tile")).toHaveCount(4);
   await preview
@@ -2136,7 +2190,7 @@ test("mobile pane actions preserve focus and respect keyboard occlusion", async 
   );
   await options(preview, "Weekend plan");
   await preview
-    .getByRole("button", { name: "Add pane below", exact: true })
+    .getByRole("menuitem", { name: "Add pane below", exact: true })
     .click();
   await expect(
     preview.getByRole("heading", { name: "What would you like here?" }),

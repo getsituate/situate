@@ -1,0 +1,34 @@
+{
+  "schemaVersion": 2,
+  "id": "consistent-pane-controls",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": [
+        {
+          "id": "consistent-pane-controls",
+          "type": "changed",
+          "platforms": ["macos"],
+          "title": "Consistent pane controls",
+          "paragraphs": [
+            "Back, forward, and the pane layout menu use the same buttons before and after splitting a pane. Use the split icon to add or close a pane."
+          ]
+        }
+      ]
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": [
+        {
+          "id": "consistent-pane-controls",
+          "type": "changed",
+          "platforms": ["macos"],
+          "title": "Einheitliche Bereichssteuerung",
+          "paragraphs": [
+            "Die Buttons für Zurück, Vorwärts und das Bereichsmenü sehen vor und nach dem Teilen gleich aus. Über das Teilen-Symbol kannst du Bereiche hinzufügen oder schließen."
+          ]
+        }
+      ]
+    }
+  }
+}

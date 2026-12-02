@@ -13,7 +13,7 @@ import {
   SituateIconButton,
 } from "@situate/ui";
 import { t } from "@situate/localization";
-import PaneHistory from "./PaneHistory.vue";
+import PaneControls from "./PaneControls.vue";
 import type { Pane } from "../model";
 import type { ShortcutLookup } from "../shortcuts";
 
@@ -84,11 +84,6 @@ onBeforeUnmount(() => dialog.value?.close());
 <template>
   <header class="maximized-pane-header">
     <div class="maximized-pane-toolbar">
-      <PaneHistory
-        :pane="pane"
-        :shortcut="shortcut"
-        @navigate="emit('history', $event)"
-      />
       <SituateButton
         variant="plain"
         ref="triggerControl"
@@ -114,15 +109,14 @@ onBeforeUnmount(() => dialog.value?.close());
       >
         <SituateIcon name="restore" />
       </SituateButton>
-      <SituateIconButton
-        icon="more"
-        :label="t('layoutUi.namedPaneOptions', { title })"
-        aria-haspopup="menu"
-        :aria-expanded="optionsOpen"
-        :popovertarget="optionsId"
-        @click.prevent="emit('options', $event)"
-        @keydown.down.exact.prevent="emit('options', $event)"
-        @keydown.up.exact.prevent="emit('options', $event)"
+      <PaneControls
+        :pane="pane"
+        :title="title"
+        :shortcut="shortcut"
+        :options-id="optionsId"
+        :options-open="optionsOpen"
+        @history="emit('history', $event)"
+        @options="emit('options', $event)"
       />
     </div>
     <SituateDialog
@@ -213,13 +207,6 @@ onBeforeUnmount(() => dialog.value?.close());
   flex-shrink: 0;
   width: 44px;
   justify-content: center;
-}
-.maximized-pane-toolbar :deep(.situate-icon-button) {
-  width: 44px;
-  height: 44px;
-  flex-basis: 44px;
-  padding: var(--situate-space-3);
-  border-radius: var(--situate-radius-small);
 }
 @media (hover: hover) {
   .switch-pane:hover,

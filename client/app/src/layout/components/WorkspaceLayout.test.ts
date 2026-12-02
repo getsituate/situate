@@ -262,7 +262,7 @@ describe("workspace layout rendering", () => {
         () => `id-${++next}`,
       );
     const wrapper = render(state);
-    const trigger = wrapper.findAll(".pane-title")[0]!;
+    const trigger = wrapper.findAll(".pane-options-trigger")[0]!;
     expect(wrapper.find(".layout-limit").exists()).toBe(false);
     expect(wrapper.find("dialog.error-dialog[open]").exists()).toBe(false);
     for (const key of ["splitRight", "splitBelow"]) {
@@ -761,7 +761,7 @@ describe("workspace layout rendering", () => {
   });
   it("provides a keyboard move alternative and non-destructive maximize", async () => {
     const wrapper = render();
-    await wrapper.get('[data-pane="A"] .pane-title').trigger("click");
+    await wrapper.get('[data-pane="A"] .pane-options-trigger').trigger("click");
     await button(wrapper, "movePane").trigger("click");
     expect(wrapper.findAll(".move-pane-form .situate-select")).toHaveLength(2);
     await chooseSelect(wrapper, '[role="combobox"][id$="-move-target"]', "C");
@@ -779,7 +779,7 @@ describe("workspace layout rendering", () => {
       edge: "top",
     });
     const arrangement = wrapper.props("state").tabs[0]!.layout;
-    await wrapper.get('[data-pane="A"] .pane-title').trigger("click");
+    await wrapper.get('[data-pane="A"] .pane-options-trigger').trigger("click");
     await button(wrapper, "maximize").trigger("click");
     expect(wrapper.findAll(".pane-tile")).toHaveLength(1);
     expect(wrapper.find(".maximized-pane-header").exists()).toBe(true);
@@ -832,7 +832,9 @@ describe("workspace layout rendering", () => {
     "dismisses Move pane when %s changes its source",
     async (type) => {
       const wrapper = render();
-      await wrapper.get('[data-pane="A"] .pane-title').trigger("click");
+      await wrapper
+        .get('[data-pane="A"] .pane-options-trigger')
+        .trigger("click");
       await button(wrapper, "movePane").trigger("click");
       const dialog = wrapper.get(".topic-dialog").element as HTMLDialogElement;
       expect(dialog.open).toBe(true);
@@ -1100,7 +1102,7 @@ describe("workspace layout rendering", () => {
   });
   it("splits a pane into an empty host destination and resets the last closed pane", async () => {
     const wrapper = render(fixture(false));
-    await wrapper.get(".surface-pane-options").trigger("click");
+    await wrapper.get(".pane-options-trigger").trigger("click");
     await button(wrapper, "splitBelow").trigger("click");
     expect(lastIntent(wrapper)).toEqual({
       type: "split",
@@ -1112,13 +1114,11 @@ describe("workspace layout rendering", () => {
     const added = wrapper.props("state").tabs[0]!.panes[1]!;
     expect(added.navigation.entries[0]!.target).toEqual({ kind: "empty" });
     await wrapper
-      .get(`[data-pane="${added.id}"] [aria-label="⟦layoutUi.closePane⟧"]`)
+      .get(`[data-pane="${added.id}"] .pane-options-trigger`)
       .trigger("click");
+    await button(wrapper, "closePane").trigger("click");
     expect(wrapper.findAll(".pane-tile")).toHaveLength(1);
-    expect(wrapper.find('[aria-label="⟦layoutUi.closePane⟧"]').exists()).toBe(
-      false,
-    );
-    await wrapper.get(".surface-pane-options").trigger("click");
+    await wrapper.get(".pane-options-trigger").trigger("click");
     await button(wrapper, "closePane").trigger("click");
     expect(wrapper.findAll('[role="tab"]')).toHaveLength(1);
     expect(

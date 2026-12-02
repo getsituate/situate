@@ -28,6 +28,7 @@ import MaximizedPaneHeader from "./MaximizedPaneHeader.vue";
 import { t } from "@situate/localization";
 import SplitLayout from "./SplitLayout.vue";
 import PaneTile from "./PaneTile.vue";
+import PaneControls from "./PaneControls.vue";
 import PaneHistory from "./PaneHistory.vue";
 import PanePager from "./PanePager.vue";
 import TabActions from "./TabActions.vue";
@@ -881,7 +882,25 @@ defineExpose({
         @close="closeTab(tab.id)"
       />
       <div v-if="tab && focusPane && lonePane" class="surface-pane-actions">
+        <PaneControls
+          v-if="!narrow"
+          :pane="focusPane"
+          :title="paneTitle(focusPane)"
+          :shortcut="shortcut"
+          :options-id="paneMenuId"
+          :options-open="paneMenu?.paneId === focusPane.id"
+          @history="
+            paneAction({
+              type: 'history',
+              tabId: tab.id,
+              paneId: focusPane.id,
+              delta: $event,
+            })
+          "
+          @options="togglePaneMenu(focusPane.id, $event)"
+        />
         <PaneHistory
+          v-else
           :pane="focusPane"
           :shortcut="shortcut"
           @navigate="
@@ -892,20 +911,6 @@ defineExpose({
               delta: $event,
             })
           "
-        />
-        <SituateIconButton
-          v-if="!narrow"
-          class="surface-pane-options"
-          icon="split"
-          :label="
-            t('layoutUi.namedPaneOptions', { title: paneTitle(focusPane) })
-          "
-          aria-haspopup="menu"
-          :aria-expanded="paneMenu?.paneId === focusPane.id"
-          :popovertarget="paneMenuId"
-          @click.prevent="togglePaneMenu(focusPane.id, $event)"
-          @keydown.down.exact.prevent="togglePaneMenu(focusPane.id, $event)"
-          @keydown.up.exact.prevent="togglePaneMenu(focusPane.id, $event)"
         />
       </div>
       <TabActions
@@ -1384,7 +1389,6 @@ defineExpose({
 .surface-pane-actions {
   display: flex;
   align-items: center;
-  gap: var(--situate-space-1);
   padding-inline-start: var(--situate-space-2);
   margin-inline-start: var(--situate-space-2);
   border-inline-start: 1px solid var(--situate-line);

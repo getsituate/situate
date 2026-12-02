@@ -275,8 +275,8 @@ test("keeps dates, runs and exceptions on one reading column", async ({
     .getByRole("button", { name: "Pane layout: Activity", exact: true })
     .click();
   await preview
-    .getByRole("dialog", { name: "Pane layout", exact: true })
-    .getByRole("button", { name: "Add pane to the right", exact: true })
+    .getByRole("menu", { name: "Pane layout", exact: true })
+    .getByRole("menuitem", { name: "Add pane to the right", exact: true })
     .click();
   await expect(
     preview.getByRole("heading", {
