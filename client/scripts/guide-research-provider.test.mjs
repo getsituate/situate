@@ -1,59 +1,90 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
+  capturePrompt,
   createResearchProvider,
+  notePath,
+  query,
   researchPrompt,
 } from "./guide-research-provider.mjs";
 
-const nypon =
-  "https://www.ikea.com/gb/en/p/nypon-plant-pot-in-outdoor-grey-30395627/";
-const foerenlig =
-  "https://www.ikea.com/gb/en/p/foerenlig-plant-pot-in-outdoor-white-40535948/";
-
-const textParts = (text) => [{ type: "text", text }];
+const source =
+  "https://www.rhs.org.uk/advice/grow-your-own/containers/june-edible-container-idea";
+const initialText =
+  "# Plan the balcony\n\n- Direct sun most of the afternoon\n- One deep planter for two culinary herbs\n";
+const fetched = {
+  requestedUrl: source,
+  url: source,
+  fetchedAt: 1796209200000,
+  content:
+    "Thyme, rosemary or oregano. Choose a sunny, sheltered spot. Use a container at least 20cm (8in) deep with drainage holes. Plant 15-20cm (6-8in) apart. Water the plants when the compost dries out.",
+};
+const search = (results = [{ url: source }]) => ({ provider: "exa", results });
 
 function chat(provider) {
-  const messages = [{ role: "user", content: researchPrompt }];
-  const tools = ["web_search", "web_fetch"].map((name) => ({
-    function: { name },
-  }));
-  const next = () => provider.respond({ messages, tools });
-  let response = next();
+  const messages = [];
+  const tools = ["read", "write", "edit", "web_search", "web_fetch"].map(
+    (name) => ({ function: { name } }),
+  );
+  const respond = () => provider.respond({ messages, tools });
+  let response;
   return {
-    current: () => response.tool_calls[0].function,
+    send(content) {
+      messages.push({ role: "user", content });
+      response = respond();
+      return response;
+    },
+    tool() {
+      const { name, arguments: args } = response.tool_calls[0].function;
+      return { name, args: JSON.parse(args) };
+    },
     result(value) {
       messages.push(response, {
         role: "tool",
         tool_call_id: response.tool_calls[0].id,
-        content: textParts(JSON.stringify(value)),
+        content: [{ type: "text", text: JSON.stringify(value) }],
       });
-      response = next();
+      response = respond();
       return response;
     },
   };
 }
 
-const search = (url) => ({
-  provider: "exa",
-  results: [{ title: "Plant pot", url }],
-});
-const page = (url, content) => ({
-  requestedUrl: url,
-  url,
-  content,
-  fetchedAt: 1796209200000,
+const receipt = (after) => ({
+  change: { path: notePath, after, afterRevision: "saved" },
 });
 
-test("the release's access check and title request do not consume a research step", () => {
+function startResearch(provider) {
+  const turn = chat(provider);
+  turn.send(capturePrompt);
+  assert.deepEqual(turn.tool(), {
+    name: "write",
+    args: { path: notePath, text: initialText, expectedRevision: null },
+  });
+  assert.match(
+    turn.result(receipt(initialText)).content,
+    /saved your balcony details/u,
+  );
+  turn.send(researchPrompt);
+  assert.deepEqual(turn.tool(), { name: "read", args: { path: notePath } });
+  turn.result({ path: notePath, text: initialText, revision: "existing" });
+  assert.deepEqual(turn.tool(), { name: "web_search", args: { query } });
+  return turn;
+}
+
+test("the release's access check and title request do not consume a note step", () => {
   const provider = createResearchProvider();
   assert.equal(
     provider.respond({
       messages: [
         {
           role: "user",
-          content: textParts(
-            "Reply briefly to confirm that this connection can answer.",
-          ),
+          content: [
+            {
+              type: "text",
+              text: "Reply briefly to confirm that this connection can answer.",
+            },
+          ],
         },
       ],
     }).content,
@@ -62,79 +93,67 @@ test("the release's access check and title request do not consume a research ste
   assert.equal(
     provider.respond({
       messages: [
-        {
-          role: "system",
-          content: textParts(
-            "Write a short conversation title summarizing the user's request.",
-          ),
-        },
-        { role: "user", content: researchPrompt },
+        { role: "system", content: "Write a short conversation title." },
+        { role: "user", content: capturePrompt },
       ],
     }).content,
-    "Planters for a small balcony",
+    "Herbs for a sunny balcony",
   );
-  assert.equal(chat(provider).current().name, "web_search");
-  assert.deepEqual(provider.evidence.searches, []);
+  startResearch(provider);
 });
 
-test("answer cites both result URLs and uses the fetched outside measurements", () => {
+test("the live care advice updates the same note and is only reported saved after the receipt", () => {
   const provider = createResearchProvider();
-  const turn = chat(provider);
-  assert.match(turn.current().arguments, /NYPON/u);
-  turn.result(search(nypon));
-  assert.match(turn.current().arguments, /40535948/u);
-  turn.result(search(foerenlig));
-  assert.deepEqual(JSON.parse(turn.current().arguments), { url: nypon });
-  turn.result(page(nypon, "Inside diameter: 19 cm\nOutside diameter22 cm"));
-  assert.deepEqual(JSON.parse(turn.current().arguments), { url: foerenlig });
-  const answer = turn.result(
-    page(foerenlig, "**Outside diameter:** 23 cm\nHeight: 18 cm"),
-  ).content;
-  assert.ok(answer.includes(`(${nypon}): 22 cm outside diameter`));
-  assert.ok(answer.includes(`(${foerenlig}): 23 cm outside diameter`));
-  assert.match(answer, /45 cm wide by 23 cm deep/u);
-  assert.deepEqual(
-    provider.evidence.pages.map((item) => item.excerpt),
-    ["Outside diameter22 cm", "Outside diameter: 23 cm"],
+  const turn = startResearch(provider);
+  turn.result(search());
+  assert.deepEqual(turn.tool(), { name: "web_fetch", args: { url: source } });
+  turn.result({
+    ...fetched,
+    content: fetched.content.replace("20cm (8in) deep", "25cm deep"),
+  });
+  const { name, args } = turn.tool();
+  assert.equal(name, "edit");
+  assert.equal(args.path, notePath);
+  assert.equal(args.expectedRevision, "existing");
+  assert.equal(args.edits[0].oldText, initialText);
+  const text = args.edits[0].newText;
+  assert.ok(text.startsWith(initialText));
+  assert.match(text, /25 cm deep with drainage holes/u);
+  assert.match(text, /15–20 cm apart/u);
+  assert.ok(text.includes(source));
+  assert.equal(provider.evidence.savedText, undefined);
+  assert.match(turn.result(receipt(text)).content, /added a care plan/u);
+  assert.equal(provider.evidence.savedText, text);
+  assert.equal(provider.evidence.search.foundInSearch, true);
+});
+
+test("a missing result can fetch the known source, but unsupported or redirected advice cannot be saved", () => {
+  for (const [page, error] of [
+    [{ ...fetched, content: "Some garden advice." }, /did not confirm/u],
+    [{ ...fetched, url: "https://example.test/guide" }, /No live RHS/u],
+  ]) {
+    const provider = createResearchProvider();
+    const turn = startResearch(provider);
+    turn.result(search([{ url: "https://example.test/guide" }]));
+    assert.deepEqual(turn.tool(), { name: "web_fetch", args: { url: source } });
+    assert.equal(provider.evidence.search.foundInSearch, false);
+    assert.throws(() => turn.result(page), error);
+    assert.equal(provider.evidence.savedText, undefined);
+  }
+});
+
+test("search or save errors cannot produce a success reply", () => {
+  const failedSearch = createResearchProvider();
+  assert.throws(
+    () =>
+      startResearch(failedSearch).result({ error: "native.web.searchFailed" }),
+    /native\.web\.searchFailed/u,
   );
-});
-
-test("search errors, unrelated results and non-official URLs never produce a fetch or answer", () => {
-  for (const [result, reason] of [
-    [
-      { error: "native.web.searchFailed" },
-      /guide-search-0: native\.web\.searchFailed/u,
-    ],
-    [search(foerenlig), /did not return NYPON/],
-    [search(nypon.replace("ikea.com", "ikea.example")), /did not return NYPON/],
-  ]) {
-    const provider = createResearchProvider();
-    const turn = chat(provider);
-    assert.throws(() => turn.result(result), reason);
-    assert.equal(provider.evidence.answer, undefined);
-    assert.equal(provider.evidence.searches.length, 0);
-  }
-});
-
-test("missing, ambiguous, redirected or oversized outside dimensions cannot yield an answer", () => {
-  for (const [fetched, reason] of [
-    [page(nypon, "Inside diameter: 19 cm"), /unambiguous outside diameter/],
-    [
-      page(nypon, "Outside diameter: 21 cm\nOutside diameter: 22 cm"),
-      /unambiguous outside diameter/,
-    ],
-    [
-      { ...page(nypon, "Outside diameter: 22 cm"), url: foerenlig },
-      /No IKEA UK product page/,
-    ],
-    [page(nypon, "Outside diameter: 26 cm"), /does not fit the depth/],
-  ]) {
-    const provider = createResearchProvider();
-    const turn = chat(provider);
-    turn.result(search(nypon));
-    turn.result(search(foerenlig));
-    assert.throws(() => turn.result(fetched), reason);
-    assert.equal(provider.evidence.answer, undefined);
-    assert.equal(provider.evidence.pages.length, 0);
-  }
+  assert.equal(failedSearch.evidence.answer, undefined);
+  const failedSave = createResearchProvider();
+  const turn = startResearch(failedSave);
+  turn.result(search());
+  turn.result(fetched);
+  assert.throws(() => turn.result({ isError: true }), /guide-update-note/u);
+  assert.equal(failedSave.evidence.answer, undefined);
 });

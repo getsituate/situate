@@ -9,8 +9,9 @@ import { PINNED_AGENT_MODEL } from "./agent-e2e-provider.mjs";
 import { startFinalArtifactProvider } from "./final-artifact-journeys.mjs";
 import { captureGuestProfile } from "./guide-capture-profile.mjs";
 import {
+  capturePrompt,
   createResearchProvider,
-  queries,
+  notePath,
   researchPrompt,
 } from "./guide-research-provider.mjs";
 import { requireNativeDesktop } from "./native-desktop-session.mjs";
@@ -320,18 +321,29 @@ try {
   await click("Finish setup");
   await action("navigation", target("New chat", "AXButton", true));
   await click("New chat", "AXButton", true);
-  phase = "public_search_and_fetch";
+  phase = "save_balcony_note";
+  await fill("Message", capturePrompt, "AXTextArea");
+  await click("Send message", "AXButton", true);
+  await action(
+    "assert",
+    target(
+      "I saved your balcony details in Plan the balcony.",
+      "AXStaticText",
+      true,
+    ),
+  );
+  phase = "research_and_update_note";
   await fill("Message", researchPrompt, "AXTextArea");
   await click("Send message", "AXButton", true);
   await waitFor(
-    "two live searches, two verified manufacturer pages and answer",
+    "live research and saved herb care plan",
     () => research.evidence.answer,
     150_000,
   );
-  phase = "capture_answer";
-  for (const page of research.evidence.pages)
-    await action("assert", target(`${page.name} — IKEA UK`, "AXLink", true));
-  await action("assert", target(research.evidence.fit, "AXStaticText", true));
+  assert.equal(
+    await readFile(join(parent, workspace, notePath), "utf8"),
+    research.evidence.savedText,
+  );
   assert.deepEqual(
     JSON.parse(await readFile(analyticsPath, "utf8")),
     analytics,
@@ -348,33 +360,30 @@ try {
       output: join(artifacts, name),
       signal,
     });
-  await screenshot("answer.png");
   phase = "capture_search_history";
-  const durationLabel = (label) =>
-    /^(?:Work history|Completed|less than 1 sec|(?:\d+ min )?\d+ sec)$/u.test(
-      label,
-    );
-  const historyLabel = await waitFor("work history disclosure", async () => {
-    const labels = (await windowElements())
-      .filter(([role]) => role === "AXButton")
-      .flatMap(([, ...labels]) => labels.find(durationLabel) ?? []);
-    assert(labels.length <= 1, "Work history disclosure is ambiguous");
-    return labels[0];
-  });
-  await click(historyLabel, "AXButton", true);
-  const searchGroup = await waitFor("public search group", async () => {
-    const candidates = (await windowElements()).filter(
-      ([role, ...labels]) =>
-        ["AXDisclosureTriangle", "AXButton"].includes(role) &&
-        labels.includes("Searched 2 sources"),
-    );
-    assert(candidates.length <= 1, "Public search group is ambiguous");
-    return candidates[0];
-  });
-  await click("Searched 2 sources", searchGroup[0], true);
-  for (const query of queries)
-    await action("assert", target(query, "AXStaticText", true));
+  for (const kind of ["history", "search"]) {
+    await waitFor(`${kind} disclosure`, async () => {
+      try {
+        return (
+          (await run("/usr/bin/swift", [
+            join(root, "client/scripts/guide-research-disclosure.swift"),
+            String(pid),
+            window,
+            kind,
+          ])) === "expanded"
+        );
+      } catch {
+        return false;
+      }
+    });
+  }
   await screenshot("search-history.png");
+  phase = "capture_saved_note";
+  await action("navigation", target("Files", "AXButton", true));
+  await click("Files", "AXButton", true);
+  await click(notePath, "AXButton", true);
+  await action("assert", target("Herb care plan", "AXStaticText", true));
+  await screenshot("note.png");
   await writeArtifact("evidence.json", {
     version,
     locale: "en",
@@ -401,8 +410,8 @@ try {
     error: detail,
     keychainPromptVisible,
     fixture: provider?.report(),
-    searches: research.evidence.searches,
-    pages: research.evidence.pages,
+    search: research.evidence.search,
+    page: research.evidence.page,
     elements,
   });
   process.exitCode = 1;

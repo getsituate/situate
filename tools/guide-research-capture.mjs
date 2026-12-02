@@ -20,6 +20,7 @@ const archiveHash =
 const files = [
   ...[
     "guide-research-guest.mjs",
+    "guide-research-disclosure.swift",
     "guide-capture-profile.mjs",
     "guide-research-provider.mjs",
     "agent-e2e-fixture.mjs",
@@ -76,7 +77,7 @@ try {
   console.log(`Guide capture output: ${output}`);
   const artifacts =
     code === 0
-      ? ["evidence.json", "answer.png", "search-history.png"]
+      ? ["evidence.json", "note.png", "search-history.png"]
       : ["diagnostic.json"];
   for (const name of artifacts)
     await writeFile(join(output, name), await vm.readArtifact(name), {

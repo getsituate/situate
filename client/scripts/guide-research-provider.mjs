@@ -1,77 +1,61 @@
 import assert from "node:assert/strict";
 import { completionTurn } from "./final-artifact-journeys.mjs";
 
+export const notePath = "Plan the balcony.md";
+export const capturePrompt =
+  "My balcony gets direct sun most of the afternoon. I have a deep planter and want to grow two herbs for cooking. Save this in a note called Plan the balcony.";
 export const researchPrompt =
-  "My balcony has a space 60 cm wide by 25 cm deep. Search public UK manufacturer pages for two planters that fit side by side. Cite each page and verify the outside dimensions.";
+  "Use my balcony note to find two culinary herbs that grow well together in a sunny container. Search the web, then add a short planting and watering plan with a source link to the same note.";
+export const query =
+  "RHS Mediterranean herbs container thyme oregano sunny drainage watering";
+const source =
+  "https://www.rhs.org.uk/advice/grow-your-own/containers/june-edible-container-idea";
+const initialNote =
+  "# Plan the balcony\n\n- Direct sun most of the afternoon\n- One deep planter for two culinary herbs\n";
 
-const products = ["NYPON", "FÖRENLIG"];
-export const queries = [
-  "site:ikea.com/gb/en/p NYPON 30395627 plant pot IKEA UK",
-  "site:ikea.com/gb/en/p FOERENLIG 40535948 plant pot IKEA UK",
-];
-const productPaths = [
-  "/gb/en/p/nypon-plant-pot-in-outdoor-grey-30395627/",
-  "/gb/en/p/foerenlig-plant-pot-in-outdoor-white-40535948/",
-];
-
-function manufacturerUrl(value, index) {
-  const url = new URL(value);
-  assert(
-    url.origin === "https://www.ikea.com" &&
+function isSource(value) {
+  try {
+    const url = new URL(value);
+    return (
       !url.username &&
       !url.password &&
-      url.pathname.replace(/\/?$/u, "/") === productPaths[index],
-    `No IKEA UK product page for ${products[index]}`,
-  );
-  return url.origin + productPaths[index];
-}
-
-function selectUrl(result, index) {
-  assert(
-    ["keenable", "exa", "duckduckgo"].includes(result.provider) &&
-      Array.isArray(result.results),
-    `No live search results for ${products[index]}`,
-  );
-  for (const hit of result.results) {
-    try {
-      return manufacturerUrl(hit.url, index);
-    } catch {
-      // Other domains and variants are not sources for this comparison.
-    }
+      url.origin + url.pathname.replace(/\/$/u, "") === source
+    );
+  } catch {
+    return false;
   }
-  throw new Error(`Live search did not return ${products[index]} on IKEA UK`);
 }
 
-function measurement(page, requestedUrl, index) {
+function carePlan(page) {
   assert(
-    page.requestedUrl === requestedUrl &&
-      manufacturerUrl(page.url, index) === requestedUrl &&
+    page.requestedUrl === source &&
+      isSource(page.url) &&
       Number.isSafeInteger(page.fetchedAt) &&
       page.fetchedAt > 0 &&
       typeof page.content === "string",
-    `No live manufacturer page for ${products[index]}`,
+    "No live RHS container guide",
   );
-  const text = page.content.replace(/[\*_`]/gu, "");
-  const matches = [
-    ...text.matchAll(
-      /\boutside\s+diameter\s*:?\s*(\d{1,2}(?:\.\d{1,2})?)\s*cm\b/giu,
-    ),
-  ];
+  const text = page.content.replace(/[\*_`]/gu, "").replace(/\s+/gu, " ");
+  const facts = [
+    /\bthyme\b.{0,120}\boregano\b/iu,
+    /\bsunny,? sheltered spot\b/iu,
+    /\bat least (\d+)\s*cm.{0,25}\bdeep\b/iu,
+    /\bdrainage holes\b/iu,
+    /\b(\d+)\s*[-–]\s*(\d+)\s*cm.{0,25}\bapart\b/iu,
+    /\bwater the plants when the compost dries out\b/iu,
+  ].map((pattern) => text.match(pattern));
   assert(
-    new Set(matches.map((match) => match[1])).size === 1,
-    `No unambiguous outside diameter on ${products[index]} manufacturer page`,
+    facts.every(Boolean),
+    "The RHS page did not confirm the planting and watering guidance",
   );
-  const diameter = Number(matches[0][1]);
-  assert(
-    diameter > 0 && diameter <= 25,
-    `${products[index]} does not fit the depth`,
-  );
+  const [, , depth, , spacing] = facts;
   return {
-    name: products[index],
-    url: requestedUrl,
-    diameter,
-    excerpt: matches[0][0],
-    fetchedAt: page.fetchedAt,
+    evidence: {
+      url: source,
+      fetchedAt: page.fetchedAt,
+      excerpts: facts.map((fact) => fact[0]),
+    },
+    text: `\n## Herb care plan\n\n- Grow thyme and oregano together in a sunny, sheltered spot.\n- Use a container at least ${depth[1]} cm deep with drainage holes.\n- Space the plants ${spacing[1]}–${spacing[2]} cm apart. Water when the compost dries out.\n\nSource: [RHS: Mediterranean herbs in a container](${source})\n`,
   };
 }
 
@@ -87,25 +71,25 @@ function messageText(content) {
 }
 
 function output(body, id) {
-  const matches = body.messages.filter(
-    (message) => message.role === "tool" && message.tool_call_id === id,
+  const [message, ...extra] = body.messages.filter(
+    (entry) => entry.role === "tool" && entry.tool_call_id === id,
   );
   assert(
-    matches.length === 1 &&
-      typeof matches[0].content === "string" &&
-      matches[0].content,
+    message && !extra.length && typeof message.content === "string",
     `Missing Situate result for ${id}`,
   );
-  const content = matches[0].content;
-  const result = /^native\.web\.[a-zA-Z]+$/u.test(content)
-    ? { error: content }
-    : JSON.parse(content);
+  const result = /^native\.web\.[a-zA-Z]+$/u.test(message.content)
+    ? { error: message.content }
+    : JSON.parse(message.content);
   if (
     typeof result?.error === "string" &&
     /^native\.web\.[a-zA-Z]+$/u.test(result.error)
   )
     throw new Error(`Situate could not complete ${id}: ${result.error}`);
-  assert(result && !result.error, `Situate could not complete ${id}`);
+  assert(
+    result && !result.error && !result.isError && result.ok !== false,
+    `Situate could not complete ${id}`,
+  );
   return result;
 }
 
@@ -127,15 +111,27 @@ function call(body, id, name, args) {
   };
 }
 
+function confirmWrite(body, id, text) {
+  const change = output(body, id).change;
+  assert(
+    change?.path === notePath &&
+      change.after === text &&
+      typeof change.afterRevision === "string",
+    `Situate did not save ${notePath}`,
+  );
+}
+
+const reply = (content) => ({ role: "assistant", content });
+
 export function createResearchProvider() {
   const evidence = {
     provider:
-      "Deterministic local Chat Completions; public search and fetch performed by Situate",
-    searches: [],
-    pages: [],
+      "Deterministic local Chat Completions; public search, fetch and note edits performed by Situate",
   };
   let phase = 0;
   let failure;
+  let savedText;
+  let original;
   function respond(body) {
     body = {
       ...body,
@@ -155,13 +151,15 @@ export function createResearchProvider() {
       user?.content ===
       "Reply briefly to confirm that this connection can answer."
     )
-      return { role: "assistant", content: "Connection ready." };
+      return reply("Connection ready.");
     if (
       title &&
       typeof user?.content === "string" &&
-      user.content.includes(researchPrompt)
+      [capturePrompt, researchPrompt].some((prompt) =>
+        user.content.includes(prompt),
+      )
     )
-      return { role: "assistant", content: "Planters for a small balcony" };
+      return reply("Herbs for a sunny balcony");
     if (
       title ||
       body.messages.some(
@@ -173,51 +171,71 @@ export function createResearchProvider() {
     )
       return completionTurn(body);
     try {
-      assert(
-        user?.content === researchPrompt,
+      assert(!failure, "Research already failed");
+      if (user?.content === capturePrompt) {
+        if (phase === 0) {
+          phase++;
+          return call(body, "guide-create-note", "write", {
+            path: notePath,
+            text: initialNote,
+            expectedRevision: null,
+          });
+        }
+        assert.equal(phase, 1, "The note already exists");
+        confirmWrite(body, "guide-create-note", initialNote);
+        phase++;
+        return reply("I saved your balcony details in Plan the balcony.");
+      }
+      assert.equal(
+        user?.content,
+        researchPrompt,
         "Unexpected fixture conversation",
       );
-      assert(!failure, "Research already failed");
-      assert(phase <= 4, "Research already finished");
-      const step = phase++;
-      if (step === 1 || step === 2) {
-        const index = step - 1;
-        const result = output(body, `guide-search-${index}`);
-        const url = selectUrl(result, index);
-        evidence.searches.push({
-          query: queries[index],
-          provider: result.provider,
-          url,
-        });
+      switch (phase++) {
+        case 2:
+          return call(body, "guide-read-note", "read", { path: notePath });
+        case 3:
+          original = output(body, "guide-read-note");
+          assert(
+            original.path === notePath &&
+              original.text === initialNote &&
+              original.revision,
+            "The balcony note does not contain the starting details",
+          );
+          return call(body, "guide-search", "web_search", { query });
+        case 4: {
+          const result = output(body, "guide-search");
+          assert(
+            ["keenable", "exa", "duckduckgo"].includes(result.provider) &&
+              Array.isArray(result.results),
+            "No live search results",
+          );
+          evidence.search = {
+            query,
+            provider: result.provider,
+            foundInSearch: result.results.some(({ url }) => isSource(url)),
+          };
+          return call(body, "guide-fetch", "web_fetch", { url: source });
+        }
+        case 5: {
+          const plan = carePlan(output(body, "guide-fetch"));
+          evidence.page = plan.evidence;
+          savedText = original.text + plan.text;
+          return call(body, "guide-update-note", "edit", {
+            path: notePath,
+            expectedRevision: original.revision,
+            edits: [{ oldText: original.text, newText: savedText }],
+          });
+        }
+        case 6:
+          confirmWrite(body, "guide-update-note", savedText);
+          evidence.savedText = savedText;
+          evidence.answer =
+            "I added a care plan for thyme and oregano to Plan the balcony, with a link to the RHS guide.";
+          return reply(evidence.answer);
+        default:
+          throw new Error("Research is not ready or already finished");
       }
-      if (step === 3 || step === 4) {
-        const index = step - 3;
-        evidence.pages.push(
-          measurement(
-            output(body, `guide-fetch-${index}`),
-            evidence.searches[index].url,
-            index,
-          ),
-        );
-      }
-      if (step === 4) {
-        const [first, second] = evidence.pages;
-        const width =
-          Math.round((first.diameter + second.diameter) * 100) / 100;
-        assert(width <= 60, "The verified planters do not fit side by side");
-        const depth = Math.max(first.diameter, second.diameter);
-        evidence.fit = `Together: ${width} cm wide by ${depth} cm deep.`;
-        evidence.answer = `Both round planters fit side by side:\n\n- [${first.name} — IKEA UK](${first.url}): ${first.diameter} cm outside diameter.\n- [${second.name} — IKEA UK](${second.url}): ${second.diameter} cm outside diameter.\n\n${evidence.fit}`;
-        return { role: "assistant", content: evidence.answer };
-      }
-      if (step < 2)
-        return call(body, `guide-search-${step}`, "web_search", {
-          query: queries[step],
-        });
-      const index = step - 2;
-      return call(body, `guide-fetch-${index}`, "web_fetch", {
-        url: evidence.searches[index].url,
-      });
     } catch (error) {
       failure =
         error instanceof SyntaxError
