@@ -6,7 +6,7 @@ import sys
 import tempfile
 import unittest
 
-from preflight import Refusal, check, sha256
+from preflight import Refusal, check, predecessor_hash, sha256
 
 
 PACKAGE = "ghcr.io/getsituate/situate-sync"
@@ -72,6 +72,8 @@ def inputs(action="rollout", *, manifest_config=None, index=False):
     previous_identity = {"image_ref": image("d"), "image_id": digest("d")}
     if action == "rollback":
         previous_identity = {key: publication[key] for key in previous_identity}
+    previous = {"target": target.copy(), **previous_identity, **copy.deepcopy(db_format),
+                "container_id": "4" * 64, "journal_generation": "gen-1"}
 
     def observed(*binding, **extra):
         return {"fence": fence.copy(), **{key: target[key] for key in binding}, **extra}
@@ -92,12 +94,12 @@ def inputs(action="rollout", *, manifest_config=None, index=False):
                               container_id=current_runtime["container_id"],
                               **copy.deepcopy(db_format), catalog_fingerprint=schema_format["fingerprint"]),
             "ingress": observed("ingress_scope_sha256", container_id=current_runtime["container_id"]),
-            "journal": observed(operation="settled", older_image_refs=[image("f")]),
+            "journal": observed(operation="settled", previous_sha256=predecessor_hash(previous),
+                                older_image_refs=[image("f")]),
         },
         "current": {"target": target.copy(), **current_runtime, **copy.deepcopy(db_format),
                     "journal_generation": "gen-2"},
-        "previous": {"target": target.copy(), **previous_identity, **copy.deepcopy(db_format),
-                     "container_id": "4" * 64, "journal_generation": "gen-1"},
+        "previous": previous,
     }
     return seal(publication, evidence), raw_manifest, evidence
 
@@ -257,18 +259,34 @@ class PreflightTests(unittest.TestCase):
     def test_rollback_requires_previous_config_image_id(self):
         receipt, manifest, evidence = inputs("rollback")
         evidence["previous"]["image_id"] = digest("7")
+        evidence["live"]["journal"]["previous_sha256"] = predecessor_hash(evidence["previous"])
         with self.assertRaisesRegex(Refusal, "Previous deployment image or store format"):
+            check(receipt, manifest, evidence)
+
+    def test_refuses_older_record_substituted_for_journal_predecessor(self):
+        receipt, manifest, evidence = inputs("rollback")
+        older = {**evidence["previous"], "journal_generation": "gen-0"}
+        immediate = {**evidence["previous"], "image_ref": image("5"), "image_id": digest("5")}
+        journal = evidence["live"]["journal"]
+        journal["older_image_refs"].append(older["image_ref"])
+        journal["previous_sha256"] = predecessor_hash(immediate)
+        evidence["previous"] = older
+        with self.assertRaisesRegex(Refusal, "predecessor does not match the fenced journal"):
             check(receipt, manifest, evidence)
 
     def test_refuses_unrelated_or_older_rollback_and_older_rollout(self):
         receipt, manifest, evidence = inputs()
+        journal = evidence["live"]["journal"]
+        previous = evidence["previous"]
         evidence["previous"] = None
+        journal["previous_sha256"] = None
         check(receipt, manifest, evidence)
         evidence["action"] = "rollback"
         with self.assertRaisesRegex(Refusal, "recorded previous digest"):
             check(receipt, manifest, evidence)
-        evidence["previous"] = inputs()[2]["previous"]
-        evidence["live"]["journal"]["older_image_refs"].append(evidence["review"]["image_ref"])
+        evidence["previous"] = previous
+        journal["previous_sha256"] = predecessor_hash(previous)
+        journal["older_image_refs"].append(evidence["review"]["image_ref"])
         with self.assertRaisesRegex(Refusal, "recorded previous digest"):
             check(receipt, manifest, evidence)
         evidence["action"] = "rollout"
