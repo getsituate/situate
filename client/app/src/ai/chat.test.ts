@@ -1219,6 +1219,54 @@ test("cancelling a shared file picker leaves the saved draft unchanged", async (
   expect(chat.state.attachmentBusy).toBe(false);
 });
 
+test("an image pasted while the file picker is open joins the saved draft without sending", async () => {
+  const chat = await ready();
+  chat.state.draft = "Keep this draft";
+  await chat.saveDraft();
+  let select!: (value: unknown) => void;
+  const image = {
+    id: "image",
+    name: "pasted.png",
+    mimeType: "image/png",
+    size: 4,
+  };
+  const report = {
+    id: "report",
+    name: "report.pdf",
+    mimeType: "text/plain",
+    size: 19,
+  };
+  mock.invoke.mockImplementation((command, args) => {
+    if (command === "ai_attachment_pick")
+      return new Promise((resolve) => {
+        select = resolve;
+      });
+    if (command === "ai_attachment_put") return Promise.resolve(image);
+    return native(command, args);
+  });
+
+  const selection = chat.pickAttachments();
+  const paste = chat.attachPastedImages([
+    new File([new Uint8Array([137, 80, 78, 71])], image.name, {
+      type: image.mimeType,
+    }),
+  ]);
+  await flushPromises();
+  expect(chat.state.attachmentBusy).toBe(true);
+  expect(mock.invoke).not.toHaveBeenCalledWith(
+    "ai_attachment_put",
+    expect.anything(),
+  );
+  select({ attachments: [report], references: [], failed: false });
+  await Promise.all([selection, paste]);
+  expect(ensure().record).toMatchObject({
+    draft: "Keep this draft",
+    runtime: { draftAttachments: [report, image] },
+  });
+  expect(chat.state.attachmentBusy).toBe(false);
+  expect(actionCalls("submit")).toHaveLength(0);
+});
+
 test.each([
   { count: 0, failed: true, error: "chat.attachmentFailed" },
   { count: 33, failed: false, error: "references.tooMany" },

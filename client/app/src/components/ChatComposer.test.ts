@@ -135,7 +135,7 @@ test("a failed text preview reports the error after a click and can be retried",
   wrapper.unmount();
 });
 
-test("paste intercepts image-only clipboard data but leaves plain text paste to the textarea", () => {
+test("paste intercepts image-only clipboard data but leaves plain text paste to the textarea", async () => {
   const wrapper = mount(ChatComposer, { props: { draft: "Keep typing" } });
   const field = wrapper.get("textarea").element;
   const image = new File(["image bytes"], "screenshot.png", {
@@ -153,6 +153,13 @@ test("paste intercepts image-only clipboard data but leaves plain text paste to 
       !types.some((type) => type === "text/plain"),
     );
   }
+  await wrapper.setProps({ draft: undefined });
+  const readOnlyPaste = new Event("paste", { bubbles: true, cancelable: true });
+  Object.defineProperty(readOnlyPaste, "clipboardData", {
+    value: { files: [image], types: ["Files"] },
+  });
+  field.dispatchEvent(readOnlyPaste);
+  expect(readOnlyPaste.defaultPrevented).toBe(false);
   expect(wrapper.emitted("pasteImages")).toEqual([[[image]], [[image]]]);
   expect(wrapper.emitted("send")).toBeUndefined();
   wrapper.unmount();

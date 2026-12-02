@@ -3,6 +3,7 @@ import {
   attachmentMessage,
   hydrateImages,
   retainImages,
+  storePastedImages,
 } from "./attachment-runtime";
 const invoke = vi.hoisted(() => vi.fn());
 vi.mock("@tauri-apps/api/core", () => ({ invoke }));
@@ -38,6 +39,53 @@ test("durable image references contain no binary and hydrate only for the provid
     id: "image-1",
   });
 });
+test("pasting several images retains accepted bytes and reports rejected files", async () => {
+  const valid = new File(
+    [new Uint8Array([0x89, 0x50, 0x4e, 0x47])],
+    "good.png",
+    {
+      type: "image/png",
+    },
+  );
+  const oversized = new File(
+    [new Uint8Array(8 * 1024 * 1024 + 1)],
+    "large.png",
+    {
+      type: "image/png",
+    },
+  );
+  const unsupported = new File(["svg"], "vector.svg", {
+    type: "image/svg+xml",
+  });
+  const corrupted = new File(["not an image"], "corrupt.png", {
+    type: "image/png",
+  });
+  const saved = {
+    id: "stored",
+    name: "good.png",
+    mimeType: "image/png",
+    size: 4,
+  };
+  invoke
+    .mockRejectedValueOnce("native.ai.conversation.versionInvalid")
+    .mockResolvedValueOnce(saved);
+
+  await expect(
+    storePastedImages("scope", [oversized, unsupported, corrupted, valid]),
+  ).resolves.toEqual({
+    attachments: [saved],
+    references: [],
+    failed: true,
+  });
+  expect(invoke).toHaveBeenCalledTimes(2);
+  expect(invoke).toHaveBeenLastCalledWith("ai_attachment_put", {
+    scope: "scope",
+    name: "good.png",
+    mimeType: "image/png",
+    bytes: [137, 80, 78, 71],
+  });
+});
+
 test("text-only models reject images before accepting queued input", async () => {
   const input = {
     id: "pending",
