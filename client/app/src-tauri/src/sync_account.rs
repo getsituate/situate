@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use uuid::Uuid;
 
 #[cfg(desktop)]
 mod client;
@@ -13,9 +14,12 @@ pub(crate) mod local_http;
 )]
 pub(crate) enum Action {
     Availability,
-    Cancel,
+    Cancel {
+        attempt_id: Uuid,
+    },
     RequestCode {
         email: String,
+        attempt_id: Uuid,
     },
     VerifyCode {
         email: String,
