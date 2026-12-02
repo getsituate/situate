@@ -13,6 +13,9 @@ use uuid::Uuid;
 
 const DIRECTORY: &str = "sync-mutation-journal";
 const MAGIC: &[u8; 8] = b"SITSYNC\0";
+const RESERVATION_MAGIC: &[u8; 8] = b"SITSYNR\0";
+const RESERVE: u8 = 32;
+const MAX_RESERVATION_RECEIPT_BYTES: usize = 128;
 const VERSION: u8 = 1;
 const HEADER_BYTES: usize = 8 + 1 + 1 + 16 + 32 + 32 + 16 + 16 + 16;
 const CHECKSUM_BYTES: usize = 20;
@@ -31,7 +34,7 @@ pub struct MutationKey {
 impl MutationKey {
     fn valid(self) -> bool {
         matches!(self.action, 0..=5 | 32..=39)
-            && (self.action == 32) == self.copy.is_none()
+            && (self.action == RESERVE) == self.copy.is_none()
             && self.copy.is_none_or(v4)
             && v4(self.account)
             && v4(self.device)
@@ -64,9 +67,9 @@ impl PendingMutation {
         &self.body
     }
 
-    fn header(&self) -> Vec<u8> {
+    fn header(&self, magic: &[u8; 8]) -> Vec<u8> {
         [
-            MAGIC.as_slice(),
+            magic.as_slice(),
             &[VERSION, self.key.action],
             self.binding.as_bytes(),
             &self.key.operation,
@@ -109,6 +112,18 @@ pub struct MutationJournal {
     record: String,
     stage: String,
     lock: String,
+    reservation: String,
+    reservation_stage: String,
+}
+
+pub enum ReservationJournalState {
+    Empty,
+    Pending(PendingMutation),
+    /// The binding and canonical terminal receipt. This does not grant authorization.
+    Resolved {
+        key: MutationKey,
+        body: Vec<u8>,
+    },
 }
 
 impl MutationJournal {
@@ -142,6 +157,8 @@ impl MutationJournal {
             record: format!("{binding}.pending"),
             stage: format!("{binding}.stage"),
             lock: format!("{binding}.lock"),
+            reservation: format!("{binding}.reservation"),
+            reservation_stage: format!("{binding}.reservation-stage"),
         })
     }
 
@@ -166,23 +183,96 @@ impl MutationJournal {
         }
         let _lock = self.acquire()?;
         self.recover_stage()?;
+        if request.key.action == RESERVE && self.read_reservation()?.is_some() {
+            return Err(io::ErrorKind::AlreadyExists.into());
+        }
         match self.read_pending()? {
             Some(existing) if existing == *request => (),
             Some(_) => return Err(io::ErrorKind::AlreadyExists.into()),
-            None => self.publish(request)?,
+            None => self.publish(
+                &self.stage,
+                &self.record,
+                &request.header(MAGIC),
+                request.body(),
+            )?,
         }
         self.flush()
     }
 
-    fn publish(&self, request: &PendingMutation) -> io::Result<()> {
-        let header = request.header();
-        let digest = checksum(&header, request.body())?;
+    /// Read both slots under the same lock so resolving a request cannot look like absence.
+    pub fn reservation_state(&self) -> io::Result<ReservationJournalState> {
+        let _lock = self.acquire()?;
+        self.recover_stage()?;
+        self.discard_stage(&self.reservation_stage)?;
+        let state = match self.read_reservation()? {
+            Some(receipt) => ReservationJournalState::Resolved {
+                key: receipt.key,
+                body: receipt.body,
+            },
+            None => self.read_pending()?.map_or(
+                ReservationJournalState::Empty,
+                ReservationJournalState::Pending,
+            ),
+        };
+        self.flush()?;
+        Ok(state)
+    }
+
+    /// Persist the canonical terminal receipt verified against the original request and caller.
+    /// A binding has one ordinary reservation. A later mutation in the same journal is untouched.
+    pub fn record_reservation_receipt(
+        &self,
+        original: &PendingMutation,
+        receipt: &[u8],
+    ) -> io::Result<()> {
+        if original.binding != self.binding
+            || original.key.action != RESERVE
+            || !(1..=MAX_RESERVATION_RECEIPT_BYTES).contains(&receipt.len())
+        {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        let _lock = self.acquire()?;
+        self.recover_stage()?;
+        self.discard_stage(&self.reservation_stage)?;
+        let pending = self.read_pending()?;
+        let matches_pending = pending.as_ref() == Some(original);
+        if pending.as_ref().is_some_and(|p| p.key.action == RESERVE) && !matches_pending {
+            return Err(io::ErrorKind::AlreadyExists.into());
+        }
+        match self.read_reservation()? {
+            Some(saved) if saved.key == original.key && saved.body == receipt => (),
+            Some(_) => return Err(io::ErrorKind::AlreadyExists.into()),
+            None if matches_pending => self.publish(
+                &self.reservation_stage,
+                &self.reservation,
+                &original.header(RESERVATION_MAGIC),
+                receipt,
+            )?,
+            None => return Err(io::ErrorKind::NotFound.into()),
+        }
+        // The receipt must survive a crash before removing the only durable request bytes.
+        self.flush()?;
+        if matches_pending {
+            self.dir.remove_file(&self.record)?;
+            self.flush()?;
+        }
+        Ok(())
+    }
+
+    fn publish(
+        &self,
+        stage_name: &str,
+        record: &str,
+        header: &[u8],
+        body: &[u8],
+    ) -> io::Result<()> {
+        let digest = checksum(header, body)?;
         let mut options = private_options();
         options.write(true).create_new(true);
-        let mut stage = self.dir.open_with(&self.stage, &options)?;
+        let mut stage = self.dir.open_with(stage_name, &options)?;
         let written = stage
-            .write_all(&header)
-            .and_then(|_| stage.write_all(request.body()))
+            .write_all(header)
+            .and_then(|_| stage.write_all(body))
             .and_then(|_| stage.write_all(&digest));
         let synced = written.and_then(|_| {
             let mut batch = SyncBatch::default();
@@ -190,9 +280,9 @@ impl MutationJournal {
             batch.finish()
         });
         let published =
-            synced.and_then(|_| rename_noreplace(&self.dir, &self.stage, &self.dir, &self.record));
+            synced.and_then(|_| rename_noreplace(&self.dir, stage_name, &self.dir, record));
         if published.is_err() {
-            self.recover_stage()?;
+            self.discard_stage(stage_name)?;
         }
         published
     }
@@ -235,15 +325,18 @@ impl MutationJournal {
     }
 
     fn recover_stage(&self) -> io::Result<()> {
-        // Only this binding's writer can create this reserved name under the lock.
-        // Even a complete stage was never published and cannot supply retry bytes.
-        let metadata = match self.dir.symlink_metadata(&self.stage) {
+        self.discard_stage(&self.stage)
+    }
+
+    fn discard_stage(&self, stage: &str) -> io::Result<()> {
+        // Even a complete stage was never published and cannot supply retry bytes or an outcome.
+        let metadata = match self.dir.symlink_metadata(stage) {
             Ok(metadata) => metadata,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
             Err(error) => return Err(error),
         };
-        self.open_record(&self.stage, &metadata)?;
-        self.dir.remove_file(&self.stage)
+        self.open_record(stage, &metadata)?;
+        self.dir.remove_file(stage)
     }
 
     fn check_record_metadata(&self, metadata: &cap_std::fs::Metadata) -> io::Result<()> {
@@ -289,20 +382,45 @@ impl MutationJournal {
     }
 
     fn read_pending(&self) -> io::Result<Option<PendingMutation>> {
-        let metadata = match self.dir.symlink_metadata(&self.record) {
+        self.read_record(&self.record, MAGIC, MAX_REQUEST_BYTES)
+    }
+
+    fn read_reservation(&self) -> io::Result<Option<PendingMutation>> {
+        let receipt = self.read_record(
+            &self.reservation,
+            RESERVATION_MAGIC,
+            MAX_RESERVATION_RECEIPT_BYTES,
+        )?;
+        if receipt
+            .as_ref()
+            .is_some_and(|record| record.key.action != RESERVE)
+        {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        Ok(receipt)
+    }
+
+    // Both formats share the fixed-width binding header and a collision-detecting SHA-1 checksum.
+    fn read_record(
+        &self,
+        name: &str,
+        magic: &[u8; 8],
+        max_body: usize,
+    ) -> io::Result<Option<PendingMutation>> {
+        let metadata = match self.dir.symlink_metadata(name) {
             Ok(metadata) => metadata,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(error),
         };
-        let mut file = self.open_record(&self.record, &metadata)?;
+        let mut file = self.open_record(name, &metadata)?;
         let overhead = (HEADER_BYTES + CHECKSUM_BYTES) as u64;
         let len = file.metadata()?.len();
-        if !(overhead + 1..=overhead + MAX_REQUEST_BYTES as u64).contains(&len) {
+        if !(overhead + 1..=overhead + max_body as u64).contains(&len) {
             return Err(io::ErrorKind::InvalidData.into());
         }
         let mut header = [0; HEADER_BYTES];
         file.read_exact(&mut header)?;
-        if !header.starts_with(MAGIC) || header[8] != VERSION {
+        if !header.starts_with(magic) || header[8] != VERSION {
             return Err(io::ErrorKind::InvalidData.into());
         }
         let binding = Uuid::from_bytes(header[10..26].try_into().unwrap());

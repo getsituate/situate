@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 2,
+  "id": "sync-reservation-coordinator",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": []
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": []
+    }
+  },
+  "emptyReason": "Device-local reservation recovery is not connected to workspace setup."
+}
