@@ -291,18 +291,54 @@ pub fn save_schedules(path: &Path, plugin: &str, data: &Schedules) -> Result<()>
     let dir = plugin_dir(path, plugin, true)?.ok_or(ERROR)?;
     write(&dir, "schedules.json", data)
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Trigger {
+    Scheduled,
+    Manual,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Stream {
+    pub device: Uuid,
+    pub trigger: Trigger,
+}
+
+impl Stream {
+    pub fn scheduled(device: Uuid) -> Self {
+        Self {
+            device,
+            trigger: Trigger::Scheduled,
+        }
+    }
+
+    pub fn manual(device: Uuid) -> Self {
+        Self {
+            device,
+            trigger: Trigger::Manual,
+        }
+    }
+
+    fn directory(self) -> &'static str {
+        match self.trigger {
+            Trigger::Scheduled => "schedule-runs",
+            // Older clients rewrite scheduled progress without preserving new fields.
+            Trigger::Manual => "schedule-manual-runs",
+        }
+    }
+}
+
 fn progress_name(schedule: &str, device: Uuid) -> Result<String> {
     if !super::super::valid_id(schedule) {
         return Err(ERROR.into());
     }
     Ok(format!("{schedule}-{device}.json"))
 }
-pub fn progress(path: &Path, plugin: &str, schedule: &str, device: Uuid) -> Result<Progress> {
-    let name = progress_name(schedule, device)?;
+pub fn progress(path: &Path, plugin: &str, schedule: &str, stream: Stream) -> Result<Progress> {
+    let name = progress_name(schedule, stream.device)?;
     let Some(dir) = plugin_dir(path, plugin, false)? else {
         return Ok(Progress::default());
     };
-    let Some(dir) = sub(&dir, "schedule-runs", false)? else {
+    let Some(dir) = sub(&dir, stream.directory(), false)? else {
         return Ok(Progress::default());
     };
     Ok(read(&dir, &name)?.unwrap_or_default())
@@ -311,7 +347,7 @@ pub(super) fn run_tail(
     path: &Path,
     plugin: &str,
     schedule: &str,
-    device: Uuid,
+    stream: Stream,
     progress: &Progress,
     range: std::ops::Range<u64>,
 ) -> Result<Vec<Run>> {
@@ -323,9 +359,9 @@ pub(super) fn run_tail(
     let archived_end = end.min(recent_start);
     let mut runs = Vec::new();
     if start < archived_end {
-        let name = progress_name(schedule, device)?;
+        let name = progress_name(schedule, stream.device)?;
         let runtime = plugin_dir(path, plugin, false)?.ok_or(ERROR)?;
-        let dir = sub(&runtime, "schedule-runs", false)?.ok_or(ERROR)?;
+        let dir = sub(&runtime, stream.directory(), false)?.ok_or(ERROR)?;
         let history = sub(&dir, "archive", false)?.ok_or(ERROR)?;
         let size = RUNS_PER_ARCHIVE as u64;
         while start < archived_end {
@@ -353,12 +389,12 @@ pub fn save_progress(
     path: &Path,
     plugin: &str,
     schedule: &str,
-    device: Uuid,
+    stream: Stream,
     state: &Progress,
 ) -> Result<()> {
-    let name = progress_name(schedule, device)?;
+    let name = progress_name(schedule, stream.device)?;
     let runtime = plugin_dir(path, plugin, false)?.ok_or(ERROR)?;
-    let dir = sub(&runtime, "schedule-runs", true)?.ok_or(ERROR)?;
+    let dir = sub(&runtime, stream.directory(), true)?.ok_or(ERROR)?;
     if state.runs.len() <= 2 * RUNS_PER_ARCHIVE {
         return write(&dir, &name, state);
     }
@@ -434,8 +470,15 @@ mod tests {
                 },
             );
         }
-        save_progress(root.path(), plugin, "daily", device, &state).unwrap();
-        let reopened = progress(root.path(), plugin, "daily", device).unwrap();
+        save_progress(
+            root.path(),
+            plugin,
+            "daily",
+            Stream::scheduled(device),
+            &state,
+        )
+        .unwrap();
+        let reopened = progress(root.path(), plugin, "daily", Stream::scheduled(device)).unwrap();
         assert_eq!(reopened.cursor, Some(513));
         assert_eq!(reopened.runs, state.runs[256..]);
         let dir = plugin_dir(root.path(), plugin, false).unwrap().unwrap();
@@ -445,6 +488,51 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(archived, state.runs[..256]);
+    }
+
+    #[test]
+    fn manual_history_reopens_after_a_published_format_writer_updates_the_schedule() {
+        let root = tempfile::tempdir().unwrap();
+        let plugin = "sample";
+        let device = Uuid::from_u128(1);
+        let scheduled = root
+            .path()
+            .join(".situate/plugins/sample/.runtime/schedule-runs");
+        std::fs::create_dir_all(&scheduled).unwrap();
+        let scheduled = scheduled.join(format!("daily-{device}.json"));
+        const PUBLISHED: &str = r#"{"version":1,"data":{"epoch":"00000000-0000-0000-0000-000000000002","cursor":100,"runs":[{"due":100,"status":"completed","conversation":null}],"archives":0}}"#;
+        std::fs::write(&scheduled, PUBLISHED).unwrap();
+        let manual = Stream::manual(device);
+        let mut history = Progress::default();
+        history.runs.extend((1..=513).map(|due| Run {
+            due,
+            status: if due == 513 {
+                Status::Running
+            } else {
+                Status::Completed
+            },
+            conversation: None,
+        }));
+        save_progress(root.path(), plugin, "daily", manual, &history).unwrap();
+        assert_eq!(std::fs::read_to_string(&scheduled).unwrap(), PUBLISHED);
+
+        let mut legacy: serde_json::Value = serde_json::from_str(PUBLISHED).unwrap();
+        legacy["data"]["cursor"] = serde_json::json!(200);
+        legacy["data"]["runs"]
+            .as_array_mut()
+            .unwrap()
+            .push(serde_json::json!({"due":200,"status":"skipped","conversation":null}));
+        std::fs::write(&scheduled, serde_json::to_vec(&legacy).unwrap()).unwrap();
+        let automated = progress(root.path(), plugin, "daily", Stream::scheduled(device)).unwrap();
+        assert_eq!(automated.cursor, Some(200));
+        assert_eq!(automated.runs.len(), 2);
+        let reopened = progress(root.path(), plugin, "daily", manual).unwrap();
+        assert_eq!(reopened.cursor, None);
+        assert_eq!(reopened.epoch, None);
+        assert_eq!(
+            run_tail(root.path(), plugin, "daily", manual, &reopened, 0..513).unwrap(),
+            history.runs
+        );
     }
 
     #[test]

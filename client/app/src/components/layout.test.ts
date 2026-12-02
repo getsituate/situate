@@ -17,6 +17,7 @@ import type { FilesRequest } from "../files/api";
 import { SituateIconButton, SituateTooltip } from "@situate/ui";
 import AppSidebar from "./AppSidebar.vue";
 import ChatPane from "./ChatPane.vue";
+import AiConnections from "../ai/AiConnections.vue";
 import SettingsView from "../settings/SettingsView.vue";
 import { defaultAiSettings } from "../ai/settings";
 import { emptyRuntime } from "../ai/queue-runtime";
@@ -1030,6 +1031,71 @@ describe("workspace view host", () => {
             command === "ai_conversation_action",
         ),
     ).toBe(false);
+  });
+
+  it("opens the guide from Settings and preserves the pane history for contextual help", async () => {
+    chatAccess = "unconfigured";
+    const fetchCatalog = vi.fn(async () =>
+      Response.json({
+        chapters: [],
+        featured: [],
+        articles: [
+          {
+            id: "connect-an-ai-provider",
+            title: "Connect an AI provider",
+            summary: "Check the connection.",
+            sections: [
+              { id: "connection-troubleshooting", title: "Troubleshooting" },
+            ],
+            html: '<h2 id="connection-troubleshooting">Troubleshooting</h2>',
+            lang: "en",
+          },
+        ],
+      }),
+    );
+    vi.stubGlobal("fetch", fetchCatalog);
+    const wrapper = await mountHost();
+    const ui = workspaceUi("garden");
+    await ui.coordinator.open({ kind: "view", viewId: "settings" });
+    await settleViews();
+    const category = (label: string) => {
+      const button = wrapper
+        .findAll(".settings-categories button")
+        .find((item) => item.text().includes(label));
+      expect(button, label).toBeDefined();
+      return button!;
+    };
+    expect(fetchCatalog).not.toHaveBeenCalled();
+    await category("⟦userGuide.title⟧").trigger("click");
+    await settleViews();
+    const navigation = () =>
+      ui.session.state.document!.layout.tabs[0]!.panes[0]!.navigation;
+    expect(currentEntry(navigation()).target).toEqual({
+      kind: "view",
+      viewId: "user-guide",
+    });
+    expect(wrapper.get(".guide-view h1").text()).toBe("⟦userGuide.title⟧");
+
+    await hostButton(wrapper, "⟦layoutUi.back⟧").trigger("click");
+    await settleViews();
+    expect(currentEntry(navigation()).target).toEqual({
+      kind: "view",
+      viewId: "settings",
+    });
+    await category("⟦settings.ai.title⟧").trigger("click");
+    await settleViews();
+    wrapper.getComponent(AiConnections).vm.$emit("connectionHelp");
+    await settleViews();
+    expect(currentEntry(navigation()).target).toEqual({
+      kind: "view",
+      viewId: "user-guide",
+      contentId: "connect-an-ai-provider#connection-troubleshooting",
+    });
+    expect(wrapper.get(".guide-view h1").text()).toBe("Connect an AI provider");
+    expect(wrapper.get("#connection-troubleshooting").text()).toBe(
+      "Troubleshooting",
+    );
+    expect(fetchCatalog).toHaveBeenCalledTimes(1);
   });
 
   it("keeps an unpublished chat draft during a detour into settings", async () => {

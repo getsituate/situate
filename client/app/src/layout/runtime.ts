@@ -2,6 +2,7 @@ import { t } from "@situate/localization";
 import { isTauri } from "@tauri-apps/api/core";
 import { defineAsyncComponent, shallowRef, watchEffect } from "vue";
 import type { PluginRuntime } from "../plugins/runtime";
+import { guideViewId } from "../user-guide/guide";
 
 const FileEditor = defineAsyncComponent(
   () => import("../files/FileEditor.vue"),
@@ -17,6 +18,9 @@ const ChatPane = defineAsyncComponent(
 );
 const SettingsView = defineAsyncComponent(
   () => import("../settings/SettingsView.vue"),
+);
+const UserGuide = defineAsyncComponent(
+  () => import("../user-guide/GuideView.vue"),
 );
 const PluginManagement = defineAsyncComponent(
   () => import("../plugins/PluginManagement.vue"),
@@ -63,6 +67,13 @@ function createWorkspaceUi(workspaceId: string) {
     title: () => t("navigation.settings"),
     icon: "settings",
     component: SettingsView,
+  });
+  registry.register({
+    id: guideViewId,
+    title: () => t("userGuide.title"),
+    icon: "book-open",
+    component: UserGuide,
+    settingsOnly: true,
   });
   registry.register({
     id: "plugins",
@@ -114,7 +125,7 @@ function createWorkspaceUi(workspaceId: string) {
             // An unpublished draft remains reachable after a detour into management.
             return index === cursor ||
               (next?.kind === "view" &&
-                ["settings", "plugins"].includes(next.viewId))
+                ["settings", "plugins", guideViewId].includes(next.viewId))
               ? [target.conversationId]
               : [];
           });

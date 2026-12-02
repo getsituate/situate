@@ -327,7 +327,6 @@
   "chat.accessReadFailed": "Die KI-Verbindungen konnten nicht gelesen werden.",
   "chat.retryAccess": "KI-Zugang erneut prüfen",
   "ai.loadingModels": "Modelle werden geladen…",
-  "ai.readingAIAccess": "KI-Zugang wird gelesen…",
   "ai.aiAccessIsUnavailableManageTheConnectionInSettings": "KI-Zugang ist nicht verfügbar. Verwalte die Verbindung in den Einstellungen.",
   "ai.savingModelChoice": "Modellauswahl wird gespeichert…",
   "ai.aResponseIsInProgress": "Eine Antwort wird gerade erstellt.",

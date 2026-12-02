@@ -1,0 +1,57 @@
+.guide-prose {
+  container: guide-reading / inline-size;
+}
+
+.guide-prose .admonitionblock {
+  display: grid;
+  gap: var(--situate-space-1);
+  margin-block: var(--situate-space-6);
+  padding: var(--situate-space-3) var(--situate-space-4);
+  border-radius: var(--situate-radius-note);
+  background: var(--situate-paper);
+  overflow-wrap: anywhere;
+}
+
+.guide-prose .admonitionblock.tip {
+  background: var(--situate-note);
+}
+
+.guide-prose .admonitionblock.note {
+  padding: 0;
+  background: none;
+}
+
+.guide-prose .admonitionblock:is(.important, .caution, .warning) {
+  background: color-mix(
+    in srgb,
+    var(--situate-peach) 30%,
+    var(--situate-surface)
+  );
+}
+
+.guide-prose .guide-callout-label {
+  color: var(--situate-muted);
+  font-size: var(--situate-text-small);
+  font-weight: var(--situate-weight-emphasis);
+}
+
+.guide-prose .guide-callout-body > .title {
+  margin-block-end: var(--situate-space-1);
+  font-weight: var(--situate-weight-emphasis);
+}
+
+.guide-prose .guide-callout-body > .paragraph:first-child > p {
+  margin-block-start: 0;
+}
+
+.guide-prose .guide-callout-body > .paragraph:last-child > p {
+  margin-block-end: 0;
+}
+
+@container guide-reading (min-width: 31rem) {
+  .guide-prose .admonitionblock {
+    grid-template-columns: minmax(0, var(--situate-space-16)) minmax(0, 1fr);
+    gap: var(--situate-space-3);
+    align-items: first baseline;
+  }
+}

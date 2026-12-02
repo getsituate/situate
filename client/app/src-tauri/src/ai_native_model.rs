@@ -157,7 +157,7 @@ async fn execute_admitted(
                 }
                 let storage = storage(&prepared_context.app, location)?;
                 let lock = storage.lock_credentials()?;
-                let connection = load_connection_id(
+                let connection = load_connection_for_use(
                     &storage,
                     &prepared_context.app,
                     prepared_choice.connection.connection_id.as_deref(),

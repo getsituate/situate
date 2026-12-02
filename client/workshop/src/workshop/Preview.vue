@@ -36,6 +36,8 @@ import {
   isDiagnosticsScenario,
   type DiagnosticsAction,
 } from "../settings/diagnostics";
+import GuideView from "../user-guide/GuideView.vue";
+import type { GuideTarget } from "../user-guide/manual";
 import { accentStyle, contentAccentStyle } from "../settings/accents";
 import ChatModelPicker from "../settings/ChatModelPicker.vue";
 import ChatView from "../chat/ChatView.vue";
@@ -59,7 +61,13 @@ import { reduceSimulation, type Command, type Simulation } from "./simulation";
 import { connect, viewport, type Transport } from "./transport";
 import PluginView from "../plugins/PluginView.vue";
 import ScheduledActivity from "../plugins/ScheduledActivity.vue";
-import type { PluginSchedule } from "../plugins/scheduled-activity";
+import {
+  activityCopy,
+  activityCurrentDevice,
+  activityToday,
+  isRunningHere,
+  type PluginSchedule,
+} from "../plugins/scheduled-activity";
 import PluginDevelopment from "../plugins/PluginDevelopment.vue";
 import ChatModeAction from "../plugins/ChatModeAction.vue";
 import { c as pluginCopy } from "../plugins/content";
@@ -84,6 +92,31 @@ function navigateTopics() {
 }
 useVisualViewport();
 const state = shallowRef<Simulation | null>(null);
+const sceneContent = ref<HTMLElement>();
+const guide = shallowRef<GuideTarget>();
+let guideTrigger: HTMLElement | undefined;
+watch([() => state.value?.epoch, () => state.value?.scenario], () => {
+  guide.value =
+    state.value?.scenario === "settings-user-guide" ? {} : undefined;
+  guideTrigger = undefined;
+});
+function openGuide(target: GuideTarget, event: MouseEvent) {
+  guideTrigger =
+    event.currentTarget instanceof HTMLElement
+      ? event.currentTarget
+      : undefined;
+  guide.value = target;
+}
+async function closeGuide() {
+  const trigger = guideTrigger;
+  guideTrigger = undefined;
+  guide.value = undefined;
+  await nextTick();
+  (trigger?.isConnected
+    ? trigger
+    : sceneContent.value?.querySelector<HTMLElement>("[data-open-user-guide]")
+  )?.focus({ preventScroll: true });
+}
 const modeSessions = shallowReactive(new Map<string, PluginState>());
 watch(
   () => state.value?.epoch,
@@ -138,6 +171,70 @@ function changeSchedule(schedule: PluginSchedule) {
   );
   dispatch({ type: "plugins", state: plugins });
 }
+function startScheduleRun(id: string) {
+  const current = state.value;
+  const schedule = current?.plugins.schedules.find((item) => item.id === id);
+  const plugin = current?.plugins.plugins.find(
+    (item) => item.id === schedule?.plugin,
+  );
+  if (
+    !current ||
+    !schedule ||
+    !plugin?.enabled ||
+    plugin.blocked ||
+    schedule.once ||
+    !schedule.devices.includes(activityCurrentDevice)
+  ) {
+    return activityCopy.startUnavailable;
+  }
+  if (isRunningHere(schedule)) return activityCopy.alreadyRunning;
+  if (current.scenario === "plugins-activity-start-rejected")
+    return activityCopy.startRejected;
+  changeSchedule({
+    ...schedule,
+    runs: [
+      {
+        at: `${activityToday}T12:00:00Z`,
+        device: activityCurrentDevice,
+        status: "running",
+        manual: { id: crypto.randomUUID(), finishAt: Date.now() + 2000 },
+      },
+      ...schedule.runs,
+    ],
+  });
+}
+const nextRunCompletion = computed(() =>
+  Math.min(
+    Infinity,
+    ...(state.value?.plugins.schedules ?? []).flatMap(({ runs }) =>
+      runs.map((run) => run.manual?.finishAt ?? Infinity),
+    ),
+  ),
+);
+watch(nextRunCompletion, (deadline, _, onCleanup) => {
+  if (!Number.isFinite(deadline)) return;
+  const timeout = setTimeout(
+    () => {
+      const current = state.value;
+      if (!current) return;
+      const status =
+        current.scenario === "plugins-activity-outcome-unknown"
+          ? "unknown"
+          : "completed";
+      const plugins = clonePluginState(current.plugins);
+      for (const schedule of plugins.schedules) {
+        schedule.runs = schedule.runs.map((run) =>
+          run.manual?.finishAt !== undefined && run.manual.finishAt <= deadline
+            ? { ...run, status, manual: { id: run.manual.id } }
+            : run,
+        );
+      }
+      dispatch({ type: "plugins", state: plugins });
+    },
+    Math.max(0, deadline - Date.now()),
+  );
+  onCleanup(() => clearTimeout(timeout));
+});
 function openPluginAccess(id: string) {
   if (!state.value) return;
   const plugins = clonePluginState(state.value.plugins);
@@ -498,7 +595,12 @@ function openImport() {
     "
   >
     <div class="scene-stack">
-      <div class="scene-content">
+      <div
+        ref="sceneContent"
+        class="scene-content"
+        :inert="!!guide"
+        :aria-hidden="guide ? true : undefined"
+      >
         <ConversationSetup
           v-if="state.feature === 'setup-conversation' || setupVisible"
           :key="`conversation-setup-${host}-${state.epoch}`"
@@ -677,8 +779,10 @@ function openImport() {
                       currentView(pane) === 'activity' &&
                       pane.availability === 'ready'
                     "
+                    :key="state.epoch"
                     :schedules="state.plugins.schedules"
                     :plugins="state.plugins.plugins"
+                    :start-run="startScheduleRun"
                     @change="changeSchedule"
                   />
                   <template
@@ -826,6 +930,7 @@ function openImport() {
                 :gmail-enabled="state.plugins.gmailExperiment?.enabled"
                 @gmail-toggle="setGmailEnabled"
                 @plugins="openPlugins"
+                @open-guide="openGuide"
                 @open-navigation="navigation.openNavigation"
               />
               <DocumentsView
@@ -1102,6 +1207,12 @@ function openImport() {
         :aria-hidden="finaleActive ? true : undefined"
         :state="state.onboarding"
         @open="openImport"
+      />
+      <GuideView
+        v-if="guide"
+        :key="state.epoch"
+        :entry="guide"
+        @close="closeGuide"
       />
     </div>
   </PreviewEnvironment>

@@ -1,3 +1,228 @@
+window.nativeScheduleSmoke = (scope) => {
+  const { invoke, wait } = window.nativeSmokeWait;
+  const fixture = (operation) =>
+    invoke("smoke_plugin_runtime_source", { scope, operation });
+  const count = async () => Number(await fixture("scheduledResult"));
+  const snapshot = (request) => invoke("plugin_schedules", { scope, request });
+  const find = (snapshot) =>
+    snapshot.schedules.find(
+      ({ plugin, id }) => plugin === "native-schedule" && id === "record-run",
+    );
+  const findCanary = (snapshot) =>
+    snapshot.schedules.find(
+      ({ plugin, id }) =>
+        plugin === "native-schedule-helper" && id === "canary",
+    );
+  const schedule = async () => find(await snapshot({ operation: "list" }));
+  const ready = () =>
+    wait(async () => {
+      const result = await snapshot({ operation: "list" });
+      const row = find(result);
+      return (
+        row?.runVersion && row.devices.includes(result.currentDevice) && row
+      );
+    }, "The recurring schedule did not become available");
+  const target = ({ plugin, id }) => ({ plugin, schedule: id });
+  const pause = async (paused) =>
+    find(
+      await snapshot({
+        operation: "pause",
+        ...target(await ready()),
+        paused,
+      }),
+    );
+  const start = ({ runVersion, ...row }) =>
+    invoke("plugin_schedule_run_now", {
+      scope,
+      ...target(row),
+      expectedVersion: runVersion,
+    });
+  const rejected = async (row, reason) => {
+    let error;
+    try {
+      await start(row);
+    } catch (caught) {
+      error = String(caught);
+    }
+    if (error !== reason)
+      throw new Error(`Unexpected manual start result: ${error ?? "accepted"}`);
+  };
+  const hold = async (row) => {
+    await fixture("holdSchedule");
+    await start(row);
+    try {
+      return await wait(async () => {
+        const current = await schedule();
+        const run = current?.runs.find((run) => run.manual);
+        if (run && run.status !== "running")
+          throw new Error(
+            `The manual run settled as ${run.status} before entering the gate`,
+          );
+        return (
+          current?.runningHere &&
+          run &&
+          (await fixture("scheduleGate")) === "entered" &&
+          run
+        );
+      }, "The manual export did not reach its execution gate");
+    } catch (error) {
+      const row = await schedule();
+      throw new Error(
+        `${String(error)} (active: ${!!row?.runningHere}, gate: ${await fixture("scheduleGate")})`,
+        { cause: error },
+      );
+    }
+  };
+  async function releaseHeld() {
+    const { plugins } = await invoke("plugin_executor", {
+      scope,
+      request: { operation: "snapshot" },
+    });
+    const service = plugins.find(
+      ({ pluginId }) => pluginId === "native-schedule",
+    );
+    if (!service) throw new Error("The held schedule service is unavailable");
+    const result = await invoke("plugin_executor", {
+      scope,
+      request: {
+        operation: "invoke",
+        pluginId: service.pluginId,
+        exportName: "releaseRun",
+        args: {},
+        generation: service.generation,
+      },
+    });
+    if (result.outcome !== "completed" || result.value !== true)
+      throw new Error("The held schedule service could not be released");
+  }
+  async function pauseAndDrain() {
+    await pause(true);
+    return wait(async () => {
+      const row = await schedule();
+      return row?.paused && row.runVersion && !row.runningHere && row;
+    }, "The schedule did not pause and become idle");
+  }
+  return {
+    async checkRuns() {
+      await fixture("prepareSchedule");
+      await wait(
+        async () =>
+          (await schedule())?.runs.some(({ status }) => status === "completed"),
+        "The scheduled export did not finish independently of its view",
+      );
+      const paused = await pauseAndDrain();
+      const before = await count();
+      if (!(before > 0))
+        throw new Error("The scheduled export did not write its result");
+      const held = await hold(paused);
+      const duringPause = await schedule();
+      if (!duringPause?.paused || duringPause.next !== null)
+        throw new Error("Starting the manual run resumed the paused schedule");
+      await rejected(paused, "native.scheduling.alreadyRunning");
+      const { next: due } = await pause(false);
+      if (!due)
+        throw new Error("Resuming did not retain an upcoming occurrence");
+      await wait(async () => {
+        const canary = findCanary(await snapshot({ operation: "list" }));
+        return canary?.runs.some(
+          (run) => run.due >= due && run.status === "completed",
+        );
+      }, "The scheduler did not complete a canary occurrence while the manual run was held");
+      const overlap = await schedule();
+      if (
+        !overlap.runningHere ||
+        overlap.runs.some((run) => !run.manual && run.due >= due) ||
+        (await count()) !== before
+      )
+        throw new Error("The due occurrence overlapped the manual run");
+      await snapshot({
+        operation: "pause",
+        plugin: "native-schedule-helper",
+        schedule: "canary",
+        paused: true,
+      });
+      await releaseHeld();
+      await wait(async () => {
+        const row = await schedule();
+        const manual = row?.runs.find(
+          (run) => run.manual && run.position === held.position,
+        );
+        if (
+          manual &&
+          manual.status !== "running" &&
+          manual.status !== "completed"
+        )
+          throw new Error(`The held manual run settled as ${manual.status}`);
+        return manual?.status === "completed";
+      }, "The released manual run did not complete");
+      await wait(async () => {
+        const automatic = (await schedule())?.runs.find(
+          (run) => !run.manual && run.due === due,
+        );
+        if (
+          automatic &&
+          automatic.status !== "running" &&
+          automatic.status !== "completed"
+        )
+          throw new Error(
+            `The waiting automatic run settled as ${automatic.status}`,
+          );
+        return automatic?.status === "completed";
+      }, "The waiting automatic occurrence did not run");
+
+      let stale = await pauseAndDrain();
+      const after = await count();
+      if (
+        stale.runs.filter((run) => run.manual).length !== 1 ||
+        after < before + 2
+      )
+        throw new Error(
+          "The manual and automatic runs did not each record their result",
+        );
+      for (const change of ["replaceSchedule", "replaceScheduleDependency"]) {
+        await fixture(change);
+        const replacement = await wait(async () => {
+          const row = await schedule();
+          return row?.runVersion && row.runVersion !== stale.runVersion && row;
+        }, "The replacement schedule revision did not become available");
+        await rejected(stale, "native.scheduling.changed");
+        if (
+          (await count()) !== after ||
+          (await schedule()).runningHere ||
+          !replacement.paused
+        )
+          throw new Error(
+            "A stale start executed the replacement or changed the pause state",
+          );
+        stale = replacement;
+      }
+    },
+    async interrupt(install) {
+      if (install) await fixture("prepareSchedule");
+      await hold(await pauseAndDrain());
+    },
+    async checkInterrupted() {
+      const row = await ready();
+      const interrupted = row.runs.find((run) => run.manual);
+      if (!row.paused || row.runningHere || interrupted?.status !== "unknown")
+        throw new Error("The interrupted manual run did not reopen as unknown");
+      const before = await count();
+      await fixture("releaseSchedule");
+      const deadline = Date.now() + 1200;
+      await wait(async () => {
+        const latest = (await schedule())?.runs.find((run) => run.manual);
+        if (
+          latest?.position !== interrupted.position ||
+          latest.status !== "unknown" ||
+          (await count()) !== before
+        )
+          throw new Error("The interrupted manual run was replayed");
+        return Date.now() >= deadline;
+      }, "The interrupted manual run was not retained");
+    },
+  };
+};
+
 window.runPluginRuntimeSmoke = async () => {
   const { invoke, wait } = window.nativeSmokeWait;
   const phase = await invoke("smoke_phase");
@@ -436,23 +661,6 @@ window.runPluginRuntimeSmoke = async () => {
     "Uninstall did not remove the installed plugin card",
   );
   await fixture("assertAbsent");
-  await fixture("prepareSchedule");
-  const schedule = async () => {
-    const snapshot = await invoke("plugin_schedules", {
-      scope: current.id,
-      request: { operation: "list" },
-    });
-    const row = snapshot.schedules.find(
-      ({ plugin }) => plugin === "native-schedule",
-    );
-    return row && row.devices.includes(snapshot.currentDevice) ? row : null;
-  };
-  await wait(
-    async () =>
-      (await schedule())?.runs.some(({ status }) => status === "completed"),
-    "The scheduled export did not finish independently of its view",
-  );
-  if ((await fixture("scheduledResult")) !== "true")
-    throw new Error("The scheduled export did not write its result");
+  await window.nativeScheduleSmoke(current.id).checkRuns();
   await invoke("smoke_progress", { stage: "plugin-runtime-interacted" });
 };

@@ -32,6 +32,7 @@ const props = defineProps<{
   dictationStatus?: string;
   dictationShortcut?: ShortcutHint;
   connected?: boolean;
+  allowEarlySend?: boolean;
   sendUnavailableReason?: string;
   modelSelected?: boolean;
   running?: boolean;
@@ -57,13 +58,18 @@ const fieldControl =
   useTemplateRef<InstanceType<typeof SituateTextarea>>("fieldControl");
 const field = computed(() => fieldControl.value?.element);
 const id = useId();
+const canSend = computed(
+  () =>
+    props.question ||
+    props.allowEarlySend ||
+    (props.connected && props.modelSelected),
+);
 const primaryDisabled = computed(
   () =>
     props.dictationPhase !== "recording" &&
     (props.draft === undefined ||
       !!props.dictationPhase ||
-      (!props.question && !props.connected) ||
-      (!props.question && !props.modelSelected) ||
+      !canSend.value ||
       props.busy ||
       props.attaching ||
       (!props.draft.trim() &&
@@ -92,7 +98,7 @@ function submit(kind: "steering" | "followUp" = "steering"): void {
     !props.dictationPhase &&
     !props.busy &&
     !props.attaching &&
-    (props.question || (props.connected && props.modelSelected)) &&
+    canSend.value &&
     (props.draft?.trim() || props.attachments?.length || props.hasReferences)
   )
     emit("send", kind);
@@ -284,7 +290,7 @@ function keydown(event: KeyboardEvent): void {
               ? t('dictation.busySend')
               : draft === undefined
                 ? t('navigation.messagingIsUnavailable')
-                : !question && !connected
+                : !question && !connected && !allowEarlySend
                   ? (sendUnavailableReason ?? t('dictation.offline'))
                   : undefined
           "

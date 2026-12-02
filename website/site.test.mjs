@@ -14,7 +14,7 @@ import {
   chmod,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { once } from "node:events";
 import { createHash } from "node:crypto";
@@ -36,6 +36,27 @@ import {
   menuLinks,
 } from "./components.mjs";
 import { renderLegalPage } from "./legal/render.mjs";
+
+async function copyWebsiteBuilder(directory) {
+  for (const file of [
+    "site.mjs",
+    "components.mjs",
+    "legal/render.mjs",
+    "guides/render.mjs",
+    "guides/messages.en.json",
+    "messages.en.json",
+  ]) {
+    const target = join(directory, "website", file);
+    await mkdir(dirname(target), { recursive: true });
+    await copyFile(new URL(`./${file}`, import.meta.url), target);
+  }
+  const scripts = join(directory, "client/scripts");
+  await mkdir(scripts, { recursive: true });
+  await writeFile(
+    join(scripts, "user-guide.mjs"),
+    "export function compileUserGuide() { return { articles: [], chapters: [], featured: [], assets: new Map() }; }",
+  );
+}
 
 test("analytics configuration exports only a public project token and defaults to disabled", async (t) => {
   assert.match(analyticsConfiguration(""), /"token":""/);
@@ -240,10 +261,8 @@ test("source preview keeps templates, catalogs and assets in their serving roots
   const directory = await mkdtemp(join(tmpdir(), "situate-source-preview-"));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const source = join(directory, "website");
-  await mkdir(join(source, "legal"), { recursive: true });
+  await copyWebsiteBuilder(directory);
   await mkdir(join(source, "media"));
-  for (const file of ["site.mjs", "components.mjs", "legal/render.mjs"])
-    await copyFile(new URL(`./${file}`, import.meta.url), join(source, file));
   await writeFile(join(source, "index.html"), "<h1>{{title}}</h1>");
   await writeFile(join(source, "messages.en.json"), '{"title":"Preview"}');
   await writeFile(join(directory, "product.html"), "<h1>Sample</h1>");
@@ -784,6 +803,7 @@ test("header separates page navigation from the download action", async () => {
     { href: "/", key: "nav.index" },
     { href: "/product.html", key: "nav.product" },
     { href: "/principles.html", key: "nav.principles" },
+    { href: "/guides/", key: "nav.guides" },
   ]);
   for (const pathname of [
     "/",
@@ -1245,16 +1265,10 @@ test(
 test("failed builds never announce a website server", async (t) => {
   const directory = await mkdtemp(join(tmpdir(), "situate-failed-build-"));
   t.after(() => rm(directory, { recursive: true, force: true }));
-  await mkdir(join(directory, "legal"));
-  for (const file of ["site.mjs", "components.mjs", "legal/render.mjs"]) {
-    await copyFile(
-      new URL(`./${file}`, import.meta.url),
-      join(directory, file),
-    );
-  }
+  await copyWebsiteBuilder(directory);
   const result = spawnSync(
     process.execPath,
-    [await realpath(join(directory, "site.mjs")), "--build", "--serve"],
+    [await realpath(join(directory, "website/site.mjs")), "--build", "--serve"],
     { encoding: "utf8", timeout: 5000 },
   );
   assert.equal(result.error, undefined);

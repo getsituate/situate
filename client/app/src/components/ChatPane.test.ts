@@ -446,6 +446,44 @@ test("an existing connection that is not selected leaves the conversation readab
   expect(wrapper.find("dialog[open]").exists()).toBe(false);
 });
 
+test("a new chat accepts input and a send while AI access is still being read", async () => {
+  const chat = service();
+  chat.state.ephemeral = true;
+  chat.state.hydrated = false;
+  chat.state.transcript = [];
+  chat.state.status = null;
+  chat.state.draft = "";
+  mocks.chat.mockReturnValue(chat);
+  const wrapper = pane();
+
+  const draft = wrapper.get<HTMLTextAreaElement>("textarea");
+  expect(draft.element.readOnly).toBe(false);
+  expect(wrapper.text()).not.toContain("ai.readingAIAccess");
+  await draft.setValue("Review the notes");
+  await draft.trigger("keydown", { key: "Enter" });
+  expect(chat.send).toHaveBeenCalledExactlyOnceWith("steering");
+  expect(chat.state.draft).toBe("Review the notes");
+});
+
+test("a new chat reports an access read error only after a send attempt", async () => {
+  const chat = service();
+  chat.state.ephemeral = true;
+  chat.state.transcript = [];
+  chat.state.status = null;
+  chat.state.error = "ai.aiAccessOrConversationHistoryCouldNotBeRead";
+  mocks.chat.mockReturnValue(chat);
+  const wrapper = pane();
+  expect(wrapper.find("dialog[open]").exists()).toBe(false);
+
+  await wrapper.get("textarea").trigger("keydown", { key: "Enter" });
+  await flushPromises();
+  expect(wrapper.get("dialog[open]").text()).toContain(
+    "ai.aiAccessOrConversationHistoryCouldNotBeRead",
+  );
+  expect(wrapper.get("textarea").element.value).toBe("Shared draft");
+  expect(chat.send).not.toHaveBeenCalled();
+});
+
 test("a failed lookup does not claim there are no connections and the draft survives setup", async () => {
   const chat = service();
   const connected = chat.state.status;
@@ -463,8 +501,7 @@ test("a failed lookup does not claim there are no connections and the draft surv
     .mockRejectedValueOnce("native.ai.storage.failed")
     .mockResolvedValueOnce([]);
   const wrapper = pane();
-  expect(wrapper.find("textarea").exists()).toBe(false);
-  expect(wrapper.text()).not.toContain("Shared draft");
+  expect(wrapper.get("textarea").element.value).toBe("Shared draft");
   await flushPromises();
   expect(wrapper.find(".chat-access").exists()).toBe(false);
   expect(wrapper.get("dialog[open]").text()).toContain("chat.accessReadFailed");

@@ -262,7 +262,12 @@ const definitions = [
   {
     name: "scheduledActivity",
     topic: "Plugins",
-    states: ["plugins-activity", "plugins-activity-empty"],
+    states: [
+      "plugins-activity",
+      "plugins-activity-start-rejected",
+      "plugins-activity-outcome-unknown",
+      "plugins-activity-empty",
+    ],
   },
   {
     name: "plugins",
@@ -381,6 +386,7 @@ const definitions = [
     ],
   },
   { name: "shortcuts", topic: "Settings", states: ["settings-shortcuts"] },
+  { name: "userGuide", topic: "Settings", states: ["settings-user-guide"] },
   {
     name: "aiSetup",
     topic: "AI access",

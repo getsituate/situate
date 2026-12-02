@@ -1,0 +1,26 @@
+= Connect an OpenAI-compatible server to Situate
+:description: Connect a local or hosted OpenAI-compatible server to Situate using its endpoint and, if required, an API key.
+
+You’ll need the address of a server that supports the OpenAI Chat Completions API. Model and tool support depend on the server. Use HTTPS for a hosted server.
+
+[[use-a-compatible-server]]
+== Add your server connection
+
+During workspace setup, select *OpenAI-compatible server* on the Choose a provider screen.
+
+If your workspace is already open, go to *Settings*, then *AI & models*. Select *Add connection*, then *OpenAI-compatible server*.
+
+If your server uses HTTP, Situate asks you to confirm the address before saving. HTTP sends requests without encryption, so other people on the network may be able to read your notes, messages, or key.
+
+. Enter the server address in *OpenAI-compatible endpoint*.
+. If the server requires a key, enter it in *API key or token (optional)*. Never paste it into chat.
+. Select *Save AI access*.
+
+image::assets/ai-compatible-server.webp["Server connection form with fields for the endpoint address and an optional API key",width=650,height=481]
+
+[[choose-a-server-model]]
+== Choose a model from your server
+
+Situate doesn’t recommend a model for your server. Choose a model from the list your server supplies. If Situate asks for a model ID instead, enter the exact ID supplied by your server and select *Use model ID*.
+
+xref:connect-an-ai-provider.adoc#check-your-model[Check that the model replies]. If Situate can’t reach it, confirm that the server is running and that you used the correct address and model ID.

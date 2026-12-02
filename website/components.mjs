@@ -4,6 +4,7 @@ export const menuLinks = [
   { href: "/", key: "nav.index" },
   { href: "/product.html", key: "nav.product" },
   { href: "/principles.html", key: "nav.principles" },
+  { href: "/guides/", key: "nav.guides" },
 ];
 
 const projectLinks = [

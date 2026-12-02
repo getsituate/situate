@@ -104,9 +104,9 @@ test("inline recovery follows the visible category and reset cancels pending wor
     await expect(
       preview.getByRole("button", { name: "Trying…", exact: true }),
     ).toBeDisabled();
-    await expect(preview.getByRole("status")).toContainText(
-      "Waiting for access",
-    );
+    await expect(
+      preview.getByRole("status").filter({ hasText: "Waiting for access" }),
+    ).toBeVisible();
     await page.locator('[data-outcome="store-ready"]').click();
     await expect(preview.locator(".settings-attention")).toHaveCount(0);
     await expect(preview.locator(".ai-view")).toHaveCount(0);

@@ -1061,6 +1061,7 @@ const sidebarActions = {
                 @theme="theme.select($event)"
                 @retry-appearance="emit('retryAppearance')"
                 @plugins="showPlugins(undefined, ticket)"
+                @navigate="open($event, ticket)"
                 @connect="emit('connect')"
                 @change="emit('preferences', $event)"
                 @retry="emit('retryLocalization')"

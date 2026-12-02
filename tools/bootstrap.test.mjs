@@ -11,6 +11,7 @@ const read = (path) =>
 const websiteDeliveryCommands = [
   "python3 tools/pipeline-bootstrap.py",
   "node tools/wait-for-hosting.mjs",
+  "node tools/npm-ci.mjs client",
   "node website/site.mjs --build",
   "python3 tools/pipeline-container.py website prepared website/dist",
   "node tools/wait-for-hosting.mjs --check",

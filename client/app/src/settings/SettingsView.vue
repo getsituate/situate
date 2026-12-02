@@ -46,6 +46,8 @@ import type { Accent, AppearanceSnapshot } from "./accents";
 import type { WorkspaceTheme } from "./theme-tokens";
 import type { WorkspaceAiSettings } from "../ai/settings";
 import type { PluginRuntime } from "../plugins/runtime";
+import { connectionGuideTarget, guideTarget } from "../user-guide/guide";
+import type { ViewTarget } from "../layout/navigation";
 import "./settings.css";
 const AiSettings = defineAsyncComponent(() => import("./AiSettings.vue"));
 const props = defineProps<{
@@ -81,6 +83,7 @@ const emit = defineEmits<{
   retry: [];
   connect: [];
   plugins: [];
+  navigate: [target: ViewTarget];
   presentation: [value: PresentationValue];
   incidentReviewed: [];
 }>();
@@ -426,6 +429,15 @@ function change(field: "language" | keyof Formats, event: Event): void {
           <span>{{ t("releaseHistory.about") }}</span>
           <span class="category-arrow" aria-hidden="true">›</span>
         </SituateButton>
+        <SituateButton
+          v-if="workspaceScope"
+          variant="plain"
+          @click="emit('navigate', guideTarget())"
+        >
+          <SituateIcon name="book-open" class="category-symbol" />
+          <span>{{ t("userGuide.title") }}</span>
+          <span class="category-arrow" aria-hidden="true">›</span>
+        </SituateButton>
       </nav>
       <div class="settings-content">
         <div class="settings-content-inner">
@@ -461,6 +473,7 @@ function change(field: "language" | keyof Formats, event: Event): void {
             :workspace-scope="workspaceScope"
             @saved="emit('ai-settings-saved', $event)"
             @connect="emit('connect')"
+            @connection-help="emit('navigate', connectionGuideTarget)"
           >
             <ModelDiagnosticsSettings v-if="page === 'ai' && !mobile" />
           </AiSettings>

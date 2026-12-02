@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { nextTick, ref, useId, watch } from "vue";
-import { t } from "@situate/localization";
+import { computed, nextTick, ref, useId, watch } from "vue";
+import { preferences, t } from "@situate/localization";
 import {
   SituateButton,
   SituateCheckbox,
@@ -11,6 +11,7 @@ import {
 import RunHistory from "./RunHistory.vue";
 import {
   ruleLabel,
+  statusLabel,
   timeLabel,
   type Change,
   type Device,
@@ -24,10 +25,12 @@ const props = defineProps<{
   currentDevice: string;
   open: boolean;
   busy: boolean;
+  starting: boolean;
   held?: boolean;
 }>();
 const emit = defineEmits<{
   toggle: [];
+  runNow: [];
   change: [Change, (ok: boolean) => void];
   conversation: [string];
   error: [unknown];
@@ -36,6 +39,34 @@ const id = useId();
 const draft = ref<string[] | null>(null);
 const editor = ref<HTMLElement>();
 const edit = ref<InstanceType<typeof SituateButton>>();
+const canRun = computed(
+  () =>
+    !props.row.unavailable &&
+    props.row.runVersion !== null &&
+    props.row.rule.kind !== "once",
+);
+const assignedHere = computed(() =>
+  props.row.devices.includes(props.currentDevice),
+);
+const runPending = computed(() => props.starting || props.row.runningHere);
+const deviceNotice = computed(() => {
+  const names = props.devices
+    .filter((device) => props.row.devices.includes(device.id))
+    .map((device) => device.name);
+  return names.length
+    ? t("scheduling.runsOnDevices", {
+        devices: new Intl.ListFormat(preferences.value.language).format(names),
+      })
+    : t("scheduling.unassigned");
+});
+const runStatus = computed(() => {
+  if (props.row.runningHere) return t("scheduling.running");
+  if (props.starting) return t("scheduling.startingRun");
+  const run = props.row.runs.find(
+    (run) => run.manual && run.device === props.currentDevice,
+  );
+  return run ? statusLabel(run.status) : "";
+});
 watch(
   () => props.open,
   () => {
@@ -73,6 +104,9 @@ function save() {
       if (ok) void closeDevices();
     },
   );
+}
+function runNow(event: MouseEvent) {
+  if (event.detail <= 1 && !runPending.value && !props.busy) emit("runNow");
 }
 function pause() {
   emit(
@@ -123,7 +157,30 @@ function pause() {
             :text="row.description"
           />
         </div>
+        <p
+          v-if="canRun && !assignedHere && !draft"
+          class="activity-device-notice"
+        >
+          {{ deviceNotice }}
+        </p>
         <div v-if="!draft" class="activity-actions">
+          <SituateButton
+            v-if="canRun && (assignedHere || runPending)"
+            class="activity-run"
+            size="small"
+            :aria-disabled="runPending || busy || undefined"
+            @keydown.enter="$event.repeat && $event.preventDefault()"
+            @click="runNow"
+            >{{
+              t(
+                row.runningHere
+                  ? "scheduling.runningRun"
+                  : starting
+                    ? "scheduling.startingRun"
+                    : "scheduling.runNow",
+              )
+            }}</SituateButton
+          >
           <SituateButton
             v-if="!row.unavailable"
             variant="ghost"
@@ -140,6 +197,12 @@ function pause() {
             size="small"
             @click="editDevices"
             >{{ t("scheduling.devices") }}</SituateButton
+          >
+          <span
+            role="status"
+            class="activity-run-status"
+            :class="{ 'activity-visually-hidden': runPending || !runStatus }"
+            >{{ runStatus }}</span
           >
         </div>
         <fieldset
@@ -304,6 +367,24 @@ function pause() {
 .activity-actions :deep(> button) {
   max-inline-size: 100%;
   white-space: normal;
+}
+.activity-actions :deep(> .activity-run[aria-disabled="true"]) {
+  background: var(--situate-accent-soft, var(--situate-lilac));
+  color: var(--situate-ink);
+  border-color: transparent;
+  cursor: default;
+}
+.activity-run-status,
+.activity-device-notice {
+  color: var(--situate-muted);
+  font-size: var(--situate-text-caption);
+  overflow-wrap: anywhere;
+}
+.activity-run-status {
+  align-self: center;
+}
+.activity-device-notice {
+  margin-block: var(--situate-space-1) 0;
 }
 .activity-visually-hidden {
   position: absolute;

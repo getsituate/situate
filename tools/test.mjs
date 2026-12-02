@@ -34,7 +34,12 @@ import {
   needsBuildLease,
 } from "./test-budget.mjs";
 export { isFeedbackSuite } from "./test-budget.mjs";
-import { suiteAffectedFiles, suiteSelectionReasons } from "./test-inputs.mjs";
+import {
+  guideBuildInput,
+  guideCompilerTest,
+  suiteAffectedFiles,
+  suiteSelectionReasons,
+} from "./test-inputs.mjs";
 
 export const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 export const projects = [
@@ -102,7 +107,10 @@ export function affectedProjects(files) {
       continue;
     }
     if (file.startsWith("tools/")) return [...projects];
-    if (file.startsWith("client/")) {
+    if (guideBuildInput(file)) {
+      affected.add("client");
+      affected.add("design");
+    } else if (file.startsWith("client/")) {
       affected.add("client");
       // Design browser tests use the client's pinned Playwright installation.
       if (
@@ -307,9 +315,10 @@ export function suiteInventory(files, host = process.platform) {
     "client",
     "unit",
     matching(/^client\/scripts\/[^/]+(?<!\.integration)\.test\.mjs$/).filter(
-      (file) => !platformOnly(file),
+      (file) => !platformOnly(file) && file !== guideCompilerTest,
     ),
   );
+  nodeTests("client-user-guide", "client", "unit", [guideCompilerTest]);
   nodeTests(
     "client-scripts-integration",
     "client",
@@ -667,9 +676,6 @@ export function suiteInventory(files, host = process.platform) {
     "design/brand/reference/reference.test.cjs",
     "design/marketing-onboarding/export.test.mjs",
     "design/product-capability-catalog/reading-edition.test.mjs",
-    "website/site.test.mjs",
-    "website/download.test.mjs",
-    "infrastructure/website/deploy.test.mjs",
     "infrastructure/website/proxy.test.mjs",
     "infrastructure/production/inspect.test.mjs",
     "infrastructure/production/terraform.test.mjs",
@@ -682,9 +688,14 @@ export function suiteInventory(files, host = process.platform) {
     "infrastructure/production/immutable/enrollment.test.mjs",
     "infrastructure/production/rollout-reconcile.test.mjs",
     "infrastructure/production/immutable/probe.test.mjs",
-    "infrastructure/production/deploy.test.mjs",
     "infrastructure/production/proxy.test.mjs",
     "infrastructure/releases/publish.test.mjs",
+  ]);
+  nodeTests("design-website-unit", "design", "unit", [
+    "website/site.test.mjs",
+    "website/download.test.mjs",
+    "infrastructure/website/deploy.test.mjs",
+    "infrastructure/production/deploy.test.mjs",
   ]);
   nodeTests("design-website-hosting", "design", "integration", [
     "infrastructure/website/hosting.integration.test.mjs",
@@ -776,6 +787,9 @@ export function suiteInventory(files, host = process.platform) {
         "client-scripts-integration",
         "client-scripts-platform",
         "client-scripts-platform-integration",
+        "client-user-guide",
+        "design-website-unit",
+        "design-website-hosting",
         "client-vue",
         "client-executor-integration",
         "client-plugin-sdk-reference",
@@ -1557,6 +1571,7 @@ const parallelSafeSuites = new Set([
   "quick-source",
   "root-lint",
   "root-format",
+  "client-user-guide",
   "client-vue",
   "workshop-vue",
   "client-core",
@@ -1567,6 +1582,7 @@ const parallelSafeSuites = new Set([
   "requirements-unit",
   "requirements-catalog",
   "design-unit",
+  "design-website-unit",
   "design-contracts",
   "pi-unit",
 ]);

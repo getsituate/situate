@@ -258,6 +258,8 @@ export const c = {
     ...developmentText.scenarioLabels,
     activity: activityCopy.examples,
     "activity-empty": activityCopy.emptyExample,
+    "activity-start-rejected": activityCopy.startRejectedExample,
+    "activity-outcome-unknown": activityCopy.outcomeUnknownExample,
     ...uninstallText.states,
     "general-error": "Plugins · general error",
     list: "Plugins · installed",

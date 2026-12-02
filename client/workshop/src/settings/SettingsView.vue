@@ -63,6 +63,8 @@ import {
 import AppearanceSettings from "./AppearanceSettings.vue";
 import DiagnosticsSettings from "./DiagnosticsSettings.vue";
 import type { DiagnosticsState, DiagnosticsAction } from "./diagnostics";
+import { guideById, type GuideTarget } from "../user-guide/manual";
+import guideCopy from "../localization/en.user-guide.json" with { type: "json" };
 import ExperimentalSettings from "./ExperimentalSettings.vue";
 import UpdateSettings from "../updates/UpdateSettings.vue";
 import AboutSituate from "../updates/AboutSituate.vue";
@@ -93,6 +95,7 @@ const emit = defineEmits<{
   "update:state": [state: SettingsState];
   openNavigation: [event: MouseEvent];
   plugins: [];
+  openGuide: [target: GuideTarget, event: MouseEvent];
   gmailToggle: [enabled: boolean];
   dictationAction: [action: DictationAction];
   updateAction: [action: UpdateAction];
@@ -151,6 +154,8 @@ const title = ref<HTMLElement>();
 const categoryNav = ref<HTMLElement>();
 const diagnosticsView = ref<InstanceType<typeof DiagnosticsSettings>>();
 defineExpose({ focusIncident: () => diagnosticsView.value?.focusIncident() });
+const hasConnectionGuide = guideById.has("connect-an-ai-provider");
+
 async function navigate(page: SettingsPage) {
   if (page === "diagnostics" && props.diagnostics.selected) {
     emit("diagnosticsAction", { type: "history" });
@@ -417,6 +422,16 @@ async function confirmShortcut() {
               : item.label
           }}</span
           ><span class="category-arrow" aria-hidden="true">›</span>
+        </SituateButton>
+        <SituateButton
+          v-if="guideById.size"
+          variant="plain"
+          data-open-user-guide
+          @click="emit('openGuide', {}, $event)"
+        >
+          <SituateIcon name="notes" class="category-symbol" />
+          <span>{{ guideCopy.title }}</span>
+          <span class="category-arrow" aria-hidden="true">›</span>
         </SituateButton>
         <SituateButton variant="plain" type="button" @click="emit('plugins')">
           <span class="category-symbol" aria-hidden="true">◇</span>
@@ -694,6 +709,24 @@ async function confirmShortcut() {
                         ? connectionCopy.retrying
                         : providerAttention(state, id)!.action
                     }}
+                  </SituateButton>
+                  <SituateButton
+                    v-if="hasConnectionGuide && providerAttention(state, id)"
+                    variant="ghost"
+                    size="small"
+                    class="settings-text-button"
+                    @click="
+                      emit(
+                        'openGuide',
+                        {
+                          article: 'connect-an-ai-provider',
+                          section: 'connection-troubleshooting',
+                        },
+                        $event,
+                      )
+                    "
+                  >
+                    {{ guideCopy.connectionHelp }}
                   </SituateButton>
                   <SituateButton
                     variant="ghost"

@@ -270,6 +270,25 @@ node client/scripts/windows-installer.mjs C:\Temp\swp C:\Temp\sherpa-onnx-v2.0.2
 
 Choose a short output path that does not exist yet. The script checks both archive hashes before extracting the runtime and notices. The installer appears under `target/x86_64-pc-windows-msvc/release/bundle/nsis/` in the output directory. It embeds Microsoft's WebView2 bootstrapper, which needs a network connection if the machine lacks WebView2. Situate downloads the dictation model separately. The preview installs as **Situate Preview**, with separate app data and no update artifacts. Use a disposable Windows test account and synthetic workspaces; the preview does not qualify the signed release installer.
 
+#### Capture live web research for the guide
+
+Use the owned macOS test VM with an unlocked disposable desktop account, a default login Keychain, Accessibility and Automation access to System Events, and Screen Recording access for window capture. Quit Situate in the guest before starting and leave the guest desktop idle. The runner temporarily moves the account’s Situate app profile aside, runs the signed app with the account’s normal home directory, then restores the original profile after the app exits. It does not change Keychain settings. If macOS asks for access while saving the connection, complete the prompt in the guest within 90 seconds.
+
+From the repository root, download the pinned public archive and run the capture:
+
+```sh
+output=client/test-results/guide-captures
+mkdir -p "$output"
+gh release download v2026.12.3 --repo getsituate/situate \
+  --pattern Situate-2026.12.3-macos-universal-direct.app.tar.gz --dir "$output"
+node tools/run-coordinated.mjs -- node tools/guide-research-capture.mjs \
+  "$output/Situate-2026.12.3-macos-universal-direct.app.tar.gz"
+```
+
+The runner verifies the published archive digest and bundle signature, then creates the English **Balcony research** workspace in the guest. The loopback Chat Completions provider does not advertise a model list; the runner enters its model ID in Situate and verifies access. The provider is deterministic. It asks Situate to create a note, perform a public web search, fetch the Royal Horticultural Society’s container guide, and update the note with a care plan supported by the fetched text. If the search omits the guide, the runner fetches its known public URL. The runner verifies the saved file before capturing it. No provider account is used. The app sends the synthetic search terms to its configured public search services; their results and access to manufacturer pages can change between runs.
+
+Review `search-history.png`, `note.png`, and `evidence.json` in the printed `client/test-results/guide-captures/live-research.*` directory together. The evidence records the search provider, the page fetched, whether it appeared in the results, the supporting excerpts, and the saved note. Disclose the local answer provider when using a capture. If the run produces `diagnostic.json` instead, check the reported phase, app controls and loopback request counts. Do not substitute a staged result for a failed search or page request. If a run is retained with guest profile restoration pending, do not delete the run or start Situate in that account. Stop the capture app before recovery. `original-profile/` under the retained guest run holds any originals still to restore, with paths relative to the guest home. If `profile-staged` exists, any newly created capture profile paths must be moved aside before restoring the originals. Never overwrite an existing path during recovery. The guest run and its profile-restoration marker must remain until recovery is complete. Use a disposable guest or restore its snapshot after capture if you need to remove test Keychain state.
+
 ### Windows startup smoke in UTM
 
 Use UTM 5.0.9 or newer and a dedicated Windows test guest with the QEMU guest agent, WebView2, and an unlocked console. You can use the guest's existing account, including an administrator account, as long as the test runs without elevated rights. Connect UTM to a private virtual network. Run the host command from a single macOS account across your worktrees; its guest lock is shared by those worktrees.

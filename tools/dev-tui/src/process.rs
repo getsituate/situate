@@ -402,12 +402,18 @@ pub fn start(
     stop: watch::Receiver<bool>,
 ) -> JoinHandle<()> {
     tokio::spawn(async move {
-        let mut outcome = if spec.open_browser {
-            let opener = browser_target(&spec.cwd, "");
-            execute_with_browser(spec, opener, id, tx.clone(), stop.clone()).await
-        } else {
-            execute(spec, id, tx.clone(), stop.clone()).await
+        let execute_command = |spec: CommandSpec, stop| {
+            let tx = tx.clone();
+            async move {
+                if spec.open_browser {
+                    let opener = browser_target(&spec.cwd, "");
+                    execute_with_browser(spec, opener, id, tx, stop).await
+                } else {
+                    execute(spec, id, tx, stop).await
+                }
+            }
         };
+        let mut outcome = execute_command(spec, stop.clone()).await;
         if outcome.success()
             && let Some(next) = after_success
         {
@@ -416,7 +422,7 @@ pub fn start(
             let _ = tx
                 .send(Event::Output(id, format!("> {}", next.display())))
                 .await;
-            outcome = execute(next, id, tx.clone(), stop).await;
+            outcome = execute_command(next, stop).await;
             if browser_handoff && !outcome.success() && !outcome.cancelled {
                 outcome.error = Some(format!(
                     "{} {}",

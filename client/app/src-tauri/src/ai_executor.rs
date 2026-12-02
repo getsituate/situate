@@ -39,8 +39,6 @@ pub struct Executors {
     dispatched: Mutex<HashSet<(String, String, String)>>,
     unavailable: Mutex<HashMap<String, HashMap<String, Unavailable>>>,
     reads: Mutex<HashMap<String, DocumentRead>>,
-    #[cfg(desktop)]
-    external_copies: crate::document_original::Copies,
 }
 struct DocumentRead {
     window: String,
@@ -269,24 +267,29 @@ pub struct CapturedTools {
     unavailable: Vec<Value>,
 }
 
+pub(crate) struct CapturedSchedules<'a> {
+    pub plugin: &'a str,
+    pub incarnation: &'a str,
+    pub revision: Option<&'a str>,
+    pub definitions: &'a [situate_core::plugins::scheduling::Definition],
+    pub admission_version: String,
+}
+
 impl CapturedTools {
-    pub(crate) fn schedule_definitions(
-        &self,
-    ) -> impl Iterator<
-        Item = (
-            &str,
-            &str,
-            Option<&str>,
-            &[situate_core::plugins::scheduling::Definition],
-        ),
-    > {
+    pub(crate) fn schedule_definitions(&self) -> impl Iterator<Item = CapturedSchedules<'_>> {
         self.plugins.iter().map(|plugin| {
-            (
-                plugin.generation.plugin_id.as_str(),
-                plugin.generation.incarnation.as_str(),
-                plugin.generation.revision.as_deref(),
-                plugin.definitions.schedules.as_slice(),
-            )
+            let generation = &plugin.generation;
+            CapturedSchedules {
+                plugin: &generation.plugin_id,
+                incarnation: &generation.incarnation,
+                revision: generation.revision.as_deref(),
+                definitions: &plugin.definitions.schedules,
+                admission_version: source_fingerprint(
+                    &Value::Null,
+                    &generation.revisions,
+                    &generation.incarnations,
+                ),
+            }
         })
     }
 
@@ -2925,7 +2928,7 @@ pub async fn plugin_document_open(
     {
         let (context, access) = document_access(app.clone(), window.label(), scope, &id)?;
         let expires = tauri::async_runtime::spawn_blocking(move || {
-            let copies = &context.app.state::<Executors>().external_copies;
+            let copies = context.app.state::<crate::document_original::Copies>();
             copies.open(
                 &access.file,
                 access.mime_type.as_deref().ok_or(UNAVAILABLE)?,
@@ -2935,23 +2938,13 @@ pub async fn plugin_document_open(
         })
         .await
         .map_err(|_| UNAVAILABLE)??;
-        tauri::async_runtime::spawn(async move {
-            tokio::time::sleep_until(expires.into()).await;
-            app.state::<Executors>().external_copies.expire();
-        });
+        crate::document_original::expire_copy_at(app, expires);
         Ok(())
     }
     #[cfg(mobile)]
     {
         let _ = (app, window, scope, id);
         Err("documents.openUnsupported".into())
-    }
-}
-
-#[cfg(desktop)]
-impl Executors {
-    pub(crate) fn close_document_copies(&self) {
-        self.external_copies.clear();
     }
 }
 

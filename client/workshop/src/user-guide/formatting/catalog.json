@@ -1,0 +1,16 @@
+{
+  "chapters": [
+    {
+      "id": "guide-samples",
+      "title": "Guide samples",
+      "groups": [
+        {
+          "id": "reading-examples",
+          "title": "Reading examples",
+          "articles": ["plan-a-balcony-project"]
+        }
+      ]
+    }
+  ],
+  "featured": []
+}

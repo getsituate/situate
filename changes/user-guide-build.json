@@ -1,0 +1,34 @@
+{
+  "schemaVersion": 2,
+  "id": "user-guide-build",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": [
+        {
+          "id": "user-guide",
+          "type": "new",
+          "platforms": ["macos"],
+          "title": "Read the user guide in Situate",
+          "paragraphs": [
+            "Open Settings → User guide to read the workspace setup guide without an internet connection."
+          ]
+        }
+      ]
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": [
+        {
+          "id": "user-guide",
+          "type": "new",
+          "platforms": ["macos"],
+          "title": "Das Handbuch in Situate lesen",
+          "paragraphs": [
+            "Unter Einstellungen → Handbuch findest du die Anleitung zum Einrichten eines Arbeitsbereichs auch ohne Internetverbindung."
+          ]
+        }
+      ]
+    }
+  }
+}

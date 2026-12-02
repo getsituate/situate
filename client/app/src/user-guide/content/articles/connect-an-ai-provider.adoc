@@ -1,0 +1,78 @@
+= Connect an AI provider
+:description: Choose how to connect to an AI provider, check that your model replies, and fix connection or model problems.
+
+Follow the guide for your provider, then check that the model can reply. Your provider’s usage limits and charges apply to test messages too.
+
+[[choose-your-access]]
+== Choose your provider
+
+* xref:connect-openai.adoc[OpenAI]: sign in with ChatGPT or use an OpenAI API key.
+* xref:connect-anthropic.adoc[Anthropic]: use an Anthropic Console API key for Claude models.
+* xref:connect-openrouter.adoc[OpenRouter]: use an OpenRouter API key.
+* xref:connect-openai-compatible-server.adoc[OpenAI-compatible server]: use the address of your local or hosted server.
+
+[[add-a-connection]]
+== Find your connection settings
+
+During xref:create-a-workspace.adoc#connect-ai[workspace setup], start at Choose a provider.
+
+In an existing workspace, open *Settings*, then *AI & models*. Under Connections, select *Add connection*.
+
+[[recommended-models]]
+== Start with the recommended model
+
+TIP: Choose *Recommended* when it’s available. We update the recommendations in new versions of Situate, favoring models that work well with features such as reading and updating workspace files.
+
+What you can use still depends on your provider and account. If you pick a model by name, Situate keeps that choice when the recommendations change. For an OpenAI-compatible server, xref:connect-openai-compatible-server.adoc#choose-a-server-model[choose a model your server provides] instead.
+
+[[check-your-model]]
+== Check that your model replies
+
+[[check-during-setup]]
+=== During workspace setup
+
+. On the Choose a model screen, choose *Recommended* if it’s available. Otherwise, select a model from your provider.
+. Select *Check and continue*. Situate asks for a short reply without sending any workspace content.
+
+If the check succeeds, continue xref:create-a-workspace.adoc#finish-setup[setting up your workspace].
+
+[[check-in-an-existing-workspace]]
+=== In an existing workspace
+
+This test uses a regular chat. Even a short test message can send your workspace’s working method to the AI provider. If you don’t want to share it, use a workspace with sample content instead.
+
+. In *Settings*, open *AI & models*.
+. Select your connection under *Default connection for chats*.
+. Open *Advanced settings*. Under Chat model, choose *Recommended* if it’s available, or select a specific model.
+. Start a new chat and send a short test message, such as “Reply with Ready.” A reply confirms the model can answer through that connection.
+
+If you use an OpenAI-compatible server, see xref:connect-openai-compatible-server.adoc#choose-a-server-model[how to choose a server model or enter its ID].
+
+[[connection-troubleshooting]]
+== If the connection or model doesn’t work
+
+[[sign-in-did-not-finish]]
+=== Sign-in didn’t finish
+
+If you’re connecting OpenAI with ChatGPT, see xref:connect-openai.adoc#sign-in-with-chatgpt[how to finish signing in or get a new sign-in link].
+
+[[reconnect]]
+=== The connection needs attention
+
+In *AI & models*, find the connection under Connections. Choose *Manage*, then *Reconnect*.
+
+If you’re using an API key, check that it’s still active and that it comes from the provider you selected. If you’re on a new device, sign in or enter your key there too. Connections don’t sync between devices.
+
+[[model-unavailable]]
+=== The connection is saved, but the model isn’t available
+
+During setup, choose a different model and run the check again. If none are available, choose *Change connection*.
+
+In an existing workspace, check *Default connection for chats*. Then open *Advanced settings* and select *Refresh models*. Choose a model from the refreshed list.
+
+If the problem affects only one chat, turn on *Show model selection in chat* in *AI & models* and choose a different model in that chat.
+
+[[model-does-not-reply]]
+=== The model is listed but doesn’t reply
+
+Check the error before you retry. If it mentions billing or a usage limit, check the account you connected. If your provider says that account can’t use the model, choose a different model.

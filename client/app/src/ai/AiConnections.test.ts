@@ -24,6 +24,12 @@ vi.mock("./api", async (original) => ({
   renameConnection: vi.fn(),
   selectConnection: vi.fn(),
 }));
+const guideBuild = vi.hoisted(() => ({ connectionHelp: false }));
+vi.mock("../user-guide/guide", () => ({
+  get hasConnectionGuide() {
+    return guideBuild.connectionHelp;
+  },
+}));
 enableAutoUnmount(afterEach);
 const first: Status = {
   config: {
@@ -47,6 +53,7 @@ const second: Status = {
   },
 };
 beforeEach(() => {
+  guideBuild.connectionHelp = false;
   vi.clearAllMocks();
   vi.mocked(listConnections).mockResolvedValue([first, second]);
   vi.mocked(getStatus).mockResolvedValue(first);
@@ -82,6 +89,36 @@ test("same-provider connections have distinct rows and a separate chat connectio
   expect(selectConnection).toHaveBeenCalledWith("garden", "work");
   expect(wrapper.emitted("changed")).toHaveLength(1);
 });
+test.each([false, true])(
+  "offers help for a connection that needs attention only when a troubleshooting guide is bundled (%s)",
+  async (enabled) => {
+    guideBuild.connectionHelp = enabled;
+    vi.mocked(listConnections).mockResolvedValue([
+      first,
+      { ...second, available: false },
+      {
+        ...second,
+        config: { ...second.config!, connectionId: "studio", label: "Studio" },
+        reason: "native.ai.model.savedUnavailable",
+      },
+    ]);
+    const wrapper = mount(AiConnections, { props: { scope: "garden" } });
+    await flushPromises();
+
+    const [ready, unavailable, needsAttention] = wrapper.findAll("li");
+    expect(button(ready, "userGuide.connectionHelp")).toBeUndefined();
+    const reconnectHelp = button(unavailable, "userGuide.connectionHelp");
+    const modelHelp = button(needsAttention, "userGuide.connectionHelp");
+    if (enabled) {
+      expect(reconnectHelp).toBeDefined();
+      await modelHelp.trigger("click");
+      expect(wrapper.emitted("connectionHelp")).toEqual([[]]);
+    } else {
+      expect(reconnectHelp).toBeUndefined();
+      expect(modelHelp).toBeUndefined();
+    }
+  },
+);
 test("manage shows authentication and destination and separates reconnect from forget", async () => {
   vi.mocked(listConnections).mockResolvedValue([
     {

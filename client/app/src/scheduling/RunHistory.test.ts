@@ -27,6 +27,7 @@ it("shows new runs and terminal statuses without losing older entries or moving 
     id: "brief",
     plugin: "notes",
     title: "Morning brief",
+    runVersion: "fixture-version",
     description: "",
     rule: { kind: "once", at: 1 },
     paused: false,
@@ -58,10 +59,13 @@ it("shows new runs and terminal statuses without losing older entries or moving 
     await wrapper.setProps({
       row: {
         ...row,
-        runs: [run(5, "running"), run(4, "failed")],
+        runs: [{ ...run(4, "running"), manual: true }, run(4, "failed")],
         olderRuns: { ...first, positions: { local: 4 } },
       },
     });
+    expect(wrapper.findAll("li")[0]?.text()).toContain(
+      "⟦scheduling.manualRun⟧",
+    );
     const entries = wrapper.findAll("li strong").map((entry) => entry.text());
     expect(entries).toEqual([
       "⟦scheduling.running⟧",
@@ -89,6 +93,7 @@ it("keeps readable results and their conversation link when an older page fails"
     id: "report",
     plugin: "notes",
     title: "Report",
+    runVersion: "fixture-version",
     description: "",
     rule: { kind: "once", at: 1 },
     paused: false,

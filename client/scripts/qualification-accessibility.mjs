@@ -72,6 +72,8 @@ export function validateAction(action) {
         "AXTextField",
         "AXCheckBox",
         "AXTextArea",
+        "AXDisclosureTriangle",
+        ...(action.assert ? ["AXLink"] : []),
       ].includes(target.role) &&
         typeof target.name === "string" &&
         target.name.length > 0 &&

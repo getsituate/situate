@@ -1,0 +1,256 @@
+import assert from "node:assert/strict";
+import { once } from "node:events";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+import { build, createBuildServer, createPreviewServer } from "../site.mjs";
+
+const article = "/guides/create-a-workspace.html";
+const heading = "Set up your first workspace";
+
+async function listen(t, server) {
+  server.listen(0, "127.0.0.1");
+  t.after(
+    () =>
+      new Promise((resolve) => {
+        server.close(resolve);
+        server.closeAllConnections();
+      }),
+  );
+  await once(server, "listening");
+  return `http://127.0.0.1:${server.address().port}`;
+}
+
+async function builtSite(t) {
+  const directory = await mkdtemp(join(tmpdir(), "situate-guide-build-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  await mkdir(join(directory, "guides"));
+  await writeFile(join(directory, "guides/old-guide.html"), "Old guide");
+  await build(directory, { analyticsToken: "" });
+  return listen(t, createBuildServer(directory));
+}
+
+await test("the default website build and source preview expose the same workspace guide", async (t) => {
+  const built = await builtSite(t);
+  const preview = await listen(t, createPreviewServer());
+  for (const origin of [built, preview]) {
+    const home = await fetch(origin).then((response) => response.text());
+    assert.match(home, /href="\/guides\/">Guides<\/a>/);
+    const index = await fetch(`${origin}/guides/`);
+    assert.equal(index.status, 200);
+    assert.equal(index.headers.get("x-robots-tag"), "noindex, nofollow");
+    assert.match(
+      await index.text(),
+      /href="\/guides\/create-a-workspace.html"/,
+    );
+    const page = await fetch(origin + article);
+    assert.equal(page.status, 200);
+    const html = await page.text();
+    assert.match(html, /href="\/guides\/callouts.css"/);
+    const callouts = await fetch(`${origin}/guides/callouts.css`);
+    assert.equal(callouts.status, 200);
+    assert.match(callouts.headers.get("content-type"), /text\/css/);
+    assert.match(await callouts.text(), /\.guide-callout-label/);
+    assert.match(
+      html,
+      /<h1 id="guide-title">Set up your first workspace<\/h1>/,
+    );
+    assert.match(
+      html,
+      /rel="canonical" href="https:\/\/getsituate\.com\/guides\/create-a-workspace.html"/,
+    );
+    assert.match(
+      html,
+      /<h2 id="connect-ai">Connect an AI provider and check your model<\/h2>/,
+    );
+    const sitemap = await fetch(`${origin}/guides/sitemap.xml`);
+    assert.match(sitemap.headers.get("content-type"), /application\/xml/);
+    assert.match(
+      await sitemap.text(),
+      /<loc>https:\/\/getsituate\.com\/guides\/create-a-workspace.html<\/loc>/,
+    );
+    for (const path of [
+      "/guides/old-guide.html",
+      "/guides/find-missing-images.html",
+      "/guides/create-a-workspace.adoc",
+    ]) {
+      assert.equal((await fetch(origin + path)).status, 404, path);
+    }
+  }
+  assert.equal(
+    await fetch(built + article).then((response) => response.text()),
+    await fetch(preview + article).then((response) => response.text()),
+  );
+});
+
+await test("provider guides have separate pages and link back to model selection", async (t) => {
+  const origin = await builtSite(t);
+  const overview = await fetch(`${origin}/guides/connect-an-ai-provider.html`);
+  assert.equal(overview.status, 200);
+  const overviewHtml = await overview.text();
+  assert.match(overviewHtml, /id="recommended-models"/);
+  const sitemap = await fetch(`${origin}/guides/sitemap.xml`);
+  const sitemapXml = await sitemap.text();
+
+  for (const [id, provider] of [
+    ["connect-openai", "OpenAI"],
+    ["connect-anthropic", "Anthropic"],
+    ["connect-openrouter", "OpenRouter"],
+    ["connect-openai-compatible-server", "an OpenAI-compatible server"],
+  ]) {
+    const path = `/guides/${id}.html`;
+    const canonical = `https://getsituate.com${path}`;
+    const page = await fetch(origin + path);
+    assert.equal(page.status, 200);
+    const html = await page.text();
+    assert.ok(overviewHtml.includes(`href="${id}.html"`));
+    assert.ok(
+      html.includes(`<h1 id="guide-title">Connect ${provider} to Situate</h1>`),
+    );
+    assert.ok(html.includes(`rel="canonical" href="${canonical}"`));
+    assert.ok(
+      html.includes('href="connect-an-ai-provider.html#check-your-model"'),
+    );
+    assert.ok(sitemapXml.includes(`<loc>${canonical}</loc>`));
+    if (id === "connect-anthropic")
+      assert.match(
+        html,
+        /<a href="https:\/\/www\.anthropic\.com\/legal\/consumer-terms">Anthropic’s Consumer Terms of Service<\/a>/,
+      );
+  }
+});
+
+await test(
+  "the built guide keeps its navigation and readable steps at wide and narrow sizes",
+  { skip: !process.env.GUIDE_BROWSER },
+  async (t) => {
+    const { chromium } =
+      await import("../../client/node_modules/playwright/index.mjs");
+    const origin = await builtSite(t);
+    const browser = await chromium.launch();
+    t.after(() => browser.close());
+    for (const width of [320, 1440]) {
+      const page = await browser.newPage({ viewport: { width, height: 900 } });
+      try {
+        await page.goto(`${origin}/guides/`);
+        const entry = page.locator(".guide-featured-lead");
+        assert.equal(await entry.getAttribute("href"), article);
+        await entry.locator("img").evaluate((image) => image.decode());
+        await entry.click();
+        await page
+          .getByRole("heading", { name: heading, exact: true })
+          .waitFor();
+        const topics = page.getByRole("navigation", { name: "Topics" });
+        if (width === 320)
+          await topics.getByRole("button", { name: "All topics" }).click();
+        assert.equal(
+          await topics
+            .getByRole("link", { name: heading })
+            .getAttribute("aria-current"),
+          "page",
+        );
+        await page
+          .getByRole("link", {
+            name: "Connect an AI provider and check your model",
+          })
+          .click();
+        await page.waitForURL(`${origin}${article}#connect-ai`);
+        assert.ok(
+          await page
+            .getByRole("heading", {
+              name: "Connect an AI provider and check your model",
+            })
+            .isVisible(),
+        );
+        assert.ok(
+          await page
+            .locator("html")
+            .evaluate((root) => root.scrollWidth <= root.clientWidth),
+        );
+        await topics.getByRole("link", { name: "Guides", exact: true }).click();
+        await page.waitForURL(`${origin}/guides/`);
+        assert.ok(await entry.isVisible());
+        await entry.click();
+        await page
+          .getByRole("link", {
+            name: "learn to research and save findings in chat",
+          })
+          .click();
+        await page
+          .getByRole("heading", {
+            name: "Research and save your findings in chat",
+            level: 1,
+          })
+          .waitFor();
+        const example = page.locator(".guide-input").first();
+        const sample = example.locator("pre");
+        assert.ok(
+          await example
+            .getByText("Example message", { exact: true })
+            .isVisible(),
+        );
+        await sample.selectText();
+        assert.equal(
+          await page.evaluate(() => globalThis.getSelection()?.toString()),
+          "My balcony gets direct sun most of the afternoon. I have a deep planter and want to grow two herbs for cooking. Save this in a note called Plan the balcony.",
+        );
+        assert.ok(
+          await sample.evaluate((element) => {
+            const style = globalThis.getComputedStyle(element);
+            const prose = element.closest(".guide-prose");
+            return (
+              style.whiteSpace === "pre-wrap" &&
+              style.fontFamily ===
+                globalThis.getComputedStyle(prose).fontFamily &&
+              element.scrollWidth <= element.clientWidth
+            );
+          }),
+        );
+        await page.evaluate(() => globalThis.getSelection()?.removeAllRanges());
+        await page
+          .getByRole("link", { name: "add it to your working method" })
+          .click();
+        await page
+          .getByRole("heading", {
+            name: "Change your working method",
+            level: 1,
+          })
+          .waitFor();
+        assert.ok(
+          await page
+            .locator("html")
+            .evaluate((root) => root.scrollWidth <= root.clientWidth),
+        );
+        await page.goto(
+          `${origin}/guides/connect-an-ai-provider.html#recommended-models`,
+        );
+        const tip = page.locator(".admonitionblock.tip").filter({
+          hasText: "Choose Recommended when it’s available.",
+        });
+        const label = tip.getByText("Tip", { exact: true });
+        assert.ok(await label.isVisible());
+        assert.ok(
+          await tip.evaluate(
+            (element) =>
+              globalThis.getComputedStyle(element).borderInlineStartWidth ===
+                "0px" && element.scrollWidth <= element.clientWidth,
+          ),
+        );
+        const labelBounds = await label.boundingBox();
+        const adviceBounds = await tip
+          .locator(".guide-callout-body")
+          .boundingBox();
+        assert.ok(labelBounds && adviceBounds);
+        if (width === 320) {
+          assert.equal(adviceBounds.x, labelBounds.x);
+          assert.ok(adviceBounds.y > labelBounds.y);
+        } else {
+          assert.ok(adviceBounds.x > labelBounds.x + labelBounds.width);
+        }
+      } finally {
+        await page.close();
+      }
+    }
+  },
+);

@@ -327,7 +327,6 @@
   "chat.accessReadFailed": "AI connections couldn’t be read.",
   "chat.retryAccess": "Check AI access again",
   "ai.loadingModels": "Loading models…",
-  "ai.readingAIAccess": "Reading AI access…",
   "ai.aiAccessIsUnavailableManageTheConnectionInSettings": "AI access is unavailable. Manage the connection in Settings.",
   "ai.savingModelChoice": "Saving model choice…",
   "ai.aResponseIsInProgress": "A response is in progress.",

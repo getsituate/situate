@@ -1,12 +1,13 @@
 import { fileURLToPath } from "node:url";
 import { mkdir, rename, rm, writeFile } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { randomUUID } from "node:crypto";
 import { build, defineConfig } from "vite";
 import vue from "@vitejs/plugin-vue";
 import { uiBoundary } from "../scripts/ui-boundary.mjs";
 import { readFileSync } from "node:fs";
 import { releaseHistoryPlugin } from "../scripts/release-history.mjs";
+import { userGuidePlugin } from "../scripts/user-guide-vite.mjs";
 
 const sourceRoots = [
   ".",
@@ -82,9 +83,9 @@ async function buildNativeScript(
   );
 }
 
-async function writeNativeScripts(): Promise<void> {
+async function writeNativeScripts(outDir: string): Promise<void> {
   for (const script of nativeScripts) {
-    const path = join(appRoot, "dist", script.file);
+    const path = join(outDir, script.file);
     const temporary = `${path}.${randomUUID()}.tmp`;
     await mkdir(dirname(path), { recursive: true });
     try {
@@ -111,6 +112,7 @@ export default defineConfig(({ mode }) => ({
         ).version,
     }),
     vue(),
+    userGuidePlugin(),
     {
       name: "native-renderer-artifacts",
       async generateBundle() {
@@ -123,7 +125,8 @@ export default defineConfig(({ mode }) => ({
         }
       },
       async configureServer(server) {
-        await writeNativeScripts();
+        const outDir = resolve(server.config.root, server.config.build.outDir);
+        await writeNativeScripts(outDir);
         let pending = Promise.resolve();
         const directories = [
           "./src/",
@@ -137,9 +140,11 @@ export default defineConfig(({ mode }) => ({
             !/\.(ts|vue|css|json)$/.test(path)
           )
             return;
-          pending = pending.then(writeNativeScripts).catch((error) => {
-            server.config.logger.error(String(error));
-          });
+          pending = pending
+            .then(() => writeNativeScripts(outDir))
+            .catch((error) => {
+              server.config.logger.error(String(error));
+            });
         };
         server.watcher.on("change", changed);
         server.httpServer?.once("close", () =>

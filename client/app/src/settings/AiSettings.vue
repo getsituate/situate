@@ -61,6 +61,7 @@ const props = defineProps<{ workspaceScope?: string }>();
 const emit = defineEmits<{
   saved: [settings: WorkspaceAiSettings];
   connect: [];
+  connectionHelp: [];
 }>();
 const service = computed(() =>
   props.workspaceScope && status.value?.config
@@ -350,6 +351,7 @@ function thinking(event: Event): void {
       :disabled="service?.state.saving || refreshingModels"
       @changed="connectionsChanged"
       @editing="editingConnection = $event"
+      @connection-help="emit('connectionHelp')"
     />
     <div v-show="!editingConnection">
       <div

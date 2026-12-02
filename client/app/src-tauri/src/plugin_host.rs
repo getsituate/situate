@@ -1206,12 +1206,33 @@ fn master_key(
     storage: &Storage,
     keys: &impl KeyStore,
 ) -> Result<situate_core::plugins::credentials::Secret, String> {
-    if let Some(key) = storage.load(keys)? {
+    if let Some(key) = storage.load_and_upgrade(keys)? {
         return Ok(key);
     }
-    let key = situate_core::plugins::credentials::new_key();
+    let key = situate_core::plugins::credentials::new_key()?;
     storage.save(keys, &key)?;
     Ok(key)
+}
+
+pub(crate) fn forget_credentials(
+    app: &tauri::AppHandle,
+    scope: &str,
+    id: &str,
+    incarnation: &str,
+) -> Result<(), String> {
+    let base = app
+        .path()
+        .app_local_data_dir()
+        .map_err(|_| ERROR)?
+        .join("plugin-credential-master");
+    match std::fs::symlink_metadata(&base) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Ok(meta) if meta.is_dir() && !meta.file_type().is_symlink() => (),
+        _ => return Err("native.plugins.stateOutcomeUnknown".into()),
+    }
+    let store = master_storage(&base)?;
+    let _lock = store.lock_credentials()?;
+    situate_core::plugins::credentials::forget(&store, scope, id, incarnation)
 }
 
 pub(crate) fn prepare_credentials(
@@ -1253,26 +1274,19 @@ fn migrate_credentials(
             Ok(meta) if meta.is_dir() && !meta.file_type().is_symlink() => {
                 let old = Storage::open(&path, &identity)?;
                 let _old_lock = old.lock_credentials()?;
+                old.recover_standalone_keys(keys)?;
                 if let Some(bytes) = old.load(keys)? {
-                    if situate_core::plugins::credentials::load(
+                    let store = situate_core::plugins::credentials::CredentialStore::new(
+                        &master,
                         root,
                         plugin,
                         scope,
-                        &key,
                         &incarnation,
-                    )?
-                    .is_none()
-                    {
-                        situate_core::plugins::credentials::save(
-                            root,
-                            plugin,
-                            scope,
-                            &key,
-                            &bytes,
-                            &incarnation,
-                        )?;
+                    )?;
+                    if store.load(&key)?.is_none() {
+                        store.save(&key, &bytes)?;
                     }
-                    situate_core::plugins::credentials::sync(root, plugin)?;
+                    store.confirm_durable()?;
                     if situate_core::plugins::folder::incarnation(root, plugin)? != incarnation {
                         return Err("native.plugins.stateConflict".into());
                     }
@@ -1322,7 +1336,14 @@ fn credentials(
     let master_store = master_storage(master_base)?;
     let _lock = master_store.lock_credentials().map_err(|_| ERROR)?;
     let key = master_key(&master_store, keys)?;
-    let stored = situate_core::plugins::credentials::load(root, plugin, scope, &key, &incarnation)?;
+    let store = situate_core::plugins::credentials::CredentialStore::new(
+        &master_store,
+        root,
+        plugin,
+        scope,
+        &incarnation,
+    )?;
+    let stored = store.load(&key)?;
     let mut values: BTreeMap<String, String> = match stored {
         Some(bytes) => serde_json::from_slice(&bytes).map_err(|_| ERROR)?,
         None if remove => return Err("native.plugins.credentialMissing".into()),
@@ -1343,7 +1364,7 @@ fn credentials(
     if values.len() > 64 || bytes.len() > 65_536 {
         return Err("native.plugins.tooLarge".into());
     }
-    situate_core::plugins::credentials::save(root, plugin, scope, &key, &bytes, &incarnation)?;
+    store.save(&key, &bytes)?;
     Ok(Value::Null)
 }
 async fn http(

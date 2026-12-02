@@ -195,9 +195,13 @@ it("registers the built-in views when plugins may execute", async () => {
     "documents",
     "activity",
     "settings",
+    "user-guide",
     "plugins",
     "conversation",
   ]);
+  expect(ui.registry.browsableViews.map(({ id }) => id)).not.toContain(
+    "user-guide",
+  );
 });
 
 it("does not initialize a plugin runtime after its workspace closes during lazy loading", async () => {
@@ -245,6 +249,7 @@ it("keeps built-in navigation available and suppresses plugins in every workspac
       "documents",
       "activity",
       "settings",
+      "user-guide",
       "plugins",
       "conversation",
     ]);

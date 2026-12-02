@@ -457,6 +457,11 @@ window.runPluginChecksSmoke = async () => {
         ),
       );
     }
+    await window
+      .nativeScheduleSmoke(scope)
+      .interrupt(
+        !installed.plugins.some((plugin) => plugin.id === "native-schedule"),
+      );
     await checkChanges(counter, {
       changes: [{ pluginId: fixture.pluginId }],
       checks: [
@@ -471,6 +476,8 @@ window.runPluginChecksSmoke = async () => {
     throw new Error("Blocking preview unexpectedly returned");
   }
   if (mode === "repair" || mode === "repaired") {
+    if (mode === "repaired")
+      await window.nativeScheduleSmoke(scope).checkInterrupted();
     require(!window.nativeBlockingFactory, "Blocking UI executed during recovery or restart");
     if (mode === "repair") {
       await sourceWrite(

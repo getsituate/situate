@@ -13,6 +13,8 @@ mod auth_callback;
 mod change_history;
 mod chat_attachments;
 mod keyboard_shortcuts;
+#[cfg(all(test, not(target_os = "ios")))]
+mod legacy_secret_fixture;
 mod theme_selection;
 
 mod conversation_projection;
@@ -95,6 +97,7 @@ macro_rules! application_handler {
             crate::ai_executor::plugin_executor,
             crate::plugin_scheduling::plugin_schedules,
             crate::plugin_scheduling::plugin_schedule_history,
+            crate::plugin_scheduling::plugin_schedule_run_now,
             crate::ai_executor::plugin_document_chunk,
             crate::ai_executor::plugin_document_open,
             crate::document_thumbnails::document_thumbnail,
@@ -248,6 +251,9 @@ pub fn run() {
             workspaces::window_event(window, event);
         });
 
+    #[cfg(desktop)]
+    let builder = builder.manage(document_original::Copies::default());
+
     #[cfg(target_os = "macos")]
     let builder = builder.manage(chat_attachments::FileDrops::default());
 
@@ -304,8 +310,7 @@ pub fn run() {
             if matches!(event, tauri::RunEvent::Exit) {
                 diagnostics::shutdown(app);
                 #[cfg(desktop)]
-                app.state::<ai_executor::Executors>()
-                    .close_document_copies();
+                app.state::<document_original::Copies>().clear();
             }
             #[cfg(feature = "native-smoke")]
             if matches!(event, tauri::RunEvent::Exit) {

@@ -393,7 +393,7 @@ fn refresh_catalog(
             with_authorization_session(app, window, session, |location| {
                 let storage = storage(app, location)?;
                 let lock = storage.lock_credentials()?;
-                let connection = load_connection_id(&storage, app, connection_id)?;
+                let connection = load_connection_for_use(&storage, app, connection_id)?;
                 Ok((storage, lock, connection))
             })?;
         let expired = connection

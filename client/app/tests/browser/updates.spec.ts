@@ -68,7 +68,7 @@ test(
     await expect(page.locator(".update-category-badge")).toHaveAccessibleName(
       "Update available",
     );
-    await page.getByRole("heading", { name: "Ready when you are" }).hover();
+    await page.getByRole("heading", { name: "Ready when you are" }).click();
     await expect(page.getByRole("tooltip")).toHaveCount(0);
     await visual.capture("updates.settings.ready");
     const install = page.getByRole("button", {
@@ -306,9 +306,8 @@ test(
     );
     await visual.capture("updates.notice.narrow");
     await notice.press("Enter");
-    await expect(
-      page.getByRole("heading", { name: "Ready when you are" }),
-    ).toBeVisible();
+    await page.getByRole("heading", { name: "Ready when you are" }).click();
+    await expect(page.getByRole("tooltip")).toHaveCount(0);
     await visual.capture("updates.settings.narrow");
     expect(
       await page.evaluate(

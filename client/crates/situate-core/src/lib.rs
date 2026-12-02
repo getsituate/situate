@@ -1,6 +1,7 @@
 pub mod ai_storage;
 mod application_version;
 pub mod attachment;
+mod local_secret;
 pub use application_version::application_version;
 pub mod content;
 pub mod conversation;

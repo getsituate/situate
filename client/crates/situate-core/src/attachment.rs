@@ -1,8 +1,4 @@
 use crate::ai_storage::Storage;
-use chacha20poly1305::{
-    XChaCha20Poly1305,
-    aead::{AeadCore, OsRng},
-};
 use serde::{Deserialize, Serialize};
 use std::path::{Component, Path, PathBuf};
 
@@ -63,10 +59,7 @@ pub fn is_path_attachment(reference: &AttachmentRef, bytes: &[u8]) -> bool {
         && bytes.strip_prefix(EXTERNAL_FILE) == Some(reference.id.as_bytes())
 }
 fn new_attachment_id() -> String {
-    XChaCha20Poly1305::generate_nonce(&mut OsRng)
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
+    crate::local_secret::id()
 }
 
 fn validate_external_path(path: &Path) -> Result<(), String> {

@@ -1,0 +1,104 @@
+= Plan a balcony project
+:description: Collect ideas for a small balcony garden, then turn them into a short plan.
+:experimental:
+
+Start with what you know about the space. The ideas can stay in one note while you decide what to do first.
+
+[[capture-an-idea]]
+== Ask Situate to save an idea
+
+. In a workspace, select *New chat*.
+. Enter a message like this one:
++
+[.guide-input]
+.Example message
+....
+Start a note called Plan the balcony. Record that I want to measure the space by the railing.
+....
+. Select *Send message*. Open the note to check what Situate saved.
+
+TIP: Name an existing note if you want to add an idea without starting a second note.
+
+NOTE: You can change the wording to match the space you have.
+
+[[write-a-note]]
+== Write the note yourself
+
+You can also type the ideas directly in the editor. In Markdown, `-` followed by a space starts a list item.
+
+[source,markdown]
+.Example note in Markdown
+----
+- Measure the space by the railing.
+- Look for pots that fit.
+----
+
+.A note with both ideas
+image::assets/balcony-note-result.webp[The balcony note shows two ideas as a list,width=372,height=212]
+
+Press kbd:[Esc] to dismiss a menu. If you have not decided what to buy, keep the note as a _draft_.
+
+[[check-the-space]]
+== Check the space
+
+=== Take a few measurements
+
+* Measure the floor and the railing.
+** Leave enough room to open the door.
+** Keep a path past the pots.
+* Watch where the sun falls in the morning and afternoon. Mark the hours of #direct sun# on your plan.
+
+Railing:: Measure the usable width, not the span between the walls.
+Door:: Leave space for the door to swing open.
+Floor:: Check which areas stay wet after rain.
+
+==== Work with the railing
+
+Check how the railing is fixed before choosing anything to mount on it.
+
+===== Check the fixings
+
+Ask what the building allows before attaching a planter.
+
+====== Leave room for drainage
+
+Plan where water will go so it does not collect by the door. Write down any space in m^2^ and note how much H~2~O the plants need.
+
+WARNING: Check weight limits and building rules before attaching a planter to a railing.
+
+[[compare-locations]]
+== Compare two locations
+
+[options="header"]
+.First checks
+|===
+|Place |What to check |When to look
+|By the railing |Width and wind |On a windy day
+|By the wall |Sun and access to the door |Morning and afternoon
+|===
+
+.Evening shade
+****
+The sun can move behind a neighboring building earlier than it appears on a compass. Check the spot at the time you expect to sit outside.
+****
+
+.Sunday checklist
+====
+* [x] Measure the space by the railing.
+* [ ] Look for pots that fit.
+====
+
+[quote, Garden notebook]
+____
+Give yourself room to walk past the pots.
+____
+
+[verse]
+____
+Two pots by the wall,
+one path left clear.
+____
+
+'''
+
+Once you know where the pots can go, xref:plan-a-balcony-project.adoc#write-a-note[write down what you still need to decide].

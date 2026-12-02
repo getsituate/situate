@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createPlan, root, sourceFiles, suiteInventory } from "./test.mjs";
-import { suiteHost, suiteExecution } from "./test-scope.mjs";
+import { mvpSuiteEnabled, suiteHost, suiteExecution } from "./test-scope.mjs";
 import { planPaths } from "./pipeline-plan.mjs";
 import { suiteAffectedFiles } from "./test-inputs.mjs";
 
@@ -18,6 +18,8 @@ test("portable checks remain available on both execution hosts without a Linux p
     "client-browser-chromium",
     "client-browser-webkit-smoke",
     "client-executor-integration",
+    "client-user-guide",
+    "design-website-browser",
     "client-agent-runtime",
     "client-migrations",
     "client-core",
@@ -39,6 +41,8 @@ test("portable checks remain available on both execution hosts without a Linux p
     "client-plugins-e2e",
   ];
   for (const id of portable) assert.equal(suiteHost(find(id)), "linux", id);
+  assert.ok(mvpSuiteEnabled(find("design-website-browser"), "linux"));
+  assert.ok(!mvpSuiteEnabled(find("design-reference-browser"), "linux"));
   for (const id of native) assert.equal(suiteHost(find(id)), "macos", id);
   for (const platform of ["linux", "darwin"]) {
     const supported = createPlan({ platform });

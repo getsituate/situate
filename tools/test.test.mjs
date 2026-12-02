@@ -839,6 +839,38 @@ test(
   },
 );
 
+test("changed guide sources schedule the client and website contracts", (t) => {
+  const { directory, git, put } = repository(t);
+  for (const file of sourceFiles(root).filter((file) =>
+    /\.(test|spec)\.[cm]?[jt]sx?$/.test(file),
+  ))
+    put(file);
+  git("add", ".");
+  git("commit", "-m", "Register suites");
+  const file = "client/app/src/user-guide/content/articles/import.adoc";
+  put(file, "= Import files\n");
+  const plan = createPlan({ changed: true, platform: "linux" }, directory);
+  assert.deepEqual(plan.projects, ["client", "design"]);
+  const id = "client-user-guide";
+  const suite = plan.suites.find((suite) => suite.id === id);
+  assert.deepEqual(suite.reasons, [`Input changed: ${file}`]);
+  assert.equal(suite.npm, "client");
+  assert.equal(suite.kind, "unit");
+  assert.deepEqual(suite.args, [
+    "--test",
+    "--test-concurrency=1",
+    "client/scripts/user-guide.test.mjs",
+  ]);
+  assert.deepEqual(
+    plan.suites.filter(({ kind }) => kind === "browser").map(({ id }) => id),
+    [
+      "client-browser-chromium",
+      "client-browser-webkit-smoke",
+      "design-website-browser",
+    ],
+  );
+});
+
 test("feedback changed documentation is scoped, rename/delete safe, and includes dirty code", (t) => {
   const { directory, git, put } = repository(t);
   for (const file of sourceFiles(root).filter((file) =>
@@ -2038,6 +2070,7 @@ test("only npm-dependent suites request workspace setup", () => {
   );
   for (const id of [
     "client-scripts-unit",
+    "client-user-guide",
     "client-vue",
     "client-plugin-sdk-reference",
     "client-types",
@@ -2051,7 +2084,9 @@ test("only npm-dependent suites request workspace setup", () => {
     "workshop-types",
     "workshop-chromium",
     "workshop-webkit",
+    "design-website-unit",
     "design-validation-browser",
+    "design-website-hosting",
     "design-website-browser",
   ])
     assert.equal(suites.find((s) => s.id === id).npm, "client");
@@ -2062,10 +2097,12 @@ test("only npm-dependent suites request workspace setup", () => {
     [
       "runner-unit",
       "client-scripts-unit",
+      "client-user-guide",
       "client-vue",
       "requirements-unit",
       "requirements-catalog",
       "design-unit",
+      "design-website-unit",
       "pi-unit",
     ],
   );

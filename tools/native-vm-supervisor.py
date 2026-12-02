@@ -184,6 +184,9 @@ def execute(root, request):
                 marker = sibling / ".native-vm-state"
                 if marker.exists() and marker.read_text() == "running":
                     raise ValueError("An earlier VM run has uncertain process ownership; recovery is required.")
+                profile = sibling / ".native-vm-profile-active"
+                if profile.exists() or profile.is_symlink():
+                    raise ValueError("An earlier VM run must restore the guest app profile before execution.")
         if state(root) != "uploaded" or not safe_path(request["entrypoint"]):
             raise ValueError("Invalid executable package.")
         entrypoint = root / request["entrypoint"]
@@ -275,11 +278,29 @@ def main():
         for name in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
             signal.signal(name, cancel)
         return execute(root, request)
+    elif operation == "read-artifact":
+        name = request["name"]
+        if state(root) != "completed" or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}", name):
+            raise ValueError("Invalid completed VM artifact request.")
+        limit = 8 * 1024 * 1024
+        directory = os.open(root / "artifacts", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            with os.fdopen(os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory), "rb") as artifact:
+                info = os.fstat(artifact.fileno())
+                if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_nlink != 1 or info.st_size > limit:
+                    raise ValueError("Invalid VM artifact file.")
+                data = artifact.read(limit + 1)
+                if len(data) > limit:
+                    raise ValueError("VM artifact exceeds size limit.")
+                sys.stdout.buffer.write(base64.b64encode(data))
+        finally:
+            os.close(directory)
     elif operation == "cleanup":
         if state(root) not in ("created", "uploading", "uploaded", "completed"):
             raise ValueError("Guest run may still own processes; retaining its root.")
         retention = root / ".native-vm-retain"
-        if retention.exists() or retention.is_symlink():
+        profile = metadata(root) / ".native-vm-profile-active"
+        if any(marker.exists() or marker.is_symlink() for marker in (retention, profile)):
             raise ValueError("Guest requested recovery retention; retaining its root.")
         shutil.rmtree(root)
         shutil.rmtree(metadata(root))

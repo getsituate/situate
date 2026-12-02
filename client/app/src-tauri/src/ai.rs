@@ -724,13 +724,13 @@ pub(crate) fn unrecovered_storage(
     local_storage(app, location)?.with_device_store(&directory)
 }
 fn recover_storage(storage: &Storage, keys: &impl KeyStore) -> Result<(), String> {
-    if storage.has_pending_connection_publication()? {
-        let _lock = storage.lock_credentials()?;
-        if let Err(error) = storage.recover_connection_publication(keys)
-            && error != "native.ai.storage.publicationConflict"
-        {
-            return Err(error);
-        }
+    if !storage.has_pending_connection_publication()? && !storage.has_connection_key_allocation()? {
+        return Ok(());
+    }
+    let _lock = storage.lock_credentials()?;
+    match storage.recover_connection_publication(keys) {
+        Err(error) if error == "native.ai.storage.publicationConflict" => return Ok(()),
+        result => result?,
     }
     Ok(())
 }
@@ -772,6 +772,14 @@ fn load_connection_id(
     }
     .ok_or("native.ai.access.required")?;
     decode_connection(&bytes)
+}
+fn load_connection_for_use(
+    storage: &Storage,
+    app: &tauri::AppHandle,
+    id: Option<&str>,
+) -> Result<Connection, String> {
+    storage.upgrade_connection_for_use(&OsKeys(app.clone()), id)?;
+    load_connection_id(storage, app, id)
 }
 fn load_conversation(
     storage: &Storage,
@@ -1293,6 +1301,20 @@ fn mutate_connection<T>(
         operation(&storage)
     })
 }
+
+fn discard_connection_access<T>(
+    app: &tauri::AppHandle,
+    window: &str,
+    scope: &str,
+    operation: impl FnOnce(&Storage) -> Result<T, String>,
+) -> Result<T, String> {
+    with_connection_mutation(app, window, scope, |location| {
+        let storage = unrecovered_storage(app, location)?;
+        let _lock = storage.lock_credentials()?;
+        operation(&storage)
+    })
+}
+
 fn with_connection_mutation<T>(
     app: &tauri::AppHandle,
     window: &str,
@@ -1427,7 +1449,7 @@ pub async fn ai_remove(
     connection_id: Option<String>,
 ) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || {
-        mutate_connection(&app, window.label(), &scope, |storage| {
+        discard_connection_access(&app, window.label(), &scope, |storage| {
             let removed_id =
                 connection_id.or(storage.selected_connection()?.map(|record| record.id));
             storage.remove_connection(&OsKeys(app.clone()), removed_id.as_deref())?;

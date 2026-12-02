@@ -22,8 +22,11 @@ git2 = { version = "0.21", default-features = false, features = ["vendored-libgi
 yaml-rust2 = "0.13"
 pulldown-cmark = { version = "0.13.6", default-features = false, features = ["html"] }
 uuid = { version = "1", features = ["v4", "serde"] }
-chacha20poly1305 = "=0.10.1"
+ring = "=0.17.14"
 zeroize = "=1.8.2"
+
+[target.'cfg(not(target_os = "ios"))'.dependencies]
+chacha20poly1305 = "=0.10.1"
 
 [dev-dependencies]
 situate-host = { path = "../situate-host", features = ["test-support"] }

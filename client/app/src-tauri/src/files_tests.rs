@@ -601,6 +601,51 @@ fn external_opener_rechecks_content_and_rejects_code() {
     assert!(require_external_binary("image.png", b"\x89PNG\r\n\x1a\n").is_ok());
 }
 
+#[cfg(desktop)]
+#[test]
+fn historical_binary_opens_a_temporary_copy_of_the_recorded_bytes() {
+    let root = workspace();
+    let path = "Report.pdf";
+    let current = root.path().join(path);
+    let original = b"%PDF-1.7\0original";
+    let changed = b"%PDF-1.7\0replacement";
+    std::fs::write(&current, original).unwrap();
+    std::fs::write(root.path().join("executable.pdf"), b"MZ\0binary").unwrap();
+    let mut store = ContentStore::open(root.path()).unwrap();
+    let revision = store.history().unwrap()[0].revision.clone();
+    std::fs::write(&current, changed).unwrap();
+    store.record_external_changes().unwrap();
+    assert_eq!(
+        historical_document(&store, path, &revision),
+        Err("native.files.history.notText".into())
+    );
+
+    let copies = crate::document_original::Copies::default();
+    let mut opened = None;
+    open_historical_binary(&copies, &store, path, &revision, |copy| {
+        assert_eq!(copy.file_name().unwrap(), path);
+        assert!(!copy.starts_with(root.path()));
+        assert_eq!(std::fs::read(copy)?, original);
+        opened = Some(copy.to_path_buf());
+        Ok(())
+    })
+    .unwrap();
+    let opened = opened.unwrap();
+    assert!(opened.is_file());
+    assert_eq!(std::fs::read(&current).unwrap(), changed);
+    copies.clear();
+    assert!(!opened.exists());
+
+    for (path, revision) in [("executable.pdf", revision.as_str()), (path, "HEAD")] {
+        assert!(
+            open_historical_binary(&copies, &store, path, revision, |_| {
+                panic!("unexpected external launch")
+            })
+            .is_err()
+        );
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn shared_plugin_explorer_rejects_symlink_escapes() {
@@ -634,18 +679,24 @@ fn requests_reject_caller_roots_unknown_operations_and_invalid_choices() {
 
 #[test]
 fn external_reference_request_cannot_override_the_anchored_target() {
-    let reference = json!({"kind":"live","workspaceId":"known","path":"Report.pdf","anchorRevision":"a".repeat(40)});
-    let request = json!({"workspaceId":"known","operation":"openExternal","reference":reference});
-    assert!(serde_json::from_value::<Request>(request.clone()).is_ok());
-    for (key, value) in [
-        ("path", "Other.pdf"),
-        ("href", "https://example.org"),
-        ("destination", "note.md"),
-        ("pluginId", "example"),
+    for reference in [
+        json!({"kind":"live","workspaceId":"known","path":"Report.pdf","anchorRevision":"a".repeat(40)}),
+        json!({"kind":"historical","workspaceId":"known","path":"Report.pdf","revision":"a".repeat(40)}),
     ] {
-        let mut forged = request.clone();
-        forged[key] = json!(value);
-        assert!(serde_json::from_value::<Request>(forged).is_err());
+        let request =
+            json!({"workspaceId":"known","operation":"openExternal","reference":reference});
+        assert!(serde_json::from_value::<Request>(request.clone()).is_ok());
+        for (key, value) in [
+            ("path", "Other.pdf"),
+            ("href", "https://example.org"),
+            ("destination", "note.md"),
+            ("pluginId", "example"),
+            ("workspaceId", "other"),
+        ] {
+            let mut forged = request.clone();
+            forged[key] = json!(value);
+            assert!(serde_json::from_value::<Request>(forged).is_err());
+        }
     }
 }
 

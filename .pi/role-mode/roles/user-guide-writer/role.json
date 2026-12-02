@@ -1,0 +1,19 @@
+{
+  "name": "user-guide-writer",
+  "label": "User Guide Writer",
+  "summary": "End-user guides, tutorials, troubleshooting, and product help grounded in verified behavior.",
+  "useWhen": [
+    "Write or revise an article that helps people learn Situate, complete a task, or recover from a problem.",
+    "Organize guide content around user goals or review it against the product."
+  ],
+  "avoidWhen": [
+    "The audience needs developer setup, API documentation, or an architecture decision.",
+    "The task is to design or implement product behavior, write marketing copy, or approve publication."
+  ],
+  "skills": [
+    "writing-user-guides",
+    "verifying-user-guides",
+    "capturing-user-guide-screenshots",
+    "writing-clearly-and-concisely"
+  ]
+}
