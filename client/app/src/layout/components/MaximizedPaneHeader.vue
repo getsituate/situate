@@ -94,7 +94,8 @@ onBeforeUnmount(() => dialog.value?.close());
         aria-haspopup="dialog"
         @click="open"
       >
-        <span>{{ title }}</span><SituateIcon name="chevron" />
+        <span>{{ title }}</span
+        ><SituateIcon name="chevron" />
       </SituateButton>
       <SituateButton
         variant="plain"

@@ -1224,7 +1224,8 @@ defineExpose({
         </p>
         <label :for="`${instanceId}-move-target`">{{
           t("layoutUi.target")
-        }}</label><SituateSelect
+        }}</label
+        ><SituateSelect
           :id="`${instanceId}-move-target`"
           :value="target"
           @change="target = ($event.target as HTMLSelectElement).value"
@@ -1244,7 +1245,8 @@ defineExpose({
         </SituateSelect>
         <label :for="`${instanceId}-move-position`">{{
           t("layoutUi.position")
-        }}</label><SituateSelect
+        }}</label
+        ><SituateSelect
           :id="`${instanceId}-move-position`"
           :value="edge"
           @change="

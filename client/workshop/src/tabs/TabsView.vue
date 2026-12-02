@@ -805,11 +805,8 @@ defineExpose({ focusPaneHeader });
             type="button"
             @click="close"
           >
-            {{ copy.cancel }}</SituateButton><SituateButton
-            variant="primary"
-            size="small"
-            type="submit"
-          >
+            {{ copy.cancel }}</SituateButton
+          ><SituateButton variant="primary" size="small" type="submit">
             {{ copy.save }}
           </SituateButton>
         </div>
@@ -858,10 +855,8 @@ defineExpose({ focusPaneHeader });
         </SituateSelect>
         <div class="dialog-actions">
           <SituateButton variant="secondary" type="button" @click="close">
-            {{ copy.cancel }}</SituateButton><SituateButton
-            variant="primary"
-            type="submit"
-          >
+            {{ copy.cancel }}</SituateButton
+          ><SituateButton variant="primary" type="submit">
             {{ copy.move }}
           </SituateButton>
         </div>
