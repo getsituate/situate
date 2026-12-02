@@ -126,6 +126,26 @@ fn request(address: SocketAddrV4, request: &[u8]) -> String {
     response.lines().next().unwrap().into()
 }
 
+#[cfg(feature = "postgres-tests")]
+fn assert_unready_after_disconnect(db: &TestDatabase, address: SocketAddrV4) {
+    let terminated: bool = connect(db.url())
+        .query_one(
+            "SELECT pg_terminate_backend(pid, 5000) FROM pg_stat_activity
+             WHERE datname = current_database() AND pid <> pg_backend_pid()",
+            &[],
+        )
+        .unwrap()
+        .get(0);
+    assert!(terminated);
+    for (path, status) in [("healthz", "200 OK"), ("readyz", "503 Service Unavailable")] {
+        let get = format!("GET /{path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
+        assert_eq!(
+            request(address, get.as_bytes()),
+            format!("HTTP/1.1 {status}")
+        );
+    }
+}
+
 #[test]
 #[cfg(feature = "postgres-tests")]
 fn initializes_binds_and_restarts_without_replacing_readiness() {
@@ -176,6 +196,7 @@ fn initializes_binds_and_restarts_without_replacing_readiness() {
         "HTTP/1.1 200 OK"
     );
     assert_eq!(fs::read(&ready).unwrap(), original);
+    assert_unready_after_disconnect(&db, new_address);
 }
 
 #[test]
@@ -296,6 +317,7 @@ fn local_account_routes_require_exact_opt_in_and_a_hex_key() {
         ),
         "HTTP/1.1 200 OK"
     );
+    assert_unready_after_disconnect(&db, address);
 }
 
 #[test]

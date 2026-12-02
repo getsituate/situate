@@ -1,28 +1,33 @@
 use std::{
     io::{self, Read, Write},
     net::{TcpListener, TcpStream},
+    sync::{Arc, Mutex},
     thread,
     time::{Duration, Instant},
 };
+
+use situate_sync::Store;
 
 const MAX_HEADER_BYTES: usize = 4096;
 const MAX_HEADERS: usize = 32;
 const WORKERS: usize = 4;
 const IO_TIMEOUT: Duration = Duration::from_secs(2);
 
-pub(crate) fn serve(listener: TcpListener) -> io::Result<()> {
+pub(crate) fn serve(listener: TcpListener, store: Store) -> io::Result<()> {
+    let store = Arc::new(Mutex::new(store));
     for _ in 1..WORKERS {
         let worker = listener.try_clone()?;
-        thread::Builder::new().spawn(move || accept(worker))?;
+        let store = store.clone();
+        thread::Builder::new().spawn(move || accept(worker, &store))?;
     }
-    accept(listener)
+    accept(listener, &store)
 }
 
-fn accept(listener: TcpListener) -> io::Result<()> {
+fn accept(listener: TcpListener, store: &Mutex<Store>) -> io::Result<()> {
     loop {
         match listener.accept() {
             Ok((stream, _)) => {
-                let _ = respond(stream);
+                let _ = respond(stream, store);
             }
             Err(error)
                 if matches!(
@@ -34,8 +39,8 @@ fn accept(listener: TcpListener) -> io::Result<()> {
     }
 }
 
-fn respond(mut stream: TcpStream) -> io::Result<()> {
-    let status = read_request(&mut stream)?;
+fn respond(mut stream: TcpStream, store: &Mutex<Store>) -> io::Result<()> {
+    let status = read_request(&mut stream, store)?;
     stream.set_write_timeout(Some(IO_TIMEOUT))?;
     let extra_headers = if status == "405 Method Not Allowed" {
         "Allow: GET\r\n"
@@ -48,7 +53,7 @@ fn respond(mut stream: TcpStream) -> io::Result<()> {
     )
 }
 
-fn read_request(stream: &mut TcpStream) -> io::Result<&'static str> {
+fn read_request(stream: &mut TcpStream, store: &Mutex<Store>) -> io::Result<&'static str> {
     let deadline = Instant::now() + IO_TIMEOUT;
     let mut buffer = [0; MAX_HEADER_BYTES];
     let mut used = 0;
@@ -71,7 +76,17 @@ fn read_request(stream: &mut TcpStream) -> io::Result<&'static str> {
             let mut request = httparse::Request::new(&mut headers);
             return Ok(match request.parse(&buffer[..end]) {
                 Ok(httparse::Status::Complete(_)) => match (request.method, request.path) {
-                    (Some("GET"), Some("/healthz" | "/readyz")) => "200 OK",
+                    (Some("GET"), Some("/healthz")) => "200 OK",
+                    (Some("GET"), Some("/readyz")) => {
+                        if store
+                            .try_lock()
+                            .is_ok_and(|mut store| store.check_connection().is_ok())
+                        {
+                            "200 OK"
+                        } else {
+                            "503 Service Unavailable"
+                        }
+                    }
                     (Some("GET"), _) => "404 Not Found",
                     _ => "405 Method Not Allowed",
                 },
