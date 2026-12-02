@@ -129,6 +129,12 @@ impl Store {
         Ok(())
     }
 
+    pub fn check_transfer_scope(&mut self, session: &Session, copy: &str, id: &str) -> Result<()> {
+        check_id(copy)?;
+        check_id(id)?;
+        check_grant(&mut self.read()?, session, copy)
+    }
+
     pub fn create_copy(
         &mut self,
         session: &Session,
