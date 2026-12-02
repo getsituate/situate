@@ -184,6 +184,9 @@ def execute(root, request):
                 marker = sibling / ".native-vm-state"
                 if marker.exists() and marker.read_text() == "running":
                     raise ValueError("An earlier VM run has uncertain process ownership; recovery is required.")
+                profile = sibling / ".native-vm-profile-active"
+                if profile.exists() or profile.is_symlink():
+                    raise ValueError("An earlier VM run must restore the guest app profile before execution.")
         if state(root) != "uploaded" or not safe_path(request["entrypoint"]):
             raise ValueError("Invalid executable package.")
         entrypoint = root / request["entrypoint"]
@@ -296,7 +299,8 @@ def main():
         if state(root) not in ("created", "uploading", "uploaded", "completed"):
             raise ValueError("Guest run may still own processes; retaining its root.")
         retention = root / ".native-vm-retain"
-        if retention.exists() or retention.is_symlink():
+        profile = metadata(root) / ".native-vm-profile-active"
+        if any(marker.exists() or marker.is_symlink() for marker in (retention, profile)):
             raise ValueError("Guest requested recovery retention; retaining its root.")
         shutil.rmtree(root)
         shutil.rmtree(metadata(root))

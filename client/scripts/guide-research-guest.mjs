@@ -7,6 +7,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
 import { PINNED_AGENT_MODEL } from "./agent-e2e-provider.mjs";
 import { startFinalArtifactProvider } from "./final-artifact-journeys.mjs";
+import { captureGuestProfile } from "./guide-capture-profile.mjs";
 import {
   createResearchProvider,
   queries,
@@ -54,7 +55,12 @@ end tell`).catch(() => undefined);
 }
 const app = join(root, "Situate.app");
 const executable = join(app, "Contents/MacOS/situate-client");
-const profile = join(root, "profile");
+const profile = captureGuestProfile({
+  home: homedir(),
+  root,
+  owner,
+  uid: process.getuid(),
+});
 const workspace = "Balcony research";
 const parent = join(root, "workspaces");
 const window = `${workspace} — Situate`;
@@ -125,6 +131,23 @@ async function appPids(options) {
     return match?.[2] === executable ? [Number(match[1])] : [];
   });
 }
+async function requireSituateStopped(options) {
+  const count = await run(
+    "/usr/bin/osascript",
+    [
+      "-l",
+      "JavaScript",
+      "-e",
+      'ObjC.import("AppKit"); $.NSRunningApplication.runningApplicationsWithBundleIdentifier("com.getsituate.app").count',
+    ],
+    options,
+  );
+  assert.equal(
+    count,
+    "0",
+    "Quit the existing Situate app in the VM before switching the capture profile",
+  );
+}
 async function windowElements() {
   const result = await ax(`set capturedEntries to ""
 tell application "System Events"
@@ -182,7 +205,18 @@ try {
     join(app, "Contents/Info.plist"),
   ]);
   assert.equal(version, "2026.12.3");
-  const data = join(profile, "Library/Application Support/com.getsituate.app");
+  phase = "prepare_guest_profile";
+  await requireSituateStopped();
+  await run("/usr/bin/security", ["default-keychain", "-d", "user"]).catch(
+    (error) => {
+      signal.throwIfAborted();
+      throw new Error("The guest account needs a default macOS Keychain", {
+        cause: error,
+      });
+    },
+  );
+  await profile.stage();
+  const data = profile.data;
   await mkdir(data, { mode: 0o700, recursive: true });
   const analytics = { enabled: false, installation_id: null, last_day: null };
   const analyticsPath = join(data, "analytics-v1.json");
@@ -196,16 +230,9 @@ try {
     respond: research.respond,
   });
   phase = "launch_signed_release";
+  signal.throwIfAborted();
   launchAttempted = true;
-  await run("/usr/bin/open", [
-    "-n",
-    "--env",
-    `HOME=${profile}`,
-    app,
-    "--args",
-    "-AppleLanguages",
-    "(en)",
-  ]);
+  await run("/usr/bin/open", ["-n", app, "--args", "-AppleLanguages", "(en)"]);
   pid = await waitFor("signed Situate process", async () => {
     const pids = await appPids();
     assert(pids.length <= 1, "Multiple owned release processes");
@@ -370,10 +397,11 @@ try {
   });
   process.exitCode = 1;
 } finally {
-  await provider?.close();
-  if (launchAttempted) {
-    const cleanup = { signal: undefined };
-    try {
+  const cleanup = { signal: undefined };
+  try {
+    await provider?.close();
+  } finally {
+    if (launchAttempted) {
       const pids = await appPids(cleanup);
       assert(
         pid || pids.length,
@@ -391,13 +419,8 @@ try {
         [],
         "Owned release is still running",
       );
-    } catch (error) {
-      await writeFile(
-        join(root, ".native-vm-retain"),
-        "Verify signed release process teardown.\n",
-        { flag: "wx", mode: 0o600 },
-      );
-      throw error;
+      await requireSituateStopped(cleanup);
     }
+    if (await profile.restore()) console.log("Guest Situate profile restored.");
   }
 }

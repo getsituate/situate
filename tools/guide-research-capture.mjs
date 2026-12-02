@@ -20,6 +20,7 @@ const archiveHash =
 const files = [
   ...[
     "guide-research-guest.mjs",
+    "guide-capture-profile.mjs",
     "guide-research-provider.mjs",
     "agent-e2e-fixture.mjs",
     "agent-e2e-provider.mjs",

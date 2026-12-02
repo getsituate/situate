@@ -589,6 +589,26 @@ test("a changed upload is rejected by the guest hash verifier", async (t) => {
   await run.cleanup();
 });
 
+test("an outstanding guest profile blocks new runs and removal of its backup", async (t) => {
+  const f = await fixture(t);
+  await writeFile(
+    path.join(f.packageDirectory, "entry.mjs"),
+    "process.exit(0)",
+  );
+  const first = await createNativeVmRun({ environment: f.environment });
+  await first.upload(f.packageDirectory);
+  assert.equal(await first.execute({ entrypoint: "entry.mjs" }), 0);
+  const lease = path.join(f.metadata(first), ".native-vm-profile-active");
+  await writeFile(lease, "Guest app profile restoration pending.\n");
+  await assert.rejects(first.cleanup(), /recovery retention/);
+  const second = await createNativeVmRun({ environment: f.environment });
+  await second.upload(f.packageDirectory);
+  assert.equal(await second.execute({ entrypoint: "entry.mjs" }), 2);
+  await second.cleanup();
+  await rm(lease);
+  await first.cleanup();
+});
+
 test("recovery retention prevents deletion even after successful process teardown", async (t) => {
   const f = await fixture(t);
   await writeFile(
