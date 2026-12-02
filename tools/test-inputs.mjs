@@ -64,6 +64,8 @@ const rust =
 const tools = /^tools\/(?!dev-tui\/)/;
 const sync = (file) => file.startsWith("services/sync/");
 const syncRustSuites = ["sync-format", "sync-clippy", "sync-test"];
+const syncRunnerInput =
+  /^(?:\.github\/workflows\/verify\.yml|tools\/(?:test(?:-inputs|-scope)?|actions-adapter|pipeline-(?:plan|setup|state))\.mjs)$/;
 const ciRuntime = (file) =>
   isImageInput(file) ||
   /^tools\/(?:ci-image\.(?:lock\.json|mjs)|pipeline-container(?:-entry)?\.(?:mjs|py)|pipeline-environment\.mjs)$/.test(
@@ -405,6 +407,11 @@ export function suiteAffectedFiles(suite, files) {
         (id === "root-lint" && rule(file))
       );
     if (syncRustSuites.includes(id) && ciRuntime(file)) return true;
+    if (
+      (id === "sync-docker" || syncRustSuites.includes(id)) &&
+      syncRunnerInput.test(file)
+    )
+      return true;
     if (windowsNativeSuites.includes(id))
       return (
         requiresFullSelection(file) || clientConfig.test(file) || rule(file)
