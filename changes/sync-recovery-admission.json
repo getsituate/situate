@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 2,
+  "id": "sync-recovery-admission",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": []
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": []
+    }
+  },
+  "emptyReason": "Workspace recovery admission has no app interface or activation path."
+}

@@ -8,6 +8,12 @@ pub(crate) mod local_http;
 #[cfg(desktop)]
 pub(crate) mod records;
 #[cfg(desktop)]
+#[expect(
+    dead_code,
+    reason = "Recovery admission has no workspace activation caller yet."
+)]
+pub(crate) mod recovery;
+#[cfg(desktop)]
 pub(crate) mod reservation;
 
 #[derive(Deserialize)]

@@ -41,6 +41,37 @@ fn reservation_request() -> PendingMutation {
 }
 
 #[test]
+fn sealed_recovery_is_separate_from_the_exact_packet_and_cannot_be_replaced() {
+    let root = tempfile::tempdir().unwrap();
+    let key = MutationKey { action: 2, ..key() };
+    let request = || PendingMutation::new(BINDING, key, BODY.to_vec()).unwrap();
+    let sealed = vec![0x82, 0x58, 0x04, 0xe9, 0xa2, 0x03, 0xaa];
+    let original = request().with_sealed_recovery(sealed.clone()).unwrap();
+    journal(root.path()).prepare(&original).unwrap();
+    let reopened = journal(root.path());
+    let pending = reopened.pending().unwrap().unwrap();
+    assert_eq!(pending.body(), BODY);
+    assert_eq!(pending.sealed_recovery(), Some(sealed.as_slice()));
+    assert_eq!(
+        reopened.prepare(&request()).unwrap_err().kind(),
+        io::ErrorKind::AlreadyExists
+    );
+
+    let file = path(root.path(), "pending");
+    let mut bytes = fs::read(&file).unwrap();
+    let payload_len = bytes.len() - CHECKSUM_BYTES;
+    let (payload, trailer) = bytes.split_at_mut(payload_len);
+    payload[HEADER_BYTES..HEADER_BYTES + 2].copy_from_slice(&0u16.to_be_bytes());
+    trailer.copy_from_slice(&checksum(&payload[..HEADER_BYTES], &payload[HEADER_BYTES..]).unwrap());
+    fs::write(&file, &bytes).unwrap();
+    assert_eq!(
+        reopened.pending().err().unwrap().kind(),
+        io::ErrorKind::InvalidData
+    );
+    assert_eq!(fs::read(file).unwrap(), bytes);
+}
+
+#[test]
 fn reservation_receipt_has_fixed_framing_and_does_not_replace_later_mutations() {
     const RECEIPT: &[u8] = &[0x81, 0x01];
     let root = tempfile::tempdir().unwrap();
