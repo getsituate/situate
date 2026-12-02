@@ -1,5 +1,6 @@
 pub mod account;
 mod publication;
+mod restart_capacity;
 mod schema;
 mod units;
 

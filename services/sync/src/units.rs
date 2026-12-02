@@ -1,6 +1,7 @@
 use postgres::Transaction;
 use sha2::{Digest as _, Sha256};
 
+use crate::restart_capacity::{RestartUsage, check_staging};
 use crate::{Error, Result, Session, Store, check_grant, check_id, read_digest};
 
 pub type Digest = [u8; 32];
@@ -75,12 +76,10 @@ impl Store {
         let total: i64 = usage.try_get(1)?;
         let staged: i64 = usage.try_get(2)?;
         let size = i64::from(length);
-        if count >= MAX_UNITS_PER_ACCOUNT || total + size > limits.account_bytes {
+        if count >= MAX_UNITS_PER_ACCOUNT {
             return Err(Error::Capacity("account ciphertext"));
         }
-        if staged + size > limits.staging_bytes {
-            return Err(Error::Capacity("staged ciphertext"));
-        }
+        check_staging(limits, total, staged, size, RestartUsage::default(), false)?;
         // Publication changes retention, not the charge for the stored bytes.
         let changed = tx.execute(
             "UPDATE limits SET ciphertext_bytes = ciphertext_bytes + $1
