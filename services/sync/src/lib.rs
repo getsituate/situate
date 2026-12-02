@@ -27,6 +27,8 @@ pub enum Error {
     Conflict,
     #[error("capacity reached: {0}")]
     Capacity(&'static str),
+    #[error("synchronization store is not initialized")]
+    UninitializedStore,
     #[error("incompatible synchronization store")]
     IncompatibleStore,
     #[error("cannot initialize a store in a non-empty data directory")]

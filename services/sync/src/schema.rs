@@ -87,14 +87,27 @@ pub(crate) fn open(
         fs::create_dir_all(data_dir)?;
     }
     // SQLite's NOFOLLOW also rejects symlinked ancestors, including /var on macOS.
-    let data_dir = data_dir.canonicalize()?;
+    let data_dir = match data_dir.canonicalize() {
+        Err(error) if !initialize && error.kind() == std::io::ErrorKind::NotFound => {
+            return Err(Error::UninitializedStore);
+        }
+        result => result?,
+    };
     let path = data_dir.join(FILE_NAME);
     match fs::symlink_metadata(&path) {
         Ok(metadata) if metadata.is_file() => {}
         Ok(_) => return Err(Error::IncompatibleStore),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound && initialize => {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            if !initialize {
+                return Err(Error::UninitializedStore);
+            }
             if fs::read_dir(&data_dir)?.next().transpose()?.is_some() {
                 return Err(Error::NonEmptyDataDirectory);
+            }
+            // An earlier attempt may have created any of these directories without syncing them.
+            #[cfg(unix)]
+            for parent in data_dir.ancestors().skip(1) {
+                fs::File::open(parent)?.sync_all()?;
             }
             initialize_store(&data_dir, &path, new_limits)?;
         }
