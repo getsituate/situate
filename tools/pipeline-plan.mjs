@@ -50,6 +50,7 @@ const families = [
       "requirements-build",
       "requirements-browser",
       "design-unit",
+      "design-website-unit",
       "pi-unit",
       "pi-mcp",
       "pi-test-hook",
@@ -73,6 +74,7 @@ const families = [
       "client-types",
       "client-architecture",
       "client-plugin-sdk-reference",
+      "client-user-guide",
     ],
   ],
   [

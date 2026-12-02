@@ -356,3 +356,30 @@ test("custom fixture server is loopback-only, authenticated, bounded and has no 
   await predecessorProvider.close();
   assert.equal(closes, 2);
 });
+
+test("manual model setup leaves the loopback completion available without model discovery", async (t) => {
+  const provider = await startFinalArtifactProvider({ listModels: false });
+  t.after(() => provider.close());
+  const headers = {
+    authorization: `Bearer ${provider.token}`,
+    "content-type": "application/json",
+  };
+  const list = await fetch(`${provider.baseUrl}/models`, { headers });
+  assert.equal(list.status, 404);
+  assert.equal(await list.text(), "");
+  const message = body([{ role: "user", content: "Hello" }]);
+  const send = (payload) =>
+    fetch(`${provider.baseUrl}/chat/completions`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify(payload),
+    });
+  const completion = await send(message);
+  assert.equal(completion.status, 200);
+  assert.equal((await completion.json()).choices[0].message.content, "Hello.");
+  assert.equal(provider.report().models, 1);
+  assert.equal(provider.report().failed, false);
+  const wrongModel = await send({ ...message, model: "wrong-model" });
+  assert.equal(wrongModel.status, 400);
+  await wrongModel.text();
+});

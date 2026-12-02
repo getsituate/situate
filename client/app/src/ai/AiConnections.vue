@@ -20,6 +20,7 @@ import {
   SituateLoading,
 } from "@situate/ui";
 import ProviderIcon from "./ProviderIcon.vue";
+import { hasConnectionGuide } from "../user-guide/guide";
 import AiSetup from "./AiSetup.vue";
 import {
   forgetConnection,
@@ -33,7 +34,11 @@ import {
 } from "./api";
 const id = useId();
 const props = defineProps<{ scope: string; disabled?: boolean }>();
-const emit = defineEmits<{ changed: []; editing: [value: boolean] }>();
+const emit = defineEmits<{
+  changed: [];
+  editing: [value: boolean];
+  connectionHelp: [];
+}>();
 const connections = ref<Status[]>([]);
 const selected = ref<string>();
 const loading = ref(false);
@@ -301,6 +306,14 @@ const confirmationTitle = computed(() => {
               >
             </div>
             <div class="connection-actions">
+              <SituateButton
+                v-if="hasConnectionGuide && (!item.available || item.reason)"
+                variant="ghost"
+                size="small"
+                @click="emit('connectionHelp')"
+              >
+                {{ t("userGuide.connectionHelp") }}
+              </SituateButton>
               <SituateButton
                 variant="ghost"
                 size="small"

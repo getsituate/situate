@@ -24,6 +24,8 @@ import {
 } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseEnv } from "node:util";
+import { compileUserGuide } from "../client/scripts/user-guide.mjs";
+import { guideFiles, guideIndex } from "./guides/render.mjs";
 
 import {
   escapeHtml,
@@ -81,6 +83,7 @@ const mime = {
   ".webp": "image/webp",
   ".png": "image/png",
   ".jpg": "image/jpeg",
+  ".xml": "application/xml; charset=utf-8",
 };
 
 export function render(template, messages, { pathname = "/" } = {}) {
@@ -222,9 +225,18 @@ async function readPublicFile(base, file, root = base) {
   }
 }
 
+async function buildGuides() {
+  const manual = await compileUserGuide();
+  const catalog = await readPublicFile(website, "messages.en.json");
+  if (!catalog) throw new Error("Missing website catalog for the guides.");
+  return guideFiles(manual, JSON.parse(catalog));
+}
+
 export function createPreviewServer({
   legalDirectory = defaultLegalDirectory,
 } = {}) {
+  let guideOutput;
+  const loadGuides = () => (guideOutput ??= buildGuides());
   return createServer(async (request, response) => {
     if (!["GET", "HEAD"].includes(request.method)) {
       response.writeHead(405, { Allow: "GET, HEAD" }).end();
@@ -242,6 +254,29 @@ export function createPreviewServer({
         response.end(
           request.method === "HEAD" ? undefined : analyticsConfiguration(""),
         );
+        return;
+      }
+      if (pathname === "/guides" || pathname.startsWith(guideIndex)) {
+        const files = await loadGuides();
+        if (pathname === "/guides") {
+          response.writeHead(308, { Location: guideIndex }).end();
+          return;
+        }
+        const file =
+          pathname === guideIndex ? "guides/index.html" : pathname.slice(1);
+        const content = files.get(file);
+        if (content === undefined) {
+          response.writeHead(404).end();
+          return;
+        }
+        response.writeHead(200, {
+          "Content-Type": mime[extname(file)],
+          "Cache-Control": "no-store",
+          "X-Content-Type-Options": "nosniff",
+          "X-Robots-Tag": "noindex, nofollow",
+          "Content-Security-Policy": landingContentSecurityPolicy,
+        });
+        response.end(request.method === "HEAD" ? undefined : content);
         return;
       }
       if (legalLinks.some(({ href }) => href === pathname)) {
@@ -324,7 +359,19 @@ export function createBuildServer(directory) {
         new URL(request.url, "http://localhost").pathname,
       );
       const parts = pathname.split("/").filter(Boolean);
-      const file = pathname === "/" ? "index.html" : parts.join("/");
+      if (
+        pathname === "/guides" &&
+        (await readPublicFile(root, "guides/index.html"))
+      ) {
+        response.writeHead(308, { Location: guideIndex }).end();
+        return;
+      }
+      const file =
+        pathname === "/"
+          ? "index.html"
+          : pathname === guideIndex
+            ? "guides/index.html"
+            : parts.join("/");
       const extension = extname(file);
       if (
         !parts.every(publicSegment) ||
@@ -397,6 +444,7 @@ async function installBuild(staging, destination) {
   const files = [];
   async function check(source, target) {
     for (const entry of await readdir(source, { withFileTypes: true })) {
+      if (source === staging && entry.name === "guides") continue;
       const from = resolve(source, entry.name);
       const to = resolve(target, entry.name);
       const existing = await lstat(to).catch((error) => {
@@ -414,10 +462,32 @@ async function installBuild(staging, destination) {
       }
     }
   }
+  const guideDirectory = resolve(destination, "guides");
+  const stagedGuides = resolve(staging, "guides");
+  const oldGuides = resolve(staging, ".old-guides");
+  const stat = (path) =>
+    lstat(path).catch((error) => {
+      if (error.code !== "ENOENT") throw error;
+    });
+  const [current, next] = await Promise.all([
+    stat(guideDirectory),
+    stat(stagedGuides),
+  ]);
+  if (current && !current.isDirectory())
+    throw new Error(
+      `Build output requires a real directory: ${guideDirectory}`,
+    );
   await check(staging, destination);
   for (const directory of directories) await mkdir(directory);
   // Replace directory entries, not file contents that may be hard-linked elsewhere.
   for (const [from, to] of files) await rename(from, to);
+  if (current) await rename(guideDirectory, oldGuides);
+  try {
+    if (next) await rename(stagedGuides, guideDirectory);
+  } catch (error) {
+    if (current) await rename(oldGuides, guideDirectory);
+    throw error;
+  }
   for (const legacy of ["system", "retrieve", "momentum", "hub.css"])
     await rm(resolve(destination, legacy), { recursive: true, force: true });
 }
@@ -439,6 +509,7 @@ export async function build(
 }
 
 async function renderBuild(destination, analyticsToken) {
+  const guides = await buildGuides();
   const analytics = analyticsConfiguration(
     analyticsToken === undefined
       ? await websiteAnalyticsToken()
@@ -492,6 +563,11 @@ async function renderBuild(destination, analyticsToken) {
       resolve(destination, path.slice(1)),
       renderLegalPage(page, messages),
     );
+  }
+  for (const [file, content] of guides) {
+    const path = resolve(destination, file);
+    await mkdir(dirname(path), { recursive: true });
+    await writeFile(path, content);
   }
   await tree(resolve(website, "media"), resolve(destination, "media"));
   await emit(

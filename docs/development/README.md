@@ -104,6 +104,7 @@ Review the repository's `.pi/` files before approving Pi's project-trust prompt.
 
 - Run `/login` to configure your AI provider if needed.
 - Run `/role ceo` for product direction, business priorities, and requirements, `/role cto` for architecture decisions, technical strategy, and operations, `/role developer` for scoped implementation, bug fixes, refactoring, and tests, or `/role product-designer` for UI/UX discovery, wireframes, prototypes, and usability evaluation. Use `/role off` to work without a role-specific prompt or skills.
+- Run `/role user-guide-writer` to write or review end-user guides, tutorials, and troubleshooting articles.
 - Developer provides clean-code, code-documentation, behavior-focused testing, risk-based test-design, and architectural-review skills. Load them for the relevant task; ordinary changes do not require a separate test plan or architecture decision.
 - The CEO role replaces `requirements-engineer` and retains its requirements skills. Sessions using the removed role fall back to Off; select `/role ceo` to continue requirements work.
 - Invoke `/skill:delegate-with-herdr` when you want to split work across agents. Editing delegates use separate Git worktrees; read-only reviewers use separate panes.
@@ -283,7 +284,7 @@ Website deployment is separate from app publication. Use the [production deploym
 
 ### Local previews
 
-The website preview action needs Node.js and `open` on macOS or `xdg-open` on Linux, but no client dependencies. It builds `website/dist`, starts a loopback-only server on an available port, and requests the browser only after that server is listening. The URL appears in the output. The task remains running while the preview is available; stop it with `s`, or stop and rerun with `Ctrl+r` to rebuild after changes. A failed build does not open a browser; a failed browser launch stops the preview and reports failure. This action does not deploy the website.
+The website preview action needs Node.js and `open` on macOS or `xdg-open` on Linux. It offers to install missing client npm dependencies to compile the user guide; it does not need the native app toolchain. It builds `website/dist`, starts a loopback-only server on an available port, and opens the browser after the server starts. The URL appears in the output. The task remains running while the preview is available; stop it with `s`, or stop and rerun with `Ctrl+r` to rebuild after changes. A failed build does not open a browser; a failed browser launch stops the preview and reports failure. This action does not deploy the website.
 
 The requirements preview (`r`) uses the same browser and process controls. Install its dependencies once with `cd requirements && npm ci`; it does not install client dependencies. It validates the catalog, builds `requirements/dist`, and opens a loopback-only preview on an available port only after the build succeeds. Stop and rerun to rebuild after changes. The same build-and-serve command is available as `node requirements/scripts/preview.js` from the repository root (without automatic browser opening).
 

@@ -2,7 +2,6 @@
 """Transfer a checked static build to the immutable host's website store."""
 from base64 import b64decode, b64encode
 import fcntl
-from hashlib import sha256
 import json
 import os
 from pathlib import Path
@@ -25,11 +24,8 @@ SSH_TARGET = 'situate-website@getsituate.com'
 KEY_FILE = Path('/var/lib/situate-website/.ssh/authorized_keys')
 LIMIT = 16 * 1024 * 1024
 EXTENSIONS = {'.html', '.css', '.js', '.svg', '.webp', '.png', '.jpg', '.txt'}
+GUIDE_SITEMAP = 'guides/sitemap.xml'
 FEEDS = ('/releases/current/download.json', '/releases/current/update.json')
-
-
-def digest(data):
-    return sha256(data).hexdigest()
 
 
 def line(stream, limit):
@@ -50,7 +46,7 @@ def validate_path(name):
     parts = name.split('/')
     if (len(parts) > 12 or any(not website.NAME.fullmatch(part) or len(part) > 120 for part in parts)
             or parts[0] in {'releases', 'robots.txt', 'healthz', 'system'}
-            or Path(name).suffix not in EXTENSIONS):
+            or (Path(name).suffix not in EXTENSIONS and name != GUIDE_SITEMAP)):
         raise ValueError('The package contains a path outside the static website namespace.')
 
 
@@ -128,13 +124,18 @@ def get(path):
 
 
 def check_public(files):
-    for name, encoded in files.items():
-        if not name.endswith('.html') and name != 'analytics-config.js':
-            continue
-        status, body = get('/' if name == 'index.html' else '/' + name)
+    paths = {
+        '/' if name == 'index.html' else '/' + name: encoded
+        for name, encoded in files.items()
+        if name.endswith('.html') or name == 'analytics-config.js' or name.startswith('guides/')
+    }
+    if 'guides/index.html' in files:
+        paths['/guides/'] = files['guides/index.html']
+    for path, encoded in paths.items():
+        status, body = get(path)
         if status >= 500:
             raise ValueError('Public website verification is inconclusive. Inspect the host.')
-        if status != 200 or digest(body) != digest(b64decode(encoded)):
+        if status != 200 or body != b64decode(encoded):
             return False
     return True
 

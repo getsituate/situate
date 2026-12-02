@@ -1,0 +1,57 @@
+= Set up your first workspace
+:description: Create a workspace, connect an AI provider, and choose how to organize your work without importing any files.
+
+A workspace is a folder where Situate keeps your notes and tasks. You can use the same workspace to keep track of a bike tune-up you need to book, your plans for the balcony, and the books you want to read. Start with one empty workspace, called _My workspace_ in this guide.
+
+[[install-situate]]
+== Before you start
+
+Open Situate. If you haven’t installed it yet, check the Download section at `getsituate.com` for availability and system requirements.
+
+You’ll need access to an AI model to finish setup. Your provider may charge for the model check and the setup conversation.
+
+[[choose-a-folder]]
+== Create a workspace
+
+. Choose *Create a workspace*. You can select *Skip intro* to go straight to the form.
+. In *Workspace name*, keep _My workspace_ or enter a different name. The new folder will have the same name.
+. Check the path in *Workspace folder*. To change where Situate creates the workspace, select *Choose…* and pick the folder that should contain it.
+. Select *Create workspace*.
+
+image::assets/workspace-create.webp["Workspace form showing My workspace and a Choose button next to Workspace folder",width=650,height=626]
+
+If Situate says the folder already exists, choose another name or location. If that folder is a Situate workspace you meant to reopen, choose *Open an existing workspace…*.
+
+[[connect-ai]]
+== Connect an AI provider and check your model
+
+. When Situate asks you to choose a provider, select one and follow the prompts. If you use an API key, enter it only in the connection form.
++
+image::assets/workspace-choose-provider.webp["Provider picker showing Anthropic, OpenAI, OpenRouter, and an OpenAI-compatible server",width=650,height=505]
+. Choose *Recommended* if it’s available. Otherwise, select a model from your provider.
+. Select *Check and continue*. If the model replies, Situate opens the next screen, A system shaped around you.
+
+See xref:connect-an-ai-provider.adoc[Connect an AI provider] if you’re unsure how to sign in or the model check fails.
+
+[[finish-setup]]
+== Tell Situate how you’d like to work
+
+Situate sends your answers to the model you chose. You can try the example below without sharing personal details.
+
+. Select *Start without bringing existing content*.
+. Under Your way of working, choose *Help me find a suitable approach*.
+. In *Anything else Situate should know?*, describe what you want to do. For example:
++
+[.guide-input]
+.Example answer
+....
+I want one place for everyday tasks, projects at home, and notes I want to keep. I’d like to jot things down quickly and, when I sit down to plan my week, see what still needs doing.
+....
+. Select *Start setting up my workspace*. If Situate asks a question, answer it in chat.
+. Read the proposed working method. Does it say where you want Situate to save new ideas or tasks? If you already have a preference and it’s missing, tell Situate in chat.
+. Select *Adopt working method* to save it as guidance for Situate. You can xref:change-your-working-method.adoc[refine it later] as you use your workspace.
+. Select *Finish setup* to open your workspace. You can finish without adding any optional tools.
+
+You can reopen the setup conversation from the conversation list.
+
+Once your workspace is ready, xref:capture-an-idea-in-chat.adoc[learn to research and save findings in chat].

@@ -120,6 +120,54 @@ test("public website inputs require browser verification without triggering an a
   assert.ok(!suites(app).includes("design-website-browser"));
 });
 
+test("guide changes select their build and delivery consumers independently of app release", () => {
+  for (const [path, app, contract, product, website] of [
+    [
+      "client/app/src/user-guide/content/articles/import.adoc",
+      false,
+      true,
+      true,
+      true,
+    ],
+    ["docs/user-manual/README.md", false, false, false, false],
+    ["website/guides/render.mjs", false, false, false, true],
+    ["client/app/src/guide/GuideReader.vue", true, false, true, false],
+    [
+      "client/workshop/src/guide/PrototypeReader.vue",
+      false,
+      false,
+      false,
+      false,
+    ],
+    ["client/scripts/user-guide.mjs", true, true, true, true],
+    ["client/scripts/user-guide-vite.mjs", true, true, true, false],
+  ]) {
+    const verify = planPaths([path]);
+    const release = planPaths([path], { mode: "release" });
+    assert.equal(verify.appImpact, app, path);
+    assert.equal(release.appImpact, app, path);
+    assert.equal(verify.reasons.length, 0, path);
+    const frontend = verify.lanes.find(({ id }) => id === "frontend");
+    const browser = verify.lanes.find(({ id }) => id === "browser");
+    assert.equal(
+      frontend?.suites.includes("client-user-guide") ?? false,
+      contract,
+      path,
+    );
+    assert.equal(
+      browser?.suites.includes("client-browser-chromium") ?? false,
+      product,
+      path,
+    );
+    assert.equal(
+      browser?.suites.includes("design-website-browser") ?? false,
+      website,
+      path,
+    );
+    if (!app) assert.deepEqual(suites(release), suites(verify), path);
+  }
+});
+
 test("app consumers and native harnesses have explicit host assignments", () => {
   const frontend = planPaths(["client/app/src/App.vue"]);
   assert.equal(frontend.appImpact, true);

@@ -20,8 +20,21 @@ const migrationConsumers =
 const fixture =
   /(^|\/)(fixtures?|__fixtures__|tests?|src|data|templates|contracts|prompts)(\/|$)/;
 
+const publishedGuide = /^client\/app\/src\/user-guide\/content\//;
+const guideCompiler = "client/scripts/user-guide.mjs";
+const guideVite = "client/scripts/user-guide-vite.mjs";
+const guideAppScript = (file) => file === guideCompiler || file === guideVite;
+export const guideCompilerTest = "client/scripts/user-guide.test.mjs";
+export const guideBuildInput = (file) =>
+  publishedGuide.test(file) ||
+  file === guideCompiler ||
+  /^(?:design\/brand\/guide-(?:callouts|reading)\.css|client\/packages\/localization\/src\/catalogs\/(?:en|de)\.json)$/.test(
+    file,
+  );
+
 export function isPlainDocumentation(file) {
-  if (fixture.test(file) || file.startsWith(".pi/")) return false;
+  if (guideBuildInput(file) || fixture.test(file) || file.startsWith(".pi/"))
+    return false;
   return (
     /(^|\/)(docs|concepts)\/.*\.(md|mdx|adoc|rst|txt)$/.test(file) ||
     /(^|\/)(README|AGENTS|CHANGELOG|CONTRIBUTING|SECURITY|LICENSE|NOTICE)(\.(md|mdx|adoc|rst|txt))?$/.test(
@@ -53,6 +66,8 @@ const product = (file) =>
   app.test(file) || frontend(file) || rust.test(file) || releaseInputs(file);
 const productUnit = (file) =>
   file !== "client/app/src/plugins/executor-boundary.test.ts" && product(file);
+const productBrowser = (file) =>
+  product(file) || guideBuildInput(file) || file === guideVite;
 const workshopInput = (file) =>
   workshop.test(file) ||
   workshopConfig.test(file) ||
@@ -62,6 +77,7 @@ const nativeHarness =
   /^(tools\/native-vm[^/]*\.(mjs|py)|client\/scripts\/(test-native[^/]*|test-agent-e2e|native-vm[^/]*|native-smoke[^/]*|native-desktop-session|coordinated-native[^/]*|agent-e2e-runtime|document-source-fixtures)\.mjs)$/;
 const native = (file) =>
   product(file) ||
+  guideAppScript(file) ||
   /^client\/app\//.test(file) ||
   nativeHarness.test(file) ||
   /^client\/scripts\/(?:qualification-accessibility\.mjs|qualification-ax-text\.swift|upgrade-workspace-(?:fixture|journey)\.mjs|fixtures\/upgrade-016\/workspace\.mjs)$/.test(
@@ -70,6 +86,7 @@ const native = (file) =>
 const windowsNative = (file) =>
   !isPlainDocumentation(file) &&
   (product(file) ||
+    guideAppScript(file) ||
     /^client\/app\//.test(file) ||
     /^client\/scripts\/(?:ai-catalog|localization-check|ui-boundary)\.mjs$/.test(
       file,
@@ -141,7 +158,8 @@ const rules = {
   "client-scripts-integration": scripts,
   "client-vue": productUnit,
   "client-vue-coverage": productUnit,
-  "client-executor-integration": product,
+  "client-executor-integration": (file) =>
+    product(file) || guideAppScript(file),
   "client-types": product,
   "client-plugin-sdk-reference": (file) =>
     /^client\/app\/src\//.test(file) ||
@@ -150,9 +168,10 @@ const rules = {
     /^client\/scripts\/plugin-(?:api|components)\.mjs$/.test(file),
   "client-architecture": (file) =>
     app.test(file) || frontend(file) || file === "tools/test.mjs",
-  "client-browser-chromium": product,
-  "client-browser-webkit": product,
-  "client-browser-webkit-smoke": product,
+  "client-user-guide": (file) => guideBuildInput(file) || file === guideVite,
+  "client-browser-chromium": productBrowser,
+  "client-browser-webkit": productBrowser,
+  "client-browser-webkit-smoke": productBrowser,
   "client-browser-msedge": (file) =>
     callbackAssets(file) ||
     /^client\/app\/tests\/browser\/(?:auth-callback[^/]*|test\.ts|localization-audit[^/]*)$/.test(
@@ -166,8 +185,8 @@ const rules = {
     file === "client/scripts/browser-server.mjs" ||
     file === "tools/browser-server.mjs" ||
     file === "tools/pipeline-setup.mjs",
-  "client-visual": product,
-  "client-visual-fixture": product,
+  "client-visual": productBrowser,
+  "client-visual-fixture": productBrowser,
   "workshop-vue": workshopInput,
   "workshop-types": workshopInput,
   "workshop-chromium": workshopInput,
@@ -218,16 +237,24 @@ const rules = {
     capabilityCatalog.test(file) ||
     productionInfrastructure.test(file) ||
     file === "client/workshop/src/ai/assets/providers/LICENSE.txt",
+  "design-website-unit": (file) =>
+    guideBuildInput(file) ||
+    brand.test(file) ||
+    /^(?:website\/|infrastructure\/website\/|infrastructure\/production\/deploy(?:\.test)?\.mjs$)/.test(
+      file,
+    ) ||
+    /^client\/package(?:-lock)?\.json$/.test(file),
   "design-contracts": (file) =>
     design.test(file) || requirements(file) || isPlainDocumentation(file),
   "design-website-hosting": (file) =>
     /^(website|infrastructure\/(website|production))\//.test(file),
   "design-website-browser": (file) =>
+    guideBuildInput(file) ||
     (/^website\//.test(file) && !isPlainDocumentation(file)) ||
     /^design\/brand\//.test(file) ||
     file === "infrastructure/production/docker/nginx.conf" ||
     file === ".github/workflows/deploy-website.yml" ||
-    file === "client/package-lock.json" ||
+    /^client\/package(?:-lock)?\.json$/.test(file) ||
     file === "client/docker/ci-browsers.json",
   "design-validation-browser": (file) => design.test(file),
   "design-reference-browser": (file) => design.test(file),
@@ -263,6 +290,7 @@ export function requiresFullSelection(file) {
 function knownInput(file) {
   return (
     isPlainDocumentation(file) ||
+    guideBuildInput(file) ||
     file === ".env.example" ||
     onboarding.test(file) ||
     capabilityCatalog.test(file) ||
@@ -301,6 +329,20 @@ export function suiteAffectedFiles(suite, files) {
       ].includes(id)
     )
       return true;
+    if (publishedGuide.test(file))
+      return (
+        [
+          "client-user-guide",
+          "client-browser-chromium",
+          "client-browser-webkit",
+          "client-browser-webkit-smoke",
+          "client-visual",
+          "client-visual-fixture",
+          "design-website-unit",
+          "design-website-browser",
+        ].includes(id) ||
+        (id === "root-lint" && rule(file))
+      );
     if (windowsNativeSuites.includes(id))
       return (
         requiresFullSelection(file) || clientConfig.test(file) || rule(file)
@@ -312,6 +354,8 @@ export function suiteAffectedFiles(suite, files) {
         "client-scripts-unit",
         "client-scripts-integration",
       ].includes(id);
+    if (file === guideCompilerTest)
+      return id === "client-user-guide" || id === "root-lint";
     if (/^(?:tools|client\/scripts)\/.*\.test\.mjs$/.test(file))
       return (
         (!id.startsWith("client-") || id.startsWith("client-scripts-")) &&
@@ -337,6 +381,8 @@ export function suiteAffectedFiles(suite, files) {
         id === "root-rust" ||
         id === "root-swift" ||
         id === "runner-unit" ||
+        ((id === "design-website-browser" || id === "design-website-unit") &&
+          rule(file)) ||
         (id === "delivery-migrations" &&
           /^client\/(?:Cargo\.(?:toml|lock)|rust-toolchain(?:\.toml)?)$/.test(
             file,
@@ -383,6 +429,7 @@ const clientBuildScript =
 
 // Release selection also covers verification and delivery inputs that don't change the client.
 export function requiresChangelog(file) {
+  if (publishedGuide.test(file) || guideAppScript(file)) return true;
   if (
     isPlainDocumentation(file) ||
     isClientTest(file) ||
@@ -400,6 +447,7 @@ export function requiresChangelog(file) {
 }
 
 export function appAffected(file) {
+  if (publishedGuide.test(file)) return false;
   if (/^(?:tools|client\/scripts)\/.*\.test\.mjs$/.test(file)) return false;
   if (
     isPlainDocumentation(file) ||
@@ -415,6 +463,7 @@ export function appAffected(file) {
     clientConfig.test(file) ||
     appConfig.test(file) ||
     nativeHarness.test(file) ||
+    guideAppScript(file) ||
     /^client\/scripts\/(?:apple-|updater-|qualify-direct|release|bundle-report|localization|ai-catalog|models-dev-snapshot|auth-callback|native-licenses)/.test(
       file,
     ) ||

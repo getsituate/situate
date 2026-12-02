@@ -5,5 +5,7 @@
   "@tauri-apps/cli/tauri.js",
   "vite/bin/vite.js",
   "markstream-vue/dist/index.js",
-  "markstream-vue/dist/index.css"
+  "markstream-vue/dist/index.css",
+  "@asciidoctor/core/src/index.js",
+  "parse5/dist/index.js"
 ]

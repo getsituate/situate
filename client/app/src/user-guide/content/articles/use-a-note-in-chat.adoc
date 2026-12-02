@@ -1,0 +1,30 @@
+= Use a note in a chat
+:description: Start a chat from a workspace note and ask Situate to suggest next steps based on what you wrote.
+
+If you want Situate to use a specific note, start the chat from that note. This example uses `Plan the balcony.md` from xref:capture-an-idea-in-chat.adoc[Research and save your findings in chat].
+
+[[start-a-chat-from-the-note]]
+== Start a chat from the note
+
+. In *Files*, open `Plan the balcony.md`.
+. In the bar above the note, select the speech bubble (*New chat with this file*).
++
+image::assets/note-chat-control.webp["The speech bubble for starting a chat is beside Edit source above the note",width=752,height=144]
+. Check that the note’s name appears above the message box.
+
+If you see *Open AI settings* instead of the message box, xref:connect-an-ai-provider.adoc[connect an AI provider] on this device.
+
+[[ask-for-next-steps]]
+== Ask for next steps
+
+The model can read the note when you send your message. If the note contains material you don’t want your AI provider to process, use a different note.
+
+Enter a request like this one, then select *Send message*:
+
+[.guide-input]
+.Example message
+....
+Use my balcony note to make a short shopping list. Keep the planter requirements from the note. Don’t edit the note.
+....
+
+Check that the list includes a planter with drainage holes. If something you need is missing, ask Situate to add it to the list.

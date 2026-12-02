@@ -907,24 +907,31 @@ fn full_tests_require_confirmation_and_empty_selection_is_visible() {
 
 #[test]
 fn preview_actions_open_once_and_support_stop_rerun_and_quit() {
-    for (action, shortcut, expected) in [
+    for (action, shortcut, expected, needs_install) in [
         (
             "[w] Build & open website",
             b"w",
             "website/site.mjs\n--build\n--serve\n",
+            true,
         ),
         (
             "[r] Requirements preview",
             b"r",
             "requirements/scripts/preview.js\n",
+            false,
         ),
     ] {
         let mut console = Console::start();
         fs::remove_dir_all(console.root.path().join("client/node_modules")).unwrap();
         fs::write(console.root.path().join("slow-process-inspection"), "").unwrap();
         console.click(action);
+        if needs_install {
+            console.wait_for(|s| s.text().contains("Client dependencies are missing"));
+            assert!(!console.file("website.pid"));
+            console.keys(b"y");
+        }
         console.wait_for(|s| s.file("browser.opened"));
-        assert!(!console.file("setup.started"));
+        assert_eq!(console.file("setup.started"), needs_install);
         assert_eq!(
             fs::read_to_string(console.root.path().join("website.args")).unwrap(),
             expected

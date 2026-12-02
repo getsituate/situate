@@ -1,0 +1,47 @@
+{
+  "chapters": [
+    {
+      "id": "getting-started",
+      "title": "Getting started",
+      "groups": [
+        {
+          "id": "workspaces",
+          "title": "Workspaces",
+          "articles": ["create-a-workspace"]
+        },
+        {
+          "id": "work-in-chat",
+          "title": "Work in chat",
+          "articles": ["capture-an-idea-in-chat", "change-your-working-method"]
+        },
+        {
+          "id": "ai-and-models",
+          "title": "AI & models",
+          "articles": [
+            "connect-an-ai-provider",
+            "connect-openai",
+            "connect-anthropic",
+            "connect-openrouter",
+            "connect-openai-compatible-server"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "working-with-files",
+      "title": "Working with files",
+      "groups": [
+        {
+          "id": "notes",
+          "title": "Notes",
+          "articles": ["write-your-first-note", "use-a-note-in-chat"]
+        }
+      ]
+    }
+  ],
+  "featured": [
+    "create-a-workspace",
+    "capture-an-idea-in-chat",
+    "change-your-working-method"
+  ]
+}

@@ -633,6 +633,10 @@ test(
     writeFileSync(join(data, "public-pages/style.css"), "body {}", {
       mode: 0o644,
     });
+    for (const path of ["guides/other.xml", "sitemap.xml"])
+      writeFileSync(join(directory, "site", path), "<private/>", {
+        mode: 0o644,
+      });
     writeFileSync(
       join(metadata, "update.json"),
       '{"version":"1.2.3","distribution":"direct"}',
@@ -716,7 +720,38 @@ test(
       /connect-src 'self'/,
     );
     assert.equal(page.headers.get("x-robots-tag"), "noindex, nofollow");
+    const robots = await fetch(`${origin}/robots.txt`);
+    assert.equal(robots.status, 200);
+    assert.equal(await robots.text(), "User-agent: *\nDisallow: /\n");
     assert.equal((await fetch(`${origin}/download.js`)).status, 200);
+    for (const [route, file, type] of [
+      ["guides/", "guides/index.html", "text/html"],
+      [
+        "guides/create-a-workspace.html",
+        "guides/create-a-workspace.html",
+        "text/html",
+      ],
+      [
+        "guides/assets/workspace-create.webp",
+        "guides/assets/workspace-create.webp",
+        "image/webp",
+      ],
+      ["guides/sitemap.xml", "guides/sitemap.xml", "application/xml"],
+    ]) {
+      const response = await fetch(`${origin}/${route}`, { redirect: "error" });
+      assert.equal(response.status, 200, route);
+      assert.equal(response.headers.get("content-type"), type, route);
+      assert.equal(
+        response.headers.get("x-robots-tag"),
+        "noindex, nofollow",
+        route,
+      );
+      assert.deepEqual(
+        Buffer.from(await response.arrayBuffer()),
+        readFileSync(join(directory, "site", file)),
+        route,
+      );
+    }
     for (const path of ["update.json", "download.json"]) {
       const response = await fetch(`${origin}/releases/current/${path}`);
       assert.equal(response.status, 200);
@@ -785,6 +820,8 @@ test(
       "/.env",
       "/.git/config",
       "/site.mjs",
+      "/sitemap.xml",
+      "/guides/other.xml",
       "/messages.en.json",
       "/publish.pending",
       "/releases/",

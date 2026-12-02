@@ -1,0 +1,27 @@
+= Connect Anthropic to Situate
+:description: Use an Anthropic Console API key to connect Claude models to Situate.
+
+You’ll need an API key from Anthropic Console. Anthropic bills API use separately from a Claude chat subscription.
+
+[[claude-subscription]]
+== Can I use my Claude subscription?
+
+Situate doesn’t support Claude subscription sign-in. Requests from Situate aren’t covered by the usage included in your Claude plan.
+
+https://www.anthropic.com/legal/consumer-terms[Anthropic’s Consumer Terms of Service] require an Anthropic API key for automated access unless Anthropic explicitly permits another method. Using a Claude subscription through an app without that permission can violate those terms. Anthropic may suspend or terminate your access to Claude, including access through your paid subscription.
+
+[[add-anthropic]]
+== Add your Anthropic connection
+
+During workspace setup, select *Anthropic* on the Choose a provider screen.
+
+If your workspace is already open, go to *Settings*, then *AI & models*. Select *Add connection*, then *Anthropic*.
+
+. Choose *API key*.
+. Enter your Anthropic Console key in *API key or token*. Never paste it into chat.
+. Select *Save AI access*.
+
+[[choose-an-anthropic-model]]
+== Choose a Claude model
+
+Choose *Recommended* if it’s available, then xref:connect-an-ai-provider.adoc#check-your-model[check that the model replies]. If a saved connection can’t use the model, see xref:connect-an-ai-provider.adoc#connection-troubleshooting[connection and model troubleshooting].

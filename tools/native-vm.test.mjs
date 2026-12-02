@@ -111,6 +111,42 @@ exec(parts[2])
   };
 }
 
+test("reads only regular artifacts from a completed guest run", async (t) => {
+  const f = await fixture(t);
+  const run = await createNativeVmRun({ environment: f.environment });
+  await assert.rejects(
+    run.readArtifact("sample.png"),
+    /Invalid completed VM artifact/,
+  );
+  await writeFile(
+    path.join(f.packageDirectory, "entry.mjs"),
+    `
+    import {mkdirSync, writeFileSync, symlinkSync, truncateSync} from 'node:fs';
+    mkdirSync('artifacts');
+    writeFileSync('artifacts/sample.png', Buffer.from([0, 255, 17]));
+    symlinkSync('../entry.mjs', 'artifacts/link.png');
+    writeFileSync('artifacts/large.png', '');
+    truncateSync('artifacts/large.png', 8 * 1024 * 1024 + 1);
+  `,
+  );
+  await run.upload(f.packageDirectory);
+  assert.equal(await run.execute({ entrypoint: "entry.mjs" }), 0);
+  assert.deepEqual(
+    await run.readArtifact("sample.png"),
+    Buffer.from([0, 255, 17]),
+  );
+  await assert.rejects(
+    run.readArtifact("../entry.mjs"),
+    /Invalid completed VM artifact/,
+  );
+  await assert.rejects(run.readArtifact("link.png"), /read-artifact failed/);
+  await assert.rejects(
+    run.readArtifact("large.png"),
+    /Invalid VM artifact file/,
+  );
+  await run.cleanup();
+});
+
 test("configuration selection is explicit and validates the complete schema", async (t) => {
   const f = await fixture(t);
   assert.equal(nativeVmConfiguration({ HOME: f.home }), null);
@@ -551,6 +587,26 @@ test("a changed upload is rejected by the guest hash verifier", async (t) => {
   });
   await assert.rejects(run.upload(f.packageDirectory), /hash mismatch/);
   await run.cleanup();
+});
+
+test("an outstanding guest profile blocks new runs and removal of its backup", async (t) => {
+  const f = await fixture(t);
+  await writeFile(
+    path.join(f.packageDirectory, "entry.mjs"),
+    "process.exit(0)",
+  );
+  const first = await createNativeVmRun({ environment: f.environment });
+  await first.upload(f.packageDirectory);
+  assert.equal(await first.execute({ entrypoint: "entry.mjs" }), 0);
+  const lease = path.join(f.metadata(first), ".native-vm-profile-active");
+  await writeFile(lease, "Guest app profile restoration pending.\n");
+  await assert.rejects(first.cleanup(), /recovery retention/);
+  const second = await createNativeVmRun({ environment: f.environment });
+  await second.upload(f.packageDirectory);
+  assert.equal(await second.execute({ entrypoint: "entry.mjs" }), 2);
+  await second.cleanup();
+  await rm(lease);
+  await first.cleanup();
 });
 
 test("recovery retention prevents deletion even after successful process teardown", async (t) => {

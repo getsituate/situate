@@ -15,7 +15,7 @@ export function installLocalizationAudit({ catalog, mode = "keys" }) {
   const removed = new Set();
   let timer;
   const renderer =
-    'article.markdown[data-localization-content="user"], .chat-markdown[data-localization-content="external"]';
+    'article.markdown[data-localization-content="user"], :is(.chat-markdown, .guide-prose)[data-localization-content="external"]';
 
   function valid(value) {
     let rest = value.trim();

@@ -29,6 +29,61 @@ test("changelog filtering recognizes test paths and keeps similarly named app in
     assert.equal(requiresChangelog(`client/app/${name}`), true, name);
 });
 
+test("guide source fingerprints follow the build consumers without making content an app release", () => {
+  const published = [
+    "client/app/src/user-guide/content/catalog.json",
+    "client/app/src/user-guide/content/articles/import.adoc",
+    "client/app/src/user-guide/content/assets/import.svg",
+  ];
+  const compiler = "client/scripts/user-guide.mjs";
+  const compilerTest = "client/scripts/user-guide.test.mjs";
+  const vite = "client/scripts/user-guide-vite.mjs";
+  const projectReadme = "docs/user-manual/README.md";
+  const files = [...published, compiler, compilerTest, projectReadme];
+  assert.ok(files.every((file) => !requiresFullSelection(file)));
+  assert.deepEqual(
+    [
+      ...files,
+      vite,
+      "website/guides/render.mjs",
+      "client/workshop/src/guide/PrototypeReader.vue",
+      "client/app/src/guide/GuideReader.vue",
+    ].filter(requiresChangelog),
+    [...published, compiler, vite, "client/app/src/guide/GuideReader.vue"],
+  );
+  assert.deepEqual(affected("client-user-guide", ...files), files.slice(0, -1));
+  for (const id of [
+    "client-browser-chromium",
+    "client-browser-webkit-smoke",
+    "client-visual",
+    "design-website-browser",
+  ])
+    assert.deepEqual(affected(id, ...files), [...published, compiler], id);
+  for (const id of [
+    "client-native",
+    "client-windows-build",
+    "client-executor-integration",
+  ])
+    assert.deepEqual(affected(id, ...files, vite), [compiler, vite], id);
+  for (const id of ["client-vue", "client-types", "client-scripts-unit"])
+    assert.deepEqual(affected(id, ...published), [], id);
+  assert.deepEqual(affected("design-website-browser", vite), []);
+  assert.deepEqual(affected("client-scripts-unit", compilerTest), []);
+  assert.deepEqual(affected("design-contracts", ...files), [projectReadme]);
+  const calloutInputs = [
+    "design/brand/guide-callouts.css",
+    "design/brand/guide-reading.css",
+    "client/packages/localization/src/catalogs/en.json",
+    "client/packages/localization/src/catalogs/de.json",
+  ];
+  for (const id of [
+    "client-user-guide",
+    "design-website-browser",
+    "client-browser-chromium",
+  ])
+    assert.deepEqual(affected(id, ...calloutInputs), calloutInputs, id);
+});
+
 test("plain documentation is not a runtime input, but remains a link contract input", () => {
   const files = [
     "client/README.md",

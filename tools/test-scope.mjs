@@ -44,15 +44,16 @@ const diagnostics = new Set([
   "client-scripts-platform-integration",
 ]);
 
+const designDiagnostic = (suite) =>
+  suite.project === "design" &&
+  suite.kind === "browser" &&
+  suite.id !== "design-website-browser";
+
 export function supportedSuiteEnabled(suite) {
   return (
     !diagnostics.has(suite.id) &&
     suite.kind !== "coverage" &&
-    !(
-      suite.project === "design" &&
-      suite.kind === "browser" &&
-      suite.id !== "design-website-browser"
-    )
+    !designDiagnostic(suite)
   );
 }
 
@@ -79,7 +80,7 @@ export function suiteAvailable(suite, platform = process.platform) {
 export function mvpSuiteEnabled(suite, platform = process.platform) {
   return (
     !deferred.has(suite.id) &&
-    !(suite.project === "design" && suite.kind === "browser") &&
+    !designDiagnostic(suite) &&
     (platform === "darwin" || !appleHostOnly.has(suite.id)) &&
     (platform === "win32" || !windowsNativeSuites.includes(suite.id))
   );

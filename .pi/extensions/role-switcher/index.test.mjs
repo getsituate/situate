@@ -405,13 +405,15 @@ test("project roles load their complete skill sets and replace removed roles saf
   const f = fixture(t);
   f.ctx.cwd = fileURLToPath(new URL("../../../", import.meta.url));
   const root = join(f.ctx.cwd, ".pi/role-mode");
-  assert.deepEqual(readdirSync(join(root, "roles")).sort(), [
+  const roleNames = [
     "ceo",
     "cto",
     "dev-ops",
     "developer",
     "product-designer",
-  ]);
+    "user-guide-writer",
+  ];
+  assert.deepEqual(readdirSync(join(root, "roles")).sort(), roleNames);
   const { loadSkillsFromDir } = await import(
     process.env.PI_PACKAGE_ROOT
       ? pathToFileURL(join(process.env.PI_PACKAGE_ROOT, "dist/index.js")).href
@@ -425,13 +427,7 @@ test("project roles load their complete skill sets and replace removed roles saf
   const available = new Set(loaded.skills.map((skill) => skill.name));
   const assigned = new Set();
   const event = { systemPromptOptions: { sections: {} } };
-  for (const name of [
-    "ceo",
-    "cto",
-    "dev-ops",
-    "developer",
-    "product-designer",
-  ]) {
+  for (const name of roleNames) {
     const role = JSON.parse(
       readFileSync(join(root, "roles", name, "role.json"), "utf8"),
     );
@@ -457,7 +453,13 @@ test("project roles load their complete skill sets and replace removed roles saf
   await f.handlers.before_agent_start(event, f.ctx);
   assert.match(
     event.systemPromptOptions.sections.active_role,
-    /# Product Designer\b/,
+    /# User Guide Writer\b/,
+  );
+  await f.commands.role.handler("product-designer", f.ctx);
+  assert.ok(
+    !f
+      .loadedSkills()
+      .includes(join(root, "skill-library", "writing-user-guides")),
   );
   await f.commands.role.handler("developer", f.ctx);
   assert.equal(f.servers.size, 0);

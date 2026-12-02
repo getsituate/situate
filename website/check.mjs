@@ -33,6 +33,7 @@ export async function checkWebsite([mode = "check", input, ...extra] = []) {
       WEBSITE_BUILD: directory,
       WEBSITE_VISUAL_REPORT: resolve("test-results/website-visual"),
       WEBSITE_BROWSER_CHANNEL: "",
+      GUIDE_BROWSER: "1",
     };
     function run(args) {
       const result = spawnSync(process.execPath, args, {
@@ -53,7 +54,10 @@ export async function checkWebsite([mode = "check", input, ...extra] = []) {
       "website/visual.config.mjs",
       `--update-snapshots=${mode === "update" ? "all" : "none"}`,
     ]);
-    if (mode !== "update") run(["website/browser.test.mjs"]);
+    if (mode !== "update") {
+      run(["website/browser.test.mjs"]);
+      run(["--test", "website/guides/check.mjs"]);
+    }
   } finally {
     await rm(temporary, { recursive: true, force: true });
   }
