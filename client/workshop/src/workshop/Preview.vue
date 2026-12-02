@@ -748,6 +748,27 @@ watch(
   },
 );
 watch(
+  () => {
+    const current = state.value;
+    const page = current?.synchronization;
+    return page?.step === "restart-upload" &&
+      current?.snapshot.open.some(({ id }) => id === page.workspaceId)
+      ? `${current.epoch}:${page.restart?.key}`
+      : null;
+  },
+  (upload, _, onCleanup) => {
+    const key = state.value?.synchronization?.restart?.key;
+    if (!upload || key === undefined) return;
+    const timer = setInterval(() => {
+      dispatch({
+        type: "sync-action",
+        action: { type: "restart-upload-step", key },
+      });
+    }, 400);
+    onCleanup(() => clearInterval(timer));
+  },
+);
+watch(
   () =>
     state.value?.synchronization?.step === "downloading"
       ? state.value.epoch

@@ -58,6 +58,9 @@ export type SyncStep =
   | "recovery-options"
   | "restart-confirm"
   | "restart-key"
+  | "restart-upload"
+  | "restart-code"
+  | "restart-replace"
   | "account-settings"
   | "change-email"
   | "verify-email"
@@ -119,6 +122,12 @@ export type SyncPage = {
   downloadFromManagement?: boolean;
   recoveryKeyReplaced?: boolean;
   replacementKey?: number;
+  restart?: {
+    key: number;
+    oldCopy: string;
+    upload: UploadProgress;
+    code?: string;
+  };
 };
 
 export function canSimulateManagementOutcome(page: SyncPage | null) {
@@ -168,7 +177,7 @@ export type SyncStore = {
   >;
   nextKey: number;
   nextPairing: number;
-  nextCopyDeletionCode: number;
+  nextCopyVerificationCode: number;
 };
 
 export function createSyncStore(scenario: string): SyncStore {
@@ -252,7 +261,7 @@ export function createSyncStore(scenario: string): SyncStore {
     resolutions: {},
     nextKey: 10,
     nextPairing: 1,
-    nextCopyDeletionCode: 710001,
+    nextCopyVerificationCode: 710001,
   };
 }
 
@@ -352,7 +361,9 @@ export type SyncAction =
       choice: SyncConflictChoice;
       fail?: boolean;
     }
-  | { type: "verify-code"; code: string }
+  | { type: "verify-code" | "verify-restart-code"; code: string }
+  | { type: "restart-upload-step"; key: number }
+  | { type: "publish-restart"; completedAt: number }
   | { type: "choose-workspace"; id: string }
   | {
       type:
@@ -405,6 +416,7 @@ function overview(page: SyncPage) {
   page.downloadFromManagement = false;
   page.recoveryKeyReplaced = false;
   delete page.replacementKey;
+  delete page.restart;
   if (page.mode === "settings") page.account = null;
   else page.workspaceId = null;
 }
@@ -420,6 +432,17 @@ export function applySyncAction(
     store.remotes.find(({ id }) => id === page.remoteId) ??
     linkedRemote(store, page.workspaceId ?? undefined);
   const selected = remote?.account === page.account ? remote : undefined;
+  const restarting =
+    page.intent === "restart" &&
+    page.mode === "settings" &&
+    local &&
+    selected &&
+    selected.id === page.restart?.oldCopy &&
+    selected.ready &&
+    store.accounts.includes(selected.account) &&
+    matchesLocalCopy(selected, local.id)
+      ? page.restart
+      : undefined;
   const deletableCopy =
     page.mode === "settings" && page.step === "overview"
       ? linkedRemote(store, page.workspaceId ?? undefined)
@@ -485,6 +508,9 @@ export function applySyncAction(
     page.problem = problem;
     if (status === "approved") unlock();
     else page.step = "next";
+  }
+  function freshCopyCode() {
+    return String(store.nextCopyVerificationCode++ % 1000000).padStart(6, "0");
   }
   function clearSyncHistory(id: string) {
     delete store.lastSyncedAt[id];
@@ -800,6 +826,59 @@ export function applySyncAction(
       page.step =
         page.step === "restart-confirm" ? "restart-key" : "restart-confirm";
       break;
+    case "restart-upload-step": {
+      if (page.step !== "restart-upload" || restarting?.key !== action.key)
+        break;
+      const upload = restarting.upload;
+      upload.uploadedMegabytes = Math.min(
+        upload.totalMegabytes,
+        upload.uploadedMegabytes + 80,
+      );
+      if (upload.uploadedMegabytes === upload.totalMegabytes) {
+        restarting.code = freshCopyCode();
+        page.step = "restart-code";
+      }
+      break;
+    }
+    case "verify-restart-code":
+      if (
+        page.step === "restart-code" &&
+        restarting?.code === action.code.trim()
+      ) {
+        delete restarting.code;
+        page.step = "restart-replace";
+      }
+      break;
+    case "publish-restart": {
+      if (page.step !== "restart-replace" || !restarting || !selected || !local)
+        break;
+      const id = `sync-copy-${restarting.key}`;
+      const successor: SyncRemote = {
+        id,
+        sourceId: local.id,
+        localCopyIds: [
+          ...new Set([
+            selected.id,
+            selected.sourceId,
+            ...(selected.localCopyIds ?? []),
+            ...Object.keys(store.links).filter(
+              (id) => store.links[id] === selected.id,
+            ),
+          ]),
+        ],
+        name: selected.name,
+        account: selected.account,
+        devices: ["This device"],
+        key: restarting.key,
+        ready: true,
+      };
+      store.remotes = store.remotes.filter((item) => item.id !== selected.id);
+      store.remotes.push(successor);
+      link(local, id, "idle");
+      store.lastSyncedAt[local.id] = action.completedAt;
+      overview(page);
+      break;
+    }
     case "key-saved": {
       if (!local || !page.account || !store.accounts.includes(page.account))
         break;
@@ -817,22 +896,17 @@ export function applySyncAction(
         if (
           page.mode !== "settings" ||
           page.step !== "restart-key" ||
-          !selected ||
+          !selected?.ready ||
           !matchesLocalCopy(selected, local.id)
         )
           break;
-        selected.key = store.nextKey++;
-        delete selected.pendingKey;
-        selected.devices = ["This device"];
-        selected.ready = false;
-        selected.upload = exampleUpload();
-        for (const [id, remoteId] of Object.entries(store.links)) {
-          if (remoteId !== selected.id) continue;
-          delete store.links[id];
-          delete store.statuses[id];
-          clearSyncHistory(id);
-        }
-        link(local, selected.id, "sending");
+        page.restart = {
+          key: store.nextKey++,
+          oldCopy: selected.id,
+          upload: exampleUpload(),
+        };
+        page.step = "restart-upload";
+        break;
       } else if (
         page.mode === "settings" &&
         page.intent === "setup" &&
@@ -977,12 +1051,7 @@ export function applySyncAction(
         case "delete-copy":
           if (!matchesCopyDeletion) break;
           if (confirmation.verification !== "verified") {
-            confirmation.verification ??= {
-              code: String(store.nextCopyDeletionCode++ % 1000000).padStart(
-                6,
-                "0",
-              ),
-            };
+            confirmation.verification ??= { code: freshCopyCode() };
             page.confirmation = confirmation;
             break;
           }

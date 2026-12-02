@@ -12,6 +12,7 @@ import copy from "../localization/en.synchronization.json";
 import SyncCodeForm from "./SyncCodeForm.vue";
 import SyncRecoveryKey from "./SyncRecoveryKey.vue";
 import SyncSignInHelp from "./SyncSignInHelp.vue";
+import SyncUploadProgress from "./SyncUploadProgress.vue";
 import SyncWorkspaceAccess from "./SyncWorkspaceAccess.vue";
 import {
   matchesLocalCopy,
@@ -48,6 +49,9 @@ const open = computed(
 const canGoBack = computed(
   () =>
     props.page.intent !== "replace" &&
+    !["restart-upload", "restart-code", "restart-replace"].includes(
+      step.value,
+    ) &&
     (step.value !== "sign-in" ||
       (props.store.accounts.length > 0 && props.page.intent !== "resume")),
 );
@@ -67,7 +71,8 @@ const primary = computed(() => {
   if (step.value === "sign-in") return "Send code";
   if (step.value === "verify") return "Verify code";
   if (step.value === "account") return "Continue";
-  if (step.value === "restart-key") return copy.startSynchronization;
+  if (step.value === "restart-key") return copy.restartUploadAction;
+  if (step.value === "restart-code") return copy.verifyCode;
   if (keyStep.value)
     return props.page.intent === "replace"
       ? copy.replaceRecoveryKey
@@ -92,6 +97,12 @@ const heading = computed(() => {
       return copy.restartSyncTitle;
     case "restart-key":
       return copy.saveRecoveryKey;
+    case "restart-upload":
+      return copy.restartUploadTitle;
+    case "restart-code":
+      return copy.restartVerifyTitle;
+    case "restart-replace":
+      return copy.restartReplaceTitle;
     default:
       return keyStep.value ? copy.saveRecoveryKey : "Reconnect local copy";
   }
@@ -232,6 +243,20 @@ function advance() {
           >{{ entry.name }}</SituateButton
         >
       </template>
+      <template v-else-if="step === 'restart-upload' && page.restart">
+        <p>{{ copy.restartUploadBody }}</p>
+        <SyncUploadProgress :progress="page.restart.upload" />
+      </template>
+      <SyncCodeForm
+        v-else-if="step === 'restart-code' && page.restart?.code"
+        :id="formId"
+        :email="page.account"
+        :expected-code="page.restart.code"
+        @verify="emit('action', { type: 'verify-restart-code', code: $event })"
+      />
+      <p v-else-if="step === 'restart-replace'">
+        {{ copy.restartReplaceBody }}
+      </p>
       <SyncWorkspaceAccess
         v-else-if="item"
         :page="page"
@@ -271,6 +296,14 @@ function advance() {
             ? copy.restartSyncFromLocal
             : copy.restartSyncContinue
         }}</SituateButton
+      >
+      <SituateButton
+        v-else-if="step === 'restart-replace'"
+        size="small"
+        @click="
+          emit('action', { type: 'publish-restart', completedAt: Date.now() })
+        "
+        >{{ copy.restartReplaceAction }}</SituateButton
       >
       <SituateButton
         v-else-if="step === 'create-account'"
