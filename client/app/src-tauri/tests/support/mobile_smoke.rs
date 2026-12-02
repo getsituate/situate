@@ -104,6 +104,9 @@ fn digest(bytes: &[u8]) -> String {
 fn workspace_name(run: &Run) -> String {
     format!("Native iOS {}", run.id)
 }
+fn onboarding_workspace(run: &Run) -> String {
+    format!("Native iOS setup {}", run.id)
+}
 fn conversation(run: &Run) -> String {
     format!("native-ios-{}", run.id)
 }
@@ -120,7 +123,10 @@ pub(crate) fn guard(app: &tauri::AppHandle) -> Result<(), String> {
     let supervisor = variable("SITUATE_NATIVE_IOS_SUPERVISOR")?;
     if !uuid(&id)
         || !uuid(&launch)
-        || !matches!(phase.as_str(), "exercise" | "reopen" | "cleanup")
+        || !matches!(
+            phase.as_str(),
+            "onboarding" | "exercise" | "reopen" | "cleanup"
+        )
         || token.len() != 64
         || !token.bytes().all(|b| b.is_ascii_hexdigit())
         || supervisor.len() != 64
@@ -168,16 +174,15 @@ pub(crate) fn guard(app: &tauri::AppHandle) -> Result<(), String> {
     if documents.parent() != Some(container.as_path()) {
         return Err(INVALID.into());
     }
-    if phase == "exercise" {
-        if root.join("workspaces-v1.json").exists()
-            || root.join("mobile-smoke-checkpoint.json").exists()
-        {
+    match phase.as_str() {
+        "onboarding" if root.join("workspaces-v1.json").exists() => return Err(INVALID.into()),
+        "exercise" if marker(&root.join("mobile-onboarding-complete.json"))?["runId"] != id => {
             return Err(INVALID.into());
         }
-    } else if phase == "reopen"
-        && marker(&root.join("mobile-smoke-checkpoint.json"))?["runId"] != id
-    {
-        return Err(INVALID.into());
+        "reopen" if marker(&root.join("mobile-smoke-checkpoint.json"))?["runId"] != id => {
+            return Err(INVALID.into());
+        }
+        _ => {}
     }
     let asset = app
         .asset_resolver()
@@ -209,7 +214,11 @@ pub(crate) fn bootstrap() -> Result<(), String> {
                 workspace_root: run.root.clone(),
                 provider_base_url: run.provider.clone(),
                 provider_token: run.token.clone(),
-                model: "gpt-4.1-mini".into(),
+                model: if run.phase == "onboarding" {
+                    "gpt-4o-mini".into()
+                } else {
+                    "gpt-4.1-mini".into()
+                },
                 mode: "fixture".into(),
                 journey: "workspace".into(),
                 report_path: run.root.join("mobile-agent-report.json"),
@@ -222,23 +231,44 @@ pub(crate) fn bootstrap() -> Result<(), String> {
             keys: Default::default(),
         })
         .map_err(|_| INVALID.to_owned())?;
+    crate::ai::setup_model_metadata(&run.app);
     crate::agent_e2e::RESTART_PENDING.store(
-        run.phase == "exercise",
+        matches!(run.phase.as_str(), "onboarding" | "exercise"),
         std::sync::atomic::Ordering::Release,
     );
     Ok(())
 }
 
-fn owned_workspace(app: &tauri::AppHandle, location: &Location) -> Result<PathBuf, String> {
+pub(crate) fn model_discovery_endpoint(
+    endpoint: &reqwest::Url,
+    secret: &str,
+) -> Result<reqwest::Url, String> {
     let run = run()?;
-    if location.kind != "ios-documents" || location.name != workspace_name(run) {
+    if run.phase != "onboarding"
+        || endpoint.as_str() != "https://api.openai.com/v1/models"
+        || secret != run.token
+    {
+        return Err(INVALID.into());
+    }
+    let mut url = reqwest::Url::parse(&run.provider).map_err(|_| INVALID)?;
+    url.set_path("/v1/models");
+    Ok(url)
+}
+
+fn owned_workspace(
+    app: &tauri::AppHandle,
+    location: &Location,
+    name: &str,
+) -> Result<PathBuf, String> {
+    let run = run()?;
+    if location.kind != "ios-documents" || location.name != name {
         return Err(INVALID.into());
     }
     let root = crate::files::local_root(app, location)?
         .ok_or(INVALID)?
         .canonicalize()
         .map_err(|_| INVALID)?;
-    if root != run.documents.join(workspace_name(run))
+    if root != run.documents.join(name)
         || marker(&run.container.join(".native-ios-smoke-owner"))?
             != json!({"version":1,"runId":run.id})
     {
@@ -250,7 +280,7 @@ fn owned_workspace(app: &tauri::AppHandle, location: &Location) -> Result<PathBu
 pub(crate) fn seed_workspace(app: &tauri::AppHandle, location: &Location) -> Result<(), String> {
     use std::io::Write;
     let run = run()?;
-    let root = owned_workspace(app, location)?;
+    let root = owned_workspace(app, location, &workspace_name(run))?;
     let managed = root.join(".situate");
     let info = fs::symlink_metadata(&managed).map_err(|_| INVALID)?;
     if run.phase != "exercise"
@@ -326,7 +356,7 @@ fn verify_migration(root: &std::path::Path, storage: &Storage) -> Result<(), Str
 pub(crate) fn mobile_smoke_info() -> Result<Value, String> {
     let run = run()?;
     Ok(
-        json!({"runId":run.id,"phase":run.phase,"workspaceName":workspace_name(run),"conversation":conversation(run),"textAttachment":ATTACHED_TEXT,"referenceText":REFERENCE_TEXT,"imageBase64":IMAGE}),
+        json!({"runId":run.id,"phase":run.phase,"workspaceName":workspace_name(run),"onboardingWorkspace":onboarding_workspace(run),"onboardingToken":(run.phase == "onboarding").then_some(&run.token),"conversation":conversation(run),"textAttachment":ATTACHED_TEXT,"referenceText":REFERENCE_TEXT,"imageBase64":IMAGE}),
     )
 }
 
@@ -339,7 +369,7 @@ pub(crate) async fn mobile_smoke_prepare(
     tauri::async_runtime::spawn_blocking(move || {
         let run = run()?;
         crate::workspaces::with_current(&app, window.label(), &scope, |location| {
-            let root = owned_workspace(&app, location)?;
+            let root = owned_workspace(&app, location, &workspace_name(run))?;
             verify_migration(&root, &Storage::open(&root, &scope)?)?;
             crate::ai::e2e::configure(&app, location, "gpt-4.1-mini", &run.token, run.phase == "exercise")?;
             if run.phase == "exercise" {
@@ -420,6 +450,13 @@ fn failure_stage(stage: Option<&str>) -> &str {
     match stage {
         Some(
             stage @ ("bootstrap"
+            | "onboarding-create"
+            | "onboarding-connect"
+            | "onboarding-check"
+            | "onboarding-method"
+            | "onboarding-confirm"
+            | "onboarding-finish"
+            | "onboarding-reopen"
             | "workspace-parent"
             | "workspace-create"
             | "workspace-open"
@@ -519,7 +556,19 @@ pub(crate) async fn mobile_smoke_finish(
         tauri::async_runtime::spawn_blocking(move || {
             let run = run()?;
             crate::workspaces::with_open_storage(&verify_app, window.label(), &scope, |location| {
-                let root = owned_workspace(&verify_app, location)?;
+                if run.phase == "onboarding" {
+                    let root = owned_workspace(&verify_app, location, &onboarding_workspace(run))?;
+                    let storage = situate_core::onboarding::OnboardingStorage::open(&root, &scope)?;
+                    let record = storage.load()?.record.ok_or(INVALID)?;
+                    if !record.entered || record.step != situate_core::onboarding::Step::Complete {
+                        return Err(INVALID.into());
+                    }
+                    return crate::agent_e2e::write_private(
+                        &run.root.join("mobile-onboarding-complete.json"),
+                        &serde_json::to_vec(&json!({"runId": run.id})).map_err(|_| INVALID)?,
+                    );
+                }
+                let root = owned_workspace(&verify_app, location, &workspace_name(run))?;
                 let files = crate::workspaces::file_session(&verify_app, window.label(), &scope)?;
                 crate::files::with_content_store(&verify_app, &files, |content| {
                     let storage = Storage::open(&root, &scope)?;
@@ -562,7 +611,7 @@ pub(crate) async fn mobile_smoke_finish(
         Err("Native iOS journey failed".into())
     };
     let run = run()?;
-    let should_cleanup = run.phase != "exercise" || verified.is_err();
+    let should_cleanup = matches!(run.phase.as_str(), "reopen" | "cleanup") || verified.is_err();
     let cleanup_result = if should_cleanup {
         crate::agent_e2e::RESTART_PENDING.store(false, std::sync::atomic::Ordering::Release);
         tauri::async_runtime::spawn_blocking(crate::agent_e2e::cleanup)

@@ -788,6 +788,51 @@ test("native reports require authentication, current run, launch identity and ar
   await assert.rejects(pending, /deadline/);
 });
 
+test("onboarding model discovery authenticates the synthetic key and serves one model list", async (t) => {
+  const broker = await startProvider(randomUUID(), "a".repeat(64));
+  t.after(() => broker.close());
+  const models = new URL("/v1/models", broker.url);
+  const headers = { Authorization: `Bearer ${broker.token}` };
+  broker.startPhase("onboarding");
+  assert.equal((await fetch(models)).status, 401);
+  const list = await fetch(models, { headers });
+  assert.equal(list.status, 200);
+  assert.deepEqual(await list.json(), { data: [{ id: "gpt-4o-mini" }] });
+  assert.equal((await fetch(models, { headers })).status, 400);
+});
+
+test("an onboarding failure is reported before any seeded workspace can open", async () => {
+  const calls = [];
+  const source = readFileSync(
+    new URL("../app/src-tauri/tests/support/mobile-smoke.js", import.meta.url),
+    "utf8",
+  );
+  await runInNewContext(source, {
+    window: {
+      __TAURI_INTERNALS__: {
+        async invoke(command, args) {
+          calls.push([command, args]);
+          if (command === "mobile_smoke_info") return { phase: "onboarding" };
+          if (command !== "mobile_smoke_finish") assert.fail(command);
+        },
+      },
+      nativeSmokeWait: {},
+      mobileOnboardingSmoke: {
+        async exercise(_info, stage) {
+          stage("onboarding-connect");
+          throw new Error("Synthetic setup failure");
+        },
+      },
+    },
+  });
+  assert.deepEqual(
+    calls.map(([command]) => command),
+    ["mobile_smoke_info", "mobile_smoke_finish"],
+  );
+  assert.equal(calls.at(-1)[1].failure, "onboarding-connect");
+  assert.equal(nativeFailureStage("onboarding-connect"), "onboarding-connect");
+});
+
 test("mobile workspace entries need no kind field and failures retain the static operation stage", async () => {
   const calls = [];
   const workspace = {
@@ -823,6 +868,7 @@ test("mobile workspace entries need no kind field and failures retain the static
           return value;
         },
       },
+      mobileOnboardingSmoke: { entered: async () => {} },
     },
   });
   assert.deepEqual(
@@ -873,6 +919,7 @@ test("opening a migrated queue must remain inactive and retain its draft before 
     window: {
       __TAURI_INTERNALS__: { invoke },
       nativeSmokeWait: { wait: async (probe) => probe() },
+      mobileOnboardingSmoke: { entered: async () => {} },
     },
   });
   assert.equal(calls.at(-1)[0], "mobile_smoke_finish");
@@ -954,6 +1001,7 @@ test("reference sources use the user file-creation contract before admitting the
     window: {
       __TAURI_INTERNALS__: { invoke },
       nativeSmokeWait: { wait: async (probe) => probe() },
+      mobileOnboardingSmoke: { entered: async () => {} },
     },
   });
   assert.equal(calls.at(-1)[1].failure, "conversation");
@@ -1010,6 +1058,7 @@ test("an IPC-capable WebView without the application shell cannot qualify native
           return value;
         },
       },
+      mobileOnboardingSmoke: { entered: async () => {} },
     },
   });
   assert.equal(calls.at(-1)[1].failure, "presentation");

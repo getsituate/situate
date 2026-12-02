@@ -16,7 +16,19 @@
       actual &&
       Object.keys(actual).length === Object.keys(expected).length &&
       Object.keys(expected).every((key) => actual[key] === expected[key]);
+    if (info.phase === "onboarding") {
+      const scope = await window.mobileOnboardingSmoke.exercise(
+        info,
+        (value) => {
+          stage = value;
+        },
+      );
+      await invoke("mobile_smoke_finish", { scope, failure: null });
+      return;
+    }
     if (info.phase === "exercise") {
+      stage = "onboarding-reopen";
+      await window.mobileOnboardingSmoke.entered(info.onboardingWorkspace);
       stage = "workspace-parent";
       const parent = await invoke("smoke_parent");
       stage = "workspace-create";
@@ -288,7 +300,10 @@
       window.nativeIOSCloseTrace.start();
       aborting.querySelectorAll("button")[1].click();
       await wait(
-        async () => !(await invoke("workspace_snapshot")).current,
+        async () =>
+          !(await invoke("workspace_snapshot")).open.some(
+            (entry) => entry.id === scope,
+          ),
         "workspace-closed",
       );
       const closedWorker = await closing.outcome;
