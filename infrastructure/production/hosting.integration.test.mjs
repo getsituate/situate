@@ -610,18 +610,10 @@ test(
     writeFileSync(join(data, "public-pages/style.css"), "body {}", {
       mode: 0o644,
     });
-    const guideFiles = {
-      "guides/index.html": "<p>Guides</p>",
-      "guides/import.html": "<p>Import files</p>",
-      "guides/import.svg": '<svg xmlns="http://www.w3.org/2000/svg"/>',
-      "guides/sitemap.xml":
-        '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"/>',
-      "guides/other.xml": "<private/>",
-      "sitemap.xml": "<private/>",
-    };
-    mkdirSync(join(directory, "site/guides"), { mode: 0o755 });
-    for (const [path, body] of Object.entries(guideFiles))
-      writeFileSync(join(directory, "site", path), body, { mode: 0o644 });
+    for (const path of ["guides/other.xml", "sitemap.xml"])
+      writeFileSync(join(directory, "site", path), "<private/>", {
+        mode: 0o644,
+      });
     writeFileSync(
       join(metadata, "update.json"),
       '{"version":"1.2.3","distribution":"direct"}',
@@ -711,8 +703,16 @@ test(
     assert.equal((await fetch(`${origin}/download.js`)).status, 200);
     for (const [route, file, type] of [
       ["guides/", "guides/index.html", "text/html"],
-      ["guides/import.html", "guides/import.html", "text/html"],
-      ["guides/import.svg", "guides/import.svg", "image/svg+xml"],
+      [
+        "guides/create-a-workspace.html",
+        "guides/create-a-workspace.html",
+        "text/html",
+      ],
+      [
+        "guides/assets/workspace-create.webp",
+        "guides/assets/workspace-create.webp",
+        "image/webp",
+      ],
       ["guides/sitemap.xml", "guides/sitemap.xml", "application/xml"],
     ]) {
       const response = await fetch(`${origin}/${route}`, { redirect: "error" });
@@ -723,7 +723,11 @@ test(
         "noindex, nofollow",
         route,
       );
-      assert.equal(await response.text(), guideFiles[file], route);
+      assert.deepEqual(
+        Buffer.from(await response.arrayBuffer()),
+        readFileSync(join(directory, "site", file)),
+        route,
+      );
     }
     for (const path of ["update.json", "download.json"]) {
       const response = await fetch(`${origin}/releases/current/${path}`);
