@@ -23,7 +23,7 @@ The <<synchronization-service-contract,service contract>> specifies publication 
 An encrypted manifest binds the required repository roots and supported state exports into one _synchronization revision_. This is a transfer-consistent selection, not one global Git commit or proof that all component states are semantically consistent.
 The _synchronization head_ identifies the service's currently published revision, not a device's working files or its currently displayed conversation branch.
 
-Publication finalizes immutable ciphertext before conditionally advancing the head. It checks the expected prior head and workspace authorization and records the outcome under the operation identifier so a lost reply does not cause a second publication. The client authenticates and validates downloads before integration. See the <<synchronization-service-contract,service contract>> for retries and interrupted transfers. <<synchronization-key-protocol-v1,The proposed v1 protocol>> specifies authenticated encodings and reconstruction. Persistence mechanisms and cleanup ordering still need a storage design.
+Publication finalizes immutable ciphertext before conditionally advancing the head. It checks the expected prior head and workspace authorization and records the outcome under the operation identifier so a lost reply does not cause a second publication. The client authenticates and validates downloads before integration. See the <<synchronization-service-contract,service contract>> for retries and interrupted transfers. <<synchronization-key-protocol-v1,The proposed v1 protocol>> specifies authenticated encodings and reconstruction. The <<synchronization-service-contract,service contract>> also defines when unpublished ciphertext can expire and when an operation outcome remains available.
 
 The following boundaries constrain that design:
 
@@ -35,6 +35,33 @@ The following boundaries constrain that design:
 
 Synchronization operates only while the workspace is open, subject to platform limits. Service acceptance does not mean another device has integrated the revision. The <<strategy-sync-pilot,pilot does not back up server copies>>.
 The service cannot verify encrypted Git dependency closure or a client's claimed uncompressed content size independently; signatures identify a declaration's author, not its truth.
+
+==== Workspace state to reconstruct
+
+The Application Core selects portable state by its owning format, not by walking the workspace directory and treating every file as portable. Capturing a revision records the source roots and portable records at a defined boundary. If a reader cannot establish that the roots and records match, it must retry capture or refuse the revision rather than publish an incomplete snapshot.
+
+[cols="2,3,3",options="header"]
+|===
+|Owner |Required state |Receive boundary
+
+|File content and history
+|The active Git root, its history and all retained inputs needed by operation facts and live file references. Unsaved note drafts have their own records; a Git root alone does not capture them.
+|Keep original commits and reference anchors. Check identity and ancestry before reconciling local paths. Never replay a Git-owned operation against a path that has since been reused.
+
+|Conversations and attachments
+|Stable conversation IDs, archive state, completed history, retained drafts and queued inputs, and referenced attachment bytes and portable selectors. Exclude provider and model attribution, selected access and local execution ownership.
+|Validate history and attachment dependencies before exposing a conversation. Do not start a run, dispatch a queued input or repeat an external action as a side effect of receipt. Preserve unknown portable fields through supported mixed-version writes.
+
+|Workspace metadata and settings
+|Workspace identity, compatibility marker, working method and portable settings that their owners define as part of the workspace. A local path or the diagnostic identifier is not an account or service binding.
+|Run the existing compatibility and opening gate before installing records. Do not copy repair archives, reset local settings, or infer portability from a file being under `.situate`.
+
+|Plugins
+|Code, portable configuration and data with their separate histories, retained versions and drafts. Exclude OS credentials, runtime processes and device-local resolution of plugin dependencies.
+|Preserve unselected versions and their ancestry. Receiving code does not perform checked activation or run migrations for an active plugin.
+|===
+
+Device-local window layout, workspace registry, provider and plugin credentials, sync pins and pending receipts, diagnostic records, locks, recovery PDFs and incomplete writes are outside the reconstruction inventory. External document references do not imply that their original files are stored in the workspace. Producers must prove both inclusion of required portable state and exclusion of device-local state for each supported format. Unclassified or unsupported required records block installation; they do not justify rewriting a workspace from a partial projection.
 
 ==== Conversation-tree reconciliation candidate
 
