@@ -21,6 +21,8 @@ mod theme_selection;
 mod conversation_projection;
 mod device_locale;
 mod diagnostic_incidents;
+#[cfg(desktop)]
+mod device_secret;
 mod diagnostics;
 mod dictation;
 #[cfg(target_os = "ios")]
@@ -57,6 +59,7 @@ mod provider_platform;
 mod recovery;
 mod recovery_email;
 mod shell_host;
+mod sync_account;
 mod updates;
 mod web_tools;
 #[cfg(any(target_os = "macos", windows))]
@@ -152,6 +155,7 @@ macro_rules! application_handler {
             crate::recovery::recovery_status,
             crate::recovery::recovery_ack,
             crate::recovery_email::recovery_open_email,
+            crate::sync_account::sync_account,
             crate::workspaces::workspace_snapshot,
             crate::workspaces::workspace_parent,
             crate::workspaces::workspace_preflight,
@@ -234,6 +238,7 @@ pub fn run() {
         .manage(keyboard_shortcuts::ShortcutPlugins::default())
         .manage(experimental::Preferences::default())
         .manage(gmail::Attempts::default())
+        .manage(sync_account::Service::capture())
         .manage(recovery::Recovery::default())
         .manage(plugin_changes::Changes::default())
         .manage(plugin_actions::Actions::default())
