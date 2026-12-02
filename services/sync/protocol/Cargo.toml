@@ -1,0 +1,14 @@
+[package]
+name = "situate-sync-protocol"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.98.1"
+publish = false
+
+[features]
+default = ["client"]
+client = ["dep:ring"]
+
+[dependencies]
+ring = { version = "0.17.14", optional = true }
+sha2 = "0.11.0"
