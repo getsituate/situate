@@ -136,27 +136,103 @@ fn independent_handles_contend_only_for_the_same_local_binding() {
     let second = journal(root.path());
     let unrelated = MutationJournal::open(root.path(), Uuid::from_u128(43)).unwrap();
     let lock = first.acquire().unwrap();
+    write_stage(&first, b"write in progress");
     assert!(matches!(second.pending(), Err(error) if error.kind() == io::ErrorKind::WouldBlock));
     assert_eq!(
         second.prepare(&request()).unwrap_err().kind(),
         io::ErrorKind::WouldBlock
     );
     assert!(unrelated.pending().unwrap().is_none());
+    assert_eq!(
+        fs::read(path(root.path(), "stage")).unwrap(),
+        b"write in progress"
+    );
     drop(lock);
     second.prepare(&request()).unwrap();
     assert!(first.pending().unwrap().unwrap() == request());
 }
 
+fn write_stage(journal: &MutationJournal, bytes: &[u8]) {
+    let mut options = private_options();
+    options.write(true).create_new(true);
+    journal
+        .dir
+        .open_with(&journal.stage, &options)
+        .unwrap()
+        .write_all(bytes)
+        .unwrap();
+}
+
 #[test]
-fn interrupted_stage_is_neither_dispatched_nor_replaced() {
+fn interrupted_stage_is_discarded_without_dispatching_or_erasing_pending_bytes() {
     let root = tempfile::tempdir().unwrap();
-    drop(journal(root.path()));
-    let stage = path(root.path(), "stage");
-    fs::write(&stage, b"partial write").unwrap();
+    let first = journal(root.path());
+    write_stage(&first, b"partial write");
+    drop(first);
     let reopened = journal(root.path());
-    assert_invalid(&reopened);
-    assert_eq!(fs::read(stage).unwrap(), b"partial write");
+    assert!(reopened.pending().unwrap().is_none());
+    assert!(!path(root.path(), "stage").exists());
+
+    reopened.prepare(&request()).unwrap();
+    let pending_path = path(root.path(), "pending");
+    let original = fs::read(&pending_path).unwrap();
+    write_stage(&reopened, &original);
+    drop(reopened);
+    let reopened = journal(root.path());
+    assert!(reopened.pending().unwrap().unwrap() == request());
+    assert!(!path(root.path(), "stage").exists());
+    assert_eq!(fs::read(pending_path).unwrap(), original);
+
+    reopened
+        .resolve(&request(), Resolution::VerifiedAndPinnedCommit)
+        .unwrap();
+    write_stage(&reopened, &original);
+    assert!(reopened.pending().unwrap().is_none());
+    assert!(!path(root.path(), "stage").exists());
+}
+
+#[test]
+fn malformed_stage_ownership_blocks_recovery_without_unlinking_the_entry() {
+    let root = tempfile::tempdir().unwrap();
+    let journal = journal(root.path());
+    let stage = path(root.path(), "stage");
+    fs::create_dir(&stage).unwrap();
+    assert_invalid(&journal);
+    assert!(stage.is_dir());
+    fs::remove_dir(&stage).unwrap();
+
+    journal.prepare(&request()).unwrap();
+    let pending = path(root.path(), "pending");
+    let original = fs::read(&pending).unwrap();
+    fs::hard_link(&pending, &stage).unwrap();
+    assert_invalid(&journal);
+    assert_eq!(fs::read(stage).unwrap(), original);
+    assert_eq!(fs::read(pending).unwrap(), original);
+}
+
+#[cfg(unix)]
+#[test]
+fn stage_symlink_is_not_recovered() {
+    let root = tempfile::tempdir().unwrap();
+    let journal = journal(root.path());
+    let stage = path(root.path(), "stage");
+    let target = root.path().join("missing");
+    std::os::unix::fs::symlink(&target, &stage).unwrap();
+    assert_invalid(&journal);
+    assert_eq!(fs::read_link(stage).unwrap(), target);
+}
+
+#[cfg(target_vendor = "apple")]
+#[test]
+fn failed_stage_barrier_leaves_no_stage_or_pending_request() {
+    let root = tempfile::tempdir().unwrap();
+    let first = journal(root.path());
+    let recording = crate::durable_storage::testing::start();
+    recording.fail_after(0);
+    assert!(first.prepare(&request()).is_err());
+    assert!(!path(root.path(), "stage").exists());
     assert!(!path(root.path(), "pending").exists());
+    journal(root.path()).prepare(&request()).unwrap();
 }
 
 #[cfg(target_vendor = "apple")]
@@ -166,7 +242,7 @@ fn failed_publish_barrier_requires_a_successful_barrier_before_retry() {
     let original = request();
     let first = journal(root.path());
     let recording = crate::durable_storage::testing::start();
-    recording.fail_after(0);
+    recording.fail_after(1);
     assert!(first.prepare(&original).is_err());
     drop(first);
 
@@ -176,6 +252,44 @@ fn failed_publish_barrier_requires_a_successful_barrier_before_retry() {
     let pending = reopened.pending().unwrap().unwrap();
     assert!(pending == original);
     reopened.prepare(&pending).unwrap();
+}
+
+#[cfg(target_vendor = "apple")]
+#[test]
+fn failed_removal_barrier_is_retried_before_reporting_durable_absence() {
+    let root = tempfile::tempdir().unwrap();
+    let original = request();
+    let first = journal(root.path());
+    first.prepare(&original).unwrap();
+    let recording = crate::durable_storage::testing::start();
+    recording.fail_after(0);
+    let resolution = Resolution::VerifiedAndPinnedCommit;
+    assert!(first.resolve(&original, resolution).is_err());
+    assert!(!path(root.path(), "pending").exists());
+    drop(first);
+
+    let reopened = journal(root.path());
+    recording.fail_after(0);
+    assert!(reopened.pending().is_err());
+    recording.fail_after(0);
+    assert!(reopened.resolve(&original, resolution).is_err());
+    reopened.resolve(&original, resolution).unwrap();
+    assert!(reopened.pending().unwrap().is_none());
+    let next = PendingMutation::new(
+        BINDING,
+        MutationKey {
+            operation: [3; 32],
+            ..key()
+        },
+        BODY.to_vec(),
+    )
+    .unwrap();
+    reopened.prepare(&next).unwrap();
+    assert_eq!(
+        reopened.resolve(&original, resolution).unwrap_err().kind(),
+        io::ErrorKind::AlreadyExists
+    );
+    assert!(reopened.pending().unwrap().unwrap() == next);
 }
 
 #[test]
