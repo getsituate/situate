@@ -1,6 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use std::num::NonZeroU64;
 
+use curve25519_dalek::edwards::CompressedEdwardsY;
 use ring::signature::{ED25519, UnparsedPublicKey};
 
 use crate::{
@@ -165,7 +166,7 @@ impl VerifiedLog {
         check_x25519_encoding(creator.hpke_key)?;
         // The descriptor carries a proof key, but does not establish possession or
         // verify an Ed25519 proof. Recovery admission must do that separately.
-        check_ed25519_encoding(record.recovery_key)?;
+        check_ed25519_key(record.recovery_key)?;
         verify_signature(
             &genesis_key,
             &entry.body().signing_bytes(&scope),
@@ -365,20 +366,18 @@ impl VerifiedLog {
 }
 
 fn verify_signature(key: &PublicKey, message: &[u8], signature: &[u8; 64]) -> Result<(), Error> {
-    check_ed25519_encoding(*key)?;
+    check_ed25519_key(*key)?;
     UnparsedPublicKey::new(&ED25519, key)
         .verify(message, signature)
         .map_err(|_| Error::InvalidSignature)
 }
 
-fn check_ed25519_encoding(mut key: PublicKey) -> Result<(), Error> {
-    // Ignore the x sign bit to reject both low-order points at each y coordinate.
-    key[31] &= 0x7f;
-    const OTHER_LOW_ORDER: [PublicKey; 2] = [
-        decode_hex(b"26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc05"),
-        decode_hex(b"c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac037a"),
-    ];
-    check_coordinate(key, &OTHER_LOW_ORDER)
+fn check_ed25519_key(key: PublicKey) -> Result<(), Error> {
+    CompressedEdwardsY(key)
+        .decompress_rfc8032()
+        .filter(|point| !point.is_small_order())
+        .map(|_| ())
+        .ok_or(Error::InvalidPublicKey)
 }
 
 fn check_x25519_encoding(key: PublicKey) -> Result<(), Error> {
@@ -386,10 +385,6 @@ fn check_x25519_encoding(key: PublicKey) -> Result<(), Error> {
         decode_hex(b"e0eb7a7c3b41b8ae1656e3faf19fc46ada098deb9c32b1fd866205165f49b800"),
         decode_hex(b"5f9c95bca3508c24b1d0b1559c83ef5b04445cc4581c8e86d8224eddd09f1157"),
     ];
-    check_coordinate(key, &OTHER_LOW_ORDER)
-}
-
-fn check_coordinate(key: PublicKey, other_low_order: &[PublicKey; 2]) -> Result<(), Error> {
     const P: PublicKey = field_element(0xed);
     const MINUS_ONE: PublicKey = field_element(0xec);
     const ZERO: PublicKey = [0; 32];
@@ -400,7 +395,7 @@ fn check_coordinate(key: PublicKey, other_low_order: &[PublicKey; 2]) -> Result<
     };
     if key.iter().rev().cmp(P.iter().rev()).is_ge()
         || [ZERO, ONE, MINUS_ONE].contains(&key)
-        || other_low_order.contains(&key)
+        || OTHER_LOW_ORDER.contains(&key)
     {
         return Err(Error::InvalidPublicKey);
     }
@@ -457,6 +452,19 @@ mod tests {
             verify_signature(&public, b"", &signature),
             Err(Error::InvalidSignature)
         );
+    }
+
+    #[test]
+    fn signing_keys_must_be_on_curve_and_canonically_encoded() {
+        let mut off_curve = [0; 32];
+        off_curve[0] = 2;
+        let noncanonical = field_element(0xf0); // p + 3
+        for key in [off_curve, noncanonical] {
+            assert_eq!(
+                verify_signature(&key, b"", &[0; 64]),
+                Err(Error::InvalidPublicKey)
+            );
+        }
     }
 
     #[test]
