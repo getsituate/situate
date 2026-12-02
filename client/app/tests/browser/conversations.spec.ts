@@ -90,6 +90,111 @@ for (const viewport of [
   );
 }
 
+const pixel =
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC";
+
+test("a pasted image is previewed, sent with text and shown after reloading chat", async ({
+  page,
+}) => {
+  await workspaceFixture(page, shellState, {
+    aiConversations: [{ id: "legacy", title: "Garden plans", draft: "" }],
+    aiConnection: { provider: "custom", endpoint: "http://localhost:8888/v1" },
+    aiModel: "test-model",
+  });
+  await page.goto("/");
+  const draft = page.getByRole("textbox", { name: "Message", exact: true });
+  const text = "What color is this pixel?";
+  await draft.fill(text);
+  await draft.evaluate((element, base64) => {
+    const bytes = Uint8Array.from(atob(base64), (char) => char.charCodeAt(0));
+    const clipboardData = new DataTransfer();
+    clipboardData.items.add(
+      new File([bytes], "pasted.png", { type: "image/png" }),
+    );
+    element.dispatchEvent(
+      new ClipboardEvent("paste", {
+        clipboardData,
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+  }, pixel);
+
+  const attachments = page.getByRole("list", { name: "Attachments" });
+  const preview = attachments.getByRole("img", { name: "pasted.png" });
+  await expect(preview).toBeVisible();
+  await expect
+    .poll(() => preview.evaluate((img: HTMLImageElement) => img.naturalWidth))
+    .toBe(1);
+  await expect(draft).toHaveValue(text);
+  expect(await nativeRequests(page)).toEqual([]);
+
+  await page.getByRole("button", { name: "Send message", exact: true }).click();
+  const message = page
+    .locator("article.message.user")
+    .filter({ hasText: text });
+  const image = message.getByRole("img", { name: "Image" });
+  await expect(image).toBeVisible();
+  await expect
+    .poll(() => image.evaluate((img: HTMLImageElement) => img.naturalWidth))
+    .toBe(1);
+  await expect(attachments).toHaveCount(0);
+  await page.reload();
+  await expect(image).toBeVisible();
+  await expect
+    .poll(() => image.evaluate((img: HTMLImageElement) => img.naturalWidth))
+    .toBe(1);
+});
+
+test("picked external and workspace images are rendered with the sent message", async ({
+  page,
+}) => {
+  const attachment = {
+    id: "external-image",
+    name: "photo.png",
+    mimeType: "text/plain",
+    size: 127,
+  };
+  const path = "Images/map.png";
+  const imageData = `data:image/png;base64,${pixel}`;
+  await workspaceFixture(page, shellState, {
+    aiConversations: [{ id: "legacy", title: "Garden plans", draft: "" }],
+    aiConnection: { provider: "custom", endpoint: "http://localhost:8888/v1" },
+    aiModel: "test-model",
+    aiFileSelection: {
+      attachments: [attachment],
+      references: [
+        {
+          kind: "live",
+          workspaceId: "garden",
+          path,
+          anchorRevision: "a".repeat(40),
+        },
+      ],
+      failed: false,
+    },
+    aiAttachmentPreviews: { [attachment.id]: imageData, [path]: imageData },
+  });
+  await page.goto("/");
+  const text = "Compare these two images.";
+  await page.getByRole("textbox", { name: "Message", exact: true }).fill(text);
+  await page.getByRole("button", { name: "Attach file", exact: true }).click();
+  await expect(
+    page.getByRole("list", { name: "Attachments" }).getByRole("img"),
+  ).toHaveCount(2);
+  await page.getByRole("button", { name: "Send message", exact: true }).click();
+  const message = page
+    .locator("article.message.user")
+    .filter({ hasText: text });
+  for (const name of ["photo.png", "map.png"]) {
+    const image = message.getByRole("img", { name });
+    await expect(image).toBeVisible();
+    await expect
+      .poll(() => image.evaluate((img: HTMLImageElement) => img.naturalWidth))
+      .toBe(1);
+  }
+});
+
 test("file drops attach to the chat under the pointer, not the focused chat", async ({
   page,
 }) => {

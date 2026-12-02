@@ -50,6 +50,7 @@ const emit = defineEmits<{
   stopDictation: [];
   recall: [];
   attach: [];
+  pasteImages: [images: File[]];
   removeAttachment: [id: string];
 }>();
 const fieldControl =
@@ -95,6 +96,16 @@ function submit(kind: "steering" | "followUp" = "steering"): void {
     (props.draft?.trim() || props.attachments?.length || props.hasReferences)
   )
     emit("send", kind);
+}
+function paste(event: ClipboardEvent): void {
+  if (props.draft === undefined) return;
+  const images = Array.from(event.clipboardData?.files ?? []).filter((file) =>
+    file.type.startsWith("image/"),
+  );
+  if (!images.length) return;
+  if (!event.clipboardData?.types.includes("text/plain"))
+    event.preventDefault();
+  emit("pasteImages", images);
 }
 function keydown(event: KeyboardEvent): void {
   if (event.isComposing || event.ctrlKey || event.metaKey) return;
@@ -196,6 +207,7 @@ function keydown(event: KeyboardEvent): void {
           emit('update:draft', ($event.target as HTMLTextAreaElement).value)
         "
         @keydown="keydown"
+        @paste="paste"
       />
       <div class="input-actions">
         <DictationActivity

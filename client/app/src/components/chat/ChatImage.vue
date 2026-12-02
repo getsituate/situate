@@ -1,14 +1,19 @@
 <script setup lang="ts">
-import { ref, watch } from "vue";
+import { computed, ref, watch } from "vue";
 import { t } from "@situate/localization";
 import type { ImageContent } from "../../ai/contracts";
-import { attachmentImageSource } from "../../ai/api";
+import {
+  attachmentImageSource,
+  attachmentPreviewSource,
+  fileImagePreview,
+} from "../../ai/attachment-runtime";
 
 const props = defineProps<{
   scope: string;
   image: ImageContent;
   name?: string;
 }>();
+const preview = computed(() => fileImagePreview(props.image.data));
 const source = ref("");
 const failed = ref(false);
 watch(
@@ -23,7 +28,9 @@ watch(
     source.value = "";
     failed.value = false;
     try {
-      resolved = await attachmentImageSource(props.scope, props.image);
+      resolved = await (preview.value
+        ? attachmentPreviewSource(props.scope, preview.value.target)
+        : attachmentImageSource(props.scope, props.image));
       if (!current) {
         if (resolved.startsWith("blob:")) URL.revokeObjectURL(resolved);
         return;
@@ -42,13 +49,16 @@ watch(
     <img
       v-if="source && !failed"
       :src="source"
-      :alt="name || t('chat.image')"
+      :alt="name || preview?.name || t('chat.image')"
       loading="lazy"
       @error="failed = true"
     />
     <p v-if="failed" role="status">{{ t("chat.attachmentUnavailable") }}</p>
-    <figcaption v-if="name" data-localization-content="user">
-      {{ name }}
+    <figcaption
+      v-if="name || (failed && preview)"
+      data-localization-content="user"
+    >
+      {{ name || preview?.name }}
     </figcaption>
   </figure>
 </template>

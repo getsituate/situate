@@ -1,5 +1,6 @@
 use super::*;
 use crate::ai_chat_placement::{self, ChatPlacement, ChatPresentation};
+use crate::conversation_projection::ModelFileImages;
 use base64::Engine;
 use serde_json::json;
 use sha2::{Digest, Sha256};
@@ -256,6 +257,7 @@ struct NativeHost {
     context: Context,
     conversation: String,
     cache: situate_core::ai_storage::ConversationCache,
+    file_images: ModelFileImages,
     state: Arc<Mutex<HostState>>,
 }
 impl NativeHost {
@@ -755,9 +757,13 @@ impl Host for NativeHost {
         cancel: CancellationToken,
     ) -> Result<Value, String> {
         let context = self.context.clone();
+        let file_images = self.file_images.clone();
         self.context.blocking(move|| {
             if cancel.is_cancelled(){return Err("native.ai.response.stopped".into());}
             let mut text=input.text;
+            let reference_images = input.references.iter()
+                .filter_map(crate::conversation_projection::reference_image)
+                .collect::<Vec<_>>();
             if !input.references.is_empty() {
                 let references = context.content(|store| {
                     input.references.iter().map(|reference| {
@@ -779,7 +785,10 @@ impl Host for NativeHost {
                         super::unrecovered_storage(&context.app, location)?.read_attachment_path(attachment)
                     })?);
                 }
-                Ok(json!({"role":"user","content":if input.attachments.is_empty(){json!(text)}else{json!(blocks)},"timestamp":timestamp}))
+                let has_attachments = !input.attachments.is_empty() || !reference_images.is_empty();
+                blocks.extend(reference_images);
+                file_images.bind(&mut blocks);
+                Ok(json!({"role":"user","content":if has_attachments {json!(blocks)} else {json!(text)},"timestamp":timestamp}))
             })
         }).await
     }
@@ -791,6 +800,7 @@ impl Host for NativeHost {
         cancel: CancellationToken,
     ) -> Result<Vec<Value>, String> {
         let context = self.context.clone();
+        let file_images = self.file_images.clone();
         let (main, origins) = {
             let state = self.state.lock().map_err(|_| NETWORK_ERROR)?;
             let captured = state
@@ -809,18 +819,34 @@ impl Host for NativeHost {
                     let storage = local_storage(&context.app, location)?;
                     let fingerprint = fingerprint(&context, &main)?;
                     let descriptor = super::native_model::descriptor(&main)?;
+                    let supports_images = descriptor["input"]
+                        .as_array()
+                        .is_some_and(|types| types.iter().any(|kind| kind == "image"));
                     for message in &mut messages {
                         if message["role"] == "assistant" {
                             let hash = message_hash(message)?;
                             message["continuationAllowed"] =
                                 json!(origins.get(&hash) == Some(&fingerprint));
                         }
+                        let user = message["role"] == "user";
                         if let Some(blocks) = message["content"].as_array_mut() {
                             for block in blocks {
                                 if block["type"] == "image" {
-                                    if !descriptor["input"].as_array().is_some_and(|types| {
-                                        types.iter().any(|kind| kind == "image")
-                                    }) {
+                                    if user
+                                        && let Some(image) =
+                                            file_images.resolve(block, supports_images, |target| {
+                                                crate::chat_attachments::read_image_target(
+                                                    &context.app,
+                                                    &context.window,
+                                                    location,
+                                                    target,
+                                                )
+                                            })
+                                    {
+                                        *block = image;
+                                        continue;
+                                    }
+                                    if !supports_images {
                                         return Err("chat.attachmentModelUnsupported".into());
                                     }
                                     if let Some(id) = block["data"]
@@ -1866,6 +1892,7 @@ impl Conversations {
                 context,
                 conversation,
                 cache: Default::default(),
+                file_images: ModelFileImages::new(),
                 state: Arc::default(),
             });
             let entry = Arc::new(Entry {
@@ -2310,7 +2337,7 @@ pub(crate) async fn ai_conversation_history(
                 )?;
                 for entry in &mut page.entries {
                     crate::conversation_projection::hydrate_event(&storage, &conversation, entry)?;
-                    crate::conversation_projection::hydrate_input(&storage, entry)?;
+                    crate::conversation_projection::present_input(&storage, entry)?;
                 }
                 Ok(page)
             })

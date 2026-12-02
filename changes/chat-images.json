@@ -1,0 +1,34 @@
+{
+  "schemaVersion": 2,
+  "id": "chat-images",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": [
+        {
+          "id": "chat-images",
+          "type": "new",
+          "platforms": ["macos"],
+          "title": "Paste and view images in chat",
+          "paragraphs": [
+            "Paste an image from the clipboard to preview it before sending. Pasted and attached images appear alongside your message. Models that support images receive the image data directly."
+          ]
+        }
+      ]
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": [
+        {
+          "id": "chat-images",
+          "type": "new",
+          "platforms": ["macos"],
+          "title": "Bilder im Chat einfügen und ansehen",
+          "paragraphs": [
+            "Füge ein Bild aus der Zwischenablage ein, um es vor dem Senden anzusehen. Eingefügte und angehängte Bilder erscheinen direkt bei deiner Nachricht. Modelle mit Bildunterstützung erhalten die Bilddaten direkt."
+          ]
+        }
+      ]
+    }
+  }
+}
