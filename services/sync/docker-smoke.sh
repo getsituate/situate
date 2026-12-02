@@ -6,7 +6,7 @@ source "$(dirname "${BASH_SOURCE[0]}")/stack-common.sh"
 
 require_store_refusal() {
   local container attempt state logs
-  stack_run "${compose_command[@]}" up --detach --no-build --no-deps sync
+  stack_compose up --detach --no-build --no-deps sync
   container="$(compose ps --all --quiet sync)"
   [[ "$container" =~ ^[0-9a-f]{12,64}$ ]] || die 'Missing sync test container.'
   for (( attempt=0; attempt<30; attempt++ )); do
@@ -68,22 +68,49 @@ account_round_trip() {
   post confirm-creation "$(jq -cn --arg ticket "$ticket" --arg deviceCredential "$device" '{$ticket, $deviceCredential}')" 200
   bearer="$(jq -er '.bearer | strings | select(test("^[0-9a-f]{64}$"))' "$response")"
 
+  recreate_postgres
   start_backend
   post sign-out-all '' 204 --header "Authorization: Bearer $bearer"
   post sign-out-all '' 401 --header "Authorization: Bearer $bearer"
 }
 
+postgres_id() {
+  local id
+  id="$(compose ps --quiet postgres)"
+  [[ "$id" =~ ^[0-9a-f]{12,64}$ ]] || die 'Missing PostgreSQL test container.'
+  printf '%s\n' "$id"
+}
+
+require_postgres_volume() {
+  local mounted
+  mounted="$(docker_local inspect --format \
+    '{{range .Mounts}}{{if eq .Destination "/var/lib/postgresql/data"}}{{.Name}}{{end}}{{end}}' "$1")"
+  [[ "$mounted" == "${project}_pgdata" ]] || die 'PostgreSQL did not mount the named test volume.'
+}
+
+recreate_postgres() {
+  local before after
+  before="$(postgres_id)"
+  require_postgres_volume "$before"
+  stack_compose stop --timeout 1 sync
+  stack_compose up --detach --no-build --no-deps --force-recreate --timeout 1 \
+    --wait --wait-timeout 60 postgres
+  after="$(postgres_id)"
+  [[ "$before" != "$after" ]] || die 'PostgreSQL container was not replaced.'
+  require_postgres_volume "$after"
+}
+
 postgres_tests() {
-  local builder postgres
+  local builder postgres proxy runtime_proxy_env=()
+  for proxy in "${proxy_names[@]}"; do runtime_proxy_env+=(--env "$proxy="); done
   builder="$(awk '/^FROM .* AS build$/ {print $2}' "$stack_dir/Dockerfile")"
   [[ "$builder" =~ @sha256:[0-9a-f]{64}$ ]] || die 'Missing pinned sync build image.'
-  postgres="$(compose ps --quiet postgres)"
-  [[ "$postgres" =~ ^[0-9a-f]{12,64}$ ]] || die 'Missing PostgreSQL test container.'
+  postgres="$(postgres_id)"
   compose exec -T postgres createdb -U situate situate_test
   # Share the database network namespace so tests use numeric loopback without a host port.
   stack_run docker --host "$endpoint" run --rm --network "container:$postgres" \
     --label "com.docker.compose.project=$project" --label "$run_label=$SYNC_STACK_RUN" \
-    --volume "$stack_dir:/src:ro" --workdir /src \
+    --volume "$stack_dir:/src:ro" --workdir /src "${runtime_proxy_env[@]}" \
     --env SITUATE_SYNC_TEST_DATABASE_URL=postgres://situate:local-only@127.0.0.1:5432/situate_test \
     "$builder" cargo test --locked --features postgres-tests --target-dir /tmp/sync-target
 }
@@ -112,7 +139,7 @@ main() {
   health="$(http --output /dev/null --write-out '%{http_code}' "$api_url/healthz")"
   [[ "$health" == 200 ]] || die "Expected HTTP 200 on /healthz, got $health."
   account_round_trip
-  if [[ -z "$image" ]]; then postgres_tests; fi
+  postgres_tests
   printf '%s\n' 'Sync account creation and store reuse passed.'
 }
 
