@@ -11,6 +11,14 @@ const V1_FINGERPRINTS: &[&str] = &[
     "aeb12692e9c51487c9269cb5e9611c21a652284ab5071e7d8c68b0dcb4551c3e",
     "b58ce8876336a63670468373602d15047aaf809275fb0894e7a3b9adb157e39f",
 ];
+const V2_INDEXED_FINGERPRINTS: &[&str] = &[
+    "e7700cf36280c4811bc810c53094dc8a0b67cc96a7470655828b23d6d0362168",
+    "056a08535f847b27706f23dab363933405303f176c65361826faaf81311f33a8",
+];
+const V2_EARLIER_FINGERPRINTS: &[&str] = &[
+    "0ebd0f86bdad3e7d66c6e3d09acb8d9b0e1d4ec278c840dc8f9fb211bb760610",
+    "57c68f46ac196fc3870237ebb1560fd41c5d35a72a7de6f66fd3ffe1b631e1ce",
+];
 const STARTUP_LOCK: i64 = 0x5359_4e43_0000_0001;
 const SERVICE_LOCK: i64 = 0x5359_4e43_0000_0002;
 pub(crate) const WRITE_LOCK: i64 = 0x5359_4e43_0000_0003;
@@ -87,8 +95,7 @@ pub(crate) fn open(
             &[&new_limits.account_bytes, &new_limits.staging_bytes],
         )?;
         tx.execute("INSERT INTO auth_clock VALUES (1, 0)", &[])?;
-        add_expiry(&mut tx)?;
-        let fingerprint = schema_fingerprint(&mut tx)?;
+        let fingerprint = install_v2(&mut tx)?;
         tx.execute(
             "INSERT INTO store_format VALUES (1, $1, $2)",
             &[&VERSION, &fingerprint.as_slice()],
@@ -112,8 +119,7 @@ pub(crate) fn migrate_v1_to_v2(database_url: &str, expected: DatabaseIdentity) -
     tx.query_one("SELECT pg_advisory_xact_lock($1)", &[&WRITE_LOCK])?;
     let prior = check_schema(&mut tx, 1)?;
     read_limits(&mut tx)?;
-    add_expiry(&mut tx)?;
-    let fingerprint = schema_fingerprint(&mut tx)?;
+    let fingerprint = install_v2(&mut tx)?;
     if tx.execute(
         "UPDATE store_format SET version = $1, fingerprint = $2
          WHERE id = 1 AND version = 1 AND fingerprint = $3",
@@ -126,7 +132,7 @@ pub(crate) fn migrate_v1_to_v2(database_url: &str, expected: DatabaseIdentity) -
     Ok(())
 }
 
-fn add_expiry(tx: &mut Transaction<'_>) -> Result<()> {
+fn install_v2(tx: &mut Transaction<'_>) -> Result<[u8; 32]> {
     tx.batch_execute("ALTER TABLE units ADD COLUMN expires_at TIMESTAMPTZ")?;
     tx.execute(
         "UPDATE units SET expires_at = statement_timestamp() + make_interval(secs => $1::bigint)
@@ -135,9 +141,14 @@ fn add_expiry(tx: &mut Transaction<'_>) -> Result<()> {
     )?;
     tx.batch_execute(
         "ALTER TABLE units ADD CONSTRAINT unit_retention CHECK (retained = (expires_at IS NULL));
-         CREATE INDEX unit_expiry ON units(expires_at, copy_id, id) WHERE NOT retained;",
+         CREATE INDEX unit_expiry ON units(expires_at, copy_id, id) WHERE NOT retained;
+         CREATE INDEX revision_units_reference ON revision_units(copy_id, unit_id);",
     )?;
-    Ok(())
+    let fingerprint = schema_fingerprint(tx)?;
+    if !V2_INDEXED_FINGERPRINTS.contains(&hex::encode(fingerprint).as_str()) {
+        return Err(Error::IncompatibleStore);
+    }
+    Ok(fingerprint)
 }
 
 fn connect(database_url: &str) -> Result<Client> {
@@ -244,9 +255,18 @@ fn check_schema(tx: &mut Transaction<'_>, version: i32) -> Result<[u8; 32]> {
     }
     // Inspect catalog shape before reading any stored data from an unfamiliar schema.
     let fingerprint = schema_fingerprint(tx)?;
-    if version == 1
-        && (!V1_FINGERPRINTS.contains(&hex::encode(fingerprint).as_str())
-            || tx
+    let encoded = hex::encode(fingerprint);
+    let known = match version {
+        1 => V1_FINGERPRINTS.contains(&encoded.as_str()),
+        VERSION => {
+            V2_INDEXED_FINGERPRINTS.contains(&encoded.as_str())
+                || V2_EARLIER_FINGERPRINTS.contains(&encoded.as_str())
+        }
+        _ => false,
+    };
+    if !known
+        || (version == 1
+            && tx
                 .query_one("SELECT EXISTS (SELECT 1 FROM pg_event_trigger)", &[])?
                 .try_get(0)?)
     {
@@ -321,4 +341,79 @@ fn schema_fingerprint(tx: &mut Transaction<'_>) -> Result<[u8; 32]> {
         hash.update(b"\n");
     }
     Ok(hash.finalize().into())
+}
+
+#[cfg(all(test, feature = "postgres-tests"))]
+mod tests {
+    use super::{Error, V1_SCHEMA, install_v2, schema_fingerprint};
+    use crate::{
+        Store,
+        postgres_fixture::{TestDatabase, connect},
+    };
+
+    #[test]
+    fn v2_installation_does_not_certify_an_unexpected_catalog() {
+        let db = TestDatabase::new();
+        let mut pg = connect(db.url());
+        let mut tx = pg.transaction().unwrap();
+        tx.batch_execute(V1_SCHEMA).unwrap();
+        tx.batch_execute("CREATE INDEX unexpected ON units(byte_length)")
+            .unwrap();
+        assert!(matches!(install_v2(&mut tx), Err(Error::IncompatibleStore)));
+        tx.rollback().unwrap();
+        assert!(matches!(
+            Store::open(db.url(), false),
+            Err(Error::UninitializedStore)
+        ));
+    }
+
+    #[test]
+    fn earlier_v2_reopens_without_ddl_but_self_certified_drift_does_not() {
+        let db = TestDatabase::new();
+        drop(Store::open(db.url(), true).unwrap());
+        let mut pg = connect(db.url());
+        pg.batch_execute("SET search_path TO pg_catalog, public, pg_temp")
+            .unwrap();
+        let set_marker = |pg: &mut postgres::Client, ddl: &str| {
+            let mut tx = pg.transaction().unwrap();
+            tx.batch_execute(ddl).unwrap();
+            let fingerprint = schema_fingerprint(&mut tx).unwrap();
+            tx.execute(
+                "UPDATE store_format SET fingerprint = $1",
+                &[&fingerprint.as_slice()],
+            )
+            .unwrap();
+            tx.commit().unwrap();
+            fingerprint
+        };
+        let earlier = set_marker(
+            &mut pg,
+            "DROP INDEX revision_units_reference; UPDATE limits SET staging_bytes = 12",
+        );
+        drop(
+            Store::open_with_limits(
+                db.url(),
+                false,
+                crate::Limits {
+                    account_bytes: 1_000_000_000,
+                    staging_bytes: 12,
+                },
+            )
+            .unwrap(),
+        );
+        let row = pg.query_one(
+            "SELECT fingerprint, to_regclass('revision_units_reference') IS NULL FROM store_format", &[],
+        ).unwrap();
+        assert_eq!(row.get::<_, &[u8]>(0), earlier);
+        assert!(row.get::<_, bool>(1));
+
+        set_marker(
+            &mut pg,
+            "CREATE INDEX revision_units_reference ON revision_units(unit_id, revision)",
+        );
+        assert!(matches!(
+            Store::open(db.url(), false),
+            Err(Error::IncompatibleStore)
+        ));
+    }
 }

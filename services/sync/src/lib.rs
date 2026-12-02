@@ -3,6 +3,10 @@ mod publication;
 mod schema;
 mod units;
 
+#[cfg(all(test, feature = "postgres-tests"))]
+#[path = "../tests/support/postgres.rs"]
+mod postgres_fixture;
+
 use std::cell::RefCell;
 
 use postgres::{Client, IsolationLevel, Row, Transaction};
@@ -286,6 +290,10 @@ impl Store {
     }
 
     fn write(&mut self) -> Result<Transaction<'_>> {
+        self.write_with_timeout(None)
+    }
+
+    fn write_with_timeout(&mut self, timeout: Option<&str>) -> Result<Transaction<'_>> {
         // Read committed takes fresh snapshots after waiting for the previous writer to commit.
         let mut tx = self
             .db
@@ -293,6 +301,12 @@ impl Store {
             .build_transaction()
             .isolation_level(IsolationLevel::ReadCommitted)
             .start()?;
+        if let Some(timeout) = timeout {
+            tx.query_one(
+                "SELECT set_config('statement_timeout', $1, true)",
+                &[&timeout],
+            )?;
+        }
         tx.query_one("SELECT pg_advisory_xact_lock($1)", &[&schema::WRITE_LOCK])?;
         Ok(tx)
     }

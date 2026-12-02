@@ -2,10 +2,7 @@ use std::{cell::Cell, sync::Barrier, thread};
 
 use sha2::Sha256;
 
-#[path = "../../tests/support/postgres.rs"]
-mod fixture;
-
-use fixture::{TestDatabase, connect};
+use crate::postgres_fixture::{TestDatabase, connect};
 
 use super::*;
 

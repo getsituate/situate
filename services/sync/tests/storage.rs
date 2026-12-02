@@ -817,6 +817,52 @@ fn cleanup_is_bounded_and_rolls_back_if_it_cannot_release_the_charge() {
 }
 
 #[test]
+fn cleanup_statement_timeout_rolls_back_deletion_before_releasing_quota() {
+    use postgres::error::SqlState;
+
+    let db = TestDatabase::new();
+    let mut store = Store::open(db.url(), true).unwrap();
+    let session = support::register(&mut store, OWNER);
+    let copy = store.create_copy(&session, "setup", b"record").unwrap();
+    store.stage_unit(&session, &copy, unit("expired")).unwrap();
+    let mut pg = connect(db.url());
+    pg.batch_execute("UPDATE units SET expires_at = clock_timestamp() - interval '1 second'")
+        .unwrap();
+
+    let mut blocker = pg.transaction().unwrap();
+    blocker
+        .query_one(
+            "SELECT ciphertext_bytes FROM limits WHERE id = 1 FOR UPDATE",
+            &[],
+        )
+        .unwrap();
+    assert!(
+        matches!(store.expire_staged_batch(), Err(Error::Database(error))
+        if error.code() == Some(&SqlState::QUERY_CANCELED))
+    );
+    blocker.rollback().unwrap();
+    assert!(
+        store
+            .unit_info(&session, &copy, "expired")
+            .unwrap()
+            .is_some()
+    );
+    assert_eq!(
+        pg.query_one("SELECT ciphertext_bytes FROM limits", &[])
+            .unwrap()
+            .get::<_, i64>(0),
+        3
+    );
+    assert_eq!(store.expire_staged_batch().unwrap(), 1);
+    assert_eq!(
+        pg.query_one("SELECT ciphertext_bytes FROM limits", &[])
+            .unwrap()
+            .get::<_, i64>(0),
+        0
+    );
+}
+
+#[test]
 fn initialization_never_replaces_an_unknown_or_incompatible_store() {
     let foreign = TestDatabase::new();
     assert!(matches!(
