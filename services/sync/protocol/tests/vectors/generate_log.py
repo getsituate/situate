@@ -76,6 +76,7 @@ def main():
     head = [revision, manifest, [chunk1, chunk2]]
     publication = [1, genesis_hash, actor, b"G" * 32, 4, [head]]
     pub_hash = entry_vector("publication", publication)
+    emit("first_fork", encode(signed([*publication[:3], b"F" * 32, *publication[4:]])))
     entry_vector("restart_publication", [1, restart_hash, *publication[2:]])
 
     next_revision = b"S" * 32

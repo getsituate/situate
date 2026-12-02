@@ -33,6 +33,54 @@ pub enum PublicationRoute {
     RestartCutover(RestartBinding),
 }
 
+/// Exact checkpoint loaded from trusted local state for this scope and genesis key.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct LogPin {
+    pub counter: u64,
+    pub hash: Digest,
+}
+
+/// Replays a returning copy without exposing its head or permitting admission
+/// until the saved checkpoint has been verified.
+pub struct ReturningLog {
+    log: VerifiedLog,
+    pin: LogPin,
+}
+
+impl ReturningLog {
+    pub fn from_genesis(
+        scope: Scope,
+        genesis_key: PublicKey,
+        pin: LogPin,
+        entry: &SignedEntry,
+        record: RecoveryRecord,
+    ) -> Result<Self, Error> {
+        let log = VerifiedLog::from_genesis(scope, genesis_key, entry, record)?;
+        if pin.counter == 0 && pin.hash != log.tip {
+            return Err(Error::PinMismatch);
+        }
+        Ok(Self { log, pin })
+    }
+
+    pub fn replay_publication(&mut self, entry: &SignedEntry) -> Result<(), Error> {
+        if let Transition::Publication { counter, .. } = &entry.body().transition
+            && counter.get() == self.pin.counter
+            && entry.hash(&self.log.scope) != self.pin.hash
+        {
+            return Err(Error::PinMismatch);
+        }
+        self.log.replay_publication(entry)
+    }
+
+    /// Call after replaying the offered chain. A valid shorter prefix is not ready.
+    pub fn finish(self) -> Result<VerifiedLog, Error> {
+        if self.log.counter < self.pin.counter {
+            return Err(Error::PinNotReached);
+        }
+        Ok(self.log)
+    }
+}
+
 /// The authenticated projection of a same-scope chain supporting kinds 0 and 4.
 /// A verified chain is not proof of freshness, a service commit, or usable content.
 pub struct VerifiedLog {
@@ -51,6 +99,7 @@ pub struct VerifiedLog {
 
 impl VerifiedLog {
     /// `genesis_key` must come from independent trust, not from `entry`.
+    /// Use `ReturningLog` instead when a saved checkpoint must be enforced.
     /// Historical log reads require only the public record descriptor.
     pub fn from_genesis(
         scope: Scope,
