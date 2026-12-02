@@ -46,12 +46,12 @@ impl Theme {
     }
     pub fn status(self, status: Status) -> Style {
         match status {
-            Status::Running | Status::Stopping => self.focus,
-            Status::Passed => self.accent,
+            Status::Starting | Status::Running | Status::Stopping => self.focus,
+            Status::Ready | Status::Passed => self.accent,
             Status::Failed => self
                 .base
                 .add_modifier(Modifier::BOLD | Modifier::UNDERLINED),
-            Status::Cancelled | Status::NoTests => self.muted,
+            Status::Stopped | Status::Cancelled | Status::NoTests => self.muted,
         }
     }
 }

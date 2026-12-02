@@ -267,9 +267,12 @@ impl Ui {
         };
         let duration = run.duration.unwrap_or_else(|| run.started.elapsed());
         let title = format!(
-            "{} · {} · {}s · {} {}",
+            "{} · {}{} · {}s · {} {}",
             run.task.name(),
             run.status.label(),
+            run.ready_url
+                .as_ref()
+                .map_or_else(String::new, |url| format!(" · {url}")),
             duration.as_secs(),
             text::EXIT,
             run.code.map_or_else(|| "—".into(), |code| code.to_string())

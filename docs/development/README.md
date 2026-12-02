@@ -215,6 +215,7 @@ This launches `situate-dev`, the independent Rust workspace in `tools/dev-tui/`,
 - `w`: build the website, serve the generated files locally and open the browser.
 - `r`: build the requirements viewer, serve the generated files locally and open the browser.
 - `v`: [review screenshot changes](#review-screenshot-changes) in the browser.
+- `S` (Shift+s): build and start the local sync service.
 - `R` (Shift+r): workflow menu (`1`: create a macOS GitHub Release, `2`: publish an exact GitHub Release, `3`: verify source, `4`: read-only retained artifacts and drafts).
 - `Tab`: switch focus; arrows or `j`/`k`: select or scroll.
 - `s`: stop; `Ctrl+r`: rerun; `e`: open results or process logs; `End`: follow output.
@@ -223,6 +224,10 @@ This launches `situate-dev`, the independent Rust workspace in `tools/dev-tui/`,
 - `q`: quit; confirm when tasks are still running.
 
 Click an action to run it, a run to inspect it, or the visible buttons to stop, rerun, switch results/logs, and confirm dialogs. The mouse wheel scrolls the pane under the pointer; scrolling logs pauses following until **Follow** is clicked. Process and application logs wrap to the pane width. Use the left and right arrow keys to scroll results horizontally. On narrow terminals, use **Actions** and **Output** to switch views. Dialog text scrolls with the wheel or Page Up/Down. On macOS, drag within the visible logs to select text, then click **Copy** to copy only the selection. The log view stays still during selection while tasks and log recording continue. **Esc**, a click, or scrolling clears the selection; changing views or resizing also clears it. **Cmd-C** copies if the terminal forwards it to the console. Most terminals also allow their native text selection with Shift held while dragging.
+
+Press `S` (Shift+s) to run the sync service directly from `services/sync` with its pinned Rust toolchain. Docker is not required. The service listens only on `127.0.0.1`; wait for **Ready** and use the URL shown in the run header. The operating system chooses the port on each start. Starting the service does not change the desktop client's endpoint.
+
+The console keeps service data in `tools/dev-tui/.sync/data` in this checkout. The build uses a separate Cargo home, so the first run may download dependencies. The console does not load `.env` or pass through service credentials. Press `s` on the selected run to stop it, or quit the console to stop all its runs. Stopping leaves service data in place for the next start.
 
 Press `f` in the development console to open **Fixtures**. **New workspace → Full Workspace** creates a real workspace with completed onboarding, nested notes and tasks, three conversations, and enabled sample plugins. Open the long **Spring open day** conversation to test scrolling, or open **Garden board** to try a plugin view that reads from a sample calendar connection and document source. The samples run offline and need no accounts. The console prints the new workspace path without building or starting the desktop client. Start the client separately and open that folder in Situate.
 

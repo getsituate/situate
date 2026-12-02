@@ -13,6 +13,7 @@ mod publication;
 mod release;
 mod report;
 mod selection;
+mod sync_service;
 mod text;
 mod theme;
 mod ui;
