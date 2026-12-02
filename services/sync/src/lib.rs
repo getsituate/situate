@@ -230,6 +230,24 @@ impl Store {
             .try_get(0)?)
     }
 
+    pub fn granted_devices(&mut self, session: &Session, copy: &str) -> Result<Vec<String>> {
+        check_id(copy)?;
+        let mut tx = self.read()?;
+        check_session(&mut tx, session)?;
+        if copy.contains('\0') {
+            return Err(Error::Denied);
+        }
+        Ok(tx
+            .query_opt(
+                "SELECT ARRAY(SELECT g.device_id FROM grants g
+                              WHERE g.copy_id = c.id AND NOT g.revoked ORDER BY g.device_id)
+                 FROM copies c WHERE c.id = $1 AND c.account_id = $2",
+                &[&copy, &session.account],
+            )?
+            .ok_or(Error::Denied)?
+            .try_get(0)?)
+    }
+
     pub fn revoke_grant(&mut self, session: &Session, copy: &str, device_id: &str) -> Result<()> {
         check_id(copy)?;
         check_id(device_id)?;

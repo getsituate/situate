@@ -359,22 +359,83 @@ fn workspace_scope_comes_from_the_bearer_and_listing_does_not_grant_access() {
             StatusCode::NOT_FOUND,
         )
         .await;
-        let revoke = owner.clone();
-        let revoke_copy = copy.clone();
-        blocking(state, move |account| {
-            let session = account.store.authenticate(&revoke)?;
-            account
-                .store
-                .revoke_grant(&session, &revoke_copy, session.device_id())?;
-            Ok(())
-        })
-        .await
-        .unwrap();
+        let second = object(
+            json_request(
+                &app,
+                Method::POST,
+                COPIES,
+                &owner,
+                json!({"creationId": "second", "recoveryRecordHex": "0123"}),
+            )
+            .await,
+        )
+        .await;
+        let second_head = format!("{COPIES}/{}/head", second["copyId"].as_str().unwrap());
+        let devices = format!("{scope}/devices");
+        let owner_devices = object(get(&app, &devices, &owner).await).await;
+        let owner_id = owner_devices["currentDeviceId"].as_str().unwrap();
+        assert_eq!(owner_devices["devices"], json!([owner_id]));
+        let manage = object(get(&app, &devices, &same_account).await).await;
+        assert_eq!(manage["devices"], json!([owner_id]));
+        assert_ne!(manage["currentDeviceId"], owner_id);
+        empty(get(&app, &devices, &foreign).await, StatusCode::FORBIDDEN).await;
+
+        let revoke = format!("{devices}/{owner_id}");
+        empty(
+            send(
+                &app,
+                authorized(Method::DELETE, &revoke, &foreign),
+                Body::empty(),
+            )
+            .await,
+            StatusCode::FORBIDDEN,
+        )
+        .await;
+        empty(
+            send(
+                &app,
+                authorized(Method::DELETE, &revoke, &same_account),
+                "not empty",
+            )
+            .await,
+            StatusCode::BAD_REQUEST,
+        )
+        .await;
+        assert_eq!(
+            object(get(&app, &devices, &owner).await).await,
+            owner_devices
+        );
+        for _ in 0..2 {
+            empty(
+                send(
+                    &app,
+                    authorized(Method::DELETE, &revoke, &same_account),
+                    Body::empty(),
+                )
+                .await,
+                StatusCode::NO_CONTENT,
+            )
+            .await;
+        }
+        assert_eq!(
+            object(get(&app, &devices, &same_account).await).await["devices"],
+            json!([])
+        );
+        assert_eq!(
+            object(get(&app, &second_head, &owner).await).await,
+            json!({"head": null})
+        );
         assert_eq!(
             object(create(&app, &owner, "0123").await).await,
             json!({"copyId": copy})
         );
         empty(get(&app, &head, &owner).await, StatusCode::FORBIDDEN).await;
+        empty(get(&app, &manifest, &owner).await, StatusCode::FORBIDDEN).await;
+        empty(
+            send(&app, unit(&manifest, &owner, ABC_SHA256), "abc").await,
+            StatusCode::FORBIDDEN,
+        )
+        .await;
     });
 }
 
