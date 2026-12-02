@@ -7,8 +7,9 @@ publish = false
 
 [features]
 verify = ["dep:ring"]
-client = ["verify"]
+client = ["verify", "dep:zeroize"]
 
 [dependencies]
 ring = { version = "0.17.14", optional = true }
 sha2 = "0.11.0"
+zeroize = { version = "1.9.2", optional = true }

@@ -8,6 +8,8 @@ mod cbor;
 #[cfg(feature = "client")]
 mod client;
 mod log;
+#[cfg(feature = "client")]
+mod recovery;
 mod reservation_wire;
 mod scope;
 mod unit;
@@ -23,6 +25,8 @@ pub use log::{
     DeviceRecord, EntryBody, GenesisAttachment, Head, MAX_LOG_ITEM_BYTES,
     RECOVERY_CIPHERTEXT_BYTES, RecoveryRecord, RestartBinding, SignedEntry, Transition,
 };
+#[cfg(feature = "client")]
+pub use recovery::{OpenedRecovery, RecoveryEnvelope, RecoveryKey, create_recovery, open_recovery};
 pub use reservation_wire::{
     AccountScope, ReservationReceipt, ReservationRejection, ReservationRequest,
     ReservationResponse, SessionIdentity,
