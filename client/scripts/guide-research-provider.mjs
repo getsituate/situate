@@ -35,7 +35,7 @@ function carePlan(page) {
       typeof page.content === "string",
     "No live RHS container guide",
   );
-  const text = page.content.replace(/[\*_`]/gu, "").replace(/\s+/gu, " ");
+  const text = page.content.replace(/[*_`]/gu, "").replace(/\s+/gu, " ");
   const facts = [
     /\bthyme\b.{0,120}\boregano\b/iu,
     /\bsunny,? sheltered spot\b/iu,

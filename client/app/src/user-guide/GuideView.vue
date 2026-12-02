@@ -1,21 +1,47 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, ref } from "vue";
+import { computed, nextTick, onMounted, ref, shallowRef, useId } from "vue";
 import { preferences, t } from "@situate/localization";
-import { SituateButton, SituateIcon } from "@situate/ui";
+import {
+  SituateButton,
+  SituateDisclosure,
+  SituateIcon,
+  SituateLoading,
+  SituateNotice,
+} from "@situate/ui";
+import SituateErrorScreen from "../components/SituateErrorScreen.vue";
+import type { PresentationValue, ViewTarget } from "../layout/navigation";
 import GuideContent from "./GuideContent.vue";
-import type { GuideCatalog, GuideTarget } from "./guide";
+import {
+  guideTarget,
+  loadGuide,
+  type GuideCatalog,
+  type GuideTarget,
+} from "./guide";
 
 const props = defineProps<{
-  entry: GuideTarget;
-  catalog: GuideCatalog;
-  backLabel: string;
+  target: { contentId?: string };
+  presentation?: PresentationValue;
 }>();
-const emit = defineEmits<{ close: [] }>();
-const selection = ref(props.entry.article);
+const emit = defineEmits<{
+  navigate: [target: ViewTarget];
+  presentation: [value: PresentationValue];
+}>();
+const topicsId = useId();
+const [articleId = "", sectionId] = (props.target.contentId ?? "").split("#");
+const savedScroll =
+  props.presentation &&
+  typeof props.presentation === "object" &&
+  "scroll" in props.presentation &&
+  typeof props.presentation.scroll === "number"
+    ? props.presentation.scroll
+    : undefined;
+const catalog = shallowRef<GuideCatalog>();
+const loading = ref(false);
+const failed = ref(false);
 const guideById = computed(
   () =>
     new Map(
-      props.catalog.articles.map((original) => [
+      catalog.value?.articles.map((original) => [
         original.id,
         preferences.value.language === "de" && original.translations?.de
           ? { ...original.translations.de, id: original.id }
@@ -23,154 +49,200 @@ const guideById = computed(
       ]),
     ),
 );
-const article = computed(() => guideById.value.get(selection.value ?? ""));
-const path = computed(() => {
-  for (const chapter of props.catalog.chapters) {
-    const group = chapter.groups.find(({ articles }) =>
-      articles.includes(selection.value ?? ""),
-    );
-    if (group) return [chapter.title, group.title].join(" / ");
-  }
-  return "";
-});
-const featured = computed(() =>
-  props.catalog.featured.flatMap((id) => guideById.value.get(id) ?? []),
+const article = computed(() => guideById.value.get(articleId));
+const missing = computed(
+  () =>
+    !!props.target.contentId &&
+    (!article.value ||
+      (!!sectionId &&
+        !article.value.sections.some(({ id }) => id === sectionId))),
+);
+const chapter = computed(() =>
+  catalog.value?.chapters.find(({ groups }) =>
+    groups.some(({ articles }) => articles.includes(articleId)),
+  ),
+);
+const group = computed(() =>
+  chapter.value?.groups.find(({ articles }) => articles.includes(articleId)),
+);
+const featured = computed(
+  () =>
+    catalog.value?.featured.flatMap((id) => guideById.value.get(id) ?? []) ??
+    [],
 );
 const topicsOpen = ref(false);
 const topicsToggle = ref<InstanceType<typeof SituateButton>>();
-const topics = ref<HTMLElement>();
 const heading = ref<HTMLElement>();
 const reader = ref<HTMLElement>();
 
-async function open(target: GuideTarget) {
-  if (target.article && !guideById.value.has(target.article)) return;
-  selection.value = target.article;
-  topicsOpen.value = false;
+async function load() {
+  loading.value = true;
+  try {
+    catalog.value = await loadGuide();
+    failed.value = false;
+  } catch {
+    failed.value = true;
+  } finally {
+    loading.value = false;
+  }
   await nextTick();
-  const current = topics.value?.querySelector('[aria-current="page"]');
-  for (
-    let parent = current?.closest("details");
-    parent;
-    parent = parent.parentElement?.closest("details")
-  ) {
-    parent.open = true;
-  }
-  if (topics.value && current && current.getClientRects().length) {
-    const { top, bottom } = current.getBoundingClientRect();
-    const bounds = topics.value.getBoundingClientRect();
-    if (top < bounds.top) topics.value.scrollTop += top - bounds.top;
-    else if (bottom > bounds.bottom)
-      topics.value.scrollTop += bottom - bounds.bottom;
-  }
+  position(savedScroll);
+}
+onMounted(load);
+
+function position(scroll?: number) {
   const area = reader.value;
   if (!area) return;
   const section =
-    target.section &&
-    area.querySelector<HTMLElement>(
-      `.guide-prose #${CSS.escape(target.section)}`,
-    );
-  if (section) {
-    section.tabIndex = -1;
-    section.focus({ preventScroll: true });
+    sectionId &&
+    area.querySelector<HTMLElement>(`.guide-prose #${CSS.escape(sectionId)}`);
+  if (scroll !== undefined) area.scrollTop = scroll;
+  else if (section) {
     area.scrollTop +=
       section.getBoundingClientRect().top -
       area.getBoundingClientRect().top -
-      24;
-  } else {
-    area.scrollTop = 0;
-    heading.value?.focus({ preventScroll: true });
+      16;
+  } else area.scrollTop = 0;
+  if (document.activeElement === document.body) {
+    if (section && scroll === undefined) {
+      section.tabIndex = -1;
+      section.focus({ preventScroll: true });
+    } else heading.value?.focus({ preventScroll: true });
   }
 }
-
-onMounted(() => void open(props.entry));
-function back(): boolean {
+function open(destination: GuideTarget = {}) {
+  const target = guideTarget(destination);
+  if (target.contentId === props.target.contentId) {
+    if (topicsOpen.value) closeTopics();
+    position();
+  } else emit("navigate", target);
+}
+function closeTopics(event?: KeyboardEvent) {
   if (
     !topicsOpen.value ||
     !topicsToggle.value?.element?.getClientRects().length
   )
-    return false;
+    return;
+  event?.stopPropagation();
   topicsOpen.value = false;
   topicsToggle.value.focus();
-  return true;
 }
-defineExpose({ back });
 </script>
 
 <template>
-  <section class="guide-view">
-    <header class="guide-toolbar">
-      <SituateButton variant="plain" class="guide-back" @click="emit('close')">
-        <SituateIcon name="back" />
-        {{ backLabel }}
-      </SituateButton>
-      <SituateButton
-        ref="topicsToggle"
-        variant="secondary"
-        size="small"
-        class="guide-topics-toggle"
-        aria-controls="user-guide-topics"
-        :aria-expanded="topicsOpen"
-        @click="topicsOpen = !topicsOpen"
-        >{{ t("userGuide.allTopics") }}</SituateButton
-      >
-    </header>
-    <div class="guide-layout" :class="{ 'topics-open': topicsOpen }">
+  <div class="guide-view" @keydown.esc="closeTopics">
+    <SituateErrorScreen
+      v-if="failed || (catalog && missing)"
+      :title="t('userGuide.unavailableTitle')"
+      :message="t(failed ? 'userGuide.readFailed' : 'userGuide.articleMissing')"
+    >
+      <template #actions>
+        <SituateButton v-if="failed" :busy="loading" @click="load">{{
+          t("layoutHost.retry")
+        }}</SituateButton>
+        <SituateButton v-else @click="open()">{{
+          t("userGuide.allGuides")
+        }}</SituateButton>
+        <SituateButton
+          variant="secondary"
+          @click="emit('navigate', { kind: 'empty' })"
+          >{{ t("layoutHost.chooseView") }}</SituateButton
+        >
+      </template>
+    </SituateErrorScreen>
+    <SituateLoading
+      v-else-if="!catalog"
+      class="guide-loading"
+      pending
+      :label="t('layoutHost.openingView')"
+    />
+    <div v-else class="guide-layout">
+      <div class="guide-compact-bar">
+        <SituateButton
+          ref="topicsToggle"
+          variant="ghost"
+          size="small"
+          :aria-controls="topicsId"
+          :aria-expanded="topicsOpen"
+          @click="topicsOpen = !topicsOpen"
+        >
+          <SituateIcon name="notes" />{{ t("userGuide.allTopics")
+          }}<SituateIcon name="chevron" />
+        </SituateButton>
+      </div>
       <nav
-        id="user-guide-topics"
-        ref="topics"
+        :id="topicsId"
         class="guide-topics"
+        :class="{ 'topics-open': topicsOpen }"
         :aria-label="t('userGuide.topics')"
       >
         <SituateButton
           variant="plain"
-          class="guide-topic-home"
+          class="guide-topic-row"
           :aria-current="!article ? 'page' : undefined"
-          @click="open({})"
+          @click="open()"
         >
-          {{ t("userGuide.allGuides") }}
+          <SituateIcon name="notes" />{{ t("userGuide.allGuides") }}
         </SituateButton>
-        <details
-          v-for="(chapter, chapterIndex) in catalog.chapters"
-          :key="chapter.id"
-          :open="!entry.article && chapterIndex === 0"
+        <SituateDisclosure
+          v-for="(item, chapterIndex) in catalog.chapters"
+          :key="item.id"
+          class="guide-chapter"
+          :open="article ? item === chapter : chapterIndex === 0"
         >
-          <summary lang="en" data-localization-content="identity">
-            {{ chapter.title }}
-          </summary>
-          <details
-            v-for="(group, groupIndex) in chapter.groups"
-            :key="group.id"
-            :open="!entry.article && chapterIndex === 0 && groupIndex === 0"
+          <template #label
+            ><span lang="en" data-localization-content="identity">{{
+              item.title
+            }}</span></template
           >
-            <summary lang="en" data-localization-content="identity">
-              {{ group.title }}
-            </summary>
+          <SituateDisclosure
+            v-for="(subgroup, groupIndex) in item.groups"
+            :key="subgroup.id"
+            class="guide-group"
+            :open="
+              article
+                ? subgroup === group
+                : chapterIndex === 0 && groupIndex === 0
+            "
+          >
+            <template #label
+              ><span lang="en" data-localization-content="identity">{{
+                subgroup.title
+              }}</span></template
+            >
             <ul>
-              <li v-for="id in group.articles" :key="id">
+              <li v-for="id in subgroup.articles" :key="id">
                 <SituateButton
                   variant="plain"
-                  class="guide-topic-link"
+                  class="guide-topic-row guide-article-row"
                   :lang="guideById.get(id)?.lang"
-                  :aria-current="id === selection ? 'page' : undefined"
+                  :aria-current="id === articleId ? 'page' : undefined"
                   data-localization-content="identity"
                   @click="open({ article: id })"
+                  >{{ guideById.get(id)?.title }}</SituateButton
                 >
-                  {{ guideById.get(id)?.title }}
-                </SituateButton>
               </li>
             </ul>
-          </details>
-        </details>
+          </SituateDisclosure>
+        </SituateDisclosure>
       </nav>
-      <div ref="reader" class="guide-reader">
-        <article class="guide-page" :class="{ 'guide-page--article': article }">
+      <div
+        ref="reader"
+        class="guide-reader"
+        @scroll.passive="
+          emit('presentation', {
+            scroll: ($event.currentTarget as HTMLElement).scrollTop,
+          })
+        "
+      >
+        <article class="guide-page">
           <p
-            v-if="article"
+            v-if="chapter && group"
             class="guide-path"
             lang="en"
             data-localization-content="identity"
           >
-            {{ path }}
+            {{ chapter.title }} / {{ group.title }}
           </p>
           <h1
             ref="heading"
@@ -181,12 +253,12 @@ defineExpose({ back });
             {{ article?.title ?? t("userGuide.title") }}
           </h1>
           <template v-if="article">
-            <p
+            <SituateNotice
               v-if="preferences.language === 'de' && article.lang === 'en'"
               class="guide-language"
             >
               {{ t("userGuide.englishFallback") }}
-            </p>
+            </SituateNotice>
             <div :lang="article.lang">
               <p class="guide-summary" data-localization-content="identity">
                 {{ article.summary }}
@@ -197,27 +269,24 @@ defineExpose({ back });
           <section v-else-if="featured.length" class="guide-featured">
             <h2>{{ t("userGuide.startHere") }}</h2>
             <ul>
-              <li
-                v-for="(item, index) in featured"
-                :key="item.id"
-                :class="{ 'guide-featured-primary': index === 0 }"
-              >
+              <li v-for="(item, index) in featured" :key="item.id">
                 <SituateButton
                   variant="plain"
-                  class="guide-featured-link"
+                  class="guide-recommendation"
+                  :class="{ 'guide-lead': index === 0 }"
+                  :aria-labelledby="`${topicsId}-${item.id}`"
+                  :aria-describedby="`${topicsId}-${item.id}-summary`"
                   :lang="item.lang"
-                  :aria-labelledby="`guide-title-${item.id}`"
-                  :aria-describedby="`guide-summary-${item.id}`"
                   @click="open({ article: item.id })"
                 >
                   <span>
                     <strong
-                      :id="`guide-title-${item.id}`"
+                      :id="`${topicsId}-${item.id}`"
                       data-localization-content="identity"
                       >{{ item.title }}</strong
                     >
                     <span
-                      :id="`guide-summary-${item.id}`"
+                      :id="`${topicsId}-${item.id}-summary`"
                       data-localization-content="identity"
                       >{{ item.summary }}</span
                     >
@@ -230,220 +299,189 @@ defineExpose({ back });
         </article>
       </div>
     </div>
-  </section>
+  </div>
 </template>
 
 <style scoped>
 .guide-view {
+  container: guide-pane / inline-size;
   height: 100%;
-  padding-block-end: var(--app-safe-area-bottom, env(safe-area-inset-bottom));
-  display: grid;
-  grid-template-rows: auto minmax(0, 1fr);
-  color: var(--situate-ink);
+  min-width: 0;
+  min-height: 0;
   background: var(--situate-surface);
+  color: var(--situate-ink);
 }
-.guide-toolbar {
-  display: flex;
-  min-height: 58px;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding: max(6px, env(safe-area-inset-top)) clamp(16px, 3vw, 36px) 6px;
-  border-block-end: 1px solid var(--situate-line);
-}
-.guide-back {
-  display: inline-flex;
-  min-height: 44px;
-  align-items: center;
-  gap: 6px;
-  padding-inline: 0 8px;
-  font-size: 14px;
-}
-.guide-back:hover {
-  text-decoration: underline;
-}
-.guide-back .situate-icon,
-.guide-featured-link .situate-icon {
-  width: 16px;
-  height: 16px;
-}
-.guide-topics-toggle {
-  display: none;
+.guide-loading {
+  height: 100%;
 }
 .guide-layout {
   display: grid;
-  grid-template-columns: clamp(220px, 25vw, 286px) minmax(0, 1fr);
-  min-height: 0;
+  grid-template-columns: minmax(12rem, 26%) minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  height: 100%;
+}
+.guide-compact-bar {
+  display: none;
+}
+.guide-topics,
+.guide-reader {
+  min-width: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
 }
 .guide-topics {
-  min-height: 0;
-  overflow: auto;
-  overscroll-behavior: contain;
+  padding: var(--situate-space-4);
+  border-inline-end: var(--situate-stroke-divider) solid var(--situate-line);
   background: var(--situate-paper);
-  border-inline-end: 1px solid var(--situate-line);
-  padding: 20px 16px;
+  font-size: var(--situate-text-small);
 }
-.guide-topics ul,
-.guide-featured ul {
+.guide-view ul {
+  list-style: none;
   margin: 0;
   padding: 0;
-  list-style: none;
 }
-.guide-topics > details {
-  border-block-end: 1px solid var(--situate-line);
+.guide-chapter {
+  margin-block-start: var(--situate-space-2);
 }
-.guide-topics details details {
-  margin-inline-start: 12px;
+.guide-chapter > :deep(summary) {
+  font-weight: var(--situate-weight-heading);
 }
-.guide-topics summary,
-.guide-topics button {
-  min-height: 40px;
-  line-height: 1.35;
-  overflow-wrap: anywhere;
+.guide-group {
+  margin-inline-start: var(--situate-space-3);
 }
-.guide-topics summary {
-  align-content: center;
-  padding-block: 6px;
-  font-size: 14px;
-  cursor: pointer;
-}
-.guide-topics > details > summary {
-  font-weight: 650;
-}
-.guide-topics details details > summary {
+.guide-group > :deep(summary) {
   color: var(--situate-muted);
 }
-.guide-topic-link,
-.guide-topic-home {
-  display: block;
-  padding: 6px 10px;
+.guide-topic-row,
+.guide-recommendation {
+  appearance: none;
+  display: flex;
+  align-items: center;
+  gap: var(--situate-space-3);
   width: 100%;
-  border-radius: 8px;
-  text-align: start;
-}
-.guide-topics .guide-topic-link {
-  font-size: 13px;
-}
-.guide-topics .guide-topic-home {
-  margin-block-end: 10px;
-  font-size: 14px;
-  font-weight: 650;
-}
-.guide-topics button:hover {
-  background: var(--situate-surface);
-}
-.guide-topics button[aria-current="page"] {
-  background: var(--situate-accent-soft, var(--situate-lilac));
-  color: var(--situate-accent-strong, var(--situate-violet-deep));
-  font-weight: 650;
-}
-.guide-reader {
-  overflow: auto;
-  overscroll-behavior: contain;
   min-width: 0;
+  min-height: var(--situate-target-min);
+  padding: var(--situate-space-2) var(--situate-space-3);
+  border: 0;
+  border-radius: var(--situate-radius-small);
+  background: transparent;
+  box-shadow: none;
+  color: var(--situate-ink);
+  font: inherit;
+  text-align: start;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+.guide-topic-row > svg,
+.guide-recommendation > svg {
+  flex: 0 0 1em;
+}
+.guide-article-row {
+  padding-inline-start: var(--situate-space-5);
+}
+.guide-topic-row[aria-current="page"] {
+  background: var(--situate-accent-soft, var(--situate-lilac));
+  color: var(--situate-ink);
+  font-weight: var(--situate-weight-emphasis);
+}
+.guide-topic-row:hover,
+.guide-recommendation:hover,
+.guide-topics :deep(summary:hover) {
+  background: var(--situate-accent-soft, var(--situate-lilac));
+}
+.guide-topic-row:focus-visible,
+.guide-recommendation:focus-visible,
+.guide-page h1:focus-visible {
+  outline: var(--situate-stroke-focus) solid
+    var(--situate-accent-strong, var(--situate-cobalt));
+  outline-offset: var(--situate-focus-offset);
 }
 .guide-page {
-  width: min(100%, 740px);
+  max-width: 46rem;
   margin-inline: auto;
-  padding: clamp(24px, 5vw, 64px) clamp(24px, 4vw, 56px) 64px;
+  padding: var(--situate-space-8) clamp(1.25rem, 5cqi, 3rem)
+    var(--situate-space-12);
   overflow-wrap: anywhere;
 }
 .guide-page h1 {
-  width: fit-content;
-  margin: 0 0 16px;
-  font-size: clamp(28px, 4vw, 44px);
-  line-height: 1.12;
-  letter-spacing: -0.04em;
-}
-.guide-page--article h1 {
-  max-width: 24ch;
-  font-size: clamp(27px, 3.5vw, 38px);
-}
-.guide-path,
-.guide-summary,
-.guide-language {
-  color: var(--situate-muted);
+  margin: 0;
+  font-size: var(--situate-text-title);
+  font-weight: var(--situate-weight-heading);
+  line-height: 1.2;
 }
 .guide-path {
-  margin: 0 0 14px;
-  font-size: 13px;
+  margin: 0 0 var(--situate-space-2);
+}
+.guide-path,
+.guide-recommendation span span {
+  color: var(--situate-muted);
+  font-size: var(--situate-text-small);
 }
 .guide-language {
-  margin: 0 0 var(--situate-space-3);
-  font-size: var(--situate-text-caption);
+  margin-block-start: var(--situate-space-4);
 }
 .guide-summary {
-  margin: 0 0 28px;
-  font-size: 16px;
-  line-height: 1.6;
+  margin-block: var(--situate-space-4) var(--situate-space-6);
+  color: var(--situate-muted);
+  line-height: 1.55;
 }
 .guide-featured {
-  margin-top: 36px;
+  margin-block-start: var(--situate-space-7);
 }
 .guide-featured h2 {
-  margin: 0 0 12px;
-  font-size: 17px;
+  margin: 0 0 var(--situate-space-3);
+  font-size: var(--situate-text-lead);
+  font-weight: var(--situate-weight-heading);
 }
-.guide-featured li {
-  border-block-end: 1px solid var(--situate-line);
-}
-.guide-featured-link {
-  display: flex;
-  align-items: center;
+.guide-recommendation {
   justify-content: space-between;
-  gap: 12px;
-  width: 100%;
-  min-height: 64px;
-  padding: 12px 4px;
-  text-align: start;
+  padding: var(--situate-space-3) var(--situate-space-4);
 }
-.guide-featured-link:hover {
+.guide-recommendation strong,
+.guide-recommendation span span {
+  display: block;
+}
+.guide-recommendation span span {
+  margin-block-start: var(--situate-space-1);
+  line-height: 1.45;
+}
+.guide-lead {
+  margin-block-end: var(--situate-space-2);
+  border: var(--situate-stroke-divider) solid var(--situate-line);
+  border-radius: var(--situate-radius-note);
   background: var(--situate-paper);
 }
-.guide-featured li.guide-featured-primary {
-  margin-bottom: 6px;
-  border: 0;
+.guide-featured li:nth-child(n + 3) {
+  border-block-start: var(--situate-stroke-divider) solid var(--situate-line);
 }
-.guide-featured-primary .guide-featured-link {
-  min-height: 76px;
-  padding: 14px 16px;
-  border-radius: var(--situate-radius-inset);
-  background: color-mix(
-    in srgb,
-    var(--situate-sky) 17%,
-    var(--situate-surface)
-  );
-}
-.guide-featured-primary .guide-featured-link:hover {
-  background: color-mix(
-    in srgb,
-    var(--situate-sky) 23%,
-    var(--situate-surface)
-  );
-}
-.guide-featured-primary strong {
-  font-size: 17px;
-}
-.guide-featured-link span span {
-  display: block;
-  margin-top: 4px;
-  color: var(--situate-muted);
-  font-size: 13px;
-}
-@media (max-width: 640px) {
-  .guide-topics-toggle {
-    display: inline-flex;
-  }
+@container guide-pane (width < 44rem) {
   .guide-layout {
-    grid-template-columns: minmax(0, 1fr);
+    grid-template: auto auto minmax(0, 1fr) / minmax(0, 1fr);
   }
-  .guide-topics,
-  .topics-open .guide-reader {
+  .guide-compact-bar {
+    grid-row: 1;
+    display: flex;
+    padding-inline: var(--situate-space-3);
+    border-block-end: var(--situate-stroke-divider) solid var(--situate-line);
+  }
+  .guide-topics {
+    grid-row: 2;
     display: none;
+    border-inline-end: 0;
   }
-  .topics-open .guide-topics {
+  .guide-topics.topics-open {
     display: block;
-    border: 0;
+    max-height: min(17rem, 35vh);
+    border-block-end: var(--situate-stroke-divider) solid var(--situate-line);
+  }
+  .guide-reader {
+    grid-row: 3;
+  }
+  .guide-page {
+    padding-block-start: var(--situate-space-5);
+  }
+  .guide-page h1 {
+    font-size: var(--situate-text-heading);
   }
 }
 </style>

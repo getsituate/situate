@@ -1,4 +1,4 @@
-import { inject, type InjectionKey } from "vue";
+import type { ViewTarget } from "../layout/navigation";
 
 export type GuideTarget = { article?: string; section?: string };
 type GuideText = {
@@ -22,24 +22,42 @@ export type GuideCatalog = {
   }[];
 };
 
-const connectionTarget = {
+export const guideViewId = "user-guide";
+export const hasConnectionGuide =
+  import.meta.env.SITUATE_GUIDE_CONNECTION_HELP === true;
+
+export function guideTarget({ article, section }: GuideTarget = {}): Extract<
+  ViewTarget,
+  { kind: "view" }
+> {
+  return article
+    ? {
+        kind: "view",
+        viewId: guideViewId,
+        contentId: section ? `${article}#${section}` : article,
+      }
+    : { kind: "view", viewId: guideViewId };
+}
+
+export const connectionGuideTarget = guideTarget({
   article: "connect-an-ai-provider",
   section: "connection-troubleshooting",
-};
-export const openGuideKey = Symbol() as InjectionKey<
-  (invoker: HTMLElement, target: GuideTarget) => void
->;
+});
 
-export function useUserGuide() {
-  const open = inject(openGuideKey, undefined);
-  const available = !!open;
-  return {
-    available,
-    connectionHelp:
-      available && import.meta.env.SITUATE_GUIDE_CONNECTION_HELP === true,
-    show(event: MouseEvent, forConnection = false) {
-      if (available && event.currentTarget instanceof HTMLElement)
-        open(event.currentTarget, forConnection ? connectionTarget : {});
-    },
-  };
+let catalog: Promise<GuideCatalog> | undefined;
+export function loadGuide(): Promise<GuideCatalog> {
+  catalog ??= fetch("/user-guide/content.json", { mode: "same-origin" })
+    .then(async (response) => {
+      if (!response.ok)
+        throw new Error("Could not read the bundled user guide.");
+      const data: GuideCatalog = await response.json();
+      if (!data.articles.length)
+        throw new Error("The bundled user guide is empty.");
+      return data;
+    })
+    .catch((error: unknown) => {
+      catalog = undefined;
+      throw error;
+    });
+  return catalog;
 }

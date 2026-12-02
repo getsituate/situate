@@ -1,0 +1,34 @@
+{
+  "schemaVersion": 2,
+  "id": "user-guide-pane",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": [
+        {
+          "id": "user-guide-pane",
+          "type": "changed",
+          "platforms": ["macos"],
+          "title": "Read the user guide in a workspace pane",
+          "paragraphs": [
+            "Open Settings → User guide. You can read the guide beside a chat or file and use Back and Forward to revisit articles."
+          ]
+        }
+      ]
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": [
+        {
+          "id": "user-guide-pane",
+          "type": "changed",
+          "platforms": ["macos"],
+          "title": "Das Handbuch in einem Arbeitsbereich lesen",
+          "paragraphs": [
+            "Öffne das Handbuch über Einstellungen → Handbuch. Du kannst es neben einem Chat oder einer Datei lesen und mit Zurück und Vorwärts zwischen bereits geöffneten Anleitungen wechseln."
+          ]
+        }
+      ]
+    }
+  }
+}

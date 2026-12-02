@@ -20,7 +20,7 @@ import {
   SituateLoading,
 } from "@situate/ui";
 import ProviderIcon from "./ProviderIcon.vue";
-import { useUserGuide } from "../user-guide/guide";
+import { hasConnectionGuide } from "../user-guide/guide";
 import AiSetup from "./AiSetup.vue";
 import {
   forgetConnection,
@@ -33,9 +33,12 @@ import {
   type Status,
 } from "./api";
 const id = useId();
-const guide = useUserGuide();
 const props = defineProps<{ scope: string; disabled?: boolean }>();
-const emit = defineEmits<{ changed: []; editing: [value: boolean] }>();
+const emit = defineEmits<{
+  changed: [];
+  editing: [value: boolean];
+  connectionHelp: [];
+}>();
 const connections = ref<Status[]>([]);
 const selected = ref<string>();
 const loading = ref(false);
@@ -304,11 +307,10 @@ const confirmationTitle = computed(() => {
             </div>
             <div class="connection-actions">
               <SituateButton
-                v-if="guide.connectionHelp && (!item.available || item.reason)"
+                v-if="hasConnectionGuide && (!item.available || item.reason)"
                 variant="ghost"
                 size="small"
-                aria-haspopup="dialog"
-                @click="guide.show($event, true)"
+                @click="emit('connectionHelp')"
               >
                 {{ t("userGuide.connectionHelp") }}
               </SituateButton>

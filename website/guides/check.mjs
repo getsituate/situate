@@ -192,21 +192,22 @@ test(
         );
         await sample.selectText();
         assert.equal(
-          await page.evaluate(() => getSelection()?.toString()),
+          await page.evaluate(() => globalThis.getSelection()?.toString()),
           "My balcony gets direct sun most of the afternoon. I have a deep planter and want to grow two herbs for cooking. Save this in a note called Plan the balcony.",
         );
         assert.ok(
           await sample.evaluate((element) => {
-            const style = getComputedStyle(element);
+            const style = globalThis.getComputedStyle(element);
             const prose = element.closest(".guide-prose");
             return (
               style.whiteSpace === "pre-wrap" &&
-              style.fontFamily === getComputedStyle(prose).fontFamily &&
+              style.fontFamily ===
+                globalThis.getComputedStyle(prose).fontFamily &&
               element.scrollWidth <= element.clientWidth
             );
           }),
         );
-        await page.evaluate(() => getSelection()?.removeAllRanges());
+        await page.evaluate(() => globalThis.getSelection()?.removeAllRanges());
         await page
           .getByRole("link", { name: "add it to your working method" })
           .click();
@@ -232,8 +233,8 @@ test(
         assert.ok(
           await tip.evaluate(
             (element) =>
-              getComputedStyle(element).borderInlineStartWidth === "0px" &&
-              element.scrollWidth <= element.clientWidth,
+              globalThis.getComputedStyle(element).borderInlineStartWidth ===
+                "0px" && element.scrollWidth <= element.clientWidth,
           ),
         );
         const labelBounds = await label.boundingBox();

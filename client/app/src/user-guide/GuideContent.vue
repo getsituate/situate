@@ -58,8 +58,8 @@ async function followLink(event: MouseEvent) {
 .guide-prose {
   max-width: 65ch;
   color: var(--situate-ink);
-  font-size: 15px;
-  line-height: 1.65;
+  font-size: var(--situate-text-body);
+  line-height: 1.6;
   overflow-wrap: anywhere;
 }
 
@@ -72,14 +72,15 @@ async function followLink(event: MouseEvent) {
 }
 
 .guide-prose :deep(.sect1) {
-  margin-top: 28px;
+  margin-block-start: var(--situate-space-7);
 }
 
 .guide-prose :deep(h2) {
-  width: fit-content;
-  margin-bottom: 12px;
-  scroll-margin-block-start: 52px;
-  outline-offset: 3px;
+  margin-block: 0 var(--situate-space-3);
+  font-size: var(--situate-text-lead);
+  font-weight: var(--situate-weight-heading);
+  line-height: 1.3;
+  outline-offset: var(--situate-space-1);
 }
 
 .guide-prose :deep(a) {

@@ -104,9 +104,10 @@ async function tryAction(action) {
     if (/\(-(1743|1719)\)|not allowed assistive access/u.test(details))
       throw new Error(
         "Guest needs Accessibility and Automation access to System Events for its capture runner",
+        { cause: error },
       );
     const code = accessibilityFailureCode({ cause: { message: details } });
-    if (code === "ax_target_ambiguous") throw new Error(code);
+    if (code === "ax_target_ambiguous") throw new Error(code, { cause: error });
     return false;
   }
 }

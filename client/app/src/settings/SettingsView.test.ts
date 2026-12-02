@@ -176,10 +176,10 @@ it("opens AI settings from its decorated category and manages connections inline
     "◐",
     "✦",
   ]);
-  expect(symbols).toHaveLength(6);
+  expect(symbols).toHaveLength(7);
   expect(
     wrapper.get(".settings-categories button:last-child").text(),
-  ).toContain("About Situate");
+  ).toContain("User guide");
   expect(
     symbols.every((symbol) => symbol.attributes("aria-hidden") === "true"),
   ).toBe(true);
