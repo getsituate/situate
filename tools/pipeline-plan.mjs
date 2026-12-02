@@ -62,6 +62,7 @@ const families = [
       "sync-format",
       "sync-clippy",
       "sync-test",
+      "sync-preflight",
     ],
   ],
   ["tooling-macos", "macos", ["dev-tui-macos"]],

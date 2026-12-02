@@ -63,6 +63,7 @@ const rust =
   /^client\/(crates|src-tauri|native|contracts)\/|^client\/app\/src-tauri\//;
 const tools = /^tools\/(?!dev-tui\/)/;
 const sync = (file) => file.startsWith("services/sync/");
+const syncPreflight = (file) => file.startsWith("infrastructure/sync/");
 const syncRustSuites = ["sync-format", "sync-clippy", "sync-test"];
 const syncRunnerInput =
   /^(?:\.github\/workflows\/verify\.yml|tools\/(?:test(?:-inputs|-scope)?|actions-adapter|pipeline-(?:plan|setup|state))\.mjs)$/;
@@ -281,6 +282,8 @@ const rules = {
   "client-docker-context": (file) => /^client\/docker\//.test(file),
   ...Object.fromEntries(syncRustSuites.map((id) => [id, sync])),
   "sync-docker": sync,
+  "sync-preflight": (file) =>
+    syncPreflight(file) || file === ".github/workflows/publish-sync-image.yml",
   "dev-tui-unit": dev,
   "dev-tui-macos": dev,
   "dev-tui-format": (file) => file.startsWith("tools/dev-tui/"),
@@ -363,6 +366,7 @@ function knownInput(file) {
     releaseInputs(file) ||
     tools.test(file) ||
     sync(file) ||
+    syncPreflight(file) ||
     clientConfig.test(file) ||
     appConfig.test(file) ||
     declarations.test(file) ||
@@ -403,9 +407,15 @@ export function suiteAffectedFiles(suite, files) {
         ].includes(id) ||
         (id === "root-lint" && rule(file))
       );
-    if (syncRustSuites.includes(id) && ciRuntime(file)) return true;
     if (
-      (id === "sync-docker" || syncRustSuites.includes(id)) &&
+      (syncRustSuites.includes(id) || id === "sync-preflight") &&
+      ciRuntime(file)
+    )
+      return true;
+    if (
+      (id === "sync-docker" ||
+        id === "sync-preflight" ||
+        syncRustSuites.includes(id)) &&
       syncRunnerInput.test(file)
     )
       return true;

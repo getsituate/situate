@@ -107,7 +107,10 @@ export function affectedProjects(files) {
       affected.add("dev-tui");
       continue;
     }
-    if (file.startsWith("services/sync/")) {
+    if (
+      file.startsWith("services/sync/") ||
+      file.startsWith("infrastructure/sync/")
+    ) {
       affected.add("sync");
       continue;
     }
@@ -313,6 +316,12 @@ export function suiteInventory(files, host = process.platform) {
   syncCargo("sync-test", "unit", ["test", "--locked", ...syncTarget]);
   add("sync-docker", "sync", "integration", "services/sync", "bash", [
     "docker-smoke.sh",
+  ]);
+  add("sync-preflight", "sync", "unit", "infrastructure/sync", "python3", [
+    "-B",
+    "-m",
+    "unittest",
+    "test_preflight",
   ]);
   const npm = (script) =>
     host === "win32"
