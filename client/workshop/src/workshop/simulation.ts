@@ -400,6 +400,7 @@ export interface Simulation {
   syncNewDevice: boolean;
   interruptNextSyncDownload: boolean;
   failNextConflictResolution: boolean;
+  unconfirmNextSyncManagement: boolean;
   creating: boolean;
   removingId: string | null;
   draftName: string;
@@ -531,6 +532,7 @@ export type Command =
   | { type: "sync-new-device" }
   | { type: "sync-download-outcome"; interrupt: boolean }
   | { type: "sync-conflict-outcome"; fail: boolean }
+  | { type: "sync-management-outcome"; unconfirmed: boolean }
   | { type: "sync-change-incoming-note" }
   | { type: "action"; operation: PendingAction };
 
@@ -603,6 +605,7 @@ export function createSimulation(
     syncNewDevice: false,
     interruptNextSyncDownload: false,
     failNextConflictResolution: false,
+    unconfirmNextSyncManagement: false,
     creating: false,
     removingId: null,
     draftName: "",
@@ -1910,6 +1913,16 @@ export function reduceSimulation(
         state.failNextConflictResolution
       )
         syncAction = { ...syncAction, fail: true };
+      if (
+        syncAction.type === "accept-confirm" &&
+        state.unconfirmNextSyncManagement &&
+        ["revoke", "sign-out"].includes(
+          state.synchronization.confirmation?.kind ?? "",
+        )
+      ) {
+        state.unconfirmNextSyncManagement = false;
+        syncAction = { ...syncAction, unconfirmed: true };
+      }
       const workspace = applySyncAction(
         state.synchronization,
         state.sync,
@@ -1975,6 +1988,9 @@ export function reduceSimulation(
       break;
     case "sync-conflict-outcome":
       state.failNextConflictResolution = command.fail;
+      break;
+    case "sync-management-outcome":
+      state.unconfirmNextSyncManagement = command.unconfirmed;
       break;
     case "sync-change-incoming-note": {
       const conflict =

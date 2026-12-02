@@ -753,6 +753,29 @@ onBeforeUnmount(() => {
           >
         </template>
       </template>
+      <template
+        v-if="
+          (state.synchronization?.confirmation?.kind === 'revoke' ||
+            state.synchronization?.confirmation?.kind === 'sign-out') &&
+          state.synchronization.problem !== 'revoke-unconfirmed' &&
+          state.synchronization.problem !== 'sign-out-unconfirmed'
+        "
+      >
+        <label for="sync-management-outcome">Next management result</label>
+        <SituateSelect
+          id="sync-management-outcome"
+          :value="state.unconfirmNextSyncManagement ? 'unconfirmed' : 'confirm'"
+          @change="
+            dispatch({
+              type: 'sync-management-outcome',
+              unconfirmed: value($event) === 'unconfirmed',
+            })
+          "
+        >
+          <option value="confirm">Confirm</option>
+          <option value="unconfirmed">Leave unconfirmed once</option>
+        </SituateSelect>
+      </template>
     </section>
 
     <section v-if="context.controls.length" aria-labelledby="state-heading">

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, useId } from "vue";
 import { SituateButton, SituateDialog } from "../ui";
+import copy from "../localization/en.synchronization.json";
 import {
   syncedWorkspaces,
   type SyncAction,
@@ -18,6 +19,10 @@ const props = defineProps<{
 }>();
 const emit = defineEmits<{ action: [action: SyncAction] }>();
 const title = useId();
+const scope = useId();
+const effect = useId();
+const issueId = useId();
+const issueTextId = useId();
 const kind = computed(() => props.page.confirmation?.kind);
 const device = computed(() =>
   props.page.confirmation?.kind === "revoke"
@@ -27,11 +32,31 @@ const device = computed(() =>
 const labels = {
   stop: ["Stop syncing on this device?", "Stop syncing"],
   "delete-copy": ["Delete synced copy?", "Delete synced copy"],
-  "sign-out": ["Sign out on all devices?", "Sign out on all devices"],
+  "sign-out": [copy.signOutEverywhereTitle, copy.signOutEverywhere],
   "delete-account": ["Delete Situate account?", "Delete account"],
-  revoke: ["Remove device access?", "Remove access"],
+  revoke: [copy.revokeTitle, copy.removeDeviceAccess],
 } as const;
-const label = computed(() => (kind.value ? labels[kind.value] : null));
+const issue = computed(() => {
+  if (props.page.problem === "revoke-unconfirmed")
+    return {
+      title: copy.revokeUnconfirmedTitle,
+      body: copy.revokeUnconfirmedBody
+        .replace("{device}", device.value)
+        .replace("{workspace}", props.remote?.name ?? ""),
+    };
+  if (props.page.problem === "sign-out-unconfirmed")
+    return {
+      title: copy.signOutUnconfirmedTitle,
+      body: copy.signOutUnconfirmedBody.replace(
+        "{account}",
+        props.page.account ?? "",
+      ),
+    };
+  return null;
+});
+const label = computed(() =>
+  kind.value && !issue.value ? labels[kind.value] : null,
+);
 const destructive = computed(
   () =>
     kind.value === "delete-copy" ||
@@ -43,6 +68,11 @@ const destructive = computed(
   <SituateDialog
     :open="!!label"
     :aria-labelledby="title"
+    :aria-describedby="
+      kind === 'revoke' || kind === 'sign-out'
+        ? `${scope} ${effect}`
+        : undefined
+    "
     @cancel.prevent="emit('action', { type: 'dismiss-confirm' })"
   >
     <template #header
@@ -71,22 +101,20 @@ const destructive = computed(
       </p>
     </template>
     <template v-else-if="kind === 'revoke'">
-      <p>
-        <strong>{{ device }} · {{ remote?.name }}</strong>
+      <p :id="scope">
+        <strong>{{
+          copy.revokeScope
+            .replace("{device}", device)
+            .replace("{workspace}", remote?.name ?? "")
+        }}</strong>
       </p>
-      <p>
-        This device can no longer upload or download changes for this workspace.
-        Its local files and access to other workspaces stay in place.
-      </p>
+      <p :id="effect">{{ copy.revokeEffect }}</p>
     </template>
     <template v-else-if="kind === 'sign-out'">
-      <p>
+      <p :id="scope">
         <strong>{{ page.account }}</strong>
       </p>
-      <p>
-        Synchronization pauses on all devices for this account. Local and synced
-        copies stay in place. Other accounts stay signed in.
-      </p>
+      <p :id="effect">{{ copy.signOutEverywhereEffect }}</p>
     </template>
     <template v-else-if="kind === 'delete-account'">
       <p>
@@ -125,6 +153,27 @@ const destructive = computed(
             ? "Continue to verification"
             : label[1]
         }}
+      </SituateButton>
+    </template>
+  </SituateDialog>
+  <SituateDialog
+    v-if="issue"
+    open
+    :aria-labelledby="issueId"
+    :aria-describedby="issueTextId"
+    @cancel.prevent="emit('action', { type: 'dismiss-confirm' })"
+  >
+    <template #header
+      ><h2 :id="issueId">{{ issue.title }}</h2></template
+    >
+    <p :id="issueTextId">{{ issue.body }}</p>
+    <template #actions>
+      <SituateButton
+        size="small"
+        autofocus
+        @click="emit('action', { type: 'dismiss-confirm' })"
+      >
+        {{ copy.closeManagementError }}
       </SituateButton>
     </template>
   </SituateDialog>

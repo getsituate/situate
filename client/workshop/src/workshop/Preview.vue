@@ -58,12 +58,14 @@ import {
   syncPaneAddress,
 } from "../synchronization/pane-navigation";
 import SynchronizationView from "../synchronization/SynchronizationView.vue";
+import synchronizationCopy from "../localization/en.synchronization.json";
 import SyncLifecycleDialogs from "../synchronization/SyncLifecycleDialogs.vue";
 import SyncApprovalDevice from "../synchronization/SyncApprovalDevice.vue";
 import type { SyncIndicatorState } from "../synchronization/indicator";
 import {
   isSynchronizationScenario,
   linkedRemote,
+  syncedWorkspaces,
   type SyncMode,
 } from "../synchronization/model";
 import { accentStyle, contentAccentStyle } from "../settings/accents";
@@ -355,7 +357,25 @@ const requesterWorkspaceStep = computed(() => {
     page.step !== "overview"
   );
 });
+const managedWorkspace = computed(() => {
+  const page = state.value?.synchronization;
+  if (!state.value || page?.mode !== "manage" || page.step !== "next")
+    return undefined;
+  return syncedWorkspaces(state.value.sync, page.account).find(
+    ({ id }) => id === page.remoteId,
+  );
+});
+const managementDetail = computed(
+  () =>
+    !!managedWorkspace.value ||
+    (state.value?.synchronization?.mode === "manage" &&
+      state.value.synchronization.step === "account-settings"),
+);
 const synchronizationTitle = ref<HTMLElement>();
+watch(managedWorkspace, (workspace, previous) => {
+  if (workspace && workspace.id !== previous?.id)
+    void nextTick(() => synchronizationTitle.value?.focus());
+});
 let synchronizationOrigin: HTMLElement | null = null;
 function openSynchronization(
   mode: Exclude<SyncMode, "settings">,
@@ -381,7 +401,7 @@ function chooseSyncClose(choice: "wait" | "close" | "cancel"): void {
 }
 
 function closeSynchronization(): void {
-  if (requesterWorkspaceStep.value) {
+  if (requesterWorkspaceStep.value || managementDetail.value) {
     dispatch({ type: "sync-action", action: { type: "back" } });
     return;
   }
@@ -1186,7 +1206,11 @@ function openImport() {
                 <SituateIconButton
                   icon="back"
                   :label="
-                    requesterWorkspaceStep ? 'Back' : 'Back to workspaces'
+                    managementDetail
+                      ? synchronizationCopy.backToSynchronization
+                      : requesterWorkspaceStep
+                        ? 'Back'
+                        : 'Back to workspaces'
                   "
                   @click="closeSynchronization"
                 />
@@ -1196,9 +1220,10 @@ function openImport() {
                   tabindex="-1"
                 >
                   {{
-                    state.synchronization.mode === "bring"
+                    managedWorkspace?.name ??
+                    (state.synchronization.mode === "bring"
                       ? "Bring a workspace from sync"
-                      : "Synchronization"
+                      : "Synchronization")
                   }}
                 </h2>
               </header>
