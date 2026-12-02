@@ -37,7 +37,7 @@ See link:{strategy-requirements-root}/data/requirements/REQ-0008-local-content-a
 
 The desktop client hides the official synchronization interface by default. Users, including external users once the pilot is open, can show it under *Experimental Features*. Before enabling it, Situate explains that server copies may be reset or deleted during the pilot. A reset does not delete local folders or edits. The pilot uses the official service. The setting controls client visibility only; it neither enables a service mode nor grants authorization.
 
-The pilot does not back up server copies. A recovery key unlocks a published copy that is still available; it cannot restore a lost server copy. A user with a usable local copy can set up synchronization again. The pilot has a configurable limit of 1 GB per account across all its synchronized workspaces. Commercial capacity and backup policy are separate decisions.
+The pilot does not back up server copies. A recovery key unlocks a published copy that is still available; it cannot restore a lost server copy. A user with a usable local copy can set up synchronization again. The pilot has a configurable limit of 1 GB per account across all its synchronized workspaces. A <<sync-v1-restart,restart>> may temporarily stage a successor using up to the old copy's charged size in additional space, capped at 1 GB. Commercial capacity and backup policy are separate decisions.
 
 [[strategy-sync-conflicts]]
 === User-resolved merge conflicts
