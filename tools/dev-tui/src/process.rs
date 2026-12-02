@@ -1,9 +1,12 @@
 use crate::{
     actions::{CommandSpec, browser_target},
     owned::{OwnedProcesses, kill_child_group},
-    text,
+    sync_service, text,
 };
-use nix::sys::signal::Signal;
+use nix::{
+    sys::signal::{Signal, kill},
+    unistd::Pid,
+};
 use std::{io, process::Stdio, time::Duration};
 use tokio::{
     io::{AsyncRead, AsyncReadExt},
@@ -46,7 +49,7 @@ const STOP_GRACE: Duration = Duration::from_secs(5);
 
 #[derive(Debug)]
 pub enum Event {
-    Ready(usize, String),
+    SyncReady(usize, sync_service::Endpoints),
     Followup(usize),
     Output(usize, String),
     Finished(usize, Outcome),
@@ -57,6 +60,7 @@ pub struct Outcome {
     pub cancelled: bool,
     pub report: Vec<u8>,
     pub error: Option<String>,
+    pub sync_shutdown_unconfirmed: bool,
 }
 impl Outcome {
     pub fn success(&self) -> bool {
@@ -214,6 +218,7 @@ pub async fn execute(
         Ok(owned) => owned,
         Err(error) => {
             outcome.error = Some(format!("{}: {error}", text::PROCESS_TABLE));
+            outcome.sync_shutdown_unconfirmed = spec.sync_service.is_some();
             force_stop(&mut child, &mut outcome);
             let _ = child.wait().await;
             return outcome;
@@ -248,14 +253,15 @@ pub async fn execute(
             _ = refresh.tick() => {
                 if let Err(error) = owned.refresh() {
                     outcome.error = Some(format!("{}: {error}", text::PROCESS_TABLE));
+                    outcome.sync_shutdown_unconfirmed = spec.sync_service.is_some();
                     force_stop(&mut child, &mut outcome);
                     break Some(child.wait().await);
                 }
                 if !ready && let Some(sync) = &spec.sync_service {
-                    match sync.ready_url() {
-                        Ok(Some(url)) => {
+                    match sync.endpoints() {
+                        Ok(Some(endpoints)) => {
                             ready = true;
-                            let _ = tx.send(Event::Ready(id, url)).await;
+                            let _ = tx.send(Event::SyncReady(id, endpoints)).await;
                         }
                         Ok(None) => {}
                         Err(error) => {
@@ -270,18 +276,35 @@ pub async fn execute(
         }
     };
     let mut stop_deadline = None;
+    let mut shutdown_confirmed = false;
     let status = if let Some(status) = exited {
         status
     } else {
-        let deadline = tokio::time::Instant::now() + STOP_GRACE;
+        let sync = spec.sync_service.is_some();
+        let deadline = tokio::time::Instant::now()
+            + if sync {
+                sync_service::STOP_GRACE
+            } else {
+                STOP_GRACE
+            };
         stop_deadline = Some(deadline);
-        if let Err(error) = owned.signal(Signal::SIGTERM) {
+        let signal = if sync {
+            // Let the launcher stop its own Compose project without interrupting Docker.
+            let pid = child.id().expect("launcher has not been reaped");
+            kill(Pid::from_raw(pid as i32), Signal::SIGTERM).map_err(io::Error::from)
+        } else {
+            owned.signal(Signal::SIGTERM)
+        };
+        if let Err(error) = signal {
             outcome.error.get_or_insert_with(|| error.to_string());
             force_stop(&mut child, &mut outcome);
             child.wait().await
         } else {
             match tokio::time::timeout_at(deadline, child.wait()).await {
-                Ok(status) => status,
+                Ok(status) => {
+                    shutdown_confirmed = status.as_ref().is_ok_and(|status| status.success());
+                    status
+                }
                 Err(_) => {
                     force_stop(&mut child, &mut outcome);
                     child.wait().await
@@ -342,15 +365,20 @@ pub async fn execute(
         }
     }
     outcome.cancelled |= *stop.borrow();
-    if spec.sync_service.is_some() && !outcome.cancelled && outcome.error.is_none() {
-        outcome.error = Some(
-            if ready {
-                text::SYNC_EXITED
-            } else {
-                text::SYNC_EXITED_EARLY
-            }
-            .into(),
-        );
+    if spec.sync_service.is_some() {
+        if outcome.cancelled || stop_deadline.is_some() {
+            outcome.sync_shutdown_unconfirmed |= !shutdown_confirmed;
+        }
+        if !outcome.cancelled && outcome.error.is_none() {
+            outcome.error = Some(
+                if ready {
+                    text::SYNC_EXITED
+                } else {
+                    text::SYNC_EXITED_EARLY
+                }
+                .into(),
+            );
+        }
     }
     outcome
 }

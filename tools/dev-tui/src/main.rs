@@ -124,11 +124,20 @@ async fn main() -> io::Result<()> {
     }
     .await;
     shutdown(&mut app, &mut rx, &mut terminal, &mut ui).await;
+    let sync_shutdown_unconfirmed = app
+        .runs
+        .iter()
+        .rev()
+        .find(|run| run.task == actions::Task::SyncService)
+        .is_some_and(|run| run.sync_shutdown_unconfirmed || run.status.active());
     let root = app.root.clone();
     let handoff = result.and_then(|()| app.prepare_inspection());
     drop(app);
     drop(terminal);
     drop(guard);
+    if sync_shutdown_unconfirmed {
+        eprintln!("{}", text::SYNC_SHUTDOWN_UNCONFIRMED);
+    }
     if let Some(directory) = handoff? {
         inspection::launch(&root, &directory)?;
     }
@@ -142,7 +151,16 @@ async fn shutdown(
     ui: &mut ui::Ui,
 ) {
     app.stop_all();
-    let deadline = Instant::now() + Duration::from_secs(9);
+    let grace = if app
+        .runs
+        .iter()
+        .any(|run| run.task == actions::Task::SyncService && run.status.active())
+    {
+        sync_service::STOP_GRACE + Duration::from_secs(4)
+    } else {
+        Duration::from_secs(9)
+    };
+    let deadline = Instant::now() + grace;
     let mut refresh = tokio::time::interval(Duration::from_millis(50));
     refresh.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     while app.active() && Instant::now() < deadline {
