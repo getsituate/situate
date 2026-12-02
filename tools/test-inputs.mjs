@@ -65,6 +65,7 @@ const tools = /^tools\/(?!dev-tui\/)/;
 const sync = (file) => file.startsWith("services/sync/");
 const syncProtocol = (file) => file.startsWith("services/sync/protocol/");
 const syncProtocolSource = /^services\/sync\/protocol\/(?:src\/|Cargo\.toml$)/;
+const syncNativeFixture = "services/sync/protocol/tests/vectors/log_v1.txt";
 const syncBackend = (file) =>
   sync(file) && (!syncProtocol(file) || syncProtocolSource.test(file));
 const syncPreflight = (file) => file.startsWith("infrastructure/sync/");
@@ -169,6 +170,7 @@ const callbackAssets = (file) =>
 const core = (file) =>
   rust.test(file) ||
   syncProtocolSource.test(file) ||
+  file === syncNativeFixture ||
   callbackAssets(file) ||
   /^client\/packages\/localization\//.test(file) ||
   /^client\/app\/src\/ai\/.*\.json$/.test(file);
