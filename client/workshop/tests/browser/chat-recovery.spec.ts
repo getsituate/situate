@@ -12,25 +12,45 @@ async function open(page: Page, state: string, width = 1280) {
 
 const status = (preview: Page) => preview.locator(".recovery-status");
 
-test("access guidance stays visible while handled failures stay in Activity", async ({
+test("the same failed lookup only adds an access explanation when it was recorded", async ({
   page,
 }) => {
-  const preview = await open(page, "access");
-  const detail = preview.getByText("Details: Start time not posted", {
-    exact: true,
-  });
-  const guidance = preview.getByText(/Ask a board owner/);
-  const evidence = status(preview).getByText("Write denied before posting.");
-  await expect(guidance).toBeVisible();
-  await expect(evidence).toBeHidden();
-  await detail.focus();
-  await preview.keyboard.press("Enter");
-  await expect(detail).toBeFocused();
-  await expect(evidence).toBeVisible();
-  await expect(guidance).toBeVisible();
-  await expect(preview.getByRole("article", { name: "Answer" })).toHaveCount(0);
+  const preview = await open(page, "unknown");
+  const activity = preview.locator(".work-history-toggle");
+  const message = "Find the start time in the shared reading board.";
+  const failure = "Couldn’t read the board.";
+  const action = preview.locator(".history-call .call-label");
+  const historyTools = preview.locator(".history-tools > summary");
+  await expect(preview.getByText(message, { exact: true })).toBeVisible();
+  await expect(status(preview)).toHaveText(failure);
+  await expect(status(preview).getByRole("button")).toHaveCount(0);
+  await activity.focus();
+  await activity.press("Enter");
+  await expect(activity).toBeFocused();
+  await historyTools.click();
+  await expect(action).toHaveText("board.read_start_time");
+  const callDetails = preview.locator(".history-call > summary");
+  const result = preview.locator(".history-call .call-result");
+  await callDetails.press("Enter");
+  await expect(result).toHaveCount(0);
 
-  await selectScenario(page, "chat-recovery-handled");
+  await selectScenario(page, "chat-recovery-access");
+  await expect(preview.getByText(message, { exact: true })).toBeVisible();
+  await expect(status(preview)).toHaveText(
+    `${failure} Read access was denied.`,
+  );
+  await expect(status(preview).getByRole("button")).toHaveCount(0);
+  await expect(activity).toHaveAttribute("aria-expanded", "false");
+  await activity.click();
+  await historyTools.click();
+  await expect(action).toHaveText("board.read_start_time");
+  await callDetails.press("Enter");
+  await expect(result).toContainText("Read access was denied.");
+  await expect(preview.getByRole("article", { name: "Answer" })).toHaveCount(0);
+});
+
+test("a handled failure stays in Activity", async ({ page }) => {
+  const preview = await open(page, "handled");
   await expect(status(preview)).toHaveCount(0);
   await expect(preview.getByRole("article", { name: "Answer" })).toContainText(
     "The local plan says 7 pm",
@@ -51,7 +71,7 @@ test("checking the board preserves the uncertain write and performs only a read"
   await preview.keyboard.press("Enter");
   await expect(check).toBeFocused();
   await expect(status(preview).getByRole("status")).toContainText(
-    "can’t tell who posted it",
+    "Who posted it is unknown",
   );
   await expect(check).toHaveAttribute("aria-disabled", "true");
   await preview.locator(".work-history-toggle").click();
@@ -79,7 +99,7 @@ test("checking the board preserves the uncertain write and performs only a read"
     "Use the confirmed time to plan the evening.",
   );
   await expect(status(preview).getByRole("status")).toContainText(
-    "can’t tell who posted it",
+    "Who posted it is unknown",
   );
   await expect(check).toHaveAttribute("aria-disabled", "true");
   await expect(preview.getByRole("article", { name: "Answer" })).toHaveCount(0);
@@ -91,22 +111,25 @@ test("model recovery asks for an answer without replaying the earlier tool outco
   const preview = await open(page, "model");
   await expect(status(preview)).toHaveCount(1);
   await expect(preview.locator(".work-history-toggle")).toHaveCount(0);
-  await preview.getByRole("button", { name: "Try answering again" }).click();
+  await expect(status(preview)).toContainText(
+    "The answer didn’t come through.",
+  );
+  await expect(status(preview)).not.toContainText(/unavailable|timeout/i);
+  await preview.getByRole("button", { name: "Request answer only" }).click();
   await expect(preview.getByRole("article", { name: "Answer" })).toContainText(
     "share one passage",
   );
 
   await selectScenario(page, "chat-recovery-combined");
-  await expect(status(preview)).toHaveCount(2);
-  await expect(status(preview).nth(0)).toContainText("Couldn’t read the board");
-  await expect(status(preview).nth(1)).toContainText(
-    "The model was temporarily unavailable",
-  );
-  await preview.getByRole("button", { name: "Try answering again" }).click();
+  const lines = status(preview).locator(".recovery-line");
+  await expect(lines).toHaveCount(2);
+  await expect(lines.nth(0)).toContainText("Couldn’t read the board.");
+  await expect(lines.nth(1)).toContainText("The answer didn’t come through.");
+  await preview.getByRole("button", { name: "Request answer only" }).click();
   await expect(preview.getByRole("article", { name: "Answer" })).toContainText(
-    "I haven’t tried it again",
+    "I couldn’t verify the start time from the board lookup.",
   );
-  await expect(status(preview)).toHaveCount(2);
+  await expect(lines).toHaveCount(2);
   await preview.locator(".work-history-toggle").click();
   await expect(preview.locator(".history-tools > summary")).toHaveCount(1);
   await preview.locator(".history-tools > summary").click();
@@ -129,7 +152,7 @@ for (const width of [1440, 460]) {
     await expect(back).toBeFocused();
     const assignment = preview.locator(".recovery-development textarea");
     await expect(assignment).toHaveValue(
-      /^Investigate the Board connector action board\.read_start_time\./,
+      /^Investigate board\.read_start_time \(Board connector\)\. The response was missing the start-time field\./,
     );
     await expect(assignment).not.toHaveValue(
       /Reading evening|Keep this chat draft/,

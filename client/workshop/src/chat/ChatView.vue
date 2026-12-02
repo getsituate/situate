@@ -34,8 +34,11 @@ import ChatWorkingIndicator from "../components/ChatWorkingIndicator.vue";
 import ChatWelcome from "./ChatWelcome.vue";
 import ChatRecoveryStatus from "./ChatRecoveryStatus.vue";
 import RecoveryDevelopment from "./RecoveryDevelopment.vue";
-import recoveryCopy from "../localization/en.chat-recovery.json";
-import { recoveryFixture, type ChatRecovery } from "./recovery";
+import {
+  investigationAssignment,
+  recoveryFixture,
+  type ChatRecovery,
+} from "./recovery";
 import type { WorkHistoryState } from "./work-history";
 import { SituateButton, SituateIconButton } from "../ui";
 const props = defineProps<{
@@ -86,9 +89,12 @@ function updateRecovery(update: Partial<ChatRecovery>) {
     });
 }
 function investigate() {
+  const recovery = props.state.recovery;
+  const draft = recovery && investigationAssignment(recovery);
+  if (!draft) return;
   updateRecovery({
     investigation: {
-      draft: recoveryCopy.assignment,
+      draft,
       submissions: [],
       ...investigation.value,
       open: true,

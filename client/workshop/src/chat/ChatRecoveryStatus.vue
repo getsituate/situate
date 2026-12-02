@@ -15,79 +15,92 @@ const investigationButton = useTemplateRef<
   InstanceType<typeof SituateButton>[]
 >("investigationButton");
 defineExpose({
-  focusInvestigation: () => investigationButton.value?.[0]?.element?.focus(),
+  focusInvestigation: () => investigationButton.value?.[0]?.focus(),
 });
 </script>
 
 <template>
-  <div v-for="row in rows" :key="row.key" class="recovery-status">
-    <h3>{{ row.title }}</h3>
-    <p>{{ row.summary }}</p>
-    <details>
-      <summary>
-        {{ copy.details }}<span class="sr-only">: {{ row.title }}</span>
-      </summary>
-      <p>{{ row.evidence }}</p>
-    </details>
-    <SituateButton
-      v-if="row.key === 'diagnostic'"
-      ref="investigationButton"
-      variant="secondary"
-      size="small"
-      @click="emit('investigate')"
-      >{{ copy.investigate }}</SituateButton
-    >
-    <template v-if="row.key === 'interrupted'">
+  <div v-if="rows.length" class="recovery-status">
+    <div v-for="row in rows" :key="row.key" class="recovery-line">
+      <p>
+        {{ row.label
+        }}<span v-if="row.note" class="recovery-note">{{
+          ` ${row.note}`
+        }}</span>
+      </p>
       <SituateButton
-        variant="secondary"
-        size="small"
-        :aria-disabled="recovery.checked || undefined"
-        @click="!recovery.checked && emit('check')"
-        >{{ copy.check }}</SituateButton
+        v-if="row.action === 'investigate'"
+        ref="investigationButton"
+        variant="plain"
+        @click="emit('investigate')"
+        >{{ copy.investigate }}</SituateButton
       >
-      <p role="status">{{ recovery.checked ? copy.checked : "" }}</p>
-    </template>
-    <template v-if="row.key === 'model'">
-      <p v-if="!recovery.answered">{{ copy.answerOnly }}</p>
-      <SituateButton
-        variant="secondary"
-        size="small"
-        :aria-disabled="recovery.answered || undefined"
-        @click="!recovery.answered && emit('answer')"
-        >{{ copy.continue }}</SituateButton
-      >
-      <p role="status">{{ recovery.answered ? copy.continued : "" }}</p>
-    </template>
+      <template v-else-if="row.action === 'check'">
+        <SituateButton
+          variant="plain"
+          :aria-disabled="recovery.checked || undefined"
+          @click="!recovery.checked && emit('check')"
+          >{{ copy.check }}</SituateButton
+        >
+        <p role="status" class="recovery-note">
+          {{ recovery.checked ? copy.checked : "" }}
+        </p>
+      </template>
+      <template v-else-if="row.action === 'answer'">
+        <SituateButton
+          variant="plain"
+          :aria-disabled="recovery.answered || undefined"
+          @click="!recovery.answered && emit('answer')"
+          >{{ copy.continue }}</SituateButton
+        >
+        <p role="status" class="recovery-note">
+          {{ recovery.answered ? copy.continued : "" }}
+        </p>
+      </template>
+    </div>
   </div>
 </template>
 
 <style scoped>
 .recovery-status {
   display: grid;
-  justify-items: start;
-  gap: 6px;
-  padding: 12px 14px;
-  margin-block: 8px;
-  border: 1px solid var(--situate-line);
-  border-inline-start: 3px solid var(--situate-muted);
-  border-radius: 8px;
+  row-gap: var(--situate-space-1);
+  font-size: var(--situate-text-small);
+  line-height: var(--situate-leading-body);
   overflow-wrap: anywhere;
 }
-.recovery-status h3,
-.recovery-status p {
+.recovery-line {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  column-gap: var(--situate-space-3);
+}
+.recovery-line p {
   margin: 0;
-  font-size: 14px;
-  line-height: 1.5;
 }
-.recovery-status details {
+.recovery-note {
   color: var(--situate-muted);
-  font-size: 13px;
 }
-.recovery-status summary {
+.recovery-line button {
+  min-block-size: var(--situate-target-min);
+  max-inline-size: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+  text-decoration: underline;
+  text-underline-offset: 0.18em;
   cursor: pointer;
-  padding-block: 6px;
 }
-.recovery-status [role="status"]:empty {
-  margin-block-start: -6px;
+.recovery-line button[aria-disabled="true"] {
+  color: var(--situate-muted);
+  text-decoration: none;
+  cursor: default;
+}
+.recovery-line button:focus-visible {
+  outline: var(--situate-stroke-focus) solid var(--situate-cobalt);
+  outline-offset: var(--situate-focus-offset);
 }
 </style>

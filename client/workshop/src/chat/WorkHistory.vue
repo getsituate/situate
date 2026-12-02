@@ -65,6 +65,7 @@ const label = computed(() =>
     @file="emit('file', $event)"
   />
   <section class="work-history" :aria-label="historyCopy[locale].history">
+    <slot />
     <div
       v-if="targets.length || Number.isFinite(history.milliseconds)"
       class="work-history-heading"
@@ -90,7 +91,6 @@ const label = computed(() =>
         >{{ elapsed }}</span
       >
     </div>
-    <slot />
     <div
       v-for="segment in sections.segments"
       :id="`${id}-${segment.id}`"

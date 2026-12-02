@@ -2,6 +2,7 @@ import copy from "../localization/en.chat-recovery.json" with { type: "json" };
 import type { Call, Event } from "./model";
 
 export const recoveryPresets = [
+  { id: "chat-recovery-unknown", label: copy.unknownPreset },
   { id: "chat-recovery-access", label: copy.accessPreset },
   { id: "chat-recovery-handled", label: copy.handledPreset },
   { id: "chat-recovery-diagnostic", label: copy.diagnosticPreset },
@@ -18,85 +19,147 @@ export interface ChatRecovery {
   investigation?: { open: boolean; draft: string; submissions: string[] };
 }
 
-const rows = {
-  access: {
-    title: copy.accessTitle,
-    summary: copy.accessSummary,
-    evidence: copy.accessEvidence,
+type LookupEvidence = "access-denied" | "missing-start-time";
+type ActionOutcome =
+  | { kind: "lookup-failed"; evidence?: LookupEvidence }
+  | { kind: "posting-unconfirmed"; canReadBack: boolean };
+interface Turn {
+  request: string;
+  action?: ActionOutcome;
+  answer?: string;
+  responseFailed?: boolean;
+}
+const unknownLookup = { kind: "lookup-failed" } as const;
+const diagnosticLookup = {
+  kind: "lookup-failed",
+  evidence: "missing-start-time",
+} as const;
+const turns: Record<Preset, Turn> = {
+  "chat-recovery-unknown": { request: copy.lookup, action: unknownLookup },
+  "chat-recovery-access": {
+    request: copy.lookup,
+    action: { kind: "lookup-failed", evidence: "access-denied" },
   },
-  diagnostic: {
-    title: copy.diagnosticTitle,
-    summary: copy.diagnosticSummary,
-    evidence: copy.diagnosticEvidence,
+  "chat-recovery-handled": {
+    request: copy.handledRequest,
+    action: unknownLookup,
+    answer: copy.handledAnswer,
   },
-  interrupted: {
-    title: copy.interruptedTitle,
-    summary: copy.interruptedSummary,
-    evidence: copy.interruptedEvidence,
+  "chat-recovery-diagnostic": {
+    request: copy.lookup,
+    action: diagnosticLookup,
   },
-  model: {
-    title: copy.modelTitle,
-    summary: copy.modelSummary,
-    evidence: copy.modelEvidence,
+  "chat-recovery-interrupted": {
+    request: copy.publish,
+    action: { kind: "posting-unconfirmed", canReadBack: true },
+  },
+  "chat-recovery-model": { request: copy.modelRequest, responseFailed: true },
+  "chat-recovery-combined": {
+    request: copy.lookup,
+    action: diagnosticLookup,
+    responseFailed: true,
   },
 };
 
-export function recoveryRows({ preset }: ChatRecovery) {
-  const keys: (keyof typeof rows)[] = [];
-  if (preset === "chat-recovery-access") keys.push("access");
+const plugin = "Board connector";
+const lookup = "board.read_start_time";
+const post = "board.post_start_time";
+const evidenceText = {
+  "access-denied": copy.accessEvidence,
+  "missing-start-time": copy.diagnosticEvidence,
+};
+
+export function investigationAssignment({ preset }: ChatRecovery) {
+  const { action, answer } = turns[preset];
   if (
-    preset === "chat-recovery-diagnostic" ||
-    preset === "chat-recovery-combined"
+    answer ||
+    action?.kind !== "lookup-failed" ||
+    action.evidence !== "missing-start-time"
   )
-    keys.push("diagnostic");
-  if (preset === "chat-recovery-interrupted") keys.push("interrupted");
-  if (preset === "chat-recovery-model" || preset === "chat-recovery-combined")
-    keys.push("model");
-  return keys.map((key) => ({ key, ...rows[key] }));
+    return;
+  return copy.assignment
+    .replace("{plugin}", plugin)
+    .replace("{action}", lookup)
+    .replace("{evidence}", evidenceText[action.evidence]);
+}
+
+type RecoveryRow = {
+  key: "action" | "response";
+  label: string;
+  action?: "investigate" | "check" | "answer";
+  note?: string;
+};
+export function recoveryRows(recovery: ChatRecovery): RecoveryRow[] {
+  const { action, answer, responseFailed } = turns[recovery.preset];
+  const rows: RecoveryRow[] = [];
+  if (!answer && action?.kind === "lookup-failed")
+    rows.push({
+      key: "action",
+      label: copy.lookupFailed,
+      note:
+        action.evidence === "access-denied" ? copy.accessEvidence : undefined,
+      action: investigationAssignment(recovery) ? "investigate" : undefined,
+    });
+  if (action?.kind === "posting-unconfirmed")
+    rows.push({
+      key: "action",
+      label: copy.postUnconfirmed,
+      note: recovery.checked ? undefined : copy.checkFirst,
+      action: action.canReadBack ? "check" : undefined,
+    });
+  if (responseFailed)
+    rows.push({
+      key: "response",
+      label: copy.responseFailed,
+      action: "answer",
+    });
+  return rows;
 }
 
 export function recoveryFixture(recovery: ChatRecovery): Event[] {
-  const { preset, checked, answered } = recovery;
-  const handled = preset === "chat-recovery-handled";
-  const modelOnly = preset === "chat-recovery-model";
-  const interrupted = preset === "chat-recovery-interrupted";
-  const access = preset === "chat-recovery-access";
-  const write = interrupted || access;
-  const tool = write ? "board.post_start_time" : "board.read_start_time";
-  const boardCall = (id: string, fields: Partial<Call>): Call => ({
+  const { action, request, answer, responseFailed } = turns[recovery.preset];
+  const { checked, answered } = recovery;
+  const boardCall = (
+    id: string,
+    tool: string,
+    fields: Partial<Call>,
+  ): Call => ({
     kind: "call",
     id,
     tool,
     label: tool,
-    pluginName: "Board connector",
+    pluginName: plugin,
     visible: false,
-    input: write
-      ? '{"board":"Reading evening","time":"19:00"}'
-      : '{"board":"Reading evening"}',
-    result: interrupted
-      ? ""
-      : access
-        ? copy.accessEvidence
-        : copy.diagnosticEvidence,
-    state: interrupted ? "cancelled" : "error",
+    input:
+      tool === post
+        ? '{"board":"Reading evening","time":"19:00"}'
+        : '{"board":"Reading evening"}',
+    result: "",
     ...fields,
   });
   const events: Event[] = [
-    {
-      kind: "message",
-      id: "recovery-request",
-      speaker: "user",
-      text: handled
-        ? copy.handledRequest
-        : write
-          ? copy.publish
-          : modelOnly
-            ? copy.modelRequest
-            : copy.lookup,
-    },
+    { kind: "message", id: "recovery-request", speaker: "user", text: request },
   ];
-  if (!modelOnly) events.push(boardCall("board-action", {}));
-  if (handled)
+  if (action?.kind === "lookup-failed")
+    events.push(
+      boardCall("board-action", lookup, {
+        state: "error",
+        result: action.evidence ? evidenceText[action.evidence] : "",
+        resultFormat: "prose",
+      }),
+    );
+  if (action?.kind === "posting-unconfirmed") {
+    events.push(boardCall("board-action", post, { state: "cancelled" }));
+    if (action.canReadBack && checked)
+      events.push(
+        boardCall("board-check", lookup, {
+          category: "read",
+          result: "Start: 19:00",
+          state: "complete",
+        }),
+      );
+  }
+  if (answer)
     events.push({
       kind: "call",
       id: "local-plan",
@@ -109,28 +172,13 @@ export function recoveryFixture(recovery: ChatRecovery): Event[] {
       state: "complete",
       visible: false,
     });
-  if (checked)
-    events.push(
-      boardCall("board-check", {
-        tool: "board.read_start_time",
-        label: "board.read_start_time",
-        category: "read",
-        input: '{"board":"Reading evening"}',
-        result: "Start: 19:00",
-        state: "complete",
-      }),
-    );
-  if (handled || answered)
+  if (answer || (responseFailed && answered))
     events.push({
       kind: "message",
       id: "recovery-answer",
       speaker: "assistant",
       answer: true,
-      text: handled
-        ? copy.handledAnswer
-        : modelOnly
-          ? copy.modelAnswer
-          : copy.combinedAnswer,
+      text: answer ?? (action ? copy.combinedAnswer : copy.modelAnswer),
     });
   return events;
 }
