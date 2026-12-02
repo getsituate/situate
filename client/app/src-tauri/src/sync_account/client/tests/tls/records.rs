@@ -7,6 +7,8 @@ use situate_sync_protocol::{
 use super::*;
 use crate::sync_account::records::RecordError;
 
+mod recovery;
+
 const NAMESPACE: &str = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f";
 const ACCOUNT: &str = "00112233445546778899aabbccddeeff";
 const DEVICE: &str = "123456789abc4def80123456789abcde";
@@ -86,12 +88,15 @@ async fn exchange_record<T>(
 }
 
 fn canonical_reply(hex: &str) -> Vec<u8> {
-    let body = unhex(hex);
+    record_reply(&unhex(hex))
+}
+
+fn record_reply(body: &[u8]) -> Vec<u8> {
     let mut response = format!(
         "HTTP/1.1 200 OK\r\nContent-Type: application/vnd.situate.sync+cbor\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
         body.len()
     ).into_bytes();
-    response.extend(body);
+    response.extend_from_slice(body);
     response
 }
 

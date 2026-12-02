@@ -14,6 +14,10 @@ use uuid::Uuid;
 const DIRECTORY: &str = "sync-mutation-journal";
 const MAGIC: &[u8; 8] = b"SITSYNC\0";
 const RESERVATION_MAGIC: &[u8; 8] = b"SITSYNR\0";
+const RECOVERY_MAGIC: &[u8; 8] = b"SITSYNA\0";
+const RECOVERY_ADMISSION: u8 = 2;
+const MAX_RECOVERY_ATTACHMENT_BYTES: usize = 512;
+const ATTACHMENT_LENGTH_BYTES: usize = 2;
 const RESERVE: u8 = 32;
 const MAX_RESERVATION_RECEIPT_BYTES: usize = 128;
 const VERSION: u8 = 1;
@@ -46,6 +50,7 @@ pub struct PendingMutation {
     binding: Uuid,
     key: MutationKey,
     body: Vec<u8>,
+    sealed_recovery: Option<Vec<u8>>,
 }
 
 impl PendingMutation {
@@ -56,7 +61,28 @@ impl PendingMutation {
         if binding.is_nil() || !key.valid() || !(1..=MAX_REQUEST_BYTES).contains(&body.len()) {
             return Err(io::ErrorKind::InvalidInput.into());
         }
-        Ok(Self { binding, key, body })
+        Ok(Self {
+            binding,
+            key,
+            body,
+            sealed_recovery: None,
+        })
+    }
+
+    /// Keep the sealed opening with the exact request, so recovery can be reopened locally
+    /// with the user's key after the server has consumed the challenge.
+    pub fn with_sealed_recovery(mut self, attachment: Vec<u8>) -> io::Result<Self> {
+        if self.key.action != RECOVERY_ADMISSION
+            || !(1..=MAX_RECOVERY_ATTACHMENT_BYTES).contains(&attachment.len())
+        {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        self.sealed_recovery = Some(attachment);
+        Ok(self)
+    }
+
+    pub fn sealed_recovery(&self) -> Option<&[u8]> {
+        self.sealed_recovery.as_deref()
     }
 
     pub fn key(&self) -> MutationKey {
@@ -195,6 +221,20 @@ impl MutationJournal {
     }
 
     fn publish_pending(&self, request: &PendingMutation) -> io::Result<()> {
+        if let Some(attachment) = request.sealed_recovery() {
+            let framed = [
+                &(attachment.len() as u16).to_be_bytes()[..],
+                attachment,
+                request.body(),
+            ]
+            .concat();
+            return self.publish(
+                &self.stage,
+                &self.record,
+                &request.header(RECOVERY_MAGIC),
+                &framed,
+            );
+        }
         self.publish(
             &self.stage,
             &self.record,
@@ -455,12 +495,18 @@ impl MutationJournal {
         let mut file = self.open_record(name, &metadata)?;
         let overhead = (HEADER_BYTES + CHECKSUM_BYTES) as u64;
         let len = file.metadata()?.len();
-        if !(overhead + 1..=overhead + max_body as u64).contains(&len) {
+        let extra = if magic == MAGIC {
+            ATTACHMENT_LENGTH_BYTES + MAX_RECOVERY_ATTACHMENT_BYTES
+        } else {
+            0
+        };
+        if !(overhead + 1..=overhead + (max_body + extra) as u64).contains(&len) {
             return Err(io::ErrorKind::InvalidData.into());
         }
         let mut header = [0; HEADER_BYTES];
         file.read_exact(&mut header)?;
-        if !header.starts_with(magic) || header[8] != VERSION {
+        let recovery = magic == MAGIC && header.starts_with(RECOVERY_MAGIC);
+        if (!recovery && !header.starts_with(magic)) || header[8] != VERSION {
             return Err(io::ErrorKind::InvalidData.into());
         }
         let binding = Uuid::from_bytes(header[10..26].try_into().unwrap());
@@ -483,7 +529,27 @@ impl MutationJournal {
         if file.read(&mut [0])? != 0 || checksum(&header, &body)? != digest {
             return Err(io::ErrorKind::InvalidData.into());
         }
-        Ok(Some(PendingMutation { binding, key, body }))
+        let invalid = io::ErrorKind::InvalidData;
+        let (body, attachment) = if recovery {
+            let (length, rest) = body
+                .split_first_chunk::<ATTACHMENT_LENGTH_BYTES>()
+                .ok_or(invalid)?;
+            let length = usize::from(u16::from_be_bytes(*length));
+            let (attachment, packet) = rest.split_at_checked(length).ok_or(invalid)?;
+            (packet.to_vec(), Some(attachment.to_vec()))
+        } else {
+            (body, None)
+        };
+        if body.len() > max_body {
+            return Err(invalid.into());
+        }
+        let mut pending = PendingMutation::new(binding, key, body).map_err(|_| invalid)?;
+        if let Some(attachment) = attachment {
+            pending = pending
+                .with_sealed_recovery(attachment)
+                .map_err(|_| invalid)?;
+        }
+        Ok(Some(pending))
     }
 }
 

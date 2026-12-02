@@ -41,13 +41,6 @@ pub(crate) enum RecordError {
     Indeterminate,
 }
 
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "Only the native recovery coordinator may consume the pending challenge."
-    )
-)]
 pub(crate) struct PendingRecovery {
     pub received_at: Instant,
     pub challenge: RecoveryChallenge,
@@ -58,6 +51,7 @@ pub(crate) struct PendingRecovery {
 pub(crate) struct Records<'a> {
     http: &'a LocalHttp,
     session: RecordSession,
+    selected: Option<tokio::sync::Mutex<Option<Admission>>>,
 }
 
 struct Admission {
@@ -118,7 +112,48 @@ impl From<RecordError> for NewReservationError {
 )]
 impl<'a> Records<'a> {
     pub(super) fn new(http: &'a LocalHttp, session: RecordSession) -> Self {
-        Self { http, session }
+        Self {
+            http,
+            session,
+            selected: None,
+        }
+    }
+
+    pub(super) async fn select_owner(
+        mut self,
+        scope: Scope,
+        device: UuidV4,
+    ) -> Result<Self, RecordError> {
+        let admission = self.admit(scope.service).await?;
+        let (admission, owner) = self.identify_admitted(admission).await?;
+        if owner
+            != (SessionIdentity {
+                account: scope.account,
+                device,
+            })
+        {
+            return Err(RecordError::InvalidInput);
+        }
+        self.selected = Some(tokio::sync::Mutex::new(Some(admission)));
+        Ok(self)
+    }
+
+    pub(super) async fn prepare_selected<T: Send + 'static>(
+        &self,
+        prepare: impl FnOnce() -> T + Send + 'static,
+    ) -> Result<T, RecordError> {
+        let mut slot = self
+            .selected
+            .as_ref()
+            .ok_or(RecordError::InvalidInput)?
+            .lock()
+            .await;
+        let admission = slot.take().ok_or(RecordError::SessionExpired)?;
+        let (admission, result) = prepare_admitted(admission, prepare)
+            .await
+            .map_err(|_| RecordError::LocalStorage)?;
+        *slot = Some(admission);
+        Ok(result)
     }
 
     pub(crate) async fn identify(&self) -> Result<SessionIdentity, RecordError> {
@@ -149,16 +184,9 @@ impl<'a> Records<'a> {
         prepare: impl FnOnce() -> ControlFlow<T> + Send + 'static,
     ) -> Result<ControlFlow<T, ReservationReceipt>, NewReservationError> {
         let admission = self.admit(scope.service).await?;
-        let identify = ReservationRequest::Identify {
-            service: scope.service,
-        };
-        let (admission, bytes) = self
-            .post_admitted(admission, identify.encode(), false, MAX_RECEIPT_BYTES)
-            .await?;
-        let response =
-            ReservationResponse::decode(identify, &bytes).map_err(|_| RecordError::ReadFailed)?;
-        if response
-            != ReservationResponse::Identity(SessionIdentity {
+        let (admission, owner) = self.identify_admitted(admission).await?;
+        if owner
+            != (SessionIdentity {
                 account: scope.account,
                 device,
             })
@@ -285,11 +313,23 @@ impl<'a> Records<'a> {
         &self,
         request: RecoveryAdmissionRequest,
     ) -> Result<EntryReceipt, RecordError> {
+        let packet = request.encode();
+        self.post_recovery_packet(&request, &packet).await
+    }
+
+    pub(super) async fn post_recovery_packet(
+        &self,
+        request: &RecoveryAdmissionRequest,
+        packet: &[u8],
+    ) -> Result<EntryReceipt, RecordError> {
+        if request.encode() != packet {
+            return Err(RecordError::InvalidInput);
+        }
         let mutation = request.entry().is_some();
         let bytes = self
             .post(
                 request.scope().service,
-                request.encode(),
+                packet.to_vec(),
                 mutation,
                 MAX_RECEIPT_BYTES,
             )
@@ -461,6 +501,18 @@ impl<'a> Records<'a> {
         mutation: bool,
         max_response_bytes: usize,
     ) -> Result<Vec<u8>, RecordError> {
+        if let Some(selected) = &self.selected {
+            if service != self.http.service_namespace() {
+                return Err(RecordError::InvalidInput);
+            }
+            let mut slot = selected.lock().await;
+            let admission = slot.take().ok_or(RecordError::SessionExpired)?;
+            let (admission, bytes) = self
+                .post_admitted(admission, record, mutation, max_response_bytes)
+                .await?;
+            *slot = Some(admission);
+            return Ok(bytes);
+        }
         let admission = self.admit(service).await?;
         self.post_admitted(admission, record, mutation, max_response_bytes)
             .await
@@ -477,6 +529,24 @@ impl<'a> Records<'a> {
             bearer,
             permit,
         })
+    }
+
+    async fn identify_admitted(
+        &self,
+        admission: Admission,
+    ) -> Result<(Admission, SessionIdentity), RecordError> {
+        let request = ReservationRequest::Identify {
+            service: self.http.service_namespace(),
+        };
+        let (admission, bytes) = self
+            .post_admitted(admission, request.encode(), false, MAX_RECEIPT_BYTES)
+            .await?;
+        let ReservationResponse::Identity(owner) =
+            ReservationResponse::decode(request, &bytes).map_err(|_| RecordError::ReadFailed)?
+        else {
+            return Err(RecordError::ReadFailed);
+        };
+        Ok((admission, owner))
     }
 
     async fn post_admitted(
