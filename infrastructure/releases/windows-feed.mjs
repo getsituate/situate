@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
@@ -8,7 +9,10 @@ import {
   windowsStableEndpoint,
 } from "../../client/scripts/windows-release.mjs";
 
-export function windowsFeedForRelease(directory, identity, publicKey) {
+const downloadEndpoint =
+  "https://getsituate.com/releases/windows/current/download.json";
+
+export function windowsPublicationForRelease(directory, identity, publicKey) {
   const release = JSON.parse(
     readFileSync(join(directory, "windows-release.json"), "utf8"),
   );
@@ -18,8 +22,11 @@ export function windowsFeedForRelease(directory, identity, publicKey) {
   assert.equal(release.source, sourceRevision);
   assert.equal(release.version, version);
   const platforms = {};
+  const installers = {};
   const artifacts = [];
-  for (const [target, { updater }] of Object.entries(windowsArchitectures)) {
+  for (const [target, { updater, download }] of Object.entries(
+    windowsArchitectures,
+  )) {
     const { file, sha256, size, signature } = readWindowsInstaller(
       directory,
       version,
@@ -31,32 +38,42 @@ export function windowsFeedForRelease(directory, identity, publicKey) {
       url: `https://github.com/${repository}/releases/download/${tag}/${file}`,
       signature,
     };
+    installers[download] = {
+      url: `https://getsituate.com/releases/${version}/${file}`,
+      size,
+      sha256,
+    };
   }
   assert.deepEqual(
     release.artifacts,
     artifacts,
     "Windows installers differ from the sealed release manifest",
   );
-  return { version, distribution: "direct", platforms };
+  return {
+    artifacts,
+    update: { version, distribution: "direct", platforms },
+    download: { version, distribution: "direct", installers },
+  };
 }
 
-export async function verifyPublicWindowsFeed(
-  expected,
-  { fetchImpl = fetch } = {},
-) {
-  const response = await fetchImpl(windowsStableEndpoint, {
+function fetchPublic(fetchImpl, url, timeout) {
+  return fetchImpl(url, {
     redirect: "error",
     cache: "no-store",
     credentials: "omit",
-    signal: AbortSignal.timeout(30_000),
+    signal: AbortSignal.timeout(timeout),
   });
-  assert(response.ok, "The public Windows update feed is unavailable.");
+}
+
+async function verifyPublicMetadata(fetchImpl, url, expected, label) {
+  const response = await fetchPublic(fetchImpl, url, 30_000);
+  assert(response.ok, `The public Windows ${label} is unavailable.`);
   assert(
     response.headers
       .get("cache-control")
       ?.split(",")
       .some((item) => item.trim().toLowerCase() === "no-store"),
-    "The public Windows update feed must not be cached.",
+    `The public Windows ${label} must not be cached.`,
   );
   const chunks = [];
   let bytes = 0;
@@ -71,6 +88,48 @@ export async function verifyPublicWindowsFeed(
   assert.deepEqual(
     JSON.parse(Buffer.concat(chunks)),
     expected,
-    "The public Windows update feed differs from the activated release.",
+    `The public Windows ${label} differs from the activated release.`,
   );
+}
+
+export function verifyPublicWindowsFeed(expected, { fetchImpl = fetch } = {}) {
+  return verifyPublicMetadata(
+    fetchImpl,
+    windowsStableEndpoint,
+    expected,
+    "update feed",
+  );
+}
+
+export async function verifyPublicWindowsDownloads(
+  expected,
+  { fetchImpl = fetch } = {},
+) {
+  const verifyDescriptor = () =>
+    verifyPublicMetadata(
+      fetchImpl,
+      downloadEndpoint,
+      expected,
+      "download descriptor",
+    );
+  await verifyDescriptor();
+  for (const installer of Object.values(expected.installers)) {
+    const response = await fetchPublic(fetchImpl, installer.url, 120_000);
+    assert(response.ok, "A public Windows installer is unavailable.");
+    const digest = createHash("sha256");
+    let size = 0;
+    for await (const chunk of response.body) {
+      size += chunk.length;
+      assert(
+        size <= installer.size,
+        "Public Windows installer size differs from the candidate.",
+      );
+      digest.update(chunk);
+    }
+    assert(
+      size === installer.size && digest.digest("hex") === installer.sha256,
+      "Public Windows installer bytes differ from the candidate.",
+    );
+  }
+  await verifyDescriptor();
 }
