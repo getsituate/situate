@@ -491,6 +491,162 @@ fn a_running_service_excludes_other_instances_until_exit() {
 
 #[test]
 #[cfg(feature = "postgres-tests")]
+fn offline_upgrade_preserves_v1_data_and_rolls_back_on_interruption() {
+    use situate_sync::{Error, PublicationOutcome, Rejection};
+
+    let db = TestDatabase::new();
+    let mut pg = connect(db.url());
+    let mut fixture = pg.transaction().unwrap();
+    fixture
+        .batch_execute(include_str!("../src/schema/v1.sql"))
+        .unwrap();
+    fixture
+        .batch_execute(
+            "INSERT INTO store_format VALUES (1, 1, decode(CASE
+             WHEN current_setting('server_version_num')::int >= 180000
+               THEN 'b58ce8876336a63670468373602d15047aaf809275fb0894e7a3b9adb157e39f'
+             ELSE 'aeb12692e9c51487c9269cb5e9611c21a652284ab5071e7d8c68b0dcb4551c3e' END, 'hex'));
+         INSERT INTO limits VALUES (1, 1000000000, 134217728, 6);
+         INSERT INTO auth_clock VALUES (1, 42);
+         INSERT INTO accounts VALUES ('account');
+         INSERT INTO devices VALUES ('account', 'device', sha256('device'::bytea));
+         INSERT INTO sessions VALUES (sha256(decode(repeat('ab', 32), 'hex')), 'account', 'device');
+         INSERT INTO copies VALUES ('copy', 'account', 'device', 'setup', 'record');
+         INSERT INTO grants VALUES ('copy', 'account', 'device', FALSE);
+         INSERT INTO units VALUES
+             ('copy', 'retained', 3, sha256('abc'::bytea), 'abc', TRUE),
+             ('copy', 'staged', 3, sha256('def'::bytea), 'def', FALSE);
+         INSERT INTO publications VALUES
+             ('copy', 'device', 'committed', sha256('committed'::bytea), 'revision', NULL),
+             ('copy', 'device', 'rejected', sha256('rejected'::bytea), NULL, 'missing_material');
+         INSERT INTO revision_units VALUES ('copy', 'revision', 0, 'retained');
+         UPDATE copies SET head = 'revision';",
+        )
+        .unwrap();
+    fixture.commit().unwrap();
+
+    let migrate = || {
+        Service::spawn(
+            Command::new(env!("CARGO_BIN_EXE_situate-sync"))
+                .arg("--migrate-v1-to-v2")
+                .env("SITUATE_SYNC_DATABASE_URL", db.url()),
+        )
+    };
+    let refused = |message: &str| {
+        let mut service = migrate();
+        assert!(!service.wait_exit().success());
+        assert!(service.stderr().contains(message));
+    };
+    assert!(matches!(
+        Store::open(db.url(), false),
+        Err(Error::IncompatibleStore)
+    ));
+    assert!(matches!(
+        Store::open(db.url(), true),
+        Err(Error::NonEmptyDatabase)
+    ));
+    let service_lock = 0x5359_4e43_0000_0002_i64;
+    pg.query_one("SELECT pg_advisory_lock($1)", &[&service_lock])
+        .unwrap();
+    refused("locked by another service instance");
+    pg.query_one("SELECT pg_advisory_unlock($1)", &[&service_lock])
+        .unwrap();
+    pg.batch_execute("UPDATE store_format SET version = 42")
+        .unwrap();
+    refused("incompatible synchronization store");
+    pg.batch_execute("UPDATE store_format SET version = 1; CREATE TABLE unknown (id int)")
+        .unwrap();
+    refused("incompatible synchronization store");
+    pg.batch_execute("DROP TABLE unknown").unwrap();
+
+    // Block the version update after the migration has already written the new metadata.
+    let mut blocker = pg.transaction().unwrap();
+    blocker
+        .batch_execute("LOCK TABLE store_format IN SHARE MODE")
+        .unwrap();
+    let mut interrupted = migrate();
+    let mut monitor = connect(db.url());
+    let deadline = Instant::now() + TIMEOUT;
+    let pid = loop {
+        if let Some(row) = monitor
+            .query_opt(
+                "SELECT pid FROM pg_locks WHERE relation = 'store_format'::regclass
+                 AND mode = 'RowExclusiveLock' AND NOT granted",
+                &[],
+            )
+            .unwrap()
+        {
+            break row.get::<_, i32>(0);
+        }
+        assert!(Instant::now() < deadline && interrupted.0.try_wait().unwrap().is_none());
+        thread::sleep(Duration::from_millis(10));
+    };
+    assert!(
+        monitor
+            .query_one("SELECT pg_terminate_backend($1, 5000)", &[&pid])
+            .unwrap()
+            .get::<_, bool>(0)
+    );
+    assert!(!interrupted.wait_exit().success());
+    blocker.rollback().unwrap();
+    assert_eq!(
+        pg.query_one("SELECT version FROM store_format", &[])
+            .unwrap()
+            .get::<_, i32>(0),
+        1
+    );
+    assert!(!pg.query_one("SELECT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = 'units'::regclass AND attname = 'expires_at')", &[]).unwrap().get::<_, bool>(0));
+
+    assert!(migrate().wait_exit().success());
+    refused("incompatible synchronization store");
+    let row = pg
+        .query_one(
+            "SELECT account_bytes, staging_bytes, ciphertext_bytes,
+            (SELECT floor FROM auth_clock),
+            (SELECT expires_at BETWEEN clock_timestamp() + interval '167 hours 59 minutes'
+                                   AND clock_timestamp() + interval '168 hours'
+              AND ciphertext = 'def'::bytea FROM units WHERE id = 'staged'),
+            (SELECT expires_at IS NULL FROM units WHERE id = 'retained') FROM limits",
+            &[],
+        )
+        .unwrap();
+    assert_eq!(
+        (row.get(0), row.get(1), row.get(2), row.get(3)),
+        (1_000_000_000_i64, 134_217_728_i64, 6_i64, 42_i64)
+    );
+    assert!(row.get::<_, bool>(4) && row.get::<_, bool>(5));
+    let mut store = Store::open(db.url(), false).unwrap();
+    let session = store.authenticate(&"ab".repeat(32)).unwrap();
+    assert_eq!(store.recovery_record(&session, "copy").unwrap(), b"record");
+    assert_eq!(
+        store.head(&session, "copy").unwrap().unwrap().revision,
+        "revision"
+    );
+    assert_eq!(
+        store
+            .read_unit(&session, "copy", "retained")
+            .unwrap()
+            .unwrap(),
+        b"abc"
+    );
+    assert_eq!(
+        store
+            .publication_status(&session, "copy", "committed")
+            .unwrap(),
+        PublicationOutcome::Committed {
+            revision: "revision".into()
+        }
+    );
+    assert_eq!(
+        store
+            .publication_status(&session, "copy", "rejected")
+            .unwrap(),
+        PublicationOutcome::Rejected(Rejection::MissingMaterial)
+    );
+}
+
+#[test]
+#[cfg(feature = "postgres-tests")]
 fn initialization_requires_the_service_lock_before_writing() {
     let dir = tempdir().unwrap();
     let db = TestDatabase::new();

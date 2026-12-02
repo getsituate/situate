@@ -127,6 +127,11 @@ impl Store {
         Ok(store)
     }
 
+    /// Requires an offline v1 store and commits the schema upgrade as one transaction.
+    pub fn migrate_v1_to_v2(database_url: &str) -> Result<()> {
+        schema::migrate_v1_to_v2(database_url)
+    }
+
     fn connect(
         database_url: &str,
         initialize: bool,

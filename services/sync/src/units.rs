@@ -6,6 +6,7 @@ use crate::{Error, Result, Session, Store, check_grant, check_id, read_digest};
 pub type Digest = [u8; 32];
 
 pub const MAX_UNIT_BYTES: usize = 8 * 1024 * 1024;
+pub(crate) const STAGING_GRACE_SECONDS: i64 = 7 * 24 * 60 * 60;
 const MAX_UNITS_PER_ACCOUNT: i64 = 65_536;
 const MAX_STORE_CIPHERTEXT_BYTES: i64 = 8 * 1024 * 1024 * 1024;
 
@@ -44,16 +45,24 @@ impl Store {
         let unit_values: &[&(dyn postgres::types::ToSql + Sync)] =
             &[&copy, &id, &length, &digest, &unit.ciphertext];
         let existing = tx.query_opt(
-            "SELECT byte_length = $3 AND digest = $4 AND ciphertext = $5
+            "SELECT byte_length = $3 AND digest = $4 AND ciphertext = $5, retained
              FROM units WHERE copy_id = $1 AND id = $2",
             unit_values,
         )?;
         if let Some(row) = existing {
-            return if row.try_get::<_, bool>(0)? {
-                Ok(())
-            } else {
-                Err(Error::Conflict)
-            };
+            if !row.try_get::<_, bool>(0)? {
+                return Err(Error::Conflict);
+            }
+            if !row.try_get::<_, bool>(1)? {
+                tx.execute(
+                    "UPDATE units SET expires_at = greatest(expires_at,
+                        statement_timestamp() + make_interval(secs => $3::bigint))
+                     WHERE copy_id = $1 AND id = $2",
+                    &[&copy, &id, &STAGING_GRACE_SECONDS],
+                )?;
+                tx.commit()?;
+            }
+            return Ok(());
         }
         let usage = tx.query_one(
             "SELECT count(*), coalesce(sum(u.byte_length), 0),
@@ -71,7 +80,7 @@ impl Store {
         if staged + size > limits.staging_bytes {
             return Err(Error::Capacity("staged ciphertext"));
         }
-        // Publication changes retention, not the charge for an append-only unit.
+        // Publication changes retention, not the charge for the stored bytes.
         let changed = tx.execute(
             "UPDATE limits SET ciphertext_bytes = ciphertext_bytes + $1
              WHERE id = 1 AND ciphertext_bytes <= $2",
@@ -81,8 +90,9 @@ impl Store {
             return Err(Error::Capacity("store ciphertext"));
         }
         tx.execute(
-            "INSERT INTO units VALUES ($1, $2, $3, $4, $5, FALSE)",
-            unit_values,
+            "INSERT INTO units (copy_id, id, byte_length, digest, ciphertext, retained, expires_at)
+             VALUES ($1, $2, $3, $4, $5, FALSE, statement_timestamp() + make_interval(secs => $6::bigint))",
+            &[&copy, &id, &length, &digest, &unit.ciphertext, &STAGING_GRACE_SECONDS],
         )?;
         tx.commit()?;
         Ok(())

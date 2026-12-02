@@ -13,8 +13,8 @@ use std::{
 use situate_sync::{Limits, Store};
 use tempfile::NamedTempFile;
 
-const USAGE: &str =
-    "Usage: situate-sync --listen <IPv4:PORT> [--initialize] [--ready-file <NEW_PATH>]";
+const USAGE: &str = "Usage: situate-sync --listen <IPv4:PORT> [--initialize] [--ready-file <NEW_PATH>]\n       situate-sync --migrate-v1-to-v2";
+const MIGRATE: &str = "--migrate-v1-to-v2";
 
 struct Options {
     listen: SocketAddrV4,
@@ -23,8 +23,7 @@ struct Options {
 }
 
 impl Options {
-    fn parse() -> Result<Self, &'static str> {
-        let mut args = env::args_os().skip(1);
+    fn parse(mut args: impl Iterator<Item = std::ffi::OsString>) -> Result<Self, &'static str> {
         let (mut listen, mut initialize, mut ready_file) = (None, false, None);
         while let Some(flag) = args.next() {
             match flag.to_str() {
@@ -90,13 +89,28 @@ fn initialization_limits() -> Result<Limits, &'static str> {
     })
 }
 
-fn run() -> Result<(), Box<dyn std::error::Error>> {
-    let options = Options::parse()?;
-    let http_config = http::Config::from_env()?;
-    let database_url = env::var("SITUATE_SYNC_DATABASE_URL")
+fn database_url() -> Result<String, &'static str> {
+    env::var("SITUATE_SYNC_DATABASE_URL")
         .ok()
         .filter(|value| !value.trim().is_empty())
-        .ok_or("SITUATE_SYNC_DATABASE_URL is required")?;
+        .ok_or("SITUATE_SYNC_DATABASE_URL is required")
+}
+
+fn run() -> Result<(), Box<dyn std::error::Error>> {
+    let mut args = env::args_os().skip(1).peekable();
+    let migrate = args.peek().is_some_and(|arg| arg == MIGRATE);
+    if migrate {
+        if args.count() != 1 {
+            return Err(USAGE.into());
+        }
+        Store::migrate_v1_to_v2(&database_url()?)
+            .map_err(|error| format!("cannot migrate store from v1 to v2: {error}"))?;
+        println!("Synchronization store upgraded from v1 to v2.");
+        return Ok(());
+    }
+    let options = Options::parse(args)?;
+    let http_config = http::Config::from_env()?;
+    let database_url = database_url()?;
     let limits = options
         .initialize
         .then(initialization_limits)

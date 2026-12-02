@@ -209,7 +209,8 @@ fn retain_material(
 ) -> Result<()> {
     let reference = tx.prepare("INSERT INTO revision_units VALUES ($1, $2, $3, $4)")?;
     let retain = tx.prepare(
-        "UPDATE units SET retained = TRUE WHERE copy_id = $1 AND id = $2 AND NOT retained",
+        "UPDATE units SET retained = TRUE, expires_at = NULL
+         WHERE copy_id = $1 AND id = $2 AND NOT retained",
     )?;
     for (ordinal, id) in request.units().enumerate() {
         // Recheck newly retained bytes without scanning already published history.

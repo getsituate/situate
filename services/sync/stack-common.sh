@@ -228,6 +228,12 @@ wait_ready() {
   die 'Synchronization API or Mailpit did not become ready.'
 }
 
+migrate_store() {
+  owned=1
+  stack_compose up --detach --no-build --wait --wait-timeout 60 postgres
+  stack_compose run --rm --no-TTY --no-deps sync --migrate-v1-to-v2
+}
+
 start_dependencies() {
   owned=1
   stack_compose up --detach --no-build --wait --wait-timeout 60 postgres mailpit
