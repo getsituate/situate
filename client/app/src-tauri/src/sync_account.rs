@@ -13,6 +13,7 @@ pub(crate) mod local_http;
 )]
 pub(crate) enum Action {
     Availability,
+    Cancel,
     RequestCode {
         email: String,
     },
@@ -40,12 +41,22 @@ pub(crate) enum Action {
     rename_all_fields = "camelCase"
 )]
 pub(crate) enum Reply {
-    Availability { available: bool },
-    CodeSent { challenge_id: String },
+    Availability {
+        available: bool,
+    },
+    CodeSent {
+        challenge_id: String,
+    },
     CreationRequired,
     SignedIn,
-    Session { has_saved_session: bool },
-    SignedOutAll,
+    Session {
+        has_saved_session: bool,
+    },
+    Cancelled,
+    SignedOutAll {
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        credential_cleanup_pending: bool,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -55,6 +66,8 @@ enum Reason {
     InvalidInput,
     Busy,
     Rejected,
+    Cancelled,
+    Expired,
     SessionExpired,
     Conflict,
     Throttled,
@@ -65,9 +78,12 @@ enum Reason {
 }
 
 #[derive(Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub(crate) struct Failure {
     message: &'static str,
     reason: Reason,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    credential_cleanup_pending: bool,
 }
 
 impl From<Reason> for Failure {
@@ -75,6 +91,7 @@ impl From<Reason> for Failure {
         Self {
             message: "native.unavailable",
             reason,
+            credential_cleanup_pending: false,
         }
     }
 }
@@ -115,13 +132,17 @@ pub(crate) async fn sync_account(app: tauri::AppHandle, request: Action) -> Resu
             });
         }
         let client = service.client.clone().ok_or(Reason::Unavailable)?;
+        let request = match client.prepare(request)? {
+            client::Prepared::Complete(reply) => return Ok(reply),
+            request => request,
+        };
         let data = app
             .path()
             .app_local_data_dir()
             .map_err(|_| Reason::Storage)?;
         let runtime = tauri::async_runtime::handle();
         tauri::async_runtime::spawn_blocking(move || {
-            runtime.block_on(client.execute(&data, &client::VAULT, request))
+            runtime.block_on(client.perform(&data, &client::VAULT, request))
         })
         .await
         .map_err(|_| Failure::from(Reason::RequestFailed))?
