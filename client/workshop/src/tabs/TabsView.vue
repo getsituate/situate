@@ -17,6 +17,7 @@ import {
   SituateMenu,
 } from "../ui";
 import SituateSelect from "../ui/SituateSelect.vue";
+import WorkspaceNavigationButton from "../components/WorkspaceNavigationButton.vue";
 import MaximizedPaneHeader from "./MaximizedPaneHeader.vue";
 import copy from "../localization/en.tabs.json";
 import SplitLayout from "./SplitLayout.vue";
@@ -460,9 +461,8 @@ defineExpose({ focusPaneHeader });
     @keydown.esc="dragging = null"
   >
     <header class="tab-header" :class="{ 'mobile-topbar': narrow }">
-      <SituateIconButton
+      <WorkspaceNavigationButton
         v-if="showNavigation || narrow"
-        icon="menu"
         :label="`${copy.navigation}: ${workspaceName}`"
         data-guide-anchor="workspace-navigation"
         :aria-controls="navigationId"

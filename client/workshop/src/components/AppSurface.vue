@@ -4,6 +4,7 @@ import { useTemplateRef } from "vue";
 import AppShell from "./AppShell.vue";
 import WorkspaceEntry from "../workspaces/WorkspaceEntry.vue";
 import type { RunAction, Snapshot, Workspace } from "../workspaces/api";
+import type { SyncIndicatorState } from "../synchronization/indicator";
 
 defineProps<{
   state: Snapshot | null;
@@ -15,7 +16,7 @@ defineProps<{
   collapsible?: boolean;
   settingsAvailable?: boolean;
   synchronizationAvailable?: boolean;
-  syncStatus?: string;
+  syncStatus?: SyncIndicatorState;
   pluginsAvailable?: boolean;
   settingsActive?: boolean;
 }>();

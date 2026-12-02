@@ -28,6 +28,25 @@ async function expectSyncStatus(
   ).toBeVisible();
 }
 
+const syncIndicator = (surface: Page | Locator, status: string) =>
+  surface.getByRole("button", {
+    name: `Synchronization: ${status}`,
+    exact: true,
+  });
+
+async function expectSyncIndicatorReady(preview: Page) {
+  const sidebarVisible = await preview.evaluate(
+    () => matchMedia("(min-width: 1184px)").matches,
+  );
+  if (!sidebarVisible)
+    await preview
+      .getByRole("button", { name: /^Workspace navigation:/ })
+      .click();
+  await expect(syncIndicator(preview, "Up to date")).toBeVisible();
+  if (!sidebarVisible)
+    await preview.getByRole("button", { name: "Close navigation" }).click();
+}
+
 const account = (preview: Page | Locator) =>
   preview.getByRole("combobox", { name: "Situate account" });
 const applicationActions = (preview: Page) =>
@@ -385,9 +404,7 @@ test("first sync continues on a second device after code comparison", async ({
   await expect(
     preview.getByText("/Example/Selected folder/Field notes", { exact: true }),
   ).toBeVisible();
-  await expect(
-    preview.getByRole("button", { name: "Synchronization on" }),
-  ).toBeVisible();
+  await expectSyncIndicatorReady(preview);
   await expect(
     preview.getByRole("heading", { name: "Bring a workspace from sync" }),
   ).toHaveCount(0);
@@ -501,9 +518,7 @@ test("recovery key can unlock directly and an interrupted download resumes to th
     preview.getByRole("progressbar", { name: "Downloading workspace" }),
   ).toBeVisible();
   await expect(path).toBeVisible();
-  await expect(
-    preview.getByRole("button", { name: "Synchronization on" }),
-  ).toBeVisible();
+  await expectSyncIndicatorReady(preview);
 });
 
 test("opening an available sync copy reconnects an existing folder instead of downloading again", async ({
@@ -534,9 +549,7 @@ test("opening an available sync copy reconnects an existing folder instead of do
     path: info.outputPath("reconnect-existing-folder.png"),
   });
   await screen.getByRole("button", { name: "Reconnect and open" }).click();
-  await expect(
-    preview.getByRole("button", { name: "Synchronization on" }),
-  ).toBeVisible();
+  await expectSyncIndicatorReady(preview);
 });
 
 test("device approval lets you download to another folder instead of reconnecting the existing copy", async ({
@@ -589,9 +602,146 @@ test("device approval lets you download to another folder instead of reconnectin
     preview.getByRole("progressbar", { name: "Downloading workspace" }),
   ).toBeVisible();
   await expect(destination).toBeVisible();
+  await expectSyncIndicatorReady(preview);
+});
+
+test("sync stays quiet in the sidebar and flags a conflict when the sidebar is collapsed", async ({
+  page,
+}, info) => {
+  const preview = await open(page, "sync-working-current");
+  await preview.setViewportSize({ width: 1280, height: 750 });
+  const sidebar = preview.getByRole("navigation", {
+    name: "Workspace navigation",
+  });
+  const ready = syncIndicator(sidebar, "Up to date");
+  const plugins = sidebar.getByRole("button", { name: "Plugins", exact: true });
+  const settings = sidebar.getByRole("button", {
+    name: "Settings",
+    exact: true,
+  });
+  const collapse = sidebar.getByRole("button", { name: "Collapse sidebar" });
+  await expect(ready).toBeVisible();
+  await expect(ready.locator(".attention-dot")).toHaveCount(0);
+  const [pluginBox, settingsBox, syncBox, collapseBox] = await Promise.all(
+    [plugins, settings, ready, collapse].map((control) =>
+      control.boundingBox(),
+    ),
+  );
+  expect(settingsBox!.x - (pluginBox!.x + pluginBox!.width)).toBeCloseTo(4);
+  expect(
+    syncBox!.x - (settingsBox!.x + settingsBox!.width),
+  ).toBeGreaterThanOrEqual(8);
+  expect(syncBox!.x).toBeCloseTo(collapseBox!.x);
+  expect(syncBox!.y).toBeCloseTo(settingsBox!.y);
+  expect(syncBox!.y).toBeCloseTo(pluginBox!.y);
+  await preview.screenshot({ path: info.outputPath("sync-current.png") });
+  await ready.press("Enter");
+  const details = preview.getByRole("menu", {
+    name: "Synchronization",
+    exact: true,
+  });
   await expect(
-    preview.getByRole("button", { name: "Synchronization on" }),
+    details.getByRole("group", { name: "Up to date" }),
   ).toBeVisible();
+  const settingsItem = details.getByRole("menuitem", {
+    name: "Synchronization settings",
+  });
+  await expect(settingsItem).toBeFocused();
+  await expect(settingsItem).toHaveAccessibleDescription(/^Last synced /);
+  const lastSync = details.locator("time");
+  await expect(lastSync).toHaveAttribute(
+    "datetime",
+    "2026-10-14T09:18:00.000Z",
+  );
+  const menuBox = (await details.boundingBox())!;
+  expect(menuBox.x + menuBox.width).toBeCloseTo(syncBox!.x + syncBox!.width);
+  await preview.screenshot({ path: info.outputPath("sync-details.png") });
+  await preview.keyboard.press("Escape");
+  await expect(ready).toBeFocused();
+
+  const state = page.getByRole("combobox", { name: "Sync state" });
+  await selectOption(state, "sending");
+  const sending = syncIndicator(sidebar, "Synchronizing…");
+  await expect(sending.locator(".attention-dot")).toHaveCount(0);
+  await sending.click();
+  await expect(lastSync).toHaveAttribute(
+    "datetime",
+    "2026-10-14T09:18:00.000Z",
+  );
+  await expect(
+    details.getByRole("group", { name: "Up to date" }),
+  ).toBeVisible();
+  await expect(lastSync).not.toHaveAttribute(
+    "datetime",
+    "2026-10-14T09:18:00.000Z",
+  );
+  await preview.keyboard.press("Escape");
+
+  await collapse.click();
+  const navigation = preview.getByRole("button", {
+    name: "Workspace navigation: Field notes",
+  });
+  await expect(navigation).toBeVisible();
+  await expect(ready).toHaveCount(0);
+  await expect(navigation).not.toHaveAttribute("aria-description");
+  await selectOption(state, "offline");
+  await expect(navigation).not.toHaveAttribute("aria-description");
+  await selectOption(state, "conflict");
+  await expect(navigation).toHaveAttribute("aria-description", "Sync conflict");
+  await expect(navigation.locator(".attention-dot")).toBeVisible();
+  await expect(preview.getByRole("dialog")).toHaveCount(0);
+  await preview.screenshot({
+    path: info.outputPath("sync-warning-collapsed.png"),
+  });
+  await navigation.click();
+  const conflict = syncIndicator(sidebar, "Sync conflict");
+  await expect(conflict.locator(".attention-dot")).toBeVisible();
+  await preview.screenshot({
+    path: info.outputPath("sync-warning-sidebar.png"),
+  });
+  await conflict.click();
+  await expect(
+    preview.getByRole("heading", { name: "Sync conflicts" }),
+  ).toBeVisible();
+});
+
+test("sync details work inside the narrow navigation drawer", async ({
+  page,
+}, info) => {
+  const preview = await open(page, "sync-working-offline", "windows");
+  await preview.setViewportSize({ width: 640, height: 480 });
+  const navigation = preview.getByRole("button", {
+    name: "Workspace navigation: Field notes",
+  });
+  await expect(navigation).not.toHaveAttribute("aria-description");
+  await navigation.click();
+  const drawer = preview.getByRole("dialog", { name: "Workspace navigation" });
+  const offline = syncIndicator(drawer, "Offline · Changes pending");
+  await expect(offline.locator(".attention-dot")).toHaveCount(0);
+  await offline.click();
+  const details = drawer.getByRole("menu", {
+    name: "Synchronization",
+    exact: true,
+  });
+  await expect(
+    details.getByText("Offline · Changes pending", { exact: true }),
+  ).toBeVisible();
+  await expect(details.locator("time")).toHaveAttribute(
+    "datetime",
+    "2026-10-14T09:18:00.000Z",
+  );
+  await preview.screenshot({
+    path: info.outputPath("sync-offline-drawer.png"),
+  });
+  await details
+    .getByRole("menuitem", { name: "Synchronization settings" })
+    .click();
+  await expect(drawer).toHaveCount(0);
+  await expectSyncStatus(
+    preview,
+    "private@example.com",
+    "Offline · Changes pending",
+  );
 });
 
 test("offline close preserves local work and conflict review resumes synchronization", async ({
@@ -600,7 +750,7 @@ test("offline close preserves local work and conflict review resumes synchroniza
   const preview = await open(page, "sync-working-offline");
   await preview.setViewportSize({ width: 1280, height: 750 });
   await expect(
-    preview.getByRole("button", { name: "Offline · Changes pending" }),
+    syncIndicator(preview, "Offline · Changes pending"),
   ).toBeVisible();
   await preview
     .getByRole("button", { name: "Workspace menu", exact: true })
@@ -617,16 +767,13 @@ test("offline close preserves local work and conflict review resumes synchroniza
   });
   await waiting.getByRole("button", { name: "Cancel closing" }).click();
   await expect(
-    preview.getByRole("button", { name: "Offline · Changes pending" }),
+    syncIndicator(preview, "Offline · Changes pending"),
   ).toBeVisible();
   await selectOption(
     page.getByRole("combobox", { name: "Sync state" }),
     "conflict",
   );
-  await preview
-    .getByRole("button", { name: "Sync conflict", exact: true })
-    .click();
-  await preview.getByRole("button", { name: "Review conflicts" }).click();
+  await syncIndicator(preview, "Sync conflict").click();
   await preview.getByRole("radio", { name: /Other device/ }).check();
   await preview.screenshot({ path: info.outputPath("conflict.png") });
   await preview.getByRole("button", { name: "Keep selected version" }).click();
@@ -642,9 +789,12 @@ test("offline close preserves local work and conflict review resumes synchroniza
     name: "Synchronization storage limit reached",
   });
   await limit.getByRole("button", { name: "Dismiss" }).click();
-  await expect(
-    preview.getByRole("button", { name: "Storage limit · Changes pending" }),
-  ).toBeVisible();
+  const blocked = syncIndicator(preview, "Storage limit · Changes pending");
+  await expect(blocked).toBeVisible();
+  await blocked.click();
+  await expect(limit).toBeVisible();
+  await limit.getByRole("button", { name: "Dismiss" }).click();
+  await expect(blocked).toBeFocused();
   await preview
     .getByRole("button", { name: "Workspace menu", exact: true })
     .click();
@@ -777,9 +927,7 @@ test("a locked workspace can restart from a local copy but not without one", asy
     .getByRole("checkbox", { name: "I saved this recovery key" })
     .check();
   await preview.getByRole("button", { name: "Start synchronization" }).click();
-  await expect(
-    preview.getByRole("button", { name: "Synchronization on" }),
-  ).toBeVisible();
+  await expectSyncIndicatorReady(preview);
 });
 
 test("settings categories use the history of the pane they are opened in", async ({

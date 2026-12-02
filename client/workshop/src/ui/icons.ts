@@ -1,3 +1,6 @@
+const syncCloud =
+  "M6.75 19a4.25 4.25 0 0 1-.55-8.46 5.9 5.9 0 0 1 11.34-1.1A4.8 4.8 0 0 1 17.25 19Z";
+
 export const icons = {
   back: "m14 6-6 6 6 6",
   forward: "m10 6 6 6-6 6",
@@ -39,6 +42,10 @@ export const icons = {
     "m8 12 7-7a4 4 0 0 1 6 6L11 21a6 6 0 0 1-8-8L13 3m-7 12 9-9a1.5 1.5 0 0 1 2 2l-9 9",
   arrow: "M12 19V5m-6 6 6-6 6 6",
   update: "M20 10a8 8 0 0 0-13-4L4 9m0-5v5h5M4 14a8 8 0 0 0 13 4l3-3m-5 0h5v5",
+  "sync-offline": `${syncCloud}M10 14h4`,
+  "sync-current": `${syncCloud}M9.5 13.5l2 2 3.5-3.5`,
+  "sync-transfer": `${syncCloud}M9 13.5h6m-2-2 2 2-2 2`,
+  "sync-attention": `${syncCloud}M12 11.5v2.5m0 2v.1`,
   enter: "M20 5v9H4m5-5-5 5 5 5",
   plugins: "M5 14V8h14v6a7 7 0 0 1-14 0ZM8 3v5m8-5v5m-4 13v2",
   settings:

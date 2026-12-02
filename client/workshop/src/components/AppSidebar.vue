@@ -238,36 +238,39 @@ const views: { label: string; icon: IconName }[] = [
       </slot>
     </div>
 
-    <div class="sidebar-footer">
-      <SituateButton
-        variant="plain"
-        type="button"
-        class="footer-action"
-        :disabled="!pluginsAvailable"
-        :title="
-          pluginsAvailable ? undefined : workshopNavigation.pluginsUnavailable
-        "
-        :aria-description="
-          pluginsAvailable ? undefined : workshopNavigation.pluginsUnavailable
-        "
-        @click="emit('plugins')"
-      >
-        <SituateIcon name="plugins" />{{ workshopNavigation.plugins }}
-      </SituateButton>
-      <SituateButton
-        variant="plain"
-        type="button"
-        class="footer-action"
-        :disabled="!settingsAvailable"
-        :aria-current="settingsActive ? 'page' : undefined"
-        :title="settingsAvailable ? undefined : 'Settings are unavailable.'"
-        :aria-description="
-          settingsAvailable ? undefined : 'Settings are unavailable.'
-        "
-        @click="emit('settings')"
-      >
-        <SituateIcon name="settings" />Settings
-      </SituateButton>
+    <div class="sidebar-footer" :class="{ 'has-status': $slots.status }">
+      <div class="sidebar-footer-actions">
+        <SituateButton
+          variant="plain"
+          type="button"
+          class="footer-action"
+          :disabled="!pluginsAvailable"
+          :title="
+            pluginsAvailable ? undefined : workshopNavigation.pluginsUnavailable
+          "
+          :aria-description="
+            pluginsAvailable ? undefined : workshopNavigation.pluginsUnavailable
+          "
+          @click="emit('plugins')"
+        >
+          <SituateIcon name="plugins" />{{ workshopNavigation.plugins }}
+        </SituateButton>
+        <SituateButton
+          variant="plain"
+          type="button"
+          class="footer-action"
+          :disabled="!settingsAvailable"
+          :aria-current="settingsActive ? 'page' : undefined"
+          :title="settingsAvailable ? undefined : 'Settings are unavailable.'"
+          :aria-description="
+            settingsAvailable ? undefined : 'Settings are unavailable.'
+          "
+          @click="emit('settings')"
+        >
+          <SituateIcon name="settings" />Settings
+        </SituateButton>
+      </div>
+      <slot name="status" />
     </div>
   </nav>
 </template>
@@ -447,14 +450,29 @@ const views: { label: string; icon: IconName }[] = [
   font-size: var(--situate-text-caption);
 }
 .sidebar-footer {
+  flex-shrink: 0;
+  margin-block-start: var(--situate-space-6);
+  padding-block-start: var(--situate-space-3);
+  border-block-start: var(--situate-stroke-divider) solid var(--situate-line);
+}
+.sidebar-footer-actions {
   display: flex;
   flex-wrap: wrap;
   justify-content: space-between;
-  flex-shrink: 0;
-  gap: 4px;
-  margin-top: 20px;
-  padding-top: 12px;
-  border-top: 1px solid var(--situate-line);
+  gap: var(--situate-space-1);
+}
+.sidebar-footer.has-status {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--situate-space-2);
+  padding-inline: var(--situate-space-1);
+}
+.has-status .sidebar-footer-actions {
+  justify-content: start;
+}
+.has-status .footer-action {
+  padding-inline: var(--situate-space-2);
 }
 .footer-action[aria-current="page"] {
   color: var(--situate-accent-strong, var(--situate-violet-deep));

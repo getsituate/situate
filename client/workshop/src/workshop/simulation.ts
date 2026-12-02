@@ -503,10 +503,10 @@ export type Command =
   | { type: "sync-open"; mode: SyncMode }
   | { type: "sync-action"; action: SyncAction; paneId?: string }
   | { type: "sync-close" }
-  | { type: "sync-transfer-complete"; id: string }
+  | { type: "sync-transfer-complete"; id: string; completedAt: number }
   | { type: "sync-status"; id: string; status: SyncStatus }
   | { type: "sync-close-choice"; choice: "show" | "wait" | "close" | "cancel" }
-  | { type: "sync-dismiss-limit" }
+  | { type: "sync-dismiss-limit" | "sync-review-limit" }
   | { type: "sync-new-device" }
   | { type: "sync-download-outcome"; interrupt: boolean }
   | { type: "action"; operation: PendingAction };
@@ -1912,6 +1912,7 @@ export function reduceSimulation(
         break;
       item.ready = true;
       state.sync.statuses[command.id] = "idle";
+      state.sync.lastSyncedAt[command.id] = command.completedAt;
       if (state.syncClose?.operation.id === command.id) {
         state.pending = state.syncClose.operation;
         state.syncClose = null;
@@ -1921,9 +1922,18 @@ export function reduceSimulation(
     }
     case "sync-status":
       if (linkedRemote(state.sync, command.id)) {
+        const previous = state.sync.statuses[command.id];
         state.sync.statuses[command.id] = command.status;
-        if (command.status === "limit") state.syncLimit = true;
+        if (command.id === previousWorkspace && command.status !== previous)
+          state.syncLimit = command.status === "limit";
       }
+      break;
+    case "sync-review-limit":
+      if (
+        previousWorkspace &&
+        state.sync.statuses[previousWorkspace] === "limit"
+      )
+        state.syncLimit = true;
       break;
     case "sync-dismiss-limit":
       state.syncLimit = false;
@@ -1951,6 +1961,7 @@ export function reduceSimulation(
       state.sync.accounts = [];
       state.sync.links = {};
       state.sync.statuses = {};
+      state.sync.lastSyncedAt = {};
       state.sync.resolutions = {};
       state.syncLimit = false;
       for (const remote of state.sync.remotes) {

@@ -19,6 +19,7 @@ export const synchronizationScenarios = [
     id: "sync-no-open-workspace-two-accounts",
     label: "No workspace open, two accounts",
   },
+  { id: "sync-working-current", label: "Up to date" },
   { id: "sync-working-offline", label: "Offline changes" },
   { id: "sync-working-conflict", label: "Sync conflict" },
 ] as const;
@@ -108,6 +109,7 @@ export type SyncStore = {
   remotes: SyncRemote[];
   links: Record<string, string>;
   statuses: Record<string, SyncStatus>;
+  lastSyncedAt: Record<string, number>;
   resolutions: Record<string, "local" | "remote">;
   nextKey: number;
   nextPairing: number;
@@ -116,6 +118,7 @@ export type SyncStore = {
 export function createSyncStore(scenario: string): SyncStore {
   const working = scenario.startsWith("sync-working-");
   const signedInWithoutSync = scenario === "sync-settings-signed-in";
+  const linked = working || scenario === "sync-settings-two-accounts";
   return {
     accounts: signedInWithoutSync
       ? [personalAccount]
@@ -156,14 +159,21 @@ export function createSyncStore(scenario: string): SyncStore {
         item.id !== "sample-1" ||
         (!signedInWithoutSync && scenario !== "sync-settings-signed-out"),
     ),
-    links:
-      working || scenario === "sync-settings-two-accounts"
-        ? { "sample-1": "sample-1", "sample-2": "sample-2" }
-        : {},
+    links: linked ? { "sample-1": "sample-1", "sample-2": "sample-2" } : {},
     statuses: working
       ? {
           "sample-1":
-            scenario === "sync-working-conflict" ? "conflict" : "offline",
+            scenario === "sync-working-conflict"
+              ? "conflict"
+              : scenario === "sync-working-offline"
+                ? "offline"
+                : "idle",
+        }
+      : {},
+    lastSyncedAt: linked
+      ? {
+          "sample-1": Date.UTC(2026, 9, 14, 9, 18),
+          "sample-2": Date.UTC(2026, 9, 14, 9, 23),
         }
       : {},
     resolutions: {},
@@ -276,9 +286,9 @@ export type SyncAction =
     }
   | { type: "verify-key"; key: string }
   | { type: "download"; folder: string }
+  | { type: "finish-download"; completedAt: number }
   | {
       type:
-        | "finish-download"
         | "interrupt-download"
         | "resume-download"
         | "open-local-copy"
@@ -345,6 +355,7 @@ export function applySyncAction(
     else page.step = "next";
   }
   function link(item: Workspace, remoteId: string, status: SyncStatus) {
+    if (store.links[item.id] !== remoteId) delete store.lastSyncedAt[item.id];
     store.links[item.id] = remoteId;
     store.statuses[item.id] = status;
   }
@@ -354,6 +365,7 @@ export function applySyncAction(
       if (remoteId !== id) continue;
       delete store.links[localId];
       delete store.statuses[localId];
+      delete store.lastSyncedAt[localId];
     }
   }
   switch (action.type) {
@@ -578,6 +590,7 @@ export function applySyncAction(
       if (!selected.devices.includes("This device"))
         selected.devices.push("This device");
       link(downloaded, selected.id, "idle");
+      store.lastSyncedAt[downloaded.id] = action.completedAt;
       return downloaded;
     }
     case "open-local-copy":
@@ -610,6 +623,7 @@ export function applySyncAction(
         selected.key = store.nextKey++;
         selected.devices = ["This device"];
         selected.ready = false;
+        delete store.lastSyncedAt[local.id];
         link(local, selected.id, "sending");
       } else if (page.intent === "setup") {
         const key = store.nextKey++;
@@ -679,6 +693,7 @@ export function applySyncAction(
           if (local) {
             delete store.links[local.id];
             delete store.statuses[local.id];
+            delete store.lastSyncedAt[local.id];
             if (remote)
               remote.devices = remote.devices.filter(
                 (device) => device !== "This device",

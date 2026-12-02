@@ -5,10 +5,10 @@ import NavigationSidebar from "../navigation/NavigationSidebar.vue";
 import { createNavigationState } from "../navigation/model";
 import TabsView from "../tabs/TabsView.vue";
 import { reduceTabs, type TabsAction } from "../tabs/model";
-import { SituateButton, SituateDialog, SituateIcon } from "../ui";
+import { SituateButton, SituateDialog } from "../ui";
 import copy from "../localization/en.synchronization.json";
 import SyncPairingCode from "./SyncPairingCode.vue";
-import { syncStatusLabel, type PairingRequest } from "./model";
+import type { PairingRequest } from "./model";
 import { createSyncTabs } from "./pane-navigation";
 
 const props = defineProps<{
@@ -75,12 +75,8 @@ function act(action: TabsAction) {
           @navigate="navigation.closeNavigation"
         />
       </template>
-      <template #sync-actions>
-        <span class="approval-sync-status"
-          ><SituateIcon name="update" />{{ syncStatusLabel("idle") }}</span
-        >
+      <template v-if="!pending" #sync-actions>
         <span
-          v-if="!pending"
           ref="result"
           class="approval-outcome"
           role="status"
@@ -125,7 +121,6 @@ function act(action: TabsAction) {
 .approval-device h2:focus {
   outline: none;
 }
-.approval-sync-status,
 .approval-outcome {
   display: inline-flex;
   align-items: center;
@@ -133,10 +128,6 @@ function act(action: TabsAction) {
   min-block-size: var(--situate-target-min);
   font-size: var(--situate-text-small);
   color: var(--situate-muted);
-}
-.approval-sync-status > svg {
-  inline-size: 16px;
-  block-size: 16px;
 }
 .approval-outcome:focus {
   outline: none;
