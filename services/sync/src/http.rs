@@ -23,6 +23,7 @@ use tower_http::{
 };
 
 use crate::{
+    local_tls::TlsListener,
     mail::{Mailpit, is_synthetic},
     probes, retention,
 };
@@ -49,7 +50,12 @@ impl Config {
     }
 }
 
-pub(crate) fn serve(listener: TcpListener, store: Store, config: Config) -> io::Result<()> {
+pub(crate) fn serve(
+    listener: TcpListener,
+    store: Store,
+    config: Config,
+    tls: Option<tokio_rustls::TlsAcceptor>,
+) -> io::Result<()> {
     let Config::LocalMail(key) = config else {
         return probes::serve(listener, store);
     };
@@ -81,7 +87,11 @@ pub(crate) fn serve(listener: TcpListener, store: Store, config: Config) -> io::
                 }
             }
         });
-        axum::serve(listener, local_router(state.clone())).await
+        let router = local_router(state.clone());
+        match tls {
+            Some(tls) => axum::serve(TlsListener::new(listener, tls), router).await,
+            None => axum::serve(listener, router).await,
+        }
     })
 }
 

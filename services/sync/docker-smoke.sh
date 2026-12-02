@@ -27,8 +27,8 @@ require_store_refusal() {
 post() {
   local route="$1" payload="$2" expected="$3" status
   shift 3
-  status="$(http --max-time 12 --output "$response" --write-out '%{http_code}' \
-    --header 'Content-Type: application/json' --data "$payload" "$@" "$api_url/v1/account/$route")"
+  status="$(printf '%s' "$payload" | api --max-time 12 --output "$response" --write-out '%{http_code}' \
+    --header 'Content-Type: application/json' --data-binary @- "$@" "$api_url/v1/account/$route")"
   [[ "$status" == "$expected" ]] || die "POST $route: expected HTTP $expected, got $status."
 }
 
@@ -65,19 +65,22 @@ save_session_header() {
 }
 
 create_account() {
-  local email="$1" session_header="$2" device challenge code wrong payload ticket
+  local email="$1" session_header="$2" device challenge code attempt expected payload ticket
   device="$(openssl rand -hex 32)"
   post email-code "$(jq -cn --arg email "$email" '{$email}')" 200
   challenge="$(response_value '.challengeId | strings | select(length > 0)')"
   code="$(mail_code "$email")"
-  wrong=000000
-  [[ "$code" != "$wrong" ]] || wrong=000001
-  payload="$(jq -cn --arg email "$email" --arg challengeId "$challenge" --arg deviceCredential "$device" \
-    '{$email, $challengeId, $deviceCredential}')"
-  post verify-code "$(jq -c --arg code "$wrong" '. + {$code}' <<< "$payload")" 403
-  post verify-code "$(jq -c --arg code "$code" '. + {$code}' <<< "$payload")" 200
+  attempt=000000
+  [[ "$code" != "$attempt" ]] || attempt=000001
+  for expected in 403 200; do
+    payload="$(printf '%s\n' "$email" "$challenge" "$device" "$attempt" | jq -Rnc \
+      'input as $email | input as $challengeId | input as $deviceCredential | input as $code
+       | {$email, $challengeId, $deviceCredential, $code}')"
+    post verify-code "$payload" "$expected"
+    attempt="$code"
+  done
   ticket="$(response_value 'select(.kind == "creationRequired") | .ticket | strings | select(length > 0)')"
-  post confirm-creation "$(jq -cn --arg ticket "$ticket" --arg deviceCredential "$device" '{$ticket, $deviceCredential}')" 200
+  post confirm-creation "$(printf '%s\n' "$ticket" "$device" | jq -Rnc 'input as $ticket | input as $deviceCredential | {$ticket, $deviceCredential}')" 200
   save_session_header "$session_header"
 }
 
@@ -94,7 +97,7 @@ workspace_request() {
   shift 4
   last_workspace_request="$method $path"
   if [[ "$method" == HEAD ]]; then method_args=(--head); else method_args=(--request "$method"); fi
-  status="$(http --max-time 12 --path-as-is --output "$response" --dump-header "$work_dir/headers" \
+  status="$(api --max-time 12 --path-as-is --output "$response" --dump-header "$work_dir/headers" \
     --write-out '%{http_code}' --header "@$session_header" \
     "${method_args[@]}" "$@" "$api_url$path")" || die "$last_workspace_request failed."
   [[ "$status" == "$expected" ]] || die "$last_workspace_request: expected HTTP $expected, got $status."
@@ -118,7 +121,7 @@ upload() {
 }
 
 workspace_round_trip() {
-  local owner="$1" other="$2" copy creation created discovered revision committed publication unit file route head
+  local owner="$1" other="$2" copy creation created discovered revision committed publication unit file route head old_ca
   local -r missing='{"kind":"rejected","reason":"missingMaterial"}'
   local -r stale='{"kind":"rejected","reason":"staleHead"}'
   creation='{"creationId":"smoke-creation","recoveryRecordHex":"00adff"}'
@@ -174,7 +177,11 @@ workspace_round_trip() {
   upload "$owner" "/$copy/units/extra" 507 "$(sha256 "$work_dir/payload-a")" "$work_dir/payload-a"
   age_abandoned_unit
   recreate_postgres
+  old_ca="$SYNC_STACK_TLS_DIR"
+  SYNC_STACK_TLS_DIR="$work_dir/replacement-tls"
+  make_tls_authority "$SYNC_STACK_TLS_DIR"
   start_backend
+  require_untrusted "$old_ca" 'the replaced backend CA'
   workspace_request "$owner" HEAD "$route" 404
   upload "$owner" "$route" 204 "$(sha256 "$work_dir/payload-a")" "$work_dir/payload-a"
   workspace_request "$owner" GET "/$copy/publications/first" 200
@@ -257,15 +264,40 @@ postgres_tests() {
   for proxy in "${proxy_names[@]}"; do runtime_proxy_env+=(--env "$proxy="); done
   builder="$(awk '/^FROM .* AS build$/ {print $2}' "$stack_dir/Dockerfile")"
   [[ "$builder" =~ @sha256:[0-9a-f]{64}$ ]] || die 'Missing pinned sync build image.'
+  (( disposable )) || die 'PostgreSQL tests require a disposable smoke store.'
+  [[ "$(existing_volume_owner docker_local)" == "$project/$SYNC_STACK_VOLUME_OWNER" ]] ||
+    die 'PostgreSQL test volume belongs to another stack.'
   postgres="$(postgres_id)"
+  require_postgres_volume "$postgres"
   compose exec -T postgres createdb -U situate situate_test
-  compose exec -T postgres psql -X -U situate -d situate_test -v ON_ERROR_STOP=1     -c 'CREATE TABLE public.situate_sync_test_runner (id integer)' >/dev/null
+  compose exec -T postgres psql -X -U situate -d situate_test -v ON_ERROR_STOP=1 \
+    -c 'CREATE TABLE public.situate_sync_test_runner (id integer)' >/dev/null
   # Share the database network namespace so tests use numeric loopback without a host port.
-  stack_run docker --host "$endpoint" run --rm --network "container:$postgres" \
+  SITUATE_SYNC_TEST_DATABASE_URL=postgres://situate:local-only@127.0.0.1:5432/situate_test \
+    stack_run docker --host "$endpoint" run --rm --network "container:$postgres" \
     --label "com.docker.compose.project=$project" --label "$run_label=$SYNC_STACK_RUN" \
     --volume "$stack_dir:/src:ro" --workdir /src "${runtime_proxy_env[@]}" \
-    --env SITUATE_SYNC_TEST_DATABASE_URL=postgres://situate:local-only@127.0.0.1:5432/situate_test \
+    --env SITUATE_SYNC_TEST_DATABASE_URL \
     "$builder" cargo test --locked --features postgres-tests --target-dir /tmp/sync-target
+}
+
+require_untrusted() {
+  # Curl's TLS backends can report an invalid chain as a generic handshake error.
+  python3 - "$1/ca.crt" "${api_url##*:}" <<'PY' || die "Expected TLS trust failure with $2."
+import socket
+import ssl
+import sys
+
+host = "127.0.0.1"
+context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+context.load_verify_locations(cafile=sys.argv[1])
+with socket.create_connection((host, int(sys.argv[2])), timeout=2) as tcp:
+    try:
+        with context.wrap_socket(tcp, server_hostname=host):
+            sys.exit("TLS accepted an untrusted CA")
+    except ssl.SSLCertVerificationError:
+        pass
+PY
 }
 
 main() {
@@ -285,20 +317,22 @@ main() {
   export SITUATE_SYNC_ACCOUNT_BYTES=15 SITUATE_SYNC_STAGING_BYTES=12
   prepare_stack
   prepare_image "$image"
-  if [[ -z "$work_dir" ]]; then work_dir="$(mktemp -d "${TMPDIR:-/tmp}/situate-sync.XXXXXXXX")"; fi
   response="$work_dir/response.json"
+  make_tls_authority "$SYNC_STACK_TLS_DIR"
   start_dependencies
   require_store_refusal
   start_backend
-  health="$(http --output /dev/null --write-out '%{http_code}' "$api_url/healthz")"
+  health="$(api --output /dev/null --write-out '%{http_code}' "$api_url/healthz")"
   [[ "$health" == 200 ]] || die "Expected HTTP 200 on /healthz, got $health."
+  make_tls_authority "$work_dir/unrelated-tls"
+  require_untrusted "$work_dir/unrelated-tls" 'an unrelated CA'
   owner_header="$work_dir/owner.header"
   other_header="$work_dir/other.header"
   create_account smoke@example.test "$owner_header"
   create_account smoke-other@example.test "$other_header"
   workspace_round_trip "$owner_header" "$other_header"
   postgres_tests
-  printf '%s\n' 'Sync account access, workspace transfer and store reuse passed.'
+  printf '%s\n' 'Sync TLS trust, account access, workspace transfer and store reuse passed.'
 }
 
 if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then main "$@"; fi

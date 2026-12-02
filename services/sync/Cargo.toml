@@ -16,11 +16,13 @@ hmac = "0.13.0"
 httparse = "1.10.1"
 lettre = { version = "0.11", default-features = false, features = ["builder", "smtp-transport"] }
 postgres = "0.19"
+rustls-pki-types = { version = "=1.15.1", features = ["std"] }
 serde = { version = "1", features = ["derive"] }
 sha2 = "0.11.0"
 tempfile = "3.27.0"
 thiserror = "2.0.21"
-tokio = { version = "1", features = ["net", "rt", "sync", "time"] }
+tokio = { version = "1", features = ["macros", "net", "rt", "sync", "time"] }
+tokio-rustls = { version = "=0.26.6", default-features = false, features = ["ring", "tls12"] }
 tower-http = { version = "0.6", features = ["limit", "set-header", "timeout"] }
 uuid = { version = "1.29.0", features = ["v4"] }
 

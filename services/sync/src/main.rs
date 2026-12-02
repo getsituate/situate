@@ -1,4 +1,5 @@
 mod http;
+mod local_tls;
 mod mail;
 mod probes;
 mod retention;
@@ -14,18 +15,20 @@ use std::{
 use situate_sync::{Limits, Store};
 use tempfile::NamedTempFile;
 
-const USAGE: &str = "Usage: situate-sync --listen <IPv4:PORT> [--initialize] [--ready-file <NEW_PATH>]\n       situate-sync --migrate-v1-to-v2 <system-identifier>:<database-oid>";
+const USAGE: &str = "Usage: situate-sync --listen <IPv4:PORT> [--initialize] [--ready-file <NEW_PATH>] [--allow-local-http]\n       situate-sync --migrate-v1-to-v2 <system-identifier>:<database-oid>";
 const MIGRATE: &str = "--migrate-v1-to-v2";
 
 struct Options {
     listen: SocketAddrV4,
     initialize: bool,
     ready_file: Option<PathBuf>,
+    allow_local_http: bool,
 }
 
 impl Options {
     fn parse(mut args: impl Iterator<Item = std::ffi::OsString>) -> Result<Self, &'static str> {
         let (mut listen, mut initialize, mut ready_file) = (None, false, None);
+        let mut allow_local_http = false;
         while let Some(flag) = args.next() {
             match flag.to_str() {
                 Some("--listen") if listen.is_none() => {
@@ -36,6 +39,7 @@ impl Options {
                     );
                 }
                 Some("--initialize") if !initialize => initialize = true,
+                Some("--allow-local-http") if !allow_local_http => allow_local_http = true,
                 Some("--ready-file") if ready_file.is_none() => {
                     ready_file = Some(path_argument(args.next())?)
                 }
@@ -46,6 +50,7 @@ impl Options {
             listen: listen.ok_or(USAGE)?,
             initialize,
             ready_file,
+            allow_local_http,
         })
     }
 }
@@ -114,6 +119,23 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     }
     let options = Options::parse(args)?;
     let http_config = http::Config::from_env()?;
+    let tls = local_tls::from_env()?;
+    match (&http_config, tls.is_some(), options.allow_local_http) {
+        (http::Config::LocalMail(_), true, false) if options.ready_file.is_none() => {}
+        (http::Config::LocalMail(_), true, _) => {
+            return Err(
+                "local TLS cannot be combined with --allow-local-http or --ready-file".into(),
+            );
+        }
+        (http::Config::LocalMail(_), false, true) if options.listen.ip().is_loopback() => {}
+        (http::Config::LocalMail(_), false, _) => {
+            return Err("local mail requires TLS or --allow-local-http on loopback".into());
+        }
+        (http::Config::ProbesOnly, false, false) => {}
+        (http::Config::ProbesOnly, _, _) => {
+            return Err("local TLS and --allow-local-http require local mail".into());
+        }
+    }
     let database_url = database_url()?;
     let limits = options
         .initialize
@@ -131,7 +153,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         };
         write_ready(&path, bound).map_err(|error| format!("cannot publish readiness: {error}"))?;
     }
-    http::serve(listener, store, http_config)?;
+    http::serve(listener, store, http_config, tls)?;
     Ok(())
 }
 

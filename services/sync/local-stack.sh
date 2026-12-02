@@ -7,7 +7,7 @@ source "$(dirname "${BASH_SOURCE[0]}")/stack-common.sh"
 main() {
   local usage="Usage: ${0##*/} --project <worktree-unique slug> --ready-file <new path>
        ${0##*/} --project <existing slug> --migrate-v1-to-v2"
-  local ready_file='' ready_dir migrate=0
+  local ready_file='' ready_dir ca_der migrate=0
   if [[ $# == 1 && "$1" == --help ]]; then printf '%s\n' "$usage"; return; fi
   while (( $# )); do
     if [[ "$1" == --migrate-v1-to-v2 ]]; then
@@ -44,7 +44,8 @@ main() {
   ready_tmp="$(mktemp "$ready_dir/.situate-sync.XXXXXXXX")"
   prepare_image ''
   start_stack
-  printf '%s\n%s\n' "$api_url" "$mail_url" > "$ready_tmp"
+  ca_der="$(openssl x509 -in "$SYNC_STACK_TLS_DIR/ca.crt" -outform DER | openssl base64 -A)"
+  printf '%s\n%s\n%s\n' "$api_url" "$mail_url" "$ca_der" > "$ready_tmp"
   python3 -c 'import os, sys; os.link(sys.argv[1], sys.argv[2])' "$ready_tmp" "$ready_file"
   rm -f -- "$ready_tmp"
   ready_tmp=
