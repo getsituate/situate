@@ -26,6 +26,38 @@ fn stages_complete_bytes_and_inspects_only_the_reference() {
 }
 
 #[test]
+fn retained_download_checks_wire_scope_and_the_exact_expected_reference() {
+    let scope = Scope::decode(&fixture("scope")).unwrap();
+    let request = RetainedUnitRequest { scope, id: ID };
+    let wire = fixture("read_unit");
+    assert_eq!(request.encode(), wire);
+    assert_eq!(RetainedUnitRequest::decode(&wire).unwrap(), request);
+    assert!(StagedUnitRequest::decode(&wire).is_err());
+
+    let unit = fixture("manifest");
+    let reference = UnitRef::decode(&fixture("manifest_reference")).unwrap();
+    let reply = fixture("read_unit_reply");
+    assert_eq!(request.encode_unit(&unit).unwrap(), reply);
+    assert_eq!(
+        request
+            .decode_unit(&reply, NonZeroU64::MIN, &reference)
+            .unwrap(),
+        unit
+    );
+    assert!(
+        request
+            .decode_unit(&reply, NonZeroU64::new(2).unwrap(), &reference)
+            .is_err()
+    );
+    let mut altered = reply;
+    *altered.last_mut().unwrap() ^= 1;
+    assert!(matches!(
+        request.decode_unit(&altered, NonZeroU64::MIN, &reference),
+        Err(Error::DigestMismatch)
+    ));
+}
+
+#[test]
 fn ignores_no_extra_bytes_or_unsupported_cut() {
     let valid = fixture("put_unit");
     let mut trailer = valid.clone();

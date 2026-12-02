@@ -82,6 +82,8 @@ def main():
             emit("inspect_unit", encode([1, scope, 43, [unit_id]]))
             emit("put_unit_reply", encode([1, scope, 42, [reference]]))
             emit("inspect_unit_reply", encode([1, scope, 43, [reference]]))
+            emit("read_unit", encode([1, scope, 44, [unit_id]]))
+            emit("read_unit_reply", encode([1, scope, 44, [wire]]))
         return reference
 
     manifest = unit("manifest", revision, b"M", 0, 0)
@@ -94,6 +96,11 @@ def main():
     emit("publish_reply", encode([1, scope, 4, [0, pub_hash]]))
     emit("publish_lookup", encode([1, scope, 51, [4, publication[3]]]))
     emit("publish_missing", encode([1, scope, 51, [1, 2]]))
+    first_log_item = [signed(genesis), record]
+    published_log_item = [signed(publication), None]
+    emit("published_log", encode([1, scope, 41, [pub_hash, [first_log_item, published_log_item]]]))
+    emit("published_log_first_page", encode([1, scope, 41, [pub_hash, [first_log_item]]]))
+    emit("published_log_next_page", encode([1, scope, 41, [pub_hash, [published_log_item]]]))
     emit("first_fork", encode(signed([*publication[:3], b"F" * 32, *publication[4:]])))
     entry_vector("restart_publication", [1, restart_hash, *publication[2:]])
 

@@ -2,12 +2,11 @@ use crate::cbor::{
     self, Decoder, read_record_envelope as read_envelope, record_envelope as envelope,
 };
 use crate::{
-    Digest, Error, GenesisAttachment, Id, RecoveryRecord, ReservationRejection, Scope, SignedEntry,
-    Transition,
+    Digest, Error, GenesisAttachment, Id, ReservationRejection, Scope, SignedEntry, Transition,
 };
 
 const GENESIS: u64 = 0;
-const READ_LOG_PAGE: u64 = 41;
+pub(crate) const READ_LOG_PAGE: u64 = 41;
 const READ_RECEIPT: u64 = 51;
 
 pub const MAX_GENESIS_REQUEST_BYTES: usize = 1024;
@@ -221,6 +220,10 @@ impl ProvisionalLogRequest {
         self.anchor
     }
 
+    pub fn limit(&self) -> u8 {
+        self.limit
+    }
+
     pub fn encode(&self) -> Vec<u8> {
         let mut out = envelope(self.scope, READ_LOG_PAGE);
         cbor::array(&mut out, 2);
@@ -250,78 +253,6 @@ impl ProvisionalLogRequest {
         let limit = u8::try_from(input.uint()?).map_err(|_| Error::InvalidCbor)?;
         input.finish()?;
         Self::new(scope, anchor, limit)
-    }
-}
-
-/// The ordinary provisional log contains at most one entry. A page does not
-/// establish the trust anchor: verify the entry against the independently known key.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct ProvisionalLogPage {
-    pub tip: Digest,
-    pub genesis: Option<(SignedEntry, RecoveryRecord)>,
-}
-
-impl ProvisionalLogPage {
-    pub fn encode(&self, request: ProvisionalLogRequest) -> Result<Vec<u8>, Error> {
-        self.check(request)?;
-        let mut out = envelope(request.scope, READ_LOG_PAGE);
-        cbor::array(&mut out, 2);
-        cbor::bytes(&mut out, &self.tip);
-        if let Some((entry, record)) = &self.genesis {
-            cbor::array(&mut out, 1);
-            cbor::array(&mut out, 2);
-            out.extend(entry.encode());
-            out.extend(record.encode());
-        } else {
-            cbor::array(&mut out, 0);
-        }
-        Ok(out)
-    }
-
-    pub fn decode(request: ProvisionalLogRequest, bytes: &[u8]) -> Result<Self, Error> {
-        if bytes.len() > MAX_GENESIS_REQUEST_BYTES {
-            return Err(Error::InvalidLength);
-        }
-        let mut input = Decoder(bytes);
-        if read_envelope(&mut input)? != (request.scope, READ_LOG_PAGE) {
-            return Err(Error::InvalidCbor);
-        }
-        input.array(2)?;
-        let tip = input.bytes_fixed()?;
-        let genesis = match input.array_len()? {
-            0 => None,
-            1 => {
-                input.array(2)?;
-                Some((
-                    SignedEntry::read(&mut input, Some(GENESIS))?,
-                    RecoveryRecord::read(&mut input)?,
-                ))
-            }
-            _ => return Err(Error::InvalidCbor),
-        };
-        input.finish()?;
-        let page = Self { tip, genesis };
-        page.check(request)?;
-        Ok(page)
-    }
-
-    fn check(&self, request: ProvisionalLogRequest) -> Result<(), Error> {
-        match (&self.genesis, request.anchor) {
-            (Some((entry, record)), None) => match entry.body().transition {
-                Transition::Genesis {
-                    record_hash,
-                    restart: None,
-                    ..
-                } if self.tip == entry.hash(&request.scope)
-                    && record_hash == record.hash(&request.scope) =>
-                {
-                    Ok(())
-                }
-                _ => Err(Error::InvalidRecord),
-            },
-            (None, Some(anchor)) if anchor == self.tip => Ok(()),
-            _ => Err(Error::InvalidRecord),
-        }
     }
 }
 

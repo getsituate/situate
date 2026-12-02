@@ -422,6 +422,10 @@ impl AsRef<[u8]> for DownloadBuffer {
     }
 }
 
+pub(super) fn buffered_download(bytes: Vec<u8>, slot: OwnedSemaphorePermit) -> Bytes {
+    Bytes::from_owner(DownloadBuffer { bytes, _slot: slot })
+}
+
 async fn download<M: Send + 'static>(
     State(state): State<AccountState<M>>,
     Extension(auth): Extension<Authorized>,
@@ -439,10 +443,7 @@ async fn download<M: Send + 'static>(
                     byte_length: bytes.len(),
                     digest: Sha256::digest(&bytes).into(),
                 };
-                (
-                    info,
-                    Bytes::from_owner(DownloadBuffer { bytes, _slot: slot }),
-                )
+                (info, buffered_download(bytes, slot))
             }))
         })
         .await?;

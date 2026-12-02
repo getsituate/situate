@@ -7,6 +7,7 @@
 mod cbor;
 #[cfg(feature = "client")]
 mod client;
+mod creator_log_wire;
 mod genesis_wire;
 mod log;
 #[cfg(feature = "client")]
@@ -27,9 +28,10 @@ mod tests;
 
 #[cfg(feature = "client")]
 pub use client::{SealedUnit, open, seal};
+pub use creator_log_wire::{CreatorLogPage, MAX_CREATOR_LOG_PAGE_BYTES};
 pub use genesis_wire::{
     EntryReceipt, GenesisReceipt, GenesisRequest, GenesisSubmission, MAX_GENESIS_REQUEST_BYTES,
-    ProvisionalLogPage, ProvisionalLogRequest,
+    ProvisionalLogRequest,
 };
 pub use log::{
     DeviceRecord, EntryBody, GenesisAttachment, Head, MAX_LOG_ITEM_BYTES, MAX_PAYLOAD_REFS,
@@ -44,7 +46,10 @@ pub use reservation_wire::{
     ReservationResponse, SessionIdentity,
 };
 pub use scope::{Scope, UuidV4};
-pub use staged_unit_wire::{MAX_STAGED_UNIT_REQUEST_BYTES, StagedUnitRequest};
+pub use staged_unit_wire::{
+    MAX_RETAINED_UNIT_RESPONSE_BYTES, MAX_STAGED_UNIT_REQUEST_BYTES, RetainedUnitRequest,
+    StagedUnitRequest,
+};
 pub use unit::{Digest, Id, MAX_UNIT_BYTES, ParsedUnit, UnitHeader, UnitPosition, UnitRef};
 #[cfg(feature = "client")]
 pub use verify::VerifiedManifestHead;
