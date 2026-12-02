@@ -36,7 +36,6 @@ const services = {
     name: "gmail.name",
     common: ["read", "draft"],
     groups: [
-      ["gmail.group.reading", ["metadata", "read"]],
       ["gmail.group.writing", ["draft", "send"]],
       ["gmail.group.organizing", ["labels", "modify", "insert"]],
       ["gmail.group.filters", ["filtersRead", "filtersWrite"]],
@@ -62,7 +61,6 @@ const permissionService = (permission) =>
 const only = (permissions, service) =>
   permissions.filter((permission) => permissionService(permission) === service);
 const permissionHelp = {
-  metadata: "gmail.metadataHelp",
   modify: "gmail.modifyHelp",
   delete: "gmail.deleteHelp",
   calendarClearPrimary: "google.clearPrimaryHelp",
@@ -93,10 +91,12 @@ const sectionTitle = { fontSize: "var(--situate-text-lead)", lineHeight: 1.35 };
 const groupTitle = { fontWeight: 650, fontSize: "var(--situate-text-body)" };
 
 export default ({ vue, ui, service, localization }) => {
-  const { h, ref, nextTick, useId, onMounted, onBeforeUnmount } = vue;
+  const { h, ref, computed, nextTick, useId, onMounted, onBeforeUnmount } = vue;
   const {
     SituateButton: Button,
     SituateCheckbox: Checkbox,
+    SituateDisclosure: Disclosure,
+    SituateRadio: Radio,
     SituateInfoButton: InfoButton,
     SituateDialog: Dialog,
     SituateErrorDialog: ErrorDialog,
@@ -104,17 +104,23 @@ export default ({ vue, ui, service, localization }) => {
   const { text, error: message } = localization;
   const label = (key, params) => text(`google.${key}`, params);
   const serviceName = (key) => text(services[key].name);
+  const displayPermissions = (permissions) =>
+    permissions.includes("read")
+      ? permissions.filter((permission) => permission !== "metadata")
+      : permissions;
   const describe = (permissions) =>
-    permissions
+    displayPermissions(permissions)
       .map((permission) => text(permissionKey(permission)))
       .join(" · ");
-  const summarize = (permissions) =>
-    permissions.length <= 2
-      ? describe(permissions)
+  const summarize = (permissions) => {
+    const displayed = displayPermissions(permissions);
+    return displayed.length <= 2
+      ? describe(displayed)
       : label("permissionSummary", {
-          permissions: describe(permissions.slice(0, 2)),
-          count: permissions.length - 2,
+          permissions: describe(displayed.slice(0, 2)),
+          count: displayed.length - 2,
         });
+  };
   const button = (key, onClick, attrs = {}) =>
     h(Button, { onClick, ...attrs }, () => label(key));
   const p = (value, style, attrs = {}) =>
@@ -133,6 +139,20 @@ export default ({ vue, ui, service, localization }) => {
           const loading = ref(true);
           const editor = ref();
           const selected = ref([]);
+          const readAccess = computed(() =>
+            selected.value.includes("read")
+              ? "read"
+              : selected.value.includes("metadata")
+                ? "metadata"
+                : "",
+          );
+          const requested = computed(() =>
+            editor.value?.serviceKey !== "calendar" &&
+            readAccess.value === "read" &&
+            !selected.value.includes("metadata")
+              ? [...selected.value, "metadata"]
+              : selected.value,
+          );
           const expanded = ref([]);
           const drafts = new Map();
           const attempt = ref();
@@ -216,17 +236,34 @@ export default ({ vue, ui, service, localization }) => {
               ? [...selected.value, permission]
               : selected.value.filter((value) => value !== permission);
           }
+          function changeReadAccess(access) {
+            invalid.value = false;
+            const other = selected.value.filter(
+              (permission) =>
+                permission !== "read" && permission !== "metadata",
+            );
+            selected.value = access ? [...other, access] : other;
+          }
+          function selectAll(keys) {
+            invalid.value = false;
+            const permissions = keys.flatMap((key) => [
+              ...services[key].common,
+              ...services[key].groups.flatMap(([, options]) => options),
+            ]);
+            selected.value = [...new Set([...selected.value, ...permissions])];
+            expanded.value = keys;
+          }
           function changes() {
             const confirmed = editor.value.account?.permissions ?? [];
             return {
-              added: selected.value.filter(
+              added: requested.value.filter(
                 (permission) => !confirmed.includes(permission),
               ),
               removed: confirmed.filter(
-                (permission) => !selected.value.includes(permission),
+                (permission) => !requested.value.includes(permission),
               ),
               retained: confirmed.filter((permission) =>
-                selected.value.includes(permission),
+                requested.value.includes(permission),
               ),
             };
           }
@@ -263,7 +300,7 @@ export default ({ vue, ui, service, localization }) => {
               const granted = await call("authorize", {
                 id: attempt.value,
                 accountId: account?.id,
-                permissions: selected.value,
+                permissions: requested.value,
               });
               accounts.value = account
                 ? accounts.value.map((item) =>
@@ -453,7 +490,13 @@ export default ({ vue, ui, service, localization }) => {
           }
           function checkbox(permission, invalidPermission) {
             const key = `${id}-${permission}`;
-            const detail = permissionHelp[permission];
+            const reading = permission === "read";
+            const limited = reading && readAccess.value === "metadata";
+            const detail = reading
+              ? limited
+                ? "gmail.metadataHelp"
+                : "google.readIncludesDetails"
+              : permissionHelp[permission];
             const error = invalid.value && invalidPermission === permission;
             return h(
               "label",
@@ -470,7 +513,9 @@ export default ({ vue, ui, service, localization }) => {
               [
                 h(Checkbox, {
                   id: key,
-                  modelValue: selected.value.includes(permission),
+                  modelValue: reading
+                    ? Boolean(readAccess.value)
+                    : selected.value.includes(permission),
                   "aria-labelledby": `${key}-label`,
                   "aria-invalid": error || undefined,
                   "aria-describedby":
@@ -478,13 +523,17 @@ export default ({ vue, ui, service, localization }) => {
                       .filter(Boolean)
                       .join(" ") || undefined,
                   "onUpdate:modelValue": (checked) =>
-                    changePermission(permission, checked),
+                    reading
+                      ? changeReadAccess(checked ? "read" : "")
+                      : changePermission(permission, checked),
                 }),
                 h("span", [
                   h(
                     "span",
                     { id: `${key}-label` },
-                    text(permissionKey(permission)),
+                    limited
+                      ? label("readDetailsOnly")
+                      : text(permissionKey(permission)),
                   ),
                   detail
                     ? h(
@@ -500,18 +549,66 @@ export default ({ vue, ui, service, localization }) => {
               ],
             );
           }
+          function readPicker(invalidPermission) {
+            return h("div", { key: "read" }, [
+              checkbox("read", invalidPermission),
+              h(
+                Disclosure,
+                {
+                  label: label("readAccessOptions"),
+                  style: { ...small, paddingInlineStart: space(3) },
+                },
+                () =>
+                  h(
+                    "fieldset",
+                    {
+                      "aria-label": label("readAccessOptions"),
+                      style: { border: 0, margin: 0, padding: 0 },
+                    },
+                    ["read", "metadata"].map((access) =>
+                      h(
+                        "label",
+                        {
+                          key: access,
+                          style: {
+                            ...row,
+                            flexWrap: "nowrap",
+                            minBlockSize: "44px",
+                            cursor: "pointer",
+                          },
+                        },
+                        [
+                          h(Radio, {
+                            name: `${id}-read-access`,
+                            value: access,
+                            modelValue: readAccess.value,
+                            "onUpdate:modelValue": changeReadAccess,
+                          }),
+                          access === "read"
+                            ? text(permissionKey("read"))
+                            : label("readDetailsOnly"),
+                        ],
+                      ),
+                    ),
+                  ),
+              ),
+            ]);
+          }
           function permissionPicker(key, invalidPermission) {
             const { account } = editor.value;
             const { common, groups } = services[key];
             const known = account
               ? [...account.permissions, ...account.missing]
               : [];
-            const visible = [...new Set([...common, ...only(known, key)])];
+            const visible = [
+              ...new Set([...common, ...only(known, key)]),
+            ].filter((permission) => permission !== "metadata");
             const open = expanded.value.includes(key);
             const optionsId = `${id}-${key}-options`;
             const missing = only(account?.missing ?? [], key);
             const extraSelected = only(selected.value, key).filter(
-              (permission) => !visible.includes(permission),
+              (permission) =>
+                permission !== "metadata" && !visible.includes(permission),
             );
             return h(
               "section",
@@ -534,7 +631,9 @@ export default ({ vue, ui, service, localization }) => {
                 h(
                   "div",
                   visible.map((permission) =>
-                    checkbox(permission, invalidPermission),
+                    permission === "read"
+                      ? readPicker(invalidPermission)
+                      : checkbox(permission, invalidPermission),
                   ),
                 ),
                 h(
@@ -648,10 +747,19 @@ export default ({ vue, ui, service, localization }) => {
               ];
             const keys = serviceKey ? [serviceKey] : serviceIds;
             return [
-              heading(
-                serviceKey ? "editService" : account ? "reconnect" : "connect",
-                { service: serviceKey && serviceName(serviceKey) },
-              ),
+              h("div", { style: spread }, [
+                heading(
+                  serviceKey
+                    ? "editService"
+                    : account
+                      ? "reconnect"
+                      : "connect",
+                  { service: serviceKey && serviceName(serviceKey) },
+                ),
+                button("selectAllPermissions", () => selectAll(keys), {
+                  variant: "secondary",
+                }),
+              ]),
               account
                 ? p(account.email, small, {
                     "data-localization-content": "identity",
@@ -748,7 +856,7 @@ export default ({ vue, ui, service, localization }) => {
                         ),
                         h(
                           "ul",
-                          removed.map((permission) =>
+                          displayPermissions(removed).map((permission) =>
                             h(
                               "li",
                               { key: permission },

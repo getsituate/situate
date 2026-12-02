@@ -93,6 +93,7 @@ enum Operation {
     },
     CreateDraft {
         raw: String,
+        thread_id: Option<String>,
     },
     UpdateDraft {
         id: String,
@@ -386,8 +387,15 @@ impl Operation {
             Self::GetDraft { id: item } => {
                 R::new(P::Draft, M::GET, &["drafts", id(&item)?]).query("format", "full")
             }
-            Self::CreateDraft { raw: mime } => {
-                R::new(P::Draft, M::POST, &["drafts"]).body(json!({"message":{"raw":raw(&mime)?}}))
+            Self::CreateDraft {
+                raw: mime,
+                thread_id,
+            } => {
+                let mut message = json!({"raw": raw(&mime)?});
+                if let Some(thread_id) = thread_id.as_deref() {
+                    message["threadId"] = json!(id(thread_id)?);
+                }
+                R::new(P::Draft, M::POST, &["drafts"]).body(json!({"message": message}))
             }
             Self::UpdateDraft {
                 id: item,

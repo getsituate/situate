@@ -1,0 +1,34 @@
+{
+  "schemaVersion": 2,
+  "id": "gmail-thread-drafts",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": [
+        {
+          "id": "gmail-thread-drafts",
+          "type": "new",
+          "platforms": ["macos"],
+          "title": "Draft replies in Gmail threads",
+          "paragraphs": [
+            "Plugins with permission to manage drafts can save a reply in an existing Gmail thread without sending it."
+          ]
+        }
+      ]
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": [
+        {
+          "id": "gmail-thread-drafts",
+          "type": "new",
+          "platforms": ["macos"],
+          "title": "Antwortentwürfe in Gmail-Unterhaltungen",
+          "paragraphs": [
+            "Plugins mit der Berechtigung zum Verwalten von Entwürfen können eine Antwort direkt in einer bestehenden Gmail-Unterhaltung speichern, ohne sie zu senden."
+          ]
+        }
+      ]
+    }
+  }
+}

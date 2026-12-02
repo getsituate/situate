@@ -83,6 +83,44 @@ fn read_permission_can_request_headers_without_the_full_message() {
 }
 
 #[test]
+fn create_draft_can_target_an_existing_thread() {
+    let account = Uuid::new_v4();
+    let (_, request) = parse(
+        "createDraft",
+        json!({"accountId": account, "input": {"raw": "dGVzdA", "threadId": "fixture-thread"}}),
+    )
+    .unwrap();
+    assert_eq!(request.method, Method::POST);
+    assert_eq!(
+        request.url.as_str(),
+        "https://gmail.googleapis.com/gmail/v1/users/me/drafts"
+    );
+    assert_eq!(
+        request.body,
+        Some(json!({"message": {"raw": "dGVzdA", "threadId": "fixture-thread"}}))
+    );
+
+    let (_, standalone) = parse(
+        "createDraft",
+        json!({"accountId": account, "input": {"raw": "dGVzdA"}}),
+    )
+    .unwrap();
+    assert_eq!(standalone.body, Some(json!({"message": {"raw": "dGVzdA"}})));
+
+    for invalid in [json!(""), json!("drafts/another-thread"), json!(123)] {
+        assert_eq!(
+            parse(
+                "createDraft",
+                json!({"accountId": account, "input": {"raw": "dGVzdA", "threadId": invalid}}),
+            )
+            .err()
+            .as_deref(),
+            Some(INVALID)
+        );
+    }
+}
+
+#[test]
 fn every_operation_family_needs_both_account_permission_and_the_google_grant() {
     let id = Uuid::new_v4();
     for (operation, permission, scope, input) in [
@@ -109,7 +147,7 @@ fn every_operation_family_needs_both_account_permission_and_the_google_grant() {
             "createDraft",
             Permission::Draft,
             "gmail.compose",
-            json!({"raw":"dGVzdA"}),
+            json!({"raw":"dGVzdA","threadId":"fixture-thread"}),
         ),
         (
             "insertMessage",
