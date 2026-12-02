@@ -19,6 +19,7 @@ const emit = defineEmits<{ action: [action: SyncAction] }>();
 const id = useId();
 const heading = ref<HTMLHeadingElement>();
 const dialogHeading = ref<HTMLHeadingElement>();
+const changeEmailButton = ref<InstanceType<typeof SituateButton>>();
 const emailInput = ref<InstanceType<typeof SituateInput>>();
 const email = ref("");
 const inUse = ref(false);
@@ -49,6 +50,10 @@ watch(
   { immediate: true },
 );
 
+function confirmSignOut(event: MouseEvent) {
+  (event.currentTarget as HTMLElement).focus();
+  emit("action", { type: "confirm", confirmation: { kind: "sign-out" } });
+}
 function changeEmail() {
   email.value = "";
   inUse.value = false;
@@ -61,38 +66,36 @@ function requestChange() {
   if (!inUse.value)
     emit("action", { type: "request-email-change", email: email.value });
 }
-function cancelTask() {
+async function cancelTask() {
   emit("action", { type: "cancel-account-task" });
+  await nextTick();
+  changeEmailButton.value?.focus({ preventScroll: true });
 }
 </script>
 
 <template>
   <section class="sync-account-view" aria-label="Situate account">
-    <header class="sync-account-heading">
-      <SituateIconButton
-        v-if="page.mode !== 'settings'"
-        icon="back"
-        :label="copy.backToSynchronization"
-        @click="emit('action', { type: 'back' })"
-      />
-      <h3 ref="heading" tabindex="-1">Situate account</h3>
-    </header>
+    <h3 ref="heading" tabindex="-1">Situate account</h3>
     <template v-if="page.account">
-      <p>{{ page.account }}</p>
+      <div class="setting-row sync-account-email">
+        <div>
+          <strong>{{ copy.accountEmailLabel }}</strong>
+          <p>{{ page.account }}</p>
+        </div>
+        <SituateButton
+          ref="changeEmailButton"
+          variant="secondary"
+          size="small"
+          @click="changeEmail"
+          >{{ copy.changeEmail }}</SituateButton
+        >
+      </div>
       <div class="sync-account-actions">
-        <SituateButton variant="secondary" size="small" @click="changeEmail">{{
-          copy.changeEmail
-        }}</SituateButton>
         <SituateButton
           variant="secondary"
           size="small"
-          @click="
-            emit('action', {
-              type: 'confirm',
-              confirmation: { kind: 'sign-out' },
-            })
-          "
-          >Sign out on all devices</SituateButton
+          @click="confirmSignOut"
+          >{{ copy.signOutEverywhere }}</SituateButton
         >
         <SituateButton
           variant="secondary"
@@ -129,7 +132,10 @@ function cancelTask() {
         class="sync-address-form"
         @submit.prevent="requestChange"
       >
-        <label :for="id">New email address</label>
+        <div :id="`${id}-help`" data-dialog-help>
+          {{ copy.changeEmailHelp }}
+        </div>
+        <label :for="id">{{ copy.newEmailLabel }}</label>
         <SituateInput
           :id="id"
           ref="emailInput"
@@ -138,7 +144,8 @@ function cancelTask() {
           required
           autofocus
           :aria-invalid="inUse || undefined"
-          :aria-describedby="inUse ? `${id}-error` : undefined"
+          :aria-describedby="inUse ? `${id}-help ${id}-error` : `${id}-help`"
+          @update:model-value="inUse = false"
         />
         <div v-if="inUse" :id="`${id}-error`" role="alert">
           {{ copy.emailInUse }}
@@ -180,20 +187,25 @@ function cancelTask() {
   justify-items: start;
   gap: var(--situate-space-3);
 }
-.sync-account-heading {
-  display: flex;
-  align-items: center;
-  gap: var(--situate-space-3);
-}
 .sync-account-view :is(h2, h3):focus {
   outline: none;
 }
 .sync-account-view :is(h3, p) {
   margin: 0;
 }
+.sync-account-email {
+  inline-size: 100%;
+  box-sizing: border-box;
+  flex-wrap: wrap;
+  gap: var(--situate-space-2) var(--situate-space-3);
+  overflow-wrap: anywhere;
+}
 .sync-address-form {
   display: grid;
   gap: var(--situate-space-2);
+}
+.sync-address-form [data-dialog-help] {
+  margin-block-end: var(--situate-space-2);
 }
 .sync-address-form :deep(.situate-input) {
   inline-size: 100%;

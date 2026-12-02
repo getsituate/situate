@@ -244,6 +244,77 @@ describe("synchronization account context", () => {
     });
   });
 
+  it("revokes only a confirmed device grant in the selected workspace without linking it", () => {
+    const { store, page, send } = example(
+      "sync-no-open-workspace-two-accounts",
+      "manage",
+    );
+    const garden = store.remotes.find(({ id }) => id === "garden-journal")!;
+    const field = store.remotes.find(({ id }) => id === "sample-1")!;
+    send({ type: "choose-account", email: personalAccount });
+    send({ type: "choose-workspace", id: garden.id });
+    const revoke = {
+      type: "confirm",
+      confirmation: {
+        kind: "revoke",
+        device: "Travel Mac",
+        remoteId: garden.id,
+      },
+    } as const;
+    send({
+      ...revoke,
+      confirmation: { ...revoke.confirmation, remoteId: field.id },
+    });
+    send({ type: "accept-confirm" });
+    send(revoke);
+    send({ type: "dismiss-confirm" });
+    send({ type: "accept-confirm" });
+    expect(garden.devices).toContain("Travel Mac");
+    send(revoke);
+    send({ type: "accept-confirm", unconfirmed: true });
+    expect(page.problem).toBe("revoke-unconfirmed");
+    expect(garden.devices).toContain("Travel Mac");
+    send({ type: "dismiss-confirm" });
+
+    send(revoke);
+    send({ type: "accept-confirm" });
+    expect(garden.devices).toEqual(["Home Mac"]);
+    expect(field.devices).toContain("Travel Mac");
+    expect(store.links).toEqual({});
+    expect(store.accounts).toEqual([personalAccount, workAccount]);
+  });
+
+  it("requires a verified replacement address and confirmed sign-out", () => {
+    const { store, page, send } = example("sync-settings-two-accounts");
+    send({ type: "account-settings" });
+    send({ type: "change-email" });
+    send({ type: "request-email-change", email: workAccount });
+    expect(page.step).toBe("change-email");
+    const nextEmail = "updated@example.com";
+    send({ type: "request-email-change", email: nextEmail });
+    send({ type: "verify-code", code: "000000" });
+    expect(linkedRemote(store, fieldNotes.id)?.account).toBe(personalAccount);
+    send({ type: "verify-code", code: emailCode });
+    const linked = linkedRemote(store, fieldNotes.id)!;
+    expect(linked.account).toBe(nextEmail);
+    expect(linked.devices).toContain("This device");
+
+    const signOut = {
+      type: "confirm",
+      confirmation: { kind: "sign-out" },
+    } as const;
+    send(signOut);
+    send({ type: "accept-confirm", unconfirmed: true });
+    expect(page.problem).toBe("sign-out-unconfirmed");
+    expect(store.accounts).toEqual([nextEmail, workAccount]);
+    send({ type: "dismiss-confirm" });
+    send(signOut);
+    send({ type: "accept-confirm" });
+    expect(store.accounts).toEqual([workAccount]);
+    expect(linkedRemote(store, fieldNotes.id)).toBe(linked);
+    expect(linked.devices).toContain("This device");
+  });
+
   it("keeps the server copy when stopping locally, and scopes account deletion", () => {
     const { store, page, send } = example("sync-settings-two-accounts");
     send({ type: "confirm", confirmation: { kind: "stop" } });

@@ -12,6 +12,8 @@ import SyncAccountView from "./SyncAccountView.vue";
 import SyncCodeForm from "./SyncCodeForm.vue";
 import SyncConfirmation from "./SyncConfirmation.vue";
 import SyncConflictView from "./SyncConflictView.vue";
+import SyncDevices from "./SyncDevices.vue";
+import SyncSignInHelp from "./SyncSignInHelp.vue";
 import SyncSetupDialog from "./SyncSetupDialog.vue";
 import SyncWorkspaceAccess from "./SyncWorkspaceAccess.vue";
 import {
@@ -37,6 +39,7 @@ const emailField = useId();
 const codeForm = useId();
 const heading = ref<HTMLElement>();
 const overviewHeading = ref<HTMLElement>();
+const workspacesHeading = ref<HTMLElement>();
 const manageAccount = ref<InstanceType<typeof SituateButton>>();
 let setupOrigin: HTMLElement | null = null;
 const email = ref(props.page.email ?? "");
@@ -102,7 +105,13 @@ watch(
     if (previous === "reconnect-copy" && step === "location") return;
     if (step === "sign-in") email.value = props.page.email ?? "";
     await nextTick();
-    heading.value?.focus();
+    if (
+      step === "overview" &&
+      previous === "next" &&
+      props.page.mode === "manage"
+    )
+      workspacesHeading.value?.focus();
+    else heading.value?.focus();
   },
 );
 </script>
@@ -203,29 +212,11 @@ watch(
         account.
       </p>
       <template v-if="bound && signedIn">
-        <section class="sync-devices">
-          <h3>Devices with sync access</h3>
-          <div
-            v-for="device in bound.devices"
-            :key="device"
-            class="setting-row sync-setting-row"
-          >
-            <span>{{ device }}</span>
-            <SituateButton
-              v-if="device !== 'This device'"
-              variant="secondary"
-              size="small"
-              :aria-label="`Remove access for ${device}`"
-              @click="
-                emit('action', {
-                  type: 'confirm',
-                  confirmation: { kind: 'revoke', device },
-                })
-              "
-              >Remove access</SituateButton
-            >
-          </div>
-        </section>
+        <SyncDevices
+          :remote="bound"
+          :key="bound.id"
+          @action="emit('action', $event)"
+        />
         <div class="sync-actions">
           <SituateButton
             variant="secondary"
@@ -341,15 +332,15 @@ watch(
           >Create account</SituateButton
         >
       </template>
+      <div
+        v-if="page.step === 'sign-in' || page.step === 'verify'"
+        class="standalone-sign-in-help"
+      >
+        <SyncSignInHelp />
+      </div>
     </template>
     <template v-else-if="selected && page.step !== 'overview'">
-      <div class="sync-step-heading">
-        <SituateIconButton
-          v-if="page.mode !== 'bring'"
-          icon="back"
-          label="Back"
-          @click="emit('action', { type: 'back' })"
-        />
+      <div v-if="page.mode === 'bring'" class="sync-step-heading">
         <h3 ref="heading" tabindex="-1">{{ selected.name }}</h3>
       </div>
       <SyncWorkspaceAccess
@@ -361,29 +352,12 @@ watch(
         :next-key="store.nextKey"
         @action="emit('action', $event)"
       />
-      <section v-else class="sync-devices">
-        <h3>Devices with sync access</h3>
-        <div
-          v-for="device in selected.devices"
-          :key="device"
-          class="setting-row sync-setting-row"
-        >
-          <span>{{ device }}</span>
-          <SituateButton
-            v-if="device !== 'This device'"
-            variant="secondary"
-            size="small"
-            :aria-label="`Remove access for ${device}`"
-            @click="
-              emit('action', {
-                type: 'confirm',
-                confirmation: { kind: 'revoke', device },
-              })
-            "
-            >Remove access</SituateButton
-          >
-        </div>
-        <p v-if="!selected.devices.length">No devices have access.</p>
+      <template v-else>
+        <SyncDevices
+          :remote="selected"
+          :key="selected.id"
+          @action="emit('action', $event)"
+        />
         <div class="sync-actions">
           <SituateButton
             v-if="!local"
@@ -404,7 +378,7 @@ watch(
             >Delete synced copy</SituateButton
           >
         </div>
-      </section>
+      </template>
     </template>
     <template v-else>
       <div v-if="store.accounts.length" class="setting-row sync-setting-row">
@@ -448,7 +422,7 @@ watch(
         >
       </div>
       <section v-if="page.account" class="settings-group">
-        <h3>Synced workspaces</h3>
+        <h3 ref="workspacesHeading" tabindex="-1">Synced workspaces</h3>
         <div
           v-for="item in workspaces"
           :key="item.id"
@@ -490,7 +464,7 @@ watch(
 .sync-overview {
   overflow-wrap: anywhere;
 }
-.sync-overview h3:focus {
+.sync-settings h3:focus {
   outline: none;
 }
 .sync-overview-copy {
@@ -550,8 +524,8 @@ watch(
   font-size: var(--situate-text-small);
   font-weight: var(--situate-weight-emphasis);
 }
-.sync-devices {
-  margin-block-start: var(--situate-space-6);
+.standalone-sign-in-help {
+  margin-block-start: var(--situate-space-3);
 }
 @container (max-width: 475px) {
   .sync-setting-row {

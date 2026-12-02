@@ -64,7 +64,7 @@ export type SyncStep =
 
 type Confirmation =
   | { kind: "stop" | "delete-copy" | "sign-out" | "delete-account" }
-  | { kind: "revoke"; device: string };
+  | { kind: "revoke"; device: string; remoteId: string };
 
 export type SyncProblem =
   | "approval-declined"
@@ -72,7 +72,9 @@ export type SyncProblem =
   | "codes-differ"
   | "download-interrupted"
   | "folder-exists"
-  | "conflict-apply";
+  | "conflict-apply"
+  | "revoke-unconfirmed"
+  | "sign-out-unconfirmed";
 
 export type PairingRequest = {
   id: number;
@@ -131,6 +133,7 @@ export function createSyncStore(scenario: string): SyncStore {
   const working = scenario.startsWith("sync-working-");
   const signedInWithoutSync = scenario === "sync-settings-signed-in";
   const linked = working || scenario === "sync-settings-two-accounts";
+  const replacementDevice = scenario === "sync-no-open-workspace-two-accounts";
   const conflicts =
     scenario === "sync-working-long-conflict"
       ? [exampleLongNoteConflict()]
@@ -150,7 +153,14 @@ export function createSyncStore(scenario: string): SyncStore {
         sourceId: "sample-1",
         name: "Field notes",
         account: personalAccount,
-        devices: ["Home Mac"],
+        devices: [
+          "Home Mac",
+          ...(linked
+            ? ["This device"]
+            : replacementDevice
+              ? ["Travel Mac"]
+              : []),
+        ],
         key: 1,
         ready: true,
       },
@@ -159,7 +169,7 @@ export function createSyncStore(scenario: string): SyncStore {
         sourceId: "garden-journal",
         name: "Garden journal",
         account: personalAccount,
-        devices: ["Home Mac"],
+        devices: ["Home Mac", ...(replacementDevice ? ["Travel Mac"] : [])],
         key: 3,
         ready: true,
       },
@@ -168,7 +178,7 @@ export function createSyncStore(scenario: string): SyncStore {
         sourceId: "sample-2",
         name: "Reading room",
         account: workAccount,
-        devices: ["Office laptop"],
+        devices: ["Office laptop", ...(linked ? ["This device"] : [])],
         key: 2,
         ready: true,
       },
@@ -328,12 +338,9 @@ export type SyncAction =
         | "download-first";
     }
   | { type: "confirm"; confirmation: Confirmation }
+  | { type: "accept-confirm"; unconfirmed?: boolean }
   | {
-      type:
-        | "dismiss-confirm"
-        | "accept-confirm"
-        | "change-email"
-        | "cancel-account-task";
+      type: "dismiss-confirm" | "change-email" | "cancel-account-task";
     };
 
 function overview(page: SyncPage) {
@@ -449,6 +456,7 @@ export function applySyncAction(
         page.step === "verify-email" &&
         page.email &&
         page.account &&
+        store.accounts.includes(page.account) &&
         !store.registered.includes(page.email)
       ) {
         const previousEmail = page.account;
@@ -686,6 +694,12 @@ export function applySyncAction(
         page.step = "account-settings";
       break;
     case "change-email":
+      if (
+        page.step !== "account-settings" ||
+        !page.account ||
+        !store.accounts.includes(page.account)
+      )
+        break;
       page.email = null;
       page.step = "change-email";
       break;
@@ -700,10 +714,20 @@ export function applySyncAction(
         page.step = "account-settings";
       }
       break;
-    case "request-email-change":
-      page.email = action.email.trim().toLowerCase();
+    case "request-email-change": {
+      const email = action.email.trim().toLowerCase();
+      if (
+        page.step !== "change-email" ||
+        !page.account ||
+        !store.accounts.includes(page.account) ||
+        !email ||
+        store.registered.includes(email)
+      )
+        break;
+      page.email = email;
       page.step = "verify-email";
       break;
+    }
     case "conflicts":
       page.step = "conflicts";
       break;
@@ -747,6 +771,11 @@ export function applySyncAction(
     case "dismiss-confirm":
       page.confirmation = null;
       page.deleteVerified = false;
+      if (
+        page.problem === "revoke-unconfirmed" ||
+        page.problem === "sign-out-unconfirmed"
+      )
+        page.problem = null;
       break;
     case "accept-confirm": {
       const confirmation = page.confirmation;
@@ -771,7 +800,11 @@ export function applySyncAction(
           break;
         case "sign-out":
         case "delete-account":
-          if (!page.account) break;
+          if (!page.account || !store.accounts.includes(page.account)) break;
+          if (confirmation.kind === "sign-out" && action.unconfirmed) {
+            page.problem = "sign-out-unconfirmed";
+            break;
+          }
           if (confirmation.kind === "delete-account" && !page.deleteVerified) {
             page.step = "delete-account-code";
             break;
@@ -794,10 +827,25 @@ export function applySyncAction(
             page.step = "sign-in";
           break;
         case "revoke":
-          if (remote)
-            remote.devices = remote.devices.filter(
-              (device) => device !== confirmation.device,
-            );
+          if (
+            !remote ||
+            confirmation.remoteId !== remote.id ||
+            !store.accounts.includes(remote.account) ||
+            (page.mode !== "settings" &&
+              (page.mode !== "manage" || !selected)) ||
+            confirmation.device === "This device" ||
+            !remote.devices.includes(confirmation.device)
+          )
+            break;
+          if (action.unconfirmed) {
+            page.problem = "revoke-unconfirmed";
+            // Retain the target for the error dialog.
+            page.confirmation = confirmation;
+            break;
+          }
+          remote.devices = remote.devices.filter(
+            (device) => device !== confirmation.device,
+          );
           break;
       }
       break;

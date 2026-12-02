@@ -10,6 +10,7 @@ import {
 import type { Workspace } from "../workspaces/api";
 import SyncCodeForm from "./SyncCodeForm.vue";
 import SyncRecoveryKey from "./SyncRecoveryKey.vue";
+import SyncSignInHelp from "./SyncSignInHelp.vue";
 import SyncWorkspaceAccess from "./SyncWorkspaceAccess.vue";
 import {
   matchesLocalCopy,
@@ -220,6 +221,9 @@ function advance() {
         @action="emit('action', $event)"
       />
     </template>
+    <div v-if="step === 'sign-in' || step === 'verify'" class="setup-help">
+      <SyncSignInHelp />
+    </div>
 
     <template #actions>
       <SituateButton
@@ -263,5 +267,8 @@ h2:focus {
 }
 .setup-add-account {
   justify-self: start;
+}
+.setup-help {
+  margin-block-start: var(--situate-space-3);
 }
 </style>
