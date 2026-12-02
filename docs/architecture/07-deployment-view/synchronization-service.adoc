@@ -1,0 +1,20 @@
+ifndef::architecture-repository-root[]
+:architecture-repository-root: ../../..
+endif::[]
+ifndef::architecture-diagrams-root[]
+:architecture-diagrams-root: ../diagrams
+endif::[]
+
+[[synchronization-service-deployment]]
+=== Synchronization service deployment
+
+.Local synchronization stack. DevTui starts and stops one Compose project per worktree.
+image::{architecture-diagrams-root}/local-synchronization-stack.svg["DevTui starts the Rust service, PostgreSQL and Mailpit together. The service stores state in PostgreSQL and sends development email to Mailpit."]
+
+The <<synchronization-service-building-blocks,official service>> has one Rust implementation. Locally, Docker Compose runs it with PostgreSQL and Mailpit. Only the API and Mailpit inbox are published on device loopback; SQL and SMTP stay within the Compose network. Mailpit captures mail to synthetic addresses without relaying it to the internet. Stopping the stack retains the worktree's PostgreSQL data.
+
+The hosted design uses a separate container in the existing EU Hetzner environment (<<adr-0028>>) and no development mail or credentials. A single PostgreSQL database stores account and authorization state, revision metadata and ciphertext on persistent storage outside the backend container. This store and its rollout are independent of website and direct-release publication. No hosted target or remote rollout is configured by the sync delivery tooling.
+
+Image publication records the exact GHCR digest of the tested image. The link:{architecture-repository-root}/infrastructure/sync/README.md[sync preflight guide] describes the separate rollout gates and inputs: reviewed source and digest, independently observed target, and live state consistent with the settled operation record. Rollback may replace the image only with its recorded predecessor and only while that image matches the live schema. It does not roll back PostgreSQL data, published revisions, or access decisions. An unresolved operation requires reconciliation before another rollout or rollback.
+
+Only a ready and verified instance may receive sync traffic. Hosted authentication and pilot admission belong to the service deployment, not the desktop visibility flag. The <<strategy-sync-pilot,pilot>> has no backups of server copies.
