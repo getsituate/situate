@@ -1,16 +1,26 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { spawn, spawnSync } from "node:child_process";
+import { once } from "node:events";
+import {
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import test from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 
 const service = new URL("../services/sync/", import.meta.url);
 const smoke = fileURLToPath(new URL("docker-smoke.sh", service));
+const supervisor = fileURLToPath(new URL("local-stack.sh", service));
+
+const read = (file) => readFileSync(new URL(file, service), "utf8");
 
 test("the sync image uses pinned bases and an allowlisted build context", () => {
-  const read = (file) => readFileSync(new URL(file, service), "utf8");
   const dockerfile = read("Dockerfile");
   const bases = dockerfile.match(/^FROM .+$/gm);
   assert.equal(bases.length, 2);
@@ -22,7 +32,8 @@ test("the sync image uses pinned bases and an allowlisted build context", () => 
     /^RUN cargo build --locked --release --bin situate-sync/m,
   );
   assert.match(dockerfile, /^USER 65532:65532$/m);
-  assert.doesNotMatch(dockerfile, /^VOLUME |^ENTRYPOINT .*--initialize/m);
+  assert.match(dockerfile, /^CMD \["--listen", "0.0.0.0:8080"\]$/m);
+  assert.doesNotMatch(dockerfile, /^VOLUME |--initialize|--data-dir/m);
   assert.deepEqual(read(".dockerignore").trim().split("\n"), [
     "**",
     "!Cargo.toml",
@@ -32,43 +43,90 @@ test("the sync image uses pinned bases and an allowlisted build context", () => 
   ]);
 });
 
+test("Compose runs the read-only backend with one retained store and only loopback HTTP ports", () => {
+  const compose = read("compose.yaml");
+  assert.match(compose, /^    read_only: true$/m);
+  assert.match(
+    compose,
+    /^    command: "--listen 0\.0\.0\.0:8080 \$\{SYNC_STACK_INITIALIZE:-\}"$/m,
+  );
+  assert.match(
+    compose,
+    /^    volumes: \[pgdata:\/var\/lib\/postgresql\/data\]$/m,
+  );
+  assert.deepEqual(
+    compose.match(/^\s+ports: .+$/gm).map((line) => line.trim()),
+    ['ports: ["127.0.0.1::8080"]', 'ports: ["127.0.0.1::8025"]'],
+  );
+  assert.deepEqual(
+    compose.match(/^(?:  postgres|  mailpit):\n    image: .+$/gm).length,
+    2,
+  );
+  assert.match(compose, /postgres:17-alpine@sha256:[0-9a-f]{64}$/m);
+  assert.match(compose, /axllent\/mailpit:v[\d.]+@sha256:[0-9a-f]{64}$/m);
+  assert.doesNotMatch(compose, /env_file:|--data-dir|SMTP_PASSWORD/);
+});
+
 const fakeDocker = `#!/usr/bin/env bash
 set -euo pipefail
-printf '%s\\n' "$*" >> "$TRACE"
+printf '%s\n' "$*" >> "$TRACE"
+if [[ "$1" == context ]]; then
+  if [[ "$2" == show ]]; then echo desktop; else echo "$ENDPOINT"; fi
+  exit
+fi
+[[ "$1 $2" == '--host unix:///test/docker.sock' ]]
+shift 2
 case "$1" in
-  build|start|rm|image) ;;
-  logs) printf '%s\\n' "$REFUSAL_LOG" >&2 ;;
+  build) touch "$TMPDIR/build" ;;
+  ps)
+    if [[ "$*" == *org.getsituate.sync.run=* ]]; then
+      if [[ -f "$TMPDIR/up" ]]; then printf '%s\n' owned-1 owned-2 owned-3; fi
+    elif [[ "$FOREIGN" == container ]]; then echo foreign-container; fi ;;
+  network)
+    if [[ "$2" == ls && "$*" == *org.getsituate.sync.run=* && -f "$TMPDIR/up" ]]; then
+      if [[ "$CLEANUP" == hang ]]; then sleep 20; fi
+      echo owned-net
+    elif [[ "$2" == rm && "$CLEANUP" == fail ]]; then exit 90; fi ;;
   volume)
-    if [[ "$2" == create ]]; then echo store; fi
-    ;;
-  create)
-    count=0
-    if [[ -f "$TMPDIR/count" ]]; then read -r count < "$TMPDIR/count"; fi
-    echo "$((count + 1))" > "$TMPDIR/count"
-    echo "container-$((count + 1))"
-    ;;
-  inspect)
-    case "$3" in
-      *ExitCode*) echo "$REFUSAL_EXIT:false:" ;;
-      *) if [[ "$4" == container-1 ]]; then echo exited; else echo running; fi ;;
-    esac
-    ;;
-  port) echo 127.0.0.1:43210 ;;
+    if [[ "$2" == ls ]]; then
+      if [[ "$FOREIGN" == volume ]]; then echo another-project/foreign; fi
+      if [[ -f "$TMPDIR/up" ]]; then
+        echo "$(<"$TMPDIR/project")/$SYNC_STACK_VOLUME_OWNER"
+      fi
+    fi ;;
+  image)
+    if [[ "$2" == inspect ]]; then
+      if [[ "$3" == --format ]]; then echo "$IMAGE_ID"; fi
+    elif [[ "$2" == ls && -f "$TMPDIR/build" ]]; then echo "$IMAGE_ID"; fi ;;
+  compose)
+    if [[ "$2" == version ]]; then exit; fi
+    [[ "$2 $3" == '--env-file /dev/null' && -z "\${COMPOSE_FILE:-}" && -z "\${COMPOSE_PROJECT_NAME:-}" ]]
+    shift 7
+    [[ "$1" == --project-name ]]
+    echo "$2" > "$TMPDIR/project"
+    shift 2
+    [[ "$SYNC_STACK_CODE_KEY" =~ ^[0-9a-f]{64}$ && "$SYNC_STACK_CODE_KEY" != "$AMBIENT_KEY" ]]
+    case "$1" in
+      up) touch "$TMPDIR/up"; printf 'initialize=%s\n' "$SYNC_STACK_INITIALIZE" >> "$TRACE" ;;
+      exec) echo "$INITIALIZED" ;;
+      port) if [[ "$2" == sync ]]; then echo "$API_ADDRESS"; else echo 127.0.0.1:43211; fi ;;
+      ps) if [[ "$2" == --all ]]; then echo 123456789abc; else printf '%s\n' sync postgres mailpit; fi ;;
+      *) exit 88 ;;
+    esac ;;
+  inspect) echo 'exited:1:false:' ;;
+  logs) echo 'situate-sync: cannot open store: synchronization store is not initialized' ;;
+  stop|rm) ;;
   *) exit 88 ;;
 esac
 `;
 
-function runSmoke(
-  t,
-  {
-    refusalExit = "1",
-    refusalLog = "situate-sync: cannot open store: synchronization store is not initialized",
-    readyStatus = "200",
-  } = {},
-) {
-  const root = mkdtempSync(join(tmpdir(), "sync-smoke-test-"));
+function fixture(t, options = {}) {
+  const root = mkdtempSync(join(tmpdir(), "sync-stack-test-"));
   t.after(() => rmSync(root, { force: true, recursive: true }));
   const trace = join(root, "trace");
+  const ready = join(root, "ready");
+  const image = `sha256:${"a".repeat(64)}`;
+  const project = `sync-${root.split("-").at(-1).toLowerCase()}`;
   for (const [command, script] of [
     ["docker", fakeDocker],
     [
@@ -76,87 +134,169 @@ function runSmoke(
       `#!/usr/bin/env bash
 url="\${@: -1}"
 printf 'curl %s\\n' "$url" >> "$TRACE"
-if [[ "$url" == */readyz ]]; then echo "$READY_STATUS"; else echo 200; fi
+if [[ "$url" == *:43211/readyz && ! -e "$TMPDIR/mail-ready" ]]; then echo 503; else echo 200; fi
 `,
     ],
-    ["sleep", "#!/usr/bin/env bash\nexit 0\n"],
+    ["jq", "#!/usr/bin/env bash\nexit 89\n"],
   ])
     writeFileSync(join(root, command), script, { mode: 0o700 });
-  const result = spawnSync("bash", [smoke], {
-    encoding: "utf8",
+  return {
+    root,
+    trace,
+    ready,
+    image,
+    args: ["--project", project, "--ready-file", ready],
     env: {
       ...process.env,
       PATH: [root, process.env.PATH].join(delimiter),
       TRACE: trace,
       TMPDIR: root,
-      REFUSAL_EXIT: refusalExit,
-      REFUSAL_LOG: refusalLog,
-      READY_STATUS: readyStatus,
+      DOCKER_CONTEXT: "desktop",
+      DOCKER_HOST: "",
+      ENDPOINT: "unix:///test/docker.sock",
+      API_ADDRESS: "127.0.0.1:43210",
+      COMPOSE_FILE: "foreign.yml",
+      COMPOSE_PROJECT_NAME: "foreign",
+      AMBIENT_KEY: "b".repeat(64),
+      SYNC_STACK_CODE_KEY: "b".repeat(64),
+      IMAGE_ID: image,
+      FOREIGN: "",
+      INITIALIZED: "f",
+      CLEANUP: "",
+      ...options,
     },
-  });
-  assert.ifError(result.error);
-  return { ...result, trace: readFileSync(trace, "utf8") };
+  };
 }
 
-test("sync smoke uses the same mounted store for refusal, initialization, and replacement", (t) => {
-  const result = runSmoke(t);
-  assert.equal(result.status, 0, result.stderr);
-  const starts = result.trace
-    .split("\n")
-    .filter((line) => line.startsWith("create "));
-  assert.equal(starts.length, 3);
-  for (const line of starts)
-    assert.match(
-      line,
-      /--read-only --cap-drop=ALL --security-opt no-new-privileges --mount type=volume,source=store,target=\/var\/lib\/situate-sync/,
+function run(file, args, env) {
+  const result = spawnSync("bash", [file, ...args], {
+    encoding: "utf8",
+    env,
+    timeout: 5000,
+  });
+  assert.ifError(result.error);
+  return result;
+}
+
+async function until(predicate) {
+  for (let attempt = 0; attempt < 160; attempt++) {
+    if (predicate()) return;
+    await delay(25);
+  }
+  assert.fail("Timed out waiting for the synchronization supervisor");
+}
+
+for (const collision of [false, true]) {
+  test(`supervisor ${collision ? "preserves a file created during startup" : "publishes both ready URLs and handles TERM"}`, async (t) => {
+    const { args, env, root, ready, trace } = fixture(t, {
+      INITIALIZED: collision ? "t" : "f",
+      SYNC_STACK_INITIALIZE: "ambient",
+    });
+    const child = spawn("bash", [supervisor, ...args], {
+      env,
+      stdio: "ignore",
+    });
+    const close = once(child, "close");
+    t.after(() => child.kill("SIGTERM"));
+    const commands = () =>
+      existsSync(trace) ? readFileSync(trace, "utf8") : "";
+    await until(() =>
+      commands().includes("curl http://127.0.0.1:43211/readyz"),
     );
-  assert.match(starts[0], /--publish 127\.0\.0\.1::8080/);
-  assert.doesNotMatch(starts[0], /--initialize/);
-  assert.equal(starts[1], `${starts[0]} --initialize`);
-  assert.equal(starts[2], starts[0]);
-  assert.deepEqual(
-    result.trace
-      .match(/^curl .*\/(?:healthz|readyz)$/gm)
-      .map((line) => line.split("/").at(-1)),
-    ["healthz", "readyz", "healthz", "readyz"],
+    assert.equal(existsSync(ready), false);
+    if (collision) writeFileSync(ready, "existing\n");
+    writeFileSync(join(root, "mail-ready"), "");
+    if (collision) {
+      assert.deepEqual(await close, [1, null]);
+      assert.equal(readFileSync(ready, "utf8"), "existing\n");
+    } else {
+      await until(() => existsSync(ready));
+      assert.equal(
+        readFileSync(ready, "utf8"),
+        "http://127.0.0.1:43210\nhttp://127.0.0.1:43211\n",
+      );
+      child.kill("SIGTERM");
+      assert.deepEqual(await close, [0, null]);
+    }
+    assert.doesNotMatch(commands(), /initialize=ambient/);
+    if (collision) assert.doesNotMatch(commands(), /initialize=--initialize/);
+    else assert.match(commands(), /initialize=--initialize/);
+    assert.match(commands(), /stop --time 1 owned-1 owned-2 owned-3/);
+    assert.match(commands(), /rm -f owned-1 owned-2 owned-3/);
+    assert.match(commands(), /network rm owned-net/);
+    assert.doesNotMatch(commands(), /volume rm|--volumes/);
+  });
+}
+
+for (const cleanup of ["fail", "hang"]) {
+  test(
+    `requested shutdown reports unconfirmed cleanup (${cleanup})`,
+    { timeout: 8000 },
+    async (t) => {
+      const { args, env, root, ready } = fixture(t, { CLEANUP: cleanup });
+      writeFileSync(join(root, "mail-ready"), "");
+      const child = spawn("bash", [supervisor, ...args], {
+        env,
+        stdio: "ignore",
+      });
+      const close = once(child, "close");
+      t.after(() => child.kill("SIGTERM"));
+      await until(() => existsSync(ready));
+      const started = performance.now();
+      child.kill("SIGTERM");
+      assert.deepEqual(await close, [1, null]);
+      assert.ok(performance.now() - started < 5000);
+    },
   );
-  for (const id of [1, 2, 3])
-    assert.match(result.trace, new RegExp(`^rm -f container-${id}$`, "m"));
-  assert.match(result.trace, /^volume rm store$/m);
-  assert.match(result.trace, /^image rm situate-sync-smoke:/m);
+}
+
+test("invalid project names and remote Docker endpoints fail without mutating Docker", (t) => {
+  const { args, env, trace } = fixture(t);
+  assert.match(
+    run(supervisor, ["--project", "--foreign", ...args.slice(2)], env).stderr,
+    /Invalid Compose project/,
+  );
+  assert.equal(existsSync(trace), false);
+  assert.match(
+    run(supervisor, args, { ...env, DOCKER_HOST: "tcp://example.test:2375" })
+      .stderr,
+    /local Docker Unix socket/,
+  );
+  assert.equal(existsSync(trace), false);
+  assert.match(
+    run(supervisor, args, { ...env, ENDPOINT: "ssh://example.test" }).stderr,
+    /local Docker Unix socket/,
+  );
+  assert.match(readFileSync(trace, "utf8"), /^context inspect [^\n]+\n$/);
 });
 
-test("sync smoke fails and cleans up on unexpected startup results or failed readiness", (t) => {
-  for (const [settings, message, container] of [
-    [{ refusalExit: "0" }, /reject an uninitialized store/, 1],
-    [{ refusalExit: "127" }, /reject an uninitialized store/, 1],
-    [
-      {
-        refusalLog:
-          "situate-sync: cannot bind listener: Address already in use",
-      },
-      /exited without reporting a missing store/,
-      1,
-    ],
-    [
-      {
-        refusalLog:
-          "situate-sync: cannot open store: storage I/O failed: Permission denied",
-      },
-      /exited without reporting a missing store/,
-      1,
-    ],
-    [{ readyStatus: "503" }, /did not return HTTP 200/, 2],
-  ]) {
-    const result = runSmoke(t, settings);
-    assert.equal(result.status, 1, result.stderr);
-    assert.match(result.stderr, message);
+test("preexisting project resources are not removed", (t) => {
+  const { args, env, trace } = fixture(t);
+  for (const resource of ["container", "volume"]) {
     assert.match(
-      result.trace,
-      new RegExp(`^rm -f container-${container}$`, "m"),
+      run(supervisor, args, { ...env, FOREIGN: resource }).stderr,
+      /Compose project/,
     );
-    assert.doesNotMatch(result.trace, /container-3/);
-    assert.match(result.trace, /^volume rm store$/m);
-    assert.match(result.trace, /^image rm situate-sync-smoke:/m);
+    assert.doesNotMatch(
+      readFileSync(trace, "utf8"),
+      / build | up | stop | rm /,
+    );
   }
+});
+
+test("smoke uses the supplied image ID unchanged and disposes its own volume on failure", (t) => {
+  const { env, trace, image } = fixture(t, { API_ADDRESS: "0.0.0.0:43210" });
+  const result = run(smoke, ["--image", image], env);
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /Missing loopback port/);
+  const commands = readFileSync(trace, "utf8");
+  assert.ok(commands.includes(`image inspect --format {{.Id}} ${image}`));
+  assert.match(commands, /^initialize=$[\s\S]*^initialize=--initialize$/m);
+  assert.doesNotMatch(
+    commands,
+    / image (?:tag|load|save|rm) | build |--volumes/,
+  );
+  assert.match(commands, /rm -f owned-1 owned-2 owned-3/);
+  assert.match(commands, /network rm owned-net/);
+  assert.match(commands, /volume rm situate-sync-smoke-[0-9a-f]+_pgdata/);
 });

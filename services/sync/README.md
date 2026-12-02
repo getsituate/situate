@@ -1,37 +1,32 @@
 # Synchronization service container
 
-Build and exercise the image from the repository root with a local Docker daemon and `curl`:
+## Local development
+
+Use Docker with Compose and a local Unix socket, plus `curl`, `openssl`, and Python 3. From the repository root:
 
 ```sh
-bash services/sync/docker-smoke.sh
+bash services/sync/local-stack.sh --project situate-sync-my-worktree --ready-file /tmp/situate-sync-my-worktree.urls
 ```
 
-The smoke test builds once, saves and reloads the image locally, and checks that its image ID is unchanged. With a disposable volume, it checks startup refusal on an uninitialized store, HTTP readiness after initialization, and startup with the same store in a replacement container. To test an existing local image without rebuilding, reloading, or removing it, pass its image ID with `--image sha256:<id>`.
+Choose a project name unique to the worktree and a readiness file that does not exist. The script builds the sync image and starts it with PostgreSQL and Mailpit. Once both HTTP endpoints are ready, the file contains the loopback API URL on the first line and the Mailpit inbox URL on the second. PostgreSQL and SMTP are accessible only on the Docker network. Use `example.test` addresses; do not use real email addresses or deployment credentials.
 
-To keep a local store beyond the smoke test, build the image and create a named volume:
+Keep the script running while you use the stack. Ctrl-C stops and removes its containers but retains the PostgreSQL volume. Reuse the same project in the same worktree to reconnect to that volume. Use a new readiness file for each run. After an abrupt termination, inspect the project before restarting. The script refuses to take over existing containers or networks. If no supervisor is still running, remove any stale `/tmp/situate-sync-<project>.lock` directory before starting again.
 
-```sh
-docker build --tag situate-sync:local services/sync
-docker volume create situate-sync-data
-```
+## Smoke tests
 
-For a **new** store, start the container once with `--initialize`:
+Run `bash services/sync/docker-smoke.sh` with the local stack prerequisites and `jq`. The test builds, saves and reloads the sync image. It checks that an empty database requires explicit initialization, creates an account using a code delivered to Mailpit, and verifies that the device bearer still works after the backend reopens the store. It also runs the `postgres-tests` Cargo feature against a separate database on the disposable PostgreSQL instance. The script removes its test data when it exits.
 
-```sh
-docker run --rm --read-only --cap-drop=ALL --security-opt no-new-privileges \
-  --mount type=volume,source=situate-sync-data,target=/var/lib/situate-sync \
-  --publish 127.0.0.1:8080:8080 situate-sync:local --initialize
-```
+Pass `--image sha256:<local-image-id>` to test the account flow with an existing image without rebuilding, reloading, or modifying it. This mode does not run the source-level Cargo tests.
 
-Use the same volume and omit `--initialize` for all later starts. If startup refuses the store, check the volume name and mount before taking any recovery action. If an interrupted initialization left files but no database, preserve the volume for inspection. Use a new empty volume only after confirming that the old one contains no usable server data. The service runs as UID and GID `65532`; a bind-mounted directory must already be writable by that identity.
+## Running the image with PostgreSQL
 
-An incompatible store is not upgraded or replaced. Keep its volume and use a build that supports that schema to inspect it.
+The image runs as UID and GID `65532`. Set `SITUATE_SYNC_DATABASE_URL` to the PostgreSQL connection URL. Use `--listen 0.0.0.0:8080 --initialize` when initializing a new database; omit `--initialize` for regular starts. Do not enable local mail in a deployment.
 
-`GET /healthz` checks liveness; `GET /readyz` checks readiness. Keep the volume when replacing or removing the container.
+`GET /healthz` checks liveness; `GET /readyz` checks readiness. If startup refuses a store, verify the database connection before attempting recovery. The service does not upgrade or replace an incompatible store. Keep the data and use a build that supports its schema to inspect it.
 
 ## Publishing the image
 
-**Publish sync image** publishes a `linux/amd64` image to `ghcr.io/getsituate/situate-sync`. It runs the sync service's Cargo checks and tests, then checks startup and store reuse with the image it will publish. It does not verify authenticated sync, deploy the image, or authorize a hosted pilot.
+**Publish sync image** publishes a `linux/amd64` image to `ghcr.io/getsituate/situate-sync`. It runs the sync service's Cargo checks and tests, then exercises local account creation and store reuse with the image it will publish. It does not verify workspace synchronization, deploy the image, or authorize a hosted pilot.
 
 Before enabling publication in `getsituate/situate`:
 

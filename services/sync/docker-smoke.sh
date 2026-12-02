@@ -1,134 +1,119 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-readonly DATA_DIR=/var/lib/situate-sync
-readonly MISSING_STORE='synchronization store is not initialized'
-work_dir=
-image=
-built_tag=
-volume=
-container=
-
-die() { printf '%s\n' "$*" >&2; exit 1; }
-
-cleanup() {
-  local status=$?
-  if [[ -n "$container" ]]; then
-    if (( status != 0 )); then
-      docker logs "$container" >&2 || true
-    fi
-    docker rm -f "$container" >/dev/null || status=1
-  fi
-  if [[ -n "$volume" ]]; then
-    docker volume rm "$volume" >/dev/null || status=1
-  fi
-  if [[ -n "$built_tag" ]]; then
-    docker image rm "$built_tag" >/dev/null || status=1
-  fi
-  if [[ -n "$work_dir" ]]; then
-    rm -f -- "$work_dir/image.tar" || status=1
-    rmdir "$work_dir" || status=1
-  fi
-  exit "$status"
-}
-
-create_container() {
-  container="$(docker create --pull=never --read-only --cap-drop=ALL \
-    --security-opt no-new-privileges \
-    --mount "type=volume,source=$volume,target=$DATA_DIR" \
-    --publish 127.0.0.1::8080 "$image" "$@")"
-  docker start "$container" >/dev/null
-}
-
-remove_container() {
-  docker rm -f "$container" >/dev/null
-  container=
-}
+# shellcheck source=stack-common.sh
+source "$(dirname "${BASH_SOURCE[0]}")/stack-common.sh"
 
 require_store_refusal() {
-  local attempt logs status
-  create_container
+  local container attempt state logs
+  stack_run "${compose_command[@]}" up --detach --no-build --no-deps sync
+  container="$(compose ps --all --quiet sync)"
+  [[ "$container" =~ ^[0-9a-f]{12,64}$ ]] || die 'Missing sync test container.'
   for (( attempt=0; attempt<30; attempt++ )); do
-    status="$(docker inspect --format '{{.State.Status}}' "$container")"
-    if [[ "$status" == exited ]]; then
-      status="$(docker inspect --format '{{.State.ExitCode}}:{{.State.OOMKilled}}:{{.State.Error}}' "$container")"
-      [[ "$status" == '1:false:' ]] ||
-        die "Expected the service to reject an uninitialized store; got $status."
-      logs="$(docker logs "$container" 2>&1)"
-      grep -Fxq -- "situate-sync: cannot open store: $MISSING_STORE" <<< "$logs" ||
+    state="$(docker_local inspect --format '{{.State.Status}}:{{.State.ExitCode}}:{{.State.OOMKilled}}:{{.State.Error}}' "$container")"
+    if [[ "$state" == exited:* ]]; then
+      [[ "$state" == 'exited:1:false:' ]] || die "Unexpected empty-store exit: $state."
+      logs="$(docker_local logs "$container" 2>&1)"
+      grep -Fxq -- 'situate-sync: cannot open store: synchronization store is not initialized' <<< "$logs" ||
         die 'The service exited without reporting a missing store.'
-      remove_container
       return
     fi
-    sleep 1
+    sleep 0.5
   done
   die 'The service did not exit on an uninitialized store.'
 }
 
-http_ok() {
-  local status
-  status="$(curl --disable --silent --noproxy '*' --max-time 2 --output /dev/null \
-    --write-out '%{http_code}' "http://$1/$2")" && [[ "$status" == 200 ]]
+post() {
+  local route="$1" payload="$2" expected="$3" status
+  shift 3
+  status="$(http --max-time 12 --output "$response" --write-out '%{http_code}' \
+    --header 'Content-Type: application/json' --data "$payload" "$@" "$api_url/v1/account/$route")"
+  [[ "$status" == "$expected" ]] || die "POST $route: expected HTTP $expected, got $status."
 }
 
-require_ready() {
-  local address attempt state
-  create_container "$@"
-  address="$(docker port "$container" 8080/tcp)"
-  [[ "$address" =~ ^127\.0\.0\.1:[0-9]+$ ]] || die 'Missing loopback port.'
+mail_code() {
+  local email="$1" attempt messages id message code
   for (( attempt=0; attempt<30; attempt++ )); do
-    state="$(docker inspect --format '{{.State.Status}}' "$container")"
-    [[ "$state" == running ]] || die "The service stopped: $state."
-    if http_ok "$address" healthz && http_ok "$address" readyz; then
-      remove_container
+    messages="$(http --fail "$mail_url/api/v1/messages")"
+    id="$(jq -r --arg email "$email" \
+      '[.messages[]? | select(any(.To[]?; .Address == $email))][0].ID // empty' <<< "$messages")"
+    if [[ -n "$id" ]]; then
+      [[ "$id" =~ ^[a-zA-Z0-9_-]+$ ]] || die 'Mailpit returned an invalid message ID.'
+      message="$(http --fail "$mail_url/api/v1/message/$id")"
+      code="$(jq -er --arg email "$email" '
+        select(.From.Address == "sync@example.test" and [.To[].Address] == [$email])
+        | .Text | scan("(?<![0-9])[0-9]{6}(?![0-9])")' <<< "$message")"
+      [[ "$code" =~ ^[0-9]{6}$ ]] || die 'Expected one six-digit code in the Mailpit message.'
+      printf '%s\n' "$code"
       return
     fi
-    sleep 1
+    sleep 0.5
   done
-  die 'The service did not return HTTP 200 on /healthz and /readyz.'
+  die 'Mailpit did not receive mail for the test account.'
+}
+
+account_round_trip() {
+  local email=smoke@example.test device challenge code wrong payload ticket bearer
+  device="$(openssl rand -hex 32)"
+  post email-code "$(jq -cn --arg email "$email" '{$email}')" 200
+  challenge="$(jq -er '.challengeId | strings | select(length > 0)' "$response")"
+  code="$(mail_code "$email")"
+  wrong=000000
+  [[ "$code" != "$wrong" ]] || wrong=000001
+  payload="$(jq -cn --arg email "$email" --arg challengeId "$challenge" --arg deviceCredential "$device" \
+    '{$email, $challengeId, $deviceCredential}')"
+  post verify-code "$(jq -c --arg code "$wrong" '. + {$code}' <<< "$payload")" 403
+  post verify-code "$(jq -c --arg code "$code" '. + {$code}' <<< "$payload")" 200
+  ticket="$(jq -er 'select(.kind == "creationRequired") | .ticket | strings | select(length > 0)' "$response")"
+  post confirm-creation "$(jq -cn --arg ticket "$ticket" --arg deviceCredential "$device" '{$ticket, $deviceCredential}')" 200
+  bearer="$(jq -er '.bearer | strings | select(test("^[0-9a-f]{64}$"))' "$response")"
+
+  start_backend
+  post sign-out-all '' 204 --header "Authorization: Bearer $bearer"
+  post sign-out-all '' 401 --header "Authorization: Bearer $bearer"
+}
+
+postgres_tests() {
+  local builder postgres
+  builder="$(awk '/^FROM .* AS build$/ {print $2}' "$stack_dir/Dockerfile")"
+  [[ "$builder" =~ @sha256:[0-9a-f]{64}$ ]] || die 'Missing pinned sync build image.'
+  postgres="$(compose ps --quiet postgres)"
+  [[ "$postgres" =~ ^[0-9a-f]{12,64}$ ]] || die 'Missing PostgreSQL test container.'
+  compose exec -T postgres createdb -U situate situate_test
+  # Share the database network namespace so tests use numeric loopback without a host port.
+  stack_run docker --host "$endpoint" run --rm --network "container:$postgres" \
+    --label "com.docker.compose.project=$project" --label "$run_label=$SYNC_STACK_RUN" \
+    --volume "$stack_dir:/src:ro" --workdir /src \
+    --env SITUATE_SYNC_TEST_DATABASE_URL=postgres://situate:local-only@127.0.0.1:5432/situate_test \
+    "$builder" cargo test --locked --features postgres-tests --target-dir /tmp/sync-target
 }
 
 main() {
-  local usage="Usage: ${0##*/} [--image sha256:<local-image-id>]"
+  local usage="Usage: ${0##*/} [--image sha256:<local-image-id>]" image='' health
   if [[ $# == 1 && "$1" == --help ]]; then
-    printf '%s\nCheck startup and store reuse with a disposable Docker volume. Build, save and reload the image unless a local image ID is supplied.\n' "$usage"
+    printf '%s\nTest local account creation and store reuse with disposable Docker resources.\n' "$usage"
     return
   fi
   if [[ $# != 0 ]]; then
     [[ $# == 2 && "$1" == --image && "$2" =~ ^sha256:[0-9a-f]{64}$ ]] || die "$usage"
     image="$2"
   fi
-  command -v docker >/dev/null || die 'Docker is required.'
-  command -v curl >/dev/null || die 'curl is required.'
-  command -v grep >/dev/null || die 'grep is required.'
-
-  trap cleanup EXIT
-  trap 'exit 130' INT
-  trap 'exit 143' TERM
-  trap 'exit 129' HUP
-  if [[ -z "$image" ]]; then
-    local context tag
-    context="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-    work_dir="$(mktemp -d "${TMPDIR:-/tmp}/situate-sync.XXXXXXXX")"
-    tag="situate-sync-smoke:${work_dir##*.}"
-    docker build --provenance=false --sbom=false --tag "$tag" "$context"
-    built_tag="$tag"
-    image="$(docker image inspect --format '{{.Id}}' "$built_tag")"
-    docker image save --output "$work_dir/image.tar" "$built_tag"
-    docker image rm "$built_tag" >/dev/null
-    docker image load --input "$work_dir/image.tar"
-    [[ "$(docker image inspect --format '{{.Id}}' "$built_tag")" == "$image" ]] ||
-      die 'The reloaded image does not match the built image.'
-  fi
-  [[ "$(docker image inspect --format '{{.Id}}' "$image")" == "$image" ]] ||
-    die 'The requested local image is not available.'
-  volume="$(docker volume create)"
-
+  require jq
+  require openssl
+  project="situate-sync-smoke-$(openssl rand -hex 12)"
+  disposable=1
+  prepare_stack
+  prepare_image "$image"
+  if [[ -z "$work_dir" ]]; then work_dir="$(mktemp -d "${TMPDIR:-/tmp}/situate-sync.XXXXXXXX")"; fi
+  response="$work_dir/response.json"
+  start_dependencies
   require_store_refusal
-  require_ready --initialize
-  require_ready
-
-  printf '%s\n' 'Sync startup and store reuse passed.'
+  start_backend
+  health="$(http --output /dev/null --write-out '%{http_code}' "$api_url/healthz")"
+  [[ "$health" == 200 ]] || die "Expected HTTP 200 on /healthz, got $health."
+  account_round_trip
+  if [[ -z "$image" ]]; then postgres_tests; fi
+  printf '%s\n' 'Sync account creation and store reuse passed.'
 }
 
 main "$@"
