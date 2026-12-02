@@ -63,6 +63,8 @@ const rust =
   /^client\/(crates|src-tauri|native|contracts)\/|^client\/app\/src-tauri\//;
 const tools = /^tools\/(?!dev-tui\/)/;
 const sync = (file) => file.startsWith("services/sync/");
+const syncProtocol = (file) => file.startsWith("services/sync/protocol/");
+const syncBackend = (file) => sync(file) && !syncProtocol(file);
 const syncPreflight = (file) => file.startsWith("infrastructure/sync/");
 const syncRustSuites = ["sync-format", "sync-clippy", "sync-test"];
 const syncRunnerInput =
@@ -280,8 +282,10 @@ const rules = {
   "client-dictation-swift": (file) => rust.test(file),
   "client-workspace-access-swift": (file) => rust.test(file),
   "client-docker-context": (file) => /^client\/docker\//.test(file),
-  ...Object.fromEntries(syncRustSuites.map((id) => [id, sync])),
-  "sync-docker": sync,
+  ...Object.fromEntries(syncRustSuites.map((id) => [id, syncBackend])),
+  "sync-protocol": (file) =>
+    syncProtocol(file) || file === "services/sync/rust-toolchain.toml",
+  "sync-docker": syncBackend,
   "sync-preflight": (file) =>
     syncPreflight(file) || file === ".github/workflows/publish-sync-image.yml",
   "dev-tui-unit": dev,
@@ -408,13 +412,16 @@ export function suiteAffectedFiles(suite, files) {
         (id === "root-lint" && rule(file))
       );
     if (
-      (syncRustSuites.includes(id) || id === "sync-preflight") &&
+      (syncRustSuites.includes(id) ||
+        id === "sync-preflight" ||
+        id === "sync-protocol") &&
       ciRuntime(file)
     )
       return true;
     if (
       (id === "sync-docker" ||
         id === "sync-preflight" ||
+        id === "sync-protocol" ||
         syncRustSuites.includes(id)) &&
       syncRunnerInput.test(file)
     )

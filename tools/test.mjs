@@ -314,6 +314,12 @@ export function suiteInventory(files, host = process.platform) {
     "warnings",
   ]);
   syncCargo("sync-test", "unit", ["test", "--locked", ...syncTarget]);
+  add("sync-protocol", "sync", "unit", "services/sync/protocol", "cargo", [
+    "test",
+    "--locked",
+    "--target-dir",
+    "../../../test-results/sync-protocol-target",
+  ]);
   add("sync-docker", "sync", "integration", "services/sync", "bash", [
     "docker-smoke.sh",
   ]);
