@@ -30,8 +30,8 @@ Optional service rows describe required boundaries, not an operational service i
 |A local process, self-hosted system or remote provider selected for that workspace on that device.
 |The endpoint remains outside Situate's product boundary, even on the same device. Native adapters communicate with it; the frontend does not take custody of provider credentials.
 
-|Situate Synchronization Service (optional)
-|Rust backend delivered as a Docker image and run in a separate container in the existing Situate-operated EU Hetzner environment; see <<synchronization-service-deployment>>.
+|Situate Synchronization Service (optional; planned hosted placement)
+|Rust backend packaged as a Docker image. The hosted design places it in a separate container in the existing Situate-operated EU Hetzner environment; see <<synchronization-service-deployment>>.
 |Exchanges end-to-end encrypted workspace data between the user's devices. Neither service nor operator may decrypt content. Versioning, merging and recovery remain client responsibilities.
 
 |Situate AI Router (optional)
