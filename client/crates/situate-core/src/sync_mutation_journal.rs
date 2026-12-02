@@ -148,11 +148,10 @@ impl MutationJournal {
     /// service configuration and current authenticated account and device.
     pub fn pending(&self) -> io::Result<Option<PendingMutation>> {
         let _lock = self.acquire()?;
+        self.recover_stage()?;
         let record = self.read_pending()?;
-        if record.is_some() {
-            // A prior publish may have been interrupted before the directory sync.
-            self.flush()?;
-        }
+        // Both publish and removal may have stopped before their directory barrier.
+        self.flush()?;
         Ok(record)
     }
 
@@ -164,38 +163,54 @@ impl MutationJournal {
             return Err(io::ErrorKind::InvalidInput.into());
         }
         let _lock = self.acquire()?;
-        if let Some(existing) = self.read_pending()? {
-            if existing != *request {
-                return Err(io::ErrorKind::AlreadyExists.into());
-            }
-        } else {
-            let header = request.header();
-            let digest = checksum(&header, request.body())?;
-            let mut options = private_options();
-            options.write(true).create_new(true);
-            let mut stage = self.dir.open_with(&self.stage, &options)?;
-            stage.write_all(&header)?;
-            stage.write_all(request.body())?;
-            stage.write_all(&digest)?;
-            stage.sync_all()?;
-            drop(stage);
-            rename_noreplace(&self.dir, &self.stage, &self.dir, &self.record)?;
+        self.recover_stage()?;
+        match self.read_pending()? {
+            Some(existing) if existing == *request => (),
+            Some(_) => return Err(io::ErrorKind::AlreadyExists.into()),
+            None => self.publish(request)?,
         }
         self.flush()
+    }
+
+    fn publish(&self, request: &PendingMutation) -> io::Result<()> {
+        let header = request.header();
+        let digest = checksum(&header, request.body())?;
+        let mut options = private_options();
+        options.write(true).create_new(true);
+        let mut stage = self.dir.open_with(&self.stage, &options)?;
+        let written = stage
+            .write_all(&header)
+            .and_then(|_| stage.write_all(request.body()))
+            .and_then(|_| stage.write_all(&digest));
+        let synced = written.and_then(|_| {
+            let mut batch = SyncBatch::default();
+            batch.sync_file(stage.into_std())?;
+            batch.finish()
+        });
+        let published =
+            synced.and_then(|_| rename_noreplace(&self.dir, &self.stage, &self.dir, &self.record));
+        if published.is_err() {
+            self.recover_stage()?;
+        }
+        published
     }
 
     /// Clear only the complete matching record. For a committed outcome, first
     /// verify the corresponding result and durably pin it (and its key reference,
     /// if applicable). The journal cannot verify authorization, receipts or pins.
-    /// If this fails after removal, the already-resolved record may reappear on reopen.
+    /// Retry this with the original after a barrier failure. An empty slot only
+    /// confirms durable absence; it does not prove which request was there before.
     pub fn resolve(&self, original: &PendingMutation, _resolution: Resolution) -> io::Result<()> {
-        let _lock = self.acquire()?;
-        match self.read_pending()? {
-            Some(record) if record == *original => (),
-            Some(_) => return Err(io::ErrorKind::AlreadyExists.into()),
-            None => return Err(io::ErrorKind::NotFound.into()),
+        if original.binding != self.binding {
+            return Err(io::ErrorKind::InvalidInput.into());
         }
-        self.dir.remove_file(&self.record)?;
+        let _lock = self.acquire()?;
+        self.recover_stage()?;
+        match self.read_pending()? {
+            Some(record) if record == *original => self.dir.remove_file(&self.record)?,
+            Some(_) => return Err(io::ErrorKind::AlreadyExists.into()),
+            None => (),
+        }
         self.flush()
     }
 
@@ -217,13 +232,43 @@ impl MutationJournal {
         Ok(file)
     }
 
-    fn read_pending(&self) -> io::Result<Option<PendingMutation>> {
-        match self.dir.symlink_metadata(&self.stage) {
-            // An interrupted write is not a request eligible for dispatch or replacement.
-            Ok(_) => return Err(io::ErrorKind::InvalidData.into()),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => (),
+    fn recover_stage(&self) -> io::Result<()> {
+        // Only this binding's writer can create this reserved name under the lock.
+        // Even a complete stage was never published and cannot supply retry bytes.
+        let metadata = match self.dir.symlink_metadata(&self.stage) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
             Err(error) => return Err(error),
+        };
+        if !metadata.is_file() || !situate_host::fs::is_private_record(&metadata) {
+            return Err(io::ErrorKind::InvalidData.into());
         }
+        #[cfg(unix)]
+        {
+            use cap_std::fs::MetadataExt;
+            if metadata.uid() != self.dir.dir_metadata()?.uid() {
+                return Err(io::ErrorKind::InvalidData.into());
+            }
+        }
+        #[cfg(windows)]
+        {
+            use cap_std::fs::MetadataExt;
+            const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+            if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+                return Err(io::ErrorKind::InvalidData.into());
+            }
+            let mut options = private_options();
+            options.read(true);
+            let file = self.dir.open_with(&self.stage, &options)?.into_std();
+            let metadata = file.metadata()?;
+            if !metadata.is_file() || !situate_host::fs::is_single_link(&file, &metadata)? {
+                return Err(io::ErrorKind::InvalidData.into());
+            }
+        }
+        self.dir.remove_file(&self.stage)
+    }
+
+    fn read_pending(&self) -> io::Result<Option<PendingMutation>> {
         let metadata = match self.dir.symlink_metadata(&self.record) {
             Ok(metadata) => metadata,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
