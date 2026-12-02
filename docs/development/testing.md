@@ -405,9 +405,9 @@ The [Diagnostics workflow](../../.github/workflows/diagnostics.yml) offers the p
 
 ## Native iOS application journey
 
-**Deferred reference:** iOS is outside current product support. This journey is optional and is not a macOS development, CI or release gate. Its prerequisites need not be installed for macOS work.
+The [Verify workflow](../../.github/workflows/verify.yml) runs **iOS Simulator smoke** on a hosted Apple Silicon runner for changes to shared app or iOS build inputs. It uses Xcode 26.5 and an iPad (A16) simulator on iOS 26.5. The result appears separately from the required PR check and does not gate desktop releases. A passing run does not establish iOS product support.
 
-The explicit iOS journey builds and runs the actual application, not a platform library harness. It requires macOS, Xcode, XcodeBuildMCP, XcodeGen, CocoaPods, an available iOS Simulator runtime and the `aarch64-apple-ios-sim` Rust target. Use the pinned Volta toolchain and an unused simulator selected by UUID:
+The journey builds and runs the actual application, not a platform library harness. It requires macOS, Xcode, XcodeBuildMCP, XcodeGen, CocoaPods, an available iOS Simulator runtime and the `aarch64-apple-ios-sim` Rust target. Use the pinned Volta toolchain and an unused simulator selected by UUID:
 
 ```sh
 xcodebuildmcp simulator list --output json
@@ -528,7 +528,7 @@ When changing an image input, [build and publish the image locally](../../client
 
 ### Deferred platforms
 
-iOS, Android and Linux desktop have no active product packaging or qualification lanes. No mobile workflow is retained for reactivation. Reintroducing a platform requires an explicit scope decision, native verification and separately reviewed provisioning; shared or historical tests do not establish support. Useful historical readers and focused device contracts can remain without becoming required macOS gates.
+There is no product packaging or release qualification for iOS, Android or Linux desktop. The [iOS simulator journey](#native-ios-application-journey) runs as a separate Verify check; Android and Linux desktop have no active native jobs. Shared or historical tests do not establish platform support.
 
 ## Localization checks
 

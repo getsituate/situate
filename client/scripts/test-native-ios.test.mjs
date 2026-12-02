@@ -630,7 +630,11 @@ test("local provider drives file and captured native plugin descriptors without 
       content: [
         {
           type: "input_text",
-          text: "Synthetic iOS attachment: retained Unicode 🌍\nSynthetic iOS referenced source\n",
+          text: 'Run the checks.\n\nReferenced workspace files (path data):\n[{"kind":"live","path":"ios-reference.txt"}]',
+        },
+        {
+          type: "input_text",
+          text: "Synthetic iOS attachment: retained Unicode 🌍\n",
         },
         {
           type: "input_image",
@@ -695,26 +699,45 @@ test("local provider drives file and captured native plugin descriptors without 
   assert.equal((await post("/v1/responses?token=private", {})).status, 400);
 });
 
-test("the local iOS provider rejects inputs that omit resolved attachment and reference sources", async (t) => {
+test("the local iOS provider requires attachments and a path-only workspace reference", async (t) => {
   const { post } = await provider(t);
   const tools = [
     "write",
     "read",
     `plugin_${createHash("sha256").update("native-ios-worker").digest("hex").slice(0, 16)}_record`,
   ].map((name) => ({ type: "function", name }));
-  assert.equal(
-    (
-      await post("/v1/responses", {
-        model: "gpt-4.1-mini",
-        stream: true,
-        tools,
-        input: [
-          { role: "user", content: "Raw submitted text without its sources" },
-        ],
-      })
-    ).status,
-    400,
-  );
+  const reference = '[{"kind":"live","path":"ios-reference.txt"}]';
+  const inlineContents = "Synthetic iOS referenced source\n";
+  const attachment = "Synthetic iOS attachment: retained Unicode 🌍\n";
+  for (const [description, text, attachedText] of [
+    ["contents instead of a reference", inlineContents, attachment],
+    [
+      "contents alongside a reference",
+      `${reference}\n${inlineContents}`,
+      attachment,
+    ],
+    ["missing text attachment", reference, ""],
+  ]) {
+    const response = await post("/v1/responses", {
+      model: "gpt-4.1-mini",
+      stream: true,
+      tools,
+      input: [
+        {
+          role: "user",
+          content: [
+            { type: "input_text", text },
+            { type: "input_text", text: attachedText },
+            {
+              type: "input_image",
+              image_url: "data:image/png;base64,c3ludGhldGlj",
+            },
+          ],
+        },
+      ],
+    });
+    assert.equal(response.status, 400, description);
+  }
 });
 
 test("native reports require authentication, current run, launch identity and artifact digest", async (t) => {
