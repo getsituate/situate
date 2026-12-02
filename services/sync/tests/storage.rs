@@ -2,9 +2,11 @@
 
 use situate_sync::{
     Error, Head, Limits, Publication, PublicationOutcome as Outcome, Rejection, StagedUnit, Store,
-    UnitInfo,
+    UnitInfo, V1AccountScope,
+    account::{AccountAuth, VerifiedCode},
 };
 use std::{sync::Barrier, thread};
+use uuid::Uuid;
 #[path = "support/postgres.rs"]
 mod fixture;
 mod support;
@@ -27,6 +29,284 @@ fn another_device(store: &mut Store, url: &str) -> situate_sync::Session {
         panic!("expected sign-in to the existing account");
     };
     store.authenticate(bearer.expose()).unwrap()
+}
+
+fn v1_scope(store: &Store, url: &str, session: &situate_sync::Session) -> V1AccountScope {
+    let id: String = connect(url)
+        .query_one(
+            "SELECT account_id FROM devices WHERE id = $1",
+            &[&session.device_id()],
+        )
+        .unwrap()
+        .get(0);
+    V1AccountScope {
+        service: store.v1_service_namespace(),
+        account: *Uuid::parse_str(&id).unwrap().as_bytes(),
+    }
+}
+
+#[test]
+fn v1_reservation_receipts_are_scoped_and_do_not_grant_legacy_access() {
+    let db = TestDatabase::new();
+    let mut store = Store::open(db.url(), true).unwrap();
+    let credential = support::fresh_device();
+    let VerifiedCode::CreationRequired(ticket) = support::verify(&mut store, OWNER, &credential)
+    else {
+        panic!("expected a creation ticket");
+    };
+    let auth = AccountAuth::new([42; 32]);
+    let bearer = auth
+        .confirm_creation(&mut store, ticket.expose(), &credential)
+        .unwrap();
+    let creator = store.authenticate(bearer.expose()).unwrap();
+    let other_device = another_device(&mut store, db.url());
+    let other_account = support::register(&mut store, "other@example.test");
+    let scope = v1_scope(&store, db.url(), &creator);
+    let creation = [1; 32];
+    let legacy_copy = store
+        .create_copy(&creator, std::str::from_utf8(&creation).unwrap(), b"legacy")
+        .unwrap();
+    assert_eq!(
+        store
+            .v1_reservation_receipt(&creator, scope, creation)
+            .unwrap(),
+        None
+    );
+    let copy = store.reserve_v1_copy(&creator, scope, creation).unwrap();
+    let copy_uuid = Uuid::from_bytes(copy);
+    assert_eq!(copy_uuid.get_version_num(), 4);
+    assert_eq!(copy_uuid.get_variant(), uuid::Variant::RFC4122);
+    assert_ne!(copy_uuid.to_string(), legacy_copy);
+    drop(store);
+
+    let mut store = Store::open(db.url(), false).unwrap();
+    assert_eq!(store.v1_service_namespace(), scope.service);
+    assert_eq!(
+        store
+            .v1_reservation_receipt(&creator, scope, creation)
+            .unwrap(),
+        Some(copy)
+    );
+    assert_eq!(
+        store.reserve_v1_copy(&creator, scope, creation).unwrap(),
+        copy
+    );
+    store.check_v1_reservation(&creator, scope, copy).unwrap();
+    assert!(matches!(
+        store.check_v1_reservation(&other_device, scope, copy),
+        Err(Error::Denied)
+    ));
+    assert!(matches!(
+        store.check_v1_reservation(
+            &creator,
+            scope,
+            *Uuid::parse_str(&legacy_copy).unwrap().as_bytes()
+        ),
+        Err(Error::Denied)
+    ));
+    assert_eq!(
+        store
+            .v1_reservation_receipt(&other_device, scope, creation)
+            .unwrap(),
+        None
+    );
+    assert_ne!(
+        store
+            .reserve_v1_copy(&other_device, scope, creation)
+            .unwrap(),
+        copy
+    );
+    for (caller, target) in [
+        (&other_account, scope),
+        (
+            &creator,
+            V1AccountScope {
+                service: [0; 32],
+                ..scope
+            },
+        ),
+    ] {
+        assert!(matches!(
+            store.v1_reservation_receipt(caller, target, creation),
+            Err(Error::Denied)
+        ));
+        assert!(matches!(
+            store.reserve_v1_copy(caller, target, creation),
+            Err(Error::Denied)
+        ));
+        assert!(matches!(
+            store.check_v1_reservation(caller, target, copy),
+            Err(Error::Denied)
+        ));
+    }
+    let foreign_scope = v1_scope(&store, db.url(), &other_account);
+    assert_eq!(
+        store
+            .v1_reservation_receipt(&other_account, foreign_scope, creation)
+            .unwrap(),
+        None
+    );
+    assert_ne!(
+        store
+            .reserve_v1_copy(&other_account, foreign_scope, creation)
+            .unwrap(),
+        copy
+    );
+    assert!(matches!(
+        store.check_transfer_scope(&creator, &copy_uuid.to_string(), "manifest"),
+        Err(Error::Denied)
+    ));
+    assert!(matches!(
+        store.recovery_record(&creator, &copy_uuid.to_string()),
+        Err(Error::Denied)
+    ));
+    assert!(store.published_copies(&creator).unwrap().is_empty());
+
+    connect(db.url())
+        .batch_execute("UPDATE email_requests SET requested_at = 0")
+        .unwrap();
+    let VerifiedCode::SignedIn(renewed) = support::verify(&mut store, OWNER, &credential) else {
+        panic!("expected session renewal");
+    };
+    let renewed = store.authenticate(renewed.expose()).unwrap();
+    assert_eq!(
+        store.reserve_v1_copy(&renewed, scope, creation).unwrap(),
+        copy
+    );
+    assert!(matches!(
+        store.v1_reservation_receipt(&creator, scope, creation),
+        Err(Error::Denied)
+    ));
+    assert!(matches!(
+        store.reserve_v1_copy(&creator, scope, creation),
+        Err(Error::Denied)
+    ));
+    assert!(matches!(
+        store.check_v1_reservation(&creator, scope, copy),
+        Err(Error::Denied)
+    ));
+}
+
+#[test]
+fn v1_reservation_deadline_is_absolute_and_retries_preserve_identity() {
+    let db = TestDatabase::new();
+    let mut store = Store::open(db.url(), true).unwrap();
+    let creator = support::register(&mut store, OWNER);
+    let scope = v1_scope(&store, db.url(), &creator);
+    let creation = [3; 32];
+    let copy = store.reserve_v1_copy(&creator, scope, creation).unwrap();
+    let mut pg = connect(db.url());
+    let row = pg
+        .query_one(
+            "SELECT expires_at, clock_floor FROM v1_reservations CROSS JOIN v1_deployment",
+            &[],
+        )
+        .unwrap();
+    let deadline: i64 = row.get(0);
+    assert_eq!(deadline - row.get::<_, i64>(1), 86_400);
+    pg.execute(
+        "UPDATE v1_deployment SET clock_floor = $1",
+        &[&(deadline - 1)],
+    )
+    .unwrap();
+    store.check_v1_reservation(&creator, scope, copy).unwrap();
+    assert_eq!(
+        store.reserve_v1_copy(&creator, scope, creation).unwrap(),
+        copy
+    );
+    pg.execute("UPDATE v1_deployment SET clock_floor = $1", &[&deadline])
+        .unwrap();
+    drop(store);
+
+    let mut store = Store::open(db.url(), false).unwrap();
+    assert!(matches!(
+        store.check_v1_reservation(&creator, scope, copy),
+        Err(Error::Denied)
+    ));
+    assert_eq!(
+        store
+            .v1_reservation_receipt(&creator, scope, creation)
+            .unwrap(),
+        Some(copy)
+    );
+    assert_eq!(
+        store.reserve_v1_copy(&creator, scope, creation).unwrap(),
+        copy
+    );
+    assert!(matches!(
+        store.check_v1_reservation(&creator, scope, copy),
+        Err(Error::Denied)
+    ));
+    let later = store.reserve_v1_copy(&creator, scope, [4; 32]).unwrap();
+    assert_ne!(later, copy);
+    store.check_v1_reservation(&creator, scope, later).unwrap();
+}
+
+#[test]
+fn competing_v1_reservations_share_a_receipt_and_cannot_overbook() {
+    let db = TestDatabase::new();
+    let mut store = Store::open(db.url(), true).unwrap();
+    let creator = support::register(&mut store, OWNER);
+    let account = v1_scope(&store, db.url(), &creator);
+    let race = |operations: [[u8; 32]; 2]| {
+        let barrier = Barrier::new(2);
+        thread::scope(|scope| {
+            operations
+                .map(|op| {
+                    let (url, barrier, creator) = (db.url(), &barrier, &creator);
+                    scope.spawn(move || {
+                        let store = Store::open(url, false);
+                        barrier.wait();
+                        store.unwrap().reserve_v1_copy(creator, account, op)
+                    })
+                })
+                .map(|handle| handle.join().unwrap())
+        })
+    };
+    let [a, b] = race([[0; 32]; 2]);
+    assert_eq!(a.unwrap(), b.unwrap());
+    for op in 1..127 {
+        store.reserve_v1_copy(&creator, account, [op; 32]).unwrap();
+    }
+    let [a, b] = race([[127; 32], [128; 32]]);
+    let refused = match (a, b) {
+        (Ok(_), Err(Error::Capacity(_))) => [128; 32],
+        (Err(Error::Capacity(_)), Ok(_)) => [127; 32],
+        other => panic!("expected one winner at capacity, got {other:?}"),
+    };
+    assert_eq!(
+        store
+            .v1_reservation_receipt(&creator, account, refused)
+            .unwrap(),
+        None
+    );
+    let mut pg = connect(db.url());
+    pg.execute(
+        "UPDATE v1_deployment SET clock_floor = (SELECT max(expires_at) FROM v1_reservations)",
+        &[],
+    )
+    .unwrap();
+    store.reserve_v1_copy(&creator, account, refused).unwrap();
+
+    pg.execute(
+        "INSERT INTO v1_reservations
+         SELECT gen_random_uuid()::text, account_id, id, sha256(int8send(n)), 86400
+         FROM devices CROSS JOIN generate_series(1, 8192 - (SELECT count(*) FROM v1_reservations)) n",
+        &[],
+    )
+    .unwrap();
+    assert!(matches!(
+        store.reserve_v1_copy(&creator, account, [129; 32]),
+        Err(Error::Capacity(_))
+    ));
+    let original = store
+        .v1_reservation_receipt(&creator, account, [0; 32])
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        store.reserve_v1_copy(&creator, account, [0; 32]).unwrap(),
+        original
+    );
 }
 
 fn unit(id: &str) -> StagedUnit<'_> {
@@ -916,7 +1196,7 @@ fn initialization_never_replaces_an_unknown_or_incompatible_store() {
     );
     connection
         .batch_execute(
-            "UPDATE store_format SET version = 2;
+            "UPDATE store_format SET version = 3;
          ALTER TABLE grants DROP CONSTRAINT grants_copy_id_account_id_fkey",
         )
         .unwrap();

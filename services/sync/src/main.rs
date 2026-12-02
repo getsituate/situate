@@ -15,8 +15,7 @@ use std::{
 use situate_sync::{Limits, Store};
 use tempfile::NamedTempFile;
 
-const USAGE: &str = "Usage: situate-sync --listen <IPv4:PORT> [--initialize] [--ready-file <NEW_PATH>] [--allow-local-http]\n       situate-sync --migrate-v1-to-v2 <system-identifier>:<database-oid>";
-const MIGRATE: &str = "--migrate-v1-to-v2";
+const USAGE: &str = "Usage: situate-sync --listen <IPv4:PORT> [--initialize] [--ready-file <NEW_PATH>] [--allow-local-http]\n       situate-sync --migrate-v1-to-v2 <system-identifier>:<database-oid>\n       situate-sync --migrate-v2-to-v3 <system-identifier>:<database-oid>";
 
 struct Options {
     listen: SocketAddrV4,
@@ -104,17 +103,26 @@ fn database_url() -> Result<String, &'static str> {
 
 fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = env::args_os().skip(1).peekable();
-    let migrate = args.peek().is_some_and(|arg| arg == MIGRATE);
-    if migrate {
+    let migration = match args.peek().and_then(|arg| arg.to_str()) {
+        Some("--migrate-v1-to-v2") => Some((
+            Store::migrate_v1_to_v2
+                as fn(&str, situate_sync::DatabaseIdentity) -> situate_sync::Result<()>,
+            "v1 to v2",
+        )),
+        Some("--migrate-v2-to-v3") => Some((Store::migrate_v2_to_v3 as _, "v2 to v3")),
+        _ => None,
+    };
+    if let Some((migrate, step)) = migration {
         args.next();
         let identity = args.next().ok_or(USAGE)?;
         if args.next().is_some() {
             return Err(USAGE.into());
         }
         let expected = identity.to_str().ok_or(USAGE)?.parse()?;
-        Store::migrate_v1_to_v2(&database_url()?, expected)
-            .map_err(|error| format!("cannot migrate store from v1 to v2: {error}"))?;
-        println!("Synchronization store upgraded from v1 to v2.");
+        let url = database_url()?;
+        migrate(url.as_str(), expected)
+            .map_err(|error| format!("cannot migrate store from {step}: {error}"))?;
+        println!("Synchronization store upgraded from {step}.");
         return Ok(());
     }
     let options = Options::parse(args)?;

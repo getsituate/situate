@@ -1,5 +1,6 @@
 pub mod account;
 mod publication;
+mod reservations;
 mod restart_capacity;
 mod schema;
 mod units;
@@ -15,6 +16,7 @@ use thiserror::Error;
 use uuid::Uuid;
 
 pub use publication::{Head, Publication, PublicationOutcome, Rejection};
+pub use reservations::V1AccountScope;
 pub use schema::DatabaseIdentity;
 pub use units::{Digest, MAX_UNIT_BYTES, StagedUnit, UnitInfo};
 
@@ -98,6 +100,7 @@ impl Default for Limits {
 pub struct Store {
     db: RefCell<Client>,
     limits: Limits,
+    namespace: Digest,
 }
 
 impl Store {
@@ -141,7 +144,12 @@ impl Store {
 
     /// Requires an offline v1 store and commits the schema upgrade as one transaction.
     pub fn migrate_v1_to_v2(database_url: &str, expected: DatabaseIdentity) -> Result<()> {
-        schema::migrate_v1_to_v2(database_url, expected)
+        schema::migrate(database_url, expected, 1)
+    }
+
+    /// Adds the reservation store to an offline v2 database without rewriting legacy copies.
+    pub fn migrate_v2_to_v3(database_url: &str, expected: DatabaseIdentity) -> Result<()> {
+        schema::migrate(database_url, expected, 2)
     }
 
     fn connect(
@@ -150,10 +158,11 @@ impl Store {
         limits: Limits,
         service: bool,
     ) -> Result<Self> {
-        let (db, limits) = schema::open(database_url, initialize, limits, service)?;
+        let (db, limits, namespace) = schema::open(database_url, initialize, limits, service)?;
         Ok(Self {
             db: RefCell::new(db),
             limits,
+            namespace,
         })
     }
 
@@ -200,7 +209,7 @@ impl Store {
         if count >= MAX_COPIES_PER_ACCOUNT {
             return Err(Error::Capacity("copies"));
         }
-        let copy = new_id();
+        let copy = allocate_copy_id(&mut tx)?.to_string();
         tx.execute(
             "INSERT INTO copies (id, account_id, creator_id, creation_id, recovery_record) VALUES ($1, $2, $3, $4, $5)",
             &[&copy, &session.account, &session.device, &creation_id.as_bytes(), &recovery_record],
@@ -315,6 +324,21 @@ impl Store {
 
 fn new_id() -> String {
     Uuid::new_v4().to_string()
+}
+
+fn allocate_copy_id(tx: &mut Transaction<'_>) -> Result<Uuid> {
+    let id = Uuid::new_v4();
+    if tx
+        .query_one(
+            "SELECT EXISTS (SELECT 1 FROM copies WHERE id = $1
+                        UNION ALL SELECT 1 FROM v1_reservations WHERE copy_id = $1)",
+            &[&id.to_string()],
+        )?
+        .try_get(0)?
+    {
+        return Err(Error::Conflict);
+    }
+    Ok(id)
 }
 
 fn check_id(id: &str) -> Result<()> {

@@ -23,10 +23,10 @@ Keep the script running while you use the stack. Ctrl-C stops and removes its co
 Stop the local stack with Ctrl-C and wait for it to exit. In the same worktree, use the same project name:
 
 ```sh
-bash services/sync/local-stack.sh --project situate-sync-my-worktree --migrate-v1-to-v2
+bash services/sync/local-stack.sh --project situate-sync-my-worktree --migrate-v2-to-v3
 ```
 
-The script reads the database identity from the PostgreSQL container that mounts the project's volume, runs a one-shot upgrade, and stops PostgreSQL when it finishes. After it succeeds, start the stack normally with a new readiness file. If it fails, keep the volume and check the reported error. Do not remove the volume or try `--initialize` on it.
+For a v1 store, run `--migrate-v1-to-v2` first, then `--migrate-v2-to-v3`. The script reads the database identity from the PostgreSQL container that mounts the project's volume, runs a one-shot upgrade, and stops PostgreSQL when it finishes. After it succeeds, start the stack normally with a new readiness file. If it fails, keep the volume and check the reported error. Do not remove the volume or try `--initialize` on it.
 
 ## Smoke tests
 
@@ -44,7 +44,7 @@ When initializing a new store with the image or `local-stack.sh`, set `SITUATE_S
 
 `GET /healthz` checks liveness; `GET /readyz` checks readiness. If startup refuses a store, verify the database connection before attempting recovery. Normal startup does not upgrade or replace an incompatible store.
 
-### Upgrade a v1 database
+### Upgrade an existing database
 
 Stop all sync processes that use the database. From a trusted admin connection to the intended database, independent of the upgrade URL, run:
 
@@ -54,11 +54,11 @@ FROM pg_catalog.pg_control_system() c, pg_catalog.pg_database d
 WHERE d.datname = pg_catalog.current_database();
 ```
 
-Run the new image with `--migrate-v1-to-v2 <system-identifier>:<database-oid>` and a direct `SITUATE_SYNC_DATABASE_URL` to that server, not a transaction pooler. The command opens no HTTP listener. It compares both values on the same connection it uses for the upgrade. A physical clone or promoted replica can share both values with the original; independently verify the server and volume as well.
+Run the new image with `--migrate-v2-to-v3 <system-identifier>:<database-oid>` and a direct `SITUATE_SYNC_DATABASE_URL` to that server, not a transaction pooler. For a v1 store, first run `--migrate-v1-to-v2` with the same identity and URL. The command opens no HTTP listener. It compares both values on the same connection it uses for the upgrade. A physical clone or promoted replica can share both values with the original; independently verify the server and volume as well.
 
-The upgrade login must be able to alter the store's tables, create the expiry index and update the affected rows. It also needs `EXECUTE` on `pg_catalog.pg_control_system()`. If needed, grant that permission to the upgrade role and revoke it when done. A lookup failure, identity mismatch, running service, different schema version, or unrecognized v1 schema stops the upgrade.
+The upgrade login needs permission to create tables and indexes and to write the affected store tables. For v1 to v2 it must also be able to alter existing tables. The upgrade also requires `EXECUTE` on `pg_catalog.pg_control_system()`. A lookup failure, identity mismatch, running service, wrong schema version, or unrecognized schema stops the upgrade.
 
-The upgrade preserves limits, sessions, ciphertext and publication outcomes. Existing unpublished bytes get a fresh seven-day grace period. A failed transaction leaves v1 intact. If the upgrade's outcome is uncertain, check `SELECT version FROM public.store_format WHERE id = 1` on the intended database before retrying. Start the new image after confirming v2; a v1 image cannot open it.
+Both steps preserve limits, sessions, ciphertext and publication outcomes. The v1-to-v2 step gives existing unpublished bytes a fresh seven-day grace period. The v2-to-v3 step adds a separate reservation store without converting legacy copies or grants. Each step commits as a single transaction. If the outcome is uncertain, check `SELECT version FROM public.store_format WHERE id = 1` on the intended database before retrying. Start the new image after confirming v3; older images cannot open it.
 
 ### Unpublished uploads
 

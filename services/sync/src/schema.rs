@@ -3,9 +3,9 @@ use std::{str::FromStr, time::Duration};
 use postgres::{Client, Config, IsolationLevel, NoTls, Transaction, config::TargetSessionAttrs};
 use sha2::{Digest as _, Sha256};
 
-use crate::{Error, Limits, Result, units::STAGING_GRACE_SECONDS};
+use crate::{Digest, Error, Limits, Result, read_digest, units::STAGING_GRACE_SECONDS};
 
-const VERSION: i32 = 2;
+const VERSION: i32 = 3;
 // pg_get_constraintdef reports named NOT NULL constraints starting in PostgreSQL 18.
 const V1_FINGERPRINTS: &[&str] = &[
     "aeb12692e9c51487c9269cb5e9611c21a652284ab5071e7d8c68b0dcb4551c3e",
@@ -18,6 +18,10 @@ const V2_INDEXED_FINGERPRINTS: &[&str] = &[
 const V2_EARLIER_FINGERPRINTS: &[&str] = &[
     "0ebd0f86bdad3e7d66c6e3d09acb8d9b0e1d4ec278c840dc8f9fb211bb760610",
     "57c68f46ac196fc3870237ebb1560fd41c5d35a72a7de6f66fd3ffe1b631e1ce",
+];
+const V3_FINGERPRINTS: &[&str] = &[
+    "19f45c90cbb2587cc66407d25f33c54da3544e52834fd6cf903b7ed451b1ba8b",
+    "a8e435b798b8af929d50290a02d386a875fcdeab2eddb097944ba6f555628e77",
 ];
 const STARTUP_LOCK: i64 = 0x5359_4e43_0000_0001;
 const SERVICE_LOCK: i64 = 0x5359_4e43_0000_0002;
@@ -79,7 +83,7 @@ pub(crate) fn open(
     initialize: bool,
     new_limits: Limits,
     service: bool,
-) -> Result<(Client, Limits)> {
+) -> Result<(Client, Limits, Digest)> {
     let mut db = connect(database_url)?;
     if service {
         lock_service(&mut db)?;
@@ -95,7 +99,8 @@ pub(crate) fn open(
             &[&new_limits.account_bytes, &new_limits.staging_bytes],
         )?;
         tx.execute("INSERT INTO auth_clock VALUES (1, 0)", &[])?;
-        let fingerprint = install_v2(&mut tx)?;
+        install_v2(&mut tx)?;
+        let fingerprint = install_v3(&mut tx)?;
         tx.execute(
             "INSERT INTO store_format VALUES (1, $1, $2)",
             &[&VERSION, &fingerprint.as_slice()],
@@ -105,11 +110,15 @@ pub(crate) fn open(
         check_schema(&mut tx, VERSION)?;
         read_limits(&mut tx)?
     };
+    let deployment = tx
+        .query_opt("SELECT namespace FROM v1_deployment WHERE id = 1", &[])?
+        .ok_or(Error::CorruptData)?;
+    let namespace = read_digest(&deployment, 0)?;
     tx.commit()?;
-    Ok((db, limits))
+    Ok((db, limits, namespace))
 }
 
-pub(crate) fn migrate_v1_to_v2(database_url: &str, expected: DatabaseIdentity) -> Result<()> {
+pub(crate) fn migrate(database_url: &str, expected: DatabaseIdentity, from: i32) -> Result<()> {
     let mut db = connect(database_url)?;
     if DatabaseIdentity::read(&mut db)? != expected {
         return Err(Error::WrongDatabase);
@@ -117,13 +126,29 @@ pub(crate) fn migrate_v1_to_v2(database_url: &str, expected: DatabaseIdentity) -
     lock_service(&mut db)?;
     let mut tx = startup(&mut db)?;
     tx.query_one("SELECT pg_advisory_xact_lock($1)", &[&WRITE_LOCK])?;
-    let prior = check_schema(&mut tx, 1)?;
+    let prior = check_schema(&mut tx, from)?;
     read_limits(&mut tx)?;
-    let fingerprint = install_v2(&mut tx)?;
+    let fingerprint = match from {
+        1 => install_v2(&mut tx)?,
+        2 => {
+            if V2_EARLIER_FINGERPRINTS.contains(&hex::encode(prior).as_str()) {
+                tx.batch_execute(
+                    "CREATE INDEX revision_units_reference ON revision_units(copy_id, unit_id)",
+                )?;
+            }
+            install_v3(&mut tx)?
+        }
+        _ => return Err(Error::IncompatibleStore),
+    };
     if tx.execute(
         "UPDATE store_format SET version = $1, fingerprint = $2
-         WHERE id = 1 AND version = 1 AND fingerprint = $3",
-        &[&VERSION, &fingerprint.as_slice(), &prior.as_slice()],
+         WHERE id = 1 AND version = $3 AND fingerprint = $4",
+        &[
+            &(from + 1),
+            &fingerprint.as_slice(),
+            &from,
+            &prior.as_slice(),
+        ],
     )? != 1
     {
         return Err(Error::IncompatibleStore);
@@ -146,6 +171,21 @@ fn install_v2(tx: &mut Transaction<'_>) -> Result<[u8; 32]> {
     )?;
     let fingerprint = schema_fingerprint(tx)?;
     if !V2_INDEXED_FINGERPRINTS.contains(&hex::encode(fingerprint).as_str()) {
+        return Err(Error::IncompatibleStore);
+    }
+    Ok(fingerprint)
+}
+
+fn install_v3(tx: &mut Transaction<'_>) -> Result<Digest> {
+    tx.batch_execute(include_str!("schema/v3.sql"))?;
+    let mut namespace = [0; 32];
+    getrandom::fill(&mut namespace).map_err(|_| Error::RandomUnavailable)?;
+    tx.execute(
+        "INSERT INTO v1_deployment VALUES (1, $1, 0)",
+        &[&namespace.as_slice()],
+    )?;
+    let fingerprint = schema_fingerprint(tx)?;
+    if !V3_FINGERPRINTS.contains(&hex::encode(fingerprint).as_str()) {
         return Err(Error::IncompatibleStore);
     }
     Ok(fingerprint)
@@ -258,21 +298,22 @@ fn check_schema(tx: &mut Transaction<'_>, version: i32) -> Result<[u8; 32]> {
     let encoded = hex::encode(fingerprint);
     let known = match version {
         1 => V1_FINGERPRINTS.contains(&encoded.as_str()),
-        VERSION => {
+        2 => {
             V2_INDEXED_FINGERPRINTS.contains(&encoded.as_str())
                 || V2_EARLIER_FINGERPRINTS.contains(&encoded.as_str())
         }
+        VERSION => V3_FINGERPRINTS.contains(&encoded.as_str()),
         _ => false,
     };
     if !known
-        || (version == 1
+        || (version < VERSION
             && tx
                 .query_one("SELECT EXISTS (SELECT 1 FROM pg_event_trigger)", &[])?
                 .try_get(0)?)
     {
         return Err(Error::IncompatibleStore);
     }
-    let marker_query = if version == 1 {
+    let marker_query = if version < VERSION {
         "SELECT version, fingerprint FROM store_format WHERE id = 1 FOR UPDATE"
     } else {
         "SELECT version, fingerprint FROM store_format WHERE id = 1"
@@ -368,7 +409,7 @@ mod tests {
     }
 
     #[test]
-    fn earlier_v2_reopens_without_ddl_but_self_certified_drift_does_not() {
+    fn earlier_v2_upgrades_only_explicitly_and_rejects_self_certified_drift() {
         let db = TestDatabase::new();
         drop(Store::open(db.url(), true).unwrap());
         let mut pg = connect(db.url());
@@ -388,32 +429,66 @@ mod tests {
         };
         let earlier = set_marker(
             &mut pg,
-            "DROP INDEX revision_units_reference; UPDATE limits SET staging_bytes = 12",
+            "DROP TABLE v1_reservations, v1_deployment;
+             DROP INDEX revision_units_reference;
+             UPDATE store_format SET version = 2;
+             UPDATE limits SET staging_bytes = 12",
         );
-        drop(
-            Store::open_with_limits(
-                db.url(),
-                false,
-                crate::Limits {
-                    account_bytes: 1_000_000_000,
-                    staging_bytes: 12,
-                },
-            )
-            .unwrap(),
-        );
+        assert!(matches!(
+            Store::open(db.url(), false),
+            Err(Error::IncompatibleStore)
+        ));
         let row = pg.query_one(
             "SELECT fingerprint, to_regclass('revision_units_reference') IS NULL FROM store_format", &[],
         ).unwrap();
         assert_eq!(row.get::<_, &[u8]>(0), earlier);
         assert!(row.get::<_, bool>(1));
 
+        let identity = || super::DatabaseIdentity::read(&mut connect(db.url())).unwrap();
         set_marker(
             &mut pg,
             "CREATE INDEX revision_units_reference ON revision_units(unit_id, revision)",
         );
         assert!(matches!(
-            Store::open(db.url(), false),
+            Store::migrate_v2_to_v3(db.url(), identity()),
             Err(Error::IncompatibleStore)
         ));
+        assert!(
+            pg.query_one(
+                "SELECT to_regclass('v1_deployment') IS NULL FROM store_format WHERE version = 2",
+                &[]
+            )
+            .unwrap()
+            .get::<_, bool>(0)
+        );
+
+        set_marker(&mut pg, "DROP INDEX revision_units_reference");
+        let service_lock = super::SERVICE_LOCK;
+        pg.query_one("SELECT pg_advisory_lock($1)", &[&service_lock])
+            .unwrap();
+        assert!(matches!(
+            Store::migrate_v2_to_v3(db.url(), identity()),
+            Err(Error::StoreLocked)
+        ));
+        pg.query_one("SELECT pg_advisory_unlock($1)", &[&service_lock])
+            .unwrap();
+        Store::migrate_v2_to_v3(db.url(), identity()).unwrap();
+        let limits = crate::Limits {
+            account_bytes: 1_000_000_000,
+            staging_bytes: 12,
+        };
+        let original = Store::open_with_limits(db.url(), false, limits)
+            .unwrap()
+            .v1_service_namespace();
+        assert!(matches!(
+            Store::migrate_v2_to_v3(db.url(), identity()),
+            Err(Error::IncompatibleStore)
+        ));
+        assert_eq!(
+            Store::open_with_limits(db.url(), false, limits)
+                .unwrap()
+                .v1_service_namespace(),
+            original
+        );
     }
 }
