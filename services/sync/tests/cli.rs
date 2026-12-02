@@ -726,6 +726,88 @@ fn offline_upgrade_preserves_v1_data_and_rolls_back_on_interruption() {
     );
     let mut upgrade = spawn_upgrade("--migrate-v2-to-v3", &expected);
     assert!(upgrade.wait_exit().success(), "{}", upgrade.stderr());
+    pg.batch_execute(
+        "UPDATE v1_deployment SET clock_floor = 100000;
+         INSERT INTO v1_reservations VALUES
+             ('10000000-0000-4000-8000-000000000001', 'account', 'device', decode(repeat('ee', 32), 'hex'), 186400)",
+    )
+    .unwrap();
+    let v3_state = |pg: &mut postgres::Client| {
+        let row = pg.query_one(
+            "SELECT namespace, clock_floor, copy_id, account_id, creator_id, creation_id, expires_at
+             FROM v1_deployment CROSS JOIN v1_reservations", &[],
+        ).unwrap();
+        (
+            row.get::<_, Vec<u8>>(0),
+            row.get::<_, i64>(1),
+            row.get::<_, String>(2),
+            row.get::<_, String>(3),
+            row.get::<_, String>(4),
+            row.get::<_, Vec<u8>>(5),
+            row.get::<_, i64>(6),
+        )
+    };
+    let reservation = v3_state(&mut pg);
+    let assert_v3 = |pg: &mut postgres::Client| {
+        assert!(
+            pg.query_one(
+                "SELECT version = 3 AND to_regclass('v1_genesis') IS NULL FROM store_format",
+                &[],
+            )
+            .unwrap()
+            .get::<_, bool>(0)
+        );
+        assert_eq!(v3_state(pg), reservation);
+    };
+    assert!(matches!(
+        Store::open(db.url(), false),
+        Err(Error::IncompatibleStore)
+    ));
+    assert_v3(&mut pg);
+    let step = "--migrate-v3-to-v4";
+    let refuse_v4 = |target: &str, message: &str| {
+        let mut service = spawn_upgrade(step, target);
+        assert!(!service.wait_exit().success());
+        assert!(service.stderr().contains(message));
+    };
+    refuse_v4(
+        &format!("{system}:{other_oid}"),
+        "database identity does not match the upgrade target",
+    );
+    pg.query_one("SELECT pg_advisory_lock($1)", &[&service_lock])
+        .unwrap();
+    refuse_v4(&expected, "locked by another service instance");
+    pg.query_one("SELECT pg_advisory_unlock($1)", &[&service_lock])
+        .unwrap();
+    pg.batch_execute("CREATE INDEX unexpected ON v1_reservations(expires_at)")
+        .unwrap();
+    refuse_v4(&expected, "incompatible synchronization store");
+    pg.batch_execute("DROP INDEX unexpected").unwrap();
+    pg.batch_execute("UPDATE store_format SET version = 42")
+        .unwrap();
+    refuse_v4(&expected, "incompatible synchronization store");
+    assert_eq!(
+        pg.query_one("SELECT version FROM store_format", &[])
+            .unwrap()
+            .get::<_, i32>(0),
+        42
+    );
+    pg.batch_execute("UPDATE store_format SET version = 3")
+        .unwrap();
+    interrupt(&mut pg, step);
+    assert_v3(&mut pg);
+    let mut upgrade = spawn_upgrade(step, &expected);
+    assert!(upgrade.wait_exit().success(), "{}", upgrade.stderr());
+    assert_eq!(v3_state(&mut pg), reservation);
+    assert!(
+        pg.query_one(
+            "SELECT version = 4 AND NOT EXISTS (SELECT 1 FROM v1_genesis) FROM store_format",
+            &[]
+        )
+        .unwrap()
+        .get::<_, bool>(0)
+    );
+    refuse_v4(&expected, "incompatible synchronization store");
     drop(Store::open(other_db.url(), true).unwrap());
     let installed_layout = |pg: &mut postgres::Client| {
         let row = pg.query_one(

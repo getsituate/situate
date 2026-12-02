@@ -1000,6 +1000,7 @@ dependencies = [
  "httparse",
  "lettre",
  "postgres",
+ "ring",
  "rustls-pki-types",
  "serde",
  "serde_json",
@@ -1018,7 +1019,9 @@ dependencies = [
 name = "situate-sync-protocol"
 version = "0.1.0"
 dependencies = [
+ "ring",
  "sha2",
+ "zeroize",
 ]
 
 [[package]]
