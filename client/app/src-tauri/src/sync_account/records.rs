@@ -2,15 +2,16 @@ use std::fs::File;
 
 use reqwest::{Method, StatusCode, header};
 use situate_sync_protocol::{
-    AccountScope, GenesisReceipt, GenesisRequest, GenesisSubmission, Id, ReservationReceipt,
-    ReservationRequest, ReservationResponse, Scope, SessionIdentity, Transition,
+    AccountScope, GenesisReceipt, GenesisRequest, GenesisSubmission, Id, MAX_GENESIS_REQUEST_BYTES,
+    ProvisionalLogPage, ProvisionalLogRequest, ReservationReceipt, ReservationRequest,
+    ReservationResponse, Scope, SessionIdentity, Transition,
 };
 
 use super::local_http::LocalHttp;
 
 const PATH: &str = "/v1/sync/records";
 const MEDIA_TYPE: &str = "application/vnd.situate.sync+cbor";
-const MAX_RESPONSE_BYTES: usize = 128;
+const MAX_RECEIPT_BYTES: usize = 128;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum RecordError {
@@ -98,6 +99,22 @@ impl<'a> Records<'a> {
             .await
     }
 
+    /// The caller must verify the returned entry against its own trust anchor.
+    pub(crate) async fn read_provisional_log(
+        &self,
+        request: ProvisionalLogRequest,
+    ) -> Result<ProvisionalLogPage, RecordError> {
+        let bytes = self
+            .post(
+                request.scope().service,
+                request.encode(),
+                false,
+                MAX_GENESIS_REQUEST_BYTES,
+            )
+            .await?;
+        ProvisionalLogPage::decode(request, &bytes).map_err(|_| RecordError::ReadFailed)
+    }
+
     async fn reservation_receipt(
         &self,
         request: ReservationRequest,
@@ -117,7 +134,12 @@ impl<'a> Records<'a> {
     ) -> Result<ReservationResponse, RecordError> {
         let mutation = matches!(request, ReservationRequest::Reserve { .. });
         let bytes = self
-            .post(request.service(), request.encode(), mutation)
+            .post(
+                request.service(),
+                request.encode(),
+                mutation,
+                MAX_RECEIPT_BYTES,
+            )
             .await?;
         ReservationResponse::decode(request, &bytes).map_err(|_| unconfirmed(mutation))
     }
@@ -125,7 +147,12 @@ impl<'a> Records<'a> {
     async fn genesis(&self, request: GenesisRequest<'_>) -> Result<GenesisReceipt, RecordError> {
         let mutation = matches!(request, GenesisRequest::Submit(_));
         let bytes = self
-            .post(request.scope().service, request.encode(), mutation)
+            .post(
+                request.scope().service,
+                request.encode(),
+                mutation,
+                MAX_RECEIPT_BYTES,
+            )
             .await?;
         GenesisReceipt::decode(&request, &bytes).map_err(|_| unconfirmed(mutation))
     }
@@ -135,6 +162,7 @@ impl<'a> Records<'a> {
         service: Id,
         record: Vec<u8>,
         mutation: bool,
+        max_response_bytes: usize,
     ) -> Result<Vec<u8>, RecordError> {
         if service != self.http.service_namespace() {
             return Err(RecordError::InvalidInput);
@@ -173,13 +201,13 @@ impl<'a> Records<'a> {
             || headers.contains_key(header::CONTENT_ENCODING)
             || response
                 .content_length()
-                .is_some_and(|len| len > MAX_RESPONSE_BYTES as u64)
+                .is_some_and(|len| len > max_response_bytes as u64)
         {
             return Err(failed);
         }
         let mut bytes = Vec::new();
         while let Some(chunk) = response.chunk().await.map_err(|_| failed)? {
-            if chunk.len() > MAX_RESPONSE_BYTES - bytes.len() {
+            if chunk.len() > max_response_bytes - bytes.len() {
                 return Err(failed);
             }
             bytes.extend_from_slice(&chunk);

@@ -1,6 +1,7 @@
 use situate_sync_protocol::{
-    AccountScope, GenesisAttachment, GenesisReceipt, GenesisSubmission, ReservationReceipt, Scope,
-    SessionIdentity, SignedEntry, UuidV4,
+    AccountScope, GenesisAttachment, GenesisReceipt, GenesisSubmission, ProvisionalLogPage,
+    ProvisionalLogRequest, RecoveryRecord, ReservationReceipt, Scope, SessionIdentity, SignedEntry,
+    UuidV4,
 };
 
 use super::*;
@@ -239,6 +240,23 @@ async fn posts_typed_records_and_never_resolves_an_uncertain_mutation_by_retryin
         )
         .await,
         Ok(GenesisReceipt::NotRecorded)
+    );
+    let read = ProvisionalLogRequest::new(scope, None, 128).unwrap();
+    assert_eq!(
+        exchange_record(
+            &mut fixture,
+            vector("genesis_read_log"),
+            &canonical_reply(vector("genesis_page")),
+            records.read_provisional_log(read)
+        )
+        .await,
+        Ok(ProvisionalLogPage {
+            tip: unhex(vector("genesis_hash")).try_into().unwrap(),
+            genesis: Some((
+                SignedEntry::decode(&unhex(vector("genesis"))).unwrap(),
+                RecoveryRecord::decode(&unhex(vector("record"))).unwrap(),
+            )),
+        })
     );
     fixture.stop().await;
 }
