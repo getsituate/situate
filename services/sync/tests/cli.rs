@@ -609,16 +609,16 @@ fn offline_upgrade_preserves_v1_data_and_rolls_back_on_interruption() {
     };
     let (system, oid) = identity(&mut pg);
     let expected = format!("{system}:{oid}");
-    let spawn_upgrade = |target: &str| {
+    let spawn_upgrade = |step: &str, target: &str| {
         Service::spawn(
             Command::new(env!("CARGO_BIN_EXE_situate-sync"))
-                .args(["--migrate-v1-to-v2", target])
+                .args([step, target])
                 .env("SITUATE_SYNC_DATABASE_URL", db.url()),
         )
     };
-    let migrate = || spawn_upgrade(&expected);
+    let migrate = || spawn_upgrade("--migrate-v1-to-v2", &expected);
     let refused_target = |target: &str, message: &str| {
-        let mut service = spawn_upgrade(target);
+        let mut service = spawn_upgrade("--migrate-v1-to-v2", target);
         assert!(!service.wait_exit().success());
         let stderr = service.stderr();
         assert!(stderr.contains(message), "{stderr}");
@@ -660,36 +660,39 @@ fn offline_upgrade_preserves_v1_data_and_rolls_back_on_interruption() {
     refused("incompatible synchronization store");
     pg.batch_execute("DROP TABLE unknown").unwrap();
 
-    // Block the version update after the migration has already written the new metadata.
-    let mut blocker = pg.transaction().unwrap();
-    blocker
-        .batch_execute("LOCK TABLE store_format IN SHARE MODE")
-        .unwrap();
-    let mut interrupted = migrate();
-    let mut monitor = connect(db.url());
-    let deadline = Instant::now() + TIMEOUT;
-    let pid = loop {
-        if let Some(row) = monitor
-            .query_opt(
-                "SELECT pid FROM pg_locks WHERE relation = 'store_format'::regclass
-                 AND mode = 'RowExclusiveLock' AND NOT granted",
-                &[],
-            )
-            .unwrap()
-        {
-            break row.get::<_, i32>(0);
-        }
-        assert!(Instant::now() < deadline && interrupted.0.try_wait().unwrap().is_none());
-        thread::sleep(Duration::from_millis(10));
+    let interrupt = |pg: &mut postgres::Client, step| {
+        // Block the marker update after the migration has changed the schema.
+        let mut blocker = pg.transaction().unwrap();
+        blocker
+            .batch_execute("LOCK TABLE store_format IN SHARE MODE")
+            .unwrap();
+        let mut interrupted = spawn_upgrade(step, &expected);
+        let mut monitor = connect(db.url());
+        let deadline = Instant::now() + TIMEOUT;
+        let pid = loop {
+            if let Some(row) = monitor
+                .query_opt(
+                    "SELECT pid FROM pg_locks WHERE relation = 'store_format'::regclass
+                     AND mode = 'RowExclusiveLock' AND NOT granted",
+                    &[],
+                )
+                .unwrap()
+            {
+                break row.get::<_, i32>(0);
+            }
+            assert!(Instant::now() < deadline && interrupted.0.try_wait().unwrap().is_none());
+            thread::sleep(Duration::from_millis(10));
+        };
+        assert!(
+            monitor
+                .query_one("SELECT pg_terminate_backend($1, 5000)", &[&pid])
+                .unwrap()
+                .get::<_, bool>(0)
+        );
+        assert!(!interrupted.wait_exit().success());
+        blocker.rollback().unwrap();
     };
-    assert!(
-        monitor
-            .query_one("SELECT pg_terminate_backend($1, 5000)", &[&pid])
-            .unwrap()
-            .get::<_, bool>(0)
-    );
-    assert!(!interrupted.wait_exit().success());
-    blocker.rollback().unwrap();
+    interrupt(&mut pg, "--migrate-v1-to-v2");
     assert_eq!(
         pg.query_one("SELECT version FROM store_format", &[])
             .unwrap()
@@ -700,6 +703,29 @@ fn offline_upgrade_preserves_v1_data_and_rolls_back_on_interruption() {
 
     assert!(migrate().wait_exit().success());
     refused("incompatible synchronization store");
+    assert!(matches!(
+        Store::open(db.url(), false),
+        Err(Error::IncompatibleStore)
+    ));
+    let mut wrong_v3 = spawn_upgrade("--migrate-v2-to-v3", &format!("{system}:{other_oid}"));
+    assert!(!wrong_v3.wait_exit().success());
+    assert!(
+        wrong_v3
+            .stderr()
+            .contains("database identity does not match the upgrade target")
+    );
+    interrupt(&mut pg, "--migrate-v2-to-v3");
+    assert!(
+        pg.query_one(
+            "SELECT version = 2 AND to_regclass('v1_deployment') IS NULL
+             AND to_regclass('v1_reservations') IS NULL FROM store_format",
+            &[],
+        )
+        .unwrap()
+        .get::<_, bool>(0)
+    );
+    let mut upgrade = spawn_upgrade("--migrate-v2-to-v3", &expected);
+    assert!(upgrade.wait_exit().success(), "{}", upgrade.stderr());
     drop(Store::open(other_db.url(), true).unwrap());
     let installed_layout = |pg: &mut postgres::Client| {
         let row = pg.query_one(

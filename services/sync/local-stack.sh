@@ -6,13 +6,13 @@ source "$(dirname "${BASH_SOURCE[0]}")/stack-common.sh"
 
 main() {
   local usage="Usage: ${0##*/} --project <worktree-unique slug> --ready-file <new path>
-       ${0##*/} --project <existing slug> --migrate-v1-to-v2"
-  local ready_file='' ready_dir ca_der migrate=0
+       ${0##*/} --project <existing slug> <--migrate-v1-to-v2|--migrate-v2-to-v3>"
+  local ready_file='' ready_dir ca_der migrate=''
   if [[ $# == 1 && "$1" == --help ]]; then printf '%s\n' "$usage"; return; fi
   while (( $# )); do
-    if [[ "$1" == --migrate-v1-to-v2 ]]; then
-      (( ! migrate )) || die "$usage"
-      migrate=1
+    if [[ "$1" == --migrate-v1-to-v2 || "$1" == --migrate-v2-to-v3 ]]; then
+      [[ -z "$migrate" ]] || die "$usage"
+      migrate="$1"
       shift
       continue
     fi
@@ -25,7 +25,7 @@ main() {
     shift 2
   done
   [[ -n "$project" ]] || die "$usage"
-  if (( migrate )); then
+  if [[ -n "$migrate" ]]; then
     [[ -z "$ready_file" ]] || die "$usage"
     prepare_stack
     trap 'exit 130' INT
@@ -33,7 +33,7 @@ main() {
     [[ "$(existing_volume_owner docker_local)" == "$project/$SYNC_STACK_VOLUME_OWNER" ]] ||
       die 'No PostgreSQL volume found for this project in this worktree.'
     prepare_image ''
-    migrate_store
+    migrate_store "$migrate"
     return
   fi
   [[ -n "$ready_file" ]] || die "$usage"

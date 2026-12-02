@@ -274,7 +274,7 @@ wait_ready() {
 }
 
 migrate_store() {
-  local postgres mounted identity
+  local migration="$1" postgres mounted identity
   owned=1
   stack_compose up --detach --no-build --wait --wait-timeout 60 postgres
   postgres="$(probe_compose ps --quiet postgres)"
@@ -290,7 +290,7 @@ migrate_store() {
     stack_run docker --host "$endpoint" run --rm --network "container:$postgres" \
     --label "com.docker.compose.project=$project" --label "$run_label=$SYNC_STACK_RUN" \
     --env SITUATE_SYNC_DATABASE_URL --read-only --cap-drop ALL --security-opt no-new-privileges \
-    "$SYNC_STACK_IMAGE" --migrate-v1-to-v2 "$identity"
+    "$SYNC_STACK_IMAGE" "$migration" "$identity"
 }
 
 start_dependencies() {
