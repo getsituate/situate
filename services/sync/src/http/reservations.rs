@@ -8,17 +8,19 @@ use axum::{
     response::{IntoResponse, Response},
     routing::post,
 };
-use situate_sync::{Error, Store, V1AccountScope, account::MailDelivery};
+use situate_sync::{
+    Error, Session, Store, V1AccountScope, V1GenesisOutcome, account::MailDelivery,
+};
 use situate_sync_protocol::{
-    AccountScope, ReservationReceipt, ReservationRequest, ReservationResponse, SessionIdentity,
-    UuidV4,
+    AccountScope, GenesisReceipt, GenesisRequest, MAX_GENESIS_REQUEST_BYTES, ProvisionalLogPage,
+    ProvisionalLogRequest, ReservationReceipt, ReservationRejection, ReservationRequest,
+    ReservationResponse, SessionIdentity, UuidV4,
 };
 use tokio::sync::Semaphore;
 
 use super::{AccountState, HttpError, HttpResult, bearer_token, blocking};
 
 const CONTENT_TYPE: &str = "application/vnd.situate.sync+cbor";
-const MAX_CONTROL_BYTES: usize = 128;
 
 pub(super) fn routes<M: MailDelivery + Send + 'static>(state: AccountState<M>) -> Router {
     Router::new()
@@ -56,56 +58,112 @@ async fn records<M: Send + 'static>(
     let slot = slots
         .try_acquire_owned()
         .map_err(|_| HttpError(StatusCode::SERVICE_UNAVAILABLE))?;
-    let bytes = to_bytes(request.into_body(), MAX_CONTROL_BYTES)
+    let bytes = to_bytes(request.into_body(), MAX_GENESIS_REQUEST_BYTES)
         .await
         .map_err(|_| HttpError(StatusCode::PAYLOAD_TOO_LARGE))?;
-    let input =
-        ReservationRequest::decode(&bytes).map_err(|_| HttpError(StatusCode::BAD_REQUEST))?;
-    let reply = blocking(state, move |account| {
+    let bytes = blocking(state, move |account| {
         let _slot = slot;
         let store = &mut account.store;
         let session = store.authenticate(&bearer).map_err(auth_error)?;
-        if input.service() != store.v1_service_namespace() {
-            return Err(HttpError(StatusCode::BAD_REQUEST));
-        }
-        let reply =
-            match input {
-                ReservationRequest::Identify { .. } => store
-                    .v1_session_identity(&session)
-                    .and_then(|(account, device)| {
-                        Ok(ReservationResponse::Identity(SessionIdentity {
-                            account: uuid(account)?,
-                            device: uuid(device)?,
-                        }))
-                    }),
-                ReservationRequest::Reserve { scope, operation } => store
-                    .reserve_v1_copy(&session, account_scope(scope), operation)
-                    .and_then(|copy| {
-                        Ok(ReservationResponse::Receipt(
-                            ReservationReceipt::Committed { copy: uuid(copy)? },
-                        ))
-                    }),
-                ReservationRequest::ReadReceipt { scope, operation } => store
-                    .v1_reservation_receipt(&session, account_scope(scope), operation)
-                    .and_then(|copy| {
-                        let receipt = match copy {
-                            Some(copy) => ReservationReceipt::Committed { copy: uuid(copy)? },
-                            None => ReservationReceipt::NotRecorded,
-                        };
-                        Ok(ReservationResponse::Receipt(receipt))
-                    }),
-            };
-        match reply {
-            Err(Error::Denied) => denied(store, &bearer),
-            Err(Error::Capacity(_)) => Err(HttpError(StatusCode::INSUFFICIENT_STORAGE)),
-            result => result.map_err(HttpError::from),
-        }
+        dispatch(store, &session, &bearer, &bytes)
     })
     .await?;
-    let bytes = reply
-        .encode(input)
-        .map_err(|_| HttpError(StatusCode::INTERNAL_SERVER_ERROR))?;
     Ok(([(header::CONTENT_TYPE, CONTENT_TYPE)], bytes).into_response())
+}
+
+fn dispatch(
+    store: &mut Store,
+    session: &Session,
+    bearer: &str,
+    bytes: &[u8],
+) -> HttpResult<Vec<u8>> {
+    if let Ok(input) = ReservationRequest::decode(bytes) {
+        require_deployment(store, input.service())?;
+        let reply =
+            reserve(store, session, input).map_err(|error| record_error(store, bearer, error))?;
+        return reply.encode(input).map_err(encoding_error);
+    }
+    if let Ok(input) = GenesisRequest::decode(bytes) {
+        let scope = input.scope();
+        require_deployment(store, scope.service)?;
+        let result = match &input {
+            GenesisRequest::Submit(value) => store
+                .install_v1_genesis(session, scope, value.entry(), value.attachment())
+                .map(Some),
+            GenesisRequest::ReadReceipt { operation, .. } => {
+                store.v1_genesis_receipt(session, scope, *operation)
+            }
+        }
+        .map_err(|error| record_error(store, bearer, error))?;
+        let receipt = match result {
+            Some(V1GenesisOutcome::Committed(entry_hash)) => {
+                GenesisReceipt::Committed { entry_hash }
+            }
+            Some(V1GenesisOutcome::RejectedStaleState) => {
+                GenesisReceipt::Rejected(ReservationRejection::StaleState)
+            }
+            None => GenesisReceipt::NotRecorded,
+        };
+        return receipt.encode(&input).map_err(encoding_error);
+    }
+    let request =
+        ProvisionalLogRequest::decode(bytes).map_err(|_| HttpError(StatusCode::BAD_REQUEST))?;
+    let scope = request.scope();
+    require_deployment(store, scope.service)?;
+    let genesis = store
+        .read_v1_provisional_genesis(session, scope)
+        .map_err(|error| record_error(store, bearer, error))?
+        .ok_or(HttpError(StatusCode::NOT_FOUND))?;
+    let tip = genesis.entry.hash(&scope);
+    let genesis = match request.anchor() {
+        None => Some((genesis.entry, genesis.record)),
+        Some(anchor) if anchor == tip => None,
+        _ => return Err(HttpError(StatusCode::NOT_FOUND)),
+    };
+    ProvisionalLogPage { tip, genesis }
+        .encode(request)
+        .map_err(encoding_error)
+}
+
+fn reserve(
+    store: &mut Store,
+    session: &Session,
+    input: ReservationRequest,
+) -> Result<ReservationResponse, Error> {
+    match input {
+        ReservationRequest::Identify { .. } => {
+            let (account, device) = store.v1_session_identity(session)?;
+            Ok(ReservationResponse::Identity(SessionIdentity {
+                account: uuid(account)?,
+                device: uuid(device)?,
+            }))
+        }
+        ReservationRequest::Reserve { scope, operation } => {
+            let copy = store.reserve_v1_copy(session, account_scope(scope), operation)?;
+            Ok(ReservationResponse::Receipt(
+                ReservationReceipt::Committed { copy: uuid(copy)? },
+            ))
+        }
+        ReservationRequest::ReadReceipt { scope, operation } => {
+            let receipt =
+                match store.v1_reservation_receipt(session, account_scope(scope), operation)? {
+                    Some(copy) => ReservationReceipt::Committed { copy: uuid(copy)? },
+                    None => ReservationReceipt::NotRecorded,
+                };
+            Ok(ReservationResponse::Receipt(receipt))
+        }
+    }
+}
+
+fn require_deployment(store: &Store, service: [u8; 32]) -> HttpResult<()> {
+    if service != store.v1_service_namespace() {
+        return Err(HttpError(StatusCode::BAD_REQUEST));
+    }
+    Ok(())
+}
+
+fn encoding_error(_: situate_sync_protocol::Error) -> HttpError {
+    HttpError(StatusCode::INTERNAL_SERVER_ERROR)
 }
 
 fn account_scope(scope: AccountScope) -> V1AccountScope {
@@ -126,7 +184,13 @@ fn auth_error(error: Error) -> HttpError {
     }
 }
 
-fn denied(store: &Store, bearer: &str) -> HttpResult<ReservationResponse> {
-    store.authenticate(bearer).map_err(auth_error)?;
-    Err(HttpError(StatusCode::FORBIDDEN))
+fn record_error(store: &Store, bearer: &str, error: Error) -> HttpError {
+    match error {
+        Error::Denied => match store.authenticate(bearer) {
+            Ok(_) => HttpError(StatusCode::FORBIDDEN),
+            Err(error) => auth_error(error),
+        },
+        Error::Capacity(_) => HttpError(StatusCode::INSUFFICIENT_STORAGE),
+        error => error.into(),
+    }
 }

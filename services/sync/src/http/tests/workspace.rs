@@ -39,6 +39,21 @@ pub(super) async fn sign_in(
     confirmed["bearer"].as_str().unwrap().to_owned()
 }
 
+pub(super) async fn end_email_cooldown(state: &AccountState<Inbox>, url: &str, email: &str) {
+    let (url, email) = (url.to_owned(), email.to_owned());
+    blocking(state.clone(), move |_| {
+        fixture_database::connect(&url)
+            .execute(
+                "UPDATE email_requests SET requested_at = 0 WHERE email = $1",
+                &[&email],
+            )
+            .unwrap();
+        Ok(())
+    })
+    .await
+    .unwrap();
+}
+
 fn authorized(method: Method, path: &str, bearer: &str) -> Builder {
     Request::builder()
         .method(method)
@@ -263,18 +278,7 @@ fn workspace_scope_comes_from_the_bearer_and_listing_does_not_grant_access() {
         let app = local_router(state.clone());
         let owner = sign_in(&app, &state, EMAIL, 1).await;
         let foreign = sign_in(&app, &state, "other@example.test", 2).await;
-        let url = url.to_owned();
-        blocking(state.clone(), move |_| {
-            fixture_database::connect(&url)
-                .execute(
-                    "UPDATE email_requests SET requested_at = 0 WHERE email = $1",
-                    &[&EMAIL],
-                )
-                .unwrap();
-            Ok(())
-        })
-        .await
-        .unwrap();
+        end_email_cooldown(&state, url, EMAIL).await;
         let same_account = sign_in(&app, &state, EMAIL, 3).await;
         let copy = copy_id(&app, &owner).await;
         let scope = format!("{COPIES}/{copy}");
