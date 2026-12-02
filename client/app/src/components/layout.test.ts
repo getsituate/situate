@@ -742,6 +742,134 @@ describe("workspace view host", () => {
     expect(wrapper.find(".settings-view").exists()).toBe(false);
     expect(wrapper.getComponent(AppSidebar).props("pluginsActive")).toBe(true);
   });
+  it.each(["narrow", "split", "limit", "save failure"] as const)(
+    "prepares an investigation without sending the draft (%s)",
+    async (placement) => {
+      vi.stubGlobal(
+        "matchMedia",
+        vi.fn(() => ({
+          matches: placement !== "narrow",
+          addEventListener: vi.fn(),
+          removeEventListener: vi.fn(),
+        })),
+      );
+      const invokeNormally = vi.mocked(invoke).getMockImplementation()!;
+      let record: ConversationRecord | undefined;
+      let position = 0;
+      vi.mocked(invoke).mockImplementation(async (command, args) => {
+        const input = args as {
+          id: string;
+          title: string;
+          initial?: {
+            draft: string;
+            development?: ConversationRecord["development"];
+          };
+          conversation?: string;
+          action?: { type: string; title: string };
+        };
+        if (command === "ai_create_conversation") {
+          if (placement === "save failure")
+            throw new Error("native.ai.conversation.saveFailed");
+          record = {
+            version: 2,
+            id: input.id,
+            title: input.title,
+            revision: 0,
+            messages: [],
+            draft: input.initial!.draft,
+            development: input.initial!.development,
+            runtime: emptyRuntime(),
+          };
+          return structuredClone(record);
+        }
+        if (record && input?.conversation === record.id) {
+          if (command === "ai_conversation_action") {
+            expect(input.action?.type).toBe("renameTitle");
+            record.title = input.action!.title;
+          }
+          if (
+            command === "ai_conversation_action" ||
+            command === "ai_conversation_subscribe"
+          )
+            return {
+              version: 1,
+              generation: "investigation",
+              position: position++,
+              record: structuredClone(record),
+              phase: "idle",
+              taskActive: false,
+              error: null,
+            };
+        }
+        return invokeNormally(command, args);
+      });
+      const wrapper = await mountHost();
+      const ui = workspaceUi("garden");
+      await ui.coordinator.open({
+        kind: "conversation",
+        conversationId: "legacy",
+      });
+      await settleViews();
+      if (placement === "limit")
+        vi.spyOn(ui.session, "runIntent").mockResolvedValueOnce({
+          status: "limit",
+          limit: "panes",
+        });
+      const origin = wrapper.getComponent(ChatPane);
+      const issue = {
+        kind: "action",
+        id: "write",
+        pluginId: "board",
+        pluginName: "Board",
+        action: "update_board",
+        outcome: "unconfirmed",
+        accessDenied: false,
+      } as const;
+      origin.vm.$emit("investigate", issue, "work:run", true);
+      origin.vm.$emit("investigate", issue, "work:run", true);
+      await settleViews();
+      const created = vi
+        .mocked(invoke)
+        .mock.calls.filter(([name]) => name === "ai_create_conversation");
+      expect(created).toHaveLength(1);
+      const panes = () => ui.session.state.document!.layout.tabs[0]!.panes;
+      if (placement === "save failure" || placement === "limit") {
+        expect(panes()).toHaveLength(1);
+        expect(wrapper.text()).toContain(
+          placement === "limit"
+            ? "⟦layoutUi.paneLimit"
+            : "⟦native.ai.conversation.saveFailed⟧",
+        );
+        return;
+      }
+      expect(record?.development?.pluginId).toBe("board");
+      expect(record?.draft).toContain("update_board");
+      expect(record?.draft).toContain("chat.recoveryEvidenceUnconfirmed");
+      expect(record?.messages).toEqual([]);
+      expect(panes()).toHaveLength(placement === "split" ? 2 : 1);
+      expect(currentEntry(panes().at(-1)!.navigation).target).toEqual({
+        kind: "conversation",
+        conversationId: record!.id,
+      });
+      if (placement === "narrow")
+        await ui.coordinator.open({
+          kind: "conversation",
+          conversationId: "legacy",
+        });
+      await settleViews();
+      wrapper
+        .findAllComponents(ChatPane)
+        .find((chat) => chat.props("conversationId") === "legacy")!
+        .vm.$emit("investigate", issue, "work:run", true);
+      await settleViews();
+      expect(panes()).toHaveLength(placement === "split" ? 2 : 1);
+      expect(
+        vi
+          .mocked(invoke)
+          .mock.calls.filter(([name]) => name === "ai_create_conversation"),
+      ).toHaveLength(1);
+    },
+  );
   it.each(["ready", "disconnected", "unselected", "unavailable"] as const)(
     "starts a migration chat using the selected model, or keeps a draft (%s)",
     async (model) => {

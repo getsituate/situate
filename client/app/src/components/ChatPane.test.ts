@@ -120,6 +120,7 @@ function service() {
       );
     }),
     send: vi.fn(),
+    resumeResponse: vi.fn(),
     setDevelopmentMode: vi.fn(async (enabled: boolean) => {
       state.development = enabled ? { version: 2 } : undefined;
     }),
@@ -1060,6 +1061,83 @@ test("interruptions stay visible in work history while save and access errors re
   expect(wrapper.get(".chat-footer [role=alert]").text()).toContain(
     "⟦ai.theConversationCouldNotBeSavedKeepThisWorkspace⟧",
   );
+});
+
+test.each([false, true])(
+  "continuing an interrupted response keeps the draft (%s fails)",
+  async (fails) => {
+    const wrapper = pane({}, false);
+    await flushPromises();
+    const chat = services.get("one:topic")!;
+    chat.state.workBlocks = [
+      {
+        id: "work",
+        startMessageCount: 0,
+        messageCount: 1,
+        outcome: "interrupted",
+        issues: [
+          {
+            kind: "response",
+            id: "response",
+            error: "native.ai.response.interrupted",
+          },
+        ],
+      },
+    ];
+    chat.state.error = "native.ai.response.interrupted";
+    if (fails)
+      chat.resumeResponse.mockRejectedValueOnce("native.ai.turn.inactive");
+    await flushPromises();
+    const resume = wrapper
+      .findAll("button")
+      .find((button) => button.text() === "⟦chat.recoveryContinue⟧")!;
+    expect(wrapper.find(".chat-footer [role=alert]").exists()).toBe(false);
+    await resume.trigger("click");
+    await flushPromises();
+    expect(chat.resumeResponse).toHaveBeenCalledExactlyOnceWith("work");
+    expect(chat.send).not.toHaveBeenCalled();
+    expect(wrapper.get("textarea").element.value).toBe("Shared draft");
+    expect(wrapper.find(".chat-footer [role=alert]").exists()).toBe(fails);
+    if (fails)
+      expect(wrapper.get(".chat-footer [role=alert]").text()).toBe(
+        "⟦native.ai.turn.inactive⟧",
+      );
+  },
+);
+
+test("returning to a chat focuses the corresponding investigation without sending anything", async () => {
+  const wrapper = pane({}, false);
+  await flushPromises();
+  const chat = services.get("one:topic")!;
+  const issue = {
+    kind: "action",
+    id: "attempt",
+    pluginId: "board",
+    pluginName: "Board",
+    action: "board_update",
+    outcome: "failed",
+    accessDenied: true,
+  } as const;
+  chat.state.recoveryFocus = JSON.stringify(["work:work", issue.id]);
+  chat.state.workBlocks = [
+    {
+      id: "work",
+      startMessageCount: 0,
+      messageCount: 1,
+      outcome: "complete",
+      issues: [issue],
+    },
+  ];
+  await flushPromises();
+  const trigger = wrapper.get<HTMLButtonElement>("[data-recovery-key]");
+  await vi.waitFor(() => expect(document.activeElement).toBe(trigger.element));
+  expect(chat.state.recoveryFocus).toBeUndefined();
+  expect(wrapper.get(".work-issue").text()).toContain(
+    "⟦chat.recoveryAccessDenied⟧",
+  );
+  await trigger.trigger("click");
+  expect(wrapper.emitted("investigate")).toEqual([[issue, "work:work", false]]);
+  expect(chat.send).not.toHaveBeenCalled();
 });
 
 test("a recorded executor disconnect does not duplicate its unconfirmed action in a dialog", async () => {

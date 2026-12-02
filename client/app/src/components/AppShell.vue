@@ -331,9 +331,10 @@ async function investigateAction(
         current,
       );
       if (result.status === "limit") {
-        operationError.value = t("layoutUi.paneLimit", {
-          count: MAX_PANES_PER_TAB,
-        });
+        operationError.value = {
+          key: "layoutUi.paneLimit",
+          params: { count: MAX_PANES_PER_TAB },
+        };
         return;
       }
       if (result.status === "applied") investigationFocus.value = id;
