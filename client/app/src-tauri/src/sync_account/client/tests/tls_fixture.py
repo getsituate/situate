@@ -59,7 +59,13 @@ def serve(raw, context, action, args, original):
         while line := reader.readline().strip():
             name, value = line.split(b":", 1)
             headers[name.lower()] = value.strip()
-        body = reader.read(int(headers[b"content-length"]))
+        body = reader.read(int(headers.get(b"content-length", b"0")))
+        if action == "signout":
+            assert route == b"/v1/account/sign-out-all"
+            assert headers[b"authorization"] == b"Bearer " + b"ab" * 32
+            assert not body
+            connection.sendall(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")
+            return {"signOut": True}, original
         if action == "records":
             expected, response = args
             assert route == b"/v1/sync/records"
@@ -69,7 +75,10 @@ def serve(raw, context, action, args, original):
             assert headers[b"accept-encoding"] == b"identity"
             assert b"content-encoding" not in headers
             assert body == bytes.fromhex(expected)
-            if response != "-":
+            if response == "hold":
+                print(json.dumps({"held": True}))
+                assert sys.stdin.readline().strip() == "release"
+            elif response != "-":
                 connection.sendall(bytes.fromhex(response))
             return {"recordRequest": True}, original
         body = json.loads(body)

@@ -125,7 +125,7 @@ impl Service {
         self.client.as_ref().map(|client| &client.http)
     }
 
-    /// Opens a saved session from the device vault and holds its account lock until dropped.
+    /// Each exchange checks the current saved session and holds the account lock through its reply.
     #[cfg(desktop)]
     #[expect(
         dead_code,
@@ -138,7 +138,7 @@ impl Service {
     ) -> Result<records::Records<'_>, Failure> {
         let client = self.client.as_deref().ok_or(Reason::Unavailable)?;
         client
-            .records(data, &client::VAULT, email)
+            .records(data, std::sync::Arc::new(client::VAULT), email)
             .map_err(Into::into)
     }
 }

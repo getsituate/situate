@@ -4,6 +4,8 @@ use std::{
     fmt::Write as _,
     fs::{self, File, TryLockError},
     path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
 };
 
 use rand::{RngCore, rngs::OsRng};
@@ -15,7 +17,11 @@ use tokio_util::sync::CancellationToken;
 
 use flow::{Challenge, LIFETIME, SignIn};
 
-use super::{Action, Failure, Reason, Reply, local_http::LocalHttp, records::Records};
+use super::{
+    Action, Failure, Reason, Reply,
+    local_http::LocalHttp,
+    records::{RecordError, Records},
+};
 use crate::device_secret::{Error as SecretError, Store};
 
 type Secret = [u8; 32];
@@ -24,8 +30,9 @@ pub(super) const VAULT: Store = Store::new(
     "Situate local sync account",
 );
 const MAX_BODY_BYTES: usize = 4096;
+const RECORD_VAULT_TIMEOUT: Duration = Duration::from_secs(12);
 
-pub(super) trait Vault {
+pub(super) trait Vault: Send + Sync {
     fn read(&self, key: &str) -> Result<Option<Secret>, Reason>;
     fn write(&self, key: &str, secret: &Secret) -> Result<(), Reason>;
     fn remove(&self, key: &str) -> Result<(), Reason>;
@@ -241,21 +248,22 @@ impl Client {
     pub(super) fn records(
         &self,
         data: &Path,
-        vault: &impl Vault,
+        vault: Arc<dyn Vault>,
         email: &str,
     ) -> Result<Records<'_>, Reason> {
         if !self.http.is_https() {
             return Err(Reason::Unavailable);
         }
         let scope = self.account_scope(&canonical_email(email)?);
-        let lock = self.lock(data)?;
-        if !SessionMarkers::new(data, &scope).usable()? {
-            return Err(Reason::SessionExpired);
-        }
-        let bearer = vault
-            .read(&format!("{scope}:bearer"))?
-            .ok_or(Reason::SessionExpired)?;
-        Ok(Records::new(&self.http, encode_secret(&bearer), lock))
+        Ok(Records::new(
+            &self.http,
+            RecordSession {
+                lock_path: self.lock_path(data),
+                markers: SessionMarkers::new(data, &scope),
+                bearer_key: format!("{scope}:bearer"),
+                vault,
+            },
+        ))
     }
 
     fn account_scope(&self, email: &str) -> String {
@@ -307,21 +315,11 @@ impl Client {
     }
 
     fn lock(&self, data: &Path) -> Result<File, Reason> {
-        let directory = data.join("sync-account-local-v1");
-        fs::create_dir_all(&directory).map_err(|_| Reason::Storage)?;
-        let file = File::options()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(directory.join(&self.worktree))
-            .map_err(|_| Reason::Storage)?;
-        // Serialize read/create and session replacement across app processes, not just windows.
-        file.try_lock().map_err(|error| match error {
-            TryLockError::WouldBlock => Reason::Busy,
-            TryLockError::Error(_) => Reason::Storage,
-        })?;
-        Ok(file)
+        lock_account(&self.lock_path(data))
+    }
+
+    fn lock_path(&self, data: &Path) -> PathBuf {
+        data.join("sync-account-local-v1").join(&self.worktree)
     }
 
     fn continuity(&self, vault: &impl Vault, key: &str) -> Result<Secret, Reason> {
@@ -337,6 +335,59 @@ impl Client {
     }
 }
 
+fn lock_account(path: &Path) -> Result<File, Reason> {
+    fs::create_dir_all(path.parent().expect("account directory")).map_err(|_| Reason::Storage)?;
+    let file = File::options()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(path)
+        .map_err(|_| Reason::Storage)?;
+    // Serialize account exchanges across app processes, not just windows.
+    file.try_lock().map_err(|error| match error {
+        TryLockError::WouldBlock => Reason::Busy,
+        TryLockError::Error(_) => Reason::Storage,
+    })?;
+    Ok(file)
+}
+
+pub(super) struct RecordSession {
+    lock_path: PathBuf,
+    markers: SessionMarkers,
+    bearer_key: String,
+    vault: Arc<dyn Vault>,
+}
+
+impl RecordSession {
+    pub(super) async fn admit(&self) -> Result<(File, String), RecordError> {
+        let lock = lock_account(&self.lock_path).map_err(|error| match error {
+            Reason::Busy => RecordError::Busy,
+            _ => RecordError::LocalStorage,
+        })?;
+
+        // Keep the lock in the async exchange so cancellation can drop it even during a vault read.
+        let markers = self.markers.clone();
+        let key = self.bearer_key.clone();
+        let vault = Arc::clone(&self.vault);
+        let read = tokio::task::spawn_blocking(move || {
+            if !markers.usable().map_err(|_| RecordError::LocalStorage)? {
+                return Err(RecordError::SessionExpired);
+            }
+            vault
+                .read(&key)
+                .map_err(|_| RecordError::LocalStorage)?
+                .ok_or(RecordError::SessionExpired)
+        });
+        let bearer = tokio::time::timeout(RECORD_VAULT_TIMEOUT, read)
+            .await
+            .map_err(|_| RecordError::LocalStorage)?
+            .map_err(|_| RecordError::LocalStorage)??;
+        Ok((lock, encode_secret(&bearer)))
+    }
+}
+
+#[derive(Clone)]
 struct SessionMarkers {
     pending: PathBuf,
     retired: PathBuf,
