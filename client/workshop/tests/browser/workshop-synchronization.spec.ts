@@ -1,4 +1,3 @@
-import { readFile } from "node:fs/promises";
 import { selectOption } from "./select";
 import { expect, test, type Locator, type Page } from "./test";
 
@@ -1374,7 +1373,7 @@ test("the expanded comparison keeps both versions and actions visible in a narro
   await expect(review).toHaveCount(0);
 });
 
-test("a recovery key PDF can be saved before replacing the key", async ({
+test("key replacement requires confirmation that the displayed recovery key was saved", async ({
   page,
 }, info) => {
   const preview = await open(page, "sync-settings-two-accounts");
@@ -1397,17 +1396,19 @@ test("a recovery key PDF can be saved before replacing the key", async ({
     path: info.outputPath("replace-workspace-key.png"),
   });
 
-  const downloaded = preview.waitForEvent("download");
-  await keyDialog.getByRole("button", { name: "Download PDF" }).click();
-  const pdfDownload = await downloaded;
-  expect(pdfDownload.suggestedFilename()).toBe("Situate Recovery Key.pdf");
-  const path = info.outputPath("sample-recovery-key.pdf");
-  await pdfDownload.saveAs(path);
-  const pdf = await readFile(path, "ascii");
-  expect(pdf.startsWith("%PDF-1.4\n")).toBe(true);
-  for (const text of ["Field notes", "SITUATE-DEMO-0010"])
-    expect(pdf).toContain(`<${Buffer.from(text).toString("hex")}> Tj`);
-  await expect(keyDialog.getByRole("checkbox")).not.toBeChecked();
+  await expect(
+    keyDialog.getByText("SITUATE-DEMO-0010", { exact: true }),
+  ).toBeVisible();
+  await expect(keyDialog.getByRole("button", { name: /PDF/ })).toHaveCount(0);
+  const saved = keyDialog.getByRole("checkbox", {
+    name: "I saved this recovery key",
+  });
+  await expect(saved).not.toBeChecked();
+  await keyDialog
+    .getByRole("button", { name: "Replace recovery key", exact: true })
+    .click();
+  await expect(keyDialog).toBeVisible();
+  await expect(saved).toBeFocused();
   await keyDialog.getByRole("button", { name: "Cancel" }).click();
   await expect(replace).toBeFocused();
 

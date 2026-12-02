@@ -5,7 +5,7 @@ digraph ReplaceWorkspaceRecoveryKey {
 
   open [label="Use a device that can\nopen the workspace"];
   replace [label="Choose Replace recovery key"];
-  save [label="Save or print the new key"];
+  save [label="Save the displayed key"];
   confirm [label="Confirm that\nthe key is secured?", shape=diamond, margin="0.1,0.06"];
   previous [label="Previous key remains valid"];
   submit [label="Submit the replacement"];

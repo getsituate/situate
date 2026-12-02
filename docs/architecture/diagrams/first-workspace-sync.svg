@@ -46,7 +46,7 @@
 <g id="node4" class="node">
 <title>save</title>
 <path fill="#f6f3ee" stroke="#6a5c70" stroke-width="1.2" d="M219.54,-365.12C219.54,-365.12 56.38,-365.12 56.38,-365.12 50.38,-365.12 44.37,-359.12 44.37,-353.12 44.37,-353.12 44.37,-328.34 44.37,-328.34 44.37,-322.34 50.37,-316.34 56.37,-316.34 56.37,-316.34 219.54,-316.34 219.54,-316.34 225.54,-316.34 231.54,-322.34 231.54,-328.34 231.54,-328.34 231.54,-353.12 231.54,-353.12 231.54,-359.12 225.54,-365.12 219.54,-365.12"/>
-<text xml:space="preserve" text-anchor="middle" x="137.96" y="-342.23" font-family="Helvetica,sans-Serif" font-size="15.00" fill="#30203e">Save or print the</text>
+<text xml:space="preserve" text-anchor="middle" x="137.96" y="-342.23" font-family="Helvetica,sans-Serif" font-size="15.00" fill="#30203e">Save the displayed</text>
 <text xml:space="preserve" text-anchor="middle" x="137.96" y="-326.48" font-family="Helvetica,sans-Serif" font-size="15.00" fill="#30203e">workspace recovery key</text>
 </g>
 <!-- signed_in&#45;&gt;save -->

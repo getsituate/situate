@@ -6,7 +6,7 @@ digraph FirstWorkspaceSync {
   setup [label="Open the workspace and choose\nSet up synchronization"];
   signed_in [label="Signed in?", shape=diamond, margin="0.1,0.06"];
   account [label="Sign in or\ncreate an account"];
-  save [label="Save or print the\nworkspace recovery key"];
+  save [label="Save the displayed\nworkspace recovery key"];
   confirm [label="Confirm and\nstart sync?", shape=diamond, margin="0.1,0.06"];
   local [label="Keep using the\nworkspace locally"];
   upload [label="First upload runs\nin the background"];

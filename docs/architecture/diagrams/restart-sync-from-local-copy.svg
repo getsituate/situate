@@ -73,7 +73,7 @@
 <g id="node6" class="node">
 <title>secure</title>
 <path fill="#f6f3ee" stroke="#6a5c70" stroke-width="1.2" d="M451.67,-294.12C451.67,-294.12 288.5,-294.12 288.5,-294.12 282.5,-294.12 276.5,-288.12 276.5,-282.12 276.5,-282.12 276.5,-257.34 276.5,-257.34 276.5,-251.34 282.5,-245.34 288.5,-245.34 288.5,-245.34 451.67,-245.34 451.67,-245.34 457.67,-245.34 463.67,-251.34 463.67,-257.34 463.67,-257.34 463.67,-282.12 463.67,-282.12 463.67,-288.12 457.67,-294.12 451.67,-294.12"/>
-<text xml:space="preserve" text-anchor="middle" x="370.09" y="-271.23" font-family="Helvetica,sans-Serif" font-size="15.00" fill="#30203e">Save or print the new</text>
+<text xml:space="preserve" text-anchor="middle" x="370.09" y="-271.23" font-family="Helvetica,sans-Serif" font-size="15.00" fill="#30203e">Save the displayed</text>
 <text xml:space="preserve" text-anchor="middle" x="370.09" y="-255.48" font-family="Helvetica,sans-Serif" font-size="15.00" fill="#30203e">workspace recovery key</text>
 </g>
 <!-- confirm&#45;&gt;secure -->

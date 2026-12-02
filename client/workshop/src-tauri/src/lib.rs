@@ -1,8 +1,6 @@
 use std::sync::Mutex;
 use tauri::{LogicalSize, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 
-mod recovery_pdf;
-
 const CONTROLS: &str = "design-controls";
 const PREVIEW: &str = "design-preview";
 const PREVIEW_URL: &str = "/?workshop=preview";
@@ -106,29 +104,6 @@ async fn workshop_resize_preview(
     preview.set_size(size).map_err(|error| error.to_string())
 }
 
-fn require_preview(label: &str) -> Result<(), &'static str> {
-    if label == PREVIEW {
-        Ok(())
-    } else {
-        Err("preview_required")
-    }
-}
-
-#[tauri::command]
-async fn workshop_open_recovery_pdf(
-    window: WebviewWindow,
-    workspace: String,
-    version: u32,
-) -> Result<(), &'static str> {
-    require_preview(window.label())?;
-    let app = window.app_handle().clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        recovery_pdf::open(&workspace, version, &app.state())
-    })
-    .await
-    .map_err(|_| "pdf_open_failed")?
-}
-
 fn context() -> tauri::Context<tauri::Wry> {
     tauri::generate_context!()
 }
@@ -136,7 +111,6 @@ fn context() -> tauri::Context<tauri::Wry> {
 pub fn run() {
     tauri::Builder::default()
         .manage(PreviewAccess::default())
-        .manage(recovery_pdf::RecoveryDocuments::default())
         .setup(|app| {
             let controls = WebviewWindowBuilder::new(
                 app,
@@ -153,16 +127,10 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             workshop_open_preview,
-            workshop_resize_preview,
-            workshop_open_recovery_pdf
+            workshop_resize_preview
         ])
-        .build(context())
-        .expect("could not build Situate Design Workshop")
-        .run(|app, event| {
-            if matches!(event, tauri::RunEvent::Exit) {
-                app.state::<recovery_pdf::RecoveryDocuments>().clear();
-            }
-        });
+        .run(context())
+        .expect("could not run Situate Design Workshop");
 }
 
 #[cfg(test)]
@@ -236,13 +204,6 @@ mod tests {
             assert!(window_size_for_viewport(390.0, 844.0, invalid, 0.0).is_err());
             assert!(window_size_for_viewport(390.0, 844.0, 0.0, invalid).is_err());
         }
-    }
-
-    #[test]
-    fn only_preview_can_open_the_recovery_document() {
-        assert!(super::require_preview("design-preview").is_ok());
-        assert!(super::require_preview("design-controls").is_err());
-        assert!(super::require_preview("").is_err());
     }
 
     #[test]
