@@ -380,12 +380,26 @@ fn public_hpke_key(bytes: [u8; 32]) -> Result<PublicKey, Error> {
     PublicKey::from_bytes(&bytes).map_err(|_| Error::InvalidPublicKey)
 }
 
+fn hpke_keypair(secret: &[u8; 32]) -> Result<(PrivateKey, PublicKey), Error> {
+    let secret = PrivateKey::from_bytes(secret).map_err(|_| Error::InvalidPublicKey)?;
+    let public = Kem::sk_to_pk(&secret);
+    Ok((secret, public))
+}
+
+pub(crate) fn hpke_public_bytes(secret: &[u8; 32]) -> Result<[u8; 32], Error> {
+    let (_, public) = hpke_keypair(secret)?;
+    public
+        .to_bytes()
+        .as_slice()
+        .try_into()
+        .map_err(|_| Error::InvalidPublicKey)
+}
+
 fn local_hpke_key(
     secret: &[u8; 32],
     expected: &[u8; 32],
 ) -> Result<(PrivateKey, PublicKey), Error> {
-    let secret = PrivateKey::from_bytes(secret).map_err(|_| Error::InvalidPublicKey)?;
-    let public = Kem::sk_to_pk(&secret);
+    let (secret, public) = hpke_keypair(secret)?;
     if public.to_bytes().as_slice() != expected {
         return Err(Error::PairingRoleMismatch);
     }
