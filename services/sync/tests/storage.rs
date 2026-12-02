@@ -7,6 +7,25 @@ use situate_sync::{
 };
 use tempfile::tempdir;
 
+mod support;
+
+const OWNER: &str = "owner@example.test";
+
+fn another_device(store: &mut Store, path: &Path) -> situate_sync::Session {
+    // Age the request fixture without waiting for the resend cooldown.
+    sqlite(path)
+        .execute(
+            "UPDATE email_requests SET requested_at = 0 WHERE email = ?1",
+            [OWNER],
+        )
+        .unwrap();
+    let situate_sync::account::VerifiedCode::SignedIn(issued) = support::verify(store, OWNER)
+    else {
+        panic!("expected sign-in to the existing account");
+    };
+    store.authenticate(issued.bearer.expose()).unwrap()
+}
+
 fn unit(id: &str) -> StagedUnit<'_> {
     ciphertext(
         id,
@@ -56,7 +75,7 @@ fn sqlite(data_dir: &Path) -> Connection {
 fn accepted_material_and_decisions_survive_reopen() {
     let dir = tempdir().unwrap();
     let mut store = Store::open(dir.path(), true).unwrap();
-    let device = store.provision_account().unwrap();
+    let device = support::register(&mut store, OWNER);
     let copy = store.create_copy(&device, "setup", b"recovery").unwrap();
     let missing = publication("incomplete", None, &["pack"]);
     let first = publication("first", None, &["pack"]);
@@ -150,7 +169,7 @@ fn accepted_material_and_decisions_survive_reopen() {
 fn rejects_invalid_or_conflicting_units_and_oversized_publications() {
     let dir = tempdir().unwrap();
     let mut store = Store::open(dir.path(), true).unwrap();
-    let device = store.provision_account().unwrap();
+    let device = support::register(&mut store, OWNER);
     let copy = store.create_copy(&device, "setup", b"recovery").unwrap();
     let good = unit("manifest");
     let bad_length = StagedUnit {
@@ -211,9 +230,9 @@ fn rejects_invalid_or_conflicting_units_and_oversized_publications() {
 fn copy_grant_does_not_follow_accounts_devices_or_other_copies() {
     let dir = tempdir().unwrap();
     let mut store = Store::open(dir.path(), true).unwrap();
-    let owner = store.provision_account().unwrap();
-    let other_device = store.provision_device(&owner).unwrap();
-    let foreign = store.provision_account().unwrap();
+    let owner = support::register(&mut store, OWNER);
+    let other_device = another_device(&mut store, dir.path());
+    let foreign = support::register(&mut store, "foreign@example.test");
     let copy = store
         .create_copy(&owner, "setup", b"encrypted record")
         .unwrap();
@@ -303,7 +322,7 @@ fn copy_grant_does_not_follow_accounts_devices_or_other_copies() {
 fn concurrent_publications_record_one_commit_and_one_rejection() {
     let dir = tempdir().unwrap();
     let mut store = Store::open(dir.path(), true).unwrap();
-    let device = store.provision_account().unwrap();
+    let device = support::register(&mut store, OWNER);
     let copy = store.create_copy(&device, "setup", b"record").unwrap();
     let another_copy = store.create_copy(&device, "another", b"record").unwrap();
     store.stage_unit(&device, &copy, unit("manifest")).unwrap();
@@ -375,8 +394,8 @@ fn concurrent_publications_record_one_commit_and_one_rejection() {
 fn two_authorized_devices_have_separate_publication_ids() {
     let dir = tempdir().unwrap();
     let mut store = Store::open(dir.path(), true).unwrap();
-    let first = store.provision_account().unwrap();
-    let second = store.provision_device(&first).unwrap();
+    let first = support::register(&mut store, OWNER);
+    let second = another_device(&mut store, dir.path());
     let copy = store.create_copy(&first, "setup", b"record").unwrap();
     // Seed a grant that would ordinarily come from verified enrollment.
     sqlite(dir.path())
@@ -409,7 +428,7 @@ fn two_authorized_devices_have_separate_publication_ids() {
 fn interrupted_publication_rolls_back_receipt_references_and_retention() {
     let dir = tempdir().unwrap();
     let mut store = Store::open(dir.path(), true).unwrap();
-    let device = store.provision_account().unwrap();
+    let device = support::register(&mut store, OWNER);
     let copy = store.create_copy(&device, "setup", b"record").unwrap();
     store.stage_unit(&device, &copy, unit("manifest")).unwrap();
     let request = publication("publish", None, &[]);
@@ -448,7 +467,7 @@ fn interrupted_publication_rolls_back_receipt_references_and_retention() {
 fn publication_verifies_staged_bytes_but_does_not_rescan_retained_history() {
     let dir = tempdir().unwrap();
     let mut store = Store::open(dir.path(), true).unwrap();
-    let device = store.provision_account().unwrap();
+    let device = support::register(&mut store, OWNER);
     let copy = store.create_copy(&device, "setup", b"record").unwrap();
     store.stage_unit(&device, &copy, unit("retained")).unwrap();
     let original = committed(
@@ -520,7 +539,7 @@ fn concurrent_staging_shares_account_limits_and_publication_frees_staging_budget
         staging_bytes: 3,
     };
     let mut store = Store::open_with_limits(dir.path(), true, limits).unwrap();
-    let device = store.provision_account().unwrap();
+    let device = support::register(&mut store, OWNER);
     let copies = ["left", "right"].map(|id| store.create_copy(&device, id, b"record").unwrap());
     let race = |candidates: [(&str, &str); 2]| {
         let connections = candidates.map(|_| Store::open(dir.path(), false).unwrap());
@@ -595,7 +614,7 @@ fn initialization_never_replaces_an_unknown_or_incompatible_store() {
     fs::remove_file(data.join("sync.sqlite3")).unwrap();
     drop(Store::open(&data, true).unwrap());
     let db = sqlite(&data);
-    db.pragma_update(None, "user_version", 2).unwrap();
+    db.pragma_update(None, "user_version", 3).unwrap();
     assert!(matches!(
         Store::open(&data, true),
         Err(Error::IncompatibleStore)
@@ -603,14 +622,50 @@ fn initialization_never_replaces_an_unknown_or_incompatible_store() {
     assert_eq!(
         db.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))
             .unwrap(),
-        2
+        3
     );
-    db.pragma_update(None, "user_version", 1).unwrap();
+    db.pragma_update(None, "user_version", 2).unwrap();
     db.execute("DROP TABLE revision_units", []).unwrap();
     assert!(matches!(
         Store::open(&data, true),
         Err(Error::IncompatibleStore)
     ));
+}
+
+#[test]
+fn refuses_unpublished_v1_without_replacing_it() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("sync.sqlite3");
+    sqlite(dir.path())
+        .execute_batch(
+            "PRAGMA page_size = 4096;
+             PRAGMA application_id = 0x53594e43;
+             PRAGMA user_version = 1;
+             CREATE TABLE accounts (id TEXT PRIMARY KEY NOT NULL) STRICT;
+             CREATE TABLE devices (
+                 account_id TEXT NOT NULL REFERENCES accounts(id),
+                 id TEXT NOT NULL,
+                 PRIMARY KEY (account_id, id)
+             ) STRICT;
+             INSERT INTO accounts VALUES ('legacy-account');
+             INSERT INTO devices VALUES ('legacy-account', 'legacy-device');",
+        )
+        .unwrap();
+    let before = fs::read(&path).unwrap();
+    let guard = fs::File::open(dir.path()).unwrap();
+    guard.try_lock().unwrap();
+    for initialize in [true, false] {
+        assert!(matches!(
+            Store::open_for_service(dir.path(), initialize),
+            Err(Error::IncompatibleStore)
+        ));
+        assert!(matches!(
+            Store::open(dir.path(), initialize),
+            Err(Error::IncompatibleStore)
+        ));
+        assert!(fs::read(&path).unwrap() == before);
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
 }
 
 #[test]
@@ -635,7 +690,7 @@ fn interrupted_sqlite_write_fixture() {
 fn opening_recovers_a_compatible_hot_journal_but_does_not_touch_a_foreign_one() {
     let compatible = tempdir().unwrap();
     let mut store = Store::open(compatible.path(), true).unwrap();
-    let device = store.provision_account().unwrap();
+    let device = support::register(&mut store, OWNER);
     let copy = store.create_copy(&device, "setup", b"record").unwrap();
     drop(store);
     let foreign = tempdir().unwrap();

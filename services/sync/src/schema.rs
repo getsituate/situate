@@ -11,7 +11,9 @@ use tempfile::NamedTempFile;
 use crate::{Error, Limits, Result};
 
 const APPLICATION_ID: i64 = 0x5359_4e43;
-const VERSION: i64 = 1;
+// V1 has no verified account addresses or device credentials. It is not safe to
+// enroll its existing records by email. Leave those stores intact for the V1 binary.
+const VERSION: i64 = 2;
 const PAGE_SIZE: i64 = 4096;
 const MAX_PAGES: i64 = 2_097_152;
 const FILE_NAME: &str = "sync.sqlite3";
@@ -27,7 +29,38 @@ CREATE TABLE accounts (
 CREATE TABLE devices (
     account_id TEXT NOT NULL REFERENCES accounts(id),
     id TEXT NOT NULL,
+    credential_digest BLOB NOT NULL UNIQUE CHECK (length(credential_digest) = 32),
     PRIMARY KEY (account_id, id)
+) STRICT;
+CREATE TABLE account_emails (
+    email TEXT PRIMARY KEY NOT NULL,
+    account_id TEXT NOT NULL UNIQUE REFERENCES accounts(id)
+) STRICT;
+CREATE TABLE sessions (
+    digest BLOB PRIMARY KEY NOT NULL CHECK (length(digest) = 32),
+    account_id TEXT NOT NULL,
+    device_id TEXT NOT NULL,
+    UNIQUE (account_id, device_id),
+    FOREIGN KEY (account_id, device_id) REFERENCES devices(account_id, id)
+) STRICT;
+CREATE TABLE email_requests (
+    id INTEGER PRIMARY KEY,
+    email TEXT NOT NULL,
+    requested_at INTEGER NOT NULL
+) STRICT;
+CREATE INDEX email_request_times ON email_requests(email, requested_at);
+CREATE TABLE email_challenges (
+    email TEXT PRIMARY KEY NOT NULL,
+    id BLOB NOT NULL CHECK (length(id) = 16),
+    verifier BLOB NOT NULL CHECK (length(verifier) = 32),
+    expires_at INTEGER NOT NULL,
+    attempts_left INTEGER NOT NULL CHECK (attempts_left > 0),
+    delivered INTEGER NOT NULL CHECK (delivered IN (0, 1))
+) STRICT;
+CREATE TABLE creation_tickets (
+    email TEXT PRIMARY KEY NOT NULL,
+    digest BLOB NOT NULL UNIQUE CHECK (length(digest) = 32),
+    expires_at INTEGER NOT NULL
 ) STRICT;
 CREATE TABLE copies (
     id TEXT PRIMARY KEY NOT NULL,

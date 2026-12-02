@@ -11,6 +11,8 @@ use std::{
 use situate_sync::Store;
 use tempfile::tempdir;
 
+mod support;
+
 const TIMEOUT: Duration = Duration::from_secs(8);
 
 struct Service(Child);
@@ -234,7 +236,7 @@ fn a_running_service_excludes_other_instances_until_exit() {
     let denied_ready = dir.path().join("denied.ready");
     let db = data.join("sync.sqlite3");
     let mut store = Store::open(&data, true).unwrap();
-    let session = store.provision_account().unwrap();
+    let session = support::register(&mut store, "owner@example.test");
     let copy = store
         .create_copy(&session, "setup", b"recovery record")
         .unwrap();
