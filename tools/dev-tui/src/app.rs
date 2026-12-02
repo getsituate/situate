@@ -312,13 +312,17 @@ impl App {
             (task == Task::Docs).then(|| browser(&self.root))
         };
         let application_logs = if task == Task::Desktop {
+            let desktop = after_success.as_mut().unwrap_or(&mut spec);
+            desktop.desktop_sync = self.runs.iter().find_map(|run| {
+                if run.task != Task::SyncService || run.status != Status::Ready {
+                    return None;
+                }
+                let endpoints = run.sync_endpoints.as_ref()?;
+                Some((endpoints.api.clone(), run.stop.subscribe()))
+            });
             match ApplicationLogs::new() {
                 Ok(logs) => {
-                    if let Some(next) = &mut after_success {
-                        next.diagnostics_manifest = Some(logs.manifest_path());
-                    } else {
-                        spec.diagnostics_manifest = Some(logs.manifest_path());
-                    }
+                    desktop.diagnostics_manifest = Some(logs.manifest_path());
                     Some(logs)
                 }
                 Err(_) => {
@@ -470,6 +474,7 @@ impl App {
                 if let Some(run) = self.runs.iter_mut().find(|r| r.id == id) {
                     run.status = Status::Stopping;
                     run.sync_endpoints = None;
+                    run.stop.send_replace(true);
                 }
             }
             Event::Finished(id, mut outcome) => {

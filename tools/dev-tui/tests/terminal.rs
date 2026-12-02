@@ -304,7 +304,7 @@ impl Console {
         );
         script(
             &root.path().join("bin/npm"),
-            "echo $$ > ../client.pid\nwhile :; do printf 'client output\\n'; done",
+            "[ -z \"${SITUATE_DEV_SYNC_API_URL+x}\" ] || exit 89\nprintf '%s\\n' \"$@\" > ../client.args\necho $$ > ../client.pid\nwhile :; do printf 'client output\\n'; done",
         );
         script(
             &root.path().join("bin/node"),
@@ -314,7 +314,12 @@ impl Console {
         );
         let node = root.path().join("bin/node");
         let existing = fs::read_to_string(&node).unwrap();
-        script(&node, &format!("{PIPELINE_CLI}\n{existing}"));
+        script(
+            &node,
+            &format!(
+                "[ -z \"${{SITUATE_DEV_SYNC_API_URL+x}}\" ] || exit 89\n{PIPELINE_CLI}\n{existing}"
+            ),
+        );
         script(
             &root.path().join("bin/asciidoctor"),
             "if [ -f fail-render ]; then echo render-failed >&2; exit 1; fi\necho html > docs/architecture/index.html",
@@ -344,6 +349,7 @@ impl Console {
         command
             .current_dir(root.path())
             .env("TERM", "xterm-256color")
+            .env("SITUATE_DEV_SYNC_API_URL", "http://127.0.0.1:49001")
             .env("SITUATE_SYNC_TEST_SECRET", "synthetic-parent-value")
             .env("DOCKER_HOST", "ssh://synthetic.invalid")
             .env("DOCKER_CONTEXT", "synthetic-remote")
@@ -986,7 +992,7 @@ fn sync_fixture(console: &Console) -> std::path::PathBuf {
     fs::write(root.join("tools/dev-tui/.sync/data/database"), "legacy").unwrap();
     fs::write(
         root.join(".env"),
-        "SITUATE_SYNC_TEST_SECRET=synthetic-dotenv-value\n",
+        "SITUATE_SYNC_TEST_SECRET=synthetic-dotenv-value\nSITUATE_DEV_SYNC_API_URL=http://127.0.0.1:49002\n",
     )
     .unwrap();
     script(
@@ -999,7 +1005,7 @@ exec /bin/bash "$@""#,
         r#"set -eu
 [ -f tools/test.mjs ] && [ -f client/package.json ]
 [ "${COMPOSE_DISABLE_ENV_FILE:-}" = 1 ]
-[ -z "${SITUATE_SYNC_TEST_SECRET+x}${DOCKER_HOST+x}${DOCKER_CONTEXT+x}" ]
+[ -z "${SITUATE_SYNC_TEST_SECRET+x}${DOCKER_HOST+x}${DOCKER_CONTEXT+x}${SITUATE_DEV_SYNC_API_URL+x}" ]
 [ -d "$HOME" ]
 case "$PATH" in */bin:*) ;; *) exit 88;; esac
 [ "$#" -eq 4 ] && [ "$1" = --project ] && [ "$3" = --ready-file ]
@@ -1151,6 +1157,113 @@ fn sync_launches_are_isolated_and_stop_only_their_own_stack() {
         fs::read_to_string(other_service.join(format!("{other_project}.volume"))).unwrap(),
         "keep\n"
     );
+}
+
+#[test]
+fn desktop_launch_uses_only_its_ready_worktree_stack_and_never_retargets() {
+    let mut first = Console::start();
+    let mut second = Console::start();
+    let service = sync_fixture(&first);
+    let other_service = sync_fixture(&second);
+    let first_pid = first.root.path().join("client.pid");
+    let first_args = first.root.path().join("client.args");
+    fs::write(other_service.join("endpoint"), SECOND_ENDPOINTS).unwrap();
+    second.keys(b"S");
+    second.wait_for(|s| s.text().contains("API: http://127.0.0.1:41232"));
+
+    first.keys(b"c");
+    first.wait_for(|s| s.file("client.pid"));
+    assert_eq!(
+        fs::read_to_string(&first_args).unwrap(),
+        "run\ndev:client\n"
+    );
+    let unbound = fs::read_to_string(&first_pid).unwrap();
+    first.keys(b"S");
+    first.wait_for(|s| s.text().contains("Sync service · Starting"));
+    fs::write(service.join("endpoint"), FIRST_ENDPOINTS).unwrap();
+    first.wait_for(|s| s.text().contains("API: http://127.0.0.1:41231"));
+    assert!(!process_stopped(&unbound));
+    assert_eq!(fs::read_to_string(&first_pid).unwrap(), unbound);
+    assert_eq!(
+        fs::read_to_string(&first_args).unwrap(),
+        "run\ndev:client\n"
+    );
+
+    second.keys(b"c");
+    second.wait_for(|s| s.file("client.pid"));
+    assert_eq!(
+        fs::read_to_string(second.root.path().join("client.args")).unwrap(),
+        "run\ndev:client\n--\n--dev-sync-api-url=http://127.0.0.1:41232\n"
+    );
+    first.keys(b"\tks");
+    first.wait_for(|s| s.text().contains("Desktop client · Cancelled"));
+    fs::remove_file(&first_pid).unwrap();
+    first.keys(b"\x12");
+    first.wait_for(|s| s.file("client.pid"));
+    let bound = fs::read_to_string(&first_pid).unwrap();
+    let bound_args = "run\ndev:client\n--\n--dev-sync-api-url=http://127.0.0.1:41231\n";
+    assert_eq!(fs::read_to_string(&first_args).unwrap(), bound_args);
+
+    first.keys(b"\tks");
+    first.wait_for(|s| s.text().contains("Sync service · Stopped"));
+    fs::write(
+        service.join("endpoint"),
+        "http://127.0.0.1:41233\nhttp://127.0.0.1:48133\n",
+    )
+    .unwrap();
+    first.keys(b"\x12");
+    first.wait_for(|s| s.text().contains("API: http://127.0.0.1:41233"));
+    assert!(!process_stopped(&bound));
+    assert_eq!(fs::read_to_string(&first_pid).unwrap(), bound);
+    assert_eq!(fs::read_to_string(&first_args).unwrap(), bound_args);
+
+    first.keys(b"\tks");
+    first.wait_for(|s| s.text().contains("Desktop client · Cancelled"));
+    assert!(process_stopped(&bound));
+    fs::remove_file(&first_pid).unwrap();
+    first.keys(b"\x12");
+    first.wait_for(|s| s.file("client.pid"));
+    assert_eq!(
+        fs::read_to_string(&first_args).unwrap(),
+        "run\ndev:client\n--\n--dev-sync-api-url=http://127.0.0.1:41233\n"
+    );
+    for console in [&mut first, &mut second] {
+        console.keys(b"qy");
+        console.finish();
+    }
+}
+
+#[test]
+fn desktop_setup_does_not_pass_the_endpoint_of_a_stack_stopped_during_install() {
+    let mut console = Console::start();
+    let service = sync_fixture(&console);
+    let root = console.root.path();
+    fs::remove_dir_all(root.join("client/node_modules")).unwrap();
+    fs::write(root.join("hold-install"), "").unwrap();
+    fs::rename(root.join("bin/node"), root.join("bin/setup-node")).unwrap();
+    script(
+        &root.join("bin/node"),
+        r#"if [ "$1" = tools/prepare-client.mjs ]; then
+    touch install-waiting
+    while [ -f hold-install ]; do sleep 0.05; done
+fi
+exec bin/setup-node "$@""#,
+    );
+    fs::write(service.join("endpoint"), FIRST_ENDPOINTS).unwrap();
+    console.keys(b"S");
+    console.wait_for(|s| s.text().contains("API: http://127.0.0.1:41231"));
+    console.keys(b"cy");
+    console.wait_for(|s| s.file("install-waiting"));
+    console.keys(b"\tks");
+    console.wait_for(|s| s.text().contains("Sync service · Stopped"));
+    fs::remove_file(console.root.path().join("hold-install")).unwrap();
+    console.wait_for(|s| s.file("client.pid"));
+    assert_eq!(
+        fs::read_to_string(console.root.path().join("client.args")).unwrap(),
+        "run\ndev:client\n"
+    );
+    console.keys(b"qy");
+    console.finish();
 }
 
 #[test]
