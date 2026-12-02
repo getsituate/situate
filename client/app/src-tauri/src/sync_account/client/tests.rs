@@ -8,6 +8,8 @@ use tokio::{
 
 use super::*;
 
+mod tls;
+
 impl Client {
     async fn execute(
         &self,
@@ -114,7 +116,7 @@ impl Call {
 
 async fn setup(worktree: &[u8]) -> (Client, TcpListener) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let http = LocalHttp::new(&format!("http://{}", listener.local_addr().unwrap())).unwrap();
+    let http = LocalHttp::test_plaintext(listener.local_addr().unwrap().port());
     (Client::new(http, worktree), listener)
 }
 
@@ -298,7 +300,7 @@ async fn lost_creation_reply_reopens_with_same_continuity_at_new_port() {
     drop(reopened);
 
     let signed_in = Client::new(
-        LocalHttp::new(&format!("http://{}", restarted.local_addr().unwrap())).unwrap(),
+        LocalHttp::test_plaintext(restarted.local_addr().unwrap().port()),
         b"worktree-a",
     );
     assert_eq!(
@@ -514,36 +516,8 @@ async fn lost_verify_reply_reuses_only_that_worktrees_case_sensitive_account_cre
     }
 }
 
-#[tokio::test]
-async fn rejects_nonlocal_endpoints_and_non_synthetic_accounts() {
-    for url in [
-        "",
-        "http://127.0.0.1",
-        "http://127.0.0.1:0",
-        "http://127.0.0.1:65536",
-        "http://127.0.0.1:123/",
-        "http://127.0.0.1:123/v1",
-        "http://127.0.0.1:123?x",
-        "http://127.0.0.1:123#x",
-        "http://user@127.0.0.1:123",
-        "http://127.0.0.1:123@localhost",
-        "http://127.0.0.2:123",
-        "http://127.1:123",
-        "http://localhost:123",
-        "http://[::1]:123",
-        "https://127.0.0.1:123",
-        " http://127.0.0.1:123",
-        "http://127.0.0.1:+123",
-    ] {
-        assert!(LocalHttp::new(url).is_none(), "accepted {url}");
-    }
-    let http = LocalHttp::new("http://127.0.0.1:123").unwrap();
-    let request = http
-        .request(Method::POST, "//elsewhere.example.test:999/some/path")
-        .build()
-        .unwrap();
-    assert_eq!(request.url().host_str(), Some("127.0.0.1"));
-    assert_eq!(request.url().port(), Some(123));
+#[test]
+fn rejects_non_synthetic_accounts() {
     for invalid in [
         "Person@example.org",
         "Person@example.test.evil",
