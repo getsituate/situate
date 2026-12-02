@@ -1,5 +1,5 @@
 //! Wire records for the proposed Situate sync v1 ciphertext unit protocol.
-//! Disable default features to build only the keyless codecs and unit parser.
+//! The default build is keyless. Enable the `client` feature to seal and open units.
 
 #![forbid(unsafe_code)]
 
