@@ -6,7 +6,44 @@ use semver::Version;
 use serde_json::{Value, json};
 
 pub const FILE: &str = "migrations.json";
-pub(crate) const LIMIT: u64 = 64 * 1024;
+pub const LIMIT: u64 = 64 * 1024;
+
+/// Validates the closed v1 bootstrap inventory, not arbitrary migration metadata.
+pub fn validate_portable_bootstrap(bytes: &[u8], recipient: Option<&str>) -> Result<()> {
+    let value = decode(bytes)?;
+    let metadata = parse(&value)?;
+    let release_floor = match metadata.position {
+        2 => "0.1.6",
+        3 => "2026.11.27",
+        _ => return Err(MigrationError::new(MigrationErrorKind::InvalidMetadata)),
+    };
+    let expected_fields = 2 + usize::from(metadata.reader_epoch.is_some());
+    if value.as_object().is_none_or(|fields| fields.len() != expected_fields)
+        || metadata.legacy_floor != release_floor
+    {
+        return Err(MigrationError::new(MigrationErrorKind::InvalidMetadata));
+    }
+    require_reader(&value, registry::MIGRATIONS)?;
+    if let Some(recipient) = recipient {
+        let app = Version::parse(recipient)
+            .map_err(|_| MigrationError::new(MigrationErrorKind::InvalidMetadata))?;
+        let minimum = Version::parse(release_floor)
+            .map_err(|_| MigrationError::new(MigrationErrorKind::InvalidRegistry))?;
+        if app.cmp_precedence(&minimum).is_lt() {
+            return Err(MigrationError::update(release_floor));
+        }
+    }
+    Ok(())
+}
+
+/// Writes unchanged bytes into a caller-owned unpublished marker, never a live workspace.
+pub fn restore_portable_bootstrap(managed: &Dir, bytes: &[u8], recipient: &str) -> Result<()> {
+    validate_portable_bootstrap(bytes, Some(recipient))?;
+    if filesystem::exists(managed, FILE)? || filesystem::exists(managed, filesystem::CONTROL)? {
+        return Err(MigrationError::new(MigrationErrorKind::InvalidMetadata));
+    }
+    filesystem::replace(managed, FILE, bytes)
+}
 
 pub(crate) fn initial() -> Value {
     json!({"minimumAppVersion":"0.0.0","lastAppliedMigration":0})

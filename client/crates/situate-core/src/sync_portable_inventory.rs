@@ -1,0 +1,301 @@
+//! Portable v1 bootstrap for workspaces that have not initialized history or other stores.
+//! This is not a workspace revision: it neither carries Git history nor admits a workspace.
+
+use crate::{content, durable_storage, workspace_identity};
+use cap_fs_ext::{DirExt, FollowSymlinks, OpenOptionsFollowExt};
+use cap_std::fs::{Dir, OpenOptions};
+use serde::{Deserialize, Serialize};
+use situate_host::fs as host;
+use situate_migrations::{
+    WORKSPACE_METADATA_FILE, WORKSPACE_METADATA_LIMIT, restore_portable_bootstrap,
+    validate_portable_bootstrap,
+};
+use std::{collections::BTreeSet, io, io::Read, path::Path};
+
+const MARKER: &str = ".situate";
+const STAGED_MARKER: &str = ".portable-marker";
+const WORKING_METHOD: &str = "working-method.md";
+const MAX_NOTES: usize = 64;
+const MAX_NOTE_BYTES: u64 = 64 * 1024;
+const MAX_INVENTORY_BYTES: usize = 8 * 1024 * 1024;
+
+#[derive(Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+struct Inventory {
+    version: u32,
+    identity: String,
+    compatibility: String,
+    notes: Vec<Note>,
+}
+
+#[derive(Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+struct Note {
+    path: String,
+    text: String,
+}
+
+/// The caller must keep the source closed and quiescent throughout capture. Two
+/// observations detect visible drift but are not an atomic filesystem snapshot.
+/// Any other entry, even an empty directory or a device-local file, blocks capture.
+pub fn capture(root: &Path) -> io::Result<Vec<u8>> {
+    let root = std::path::absolute(root)?;
+    let first = open_root(&root)?;
+    let marker = first.open_dir_nofollow(MARKER)?;
+    let inventory = scan(&first, MARKER, &marker)?;
+    let second = open_root(&root)?;
+    let second_marker = second.open_dir_nofollow(MARKER)?;
+    if identity(&first)? != identity(&second)?
+        || identity(&marker)? != identity(&second_marker)?
+        || inventory != scan(&second, MARKER, &second_marker)?
+    {
+        return Err(io::Error::other(
+            "Workspace changed during portable capture",
+        ));
+    }
+    let bytes = serde_json::to_vec(&inventory).map_err(io::Error::other)?;
+    if bytes.len() > MAX_INVENTORY_BYTES {
+        return Err(invalid("Portable inventory exceeds byte limit"));
+    }
+    Ok(bytes)
+}
+
+/// Owns the reconstructed tree. Dropping it attempts cleanup; a process crash can
+/// leave private files behind. This handle cannot publish or register the tree.
+#[derive(Debug)]
+pub struct StagedBootstrap(tempfile::TempDir);
+
+impl StagedBootstrap {
+    pub fn path(&self) -> &Path {
+        self.0.path()
+    }
+}
+
+/// Reconstructs local inventory bytes in a fresh temporary directory. The caller
+/// must supply an existing private, stable, application-owned staging parent
+/// outside all workspaces. No migration, Git initialization or admission runs.
+pub fn reconstruct(
+    bytes: &[u8],
+    private_staging: &Path,
+    recipient_app: &str,
+) -> io::Result<StagedBootstrap> {
+    if bytes.len() > MAX_INVENTORY_BYTES {
+        return Err(invalid("Portable inventory exceeds byte limit"));
+    }
+    let mut inventory: Inventory =
+        serde_json::from_slice(bytes).map_err(|_| invalid("Invalid portable inventory record"))?;
+    inventory.validate(Some(recipient_app))?;
+    inventory.sort_notes();
+
+    let parent = private_staging.canonicalize()?;
+    for ancestor in parent.ancestors() {
+        match ancestor.join(MARKER).symlink_metadata() {
+            Ok(_) => return Err(invalid("Portable staging must be outside workspaces")),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+    }
+    let mut builder = tempfile::Builder::new();
+    builder.prefix(".portable-workspace-");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        builder.permissions(std::fs::Permissions::from_mode(0o700));
+    }
+    let stage = builder.tempdir_in(parent)?;
+    write_stage(stage, &inventory, recipient_app)
+}
+
+fn write_stage(
+    stage: tempfile::TempDir,
+    inventory: &Inventory,
+    recipient_app: &str,
+) -> io::Result<StagedBootstrap> {
+    let root = open_root(stage.path())?;
+    root.create_dir(STAGED_MARKER)?;
+    let marker = host::open_workspace_stage(&root, STAGED_MARKER)?;
+    inventory.write_records(&root, &marker, recipient_app)?;
+    if *inventory != scan(&root, STAGED_MARKER, &marker)? {
+        return Err(invalid("Portable staging verification failed"));
+    }
+    durable_storage::sync_directory(&marker)?;
+    // The marker makes a directory discoverable as a workspace. Publish it last,
+    // only inside the isolated tree and only after every record is verified.
+    host::publish_workspace_marker(&root, STAGED_MARKER, &marker)?;
+    durable_storage::sync_directory(&root)?;
+    Ok(StagedBootstrap(stage))
+}
+
+impl Inventory {
+    fn sort_notes(&mut self) {
+        self.notes.sort_unstable_by(|a, b| a.path.cmp(&b.path));
+    }
+
+    fn validate(&self, recipient: Option<&str>) -> io::Result<()> {
+        if self.version != 1 || self.notes.len() > MAX_NOTES {
+            return Err(invalid(
+                "Unsupported portable inventory version or note count",
+            ));
+        }
+        workspace_identity::validate(self.identity.as_bytes())
+            .ok_or_else(|| invalid("Unsupported workspace identity record"))?;
+        validate_portable_bootstrap(self.compatibility.as_bytes(), recipient)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+        let mut names = BTreeSet::new();
+        for note in &self.notes {
+            if note.path != content::WORKING_METHOD_PATH && !valid_note_name(&note.path) {
+                return Err(invalid("Unsupported portable note path"));
+            }
+            if !names.insert(note.path.to_ascii_lowercase()) {
+                return Err(invalid("Duplicate portable note path"));
+            }
+            if note.text.len() as u64 > MAX_NOTE_BYTES
+                || !matches!(
+                    content::classify_file(note.text.as_bytes())?,
+                    content::FileContent::Text(_)
+                )
+            {
+                return Err(invalid("Unsupported portable note content"));
+            }
+        }
+        Ok(())
+    }
+
+    fn write_records(&self, root: &Dir, marker: &Dir, recipient: &str) -> io::Result<()> {
+        workspace_identity::restore_marker(marker, self.identity.as_bytes())?;
+        restore_portable_bootstrap(marker, self.compatibility.as_bytes(), recipient)
+            .map_err(io::Error::other)?;
+        for note in &self.notes {
+            let (dir, filename) = if note.path == content::WORKING_METHOD_PATH {
+                (marker, WORKING_METHOD)
+            } else {
+                (root, note.path.as_str())
+            };
+            content::restore_unversioned_text(dir, filename, &note.text)
+                .map_err(io::Error::other)?;
+        }
+        Ok(())
+    }
+}
+
+fn scan(root: &Dir, marker_name: &str, marker: &Dir) -> io::Result<Inventory> {
+    let mut notes = Vec::new();
+    for entry in marker.entries()? {
+        match entry?.file_name().to_str() {
+            Some(workspace_identity::FILE | WORKSPACE_METADATA_FILE) => {}
+            Some(WORKING_METHOD) => notes.push(Note {
+                path: content::WORKING_METHOD_PATH.into(),
+                text: read_record(marker, WORKING_METHOD, MAX_NOTE_BYTES)?,
+            }),
+            _ => return Err(invalid("Workspace has unsupported managed state")),
+        }
+    }
+    let marker_identity = identity(marker)?;
+    let mut found_marker = false;
+    for entry in root.entries()? {
+        let name = entry?.file_name();
+        let name = name
+            .to_str()
+            .ok_or_else(|| invalid("Unsupported workspace path"))?;
+        if name == marker_name {
+            if identity(&root.open_dir_nofollow(name)?)? != marker_identity {
+                return Err(invalid("Workspace marker changed during capture"));
+            }
+            found_marker = true;
+            continue;
+        }
+        if notes.len() == MAX_NOTES || !valid_note_name(name) {
+            return Err(invalid(
+                "Workspace has unsupported content or exceeds note limit",
+            ));
+        }
+        notes.push(Note {
+            path: name.into(),
+            text: read_record(root, name, MAX_NOTE_BYTES)?,
+        });
+    }
+    if !found_marker {
+        return Err(invalid("Workspace marker is missing"));
+    }
+    let mut inventory = Inventory {
+        version: 1,
+        identity: read_record(
+            marker,
+            workspace_identity::FILE,
+            workspace_identity::MAX_BYTES,
+        )?,
+        compatibility: read_record(marker, WORKSPACE_METADATA_FILE, WORKSPACE_METADATA_LIMIT)?,
+        notes,
+    };
+    inventory.validate(None)?;
+    inventory.sort_notes();
+    Ok(inventory)
+}
+
+fn valid_note_name(name: &str) -> bool {
+    if name.len() > 128
+        || !name
+            .as_bytes()
+            .first()
+            .is_some_and(u8::is_ascii_alphanumeric)
+        || !name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b" _.-".contains(&b))
+        || !content::validate_portable_path(name).is_ok_and(|parts| parts.len() == 1)
+    {
+        return false;
+    }
+    let lower = name.to_ascii_lowercase();
+    let stem = lower.split('.').next().unwrap_or_default().trim_end();
+    (lower.ends_with(".md") || lower.ends_with(".markdown"))
+        && !matches!(stem, "con" | "prn" | "aux" | "nul")
+        && !["com", "lpt"].iter().any(|prefix| {
+            stem.strip_prefix(prefix)
+                .is_some_and(|tail| tail.len() == 1 && tail.as_bytes()[0].is_ascii_digit())
+        })
+}
+
+fn read_record(dir: &Dir, name: &str, limit: u64) -> io::Result<String> {
+    let regular = |metadata: cap_std::fs::Metadata| {
+        if metadata.is_file() && metadata.len() <= limit && !host::executable(&metadata) {
+            Ok(())
+        } else {
+            Err(invalid(
+                "Portable record is not a bounded non-executable regular file",
+            ))
+        }
+    };
+    regular(dir.symlink_metadata(name)?)?;
+    let mut options = OpenOptions::new();
+    options.read(true).follow(FollowSymlinks::No);
+    host::nonblocking_file_options(&mut options);
+    let file = dir.open_with(name, &options)?;
+    regular(file.metadata()?)?;
+    let mut text = String::new();
+    file.take(limit + 1).read_to_string(&mut text)?;
+    if text.len() as u64 > limit {
+        return Err(invalid("Portable record exceeds byte limit"));
+    }
+    Ok(text)
+}
+
+fn open_root(path: &Path) -> io::Result<Dir> {
+    let parent = path
+        .parent()
+        .ok_or_else(|| invalid("Invalid workspace root"))?;
+    let name = path
+        .file_name()
+        .ok_or_else(|| invalid("Invalid workspace root"))?;
+    durable_storage::open_sync_storage_parent(parent)?.open_dir_nofollow(name)
+}
+
+fn identity(dir: &Dir) -> io::Result<same_file::Handle> {
+    same_file::Handle::from_file(dir.try_clone()?.into_std_file())
+}
+
+fn invalid(reason: &'static str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, reason)
+}
+
+#[cfg(test)]
+mod tests;

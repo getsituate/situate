@@ -7,6 +7,10 @@ mod registry;
 mod runner;
 
 pub use filesystem::directory_for_sync;
+pub use metadata::{
+    FILE as WORKSPACE_METADATA_FILE, LIMIT as WORKSPACE_METADATA_LIMIT, restore_portable_bootstrap,
+    validate_portable_bootstrap,
+};
 pub use migration::{
     ManifestConversion, Migration, MigrationDescriptor, MigrationId, MigrationWorkspace,
     PluginHistoryMigration,
