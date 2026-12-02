@@ -3,7 +3,6 @@ import { computed, useId } from "vue";
 import { SituateButton, SituateDialog } from "../ui";
 import copy from "../localization/en.synchronization.json";
 import {
-  syncedWorkspaces,
   type SyncAction,
   type SyncPage,
   type SyncRemote,
@@ -16,6 +15,7 @@ const props = defineProps<{
   store: SyncStore;
   remote?: SyncRemote;
   status?: SyncStatus;
+  canDownloadCopy?: boolean;
 }>();
 const emit = defineEmits<{ action: [action: SyncAction] }>();
 const title = useId();
@@ -30,12 +30,15 @@ const device = computed(() =>
     : "",
 );
 const labels = {
-  stop: ["Stop syncing on this device?", "Stop syncing"],
-  "delete-copy": ["Delete synced copy?", "Delete synced copy"],
+  stop: [copy.stopSyncTitle, copy.stopSyncAction],
+  "delete-copy": [copy.deleteSyncCopyTitle, copy.deleteSyncCopy],
   "sign-out": [copy.signOutEverywhereTitle, copy.signOutEverywhere],
-  "delete-account": ["Delete Situate account?", "Delete account"],
+  "delete-account": [copy.deleteAccountTitle, copy.deleteAccount],
   revoke: [copy.revokeTitle, copy.removeDeviceAccess],
 } as const;
+const accountCopies = computed(() =>
+  props.store.remotes.filter(({ account }) => account === props.page.account),
+);
 const keyIssue = computed(() => {
   if (props.page.problem === "key-replacement-failed")
     return {
@@ -56,6 +59,20 @@ function dismissIssue() {
 }
 const issue = computed(() => {
   if (keyIssue.value) return keyIssue.value;
+  if (props.page.problem === "deletion-unconfirmed")
+    return {
+      title: copy.deletionUnconfirmedTitle,
+      body:
+        kind.value === "delete-account"
+          ? copy.deleteAccountUnconfirmed.replace(
+              "{account}",
+              props.page.account ?? "",
+            )
+          : copy.deleteCopyUnconfirmed.replace(
+              "{workspace}",
+              props.remote?.name ?? "",
+            ),
+    };
   if (props.page.problem === "revoke-unconfirmed")
     return {
       title: copy.revokeUnconfirmedTitle,
@@ -87,37 +104,26 @@ const destructive = computed(
   <SituateDialog
     :open="!!label"
     :aria-labelledby="title"
-    :aria-describedby="
-      kind === 'revoke' || kind === 'sign-out'
-        ? `${scope} ${effect}`
-        : undefined
-    "
+    :aria-describedby="label ? `${scope} ${effect}` : undefined"
     @cancel.prevent="emit('action', { type: 'dismiss-confirm' })"
   >
     <template #header
       ><h2 :id="title">{{ label?.[0] }}</h2></template
     >
-    <template v-if="kind === 'stop'">
-      <p>
+    <template v-if="kind === 'stop' || kind === 'delete-copy'">
+      <p :id="scope">
         <strong>{{ remote?.name }}</strong>
       </p>
-      <p>
-        Your local folder and changes stay on this device. The synced copy and
-        access on other devices stay in place.
-      </p>
-      <p v-if="status && status !== 'idle'">
-        Pending changes on this device may not be available elsewhere.
-      </p>
-    </template>
-    <template v-else-if="kind === 'delete-copy'">
-      <p>
-        <strong>{{ remote?.name }}</strong>
-      </p>
-      <p>
-        Synchronization ends for this workspace on all devices. Local folders
-        stay in place, but changes held only in the synced copy will no longer
-        be available.
-      </p>
+      <div :id="effect">
+        <p>
+          {{
+            kind === "stop" ? copy.stopSyncEffect : copy.deleteSyncCopyEffect
+          }}
+        </p>
+        <p v-if="kind === 'stop' && status && status !== 'idle'">
+          {{ copy.stopSyncPending }}
+        </p>
+      </div>
     </template>
     <template v-else-if="kind === 'revoke'">
       <p :id="scope">
@@ -136,22 +142,18 @@ const destructive = computed(
       <p :id="effect">{{ copy.signOutEverywhereEffect }}</p>
     </template>
     <template v-else-if="kind === 'delete-account'">
-      <p>
+      <p :id="scope">
         <strong>{{ page.account }}</strong>
       </p>
-      <p>
-        This ends access and synchronization for this account. Local workspace
-        folders stay in place. Copies held only by Situate will no longer be
-        available.
-      </p>
-      <ul v-if="syncedWorkspaces(store, page.account).length">
-        <li
-          v-for="item in syncedWorkspaces(store, page.account)"
-          :key="item.id"
-        >
-          {{ item.name }}
-        </li>
-      </ul>
+      <p :id="effect">{{ copy.deleteAccountEffect }}</p>
+      <template v-if="accountCopies.length">
+        <p>
+          <strong>{{ copy.deleteAccountCopies }}</strong>
+        </p>
+        <ul>
+          <li v-for="item in accountCopies" :key="item.id">{{ item.name }}</li>
+        </ul>
+      </template>
     </template>
     <template #actions>
       <SituateButton
@@ -159,7 +161,14 @@ const destructive = computed(
         size="small"
         autofocus
         @click="emit('action', { type: 'dismiss-confirm' })"
-        >Cancel</SituateButton
+        >{{ copy.cancelSyncConfirmation }}</SituateButton
+      >
+      <SituateButton
+        v-if="kind === 'delete-copy' && label && canDownloadCopy"
+        variant="secondary"
+        size="small"
+        @click="emit('action', { type: 'download-first' })"
+        >{{ copy.downloadCopyFirst }}</SituateButton
       >
       <SituateButton
         v-if="label"
@@ -169,7 +178,7 @@ const destructive = computed(
       >
         {{
           kind === "delete-account" && !page.deleteVerified
-            ? "Continue to verification"
+            ? copy.continueDeletionVerification
             : label[1]
         }}
       </SituateButton>

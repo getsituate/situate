@@ -326,11 +326,11 @@ const workspaceSyncStatus = computed<SyncIndicatorState | undefined>(() => {
   if (!current || !id || !synchronizationAvailable.value) return undefined;
   const item = linkedRemote(current.sync, id);
   if (!item) return undefined;
+  const signedIn = current.sync.accounts.includes(item.account);
   return {
-    status: current.sync.accounts.includes(item.account)
-      ? (current.sync.statuses[id] ?? "idle")
-      : "signed-out",
+    status: signedIn ? (current.sync.statuses[id] ?? "idle") : "signed-out",
     lastSyncedAt: current.sync.lastSyncedAt[id],
+    upload: signedIn ? item.upload : undefined,
   };
 });
 function reviewWorkspaceSync() {
@@ -698,33 +698,38 @@ watch(
     if (!current) return "";
     return JSON.stringify([
       current.epoch,
-      current.snapshot.open
-        .filter(({ id }) => {
-          const remote = linkedRemote(current.sync, id);
-          return (
-            current.sync.statuses[id] === "sending" &&
-            remote &&
-            current.sync.accounts.includes(remote.account)
-          );
-        })
-        .map(({ id }) => id),
+      current.snapshot.open.flatMap(({ id }) => {
+        const remote = linkedRemote(current.sync, id);
+        return current.sync.statuses[id] === "sending" &&
+          remote &&
+          current.sync.accounts.includes(remote.account)
+          ? [{ id, remoteId: remote.id, measured: !!remote.upload }]
+          : [];
+      }),
     ]);
   },
   (_key, _previous, onCleanup) => {
     if (!_key) return;
-    const [, ids] = JSON.parse(_key) as [number, string[]];
-    const timers = ids.map((id) =>
-      setTimeout(
-        () =>
-          dispatch({
-            type: "sync-transfer-complete",
-            id,
-            completedAt: Date.now(),
-          }),
-        2000,
-      ),
-    );
-    onCleanup(() => timers.forEach((timer) => clearTimeout(timer)));
+    const [, transfers] = JSON.parse(_key) as [
+      number,
+      { id: string; remoteId: string; measured: boolean }[],
+    ];
+    const stop = transfers.map(({ id, remoteId, measured }) => {
+      const advance = () =>
+        dispatch({
+          type: "sync-transfer-step",
+          id,
+          remoteId,
+          completedAt: Date.now(),
+        });
+      if (measured) {
+        const timer = setInterval(advance, 400);
+        return () => clearInterval(timer);
+      }
+      const timer = setTimeout(advance, 2000);
+      return () => clearTimeout(timer);
+    });
+    onCleanup(() => stop.forEach((cancel) => cancel()));
   },
 );
 watch(

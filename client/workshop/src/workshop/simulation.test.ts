@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { linkedRemote, syncedWorkspaces } from "../synchronization/model";
 import {
   createSimulation,
   reduceSimulation,
@@ -14,6 +15,70 @@ const open: Command = {
   type: "action",
   operation: { request: "open-1", action: "open", id: "sample-1" },
 };
+
+describe("synchronization uploads", () => {
+  const id = "sample-1";
+  const advance = (remoteId: string): Command => ({
+    type: "sync-transfer-step",
+    id,
+    remoteId,
+    completedAt: 123,
+  });
+
+  it("resumes an interrupted upload without replacing an already available copy", () => {
+    const paused = createSimulation("sync-working-upload-interrupted");
+    const link = linkedRemote(paused.sync, id)!;
+    const previousSync = paused.sync.lastSyncedAt[id];
+    const tick = advance(link.id);
+    const stillPaused = step(paused, tick);
+    expect(stillPaused.sync.statuses[id]).toBe("offline");
+    expect(linkedRemote(stillPaused.sync, id)?.upload).toEqual({
+      uploadedMegabytes: 240,
+      totalMegabytes: 640,
+    });
+    expect(syncedWorkspaces(stillPaused.sync, link.account)).toContainEqual(
+      linkedRemote(stillPaused.sync, id),
+    );
+    expect(stillPaused.sync.lastSyncedAt[id]).toBe(previousSync);
+
+    const resumed = step(stillPaused, {
+      type: "sync-status",
+      id,
+      status: "sending",
+    });
+    expect(linkedRemote(resumed.sync, id)?.upload?.uploadedMegabytes).toBe(240);
+    const next = step(resumed, tick);
+    expect(linkedRemote(next.sync, id)?.upload?.uploadedMegabytes).toBe(320);
+    expect(next.sync.lastSyncedAt[id]).toBe(previousSync);
+    const done = step(next, tick, tick, tick, tick);
+    expect(linkedRemote(done.sync, id)?.upload).toBeUndefined();
+    expect(done.sync.lastSyncedAt[id]).toBe(123);
+    expect(done.sync.statuses[id]).toBe("idle");
+  });
+
+  it("publishes a newly linked copy only after its upload completes", () => {
+    const initial = step(
+      createSimulation("sync-settings-signed-in"),
+      { type: "sync-action", action: { type: "setup" } },
+      { type: "sync-action", action: { type: "continue" } },
+      { type: "sync-action", action: { type: "key-saved" } },
+    );
+    const link = linkedRemote(initial.sync, id)!;
+    const tick = advance(link.id);
+    expect(link.upload).toEqual({ uploadedMegabytes: 0, totalMegabytes: 640 });
+    const sending = step(initial, tick, tick, tick, tick, tick, tick, tick);
+    expect(linkedRemote(sending.sync, id)?.upload?.uploadedMegabytes).toBe(560);
+    expect(sending.sync.lastSyncedAt[id]).toBeUndefined();
+    expect(syncedWorkspaces(sending.sync, link.account)).not.toContainEqual(
+      linkedRemote(sending.sync, id),
+    );
+    const done = step(sending, tick);
+    expect(syncedWorkspaces(done.sync, link.account)).toContainEqual(
+      linkedRemote(done.sync, id),
+    );
+    expect(linkedRemote(done.sync, id)?.upload).toBeUndefined();
+  });
+});
 
 describe("design scenarios", () => {
   it.each(scenarios)(

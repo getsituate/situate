@@ -50,6 +50,10 @@ watch(
   { immediate: true },
 );
 
+function confirmDeleteAccount(event: MouseEvent) {
+  (event.currentTarget as HTMLElement).focus();
+  emit("action", { type: "confirm", confirmation: { kind: "delete-account" } });
+}
 function confirmSignOut(event: MouseEvent) {
   (event.currentTarget as HTMLElement).focus();
   emit("action", { type: "confirm", confirmation: { kind: "sign-out" } });
@@ -100,13 +104,8 @@ async function cancelTask() {
         <SituateButton
           variant="secondary"
           size="small"
-          @click="
-            emit('action', {
-              type: 'confirm',
-              confirmation: { kind: 'delete-account' },
-            })
-          "
-          >Delete account</SituateButton
+          @click="confirmDeleteAccount"
+          >{{ copy.deleteAccount }}</SituateButton
         >
       </div>
     </template>
