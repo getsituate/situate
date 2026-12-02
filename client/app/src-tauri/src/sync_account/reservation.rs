@@ -16,7 +16,7 @@ use uuid::Uuid;
 use super::{
     Reason, Service,
     client::{Client, VAULT, Vault},
-    records::RecordError,
+    records::{RecordError, Records},
 };
 
 #[derive(Clone, Copy)]
@@ -78,6 +78,7 @@ pub(crate) enum ReservationAttempt {
 pub(crate) enum ReservationState {
     Idle,
     Pending(Id),
+    /// A historical terminal receipt for this binding, not evidence of current access.
     Resolved {
         operation: Id,
         receipt: ReservationReceipt,
@@ -118,6 +119,8 @@ impl From<io::Error> for ReservationError {
 }
 
 trait ReservationTransport {
+    async fn authenticate(&self, owner: ReservationOwner) -> Result<(), ReservationError>;
+
     /// Both the request and its response must use the authenticated session for `owner`.
     async fn exchange(
         &self,
@@ -168,7 +171,37 @@ struct NativeTransport<'a> {
     email: &'a str,
 }
 
+impl NativeTransport<'_> {
+    fn records(&self, vault: Arc<dyn Vault>) -> Result<Records<'_>, ReservationError> {
+        self.client
+            .records(self.data, vault, self.email)
+            .map_err(|_| ReservationError::Unavailable)
+    }
+
+    async fn verify_owner(
+        &self,
+        owner: ReservationOwner,
+        records: &Records<'_>,
+    ) -> Result<(), ReservationError> {
+        if owner.service != self.client.http.service_namespace()
+            || records
+                .identify()
+                .await
+                .map_err(ReservationError::Transport)?
+                != owner.identity
+        {
+            return Err(ReservationError::ScopeMismatch);
+        }
+        Ok(())
+    }
+}
+
 impl ReservationTransport for NativeTransport<'_> {
+    async fn authenticate(&self, owner: ReservationOwner) -> Result<(), ReservationError> {
+        self.verify_owner(owner, &self.records(Arc::new(VAULT))?)
+            .await
+    }
+
     async fn exchange(
         &self,
         owner: ReservationOwner,
@@ -188,18 +221,8 @@ impl ReservationTransport for NativeTransport<'_> {
             vault: VAULT,
             admitted: Mutex::new(None),
         };
-        let records = self
-            .client
-            .records(self.data, Arc::new(vault), self.email)
-            .map_err(|_| ReservationError::Unavailable)?;
-        if records
-            .identify()
-            .await
-            .map_err(ReservationError::Transport)?
-            != owner.identity
-        {
-            return Err(ReservationError::ScopeMismatch);
-        }
+        let records = self.records(Arc::new(vault))?;
+        self.verify_owner(owner, &records).await?;
         match request {
             ReservationRequest::Reserve { operation, .. } => {
                 records.reserve(scope, operation).await
@@ -241,6 +264,7 @@ impl<V: Vault> Vault for SameBearer<V> {
 }
 
 enum Step {
+    Prepare(PendingMutation),
     Dispatch(PendingMutation),
     Return(ReservationState),
 }
@@ -255,13 +279,36 @@ async fn coordinate(
     let data = data.to_owned();
     let (journal, step) = tokio::task::spawn_blocking(move || {
         let journal = MutationJournal::open(&data, binding)?;
-        let step = plan(&journal, binding, owner, attempt)?;
+        let step = plan(
+            &journal,
+            journal.reservation_state()?,
+            binding,
+            owner,
+            attempt,
+        )?;
         Ok::<_, ReservationError>((journal, step))
     })
     .await
     .map_err(|_| ReservationError::Worker)??;
-    let original = match step {
-        Step::Dispatch(original) => original,
+    let (journal, original) = match step {
+        Step::Prepare(original) => {
+            transport.authenticate(owner).await?;
+            let (journal, step) = tokio::task::spawn_blocking(move || {
+                let step = match journal.prepare_reservation(&original)? {
+                    None => Step::Dispatch(original),
+                    Some(state) => plan(&journal, state, binding, owner, attempt)?,
+                };
+                Ok::<_, ReservationError>((journal, step))
+            })
+            .await
+            .map_err(|_| ReservationError::Worker)??;
+            match step {
+                Step::Dispatch(original) => (journal, original),
+                Step::Return(state) => return Ok(state),
+                Step::Prepare(_) => return Err(ReservationError::Conflict),
+            }
+        }
+        Step::Dispatch(original) => (journal, original),
         Step::Return(state) => return Ok(state),
     };
     let operation = original.key().operation;
@@ -275,7 +322,21 @@ async fn coordinate(
     let bytes = lookup.as_deref().unwrap_or_else(|| original.body());
     let receipt = transport.exchange(owner, bytes).await?;
     if receipt == ReservationReceipt::NotRecorded {
-        return Ok(ReservationState::Pending(operation));
+        return tokio::task::spawn_blocking(move || {
+            // Another caller may have recorded a terminal outcome while this lookup was in flight.
+            match plan(
+                &journal,
+                journal.reservation_state()?,
+                binding,
+                owner,
+                ReservationAttempt::Start(operation),
+            )? {
+                Step::Return(state) => Ok(state),
+                _ => Err(ReservationError::Conflict),
+            }
+        })
+        .await
+        .map_err(|_| ReservationError::Worker)?;
     }
     let canonical = ReservationResponse::Receipt(receipt)
         .encode(owner.request(operation))
@@ -288,11 +349,12 @@ async fn coordinate(
 
 fn plan(
     journal: &MutationJournal,
+    state: ReservationJournalState,
     binding: Uuid,
     owner: ReservationOwner,
     attempt: ReservationAttempt,
 ) -> Result<Step, ReservationError> {
-    match journal.reservation_state()? {
+    match state {
         ReservationJournalState::Resolved { key, body } => {
             check_selection(owner, key, attempt)?;
             let Ok(ReservationResponse::Receipt(receipt)) =
@@ -322,9 +384,7 @@ fn plan(
             let ReservationAttempt::Start(operation) = attempt else {
                 return Ok(Step::Return(ReservationState::Idle));
             };
-            let request = owner.mutation(binding, operation)?;
-            journal.prepare(&request)?;
-            Ok(Step::Dispatch(request))
+            Ok(Step::Prepare(owner.mutation(binding, operation)?))
         }
     }
 }

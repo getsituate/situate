@@ -43,6 +43,19 @@ struct Relay<'a> {
 }
 
 impl ReservationTransport for Relay<'_> {
+    async fn authenticate(&self, caller: ReservationOwner) -> Result<(), ReservationError> {
+        assert_eq!(caller.identity, owner().identity);
+        assert_eq!(caller.service, owner().service);
+        assert!(
+            MutationJournal::open(self.data, BINDING)
+                .unwrap()
+                .pending()
+                .unwrap()
+                .is_none()
+        );
+        Ok(())
+    }
+
     async fn exchange(
         &self,
         caller: ReservationOwner,
@@ -244,6 +257,201 @@ async fn recovery_rejects_mismatched_scope_and_does_not_dispatch_inconsistent_jo
             .is_some_and(|pending| pending == bad)
     );
     assert!(relay.replies.borrow().is_empty());
+}
+
+struct Pause {
+    before_prepare: bool,
+    reached: tokio::sync::Notify,
+    proceed: tokio::sync::Notify,
+}
+
+impl Pause {
+    fn new(before_prepare: bool) -> Self {
+        Self {
+            before_prepare,
+            reached: Default::default(),
+            proceed: Default::default(),
+        }
+    }
+
+    async fn wait(&self) {
+        self.reached.notify_one();
+        self.proceed.notified().await;
+    }
+
+    async fn wait_until_reached(&self) {
+        tokio::time::timeout(std::time::Duration::from_secs(10), self.reached.notified())
+            .await
+            .expect("reservation did not reach the pause");
+    }
+}
+
+impl ReservationTransport for Pause {
+    async fn authenticate(&self, caller: ReservationOwner) -> Result<(), ReservationError> {
+        assert!(self.before_prepare);
+        assert_eq!(caller.identity, owner().identity);
+        assert_eq!(caller.service, owner().service);
+        self.wait().await;
+        Ok(())
+    }
+
+    async fn exchange(
+        &self,
+        caller: ReservationOwner,
+        request: &[u8],
+    ) -> Result<ReservationReceipt, ReservationError> {
+        assert!(
+            !self.before_prepare,
+            "a competing start must not dispatch again"
+        );
+        assert_eq!(caller.identity, owner().identity);
+        assert_eq!(caller.service, owner().service);
+        assert_eq!(request, wire_request(true));
+        self.wait().await;
+        Ok(ReservationReceipt::NotRecorded)
+    }
+}
+
+fn committed() -> ReservationReceipt {
+    ReservationReceipt::Committed {
+        copy: UuidV4::from_bytes(*COPY.as_bytes()).unwrap(),
+    }
+}
+
+#[tokio::test]
+async fn failed_authentication_does_not_create_a_pending_slot() {
+    struct Unauthenticated;
+    impl ReservationTransport for Unauthenticated {
+        async fn authenticate(&self, _: ReservationOwner) -> Result<(), ReservationError> {
+            Err(ReservationError::ScopeMismatch)
+        }
+
+        async fn exchange(
+            &self,
+            _: ReservationOwner,
+            _: &[u8],
+        ) -> Result<ReservationReceipt, ReservationError> {
+            panic!("unauthenticated reservation dispatch")
+        }
+    }
+
+    let data = tempfile::tempdir().unwrap();
+    let result = coordinate(
+        data.path(),
+        BINDING,
+        owner(),
+        ReservationAttempt::Start(OPERATION),
+        &Unauthenticated,
+    )
+    .await;
+    assert!(matches!(result, Err(ReservationError::ScopeMismatch)));
+    let journal = MutationJournal::open(data.path(), BINDING).unwrap();
+    assert!(matches!(
+        journal.reservation_state().unwrap(),
+        ReservationJournalState::Empty
+    ));
+}
+
+#[tokio::test]
+async fn competing_start_returns_the_existing_request_or_terminal_receipt_without_sending() {
+    for completed in [false, true] {
+        let data = tempfile::tempdir().unwrap();
+        let pause = Pause::new(true);
+        let receipt = committed();
+        let relay = Relay {
+            data: data.path(),
+            replies: RefCell::new(VecDeque::from([(
+                false,
+                if completed {
+                    Ok(receipt)
+                } else {
+                    Err(ReservationError::Transport(RecordError::Indeterminate))
+                },
+            )])),
+        };
+        let (delayed, first) = tokio::join!(
+            coordinate(
+                data.path(),
+                BINDING,
+                owner(),
+                ReservationAttempt::Start(OPERATION),
+                &pause
+            ),
+            async {
+                pause.wait_until_reached().await;
+                let first = coordinate(
+                    data.path(),
+                    BINDING,
+                    owner(),
+                    ReservationAttempt::Start(OPERATION),
+                    &relay,
+                )
+                .await;
+                pause.proceed.notify_one();
+                first
+            },
+        );
+        let expected = if completed {
+            let state = ReservationState::Resolved {
+                operation: OPERATION,
+                receipt,
+            };
+            assert_eq!(first.unwrap(), state);
+            state
+        } else {
+            assert!(matches!(
+                first,
+                Err(ReservationError::Transport(RecordError::Indeterminate))
+            ));
+            ReservationState::Pending(OPERATION)
+        };
+        assert_eq!(delayed.unwrap(), expected);
+        assert!(relay.replies.borrow().is_empty());
+    }
+}
+
+#[tokio::test]
+async fn delayed_not_recorded_yields_to_the_same_operations_durable_receipt() {
+    let data = tempfile::tempdir().unwrap();
+    let journal = MutationJournal::open(data.path(), BINDING).unwrap();
+    journal
+        .prepare(&owner().mutation(BINDING, OPERATION).unwrap())
+        .unwrap();
+    let pause = Pause::new(false);
+    let receipt = committed();
+    let relay = Relay {
+        data: data.path(),
+        replies: RefCell::new(VecDeque::from([(false, Ok(receipt))])),
+    };
+    let (lookup, resent) = tokio::join!(
+        coordinate(
+            data.path(),
+            BINDING,
+            owner(),
+            ReservationAttempt::Lookup,
+            &pause
+        ),
+        async {
+            pause.wait_until_reached().await;
+            let resent = coordinate(
+                data.path(),
+                BINDING,
+                owner(),
+                ReservationAttempt::Resend,
+                &relay,
+            )
+            .await;
+            pause.proceed.notify_one();
+            resent
+        },
+    );
+    let expected = ReservationState::Resolved {
+        operation: OPERATION,
+        receipt,
+    };
+    assert_eq!(resent.unwrap(), expected);
+    assert_eq!(lookup.unwrap(), expected);
+    assert!(journal.pending().unwrap().is_none());
 }
 
 #[test]
