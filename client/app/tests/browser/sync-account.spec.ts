@@ -6,6 +6,8 @@ test.use({ localizationMode: "real" });
 
 const email = "tester@example.test";
 const challengeId = "a".repeat(32);
+const uuidV4 =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const menu = (page: Page) =>
   page.getByRole("button", { name: "Application actions" });
 const button = (page: Page, name: string) =>
@@ -69,7 +71,7 @@ async function requests(page: Page) {
     (
       Reflect.get(window, "__ipcCalls") as {
         command: string;
-        args: { request: object };
+        args: { request: { action: string; attemptId?: string } };
       }[]
     )
       .filter(({ command }) => command === "sync_account")
@@ -86,7 +88,9 @@ async function experimental(page: Page) {
 async function signIn(page: Page) {
   await menu(page).click();
   await page.getByRole("menuitem", { name: "Sign in to Situate" }).click();
-  await page.getByLabel("Email address").fill(email);
+  const field = page.getByLabel("Email address");
+  await expect(field).toHaveAccessibleDescription(/tester@example\.test/);
+  await field.fill(email);
 }
 
 async function enable(page: Page) {
@@ -207,6 +211,24 @@ test("keeps opt-in off when the device preference cannot be written", async ({
   ).toHaveCount(0);
 });
 
+test("shows rejected email input beside the field", async ({ page }) => {
+  await start(page, true, {
+    requestCode: [{ error: { reason: "invalidInput" } }],
+  });
+  await enable(page);
+  await signIn(page);
+  await button(page, "Send code").click();
+  const field = page.getByLabel("Email address");
+  await expect(field).toHaveAttribute("aria-invalid", "true");
+  await expect(field).toHaveAccessibleDescription(
+    /Enter a valid test email address/,
+  );
+  await expect(field).toBeFocused();
+  await expect(page.getByRole("dialog")).toHaveCount(1);
+  await field.fill("another@example.test");
+  await expect(field).not.toHaveAttribute("aria-invalid", "true");
+});
+
 test("verifies a code before asking to create an account; Back cancels the challenge", async ({
   page,
 }) => {
@@ -227,11 +249,16 @@ test("verifies a code before asking to create an account; Back cancels the chall
   await signIn(page);
   await button(page, "Send code").click();
   await expect(dialog(page, "Check your email")).toBeVisible();
-  await page.getByLabel("Email code").fill("001234");
+  const field = page.getByLabel("Email code");
+  await field.fill("001234");
   await button(page, "Verify code").click();
-  await expect(page.getByRole("alert")).toContainText("code wasn’t accepted");
-  await page.keyboard.press("Escape");
-  await expect(page.getByLabel("Email code")).toHaveValue("001234");
+  await expect(field).toHaveAttribute("aria-invalid", "true");
+  await expect(field).toHaveAccessibleDescription(/code wasn’t accepted/);
+  await expect(field).toBeFocused();
+  await expect(field).toHaveValue("001234");
+  await expect(page.getByRole("dialog")).toHaveCount(1);
+  await field.fill("001235");
+  await expect(field).not.toHaveAttribute("aria-invalid", "true");
   await button(page, "Verify code").click();
   await expect(dialog(page, "Create a Situate account")).toBeVisible();
   await button(page, "Back").click();
@@ -249,12 +276,15 @@ test("verifies a code before asking to create an account; Back cancels the chall
   );
   await button(page, "Close").click();
   await expect(menu(page)).toBeFocused();
-  expect(await requests(page)).toEqual([
-    { action: "requestCode", email },
+  const calls = await requests(page);
+  const attemptId = calls[0]?.attemptId;
+  expect(attemptId).toMatch(uuidV4);
+  expect(calls).toEqual([
+    { action: "requestCode", email, attemptId },
     { action: "verifyCode", email, challengeId, code: "001234" },
-    { action: "verifyCode", email, challengeId, code: "001234" },
-    { action: "cancel" },
-    { action: "requestCode", email },
+    { action: "verifyCode", email, challengeId, code: "001235" },
+    { action: "cancel", attemptId },
+    { action: "requestCode", email, attemptId },
     { action: "verifyCode", email, challengeId, code: "003456" },
     { action: "confirmCreation", email, challengeId },
   ]);
@@ -264,7 +294,10 @@ test("cancels a pending code request without advancing after a late response", a
   page,
 }) => {
   await start(page, true, {
-    requestCode: [{ defer: { kind: "codeSent", challengeId } }],
+    requestCode: [
+      { defer: { kind: "codeSent", challengeId } },
+      { reply: { kind: "codeSent", challengeId } },
+    ],
     cancel: [{ reply: { kind: "cancelled" } }],
   });
   await enable(page);
@@ -276,9 +309,18 @@ test("cancels a pending code request without advancing after a late response", a
   await page.evaluate(() => Reflect.get(window, "__finishSyncRequest")());
   await signIn(page);
   await expect(dialog(page, "Sign in to Situate")).toBeVisible();
-  expect(await requests(page)).toEqual([
-    { action: "requestCode", email },
-    { action: "cancel" },
+  await button(page, "Send code").click();
+  await expect(dialog(page, "Check your email")).toBeVisible();
+  const calls = await requests(page);
+  const first = calls[0]?.attemptId;
+  const next = calls[2]?.attemptId;
+  expect(first).toMatch(uuidV4);
+  expect(next).toMatch(uuidV4);
+  expect(next).not.toBe(first);
+  expect(calls).toEqual([
+    { action: "requestCode", email, attemptId: first },
+    { action: "cancel", attemptId: first },
+    { action: "requestCode", email, attemptId: next },
   ]);
 });
 

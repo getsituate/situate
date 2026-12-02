@@ -8,7 +8,12 @@ import {
   useTemplateRef,
 } from "vue";
 import { localizeError, t, type MessageKey } from "@situate/localization";
-import { SituateButton, SituateDialog, SituateInput } from "@situate/ui";
+import {
+  SituateButton,
+  SituateDialog,
+  SituateField,
+  SituateInput,
+} from "@situate/ui";
 import ErrorDialog from "../errors/ErrorDialog.vue";
 import { syncAccount } from "./pilot";
 
@@ -16,6 +21,8 @@ type Step = "email" | "verify" | "create" | "account" | "signOut";
 const emit = defineEmits<{ close: [] }>();
 const id = useId();
 const heading = useTemplateRef<HTMLElement>("heading");
+const field = useTemplateRef<InstanceType<typeof SituateInput>>("field");
+const attemptId = crypto.randomUUID();
 const step = ref<Step>("email");
 const email = ref("");
 const code = ref("");
@@ -27,6 +34,7 @@ const finishing = computed(
     (busy.value && (step.value === "create" || step.value === "signOut")),
 );
 const error = ref<MessageKey>();
+const fieldError = ref<MessageKey>();
 let closeAfterError = false;
 let flowActive = false;
 let attempt = 0;
@@ -42,6 +50,7 @@ const titles = computed(() => ({
 async function show(next: Step) {
   step.value = next;
   code.value = "";
+  fieldError.value = undefined;
   if (next !== "verify" && next !== "create") challengeId = "";
   await nextTick();
   heading.value?.focus();
@@ -50,7 +59,7 @@ async function show(next: Step) {
 async function cancelFlow() {
   if (!flowActive) return;
   flowActive = false;
-  const reply = await syncAccount({ action: "cancel" });
+  const reply = await syncAccount({ action: "cancel", attemptId });
   if (reply.kind !== "cancelled") throw new Error();
 }
 
@@ -89,6 +98,7 @@ async function submit(event: SubmitEvent) {
   const current = ++attempt;
   const from = step.value;
   busy.value = true;
+  fieldError.value = undefined;
   email.value = email.value.trim();
   try {
     switch (from) {
@@ -108,6 +118,7 @@ async function submit(event: SubmitEvent) {
         const reply = await syncAccount({
           action: "requestCode",
           email: email.value,
+          attemptId,
         });
         if (current !== attempt) return;
         if (reply.kind !== "codeSent") throw new Error();
@@ -181,8 +192,16 @@ async function submit(event: SubmitEvent) {
       } else error.value = "syncPilot.signOutUnconfirmed";
     } else if (reason === "throttled") {
       error.value = "syncPilot.tooManyAttempts";
-    } else if (from === "verify" && reason === "rejected") {
-      error.value = "syncPilot.codeRejected";
+    } else if (
+      (from === "verify" && reason === "rejected") ||
+      (from === "email" && reason === "invalidInput")
+    ) {
+      fieldError.value =
+        from === "verify"
+          ? "syncPilot.codeRejected"
+          : "syncPilot.emailRejected";
+      await nextTick();
+      field.value?.focus();
     } else {
       error.value =
         from === "email"
@@ -207,33 +226,46 @@ async function submit(event: SubmitEvent) {
       </h2>
     </template>
     <form :id="id" class="sync-sign-in" @submit.prevent="submit">
-      <template v-if="step === 'email'">
-        <p>{{ t("syncPilot.testEmailOnly") }}</p>
-        <label :for="`${id}-email`">{{ t("syncPilot.email") }}</label>
+      <SituateField
+        v-if="step === 'email'"
+        :label="t('syncPilot.email')"
+        :help="t('syncPilot.testEmailOnly')"
+        :error="fieldError ? localizeError(fieldError) : undefined"
+        announce
+        v-slot="{ controlAttrs }"
+      >
         <SituateInput
-          :id="`${id}-email`"
+          v-bind="controlAttrs"
+          ref="field"
           v-model="email"
           type="email"
           required
           autocomplete="off"
           :readonly="busy"
           autofocus
+          @update:model-value="fieldError = undefined"
         />
-      </template>
-      <template v-else-if="step === 'verify'">
-        <p :id="`${id}-hint`">{{ t("syncPilot.codeHelp", { email }) }}</p>
-        <label :for="`${id}-code`">{{ t("syncPilot.code") }}</label>
+      </SituateField>
+      <SituateField
+        v-else-if="step === 'verify'"
+        :label="t('syncPilot.code')"
+        :help="t('syncPilot.codeHelp', { email })"
+        :error="fieldError ? localizeError(fieldError) : undefined"
+        announce
+        v-slot="{ controlAttrs }"
+      >
         <SituateInput
-          :id="`${id}-code`"
+          v-bind="controlAttrs"
+          ref="field"
           v-model="code"
           required
           inputmode="numeric"
           autocomplete="one-time-code"
           pattern="[0-9]{6}"
-          :aria-describedby="`${id}-hint`"
           :readonly="busy"
+          @update:model-value="fieldError = undefined"
         />
-      </template>
+      </SituateField>
       <p v-else-if="step === 'create'">
         {{ t("syncPilot.createHelp", { email }) }}
       </p>
@@ -313,11 +345,7 @@ async function submit(event: SubmitEvent) {
 .sync-sign-in p {
   margin: 0;
 }
-.sync-sign-in label {
-  font-size: var(--situate-text-small);
-  font-weight: var(--situate-weight-emphasis);
-}
-.sync-sign-in :deep(.situate-input) {
+.sync-sign-in :deep(:is(.situate-field, .situate-input)) {
   inline-size: 100%;
 }
 </style>
