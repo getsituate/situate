@@ -1,7 +1,7 @@
 [[synchronization-service-contract]]
 === Synchronization service contract
 
-The Situate Synchronization Service authorizes devices, stores encrypted revisions and selects the published revision. It treats encrypted manifests and payloads as opaque bytes; the client validates and reconciles the workspace data. This section defines the behavior at that boundary, independent of the wire encoding and cryptographic protocol.
+The Situate Synchronization Service authorizes devices, stores encrypted revisions and selects the published revision. It treats encrypted manifests and payloads as opaque bytes; the client validates and reconciles the workspace data. The workspace rules apply independently of the HTTP encoding and cryptographic protocol.
 
 ==== Scope and authority
 
@@ -85,7 +85,7 @@ Every workspace request uses `Authorization: Bearer <session>`. The service deri
 |`200` with the recorded outcome or `notRecorded`.
 |===
 
-An outcome has `kind: committed` and `revision`, `kind: rejected` and `reason: staleHead` or `missingMaterial`, or `kind: notRecorded` on lookup. `400` rejects invalid values, `409` rejects conflicting reuse of an identifier, `413` rejects bodies over the transfer limit, and `507` rejects capacity exhaustion. After a response is lost, clients check or retry the same operation before attempting a new publication. These endpoints do not create device grants for an existing copy or expose the recovery or deletion flows.
+An outcome has `kind: committed` and `revision`, `kind: rejected` and `reason: staleHead` or `missingMaterial`, or `kind: notRecorded` on lookup. `400` rejects invalid values, `409` rejects conflicting reuse of an identifier, `413` rejects bodies over the transfer limit, and `507` rejects capacity exhaustion. A timeout or missing response does not establish the operation's outcome. Clients check or retry the same operation before attempting a new publication. These endpoints do not create device grants for an existing copy or expose the recovery or deletion flows.
 
 ==== Contract checks
 
