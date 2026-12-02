@@ -140,6 +140,10 @@ test("sync input selects only service suites and shared policy", () => {
     "services/sync/Dockerfile",
     "services/sync/.dockerignore",
     "services/sync/docker-smoke.sh",
+    "services/sync/compose.yaml",
+    "services/sync/local-stack.sh",
+    "services/sync/stack-common.sh",
+    "services/sync/docker-command.py",
   ]) {
     const plan = planPaths([path]);
     assert.equal(plan.appImpact, false, path);
