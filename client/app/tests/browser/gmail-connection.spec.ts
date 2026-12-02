@@ -453,7 +453,7 @@ test(
       },
       googleGrant: {
         ...account,
-        permissions: ["calendarOwnAvailability", "read"],
+        permissions: ["calendarOwnAvailability", "read", "metadata"],
         missing: [],
         partial: false,
       },
@@ -563,6 +563,30 @@ test(
       page.getByText("Still selected: Check your availability"),
     ).toBeVisible();
     await visual.capture("google.edit-service");
+
+    const readingOptions = page.getByText("Adjust reading access", {
+      exact: true,
+    });
+    const fullReading = page.getByRole("radio", {
+      name: "Read and search email",
+    });
+    const detailsOnly = page.getByRole("radio", {
+      name: "Read message details only",
+    });
+    await expect(fullReading).not.toBeVisible();
+    await readingOptions.click();
+    await expect(fullReading).toBeChecked();
+    await detailsOnly.check();
+    const limitedReading = page.getByRole("checkbox", {
+      name: "Read message details only",
+    });
+    await expect(limitedReading).toBeChecked();
+    await visual.capture("google.read-details-only");
+    await readingOptions.click();
+    await expect(detailsOnly).not.toBeVisible();
+    await expect(limitedReading).toBeChecked();
+    await limitedReading.uncheck();
+    await page.getByRole("checkbox", { name: "Read and search email" }).check();
     await page.getByRole("button", { name: "Continue to Google" }).click();
     await expect(identity).toBeFocused();
     await expect(calendar).toContainText("Check your availability");
@@ -605,6 +629,13 @@ test(
       page.getByRole("button", { name: "Continue to Google" }),
     ).toBeInViewport();
     await visual.capture("google.permissions-narrow");
+
+    await page.getByRole("button", { name: "Select all permissions" }).click();
+    await expect(page.getByRole("checkbox")).toHaveCount(40);
+    await expect(page.getByRole("checkbox", { checked: false })).toHaveCount(0);
+    await expect(
+      page.getByRole("button", { name: "Continue to Google" }),
+    ).toBeInViewport();
   },
 );
 
