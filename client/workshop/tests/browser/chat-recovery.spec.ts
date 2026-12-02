@@ -22,11 +22,11 @@ test("the same failed lookup only adds an access explanation when it was recorde
   const action = preview.locator(".history-call .call-label");
   const historyTools = preview.locator(".history-tools > summary");
   await expect(preview.getByText(message, { exact: true })).toBeVisible();
-  await expect(status(preview)).toHaveText(failure);
+  const label = status(preview).locator(".recovery-label");
+  await expect(label).toHaveText(failure);
   const marker = status(preview).locator(".recovery-icon");
   await expect(marker).toBeVisible();
   await expect(marker).toHaveAttribute("aria-hidden", "true");
-  await expect(status(preview).getByRole("button")).toHaveCount(0);
   await activity.focus();
   await activity.press("Enter");
   await expect(activity).toBeFocused();
@@ -39,10 +39,7 @@ test("the same failed lookup only adds an access explanation when it was recorde
 
   await selectScenario(page, "chat-recovery-access");
   await expect(preview.getByText(message, { exact: true })).toBeVisible();
-  await expect(status(preview)).toHaveText(
-    `${failure} Read access was denied.`,
-  );
-  await expect(status(preview).getByRole("button")).toHaveCount(0);
+  await expect(label).toHaveText(`${failure} Read access was denied.`);
   await expect(activity).toHaveAttribute("aria-expanded", "false");
   await activity.click();
   await historyTools.click();
@@ -51,6 +48,53 @@ test("the same failed lookup only adds an access explanation when it was recorde
   await expect(result).toContainText("Read access was denied.");
   await expect(preview.getByRole("article", { name: "Answer" })).toHaveCount(0);
 });
+
+for (const { state, action, evidence, finding } of [
+  {
+    state: "unknown",
+    action: "board.read_start_time",
+    evidence: "no reason was recorded",
+    finding: "The result doesn’t show where the lookup failed.",
+  },
+  {
+    state: "access",
+    action: "board.read_start_time",
+    evidence: "Read access was denied.",
+    finding: "Check which connection the lookup uses",
+  },
+  {
+    state: "no-readback",
+    action: "board.post_start_time",
+    evidence: "The action started, but no result was recorded.",
+    finding:
+      "Check whether the board service offers an activity log or a receipt.",
+  },
+]) {
+  test(`${state} opens an investigation with only available evidence`, async ({
+    page,
+  }) => {
+    const preview = await open(page, state);
+    const controls = status(preview).getByRole("button");
+    await expect(controls).toHaveText("Investigate in development chat");
+    await controls.click();
+    const development = preview.locator(".recovery-development");
+    const assignment = development.locator("textarea");
+    const draft = await assignment.inputValue();
+    expect(draft).toContain(`Investigate ${action} (Board connector).`);
+    expect(draft).toContain(evidence);
+    expect(draft).toContain("Don’t rerun the action or make changes.");
+    expect(draft).not.toContain("Reading evening");
+    expect(draft).not.toContain("start-time field");
+    if (state !== "access") expect(draft).not.toContain("access was denied");
+    await expect(development.getByText(finding, { exact: false })).toHaveCount(
+      0,
+    );
+    await assignment.press("Enter");
+    await expect(
+      development.getByText(finding, { exact: false }),
+    ).toBeVisible();
+  });
+}
 
 test("a handled failure stays in Activity", async ({ page }) => {
   const preview = await open(page, "handled");

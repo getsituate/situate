@@ -7,6 +7,7 @@ export const recoveryPresets = [
   { id: "chat-recovery-handled", label: copy.handledPreset },
   { id: "chat-recovery-diagnostic", label: copy.diagnosticPreset },
   { id: "chat-recovery-interrupted", label: copy.interruptedPreset },
+  { id: "chat-recovery-no-readback", label: copy.noReadbackPreset },
   { id: "chat-recovery-model", label: copy.modelPreset },
   { id: "chat-recovery-combined", label: copy.combinedPreset },
 ] as const;
@@ -53,6 +54,10 @@ const turns: Record<Preset, Turn> = {
     request: copy.publish,
     action: { kind: "posting-unconfirmed", canReadBack: true },
   },
+  "chat-recovery-no-readback": {
+    request: copy.publish,
+    action: { kind: "posting-unconfirmed", canReadBack: false },
+  },
   "chat-recovery-model": { request: copy.modelRequest, responseFailed: true },
   "chat-recovery-combined": {
     request: copy.lookup,
@@ -69,18 +74,37 @@ const evidenceText = {
   "missing-start-time": copy.diagnosticEvidence,
 };
 
-export function investigationAssignment({ preset }: ChatRecovery) {
+export function recoveryInvestigation({ preset }: ChatRecovery) {
   const { action, answer } = turns[preset];
-  if (
-    answer ||
-    action?.kind !== "lookup-failed" ||
-    action.evidence !== "missing-start-time"
-  )
-    return;
+  if (!action || answer) return;
+  if (action.kind === "posting-unconfirmed") {
+    if (action.canReadBack) return;
+    return {
+      title: copy.investigatePosting,
+      draft: investigationDraft(post, copy.unconfirmedEvidence),
+      reply: copy.unconfirmedFinding,
+    };
+  }
+  return {
+    title: copy.investigateLookup,
+    draft: investigationDraft(
+      lookup,
+      action.evidence ? evidenceText[action.evidence] : copy.unknownEvidence,
+    ),
+    reply:
+      action.evidence === "access-denied"
+        ? copy.accessFinding
+        : action.evidence === "missing-start-time"
+          ? copy.diagnosticFinding
+          : copy.unknownFinding,
+  };
+}
+
+function investigationDraft(action: string, evidence: string) {
   return copy.assignment
     .replace("{plugin}", plugin)
-    .replace("{action}", lookup)
-    .replace("{evidence}", evidenceText[action.evidence]);
+    .replace("{action}", action)
+    .replace("{evidence}", evidence);
 }
 
 type RecoveryRow = {
@@ -98,14 +122,14 @@ export function recoveryRows(recovery: ChatRecovery): RecoveryRow[] {
       label: copy.lookupFailed,
       note:
         action.evidence === "access-denied" ? copy.accessEvidence : undefined,
-      action: investigationAssignment(recovery) ? "investigate" : undefined,
+      action: "investigate",
     });
   if (action?.kind === "posting-unconfirmed")
     rows.push({
       key: "action",
       label: copy.postUnconfirmed,
       note: recovery.checked ? undefined : copy.checkFirst,
-      action: action.canReadBack ? "check" : undefined,
+      action: action.canReadBack ? "check" : "investigate",
     });
   if (responseFailed)
     rows.push({

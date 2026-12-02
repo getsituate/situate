@@ -35,7 +35,7 @@ import ChatWelcome from "./ChatWelcome.vue";
 import ChatRecoveryStatus from "./ChatRecoveryStatus.vue";
 import RecoveryDevelopment from "./RecoveryDevelopment.vue";
 import {
-  investigationAssignment,
+  recoveryInvestigation,
   recoveryFixture,
   type ChatRecovery,
 } from "./recovery";
@@ -78,6 +78,10 @@ const recoveryHistory: WorkHistoryState = {
   milliseconds: Number.NaN,
 };
 const investigation = computed(() => props.state.recovery?.investigation);
+const investigationContext = computed(() => {
+  const recovery = props.state.recovery;
+  return recovery && recoveryInvestigation(recovery);
+});
 const development = ref<InstanceType<typeof RecoveryDevelopment>>();
 const recoveryStatus = ref<InstanceType<typeof ChatRecoveryStatus>>();
 function updateRecovery(update: Partial<ChatRecovery>) {
@@ -89,8 +93,7 @@ function updateRecovery(update: Partial<ChatRecovery>) {
     });
 }
 function investigate() {
-  const recovery = props.state.recovery;
-  const draft = recovery && investigationAssignment(recovery);
+  const draft = investigationContext.value?.draft;
   if (!draft) return;
   updateRecovery({
     investigation: {
@@ -548,9 +551,11 @@ onBeforeUnmount(() => clearInterval(timer));
       </template>
     </ChatModeSurface>
     <RecoveryDevelopment
-      v-if="investigation?.open"
+      v-if="investigation?.open && investigationContext"
       ref="development"
       :investigation="investigation"
+      :title="investigationContext.title"
+      :reply="investigationContext.reply"
       @update="updateRecovery({ investigation: $event })"
     >
       <template v-if="showNavigation" #navigation>

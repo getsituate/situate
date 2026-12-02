@@ -12,7 +12,11 @@ import type { ChatRecovery } from "./recovery";
 import type { Event } from "./model";
 
 type Investigation = NonNullable<ChatRecovery["investigation"]>;
-const props = defineProps<{ investigation: Investigation }>();
+const props = defineProps<{
+  investigation: Investigation;
+  title: string;
+  reply: string;
+}>();
 const emit = defineEmits<{ update: [investigation: Investigation] }>();
 const back = useTemplateRef<InstanceType<typeof SituateButton>>("back");
 defineExpose({ focus: () => back.value?.element?.focus() });
@@ -21,7 +25,7 @@ const state = computed(() => {
   const next = createPluginState("plugins-empty");
   startPluginDevelopment(next, props.investigation.draft);
   const current = currentDevelopment(next)!;
-  current.title = copy.investigationTitle;
+  current.title = props.title;
   current.filesOpen = false;
   return next;
 });
@@ -32,7 +36,7 @@ const events = computed(() =>
       kind: "message",
       id: `finding-${index}`,
       speaker: "assistant",
-      text: copy.investigationReply,
+      text: props.reply,
     },
   ]),
 );
