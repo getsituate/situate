@@ -124,6 +124,11 @@ impl Store {
         })
     }
 
+    pub fn check_connection(&mut self) -> Result<()> {
+        self.db.get_mut().simple_query("SELECT 1")?;
+        Ok(())
+    }
+
     pub fn create_copy(
         &mut self,
         session: &Session,

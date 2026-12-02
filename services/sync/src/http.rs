@@ -50,7 +50,7 @@ impl Config {
 
 pub(crate) fn serve(listener: TcpListener, store: Store, config: Config) -> io::Result<()> {
     let Config::LocalMail(key) = config else {
-        return probes::serve(listener);
+        return probes::serve(listener, store);
     };
     listener.set_nonblocking(true)?;
     // Keep an owner outside the runtime: dropping a synchronous Store can also block.
@@ -93,15 +93,29 @@ fn local_router<M: MailDelivery + Send + 'static>(state: AccountState<M>) -> Rou
             header::CACHE_CONTROL,
             HeaderValue::from_static("no-store"),
         ))
-        .with_state(state);
+        .with_state(state.clone());
     Router::new()
-        .route("/healthz", get(probe))
-        .route("/readyz", get(probe))
+        .route("/healthz", get(|| async { StatusCode::OK }))
+        .route(
+            "/readyz",
+            get(ready::<M>).layer(TimeoutLayer::with_status_code(
+                StatusCode::SERVICE_UNAVAILABLE,
+                Duration::from_secs(2),
+            )),
+        )
+        .with_state(state)
         .merge(account)
 }
 
-async fn probe() -> StatusCode {
-    StatusCode::OK
+async fn ready<M: Send + 'static>(State(state): State<AccountState<M>>) -> HttpResult<StatusCode> {
+    blocking(state, |account| {
+        account
+            .store
+            .check_connection()
+            .map_err(|_| HttpError(StatusCode::SERVICE_UNAVAILABLE))?;
+        Ok(StatusCode::OK)
+    })
+    .await
 }
 
 async fn blocking<M: Send + 'static, T: Send + 'static>(
