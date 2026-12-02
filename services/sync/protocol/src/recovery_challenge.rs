@@ -31,18 +31,22 @@ impl RecoveryChallenge {
             return Err(Error::InvalidLength);
         }
         let mut input = Decoder(bytes);
+        let challenge = Self::read(&mut input)?;
+        input.finish()?;
+        Ok(challenge)
+    }
+
+    pub(crate) fn read(input: &mut Decoder<'_>) -> Result<Self, Error> {
         input.array(7)?;
-        let challenge = Self {
+        Ok(Self {
             id: input.bytes_fixed()?,
             expires: input.uint()?,
             pin: input.bytes_fixed()?,
             epoch: NonZeroU64::new(input.uint()?).ok_or(Error::InvalidRecord)?,
             generation: NonZeroU64::new(input.uint()?).ok_or(Error::InvalidRecord)?,
             record_hash: input.bytes_fixed()?,
-            recipient: DeviceRecord::read(&mut input)?,
-        };
-        input.finish()?;
-        Ok(challenge)
+            recipient: DeviceRecord::read(input)?,
+        })
     }
 
     pub fn proof_message(&self, scope: &Scope, operation: &Id) -> Vec<u8> {
@@ -90,19 +94,13 @@ impl RecoveryChallenge {
         {
             return Err(Error::InvalidRecord);
         }
-        let creator = log.creator();
-        if &self.recipient != recipient
-            || recipient.device == creator.device
-            || recipient.signing_key == creator.signing_key
-            || recipient.hpke_key == creator.hpke_key
-        {
+        if &self.recipient != recipient {
             return Err(Error::InvalidSigner);
         }
-        crate::verify::check_ed25519_key(recipient.signing_key)?;
-        crate::verify::check_x25519_encoding(recipient.hpke_key)
+        log.check_recovery_candidate(recipient)
     }
 
-    fn write(&self, out: &mut Vec<u8>) {
+    pub(crate) fn write(&self, out: &mut Vec<u8>) {
         cbor::array(out, 7);
         cbor::bytes(out, &self.id);
         cbor::uint(out, self.expires);

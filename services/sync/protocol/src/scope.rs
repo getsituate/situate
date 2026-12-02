@@ -3,7 +3,7 @@ use std::str::FromStr;
 use crate::Error;
 use crate::cbor::{self, Decoder};
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub struct UuidV4([u8; 16]);
 
 impl UuidV4 {
