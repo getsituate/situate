@@ -2,7 +2,7 @@
 
 ## Local development
 
-Use Docker with Compose and a local Unix socket, plus `curl`, `openssl`, and Python 3. From the repository root:
+Use Docker Engine 28 or newer with Compose and a local Unix socket, plus `curl`, `openssl`, and Python 3. From the repository root:
 
 ```sh
 bash services/sync/local-stack.sh --project situate-sync-my-worktree --ready-file /tmp/situate-sync-my-worktree.urls
@@ -14,9 +14,9 @@ Keep the script running while you use the stack. Ctrl-C stops and removes its co
 
 ## Smoke tests
 
-Run `bash services/sync/docker-smoke.sh` with the local stack prerequisites and `jq`. The test builds, saves and reloads the sync image. It checks that an empty database requires explicit initialization, creates an account using a code delivered to Mailpit, and verifies that the device bearer still works after the backend reopens the store. It also runs the `postgres-tests` Cargo feature against a separate database on the disposable PostgreSQL instance. The script removes its test data when it exits.
+Run `bash services/sync/docker-smoke.sh` with the local stack prerequisites and `jq`. The test builds, saves and reloads the sync image. It checks that an empty database requires explicit initialization, creates an account using a code delivered to Mailpit, and verifies that the device bearer still works after replacing PostgreSQL and the backend without replacing the data volume. It also runs the `postgres-tests` Cargo feature against a separate database on the disposable PostgreSQL instance. The script removes its test data when it exits.
 
-Pass `--image sha256:<local-image-id>` to test the account flow with an existing image without rebuilding, reloading, or modifying it. This mode does not run the source-level Cargo tests.
+Pass `--image sha256:<local-image-id>` to test the account flow with an existing image without rebuilding, reloading, or modifying it. The source-level Cargo tests still run against the disposable database.
 
 ## Running the image with PostgreSQL
 

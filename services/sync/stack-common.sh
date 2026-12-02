@@ -6,18 +6,20 @@ readonly stack_dir
 readonly run_label=org.getsituate.sync.run
 readonly volume_label=org.getsituate.sync.volume-owner
 project='' lock_dir='' work_dir='' ready_tmp='' child='' endpoint='' image_tag=''
-owned=0 disposable=0
+owned=0 disposable=0 stop_requested=0
+readonly proxy_names=(HTTP_PROXY http_proxy HTTPS_PROXY https_proxy FTP_PROXY ftp_proxy
+  NO_PROXY no_proxy ALL_PROXY all_proxy)
 
 die() { printf '%s\n' "$*" >&2; exit 1; }
 require() { command -v "$1" >/dev/null || die "Missing command: $1"; }
 
 docker_local() { docker --host "$endpoint" "$@"; }
 compose() {
-  "${compose_command[@]}" "$@"
+  SYNC_STACK_CODE_KEY="$code_key" "${compose_command[@]}" "$@"
 }
 
 select_local_docker() {
-  local context variable
+  local context variable server_version
   if [[ -n "${DOCKER_HOST:-}" && ! "$DOCKER_HOST" =~ ^unix:///[^[:cntrl:]]+$ ]]; then
     die 'The synchronization stack requires a local Docker Unix socket.'
   fi
@@ -33,6 +35,10 @@ select_local_docker() {
     DOCKER_DEFAULT_PLATFORM BUILDX_BUILDER BUILDKIT_HOST
   for variable in ${!COMPOSE_@}; do unset "$variable"; done
   export DOCKER_BUILDKIT=1
+  server_version="$(docker_local version --format '{{.Server.Version}}')"
+  # Older engines can expose loopback-published ports to peers on the same network segment.
+  [[ "$server_version" =~ ^([1-9][0-9]{0,2})\.[0-9]+\.[0-9]+(\+[[:alnum:].-]+)?$ && "${BASH_REMATCH[1]}" -ge 28 ]] ||
+    die 'The synchronization stack requires Docker Engine 28 or newer.'
   docker_local compose version >/dev/null
   compose_command=(docker --host "$endpoint" compose --env-file /dev/null
     --project-directory "$stack_dir" --file "$stack_dir/compose.yaml" --project-name "$project")
@@ -46,6 +52,8 @@ stack_run() {
   child=
   return "$status"
 }
+
+stack_compose() { SYNC_STACK_CODE_KEY="$code_key" stack_run "${compose_command[@]}" "$@"; }
 
 before_deadline() { python3 "$stack_dir/docker-command.py" "$@"; }
 
@@ -66,15 +74,13 @@ stack_cleanup() {
     wait "$child" 2>/dev/null || child_status=$?
     if (( child_status == 125 )); then status=1; fi
   fi
+  if (( stop_requested && ! owned )); then status=1; fi
   if (( owned )); then
     if ids="$(cleanup_docker ps -aq --filter "label=com.docker.compose.project=$project" \
       --filter "label=$run_label=$SYNC_STACK_RUN")"; then
       if [[ -n "$ids" ]]; then
         local containers=()
         while IFS= read -r id; do containers+=("$id"); done <<< "$ids"
-        if (( status != 0 && status < 128 )); then
-          for id in "${containers[@]}"; do cleanup_docker logs --tail 30 "$id" >&2 || true; done
-        fi
         cleanup_docker stop --time 1 "${containers[@]}" >/dev/null || status=1
         cleanup_docker rm -f "${containers[@]}" >/dev/null || status=1
       fi
@@ -130,22 +136,24 @@ prepare_stack() {
     trap 'exit 130' INT
     trap 'exit 143' TERM
   else
-    trap 'exit 0' INT TERM
+    trap 'stop_requested=1; exit 0' INT TERM
   fi
   trap 'exit 1' HUP
+  unset code_key SYNC_STACK_CODE_KEY SITUATE_SYNC_CODE_KEY SITUATE_SYNC_DATABASE_URL \
+    SITUATE_SYNC_LOCAL_MAIL SITUATE_SYNC_TEST_DATABASE_URL
   select_local_docker
   lock="/tmp/situate-sync-$project.lock"
   mkdir "$lock" || die "Cannot acquire the synchronization project lock: $lock"
   lock_dir="$lock"
   SYNC_STACK_RUN="$(openssl rand -hex 16)"
-  SYNC_STACK_CODE_KEY="$(openssl rand -hex 32)"
+  code_key="$(openssl rand -hex 32)"
   if (( disposable )); then
     SYNC_STACK_VOLUME_OWNER="$SYNC_STACK_RUN"
   else
     SYNC_STACK_VOLUME_OWNER="$(printf '%s' "$stack_dir" | openssl dgst -sha256 -r)"
     SYNC_STACK_VOLUME_OWNER="${SYNC_STACK_VOLUME_OWNER%% *}"
   fi
-  export SYNC_STACK_RUN SYNC_STACK_CODE_KEY SYNC_STACK_VOLUME_OWNER
+  export SYNC_STACK_RUN SYNC_STACK_VOLUME_OWNER
   export SYNC_STACK_INITIALIZE=''
   existing="$(docker_local ps -aq --filter "label=com.docker.compose.project=$project")"
   [[ -z "$existing" ]] || die "Compose project already has containers: $project"
@@ -157,7 +165,8 @@ prepare_stack() {
 }
 
 prepare_image() {
-  local supplied="$1" image_id
+  local supplied="$1" image_id proxy build_proxy_args=()
+  for proxy in "${proxy_names[@]}"; do build_proxy_args+=(--build-arg "$proxy="); done
   if [[ -n "$supplied" ]]; then
     image_id="$(docker_local image inspect --format '{{.Id}}' "$supplied")"
     [[ "$image_id" == "$supplied" ]] || die 'The requested local image is not available.'
@@ -165,7 +174,8 @@ prepare_image() {
     return
   fi
   image_tag="situate-sync-stack:$SYNC_STACK_RUN"
-  stack_run docker --host "$endpoint" build --provenance=false --sbom=false --tag "$image_tag" "$stack_dir"
+  stack_run docker --host "$endpoint" build --provenance=false --sbom=false \
+    "${build_proxy_args[@]}" --tag "$image_tag" "$stack_dir"
   if (( disposable )); then
     image_id="$(docker_local image inspect --format '{{.Id}}' "$image_tag")"
     work_dir="$(mktemp -d "${TMPDIR:-/tmp}/situate-sync.XXXXXXXX")"
@@ -181,14 +191,17 @@ prepare_image() {
 probe_compose() {
   local deadline
   deadline="$(python3 -c 'import time; print(time.monotonic() + 1.5)')"
-  before_deadline "$deadline" "${compose_command[@]}" "$@"
+  SYNC_STACK_CODE_KEY="$code_key" before_deadline "$deadline" "${compose_command[@]}" "$@"
 }
 
 assert_running() {
   local services service
   services="$(probe_compose ps --status running --services)"
   for service in sync postgres mailpit; do
-    grep -Fxq -- "$service" <<< "$services" || die "Synchronization stack service stopped: $service"
+    if ! grep -Fxq -- "$service" <<< "$services"; then
+      probe_compose logs --no-color --tail 20 "$service" >&2 || true
+      die "Synchronization stack service stopped: $service"
+    fi
   done
 }
 
@@ -217,7 +230,7 @@ wait_ready() {
 
 start_dependencies() {
   owned=1
-  stack_run "${compose_command[@]}" up --detach --no-build --wait --wait-timeout 60 postgres mailpit
+  stack_compose up --detach --no-build --wait --wait-timeout 60 postgres mailpit
 }
 
 start_backend() {
@@ -230,7 +243,7 @@ start_backend() {
     *) die 'Could not determine whether the synchronization store exists.' ;;
   esac
   # Only the backend can decide whether an empty or existing store is safe to open.
-  stack_run "${compose_command[@]}" up --detach --no-build --no-deps --force-recreate --timeout 1 sync
+  stack_compose up --detach --no-build --no-deps --force-recreate --timeout 1 sync
   wait_ready
 }
 

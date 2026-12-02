@@ -65,19 +65,39 @@ test("Compose runs the read-only backend with one retained store and only loopba
   assert.match(compose, /postgres:17-alpine@sha256:[0-9a-f]{64}$/m);
   assert.match(compose, /axllent\/mailpit:v[\d.]+@sha256:[0-9a-f]{64}$/m);
   assert.doesNotMatch(compose, /env_file:|--data-dir|SMTP_PASSWORD/);
+  assert.equal(compose.match(/\*no-client-proxy/g).length, 3);
+  for (const name of [
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "FTP_PROXY",
+    "NO_PROXY",
+    "ALL_PROXY",
+  ]) {
+    assert.ok(compose.includes(`  ${name}: ""`));
+    assert.ok(compose.includes(`  ${name.toLowerCase()}: ""`));
+  }
 });
 
 const fakeDocker = `#!/usr/bin/env bash
 set -euo pipefail
 printf '%s\n' "$*" >> "$TRACE"
+[[ "$DOCKER_CONFIG" == "$TMPDIR/docker-config" && -z "\${SITUATE_SYNC_CODE_KEY:-}" ]]
 if [[ "$1" == context ]]; then
   if [[ "$2" == show ]]; then echo desktop; else echo "$ENDPOINT"; fi
   exit
 fi
 [[ "$1 $2" == '--host unix:///test/docker.sock' ]]
 shift 2
+if [[ "$1" != compose || "$2" == version ]]; then [[ -z "\${SYNC_STACK_CODE_KEY:-}" ]]; fi
 case "$1" in
-  build) touch "$TMPDIR/build" ;;
+  version) echo "$ENGINE_VERSION" ;;
+  build)
+    for proxy in HTTP_PROXY HTTPS_PROXY FTP_PROXY NO_PROXY ALL_PROXY; do
+      lower="$(printf '%s' "$proxy" | tr '[:upper:]' '[:lower:]')"
+      [[ "$*" == *"--build-arg $proxy= "* && "$*" == *"--build-arg $lower= "* ]]
+    done
+    touch "$TMPDIR/build"
+    if [[ "$WAIT_IN_BUILD" == yes ]]; then sleep 20; fi ;;
   ps)
     if [[ "$*" == *org.getsituate.sync.run=* ]]; then
       if [[ -f "$TMPDIR/up" ]]; then printf '%s\n' owned-1 owned-2 owned-3; fi
@@ -152,13 +172,17 @@ if [[ "$url" == *:43211/readyz && ! -e "$TMPDIR/mail-ready" ]]; then echo 503; e
       TRACE: trace,
       TMPDIR: root,
       DOCKER_CONTEXT: "desktop",
+      DOCKER_CONFIG: join(root, "docker-config"),
       DOCKER_HOST: "",
+      ENGINE_VERSION: "28.0.0",
+      WAIT_IN_BUILD: "no",
       ENDPOINT: "unix:///test/docker.sock",
       API_ADDRESS: "127.0.0.1:43210",
       COMPOSE_FILE: "foreign.yml",
       COMPOSE_PROJECT_NAME: "foreign",
       AMBIENT_KEY: "b".repeat(64),
       SYNC_STACK_CODE_KEY: "b".repeat(64),
+      SITUATE_SYNC_CODE_KEY: "c".repeat(64),
       IMAGE_ID: image,
       FOREIGN: "",
       INITIALIZED: "f",
@@ -270,6 +294,40 @@ test("invalid project names and remote Docker endpoints fail without mutating Do
   assert.match(readFileSync(trace, "utf8"), /^context inspect [^\n]+\n$/);
 });
 
+test("an older or prerelease engine cannot start a stack", (t) => {
+  const { args, env, trace } = fixture(t);
+  for (const version of ["27.5.1", "28.0.0-rc.1"]) {
+    const result = run(supervisor, args, { ...env, ENGINE_VERSION: version });
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /requires Docker Engine 28 or newer/);
+  }
+  assert.doesNotMatch(readFileSync(trace, "utf8"), / compose | build | up /);
+});
+
+test(
+  "a stop during the build does not report confirmed project cleanup",
+  { timeout: 8000 },
+  async (t) => {
+    const { args, env, root, ready, trace } = fixture(t, {
+      WAIT_IN_BUILD: "yes",
+    });
+    const child = spawn("bash", [supervisor, ...args], {
+      env,
+      stdio: "ignore",
+    });
+    const close = once(child, "close");
+    t.after(() => child.kill("SIGTERM"));
+    await until(() => existsSync(join(root, "build")));
+    child.kill("SIGTERM");
+    assert.deepEqual(await close, [1, null]);
+    assert.equal(existsSync(ready), false);
+    assert.doesNotMatch(
+      readFileSync(trace, "utf8"),
+      / up | stop | network rm /,
+    );
+  },
+);
+
 test("preexisting project resources are not removed", (t) => {
   const { args, env, trace } = fixture(t);
   for (const resource of ["container", "volume"]) {
@@ -294,7 +352,7 @@ test("smoke uses the supplied image ID unchanged and disposes its own volume on 
   assert.match(commands, /^initialize=$[\s\S]*^initialize=--initialize$/m);
   assert.doesNotMatch(
     commands,
-    / image (?:tag|load|save|rm) | build |--volumes/,
+    / image (?:tag|load|save|rm) | build | logs --tail |--volumes/,
   );
   assert.match(commands, /rm -f owned-1 owned-2 owned-3/);
   assert.match(commands, /network rm owned-net/);
