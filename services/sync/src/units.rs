@@ -78,12 +78,18 @@ impl Store {
 
     /// Cleans up a bounded batch of expired staging and releases any discarded byte charges.
     pub fn expire_staged_batch(&mut self) -> Result<i64> {
+        let namespace = self.namespace;
+        let mut published_after = self.published_cleanup_after.clone();
         // Keep cleanup from waiting indefinitely while it holds the shared writer lock.
         let mut tx = self.write_with_timeout(Some("1s"))?;
         // Leave room for both formats when both have a backlog.
         let (legacy_count, legacy_bytes) = expire_legacy(&mut tx, EXPIRY_BATCH_UNITS / 2)?;
-        let (v1_count, v1_bytes) =
-            crate::v1_staging::expire(&mut tx, EXPIRY_BATCH_UNITS - legacy_count)?;
+        let (v1_count, v1_bytes) = crate::v1_staging::expire(
+            &mut tx,
+            namespace,
+            &mut published_after,
+            EXPIRY_BATCH_UNITS - legacy_count,
+        )?;
         let mut count = legacy_count + v1_count;
         let mut released = legacy_bytes + v1_bytes;
         if count < EXPIRY_BATCH_UNITS && legacy_count == EXPIRY_BATCH_UNITS / 2 {
@@ -101,6 +107,7 @@ impl Store {
             return Err(Error::CorruptData);
         }
         tx.commit()?;
+        self.published_cleanup_after = published_after;
         Ok(count)
     }
 

@@ -697,10 +697,7 @@ fn retained_reads_fail_closed_on_corrupt_bytes_or_bindings() {
     )
     .unwrap();
     corrupt(&mut store);
-    assert!(matches!(
-        store.expire_staged_batch(),
-        Err(Error::CorruptData)
-    ));
+    assert_eq!(store.expire_staged_batch().unwrap(), 0);
     assert_eq!(
         pg.query_one(
             "SELECT unit FROM v1_staged_units WHERE id = $1",
@@ -767,6 +764,134 @@ fn published_copy_compacts_unused_tombstones_without_reopening_staging() {
     );
     assert!(matches!(
         store.put_v1_unit(&owner, copy.scope, None, id, &spare.bytes),
+        Err(Error::Denied)
+    ));
+}
+
+#[test]
+fn corrupt_published_backlog_does_not_block_healthy_cleanup() {
+    use sha2::{Digest as _, Sha256};
+    use situate_sync::{StagedUnit, UnitInfo};
+
+    let db = TestDatabase::new();
+    let mut store = Store::open(db.url(), true).unwrap();
+    let owner = support::register(&mut store, OWNER);
+    let mut published = [
+        CopyFixture::new(&mut store, &owner, 1),
+        CopyFixture::new(&mut store, &owner, 2),
+    ];
+    published.sort_by_key(|copy| *copy.scope.copy.as_bytes());
+    let [corrupt, healthy] = published;
+    let unused = |copy: &CopyFixture| {
+        seal(
+            &copy.scope,
+            NonZeroU64::MIN,
+            &[3; 32],
+            REVISION,
+            UnitPosition::Payload(1),
+            b"unused",
+        )
+        .unwrap()
+    };
+    let corrupt_spare = unused(&corrupt);
+    let healthy_spare = unused(&healthy);
+    let publish = |store: &mut Store, copy: &CopyFixture, spare: &SealedUnit| {
+        for unit in [&copy.manifest, &copy.payload, spare] {
+            copy.stage(store, &owner, unit);
+        }
+        let entry = copy.entry(1, copy.head());
+        store.publish_v1_first(&owner, copy.scope, &entry).unwrap();
+        entry
+    };
+    let corrupt_entry = publish(&mut store, &corrupt, &corrupt_spare);
+    let healthy_entry = publish(&mut store, &healthy, &healthy_spare);
+    let provisional = CopyFixture::new(&mut store, &owner, 3);
+    provisional.stage(&mut store, &owner, &provisional.manifest);
+    let legacy = store.create_copy(&owner, "legacy", b"recovery").unwrap();
+    store
+        .stage_unit(
+            &owner,
+            &legacy,
+            StagedUnit {
+                id: "expired",
+                info: UnitInfo {
+                    byte_length: 3,
+                    digest: Sha256::digest(b"old").into(),
+                },
+                ciphertext: b"old",
+            },
+        )
+        .unwrap();
+
+    let mut pg = connect(db.url());
+    let bad_copy = Uuid::from_bytes(*corrupt.scope.copy.as_bytes()).to_string();
+    let forged = SignedEntry::from_parts(corrupt_entry.body().clone(), [0; 64]).unwrap();
+    pg.execute(
+        "UPDATE v1_first_publications SET entry = $2, input_digest = $3 WHERE copy_id = $1",
+        &[
+            &bad_copy,
+            &forged.encode(),
+            &forged.hash(&corrupt.scope).as_slice(),
+        ],
+    )
+    .unwrap();
+    pg.execute(
+        "INSERT INTO v1_staged_units (copy_id, id, byte_length, digest, expires_at, unit)
+         SELECT $1, decode(lpad(to_hex(i), 64, '0'), 'hex'), 91, decode(repeat('00', 32), 'hex'), 1, NULL
+         FROM generate_series(1, 40) i", &[&bad_copy],
+    ).unwrap();
+    pg.batch_execute(
+        "UPDATE v1_staged_units SET expires_at = 1 WHERE NOT retained;
+        UPDATE units SET expires_at = statement_timestamp() - interval '1 minute'",
+    )
+    .unwrap();
+    let usage = |pg: &mut postgres::Client| {
+        pg.query_one("SELECT ciphertext_bytes FROM limits", &[])
+            .unwrap()
+            .get::<_, i64>(0)
+    };
+    let before = usage(&mut pg);
+    assert_eq!(store.expire_staged_batch().unwrap(), 2);
+    let after_provisional_and_legacy = before - provisional.manifest.bytes.len() as i64 - 3;
+    assert_eq!(usage(&mut pg), after_provisional_and_legacy);
+    assert_eq!(store.expire_staged_batch().unwrap(), 1);
+    assert_eq!(
+        usage(&mut pg),
+        after_provisional_and_legacy - healthy_spare.bytes.len() as i64
+    );
+    assert_eq!(store.expire_staged_batch().unwrap(), 0);
+
+    let row = pg
+        .query_one(
+            "SELECT count(*), count(unit) FROM v1_staged_units WHERE copy_id = $1",
+            &[&bad_copy],
+        )
+        .unwrap();
+    assert_eq!((row.get::<_, i64>(0), row.get::<_, i64>(1)), (43, 3));
+    assert!(matches!(
+        store.v1_first_publication_receipt(&owner, corrupt.scope, [1; 32]),
+        Err(Error::CorruptData)
+    ));
+    assert_eq!(
+        store
+            .v1_first_publication_receipt(&owner, healthy.scope, [1; 32])
+            .unwrap(),
+        Some(Committed(healthy_entry.hash(&healthy.scope)))
+    );
+    assert_eq!(
+        store
+            .read_v1_retained_unit(&owner, healthy.scope, healthy.payload.reference.id)
+            .unwrap(),
+        Some(healthy.payload.bytes)
+    );
+    assert!(matches!(
+        store.put_v1_unit(
+            &owner,
+            healthy.scope,
+            None,
+            healthy_spare.reference.id,
+            &healthy_spare.bytes
+        ),
         Err(Error::Denied)
     ));
 }
