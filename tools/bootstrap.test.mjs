@@ -198,6 +198,8 @@ function checkWorkflowBootstrap(name, workflow) {
             : ({
                 "verify.yml: windows-smoke-build":
                   /^(?:node tools\/build-windows-smoke\.mjs windows-smoke-artifact|\.\/tools\/build-windows-installer-preview\.ps1)$/,
+                "verify.yml: ios-simulator":
+                  /^bash tools\/verify-ios-simulator\.sh$/,
                 "verify.yml: windows-arm64-installer":
                   /^\.\/tools\/build-windows-installer-preview\.ps1$/,
                 "release-macos.yml: windows-build":

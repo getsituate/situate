@@ -715,7 +715,7 @@ test("adapter subprocess transports plan-bound receipts and reports planner fail
     "test: fixture",
   );
   const actualSource = git("rev-parse", "HEAD");
-  const actualPlan = { ...plan, source: actualSource };
+  const actualPlan = { ...plan, source: actualSource, iosSimulator: true };
   const actualReceipt = { ...receipt, source: actualSource };
   writeFileSync(
     join(directory, "tools/pipeline.mjs"),
@@ -758,6 +758,7 @@ test("adapter subprocess transports plan-bound receipts and reports planner fail
     );
     assert.equal(result.status, 0, result.stderr);
   }
+  assert.match(readFileSync(output, "utf8"), /^ios_simulator=true$/m);
   assert.match(readFileSync(output, "utf8"), /receipt=/);
   const result = spawnSync(
     process.execPath,

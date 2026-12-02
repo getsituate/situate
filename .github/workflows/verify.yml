@@ -22,6 +22,7 @@ jobs:
     outputs:
       plan: ${{ steps.plan.outputs.plan }}
       lanes: ${{ steps.plan.outputs.lanes }}
+      ios_simulator: ${{ steps.plan.outputs.ios_simulator }}
       digest: ${{ steps.plan.outputs.digest }}
       app_impact: ${{ steps.plan.outputs.app_impact }}
     steps:
@@ -130,6 +131,24 @@ jobs:
         run: node tools/actions-adapter.mjs lane --workflow verify --lane macos-native
         env:
           SITUATE_TOOL_BUILD_SLOTS: "1"
+
+  ios-simulator:
+    name: iOS Simulator smoke
+    needs: plan
+    if: needs.plan.outputs.ios_simulator == 'true'
+    runs-on: macos-26
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.5.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - run: python3 tools/pipeline-bootstrap.py
+      - run: bash tools/verify-ios-simulator.sh
 
   docker-integration:
     needs: plan
