@@ -9,6 +9,8 @@ mod cbor;
 mod client;
 mod genesis_wire;
 mod log;
+#[cfg(feature = "client")]
+pub mod manifest;
 mod pairing;
 mod publication_wire;
 #[cfg(feature = "client")]
