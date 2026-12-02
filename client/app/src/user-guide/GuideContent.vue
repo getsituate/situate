@@ -80,7 +80,7 @@ async function followLink(event: MouseEvent) {
   font-size: var(--situate-text-lead);
   font-weight: var(--situate-weight-heading);
   line-height: 1.3;
-  outline-offset: var(--situate-space-1);
+  outline-offset: var(--situate-focus-offset);
 }
 
 .guide-prose :deep(a) {

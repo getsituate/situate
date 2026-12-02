@@ -7,12 +7,12 @@ const mediaTypes = {
   webp: "image/webp",
 };
 
-export function userGuidePlugin() {
+export function userGuidePlugin(compile = compileUserGuide) {
   const files = new Map();
   return {
     name: "user-guide",
     async config() {
-      const { chapters, featured, articles, assets } = await compileUserGuide();
+      const { chapters, featured, articles, assets } = await compile();
       const troubleshooting = articles
         .find(({ id }) => id === "connect-an-ai-provider")
         ?.sections.some(({ id }) => id === "connection-troubleshooting");

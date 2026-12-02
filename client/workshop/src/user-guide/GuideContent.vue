@@ -56,7 +56,7 @@ function followLink(event: MouseEvent) {
   width: fit-content;
   margin-bottom: 12px;
   scroll-margin-block-start: 52px;
-  outline-offset: 3px;
+  outline-offset: var(--situate-focus-offset);
 }
 
 .guide-prose :deep(a) {

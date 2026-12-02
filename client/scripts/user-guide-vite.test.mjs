@@ -1,16 +1,12 @@
+import assert from "node:assert/strict";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import test from "node:test";
 import { build } from "vite";
-import { expect, test, vi } from "vitest";
-import { userGuidePlugin } from "../../../scripts/user-guide-vite.mjs";
+import { userGuidePlugin } from "./user-guide-vite.mjs";
 
-const { compile } = vi.hoisted(() => ({ compile: vi.fn() }));
-vi.mock("../../../scripts/user-guide.mjs", () => ({
-  compileUserGuide: compile,
-}));
-
-async function bundle() {
+async function bundle(guide) {
   const root = await mkdtemp(join(tmpdir(), "situate-guide-build-"));
   try {
     const entry = join(root, "main.js");
@@ -22,7 +18,7 @@ async function bundle() {
       root,
       configFile: false,
       logLevel: "silent",
-      plugins: [userGuidePlugin()],
+      plugins: [userGuidePlugin(async () => guide)],
       build: { lib: { entry, formats: ["es"] }, write: false, minify: false },
     });
     return (Array.isArray(result) ? result : [result]).flatMap((output) =>
@@ -34,20 +30,16 @@ async function bundle() {
 }
 
 test("packages the guide without advertising an unavailable help section", async () => {
-  compile.mockResolvedValue({
+  const output = await bundle({
     chapters: [],
     articles: [{ id: "intro", html: "<p>Guide fragment</p>", sections: [] }],
     featured: [],
     assets: new Map(),
   });
-  const output = await bundle();
-  expect(compile).toHaveBeenCalledWith();
-  expect(output.map(({ fileName }) => fileName)).toContain(
-    "user-guide/content.json",
+  assert.ok(
+    output.some(({ fileName }) => fileName === "user-guide/content.json"),
   );
-  expect(output.find((file) => file.type === "chunk")?.code).toContain(
-    "= false",
-  );
+  assert.match(output.find((file) => file.type === "chunk")?.code, /= false/);
 });
 
 test("packages translated fragments and local media separately from startup JavaScript", async () => {
@@ -66,13 +58,12 @@ test("packages translated fragments and local media separately from startup Java
   };
   const translated = { ...article, title: "Verbindung", lang: "de" };
   const source = Buffer.from([1, 2, 3]);
-  compile.mockResolvedValue({
+  const output = await bundle({
     featured: [id],
     chapters: [],
     articles: [{ id, ...article, translations: { de: translated } }],
     assets: new Map([["assets/map.png", source]]),
   });
-  const output = await bundle();
   const content = output.find(
     (file) => file.fileName === "user-guide/content.json",
   );
@@ -80,16 +71,15 @@ test("packages translated fragments and local media separately from startup Java
     (file) => file.fileName === "user-guide/assets/map.png",
   );
   const code = output.find((file) => file.type === "chunk")?.code;
-  expect(code).toContain("= true");
-  expect(code).not.toContain("Guide fragment");
-  expect(asset?.type === "asset" && [...asset.source]).toEqual([1, 2, 3]);
-  expect(content?.type).toBe("asset");
-  const data = JSON.parse(
-    content?.type === "asset" ? String(content.source) : "null",
-  );
+  assert.match(code, /= true/);
+  assert.doesNotMatch(code, /Guide fragment/);
+  assert.equal(asset?.type, "asset");
+  assert.deepEqual([...asset.source], [1, 2, 3]);
+  assert.equal(content?.type, "asset");
+  const data = JSON.parse(String(content.source));
   const appHtml =
     '<p>Guide fragment</p><img alt="See > here" src="/user-guide/assets/map.png">';
-  expect(data.articles).toEqual([
+  assert.deepEqual(data.articles, [
     {
       id,
       ...article,

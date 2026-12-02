@@ -29,7 +29,7 @@ const exclusionConfigurations = {
   "tsconfig.quality.json":
     "da8f95fb39c889521d9588eee7f3459b01b1a1fff8faef02184828a44b1112ab",
   ".prettierignore":
-    "a6028b3ecb3774bfa35265192be84477bdb66393ba3fdd6877b111b92a8f590b",
+    "0ccc57306ffadcf1e2edcfbead84f1e41fe7f8658a69492d6bbb654770060d2c",
 };
 const binaryExtensions = new Set([
   ".a",
