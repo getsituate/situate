@@ -183,6 +183,26 @@ test("tool image and container runtime inputs verify sync Rust, not the service 
   );
 });
 
+test("Verify reruns sync suites when their runner or workflow changes", () => {
+  for (const path of [
+    "tools/test.mjs",
+    "tools/test-inputs.mjs",
+    "tools/test-scope.mjs",
+    "tools/pipeline-plan.mjs",
+    "tools/pipeline-setup.mjs",
+    "tools/actions-adapter.mjs",
+    "tools/pipeline-state.mjs",
+    ".github/workflows/verify.yml",
+  ]) {
+    const plan = planPaths([path]);
+    assert.deepEqual(
+      suites(plan).filter((id) => id.startsWith("sync-")),
+      ["sync-format", "sync-clippy", "sync-test", "sync-docker"],
+      path,
+    );
+  }
+});
+
 test("lane validation fails if a declared sync suite is absent or not supported", () => {
   const inventory = suiteInventory(sourceFiles(root), "darwin");
   for (const id of ["sync-format", "sync-clippy", "sync-test", "sync-docker"]) {
