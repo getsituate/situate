@@ -32,9 +32,9 @@ const copyDeletion = computed(() =>
     ? props.page.confirmation
     : null,
 );
-const challenge = computed(() => {
+const challengeCode = computed(() => {
   const verification = copyDeletion.value?.verification;
-  return typeof verification === "object" ? verification : null;
+  return typeof verification === "object" ? verification?.code : undefined;
 });
 const deleteVerified = computed(() =>
   copyDeletion.value
@@ -45,7 +45,7 @@ const isDeletion = computed(
   () => kind.value === "delete-copy" || kind.value === "delete-account",
 );
 watch(
-  [challenge, deleteVerified],
+  [challengeCode, deleteVerified],
   ([code, verified]) => {
     if (copyDeletion.value && (code || verified)) heading.value?.focus();
   },
@@ -128,13 +128,13 @@ const destructive = computed(() => isDeletion.value && deleteVerified.value);
     :open="!!label"
     :aria-labelledby="title"
     :aria-describedby="
-      label ? (challenge ? scope : `${scope} ${effect}`) : undefined
+      label ? (challengeCode ? scope : `${scope} ${effect}`) : undefined
     "
     @cancel.prevent="emit('action', { type: 'dismiss-confirm' })"
   >
     <template #header>
       <h2 :id="title" ref="heading" tabindex="-1">
-        {{ challenge ? copy.verifyCopyDeletion : label?.[0] }}
+        {{ challengeCode ? copy.verifyCopyDeletion : label?.[0] }}
       </h2>
     </template>
     <template v-if="kind === 'stop' || kind === 'delete-copy'">
@@ -142,10 +142,11 @@ const destructive = computed(() => isDeletion.value && deleteVerified.value);
         <strong>{{ remote?.name }}</strong>
       </p>
       <SyncCodeForm
-        v-if="challenge && copyDeletion"
+        v-if="challengeCode && copyDeletion"
         :id="codeForm"
+        :key="challengeCode"
         :email="copyDeletion.account"
-        :expected-code="challenge.code"
+        :expected-code="challengeCode"
         @verify="emit('action', { type: 'verify-code', code: $event })"
       />
       <div v-else :id="effect">
@@ -207,7 +208,7 @@ const destructive = computed(() => isDeletion.value && deleteVerified.value);
         >{{ copy.downloadCopyFirst }}</SituateButton
       >
       <SituateButton
-        v-if="challenge"
+        v-if="challengeCode"
         :form="codeForm"
         type="submit"
         size="small"
