@@ -99,6 +99,13 @@ def sha256(data):
     return "sha256:" + hashlib.sha256(data).hexdigest()
 
 
+def predecessor_hash(record):
+    if record is None:
+        return None
+    encoded = json.dumps(record, sort_keys=True, ensure_ascii=True, separators=(",", ":"))
+    return sha256(encoded.encode("ascii"))
+
+
 def publication_matches_review(receipt_bytes, manifest_bytes, review):
     fields(review, "review", "image_ref", "source_sha", "run", "receipt_sha256", "qualification")
     require(review["receipt_sha256"] == sha256(receipt_bytes),
@@ -141,7 +148,7 @@ def live_observation(live, expected_target, fence):
     fields(store, "store observation", "fence", *STORE, "container_id", "postgres_version_num",
            "schema", "catalog_fingerprint")
     fields(ingress, "ingress observation", "fence", *INGRESS, "container_id")
-    fields(journal, "journal observation", "fence", "operation", "older_image_refs")
+    fields(journal, "journal observation", "fence", "operation", "previous_sha256", "older_image_refs")
     require(all(section["fence"] == fence for section in live.values()),
             "Live observations do not share the deployment fence and journal generation.")
     require(journal["operation"] == "settled", "Reconcile the unresolved operation before continuing.")
@@ -178,6 +185,9 @@ def check(receipt_bytes, manifest_bytes, evidence):
     if previous is not None:
         previous_format = deployment(previous, "previous deployment", expected_target)
         require(previous["image_ref"] != current["image_ref"], "Current and previous digests are identical.")
+    journal = live["journal"]
+    require(journal["previous_sha256"] == predecessor_hash(previous),
+            "Supplied predecessor does not match the fenced journal record.")
     candidate = review["image_ref"]
     require(candidate != current["image_ref"], "The reviewed image is already running.")
     selects_previous = previous is not None and candidate == previous["image_ref"]
@@ -187,7 +197,7 @@ def check(receipt_bytes, manifest_bytes, evidence):
                 "Previous deployment image or store format does not match the reviewed image and live store.")
     else:
         require(not selects_previous, "Use rollback to select the previous digest.")
-        require(candidate not in live["journal"]["older_image_refs"],
+        require(candidate not in journal["older_image_refs"],
                 "An older deployment is not eligible for rollout or planned rollback.")
     qualification = review["qualification"]
     fields(qualification, "qualification", "image_ref", "image_id", "postgres_version_num", "schema",
