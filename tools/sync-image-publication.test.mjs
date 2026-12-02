@@ -26,7 +26,7 @@ const shellAvailable =
     .status === 0;
 
 function run(name, env, stubs = "") {
-  const step = workflow.split(`      - name: ${name}\n`)[1];
+  const step = workflow.split(`name: ${name}\n`)[1];
   assert.ok(step, name);
   const script = step.match(/^ {8}run: \|\n((?: {10}[^\n]*\n|\n)+)/m);
   assert.ok(script, name);
@@ -78,6 +78,7 @@ function fixture(t) {
     GITHUB_RUN_ATTEMPT: "1",
     GITHUB_SERVER_URL: "https://github.com",
     GITHUB_ACTOR: "operator",
+    GITHUB_ACTOR_ID: "17",
     GH_TOKEN: "fixture-token",
     RUNNER_TEMP: scratch,
     TEST_IDENTITY: `${imageId} linux/amd64 ${source}`,
@@ -93,6 +94,12 @@ const gh = `gh() {
   case "$*" in
     'api --hostname github.com repos/getsituate/situate/branches/main') printf '%s' "$BRANCH";;
     'api --hostname github.com repos/getsituate/situate') printf '%s' "$REPOSITORY";;
+    'api --hostname github.com repos/getsituate/situate/environments/sync-image-publication')
+      [[ -n "$PROTECTION" ]] && printf '%s' "$PROTECTION";;
+    'api --hostname github.com repos/getsituate/situate/environments/sync-image-publication/deployment-branch-policies')
+      [[ -n "$POLICIES" ]] && printf '%s' "$POLICIES";;
+    'api --hostname github.com repos/getsituate/situate/actions/runs/123/approvals')
+      [[ -n "$REVIEWS" ]] && printf '%s' "$REVIEWS";;
     *) return 99;;
   esac
 }`;
@@ -103,14 +110,24 @@ test("publication is manual, approval-gated and separate from macOS delivery", (
     verify,
     /packages:|docker (login|image push)|environment:/,
   );
+  assert.match(
+    verify,
+    /^ {4}permissions:\n {6}actions: read\n {6}contents: read$/m,
+  );
   assert.match(publish, /^ {4}needs: verify$/m);
+  assert.doesNotMatch(workflow, /vars\./);
+  assert.match(verify, /&publication_policy[\s\S]*actions\/checkout/);
+  assert.match(
+    publish,
+    /\*publication_policy[\s\S]*Verify the publication approval[\s\S]*actions\/download-artifact/,
+  );
   assert.match(
     publish,
     /^ {4}environment: sync-image-publication\n {4}concurrency:\n {6}group: sync-image-publication\n {6}cancel-in-progress: false$/m,
   );
   assert.match(
     publish,
-    /^ {4}permissions:\n {6}contents: read\n {6}packages: write$/m,
+    /^ {4}permissions:\n {6}actions: read\n {6}contents: read\n {6}packages: write$/m,
   );
   assert.doesNotMatch(
     publish,
@@ -156,16 +173,123 @@ test(
       { GITHUB_EVENT_PATH: "/missing-event" },
     ])
       assert.notEqual(check(invalid).status, 0, JSON.stringify(invalid));
-    assert.notEqual(
-      run("Require publication to be enabled", { PUBLICATION_ENABLED: "" })
-        .status,
-      0,
-    );
-    assert.equal(
-      run("Require publication to be enabled", { PUBLICATION_ENABLED: "true" })
-        .status,
-      0,
-    );
+  },
+);
+
+test(
+  "publication rejects missing protection, broader ref rules and any rerun",
+  { skip: !shellAvailable },
+  (t) => {
+    const { env, output } = fixture(t);
+    const reviewer = {
+      type: "required_reviewers",
+      prevent_self_review: true,
+      reviewers: [{ type: "Team", reviewer: { id: 8 } }],
+    };
+    const environment = {
+      id: 42,
+      name: "sync-image-publication",
+      protection_rules: [reviewer],
+      deployment_branch_policy: {
+        protected_branches: false,
+        custom_branch_policies: true,
+      },
+    };
+    const mainOnly = [{ name: "main", type: "branch" }];
+    const policies = (rules) =>
+      JSON.stringify({ total_count: rules.length, branch_policies: rules });
+    const check = (overrides = {}) =>
+      run(
+        "Validate publication environment",
+        {
+          ...env,
+          PROTECTION: JSON.stringify(environment),
+          POLICIES: policies(mainOnly),
+          ...overrides,
+        },
+        gh,
+      );
+    for (const invalid of [
+      { PROTECTION: "", PUBLICATION_ENABLED: "true" },
+      { PROTECTION: JSON.stringify({ ...environment, name: "other" }) },
+      { PROTECTION: JSON.stringify({ ...environment, protection_rules: [] }) },
+      {
+        PROTECTION: JSON.stringify({
+          ...environment,
+          protection_rules: [{ ...reviewer, reviewers: [] }],
+        }),
+      },
+      {
+        PROTECTION: JSON.stringify({
+          ...environment,
+          protection_rules: [{ ...reviewer, prevent_self_review: false }],
+        }),
+      },
+      {
+        PROTECTION: JSON.stringify({
+          ...environment,
+          deployment_branch_policy: {
+            protected_branches: true,
+            custom_branch_policies: false,
+          },
+        }),
+      },
+      { POLICIES: "" },
+      { POLICIES: policies([{ name: "main", type: "tag" }]) },
+      { POLICIES: policies([{ name: "*", type: "branch" }]) },
+      { POLICIES: policies([...mainOnly, { name: "release", type: "tag" }]) },
+    ])
+      assert.notEqual(check(invalid).status, 0, JSON.stringify(invalid));
+    const rerun = check({ GITHUB_RUN_ATTEMPT: "2" });
+    assert.notEqual(rerun.status, 0);
+    assert.ok(rerun.stderr.includes(`${image}:sha-${source}-123-1`));
+    assert.throws(() => readFileSync(output), { code: "ENOENT" });
+    const valid = check();
+    assert.equal(valid.status, 0, valid.stderr);
+    assert.equal(readFileSync(output, "utf8"), "environment_id=42\n");
+  },
+);
+
+test(
+  "publisher requires a separate approval for the original environment",
+  { skip: !shellAvailable },
+  (t) => {
+    const { env } = fixture(t);
+    const approval = {
+      state: "approved",
+      user: { id: 18 },
+      environments: [{ id: 42, name: "sync-image-publication" }],
+    };
+    const check = (overrides = {}) =>
+      run(
+        "Verify the publication approval",
+        {
+          ...env,
+          VERIFIED_ENVIRONMENT_ID: "42",
+          ENVIRONMENT_ID: "42",
+          REVIEWS: JSON.stringify([approval]),
+          ...overrides,
+        },
+        gh,
+      );
+    for (const invalid of [
+      { VERIFIED_ENVIRONMENT_ID: "41" },
+      { REVIEWS: "" },
+      { REVIEWS: "[]" },
+      { REVIEWS: JSON.stringify([{ ...approval, state: "pending" }]) },
+      { REVIEWS: JSON.stringify([{ ...approval, user: { id: 17 } }]) },
+      {
+        REVIEWS: JSON.stringify([
+          {
+            ...approval,
+            environments: [{ id: 43, name: "sync-image-publication" }],
+          },
+        ]),
+      },
+    ])
+      assert.notEqual(check(invalid).status, 0, JSON.stringify(invalid));
+    const valid = check();
+    assert.equal(valid.status, 0, valid.stderr);
   },
 );
 
@@ -238,18 +362,23 @@ test(
     const manifest = JSON.stringify({
       schemaVersion: 2,
       config: { digest: imageId },
-      layers: [],
+      layers: [{ digest: `sha256:${"e".repeat(64)}` }],
     });
-    const reference = `${image}@sha256:${hash(manifest)}`;
+    const digest = `sha256:${hash(manifest)}`;
+    const reference = `${image}@${digest}`;
+    const receipt = `sha-${source}-123-1: digest: ${digest} size: 345`;
     const check = (overrides = {}) =>
       run(
         "Publish and verify the registry digest",
         {
           ...env,
           IMAGE_ID: imageId,
-          MANIFEST: manifest,
+          TAG_MANIFEST: manifest,
+          DIGEST_MANIFEST: manifest,
           TAG: tag,
           REFERENCE: reference,
+          PUSH_RECEIPT: receipt,
+          PUSH_STATUS: "0",
           ...overrides,
         },
         `${gh}
@@ -257,8 +386,18 @@ test(
     case "$1 $2" in
       'image tag') [[ "$3 $4" == "$IMAGE_ID $TAG" ]];;
       'login ghcr.io') [[ -z "\${GH_TOKEN+x}" && $(cat) == fixture-token ]] && touch "$RUNNER_TEMP/login";;
-      'image push') [[ "$3 $4 $5" == "--platform linux/amd64 $TAG" ]];;
-      'buildx imagetools') [[ "$*" == "buildx imagetools inspect --raw $TAG" || "$*" == "buildx imagetools inspect --raw $REFERENCE" ]] && printf '%s' "$MANIFEST";;
+      'image push')
+        [[ $# == 3 && "$3" == "$TAG" ]] || return 99
+        grep -Fq "$TAG" "$GITHUB_STEP_SUMMARY" || return 99
+        printf '%s\n' "$TAG" >> "$RUNNER_TEMP/pushes"
+        printf '%s\n' "$PUSH_RECEIPT"
+        return "$PUSH_STATUS";;
+      'buildx imagetools')
+        case "$*" in
+          "buildx imagetools inspect --raw $TAG") printf '%s' "$TAG_MANIFEST";;
+          "buildx imagetools inspect --raw $REFERENCE") printf '%s' "$DIGEST_MANIFEST";;
+          *) return 99;;
+        esac;;
       *) return 99;;
     esac
   }`,
@@ -274,12 +413,26 @@ test(
     assert.throws(() => readFileSync(join(scratch, "login")), {
       code: "ENOENT",
     });
-    assert.notEqual(
-      check({ MANIFEST: manifest.replace(imageId, `sha256:${"c".repeat(64)}`) })
-        .status,
-      0,
+    const rejected = [
+      { PUSH_STATUS: "1" },
+      { PUSH_RECEIPT: "" },
+      { PUSH_RECEIPT: receipt.replace("-123-1", "-123-2") },
+      { PUSH_RECEIPT: `${receipt}\n${receipt}` },
+      { PUSH_RECEIPT: receipt.replace(digest, `sha256:${"d".repeat(64)}`) },
+      { TAG_MANIFEST: JSON.stringify({ schemaVersion: 2, manifests: [] }) },
+      { TAG_MANIFEST: manifest.replace(imageId, `sha256:${"c".repeat(64)}`) },
+      { TAG_MANIFEST: `${manifest}\n` },
+      { DIGEST_MANIFEST: `${manifest}\n` },
+    ];
+    for (const invalid of rejected) {
+      assert.notEqual(check(invalid).status, 0, JSON.stringify(invalid));
+      assert.throws(() => readFileSync(output), { code: "ENOENT" });
+    }
+    assert.equal(
+      readFileSync(join(scratch, "pushes"), "utf8"),
+      `${tag}\n`.repeat(rejected.length),
     );
-    assert.throws(() => readFileSync(output), { code: "ENOENT" });
+    assert.ok(readFileSync(env.GITHUB_STEP_SUMMARY, "utf8").includes(tag));
     const result = check();
     assert.equal(result.status, 0, result.stderr);
     assert.equal(readFileSync(output, "utf8"), `image_ref=${reference}\n`);
