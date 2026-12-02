@@ -176,7 +176,17 @@ it("opens AI settings from its decorated category and manages connections inline
     "◐",
     "✦",
   ]);
-  expect(symbols).toHaveLength(7);
+  expect(symbols).toHaveLength(8);
+  expect(
+    wrapper
+      .findAll(".settings-categories button")
+      .map((button) => button.text()),
+  ).toEqual(
+    expect.arrayContaining([
+      expect.stringContaining("Diagnostics"),
+      expect.stringContaining("User guide"),
+    ]),
+  );
   expect(
     wrapper.get(".settings-categories button:last-child").text(),
   ).toContain("User guide");

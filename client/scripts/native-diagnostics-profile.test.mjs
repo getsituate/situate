@@ -11,8 +11,10 @@ const source = await readFile(
   "utf8",
 );
 
-function profileHarness(hideDuringIdle = false) {
+function profileHarness(hideDuringIdle = false, preferenceProbe) {
   const measurements = [];
+  let indicatorEnabled = preferenceProbe === "reopen";
+  const seen = new Set();
   const commands = [];
   const uncaughtErrors = [];
   const listeners = new Set();
@@ -47,7 +49,29 @@ function profileHarness(hideDuringIdle = false) {
             status: "ok",
             document: { version: { text: "# Fixture\n" } },
           };
-        if (command === "smoke_phase") return { diagnosticsProfile: "healthy" };
+        if (command === "smoke_phase")
+          return preferenceProbe
+            ? { diagnosticsPreferenceProbe: preferenceProbe }
+            : { diagnosticsProfile: "healthy" };
+        if (command === "diagnostic_incidents_snapshot") {
+          const ids = [
+            ...(preferenceProbe === "reopen" ? ["previous"] : []),
+            ...(uncaughtErrors.length ? ["current"] : []),
+          ];
+          return {
+            indicatorEnabled,
+            incidents: ids.map((id) => ({
+              source: "script",
+              code: "unknown",
+              latestOccurrenceId: id,
+              latestOccurrenceSeen: seen.has(id),
+            })),
+          };
+        }
+        if (command === "diagnostic_incidents_set_indicator")
+          indicatorEnabled = payload.enabled;
+        if (command === "diagnostic_incidents_mark_seen")
+          seen.add(payload.occurrenceId);
         if (command === "smoke_measure_diagnostics") measurements.push(payload);
       },
     },
@@ -123,3 +147,23 @@ test("a briefly hidden phase preserves its observation but fails before the burs
   assert.equal(harness.commands.includes("smoke_verify_diagnostics"), false);
   assert.equal(harness.listeners.size, 0);
 });
+
+for (const phase of ["initial", "reopen"]) {
+  test(`diagnostic incident smoke checks the preference and review state on ${phase}`, async () => {
+    const harness = profileHarness(false, phase);
+    await harness.run();
+    assert.deepEqual(
+      harness.commands.filter((command) =>
+        command.startsWith("diagnostic_incidents_"),
+      ),
+      [
+        "diagnostic_incidents_snapshot",
+        "diagnostic_incidents_snapshot",
+        "diagnostic_incidents_set_indicator",
+        "diagnostic_incidents_mark_seen",
+        "diagnostic_incidents_snapshot",
+      ],
+    );
+    assert.deepEqual(harness.measurements, []);
+  });
+}

@@ -31,6 +31,11 @@ import ImportStatus from "../onboarding/ImportStatus.vue";
 import { f as onboardingFlow } from "../onboarding/flow-content";
 import { selectFile } from "../editor/model";
 import SettingsView from "../settings/SettingsView.vue";
+import IncidentIndicator from "../settings/IncidentIndicator.vue";
+import {
+  isDiagnosticsScenario,
+  type DiagnosticsAction,
+} from "../settings/diagnostics";
 import GuideView from "../user-guide/GuideView.vue";
 import type { GuideTarget } from "../user-guide/manual";
 import { accentStyle, contentAccentStyle } from "../settings/accents";
@@ -350,6 +355,16 @@ function dispatch(command: Command): void {
     epoch: current.epoch,
     sequence: next,
   });
+}
+const settingsView = ref<InstanceType<typeof SettingsView>>();
+function diagnosticsAction(action: DiagnosticsAction) {
+  dispatch({ type: "diagnostics", action });
+  if (action.type === "review")
+    void nextTick(() => settingsView.value?.focusIncident());
+}
+function reviewNewIncident() {
+  const kind = state.value?.diagnostics.pending;
+  if (kind) diagnosticsAction({ type: "review", kind });
 }
 function openUpdateSettings(): void {
   dispatch({ type: "update-settings" });
@@ -732,6 +747,12 @@ function openImport() {
             @workspaces="dispatch({ type: 'entry', visible: true })"
             @retry="run('reload')"
           >
+            <template v-if="isDiagnosticsScenario(state.scenario)" #footer>
+              <IncidentIndicator
+                :active="!!state.diagnostics.pending"
+                @review="reviewNewIncident"
+              />
+            </template>
             <template
               v-if="state.feature !== 'workspace'"
               #default="navigation"
@@ -889,7 +910,10 @@ function openImport() {
               />
               <SettingsView
                 v-else-if="state.feature === 'settings'"
+                ref="settingsView"
                 :state="state.settings"
+                :diagnostics="state.diagnostics"
+                @diagnostics-action="diagnosticsAction"
                 :dictation="state.dictation"
                 :updates="state.updates"
                 @update-action="updateAction"

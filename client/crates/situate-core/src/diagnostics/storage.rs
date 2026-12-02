@@ -11,7 +11,7 @@ use uuid::Uuid;
 
 pub const TOTAL_BYTES: u64 = 256 * 1024 * 1024;
 pub const SEGMENT_BYTES: u64 = 4 * 1024 * 1024;
-const MAX_FILES: usize = 64;
+pub(super) const MAX_FILES: usize = 64;
 
 fn invalid() -> io::Error {
     io::Error::from(io::ErrorKind::InvalidData)
@@ -19,6 +19,12 @@ fn invalid() -> io::Error {
 
 fn directory(path: &Path) -> io::Result<Dir> {
     std::fs::create_dir_all(path)?;
+    let dir = open_directory(path)?;
+    situate_host::fs::restrict_directory(&dir, ".")?;
+    Ok(dir)
+}
+
+pub(super) fn open_directory(path: &Path) -> io::Result<Dir> {
     let parent = Dir::open_ambient_dir(
         path.parent().ok_or_else(invalid)?,
         cap_std::ambient_authority(),
@@ -27,9 +33,7 @@ fn directory(path: &Path) -> io::Result<Dir> {
         &parent.into_std_file(),
         Path::new(path.file_name().ok_or_else(invalid)?),
     )?;
-    let dir = Dir::from_std_file(file);
-    situate_host::fs::restrict_directory(&dir, ".")?;
-    Ok(dir)
+    Ok(Dir::from_std_file(file))
 }
 
 fn open(dir: &Dir, name: &str, create: bool) -> io::Result<File> {
@@ -39,7 +43,18 @@ fn open(dir: &Dir, name: &str, create: bool) -> io::Result<File> {
         options.create_new(true);
     }
     situate_host::fs::private_file_options(&mut options);
-    let file = dir.open_with(name, &options)?.into_std();
+    checked_file(dir, name, &options)
+}
+
+pub(super) fn open_read(dir: &Dir, name: &str) -> io::Result<File> {
+    let mut options = OpenOptions::new();
+    options.read(true).follow(FollowSymlinks::No);
+    situate_host::fs::nonblocking_file_options(&mut options);
+    checked_file(dir, name, &options)
+}
+
+fn checked_file(dir: &Dir, name: &str, options: &OpenOptions) -> io::Result<File> {
+    let file = dir.open_with(name, options)?.into_std();
     let metadata = file.metadata()?;
     if !metadata.is_file() {
         return Err(invalid());
@@ -229,7 +244,7 @@ impl FileDestination {
     }
 }
 
-fn is_segment(name: &str) -> bool {
+pub(super) fn is_segment(name: &str) -> bool {
     name.len() == 34
         && name.starts_with("segment-")
         && name.ends_with(".jsonl")

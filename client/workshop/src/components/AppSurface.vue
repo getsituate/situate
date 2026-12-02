@@ -100,6 +100,7 @@ defineExpose({ back: () => entry.value?.back() ?? false });
       <template v-if="$slots.default" #default="navigation"
         ><slot v-bind="navigation"
       /></template>
+      <template v-if="$slots.footer" #footer><slot name="footer" /></template>
       <template v-if="$slots['sidebar-content']" #sidebar-content="sidebar"
         ><slot name="sidebar-content" v-bind="sidebar"
       /></template>

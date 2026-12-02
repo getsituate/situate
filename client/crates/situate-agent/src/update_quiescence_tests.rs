@@ -73,6 +73,27 @@ async fn terminal_save_failure_keeps_its_run_identity_and_observed_effects() {
         assert_eq!(state.pending, pending);
         assert_eq!(state.deferred, deferred);
         assert_eq!(state.snapshot.record, before.record);
+        drop(state);
+
+        if !published {
+            use situate_core::ai_storage::CONVERSATION_STORAGE_UNAVAILABLE;
+            assert_eq!(
+                before.error.as_deref(),
+                Some(CONVERSATION_STORAGE_UNAVAILABLE)
+            );
+            host.fail_at("final", false);
+            assert_eq!(
+                owner.retry_persistence().await.unwrap_err(),
+                CONVERSATION_STORAGE_UNAVAILABLE
+            );
+            assert_eq!(owner.snapshot().await.unwrap().record, before.record);
+            assert_eq!(host.durable(), durable);
+        }
+        let recovered = owner.retry_persistence().await.unwrap();
+        assert_eq!(recovered.phase, Phase::Idle);
+        assert_eq!(host.durable(), recovered.record);
+        assert_eq!(host.models.load(Ordering::SeqCst), 2);
+        assert_eq!(host.effects.load(Ordering::SeqCst), 1);
     }
 }
 

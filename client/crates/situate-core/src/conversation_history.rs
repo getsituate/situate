@@ -10,7 +10,7 @@ use std::{
 
 const INVALID: &str = "native.ai.conversation.versionInvalid";
 const CONFLICT: &str = "native.ai.conversation.conflict";
-const STORAGE: &str = "native.ai.storage.failed";
+const STORAGE: &str = crate::ai_storage::CONVERSATION_STORAGE_UNAVAILABLE;
 const DURABILITY: &str = "native.ai.conversation.durability";
 const ARCHIVE: &str = "archive.json";
 #[cfg(test)]
@@ -447,7 +447,7 @@ impl Storage {
     }
 
     pub fn set_conversation_archived(&self, id: &str, archived: bool) -> Result<(), String> {
-        let _lock = self.lock_named("conversations.lock")?;
+        let _lock = self.lock_conversation(true)?;
         let dir = self.conversation_dir(id, false)?.ok_or(CONFLICT)?;
         metadata(&dir, id)?.ok_or(CONFLICT)?;
         read_archive(&dir)?;
@@ -472,7 +472,7 @@ impl Storage {
         {
             return Err(INVALID.into());
         }
-        let _lock = self.lock_named("conversations.lock")?;
+        let _lock = self.lock_conversation(true)?;
         let dir = self.conversation_dir(&value.id, true)?.ok_or(STORAGE)?;
         if metadata(&dir, &value.id)?.is_some() {
             return Err(CONFLICT.into());
@@ -492,7 +492,7 @@ impl Storage {
     /// drain admitted writes; attachments, workspace content and Git history are retained.
     pub fn delete_conversation(&self, id: &str) -> Result<(), String> {
         validate_id(id)?;
-        let _lock = self.lock_named("conversations.lock")?;
+        let _lock = self.lock_conversation(true)?;
         let Some(root) = self.conversations_directory(false)? else {
             return Ok(());
         };
@@ -529,7 +529,7 @@ impl Storage {
         &self,
         id: &str,
     ) -> Result<Option<ConversationMetadata>, String> {
-        let _lock = self.lock_named("conversations.lock")?;
+        let _lock = self.lock_conversation(false)?;
         let mut value = self.read_conversation_metadata_unlocked(id)?;
         if let Some(value) = &mut value {
             metadata_references(value, &self.scope, false)?;
@@ -541,7 +541,7 @@ impl Storage {
         value: &ConversationMetadata,
         expected_revision: u64,
     ) -> Result<ConversationMetadata, String> {
-        let _lock = self.lock_named("conversations.lock")?;
+        let _lock = self.lock_conversation(true)?;
         let dir = self.conversation_dir(&value.id, false)?.ok_or(CONFLICT)?;
         let old = metadata(&dir, &value.id)?.ok_or(CONFLICT)?;
         let mut desired = value.clone();
@@ -593,7 +593,7 @@ impl Storage {
         entries: &[HistoryEntry],
         selected_entry_id: Option<&str>,
     ) -> Result<ConversationMetadata, String> {
-        let _lock = self.lock_named("conversations.lock")?;
+        let _lock = self.lock_conversation(true)?;
         let dir = self.conversation_dir(id, false)?.ok_or(CONFLICT)?;
         let mut value = metadata(&dir, id)?.ok_or(CONFLICT)?;
         let mut history = file(&dir, "history.jsonl", true, false)?.ok_or(INVALID)?;
@@ -698,7 +698,7 @@ impl Storage {
         id: &str,
         input_id: &str,
     ) -> Result<Option<String>, String> {
-        let _lock = self.lock_named("conversations.lock")?;
+        let _lock = self.lock_conversation(false)?;
         let Some(dir) = self.conversation_dir(id, false)? else {
             return Ok(None);
         };
@@ -722,7 +722,7 @@ impl Storage {
         ancestor: &str,
         selected: &str,
     ) -> Result<bool, String> {
-        let _lock = self.lock_named("conversations.lock")?;
+        let _lock = self.lock_conversation(false)?;
         let dir = self.conversation_dir(id, false)?.ok_or(CONFLICT)?;
         let history = file(&dir, "history.jsonl", false, false)?.ok_or(INVALID)?;
         let mut cache = self.conversation_indexes.lock().map_err(|_| STORAGE)?;
@@ -750,7 +750,7 @@ impl Storage {
         key: &str,
         action: bool,
     ) -> Result<Option<HistoryEntry>, String> {
-        let _lock = self.lock_named("conversations.lock")?;
+        let _lock = self.lock_conversation(false)?;
         let Some(dir) = self.conversation_dir(id, false)? else {
             return Ok(None);
         };
@@ -787,7 +787,7 @@ impl Storage {
         if limit == 0 || limit > 1000 {
             return Err(INVALID.into());
         }
-        let _lock = self.lock_named("conversations.lock")?;
+        let _lock = self.lock_conversation(false)?;
         let dir = self.conversation_dir(id, false)?.ok_or(CONFLICT)?;
         let value = metadata(&dir, id)?.ok_or(CONFLICT)?;
         let history = file(&dir, "history.jsonl", false, false)?.ok_or(INVALID)?;
@@ -833,7 +833,7 @@ impl Storage {
         &self,
         id: &str,
     ) -> Result<Option<ConversationContext>, String> {
-        let _lock = self.lock_named("conversations.lock")?;
+        let _lock = self.lock_conversation(false)?;
         self.read_conversation_context_unlocked(id)
     }
     pub(crate) fn read_conversation_context_unlocked(

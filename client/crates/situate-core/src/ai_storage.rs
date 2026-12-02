@@ -6,8 +6,11 @@ use cap_std::{
 };
 use serde::{Deserialize, Serialize};
 use std::{
+    fs::TryLockError,
     io::{Read, Write},
     path::{Component, Path},
+    sync::Mutex,
+    time::{Duration, Instant},
 };
 use zeroize::Zeroizing;
 
@@ -18,6 +21,11 @@ const FILE: &str = "ai-connection.json";
 const KEY_TRANSITION: &str = "ai-connection-keys.json";
 const ERROR: &str = "native.ai.storage.failed";
 const LOCKED: &str = "native.ai.storage.locked";
+pub const CONVERSATION_BUSY: &str = "native.ai.conversation.busy";
+pub const CONVERSATION_STORAGE_UNAVAILABLE: &str = "native.ai.conversation.storageUnavailable";
+const CONVERSATION_LOCK: &str = "conversations.lock";
+const CONVERSATION_LOCK_TIMEOUT: Duration = Duration::from_secs(1);
+const CONVERSATION_LOCK_POLL: Duration = Duration::from_millis(5);
 
 pub trait KeyStore {
     fn get(&self, account: &str) -> Result<Vec<u8>, String>;
@@ -62,6 +70,7 @@ pub struct Storage {
     location: std::path::PathBuf,
     pub(crate) device: Option<Box<Storage>>,
     access_guard: Option<Box<dyn Send + Sync>>,
+    conversation_lock_wait: Mutex<Option<Duration>>,
 }
 
 #[derive(Debug)]
@@ -97,6 +106,7 @@ impl Storage {
             location: path.to_owned(),
             device: None,
             access_guard: None,
+            conversation_lock_wait: Mutex::default(),
         })
     }
     pub fn with_conversation_cache(mut self, cache: ConversationCache) -> Self {
@@ -146,6 +156,55 @@ impl Storage {
             .map_err(|_| "native.ai.storage.busy".to_owned())?;
         Ok(StorageLock(file))
     }
+    /// Time spent waiting for conversation locks since this storage handle was opened.
+    /// `None` means no conversation acquisition encountered contention.
+    pub fn conversation_lock_wait(&self) -> Option<Duration> {
+        self.conversation_lock_wait
+            .lock()
+            .ok()
+            .and_then(|wait| *wait)
+    }
+
+    // Callers run conversation I/O on blocking workers. Only acquisition of the
+    // existing lock is retried, never an operation that could have changed data.
+    pub(crate) fn lock_conversation(&self, exclusive: bool) -> Result<StorageLock, String> {
+        let file = self
+            .lock_file(CONVERSATION_LOCK)
+            .map_err(|_| CONVERSATION_STORAGE_UNAVAILABLE)?;
+        let try_lock = || {
+            if exclusive {
+                file.try_lock()
+            } else {
+                file.try_lock_shared()
+            }
+        };
+        match try_lock() {
+            Ok(()) => return Ok(StorageLock(file)),
+            Err(TryLockError::Error(_)) => return Err(CONVERSATION_STORAGE_UNAVAILABLE.into()),
+            Err(TryLockError::WouldBlock) => (),
+        }
+        let start = Instant::now();
+        if let Ok(mut wait) = self.conversation_lock_wait.lock() {
+            wait.get_or_insert(Duration::ZERO);
+        }
+        let result = loop {
+            let remaining = CONVERSATION_LOCK_TIMEOUT.saturating_sub(start.elapsed());
+            if remaining.is_zero() {
+                break Err(CONVERSATION_BUSY.into());
+            }
+            std::thread::sleep(CONVERSATION_LOCK_POLL.min(remaining));
+            match try_lock() {
+                Ok(()) => break Ok(StorageLock(file)),
+                Err(TryLockError::Error(_)) => break Err(CONVERSATION_STORAGE_UNAVAILABLE.into()),
+                Err(TryLockError::WouldBlock) => (),
+            }
+        };
+        if let Ok(mut wait) = self.conversation_lock_wait.lock() {
+            *wait = Some(wait.unwrap_or_default().saturating_add(start.elapsed()));
+        }
+        result
+    }
+
     pub fn read_model(&self) -> Result<Option<Vec<u8>>, String> {
         if self.device.is_some() {
             return self.read_workspace_preference("chat-model", 4096);

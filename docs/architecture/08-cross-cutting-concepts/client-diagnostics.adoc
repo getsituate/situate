@@ -324,18 +324,27 @@ A queue acknowledgement or buffer flush is not a power-loss guarantee; recent da
 A retained session start without a retained normal end can be reported as an incomplete session, not proof of a crash or of its cause.
 No native crash dump, session replay or exactly-once diagnostic delivery is promised.
 
+==== Review and report incidents
+
+*Settings → Diagnostics* shows a bounded selection of unexpected incidents on the device, not a general log viewer.
+Routine cancellation and operations that recover automatically can appear in the technical log without creating an incident.
+The optional notice changes what the app shows, not what it records or shares.
+
+The native host selects related events by causal context, not timestamp proximity.
+Missing, rotated or dropped records can leave a report incomplete.
+The user can review the recipient, subject and selected technical details, add a description, and open an email draft.
+Situate does not send the draft or attach the full logs or optional model-response recording.
+Receiving diagnostic events does not grant plugins access to the incident reader or an installation-wide export.
+
 ==== Future delivery boundary
 
-Only the local-file destination ships initially.
+The collector writes to a local-file destination.
 The collector contract permits an independently filtered in-memory test destination so replacement and fan-out can be verified without a real service.
 Keep destination-specific authentication, network retries and remote schemas out of event producers.
 No vendor dependency or general-purpose exporter framework is required to establish this boundary.
 
-A later diagnostic report would select retained records by time and causal context; it cannot recover records removed by rotation or dropped under pressure.
 Continuous delivery would need a separate bounded queue, authorization/participation policy, remote retention policy and failure semantics.
-Neither is activated by the mere presence of a replaceable API.
-The current host command is write-only diagnostic data admission; it does not give plugins an installation-wide log-reading or export capability.
-
+A replaceable logging API and a user-initiated email draft do not authorize continuous delivery.
 <<product-analytics,Product analytics>> is a separate data flow and must not export local diagnostic records.
 Persistent workspace/device pseudonyms enable cross-launch and cross-device workspace correlation, not person-level association across workspaces. Rotation, overload loss, launch-local plugin aliases and future participation choices still limit completeness and longitudinal analysis.
 A future analytics event contract and lawful data flow require separate decisions; adding a destination cannot retroactively make these records a complete usage dataset.

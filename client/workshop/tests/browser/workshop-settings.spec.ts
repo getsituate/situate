@@ -2,6 +2,7 @@ import { selectScenario } from "./scenarios";
 import { expect, test, type Page } from "./test";
 import { selectOption, selectOptions } from "./select";
 import {
+  categories,
   createSettingsState,
   settingsScenarios,
 } from "../../src/settings/model";
@@ -688,22 +689,18 @@ for (const size of [
     await preview.setViewportSize(size);
     for (const scene of settingsScenarios) {
       await selectScenario(page, scene.id);
+      if (scene.id === "settings-user-guide") {
+        await preview.getByRole("button", { name: "Back to settings" }).click();
+      }
       if (size.width <= 760 && !scene.id.startsWith("settings-appearance")) {
         if (createSettingsState(scene.id).detail) {
           await preview.getByRole("button", { name: /All settings/ }).click();
         }
+        const category = categories.find(({ id }) => id === scene.page);
+        if (!category) throw new Error(`Unknown settings page: ${scene.page}`);
         await preview
           .getByRole("navigation", { name: "Settings categories" })
-          .getByRole("button", {
-            name:
-              scene.page === "formats"
-                ? /Language & formats/
-                : scene.page === "ai"
-                  ? /AI & models/
-                  : scene.page === "experimental"
-                    ? /Experimental features/
-                    : /Keyboard shortcuts/,
-          })
+          .getByRole("button", { name: category.label, exact: true })
           .click();
         await expect(
           preview.locator(".settings-page-heading h2"),

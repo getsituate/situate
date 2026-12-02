@@ -187,7 +187,9 @@ export function screenControls(state: Simulation) {
             ).filter(
               (control) =>
                 !(
-                  control === "settings" && state.settings.page === "dictation"
+                  control === "settings" &&
+                  (state.settings.page === "dictation" ||
+                    state.settings.page === "diagnostics")
                 ) &&
                 !(
                   control === "ai" &&

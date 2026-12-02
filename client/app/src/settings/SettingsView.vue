@@ -34,6 +34,12 @@ import UpdateSettings from "../updates/UpdateSettings.vue";
 import AboutSituate from "../updates/AboutSituate.vue";
 import AnalyticsSettings from "../analytics/AnalyticsSettings.vue";
 import ModelDiagnosticsSettings from "./ModelDiagnosticsSettings.vue";
+import DiagnosticsSettings from "./DiagnosticsSettings.vue";
+import {
+  createIncidentHistory,
+  type DiagnosticIncident,
+  type IncidentHistory,
+} from "../diagnostics/incidents";
 import { analyticsPreference } from "../analytics/runtime";
 import UpdateSymbol from "../updates/UpdateSymbol.vue";
 import type { Accent, AppearanceSnapshot } from "./accents";
@@ -64,7 +70,10 @@ const props = defineProps<{
   saving: boolean;
   error: MessageKey | "";
   presentation?: PresentationValue;
+  incidentHistory?: IncidentHistory;
+  incidentRequest?: DiagnosticIncident;
 }>();
+const incidentHistory = props.incidentHistory ?? createIncidentHistory();
 const emit = defineEmits<{
   change: [value: Preferences];
   accent: [value: Accent];
@@ -76,6 +85,7 @@ const emit = defineEmits<{
   plugins: [];
   navigate: [target: ViewTarget];
   presentation: [value: PresentationValue];
+  incidentReviewed: [];
 }>();
 const id = useId();
 const pages = [
@@ -86,13 +96,27 @@ const pages = [
   "dictation",
   "updates",
   "analytics",
+  "incidents",
   "experimental",
   "about",
 ] as const;
 type SettingsPage = (typeof pages)[number];
+const headings = computed(() => ({
+  formats: t("settings.formats.title"),
+  appearance: t("settings.appearance.title"),
+  shortcuts: t("shortcuts.title"),
+  ai: t("settings.ai.title"),
+  dictation: t("dictation.title"),
+  updates: t("updates.title"),
+  analytics: t("settings.privacy.title"),
+  incidents: t("diagnostics.title"),
+  experimental: t("settings.experimental.title"),
+  about: t("releaseHistory.about"),
+}));
 const detail = ref(false);
 const page = ref<SettingsPage>("formats");
 const shortcutSearch = ref("");
+const diagnosticPageVisit = ref(0);
 function retainPage() {
   emit("presentation", {
     page: page.value,
@@ -174,6 +198,10 @@ const analyticsCategoryControl = useTemplateRef<
 const analyticsCategory = computed(
   () => analyticsCategoryControl.value?.element,
 );
+const incidentCategoryControl = useTemplateRef<
+  InstanceType<typeof SituateButton>
+>("incidentCategoryControl");
+const incidentCategory = computed(() => incidentCategoryControl.value?.element);
 const experimentalCategoryControl = useTemplateRef<
   InstanceType<typeof SituateButton>
 >("experimentalCategoryControl");
@@ -192,6 +220,7 @@ watch(
 );
 async function openPage(value: SettingsPage): Promise<void> {
   if (value === "ai") aiVisited.value = true;
+  if (value === "incidents") diagnosticPageVisit.value++;
   page.value = value;
   detail.value = true;
   retainPage();
@@ -212,6 +241,7 @@ async function back(): Promise<void> {
     experimental: experimentalCategory,
     about: aboutCategory,
     analytics: analyticsCategory,
+    incidents: incidentCategory,
   };
   selected[page.value].value?.focus();
 }
@@ -368,6 +398,17 @@ function change(field: "language" | keyof Formats, event: Event): void {
         </SituateButton>
         <SituateButton
           variant="plain"
+          ref="incidentCategoryControl"
+          type="button"
+          :aria-current="page === 'incidents' ? 'page' : undefined"
+          @click="openPage('incidents')"
+        >
+          <SituateIcon name="info" class="category-symbol" />
+          <span>{{ t("diagnostics.title") }}</span>
+          <span class="category-arrow" aria-hidden="true">›</span>
+        </SituateButton>
+        <SituateButton
+          variant="plain"
           ref="experimentalCategoryControl"
           type="button"
           :aria-current="page === 'experimental' ? 'page' : undefined"
@@ -412,27 +453,7 @@ function change(field: "language" | keyof Formats, event: Event): void {
             class="settings-page-heading"
             :class="{ 'shortcut-heading': page === 'shortcuts' }"
           >
-            <h2 ref="title" tabindex="-1">
-              {{
-                page === "analytics"
-                  ? t("settings.privacy.title")
-                  : page === "about"
-                    ? t("releaseHistory.about")
-                    : page === "updates"
-                      ? t("updates.title")
-                      : page === "dictation"
-                        ? t("dictation.title")
-                        : page === "shortcuts"
-                          ? t("shortcuts.title")
-                          : page === "appearance"
-                            ? t("settings.appearance.title")
-                            : page === "ai"
-                              ? t("settings.ai.title")
-                              : page === "experimental"
-                                ? t("settings.experimental.title")
-                                : t("settings.formats.title")
-              }}
-            </h2>
+            <h2 ref="title" tabindex="-1">{{ headings[page] }}</h2>
             <SituateInfoButton
               v-if="page === 'shortcuts'"
               :label="t('shortcuts.info')"
@@ -456,6 +477,13 @@ function change(field: "language" | keyof Formats, event: Event): void {
           >
             <ModelDiagnosticsSettings v-if="page === 'ai' && !mobile" />
           </AiSettings>
+          <DiagnosticsSettings
+            v-if="page === 'incidents'"
+            :key="diagnosticPageVisit"
+            :history="incidentHistory"
+            :requested="incidentRequest"
+            @reviewed="emit('incidentReviewed')"
+          />
           <UpdateSettings v-if="page === 'updates' && updates.supported" />
           <AboutSituate v-if="page === 'about'" />
           <section

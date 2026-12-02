@@ -203,6 +203,7 @@
   "native.ai.conversation.unsupportedMessages": "Das Gespräch enthält nicht unterstützte Nachrichten.",
   "native.ai.conversation.saveFailed": "Das Gespräch konnte nicht gespeichert werden.",
   "native.ai.conversation.readFailed": "Das gespeicherte Gespräch konnte nicht gelesen werden.",
+  "native.ai.conversation.busy": "Auf dieses Gespräch wird gerade zugegriffen. Warte einen Moment und versuche es erneut.",
   "native.ai.conversation.storageUnavailable": "Der Gesprächsspeicher ist nicht verfügbar.",
   "native.ai.response.finishFirst": "Beende oder speichere zuerst die aktuelle Antwort.",
   "native.ai.response.closing": "Entscheide zuerst über das Schließen des Arbeitsbereichs, bevor du eine weitere Antwort startest.",

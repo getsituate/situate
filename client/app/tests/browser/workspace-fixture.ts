@@ -1,5 +1,6 @@
 import type { Page } from "@playwright/test";
 import type { UpdateSnapshot } from "../../src/updates/runtime";
+import type { DiagnosticIncident } from "../../src/diagnostics/incidents";
 import type { ScheduleRow, ScheduleRun } from "../../src/scheduling/model";
 import {
   layoutFixture,
@@ -154,6 +155,12 @@ export const shellState: Snapshot = {
   error: null,
 };
 interface FixtureOptions {
+  diagnostics?: {
+    incidents: DiagnosticIncident[];
+    unavailable?: boolean;
+    rejectSetting?: boolean;
+    truncated?: boolean;
+  };
   scheduling?: {
     snapshot: Record<string, unknown>;
     changeError?: string;
@@ -719,6 +726,7 @@ export async function workspaceFixture(
       >();
       let loginSequence = 0;
       Object.defineProperty(window, "__ipcCalls", { get: () => calls });
+      Reflect.set(window, "__diagnosticsFixture", options.diagnostics);
       Object.defineProperty(window, "__restoreSelectionReadback", {
         value: () => {
           selectionReadbackFailed = false;
@@ -1604,6 +1612,30 @@ export async function workspaceFixture(
             if (command === "recovery_register")
               return "fixture-recovery-registration";
             if (command === "recovery_open_email") return false;
+            if (command === "diagnostic_incidents_snapshot") {
+              if (options.diagnostics?.unavailable) throw "PRIVATE_IPC_ERROR";
+              return structuredClone({
+                indicatorEnabled:
+                  localStorage.getItem("fixture-incident-indicator") === "true",
+                truncated: options.diagnostics?.truncated ?? false,
+                incidents: options.diagnostics?.incidents ?? [],
+              });
+            }
+            if (command === "diagnostic_incidents_set_indicator") {
+              if (options.diagnostics?.rejectSetting) throw "PRIVATE_IPC_ERROR";
+              localStorage.setItem(
+                "fixture-incident-indicator",
+                String(args.enabled),
+              );
+              return args.enabled;
+            }
+            if (command === "diagnostic_incidents_mark_seen") {
+              const incident = options.diagnostics?.incidents.find(
+                (item) => item.latestOccurrenceId === args.occurrenceId,
+              );
+              if (incident) incident.latestOccurrenceSeen = true;
+              return;
+            }
             if (command === "open_web_link") {
               if (options.failOpenWebLink)
                 throw "native.files.external.openFailed";

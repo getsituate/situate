@@ -18,7 +18,12 @@ import {
   retryStartupInitialization,
   safeFailureCode,
 } from "./runtime";
-import { incidentDetails, problemReport } from "./report";
+import {
+  DESCRIPTION_LIMIT,
+  incidentDetails,
+  prepareProblemReport,
+  recoveryReportEvidence,
+} from "./report";
 import { openRecoveryEmail, requestRecovery } from "./native";
 import { startErrorRepair } from "./repair";
 const props = defineProps<{
@@ -78,7 +83,7 @@ watch(
           ? document.activeElement
           : undefined;
     if (page === "report" && incident.value && !details.value)
-      details.value = incidentDetails(incident.value, version.value);
+      details.value = recoveryReportEvidence(incident.value, version.value);
     await nextTick();
     if (page)
       dialog.value?.element
@@ -148,7 +153,9 @@ function restart() {
 function email() {
   const current = incident.value;
   if (!current) return;
-  reportBody.value = problemReport(current, details.value);
+  reportBody.value = prepareProblemReport(details.value.split("\n"))(
+    current.description,
+  );
   void perform(async () => {
     const opened = await openRecoveryEmail(reportBody.value).catch(() => false);
     if (incident.value !== current || !state.incidents.includes(current))
@@ -160,7 +167,7 @@ function email() {
 async function repair() {
   const current = incident.value;
   if (!current) return;
-  const safeDetails = details.value || incidentDetails(current, version.value);
+  const safeDetails = incidentDetails(current, version.value);
   await perform(async () => {
     const result = await startErrorRepair({
       id: current.id,
@@ -263,7 +270,7 @@ async function repair() {
       <SituateTextarea
         id="incident-description-input"
         v-model="incident.description"
-        maxlength="2000"
+        :maxlength="DESCRIPTION_LIMIT"
         data-initial-focus
       />
       <SituateDisclosure
@@ -386,6 +393,9 @@ async function repair() {
   gap: var(--situate-space-2);
   flex-wrap: wrap;
   max-width: calc(100% - 32px);
+}
+:global(body:has(.incident-indicator) .recovery-entry) {
+  bottom: calc(45px + max(16px, env(safe-area-inset-bottom)));
 }
 .incident-message {
   text-align: center;

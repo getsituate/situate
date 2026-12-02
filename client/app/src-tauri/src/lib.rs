@@ -19,6 +19,7 @@ mod theme_selection;
 
 mod conversation_projection;
 mod device_locale;
+mod diagnostic_incidents;
 mod diagnostics;
 mod dictation;
 mod document_original;
@@ -124,6 +125,9 @@ macro_rules! application_handler {
             crate::diagnostics::diagnostics_register,
             crate::diagnostics::diagnostics_emit,
             crate::diagnostics::diagnostics_release,
+            crate::diagnostic_incidents::diagnostic_incidents_snapshot,
+            crate::diagnostic_incidents::diagnostic_incidents_set_indicator,
+            crate::diagnostic_incidents::diagnostic_incidents_mark_seen,
             crate::model_failure_capture::model_failure_snapshot,
             crate::model_failure_capture::model_failure_set,
             crate::layout::layout_load,
@@ -223,6 +227,7 @@ pub fn run() {
         .manage(document_thumbnails::Thumbnails::default())
         .manage(dictation::Dictation::default())
         .manage(diagnostics::Diagnostics::default())
+        .manage(diagnostic_incidents::DiagnosticIncidents::default())
         .manage(model_failure_capture::ModelFailureCapture::default())
         .plugin(tauri_plugin_workspace_access::init())
         .plugin(tauri_plugin_provider_platform::init())

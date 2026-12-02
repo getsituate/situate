@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 
 const INVALID: &str = "native.ai.conversation.versionInvalid";
 const CONFLICT: &str = "native.ai.conversation.conflict";
-const STORAGE: &str = "native.ai.storage.failed";
+const STORAGE: &str = crate::ai_storage::CONVERSATION_STORAGE_UNAVAILABLE;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -272,7 +272,6 @@ impl Storage {
         &self,
         include_archive: bool,
     ) -> Result<Vec<ConversationSummary>, String> {
-        let _lock = self.lock_named("conversations.lock")?;
         let Some(root) = self.conversations_directory(false)? else {
             return Ok(Vec::new());
         };
@@ -283,11 +282,25 @@ impl Storage {
             let Some(id) = name.to_str().filter(|id| validate_id(id).is_ok()) else {
                 continue;
             };
-            if !entry.file_type().map_err(|_| STORAGE)?.is_dir() {
-                continue;
+            match entry.file_type() {
+                Ok(kind) if kind.is_dir() => (),
+                Ok(_) => continue,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(_) => return Err(STORAGE.into()),
             }
-            let Ok(Some(context)) = self.read_conversation_context_unlocked(id) else {
-                continue;
+            // Capture the selected history and archive flag together, but don't
+            // hold the workspace lock during projection or the rest of the scan.
+            let (context, archived) = {
+                let _lock = self.lock_conversation(false)?;
+                let Ok(Some(context)) = self.read_conversation_context_unlocked(id) else {
+                    continue;
+                };
+                let archived = if include_archive {
+                    self.conversation_archived_unlocked(id)
+                } else {
+                    Ok(false)
+                };
+                (context, archived)
             };
             if context.project_record().is_err() {
                 continue;
@@ -307,7 +320,7 @@ impl Storage {
                 id: metadata.id,
                 title: metadata.title,
                 revision: metadata.revision,
-                archived: include_archive && self.conversation_archived_unlocked(id)?,
+                archived: archived?,
             });
         }
         summaries.sort_by(|a, b| a.id.cmp(&b.id));

@@ -60,6 +60,7 @@ import updateCopy from "../localization/en.updates.json" with { type: "json" };
 import dictationCopy from "../localization/en.dictation.json" with { type: "json" };
 import guideCopy from "../localization/en.user-guide.json" with { type: "json" };
 import type { Accent } from "./accents";
+import diagnosticsCopy from "../localization/en.diagnostics.json" with { type: "json" };
 
 export type SettingsPage =
   | "formats"
@@ -69,6 +70,7 @@ export type SettingsPage =
   | "dictation"
   | "updates"
   | "about"
+  | "diagnostics"
   | "experimental";
 export const categories = [
   { id: "appearance", label: appearanceCopy.title, icon: "palette" },
@@ -77,10 +79,21 @@ export const categories = [
   { id: "shortcuts", label: shortcutCopy.title, icon: "keyboard" },
   { id: "dictation", label: dictationCopy.title, icon: "mic" },
   { id: "updates", label: updateCopy.title, icon: "update" },
+  { id: "diagnostics", label: diagnosticsCopy.title, icon: "issue" },
   { id: "about", label: updateCopy.about, icon: "info" },
   { id: "experimental", label: "Experimental features", icon: "sparkle" },
 ] as const;
 export const settingsScenarios = [
+  {
+    id: "settings-diagnostics",
+    label: diagnosticsCopy.workshop.recorded,
+    page: "formats",
+  },
+  {
+    id: "settings-diagnostics-empty",
+    label: diagnosticsCopy.workshop.empty,
+    page: "diagnostics",
+  },
   { id: "settings-gmail-off", label: "Experiment off", page: "experimental" },
   {
     id: "settings-gmail-accounts",
@@ -227,6 +240,7 @@ export function createSettingsState(
     detail:
       scenario.startsWith("settings-appearance") ||
       scenario === "settings-shortcuts" ||
+      scenario === "settings-diagnostics-empty" ||
       scenario.startsWith("settings-gmail-"),
     language: "en",
     formats: initialFormats("en", {

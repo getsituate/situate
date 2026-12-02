@@ -128,6 +128,7 @@ impl Storage {
             location: path.to_owned(),
             device: None,
             access_guard: None,
+            conversation_lock_wait: Default::default(),
         }));
         Ok(self)
     }

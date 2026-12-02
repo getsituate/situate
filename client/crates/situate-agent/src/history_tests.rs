@@ -185,18 +185,68 @@ async fn full_legacy_action_receipts_replay_without_an_inferred_input_entry() {
 }
 
 #[tokio::test]
-async fn a_tool_result_is_appended_once_and_its_event_references_the_original() {
+async fn a_tool_result_is_appended_once_when_final_save_waits_for_a_reader() {
+    use std::time::{Duration, Instant};
+
     let host = Fixture::new();
+    host.gate.forget_permits(20);
     let owner = Owner::open(host.clone()).await.unwrap();
     owner
         .submit("run".into(), "Write it".into(), 1)
         .await
         .unwrap();
-    finish(&owner).await;
+    tokio::time::timeout(Duration::from_secs(5), host.entered.notified())
+        .await
+        .unwrap();
+    host.gate.add_permits(1);
+    tokio::time::timeout(Duration::from_secs(5), host.entered.notified())
+        .await
+        .unwrap();
+    let read_lock = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(host.root.path().join(".situate/conversations.lock"))
+        .unwrap();
+    read_lock.try_lock_shared().unwrap();
+    let before = host.storage.list_conversations().unwrap();
+    let reader = std::thread::spawn({
+        let host = host.clone();
+        move || {
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while host.storage.conversation_lock_wait().is_none() {
+                assert!(
+                    Instant::now() < deadline,
+                    "expected the pending save to contend"
+                );
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            read_lock.unlock().unwrap();
+        }
+    });
+    host.gate.add_permits(1);
+    let settled = finish(&owner).await;
+    reader.join().unwrap();
+    assert_eq!(settled.phase, Phase::Idle);
+    assert!(settled.error.is_none());
+    assert!(settled.record.revision > before[0].revision);
+    assert_eq!(host.models.load(Ordering::SeqCst), 2);
+    assert_eq!(host.effects.load(Ordering::SeqCst), 1);
     let page = host
         .storage
         .read_conversation_history("chat", None, 1000)
         .unwrap();
+    assert_eq!(page.metadata.revision, settled.record.revision);
+    assert_eq!(
+        page.entries
+            .iter()
+            .filter(|entry| {
+                entry.kind == "message"
+                    && entry.data["message"]["role"] == "assistant"
+                    && entry.data["message"]["content"][0]["text"] == "Finished"
+            })
+            .count(),
+        1
+    );
     let results: Vec<_> = page
         .entries
         .iter()

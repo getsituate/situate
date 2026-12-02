@@ -61,6 +61,8 @@ import {
   type SettingsState,
 } from "./model";
 import AppearanceSettings from "./AppearanceSettings.vue";
+import DiagnosticsSettings from "./DiagnosticsSettings.vue";
+import type { DiagnosticsState, DiagnosticsAction } from "./diagnostics";
 import { guideById, type GuideTarget } from "../user-guide/manual";
 import guideCopy from "../localization/en.user-guide.json" with { type: "json" };
 import ExperimentalSettings from "./ExperimentalSettings.vue";
@@ -80,6 +82,7 @@ const props = defineProps<{
   state: SettingsState;
   dictation?: DictationState;
   updates?: UpdateState;
+  diagnostics: DiagnosticsState;
   workspaceName: string;
   showNavigation: boolean;
   navigationId: string;
@@ -96,6 +99,7 @@ const emit = defineEmits<{
   gmailToggle: [enabled: boolean];
   dictationAction: [action: DictationAction];
   updateAction: [action: UpdateAction];
+  diagnosticsAction: [action: DiagnosticsAction];
 }>();
 const state = shallowRef(props.state);
 watch(
@@ -148,9 +152,14 @@ onMounted(() => {
 onBeforeUnmount(() => resizeObserver?.disconnect());
 const title = ref<HTMLElement>();
 const categoryNav = ref<HTMLElement>();
+const diagnosticsView = ref<InstanceType<typeof DiagnosticsSettings>>();
+defineExpose({ focusIncident: () => diagnosticsView.value?.focusIncident() });
 const hasConnectionGuide = guideById.has("connect-an-ai-provider");
 
 async function navigate(page: SettingsPage) {
+  if (page === "diagnostics" && props.diagnostics.selected) {
+    emit("diagnosticsAction", { type: "history" });
+  }
   update((s) => {
     s.page = page;
     s.detail = true;
@@ -384,8 +393,12 @@ async function confirmShortcut() {
             class="category-symbol"
           />
           <SituateIcon
-            v-else-if="item.id === 'updates' || item.id === 'about'"
-            :name="item.id === 'about' ? 'info' : 'update'"
+            v-else-if="
+              item.id === 'updates' ||
+              item.id === 'about' ||
+              item.id === 'diagnostics'
+            "
+            :name="item.icon"
             class="category-symbol"
           />
           <span
@@ -444,6 +457,8 @@ async function confirmShortcut() {
             class="settings-page-heading"
             :class="{
               'settings-shortcuts-heading': state.page === 'shortcuts',
+              'settings-incident-heading':
+                state.page === 'diagnostics' && diagnostics.selected,
             }"
           >
             <SituateIconButton
@@ -503,6 +518,12 @@ async function confirmShortcut() {
             "
             :enabled="gmailEnabled"
             @change="emit('gmailToggle', $event)"
+          />
+          <DiagnosticsSettings
+            v-else-if="state.page === 'diagnostics'"
+            ref="diagnosticsView"
+            :state="diagnostics"
+            @action="emit('diagnosticsAction', $event)"
           />
           <AppearanceSettings
             v-else-if="state.page === 'appearance'"

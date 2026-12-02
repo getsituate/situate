@@ -565,6 +565,8 @@ fn snapshot_error(step: &str, error: impl std::fmt::Display) -> String {
     let reason = match error.as_str() {
         "native.ai.storage.busy"
         | "native.ai.storage.failed"
+        | "native.ai.conversation.busy"
+        | "native.ai.conversation.storageUnavailable"
         | "native.ai.conversation.versionInvalid"
         | "native.files.operation.unavailable"
         | "native.files.operation.failed"
@@ -584,12 +586,8 @@ fn observe_storage<T>(
             Ok(value) => return Ok(value),
             Err(error) => error,
         };
-        if !matches!(
-            error.as_str(),
-            "snapshot-list-conversations-native-ai-storage-busy"
-                | "snapshot-read-conversation-native-ai-storage-busy"
-                | "snapshot-settings-read-native-ai-storage-busy"
-        ) || std::time::Instant::now() >= deadline
+        if error != "snapshot-settings-read-native-ai-storage-busy"
+            || std::time::Instant::now() >= deadline
         {
             return Err(error);
         }
@@ -1013,8 +1011,8 @@ mod tests {
     #[test]
     fn snapshot_diagnostics_preserve_only_known_machine_errors() {
         assert_eq!(
-            snapshot_error("list-conversations", "native.ai.storage.busy"),
-            "snapshot-list-conversations-native-ai-storage-busy"
+            snapshot_error("list-conversations", "native.ai.conversation.busy"),
+            "snapshot-list-conversations-native-ai-conversation-busy"
         );
         assert_eq!(
             snapshot_error("file-read", "private-path: secret-value"),
@@ -1031,14 +1029,12 @@ mod tests {
         let value = observe_storage(std::time::Duration::from_secs(2), || {
             reads += 1;
             match reads {
-                1 => Err("snapshot-list-conversations-native-ai-storage-busy".into()),
-                2 => Err("snapshot-read-conversation-native-ai-storage-busy".into()),
-                3 => Err("snapshot-settings-read-native-ai-storage-busy".into()),
+                1 => Err("snapshot-settings-read-native-ai-storage-busy".into()),
                 _ => Ok(json!({"conversations": ["complete"], "settings": {}})),
             }
         })
         .unwrap();
-        assert_eq!(reads, 4);
+        assert_eq!(reads, 2);
         assert_eq!(
             value,
             json!({"conversations": ["complete"], "settings": {}})
@@ -1049,7 +1045,11 @@ mod tests {
         for (timeout, error) in [
             (
                 std::time::Duration::from_secs(2),
-                "snapshot-read-conversation-native-ai-storage-failed",
+                "snapshot-read-conversation-native-ai-conversation-storageUnavailable",
+            ),
+            (
+                std::time::Duration::from_secs(2),
+                "snapshot-list-conversations-native-ai-conversation-busy",
             ),
             (
                 std::time::Duration::from_secs(2),
@@ -1057,7 +1057,7 @@ mod tests {
             ),
             (
                 std::time::Duration::ZERO,
-                "snapshot-list-conversations-native-ai-storage-busy",
+                "snapshot-settings-read-native-ai-storage-busy",
             ),
         ] {
             let mut reads = 0;

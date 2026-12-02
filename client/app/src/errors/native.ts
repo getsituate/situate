@@ -3,6 +3,7 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { listenInWindow } from "../window-events";
 import type { LifecycleCoordinator } from "../lifecycle";
 import { shallowRef } from "vue";
+import { fitsRecoveryDraft } from "./report";
 
 export const recoveryPreparing = shallowRef(false);
 
@@ -111,7 +112,7 @@ export async function requestRecovery(
 }
 
 export async function openRecoveryEmail(body: string): Promise<boolean> {
-  if (new TextEncoder().encode(body).length > 8192) return false;
+  if (!fitsRecoveryDraft(body)) return false;
   try {
     return await invoke<boolean>("recovery_open_email", { body });
   } catch {

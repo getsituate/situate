@@ -1470,19 +1470,80 @@ fn require_conversation(
         .ok_or_else(|| "native.ai.conversation.readFailed".into())
 }
 
+fn observed_conversation_storage<T>(
+    app: &tauri::AppHandle,
+    window: &str,
+    location: &situate_core::workspaces::Location,
+    kind: crate::diagnostics::OperationKind,
+    cache: Option<situate_core::ai_storage::ConversationCache>,
+    operation: impl FnOnce(&Storage) -> Result<T, String>,
+) -> Result<T, String> {
+    use situate_core::ai_storage::CONVERSATION_STORAGE_UNAVAILABLE;
+    let started = std::time::Instant::now();
+    let mut wait = None;
+    let result = local_storage(app, location)
+        .map_err(|error| {
+            if error == "native.ai.storage.failed" {
+                CONVERSATION_STORAGE_UNAVAILABLE.into()
+            } else {
+                error
+            }
+        })
+        .and_then(|storage| {
+            let storage = match cache {
+                Some(cache) => storage.with_conversation_cache(cache),
+                None => storage,
+            };
+            let result = operation(&storage);
+            wait = storage.conversation_lock_wait();
+            result
+        });
+    crate::diagnostics::Operation::report_conversation_storage(started, &result, wait, || {
+        crate::diagnostics::Operation::begin(app, window, &location.id, kind, None)
+    });
+    result
+}
+
+async fn conversation_storage_command<T: Send + 'static>(
+    app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
+    scope: String,
+    save: bool,
+    operation: impl FnOnce(&Storage) -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::workspaces::with_open_storage(&app, window.label(), &scope, |location| {
+            observed_conversation_storage(
+                &app,
+                window.label(),
+                location,
+                crate::diagnostics::OperationKind::Conversation {
+                    save,
+                    initiator: "user",
+                },
+                None,
+                operation,
+            )
+        })
+    })
+    .await
+    .map_err(|_| "native.ai.conversation.storageUnavailable".to_owned())?
+}
+
 #[tauri::command]
 pub async fn ai_conversations(
     app: tauri::AppHandle,
     window: tauri::WebviewWindow,
     scope: String,
 ) -> Result<Vec<ConversationSummary>, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        crate::workspaces::with_open_storage(&app, window.label(), &scope, |location| {
-            local_storage(&app, location)?.list_conversations_for_navigation()
-        })
-    })
+    conversation_storage_command(
+        app,
+        window,
+        scope,
+        false,
+        Storage::list_conversations_for_navigation,
+    )
     .await
-    .map_err(|_| "native.ai.conversation.storageUnavailable".to_owned())?
 }
 
 #[tauri::command]
@@ -1493,13 +1554,10 @@ pub async fn ai_conversation_archive(
     conversation: String,
     archived: bool,
 ) -> Result<(), String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        crate::workspaces::with_open_storage(&app, window.label(), &scope, |location| {
-            local_storage(&app, location)?.set_conversation_archived(&conversation, archived)
-        })
+    conversation_storage_command(app, window, scope, true, move |storage| {
+        storage.set_conversation_archived(&conversation, archived)
     })
     .await
-    .map_err(|_| "native.ai.conversation.storageUnavailable".to_owned())?
 }
 
 #[derive(Deserialize)]
@@ -1527,13 +1585,10 @@ pub async fn ai_conversation_read(
         scope,
         conversation,
     } = read_conversation_request(request.body())?;
-    tauri::async_runtime::spawn_blocking(move || {
-        crate::workspaces::with_open_storage(&app, window.label(), &scope, |location| {
-            require_conversation(&local_storage(&app, location)?, &conversation)
-        })
+    conversation_storage_command(app, window, scope, false, move |storage| {
+        require_conversation(storage, &conversation)
     })
     .await
-    .map_err(|_| "native.ai.conversation.storageUnavailable".to_owned())?
 }
 
 #[derive(Deserialize)]
