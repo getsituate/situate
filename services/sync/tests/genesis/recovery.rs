@@ -367,6 +367,37 @@ fn admission_consumes_challenge_and_enables_only_scoped_member_reads_and_exact_r
 }
 
 #[test]
+fn each_device_has_at_most_one_live_challenge_per_copy() {
+    let db = TestDatabase::new();
+    let mut store = Store::open(db.url(), true).unwrap();
+    let owner = support::register(&mut store, OWNER);
+    let (copy, _, _) = CopyFixture::with_recovery(&mut store, &owner, 1);
+    publish(&copy, &mut store, &owner);
+    let candidate = sign_in(&db, &mut store, &support::fresh_device());
+    let sibling = sign_in(&db, &mut store, &support::fresh_device());
+    let (_, local) = recipient(&candidate, 8);
+    let (_, replacement) = recipient(&candidate, 9);
+    let (_, sibling_keys) = recipient(&sibling, 10);
+    let open = |store: &mut Store, candidate: &Session, local: &LocalRecoveryRecipient| {
+        store.open_v1_recovery(candidate, copy.scope, local.record())
+    };
+    let first = open(&mut store, &candidate, &local).unwrap();
+    assert_eq!(open(&mut store, &candidate, &local).unwrap(), first);
+    assert!(matches!(
+        open(&mut store, &candidate, &replacement),
+        Err(Error::Conflict)
+    ));
+    assert_eq!(open(&mut store, &candidate, &local).unwrap(), first);
+    let second = open(&mut store, &sibling, &sibling_keys).unwrap();
+    assert_ne!(first.challenge.id, second.challenge.id);
+    let count: i64 = connect(db.url())
+        .query_one("SELECT count(*) FROM v1_recovery_challenges", &[])
+        .unwrap()
+        .get(0);
+    assert_eq!(count, 2);
+}
+
+#[test]
 fn expired_or_rollback_invalidated_challenges_never_admit() {
     let db = TestDatabase::new();
     let mut store = Store::open(db.url(), true).unwrap();
@@ -451,8 +482,8 @@ fn v6_to_v7_preserves_existing_published_recovery_material_and_receipts() {
     let mut store = Store::open(db.url(), true).unwrap();
     let owner = support::register(&mut store, OWNER);
     let candidate = sign_in(&db, &mut store, &support::fresh_device());
-    let (_, local) = recipient(&candidate, 8);
-    let (copy, _, envelope) = CopyFixture::with_recovery(&mut store, &owner, 1);
+    let (signer, local) = recipient(&candidate, 8);
+    let (copy, key, envelope) = CopyFixture::with_recovery(&mut store, &owner, 1);
     let first = publish(&copy, &mut store, &owner);
     let scope = copy.scope;
     drop(store);
@@ -495,7 +526,18 @@ fn v6_to_v7_preserves_existing_published_recovery_material_and_receipts() {
         store
             .read_v1_retained_unit(&owner, scope, copy.manifest.reference.id)
             .unwrap(),
-        Some(copy.manifest.bytes)
+        Some(copy.manifest.bytes.clone())
+    );
+    let operation = [36; 32];
+    let entry = admission(&copy, &first, &opening, &key, &signer, &local, operation);
+    let committed = store.admit_v1_recovery(&candidate, scope, &entry).unwrap();
+    drop(store);
+    let mut reopened = Store::open(db.url(), false).unwrap();
+    assert_eq!(
+        reopened
+            .v1_recovery_receipt(&candidate, scope, operation)
+            .unwrap(),
+        Some(committed)
     );
 }
 

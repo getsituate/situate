@@ -218,7 +218,7 @@ Authenticate the session before accepting a body, bound buffering before decodin
 
 |49 Open recovery
 |`[newP]` → `[challenge,record,ct]`
-|Candidate owns `newP.deviceId`; return only the current recovery attachment, bound to the newly issued challenge's tip. No cut, superseded or unpublished copy; no payload access.
+|Candidate owns `newP.deviceId`; return only the current recovery attachment, bound to the issued challenge's tip. Each device has at most one live challenge per copy. A repeat with the same keys returns that challenge without extending its expiry. Different keys cannot replace a live challenge. No cut, superseded or unpublished copy; no payload access.
 
 |50 Read rotation grant
 |`[rotationEntryHash]` → `[route,enc,ct]`

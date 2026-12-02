@@ -299,8 +299,8 @@ impl<'a> Records<'a> {
             .map_err(|_| unconfirmed(mutation))
     }
 
-    /// Reads the complete creator log. The caller must verify it against its own trust anchor.
-    pub(crate) async fn read_creator_log(
+    /// Reads only the initial genesis and first head, before any admission.
+    pub(crate) async fn read_initial_creator_log(
         &self,
         scope: Scope,
     ) -> Result<CreatorLogPage, RecordError> {

@@ -49,6 +49,27 @@ impl Store {
             "DELETE FROM v1_recovery_challenges WHERE copy_id = $1 AND expires_at <= $2",
             &[&copy.copy, &now],
         )?;
+        let record = *published.log.record();
+        if let Some(row) = tx.query_opt(
+            "SELECT id FROM v1_recovery_challenges WHERE copy_id = $1 AND device_id = $2
+             ORDER BY expires_at, id LIMIT 1",
+            &[&copy.copy, &session.device],
+        )? {
+            let challenge = pending(&mut tx, &copy, session, read_digest(&row, 0)?)?
+                .ok_or(Error::CorruptData)?;
+            if !challenge_current(&published.log, &challenge) {
+                return Err(Error::CorruptData);
+            }
+            tx.commit()?;
+            if challenge.recipient != recipient {
+                return Err(Error::Conflict);
+            }
+            return Ok(V1RecoveryOpening {
+                challenge,
+                record,
+                ciphertext: published.ciphertext,
+            });
+        }
         let count: i64 = tx
             .query_one(
                 "SELECT count(*) FROM v1_recovery_challenges WHERE copy_id = $1",
@@ -64,7 +85,6 @@ impl Store {
             .ok_or(Error::InvalidClock)?;
         let mut id = [0; 32];
         getrandom::fill(&mut id).map_err(|_| Error::RandomUnavailable)?;
-        let record = *published.log.record();
         let challenge = RecoveryChallenge {
             id,
             expires: expires_at as u64,
