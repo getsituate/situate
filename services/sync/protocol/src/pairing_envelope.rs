@@ -1,20 +1,23 @@
-use std::num::NonZeroU64;
+use std::{
+    convert::Infallible,
+    num::NonZeroU64,
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
 
 use hpke::{
     Deserializable, Kem as KemTrait, OpModeR, OpModeS, Serializable,
     aead::{AeadTag, ChaCha20Poly1305},
     kdf::HkdfSha256,
     kem::X25519HkdfSha256,
-    rand_core::SeedableRng as _,
-    single_shot_open_inout_detached, single_shot_seal_inout_detached_with_rng,
+    rand_core::{TryCryptoRng, TryRng},
+    setup_sender_with_rng, single_shot_open_inout_detached,
 };
-use rand_chacha::ChaCha20Rng;
 use ring::{rand, rand::SecureRandom as _, signature, signature::KeyPair as _};
 use sha2::{Digest as _, Sha256};
-use zeroize::Zeroizing;
+use zeroize::{Zeroize as _, Zeroizing};
 
 use crate::{
-    Digest, Error, PairingComparison, PairingContext, PairingView, Scope,
+    Digest, Error, PairingComparison, PairingContext, PairingView, Scope, VerifiedLog,
     cbor::{self, Decoder},
     verify::{check_ed25519_key, check_x25519_encoding, verify_signature},
 };
@@ -26,6 +29,7 @@ type EncappedKey = <Kem as KemTrait>::EncappedKey;
 type Signature = [u8; 64];
 const CLEAR_BYTES: usize = 1 + 3 * (2 + 32);
 const CIPHERTEXT_BYTES: usize = CLEAR_BYTES + 16;
+const PAIRING_LIFETIME: Duration = Duration::from_secs(600);
 
 struct Route {
     context: PairingContext,
@@ -106,7 +110,45 @@ pub struct PairingEpochKey<'a> {
     pub scope: &'a Scope,
     pub epoch: NonZeroU64,
     pub content_key: &'a [u8; 32],
-    pub genesis_signing_key: [u8; 32],
+}
+
+/// The approver's local confirmation for one transcript, not a grant or an
+/// attestation that the user compared the codes.
+pub struct LocalPairingConfirmation {
+    view: PairingView,
+    transcript: Digest,
+    joined_at: Instant,
+}
+
+impl LocalPairingConfirmation {
+    /// Call only from the user's confirmation of the independent comparison.
+    /// Use the original local join time, not the time of confirmation. Discard
+    /// this and the transcript if the interaction stops or is cancelled.
+    pub fn record_after_user_comparison(
+        comparison: &PairingComparison<'_>,
+        joined_at: Instant,
+    ) -> Result<Self, Error> {
+        let confirmation = Self {
+            view: *comparison.view(),
+            transcript: comparison.transcript_hash(),
+            joined_at,
+        };
+        confirmation.check_live()?;
+        Ok(confirmation)
+    }
+
+    fn check_live(&self) -> Result<(), Error> {
+        if !Instant::now()
+            .checked_duration_since(self.joined_at)
+            .is_some_and(|elapsed| elapsed < PAIRING_LIFETIME)
+            || !SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .is_ok_and(|now| now.as_secs() < self.view.context.expires)
+        {
+            return Err(Error::PairingStopped);
+        }
+        Ok(())
+    }
 }
 
 /// Authenticated delivery, not proof of user comparison, log validity, or admission.
@@ -130,25 +172,41 @@ pub fn sign_pairing_confirmation(
     )
 }
 
-/// Call only after the approver independently compares both displays and
-/// confirms this live attempt against its authenticated tip. Retries must
-/// resend the existing envelope, not call this again for the same attempt.
+/// Supply the current locally verified log for the selected workspace, not a
+/// log retained from when the attempt began. This projection supports only the
+/// initial creator; the caller still checks cancellation and service access.
+/// Retries must resend the existing envelope, not seal again for the attempt.
 pub fn seal_pairing_envelope(
     comparison: &PairingComparison<'_>,
+    local_confirmation: LocalPairingConfirmation,
     confirmation: Signature,
+    current_log: &VerifiedLog,
     approver_signing_key: &signature::Ed25519KeyPair,
     approver_hpke_secret: &[u8; 32],
     epoch_key: PairingEpochKey<'_>,
 ) -> Result<PairingEnvelope, Error> {
     let PairingView { scope, context } = comparison.view();
-    if scope != epoch_key.scope {
+    local_confirmation.check_live()?;
+    if local_confirmation.view != *comparison.view()
+        || local_confirmation.transcript != comparison.transcript_hash()
+        || scope != current_log.scope()
+        || scope != epoch_key.scope
+    {
         return Err(Error::PairingViewMismatch);
     }
-    if context.epoch != epoch_key.epoch {
+    if &context.approver != current_log.creator() {
+        return Err(Error::PairingRoleMismatch);
+    }
+    if context.epoch != current_log.record().epoch || context.epoch != epoch_key.epoch {
         return Err(Error::EpochMismatch);
     }
+    if current_log.head().is_none()
+        || context.pin != current_log.tip().1
+        || context.recovery_generation != current_log.record().generation
+    {
+        return Err(Error::PairingViewMismatch);
+    }
     verify_confirmation(comparison, &confirmation)?;
-    check_ed25519_key(epoch_key.genesis_signing_key)?;
     let sender = local_hpke_key(approver_hpke_secret, &context.approver.hpke_key)?;
     let recipient = public_hpke_key(context.recipient.hpke_key)?;
     if approver_signing_key.public_key().as_ref() != context.approver.signing_key {
@@ -156,12 +214,12 @@ pub fn seal_pairing_envelope(
     }
 
     let rng = rand::SystemRandom::new();
-    let mut ephemeral_rng = {
-        let mut seed = Zeroizing::new([0; 32]);
-        rng.fill(seed.as_mut_slice())
-            .map_err(|_| Error::Randomness)?;
-        ChaCha20Rng::from_seed(*seed)
+    let mut ephemeral_rng = EncapsulationEntropy {
+        seed: Zeroizing::new([0; 32]),
+        state: EntropyState::Ready,
     };
+    rng.fill(ephemeral_rng.seed.as_mut_slice())
+        .map_err(|_| Error::Randomness)?;
     let mut token = Zeroizing::new([0; 32]);
     rng.fill(token.as_mut_slice())
         .map_err(|_| Error::Randomness)?;
@@ -171,20 +229,26 @@ pub fn seal_pairing_envelope(
         confirmation,
         token_hash: token_hash(comparison, &token),
     };
-    let mut buffer = Zeroizing::new(Vec::with_capacity(CLEAR_BYTES));
-    cbor::array(&mut buffer, 3);
-    cbor::bytes(&mut buffer, epoch_key.content_key);
-    cbor::bytes(&mut buffer, &epoch_key.genesis_signing_key);
-    cbor::bytes(&mut buffer, token.as_slice());
-    let (enc, tag) = single_shot_seal_inout_detached_with_rng::<ChaCha20Poly1305, HkdfSha256, Kem>(
+    let sender_setup = setup_sender_with_rng::<ChaCha20Poly1305, HkdfSha256, Kem>(
         &OpModeS::Auth(sender),
         &recipient,
         &route.binding(7, scope),
-        buffer.as_mut_slice().into(),
-        &route.binding(8, scope),
         &mut ephemeral_rng,
-    )
-    .map_err(|_| Error::Encryption)?;
+    );
+    if !matches!(ephemeral_rng.state, EntropyState::Consumed) {
+        return Err(Error::Randomness);
+    }
+    let (enc, mut hpke) = sender_setup.map_err(|_| Error::Encryption)?;
+
+    local_confirmation.check_live()?;
+    let mut buffer = Zeroizing::new(Vec::with_capacity(CLEAR_BYTES));
+    cbor::array(&mut buffer, 3);
+    cbor::bytes(&mut buffer, epoch_key.content_key);
+    cbor::bytes(&mut buffer, &current_log.creator().signing_key);
+    cbor::bytes(&mut buffer, token.as_slice());
+    let tag = hpke
+        .seal_inout_detached(buffer.as_mut_slice().into(), &route.binding(8, scope))
+        .map_err(|_| Error::Encryption)?;
     let encapsulation = enc.to_bytes().into();
     let mut ciphertext = [0; CIPHERTEXT_BYTES];
     ciphertext[..CLEAR_BYTES].copy_from_slice(&buffer);
@@ -269,6 +333,47 @@ pub fn open_pairing_candidate(
         delivery_token,
     })
 }
+
+enum EntropyState {
+    Ready,
+    Consumed,
+    Invalid,
+}
+
+// The pinned DHKEM requests one 32-byte IKM. Its RNG trait cannot report an
+// error, so an unexpected request poisons setup; no plaintext is sealed with it.
+struct EncapsulationEntropy {
+    seed: Zeroizing<[u8; 32]>,
+    state: EntropyState,
+}
+
+impl TryRng for EncapsulationEntropy {
+    type Error = Infallible;
+
+    fn try_next_u32(&mut self) -> Result<u32, Self::Error> {
+        self.try_fill_bytes(&mut [])?;
+        Ok(0)
+    }
+
+    fn try_next_u64(&mut self) -> Result<u64, Self::Error> {
+        self.try_fill_bytes(&mut [])?;
+        Ok(0)
+    }
+
+    fn try_fill_bytes(&mut self, out: &mut [u8]) -> Result<(), Self::Error> {
+        if matches!(self.state, EntropyState::Ready) && out.len() == self.seed.len() {
+            out.copy_from_slice(self.seed.as_slice());
+            self.state = EntropyState::Consumed;
+        } else {
+            out.zeroize();
+            self.state = EntropyState::Invalid;
+        }
+        self.seed.zeroize();
+        Ok(())
+    }
+}
+
+impl TryCryptoRng for EncapsulationEntropy {}
 
 fn public_hpke_key(bytes: [u8; 32]) -> Result<PublicKey, Error> {
     check_x25519_encoding(bytes)?;
@@ -357,4 +462,36 @@ fn approval_bytes(scope: &Scope, route: &Route, sealed_hash: &Digest) -> Vec<u8>
     route.write(&mut out);
     cbor::bytes(&mut out, sealed_hash);
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn encapsulation_entropy_is_wiped_and_only_accepts_one_full_request() {
+        let source = || EncapsulationEntropy {
+            seed: Zeroizing::new([42; 32]),
+            state: EntropyState::Ready,
+        };
+        let mut entropy = source();
+        let mut output = [0; 32];
+        entropy.try_fill_bytes(&mut output).unwrap();
+        assert_eq!(output, [42; 32]);
+        assert_eq!(*entropy.seed, [0; 32]);
+        assert!(matches!(entropy.state, EntropyState::Consumed));
+        entropy.try_fill_bytes(&mut output).unwrap();
+        assert!(matches!(entropy.state, EntropyState::Invalid));
+        assert_eq!(output, [0; 32]);
+
+        let mut entropy = source();
+        let mut short = [42; 31];
+        entropy.try_fill_bytes(&mut short).unwrap();
+        assert!(matches!(entropy.state, EntropyState::Invalid));
+        assert_eq!(short, [0; 31]);
+        assert_eq!(*entropy.seed, [0; 32]);
+        entropy.try_fill_bytes(&mut output).unwrap();
+        assert!(matches!(entropy.state, EntropyState::Invalid));
+        assert_eq!(output, [0; 32]);
+    }
 }

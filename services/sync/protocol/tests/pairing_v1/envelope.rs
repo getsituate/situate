@@ -1,7 +1,12 @@
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
 use ring::signature::Ed25519KeyPair;
-use situate_sync_protocol::pairing_envelope::{
-    OpenedPairingCandidate, PairingEnvelope, PairingEpochKey, open_pairing_candidate,
-    seal_pairing_envelope, sign_pairing_confirmation,
+use situate_sync_protocol::{
+    EntryBody, Head, PairingComparison, RecoveryRecord, Transition, UnitRef, VerifiedLog,
+    pairing_envelope::{
+        LocalPairingConfirmation, OpenedPairingCandidate, PairingEnvelope, PairingEpochKey,
+        open_pairing_candidate, seal_pairing_envelope, sign_pairing_confirmation,
+    },
 };
 
 use super::{Approver, Error, PairingTranscript, PairingView, Recipient, bytes32, view};
@@ -196,19 +201,92 @@ fn envelope_rejects_noncanonical_shapes_and_wire_tampering() {
     }
 }
 
+fn genesis(local: PairingView, key: &Ed25519KeyPair) -> VerifiedLog {
+    let creator = local.context.approver;
+    let record = RecoveryRecord {
+        epoch: 1.try_into().unwrap(),
+        generation: 1.try_into().unwrap(),
+        id: [4; 32],
+        recovery_key: local.context.recipient.signing_key,
+        ciphertext_hash: [5; 32],
+    };
+    let entry = EntryBody {
+        actor: creator.device,
+        operation: [6; 32],
+        transition: Transition::Genesis {
+            creator,
+            record_hash: record.hash(&local.scope),
+            restart: None,
+        },
+    }
+    .sign(&local.scope, key)
+    .unwrap();
+    VerifiedLog::from_genesis(local.scope, creator.signing_key, &entry, record).unwrap()
+}
+
+fn publish(log: &mut VerifiedLog, key: &Ed25519KeyPair) {
+    let counter = (log.tip().0 + 1) as u8;
+    let entry = EntryBody {
+        actor: log.creator().device,
+        operation: [counter; 32],
+        transition: Transition::Publication {
+            counter: u64::from(counter).try_into().unwrap(),
+            previous: log.tip().1,
+            head: Head::new(
+                [counter; 32],
+                UnitRef::new([counter; 32], 256, [7; 32]).unwrap(),
+                vec![],
+            )
+            .unwrap(),
+        },
+    }
+    .sign(log.scope(), key)
+    .unwrap();
+    log.replay_publication(&entry).unwrap();
+}
+
+fn live_view(log: &VerifiedLog) -> PairingView {
+    let mut local = view();
+    local.context.expires = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+        + 600;
+    local.context.pin = log.tip().1;
+    local.context.epoch = log.record().epoch;
+    local.context.recovery_generation = log.record().generation;
+    local.context.approver = *log.creator();
+    local
+}
+
 #[test]
-fn sealing_checks_local_keys_and_epoch_and_uses_fresh_encapsulation_and_token() {
-    let local = view();
+fn confirmed_initial_creator_seals_only_with_local_keys_and_fresh_encapsulation() {
+    let approver = Ed25519KeyPair::from_seed_unchecked(&SENDER_SEED).unwrap();
+    let mut log = genesis(view(), &approver);
+    publish(&mut log, &approver);
+    let local = live_view(&log);
     let pairing = opened(local, bytes32("salt_b"));
     let comparison = pairing.comparison().unwrap();
-    let approver = Ed25519KeyPair::from_seed_unchecked(&SENDER_SEED).unwrap();
     let recipient = Ed25519KeyPair::from_seed_unchecked(&RECIPIENT_SEED).unwrap();
     let confirmation = sign_pairing_confirmation(&comparison, &recipient).unwrap();
+    let joined = Instant::now();
     let key = || PairingEpochKey {
         scope: &local.scope,
         epoch: local.context.epoch,
         content_key: &[42; 32],
-        genesis_signing_key: fixture("genesis").try_into().unwrap(),
+    };
+    let seal = |confirmation, signing, secret, material| {
+        let local =
+            LocalPairingConfirmation::record_after_user_comparison(&comparison, joined).unwrap();
+        seal_pairing_envelope(
+            &comparison,
+            local,
+            confirmation,
+            &log,
+            signing,
+            secret,
+            material,
+        )
     };
     for (signature, signing, secret, material, error) in [
         (
@@ -244,13 +322,13 @@ fn sealing_checks_local_keys_and_epoch_and_uses_fresh_encapsulation_and_token() 
         ),
     ] {
         assert_eq!(
-            seal_pairing_envelope(&comparison, signature, signing, secret, material).err(),
+            seal(signature, signing, secret, material).err(),
             Some(error),
         );
     }
 
-    let seal = || {
-        seal_pairing_envelope(&comparison, confirmation, &approver, &SENDER_SECRET, key())
+    let seal_fresh = || {
+        seal(confirmation, &approver, &SENDER_SECRET, key())
             .unwrap()
             .encode()
     };
@@ -258,7 +336,7 @@ fn sealing_checks_local_keys_and_epoch_and_uses_fresh_encapsulation_and_token() 
         let envelope = PairingEnvelope::decode(wire).unwrap();
         open_pairing_candidate(&comparison, &confirmation, &RECIPIENT_SECRET, &envelope).unwrap()
     };
-    let (a, b) = (seal(), seal());
+    let (a, b) = (seal_fresh(), seal_fresh());
     let encapsulation = |wire: &[u8]| {
         let end = wire.len() - 2 - CIPHERTEXT_BYTES;
         end - ENCAPSULATION_BYTES..end
@@ -266,6 +344,134 @@ fn sealing_checks_local_keys_and_epoch_and_uses_fresh_encapsulation_and_token() 
     assert_ne!(a[encapsulation(&a)], b[encapsulation(&b)]);
     let (a, b) = (open(&a), open(&b));
     assert_eq!(*a.content_key, *key().content_key);
-    assert_eq!(a.genesis_signing_key, key().genesis_signing_key);
+    assert_eq!(a.genesis_signing_key, log.creator().signing_key);
     assert!(a.delivery_token.as_slice() != b.delivery_token.as_slice());
+}
+
+#[test]
+fn refuses_to_seal_after_tip_advances_in_the_same_epoch() {
+    let signer = Ed25519KeyPair::from_seed_unchecked(&SENDER_SEED).unwrap();
+    let mut log = genesis(view(), &signer);
+    publish(&mut log, &signer);
+    let pairing = opened(live_view(&log), bytes32("salt_b"));
+    let comparison = pairing.comparison().unwrap();
+    let local = LocalPairingConfirmation::record_after_user_comparison(&comparison, Instant::now())
+        .unwrap();
+    publish(&mut log, &signer);
+    assert_eq!(log.record().epoch, comparison.view().context.epoch);
+    assert_eq!(
+        log.record().generation,
+        comparison.view().context.recovery_generation
+    );
+    assert_ne!(log.tip().1, comparison.view().context.pin);
+    assert_eq!(
+        seal_for_log(&comparison, local, &log, &signer).err(),
+        Some(Error::PairingViewMismatch)
+    );
+}
+
+#[test]
+fn refuses_unpublished_log_or_different_scope_epoch_generation_or_creator() {
+    let signer = Ed25519KeyPair::from_seed_unchecked(&SENDER_SEED).unwrap();
+    let mut log = genesis(view(), &signer);
+    let try_seal = |local_view, log: &VerifiedLog| {
+        let pairing = opened(local_view, bytes32("salt_b"));
+        let comparison = pairing.comparison().unwrap();
+        let local =
+            LocalPairingConfirmation::record_after_user_comparison(&comparison, Instant::now())
+                .unwrap();
+        seal_for_log(&comparison, local, log, &signer).err()
+    };
+    assert_eq!(
+        try_seal(live_view(&log), &log),
+        Some(Error::PairingViewMismatch)
+    );
+    publish(&mut log, &signer);
+    type ViewMutation = fn(&mut PairingView);
+    let cases: [(ViewMutation, Error); 6] = [
+        (|v| v.scope.service[0] ^= 1, Error::PairingViewMismatch),
+        (
+            |v| v.context.epoch = 2.try_into().unwrap(),
+            Error::EpochMismatch,
+        ),
+        (
+            |v| v.context.recovery_generation = 2.try_into().unwrap(),
+            Error::PairingViewMismatch,
+        ),
+        (
+            |v| v.context.approver.device = "ca112233-4455-4677-8899-aabbccddeeff".parse().unwrap(),
+            Error::PairingRoleMismatch,
+        ),
+        (
+            |v| v.context.approver.signing_key[0] ^= 1,
+            Error::PairingRoleMismatch,
+        ),
+        (
+            |v| v.context.approver.hpke_key[0] ^= 1,
+            Error::PairingRoleMismatch,
+        ),
+    ];
+    for (mutate, error) in cases {
+        let mut local = live_view(&log);
+        mutate(&mut local);
+        assert_eq!(try_seal(local, &log), Some(error));
+    }
+}
+
+#[test]
+fn local_confirmation_cannot_move_to_another_transcript_or_outlive_either_deadline() {
+    let signer = Ed25519KeyPair::from_seed_unchecked(&SENDER_SEED).unwrap();
+    let mut log = genesis(view(), &signer);
+    publish(&mut log, &signer);
+    let live = live_view(&log);
+    let a = opened(live, bytes32("salt_b"));
+    let b = opened(live, [0; 32]);
+    let joined = Instant::now();
+    let comparison = a.comparison().unwrap();
+    let local =
+        LocalPairingConfirmation::record_after_user_comparison(&comparison, joined).unwrap();
+    assert_eq!(
+        seal_for_log(&b.comparison().unwrap(), local, &log, &signer).err(),
+        Some(Error::PairingViewMismatch)
+    );
+
+    let too_old = joined - Duration::from_secs(600);
+    assert_eq!(
+        LocalPairingConfirmation::record_after_user_comparison(&comparison, too_old).err(),
+        Some(Error::PairingStopped)
+    );
+    let mut expired = live;
+    expired.context.expires = 0;
+    let expired = opened(expired, bytes32("salt_b"));
+    assert_eq!(
+        LocalPairingConfirmation::record_after_user_comparison(
+            &expired.comparison().unwrap(),
+            joined
+        )
+        .err(),
+        Some(Error::PairingStopped)
+    );
+}
+
+fn seal_for_log(
+    comparison: &PairingComparison<'_>,
+    local_confirmation: LocalPairingConfirmation,
+    log: &VerifiedLog,
+    approver: &Ed25519KeyPair,
+) -> Result<PairingEnvelope, Error> {
+    let recipient = Ed25519KeyPair::from_seed_unchecked(&RECIPIENT_SEED).unwrap();
+    let confirmation = sign_pairing_confirmation(comparison, &recipient).unwrap();
+    seal_pairing_envelope(
+        comparison,
+        local_confirmation,
+        confirmation,
+        log,
+        approver,
+        &SENDER_SECRET,
+        PairingEpochKey {
+            scope: &comparison.view().scope,
+            epoch: comparison.view().context.epoch,
+            content_key: &[42; 32],
+        },
+    )
 }
