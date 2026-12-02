@@ -2,13 +2,14 @@ mod probes;
 
 use std::{
     env,
+    fs::{self, File, TryLockError},
     io::{self, Write},
     net::{SocketAddrV4, TcpListener},
     path::{Path, PathBuf},
     process::ExitCode,
 };
 
-use situate_sync::Store;
+use situate_sync::{Error, Store};
 use tempfile::NamedTempFile;
 
 const USAGE: &str = "Usage: situate-sync --listen <IPv4:PORT> --data-dir <PATH> [--initialize] [--ready-file <NEW_PATH>]";
@@ -69,10 +70,35 @@ fn write_ready(path: &Path, bound: SocketAddrV4) -> io::Result<()> {
     std::fs::hard_link(temp.path(), path)
 }
 
+fn lock_data_dir(path: &Path, initialize: bool) -> Result<File, Box<dyn std::error::Error>> {
+    if initialize {
+        fs::create_dir_all(path)?;
+    }
+    match fs::metadata(path) {
+        Ok(metadata) if metadata.is_dir() => {}
+        Ok(_) => return Err(io::Error::from(io::ErrorKind::NotADirectory).into()),
+        Err(error) if !initialize && error.kind() == io::ErrorKind::NotFound => {
+            return Err(Error::UninitializedStore.into());
+        }
+        Err(error) => return Err(error.into()),
+    }
+    // Lock the directory itself so a refused start never leaves a lock file behind.
+    let directory = File::open(path)?;
+    match directory.try_lock() {
+        Ok(()) => Ok(directory),
+        Err(TryLockError::WouldBlock) => {
+            Err("synchronization store is locked by another service instance".into())
+        }
+        Err(TryLockError::Error(error)) => Err(error.into()),
+    }
+}
+
 fn run() -> Result<(), Box<dyn std::error::Error>> {
     let options = Options::parse()?;
     let listener = TcpListener::bind(options.listen)
         .map_err(|error| format!("cannot bind listener: {error}"))?;
+    let _runtime_lock = lock_data_dir(&options.data_dir, options.initialize)
+        .map_err(|error| format!("cannot open store: {error}"))?;
     let _store = Store::open(options.data_dir, options.initialize)
         .map_err(|error| format!("cannot open store: {error}"))?;
     if let Some(path) = options.ready_file {

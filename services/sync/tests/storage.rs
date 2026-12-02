@@ -503,16 +503,21 @@ fn concurrent_staging_shares_account_limits_and_publication_frees_staging_budget
 fn initialization_never_replaces_an_unknown_or_incompatible_store() {
     let dir = tempdir().unwrap();
     let data = dir.path().join("data");
-    assert!(matches!(Store::open(&data, false), Err(Error::Io(_))));
+    assert!(matches!(
+        Store::open(&data, false),
+        Err(Error::UninitializedStore)
+    ));
     assert!(!data.exists());
     fs::create_dir(&data).unwrap();
-    fs::write(data.join("foreign-state"), "preserve me").unwrap();
+    let abandoned = data.join(".tmpAbandoned");
+    fs::write(&abandoned, "preserve me").unwrap();
     assert!(matches!(
         Store::open(&data, true),
         Err(Error::NonEmptyDataDirectory)
     ));
     assert!(!data.join("sync.sqlite3").exists());
-    fs::remove_file(data.join("foreign-state")).unwrap();
+    assert_eq!(fs::read(&abandoned).unwrap(), b"preserve me");
+    fs::remove_file(abandoned).unwrap();
     fs::write(data.join("sync.sqlite3"), "invalid SQLite file").unwrap();
     assert!(Store::open(&data, true).is_err());
     assert_eq!(

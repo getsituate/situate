@@ -8,6 +8,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use situate_sync::Store;
 use tempfile::tempdir;
 
 const TIMEOUT: Duration = Duration::from_secs(8);
@@ -105,7 +106,7 @@ fn request(address: SocketAddrV4, request: &[u8]) -> String {
 #[test]
 fn initializes_binds_and_restarts_without_replacing_readiness() {
     let dir = tempdir().unwrap();
-    let data = dir.path().join("data dir");
+    let data = dir.path().join("parent").join("data dir");
     let ready = dir.path().join("first.ready");
     let mut service = Service::start("127.0.0.1:0", &data, &ready, true);
     let address = service.wait_ready(&ready);
@@ -160,7 +161,10 @@ fn failed_bind_or_open_never_reports_readiness() {
     let ready = dir.path().join("ready");
     let mut missing = Service::start("127.0.0.1:0", &data, &ready, false);
     assert!(!missing.wait_exit().success());
-    assert!(missing.stderr().contains("cannot open store"));
+    assert_eq!(
+        missing.stderr(),
+        "situate-sync: cannot open store: synchronization store is not initialized\n"
+    );
     assert!(!ready.exists());
     assert!(!data.exists());
 
@@ -177,13 +181,94 @@ fn failed_bind_or_open_never_reports_readiness() {
     assert!(!data.exists());
 
     fs::create_dir(&data).unwrap();
+    let mut empty = Service::start("127.0.0.1:0", &data, &ready, false);
+    assert!(!empty.wait_exit().success());
+    assert_eq!(
+        empty.stderr(),
+        "situate-sync: cannot open store: synchronization store is not initialized\n"
+    );
+    assert!(!ready.exists());
+    assert_eq!(fs::read_dir(&data).unwrap().count(), 0);
+
     fs::write(data.join("sync.sqlite3"), b"not a database").unwrap();
     let mut corrupt = Service::start("127.0.0.1:0", &data, &ready, true);
     assert!(!corrupt.wait_exit().success());
-    assert!(corrupt.stderr().contains("cannot open store"));
+    let error = corrupt.stderr();
+    assert!(error.contains("cannot open store: SQLite operation failed"));
+    assert!(!error.contains("synchronization store is not initialized"));
     assert!(!ready.exists());
     assert_eq!(
         fs::read(data.join("sync.sqlite3")).unwrap(),
         b"not a database"
     );
+    assert_eq!(fs::read_dir(&data).unwrap().count(), 1);
+}
+
+#[test]
+fn a_running_service_excludes_other_instances_until_exit() {
+    let dir = tempdir().unwrap();
+    let data = dir.path().join("data");
+    let ready = dir.path().join("first.ready");
+    let denied_ready = dir.path().join("denied.ready");
+    let db = data.join("sync.sqlite3");
+    let mut store = Store::open(&data, true).unwrap();
+    let session = store.provision_account().unwrap();
+    let copy = store
+        .create_copy(&session, "setup", b"recovery record")
+        .unwrap();
+    drop(store);
+    let original_db = fs::read(&db).unwrap();
+
+    let mut first = Service::start("127.0.0.1:0", &data, &ready, false);
+    let address = first.wait_ready(&ready);
+    for initialize in [false, true] {
+        let mut second = Service::start("127.0.0.1:0", &data, &denied_ready, initialize);
+        assert!(!second.wait_exit().success());
+        assert!(
+            second
+                .stderr()
+                .contains("synchronization store is locked by another service instance")
+        );
+        assert!(!denied_ready.exists());
+    }
+    for path in ["/healthz", "/readyz"] {
+        let probe = format!("GET {path} HTTP/1.1\r\nHost: localhost\r\n\r\n");
+        assert_eq!(request(address, probe.as_bytes()), "HTTP/1.1 200 OK");
+    }
+    assert_eq!(fs::read(&db).unwrap(), original_db);
+    assert_eq!(fs::read_dir(&data).unwrap().count(), 1);
+    drop(first);
+
+    let mut restarted = Service::start("127.0.0.1:0", &data, &denied_ready, false);
+    restarted.wait_ready(&denied_ready);
+    assert_eq!(fs::read(&db).unwrap(), original_db);
+    drop(restarted);
+    let mut store = Store::open(&data, false).unwrap();
+    assert_eq!(
+        store.recovery_record(&session, &copy).unwrap(),
+        b"recovery record"
+    );
+}
+
+#[test]
+fn initialization_requires_the_runtime_lock_before_writing() {
+    let dir = tempdir().unwrap();
+    let data = dir.path().join("data");
+    fs::create_dir(&data).unwrap();
+    let guard = fs::File::open(&data).unwrap();
+    guard.try_lock().unwrap();
+    let ready = dir.path().join("ready");
+    let mut blocked = Service::start("127.0.0.1:0", &data, &ready, true);
+    assert!(!blocked.wait_exit().success());
+    assert!(
+        blocked
+            .stderr()
+            .contains("synchronization store is locked by another service instance")
+    );
+    assert!(!ready.exists());
+    assert_eq!(fs::read_dir(&data).unwrap().count(), 0);
+
+    drop(guard);
+    let mut initialized = Service::start("127.0.0.1:0", &data, &ready, true);
+    initialized.wait_ready(&ready);
 }
