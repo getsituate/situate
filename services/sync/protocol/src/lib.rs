@@ -24,6 +24,7 @@ mod tests;
 pub use client::{SealedUnit, open, seal};
 pub use genesis_wire::{
     GenesisReceipt, GenesisRequest, GenesisSubmission, MAX_GENESIS_REQUEST_BYTES,
+    ProvisionalLogPage, ProvisionalLogRequest,
 };
 pub use log::{
     DeviceRecord, EntryBody, GenesisAttachment, Head, MAX_LOG_ITEM_BYTES, MAX_PAYLOAD_REFS,

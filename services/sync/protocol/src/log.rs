@@ -173,7 +173,7 @@ impl RecoveryRecord {
         cbor::bytes(out, &self.ciphertext_hash);
     }
 
-    fn read(input: &mut Decoder<'_>) -> Result<Self, Error> {
+    pub(crate) fn read(input: &mut Decoder<'_>) -> Result<Self, Error> {
         input.array(2)?;
         input.array(4)?;
         Ok(Self {
