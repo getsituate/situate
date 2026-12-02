@@ -42,7 +42,7 @@ def authority(name):
     return context, base64.b64encode(openssl("x509", "-in", ca, "-outform", "DER")).decode("ascii")
 
 
-def serve(raw, context, action, original):
+def serve(raw, context, action, args, original):
     if context is None:
         incoming = raw.recv(4096)
         raw.sendall(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
@@ -59,7 +59,20 @@ def serve(raw, context, action, original):
         while line := reader.readline().strip():
             name, value = line.split(b":", 1)
             headers[name.lower()] = value.strip()
-        body = json.loads(reader.read(int(headers[b"content-length"])))
+        body = reader.read(int(headers[b"content-length"]))
+        if action == "records":
+            expected, response = args
+            assert route == b"/v1/sync/records"
+            assert headers[b"authorization"] == b"Bearer " + b"ab" * 32
+            assert headers[b"content-type"] == b"application/vnd.situate.sync+cbor"
+            assert headers[b"accept"] == b"application/vnd.situate.sync+cbor"
+            assert headers[b"accept-encoding"] == b"identity"
+            assert b"content-encoding" not in headers
+            assert body == bytes.fromhex(expected)
+            if response != "-":
+                connection.sendall(bytes.fromhex(response))
+            return {"recordRequest": True}, original
+        body = json.loads(body)
         assert body["email"] == ADDRESS
         result = {"accountRequest": True}
         if action == "code":
@@ -91,12 +104,12 @@ def main():
         listener.settimeout(8)
         print(json.dumps({"port": listener.getsockname()[1], **{name: ca for name, (_, ca) in contexts.items()}}))
         for command in sys.stdin:
-            mode, action = command.split()
+            mode, action, *args = command.split()
             context = None if mode == "plain" else contexts[mode][0]
             raw, _ = listener.accept()
             with raw:
                 raw.settimeout(4)
-                result, continuity = serve(raw, context, action, continuity)
+                result, continuity = serve(raw, context, action, args, continuity)
             print(json.dumps(result))
 
 

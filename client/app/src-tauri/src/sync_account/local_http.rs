@@ -69,8 +69,11 @@ impl LocalHttp {
         }
     }
 
-    #[allow(dead_code, reason = "The v1 request caller is not wired yet.")]
-    pub(crate) fn service_namespace(&self) -> [u8; 32] {
+    pub(super) fn is_https(&self) -> bool {
+        self.origin.scheme() == "https"
+    }
+
+    pub(super) fn service_namespace(&self) -> [u8; 32] {
         self.service_namespace
     }
 
@@ -122,6 +125,10 @@ fn client_builder() -> ClientBuilder {
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
         .retry(reqwest::retry::never())
+        .no_gzip()
+        .no_brotli()
+        .no_zstd()
+        .no_deflate()
         .http1_only()
         .connect_timeout(Duration::from_secs(2))
         .timeout(Duration::from_secs(12))

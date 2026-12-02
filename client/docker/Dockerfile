@@ -146,11 +146,13 @@ USER builder
 
 FROM windows-toolchain AS windows
 COPY --chown=builder:builder client/ ./
+COPY --chown=builder:builder services/sync/protocol/ /workspace/services/sync/protocol/
 COPY --chown=builder:builder design/brand/ /workspace/design/brand/
 # Direct runs also require an explicit licence acknowledgement at the release entry point.
 CMD ["npm", "run", "release", "--", "--platform", "windows", "--windows-cross"]
 
 FROM dependencies AS linux
 COPY --chown=builder:builder client/ ./
+COPY --chown=builder:builder services/sync/protocol/ /workspace/services/sync/protocol/
 COPY --chown=builder:builder design/brand/ /workspace/design/brand/
 CMD ["npm", "run", "release", "--", "--platform", "linux"]

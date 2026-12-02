@@ -4818,6 +4818,7 @@ dependencies = [
  "situate-host-posix",
  "situate-host-windows",
  "situate-migrations",
+ "situate-sync-protocol",
  "system-configuration",
  "tauri",
  "tauri-build",
@@ -4956,6 +4957,13 @@ dependencies = [
  "situate-host",
  "tar",
  "tempfile",
+]
+
+[[package]]
+name = "situate-sync-protocol"
+version = "0.1.0"
+dependencies = [
+ "sha2 0.11.0",
 ]
 
 [[package]]
