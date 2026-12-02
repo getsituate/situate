@@ -5,7 +5,7 @@ The Situate Synchronization Service authorizes devices, stores encrypted revisio
 
 ==== Scope and authority
 
-An account session identifies the account and device. A workspace grant authorizes that device to access one server copy. Local decryption is a separate check. An authenticated account can list and manage its copies without unlocking them; an account session alone does not permit reading revision payloads or issuing a content grant. The service uses its own non-reusable identifiers for server copies. A local path, workspace name or diagnostic identifier is not evidence of access or identity. Restarting synchronization creates a new server copy identity; old grants and transfers do not carry over.
+An account session identifies the account and device. A workspace grant authorizes that device to access one server copy. Local decryption is a separate check. An authenticated account can list and manage its copies without unlocking them; an account session alone does not permit reading revision payloads or issuing a content grant. The service uses its own non-reusable identifiers for server copies. A local path, workspace name or diagnostic identifier is not evidence of access or identity. Under the <<sync-v1-restart,proposed restart cutover>>, the first successful publication under the new identity supersedes the explicitly selected old copy in the same transaction. Old grants and transfers do not carry over.
 
 [cols="1,3",options="header"]
 |===
@@ -24,7 +24,7 @@ An account session identifies the account and device. A workspace grant authoriz
 |A device that can decrypt the workspace prepares a new record after the user secures the new key. The service checks the device grant and expected recovery generation. It replaces the record and its corresponding recovery authorization state together or leaves both unchanged. A retry or status lookup refers to the same replacement; a concurrent replacement cannot overwrite a newer generation. Replacing recovery protection does not rotate the content key or invalidate older records already copied elsewhere.
 
 |Revoke a device
-|The account can revoke one device's grant on one copy without decrypting the workspace. The service rejects new reads, uploads and publications under the revoked grant, including publication of ciphertext staged before revocation. This does not recall bytes already delivered, erase local data or replace content-key rotation.
+|The account can revoke one device's grant on one copy without decrypting the workspace. The service rejects new reads, uploads and publications under the revoked grant, including publication of ciphertext staged before revocation. This does not recall bytes already delivered, erase local data or pause other devices. It does not initiate the separate proposed content-key rotation.
 |===
 
 A fresh device can accept authenticated published state without proof that it is the newest ever published. A returning device must not silently integrate a state it already knows has been superseded. <<synchronization-key-protocol-v1,The proposed v1 protocol>> defines authenticated checkpoints for that distinction. The service must not accept a client flag saying that pairing or recovery succeeded.
@@ -126,4 +126,4 @@ A request that returns `408` or loses its response may still commit. Clients che
 |Concurrent requests cannot exceed the account's allowance. The last published revision and local changes remain intact.
 |===
 
-The HTTP interface above does not implement the proposed v1 profile. Before external availability, obtain independent review of the complete protocol and verify released-format compatibility and interrupted integration in the client. See <<encrypted-git-synchronization>> for the client and protocol boundaries.
+The HTTP interface above is distinct from the <<sync-v1-carrier,proposed v1 carrier>>. Before external availability, obtain independent review of the complete protocol and verify released-format compatibility and interrupted integration in the client. See <<encrypted-git-synchronization>> for the client and protocol boundaries.
