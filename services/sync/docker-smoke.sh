@@ -5,6 +5,7 @@ readonly DATA_DIR=/var/lib/situate-sync
 readonly MISSING_STORE='synchronization store is not initialized'
 work_dir=
 image=
+built_tag=
 volume=
 container=
 
@@ -21,8 +22,8 @@ cleanup() {
   if [[ -n "$volume" ]]; then
     docker volume rm "$volume" >/dev/null || status=1
   fi
-  if [[ -n "$image" ]]; then
-    docker image rm "$image" >/dev/null || status=1
+  if [[ -n "$built_tag" ]]; then
+    docker image rm "$built_tag" >/dev/null || status=1
   fi
   if [[ -n "$work_dir" ]]; then
     rmdir "$work_dir" || status=1
@@ -87,25 +88,34 @@ require_ready() {
 }
 
 main() {
-  if [[ "${1:-}" == --help ]]; then
-    printf 'Usage: %s\nBuild the sync image and check startup and store reuse with a disposable Docker volume.\n' "${0##*/}"
+  local usage="Usage: ${0##*/} [--image sha256:<local-image-id>]"
+  if [[ $# == 1 && "$1" == --help ]]; then
+    printf '%s\nCheck startup and store reuse with a disposable Docker volume. Build the image unless a local image ID is supplied.\n' "$usage"
     return
   fi
-  [[ $# == 0 ]] || die "Usage: ${0##*/}"
+  if [[ $# != 0 ]]; then
+    [[ $# == 2 && "$1" == --image && "$2" =~ ^sha256:[0-9a-f]{64}$ ]] || die "$usage"
+    image="$2"
+  fi
   command -v docker >/dev/null || die 'Docker is required.'
   command -v curl >/dev/null || die 'curl is required.'
   command -v grep >/dev/null || die 'grep is required.'
 
-  local context tag
-  context="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
   trap cleanup EXIT
   trap 'exit 130' INT
   trap 'exit 143' TERM
   trap 'exit 129' HUP
-  work_dir="$(mktemp -d "${TMPDIR:-/tmp}/situate-sync.XXXXXXXX")"
-  tag="situate-sync-smoke:${work_dir##*.}"
-  docker build --tag "$tag" "$context"
-  image="$tag"
+  if [[ -z "$image" ]]; then
+    local context tag
+    context="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+    work_dir="$(mktemp -d "${TMPDIR:-/tmp}/situate-sync.XXXXXXXX")"
+    tag="situate-sync-smoke:${work_dir##*.}"
+    docker build --tag "$tag" "$context"
+    built_tag="$tag"
+    image="$(docker image inspect --format '{{.Id}}' "$built_tag")"
+  fi
+  [[ "$(docker image inspect --format '{{.Id}}' "$image")" == "$image" ]] ||
+    die 'The requested local image is not available.'
   volume="$(docker volume create)"
 
   require_store_refusal

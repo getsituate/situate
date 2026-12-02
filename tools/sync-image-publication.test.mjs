@@ -1,0 +1,298 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+import { planPaths } from "./pipeline-plan.mjs";
+
+const path = ".github/workflows/publish-sync-image.yml";
+const workflow = readFileSync(new URL(`../${path}`, import.meta.url), "utf8");
+const [verify, publish] = workflow.split(/^ {2}publish:$/m);
+const source = "a".repeat(40);
+const imageId = `sha256:${"b".repeat(64)}`;
+const image = "ghcr.io/getsituate/situate-sync";
+const hash = (content) => createHash("sha256").update(content).digest("hex");
+const shellAvailable =
+  process.platform !== "win32" &&
+  spawnSync("bash", ["-c", "command -v python3 && command -v sha256sum"])
+    .status === 0;
+
+function run(name, env, stubs = "") {
+  const step = workflow.split(`      - name: ${name}\n`)[1];
+  assert.ok(step, name);
+  const script = step.match(/^ {8}run: \|\n((?: {10}[^\n]*\n|\n)+)/m);
+  assert.ok(script, name);
+  const result = spawnSync(
+    "bash",
+    [
+      "-euo",
+      "pipefail",
+      "-c",
+      `${stubs}\n${script[1].replace(/^ {10}/gm, "")}`,
+    ],
+    {
+      env: { PATH: process.env.PATH, ...env },
+      encoding: "utf8",
+    },
+  );
+  assert.ifError(result.error);
+  return result;
+}
+
+function fixture(t) {
+  const scratch = mkdtempSync(join(tmpdir(), "sync-image-contract-"));
+  t.after(() => rmSync(scratch, { recursive: true, force: true }));
+  const output = join(scratch, "output");
+  const env = {
+    IMAGE: image,
+    PLATFORM: "linux/amd64",
+    GITHUB_EVENT_NAME: "workflow_dispatch",
+    GITHUB_REPOSITORY: "getsituate/situate",
+    GITHUB_REF: "refs/heads/main",
+    GITHUB_WORKFLOW_REF:
+      "getsituate/situate/.github/workflows/publish-sync-image.yml@refs/heads/main",
+    GITHUB_SHA: source,
+    REF_PROTECTED: "true",
+    WORKFLOW_SHA: source,
+    GITHUB_EVENT_PATH: join(scratch, "event.json"),
+    REPOSITORY: JSON.stringify({
+      full_name: "getsituate/situate",
+      default_branch: "main",
+    }),
+    BRANCH: JSON.stringify({
+      name: "main",
+      protected: true,
+      commit: { sha: source },
+    }),
+    GITHUB_OUTPUT: output,
+    GITHUB_STEP_SUMMARY: join(scratch, "summary"),
+    GITHUB_RUN_ID: "123",
+    GITHUB_RUN_ATTEMPT: "1",
+    GITHUB_SERVER_URL: "https://github.com",
+    GITHUB_ACTOR: "operator",
+    GH_TOKEN: "fixture-token",
+    RUNNER_TEMP: scratch,
+    TEST_IDENTITY: `${imageId} linux/amd64 ${source}`,
+  };
+  writeFileSync(
+    env.GITHUB_EVENT_PATH,
+    JSON.stringify({ repository: JSON.parse(env.REPOSITORY) }),
+  );
+  return { scratch, output, env };
+}
+
+const gh = `gh() {
+  case "$*" in
+    'api --hostname github.com repos/getsituate/situate/branches/main') printf '%s' "$BRANCH";;
+    'api --hostname github.com repos/getsituate/situate') printf '%s' "$REPOSITORY";;
+    *) return 99;;
+  esac
+}`;
+
+test("publication is manual, approval-gated and separate from macOS delivery", () => {
+  assert.match(workflow, /^on:\n {2}workflow_dispatch:\n\npermissions: \{\}$/m);
+  assert.doesNotMatch(
+    verify,
+    /packages:|docker (login|image push)|environment:/,
+  );
+  assert.match(publish, /^ {4}needs: verify$/m);
+  assert.match(
+    publish,
+    /^ {4}environment: sync-image-publication\n {4}concurrency:\n {6}group: sync-image-publication\n {6}cancel-in-progress: false$/m,
+  );
+  assert.match(
+    publish,
+    /^ {4}permissions:\n {6}contents: read\n {6}packages: write$/m,
+  );
+  assert.doesNotMatch(
+    publish,
+    /actions\/checkout|docker buildx build|^\s+cargo |secrets\./m,
+    "the publisher does not run from a source checkout",
+  );
+  for (const action of workflow.matchAll(/^ +(?:- )?uses: (\S+)$/gm))
+    assert.match(
+      action[1],
+      /^actions\/(checkout|upload-artifact|download-artifact)@[a-f0-9]{40}$/,
+    );
+  for (const mode of ["verify", "release"]) {
+    const plan = planPaths([path, "tools/sync-image-publication.test.mjs"], {
+      mode,
+    });
+    assert.equal(plan.appImpact, false);
+    assert.deepEqual(plan.reasons, []);
+    assert.ok(plan.lanes.some(({ suites }) => suites.includes("runner-unit")));
+  }
+});
+
+test(
+  "source selection refuses stale, unprotected and forged dispatches",
+  { skip: !shellAvailable },
+  (t) => {
+    const { env } = fixture(t);
+    const check = (overrides = {}) =>
+      run("Validate source", { ...env, ...overrides }, gh);
+    const valid = check();
+    assert.equal(valid.status, 0, valid.stderr);
+    for (const invalid of [
+      { GITHUB_EVENT_NAME: "push" },
+      { GITHUB_SERVER_URL: "https://github.example.com" },
+      { GITHUB_REPOSITORY: "fork/situate" },
+      { GITHUB_REF: "refs/tags/main" },
+      { REF_PROTECTED: "false" },
+      { GITHUB_WORKFLOW_REF: `${env.GITHUB_WORKFLOW_REF}-other` },
+      { GITHUB_SHA: "refs/heads/main", WORKFLOW_SHA: "refs/heads/main" },
+      { WORKFLOW_SHA: "c".repeat(40) },
+      { BRANCH: env.BRANCH.replace(source, "c".repeat(40)) },
+      { BRANCH: env.BRANCH.replace("true", "false") },
+      { BRANCH: "{}" },
+      { GITHUB_EVENT_PATH: "/missing-event" },
+    ])
+      assert.notEqual(check(invalid).status, 0, JSON.stringify(invalid));
+    assert.notEqual(
+      run("Require publication to be enabled", { PUBLICATION_ENABLED: "" })
+        .status,
+      0,
+    );
+    assert.equal(
+      run("Require publication to be enabled", { PUBLICATION_ENABLED: "true" })
+        .status,
+      0,
+    );
+  },
+);
+
+test(
+  "only the smoked image ID is archived and the publisher rejects a mismatched handoff",
+  { skip: !shellAvailable },
+  (t) => {
+    const { scratch, output, env } = fixture(t);
+    const build = `git() { [[ "$*" == "archive $GITHUB_SHA:services/sync" ]]; }
+  bash() { [[ "$*" == "services/sync/docker-smoke.sh --image $TEST_ID" ]] && touch "$RUNNER_TEMP/smoked"; }
+  docker() {
+    case "$1 $2" in
+      'buildx build') [[ "$*" == *' --platform linux/amd64 --load '* ]];;
+      'image inspect') printf '%s' "$TEST_IDENTITY";;
+      'image save') [[ "$5" == "$TEST_ID" && -f "$RUNNER_TEMP/smoked" ]] && printf archive > "$4";;
+      *) return 99;;
+    esac
+  }`;
+    const built = run(
+      "Build, smoke-test and save the image",
+      { ...env, TEST_ID: imageId },
+      build,
+    );
+    assert.equal(built.status, 0, built.stderr);
+    assert.equal(
+      readFileSync(output, "utf8"),
+      `image_id=${imageId}\narchive_sha256=${hash("archive")}\n`,
+    );
+    mkdirSync(join(scratch, "sync-image"));
+    const archive = join(scratch, "sync-image", "sync-image.tar");
+    writeFileSync(archive, readFileSync(join(scratch, "sync-image.tar")));
+    const load = `docker() {
+    case "$1 $2" in
+      'image load') [[ "$4" == "$RUNNER_TEMP/sync-image/sync-image.tar" ]] && touch "$RUNNER_TEMP/loaded";;
+      'image inspect') [[ "$5" == "$IMAGE_ID" && -f "$RUNNER_TEMP/loaded" ]] && printf '%s' "$TEST_IDENTITY";;
+      *) return 99;;
+    esac
+  }`;
+    const check = (overrides = {}) =>
+      run(
+        "Load and verify the tested image",
+        {
+          ...env,
+          IMAGE_ID: imageId,
+          ARCHIVE_SHA256: hash("archive"),
+          ...overrides,
+        },
+        load,
+      );
+    assert.equal(check({ ARCHIVE_SHA256: "c".repeat(64) }).status, 1);
+    assert.throws(() => readFileSync(join(scratch, "loaded")), {
+      code: "ENOENT",
+    });
+    assert.equal(check().status, 0);
+    for (const identity of [
+      env.TEST_IDENTITY.replace("amd64", "arm64"),
+      env.TEST_IDENTITY.replace(imageId, `sha256:${"d".repeat(64)}`),
+      env.TEST_IDENTITY.replace(source, "c".repeat(40)),
+    ])
+      assert.notEqual(check({ TEST_IDENTITY: identity }).status, 0);
+  },
+);
+
+test(
+  "publisher rechecks main before writes and reports the verified manifest digest",
+  { skip: !shellAvailable },
+  (t) => {
+    const { scratch, output, env } = fixture(t);
+    const tag = `${image}:sha-${source}-123-1`;
+    const manifest = JSON.stringify({
+      schemaVersion: 2,
+      config: { digest: imageId },
+      layers: [],
+    });
+    const reference = `${image}@sha256:${hash(manifest)}`;
+    const check = (overrides = {}) =>
+      run(
+        "Publish and verify the registry digest",
+        {
+          ...env,
+          IMAGE_ID: imageId,
+          MANIFEST: manifest,
+          TAG: tag,
+          REFERENCE: reference,
+          ...overrides,
+        },
+        `${gh}
+  docker() {
+    case "$1 $2" in
+      'image tag') [[ "$3 $4" == "$IMAGE_ID $TAG" ]];;
+      'login ghcr.io') [[ -z "\${GH_TOKEN+x}" && $(cat) == fixture-token ]] && touch "$RUNNER_TEMP/login";;
+      'image push') [[ "$3 $4 $5" == "--platform linux/amd64 $TAG" ]];;
+      'buildx imagetools') [[ "$*" == "buildx imagetools inspect --raw $TAG" || "$*" == "buildx imagetools inspect --raw $REFERENCE" ]] && printf '%s' "$MANIFEST";;
+      *) return 99;;
+    esac
+  }`,
+      );
+    assert.notEqual(
+      check({ BRANCH: env.BRANCH.replace(source, "c".repeat(40)) }).status,
+      0,
+    );
+    assert.notEqual(
+      check({ REPOSITORY: env.REPOSITORY.replace('"main"', '"other"') }).status,
+      0,
+    );
+    assert.throws(() => readFileSync(join(scratch, "login")), {
+      code: "ENOENT",
+    });
+    assert.notEqual(
+      check({ MANIFEST: manifest.replace(imageId, `sha256:${"c".repeat(64)}`) })
+        .status,
+      0,
+    );
+    assert.throws(() => readFileSync(output), { code: "ENOENT" });
+    const result = check();
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(readFileSync(output, "utf8"), `image_ref=${reference}\n`);
+    const provenance = readFileSync(
+      join(scratch, "sync-image-provenance.json"),
+      "utf8",
+    );
+    assert.doesNotMatch(provenance, /fixture-token/);
+    const { source_sha, platform, image_ref, image_id } =
+      JSON.parse(provenance);
+    assert.deepEqual(
+      [source_sha, platform, image_ref, image_id],
+      [source, "linux/amd64", reference, imageId],
+    );
+  },
+);
