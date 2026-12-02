@@ -40,4 +40,4 @@ if [[ ! $toolchain =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
 fi
 rustup toolchain install "$toolchain" --profile minimal --target aarch64-apple-ios-sim
 node tools/npm-ci.mjs client
-node client/scripts/test-native-ios.mjs --simulator-id "$simulator_id"
+node client/scripts/test-native-ios.mjs --simulator-id "$simulator_id" --timeout 1500

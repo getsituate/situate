@@ -13,6 +13,7 @@ import {
   fstatSync,
   lstatSync,
   mkdirSync,
+  mkdtempSync,
   openSync,
   readFileSync,
   realpathSync,
@@ -49,6 +50,12 @@ const UUID =
 const fail = (message) => {
   throw new Error(message);
 };
+export function smokeTimeoutMs(seconds = "900") {
+  const value = Number(seconds);
+  if (!/^\d{1,4}$/.test(seconds) || value < 1 || value > 1800)
+    fail("The iOS smoke timeout must be between 1 and 1800 seconds.");
+  return value * 1000;
+}
 export function validateSimulator(id) {
   if (typeof id !== "string" || !UUID.test(id))
     fail("An explicit simulator UUID is required.");
@@ -810,7 +817,7 @@ export function smokeProjectSpec(source, paths) {
     '$1"CODE_SIGNING_ALLOWED[sdk=iphonesimulator*]": YES',
   );
 }
-export async function buildSmokeApp(apple, simulatorId) {
+export async function buildSmokeApp(apple, simulatorId, products) {
   const selected = requireSimulator(
     await apple.call("list_sims", { enabled: true }),
     simulatorId,
@@ -825,8 +832,10 @@ export async function buildSmokeApp(apple, simulatorId) {
       "AD_HOC_CODE_SIGNING_ALLOWED=YES",
       "CODE_SIGN_STYLE=Manual",
       "DEVELOPMENT_TEAM=",
+      `CONFIGURATION_BUILD_DIR=${products}`,
     ],
   });
+  return join(products, `${SMOKE_IDENTITY.productName}.app`);
 }
 export function releaseSmokeSession({
   cleanupFailed,
@@ -873,6 +882,7 @@ export async function nativeIos(
   {
     simulatorId,
     signal,
+    timeoutMs = smokeTimeoutMs(),
     execute = run,
     appleFactory = (environment, signal) => new AppleTools(environment, signal),
   },
@@ -897,6 +907,7 @@ export async function nativeIos(
     provider,
     container,
     supervisor,
+    products,
     installed = false,
     completed = false;
   const sessionController = new AbortController();
@@ -962,7 +973,7 @@ export async function nativeIos(
       cwd: paths.app,
       env,
       signal: sessionController.signal,
-      timeoutMs: 900000,
+      timeoutMs,
     })
       .catch((error) => {
         sessionFailure = error;
@@ -992,18 +1003,12 @@ export async function nativeIos(
       preferXcodebuild: true,
     });
     checkDefaults(await apple.call("session_show_defaults"), defaults);
-    await buildSmokeApp(apple, simulatorId);
-    const built = toolData(
-      await apple.call("get_sim_app_path", { platform: "iOS Simulator" }),
-    );
-    const appPath = built.appPath;
-    if (
-      !appPath ||
-      !realpathSync(appPath).startsWith(
-        realpathSync(defaults.derivedDataPath) + "/",
-      )
-    )
-      fail("The built app is outside the reserved output.");
+    // Reserve a fresh output directory so only this build's bundle can be installed.
+    products = mkdtempSync(join(paths.output, "native-smoke-products-"));
+    const appPath = await buildSmokeApp(apple, simulatorId, products);
+    assertLocalPath(paths.root, appPath);
+    if (!existsSync(appPath) || !lstatSync(appPath).isDirectory())
+      fail("The iOS smoke bundle is missing from the reserved build output.");
     const bundle = toolData(await apple.call("get_app_bundle_id", { appPath }));
     if (bundle.bundleId !== BUNDLE)
       fail("The built artifact is not the isolated smoke app.");
@@ -1092,6 +1097,13 @@ export async function nativeIos(
       sessionController.abort();
       await session;
       if (sessionFailure?.cleanupUnsafe) cleanupFailed = true;
+      if (products && !cleanupFailed) {
+        try {
+          rmSync(products, { recursive: true, force: true });
+        } catch (error) {
+          firstFailure ??= error;
+        }
+      }
       cleanupComplete = true;
     } finally {
       try {
@@ -1129,15 +1141,17 @@ if (
     const { values } = parseArgs({
       options: {
         "simulator-id": { type: "string" },
+        timeout: { type: "string" },
         help: { type: "boolean" },
       },
     });
     if (values.help)
       console.log(
-        "Usage: node client/scripts/test-native-ios.mjs --simulator-id UUID\nRuns two synthetic debug app launches on a simulator without an existing smoke container.",
+        "Usage: node client/scripts/test-native-ios.mjs --simulator-id UUID [--timeout SECONDS]\nRuns two synthetic debug app launches on a simulator without an existing smoke container.",
       );
     else {
       validateSimulator(values["simulator-id"]);
+      const timeoutMs = smokeTimeoutMs(values.timeout);
       const paths = sessionPaths(
         fileURLToPath(new URL("../", import.meta.url)),
       );
@@ -1159,9 +1173,10 @@ if (
           JSON.stringify(
             await nativeIos(paths, {
               simulatorId: values["simulator-id"],
+              timeoutMs,
               signal: AbortSignal.any([
                 controller.signal,
-                AbortSignal.timeout(900000),
+                AbortSignal.timeout(timeoutMs),
               ]),
             }),
           ),
