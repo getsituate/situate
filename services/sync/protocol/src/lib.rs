@@ -46,6 +46,8 @@ pub use reservation_wire::{
 pub use scope::{Scope, UuidV4};
 pub use staged_unit_wire::{MAX_STAGED_UNIT_REQUEST_BYTES, StagedUnitRequest};
 pub use unit::{Digest, Id, MAX_UNIT_BYTES, ParsedUnit, UnitHeader, UnitPosition, UnitRef};
+#[cfg(feature = "client")]
+pub use verify::VerifiedManifestHead;
 #[cfg(feature = "verify")]
 pub use verify::{
     LogPin, MAX_LOG_PUBLICATIONS, OperationBinding, PublicationByteBudget, PublicationRoute,
@@ -58,6 +60,7 @@ pub enum Error {
     InvalidUuid,
     InvalidHeader,
     InvalidLength,
+    PlaintextTooLarge,
     UnitIdMismatch,
     EpochMismatch,
     HeaderMismatch,
@@ -97,6 +100,7 @@ impl std::fmt::Display for Error {
             Self::InvalidUuid => "invalid UUIDv4",
             Self::InvalidHeader => "invalid unit header",
             Self::InvalidLength => "invalid unit length",
+            Self::PlaintextTooLarge => "unit plaintext exceeds the size limit",
             Self::UnitIdMismatch => "unexpected unit ID",
             Self::EpochMismatch => "unexpected unit epoch",
             Self::HeaderMismatch => "unexpected unit header",

@@ -1,11 +1,11 @@
 use std::collections::BTreeSet;
-use std::num::NonZeroU64;
 
 use crate::cbor::{self, Decoder};
+use crate::client::open_bounded;
 use crate::unit::MIN_UNIT_BYTES;
 use crate::{
-    Digest, Error, Head, Id, MAX_PAYLOAD_REFS, MAX_UNIT_BYTES, Scope, UnitHeader, UnitPosition,
-    UnitRef, open,
+    Digest, Error, Id, MAX_PAYLOAD_REFS, MAX_UNIT_BYTES, UnitHeader, UnitPosition, UnitRef,
+    VerifiedManifestHead,
 };
 
 const GIT_SHA1: u64 = 1;
@@ -208,19 +208,16 @@ impl Manifest {
         Ok(manifest)
     }
 
-    /// Authenticates a manifest that declares only the current revision as chunk
-    /// origin. Supply the scope, epoch, head, and predecessor from the verified log.
-    /// A signed reference alone is not evidence that an ancestor descriptor matches.
+    /// Authenticates the manifest against the verified log's current head and
+    /// predecessor. Rejects ancestor reuse even if the signed references match.
     /// Success does not check payload headers or plaintext, Git history, or export contents.
     pub fn open_current(
-        scope: &Scope,
-        epoch: NonZeroU64,
+        context: &VerifiedManifestHead<'_>,
         epoch_key: &[u8; 32],
-        head: &Head,
-        expected_parent: Option<Id>,
         bytes: &[u8],
         policy: &ManifestPolicy<'_>,
     ) -> Result<Self, ManifestError> {
+        let (scope, epoch, head, expected_parent) = context.binding();
         let reference = head.manifest();
         let header = UnitHeader {
             epoch,
@@ -228,7 +225,18 @@ impl Manifest {
             id: reference.id,
             position: UnitPosition::Manifest,
         };
-        let plaintext = open(scope, epoch_key, &header, reference, bytes)?;
+        let plaintext = open_bounded(
+            scope,
+            epoch_key,
+            &header,
+            reference,
+            bytes,
+            policy.byte_limit(),
+        )
+        .map_err(|error| match error {
+            Error::PlaintextTooLarge => ManifestError::LimitExceeded,
+            other => other.into(),
+        })?;
         let manifest = Self::decode(&plaintext, policy)?;
         if manifest.revision != head.revision() || manifest.parent != expected_parent {
             return Err(ManifestError::HeadMismatch);
@@ -242,10 +250,11 @@ impl Manifest {
         if units != head.payload() {
             return Err(ManifestError::HeadMismatch);
         }
-        if manifest
-            .payloads()
-            .flat_map(|p| &p.chunks)
-            .any(|c| c.origin != manifest.revision)
+        if context.reuses_payload()
+            || manifest
+                .payloads()
+                .flat_map(|p| &p.chunks)
+                .any(|c| c.origin != manifest.revision)
         {
             return Err(ManifestError::UnverifiedReuse);
         }

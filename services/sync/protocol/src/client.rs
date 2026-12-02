@@ -94,6 +94,24 @@ pub fn open(
     expected_reference: &UnitRef,
     bytes: &[u8],
 ) -> Result<Vec<u8>, Error> {
+    open_bounded(
+        scope,
+        epoch_key,
+        expected_header,
+        expected_reference,
+        bytes,
+        MAX_UNIT_BYTES,
+    )
+}
+
+pub(crate) fn open_bounded(
+    scope: &Scope,
+    epoch_key: &[u8; 32],
+    expected_header: &UnitHeader,
+    expected_reference: &UnitRef,
+    bytes: &[u8],
+    max_plaintext_bytes: usize,
+) -> Result<Vec<u8>, Error> {
     if bytes.len() != expected_reference.byte_length() {
         return Err(Error::InvalidLength);
     }
@@ -103,8 +121,12 @@ pub fn open(
         return Err(Error::HeaderMismatch);
     }
 
+    let ciphertext = unit.ciphertext();
+    if ciphertext.len() - TAG_BYTES > max_plaintext_bytes {
+        return Err(Error::PlaintextTooLarge);
+    }
     let key = unit_key(scope, epoch_key, expected_header)?;
-    let mut buffer = unit.ciphertext().to_vec();
+    let mut buffer = ciphertext.to_vec();
     let plaintext_len = key
         .open_in_place(
             aead::Nonce::assume_unique_for_key(NONCE),

@@ -111,6 +111,34 @@ impl ReturningLog {
     }
 }
 
+/// The signed head and its predecessor at a verified log's current tip.
+#[cfg(feature = "client")]
+pub struct VerifiedManifestHead<'a> {
+    log: &'a VerifiedLog,
+    head: &'a Head,
+}
+
+#[cfg(feature = "client")]
+impl VerifiedManifestHead<'_> {
+    pub(crate) fn binding(&self) -> (&Scope, NonZeroU64, &Head, Option<Id>) {
+        (
+            &self.log.scope,
+            self.log.record.epoch,
+            self.head,
+            self.log.parent_revision,
+        )
+    }
+
+    pub(crate) fn reuses_payload(&self) -> bool {
+        self.head.payload().iter().any(|unit| {
+            self.log
+                .payload_history
+                .get(&unit.id)
+                .is_some_and(|(_, origin)| *origin != self.head.revision())
+        })
+    }
+}
+
 /// The authenticated projection of a same-scope chain supporting kinds 0 and 4.
 /// It retains one head and bounded indexes: at most 8192 operations, revisions,
 /// and manifest IDs each, and 8192 × 256 historical payload references. It does
@@ -124,6 +152,8 @@ pub struct VerifiedLog {
     counter: u64,
     tip: Digest,
     head: Option<Head>,
+    #[cfg(feature = "client")]
+    parent_revision: Option<Id>,
     operations: HashSet<Id>,
     revisions: HashSet<Id>,
     payload_history: HashMap<Id, (UnitRef, Id)>,
@@ -180,6 +210,8 @@ impl VerifiedLog {
             counter: 0,
             tip: entry.hash(&scope),
             head: None,
+            #[cfg(feature = "client")]
+            parent_revision: None,
             operations: HashSet::new(),
             revisions: HashSet::new(),
             payload_history: HashMap::new(),
@@ -233,6 +265,16 @@ impl VerifiedLog {
 
     pub fn head(&self) -> Option<&Head> {
         self.head.as_ref()
+    }
+
+    /// Returns no context until a publication has been verified. For a returning
+    /// client, use the log from [`ReturningLog::finish`] to enforce its saved pin.
+    #[cfg(feature = "client")]
+    pub fn manifest_head(&self) -> Option<VerifiedManifestHead<'_>> {
+        Some(VerifiedManifestHead {
+            log: self,
+            head: self.head()?,
+        })
     }
 
     /// Replay signed metadata without downloads; this cannot establish cutover or
@@ -361,6 +403,10 @@ impl VerifiedLog {
         }
         self.counter = counter;
         self.tip = entry.hash(&self.scope);
+        #[cfg(feature = "client")]
+        {
+            self.parent_revision = self.head().map(Head::revision);
+        }
         self.head = Some(head.clone());
     }
 }
