@@ -240,7 +240,7 @@ The overview lists the workspaces connected to the official service. For each wo
 
 The user revokes access for one device in one workspace at a time. Before revoking access, Situate identifies the workspace and device and explains the effect: that device can no longer upload or download changes for this workspace through the service. This does not sign the device out of the account, change its access to other workspaces, or erase content already on it. The workspace and its copies remain intact. Situate reports revocation only once the service confirms it; if the result is unclear, it does not show the device as removed.
 
-Revoking service access is distinct from protecting future content if someone has obtained the workspace key from a compromised device. See <<adr-0029>> for key rotation and its limits.
+Revoking service access does not pause other devices or replace the recovery key. It is distinct from protecting future content if someone has obtained the workspace key. The <<synchronization-key-protocol-v1,proposed rotation protocol>> describes a separate path for that case, not part of ordinary pilot revocation.
 
 [[view-account-data-and-copy-workspaces]]
 ==== View account data or copy a workspace
@@ -267,11 +267,11 @@ Cancelling or failing before the replacement takes effect leaves the previous ke
 
 If no authorized device or recovery key can unlock the synced workspace, the user can restart sync from a usable local copy. They open that copy, go to its <<synchronization-settings,Synchronization settings>> and choose *Reconnect this copy*. *Can’t unlock this workspace?* offers the restart after Situate matches the local workspace to the synced one. It is not available in *Bring a workspace from sync*.
 
-image::{architecture-diagrams-root}/restart-sync-from-local-copy.svg["If no device or recovery key can unlock the synced workspace, open a usable local copy and use its Synchronization settings to restart. Review the local folder, then secure a new recovery key before starting the upload."]
+image::{architecture-diagrams-root}/restart-sync-from-local-copy.svg["If no device or recovery key can unlock the synced workspace, open a usable local copy and use its Synchronization settings to restart. Review the local folder and secure a new recovery key before starting the upload. The old server copy is replaced only after the new copy's first publication."]
 
 Before proceeding, the user sees the local folder that will be the source. Situate explains that a restart does not recover changes that exist only in the old synced copy. If the user cancels before starting, the local folder stays usable and the existing sync state is unchanged.
 
-The user saves or prints a <<set-up-sync-for-an-existing-workspace,new workspace recovery key>> and confirms it is secured before the first upload. Synchronization starts from the selected folder; it does not restore the previous encrypted state. Other devices keep their local data. They must reconcile with the new sync state before publishing changes rather than silently replacing it with an old copy.
+The user saves or prints a <<set-up-sync-for-an-existing-workspace,new workspace recovery key>> and confirms it is secured before the first upload. Synchronization starts from the selected folder; it does not restore the previous encrypted state. The <<sync-v1-restart,proposed v1 cutover>> verifies the restart with a fresh email code and asks for final confirmation. The old server copy remains active until the new copy's first publication succeeds. If the result is unclear, the initiating device checks that same request. Other devices keep their files and original connection; they must explicitly reconnect and reconcile with the new sync state before publishing.
 
 Without a usable local copy or a way to unlock the encrypted workspace, Situate and support cannot recover the content. Recovering the account, restoring a file from its local history, and repairing damaged local history are separate tasks. See link:{architecture-repository-root}/requirements/data/requirements/REQ-0013-synchronization-service.md[REQ-0013] for the restart and recovery boundaries.
 
