@@ -189,22 +189,54 @@ impl MutationJournal {
         match self.read_pending()? {
             Some(existing) if existing == *request => (),
             Some(_) => return Err(io::ErrorKind::AlreadyExists.into()),
-            None => self.publish(
-                &self.stage,
-                &self.record,
-                &request.header(MAGIC),
-                request.body(),
-            )?,
+            None => self.publish_pending(request)?,
         }
         self.flush()
+    }
+
+    fn publish_pending(&self, request: &PendingMutation) -> io::Result<()> {
+        self.publish(
+            &self.stage,
+            &self.record,
+            &request.header(MAGIC),
+            request.body(),
+        )
+    }
+
+    /// A new reservation is dispatchable only on `None`. A competing writer's
+    /// existing request or receipt is returned durably and is never replaced.
+    pub fn prepare_reservation(
+        &self,
+        request: &PendingMutation,
+    ) -> io::Result<Option<ReservationJournalState>> {
+        if request.binding != self.binding || request.key.action != RESERVE {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        let _lock = self.acquire()?;
+        let state = self.read_reservation_state()?;
+        let existing = match state {
+            ReservationJournalState::Empty => {
+                self.publish_pending(request)?;
+                None
+            }
+            existing => Some(existing),
+        };
+        self.flush()?;
+        Ok(existing)
     }
 
     /// Read both slots under the same lock so resolving a request cannot look like absence.
     pub fn reservation_state(&self) -> io::Result<ReservationJournalState> {
         let _lock = self.acquire()?;
+        let state = self.read_reservation_state()?;
+        self.flush()?;
+        Ok(state)
+    }
+
+    fn read_reservation_state(&self) -> io::Result<ReservationJournalState> {
         self.recover_stage()?;
         self.discard_stage(&self.reservation_stage)?;
-        let state = match self.read_reservation()? {
+        Ok(match self.read_reservation()? {
             Some(receipt) => ReservationJournalState::Resolved {
                 key: receipt.key,
                 body: receipt.body,
@@ -213,9 +245,7 @@ impl MutationJournal {
                 ReservationJournalState::Empty,
                 ReservationJournalState::Pending,
             ),
-        };
-        self.flush()?;
-        Ok(state)
+        })
     }
 
     /// Persist the canonical terminal receipt verified against the original request and caller.
@@ -292,12 +322,22 @@ impl MutationJournal {
     /// if applicable). The journal cannot verify authorization, receipts or pins.
     /// Retry this with the original after a barrier failure. An empty slot only
     /// confirms durable absence; it does not prove which request was there before.
+    /// An ordinary reservation also requires the dedicated durable receipt.
     pub fn resolve(&self, original: &PendingMutation, _resolution: Resolution) -> io::Result<()> {
         if original.binding != self.binding {
             return Err(io::ErrorKind::InvalidInput.into());
         }
         let _lock = self.acquire()?;
         self.recover_stage()?;
+        if original.key.action == RESERVE {
+            let receipt = self
+                .read_reservation()?
+                .ok_or(io::ErrorKind::InvalidInput)?;
+            if receipt.key != original.key {
+                return Err(io::ErrorKind::AlreadyExists.into());
+            }
+            self.flush()?;
+        }
         match self.read_pending()? {
             Some(record) if record == *original => self.dir.remove_file(&self.record)?,
             Some(_) => return Err(io::ErrorKind::AlreadyExists.into()),

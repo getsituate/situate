@@ -54,6 +54,16 @@ fn reservation_receipt_has_fixed_framing_and_does_not_replace_later_mutations() 
         io::ErrorKind::NotFound
     );
     first.prepare(&original).unwrap();
+    for resolution in [
+        Resolution::VerifiedAndPinnedCommit,
+        Resolution::AuthorizedTerminalRejection,
+    ] {
+        assert_eq!(
+            first.resolve(&original, resolution).unwrap_err().kind(),
+            io::ErrorKind::InvalidInput
+        );
+        assert!(first.pending().unwrap().unwrap() == original);
+    }
     assert_eq!(
         first
             .record_reservation_receipt(&original, &[0; 129])
@@ -72,6 +82,25 @@ fn reservation_receipt_has_fixed_framing_and_does_not_replace_later_mutations() 
     };
     assert!(key == original.key());
     assert_eq!(body, RECEIPT);
+    reopened
+        .resolve(&original, Resolution::VerifiedAndPinnedCommit)
+        .unwrap();
+    let another = PendingMutation::new(
+        BINDING,
+        MutationKey {
+            operation: [7; 32],
+            ..original.key()
+        },
+        BODY.to_vec(),
+    )
+    .unwrap();
+    assert_eq!(
+        reopened
+            .resolve(&another, Resolution::VerifiedAndPinnedCommit)
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::AlreadyExists
+    );
     assert!(reopened.pending().unwrap().is_none());
     assert_eq!(
         reopened.prepare(&original).unwrap_err().kind(),
@@ -139,6 +168,13 @@ fn reservation_receipt_barrier_must_succeed_before_pending_is_removed() {
 
     let second = journal(root.path());
     assert!(second.pending().unwrap().unwrap() == original);
+    recording.fail_after(0);
+    assert!(
+        second
+            .resolve(&original, Resolution::VerifiedAndPinnedCommit)
+            .is_err()
+    );
+    assert!(path(root.path(), "pending").is_file());
     assert!(
         matches!(second.reservation_state().unwrap(), ReservationJournalState::Resolved { body, .. } if body == b"receipt")
     );
