@@ -73,10 +73,10 @@ async fn empty(response: Response, status: StatusCode) {
     );
 }
 
-async fn sign_out(app: &Router, bearer: Option<&str>) -> Response {
+async fn sign_out(app: &Router, authorization: Option<&str>) -> Response {
     let mut request = Request::post(SIGN_OUT);
-    if let Some(bearer) = bearer {
-        request = request.header(header::AUTHORIZATION, format!("Bearer {bearer}"));
+    if let Some(authorization) = authorization {
+        request = request.header(header::AUTHORIZATION, authorization);
     }
     app.clone()
         .oneshot(request.body(Body::empty()).unwrap())
@@ -85,7 +85,7 @@ async fn sign_out(app: &Router, bearer: Option<&str>) -> Response {
 }
 
 #[test]
-fn creates_account_and_revokes_its_bearer() {
+fn creates_account_and_revokes_its_bearer_only_with_an_empty_body() {
     fixture(async |state| {
         let app = local_router(state.clone());
         let response =
@@ -138,9 +138,66 @@ fn creates_account_and_revokes_its_bearer() {
         let unauthorized = sign_out(&app, None).await;
         assert_eq!(unauthorized.headers()[header::WWW_AUTHENTICATE], "Bearer");
         empty(unauthorized, StatusCode::UNAUTHORIZED).await;
-        empty(sign_out(&app, Some(bearer)).await, StatusCode::NO_CONTENT).await;
-        empty(sign_out(&app, Some(bearer)).await, StatusCode::UNAUTHORIZED).await;
+        let authorized =
+            || Request::post(SIGN_OUT).header(header::AUTHORIZATION, format!("Bearer {bearer}"));
+        let declared_body = authorized()
+            .header(header::CONTENT_LENGTH, "1")
+            .body(Body::empty())
+            .unwrap();
+        empty(
+            app.clone().oneshot(declared_body).await.unwrap(),
+            StatusCode::BAD_REQUEST,
+        )
+        .await;
+        let streamed_body = authorized()
+            .body(Body::from_stream(Body::from("x").into_data_stream()))
+            .unwrap();
+        empty(
+            app.clone().oneshot(streamed_body).await.unwrap(),
+            StatusCode::BAD_REQUEST,
+        )
+        .await;
+        let chunked = authorized()
+            .header(header::TRANSFER_ENCODING, "chunked")
+            .body(Body::empty())
+            .unwrap();
+        empty(
+            app.clone().oneshot(chunked).await.unwrap(),
+            StatusCode::BAD_REQUEST,
+        )
+        .await;
+        let authorization = format!("bEaReR   {bearer}");
+        empty(
+            sign_out(&app, Some(&authorization)).await,
+            StatusCode::NO_CONTENT,
+        )
+        .await;
+        empty(
+            sign_out(&app, Some(&authorization)).await,
+            StatusCode::UNAUTHORIZED,
+        )
+        .await;
     });
+}
+
+#[test]
+fn bearer_header_requires_ascii_spaces_and_exactly_one_token() {
+    let mut headers = HeaderMap::new();
+    for value in [
+        "Bearer",
+        "Bearer   ",
+        "Bearer\ttoken",
+        "Bearer token second",
+        "Bearer token,second",
+    ] {
+        headers.insert(header::AUTHORIZATION, HeaderValue::from_static(value));
+        assert!(bearer_token(&headers).is_err());
+    }
+    let valid = HeaderValue::from_static("bEaReR   token");
+    headers.insert(header::AUTHORIZATION, valid.clone());
+    assert_eq!(bearer_token(&headers).ok(), Some("token"));
+    headers.append(header::AUTHORIZATION, valid);
+    assert!(bearer_token(&headers).is_err());
 }
 
 #[test]
