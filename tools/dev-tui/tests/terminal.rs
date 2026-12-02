@@ -304,7 +304,7 @@ impl Console {
         );
         script(
             &root.path().join("bin/npm"),
-            "[ -z \"${SITUATE_DEV_SYNC_API_URL+x}\" ] || exit 89\nprintf '%s\\n' \"$@\" > ../client.args\necho $$ > ../client.pid\nwhile :; do printf 'client output\\n'; done",
+            "[ -z \"${SITUATE_DEV_SYNC_API_URL+x}${SITUATE_DEV_SYNC_API_CA+x}${situate_dev_sync_api_url+x}${situate_dev_sync_api_ca+x}\" ] || exit 89\nprintf '%s\\n' \"$@\" > ../client.args\necho $$ > ../client.pid\nwhile :; do printf 'client output\\n'; done",
         );
         script(
             &root.path().join("bin/node"),
@@ -317,7 +317,7 @@ impl Console {
         script(
             &node,
             &format!(
-                "[ -z \"${{SITUATE_DEV_SYNC_API_URL+x}}\" ] || exit 89\n{PIPELINE_CLI}\n{existing}"
+                "[ -z \"${{SITUATE_DEV_SYNC_API_URL+x}}${{SITUATE_DEV_SYNC_API_CA+x}}${{situate_dev_sync_api_url+x}}${{situate_dev_sync_api_ca+x}}\" ] || exit 89\n{PIPELINE_CLI}\n{existing}"
             ),
         );
         script(
@@ -349,7 +349,10 @@ impl Console {
         command
             .current_dir(root.path())
             .env("TERM", "xterm-256color")
-            .env("SITUATE_DEV_SYNC_API_URL", "http://127.0.0.1:49001")
+            .env("SITUATE_DEV_SYNC_API_URL", "https://127.0.0.1:49001")
+            .env("SITUATE_DEV_SYNC_API_CA", "ambient-ca")
+            .env("situate_dev_sync_api_url", "https://127.0.0.1:49003")
+            .env("situate_dev_sync_api_ca", "ambient-lowercase-ca")
             .env("SITUATE_SYNC_TEST_SECRET", "synthetic-parent-value")
             .env("DOCKER_HOST", "ssh://synthetic.invalid")
             .env("DOCKER_CONTEXT", "synthetic-remote")
@@ -980,8 +983,22 @@ fn preview_actions_open_once_and_support_stop_rerun_and_quit() {
     }
 }
 
-const FIRST_ENDPOINTS: &str = "http://127.0.0.1:41231\nhttp://127.0.0.1:48131\n";
-const SECOND_ENDPOINTS: &str = "http://127.0.0.1:41232\nhttp://127.0.0.1:48132\n";
+const FIRST_CA: &str = include_str!("fixtures/sync-first-ca.b64");
+const SECOND_CA: &str = include_str!("fixtures/sync-second-ca.b64");
+const RESTARTED_CA: &str = include_str!("fixtures/sync-restarted-ca.b64");
+const FIRST_ENDPOINTS: &str = concat!(
+    "https://127.0.0.1:41231\nhttp://127.0.0.1:48131\n",
+    include_str!("fixtures/sync-first-ca.b64"),
+);
+const SECOND_ENDPOINTS: &str = concat!(
+    "https://127.0.0.1:41232\nhttp://127.0.0.1:48132\n",
+    include_str!("fixtures/sync-second-ca.b64"),
+);
+const DESKTOP_ARGS: &str = "--silent\n--logs-max=0\nrun\ndev:client\n";
+
+fn desktop_sync_args(port: u16, ca: &str) -> String {
+    format!("{DESKTOP_ARGS}--\n--dev-sync-api-url=https://127.0.0.1:{port}\n--dev-sync-api-ca={ca}")
+}
 
 fn sync_fixture(console: &Console) -> std::path::PathBuf {
     let root = console.root.path();
@@ -992,7 +1009,7 @@ fn sync_fixture(console: &Console) -> std::path::PathBuf {
     fs::write(root.join("tools/dev-tui/.sync/data/database"), "legacy").unwrap();
     fs::write(
         root.join(".env"),
-        "SITUATE_SYNC_TEST_SECRET=synthetic-dotenv-value\nSITUATE_DEV_SYNC_API_URL=http://127.0.0.1:49002\n",
+        "SITUATE_SYNC_TEST_SECRET=synthetic-dotenv-value\nSITUATE_DEV_SYNC_API_URL=https://127.0.0.1:49002\nSITUATE_DEV_SYNC_API_CA=dotenv-ca\n",
     )
     .unwrap();
     script(
@@ -1005,7 +1022,7 @@ exec /bin/bash "$@""#,
         r#"set -eu
 [ -f tools/test.mjs ] && [ -f client/package.json ]
 [ "${COMPOSE_DISABLE_ENV_FILE:-}" = 1 ]
-[ -z "${SITUATE_SYNC_TEST_SECRET+x}${DOCKER_HOST+x}${DOCKER_CONTEXT+x}${SITUATE_DEV_SYNC_API_URL+x}" ]
+[ -z "${SITUATE_SYNC_TEST_SECRET+x}${DOCKER_HOST+x}${DOCKER_CONTEXT+x}${SITUATE_DEV_SYNC_API_URL+x}${SITUATE_DEV_SYNC_API_CA+x}" ]
 [ -d "$HOME" ]
 case "$PATH" in */bin:*) ;; *) exit 88;; esac
 [ "$#" -eq 4 ] && [ "$1" = --project ] && [ "$3" = --ready-file ]
@@ -1094,11 +1111,11 @@ fn sync_launches_are_isolated_and_stop_only_their_own_stack() {
     fs::write(service.join("endpoint"), FIRST_ENDPOINTS).unwrap();
     fs::write(other_service.join("endpoint"), SECOND_ENDPOINTS).unwrap();
     first.wait_for(|s| {
-        s.text().contains("API: http://127.0.0.1:41231")
+        s.text().contains("API: https://127.0.0.1:41231")
             && s.text().contains("Mailpit: http://127.0.0.1:48131")
     });
     second.wait_for(|s| {
-        s.text().contains("API: http://127.0.0.1:41232")
+        s.text().contains("API: https://127.0.0.1:41232")
             && s.text().contains("Mailpit: http://127.0.0.1:48132")
     });
     first.keys(b"S");
@@ -1108,7 +1125,8 @@ fn sync_launches_are_isolated_and_stop_only_their_own_stack() {
     let other_pid = fs::read_to_string(other_service.join("service.pid")).unwrap();
     first.keys(b"s");
     first.wait_for(|s| s.text().contains("Sync service · Stopped"));
-    assert!(!first.text().contains("http://127.0.0.1:"));
+    assert!(!first.text().contains("API:"));
+    assert!(!first.text().contains("Mailpit:"));
     assert!(process_stopped(&pid));
     assert!(process_stopped(&descendant));
     assert!(!process_stopped(&other_pid));
@@ -1134,7 +1152,8 @@ fn sync_launches_are_isolated_and_stop_only_their_own_stack() {
     let (restarted_project, new_receipt) = assert_sync_launch(&first, &service);
     assert_eq!(restarted_project, project);
     assert_ne!(new_receipt, receipt);
-    assert!(!first.text().contains("http://127.0.0.1:"));
+    assert!(!first.text().contains("API:"));
+    assert!(!first.text().contains("Mailpit:"));
     fs::remove_dir_all(receipt.parent().unwrap()).unwrap();
 
     let pid = fs::read_to_string(service.join("service.pid")).unwrap();
@@ -1169,31 +1188,25 @@ fn desktop_launch_uses_only_its_ready_worktree_stack_and_never_retargets() {
     let first_args = first.root.path().join("client.args");
     fs::write(other_service.join("endpoint"), SECOND_ENDPOINTS).unwrap();
     second.keys(b"S");
-    second.wait_for(|s| s.text().contains("API: http://127.0.0.1:41232"));
+    second.wait_for(|s| s.text().contains("API: https://127.0.0.1:41232"));
 
     first.keys(b"c");
     first.wait_for(|s| s.file("client.pid"));
-    assert_eq!(
-        fs::read_to_string(&first_args).unwrap(),
-        "run\ndev:client\n"
-    );
+    assert_eq!(fs::read_to_string(&first_args).unwrap(), DESKTOP_ARGS);
     let unbound = fs::read_to_string(&first_pid).unwrap();
     first.keys(b"S");
     first.wait_for(|s| s.text().contains("Sync service · Starting"));
     fs::write(service.join("endpoint"), FIRST_ENDPOINTS).unwrap();
-    first.wait_for(|s| s.text().contains("API: http://127.0.0.1:41231"));
+    first.wait_for(|s| s.text().contains("API: https://127.0.0.1:41231"));
     assert!(!process_stopped(&unbound));
     assert_eq!(fs::read_to_string(&first_pid).unwrap(), unbound);
-    assert_eq!(
-        fs::read_to_string(&first_args).unwrap(),
-        "run\ndev:client\n"
-    );
+    assert_eq!(fs::read_to_string(&first_args).unwrap(), DESKTOP_ARGS);
 
     second.keys(b"c");
     second.wait_for(|s| s.file("client.pid"));
     assert_eq!(
         fs::read_to_string(second.root.path().join("client.args")).unwrap(),
-        "run\ndev:client\n--\n--dev-sync-api-url=http://127.0.0.1:41232\n"
+        desktop_sync_args(41232, SECOND_CA)
     );
     first.keys(b"\tks");
     first.wait_for(|s| s.text().contains("Desktop client · Cancelled"));
@@ -1201,18 +1214,18 @@ fn desktop_launch_uses_only_its_ready_worktree_stack_and_never_retargets() {
     first.keys(b"\x12");
     first.wait_for(|s| s.file("client.pid"));
     let bound = fs::read_to_string(&first_pid).unwrap();
-    let bound_args = "run\ndev:client\n--\n--dev-sync-api-url=http://127.0.0.1:41231\n";
+    let bound_args = desktop_sync_args(41231, FIRST_CA);
     assert_eq!(fs::read_to_string(&first_args).unwrap(), bound_args);
 
     first.keys(b"\tks");
     first.wait_for(|s| s.text().contains("Sync service · Stopped"));
     fs::write(
         service.join("endpoint"),
-        "http://127.0.0.1:41233\nhttp://127.0.0.1:48133\n",
+        format!("https://127.0.0.1:41231\nhttp://127.0.0.1:48133\n{RESTARTED_CA}"),
     )
     .unwrap();
     first.keys(b"\x12");
-    first.wait_for(|s| s.text().contains("API: http://127.0.0.1:41233"));
+    first.wait_for(|s| s.text().contains("Mailpit: http://127.0.0.1:48133"));
     assert!(!process_stopped(&bound));
     assert_eq!(fs::read_to_string(&first_pid).unwrap(), bound);
     assert_eq!(fs::read_to_string(&first_args).unwrap(), bound_args);
@@ -1225,7 +1238,7 @@ fn desktop_launch_uses_only_its_ready_worktree_stack_and_never_retargets() {
     first.wait_for(|s| s.file("client.pid"));
     assert_eq!(
         fs::read_to_string(&first_args).unwrap(),
-        "run\ndev:client\n--\n--dev-sync-api-url=http://127.0.0.1:41233\n"
+        desktop_sync_args(41231, RESTARTED_CA)
     );
     for console in [&mut first, &mut second] {
         console.keys(b"qy");
@@ -1251,7 +1264,7 @@ exec bin/setup-node "$@""#,
     );
     fs::write(service.join("endpoint"), FIRST_ENDPOINTS).unwrap();
     console.keys(b"S");
-    console.wait_for(|s| s.text().contains("API: http://127.0.0.1:41231"));
+    console.wait_for(|s| s.text().contains("API: https://127.0.0.1:41231"));
     console.keys(b"cy");
     console.wait_for(|s| s.file("install-waiting"));
     console.keys(b"\tks");
@@ -1260,7 +1273,7 @@ exec bin/setup-node "$@""#,
     console.wait_for(|s| s.file("client.pid"));
     assert_eq!(
         fs::read_to_string(console.root.path().join("client.args")).unwrap(),
-        "run\ndev:client\n"
+        DESKTOP_ARGS
     );
     console.keys(b"qy");
     console.finish();
@@ -1272,7 +1285,7 @@ fn sync_requests_launcher_cleanup_when_process_inspection_fails() {
     let service = sync_fixture(&console);
     fs::write(service.join("endpoint"), FIRST_ENDPOINTS).unwrap();
     console.keys(b"S");
-    console.wait_for(|s| s.text().contains("API: http://127.0.0.1:41231"));
+    console.wait_for(|s| s.text().contains("API: https://127.0.0.1:41231"));
     let pid = fs::read_to_string(service.join("service.pid")).unwrap();
     let descendant = fs::read_to_string(service.join("descendant.pid")).unwrap();
     assert!(!process_stopped(&descendant));
@@ -1281,7 +1294,7 @@ fn sync_requests_launcher_cleanup_when_process_inspection_fails() {
     let other_service = sync_fixture(&other);
     fs::write(other_service.join("endpoint"), SECOND_ENDPOINTS).unwrap();
     other.keys(b"S");
-    other.wait_for(|s| s.text().contains("API: http://127.0.0.1:41232"));
+    other.wait_for(|s| s.text().contains("API: https://127.0.0.1:41232"));
     let other_pid = fs::read_to_string(other_service.join("service.pid")).unwrap();
 
     fs::write(console.root.path().join("fail-process-inspection"), "").unwrap();
@@ -1372,7 +1385,7 @@ fn sync_reports_startup_and_receipt_failures() {
     fs::remove_file(service.join("fail")).unwrap();
     fs::write(
         service.join("endpoint"),
-        "http://127.0.0.1:41231\nhttp://192.0.2.1:48131\n",
+        format!("https://127.0.0.1:41231\nhttp://192.0.2.1:48131\n{FIRST_CA}"),
     )
     .unwrap();
     console.keys(b"\x12");
@@ -1390,7 +1403,8 @@ fn sync_reports_startup_and_receipt_failures() {
     console.wait_for(|s| s.text().contains("Mailpit: http://127.0.0.1:48131"));
     console.keys(b"s");
     console.wait_for(|s| s.text().contains("Sync service · Stopped"));
-    assert!(!console.text().contains("http://127.0.0.1:"));
+    assert!(!console.text().contains("API:"));
+    assert!(!console.text().contains("Mailpit:"));
     console.keys(b"q");
     console.finish();
 }
@@ -1419,7 +1433,8 @@ exec /bin/ps "$@""#,
     fs::write(service.join("exit"), "").unwrap();
     console.wait_for(|s| s.file("exit-inspection-held"));
     console.wait_for(|s| s.text().contains("Sync service · Stopping"));
-    assert!(!console.text().contains("http://127.0.0.1:"));
+    assert!(!console.text().contains("API:"));
+    assert!(!console.text().contains("Mailpit:"));
     fs::remove_file(hold).unwrap();
     console.wait_for(|s| {
         s.text().contains("Sync service · Failed")
@@ -1443,7 +1458,8 @@ fn sync_reports_unconfirmed_cleanup_after_failed_retry_and_quit() {
         s.text().contains("Sync service · Failed")
             && s.text().contains("Could not confirm sync stack shutdown")
     });
-    assert!(!console.text().contains("http://127.0.0.1:"));
+    assert!(!console.text().contains("API:"));
+    assert!(!console.text().contains("Mailpit:"));
     assert!(console.text().contains("compose-stop-failed"));
 
     fs::write(service.join("fail"), "").unwrap();

@@ -1,27 +1,36 @@
 use crate::{actions::CommandSpec, text};
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use sha2::{Digest, Sha256};
 use std::{
     env,
     fs::{self, File, Permissions},
     io::{self, Read},
-    net::SocketAddr,
     os::unix::{ffi::OsStrExt, fs::PermissionsExt},
     path::{Path, PathBuf},
     sync::Arc,
 };
 use tempfile::TempDir;
 use tokio::process::Command;
+use x509_cert::{Certificate, der::Decode as _, ext::pkix::BasicConstraints};
 
-const MAX_READY_BYTES: u64 = 128;
+const MAX_READY_BYTES: u64 = 8 * 1024;
+pub const API_URL_ENV: &str = "SITUATE_DEV_SYNC_API_URL";
+pub const API_CA_ENV: &str = "SITUATE_DEV_SYNC_API_CA";
 
 #[derive(Clone, Debug)]
 pub struct Launch {
     ready_dir: Arc<TempDir>,
 }
 
+#[derive(Clone, Debug)]
+pub struct DesktopApi {
+    pub url: String,
+    pub ca: String,
+}
+
 #[derive(Debug)]
 pub struct Endpoints {
-    pub api: String,
+    pub api: DesktopApi,
     pub mailpit: String,
 }
 
@@ -90,29 +99,41 @@ impl Launch {
         if bytes.len() as u64 > MAX_READY_BYTES {
             return Err(invalid());
         }
-        let mut lines = std::str::from_utf8(&bytes).map_err(|_| invalid())?.lines();
+        let mut lines = std::str::from_utf8(&bytes)
+            .map_err(|_| invalid())?
+            .split_terminator('\n');
         let api = lines.next().ok_or_else(invalid)?;
         let mailpit = lines.next().ok_or_else(invalid)?;
-        let api_socket = loopback_socket(api).ok_or_else(invalid)?;
-        let mailpit_socket = loopback_socket(mailpit).ok_or_else(invalid)?;
-        if api_socket == mailpit_socket || lines.next().is_some() {
+        let ca = lines.next().ok_or_else(invalid)?;
+        let api_port = loopback_port(api, "https://127.0.0.1:").ok_or_else(invalid)?;
+        let mailpit_port = loopback_port(mailpit, "http://127.0.0.1:").ok_or_else(invalid)?;
+        if api_port == mailpit_port || lines.next().is_some() || !public_ca_der(ca) {
             return Err(invalid());
         }
         Ok(Some(Endpoints {
-            api: api.into(),
+            api: DesktopApi {
+                url: api.into(),
+                ca: ca.into(),
+            },
             mailpit: mailpit.into(),
         }))
     }
 }
 
-fn loopback_socket(line: &str) -> Option<SocketAddr> {
-    let authority = line.strip_prefix("http://")?;
-    let address: SocketAddr = authority
-        .strip_suffix('/')
-        .unwrap_or(authority)
-        .parse()
-        .ok()?;
-    (address.ip().is_loopback() && address.port() != 0).then_some(address)
+fn loopback_port(line: &str, prefix: &str) -> Option<u16> {
+    let digits = line.strip_prefix(prefix)?;
+    let port: u16 = digits.parse().ok()?;
+    (port != 0 && digits == port.to_string()).then_some(port)
+}
+
+fn public_ca_der(encoded: &str) -> bool {
+    let Ok(bytes) = STANDARD.decode(encoded) else {
+        return false;
+    };
+    let Ok(cert) = Certificate::from_der(&bytes) else {
+        return false;
+    };
+    matches!(cert.tbs_certificate.get::<BasicConstraints>(), Ok(Some((_, constraints))) if constraints.ca)
 }
 
 #[cfg(test)]
@@ -120,37 +141,46 @@ mod tests {
     use super::*;
 
     #[test]
-    fn receipt_requires_exactly_two_loopback_http_endpoints() {
+    fn receipt_requires_exact_loopback_origins_and_a_canonical_public_ca() {
         let root = tempfile::tempdir().unwrap();
         let launch = prepare(root.path()).unwrap().sync_service.unwrap();
         assert!(launch.endpoints().unwrap().is_none());
 
-        let api = "http://127.0.0.1:41231";
-        let mailpit = "http://[::1]:48131/";
-        fs::write(launch.ready_file(), format!("{api}\n{mailpit}")).unwrap();
+        let api = "https://127.0.0.1:41231";
+        let mailpit = "http://127.0.0.1:48131";
+        let ca = include_str!("../tests/fixtures/sync-first-ca.b64").trim_end();
+        let receipt = format!("{api}\n{mailpit}\n{ca}\n");
+        fs::write(launch.ready_file(), &receipt).unwrap();
         let endpoints = launch.endpoints().unwrap().unwrap();
-        assert_eq!(endpoints.api, api);
+        assert_eq!(endpoints.api.url, api);
+        assert_eq!(endpoints.api.ca, ca);
         assert_eq!(endpoints.mailpit, mailpit);
 
         for invalid in [
-            format!("{api}\n"),
-            format!("{api}\n{api}\n"),
-            format!("{api}\n{api}/\n"),
-            "http://[::1]:41231\nhttp://[0:0:0:0:0:0:0:1]:41231/\n".into(),
+            format!("{api}\n{mailpit}\n"),
             format!("{api}\n{mailpit}\n\n"),
-            format!("{api}\n{mailpit}\n{api}"),
-            format!("{api}\nhttps://127.0.0.1:48131"),
-            format!("{api}\nhttp://127.0.0.1:0"),
-            format!("{api}\nhttp://127.0.0.1:48131@192.0.2.1:80"),
-            format!("{api}\nhttp://127.0.0.1:48131/path"),
-            "x".repeat(129),
+            format!("{receipt}\n"),
+            format!("{api}/\n{mailpit}\n{ca}"),
+            format!("{api}\r\n{mailpit}\n{ca}"),
+            format!("http://127.0.0.1:41231\n{mailpit}\n{ca}"),
+            format!("https://127.0.0.1:04123\n{mailpit}\n{ca}"),
+            format!("https://127.0.0.1:65536\n{mailpit}\n{ca}"),
+            format!("{api}\nhttp://127.0.0.1:41231\n{ca}"),
+            format!("{api}\nhttp://127.0.0.1:0\n{ca}"),
+            format!("{api}\nhttp://127.0.0.1:48131@192.0.2.1:80\n{ca}"),
+            format!("{api}\nhttp://[::1]:48131\n{ca}"),
+            format!("{api}\n{mailpit}\n{ca} "),
+            format!("{api}\n{mailpit}\nMAMCAQA="),
+            format!("{api}\n{mailpit}\n{ca}="),
+            format!("{api}\n{mailpit}\n{}\n{}", &ca[..64], &ca[64..]),
+            format!("{receipt}{}", "x".repeat(MAX_READY_BYTES as usize)),
         ] {
             fs::write(launch.ready_file(), &invalid).unwrap();
-            assert!(launch.endpoints().is_err(), "accepted {invalid:?}");
+            assert!(launch.endpoints().is_err());
         }
 
         let other_receipt = root.path().join("other-ready");
-        fs::write(&other_receipt, format!("{api}\n{mailpit}\n")).unwrap();
+        fs::write(&other_receipt, receipt).unwrap();
         fs::remove_file(launch.ready_file()).unwrap();
         std::os::unix::fs::symlink(other_receipt, launch.ready_file()).unwrap();
         assert!(launch.endpoints().is_err());

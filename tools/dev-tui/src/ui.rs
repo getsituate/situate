@@ -284,7 +284,7 @@ impl Ui {
             let labels = format!(
                 "{} {}\n{} {}",
                 text::SYNC_API,
-                endpoints.api,
+                endpoints.api.url,
                 text::SYNC_MAILPIT,
                 endpoints.mailpit
             );

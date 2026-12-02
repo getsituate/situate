@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
+import { generateKeyPairSync } from "node:crypto";
 import { EventEmitter } from "node:events";
+import { readFileSync } from "node:fs";
 import { mkdtemp, mkdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -63,28 +65,51 @@ test("launch uses the requested root, environment and running server URL", () =>
   assert.deepEqual(command.args.slice(3), ["--no-watch"]);
 });
 
-test("only an explicit desktop endpoint reaches the Tauri child", async (t) => {
-  const key = "SITUATE_DEV_SYNC_API_URL";
-  const ambient = "http://127.0.0.1:49001";
-  const previous = process.env[key];
-  process.env[key] = ambient;
-  t.after(() => {
-    if (previous === undefined) delete process.env[key];
-    else process.env[key] = previous;
-  });
-  const selected = "http://127.0.0.1:41231";
-  const { args, syncApiUrl } = desktopDevLaunch([
-    `--dev-sync-api-url=${selected}`,
+const syncUrlKey = "SITUATE_DEV_SYNC_API_URL";
+const syncCaKey = "SITUATE_DEV_SYNC_API_CA";
+const selected = {
+  url: "https://127.0.0.1:41231",
+  ca: readFileSync(
+    new URL(
+      "../../tools/dev-tui/tests/fixtures/sync-first-ca.b64",
+      import.meta.url,
+    ),
+    "utf8",
+  ).trimEnd(),
+};
+
+test("only an explicit desktop URL and CA pair reaches the Tauri child", async (t) => {
+  const ambient = {
+    [syncUrlKey]: "https://127.0.0.1:49001",
+    [syncCaKey]: "ambient-ca",
+  };
+  for (const [key, value] of Object.entries(ambient)) {
+    const previous = process.env[key];
+    process.env[key] = value;
+    t.after(() => {
+      if (previous === undefined) delete process.env[key];
+      else process.env[key] = previous;
+    });
+  }
+  const lowercase = Object.fromEntries(
+    Object.entries(ambient).map(([key, value]) => [key.toLowerCase(), value]),
+  );
+  const launch = desktopDevLaunch([
+    `--dev-sync-api-url=${selected.url}`,
+    `--dev-sync-api-ca=${selected.ca}`,
     "--no-watch",
   ]);
   await runTauriDev({
     root: "/worktrees/desktop/client/app",
-    args,
-    syncApiUrl,
+    ...launch,
+    env: lowercase,
     start: async () => ({ url: "http://127.0.0.1:49152", close() {} }),
     launch: (command) => {
       assert.deepEqual(command.args.slice(3), ["--no-watch"]);
-      assert.equal(command.env[key], selected);
+      assert.equal(command.env[syncUrlKey], selected.url);
+      assert.equal(command.env[syncCaKey], selected.ca);
+      for (const key of Object.keys(lowercase))
+        assert.equal(Object.hasOwn(command.env, key), false);
       const child = new EventEmitter();
       queueMicrotask(() => child.emit("exit", 0, null));
       return child;
@@ -92,13 +117,56 @@ test("only an explicit desktop endpoint reaches the Tauri child", async (t) => {
   });
   assert.deepEqual(desktopDevLaunch(["--no-watch"]), { args: ["--no-watch"] });
   for (const root of ["/client/app", "/client/workshop"]) {
-    const command = tauriDevCommand(root, "http://127.0.0.1:49152", [], {
-      [key.toLowerCase()]: ambient,
-    });
-    assert.equal(Object.hasOwn(command.env, key), false);
-    assert.equal(Object.hasOwn(command.env, key.toLowerCase()), false);
+    const command = tauriDevCommand(
+      root,
+      "http://127.0.0.1:49152",
+      [],
+      lowercase,
+    );
+    for (const key of [...Object.keys(ambient), ...Object.keys(lowercase)]) {
+      assert.equal(Object.hasOwn(command.env, key), false);
+    }
   }
-  assert.equal(process.env[key], ambient);
+  for (const [key, value] of Object.entries(ambient))
+    assert.equal(process.env[key], value);
+});
+
+test("partial and duplicate sync arguments are rejected without forwarding them", () => {
+  const url = `--dev-sync-api-url=${selected.url}`;
+  const ca = `--dev-sync-api-ca=${selected.ca}`;
+  for (const args of [[url], [ca], [url, ca, url], ["--no-watch", url, ca]]) {
+    assert.throws(() => desktopDevLaunch(args), /URL and CA together/);
+  }
+});
+
+test("the Tauri command rejects plaintext, a noncanonical CA and private key DER", () => {
+  const { privateKey } = generateKeyPairSync("ec", {
+    namedCurve: "prime256v1",
+  });
+  for (const syncApi of [
+    { url: selected.url },
+    { ...selected, url: "http://127.0.0.1:41231" },
+    { ...selected, url: `${selected.url}/` },
+    { ...selected, ca: `${selected.ca}\n` },
+    {
+      ...selected,
+      ca: privateKey
+        .export({ type: "pkcs8", format: "der" })
+        .toString("base64"),
+    },
+  ]) {
+    assert.throws(
+      () =>
+        tauriDevCommand(
+          "/client/app",
+          "http://127.0.0.1:49152",
+          [],
+          {},
+          { syncApi },
+        ),
+      { message: "Invalid local sync API URL or CA." },
+    );
+  }
 });
 
 for (const outcome of ["exit", "error", "signal"]) {
