@@ -4,7 +4,10 @@ import { SituateInput } from "../ui";
 import copy from "../localization/en.synchronization.json";
 import { emailCode } from "./model";
 
-const props = defineProps<{ id: string; email: string | null }>();
+const props = withDefaults(
+  defineProps<{ id: string; email: string | null; expectedCode?: string }>(),
+  { expectedCode: emailCode },
+);
 const emit = defineEmits<{ verify: [code: string] }>();
 const field = useId();
 const hint = useId();
@@ -14,7 +17,7 @@ const code = ref("");
 const rejected = ref(false);
 
 async function verify() {
-  if (code.value.trim() === emailCode) {
+  if (code.value.trim() === props.expectedCode) {
     emit("verify", code.value);
     return;
   }
@@ -26,8 +29,10 @@ async function verify() {
 
 <template>
   <form :id="props.id" class="sync-code-form" @submit.prevent="verify">
-    <div :id="hint" data-dialog-help>Enter the code sent to {{ email }}.</div>
-    <label :for="field">Email code</label>
+    <div :id="hint" data-dialog-help>
+      {{ copy.emailCodeHelp.replace("{email}", email ?? "") }}
+    </div>
+    <label :for="field">{{ copy.emailCodeLabel }}</label>
     <SituateInput
       :id="field"
       ref="input"

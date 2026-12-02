@@ -36,6 +36,7 @@ import {
   type Viewport,
 } from "./transport";
 import { screenControls } from "./screen-controls";
+import syncCopy from "../localization/en.synchronization.json";
 import {
   canSimulateManagementOutcome,
   emailCode,
@@ -140,6 +141,12 @@ function simulateDiagnostic(type: "background-failed" | "retry-resolved") {
 const syncControlsVisible = computed(() =>
   isSynchronizationScenario(state.value.scenario),
 );
+const syncCopyDeletionCode = computed(() => {
+  const confirmation = state.value.synchronization?.confirmation;
+  if (confirmation?.kind !== "delete-copy") return null;
+  const verification = confirmation.verification;
+  return typeof verification === "object" ? verification?.code : null;
+});
 const currentSyncLink = computed(() =>
   linkedRemote(state.value.sync, state.value.snapshot.current?.id),
 );
@@ -607,6 +614,10 @@ onBeforeUnmount(() => {
       <h2 id="sync-controls-heading">Synchronization examples</h2>
       <p class="help">
         Example sign-in code: <code>{{ emailCode }}</code>
+      </p>
+      <p v-if="syncCopyDeletionCode" class="help">
+        {{ syncCopy.exampleCopyDeletionCode }}
+        <code>{{ syncCopyDeletionCode }}</code>
       </p>
       <p
         v-if="state.synchronization?.step === 'use-key' && syncKeyExample"

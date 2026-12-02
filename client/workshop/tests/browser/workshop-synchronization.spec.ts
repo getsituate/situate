@@ -1555,7 +1555,7 @@ test("stopping sync while offline keeps this workspace and its pending changes l
   ).toBeVisible();
 });
 
-test("workspace deletion offers a download and preserves the list until confirmed", async ({
+test("deleting from the workspace chooser offers a download and requires verification and confirmation", async ({
   page,
 }, info) => {
   const preview = await open(
@@ -1578,7 +1578,9 @@ test("workspace deletion offers a download and preserves the list until confirme
   const confirm = preview.getByRole("dialog", { name: "Delete synced copy?" });
   await remove.click();
   await expect(confirm).toContainText("Garden journal");
-  await expect(confirm).toContainText("Local files stay where they are.");
+  await expect(confirm).toContainText(
+    "Local files and changes that haven’t synced stay on their devices.",
+  );
   await preview.screenshot({
     path: info.outputPath("delete-synced-copy-windows.png"),
   });
@@ -1591,11 +1593,35 @@ test("workspace deletion offers a download and preserves the list until confirme
     preview.getByRole("heading", { name: "Garden journal" }),
   ).toBeVisible();
 
+  const proceed = confirm.getByRole("button", {
+    name: "Continue to verification",
+  });
+  const verification = preview.getByRole("dialog", {
+    name: "Verify synced copy deletion",
+  });
+  const emailCode = verification.getByRole("textbox", { name: "Email code" });
+  const verify = verification.getByRole("button", { name: "Verify code" });
+  const exampleCode = page
+    .getByText("Example synced copy deletion code:")
+    .locator("code");
+  const outcome = page.getByRole("combobox", {
+    name: "Next management result",
+  });
   await remove.click();
-  await selectOption(
-    page.getByRole("combobox", { name: "Next management result" }),
-    "unconfirmed",
-  );
+  await expect(outcome).toHaveCount(0);
+  await proceed.click();
+  await expect(verification).toContainText("Garden journal");
+  await expect(verification).toContainText("private@example.com");
+  await emailCode.fill("123456");
+  await verify.click();
+  await expect(emailCode).toHaveAttribute("aria-invalid", "true");
+  await expect(outcome).toHaveCount(0);
+  await expect(exampleCode).toHaveText(/^\d{6}$/);
+  const firstCode = await exampleCode.innerText();
+  await emailCode.fill(firstCode);
+  await verify.click();
+  await expect(confirm).toContainText("Garden journal");
+  await selectOption(outcome, "unconfirmed");
   await confirm.getByRole("button", { name: "Delete synced copy" }).click();
   const issue = preview.getByRole("dialog", {
     name: "Couldn’t confirm deletion",
@@ -1604,10 +1630,75 @@ test("workspace deletion offers a download and preserves the list until confirme
   await issue.getByRole("button", { name: "Close" }).click();
   await expect(remove).toBeFocused();
   await remove.click();
+  await proceed.click();
+  await expect(exampleCode).toHaveText(/^\d{6}$/);
+  await expect(exampleCode).not.toHaveText(firstCode);
+  await emailCode.fill(await exampleCode.innerText());
+  await verify.click();
   await confirm.getByRole("button", { name: "Delete synced copy" }).click();
   await expect(garden).toHaveCount(0);
   await expect(
     preview.getByRole("button", { name: "View devices for Field notes" }),
+  ).toBeVisible();
+});
+
+test("deleting from workspace settings keeps the open workspace and allows cancellation after verification", async ({
+  page,
+}) => {
+  const preview = await open(page, "sync-working-offline");
+  await preview.setViewportSize({ width: 1280, height: 750 });
+  await syncIndicator(preview, "Offline · Changes pending").click();
+  await preview
+    .getByRole("menuitem", { name: "Synchronization settings" })
+    .click();
+  const remove = preview.getByRole("button", {
+    name: "Delete synced copy",
+    exact: true,
+  });
+  const confirm = preview.getByRole("dialog", { name: "Delete synced copy?" });
+  const verification = preview.getByRole("dialog", {
+    name: "Verify synced copy deletion",
+  });
+  const exampleCode = page
+    .getByText("Example synced copy deletion code:")
+    .locator("code");
+  const start = async () => {
+    await remove.click();
+    await expect(confirm).toContainText("Field notes");
+    await expect(
+      confirm.getByRole("button", { name: "Download a copy first" }),
+    ).toHaveCount(0);
+    await confirm
+      .getByRole("button", { name: "Continue to verification" })
+      .click();
+  };
+  const verify = async () => {
+    await expect(exampleCode).toHaveText(/^\d{6}$/);
+    const code = await exampleCode.innerText();
+    await verification.getByRole("textbox", { name: "Email code" }).fill(code);
+    await verification.getByRole("button", { name: "Verify code" }).click();
+  };
+  await start();
+  await verification.press("Escape");
+  await expect(remove).toBeFocused();
+  await start();
+  await verify();
+  await confirm.getByRole("button", { name: "Cancel" }).click();
+  await expect(remove).toBeFocused();
+  await expectSyncStatus(
+    preview,
+    "private@example.com",
+    "Offline · Changes pending",
+  );
+
+  await start();
+  await verify();
+  await confirm.getByRole("button", { name: "Delete synced copy" }).click();
+  await expect(overview(preview).getByRole("heading")).toHaveText(
+    "Only on this device",
+  );
+  await expect(
+    preview.getByRole("button", { name: "Reconnect this copy" }),
   ).toBeVisible();
 });
 

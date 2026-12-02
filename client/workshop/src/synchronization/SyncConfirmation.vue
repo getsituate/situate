@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { computed, useId } from "vue";
+import { computed, ref, useId, watch } from "vue";
 import { SituateButton, SituateDialog } from "../ui";
 import copy from "../localization/en.synchronization.json";
+import SyncCodeForm from "./SyncCodeForm.vue";
 import {
   type SyncAction,
   type SyncPage,
@@ -21,9 +22,35 @@ const emit = defineEmits<{ action: [action: SyncAction] }>();
 const title = useId();
 const scope = useId();
 const effect = useId();
+const codeForm = useId();
+const heading = ref<HTMLHeadingElement>();
 const issueId = useId();
 const issueTextId = useId();
 const kind = computed(() => props.page.confirmation?.kind);
+const copyDeletion = computed(() =>
+  props.page.confirmation?.kind === "delete-copy"
+    ? props.page.confirmation
+    : null,
+);
+const challenge = computed(() => {
+  const verification = copyDeletion.value?.verification;
+  return typeof verification === "object" ? verification : null;
+});
+const deleteVerified = computed(() =>
+  copyDeletion.value
+    ? copyDeletion.value.verification === "verified"
+    : props.page.deleteVerified,
+);
+const isDeletion = computed(
+  () => kind.value === "delete-copy" || kind.value === "delete-account",
+);
+watch(
+  [challenge, deleteVerified],
+  ([code, verified]) => {
+    if (copyDeletion.value && (code || verified)) heading.value?.focus();
+  },
+  { flush: "post" },
+);
 const device = computed(() =>
   props.page.confirmation?.kind === "revoke"
     ? props.page.confirmation.device
@@ -93,28 +120,35 @@ const issue = computed(() => {
 const label = computed(() =>
   kind.value && !issue.value ? labels[kind.value] : null,
 );
-const destructive = computed(
-  () =>
-    kind.value === "delete-copy" ||
-    (kind.value === "delete-account" && props.page.deleteVerified),
-);
+const destructive = computed(() => isDeletion.value && deleteVerified.value);
 </script>
 
 <template>
   <SituateDialog
     :open="!!label"
     :aria-labelledby="title"
-    :aria-describedby="label ? `${scope} ${effect}` : undefined"
+    :aria-describedby="
+      label ? (challenge ? scope : `${scope} ${effect}`) : undefined
+    "
     @cancel.prevent="emit('action', { type: 'dismiss-confirm' })"
   >
-    <template #header
-      ><h2 :id="title">{{ label?.[0] }}</h2></template
-    >
+    <template #header>
+      <h2 :id="title" ref="heading" tabindex="-1">
+        {{ challenge ? copy.verifyCopyDeletion : label?.[0] }}
+      </h2>
+    </template>
     <template v-if="kind === 'stop' || kind === 'delete-copy'">
       <p :id="scope">
         <strong>{{ remote?.name }}</strong>
       </p>
-      <div :id="effect">
+      <SyncCodeForm
+        v-if="challenge && copyDeletion"
+        :id="codeForm"
+        :email="copyDeletion.account"
+        :expected-code="challenge.code"
+        @verify="emit('action', { type: 'verify-code', code: $event })"
+      />
+      <div v-else :id="effect">
         <p>
           {{
             kind === "stop" ? copy.stopSyncEffect : copy.deleteSyncCopyEffect
@@ -164,20 +198,30 @@ const destructive = computed(
         >{{ copy.cancelSyncConfirmation }}</SituateButton
       >
       <SituateButton
-        v-if="kind === 'delete-copy' && label && canDownloadCopy"
+        v-if="
+          copyDeletion && label && !copyDeletion.verification && canDownloadCopy
+        "
         variant="secondary"
         size="small"
         @click="emit('action', { type: 'download-first' })"
         >{{ copy.downloadCopyFirst }}</SituateButton
       >
       <SituateButton
-        v-if="label"
+        v-if="challenge"
+        :form="codeForm"
+        type="submit"
+        size="small"
+      >
+        {{ copy.verifyCode }}
+      </SituateButton>
+      <SituateButton
+        v-else-if="label"
         :variant="destructive ? 'danger' : 'primary'"
         size="small"
         @click="emit('action', { type: 'accept-confirm' })"
       >
         {{
-          kind === "delete-account" && !page.deleteVerified
+          isDeletion && !deleteVerified
             ? copy.continueDeletionVerification
             : label[1]
         }}
