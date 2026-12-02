@@ -270,6 +270,25 @@ node client/scripts/windows-installer.mjs C:\Temp\swp C:\Temp\sherpa-onnx-v2.0.2
 
 Choose a short output path that does not exist yet. The script checks both archive hashes before extracting the runtime and notices. The installer appears under `target/x86_64-pc-windows-msvc/release/bundle/nsis/` in the output directory. It embeds Microsoft's WebView2 bootstrapper, which needs a network connection if the machine lacks WebView2. Situate downloads the dictation model separately. The preview installs as **Situate Preview**, with separate app data and no update artifacts. Use a disposable Windows test account and synthetic workspaces; the preview does not qualify the signed release installer.
 
+#### Capture live web research for the guide
+
+Use the owned macOS test VM with an unlocked disposable desktop account, Accessibility and Automation access to System Events for the capture runner, and Screen Recording access for window capture. Keep the guest desktop idle. The signed app uses a fresh temporary data directory and the guest account’s normal Keychain access. If macOS asks for Keychain access while saving the connection, complete the prompt in the guest within 90 seconds. Use only the disposable account’s Keychain. A successful model-list request does not mean the connection was saved.
+
+From the repository root, download the pinned public archive and run the capture:
+
+```sh
+output=client/test-results/guide-captures
+mkdir -p "$output"
+gh release download v2026.12.3 --repo getsituate/situate \
+  --pattern Situate-2026.12.3-macos-universal-direct.app.tar.gz --dir "$output"
+node tools/run-coordinated.mjs -- node tools/guide-research-capture.mjs \
+  "$output/Situate-2026.12.3-macos-universal-direct.app.tar.gz"
+```
+
+The runner verifies the published archive digest and bundle signature, then creates the English **Balcony research** workspace in the guest. The loopback Chat Completions provider is deterministic. It requests Situate’s built-in public web search and page fetch, and writes the answer only when the two matching IKEA UK pages returned by those tools contain unambiguous outside diameters. No provider account is used. The app sends the synthetic search terms to its configured public search services; their results and access to manufacturer pages can change between runs.
+
+Review `search-history.png`, `answer.png`, and `evidence.json` in the printed `client/test-results/guide-captures/live-research.*` directory together. The evidence records the search providers, product URLs and retrieved measurements. Disclose the local answer provider when using a capture. If the run produces `diagnostic.json` instead, check the reported phase, app controls and loopback request counts. Missing search hits, unreadable pages, and missing measurements are failures; do not substitute a staged result. If the runner reports a retained guest run, check that its signed app has stopped before recovering the directory. Use a disposable guest or restore its snapshot after capture if you need to remove test Keychain state.
+
 ### Windows startup smoke in UTM
 
 Use UTM 5.0.9 or newer and a dedicated Windows test guest with the QEMU guest agent, WebView2, and an unlocked console. You can use the guest's existing account, including an administrator account, as long as the test runs without elevated rights. Connect UTM to a private virtual network. Run the host command from a single macOS account across your worktrees; its guest lock is shared by those worktrees.

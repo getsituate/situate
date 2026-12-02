@@ -78,9 +78,11 @@ export function completionTurn(body) {
 export async function startFinalArtifactProvider({
   signal,
   serverFactory = createServer,
+  respond = completionTurn,
 } = {}) {
   signal?.throwIfAborted();
   const token = randomBytes(32).toString("hex");
+  let models = 0;
   let requests = 0;
   let budgetDenials = 0;
   let bytes = 0;
@@ -100,6 +102,7 @@ export async function startFinalArtifactProvider({
       );
       assert(active <= 2, "Fixture concurrency exceeded");
       if (req.method === "GET" && req.url === "/v1/models") {
+        models++;
         res.setHeader("content-type", "application/json");
         res.end(
           JSON.stringify({
@@ -133,7 +136,8 @@ export async function startFinalArtifactProvider({
       }
       requests++;
       const body = JSON.parse(Buffer.concat(chunks));
-      const message = completionTurn(body);
+      assert(body.model === PINNED_AGENT_MODEL, "Unexpected fixture model");
+      const message = respond(body);
       const generated = Buffer.byteLength(JSON.stringify(message));
       outputBytes += generated;
       assert(
@@ -197,6 +201,7 @@ export async function startFinalArtifactProvider({
     baseUrl: `http://127.0.0.1:${server.address().port}/v1`,
     token,
     report: () => ({
+      models,
       requests,
       budgetDenials,
       failed,

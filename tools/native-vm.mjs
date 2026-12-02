@@ -329,6 +329,19 @@ export async function createNativeVmRun({
       state = "completed";
       return result.code;
     },
+    async readArtifact(name) {
+      if (
+        state !== "completed" ||
+        typeof name !== "string" ||
+        !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/u.test(name)
+      )
+        throw new Error("Invalid completed VM artifact request.");
+      const { output } = await checked("read-artifact", { name }, { signal });
+      const bytes = Buffer.from(output, "base64");
+      if (bytes.length > 8 * 1024 * 1024 || bytes.toString("base64") !== output)
+        throw new Error("Invalid VM artifact response.");
+      return bytes;
+    },
     async cleanup() {
       if (state === "executing" || state === "uploading")
         throw new Error(
