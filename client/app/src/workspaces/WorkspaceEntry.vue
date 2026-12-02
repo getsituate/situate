@@ -25,6 +25,9 @@ import { musicMuted, prepareSceneAudio } from "../onboarding/scene-audio";
 import WorkspaceCreateForm from "./WorkspaceCreateForm.vue";
 import WorkspaceRow from "./WorkspaceRow.vue";
 import { analyticsPreference } from "../analytics/runtime";
+import ExperimentalFeatures from "../synchronization/ExperimentalFeatures.vue";
+import SyncSignIn from "../synchronization/SyncSignIn.vue";
+import { useSyncPilot } from "../synchronization/pilot";
 import {
   displayWorkspaceName,
   type RunAction,
@@ -95,15 +98,25 @@ async function dismissOpeningError(): Promise<void> {
   if (openOrigin?.isConnected) openOrigin.focus();
   else createButton.value?.focus();
 }
-const syncUnavailable = ref(false);
-const syncDialogId = useId();
-const syncButtonControl =
-  useTemplateRef<InstanceType<typeof SituateButton>>("syncButtonControl");
-async function dismissSyncUnavailable(): Promise<void> {
-  syncUnavailable.value = false;
-  await nextTick();
-  syncButtonControl.value?.focus();
+const {
+  enabled: pilotEnabled,
+  availability: syncAvailable,
+  setEnabled: setPilotEnabled,
+} = useSyncPilot(() => !props.state.mobile);
+const appDialog = ref<"experimental" | "sync" | null>(null);
+function openAppDialog(dialog: NonNullable<typeof appDialog.value>) {
+  closeAppMenu();
+  appDialog.value = dialog;
 }
+async function closeAppDialog() {
+  appDialog.value = null;
+  await nextTick();
+  appMenuTrigger.value?.focus();
+}
+watch([pilotEnabled, syncAvailable], ([enabled, available]) => {
+  if ((!enabled || !available) && appDialog.value === "sync")
+    void closeAppDialog();
+});
 const appMenuOpen = ref(false);
 const appMenuId = useId();
 const appMenuTrigger =
@@ -221,10 +234,6 @@ function back(): boolean {
     void dismissOpeningError();
     return true;
   }
-  if (syncUnavailable.value) {
-    void dismissSyncUnavailable();
-    return true;
-  }
   if (props.busy) return true;
   if (confirmation.value?.open) {
     cancelRemoval();
@@ -336,6 +345,27 @@ defineExpose({ back });
               "
             >
               {{ t("settings.analytics.title") }}
+            </SituateButton>
+            <SituateButton
+              variant="plain"
+              type="button"
+              role="menuitem"
+              tabindex="-1"
+              aria-haspopup="dialog"
+              @click="openAppDialog('experimental')"
+            >
+              {{ t("syncPilot.experimentalFeatures") }}
+            </SituateButton>
+            <SituateButton
+              v-if="pilotEnabled && syncAvailable"
+              variant="plain"
+              type="button"
+              role="menuitem"
+              tabindex="-1"
+              aria-haspopup="dialog"
+              @click="openAppDialog('sync')"
+            >
+              {{ t("syncPilot.signIn") }}
             </SituateButton>
             <SituateButton
               variant="plain"
@@ -465,26 +495,6 @@ defineExpose({ back });
               >
               <span aria-hidden="true">→</span>
             </SituateButton>
-            <SituateButton
-              variant="plain"
-              type="button"
-              ref="syncButtonControl"
-              class="entry-action sync-choice"
-              :disabled="busy"
-              aria-haspopup="dialog"
-              :aria-controls="syncDialogId"
-              :aria-description="t('workspace.syncIsUnavailable')"
-              @click="syncUnavailable = true"
-            >
-              <span class="action-icon" aria-hidden="true">⇄</span>
-              <span
-                ><strong>{{ t("workspace.bringAWorkspaceFromSync") }}</strong
-                ><small>{{
-                  t("workspace.makeAnExistingSyncedWorkspaceAvailableHere")
-                }}</small></span
-              >
-              <span aria-hidden="true">→</span>
-            </SituateButton>
           </div>
           <p v-if="error && !openingFailure" role="alert" class="entry-error">
             {{ localizeError(error) }}
@@ -545,25 +555,17 @@ defineExpose({ back });
         </section>
       </div>
     </div>
-    <SituateDialog
-      :id="syncDialogId"
-      :open="syncUnavailable"
-      :aria-labelledby="`${syncDialogId}-title`"
-      @cancel.prevent="dismissSyncUnavailable"
-    >
-      <h2 :id="`${syncDialogId}-title`">
-        {{ t("workspace.syncIsUnavailable") }}
-      </h2>
-      <template #actions>
-        <SituateButton
-          variant="secondary"
-          autofocus
-          @click="dismissSyncUnavailable"
-        >
-          {{ t("workspace.close") }}
-        </SituateButton>
-      </template>
-    </SituateDialog>
+    <ExperimentalFeatures
+      v-if="appDialog === 'experimental'"
+      :enabled="pilotEnabled"
+      :availability="syncAvailable"
+      :set-enabled="setPilotEnabled"
+      @close="closeAppDialog"
+    />
+    <SyncSignIn
+      v-else-if="appDialog === 'sync' && pilotEnabled && syncAvailable"
+      @close="closeAppDialog"
+    />
     <SituateDialog
       ref="confirmationControl"
       class="removal-dialog"

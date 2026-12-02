@@ -1,0 +1,34 @@
+{
+  "schemaVersion": 2,
+  "id": "sync-pilot-sign-in",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": [
+        {
+          "id": "sync-pilot-sign-in",
+          "type": "changed",
+          "platforms": ["macos"],
+          "title": "Synchronization pilot in the workspace chooser",
+          "paragraphs": [
+            "To test account sign-in, opt in under Experimental Features in the workspace chooser menu. Sign-in requires a local test service. The pilot does not transfer or synchronize workspaces."
+          ]
+        }
+      ]
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": [
+        {
+          "id": "sync-pilot-sign-in",
+          "type": "changed",
+          "platforms": ["macos"],
+          "title": "Pilot für die Synchronisierung in der Arbeitsbereichsauswahl",
+          "paragraphs": [
+            "Wenn du die Kontoanmeldung testen möchtest, aktiviere den Piloten unter „Experimentelle Funktionen“ im Menü der Arbeitsbereichsauswahl. Die Anmeldung setzt einen lokalen Testdienst voraus. Der Pilot überträgt und synchronisiert keine Arbeitsbereiche."
+          ]
+        }
+      ]
+    }
+  }
+}

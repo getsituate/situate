@@ -1784,6 +1784,15 @@ export async function workspaceFixture(
               firstDay.record.started[suggestion] = conversationId;
               return { snapshot: persistFirstDay(), conversationId };
             }
+            if (command === "sync_account") {
+              const sync = Reflect.get(window, "__syncAccountInvoke");
+              if (sync) return sync(args.request);
+              if (
+                Reflect.get(args.request as object, "action") === "availability"
+              )
+                return { kind: "availability", available: false };
+              throw new Error("Unexpected sync account request");
+            }
             if (command === "recovery_register")
               return "fixture-recovery-registration";
             if (command === "recovery_open_email") return false;
