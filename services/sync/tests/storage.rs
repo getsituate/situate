@@ -5,7 +5,11 @@ use situate_sync::{
     UnitInfo, V1AccountScope,
     account::{AccountAuth, VerifiedCode},
 };
-use std::{sync::Barrier, thread};
+use std::{
+    sync::Barrier,
+    thread,
+    time::{Duration, Instant},
+};
 use uuid::Uuid;
 #[path = "support/postgres.rs"]
 mod fixture;
@@ -240,6 +244,67 @@ fn v1_reservation_deadline_is_absolute_and_retries_preserve_identity() {
     let later = store.reserve_v1_copy(&creator, scope, [4; 32]).unwrap();
     assert_ne!(later, copy);
     store.check_v1_reservation(&creator, scope, later).unwrap();
+}
+
+#[test]
+fn v1_reservation_expires_while_waiting_for_the_deployment_row() {
+    let db = TestDatabase::new();
+    let mut store = Store::open(db.url(), true).unwrap();
+    let creator = support::register(&mut store, OWNER);
+    let account = v1_scope(&store, db.url(), &creator);
+    let copy = store.reserve_v1_copy(&creator, account, [3; 32]).unwrap();
+
+    let mut holder = connect(db.url());
+    let holder_pid: i32 = holder
+        .query_one("SELECT pg_backend_pid()", &[])
+        .unwrap()
+        .get(0);
+    let mut lock = holder.transaction().unwrap();
+    lock.query_one("SELECT id FROM v1_deployment WHERE id = 1 FOR UPDATE", &[])
+        .unwrap();
+    let mut monitor = connect(db.url());
+    let result = thread::scope(|scope| {
+        let check = scope.spawn(move || store.check_v1_reservation(&creator, account, copy));
+        let limit = Instant::now() + Duration::from_secs(3);
+        let expires_at: i64 = loop {
+            if let Some(row) = monitor
+                .query_opt(
+                    "SELECT floor(extract(epoch FROM query_start))::bigint + 1
+                 FROM pg_stat_activity WHERE datname = current_database()
+                   AND $1 = ANY(pg_blocking_pids(pid))",
+                    &[&holder_pid],
+                )
+                .unwrap()
+            {
+                break row.get(0);
+            }
+            assert!(
+                Instant::now() < limit,
+                "reservation check never waited for the row"
+            );
+            thread::sleep(Duration::from_millis(10));
+        };
+        // Put expiry after the blocked statement started and before that statement can finish.
+        lock.execute("UPDATE v1_reservations SET expires_at = $1", &[&expires_at])
+            .unwrap();
+        while !monitor
+            .query_one(
+                "SELECT floor(extract(epoch FROM clock_timestamp()))::bigint >= $1",
+                &[&expires_at],
+            )
+            .unwrap()
+            .get::<_, bool>(0)
+        {
+            assert!(
+                Instant::now() < limit,
+                "database clock did not reach expiry"
+            );
+            thread::sleep(Duration::from_millis(10));
+        }
+        lock.commit().unwrap();
+        check.join().unwrap()
+    });
+    assert!(matches!(result, Err(Error::Denied)), "got {result:?}");
 }
 
 #[test]
