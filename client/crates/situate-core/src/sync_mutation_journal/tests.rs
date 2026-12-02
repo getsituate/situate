@@ -27,6 +27,135 @@ fn path(root: &Path, extension: &str) -> PathBuf {
     root.join(DIRECTORY).join(format!("{BINDING}.{extension}"))
 }
 
+fn reservation_request() -> PendingMutation {
+    PendingMutation::new(
+        BINDING,
+        MutationKey {
+            action: 32,
+            copy: None,
+            ..key()
+        },
+        BODY.to_vec(),
+    )
+    .unwrap()
+}
+
+#[test]
+fn reservation_receipt_has_fixed_framing_and_does_not_replace_later_mutations() {
+    const RECEIPT: &[u8] = &[0x81, 0x01];
+    let root = tempfile::tempdir().unwrap();
+    let first = journal(root.path());
+    let original = reservation_request();
+    assert_eq!(
+        first
+            .record_reservation_receipt(&original, RECEIPT)
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::NotFound
+    );
+    first.prepare(&original).unwrap();
+    assert_eq!(
+        first
+            .record_reservation_receipt(&original, &[0; 129])
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::InvalidInput
+    );
+    first
+        .record_reservation_receipt(&original, RECEIPT)
+        .unwrap();
+    drop(first);
+    let reopened = journal(root.path());
+    let ReservationJournalState::Resolved { key, body } = reopened.reservation_state().unwrap()
+    else {
+        panic!("receipt missing after reopen");
+    };
+    assert!(key == original.key());
+    assert_eq!(body, RECEIPT);
+    assert!(reopened.pending().unwrap().is_none());
+    assert_eq!(
+        reopened.prepare(&original).unwrap_err().kind(),
+        io::ErrorKind::AlreadyExists
+    );
+
+    let disk_path = path(root.path(), "reservation");
+    let disk = fs::read(&disk_path).unwrap();
+    let expected = concat!(
+        "53495453594e520001200000000000000000000000000000002a010101010101",
+        "0101010101010101010101010101010101010101010101010101020202020202",
+        "0202020202020202020202020202020202020202020202020202001122334455",
+        "46778899aabbccddee0100000000000000000000000000000000001122334455",
+        "46778899aabbccddee038101",
+        "921e29315559d6808a121af9254e534fc639d4df",
+    );
+    let expected: Vec<u8> = expected
+        .as_bytes()
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap())
+        .collect();
+    assert_eq!(disk, expected);
+
+    reopened.prepare(&request()).unwrap();
+    reopened
+        .record_reservation_receipt(&original, RECEIPT)
+        .unwrap();
+    assert!(reopened.pending().unwrap().unwrap() == request());
+    assert_eq!(
+        reopened
+            .record_reservation_receipt(&original, &[0x80])
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::AlreadyExists
+    );
+
+    let mut invalid = disk;
+    *invalid.last_mut().unwrap() ^= 1;
+    fs::write(&disk_path, &invalid).unwrap();
+    assert!(
+        matches!(reopened.reservation_state(), Err(error) if error.kind() == io::ErrorKind::InvalidData)
+    );
+    assert_eq!(fs::read(disk_path).unwrap(), invalid);
+}
+
+#[cfg(target_vendor = "apple")]
+#[test]
+fn reservation_receipt_barrier_must_succeed_before_pending_is_removed() {
+    let root = tempfile::tempdir().unwrap();
+    let original = reservation_request();
+    let first = journal(root.path());
+    first.prepare(&original).unwrap();
+    let recording = crate::durable_storage::testing::start();
+    recording.fail_after(1);
+    assert!(
+        first
+            .record_reservation_receipt(&original, b"receipt")
+            .is_err()
+    );
+    assert!(path(root.path(), "pending").is_file());
+    assert!(path(root.path(), "reservation").is_file());
+    drop(first);
+
+    let second = journal(root.path());
+    assert!(second.pending().unwrap().unwrap() == original);
+    assert!(
+        matches!(second.reservation_state().unwrap(), ReservationJournalState::Resolved { body, .. } if body == b"receipt")
+    );
+    recording.fail_after(1);
+    assert!(
+        second
+            .record_reservation_receipt(&original, b"receipt")
+            .is_err()
+    );
+    assert!(!path(root.path(), "pending").exists());
+    assert!(path(root.path(), "reservation").is_file());
+    second
+        .record_reservation_receipt(&original, b"receipt")
+        .unwrap();
+    assert!(second.pending().unwrap().is_none());
+}
+
 #[test]
 fn lost_receipt_reopens_exact_original_bytes_and_only_explicit_resolution_clears() {
     let root = tempfile::tempdir().unwrap();

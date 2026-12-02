@@ -7,6 +7,8 @@ mod client;
 pub(crate) mod local_http;
 #[cfg(desktop)]
 pub(crate) mod records;
+#[cfg(desktop)]
+pub(crate) mod reservation;
 
 #[derive(Deserialize)]
 #[serde(
