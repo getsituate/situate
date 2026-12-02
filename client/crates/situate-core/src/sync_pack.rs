@@ -1,9 +1,10 @@
 use git2::{Indexer, ObjectType, Oid, PackBuilder, Repository, RepositoryInitOptions, TreeEntry};
+use situate_sync_protocol::AuthenticatedPack;
 use std::{
     cell::Cell,
     collections::HashSet,
     fs::File,
-    io::{self, Read, Seek, Write},
+    io::{self, Read, Seek, SeekFrom, Write},
     path::Path,
 };
 
@@ -23,7 +24,7 @@ const PACK_V2: &[u8; 8] = b"PACK\0\0\0\x02";
 /// `private_staging` must be an existing, private, application-owned directory outside
 /// the workspace and repository. The caller must keep it and its parent path stable
 /// during export; path checks do not protect against concurrent replacement.
-/// Only success returns a file, positioned at byte zero. The temporary file is not
+/// Only success returns a reader, positioned at byte zero. The temporary file is not
 /// published by name and is removed when its last handle closes. Keep it only for
 /// local processing; do not send plaintext over the network or keep it in the workspace.
 /// Exports share the import limit of 1,000,000 object entries. `max_pack_bytes`
@@ -35,7 +36,7 @@ pub fn export_commits(
     roots: &[Oid],
     private_staging: &Path,
     max_pack_bytes: u64,
-) -> io::Result<File> {
+) -> io::Result<LocalPack> {
     if roots.is_empty() || source.is_shallow() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -73,7 +74,23 @@ pub fn export_commits(
     }
     let mut builder = source.packbuilder().map_err(io::Error::other)?;
     builder.insert_walk(&mut walk).map_err(io::Error::other)?;
-    stage_export(builder, &staging, max_pack_bytes, MAX_PACK_OBJECTS)
+    stage_export(builder, &staging, max_pack_bytes, MAX_PACK_OBJECTS).map(LocalPack)
+}
+
+/// Private pack produced by the local exporter. The reader cannot modify the file.
+#[derive(Debug)]
+pub struct LocalPack(File);
+
+impl Read for LocalPack {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.0.read(buf)
+    }
+}
+
+impl Seek for LocalPack {
+    fn seek(&mut self, pos: SeekFrom) -> io::Result<u64> {
+        self.0.seek(pos)
+    }
 }
 
 fn stage_export(
@@ -136,6 +153,40 @@ impl StagedPack {
     }
 }
 
+/// Preflights a pack matched to its authenticated manifest descriptor, using
+/// the private file written during assembly. Consumes the handle without
+/// invoking libgit2. Deltas and network indexing remain unsupported: these
+/// limits do not bound libgit2's memory, CPU time, or disk overhead.
+pub fn preflight_authenticated_pack(
+    pack: AuthenticatedPack,
+    limits: PackPreflightLimits,
+) -> io::Result<PackPreflight> {
+    let byte_length = pack.byte_length();
+    let (_, summary) = prepare_ordinary_pack(pack, byte_length, limits)?;
+    Ok(summary)
+}
+
+fn prepare_ordinary_pack<R: Read + Seek>(
+    mut pack: R,
+    byte_length: u64,
+    mut limits: PackPreflightLimits,
+) -> io::Result<(R, PackPreflight)> {
+    if byte_length > limits.pack_bytes {
+        return Err(pack_size_limit());
+    }
+    if pack.seek(SeekFrom::End(0))? != byte_length {
+        return Err(invalid_pack("Git pack length does not match the manifest"));
+    }
+    limits.pack_bytes = byte_length;
+    limits.objects = limits.objects.min(MAX_PACK_OBJECTS as u32);
+    // libgit2 decodes entry lengths through unsigned long, which is 32-bit on Windows.
+    limits.object_bytes = limits.object_bytes.min(u64::from(u32::MAX));
+    pack.rewind()?;
+    let summary = preflight_ordinary_pack(&mut pack, limits)?;
+    pack.rewind()?;
+    Ok((pack, summary))
+}
+
 /// Indexes one locally generated standalone version 2 SHA-1 Git pack in a fresh
 /// bare repository with no populated refs. The caller must supply at least one
 /// commit ID and keep `private_staging` private, stable, and outside all live
@@ -151,10 +202,20 @@ impl StagedPack {
 /// 1,000,000 entries, and ingestion stops if the actual count exceeds the
 /// declaration. libgit2 can inflate an object before reporting it through the
 /// progress callback and can resolve deltas in `commit`. Neither limit bounds
-/// expansion, memory or CPU time. Do not pass network-sourced packs, even after
-/// successful decryption and authentication. This does not check workspace
-/// compatibility, reconcile history, or activate data in a workspace.
+/// expansion, memory or CPU time. Only packs produced by the local exporter
+/// are accepted. This does not check workspace compatibility, reconcile history,
+/// or activate data in a workspace.
 pub fn import_commits(
+    mut pack: LocalPack,
+    roots: &[Oid],
+    private_staging: &Path,
+    max_pack_bytes: u64,
+) -> io::Result<StagedPack> {
+    pack.rewind()?;
+    index_commits(pack, roots, private_staging, max_pack_bytes)
+}
+
+fn index_commits(
     mut pack: impl Read,
     roots: &[Oid],
     private_staging: &Path,

@@ -9,6 +9,7 @@ publish.workspace = true
 situate-host = { path = "../situate-host" }
 situate-host-api = { path = "../situate-host-api" }
 situate-migrations = { path = "../situate-migrations" }
+situate-sync-protocol = { path = "../../../services/sync/protocol" }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }
 tempfile = "3.23"

@@ -4,6 +4,7 @@
 
 #![forbid(unsafe_code)]
 
+mod assembled_pack;
 #[cfg(feature = "client")]
 pub mod assembly;
 mod cbor;
@@ -34,6 +35,7 @@ mod verify;
 #[cfg(test)]
 mod tests;
 
+pub use assembled_pack::AuthenticatedPack;
 #[cfg(feature = "client")]
 pub use client::{SealedUnit, open, seal};
 pub use creator_log_wire::{CreatorLogPage, MAX_CREATOR_LOG_PAGE_BYTES};

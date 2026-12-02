@@ -1,7 +1,7 @@
 #![cfg(feature = "client")]
 
 use std::cell::Cell;
-use std::io::{self, Read};
+use std::io::{self, Read, Seek};
 use std::num::NonZeroU64;
 
 use ring::signature::Ed25519KeyPair;
@@ -194,7 +194,7 @@ fn refuses_to_read_matching_bytes_as_a_different_descriptor_or_signed_head() {
     )
     .unwrap();
     let pack_descriptor = payload(&pack, PACK_BYTES);
-    let export_descriptor = payload(&[export], PACK_BYTES);
+    let export_descriptor = payload(std::slice::from_ref(&export), PACK_BYTES);
     assert_eq!(pack_descriptor.digest, export_descriptor.digest);
     let sealed = publish(
         &mut log,
@@ -216,10 +216,25 @@ fn refuses_to_read_matching_bytes_as_a_different_descriptor_or_signed_head() {
             })
             .unwrap()
     };
+    let export = inventory
+        .assemble(Descriptor::Export(0), dir.path(), 128, |_| {
+            Ok(export.bytes.as_slice())
+        })
+        .unwrap();
     assert!(matches!(
-        inventory.open_assembled(Descriptor::Export(0), assemble()),
+        inventory.open_assembled_pack(0, export),
         Err(AssemblyError::DescriptorMismatch)
     ));
+    let mut verified = inventory.open_assembled_pack(0, assemble()).unwrap();
+    assert_eq!(verified.byte_length(), 11);
+    let mut bytes = Vec::new();
+    verified.read_to_end(&mut bytes).unwrap();
+    assert_eq!(bytes, PACK_BYTES);
+    verified.rewind().unwrap();
+    let mut bytes = [0; 11];
+    verified.read_exact(&mut bytes).unwrap();
+    assert_eq!(&bytes, PACK_BYTES);
+    drop(verified);
     assert_eq!(dir.path().read_dir().unwrap().count(), 0);
 
     let mut fork = genesis();
@@ -229,7 +244,7 @@ fn refuses_to_read_matching_bytes_as_a_different_descriptor_or_signed_head() {
         AuthenticatedInventory::open(&fork_context, &KEY, &fork_sealed.bytes, &POLICY).unwrap();
     assert_eq!(fork_inventory.manifest(), inventory.manifest());
     assert!(matches!(
-        fork_inventory.open_assembled(Descriptor::Pack(0), assemble()),
+        fork_inventory.open_assembled_pack(0, assemble()),
         Err(AssemblyError::DescriptorMismatch)
     ));
     assert_eq!(dir.path().read_dir().unwrap().count(), 0);
