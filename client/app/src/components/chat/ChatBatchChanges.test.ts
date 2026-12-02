@@ -61,6 +61,45 @@ test("closing a pending file preview ignores its late response and another file 
   expect(files).toHaveBeenCalledTimes(2);
 });
 
+test.each([false, true])(
+  "opens the recorded binary in the default app (launch fails: %s)",
+  async (fails) => {
+    files.mockReset().mockRejectedValueOnce("native.files.history.notText");
+    if (fails) files.mockRejectedValueOnce("native.files.external.openFailed");
+    else files.mockResolvedValueOnce({ status: "ok" });
+    const path = "Imports/Report.pdf";
+    const wrapper = mount(ChatBatchChanges, {
+      props: {
+        scope: "workspace",
+        batch: {
+          history: revision,
+          files: [{ path, revision: "b".repeat(40) }],
+        },
+      },
+    });
+    expect(files).not.toHaveBeenCalled();
+    await wrapper.get(".batch-file").trigger("click");
+    await flushPromises();
+    expect(files).toHaveBeenCalledTimes(2);
+    expect(files).toHaveBeenNthCalledWith(2, {
+      operation: "openExternal",
+      workspaceId: "workspace",
+      reference: {
+        kind: "historical",
+        workspaceId: "workspace",
+        path,
+        revision,
+      },
+    });
+    expect(wrapper.find(".batch-preview").exists()).toBe(false);
+    if (fails)
+      expect(wrapper.get('[role="alert"]').text()).toBe(
+        "⟦native.files.external.openFailed⟧",
+      );
+    else expect(wrapper.find("dialog").exists()).toBe(false);
+  },
+);
+
 test("a failed preview offers a read-only retry without repeating the import", async () => {
   files
     .mockReset()

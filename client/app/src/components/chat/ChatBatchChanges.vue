@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
 import { SituateLoading, SituateButton, SituateIcon } from "@situate/ui";
-import { t } from "@situate/localization";
+import { localizeError, t } from "@situate/localization";
+import ErrorDialog from "../../errors/ErrorDialog.vue";
 import FileDialog from "../../files/FileDialog.vue";
 import { filesRequest } from "../../files/api";
 import ChatFileChanges from "./ChatFileChanges.vue";
@@ -17,6 +18,7 @@ const selected = ref<string>();
 const change = ref<VerifiedChange>();
 const loading = ref(false);
 const unavailable = ref(false);
+const externalError = ref("");
 const attempt = ref(0);
 const visibleFiles = computed(() =>
   props.batch.files.slice(0, visibleCount.value),
@@ -26,6 +28,7 @@ watch(
   () => JSON.stringify([props.scope, props.batch]),
   () => {
     selected.value = undefined;
+    externalError.value = "";
     visibleCount.value = 10;
   },
 );
@@ -67,8 +70,27 @@ watch(
         beforeRevision: null,
         afterRevision: file.revision,
       };
-    } catch {
-      if (active) unavailable.value = true;
+    } catch (error) {
+      if (!active) return;
+      if (history && error === "native.files.history.notText") {
+        try {
+          await filesRequest({
+            operation: "openExternal",
+            workspaceId: props.scope,
+            reference: {
+              kind: "historical",
+              workspaceId: props.scope,
+              path: file.path,
+              revision: history,
+            },
+          });
+        } catch (cause) {
+          if (active) externalError.value = localizeError(cause);
+        }
+        if (active) selected.value = undefined;
+      } else {
+        unavailable.value = true;
+      }
     } finally {
       if (active) loading.value = false;
     }
@@ -122,6 +144,11 @@ watch(
         <ChatFileChanges :changes="[change]" :is-error="isError" />
       </div>
     </FileDialog>
+    <ErrorDialog
+      :open="!!externalError"
+      :message="externalError"
+      @dismiss="externalError = ''"
+    />
   </div>
 </template>
 

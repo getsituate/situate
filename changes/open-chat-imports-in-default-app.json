@@ -1,0 +1,34 @@
+{
+  "schemaVersion": 2,
+  "id": "open-chat-imports-in-default-app",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": [
+        {
+          "id": "open-chat-imports-in-default-app",
+          "type": "fixed",
+          "platforms": ["macos"],
+          "title": "Open imported files from chat",
+          "paragraphs": [
+            "Open imported PDFs and other supported non-text files from the chat in your default app. You see the version imported during that conversation, even if the workspace file has since changed."
+          ]
+        }
+      ]
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": [
+        {
+          "id": "open-chat-imports-in-default-app",
+          "type": "fixed",
+          "platforms": ["macos"],
+          "title": "Importierte Dateien aus dem Chat öffnen",
+          "paragraphs": [
+            "Öffne importierte PDFs und andere unterstützte Nicht-Textdateien aus dem Chat in deiner Standard-App. Du siehst die damals importierte Version, auch wenn sich die Datei im Workspace seither geändert hat."
+          ]
+        }
+      ]
+    }
+  }
+}

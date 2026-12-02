@@ -101,7 +101,10 @@ impl ContentStore {
         let tree = self.validated_revision(revision)?.tree()?;
         let entry = tree.get_path(Path::new(path))?;
         let (size, kind) = self.repo.odb()?.read_header(entry.id())?;
-        if kind != git2::ObjectType::Blob || size as u64 > limit {
+        if !matches!(entry.filemode(), 0o100644 | 0o100755)
+            || kind != git2::ObjectType::Blob
+            || size as u64 > limit
+        {
             return Err(ContentError::History(
                 "native.content.history.unavailable".into(),
             ));
