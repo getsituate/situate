@@ -167,21 +167,27 @@ test("sync input selects only service suites and shared policy", () => {
   }
 });
 
-test("sync wire code checks the protocol and service; protocol-only test vectors do not build the image", () => {
-  const code = planPaths(["services/sync/protocol/src/unit.rs"]);
-  assert.equal(code.appImpact, false);
-  assert.deepEqual(
-    code.lanes.map(({ id }) => id),
-    ["policy", "tooling", "docker-integration"],
-  );
-  assert.deepEqual(code.lanes[1].suites, [
+test("sync wire code is a shared service and native client build input", () => {
+  const path = "services/sync/protocol/src/unit.rs";
+  const code = planPaths([path]);
+  assert.equal(code.appImpact, true);
+  for (const id of [
     "sync-format",
     "sync-clippy",
     "sync-test",
     "sync-protocol",
-  ]);
-  assert.deepEqual(code.lanes[2].suites, ["sync-docker"]);
+    "sync-docker",
+    "client-host",
+    "client-native",
+    "client-windows-build",
+  ]) {
+    assert.ok(suites(code).includes(id), id);
+    assert.deepEqual(suiteAffectedFiles(id, [path]), [path]);
+  }
+  assert.equal(planPaths([path], { mode: "release" }).appImpact, true);
+
   const vectors = planPaths(["services/sync/protocol/tests/vectors/v1.txt"]);
+  assert.equal(vectors.appImpact, false);
   assert.deepEqual(
     vectors.lanes.map(({ id }) => id),
     ["policy", "tooling"],

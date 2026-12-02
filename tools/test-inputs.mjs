@@ -64,10 +64,9 @@ const rust =
 const tools = /^tools\/(?!dev-tui\/)/;
 const sync = (file) => file.startsWith("services/sync/");
 const syncProtocol = (file) => file.startsWith("services/sync/protocol/");
+const syncProtocolSource = /^services\/sync\/protocol\/(?:src\/|Cargo\.toml$)/;
 const syncBackend = (file) =>
-  sync(file) &&
-  (!syncProtocol(file) ||
-    /^services\/sync\/protocol\/(?:src\/|Cargo\.toml$)/.test(file));
+  sync(file) && (!syncProtocol(file) || syncProtocolSource.test(file));
 const syncPreflight = (file) => file.startsWith("infrastructure/sync/");
 const syncRustSuites = ["sync-format", "sync-clippy", "sync-test"];
 const syncRunnerInput =
@@ -98,6 +97,7 @@ const nativeHarness =
 const native = (file) =>
   product(file) ||
   guideAppScript(file) ||
+  syncProtocolSource.test(file) ||
   /^client\/app\//.test(file) ||
   nativeHarness.test(file) ||
   /^client\/scripts\/(?:qualification-accessibility\.mjs|qualification-ax-text\.swift|upgrade-workspace-(?:fixture|journey)\.mjs|fixtures\/upgrade-016\/workspace\.mjs)$/.test(
@@ -168,6 +168,7 @@ const callbackAssets = (file) =>
   );
 const core = (file) =>
   rust.test(file) ||
+  syncProtocolSource.test(file) ||
   callbackAssets(file) ||
   /^client\/packages\/localization\//.test(file) ||
   /^client\/app\/src\/ai\/.*\.json$/.test(file);
@@ -284,7 +285,9 @@ const rules = {
   "client-plugins-e2e": native,
   "client-dictation-swift": (file) => rust.test(file),
   "client-workspace-access-swift": (file) => rust.test(file),
-  "client-docker-context": (file) => /^client\/docker\//.test(file),
+  "client-docker-context": (file) =>
+    /^client\/docker\//.test(file) ||
+    file === "client/scripts/test-docker-context.mjs",
   ...Object.fromEntries(syncRustSuites.map((id) => [id, syncBackend])),
   "sync-protocol": (file) =>
     syncProtocol(file) || file === "services/sync/rust-toolchain.toml",
@@ -531,6 +534,7 @@ export function requiresChangelog(file) {
     rust.test(file) ||
     ui.test(file) ||
     clientConfig.test(file) ||
+    syncProtocolSource.test(file) ||
     bundledBrand.test(file) ||
     clientBuildScript.test(file)
   );
@@ -550,6 +554,7 @@ export function appAffected(file) {
   if (requiresFullSelection(file)) return true;
   return (
     product(file) ||
+    syncProtocolSource.test(file) ||
     clientConfig.test(file) ||
     appConfig.test(file) ||
     nativeHarness.test(file) ||
