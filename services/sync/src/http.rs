@@ -1,4 +1,4 @@
-#[cfg(test)]
+#[cfg(all(test, feature = "postgres-tests"))]
 mod tests;
 
 use std::{env, ffi::OsStr, io, net::TcpListener, sync::Arc, time::Duration};

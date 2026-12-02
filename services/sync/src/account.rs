@@ -2,13 +2,24 @@
 //! Use the peer or a trusted proxy for source identity, never a request-body field. The store's
 //! address and mail budgets do not replace this gate.
 
-#[cfg(test)]
+#[cfg(all(test, feature = "postgres-tests"))]
 mod tests;
+
+#[cfg(test)]
+#[test]
+fn a_code_keeps_leading_zeroes_and_rejects_biased_draws() {
+    let mut draws = [4_294_000_000, u32::MAX, 42].into_iter();
+    assert_eq!(
+        sample_code(|| Ok(draws.next().unwrap())).unwrap().expose(),
+        "000042"
+    );
+    assert!(draws.next().is_none());
+}
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use hmac::{Hmac, KeyInit, Mac};
-use rusqlite::{OptionalExtension, Transaction, params};
+use postgres::Transaction;
 use sha2::{Digest as _, Sha256};
 
 use crate::{Digest, Error, Result, Session, Store, check_session, new_id};
@@ -54,7 +65,7 @@ pub enum VerifiedCode {
     CreationRequired(Secret),
 }
 
-/// The caller supplies a dedicated, high-entropy server key kept outside SQLite. Reuse it across
+/// The caller supplies a dedicated, high-entropy server key kept outside PostgreSQL. Reuse it across
 /// restarts to verify outstanding codes; replacing it does not revoke sessions or creation tickets.
 pub struct AccountAuth {
     code_key: [u8; 32],
@@ -81,16 +92,18 @@ impl AccountAuth {
         email: &str,
     ) -> Result<CodeRequest> {
         let email = canonical_email(email)?;
-        let tx = store.write()?;
-        let now = self.advance_clock(&tx)?;
-        prune(&tx, now)?;
-        let (count, latest): (i64, Option<i64>) = tx.query_row(
-            "SELECT count(*), max(requested_at) FROM email_requests WHERE email = ?1",
-            [&email],
-            |row| Ok((row.get(0)?, row.get(1)?)),
+        let mut tx = store.write()?;
+        let now = self.advance_clock(&mut tx)?;
+        prune(&mut tx, now)?;
+        let row = tx.query_one(
+            "SELECT count(*), max(requested_at) FROM email_requests WHERE email = $1",
+            &[&email],
         )?;
-        let total: i64 =
-            tx.query_row("SELECT count(*) FROM email_requests", [], |row| row.get(0))?;
+        let count: i64 = row.try_get(0)?;
+        let latest: Option<i64> = row.try_get(1)?;
+        let total: i64 = tx
+            .query_one("SELECT count(*) FROM email_requests", &[])?
+            .try_get(0)?;
         if count >= REQUESTS_PER_ADDRESS
             || total >= REQUESTS_PER_STORE
             || latest.is_some_and(|latest| latest > now - RESEND_DELAY)
@@ -105,25 +118,25 @@ impl AccountAuth {
             .finalize()
             .into_bytes();
         tx.execute(
-            "INSERT INTO email_requests (email, requested_at) VALUES (?1, ?2)",
-            params![email, now],
+            "INSERT INTO email_requests (email, requested_at) VALUES ($1, $2)",
+            &[&email, &now],
         )?;
         tx.execute(
-            "INSERT INTO email_challenges VALUES (?1, ?2, ?3, ?4, ?5, 0)
+            "INSERT INTO email_challenges VALUES ($1, $2, $3, $4, $5, FALSE)
              ON CONFLICT(email) DO UPDATE SET id = excluded.id, verifier = excluded.verifier,
-                 expires_at = excluded.expires_at, attempts_left = excluded.attempts_left, delivered = 0",
-            params![email, challenge, verifier.as_slice(), now + CODE_LIFETIME, CODE_ATTEMPTS],
+                 expires_at = excluded.expires_at, attempts_left = excluded.attempts_left, delivered = FALSE",
+            &[&email, &challenge.as_slice(), &verifier.as_slice(), &(now + CODE_LIFETIME), &CODE_ATTEMPTS],
         )?;
         tx.commit()?;
 
         if mail.deliver(&email, &code).is_err() {
             return Ok(CodeRequest::Unavailable);
         }
-        let tx = store.write()?;
-        let now = self.advance_clock(&tx)?;
+        let mut tx = store.write()?;
+        let now = self.advance_clock(&mut tx)?;
         let changed = tx.execute(
-            "UPDATE email_challenges SET delivered = 1 WHERE email = ?1 AND id = ?2 AND expires_at > ?3",
-            params![email, challenge, now],
+            "UPDATE email_challenges SET delivered = TRUE WHERE email = $1 AND id = $2 AND expires_at > $3",
+            &[&email, &challenge.as_slice(), &now],
         )?;
         tx.commit()?;
         Ok(if changed == 1 {
@@ -150,28 +163,26 @@ impl AccountAuth {
         hex::decode_to_slice(challenge, &mut id).map_err(|_| Error::Denied)?;
         let device_digest = device_digest(device_credential)?;
         self.timed_decision(store, |tx, now| {
-            let (verifier, attempts): (Vec<u8>, i64) = tx
-                .query_row(
-                    "SELECT verifier, attempts_left FROM email_challenges
-                     WHERE email = ?1 AND id = ?2 AND delivered = 1 AND expires_at > ?3",
-                    params![email, id, now],
-                    |row| Ok((row.get(0)?, row.get(1)?)),
-                )
-                .optional()?
-                .ok_or(Error::Denied)?;
+            let row = tx.query_opt(
+                "SELECT verifier, attempts_left FROM email_challenges
+                 WHERE email = $1 AND id = $2 AND delivered AND expires_at > $3",
+                &[&email, &id.as_slice(), &now],
+            )?.ok_or(Error::Denied)?;
+            let verifier: &[u8] = row.try_get(0)?;
+            let attempts: i64 = row.try_get(1)?;
             let valid = code.len() == 6
                 && code.bytes().all(|byte| byte.is_ascii_digit())
                 && self
                     .code_mac(&email, &id, code)
-                    .verify_slice(&verifier)
+                    .verify_slice(verifier)
                     .is_ok();
             if valid || attempts == 1 {
-                tx.execute("DELETE FROM email_challenges WHERE email = ?1", [&email])?;
+                tx.execute("DELETE FROM email_challenges WHERE email = $1", &[&email])?;
             } else {
                 tx.execute(
                     "UPDATE email_challenges SET attempts_left = attempts_left - 1
-                     WHERE email = ?1",
-                    [&email],
+                     WHERE email = $1",
+                    &[&email],
                 )?;
             }
             if !valid {
@@ -183,11 +194,10 @@ impl AccountAuth {
                 }
                 (_, Some(_)) => Err(Error::Denied),
                 (Some(account), None) => {
-                    let count: i64 = tx.query_row(
-                        "SELECT count(*) FROM devices WHERE account_id = ?1",
-                        [&account],
-                        |row| row.get(0),
-                    )?;
+                    let count: i64 = tx.query_one(
+                        "SELECT count(*) FROM devices WHERE account_id = $1",
+                        &[&account],
+                    )?.try_get(0)?;
                     if count >= MAX_DEVICES_PER_ACCOUNT {
                         return Err(Error::Capacity("devices"));
                     }
@@ -197,10 +207,10 @@ impl AccountAuth {
                 (None, None) => {
                     let (ticket, digest) = generate_token()?;
                     tx.execute(
-                        "INSERT INTO creation_tickets VALUES (?1, ?2, ?3, ?4)
+                        "INSERT INTO creation_tickets VALUES ($1, $2, $3, $4)
                          ON CONFLICT(email) DO UPDATE SET digest = excluded.digest,
                              device_digest = excluded.device_digest, expires_at = excluded.expires_at",
-                        params![email, digest, device_digest, now + TICKET_LIFETIME],
+                        &[&email, &digest.as_slice(), &device_digest.as_slice(), &(now + TICKET_LIFETIME)],
                     )?;
                     Ok(VerifiedCode::CreationRequired(ticket))
                 }
@@ -219,27 +229,23 @@ impl AccountAuth {
         let digest = token_digest(ticket)?;
         let device_digest = device_digest(device_credential)?;
         self.timed_decision(store, |tx, now| {
-            let email: String = tx
-                .query_row(
-                    "SELECT email FROM creation_tickets WHERE digest = ?1 AND device_digest = ?2 AND expires_at > ?3",
-                    params![digest, device_digest, now],
-                    |row| row.get(0),
-                )
-                .optional()?
-                .ok_or(Error::Denied)?;
+            let email: String = tx.query_opt(
+                "SELECT email FROM creation_tickets WHERE digest = $1 AND device_digest = $2 AND expires_at > $3",
+                &[&digest.as_slice(), &device_digest.as_slice(), &now],
+            )?.ok_or(Error::Denied)?.try_get(0)?;
             if find_account(tx, &email)?.is_some() || find_device(tx, &device_digest)?.is_some() {
                 return Err(Error::Denied);
             }
-            let count: i64 = tx.query_row("SELECT count(*) FROM accounts", [], |row| row.get(0))?;
+            let count: i64 = tx.query_one("SELECT count(*) FROM accounts", &[])?.try_get(0)?;
             if count >= MAX_ACCOUNTS {
                 return Err(Error::Capacity("accounts"));
             }
             let account = new_id();
-            tx.execute("INSERT INTO accounts VALUES (?1)", [&account])?;
-            tx.execute("INSERT INTO account_emails VALUES (?1, ?2)", params![email, account])?;
+            tx.execute("INSERT INTO accounts VALUES ($1)", &[&account])?;
+            tx.execute("INSERT INTO account_emails VALUES ($1, $2)", &[&email, &account])?;
             let device = enroll_device(tx, &account, &device_digest)?;
             let bearer = issue_session(tx, &account, &device)?;
-            tx.execute("DELETE FROM creation_tickets WHERE email = ?1", [&email])?;
+            tx.execute("DELETE FROM creation_tickets WHERE email = $1", &[&email])?;
             Ok(bearer)
         })
     }
@@ -252,11 +258,11 @@ impl AccountAuth {
     fn timed_decision<T>(
         &self,
         store: &mut Store,
-        decide: impl FnOnce(&Transaction<'_>, i64) -> Result<T>,
+        decide: impl FnOnce(&mut Transaction<'_>, i64) -> Result<T>,
     ) -> Result<T> {
-        let tx = store.write()?;
-        let now = self.advance_clock(&tx)?;
-        let outcome = decide(&tx, now);
+        let mut tx = store.write()?;
+        let now = self.advance_clock(&mut tx)?;
+        let outcome = decide(&mut tx, now);
         // Commit observed time and consumed attempts even for denials. Infrastructure errors roll back.
         if matches!(&outcome, Ok(_) | Err(Error::Denied | Error::Capacity(_))) {
             tx.commit()?;
@@ -264,18 +270,18 @@ impl AccountAuth {
         outcome
     }
 
-    fn advance_clock(&self, tx: &Transaction<'_>) -> Result<i64> {
+    fn advance_clock(&self, tx: &mut Transaction<'_>) -> Result<i64> {
         let now = self.now()?;
-        let floor: i64 = tx.query_row("SELECT floor FROM auth_clock WHERE id = 1", [], |row| {
-            row.get(0)
-        })?;
+        let floor: i64 = tx
+            .query_one("SELECT floor FROM auth_clock WHERE id = 1", &[])?
+            .try_get(0)?;
         if floor > i64::MAX - REQUEST_WINDOW {
             return Err(Error::CorruptData);
         }
         if now < floor {
             return Err(Error::InvalidClock);
         }
-        tx.execute("UPDATE auth_clock SET floor = ?1 WHERE id = 1", [now])?;
+        tx.execute("UPDATE auth_clock SET floor = $1 WHERE id = 1", &[&now])?;
         Ok(now)
     }
 
@@ -308,81 +314,86 @@ impl Store {
     /// Resolves an opaque bearer, not a caller-supplied account or device ID.
     pub fn authenticate(&self, bearer: &str) -> Result<Session> {
         let digest = token_digest(bearer)?;
-        self.db
-            .query_row(
-                "SELECT account_id, device_id FROM sessions WHERE digest = ?1",
-                [digest],
-                |row| {
-                    Ok(Session {
-                        account: row.get(0)?,
-                        device: row.get(1)?,
-                        digest,
-                    })
-                },
-            )
-            .optional()?
-            .ok_or(Error::Denied)
+        let row = self
+            .db
+            .borrow_mut()
+            .query_opt(
+                "SELECT account_id, device_id FROM sessions WHERE digest = $1",
+                &[&digest.as_slice()],
+            )?
+            .ok_or(Error::Denied)?;
+        Ok(Session {
+            account: row.try_get(0)?,
+            device: row.try_get(1)?,
+            digest,
+        })
     }
 
     /// Revokes all current bearers for the authenticated account, without changing workspace grants.
     pub fn sign_out_all(&mut self, session: &Session) -> Result<()> {
-        let tx = self.write()?;
-        check_session(&tx, session)?;
+        let mut tx = self.write()?;
+        check_session(&mut tx, session)?;
         tx.execute(
-            "DELETE FROM sessions WHERE account_id = ?1",
-            [&session.account],
+            "DELETE FROM sessions WHERE account_id = $1",
+            &[&session.account],
         )?;
         tx.commit()?;
         Ok(())
     }
 }
 
-fn find_account(tx: &Transaction<'_>, email: &str) -> Result<Option<String>> {
+fn find_account(tx: &mut Transaction<'_>, email: &str) -> Result<Option<String>> {
     Ok(tx
-        .query_row(
-            "SELECT account_id FROM account_emails WHERE email = ?1",
-            [email],
-            |row| row.get(0),
-        )
-        .optional()?)
+        .query_opt(
+            "SELECT account_id FROM account_emails WHERE email = $1",
+            &[&email],
+        )?
+        .map(|row| row.try_get(0))
+        .transpose()?)
 }
 
-fn find_device(tx: &Transaction<'_>, digest: &Digest) -> Result<Option<(String, String)>> {
+fn find_device(tx: &mut Transaction<'_>, digest: &Digest) -> Result<Option<(String, String)>> {
     Ok(tx
-        .query_row(
-            "SELECT account_id, id FROM devices WHERE credential_digest = ?1",
-            [digest],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )
-        .optional()?)
+        .query_opt(
+            "SELECT account_id, id FROM devices WHERE credential_digest = $1",
+            &[&digest.as_slice()],
+        )?
+        .map(|row| Ok::<_, postgres::Error>((row.try_get(0)?, row.try_get(1)?)))
+        .transpose()?)
 }
 
-fn enroll_device(tx: &Transaction<'_>, account: &str, digest: &Digest) -> Result<String> {
+fn enroll_device(tx: &mut Transaction<'_>, account: &str, digest: &Digest) -> Result<String> {
     let device = new_id();
     tx.execute(
-        "INSERT INTO devices VALUES (?1, ?2, ?3)",
-        params![account, device, digest],
+        "INSERT INTO devices VALUES ($1, $2, $3)",
+        &[&account, &device, &digest.as_slice()],
     )?;
     Ok(device)
 }
 
-fn issue_session(tx: &Transaction<'_>, account: &str, device: &str) -> Result<Secret> {
+fn issue_session(tx: &mut Transaction<'_>, account: &str, device: &str) -> Result<Secret> {
     let (bearer, digest) = generate_token()?;
     tx.execute(
-        "INSERT INTO sessions VALUES (?1, ?2, ?3)
+        "INSERT INTO sessions VALUES ($1, $2, $3)
          ON CONFLICT(account_id, device_id) DO UPDATE SET digest = excluded.digest",
-        params![digest, account, device],
+        &[&digest.as_slice(), &account, &device],
     )?;
     Ok(bearer)
 }
 
-fn prune(tx: &Transaction<'_>, now: i64) -> Result<()> {
+fn prune(tx: &mut Transaction<'_>, now: i64) -> Result<()> {
     tx.execute(
-        "DELETE FROM email_requests WHERE requested_at <= ?1",
-        [now - REQUEST_WINDOW],
+        "DELETE FROM email_requests WHERE requested_at <= $1",
+        &[&(now - REQUEST_WINDOW)],
     )?;
-    tx.execute("DELETE FROM email_challenges WHERE expires_at <= ?1", [now])?;
-    tx.execute("DELETE FROM creation_tickets WHERE expires_at <= ?1", [now])?;
+    tx.execute(
+        "DELETE FROM email_challenges WHERE expires_at <= $1",
+        &[&now],
+    )?;
+    tx.execute(
+        "DELETE FROM creation_tickets WHERE expires_at <= $1",
+        &[&now],
+    )?;
     Ok(())
 }
 

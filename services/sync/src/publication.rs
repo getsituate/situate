@@ -1,10 +1,11 @@
 use std::collections::BTreeSet;
 
-use rusqlite::{OptionalExtension, Transaction, params};
+use postgres::Transaction;
 use sha2::{Digest as _, Sha256};
 
 use crate::{
-    Digest, Error, Result, Session, Store, check_grant, check_id, new_id, units::read_verified_unit,
+    Digest, Error, Result, Session, Store, check_grant, check_id, new_id, read_digest,
+    units::read_verified_unit,
 };
 
 const MAX_PAYLOADS: usize = 256;
@@ -41,18 +42,20 @@ pub enum PublicationOutcome {
 impl Store {
     pub fn head(&mut self, session: &Session, copy: &str) -> Result<Option<Head>> {
         check_id(copy)?;
-        let tx = self.db.transaction()?;
-        check_grant(&tx, session, copy)?;
-        let Some(revision) = current_head(&tx, copy)? else {
+        let mut tx = self.read()?;
+        check_grant(&mut tx, session, copy)?;
+        let Some(revision) = current_head(&mut tx, copy)? else {
             return Ok(None);
         };
-        let mut statement = tx.prepare(
-            "SELECT unit_id FROM revision_units WHERE copy_id = ?1 AND revision = ?2 ORDER BY ordinal",
+        let rows = tx.query(
+            "SELECT unit_id FROM revision_units WHERE copy_id = $1 AND revision = $2 ORDER BY ordinal",
+            &[&copy, &revision],
         )?;
-        let mut units =
-            statement.query_map(params![copy, revision], |row| row.get::<_, String>(0))?;
+        let mut units = rows
+            .into_iter()
+            .map(|row| String::from_utf8(row.try_get(0)?).map_err(|_| Error::CorruptData));
         let manifest = units.next().transpose()?.ok_or(Error::CorruptData)?;
-        let payloads = units.collect::<rusqlite::Result<_>>()?;
+        let payloads = units.collect::<Result<_>>()?;
         Ok(Some(Head {
             revision,
             manifest,
@@ -70,25 +73,25 @@ impl Store {
     ) -> Result<PublicationOutcome> {
         check_id(copy)?;
         let fingerprint = request.fingerprint()?;
-        let tx = self.write()?;
-        check_grant(&tx, session, copy)?;
-        if let Some((saved_fingerprint, outcome)) = receipt(&tx, session, copy, request.id)? {
+        let mut tx = self.write()?;
+        check_grant(&mut tx, session, copy)?;
+        if let Some((saved_fingerprint, outcome)) = receipt(&mut tx, session, copy, request.id)? {
             return if fingerprint == saved_fingerprint {
                 Ok(outcome)
             } else {
                 Err(Error::Conflict)
             };
         }
-        let count = tx.query_row(
-            "SELECT count(*) FROM copies c JOIN publications p ON p.copy_id = c.id WHERE c.account_id = ?1",
-            [&session.account], |row| row.get::<_, i64>(0),
-        )?;
+        let count: i64 = tx.query_one(
+            "SELECT count(*) FROM copies c JOIN publications p ON p.copy_id = c.id WHERE c.account_id = $1",
+            &[&session.account],
+        )?.try_get(0)?;
         if count >= MAX_PUBLICATIONS_PER_ACCOUNT {
             return Err(Error::Capacity("publication receipts"));
         }
-        let rejection = if current_head(&tx, copy)?.as_deref() != request.expected_head {
+        let rejection = if current_head(&mut tx, copy)?.as_deref() != request.expected_head {
             Some(Rejection::StaleHead)
-        } else if !has_material(&tx, copy, request)? {
+        } else if !has_material(&mut tx, copy, request)? {
             Some(Rejection::MissingMaterial)
         } else {
             None
@@ -100,8 +103,8 @@ impl Store {
             };
             tx.execute(
                 "INSERT INTO publications (copy_id, device_id, operation_id, request_digest, rejection)
-                 VALUES (?1, ?2, ?3, ?4, ?5)",
-                params![copy, session.device, request.id, fingerprint, code],
+                 VALUES ($1, $2, $3, $4, $5)",
+                &[&copy, &session.device, &request.id.as_bytes(), &fingerprint.as_slice(), &code],
             )?;
             tx.commit()?;
             return Ok(PublicationOutcome::Rejected(reason));
@@ -110,13 +113,19 @@ impl Store {
         let revision = new_id();
         tx.execute(
             "INSERT INTO publications (copy_id, device_id, operation_id, request_digest, revision)
-             VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![copy, session.device, request.id, fingerprint, revision],
+             VALUES ($1, $2, $3, $4, $5)",
+            &[
+                &copy,
+                &session.device,
+                &request.id.as_bytes(),
+                &fingerprint.as_slice(),
+                &revision,
+            ],
         )?;
-        retain_material(&tx, copy, &revision, request)?;
+        retain_material(&mut tx, copy, &revision, request)?;
         tx.execute(
-            "UPDATE copies SET head = ?2 WHERE id = ?1",
-            params![copy, revision],
+            "UPDATE copies SET head = $2 WHERE id = $1",
+            &[&copy, &revision],
         )?;
         tx.commit()?;
         Ok(PublicationOutcome::Committed { revision })
@@ -131,9 +140,9 @@ impl Store {
     ) -> Result<PublicationOutcome> {
         check_id(copy)?;
         check_id(operation_id)?;
-        let tx = self.db.transaction()?;
-        check_grant(&tx, session, copy)?;
-        Ok(match receipt(&tx, session, copy, operation_id)? {
+        let mut tx = self.read()?;
+        check_grant(&mut tx, session, copy)?;
+        Ok(match receipt(&mut tx, session, copy, operation_id)? {
             Some((_, outcome)) => outcome,
             None => PublicationOutcome::NotRecorded,
         })
@@ -175,58 +184,61 @@ fn hash_id(hash: &mut Sha256, id: &str) -> Result<()> {
     Ok(())
 }
 
-fn current_head(tx: &Transaction<'_>, copy: &str) -> Result<Option<String>> {
-    Ok(
-        tx.query_row("SELECT head FROM copies WHERE id = ?1", [copy], |row| {
-            row.get(0)
-        })?,
-    )
+fn current_head(tx: &mut Transaction<'_>, copy: &str) -> Result<Option<String>> {
+    Ok(tx
+        .query_one("SELECT head FROM copies WHERE id = $1", &[&copy])?
+        .try_get(0)?)
 }
 
-fn has_material(tx: &Transaction<'_>, copy: &str, request: Publication<'_>) -> Result<bool> {
-    let mut statement =
-        tx.prepare("SELECT EXISTS (SELECT 1 FROM units WHERE copy_id = ?1 AND id = ?2)")?;
-    for id in request.units() {
-        if !statement.query_row(params![copy, id], |row| row.get::<_, bool>(0))? {
-            return Ok(false);
-        }
-    }
-    Ok(true)
+fn has_material(tx: &mut Transaction<'_>, copy: &str, request: Publication<'_>) -> Result<bool> {
+    let ids: Vec<_> = request.units().map(str::as_bytes).collect();
+    let count: i64 = tx
+        .query_one(
+            "SELECT count(*) FROM units WHERE copy_id = $1 AND id = ANY($2)",
+            &[&copy, &ids],
+        )?
+        .try_get(0)?;
+    Ok(count == ids.len() as i64)
 }
 
 fn retain_material(
-    tx: &Transaction<'_>,
+    tx: &mut Transaction<'_>,
     copy: &str,
     revision: &str,
     request: Publication<'_>,
 ) -> Result<()> {
-    let mut reference = tx.prepare("INSERT INTO revision_units VALUES (?1, ?2, ?3, ?4)")?;
-    let mut retain = tx
-        .prepare("UPDATE units SET retained = 1 WHERE copy_id = ?1 AND id = ?2 AND retained = 0")?;
+    let reference = tx.prepare("INSERT INTO revision_units VALUES ($1, $2, $3, $4)")?;
+    let retain = tx.prepare(
+        "UPDATE units SET retained = TRUE WHERE copy_id = $1 AND id = $2 AND NOT retained",
+    )?;
     for (ordinal, id) in request.units().enumerate() {
         // Recheck newly retained bytes without scanning already published history.
         read_verified_unit(tx, copy, id, false)?;
-        reference.execute(params![copy, revision, ordinal, id])?;
-        retain.execute(params![copy, id])?;
+        tx.execute(
+            &reference,
+            &[&copy, &revision, &(ordinal as i32), &id.as_bytes()],
+        )?;
+        tx.execute(&retain, &[&copy, &id.as_bytes()])?;
     }
     Ok(())
 }
 
 fn receipt(
-    tx: &Transaction<'_>,
+    tx: &mut Transaction<'_>,
     session: &Session,
     copy: &str,
     operation_id: &str,
 ) -> Result<Option<(Digest, PublicationOutcome)>> {
-    let record = tx.query_row(
-        "SELECT request_digest, revision, rejection FROM publications WHERE copy_id = ?1 AND device_id = ?2 AND operation_id = ?3",
-        params![copy, session.device, operation_id],
-        |row| Ok((row.get(0)?, row.get::<_, Option<String>>(1)?, row.get::<_, Option<String>>(2)?)),
-    ).optional()?;
-    let Some((fingerprint, revision, rejection)) = record else {
+    let record = tx.query_opt(
+        "SELECT request_digest, revision, rejection FROM publications WHERE copy_id = $1 AND device_id = $2 AND operation_id = $3",
+        &[&copy, &session.device, &operation_id.as_bytes()],
+    )?;
+    let Some(row) = record else {
         return Ok(None);
     };
-    let outcome = match (revision, rejection.as_deref()) {
+    let fingerprint = read_digest(&row, 0)?;
+    let revision: Option<String> = row.try_get(1)?;
+    let outcome = match (revision, row.try_get::<_, Option<&str>>(2)?) {
         (Some(revision), None) => PublicationOutcome::Committed { revision },
         (None, Some("stale_head")) => PublicationOutcome::Rejected(Rejection::StaleHead),
         (None, Some("missing_material")) => {

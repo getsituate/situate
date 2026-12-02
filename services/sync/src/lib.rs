@@ -3,9 +3,9 @@ mod publication;
 mod schema;
 mod units;
 
-use std::path::Path;
+use std::cell::RefCell;
 
-use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
+use postgres::{Client, IsolationLevel, Row, Transaction};
 use thiserror::Error;
 use uuid::Uuid;
 
@@ -28,11 +28,12 @@ pub enum Error {
     Capacity(&'static str),
     #[error("synchronization store is not initialized")]
     UninitializedStore,
-    /// Unpublished v1 and v2 stores must be retained for use with their matching binaries.
     #[error("incompatible synchronization store")]
     IncompatibleStore,
-    #[error("cannot initialize a store in a non-empty data directory")]
-    NonEmptyDataDirectory,
+    #[error("cannot initialize a store in a non-empty database")]
+    NonEmptyDatabase,
+    #[error("synchronization store is locked by another service instance")]
+    StoreLocked,
     #[error("stored synchronization data failed validation")]
     CorruptData,
     #[error("operating system randomness is unavailable")]
@@ -41,8 +42,8 @@ pub enum Error {
     InvalidClock,
     #[error("storage I/O failed: {0}")]
     Io(#[from] std::io::Error),
-    #[error("SQLite operation failed: {0}")]
-    Database(#[from] rusqlite::Error),
+    #[error("PostgreSQL operation failed")]
+    Database(#[from] postgres::Error),
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
@@ -83,40 +84,44 @@ impl Default for Limits {
 }
 
 pub struct Store {
-    db: Connection,
+    db: RefCell<Client>,
     limits: Limits,
 }
 
 impl Store {
-    /// Opens a connection to a trusted store, or initializes a new one. SQLite may recover its
-    /// journal before schema validation. Use `open_for_service` for initial runtime preflight.
-    pub fn open(data_dir: impl AsRef<Path>, initialize: bool) -> Result<Self> {
-        let (db, limits) = schema::open(data_dir.as_ref(), initialize, Limits::default(), false)?;
-        Ok(Self { db, limits })
+    /// Initializes only an empty database. Open an initialized store with `initialize` false.
+    pub fn open(database_url: &str, initialize: bool) -> Result<Self> {
+        Self::connect(database_url, initialize, Limits::default(), false)
     }
 
-    /// Opens the first connection at service startup while the runtime lock is held.
-    /// A raw header read must not run alongside SQLite connections in this process:
-    /// closing the raw file descriptor can release their POSIX file locks.
-    pub fn open_for_service(data_dir: impl AsRef<Path>, initialize: bool) -> Result<Self> {
-        let (db, limits) = schema::open(data_dir.as_ref(), initialize, Limits::default(), true)?;
-        Ok(Self { db, limits })
+    /// Keep this connection alive while serving to exclude other service instances.
+    pub fn open_for_service(database_url: &str, initialize: bool) -> Result<Self> {
+        Self::connect(database_url, initialize, Limits::default(), true)
     }
 
-    /// Like `open`, for trusted stores only. An existing store must already have these limits.
-    pub fn open_with_limits(
-        data_dir: impl AsRef<Path>,
-        initialize: bool,
-        limits: Limits,
-    ) -> Result<Self> {
+    /// An existing store must already have the requested limits.
+    pub fn open_with_limits(database_url: &str, initialize: bool, limits: Limits) -> Result<Self> {
         if !limits.valid() {
             return Err(Error::Invalid("ciphertext limits"));
         }
-        let (db, stored_limits) = schema::open(data_dir.as_ref(), initialize, limits, false)?;
-        if limits != stored_limits {
+        let store = Self::connect(database_url, initialize, limits, false)?;
+        if limits != store.limits {
             return Err(Error::Invalid("ciphertext limits do not match the store"));
         }
-        Ok(Self { db, limits })
+        Ok(store)
+    }
+
+    fn connect(
+        database_url: &str,
+        initialize: bool,
+        limits: Limits,
+        service: bool,
+    ) -> Result<Self> {
+        let (db, limits) = schema::open(database_url, initialize, limits, service)?;
+        Ok(Self {
+            db: RefCell::new(db),
+            limits,
+        })
     }
 
     pub fn create_copy(
@@ -129,73 +134,81 @@ impl Store {
         if recovery_record.is_empty() || recovery_record.len() > MAX_RECOVERY_BYTES {
             return Err(Error::Invalid("recovery record length"));
         }
-        let tx = self.write()?;
-        check_session(&tx, session)?;
-        let existing = tx.query_row(
-            "SELECT id, recovery_record = ?4 FROM copies WHERE account_id = ?1 AND creator_id = ?2 AND creation_id = ?3",
-            params![session.account, session.device, creation_id, recovery_record],
-            |row| Ok((row.get(0)?, row.get::<_, bool>(1)?)),
-        ).optional()?;
-        if let Some((id, same_record)) = existing {
-            return if same_record {
-                Ok(id)
+        let mut tx = self.write()?;
+        check_session(&mut tx, session)?;
+        let existing = tx.query_opt(
+            "SELECT id, recovery_record = $4 FROM copies WHERE account_id = $1 AND creator_id = $2 AND creation_id = $3",
+            &[&session.account, &session.device, &creation_id.as_bytes(), &recovery_record],
+        )?;
+        if let Some(row) = existing {
+            return if row.try_get::<_, bool>(1)? {
+                Ok(row.try_get(0)?)
             } else {
                 Err(Error::Conflict)
             };
         }
-        let count = tx.query_row(
-            "SELECT count(*) FROM copies WHERE account_id = ?1",
-            [&session.account],
-            |row| row.get::<_, i64>(0),
-        )?;
+        let count: i64 = tx
+            .query_one(
+                "SELECT count(*) FROM copies WHERE account_id = $1",
+                &[&session.account],
+            )?
+            .try_get(0)?;
         if count >= MAX_COPIES_PER_ACCOUNT {
             return Err(Error::Capacity("copies"));
         }
         let copy = new_id();
         tx.execute(
-            "INSERT INTO copies (id, account_id, creator_id, creation_id, recovery_record) VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![copy, session.account, session.device, creation_id, recovery_record],
+            "INSERT INTO copies (id, account_id, creator_id, creation_id, recovery_record) VALUES ($1, $2, $3, $4, $5)",
+            &[&copy, &session.account, &session.device, &creation_id.as_bytes(), &recovery_record],
         )?;
         tx.execute(
-            "INSERT INTO grants VALUES (?1, ?2, ?3, 0)",
-            params![copy, session.account, session.device],
+            "INSERT INTO grants VALUES ($1, $2, $3, FALSE)",
+            &[&copy, &session.account, &session.device],
         )?;
         tx.commit()?;
         Ok(copy)
     }
 
     pub fn published_copies(&mut self, session: &Session) -> Result<Vec<String>> {
-        let tx = self.db.transaction()?;
-        check_session(&tx, session)?;
-        let mut statement = tx.prepare(
-            "SELECT id FROM copies WHERE account_id = ?1 AND head IS NOT NULL ORDER BY id",
-        )?;
-        Ok(statement
-            .query_map([&session.account], |row| row.get(0))?
-            .collect::<rusqlite::Result<_>>()?)
+        let mut tx = self.read()?;
+        check_session(&mut tx, session)?;
+        Ok(tx
+            .query(
+                "SELECT id FROM copies WHERE account_id = $1 AND head IS NOT NULL ORDER BY id",
+                &[&session.account],
+            )?
+            .iter()
+            .map(|row| row.try_get(0))
+            .collect::<std::result::Result<_, _>>()?)
     }
 
     pub fn recovery_record(&mut self, session: &Session, copy: &str) -> Result<Vec<u8>> {
         check_id(copy)?;
-        let tx = self.db.transaction()?;
-        check_session(&tx, session)?;
-        tx.query_row(
-            "SELECT recovery_record FROM copies WHERE account_id = ?1 AND id = ?2",
-            params![session.account, copy],
-            |row| row.get(0),
-        )
-        .optional()?
-        .ok_or(Error::Denied)
+        let mut tx = self.read()?;
+        check_session(&mut tx, session)?;
+        if copy.contains('\0') {
+            return Err(Error::Denied);
+        }
+        Ok(tx
+            .query_opt(
+                "SELECT recovery_record FROM copies WHERE account_id = $1 AND id = $2",
+                &[&session.account, &copy],
+            )?
+            .ok_or(Error::Denied)?
+            .try_get(0)?)
     }
 
     pub fn revoke_grant(&mut self, session: &Session, copy: &str, device_id: &str) -> Result<()> {
         check_id(copy)?;
         check_id(device_id)?;
-        let tx = self.write()?;
-        check_session(&tx, session)?;
+        let mut tx = self.write()?;
+        check_session(&mut tx, session)?;
+        if copy.contains('\0') || device_id.contains('\0') {
+            return Err(Error::Denied);
+        }
         let changed = tx.execute(
-            "UPDATE grants SET revoked = 1 WHERE copy_id = ?1 AND account_id = ?2 AND device_id = ?3",
-            params![copy, session.account, device_id],
+            "UPDATE grants SET revoked = TRUE WHERE copy_id = $1 AND account_id = $2 AND device_id = $3",
+            &[&copy, &session.account, &device_id],
         )?;
         if changed != 1 {
             return Err(Error::Denied);
@@ -204,10 +217,27 @@ impl Store {
         Ok(())
     }
 
-    fn write(&mut self) -> Result<Transaction<'_>> {
+    fn read(&mut self) -> Result<Transaction<'_>> {
+        // Authorization and the data it protects must use the same snapshot.
         Ok(self
             .db
-            .transaction_with_behavior(TransactionBehavior::Immediate)?)
+            .get_mut()
+            .build_transaction()
+            .isolation_level(IsolationLevel::RepeatableRead)
+            .read_only(true)
+            .start()?)
+    }
+
+    fn write(&mut self) -> Result<Transaction<'_>> {
+        // Read committed takes fresh snapshots after waiting for the previous writer to commit.
+        let mut tx = self
+            .db
+            .get_mut()
+            .build_transaction()
+            .isolation_level(IsolationLevel::ReadCommitted)
+            .start()?;
+        tx.query_one("SELECT pg_advisory_xact_lock($1)", &[&schema::WRITE_LOCK])?;
+        Ok(tx)
     }
 }
 
@@ -222,25 +252,33 @@ fn check_id(id: &str) -> Result<()> {
     Ok(())
 }
 
-fn check_session(tx: &Transaction<'_>, session: &Session) -> Result<()> {
-    if tx.query_row(
-        "SELECT EXISTS (SELECT 1 FROM sessions WHERE account_id = ?1 AND device_id = ?2 AND digest = ?3)",
-        params![session.account, session.device, session.digest],
-        |row| row.get(0),
-    )? {
+fn read_digest(row: &Row, index: usize) -> Result<Digest> {
+    row.try_get::<_, &[u8]>(index)?
+        .try_into()
+        .map_err(|_| Error::CorruptData)
+}
+
+fn check_session(tx: &mut Transaction<'_>, session: &Session) -> Result<()> {
+    if tx.query_one(
+        "SELECT EXISTS (SELECT 1 FROM sessions WHERE account_id = $1 AND device_id = $2 AND digest = $3)",
+        &[&session.account, &session.device, &session.digest.as_slice()],
+    )?.try_get(0)? {
         Ok(())
     } else {
         Err(Error::Denied)
     }
 }
 
-fn check_grant(tx: &Transaction<'_>, session: &Session, copy: &str) -> Result<()> {
+fn check_grant(tx: &mut Transaction<'_>, session: &Session, copy: &str) -> Result<()> {
     check_session(tx, session)?;
+    if copy.contains('\0') {
+        return Err(Error::Denied);
+    }
     // The grant's foreign keys bind both the device and the copy to the same account.
-    if tx.query_row(
-        "SELECT EXISTS (SELECT 1 FROM grants WHERE copy_id = ?1 AND account_id = ?2 AND device_id = ?3 AND revoked = 0)",
-        params![copy, session.account, session.device], |row| row.get(0),
-    )? {
+    if tx.query_one(
+        "SELECT EXISTS (SELECT 1 FROM grants WHERE copy_id = $1 AND account_id = $2 AND device_id = $3 AND NOT revoked)",
+        &[&copy, &session.account, &session.device],
+    )?.try_get(0)? {
         Ok(())
     } else {
         Err(Error::Denied)
