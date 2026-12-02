@@ -1,0 +1,26 @@
+@startuml
+hide footbox
+actor User
+participant "Approving device" as A
+participant "Synchronization service" as S
+participant "New device" as R
+R -> S: Start scoped attempt
+S -> A: Deliver attempt
+A -> S: Commit
+R -> S: Commit
+S --> A: Relay recipient commitment
+S --> R: Relay approver commitment
+note over A,R: Each fixes both commitments
+A -> S: Reveal
+R -> S: Reveal
+S --> A: Relay recipient opening
+S --> R: Relay approver opening
+User -> A: Compare both displays and confirm
+User -> R: Confirm the same comparison
+A -> S: Submit signed HPKE grant
+S -> R: Deliver grant, no payload access
+R -> R: Verify and open grant
+R -> S: Prove possession and request admission
+S -> S: Check current state; commit grant and receipt
+S --> R: Return admission outcome
+@enduml
