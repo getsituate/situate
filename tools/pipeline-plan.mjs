@@ -59,13 +59,16 @@ const families = [
       "dev-tui-unit",
       "dev-tui-format",
       "dev-tui-clippy",
+      "sync-format",
+      "sync-clippy",
+      "sync-test",
     ],
   ],
   ["tooling-macos", "macos", ["dev-tui-macos"]],
   [
     "docker-integration",
     "linux",
-    ["client-docker-context", "design-website-hosting"],
+    ["client-docker-context", "design-website-hosting", "sync-docker"],
     "host-docker",
   ],
   [
@@ -184,7 +187,12 @@ function select(paths, { mode, inventory, appImpact }) {
   }
   const full = mode === "release" && appImpact;
   const selected = mandatory.flatMap((suite) => {
-    if (mode === "release" && suiteHost(suite) === "windows") return [];
+    // macOS release verification does not qualify the sync service.
+    if (
+      mode === "release" &&
+      (suiteHost(suite) === "windows" || suite.project === "sync")
+    )
+      return [];
     const reasons = suiteSelectionReasons(suite, paths);
     const family = families.find(([, , ids]) => ids.includes(suite.id))[0];
     if (

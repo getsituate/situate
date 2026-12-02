@@ -1,6 +1,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { createPlan, root, sourceFiles, suiteInventory } from "./test.mjs";
+import {
+  createPlan,
+  root,
+  sourceFiles,
+  suiteEnvironment,
+  suiteInventory,
+} from "./test.mjs";
 import { mvpSuiteEnabled, suiteHost, suiteExecution } from "./test-scope.mjs";
 import { planPaths } from "./pipeline-plan.mjs";
 import { suiteAffectedFiles } from "./test-inputs.mjs";
@@ -259,6 +265,42 @@ test("Docker integration is isolated from container-executed tooling", () => {
       ),
       docker.suites,
     );
+});
+
+test("sync uses pinned Rust in the tool container and Docker on the host", () => {
+  for (const [id, args] of [
+    ["sync-format", ["fmt", "--all", "--", "--check"]],
+    [
+      "sync-clippy",
+      [
+        "clippy",
+        "--all-targets",
+        "--locked",
+        "--target-dir",
+        "../../test-results/sync-target",
+        "--",
+        "-D",
+        "warnings",
+      ],
+    ],
+    [
+      "sync-test",
+      ["test", "--locked", "--target-dir", "../../test-results/sync-target"],
+    ],
+  ]) {
+    const suite = find(id);
+    assert.equal(suiteHost(suite), "linux");
+    assert.equal(suiteExecution(suite), "container");
+    assert.equal(suite.cwd, "services/sync");
+    assert.equal(suite.command, "cargo");
+    assert.deepEqual(suite.args, args);
+    assert.equal(suiteEnvironment(suite, root, {}).RUSTUP_TOOLCHAIN, "1.98.1");
+  }
+  const docker = find("sync-docker");
+  assert.equal(suiteExecution(docker), "host-docker");
+  assert.equal(docker.cwd, "services/sync");
+  assert.equal(docker.command, "bash");
+  assert.deepEqual(docker.args, ["docker-smoke.sh"]);
 });
 
 test("app release verification keeps native gates alongside portable code and browser lanes", () => {

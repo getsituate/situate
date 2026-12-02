@@ -61,6 +61,7 @@ const capabilityCatalog =
 const rust =
   /^client\/(crates|src-tauri|native|contracts)\/|^client\/app\/src-tauri\//;
 const tools = /^tools\/(?!dev-tui\/)/;
+const sync = (file) => file.startsWith("services/sync/");
 const design = /^(design|website|infrastructure\/website)\//;
 const productionInfrastructure = /^infrastructure\/(production|releases)\//;
 const catalog =
@@ -272,6 +273,10 @@ const rules = {
   "client-dictation-swift": (file) => rust.test(file),
   "client-workspace-access-swift": (file) => rust.test(file),
   "client-docker-context": (file) => /^client\/docker\//.test(file),
+  "sync-format": sync,
+  "sync-clippy": sync,
+  "sync-test": sync,
+  "sync-docker": sync,
   "dev-tui-unit": dev,
   "dev-tui-macos": dev,
   "dev-tui-format": (file) => file.startsWith("tools/dev-tui/"),
@@ -353,6 +358,7 @@ function knownInput(file) {
     productionInfrastructure.test(file) ||
     releaseInputs(file) ||
     tools.test(file) ||
+    sync(file) ||
     clientConfig.test(file) ||
     appConfig.test(file) ||
     declarations.test(file) ||

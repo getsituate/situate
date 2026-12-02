@@ -125,6 +125,52 @@ test("Verify selects the iOS Simulator for shared and iOS build inputs only", ()
   }
 });
 
+test("sync input selects only service suites and shared policy", () => {
+  for (const path of [
+    "services/sync/src/main.rs",
+    "services/sync/Cargo.toml",
+    "services/sync/Cargo.lock",
+    "services/sync/rust-toolchain.toml",
+    "services/sync/Dockerfile",
+    "services/sync/.dockerignore",
+    "services/sync/docker-smoke.sh",
+  ]) {
+    const plan = planPaths([path]);
+    assert.equal(plan.appImpact, false, path);
+    assert.deepEqual(plan.reasons, [], path);
+    assert.deepEqual(
+      plan.lanes.map(({ id }) => id),
+      ["policy", "tooling", "docker-integration"],
+      path,
+    );
+    assert.deepEqual(plan.lanes[1].suites, [
+      "sync-format",
+      "sync-clippy",
+      "sync-test",
+    ]);
+    assert.deepEqual(plan.lanes[2].suites, ["sync-docker"]);
+    assert.equal(plan.lanes[2].execution, "host-docker");
+    const release = planPaths([path], { mode: "release" });
+    assert.equal(release.appImpact, false, path);
+    assert.ok(!suites(release).some((id) => id.startsWith("sync-")));
+  }
+});
+
+test("mixed sync and client changes preserve client verification and release selection", () => {
+  const client = "client/app/src-tauri/src/lib.rs";
+  const sync = "services/sync/src/main.rs";
+  for (const mode of ["verify", "release"]) {
+    const mixed = planPaths([sync, client], { mode });
+    const standalone = planPaths([client], { mode });
+    assert.equal(mixed.appImpact, true);
+    assert.deepEqual(
+      suites(mixed).filter((id) => !id.startsWith("sync-")),
+      suites(standalone),
+    );
+    assert.equal(suites(mixed).includes("sync-docker"), mode === "verify");
+  }
+});
+
 test("large visual updates keep the Actions plan small without changing suite selection", () => {
   const snapshots = Array.from(
     { length: 1_000 },
@@ -657,6 +703,18 @@ test("exact source planning includes rename/deletion and ignores dirty checkout 
     createPlan({ root: repo.directory, source, base, changedPaths: [] }),
     /do not match/,
   );
+});
+
+test("deleting the sync crate does not skip its required lane checks", async (t) => {
+  const repo = repository(t);
+  repo.write("services/sync/Cargo.toml");
+  const base = repo.commit();
+  repo.git("rm", "services/sync/Cargo.toml");
+  const source = repo.commit();
+  const plan = await createPlan({ root: repo.directory, source, base });
+  assert.equal(plan.appImpact, false);
+  assert.ok(suites(plan).includes("sync-test"));
+  assert.ok(suites(plan).includes("sync-docker"));
 });
 
 test("release impact accumulates undelivered changes across tool-only commits", async (t) => {
