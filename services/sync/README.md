@@ -24,6 +24,8 @@ To check the smoke script against loopback HTTP fixtures without Docker, run `py
 
 The image runs as UID and GID `65532`. Set `SITUATE_SYNC_DATABASE_URL` to the PostgreSQL connection URL. Use `--listen 0.0.0.0:8080 --initialize` when initializing a new database; omit `--initialize` for regular starts. Do not enable local mail in a deployment.
 
+When initializing a new store with the image or `local-stack.sh`, set `SITUATE_SYNC_ACCOUNT_BYTES` to a positive decimal byte count to override the default of 1,000,000,000 bytes per account. `SITUATE_SYNC_STAGING_BYTES` caps unpublished bytes within that total. It defaults to the account limit and cannot exceed it. Both limits are stored in PostgreSQL at initialization; changing the environment does not change an existing store.
+
 `GET /healthz` checks liveness; `GET /readyz` checks readiness. If startup refuses a store, verify the database connection before attempting recovery. The service does not upgrade or replace an incompatible store. Keep the data and use a build that supports its schema to inspect it.
 
 ## Publishing the image

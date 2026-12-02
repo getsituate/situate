@@ -78,7 +78,7 @@ impl Default for Limits {
     fn default() -> Self {
         Self {
             account_bytes: 1_000_000_000,
-            staging_bytes: 128 * 1024 * 1024,
+            staging_bytes: 1_000_000_000,
         }
     }
 }
@@ -96,7 +96,23 @@ impl Store {
 
     /// Keep this connection alive while serving to exclude other service instances.
     pub fn open_for_service(database_url: &str, initialize: bool) -> Result<Self> {
-        Self::connect(database_url, initialize, Limits::default(), true)
+        Self::open_for_service_with_limits(database_url, initialize.then(Limits::default))
+    }
+
+    /// Use the supplied limits only when initializing an empty database.
+    pub fn open_for_service_with_limits(
+        database_url: &str,
+        limits: Option<Limits>,
+    ) -> Result<Self> {
+        if limits.is_some_and(|limits| !limits.valid()) {
+            return Err(Error::Invalid("ciphertext limits"));
+        }
+        Self::connect(
+            database_url,
+            limits.is_some(),
+            limits.unwrap_or_default(),
+            true,
+        )
     }
 
     /// An existing store must already have the requested limits.

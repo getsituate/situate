@@ -10,7 +10,7 @@ use std::{
     process::ExitCode,
 };
 
-use situate_sync::Store;
+use situate_sync::{Limits, Store};
 use tempfile::NamedTempFile;
 
 const USAGE: &str =
@@ -67,6 +67,29 @@ fn write_ready(path: &Path, bound: SocketAddrV4) -> io::Result<()> {
     std::fs::hard_link(temp.path(), path)
 }
 
+fn initialization_limits() -> Result<Limits, &'static str> {
+    fn bytes(name: &'static str, default: i64) -> Result<i64, &'static str> {
+        match env::var(name) {
+            Ok(value) if value.bytes().all(|byte| byte.is_ascii_digit()) => value
+                .parse::<i64>()
+                .ok()
+                .filter(|value| *value > 0)
+                .ok_or(name),
+            Err(env::VarError::NotPresent) => Ok(default),
+            _ => Err(name),
+        }
+    }
+    let account_bytes = bytes(
+        "SITUATE_SYNC_ACCOUNT_BYTES",
+        Limits::default().account_bytes,
+    )?;
+    let staging_bytes = bytes("SITUATE_SYNC_STAGING_BYTES", account_bytes)?;
+    Ok(Limits {
+        account_bytes,
+        staging_bytes,
+    })
+}
+
 fn run() -> Result<(), Box<dyn std::error::Error>> {
     let options = Options::parse()?;
     let http_config = http::Config::from_env()?;
@@ -74,9 +97,14 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         .ok()
         .filter(|value| !value.trim().is_empty())
         .ok_or("SITUATE_SYNC_DATABASE_URL is required")?;
+    let limits = options
+        .initialize
+        .then(initialization_limits)
+        .transpose()
+        .map_err(|name| format!("{name} must be a positive decimal byte count"))?;
     let listener = TcpListener::bind(options.listen)
         .map_err(|error| format!("cannot bind listener: {error}"))?;
-    let store = Store::open_for_service(&database_url, options.initialize)
+    let store = Store::open_for_service_with_limits(&database_url, limits)
         .map_err(|error| format!("cannot open store: {error}"))?;
     if let Some(path) = options.ready_file {
         let std::net::SocketAddr::V4(bound) = listener.local_addr()? else {
