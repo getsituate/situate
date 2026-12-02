@@ -107,6 +107,7 @@ postgres_tests() {
   [[ "$builder" =~ @sha256:[0-9a-f]{64}$ ]] || die 'Missing pinned sync build image.'
   postgres="$(postgres_id)"
   compose exec -T postgres createdb -U situate situate_test
+  compose exec -T postgres psql -X -U situate -d situate_test -v ON_ERROR_STOP=1     -c 'CREATE TABLE public.situate_sync_test_runner (id integer)' >/dev/null
   # Share the database network namespace so tests use numeric loopback without a host port.
   stack_run docker --host "$endpoint" run --rm --network "container:$postgres" \
     --label "com.docker.compose.project=$project" --label "$run_label=$SYNC_STACK_RUN" \
