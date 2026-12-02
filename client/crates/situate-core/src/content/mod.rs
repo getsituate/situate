@@ -1152,6 +1152,17 @@ fn publish_new_file(dir: &Dir, stage: &str, name: &str) -> Result<()> {
     result
 }
 
+/// Restores working bytes before a workspace is admitted. No Git history is initialized.
+pub(crate) fn restore_unversioned_text(dir: &Dir, name: &str, text: &str) -> Result<()> {
+    if validate_portable_path(name)?.len() != 1 {
+        return Err(ContentError::InvalidPath);
+    }
+    let staged = temporary_file(dir, text.as_bytes())?;
+    publish_new_file(dir, &staged, name)?;
+    sync_dir(dir)?;
+    Ok(())
+}
+
 fn temporary_file(dir: &Dir, bytes: &[u8]) -> Result<String> {
     temporary_file_with_permissions(dir, bytes, None)
 }
