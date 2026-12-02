@@ -6,16 +6,17 @@ source "$(dirname "${BASH_SOURCE[0]}")/stack-common.sh"
 
 main() {
   local usage="Usage: ${0##*/} --project <worktree-unique slug> --ready-file <new path>
-       ${0##*/} --project <existing slug> <--migrate-v1-to-v2|--migrate-v2-to-v3>"
+       ${0##*/} --project <existing slug> <--migrate-v1-to-v2|--migrate-v2-to-v3|--migrate-v3-to-v4>"
   local ready_file='' ready_dir ca_der namespace migrate=''
   if [[ $# == 1 && "$1" == --help ]]; then printf '%s\n' "$usage"; return; fi
   while (( $# )); do
-    if [[ "$1" == --migrate-v1-to-v2 || "$1" == --migrate-v2-to-v3 ]]; then
-      [[ -z "$migrate" ]] || die "$usage"
-      migrate="$1"
-      shift
-      continue
-    fi
+    case "$1" in
+      --migrate-v1-to-v2|--migrate-v2-to-v3|--migrate-v3-to-v4)
+        [[ -z "$migrate" ]] || die "$usage"
+        migrate="$1"
+        shift
+        continue ;;
+    esac
     [[ $# -ge 2 && -n "$2" ]] || die "$usage"
     case "$1" in
       --project) [[ -z "$project" ]] || die "$usage"; project="$2" ;;
