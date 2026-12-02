@@ -124,12 +124,7 @@ enum UnitDomain {
 }
 
 fn binding(domain: UnitDomain, scope: &Scope, header: &UnitHeader) -> Vec<u8> {
-    let mut out = Vec::new();
-    cbor::array(&mut out, 5);
-    cbor::bytes(&mut out, b"SITUATE-SYNC");
-    cbor::uint(&mut out, 1);
-    cbor::uint(&mut out, domain as u64);
-    scope.write(&mut out);
+    let mut out = cbor::binding(domain as u64, scope);
     header.write(&mut out);
     out
 }

@@ -1,0 +1,384 @@
+use std::collections::{HashMap, HashSet};
+use std::num::NonZeroU64;
+
+use ring::signature::{ED25519, UnparsedPublicKey};
+
+use crate::{
+    DeviceRecord, Digest, EntryBody, Error, GenesisAttachment, Head, Id, ParsedUnit,
+    RecoveryRecord, RestartBinding, Scope, SignedEntry, Transition, UnitPosition, UnitRef, UuidV4,
+};
+
+const INITIAL_GENERATION: NonZeroU64 = NonZeroU64::MIN;
+
+type PublicKey = [u8; 32];
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum OperationBinding {
+    Unused,
+    AlreadyBound,
+}
+
+impl OperationBinding {
+    fn require_unused(self) -> Result<(), Error> {
+        match self {
+            Self::Unused => Ok(()),
+            Self::AlreadyBound => Err(Error::DuplicateOperation),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PublicationRoute {
+    Ordinary,
+    RestartCutover(RestartBinding),
+}
+
+/// The authenticated projection of a same-scope chain supporting kinds 0 and 4.
+/// A verified chain is not proof of freshness, a service commit, or usable content.
+pub struct VerifiedLog {
+    scope: Scope,
+    creator: DeviceRecord,
+    restart: Option<RestartBinding>,
+    record: RecoveryRecord,
+    counter: u64,
+    tip: Digest,
+    head: Option<Head>,
+    operations: HashSet<Id>,
+    revisions: HashSet<Id>,
+    payload_history: HashMap<Id, (UnitRef, Id)>,
+    manifest_ids: HashSet<Id>,
+}
+
+impl VerifiedLog {
+    /// `genesis_key` must come from independent trust, not from `entry`.
+    /// Historical log reads require only the public record descriptor.
+    pub fn from_genesis(
+        scope: Scope,
+        genesis_key: PublicKey,
+        entry: &SignedEntry,
+        record: RecoveryRecord,
+    ) -> Result<Self, Error> {
+        let EntryBody {
+            actor, transition, ..
+        } = entry.body();
+        let Transition::Genesis {
+            creator,
+            record_hash,
+            restart,
+        } = transition
+        else {
+            return Err(Error::InvalidPredecessor);
+        };
+        if *actor != creator.device || genesis_key != creator.signing_key {
+            return Err(Error::InvalidSigner);
+        }
+        if restart.is_some_and(|binding| binding.old_copy == scope.copy) {
+            return Err(Error::RestartMismatch);
+        }
+        if record.epoch != INITIAL_GENERATION
+            || record.generation != INITIAL_GENERATION
+            || record.hash(&scope) != *record_hash
+        {
+            return Err(Error::InvalidRecord);
+        }
+        check_x25519_encoding(creator.hpke_key)?;
+        // The descriptor carries a proof key, but does not establish possession or
+        // verify an Ed25519 proof. Recovery admission must do that separately.
+        check_ed25519_encoding(record.recovery_key)?;
+        verify_signature(
+            &genesis_key,
+            &entry.body().signing_bytes(&scope),
+            entry.signature(),
+        )?;
+        Ok(Self {
+            scope,
+            creator: *creator,
+            restart: *restart,
+            record,
+            counter: 0,
+            tip: entry.hash(&scope),
+            head: None,
+            operations: HashSet::new(),
+            revisions: HashSet::new(),
+            payload_history: HashMap::new(),
+            manifest_ids: HashSet::new(),
+        })
+    }
+
+    /// Check a new submission, not a retry. The caller must supply the unused
+    /// authenticated reservation and scoped operation status, including any
+    /// terminal rejection. No reservation is changed here.
+    pub fn admit_genesis(
+        scope: Scope,
+        genesis_key: PublicKey,
+        caller: UuidV4,
+        reserved_restart: Option<RestartBinding>,
+        operation: OperationBinding,
+        entry: &SignedEntry,
+        attachment: GenesisAttachment<'_>,
+    ) -> Result<Self, Error> {
+        operation.require_unused()?;
+        if caller != entry.body().actor {
+            return Err(Error::InvalidSigner);
+        }
+        let log = Self::from_genesis(scope, genesis_key, entry, attachment.record)?;
+        if log.restart != reserved_restart {
+            return Err(Error::RestartMismatch);
+        }
+        attachment.verify_ciphertext(&scope)?;
+        Ok(log)
+    }
+
+    pub fn scope(&self) -> &Scope {
+        &self.scope
+    }
+
+    pub fn tip(&self) -> (u64, Digest) {
+        (self.counter, self.tip)
+    }
+
+    pub fn creator(&self) -> &DeviceRecord {
+        &self.creator
+    }
+
+    pub fn record(&self) -> &RecoveryRecord {
+        &self.record
+    }
+
+    pub fn restart(&self) -> Option<RestartBinding> {
+        self.restart
+    }
+
+    pub fn head(&self) -> Option<&Head> {
+        self.head.as_ref()
+    }
+
+    /// Replay signed metadata without downloads; this cannot establish cutover or
+    /// availability of the signed units. On error the projection is unchanged.
+    pub fn replay_publication(&mut self, entry: &SignedEntry) -> Result<(), Error> {
+        let (counter, head) = self.check_publication(entry)?;
+        self.apply_publication(entry, counter, head);
+        Ok(())
+    }
+
+    /// Validate a new publication against complete units from the supplied scoped
+    /// lookup. The caller owns session, grant and cutover checks, durable operation
+    /// status (including rejected IDs), and atomic persistence. Start from the
+    /// committed log; replaying a signed entry alone does not establish commit.
+    /// Units must come from the supplied scope and epoch; no AEAD is opened.
+    /// An exact retry is resolved from its receipt, not by calling this method.
+    pub fn admit_publication<'a>(
+        &mut self,
+        entry: &SignedEntry,
+        caller: UuidV4,
+        operation: OperationBinding,
+        route: PublicationRoute,
+        mut find_unit: impl FnMut(&Scope, NonZeroU64, &UnitRef) -> Option<&'a [u8]>,
+    ) -> Result<(), Error> {
+        operation.require_unused()?;
+        if caller != entry.body().actor {
+            return Err(Error::InvalidSigner);
+        }
+        let (counter, head) = self.check_publication(entry)?;
+        let first_restart = if self.head.is_none() {
+            self.restart
+        } else {
+            None
+        };
+        match (route, first_restart) {
+            (PublicationRoute::Ordinary, None) => {}
+            (PublicationRoute::RestartCutover(actual), Some(expected)) if actual == expected => {}
+            _ => return Err(Error::RestartMismatch),
+        }
+        let epoch = self.record.epoch;
+        for (reference, manifest) in std::iter::once((head.manifest(), true))
+            .chain(head.payload().iter().map(|reference| (reference, false)))
+        {
+            let bytes = find_unit(&self.scope, epoch, reference).ok_or(Error::MissingUnit)?;
+            let unit = ParsedUnit::parse(bytes, epoch, reference.id)?;
+            unit.verify_reference(reference)?;
+            let header = unit.header();
+            let origin = self
+                .payload_history
+                .get(&reference.id)
+                .map_or(head.revision(), |(_, origin)| *origin);
+            if header.origin != origin || (header.position == UnitPosition::Manifest) != manifest {
+                return Err(Error::HeaderMismatch);
+            }
+        }
+        self.apply_publication(entry, counter, head);
+        Ok(())
+    }
+
+    fn check_publication<'a>(&self, entry: &'a SignedEntry) -> Result<(u64, &'a Head), Error> {
+        let EntryBody {
+            actor,
+            operation,
+            transition,
+        } = entry.body();
+        let Transition::Publication {
+            counter,
+            previous,
+            head,
+        } = transition
+        else {
+            return Err(Error::InvalidPredecessor);
+        };
+        if *actor != self.creator.device {
+            return Err(Error::InvalidSigner);
+        }
+        if self.operations.contains(operation) {
+            return Err(Error::DuplicateOperation);
+        }
+        if self.counter.checked_add(1) != Some(counter.get()) || *previous != self.tip {
+            return Err(Error::InvalidPredecessor);
+        }
+        if self.revisions.contains(&head.revision()) {
+            return Err(Error::DuplicateRevision);
+        }
+        let manifest_id = &head.manifest().id;
+        if self.manifest_ids.contains(manifest_id)
+            || self.payload_history.contains_key(manifest_id)
+            || head.payload().iter().any(|unit| {
+                self.manifest_ids.contains(&unit.id)
+                    || self
+                        .payload_history
+                        .get(&unit.id)
+                        .is_some_and(|(old, _)| old != unit)
+            })
+        {
+            return Err(Error::InvalidHead);
+        }
+        verify_signature(
+            &self.creator.signing_key,
+            &entry.body().signing_bytes(&self.scope),
+            entry.signature(),
+        )?;
+        Ok((counter.get(), head))
+    }
+
+    fn apply_publication(&mut self, entry: &SignedEntry, counter: u64, head: &Head) {
+        self.operations.insert(entry.body().operation);
+        self.revisions.insert(head.revision());
+        self.manifest_ids.insert(head.manifest().id);
+        for unit in head.payload() {
+            self.payload_history
+                .entry(unit.id)
+                .or_insert((*unit, head.revision()));
+        }
+        self.counter = counter;
+        self.tip = entry.hash(&self.scope);
+        self.head = Some(head.clone());
+    }
+}
+
+fn verify_signature(key: &PublicKey, message: &[u8], signature: &[u8; 64]) -> Result<(), Error> {
+    check_ed25519_encoding(*key)?;
+    UnparsedPublicKey::new(&ED25519, key)
+        .verify(message, signature)
+        .map_err(|_| Error::InvalidSignature)
+}
+
+fn check_ed25519_encoding(mut key: PublicKey) -> Result<(), Error> {
+    // Ignore the x sign bit to reject both low-order points at each y coordinate.
+    key[31] &= 0x7f;
+    const OTHER_LOW_ORDER: [PublicKey; 2] = [
+        decode_hex(b"26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc05"),
+        decode_hex(b"c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac037a"),
+    ];
+    check_coordinate(key, &OTHER_LOW_ORDER)
+}
+
+fn check_x25519_encoding(key: PublicKey) -> Result<(), Error> {
+    const OTHER_LOW_ORDER: [PublicKey; 2] = [
+        decode_hex(b"e0eb7a7c3b41b8ae1656e3faf19fc46ada098deb9c32b1fd866205165f49b800"),
+        decode_hex(b"5f9c95bca3508c24b1d0b1559c83ef5b04445cc4581c8e86d8224eddd09f1157"),
+    ];
+    check_coordinate(key, &OTHER_LOW_ORDER)
+}
+
+fn check_coordinate(key: PublicKey, other_low_order: &[PublicKey; 2]) -> Result<(), Error> {
+    const P: PublicKey = field_element(0xed);
+    const MINUS_ONE: PublicKey = field_element(0xec);
+    const ZERO: PublicKey = [0; 32];
+    const ONE: PublicKey = {
+        let mut bytes = ZERO;
+        bytes[0] = 1;
+        bytes
+    };
+    if key.iter().rev().cmp(P.iter().rev()).is_ge()
+        || [ZERO, ONE, MINUS_ONE].contains(&key)
+        || other_low_order.contains(&key)
+    {
+        return Err(Error::InvalidPublicKey);
+    }
+    Ok(())
+}
+
+const fn field_element(low_byte: u8) -> PublicKey {
+    let mut bytes = [0xff; 32];
+    bytes[0] = low_byte;
+    bytes[31] = 0x7f;
+    bytes
+}
+
+const fn decode_hex(hex: &[u8; 64]) -> PublicKey {
+    const fn digit(x: u8) -> u8 {
+        match x {
+            b'0'..=b'9' => x - b'0',
+            b'a'..=b'f' => x - b'a' + 10,
+            _ => panic!("invalid hex literal"),
+        }
+    }
+    let mut out = [0; 32];
+    let mut i = 0;
+    while i < 32 {
+        out[i] = digit(hex[2 * i]) * 16 + digit(hex[2 * i + 1]);
+        i += 1;
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rfc8032_ed25519_verification_vector() {
+        // RFC 8032 §7.1, test 1 (empty message).
+        let public =
+            decode_hex(b"d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a");
+        let mut signature = [0; 64];
+        signature[..32].copy_from_slice(&decode_hex(
+            b"e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e06522490155",
+        ));
+        signature[32..].copy_from_slice(&decode_hex(
+            b"5fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b",
+        ));
+        assert_eq!(verify_signature(&public, b"", &signature), Ok(()));
+        assert_eq!(
+            verify_signature(&public, b"x", &signature),
+            Err(Error::InvalidSignature)
+        );
+        signature[63] |= 0x80;
+        assert_eq!(
+            verify_signature(&public, b"", &signature),
+            Err(Error::InvalidSignature)
+        );
+    }
+
+    #[test]
+    fn identity_signing_key_cannot_authorize_an_entry() {
+        let mut identity = [0; 32];
+        identity[0] = 1;
+        // R=B, S=1 satisfies the verification equation for the identity A.
+        let mut signature = [0x66; 64];
+        signature[0] = 0x58;
+        signature[32..].fill(0);
+        signature[32] = 1;
+        assert_eq!(
+            verify_signature(&identity, b"any message", &signature),
+            Err(Error::InvalidPublicKey)
+        );
+    }
+}

@@ -1,4 +1,14 @@
-use crate::Error;
+use crate::{Error, Scope};
+
+pub(crate) fn binding(domain: u64, scope: &Scope) -> Vec<u8> {
+    let mut out = Vec::new();
+    array(&mut out, 5);
+    bytes(&mut out, b"SITUATE-SYNC");
+    uint(&mut out, 1);
+    uint(&mut out, domain);
+    scope.write(&mut out);
+    out
+}
 
 pub(crate) fn array(out: &mut Vec<u8>, count: u64) {
     head(out, 4, count);
@@ -37,6 +47,10 @@ fn head(out: &mut Vec<u8>, major: u8, value: u64) {
     }
 }
 
+pub(crate) fn null(out: &mut Vec<u8>) {
+    out.push(0xf6);
+}
+
 pub(crate) struct Decoder<'a>(pub(crate) &'a [u8]);
 
 impl<'a> Decoder<'a> {
@@ -70,10 +84,23 @@ impl<'a> Decoder<'a> {
     }
 
     pub(crate) fn array(&mut self, count: u64) -> Result<(), Error> {
-        if self.head(4)? != count {
+        if self.array_len()? != count {
             return Err(Error::InvalidCbor);
         }
         Ok(())
+    }
+
+    pub(crate) fn array_len(&mut self) -> Result<u64, Error> {
+        self.head(4)
+    }
+
+    pub(crate) fn consume_null(&mut self) -> bool {
+        if let [0xf6, rest @ ..] = self.0 {
+            self.0 = rest;
+            true
+        } else {
+            false
+        }
     }
 
     pub(crate) fn uint(&mut self) -> Result<u64, Error> {
