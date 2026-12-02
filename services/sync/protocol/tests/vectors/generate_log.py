@@ -116,6 +116,16 @@ def main():
     for name, body in bad.items():
         emit(name, encode(signed(body)))
     emit("wrong_generation_record", encode([[1, 2, *record[0][2:]], record[1]]))
+
+    # RFC 8032 point decoding: y=2 has no x, y=p+3 aliases the valid y=3,
+    # and y=1 is the identity. Bind each descriptor to a valid genesis signature.
+    modulus = 2**255 - 19
+    for name, y in (("off_curve", 2), ("noncanonical", modulus + 3), ("small_order", 1)):
+        bad_record = [[*record[0][:3], y.to_bytes(32, "little")], record[1]]
+        emit(f"{name}_recovery_record", encode(bad_record))
+        bad_record_hash = sha256(domain(16, bad_record)).digest()
+        emit(f"{name}_recovery_genesis", encode(signed([*genesis[:5], [creator, bad_record_hash, None]])))
+
     emit("wrong_signer", encode([second, Ed25519PrivateKey.from_private_bytes(bytes(32)).sign(domain(1, second))]))
     wrong_scope = [scope[0], scope[1], old_copy]
     emit("wrong_scope_signature", encode([second, signer.sign(encode([b"SITUATE-SYNC", 1, 1, wrong_scope, second]))]))

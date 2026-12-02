@@ -203,6 +203,20 @@ mod verification {
     }
 
     #[test]
+    fn a_valid_genesis_signature_does_not_authorize_an_invalid_recovery_point() {
+        for variant in ["off_curve", "noncanonical", "small_order"] {
+            let genesis = entry(&format!("{variant}_recovery_genesis"));
+            let record =
+                RecoveryRecord::decode(&vector(&format!("{variant}_recovery_record"))).unwrap();
+            assert_eq!(
+                VerifiedLog::from_genesis(scope(), genesis_key(), &genesis, record).err(),
+                Some(Error::InvalidPublicKey),
+                "{variant} recovery key"
+            );
+        }
+    }
+
+    #[test]
     fn genesis_admission_checks_caller_reservation_operation_and_ciphertext() {
         let genesis = entry("restart_genesis");
         let attachment_wire = vector("attachment");
