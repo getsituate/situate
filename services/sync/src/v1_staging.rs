@@ -89,21 +89,22 @@ impl Store {
     ) -> Result<Option<UnitRef>> {
         let (mut tx, reservation, now) = self.provisional_staging(session, scope)?;
         let row = tx.query_opt(
-            "SELECT byte_length, digest, pg_catalog.sha256(unit) = digest FROM v1_staged_units
-             WHERE copy_id = $1 AND id = $2 AND expires_at > $3 AND unit IS NOT NULL",
+            "SELECT byte_length, digest, unit FROM v1_staged_units
+             WHERE copy_id = $1 AND id = $2 AND expires_at > $3 AND NOT retained AND unit IS NOT NULL",
             &[&reservation.copy, &unit_id.as_slice(), &now],
         )?;
         let reference = row
             .map(|row| {
-                if !row.try_get::<_, bool>(2)? {
-                    return Err(Error::CorruptData);
-                }
-                UnitRef::new(
+                let reference = UnitRef::new(
                     unit_id,
                     row.try_get::<_, i32>(0)? as usize,
                     read_digest(&row, 1)?,
                 )
-                .map_err(|_| Error::CorruptData)
+                .map_err(|_| Error::CorruptData)?;
+                ParsedUnit::parse(row.try_get(2)?, NonZeroU64::MIN, unit_id)
+                    .and_then(|unit| unit.verify_reference(&reference))
+                    .map_err(|_| Error::CorruptData)?;
+                Ok::<_, Error>(reference)
             })
             .transpose()?;
         tx.commit()?;
@@ -119,26 +120,44 @@ impl Store {
         let mut tx = self.write()?;
         let reservation = OrdinaryReservation::load(&mut tx, session, scope, namespace)?;
         let now = observe_time(&mut tx)?;
-        if reservation.expires_at <= now {
+        if reservation.expires_at <= now || reservation.is_published(&mut tx)? {
             tx.commit()?;
             return Err(Error::Denied);
         }
-        reservation.require_verified_genesis(&mut tx)?;
+        reservation.verified_genesis(&mut tx)?;
         Ok((tx, reservation, now))
     }
 }
 
 pub(crate) fn expire(tx: &mut Transaction<'_>, batch: i64) -> Result<(i64, i64)> {
     let now = observe_time(tx)?;
-    // Clearing bytes leaves the immutable reference bound to this copy and ID.
+    // A permanently expired unpublished reservation cannot use or rebind these IDs.
+    // Give compaction some of the batch even when expired bytes have a backlog.
     let row = tx.query_one(
-        "WITH expired AS (
-            SELECT copy_id, id FROM v1_staged_units WHERE unit IS NOT NULL AND expires_at <= $1
-            ORDER BY expires_at, copy_id, id LIMIT $2
+        "WITH tombstones AS MATERIALIZED (
+            SELECT u.copy_id, u.id, 0 AS released
+            FROM v1_reservations r JOIN v1_staged_units u USING (copy_id)
+            WHERE r.expires_at <= $1 AND NOT u.retained AND u.unit IS NULL
+              AND NOT EXISTS (SELECT 1 FROM v1_first_publications p WHERE p.copy_id = r.copy_id AND p.rejection IS NULL)
+            ORDER BY r.expires_at, r.copy_id, u.id LIMIT $2::bigint / 2
+         ), expiring AS MATERIALIZED (
+            SELECT u.copy_id, u.id, u.byte_length AS released,
+                r.expires_at <= $1 AND NOT EXISTS (
+                    SELECT 1 FROM v1_first_publications p WHERE p.copy_id = u.copy_id AND p.rejection IS NULL
+                ) AS discard
+            FROM v1_staged_units u JOIN v1_reservations r USING (copy_id)
+            WHERE NOT u.retained AND u.unit IS NOT NULL AND u.expires_at <= $1
+            ORDER BY u.expires_at, u.copy_id, u.id LIMIT $2 - (SELECT count(*) FROM tombstones)
+         ), discarded AS (
+            DELETE FROM v1_staged_units u USING (
+                SELECT copy_id, id, released FROM tombstones
+                UNION ALL SELECT copy_id, id, released FROM expiring WHERE discard
+            ) d WHERE u.copy_id = d.copy_id AND u.id = d.id RETURNING d.released
          ), cleared AS (
-            UPDATE v1_staged_units u SET unit = NULL FROM expired e
-            WHERE u.copy_id = e.copy_id AND u.id = e.id RETURNING u.byte_length
-         ) SELECT count(*), coalesce(sum(byte_length), 0) FROM cleared",
+            UPDATE v1_staged_units u SET unit = NULL FROM expiring e
+            WHERE u.copy_id = e.copy_id AND u.id = e.id AND NOT e.discard RETURNING e.released
+         ) SELECT count(*), coalesce(sum(released), 0)
+         FROM (SELECT * FROM discarded UNION ALL SELECT * FROM cleared) AS cleanup",
         &[&now, &batch],
     )?;
     Ok((row.try_get(0)?, row.try_get(1)?))

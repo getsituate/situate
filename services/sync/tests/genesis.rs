@@ -21,6 +21,8 @@ use uuid::Uuid;
 
 #[path = "support/postgres.rs"]
 mod fixture;
+#[path = "genesis/publication.rs"]
+mod publication;
 #[path = "genesis/staging.rs"]
 mod staging;
 mod support;
@@ -516,8 +518,11 @@ fn both_v4_layouts_preserve_committed_genesis_and_convert_stale_receipts() {
             (true, false) => "6e606951fb74b3045f51bd01d0ad249bb66c3d8a0a7ebbe312b788d6225aab0a",
             (true, true) => "6209ca9bddbe1a6b0c72921889cd0d1937697b1fe319cb556afde4293f1471a8",
         };
-        pg.batch_execute("DROP TABLE v1_staged_units, v1_genesis_rejections")
-            .unwrap();
+        pg.batch_execute(
+            "DROP TABLE v1_first_publications, v1_staged_units, v1_genesis_rejections;
+             DROP INDEX v1_reservation_expiry",
+        )
+        .unwrap();
         if with_rejections {
             let (_, ddl) = include_str!("../src/schema/v4.sql")
                 .split_once("CREATE TABLE public.v1_genesis_rejections")
@@ -572,6 +577,7 @@ fn both_v4_layouts_preserve_committed_genesis_and_convert_stale_receipts() {
             .unwrap();
         }
         migrate().unwrap();
+        Store::migrate_v5_to_v6(db.url(), target.parse().unwrap()).unwrap();
 
         let mut store = Store::open(db.url(), false).unwrap();
         let actual = store

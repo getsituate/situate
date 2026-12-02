@@ -165,8 +165,23 @@ fn staging_requires_exact_authorized_scope_and_verified_genesis() {
         store.inspect_v1_unit(&owner, scope, expected.id),
         Err(Error::CorruptData)
     ));
-    pg.execute("UPDATE v1_staged_units SET unit = $1", &[&bytes])
+    for (id, epoch) in [([2; 32], 1), (expected.id, 2)] {
+        let (altered, bytes) = unit(id, epoch, 0x67);
+        pg.execute(
+            "UPDATE v1_staged_units SET unit = $1, digest = $2",
+            &[&bytes, &altered.digest.as_slice()],
+        )
         .unwrap();
+        assert!(matches!(
+            store.inspect_v1_unit(&owner, scope, expected.id),
+            Err(Error::CorruptData)
+        ));
+    }
+    pg.execute(
+        "UPDATE v1_staged_units SET unit = $1, digest = $2",
+        &[&bytes, &expected.digest.as_slice()],
+    )
+    .unwrap();
 
     pg.batch_execute("UPDATE v1_genesis SET entry_hash = decode(repeat('00', 32), 'hex')")
         .unwrap();
@@ -471,14 +486,90 @@ fn v1_and_legacy_share_service_bytes_and_the_cleanup_batch() {
     assert_eq!(store.expire_staged_batch().unwrap(), 1);
     assert_eq!(charge(&mut pg), base_charge);
     assert_eq!(
-        pg.query_one(
-            "SELECT count(*) FROM v1_staged_units WHERE unit IS NULL",
-            &[]
-        )
-        .unwrap()
-        .get::<_, i64>(0),
-        64
+        pg.query_one("SELECT count(*) FROM v1_staged_units", &[])
+            .unwrap()
+            .get::<_, i64>(0),
+        0
     );
+}
+
+#[test]
+fn expired_unpublished_bindings_release_capacity_and_roll_back_with_the_charge() {
+    let db = TestDatabase::new();
+    let mut store = Store::open(db.url(), true).unwrap();
+    let owner = support::register(&mut store, OWNER);
+    let expired = reserve(&mut store, &owner, 1);
+    install(&mut store, &owner, expired);
+    let live = reserve(&mut store, &owner, 2);
+    install(&mut store, &owner, live);
+    let (reference, bytes) = unit([0; 32], 1, 5);
+    store
+        .put_v1_unit(&owner, expired, None, reference.id, &bytes)
+        .unwrap();
+
+    let copy = Uuid::from_bytes(*expired.copy.as_bytes()).to_string();
+    let mut pg = connect(db.url());
+    pg.execute(
+        "INSERT INTO v1_staged_units (copy_id, id, byte_length, digest, expires_at, unit)
+         SELECT $1, decode(lpad(to_hex(i), 64, '0'), 'hex'), 91, decode(repeat('00', 32), 'hex'), 1, NULL
+         FROM generate_series(1, 65535) i", &[&copy],
+    ).unwrap();
+    pg.execute(
+        "UPDATE v1_reservations SET expires_at = 86400 WHERE copy_id = $1",
+        &[&copy],
+    )
+    .unwrap();
+    pg.execute(
+        "UPDATE v1_staged_units SET expires_at = 86400 WHERE copy_id = $1 AND unit IS NOT NULL",
+        &[&copy],
+    )
+    .unwrap();
+    assert!(matches!(
+        store.put_v1_unit(&owner, live, None, reference.id, &bytes),
+        Err(Error::Capacity("v1 unit bindings"))
+    ));
+
+    pg.batch_execute("UPDATE limits SET ciphertext_bytes = 0")
+        .unwrap();
+    assert!(matches!(
+        store.expire_staged_batch(),
+        Err(Error::CorruptData)
+    ));
+    let remaining = |pg: &mut postgres::Client| {
+        let row = pg
+            .query_one(
+                "SELECT count(*), count(unit) FROM v1_staged_units WHERE copy_id = $1",
+                &[&copy],
+            )
+            .unwrap();
+        (row.get::<_, i64>(0), row.get::<_, i64>(1))
+    };
+    assert_eq!(remaining(&mut pg), (65_536, 1));
+    pg.batch_execute("UPDATE limits SET ciphertext_bytes = 91")
+        .unwrap();
+    let count = store.expire_staged_batch().unwrap();
+    assert!((2..=64).contains(&count));
+    assert_eq!(remaining(&mut pg), (65_536 - count, 0));
+    assert_eq!(
+        pg.query_one("SELECT ciphertext_bytes FROM limits", &[])
+            .unwrap()
+            .get::<_, i64>(0),
+        0
+    );
+    assert_eq!(reserve(&mut store, &owner, 1), expired);
+    assert!(
+        store
+            .v1_genesis_receipt(&owner, expired, [1; 32])
+            .unwrap()
+            .is_some()
+    );
+    assert!(matches!(
+        store.put_v1_unit(&owner, expired, None, reference.id, &bytes),
+        Err(Error::Denied)
+    ));
+    store
+        .put_v1_unit(&owner, live, None, reference.id, &bytes)
+        .unwrap();
 }
 
 #[test]

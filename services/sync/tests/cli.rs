@@ -841,6 +841,7 @@ fn offline_upgrade_preserves_v1_data_and_rolls_back_on_interruption() {
     assert!(upgrade.wait_exit().success(), "{}", upgrade.stderr());
     assert_eq!(v3_state(&mut pg), reservation);
     assert!(!spawn_upgrade(step, &expected).wait_exit().success());
+    Store::migrate_v5_to_v6(db.url(), expected.parse().unwrap()).unwrap();
     drop(Store::open(other_db.url(), true).unwrap());
     let installed_layout = |pg: &mut postgres::Client| {
         let row = pg.query_one(
