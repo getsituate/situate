@@ -1,0 +1,273 @@
+#[cfg(test)]
+mod tests;
+
+use std::{env, ffi::OsStr, io, net::TcpListener, sync::Arc, time::Duration};
+
+use axum::{
+    Json, Router,
+    extract::{State, rejection::JsonRejection},
+    http::{HeaderMap, HeaderValue, StatusCode, header},
+    response::{IntoResponse, Response},
+    routing::{get, post},
+};
+use serde::{Deserialize, Serialize};
+use situate_sync::{
+    Error, Store,
+    account::{AccountAuth, CodeRequest, MailDelivery, VerifiedCode},
+};
+use tokio::sync::Mutex;
+use tower_http::{
+    limit::RequestBodyLimitLayer, set_header::SetResponseHeaderLayer, timeout::TimeoutLayer,
+};
+
+use crate::{
+    mail::{Mailpit, is_synthetic},
+    probes,
+};
+
+const MAX_BODY_BYTES: usize = 4096;
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
+
+pub(crate) enum Config {
+    ProbesOnly,
+    LocalMail([u8; 32]),
+}
+
+impl Config {
+    pub(crate) fn from_env() -> Result<Self, &'static str> {
+        if env::var_os("SITUATE_SYNC_LOCAL_MAIL").as_deref() != Some(OsStr::new("1")) {
+            return Ok(Self::ProbesOnly);
+        }
+        let error = "SITUATE_SYNC_CODE_KEY must contain 32 random bytes encoded as hex";
+        let encoded = env::var("SITUATE_SYNC_CODE_KEY").map_err(|_| error)?;
+        let mut key = [0; 32];
+        hex::decode_to_slice(encoded, &mut key).map_err(|_| error)?;
+        Ok(Self::LocalMail(key))
+    }
+}
+
+pub(crate) fn serve(listener: TcpListener, store: Store, config: Config) -> io::Result<()> {
+    let Config::LocalMail(key) = config else {
+        return probes::serve(listener);
+    };
+    listener.set_nonblocking(true)?;
+    // Keep an owner outside the runtime: dropping a synchronous Store can also block.
+    let state = Arc::new(Mutex::new(LocalAccount {
+        store,
+        auth: AccountAuth::new(key),
+        mail: Mailpit::new(),
+    }));
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    runtime.block_on(async {
+        let listener = tokio::net::TcpListener::from_std(listener)?;
+        axum::serve(listener, local_router(state.clone())).await
+    })
+}
+
+struct LocalAccount<M> {
+    store: Store,
+    auth: AccountAuth,
+    mail: M,
+}
+
+type AccountState<M> = Arc<Mutex<LocalAccount<M>>>;
+
+type HttpResult<T> = Result<T, HttpError>;
+
+fn local_router<M: MailDelivery + Send + 'static>(state: AccountState<M>) -> Router {
+    let account = Router::new()
+        .route("/v1/account/email-code", post(request_code::<M>))
+        .route("/v1/account/verify-code", post(verify_code::<M>))
+        .route("/v1/account/confirm-creation", post(confirm_creation::<M>))
+        .route("/v1/account/sign-out-all", post(sign_out_all::<M>))
+        .layer(RequestBodyLimitLayer::new(MAX_BODY_BYTES))
+        .layer(TimeoutLayer::with_status_code(
+            StatusCode::REQUEST_TIMEOUT,
+            REQUEST_TIMEOUT,
+        ))
+        .layer(SetResponseHeaderLayer::overriding(
+            header::CACHE_CONTROL,
+            HeaderValue::from_static("no-store"),
+        ))
+        .with_state(state);
+    Router::new()
+        .route("/healthz", get(probe))
+        .route("/readyz", get(probe))
+        .merge(account)
+}
+
+async fn probe() -> StatusCode {
+    StatusCode::OK
+}
+
+async fn blocking<M: Send + 'static, T: Send + 'static>(
+    state: AccountState<M>,
+    operation: impl FnOnce(&mut LocalAccount<M>) -> HttpResult<T> + Send + 'static,
+) -> HttpResult<T> {
+    // Wait asynchronously so a timed-out request still waiting for the Store never runs.
+    let mut account = state.lock_owned().await;
+    tokio::task::spawn_blocking(move || operation(&mut account))
+        .await
+        .map_err(|_| HttpError(StatusCode::INTERNAL_SERVER_ERROR))?
+}
+
+struct HttpError(StatusCode);
+
+impl IntoResponse for HttpError {
+    fn into_response(self) -> Response {
+        let mut response = self.0.into_response();
+        if self.0 == StatusCode::UNAUTHORIZED {
+            response
+                .headers_mut()
+                .insert(header::WWW_AUTHENTICATE, HeaderValue::from_static("Bearer"));
+        }
+        response
+    }
+}
+
+impl From<Error> for HttpError {
+    fn from(error: Error) -> Self {
+        Self(match error {
+            Error::Denied => StatusCode::FORBIDDEN,
+            Error::Invalid(_) => StatusCode::BAD_REQUEST,
+            Error::Capacity(_) | Error::Conflict => StatusCode::CONFLICT,
+            Error::InvalidClock => StatusCode::SERVICE_UNAVAILABLE,
+            _ => StatusCode::INTERNAL_SERVER_ERROR,
+        })
+    }
+}
+
+fn json_body<T>(body: Result<Json<T>, JsonRejection>) -> HttpResult<T> {
+    body.map(|Json(value)| value)
+        .map_err(|rejection| HttpError(rejection.status()))
+}
+
+fn require_synthetic(email: &str) -> HttpResult<()> {
+    if is_synthetic(email) {
+        Ok(())
+    } else {
+        Err(HttpError(StatusCode::BAD_REQUEST))
+    }
+}
+
+#[derive(Deserialize)]
+struct EmailCodeRequest {
+    email: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct EmailCodeResponse {
+    challenge_id: String,
+}
+
+async fn request_code<M: MailDelivery + Send + 'static>(
+    State(state): State<AccountState<M>>,
+    body: Result<Json<EmailCodeRequest>, JsonRejection>,
+) -> HttpResult<Json<EmailCodeResponse>> {
+    let EmailCodeRequest { email } = json_body(body)?;
+    require_synthetic(&email)?;
+    blocking(state, move |LocalAccount { store, auth, mail }| match auth
+        .request_code(store, mail, &email)?
+    {
+        CodeRequest::Sent(challenge_id) => Ok(Json(EmailCodeResponse { challenge_id })),
+        CodeRequest::Throttled => Err(HttpError(StatusCode::TOO_MANY_REQUESTS)),
+        CodeRequest::Unavailable => Err(HttpError(StatusCode::SERVICE_UNAVAILABLE)),
+    })
+    .await
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct VerifyCodeRequest {
+    email: String,
+    challenge_id: String,
+    code: String,
+    device_credential: String,
+}
+
+#[derive(Serialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+enum VerifyCodeResponse {
+    CreationRequired { ticket: String },
+    SignedIn { bearer: String },
+}
+
+async fn verify_code<M: MailDelivery + Send + 'static>(
+    State(state): State<AccountState<M>>,
+    body: Result<Json<VerifyCodeRequest>, JsonRejection>,
+) -> HttpResult<Json<VerifyCodeResponse>> {
+    let request = json_body(body)?;
+    require_synthetic(&request.email)?;
+    blocking(state, move |LocalAccount { store, auth, .. }| {
+        Ok(Json(
+            match auth.verify_code(
+                store,
+                &request.email,
+                &request.challenge_id,
+                &request.code,
+                &request.device_credential,
+            )? {
+                VerifiedCode::CreationRequired(ticket) => VerifyCodeResponse::CreationRequired {
+                    ticket: ticket.expose().to_owned(),
+                },
+                VerifiedCode::SignedIn(bearer) => VerifyCodeResponse::SignedIn {
+                    bearer: bearer.expose().to_owned(),
+                },
+            },
+        ))
+    })
+    .await
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CreationRequest {
+    ticket: String,
+    device_credential: String,
+}
+
+#[derive(Serialize)]
+struct CreationResponse {
+    bearer: String,
+}
+
+async fn confirm_creation<M: MailDelivery + Send + 'static>(
+    State(state): State<AccountState<M>>,
+    body: Result<Json<CreationRequest>, JsonRejection>,
+) -> HttpResult<Json<CreationResponse>> {
+    let request = json_body(body)?;
+    blocking(state, move |LocalAccount { store, auth, .. }| {
+        let bearer = auth.confirm_creation(store, &request.ticket, &request.device_credential)?;
+        Ok(Json(CreationResponse {
+            bearer: bearer.expose().to_owned(),
+        }))
+    })
+    .await
+}
+
+async fn sign_out_all<M: MailDelivery + Send + 'static>(
+    State(state): State<AccountState<M>>,
+    headers: HeaderMap,
+) -> HttpResult<StatusCode> {
+    let mut values = headers.get_all(header::AUTHORIZATION).iter();
+    let bearer = values
+        .next()
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.split_once(' '))
+        .filter(|(scheme, _)| scheme.eq_ignore_ascii_case("Bearer") && values.next().is_none())
+        .map(|(_, token)| token.to_owned())
+        .ok_or(HttpError(StatusCode::UNAUTHORIZED))?;
+    blocking(state, move |LocalAccount { store, .. }| {
+        let auth_error = |error| match error {
+            Error::Denied => HttpError(StatusCode::UNAUTHORIZED),
+            other => HttpError::from(other),
+        };
+        let session = store.authenticate(&bearer).map_err(auth_error)?;
+        store.sign_out_all(&session).map_err(auth_error)?;
+        Ok(StatusCode::NO_CONTENT)
+    })
+    .await
+}

@@ -19,7 +19,27 @@ struct Service(Child);
 
 impl Service {
     fn start(listen: &str, data: &Path, ready: &Path, initialize: bool) -> Self {
+        Self::start_with_mail_env(listen, data, ready, initialize, None, None)
+    }
+
+    fn start_with_mail_env(
+        listen: &str,
+        data: &Path,
+        ready: &Path,
+        initialize: bool,
+        local_mail: Option<&str>,
+        code_key: Option<&str>,
+    ) -> Self {
         let mut command = Command::new(env!("CARGO_BIN_EXE_situate-sync"));
+        for (name, value) in [
+            ("SITUATE_SYNC_LOCAL_MAIL", local_mail),
+            ("SITUATE_SYNC_CODE_KEY", code_key),
+        ] {
+            match value {
+                Some(value) => command.env(name, value),
+                None => command.env_remove(name),
+            };
+        }
         command
             .args(["--listen", listen, "--data-dir"])
             .arg(data)
@@ -157,6 +177,61 @@ fn initializes_binds_and_restarts_without_replacing_readiness() {
         "HTTP/1.1 200 OK"
     );
     assert_eq!(fs::read(&ready).unwrap(), original);
+}
+
+#[test]
+fn local_account_routes_require_exact_opt_in_and_a_hex_key() {
+    let dir = tempdir().unwrap();
+    let data = dir.path().join("data");
+    let ready = dir.path().join("ready");
+    let email = r#"{"email":"user@external.invalid"}"#;
+    let post = format!(
+        "POST /v1/account/email-code HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{email}",
+        email.len()
+    );
+    for flag in [None, Some("true"), Some("1 ")] {
+        let mut disabled =
+            Service::start_with_mail_env("127.0.0.1:0", &data, &ready, true, flag, None);
+        let address = disabled.wait_ready(&ready);
+        assert_eq!(
+            request(address, post.as_bytes()),
+            "HTTP/1.1 405 Method Not Allowed"
+        );
+        drop(disabled);
+        fs::remove_file(&ready).unwrap();
+    }
+    let non_hex_key = "z".repeat(64);
+    let short_key = "ab".repeat(31);
+    for key in [None, Some(short_key.as_str()), Some(non_hex_key.as_str())] {
+        let mut invalid =
+            Service::start_with_mail_env("127.0.0.1:0", &data, &ready, false, Some("1"), key);
+        assert!(!invalid.wait_exit().success());
+        assert_eq!(
+            invalid.stderr(),
+            "situate-sync: SITUATE_SYNC_CODE_KEY must contain 32 random bytes encoded as hex\n"
+        );
+        assert!(!ready.exists());
+    }
+    let mut enabled = Service::start_with_mail_env(
+        "127.0.0.1:0",
+        &data,
+        &ready,
+        false,
+        Some("1"),
+        Some(&support::fresh_device()),
+    );
+    let address = enabled.wait_ready(&ready);
+    assert_eq!(
+        request(address, post.as_bytes()),
+        "HTTP/1.1 400 Bad Request"
+    );
+    assert_eq!(
+        request(
+            address,
+            b"GET /readyz HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"
+        ),
+        "HTTP/1.1 200 OK"
+    );
 }
 
 #[test]
