@@ -35,6 +35,7 @@ import {
   smokeFrontendBuildArgs,
   smokeSessionArgs,
   smokeProjectSpec,
+  smokeTimeoutMs,
   requireSimulator,
   startProvider,
   toolData,
@@ -203,8 +204,16 @@ test("the guarded smoke session serves bundled assets rather than proxying a dev
   });
 });
 
-test("a shutdown simulator boots before compile while a booted simulator builds directly", async () => {
+test("the smoke deadline defaults to 15 minutes and allows a bounded cold build", () => {
+  assert.equal(smokeTimeoutMs(), 900000);
+  assert.equal(smokeTimeoutMs("1500"), 1500000);
+  for (const invalid of ["", "0", "-1", "1.5", "1801", "1500ms"])
+    assert.throws(() => smokeTimeoutMs(invalid), /between 1 and 1800 seconds/);
+});
+
+test("the simulator builds into the reserved products directory, booting only if needed", async () => {
   const simulatorId = randomUUID().toUpperCase();
+  const products = join(tmpdir(), "smoke build products");
   const listing = (state) => ({
     structuredContent: {
       result: {
@@ -216,7 +225,7 @@ test("a shutdown simulator boots before compile while a booted simulator builds 
   });
   for (const state of ["Shutdown", "Booted"]) {
     const calls = [];
-    await buildSmokeApp(
+    const app = await buildSmokeApp(
       {
         async call(name, args) {
           calls.push([name, args]);
@@ -224,7 +233,9 @@ test("a shutdown simulator boots before compile while a booted simulator builds 
         },
       },
       simulatorId,
+      products,
     );
+    assert.equal(app, join(products, "Situate Smoke.app"));
     assert.deepEqual(
       calls.map(([name]) => name),
       state === "Shutdown"
@@ -240,6 +251,7 @@ test("a shutdown simulator boots before compile while a booted simulator builds 
       "AD_HOC_CODE_SIGNING_ALLOWED=YES",
       "CODE_SIGN_STYLE=Manual",
       "DEVELOPMENT_TEAM=",
+      `CONFIGURATION_BUILD_DIR=${products}`,
     ]);
   }
   const refused = [];
@@ -253,6 +265,7 @@ test("a shutdown simulator boots before compile while a booted simulator builds 
         },
       },
       simulatorId,
+      products,
     ),
     /boot-refused/,
   );
@@ -268,6 +281,7 @@ test("a shutdown simulator boots before compile while a booted simulator builds 
           },
         },
         simulatorId,
+        products,
       ),
       /unavailable or busy/,
     );
