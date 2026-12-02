@@ -1,10 +1,11 @@
-use crate::cbor::{self, Decoder};
+use crate::cbor::{
+    self, Decoder, read_record_envelope as read_envelope, record_envelope as envelope,
+};
 use crate::{
     Digest, Error, GenesisAttachment, Id, RecoveryRecord, ReservationRejection, Scope, SignedEntry,
     Transition,
 };
 
-const VERSION: u64 = 1;
 const GENESIS: u64 = 0;
 const READ_LOG_PAGE: u64 = 41;
 const READ_RECEIPT: u64 = 51;
@@ -307,23 +308,6 @@ impl ProvisionalLogPage {
             _ => Err(Error::InvalidRecord),
         }
     }
-}
-
-fn envelope(scope: Scope, action: u64) -> Vec<u8> {
-    let mut out = Vec::new();
-    cbor::array(&mut out, 4);
-    cbor::uint(&mut out, VERSION);
-    scope.write(&mut out);
-    cbor::uint(&mut out, action);
-    out
-}
-
-fn read_envelope(input: &mut Decoder<'_>) -> Result<(Scope, u64), Error> {
-    input.array(4)?;
-    if input.uint()? != VERSION {
-        return Err(Error::InvalidCbor);
-    }
-    Ok((Scope::read(input)?, input.uint()?))
 }
 
 #[cfg(test)]

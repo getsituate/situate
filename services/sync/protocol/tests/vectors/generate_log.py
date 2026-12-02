@@ -75,7 +75,14 @@ def main():
         unit_id = id_byte * 32
         wire = encode([[epoch, origin, unit_id, kind, index], bytes(range(24))])
         emit(name, wire)
-        return [unit_id, len(wire), sha256(wire).digest()]
+        reference = [unit_id, len(wire), sha256(wire).digest()]
+        if name == "manifest":
+            emit("manifest_reference", encode(reference))
+            emit("put_unit", encode([1, scope, 42, [None, unit_id, wire]]))
+            emit("inspect_unit", encode([1, scope, 43, [unit_id]]))
+            emit("put_unit_reply", encode([1, scope, 42, [reference]]))
+            emit("inspect_unit_reply", encode([1, scope, 43, [reference]]))
+        return reference
 
     manifest = unit("manifest", revision, b"M", 0, 0)
     chunk1 = unit("chunk1", revision, b"A", 1, 0)

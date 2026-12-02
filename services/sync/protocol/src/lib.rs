@@ -14,6 +14,7 @@ mod pairing;
 mod recovery;
 mod reservation_wire;
 mod scope;
+mod staged_unit_wire;
 mod unit;
 #[cfg(feature = "verify")]
 mod verify;
@@ -39,6 +40,7 @@ pub use reservation_wire::{
     ReservationResponse, SessionIdentity,
 };
 pub use scope::{Scope, UuidV4};
+pub use staged_unit_wire::{MAX_STAGED_UNIT_REQUEST_BYTES, StagedUnitRequest};
 pub use unit::{Digest, Id, MAX_UNIT_BYTES, ParsedUnit, UnitHeader, UnitPosition, UnitRef};
 #[cfg(feature = "verify")]
 pub use verify::{

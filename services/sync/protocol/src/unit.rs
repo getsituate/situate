@@ -8,7 +8,7 @@ use crate::cbor::{self, Decoder};
 pub const MAX_UNIT_BYTES: usize = 8 * 1024 * 1024;
 pub(crate) const TAG_BYTES: usize = 16;
 // The shortest header and framing take 74 bytes, before ciphertext and tag.
-const MIN_UNIT_BYTES: usize = 74 + 1 + TAG_BYTES;
+pub(crate) const MIN_UNIT_BYTES: usize = 74 + 1 + TAG_BYTES;
 
 pub type Id = [u8; 32];
 pub type Digest = [u8; 32];
