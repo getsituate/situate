@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+set +x # Keep codes and bearer tokens out of shell traces.
 
 # shellcheck source=stack-common.sh
 source "$(dirname "${BASH_SOURCE[0]}")/stack-common.sh"
@@ -42,7 +43,8 @@ mail_code() {
       message="$(http --fail "$mail_url/api/v1/message/$id")"
       code="$(jq -er --arg email "$email" '
         select(.From.Address == "sync@example.test" and [.To[].Address] == [$email])
-        | .Text | scan("(?<![0-9])[0-9]{6}(?![0-9])")' <<< "$message")"
+        | .Text | scan("(?<![0-9])[0-9]{6}(?![0-9])")' <<< "$message" 2>/dev/null)" ||
+        die 'Could not extract the code from Mailpit.'
       [[ "$code" =~ ^[0-9]{6}$ ]] || die 'Expected one six-digit code in the Mailpit message.'
       printf '%s\n' "$code"
       return
@@ -52,11 +54,15 @@ mail_code() {
   die 'Mailpit did not receive mail for the test account.'
 }
 
-account_round_trip() {
-  local email=smoke@example.test device challenge code wrong payload ticket bearer
+response_value() {
+  jq -er "$@" "$response" 2>/dev/null || die 'Unexpected JSON response.'
+}
+
+create_account() {
+  local email="$1" device challenge code wrong payload ticket
   device="$(openssl rand -hex 32)"
   post email-code "$(jq -cn --arg email "$email" '{$email}')" 200
-  challenge="$(jq -er '.challengeId | strings | select(length > 0)' "$response")"
+  challenge="$(response_value '.challengeId | strings | select(length > 0)')"
   code="$(mail_code "$email")"
   wrong=000000
   [[ "$code" != "$wrong" ]] || wrong=000001
@@ -64,14 +70,137 @@ account_round_trip() {
     '{$email, $challengeId, $deviceCredential}')"
   post verify-code "$(jq -c --arg code "$wrong" '. + {$code}' <<< "$payload")" 403
   post verify-code "$(jq -c --arg code "$code" '. + {$code}' <<< "$payload")" 200
-  ticket="$(jq -er 'select(.kind == "creationRequired") | .ticket | strings | select(length > 0)' "$response")"
+  ticket="$(response_value 'select(.kind == "creationRequired") | .ticket | strings | select(length > 0)')"
   post confirm-creation "$(jq -cn --arg ticket "$ticket" --arg deviceCredential "$device" '{$ticket, $deviceCredential}')" 200
-  bearer="$(jq -er '.bearer | strings | select(test("^[0-9a-f]{64}$"))' "$response")"
+}
+
+require_header() {
+  local name="$1" expected="$2" actual
+  actual="$(awk -v name="$name" 'index(tolower($0), name ":") == 1 {
+    sub(/^[^:]*:[[:space:]]*/, ""); sub(/[[:space:]]+$/, ""); print
+  }' "$work_dir/headers")"
+  [[ "$actual" == "$expected" ]] || die "$last_workspace_request: unexpected $name header."
+}
+
+workspace_request() {
+  local bearer="$1" method="$2" path="/v1/copies$3" expected="$4" status method_args
+  shift 4
+  last_workspace_request="$method $path"
+  if [[ "$method" == HEAD ]]; then method_args=(--head); else method_args=(--request "$method"); fi
+  status="$(http --max-time 12 --path-as-is --output "$response" --dump-header "$work_dir/headers" \
+    --write-out '%{http_code}' --header "Authorization: Bearer $bearer" \
+    "${method_args[@]}" "$@" "$api_url$path")" || die "$last_workspace_request failed."
+  [[ "$status" == "$expected" ]] || die "$last_workspace_request: expected HTTP $expected, got $status."
+  require_header cache-control no-store
+}
+
+require_json() {
+  jq -es --argjson expected "$1" 'length == 1 and .[0] == $expected' "$response" >/dev/null 2>&1 ||
+    die "$last_workspace_request: unexpected response JSON."
+}
+
+sha256() {
+  local digest
+  digest="$(openssl dgst -sha256 -r < "$1")"
+  printf '%s\n' "${digest%% *}"
+}
+
+upload() {
+  workspace_request "$1" PUT "$2" "$3" --header 'Content-Type: application/octet-stream' \
+    --header "X-Situate-Sha256: $4" --data-binary "@$5"
+}
+
+workspace_round_trip() {
+  local owner="$1" other="$2" copy creation created discovered revision committed publication unit file route head
+  local -r missing='{"kind":"rejected","reason":"missingMaterial"}'
+  local -r stale='{"kind":"rejected","reason":"staleHead"}'
+  creation='{"creationId":"smoke-creation","recoveryRecordHex":"00adff"}'
+  publication='{"expectedHead":null,"manifest":"manifest","payloads":["payload-b","payload-a"]}'
+
+  workspace_request "$owner" POST '' 200 --json "$creation"
+  created="$(response_value -c '{copyId: (.copyId | strings | select(length > 0))}')"
+  require_json "$created"
+  copy="$(jq -r '.copyId | @uri' <<< "$created")"
+  discovered="$(jq -c '{copies:[.copyId]}' <<< "$created")"
+  workspace_request "$owner" POST '' 200 --json "$creation"
+  require_json "$created"
+  workspace_request "$owner" GET "/$copy/head" 200
+  require_json '{"head":null}'
+  workspace_request "$owner" GET '' 200
+  require_json '{"copies":[]}'
+
+  printf '\000\377\001\n' > "$work_dir/manifest"
+  printf '\002\000\200' > "$work_dir/payload-a"
+  printf '\003\376\000\n\004' > "$work_dir/payload-b"
+  route="/$copy/units/manifest"
+  upload "$owner" "$route" 400 "$(sha256 "$work_dir/payload-a")" "$work_dir/manifest"
+  workspace_request "$owner" HEAD "$route" 404
+  upload "$owner" "$route" 204 "$(sha256 "$work_dir/manifest")" "$work_dir/manifest"
+  upload "$owner" "$route" 204 "$(sha256 "$work_dir/manifest")" "$work_dir/manifest"
+  upload "$owner" "$route" 409 "$(sha256 "$work_dir/payload-a")" "$work_dir/payload-a"
+  workspace_request "$owner" HEAD "$route" 200
+  require_header x-situate-sha256 "$(sha256 "$work_dir/manifest")"
+  require_header x-situate-unit-length 4
+  workspace_request "$owner" GET "$route" 404
+  upload "$owner" "/$copy/units/payload-a" 204 "$(sha256 "$work_dir/payload-a")" "$work_dir/payload-a"
+
+  workspace_request "$owner" GET "/$copy/publications/first" 200
+  require_json '{"kind":"notRecorded"}'
+  workspace_request "$owner" PUT "/$copy/publications/incomplete" 200 --json "$publication"
+  require_json "$missing"
+  upload "$owner" "/$copy/units/payload-b" 204 "$(sha256 "$work_dir/payload-b")" "$work_dir/payload-b"
+  workspace_request "$owner" PUT "/$copy/publications/incomplete" 200 --json "$publication"
+  require_json "$missing"
+  workspace_request "$owner" GET "/$copy/head" 200
+  require_json '{"head":null}'
+  workspace_request "$owner" GET '' 200
+  require_json '{"copies":[]}'
+  workspace_request "$owner" PUT "/$copy/publications/first" 200 --json "$publication"
+  revision="$(response_value 'select(.kind == "committed") | .revision | strings | select(length > 0)')"
+  committed="$(jq -cn --arg revision "$revision" '{kind:"committed",$revision}')"
+  require_json "$committed"
+  workspace_request "$owner" GET '' 200
+  require_json "$discovered"
 
   recreate_postgres
   start_backend
-  post sign-out-all '' 204 --header "Authorization: Bearer $bearer"
-  post sign-out-all '' 401 --header "Authorization: Bearer $bearer"
+  workspace_request "$owner" GET "/$copy/publications/first" 200
+  require_json "$committed"
+  workspace_request "$owner" GET "/$copy/publications/incomplete" 200
+  require_json "$missing"
+  head="$(jq -cn --arg revision "$revision" \
+    '{head:{manifest:"manifest",payloads:["payload-b","payload-a"],$revision}}')"
+  workspace_request "$owner" GET "/$copy/head" 200
+  require_json "$head"
+  workspace_request "$owner" GET '' 200
+  require_json "$discovered"
+  for unit in manifest payload-a payload-b; do
+    file="$work_dir/$unit"
+    workspace_request "$owner" GET "/$copy/units/$unit" 200
+    require_header content-type application/octet-stream
+    require_header x-situate-sha256 "$(sha256 "$file")"
+    require_header x-situate-unit-length "$(wc -c < "$file" | awk '{print $1}')"
+    cmp -s "$file" "$response" || die "Downloaded $unit does not match the uploaded bytes."
+  done
+
+  workspace_request "$owner" PUT "/$copy/publications/first" 200 --json "$publication"
+  require_json "$committed"
+  workspace_request "$owner" PUT "/$copy/publications/first" 409 \
+    --json '{"expectedHead":null,"manifest":"manifest","payloads":["payload-a","payload-b"]}'
+  workspace_request "$owner" PUT "/$copy/publications/stale" 200 --json "$publication"
+  require_json "$stale"
+  workspace_request "$owner" GET "/$copy/publications/stale" 200
+  require_json "$stale"
+  workspace_request "$owner" GET "/$copy/head" 200
+  require_json "$head"
+
+  workspace_request "$other" GET '' 200
+  require_json '{"copies":[]}'
+  workspace_request "$other" GET "/$copy/units/manifest" 403
+  workspace_request "$other" PUT "/$copy/publications/stale" 403 --json "$publication"
+  post sign-out-all '' 204 --header "Authorization: Bearer $owner"
+  workspace_request "$owner" GET "/$copy/units/manifest" 401
+  post sign-out-all '' 401 --header "Authorization: Bearer $owner"
 }
 
 postgres_id() {
@@ -117,9 +246,9 @@ postgres_tests() {
 }
 
 main() {
-  local usage="Usage: ${0##*/} [--image sha256:<local-image-id>]" image='' health
+  local usage="Usage: ${0##*/} [--image sha256:<local-image-id>]" image='' health owner other
   if [[ $# == 1 && "$1" == --help ]]; then
-    printf '%s\nTest local account creation and store reuse with disposable Docker resources.\n' "$usage"
+    printf '%s\nTest account access, workspace transfer and store reuse with disposable Docker resources.\n' "$usage"
     return
   fi
   if [[ $# != 0 ]]; then
@@ -139,9 +268,13 @@ main() {
   start_backend
   health="$(http --output /dev/null --write-out '%{http_code}' "$api_url/healthz")"
   [[ "$health" == 200 ]] || die "Expected HTTP 200 on /healthz, got $health."
-  account_round_trip
+  create_account smoke@example.test
+  owner="$(response_value '.bearer | strings | select(test("^[0-9a-f]{64}$"))')"
+  create_account smoke-other@example.test
+  other="$(response_value '.bearer | strings | select(test("^[0-9a-f]{64}$"))')"
+  workspace_round_trip "$owner" "$other"
   postgres_tests
-  printf '%s\n' 'Sync account creation and store reuse passed.'
+  printf '%s\n' 'Sync account access, workspace transfer and store reuse passed.'
 }
 
-main "$@"
+if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then main "$@"; fi

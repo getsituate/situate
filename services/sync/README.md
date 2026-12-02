@@ -14,9 +14,11 @@ Keep the script running while you use the stack. Ctrl-C stops and removes its co
 
 ## Smoke tests
 
-Run `bash services/sync/docker-smoke.sh` with the local stack prerequisites and `jq`. The test builds, saves and reloads the sync image. It checks that an empty database requires explicit initialization, creates an account using a code delivered to Mailpit, and verifies that the device bearer still works after replacing PostgreSQL and the backend without replacing the data volume. It also runs the `postgres-tests` Cargo feature against a separate database on the disposable PostgreSQL instance. The script removes its test data when it exits.
+Run `bash services/sync/docker-smoke.sh` with the local stack prerequisites, `jq`, and curl 7.82 or newer. The test builds, saves and reloads the sync image. It checks that an empty database requires explicit initialization and creates two synthetic accounts with Mailpit. It stages synthetic binary units, checks publication and retry behavior, and reads back the published head, receipts, and bytes after replacing the PostgreSQL and backend containers while keeping the data volume. It also checks account isolation and session revocation. These checks cover the service HTTP interface, not client encryption or recovery from a network failure.
 
-Pass `--image sha256:<local-image-id>` to test the account flow with an existing image without rebuilding, reloading, or modifying it. The source-level Cargo tests still run against the disposable database.
+Pass `--image sha256:<local-image-id>` to run the same smoke test without rebuilding, reloading, or modifying that image. In both modes, the script runs the `postgres-tests` Cargo feature against a separate database on the disposable PostgreSQL instance and removes its test data on exit.
+
+To check the smoke script against loopback HTTP fixtures without Docker, run `python3 services/sync/tests/workspace_smoke_test.py`. This does not exercise the service or PostgreSQL.
 
 ## Running the image with PostgreSQL
 
@@ -26,7 +28,7 @@ The image runs as UID and GID `65532`. Set `SITUATE_SYNC_DATABASE_URL` to the Po
 
 ## Publishing the image
 
-**Publish sync image** publishes a `linux/amd64` image to `ghcr.io/getsituate/situate-sync`. It runs the sync service's Cargo checks and tests, then exercises local account creation and store reuse with the image it will publish. It does not verify workspace synchronization, deploy the image, or authorize a hosted pilot.
+**Publish sync image** publishes a `linux/amd64` image to `ghcr.io/getsituate/situate-sync`. It runs the sync service's Cargo checks and tests, then runs the Compose smoke test with the image it will publish. It does not verify client synchronization, deploy the image, or authorize a hosted pilot.
 
 Before enabling publication in `getsituate/situate`:
 
