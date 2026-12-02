@@ -33,8 +33,9 @@ export function useSyncPilot(desktop: () => boolean) {
 }
 
 type Request =
-  | { action: "cancel" }
-  | { action: "session" | "requestCode" | "signOutAll"; email: string }
+  | { action: "cancel"; attemptId: string }
+  | { action: "requestCode"; email: string; attemptId: string }
+  | { action: "session" | "signOutAll"; email: string }
   | { action: "verifyCode"; email: string; challengeId: string; code: string }
   | { action: "confirmCreation"; email: string; challengeId: string };
 
