@@ -4,6 +4,8 @@
 
 #![forbid(unsafe_code)]
 
+#[cfg(feature = "client")]
+pub mod assembly;
 mod cbor;
 #[cfg(feature = "client")]
 mod client;
