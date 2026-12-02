@@ -7,7 +7,12 @@ use std::{
     path::Path,
 };
 
+mod preflight;
+
+pub use preflight::{PackPreflight, PackPreflightLimits, preflight_ordinary_pack};
+
 const MAX_PACK_OBJECTS: usize = 1_000_000;
+const PACK_V2: &[u8; 8] = b"PACK\0\0\0\x02";
 
 /// Packs the Git ancestry and trees of a valid set of commit IDs without external
 /// delta bases. The caller must keep the commits retained throughout export. This
@@ -167,7 +172,7 @@ pub fn import_commits(
         .checked_sub(header.len() as u64)
         .ok_or_else(pack_size_limit)?;
     pack.read_exact(&mut header)?;
-    if &header[..8] != b"PACK\0\0\0\x02" {
+    if &header[..8] != PACK_V2 {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "Unsupported Git pack header",
