@@ -54,13 +54,16 @@ struct PendingSecret {
     envelope: Envelope,
     previous_key: Option<String>,
 }
-fn id() -> String {
-    XChaCha20Poly1305::generate_nonce(&mut OsRng)
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct KeyAllocation {
+    connection: String,
+    revision: String,
+    key: String,
 }
-fn valid_id(id: &str) -> bool {
+use crate::local_secret::id;
+
+pub(super) fn valid_id(id: &str) -> bool {
     id.len() == 48
         && id
             .bytes()
@@ -268,11 +271,14 @@ impl Storage {
         let Some(name) = self.pending_name()? else {
             return Ok(());
         };
-        let Some(bytes) = self.device()?.read_named(&name, 1_048_576)? else {
-            return Ok(());
-        };
-        let pending: Publication = serde_json::from_slice(&bytes).map_err(|_| INVALID)?;
-        self.finish_publication(keys, &name, pending)
+        if let Some(bytes) = self.device()?.read_named(&name, 1_048_576)? {
+            let pending: Publication = serde_json::from_slice(&bytes).map_err(|_| INVALID)?;
+            self.finish_publication(keys, &name, pending)?;
+        }
+        if let Some(manifest) = self.connection_manifest()? {
+            self.recover_allocation(keys, &manifest)?;
+        }
+        Ok(())
     }
     fn finish_publication(
         &self,
@@ -289,11 +295,13 @@ impl Storage {
             }
             let bytes = serde_json::to_vec(&secret.envelope).map_err(|_| ERROR)?;
             Self::decrypt_bytes(keys, &pending.after, &secret.record, &bytes)?;
-            publish(
-                self.device()?,
-                &Self::secret_name(&pending.after, &secret.record),
-                &bytes,
-            )?;
+            let device = self.device()?;
+            let name = Self::secret_name(&pending.after, &secret.record);
+            if !Self::replace_verified(&device.dir, &name, &bytes, |readback| {
+                Self::decrypt_bytes(keys, &pending.after, &secret.record, readback).map(|_| ())
+            })? {
+                return Err("native.ai.access.durability".into());
+            }
         }
         let (mut current, mut merged) = self.merge_publication(&pending, allow_additions)?;
         if current != merged && pending.phase == PublicationPhase::Prepared {
@@ -463,7 +471,8 @@ impl Storage {
             secret,
         };
         let recovered = self.write_publication(&name, &pending)?;
-        self.finish_publication(keys, &name, recovered)
+        self.finish_publication(keys, &name, recovered)?;
+        self.recover_allocation(keys, &pending.after)
     }
     fn write_publication(&self, name: &str, pending: &Publication) -> Result<Publication, String> {
         let bytes = serde_json::to_vec(pending).map_err(|_| ERROR)?;
@@ -562,22 +571,106 @@ impl Storage {
         bytes: &[u8],
     ) -> Result<Zeroizing<Vec<u8>>, String> {
         let envelope: Envelope = serde_json::from_slice(bytes).map_err(|_| INVALID)?;
-        if envelope.version != 1 || envelope.nonce.len() != 24 || !valid_id(&envelope.key_id) {
+        if !local_secret::supported(envelope.version, &envelope.nonce)
+            || !valid_id(&envelope.key_id)
+        {
             return Err(INVALID.into());
         }
         let key = Zeroizing::new(keys.get(&format!("connection:{}", envelope.key_id))?);
-        let cipher = XChaCha20Poly1305::new_from_slice(&key).map_err(|_| LOCKED)?;
-        let data = cipher
-            .decrypt(
-                envelope.nonce.as_slice().into(),
-                Payload {
-                    msg: &envelope.ciphertext,
-                    aad: &Self::aad(manifest, record)?,
-                },
-            )
-            .map(Zeroizing::new)
-            .map_err(|_| LOCKED)?;
-        Ok(data)
+        local_secret::open(
+            envelope.version,
+            &key,
+            &envelope.nonce,
+            &Self::aad(manifest, record)?,
+            &envelope.ciphertext,
+        )
+        .map_err(|_| LOCKED.into())
+    }
+    /// Call with the credential lock held. Migration never touches another connection.
+    pub fn upgrade_connection_for_use(
+        &self,
+        keys: &impl KeyStore,
+        id: Option<&str>,
+    ) -> Result<(), String> {
+        #[cfg(target_os = "ios")]
+        let _ = (keys, id);
+        #[cfg(not(target_os = "ios"))]
+        if let Some(manifest) = self.connection_manifest()? {
+            self.authorize(&manifest)?;
+            let id = id.or(manifest.selected.as_deref());
+            if let Some(record) = manifest
+                .connections
+                .iter()
+                .find(|r| Some(r.id.as_str()) == id)
+            {
+                let name = Self::secret_name(&manifest, record);
+                let marker = format!("upgrade-{name}");
+                let device = self.device()?;
+                self.recover_record_keys(keys, &manifest, record, &marker)?;
+                if let Some(bytes) = device.read_named(&name, 262_144)? {
+                    let old: Envelope = serde_json::from_slice(&bytes).map_err(|_| INVALID)?;
+                    if old.version == 1 {
+                        let data = Self::decrypt_bytes(keys, &manifest, record, &bytes)?;
+                        let (envelope, key) = Self::seal_secret(&manifest, record, &data)?;
+                        let transition = KeyTransition {
+                            previous: Some(old.key_id),
+                            next: Some(envelope.key_id.clone()),
+                        };
+                        let account = format!("connection:{}", envelope.key_id);
+                        let bytes = serde_json::to_vec(&envelope).map_err(|_| ERROR)?;
+                        device.record_key_transition(&marker, &transition)?;
+                        let result = keys.set(&account, &*key).and_then(|()| {
+                            Self::replace_verified(&device.dir, &name, &bytes, |readback| {
+                                Self::decrypt_bytes(keys, &manifest, record, readback).map(|_| ())
+                            })
+                        });
+                        match result {
+                            Ok(true) => {
+                                self.recover_record_keys(keys, &manifest, record, &marker)?
+                            }
+                            Ok(false) => return Err("native.ai.access.durability".into()),
+                            Err(error) => {
+                                let _ = self.recover_record_keys(keys, &manifest, record, &marker);
+                                return Err(error);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+    #[cfg(not(target_os = "ios"))]
+    fn recover_record_keys(
+        &self,
+        keys: &impl KeyStore,
+        manifest: &Manifest,
+        record: &Record,
+        marker: &str,
+    ) -> Result<(), String> {
+        let device = self.device()?;
+        let Some(transition) = device.read_key_transition(marker)? else {
+            return Ok(());
+        };
+        let current = device
+            .read_named(&Self::secret_name(manifest, record), 262_144)?
+            .ok_or(INVALID)?;
+        let active = key_id_from(&current)?;
+        let retired = if Some(&active) == transition.next.as_ref() {
+            Self::decrypt_bytes(keys, manifest, record, &current)?;
+            transition.previous
+        } else if Some(active) == transition.previous {
+            transition.next
+        } else {
+            return Err(INVALID.into());
+        };
+        if !device.sync_directory() {
+            return Err("native.ai.access.durability".into());
+        }
+        if let Some(retired) = retired {
+            keys.delete(&format!("connection:{retired}"))?;
+        }
+        device.clear_key_transition(marker)
     }
     pub fn load_connection(
         &self,
@@ -615,6 +708,68 @@ impl Storage {
         };
         self.load_connection(keys, &record.id)
     }
+    fn seal_secret(
+        manifest: &Manifest,
+        record: &Record,
+        data: &[u8],
+    ) -> Result<(Envelope, Zeroizing<[u8; 32]>), String> {
+        if data.len() > 65_536 {
+            return Err(ERROR.into());
+        }
+        let key = Zeroizing::new(local_secret::random::<32>().map_err(|_| ERROR)?);
+        let nonce = local_secret::random().map_err(|_| ERROR)?;
+        let ciphertext = local_secret::seal(&*key, nonce, &Self::aad(manifest, record)?, data)
+            .map_err(|_| ERROR)?;
+        Ok((
+            Envelope {
+                version: local_secret::VERSION,
+                key_id: id(),
+                nonce: nonce.to_vec(),
+                ciphertext,
+            },
+            key,
+        ))
+    }
+    fn allocation_name(workspace: &str) -> String {
+        format!("connection-allocation-{workspace}.json")
+    }
+    pub fn has_connection_key_allocation(&self) -> Result<bool, String> {
+        let Some(manifest) = self.connection_manifest()? else {
+            return Ok(false);
+        };
+        Ok(self
+            .device()?
+            .read_named(&Self::allocation_name(&manifest.workspace_id), 1024)?
+            .is_some())
+    }
+    fn recover_allocation(&self, keys: &impl KeyStore, manifest: &Manifest) -> Result<(), String> {
+        let device = self.device()?;
+        let name = Self::allocation_name(&manifest.workspace_id);
+        let Some(bytes) = device.read_named(&name, 1024)? else {
+            return Ok(());
+        };
+        self.authorize(manifest)?;
+        let allocation: KeyAllocation = serde_json::from_slice(&bytes).map_err(|_| INVALID)?;
+        check_id(&allocation.connection)?;
+        check_id(&allocation.revision)?;
+        check_id(&allocation.key)?;
+        let target = format!(
+            "{}-{}-{}.json",
+            manifest.workspace_id, allocation.connection, allocation.revision
+        );
+        let active = device
+            .read_named(&target, 262_144)?
+            .as_deref()
+            .map(key_id_from)
+            .transpose()?;
+        if !device.sync_directory() {
+            return Err("native.ai.access.durability".into());
+        }
+        if active.as_ref() != Some(&allocation.key) {
+            keys.delete(&format!("connection:{}", allocation.key))?;
+        }
+        device.clear_key_transition(&name)
+    }
     fn prepare_secret(
         &self,
         keys: &impl KeyStore,
@@ -622,41 +777,49 @@ impl Storage {
         record: &Record,
         data: &[u8],
     ) -> Result<PendingSecret, String> {
-        if data.len() > 65_536 {
-            return Err(ERROR.into());
+        #[cfg(not(target_os = "ios"))]
+        self.recover_record_keys(
+            keys,
+            manifest,
+            record,
+            &format!("upgrade-{}", Self::secret_name(manifest, record)),
+        )?;
+        let device = self.device()?;
+        let allocation_name = Self::allocation_name(&manifest.workspace_id);
+        if device.read_named(&allocation_name, 1024)?.is_some() {
+            return Err("native.ai.storage.publicationPending".into());
         }
-        let old = self
-            .device()?
+        let previous_key = device
             .read_named(&Self::secret_name(manifest, record), 262_144)?
-            .map(|bytes| serde_json::from_slice::<Envelope>(&bytes).map_err(|_| INVALID.to_owned()))
+            .as_deref()
+            .map(key_id_from)
             .transpose()?;
-        let key = Zeroizing::new(XChaCha20Poly1305::generate_key(&mut OsRng).to_vec());
-        let key_id = id();
-        let account = format!("connection:{key_id}");
-        keys.set(&account, &key)?;
-        if *Zeroizing::new(keys.get(&account)?) != *key {
-            return Err(LOCKED.into());
+        let (envelope, key) = Self::seal_secret(manifest, record, data)?;
+        let account = format!("connection:{}", envelope.key_id);
+        let allocation = KeyAllocation {
+            connection: record.id.clone(),
+            revision: record.revision.clone(),
+            key: envelope.key_id.clone(),
+        };
+        publish(
+            device,
+            &allocation_name,
+            &serde_json::to_vec(&allocation).map_err(|_| ERROR)?,
+        )?;
+        let stored = keys.set(&account, &*key).and_then(|()| {
+            if Zeroizing::new(keys.get(&account)?).as_slice() != key.as_slice() {
+                return Err(LOCKED.into());
+            }
+            Ok(())
+        });
+        if let Err(error) = stored {
+            let _ = self.recover_allocation(keys, manifest);
+            return Err(error);
         }
-        let nonce = XChaCha20Poly1305::generate_nonce(&mut OsRng);
-        let ciphertext = XChaCha20Poly1305::new_from_slice(&key)
-            .map_err(|_| ERROR)?
-            .encrypt(
-                &nonce,
-                Payload {
-                    msg: data,
-                    aad: &Self::aad(manifest, record)?,
-                },
-            )
-            .map_err(|_| ERROR)?;
         Ok(PendingSecret {
             record: record.clone(),
-            envelope: Envelope {
-                version: 1,
-                key_id,
-                nonce: nonce.to_vec(),
-                ciphertext,
-            },
-            previous_key: old.map(|old| old.key_id),
+            envelope,
+            previous_key,
         })
     }
     pub fn save_connection(
@@ -834,11 +997,16 @@ impl Storage {
             check_id(&envelope.key_id)?;
             keys.delete(&format!("connection:{}", envelope.key_id))?;
         }
-        match self
-            .device()?
-            .dir
-            .remove_file(Self::secret_name(manifest, record))
-        {
+        let device = self.device()?;
+        let name = Self::secret_name(manifest, record);
+        let marker = format!("upgrade-{name}");
+        if let Some(transition) = device.read_key_transition(&marker)? {
+            for id in transition.previous.iter().chain(transition.next.iter()) {
+                keys.delete(&format!("connection:{id}"))?;
+            }
+            device.clear_key_transition(&marker)?;
+        }
+        match device.dir.remove_file(&name) {
             Ok(()) => {
                 if self.device()?.sync_directory() {
                     Ok(())

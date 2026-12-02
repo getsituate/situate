@@ -1,11 +1,8 @@
+use crate::local_secret;
 use cap_fs_ext::{FollowSymlinks, OpenOptionsFollowExt};
 use cap_std::{
     ambient_authority,
     fs::{Dir, OpenOptions},
-};
-use chacha20poly1305::{
-    XChaCha20Poly1305,
-    aead::{Aead, AeadCore, KeyInit, OsRng, Payload},
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -18,6 +15,7 @@ use zeroize::Zeroizing;
 pub mod connections;
 
 const FILE: &str = "ai-connection.json";
+const KEY_TRANSITION: &str = "ai-connection-keys.json";
 const ERROR: &str = "native.ai.storage.failed";
 const LOCKED: &str = "native.ai.storage.locked";
 
@@ -25,6 +23,13 @@ pub trait KeyStore {
     fn get(&self, account: &str) -> Result<Vec<u8>, String>;
     fn set(&self, account: &str, key: &[u8]) -> Result<(), String>;
     fn delete(&self, account: &str) -> Result<(), String>;
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct KeyTransition {
+    previous: Option<String>,
+    next: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -154,8 +159,7 @@ impl Storage {
         if self.device.is_some() {
             return self.save_workspace_preference("chat-model", data);
         }
-        let nonce = XChaCha20Poly1305::generate_nonce(&mut OsRng);
-        let id: String = nonce.iter().map(|byte| format!("{byte:02x}")).collect();
+        let id = local_secret::id();
         if !self.replace("chat-model.json", &format!("chat-model-{id}.tmp"), data)? {
             return Err("native.ai.model.durability".into());
         }
@@ -186,10 +190,13 @@ impl Storage {
     }
 
     pub(crate) fn read_named(&self, name: &str, limit: u64) -> Result<Option<Vec<u8>>, String> {
+        Self::read_in(&self.dir, name, limit)
+    }
+    fn read_in(dir: &Dir, name: &str, limit: u64) -> Result<Option<Vec<u8>>, String> {
         let mut options = OpenOptions::new();
         options.read(true).follow(FollowSymlinks::No);
         situate_host::fs::nonblocking_file_options(&mut options);
-        let file = match self.dir.open_with(name, &options) {
+        let file = match dir.open_with(name, &options) {
             Ok(file) => file,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(_) => return Err(ERROR.into()),
@@ -210,29 +217,52 @@ impl Storage {
         if self.device.is_some() {
             return self.load_selected_connection(keys);
         }
+        self.read_file()?
+            .map(|bytes| self.open_envelope(keys, &bytes).map(|(_, data)| data))
+            .transpose()
+    }
+    /// Call while holding the standalone store's credential lock.
+    pub fn load_and_upgrade(
+        &self,
+        keys: &impl KeyStore,
+    ) -> Result<Option<Zeroizing<Vec<u8>>>, String> {
+        if self.device.is_some() {
+            return self.load(keys);
+        }
+        self.recover_standalone_keys(keys)?;
         let Some(bytes) = self.read_file()? else {
             return Ok(None);
         };
-        let envelope: Envelope = serde_json::from_slice(&bytes).map_err(|_| ERROR)?;
-        if envelope.version != 1 || envelope.nonce.len() != 24 || envelope.key_id.len() != 48 {
+        let (envelope, data) = self.open_envelope(keys, &bytes)?;
+        if envelope.version == 1 {
+            self.save_envelope(keys, &data, Some(envelope))?;
+        }
+        Ok(Some(data))
+    }
+    fn open_envelope(
+        &self,
+        keys: &impl KeyStore,
+        bytes: &[u8],
+    ) -> Result<(Envelope, Zeroizing<Vec<u8>>), String> {
+        let envelope: Envelope = serde_json::from_slice(bytes).map_err(|_| ERROR)?;
+        if !local_secret::supported(envelope.version, &envelope.nonce)
+            || !connections::valid_id(&envelope.key_id)
+        {
             return Err(ERROR.into());
         }
         let key = Zeroizing::new(
             keys.get(&self.account(&envelope.key_id))
                 .map_err(|_| LOCKED)?,
         );
-        let cipher = XChaCha20Poly1305::new_from_slice(&key).map_err(|_| LOCKED)?;
-        cipher
-            .decrypt(
-                envelope.nonce.as_slice().into(),
-                Payload {
-                    msg: &envelope.ciphertext,
-                    aad: self.scope.as_bytes(),
-                },
-            )
-            .map(Zeroizing::new)
-            .map(Some)
-            .map_err(|_| LOCKED.into())
+        let data = local_secret::open(
+            envelope.version,
+            &key,
+            &envelope.nonce,
+            self.scope.as_bytes(),
+            &envelope.ciphertext,
+        )
+        .map_err(|_| LOCKED)?;
+        Ok((envelope, data))
     }
     fn account(&self, id: &str) -> String {
         format!("{}:{id}", self.scope)
@@ -241,81 +271,168 @@ impl Storage {
         if self.device.is_some() {
             return self.refresh_selected_connection(keys, data);
         }
+        self.recover_standalone_keys(keys)?;
+        let old = self
+            .read_file()?
+            .map(|bytes| {
+                self.open_envelope(keys, &bytes)
+                    .map(|(envelope, _)| envelope)
+            })
+            .transpose()?;
+        self.save_envelope(keys, data, old)
+    }
+    fn save_envelope(
+        &self,
+        keys: &impl KeyStore,
+        data: &[u8],
+        old: Option<Envelope>,
+    ) -> Result<(), String> {
         if data.len() > 65_536 {
             return Err(ERROR.into());
         }
-        // A fresh key keeps a failed replacement from invalidating the previous envelope.
-        let old = self
-            .read_file()?
-            .and_then(|bytes| serde_json::from_slice::<Envelope>(&bytes).ok());
-        let key = Zeroizing::new(XChaCha20Poly1305::generate_key(&mut OsRng).to_vec());
-        let nonce = XChaCha20Poly1305::generate_nonce(&mut OsRng);
-        let key_id: String = nonce.iter().map(|byte| format!("{byte:02x}")).collect();
-        if let Err(error) = keys.set(&self.account(&key_id), &key) {
-            let _ = keys.delete(&self.account(&key_id));
-            return Err(error);
-        }
-        let recovered = keys.get(&self.account(&key_id)).map(Zeroizing::new);
-        if !recovered.is_ok_and(|value| *value == *key) {
-            let _ = keys.delete(&self.account(&key_id));
-            return Err(LOCKED.into());
-        }
-        let ciphertext = XChaCha20Poly1305::new_from_slice(&key)
-            .map_err(|_| ERROR)?
-            .encrypt(
-                &nonce,
-                Payload {
-                    msg: data,
-                    aad: self.scope.as_bytes(),
-                },
-            )
-            .map_err(|_| ERROR)?;
+        let key = Zeroizing::new(local_secret::random::<32>().map_err(|_| ERROR)?);
+        let nonce = local_secret::random().map_err(|_| ERROR)?;
+        let key_id = local_secret::id();
+        let account = self.account(&key_id);
+        let ciphertext =
+            local_secret::seal(&*key, nonce, self.scope.as_bytes(), data).map_err(|_| ERROR)?;
         let bytes = serde_json::to_vec(&Envelope {
-            version: 1,
+            version: local_secret::VERSION,
             key_id: key_id.clone(),
             nonce: nonce.to_vec(),
             ciphertext,
         })
         .map_err(|_| ERROR)?;
-        let result = self.replace(FILE, &format!("ai-{key_id}.tmp"), &bytes);
-        if result.is_err() {
-            let _ = keys.delete(&self.account(&key_id));
-        } else if result == Ok(true)
-            && let Some(old) = old
-        {
-            let _ = keys.delete(&self.account(&old.key_id));
-        }
+        let transition = KeyTransition {
+            previous: old.map(|old| old.key_id),
+            next: Some(key_id),
+        };
+        self.record_key_transition(KEY_TRANSITION, &transition)?;
+        let result = keys.set(&account, &*key).and_then(|()| {
+            Self::replace_verified(&self.dir, FILE, &bytes, |readback| {
+                let (_, recovered) = self.open_envelope(keys, readback)?;
+                if *recovered != data {
+                    return Err(LOCKED.into());
+                }
+                Ok(())
+            })
+        });
         match result {
-            Ok(true) => Ok(()),
+            Ok(true) => self.recover_standalone_keys(keys),
             Ok(false) => Err("native.ai.access.durability".into()),
-            Err(error) => Err(error),
+            Err(error) => {
+                let _ = self.recover_standalone_keys(keys);
+                Err(error)
+            }
         }
+    }
+    fn record_key_transition(&self, name: &str, transition: &KeyTransition) -> Result<(), String> {
+        let bytes = serde_json::to_vec(transition).map_err(|_| ERROR)?;
+        if !self.replace(name, &format!("key-{}.tmp", local_secret::id()), &bytes)? {
+            return Err("native.ai.access.durability".into());
+        }
+        Ok(())
+    }
+    fn read_key_transition(&self, name: &str) -> Result<Option<KeyTransition>, String> {
+        self.read_named(name, 1024)?
+            .map(|bytes| {
+                let transition: KeyTransition =
+                    serde_json::from_slice(&bytes).map_err(|_| ERROR)?;
+                if transition.previous == transition.next
+                    || transition
+                        .previous
+                        .iter()
+                        .chain(transition.next.iter())
+                        .any(|id| !connections::valid_id(id))
+                {
+                    return Err(ERROR.into());
+                }
+                Ok(transition)
+            })
+            .transpose()
+    }
+    fn clear_key_transition(&self, name: &str) -> Result<(), String> {
+        self.dir.remove_file(name).map_err(|_| ERROR)?;
+        if !self.sync_directory() {
+            return Err("native.ai.access.durability".into());
+        }
+        Ok(())
+    }
+    /// Reconcile an interrupted standalone write or deletion under the credential lock.
+    pub fn recover_standalone_keys(&self, keys: &impl KeyStore) -> Result<(), String> {
+        let Some(transition) = self.read_key_transition(KEY_TRANSITION)? else {
+            return Ok(());
+        };
+        let current = self.read_file()?;
+        let active = current.as_deref().map(key_id_from).transpose()?;
+        let retired = if active == transition.next {
+            if let Some(bytes) = current.as_deref() {
+                self.open_envelope(keys, bytes)?;
+            }
+            transition.previous
+        } else if active == transition.previous {
+            transition.next
+        } else {
+            return Err(ERROR.into());
+        };
+        if !self.sync_directory() {
+            return Err("native.ai.access.durability".into());
+        }
+        if let Some(retired) = retired {
+            keys.delete(&self.account(&retired))?;
+        }
+        self.clear_key_transition(KEY_TRANSITION)
     }
     pub fn remove(&self, keys: &impl KeyStore) -> Result<(), String> {
         if self.device.is_some() {
             return self.remove_connection(keys, None);
         }
-        let old = self
-            .read_file()?
-            .and_then(|bytes| serde_json::from_slice::<Envelope>(&bytes).ok());
-        match self.dir.remove_file(FILE) {
-            Ok(()) => {
-                if self.sync_directory()
-                    && let Some(old) = old
-                {
-                    let _ = keys.delete(&self.account(&old.key_id));
-                }
-                Ok(())
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(_) => Err(ERROR.into()),
-        }
+        self.recover_standalone_keys(keys)?;
+        let Some(bytes) = self.read_file()? else {
+            return Ok(());
+        };
+        self.record_key_transition(
+            KEY_TRANSITION,
+            &KeyTransition {
+                previous: Some(key_id_from(&bytes)?),
+                next: None,
+            },
+        )?;
+        self.dir.remove_file(FILE).map_err(|_| ERROR)?;
+        self.recover_standalone_keys(keys)
     }
     pub(crate) fn sync_directory(&self) -> bool {
         crate::durable_storage::sync_directory(&self.dir).is_ok()
     }
     pub(crate) fn replace(&self, name: &str, temp: &str, bytes: &[u8]) -> Result<bool, String> {
         Self::replace_in(&self.dir, name, temp, bytes)
+    }
+    // Leave the active record in place until the staged replacement can be authenticated.
+    // A successful rename with an uncertain directory sync must keep both keys.
+    pub(crate) fn replace_verified(
+        dir: &Dir,
+        name: &str,
+        bytes: &[u8],
+        verify: impl FnOnce(&[u8]) -> Result<(), String>,
+    ) -> Result<bool, String> {
+        let id = local_secret::id();
+        let staged = format!("secret-{id}.staged");
+        let result = (|| {
+            if !Self::replace_in(dir, &staged, &format!("secret-{id}.tmp"), bytes)? {
+                return Err("native.ai.access.durability".into());
+            }
+            let readback = Self::read_in(dir, &staged, bytes.len() as u64)?.ok_or(ERROR)?;
+            if readback != bytes {
+                return Err(ERROR.into());
+            }
+            verify(&readback)?;
+            dir.rename(&staged, dir, name).map_err(|_| ERROR)?;
+            Ok(crate::durable_storage::sync_directory(dir).is_ok())
+        })();
+        if result.is_err() {
+            let _ = dir.remove_file(&staged);
+        }
+        result
     }
     pub(crate) fn replace_in(
         dir: &Dir,
@@ -343,6 +460,14 @@ impl Storage {
             .map(|_| crate::durable_storage::sync_directory(dir).is_ok())
             .map_err(|_| ERROR.into())
     }
+}
+
+fn key_id_from(bytes: &[u8]) -> Result<String, String> {
+    let envelope: Envelope = serde_json::from_slice(bytes).map_err(|_| ERROR)?;
+    if !connections::valid_id(&envelope.key_id) {
+        return Err(ERROR.into());
+    }
+    Ok(envelope.key_id)
 }
 
 fn storage_root(path: &Path) -> Result<(std::path::PathBuf, std::path::Components<'_>), String> {
@@ -385,6 +510,64 @@ mod tests {
         std::fs::create_dir(dir.path().join(".situate")).unwrap();
         dir
     }
+    #[test]
+    #[cfg(not(target_os = "ios"))]
+    fn published_standalone_secret_upgrades_after_a_failed_readback() {
+        struct DeniedReadback<'a>(&'a Keys, &'a str);
+        impl KeyStore for DeniedReadback<'_> {
+            fn get(&self, account: &str) -> Result<Vec<u8>, String> {
+                if account != self.1 {
+                    return Err("new key unavailable".into());
+                }
+                self.0.get(account)
+            }
+            fn set(&self, account: &str, key: &[u8]) -> Result<(), String> {
+                self.0.set(account, key)
+            }
+            fn delete(&self, account: &str) -> Result<(), String> {
+                self.0.delete(account)
+            }
+        }
+        let workspace = workspace();
+        let path = workspace.path().canonicalize().unwrap();
+        let storage = Storage::open(&path, "published-scope").unwrap();
+        let keys = Keys::default();
+        let key_id = "12".repeat(24);
+        let account = storage.account(&key_id);
+        let key = [7; 32];
+        let nonce = [3; 24];
+        let expected = b"synthetic published secret";
+        let old = serde_json::to_vec(&Envelope {
+            version: 1,
+            key_id,
+            nonce: nonce.to_vec(),
+            ciphertext: local_secret::legacy_fixture(&key, &nonce, b"published-scope", expected),
+        })
+        .unwrap();
+        keys.set(&account, &key).unwrap();
+        assert!(storage.replace(FILE, "fixture.tmp", &old).unwrap());
+        {
+            let _lock = storage.lock_credentials().unwrap();
+            assert!(
+                storage
+                    .load_and_upgrade(&DeniedReadback(&keys, &account))
+                    .is_err()
+            );
+            assert_eq!(storage.read_file().unwrap().unwrap(), old);
+            assert_eq!(keys.0.borrow().len(), 1);
+            assert_eq!(
+                storage.load_and_upgrade(&keys).unwrap().unwrap().as_slice(),
+                expected
+            );
+        }
+        let reopened = Storage::open(&path, "published-scope").unwrap();
+        assert_eq!(reopened.load(&keys).unwrap().unwrap().as_slice(), expected);
+        let current: Envelope =
+            serde_json::from_slice(&reopened.read_file().unwrap().unwrap()).unwrap();
+        assert_eq!((current.version, current.nonce.len()), (2, 12));
+        assert!(keys.get(&account).is_err());
+    }
+
     #[test]
     fn encrypts_reopens_and_requires_separate_workspace_key() {
         let dir = workspace();

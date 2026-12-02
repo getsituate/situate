@@ -193,7 +193,7 @@ pub async fn ai_forget_connection(
     connection_id: String,
 ) -> Result<Status, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        mutate_connection(&app, window.label(), &scope, |storage| {
+        discard_connection_access(&app, window.label(), &scope, |storage| {
             storage.forget_connection(&OsKeys(app.clone()), &connection_id)?;
             match storage
                 .connection_manifest()?

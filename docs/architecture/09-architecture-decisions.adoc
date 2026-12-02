@@ -62,6 +62,9 @@
 |link:09-architecture-decisions/ADR-0025-run-macos-delivery-as-fresh-attempts.adoc[ADR-0025]
 |Start new macOS release attempts without resuming interrupted builds.
 |Accepted
+|link:09-architecture-decisions/ADR-0026-standardize-local-secret-encryption.adoc[ADR-0026]
+|Shared AES-256-GCM for local secrets, data-preserving desktop upgrades and a first iOS submission without the legacy cipher.
+|Accepted; AES writes and desktop migration implemented; native qualification remains
 |===
 
 :architecture-repository-root: ../..
@@ -106,6 +109,8 @@ include::09-architecture-decisions/ADR-0023-open-hosting-recovery-at-production-
 include::09-architecture-decisions/ADR-0024-gate-delivery-on-verified-hosting.adoc[leveloffset=+2]
 
 include::09-architecture-decisions/ADR-0025-run-macos-delivery-as-fresh-attempts.adoc[leveloffset=+2]
+
+include::09-architecture-decisions/ADR-0026-standardize-local-secret-encryption.adoc[leveloffset=+2]
 
 :!architecture-repository-root:
 :!architecture-docs-root:

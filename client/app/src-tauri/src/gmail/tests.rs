@@ -190,7 +190,10 @@ fn an_update_requires_the_same_google_subject_and_applies_only_granted_permissio
 }
 
 #[derive(Default)]
-struct MemoryKeys(std::sync::Mutex<BTreeMap<String, Vec<u8>>>);
+struct MemoryKeys(
+    std::sync::Mutex<BTreeMap<String, Vec<u8>>>,
+    std::sync::atomic::AtomicBool,
+);
 impl KeyStore for MemoryKeys {
     fn get(&self, name: &str) -> Result<Vec<u8>, String> {
         self.0
@@ -205,9 +208,62 @@ impl KeyStore for MemoryKeys {
         Ok(())
     }
     fn delete(&self, name: &str) -> Result<(), String> {
+        if self.1.load(std::sync::atomic::Ordering::Relaxed) {
+            return Err(STORAGE.into());
+        }
         self.0.lock().unwrap().remove(name);
         Ok(())
     }
+}
+
+#[test]
+#[cfg(not(target_os = "ios"))]
+fn published_gmail_credentials_survive_interruption_before_old_key_retirement() {
+    use std::sync::atomic::Ordering;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().canonicalize().unwrap();
+    let state = path.join(".situate");
+    std::fs::create_dir(&state).unwrap();
+    let keys = MemoryKeys::default();
+    let id = Uuid::new_v4();
+    let scope = "gmail-plugin-device-v1";
+    let mut device = Device::default();
+    let workspace = device.workspaces.entry("one".into()).or_default();
+    workspace.accounts.insert(
+        id,
+        account(
+            id,
+            BTreeSet::from([Permission::Metadata]),
+            &["https://www.googleapis.com/auth/gmail.metadata"],
+        ),
+    );
+    workspace.selections.insert("consumer:one".into(), id);
+    let account = crate::legacy_secret_fixture::standalone(
+        &path,
+        scope,
+        &serde_json::to_vec(&device).unwrap(),
+        &keys,
+    );
+    {
+        let storage = Storage::open(&path, scope).unwrap();
+        keys.1.store(true, Ordering::Relaxed);
+        assert!(with_store(&storage, &keys, |_| Ok(((), false))).is_err());
+    }
+    let record: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(state.join("ai-connection.json")).unwrap()).unwrap();
+    assert_eq!(record["version"], 2);
+    assert!(keys.get(&account).is_ok());
+    keys.1.store(false, Ordering::Relaxed);
+    let reopened = Storage::open(&path, scope).unwrap();
+    with_store(&reopened, &keys, |device| {
+        let selected = device.workspaces["one"].selected("consumer:one").unwrap();
+        assert_eq!(selected.id, id);
+        assert!(selected.token.is_some());
+        Ok(((), false))
+    })
+    .unwrap();
+    assert!(keys.get(&account).is_err());
+    assert!(!state.join("ai-connection-keys.json").exists());
 }
 
 #[test]

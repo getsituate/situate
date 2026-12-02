@@ -100,6 +100,202 @@ fn save(
         .unwrap();
 }
 #[test]
+#[cfg(not(target_os = "ios"))]
+fn published_pending_secret_survives_upgrade_and_interrupted_key_retirement() {
+    let ws = workspace();
+    let device = tempfile::tempdir().unwrap();
+    let storage = open(ws.path(), device.path());
+    let keys = Keys::default();
+    let id = Storage::new_connection_id();
+    save(&storage, &keys, &id, None, "previous", false);
+    let manifest = storage.connection_manifest().unwrap().unwrap();
+    let record = &manifest.connections[0];
+    let filename = Storage::secret_name(&manifest, record);
+    let active: Envelope = serde_json::from_slice(
+        &storage
+            .device()
+            .unwrap()
+            .read_named(&filename, 262_144)
+            .unwrap()
+            .unwrap(),
+    )
+    .unwrap();
+
+    let expected = serde_json::to_vec(
+        &serde_json::json!({"config":record.config,"key":"synthetic rotated grant"}),
+    )
+    .unwrap();
+    let key_id = "ab".repeat(24);
+    let account = format!("connection:{key_id}");
+    let key = [8; 32];
+    let nonce = [4; 24];
+    keys.set(&account, &key).unwrap();
+    let pending = Publication {
+        version: 1,
+        phase: PublicationPhase::Prepared,
+        before: Some(manifest.clone()),
+        after: manifest.clone(),
+        secret: Some(PendingSecret {
+            record: record.clone(),
+            envelope: Envelope {
+                version: 1,
+                key_id,
+                nonce: nonce.to_vec(),
+                ciphertext: local_secret::legacy_fixture(
+                    &key,
+                    &nonce,
+                    &Storage::aad(&manifest, record).unwrap(),
+                    &expected,
+                ),
+            },
+            previous_key: Some(active.key_id),
+        }),
+    };
+    let pending_name = storage.pending_name().unwrap().unwrap();
+    storage.write_publication(&pending_name, &pending).unwrap();
+    {
+        let _lock = storage.lock_credentials().unwrap();
+        storage.recover_connection_publication(&keys).unwrap();
+        keys.fail_delete.set(true);
+        assert!(
+            storage
+                .upgrade_connection_for_use(&keys, Some(&id))
+                .is_err()
+        );
+        assert!(!storage.has_pending_connection_publication().unwrap());
+        assert!(keys.get(&account).is_ok());
+    }
+    drop(storage);
+    let reopened = open(ws.path(), device.path());
+    let _lock = reopened.lock_credentials().unwrap();
+    keys.fail_delete.set(false);
+    reopened.recover_connection_publication(&keys).unwrap();
+    reopened
+        .upgrade_connection_for_use(&keys, Some(&id))
+        .unwrap();
+    assert!(!reopened.has_pending_connection_publication().unwrap());
+    let current = reopened
+        .device()
+        .unwrap()
+        .read_named(&filename, 262_144)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        serde_json::from_slice::<Envelope>(&current)
+            .unwrap()
+            .version,
+        2
+    );
+    assert_eq!(
+        reopened.connection_manifest().unwrap().unwrap().connections[0].revision,
+        record.revision
+    );
+    assert_eq!(
+        reopened
+            .load_connection(&keys, &id)
+            .unwrap()
+            .unwrap()
+            .as_slice(),
+        expected
+    );
+    assert!(keys.get(&account).is_err());
+}
+
+#[test]
+#[cfg(not(target_os = "ios"))]
+fn inaccessible_legacy_connection_does_not_block_another_upgrade_or_removal() {
+    let ws = workspace();
+    let device = tempfile::tempdir().unwrap();
+    let storage = open(ws.path(), device.path());
+    let keys = Keys::default();
+    let bad = Storage::new_connection_id();
+    let good = Storage::new_connection_id();
+    save(&storage, &keys, &bad, None, "lost", false);
+    save(&storage, &keys, &good, None, "keep", false);
+    let manifest = storage.connection_manifest().unwrap().unwrap();
+    for record in &manifest.connections {
+        let name = Storage::secret_name(&manifest, record);
+        let device = storage.device().unwrap();
+        let bytes = device.read_named(&name, 262_144).unwrap().unwrap();
+        let current: Envelope = serde_json::from_slice(&bytes).unwrap();
+        let account = format!("connection:{}", current.key_id);
+        let mut key = [0; 32];
+        key.copy_from_slice(&keys.get(&account).unwrap());
+        let data = Storage::decrypt_bytes(&keys, &manifest, record, &bytes).unwrap();
+        let nonce = [6; 24];
+        let legacy = Envelope {
+            version: 1,
+            key_id: current.key_id,
+            nonce: nonce.to_vec(),
+            ciphertext: local_secret::legacy_fixture(
+                &key,
+                &nonce,
+                &Storage::aad(&manifest, record).unwrap(),
+                &data,
+            ),
+        };
+        publish(device, &name, &serde_json::to_vec(&legacy).unwrap()).unwrap();
+        if record.id == bad {
+            keys.delete(&account).unwrap();
+        }
+    }
+    let _lock = storage.lock_credentials().unwrap();
+    assert!(
+        storage
+            .upgrade_connection_for_use(&keys, Some(&bad))
+            .is_err()
+    );
+    storage
+        .upgrade_connection_for_use(&keys, Some(&good))
+        .unwrap();
+    assert!(storage.load_connection(&keys, &good).unwrap().is_some());
+    storage.remove_connection(&keys, Some(&bad)).unwrap();
+    assert_eq!(
+        storage
+            .connection_manifest()
+            .unwrap()
+            .unwrap()
+            .connections
+            .len(),
+        1
+    );
+    assert!(storage.load_connection(&keys, &good).unwrap().is_some());
+}
+
+#[test]
+fn abandoned_provider_key_is_retired_without_touching_the_active_record() {
+    let ws = workspace();
+    let device = tempfile::tempdir().unwrap();
+    let storage = open(ws.path(), device.path());
+    let keys = Keys::default();
+    let id = Storage::new_connection_id();
+    save(&storage, &keys, &id, None, "current", false);
+    let manifest = storage.connection_manifest().unwrap().unwrap();
+    let record = &manifest.connections[0];
+    let account;
+    {
+        let _lock = storage.lock_credentials().unwrap();
+        let prepared = storage
+            .prepare_secret(&keys, &manifest, record, b"not published")
+            .unwrap();
+        account = format!("connection:{}", prepared.envelope.key_id);
+        assert!(keys.get(&account).is_ok());
+        assert!(storage.has_connection_key_allocation().unwrap());
+        assert!(!storage.has_pending_connection_publication().unwrap());
+    }
+    let reopened = open(ws.path(), device.path());
+    let _lock = reopened.lock_credentials().unwrap();
+    reopened.recover_connection_publication(&keys).unwrap();
+    assert!(!reopened.has_connection_key_allocation().unwrap());
+    assert!(keys.get(&account).is_err());
+    let current = reopened.load_connection(&keys, &id).unwrap().unwrap();
+    assert_eq!(
+        serde_json::from_slice::<Value>(&current).unwrap()["key"],
+        "current"
+    );
+}
+
+#[test]
 fn independent_accounts_endpoints_selection_and_preferences_reopen_without_workspace_secrets() {
     let ws = workspace();
     let device = tempfile::tempdir().unwrap();
