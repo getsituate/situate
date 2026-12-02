@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   applySyncAction,
+  canSimulateManagementOutcome,
   createSyncStore,
   emailCode,
   linkedRemote,
@@ -426,6 +427,40 @@ describe("synchronization account context", () => {
     expect(linked.devices).toContain("This device");
   });
 
+  it("keeps a synced copy until confirmed, and allows downloading before deleting", () => {
+    const { store, page, send } = example(
+      "sync-no-open-workspace-two-accounts",
+      "manage",
+    );
+    send({ type: "choose-account", email: personalAccount });
+    send({ type: "choose-workspace", id: "garden-journal" });
+    const confirmation = {
+      type: "confirm",
+      confirmation: { kind: "delete-copy" },
+    } as const;
+    send(confirmation);
+    send({ type: "download-first" });
+    expect(page).toMatchObject({
+      mode: "bring",
+      remoteId: "garden-journal",
+      confirmation: null,
+    });
+    send({ type: "back" });
+    expect(page).toMatchObject({ mode: "manage", remoteId: "garden-journal" });
+
+    send(confirmation);
+    send({ type: "accept-confirm", unconfirmed: true });
+    expect(page.problem).toBe("deletion-unconfirmed");
+    expect(store.remotes.map(({ id }) => id)).toContain("garden-journal");
+    send({ type: "accept-confirm" });
+    expect(store.remotes.map(({ id }) => id)).toContain("garden-journal");
+    send({ type: "dismiss-confirm" });
+    send(confirmation);
+    send({ type: "accept-confirm" });
+    expect(store.remotes.map(({ id }) => id)).toEqual(["sample-1", "sample-2"]);
+    expect(store.accounts).toEqual([personalAccount, workAccount]);
+  });
+
   it("keeps the server copy when stopping locally, and scopes account deletion", () => {
     const { store, page, send } = example("sync-settings-two-accounts");
     send({ type: "confirm", confirmation: { kind: "stop" } });
@@ -440,10 +475,21 @@ describe("synchronization account context", () => {
     manage({ type: "choose-account", email: personalAccount });
     manage({ type: "account-settings" });
     manage({ type: "confirm", confirmation: { kind: "delete-account" } });
+    expect(canSimulateManagementOutcome(account)).toBe(false);
     manage({ type: "accept-confirm" });
     expect(page.workspaceId).toBe(fieldNotes.id);
     expect(account.step).toBe("delete-account-code");
     expect(store.accounts).toEqual([personalAccount, workAccount]);
+    manage({ type: "verify-code", code: emailCode });
+    expect(canSimulateManagementOutcome(account)).toBe(true);
+    manage({ type: "accept-confirm", unconfirmed: true });
+    expect(account.problem).toBe("deletion-unconfirmed");
+    expect(store.accounts).toEqual([personalAccount, workAccount]);
+    expect(store.remotes).toHaveLength(3);
+    manage({ type: "dismiss-confirm" });
+    manage({ type: "confirm", confirmation: { kind: "delete-account" } });
+    manage({ type: "accept-confirm" });
+    expect(account.step).toBe("delete-account-code");
     manage({ type: "verify-code", code: emailCode });
     manage({ type: "accept-confirm" });
     expect(store.accounts).toEqual([workAccount]);

@@ -446,6 +446,79 @@ test("inbox recovery is reachable without an account and leaves sign-in intact",
   ).toBeVisible();
 });
 
+test("an interrupted upload keeps its progress and explains continuation on demand", async ({
+  page,
+}, info) => {
+  const preview = await open(page, "sync-working-upload-interrupted");
+  await preview.setViewportSize({ width: 1280, height: 750 });
+  await syncIndicator(preview, "Upload interrupted").click();
+  const menu = preview.getByRole("menu", { name: "Synchronization" });
+  await expect(menu.getByText("240 MB of 640 MB")).toBeVisible();
+  const settings = menu.getByRole("menuitem", {
+    name: "Synchronization settings",
+  });
+  await expect(settings).toHaveAccessibleDescription("240 MB of 640 MB");
+  await preview.screenshot({
+    path: info.outputPath("upload-interrupted-menu.png"),
+  });
+  await settings.click();
+
+  await expectSyncStatus(preview, "private@example.com", "Upload interrupted");
+  const progress = overview(preview).getByRole("progressbar", {
+    name: "Upload progress",
+  });
+  await expect(progress).toHaveAttribute("aria-valuemax", "640");
+  await expect(progress).toHaveAttribute("aria-valuenow", "240");
+  await expect(progress).toHaveAttribute("aria-valuetext", "240 MB of 640 MB");
+  const explanation = preview.getByText(
+    /The upload resumes when you’re back online/,
+  );
+  await expect(explanation).not.toBeVisible();
+  await preview.screenshot({ path: info.outputPath("upload-interrupted.png") });
+
+  await preview.setViewportSize({ width: 640, height: 520 });
+  await expect(progress).toBeInViewport({ ratio: 1 });
+  const barFraction = await progress.evaluate(
+    (bar) =>
+      bar.firstElementChild!.getBoundingClientRect().width /
+      bar.getBoundingClientRect().width,
+  );
+  expect(barFraction).toBeCloseTo(240 / 640, 2);
+  const infoButton = overview(preview).getByRole("button", {
+    name: "About the interrupted upload",
+  });
+  await infoButton.press("Enter");
+  const hint = preview.getByRole("dialog", {
+    name: "About the interrupted upload",
+  });
+  await expect(hint).toBeInViewport({ ratio: 1 });
+  await expect(hint).toContainText("Your files stay available on this device.");
+  await expect(explanation).toBeVisible();
+  await preview.screenshot({
+    path: info.outputPath("upload-interrupted-info-narrow.png"),
+  });
+  await preview.keyboard.press("Escape");
+  await expect(infoButton).toBeFocused();
+  await expect(explanation).not.toBeVisible();
+  await expect(progress).toHaveAttribute("aria-valuenow", "240");
+
+  await selectOption(
+    page.getByRole("combobox", { name: "Sync state" }),
+    "sending",
+  );
+  await expectSyncStatus(preview, "private@example.com", "Uploading");
+  await expect(infoButton).toHaveCount(0);
+  await expect(progress).toHaveAttribute(
+    "aria-valuenow",
+    /^(320|400|480|560)$/,
+  );
+  await preview.screenshot({
+    path: info.outputPath("upload-resumed-narrow.png"),
+  });
+  await expectSyncStatus(preview, "private@example.com");
+  await expect(progress).toHaveCount(0);
+});
+
 test("first sync continues on a second device after code comparison", async ({
   page,
 }, info) => {
@@ -479,7 +552,10 @@ test("first sync continues on a second device after code comparison", async ({
     .getByRole("checkbox", { name: "I saved this recovery key" })
     .check();
   await setup.getByRole("button", { name: "Start synchronization" }).click();
-  await expectSyncStatus(preview, "new@example.com", "Synchronizing…");
+  await expectSyncStatus(preview, "new@example.com", "Uploading");
+  await expect(
+    overview(preview).getByRole("progressbar", { name: "Upload progress" }),
+  ).toHaveAttribute("aria-valuemax", "640");
   await expectSyncStatus(preview, "new@example.com");
   await page.getByRole("button", { name: "Start on another device" }).click();
   await bring(preview).click();
@@ -1436,39 +1512,171 @@ test("device revocation, key replacement, and local stop affect only the targete
   await expectSyncStatus(preview, "private@example.com");
 });
 
-test("account and server deletion leave local copies and other accounts alone", async ({
+test("stopping sync while offline keeps this workspace and its pending changes local", async ({
   page,
-}) => {
+}, info) => {
+  const preview = await open(page, "sync-working-offline");
+  await preview.setViewportSize({ width: 1280, height: 750 });
+  await syncIndicator(preview, "Offline · Changes pending").click();
+  await preview
+    .getByRole("menuitem", { name: "Synchronization settings" })
+    .click();
+  const stop = preview.getByRole("button", {
+    name: "Stop syncing on this device",
+  });
+  await stop.click();
+  const confirm = preview.getByRole("dialog", {
+    name: "Stop syncing on this device?",
+  });
+  await expect(confirm).toContainText("Field notes");
+  await expect(confirm).toContainText("other devices can keep syncing");
+  await expect(confirm).toContainText(
+    "Changes that haven’t synced stay only on this device.",
+  );
+  await preview.screenshot({
+    path: info.outputPath("stop-sync-with-pending-changes.png"),
+  });
+  await confirm.press("Escape");
+  await expect(stop).toBeFocused();
+  await expectSyncStatus(
+    preview,
+    "private@example.com",
+    "Offline · Changes pending",
+  );
+  await stop.click();
+  await confirm
+    .getByRole("button", { name: "Stop syncing", exact: true })
+    .click();
+  await expect(overview(preview).getByRole("heading")).toHaveText(
+    "Only on this device",
+  );
+  await expect(
+    preview.getByRole("button", { name: "Reconnect this copy" }),
+  ).toBeVisible();
+});
+
+test("workspace deletion offers a download and preserves the list until confirmed", async ({
+  page,
+}, info) => {
+  const preview = await open(
+    page,
+    "sync-no-open-workspace-two-accounts",
+    "windows",
+  );
+  await preview.setViewportSize({ width: 640, height: 520 });
+  await applicationActions(preview).click();
+  await preview.getByRole("menuitem", { name: "Synchronization" }).click();
+  await selectOption(account(preview), "private@example.com");
+  const garden = preview.getByRole("button", {
+    name: "View devices for Garden journal",
+  });
+  await garden.click();
+  const remove = preview.getByRole("button", {
+    name: "Delete synced copy",
+    exact: true,
+  });
+  const confirm = preview.getByRole("dialog", { name: "Delete synced copy?" });
+  await remove.click();
+  await expect(confirm).toContainText("Garden journal");
+  await expect(confirm).toContainText("Local files stay where they are.");
+  await preview.screenshot({
+    path: info.outputPath("delete-synced-copy-windows.png"),
+  });
+  await confirm.getByRole("button", { name: "Download a copy first" }).click();
+  await expect(
+    preview.getByRole("heading", { name: "Unlock this workspace" }),
+  ).toBeVisible();
+  await preview.getByRole("button", { name: "Back", exact: true }).click();
+  await expect(
+    preview.getByRole("heading", { name: "Garden journal" }),
+  ).toBeVisible();
+
+  await remove.click();
+  await selectOption(
+    page.getByRole("combobox", { name: "Next management result" }),
+    "unconfirmed",
+  );
+  await confirm.getByRole("button", { name: "Delete synced copy" }).click();
+  const issue = preview.getByRole("dialog", {
+    name: "Couldn’t confirm deletion",
+  });
+  await expect(issue).toContainText("Garden journal");
+  await issue.getByRole("button", { name: "Close" }).click();
+  await expect(remove).toBeFocused();
+  await remove.click();
+  await confirm.getByRole("button", { name: "Delete synced copy" }).click();
+  await expect(garden).toHaveCount(0);
+  await expect(
+    preview.getByRole("button", { name: "View devices for Field notes" }),
+  ).toBeVisible();
+});
+
+test("account deletion requires a code and a final confirmation", async ({
+  page,
+}, info) => {
   const preview = await open(page, "sync-no-open-workspace-two-accounts");
   await preview.setViewportSize({ width: 920, height: 700 });
   await applicationActions(preview).click();
   await preview.getByRole("menuitem", { name: "Synchronization" }).click();
   await selectOption(account(preview), "private@example.com");
-  await preview
-    .getByRole("button", { name: "View devices for Garden journal" })
-    .click();
-  await expect(
-    preview.getByRole("button", { name: "Download a copy" }),
-  ).toBeVisible();
-  await preview.getByRole("button", { name: "Delete synced copy" }).click();
-  await preview
-    .getByRole("dialog", { name: "Delete synced copy?" })
-    .getByRole("button", { name: "Delete synced copy" })
-    .click();
-  await expect(
-    preview.getByRole("button", { name: "View devices for Garden journal" }),
-  ).toHaveCount(0);
   await preview.getByRole("button", { name: "Manage account" }).click();
-  await preview.getByRole("button", { name: "Delete account" }).click();
+  const remove = preview.getByRole("button", {
+    name: "Delete account",
+    exact: true,
+  });
   const confirm = preview.getByRole("dialog", {
     name: "Delete Situate account?",
   });
+  const proceed = confirm.getByRole("button", {
+    name: "Continue to verification",
+  });
+  const emailCode = preview.getByRole("textbox", { name: "Email code" });
+  const verify = preview.getByRole("button", { name: "Verify code" });
+  await remove.click();
   await expect(confirm.getByText("Field notes", { exact: true })).toBeVisible();
-  await confirm
-    .getByRole("button", { name: "Continue to verification" })
-    .click();
-  await preview.getByRole("textbox", { name: "Email code" }).fill("123456");
-  await preview.getByRole("button", { name: "Verify code" }).click();
+  await expect(
+    confirm.getByText("Garden journal", { exact: true }),
+  ).toBeVisible();
+  await expect(confirm.getByText("Reading room", { exact: true })).toHaveCount(
+    0,
+  );
+  await proceed.click();
+  await emailCode.fill("000000");
+  await verify.click();
+  await expect(emailCode).toHaveAttribute("aria-invalid", "true");
+  await emailCode.fill("123456");
+  await verify.click();
+  await expect(
+    confirm.getByRole("button", { name: "Delete account", exact: true }),
+  ).toBeVisible();
+  await expect(emailCode).toHaveCount(0);
+  await preview.screenshot({
+    path: info.outputPath("delete-account-confirmed-address.png"),
+  });
+  await confirm.getByRole("button", { name: "Cancel" }).click();
+
+  await remove.click();
+  await proceed.click();
+  await emailCode.fill("123456");
+  await verify.click();
+  await selectOption(
+    page.getByRole("combobox", { name: "Next management result" }),
+    "unconfirmed",
+  );
+  await confirm.getByRole("button", { name: "Delete account" }).click();
+  const issue = preview.getByRole("dialog", {
+    name: "Couldn’t confirm deletion",
+  });
+  await expect(issue).toContainText("private@example.com");
+  await issue.getByRole("button", { name: "Close" }).click();
+  await expect(
+    preview.getByRole("region", { name: "Situate account" }),
+  ).toBeVisible();
+
+  await remove.click();
+  await proceed.click();
+  await emailCode.fill("123456");
+  await verify.click();
   await confirm.getByRole("button", { name: "Delete account" }).click();
   await selectOption(account(preview), "work@example.com");
   await expect(

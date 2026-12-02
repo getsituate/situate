@@ -3,6 +3,7 @@ import { computed, nextTick, ref, useId, watch } from "vue";
 import {
   SituateButton,
   SituateIconButton,
+  SituateInfoButton,
   SituateInput,
   SituateSelect,
 } from "../ui";
@@ -14,6 +15,8 @@ import SyncConfirmation from "./SyncConfirmation.vue";
 import SyncConflictView from "./SyncConflictView.vue";
 import SyncDevices from "./SyncDevices.vue";
 import SyncSignInHelp from "./SyncSignInHelp.vue";
+import SyncUploadProgress from "./SyncUploadProgress.vue";
+import { uploadLabel } from "./indicator";
 import SyncSetupDialog from "./SyncSetupDialog.vue";
 import SyncWorkspaceAccess from "./SyncWorkspaceAccess.vue";
 import {
@@ -60,6 +63,9 @@ const signedIn = computed(
 const status = computed(
   () => props.store.statuses[props.workspace?.id ?? ""] ?? "idle",
 );
+const upload = computed(() =>
+  signedIn.value ? bound.value?.upload : undefined,
+);
 const accountDetail = computed(() =>
   [
     "account-settings",
@@ -80,6 +86,11 @@ function openSetup(
   if (type !== "check-recovery-key") setupOrigin = trigger;
   trigger.focus();
   emit("action", { type });
+}
+
+function confirmSyncChange(kind: "stop" | "delete-copy", event: MouseEvent) {
+  (event.currentTarget as HTMLElement).focus();
+  emit("action", { type: "confirm", confirmation: { kind } });
 }
 
 watch(
@@ -191,9 +202,25 @@ watch(
         </div>
       </section>
       <section v-else class="sync-overview" aria-label="Synchronization status">
-        <h3 ref="overviewHeading" tabindex="-1" aria-live="polite">
-          {{ signedIn ? syncStatusLabel(status) : copy.pausedStatus }}
-        </h3>
+        <div class="sync-overview-state" :class="{ 'has-upload': upload }">
+          <h3 ref="overviewHeading" tabindex="-1" aria-live="polite">
+            {{
+              (upload && uploadLabel(status)) ??
+              (signedIn ? syncStatusLabel(status) : copy.pausedStatus)
+            }}
+          </h3>
+          <SituateInfoButton
+            v-if="upload && status === 'offline'"
+            :label="copy.uploadInterruptedInfo"
+            :text="copy.uploadResume"
+          />
+        </div>
+        <SyncUploadProgress
+          v-if="upload"
+          class="sync-overview-upload"
+          :progress="upload"
+          :paused="status !== 'sending'"
+        />
         <p class="sync-overview-copy">
           {{
             signedIn
@@ -218,11 +245,10 @@ watch(
           {{ copy.reviewSyncConflicts }}
         </SituateButton>
       </section>
-      <p v-if="bound && signedIn && !bound.ready" class="settings-section-help">
-        The first upload must finish before you can open this workspace on
-        another device.
-      </p>
-      <p v-else-if="bound && signedIn" class="settings-section-help">
+      <p
+        v-if="!upload && bound?.ready && signedIn"
+        class="settings-section-help"
+      >
         On another device, choose
         <strong>Bring a workspace from sync</strong> and sign in to this
         account.
@@ -240,54 +266,48 @@ watch(
         >
           {{ copy.recoveryKeyReplaced }}
         </p>
-        <div class="sync-actions">
-          <SituateButton
-            variant="secondary"
-            size="small"
-            @click="emit('action', { type: 'account-settings' })"
-            >Manage account</SituateButton
-          >
-          <SituateButton
-            v-if="bound.devices.includes('This device')"
-            ref="recoveryKeyButton"
-            variant="secondary"
-            size="small"
-            @click="
-              openSetup(
+        <div class="sync-action-groups">
+          <div class="sync-actions">
+            <SituateButton
+              variant="secondary"
+              size="small"
+              @click="emit('action', { type: 'account-settings' })"
+              >Manage account</SituateButton
+            >
+            <SituateButton
+              v-if="bound.devices.includes('This device')"
+              ref="recoveryKeyButton"
+              variant="secondary"
+              size="small"
+              @click="
+                openSetup(
+                  bound.pendingKey === undefined
+                    ? 'replace'
+                    : 'check-recovery-key',
+                  $event,
+                )
+              "
+              >{{
                 bound.pendingKey === undefined
-                  ? 'replace'
-                  : 'check-recovery-key',
-                $event,
-              )
-            "
-            >{{
-              bound.pendingKey === undefined
-                ? copy.replaceRecoveryKey
-                : copy.checkRecoveryKey
-            }}</SituateButton
-          >
-          <SituateButton
-            variant="secondary"
-            size="small"
-            @click="
-              emit('action', {
-                type: 'confirm',
-                confirmation: { kind: 'stop' },
-              })
-            "
-            >Stop syncing on this device</SituateButton
-          >
-          <SituateButton
-            variant="secondary"
-            size="small"
-            @click="
-              emit('action', {
-                type: 'confirm',
-                confirmation: { kind: 'delete-copy' },
-              })
-            "
-            >Delete synced copy</SituateButton
-          >
+                  ? copy.replaceRecoveryKey
+                  : copy.checkRecoveryKey
+              }}</SituateButton
+            >
+          </div>
+          <div class="sync-actions">
+            <SituateButton
+              variant="secondary"
+              size="small"
+              @click="confirmSyncChange('stop', $event)"
+              >{{ copy.stopSyncOnDevice }}</SituateButton
+            >
+            <SituateButton
+              variant="secondary"
+              size="small"
+              @click="confirmSyncChange('delete-copy', $event)"
+              >{{ copy.deleteSyncCopy }}</SituateButton
+            >
+          </div>
         </div>
       </template>
       <SyncSetupDialog
@@ -405,13 +425,8 @@ watch(
           <SituateButton
             variant="secondary"
             size="small"
-            @click="
-              emit('action', {
-                type: 'confirm',
-                confirmation: { kind: 'delete-copy' },
-              })
-            "
-            >Delete synced copy</SituateButton
+            @click="confirmSyncChange('delete-copy', $event)"
+            >{{ copy.deleteSyncCopy }}</SituateButton
           >
         </div>
       </template>
@@ -488,6 +503,7 @@ watch(
       :page="page"
       :store="store"
       :remote="selected"
+      :can-download-copy="!local && selected?.ready"
       @action="emit('action', $event)"
     />
   </div>
@@ -500,6 +516,9 @@ watch(
 .sync-overview {
   overflow-wrap: anywhere;
 }
+.sync-overview:has(.sync-overview-upload) {
+  margin-block-end: var(--situate-space-4);
+}
 .sync-settings h3:focus {
   outline: none;
 }
@@ -510,6 +529,17 @@ watch(
 }
 .sync-overview-copy + .sync-overview-copy {
   margin-block-start: var(--situate-space-3);
+}
+.sync-overview-state {
+  display: flex;
+  align-items: center;
+}
+.sync-overview-state.has-upload {
+  min-block-size: var(--situate-target-min);
+}
+.sync-overview-upload {
+  max-inline-size: 30rem;
+  margin-block-start: var(--situate-space-1);
 }
 .sync-overview-action {
   margin-block-start: var(--situate-space-4);
@@ -543,8 +573,16 @@ watch(
 .sync-step-heading > button {
   flex-shrink: 0;
 }
-.sync-actions {
+.sync-actions,
+.sync-action-groups {
   margin-block: var(--situate-space-4) var(--situate-space-6);
+}
+.sync-action-groups {
+  display: grid;
+  gap: var(--situate-space-3);
+}
+.sync-action-groups > .sync-actions {
+  margin: 0;
 }
 .sync-sign-in {
   display: grid;

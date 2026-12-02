@@ -236,6 +236,7 @@ const definitions = [
     states: [
       "sync-working-current",
       "sync-working-offline",
+      "sync-working-upload-interrupted",
       "sync-working-conflict",
       "sync-working-long-conflict",
     ],

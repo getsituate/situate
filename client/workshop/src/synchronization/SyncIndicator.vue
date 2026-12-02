@@ -9,7 +9,9 @@ import {
 } from "../ui";
 import copy from "../localization/en.synchronization.json";
 import AttentionDot from "../components/AttentionDot.vue";
+import SyncUploadProgress from "./SyncUploadProgress.vue";
 import {
+  uploadLabel,
   indicatorLabel,
   needsSyncAttention,
   type SyncIndicatorState,
@@ -21,7 +23,10 @@ const anchor = useTemplateRef<InstanceType<typeof SituateIconButton>>("anchor");
 const popupId = useId();
 const open = ref(false);
 const attention = computed(() => needsSyncAttention(props.status));
-const label = computed(() => indicatorLabel(props.status));
+const label = computed(
+  () =>
+    (props.upload && uploadLabel(props.status)) || indicatorLabel(props.status),
+);
 const dateFormat = new Intl.DateTimeFormat("en", {
   month: "short",
   day: "numeric",
@@ -87,8 +92,15 @@ function review() {
     <div role="group" :aria-labelledby="`${popupId}-state`">
       <div class="sync-details-state" aria-hidden="true">
         <p :id="`${popupId}-state`" class="sync-details-label">{{ label }}</p>
+        <SyncUploadProgress
+          v-if="upload"
+          class="sync-details-progress"
+          :progress="upload"
+          :paused="status !== 'sending'"
+          :description-id="`${popupId}-upload`"
+        />
         <p
-          v-if="lastSync"
+          v-else-if="lastSync"
           :id="`${popupId}-last-sync`"
           class="sync-details-time"
         >
@@ -100,7 +112,13 @@ function review() {
         variant="plain"
         role="menuitem"
         tabindex="-1"
-        :aria-describedby="lastSync ? `${popupId}-last-sync` : undefined"
+        :aria-describedby="
+          upload
+            ? `${popupId}-upload`
+            : lastSync
+              ? `${popupId}-last-sync`
+              : undefined
+        "
         @click="review"
       >
         {{ copy.openSyncSettings }}
@@ -126,6 +144,9 @@ function review() {
 }
 .sync-details-label {
   font-weight: var(--situate-weight-emphasis);
+}
+.sync-details-progress {
+  margin-block-start: var(--situate-space-1);
 }
 .sync-details-time {
   color: var(--situate-muted);

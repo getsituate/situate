@@ -92,6 +92,7 @@ import {
 import type { Action, Snapshot, Workspace } from "../workspaces/api";
 import {
   applySyncAction,
+  canSimulateManagementOutcome,
   createSyncStore,
   startSyncConflictReview,
   isSynchronizationScenario,
@@ -527,7 +528,12 @@ export type Command =
   | { type: "sync-open"; mode: SyncMode }
   | { type: "sync-action"; action: SyncAction; paneId?: string }
   | { type: "sync-close" }
-  | { type: "sync-transfer-complete"; id: string; completedAt: number }
+  | {
+      type: "sync-transfer-step";
+      id: string;
+      remoteId: string;
+      completedAt: number;
+    }
   | { type: "sync-status"; id: string; status: SyncStatus }
   | { type: "sync-close-choice"; choice: "show" | "wait" | "close" | "cancel" }
   | { type: "sync-dismiss-limit" | "sync-review-limit" }
@@ -1916,9 +1922,7 @@ export function reduceSimulation(
       if (
         syncAction.type === "accept-confirm" &&
         state.unconfirmNextSyncManagement &&
-        ["revoke", "sign-out"].includes(
-          state.synchronization.confirmation?.kind ?? "",
-        )
+        canSimulateManagementOutcome(state.synchronization)
       ) {
         state.unconfirmNextSyncManagement = false;
         syncAction = { ...syncAction, unconfirmed: true };
@@ -1967,15 +1971,28 @@ export function reduceSimulation(
       }
       break;
     }
-    case "sync-transfer-complete": {
+    case "sync-transfer-step": {
       const item = linkedRemote(state.sync, command.id);
       if (
         !item ||
+        item.id !== command.remoteId ||
         !state.sync.accounts.includes(item.account) ||
         !state.snapshot.open.some(({ id }) => id === command.id) ||
         state.sync.statuses[command.id] !== "sending"
       )
         break;
+      if (item.upload) {
+        const upload = item.upload;
+        const next = Math.min(
+          upload.totalMegabytes,
+          upload.uploadedMegabytes + 80,
+        );
+        if (next < upload.totalMegabytes) {
+          upload.uploadedMegabytes = next;
+          break;
+        }
+        delete item.upload;
+      }
       item.ready = true;
       state.sync.statuses[command.id] = "idle";
       state.sync.lastSyncedAt[command.id] = command.completedAt;

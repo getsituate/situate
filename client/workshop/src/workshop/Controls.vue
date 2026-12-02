@@ -37,6 +37,7 @@ import {
 } from "./transport";
 import { screenControls } from "./screen-controls";
 import {
+  canSimulateManagementOutcome,
   emailCode,
   isSynchronizationScenario,
   linkedRemote,
@@ -754,14 +755,7 @@ onBeforeUnmount(() => {
           >
         </template>
       </template>
-      <template
-        v-if="
-          (state.synchronization?.confirmation?.kind === 'revoke' ||
-            state.synchronization?.confirmation?.kind === 'sign-out') &&
-          state.synchronization.problem !== 'revoke-unconfirmed' &&
-          state.synchronization.problem !== 'sign-out-unconfirmed'
-        "
-      >
+      <template v-if="canSimulateManagementOutcome(state.synchronization)">
         <label for="sync-management-outcome">Next management result</label>
         <SituateSelect
           id="sync-management-outcome"

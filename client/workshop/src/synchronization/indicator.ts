@@ -1,12 +1,18 @@
 import copy from "../localization/en.synchronization.json";
-import type { SyncStatus } from "./model";
+import type { UploadProgress, SyncStatus } from "./model";
 
 export type SyncIndicatorStatus = SyncStatus | "signed-out";
 
 export type SyncIndicatorState = {
   status: SyncIndicatorStatus;
   lastSyncedAt?: number;
+  upload?: UploadProgress;
 };
+
+export function uploadLabel(status: SyncIndicatorStatus): string | undefined {
+  if (status === "sending") return copy.uploadInProgress;
+  if (status === "offline") return copy.uploadInterrupted;
+}
 
 export function indicatorLabel(status: SyncIndicatorStatus): string {
   return copy.indicator[status];

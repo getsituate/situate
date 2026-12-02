@@ -28,6 +28,7 @@ export const synchronizationScenarios = [
   },
   { id: "sync-working-current", label: "Up to date" },
   { id: "sync-working-offline", label: "Offline changes" },
+  { id: "sync-working-upload-interrupted", label: "Upload interrupted" },
   { id: "sync-working-conflict", label: "Sync conflict" },
   { id: "sync-working-long-conflict", label: "Long note conflict" },
 ] as const;
@@ -76,6 +77,7 @@ export type SyncProblem =
   | "conflict-apply"
   | "revoke-unconfirmed"
   | "sign-out-unconfirmed"
+  | "deletion-unconfirmed"
   | "key-replacement-failed"
   | "key-replacement-unconfirmed";
 export type KeyReplacementOutcome = "confirmed" | "failed" | "unconfirmed";
@@ -105,9 +107,30 @@ export type SyncPage = {
   problem: SyncProblem | null;
   location: string | null;
   deleteVerified: boolean;
+  downloadFromManagement?: boolean;
   recoveryKeyReplaced?: boolean;
   replacementKey?: number;
 };
+
+export function canSimulateManagementOutcome(page: SyncPage | null) {
+  if (!page || page.problem) return false;
+  const kind = page.confirmation?.kind;
+  return (
+    kind === "revoke" ||
+    kind === "sign-out" ||
+    kind === "delete-copy" ||
+    (kind === "delete-account" && page.deleteVerified)
+  );
+}
+
+export type UploadProgress = {
+  uploadedMegabytes: number;
+  totalMegabytes: number;
+};
+
+function exampleUpload(uploadedMegabytes = 0): UploadProgress {
+  return { uploadedMegabytes, totalMegabytes: 640 };
+}
 
 export type SyncRemote = {
   id: string;
@@ -119,6 +142,7 @@ export type SyncRemote = {
   key: number;
   pendingKey?: number;
   ready: boolean;
+  upload?: UploadProgress;
 };
 export type SyncStore = {
   accounts: string[];
@@ -138,6 +162,7 @@ export type SyncStore = {
 
 export function createSyncStore(scenario: string): SyncStore {
   const working = scenario.startsWith("sync-working-");
+  const uploadInterrupted = scenario === "sync-working-upload-interrupted";
   const signedInWithoutSync = scenario === "sync-settings-signed-in";
   const linked = working || scenario === "sync-settings-two-accounts";
   const replacementDevice = scenario === "sync-no-open-workspace-two-accounts";
@@ -171,6 +196,7 @@ export function createSyncStore(scenario: string): SyncStore {
         ],
         key: 1,
         ready: true,
+        ...(uploadInterrupted ? { upload: exampleUpload(240) } : {}),
       },
       {
         id: "garden-journal",
@@ -200,7 +226,7 @@ export function createSyncStore(scenario: string): SyncStore {
       ? {
           "sample-1": conflicts
             ? "conflict"
-            : scenario === "sync-working-offline"
+            : uploadInterrupted || scenario === "sync-working-offline"
               ? "offline"
               : "idle",
         }
@@ -361,6 +387,7 @@ function overview(page: SyncPage) {
   page.location = null;
   page.remoteId = null;
   page.deleteVerified = false;
+  page.downloadFromManagement = false;
   page.recoveryKeyReplaced = false;
   delete page.replacementKey;
   if (page.mode === "settings") page.account = null;
@@ -503,6 +530,7 @@ export function applySyncAction(
     case "verify-code":
       if (action.code.trim() !== emailCode) break;
       if (page.step === "delete-account-code") {
+        if (!page.account || !store.accounts.includes(page.account)) break;
         page.step = "account-settings";
         page.deleteVerified = true;
         page.confirmation = { kind: "delete-account" };
@@ -634,7 +662,11 @@ export function applySyncAction(
         unlock();
       break;
     case "download-first":
-      if (page.mode === "manage" && selected && !local) page.mode = "bring";
+      if (page.mode === "manage" && selected?.ready && !local) {
+        page.confirmation = null;
+        page.downloadFromManagement = true;
+        page.mode = "bring";
+      }
       break;
     case "download-separate-copy":
       if (
@@ -748,6 +780,7 @@ export function applySyncAction(
         delete selected.pendingKey;
         selected.devices = ["This device"];
         selected.ready = false;
+        selected.upload = exampleUpload();
         for (const [id, remoteId] of Object.entries(store.links)) {
           if (remoteId !== selected.id) continue;
           delete store.links[id];
@@ -770,6 +803,7 @@ export function applySyncAction(
           devices: ["This device"],
           key,
           ready: false,
+          upload: exampleUpload(),
         });
         link(local, id, "sending");
       } else break;
@@ -861,28 +895,43 @@ export function applySyncAction(
       page.deleteVerified = false;
       if (
         page.problem === "revoke-unconfirmed" ||
-        page.problem === "sign-out-unconfirmed"
+        page.problem === "sign-out-unconfirmed" ||
+        page.problem === "deletion-unconfirmed"
       )
         page.problem = null;
       break;
     case "accept-confirm": {
       const confirmation = page.confirmation;
-      if (!confirmation) break;
+      if (!confirmation || page.problem === "deletion-unconfirmed") break;
       page.confirmation = null;
       switch (confirmation.kind) {
         case "stop":
-          if (local) {
+          if (
+            local &&
+            remote &&
+            store.links[local.id] === remote.id &&
+            store.accounts.includes(remote.account)
+          ) {
             delete store.links[local.id];
             delete store.statuses[local.id];
             clearSyncHistory(local.id);
-            if (remote)
-              remote.devices = remote.devices.filter(
-                (device) => device !== "This device",
-              );
+            remote.devices = remote.devices.filter(
+              (device) => device !== "This device",
+            );
           }
           break;
         case "delete-copy":
-          if (!remote) break;
+          if (
+            !remote ||
+            !store.accounts.includes(remote.account) ||
+            (page.mode === "manage" ? !selected : page.mode !== "settings")
+          )
+            break;
+          if (action.unconfirmed) {
+            page.problem = "deletion-unconfirmed";
+            page.confirmation = confirmation;
+            break;
+          }
           removeRemote(remote.id);
           overview(page);
           break;
@@ -893,9 +942,18 @@ export function applySyncAction(
             page.problem = "sign-out-unconfirmed";
             break;
           }
-          if (confirmation.kind === "delete-account" && !page.deleteVerified) {
-            page.step = "delete-account-code";
-            break;
+          if (confirmation.kind === "delete-account") {
+            if (page.step !== "account-settings") break;
+            if (!page.deleteVerified) {
+              page.step = "delete-account-code";
+              break;
+            }
+            if (action.unconfirmed) {
+              page.problem = "deletion-unconfirmed";
+              page.confirmation = confirmation;
+              page.deleteVerified = false;
+              break;
+            }
           }
           store.accounts = store.accounts.filter(
             (address) => address !== page.account,
@@ -981,7 +1039,10 @@ export function applySyncAction(
           page.step = "account";
           break;
         case "next":
-          if (page.mode === "settings" && page.intent === "reconnect")
+          if (page.mode === "bring" && page.downloadFromManagement) {
+            page.mode = "manage";
+            page.downloadFromManagement = false;
+          } else if (page.mode === "settings" && page.intent === "reconnect")
             page.step = "match-copy";
           else if (page.mode === "settings" && page.intent === "setup")
             page.step = "account";
