@@ -15,7 +15,7 @@ type Preset = (typeof recoveryPresets)[number]["id"];
 export interface ChatRecovery {
   preset: Preset;
   checked?: boolean;
-  answered?: boolean;
+  resumed?: boolean;
   investigation?: { open: boolean; draft: string; submissions: string[] };
 }
 
@@ -86,7 +86,7 @@ export function investigationAssignment({ preset }: ChatRecovery) {
 type RecoveryRow = {
   key: "action" | "response";
   label: string;
-  action?: "investigate" | "check" | "answer";
+  action?: "investigate" | "check" | "resume";
   note?: string;
 };
 export function recoveryRows(recovery: ChatRecovery): RecoveryRow[] {
@@ -111,14 +111,14 @@ export function recoveryRows(recovery: ChatRecovery): RecoveryRow[] {
     rows.push({
       key: "response",
       label: copy.responseFailed,
-      action: "answer",
+      action: "resume",
     });
   return rows;
 }
 
 export function recoveryFixture(recovery: ChatRecovery): Event[] {
   const { action, request, answer, responseFailed } = turns[recovery.preset];
-  const { checked, answered } = recovery;
+  const { checked, resumed } = recovery;
   const boardCall = (
     id: string,
     tool: string,
@@ -172,7 +172,7 @@ export function recoveryFixture(recovery: ChatRecovery): Event[] {
       state: "complete",
       visible: false,
     });
-  if (answer || (responseFailed && answered))
+  if (answer || (responseFailed && resumed))
     events.push({
       kind: "message",
       id: "recovery-answer",

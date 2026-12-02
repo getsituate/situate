@@ -8,7 +8,7 @@ const props = defineProps<{ recovery: ChatRecovery }>();
 const emit = defineEmits<{
   investigate: [];
   check: [];
-  answer: [];
+  resume: [];
 }>();
 const rows = computed(() => recoveryRows(props.recovery));
 const investigationButton = useTemplateRef<
@@ -47,15 +47,15 @@ defineExpose({
           {{ recovery.checked ? copy.checked : "" }}
         </p>
       </template>
-      <template v-else-if="row.action === 'answer'">
+      <template v-else-if="row.action === 'resume'">
         <SituateButton
           variant="plain"
-          :aria-disabled="recovery.answered || undefined"
-          @click="!recovery.answered && emit('answer')"
+          :aria-disabled="recovery.resumed || undefined"
+          @click="!recovery.resumed && emit('resume')"
           >{{ copy.continue }}</SituateButton
         >
         <p role="status" class="recovery-note">
-          {{ recovery.answered ? copy.continued : "" }}
+          {{ recovery.resumed ? copy.continued : "" }}
         </p>
       </template>
     </div>

@@ -349,7 +349,7 @@ onBeforeUnmount(() => clearInterval(timer));
                 :recovery="state.recovery"
                 @investigate="investigate"
                 @check="updateRecovery({ checked: true })"
-                @answer="updateRecovery({ answered: true })"
+                @resume="updateRecovery({ resumed: true })"
               />
             </ConversationTranscript>
             <ChatTranscript

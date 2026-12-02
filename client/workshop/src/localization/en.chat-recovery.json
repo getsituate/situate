@@ -17,7 +17,7 @@
   "diagnosticEvidence": "The response was missing the start-time field.",
   "postUnconfirmed": "Posting wasn’t confirmed.",
   "checkFirst": "The time may already be on the board.",
-  "responseFailed": "The answer didn’t come through.",
+  "responseFailed": "Response interrupted.",
   "investigate": "Investigate in development chat",
   "investigationTitle": "Investigate board lookup",
   "assignment": "Investigate {action} ({plugin}). {evidence} Inspect how the action handles this response. Don’t rerun it or make changes.",
@@ -25,7 +25,7 @@
   "back": "Return to chat",
   "check": "Check the board",
   "checked": "The board shows 7 pm. Who posted it is unknown.",
-  "continue": "Request answer only",
+  "continue": "Continue",
   "modelAnswer": "Start by asking everyone to share one passage they’d like to discuss.",
   "combinedAnswer": "I couldn’t verify the start time from the board lookup.",
   "continued": "A later answer appears below."

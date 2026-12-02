@@ -108,17 +108,19 @@ test("checking the board preserves the uncertain write and performs only a read"
   await expect(preview.getByRole("article", { name: "Answer" })).toHaveCount(0);
 });
 
-test("model recovery asks for an answer without replaying the earlier tool outcome", async ({
+test("Continue resumes the interrupted response in the same conversation", async ({
   page,
 }) => {
   const preview = await open(page, "model");
   await expect(status(preview)).toHaveCount(1);
   await expect(preview.locator(".work-history-toggle")).toHaveCount(0);
-  await expect(status(preview)).toContainText(
-    "The answer didn’t come through.",
-  );
+  await expect(status(preview)).toContainText("Response interrupted.");
   await expect(status(preview)).not.toContainText(/unavailable|timeout/i);
-  await preview.getByRole("button", { name: "Request answer only" }).click();
+  const draft = preview.getByLabel("Message", { exact: true });
+  await draft.fill("Keep the opening short.");
+  const resume = preview.getByRole("button", { name: "Continue", exact: true });
+  await resume.click();
+  await expect(draft).toHaveValue("Keep the opening short.");
   await expect(preview.getByRole("article", { name: "Answer" })).toContainText(
     "share one passage",
   );
@@ -127,8 +129,14 @@ test("model recovery asks for an answer without replaying the earlier tool outco
   const lines = status(preview).locator(".recovery-line");
   await expect(lines).toHaveCount(2);
   await expect(lines.nth(0)).toContainText("Couldn’t read the board.");
-  await expect(lines.nth(1)).toContainText("The answer didn’t come through.");
-  await preview.getByRole("button", { name: "Request answer only" }).click();
+  await expect(lines.nth(1)).toContainText("Response interrupted.");
+  await expect(
+    lines.nth(0).getByRole("button", { name: "Continue", exact: true }),
+  ).toHaveCount(0);
+  await lines
+    .nth(1)
+    .getByRole("button", { name: "Continue", exact: true })
+    .click();
   await expect(preview.getByRole("article", { name: "Answer" })).toContainText(
     "I couldn’t verify the start time from the board lookup.",
   );
