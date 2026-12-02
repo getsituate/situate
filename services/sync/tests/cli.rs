@@ -751,7 +751,8 @@ fn offline_upgrade_preserves_v1_data_and_rolls_back_on_interruption() {
     let assert_v3 = |pg: &mut postgres::Client| {
         assert!(
             pg.query_one(
-                "SELECT version = 3 AND to_regclass('v1_genesis') IS NULL FROM store_format",
+                "SELECT version = 3 AND to_regclass('v1_genesis') IS NULL
+                 AND to_regclass('v1_genesis_rejections') IS NULL FROM store_format",
                 &[],
             )
             .unwrap()
@@ -801,7 +802,8 @@ fn offline_upgrade_preserves_v1_data_and_rolls_back_on_interruption() {
     assert_eq!(v3_state(&mut pg), reservation);
     assert!(
         pg.query_one(
-            "SELECT version = 4 AND NOT EXISTS (SELECT 1 FROM v1_genesis) FROM store_format",
+            "SELECT version = 4 AND NOT EXISTS (SELECT 1 FROM v1_genesis)
+             AND NOT EXISTS (SELECT 1 FROM v1_genesis_rejections) FROM store_format",
             &[]
         )
         .unwrap()

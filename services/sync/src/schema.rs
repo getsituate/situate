@@ -24,8 +24,8 @@ const V3_FINGERPRINTS: &[&str] = &[
     "a8e435b798b8af929d50290a02d386a875fcdeab2eddb097944ba6f555628e77",
 ];
 const V4_FINGERPRINTS: &[&str] = &[
-    "5b6b39dc6c52171dbf8ca35b381fd711db5e4a0cb543dde228b4681feab5a0c6",
-    "7813c03edb8b1924253b051eacc7766e350c8a285c253019be5d340c71292ee9",
+    "6e606951fb74b3045f51bd01d0ad249bb66c3d8a0a7ebbe312b788d6225aab0a",
+    "6209ca9bddbe1a6b0c72921889cd0d1937697b1fe319cb556afde4293f1471a8",
 ];
 const STARTUP_LOCK: i64 = 0x5359_4e43_0000_0001;
 const SERVICE_LOCK: i64 = 0x5359_4e43_0000_0002;
@@ -452,7 +452,7 @@ mod tests {
         };
         let earlier = set_marker(
             &mut pg,
-            "DROP TABLE v1_genesis, v1_reservations, v1_deployment;
+            "DROP TABLE v1_genesis_rejections, v1_genesis, v1_reservations, v1_deployment;
              DROP INDEX revision_units_reference;
              UPDATE store_format SET version = 2;
              UPDATE limits SET staging_bytes = 12",

@@ -16,7 +16,7 @@ use postgres::{Client, IsolationLevel, Row, Transaction};
 use thiserror::Error;
 use uuid::Uuid;
 
-pub use genesis::V1ProvisionalGenesis;
+pub use genesis::{V1GenesisOutcome, V1ProvisionalGenesis};
 pub use publication::{Head, Publication, PublicationOutcome, Rejection};
 pub use reservations::V1AccountScope;
 pub use schema::DatabaseIdentity;
