@@ -147,19 +147,29 @@ impl Storage {
             return Err(INVALID.into());
         }
         let _lock = self.lock_named("attachments.lock")?;
+        self.write_attachment_record(
+            &reference,
+            &serde_json::to_vec(&reference).map_err(|_| INVALID)?,
+            bytes,
+        )?;
+        Ok(reference)
+    }
+
+    pub(crate) fn write_attachment_record(
+        &self,
+        reference: &AttachmentRef,
+        record: &[u8],
+        bytes: &[u8],
+    ) -> Result<(), String> {
         let binary = format!("attachment-{}.bin", reference.id);
         if !self.replace(&binary, &format!("{binary}.tmp"), bytes)? {
             return Err("native.ai.conversation.durability".into());
         }
         let metadata = format!("attachment-{}.json", reference.id);
-        if !self.replace(
-            &metadata,
-            &format!("{metadata}.tmp"),
-            &serde_json::to_vec(&reference).map_err(|_| INVALID)?,
-        )? {
+        if !self.replace(&metadata, &format!("{metadata}.tmp"), record)? {
             return Err("native.ai.conversation.durability".into());
         }
-        Ok(reference)
+        Ok(())
     }
 
     pub fn read_attachment(&self, id: &str) -> Result<(AttachmentRef, Vec<u8>), String> {
@@ -173,19 +183,36 @@ impl Storage {
         let metadata = self
             .read_named(&format!("attachment-{id}.json"), 4096)?
             .ok_or(INVALID)?;
-        let reference: AttachmentRef = serde_json::from_slice(&metadata).map_err(|_| INVALID)?;
-        reference.validate()?;
-        if reference.id != id {
-            return Err(INVALID.into());
-        }
+        let reference = decode_record(id, &metadata)?;
         let bytes = self
             .read_named(&format!("attachment-{id}.bin"), MAX_ATTACHMENT_BYTES as u64)?
             .ok_or(INVALID)?;
-        if bytes.len() as u64 != reference.size || !validate_media(&reference.mime_type, &bytes) {
-            return Err(INVALID.into());
-        }
-        Ok((reference, bytes))
+        Ok((validate_bytes(reference, &bytes)?, bytes))
     }
+}
+
+pub(crate) fn validate_record(
+    id: &str,
+    record: &[u8],
+    bytes: &[u8],
+) -> Result<AttachmentRef, String> {
+    validate_bytes(decode_record(id, record)?, bytes)
+}
+
+fn decode_record(id: &str, record: &[u8]) -> Result<AttachmentRef, String> {
+    let reference: AttachmentRef = serde_json::from_slice(record).map_err(|_| INVALID)?;
+    reference.validate()?;
+    if reference.id != id {
+        return Err(INVALID.into());
+    }
+    Ok(reference)
+}
+
+fn validate_bytes(reference: AttachmentRef, bytes: &[u8]) -> Result<AttachmentRef, String> {
+    if bytes.len() as u64 != reference.size || !validate_media(&reference.mime_type, bytes) {
+        return Err(INVALID.into());
+    }
+    Ok(reference)
 }
 
 #[cfg(test)]

@@ -129,6 +129,24 @@ fn conversation_lock_timeout_and_non_retryable_io_do_not_mutate_history() {
 }
 
 #[test]
+fn portable_reconstruction_discards_stage_when_metadata_flush_fails() {
+    use crate::sync_portable_conversations::{capture, reconstruct};
+
+    let (_source, storage) = workspace();
+    storage
+        .append_conversation_entries("one", 0, &[message("m", None)], Some("m"))
+        .unwrap();
+    let bytes = capture(&storage).unwrap();
+    let parent = tempfile::tempdir().unwrap();
+    FAULT.set(Some(Fault::MetadataSync));
+    assert!(reconstruct(&bytes, parent.path()).is_err());
+    assert!(FAULT.get().is_none());
+    assert_eq!(fs::read_dir(parent.path()).unwrap().count(), 0);
+    assert_eq!(capture(&storage).unwrap(), bytes);
+    assert!(reconstruct(&bytes, parent.path()).is_ok());
+}
+
+#[test]
 fn archive_and_restore_leave_released_conversation_files_readable_and_unchanged() {
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().canonicalize().unwrap();
