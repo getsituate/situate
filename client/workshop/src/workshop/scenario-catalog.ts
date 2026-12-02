@@ -220,6 +220,7 @@ const definitions = [
     states: [
       "sync-settings-signed-out",
       "sync-settings-signed-in",
+      "sync-settings-disconnected-copy",
       "sync-settings-two-accounts",
       "sync-no-open-workspace",
       "sync-no-open-workspace-two-accounts",

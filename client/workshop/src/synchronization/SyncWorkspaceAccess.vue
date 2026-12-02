@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, ref, useId } from "vue";
+import { computed, nextTick, ref, useId, watch } from "vue";
 import {
   SituateButton,
   SituateDialog,
@@ -28,6 +28,7 @@ const props = defineProps<{
   local?: Workspace;
   allowSeparateCopy?: boolean;
   nextKey: number;
+  restartForm?: string;
 }>();
 const emit = defineEmits<{ action: [action: SyncAction] }>();
 const keyField = useId();
@@ -39,6 +40,18 @@ const folderHint = useId();
 const folderField = ref<InstanceType<typeof WorkspaceFolderField>>();
 const folder = ref(exampleFolder);
 const recoveryAction = ref<InstanceType<typeof SituateButton>>();
+const recoveryOptionsAction = ref<InstanceType<typeof SituateButton>>();
+const recoveryHeading = ref<HTMLElement>();
+watch(
+  () => props.page.step,
+  (step, previous) => {
+    if (props.page.mode === "settings") return;
+    if (step === "recovery-options") recoveryHeading.value?.focus();
+    else if (previous === "recovery-options" && step === "next")
+      recoveryOptionsAction.value?.focus();
+  },
+  { flush: "post" },
+);
 const folders = useWorkspaceFormServices();
 const reconnecting = computed(
   () => props.page.step === "reconnect-copy" && !!props.local,
@@ -124,10 +137,11 @@ function verifyKey() {
           >Use recovery key</SituateButton
         >
         <SituateButton
+          ref="recoveryOptionsAction"
           variant="ghost"
           size="small"
           @click="emit('action', { type: 'recovery-options' })"
-          >Can’t unlock this workspace?</SituateButton
+          >{{ copy.workspaceRecoveryOptions }}</SituateButton
         >
       </div>
     </template>
@@ -255,43 +269,33 @@ function verifyKey() {
       >
     </template>
     <template v-else-if="page.step === 'recovery-options'">
-      <h3>Recover workspace access</h3>
-      <template v-if="local">
-        <p>
-          If you have no authorized device or recovery key, you can start
-          synchronization from your local copy.
-        </p>
-        <SituateButton size="small" @click="emit('action', { type: 'restart' })"
-          >Restart sync from a local copy</SituateButton
-        >
-      </template>
-      <p v-else>
-        Without an authorized device, the recovery key, or a usable local copy,
-        this workspace can’t be recovered.
+      <p v-if="page.mode === 'settings' && local">
+        {{ copy.workspaceRecoveryLocal }}
       </p>
+      <template v-else>
+        <h3 ref="recoveryHeading" tabindex="-1">
+          {{ copy.workspaceRecoveryTitle }}
+        </h3>
+        <p>{{ copy.workspaceRecoveryUnavailable }}</p>
+      </template>
     </template>
     <template v-else-if="page.step === 'restart-confirm' && local">
-      <h3>Restart synchronization?</h3>
-      <p>{{ local.display }}</p>
-      <p>
-        Changes stored only in the old synced copy can’t be recovered without
-        its key. Copies on other devices remain.
-      </p>
-      <SituateButton size="small" @click="emit('action', { type: 'restart' })"
-        >Continue</SituateButton
-      >
+      <WorkspacePathPreview
+        class="sync-reconnect-path"
+        :label="copy.restartSyncFolder"
+        :path="local.display"
+      />
+      <p>{{ copy.restartSyncContents }}</p>
+      <p>{{ copy.restartSyncOtherDevices }}</p>
     </template>
-    <template v-else-if="page.step === 'restart-key'">
-      <h3>Save a recovery key</h3>
+    <template v-else-if="page.step === 'restart-key' && restartForm">
       <SyncRecoveryKey
-        :form="`${keyField}-restart`"
+        :form="restartForm"
         :version="nextKey"
+        :workspace="remote.name"
         :replacing="false"
         @saved="emit('action', { type: 'key-saved' })"
       />
-      <SituateButton size="small" type="submit" :form="`${keyField}-restart`"
-        >Start synchronization</SituateButton
-      >
     </template>
     <SituateDialog
       :open="!!problem"
@@ -338,6 +342,9 @@ function verifyKey() {
 .sync-download-field,
 .sync-reconnect-path {
   margin-block-start: var(--situate-space-4);
+}
+.sync-access h3:focus {
+  outline: none;
 }
 .sync-download-action {
   margin-block-start: var(--situate-space-4);

@@ -41,6 +41,7 @@ const heading = ref<HTMLElement>();
 const overviewHeading = ref<HTMLElement>();
 const workspacesHeading = ref<HTMLElement>();
 const manageAccount = ref<InstanceType<typeof SituateButton>>();
+const recoveryKeyButton = ref<InstanceType<typeof SituateButton>>();
 let setupOrigin: HTMLElement | null = null;
 const email = ref(props.page.email ?? "");
 const workspaces = computed(() =>
@@ -72,13 +73,23 @@ const signingIn = computed(() =>
 );
 
 function openSetup(
-  type: "setup" | "reconnect" | "resume" | "replace",
+  type: "setup" | "reconnect" | "resume" | "replace" | "check-recovery-key",
   event: MouseEvent,
 ) {
-  setupOrigin = event.currentTarget as HTMLElement;
+  const trigger = event.currentTarget as HTMLElement;
+  if (type !== "check-recovery-key") setupOrigin = trigger;
+  trigger.focus();
   emit("action", { type });
 }
 
+watch(
+  () => props.page.problem,
+  async (problem, previous) => {
+    if (problem || !previous?.startsWith("key-replacement-")) return;
+    await nextTick();
+    recoveryKeyButton.value?.focus({ preventScroll: true });
+  },
+);
 watch(
   () => props.page.step,
   async (step, previous) => {
@@ -97,12 +108,17 @@ watch(
         const target = setupOrigin.isConnected
           ? setupOrigin
           : overviewHeading.value;
-        target?.focus();
+        if (!props.page.problem) target?.focus();
         setupOrigin = null;
       }
       return;
     }
-    if (previous === "reconnect-copy" && step === "location") return;
+    if (
+      (previous === "reconnect-copy" && step === "location") ||
+      step === "recovery-options" ||
+      (previous === "recovery-options" && step === "next")
+    )
+      return;
     if (step === "sign-in") email.value = props.page.email ?? "";
     await nextTick();
     if (
@@ -217,6 +233,13 @@ watch(
           :key="bound.id"
           @action="emit('action', $event)"
         />
+        <p
+          v-if="page.recoveryKeyReplaced"
+          role="status"
+          class="settings-section-help"
+        >
+          {{ copy.recoveryKeyReplaced }}
+        </p>
         <div class="sync-actions">
           <SituateButton
             variant="secondary"
@@ -225,10 +248,23 @@ watch(
             >Manage account</SituateButton
           >
           <SituateButton
+            v-if="bound.devices.includes('This device')"
+            ref="recoveryKeyButton"
             variant="secondary"
             size="small"
-            @click="openSetup('replace', $event)"
-            >Replace recovery key</SituateButton
+            @click="
+              openSetup(
+                bound.pendingKey === undefined
+                  ? 'replace'
+                  : 'check-recovery-key',
+                $event,
+              )
+            "
+            >{{
+              bound.pendingKey === undefined
+                ? copy.replaceRecoveryKey
+                : copy.checkRecoveryKey
+            }}</SituateButton
           >
           <SituateButton
             variant="secondary"

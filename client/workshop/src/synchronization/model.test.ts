@@ -244,6 +244,117 @@ describe("synchronization account context", () => {
     });
   });
 
+  it("keeps the previous key after cancellation or failure and tracks an unconfirmed replacement", () => {
+    const { store, page, send } = example("sync-settings-two-accounts");
+    const remote = linkedRemote(store, fieldNotes.id)!;
+    const unrelated = linkedRemote(store, "sample-2")!;
+    const original = remote.key;
+    send({ type: "replace" });
+    send({ type: "cancel-setup" });
+    expect(remote.key).toBe(original);
+    expect(remote.pendingKey).toBeUndefined();
+
+    send({ type: "replace" });
+    send({ type: "key-saved", outcome: "failed" });
+    expect(page.problem).toBe("key-replacement-failed");
+    expect(remote.key).toBe(original);
+    send({ type: "dismiss-problem" });
+
+    const newKey = store.nextKey;
+    send({ type: "replace" });
+    send({ type: "key-saved", outcome: "unconfirmed" });
+    expect(page).toMatchObject({
+      step: "overview",
+      problem: "key-replacement-unconfirmed",
+    });
+    expect(remote.key).toBe(original);
+    expect(remote.pendingKey).toBe(newKey);
+    send({ type: "dismiss-problem" });
+    send({ type: "replace" });
+    expect(page.step).toBe("overview");
+    send({ type: "check-recovery-key", outcome: "unconfirmed" });
+    expect(remote.pendingKey).toBe(newKey);
+    send({ type: "dismiss-problem" });
+    send({ type: "check-recovery-key" });
+    expect(page.recoveryKeyReplaced).toBe(true);
+    expect(remote.pendingKey).toBeUndefined();
+    expect(remote.key).toBe(newKey);
+    expect(unrelated.key).toBe(2);
+
+    const otherDevice = openSyncPage("bring", null, store.accounts);
+    otherDevice.account = personalAccount;
+    const bring = (action: SyncAction) =>
+      applySyncAction(otherDevice, store, action, []);
+    bring({ type: "choose-workspace", id: remote.id });
+    bring({ type: "use-key" });
+    bring({ type: "verify-key", key: recoveryKey(original) });
+    expect(otherDevice.step).toBe("use-key");
+    bring({ type: "verify-key", key: recoveryKey(newKey) });
+    expect(otherDevice.step).toBe("location");
+  });
+
+  it("requires a workspace grant to replace its recovery key", () => {
+    const { store, page, send } = example(
+      "sync-no-open-workspace-two-accounts",
+      "manage",
+    );
+    send({ type: "choose-account", email: personalAccount });
+    send({ type: "choose-workspace", id: fieldNotes.id });
+    send({ type: "replace" });
+    expect(page.intent).not.toBe("replace");
+    expect(store.remotes.find(({ id }) => id === fieldNotes.id)?.key).toBe(1);
+  });
+
+  it("does not restart from the download flow even when it knows a matching local folder", () => {
+    const { store, page, send } = example(
+      "sync-no-open-workspace-two-accounts",
+      "bring",
+    );
+    send({ type: "choose-account", email: personalAccount });
+    send({ type: "choose-workspace", id: fieldNotes.id });
+    expect(page.workspaceId).toBe(fieldNotes.id);
+    send({ type: "recovery-options" });
+    send({ type: "restart" });
+    expect(page.step).toBe("recovery-options");
+    expect(store.links).toEqual({});
+  });
+
+  it("starts over from the selected local copy only after securing a new key", () => {
+    const { store, page, send } = example("sync-settings-disconnected-copy");
+    const remote = store.remotes.find(({ id }) => id === fieldNotes.id)!;
+    send({ type: "reconnect" });
+    send({ type: "continue" });
+    send({ type: "choose-workspace", id: "garden-journal" });
+    expect(page.step).toBe("match-copy");
+    send({ type: "choose-workspace", id: remote.id });
+    send({ type: "recovery-options" });
+    send({ type: "restart" });
+    send({ type: "key-saved" });
+    expect(remote.key).toBe(1);
+    expect(store.links).toEqual({});
+    send({ type: "restart" });
+    expect(page.step).toBe("restart-key");
+    send({ type: "back" });
+    expect(remote.devices).toEqual(["Home Mac"]);
+    expect(remote.ready).toBe(true);
+
+    store.links["another-copy"] = remote.id;
+    store.statuses["another-copy"] = "offline";
+    send({ type: "restart" });
+    send({ type: "key-saved" });
+    expect(page.step).toBe("overview");
+    expect(store.links).toEqual({ [fieldNotes.id]: remote.id });
+    expect(store.statuses).toEqual({ [fieldNotes.id]: "sending" });
+    expect(remote).toMatchObject({
+      ready: false,
+      devices: ["This device"],
+      key: 10,
+    });
+    expect(
+      store.remotes.find(({ id }) => id === "garden-journal"),
+    ).toMatchObject({ ready: true, key: 3 });
+  });
+
   it("revokes only a confirmed device grant in the selected workspace without linking it", () => {
     const { store, page, send } = example(
       "sync-no-open-workspace-two-accounts",

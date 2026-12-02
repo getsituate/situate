@@ -36,7 +36,26 @@ const labels = {
   "delete-account": ["Delete Situate account?", "Delete account"],
   revoke: [copy.revokeTitle, copy.removeDeviceAccess],
 } as const;
+const keyIssue = computed(() => {
+  if (props.page.problem === "key-replacement-failed")
+    return {
+      title: copy.keyReplacementFailedTitle,
+      body: copy.keyReplacementFailedBody,
+    };
+  if (props.page.problem === "key-replacement-unconfirmed")
+    return {
+      title: copy.keyReplacementUnconfirmedTitle,
+      body: copy.keyReplacementUnconfirmedBody,
+    };
+  return null;
+});
+function dismissIssue() {
+  emit("action", {
+    type: keyIssue.value ? "dismiss-problem" : "dismiss-confirm",
+  });
+}
 const issue = computed(() => {
+  if (keyIssue.value) return keyIssue.value;
   if (props.page.problem === "revoke-unconfirmed")
     return {
       title: copy.revokeUnconfirmedTitle,
@@ -161,18 +180,14 @@ const destructive = computed(
     open
     :aria-labelledby="issueId"
     :aria-describedby="issueTextId"
-    @cancel.prevent="emit('action', { type: 'dismiss-confirm' })"
+    @cancel.prevent="dismissIssue"
   >
     <template #header
       ><h2 :id="issueId">{{ issue.title }}</h2></template
     >
     <p :id="issueTextId">{{ issue.body }}</p>
     <template #actions>
-      <SituateButton
-        size="small"
-        autofocus
-        @click="emit('action', { type: 'dismiss-confirm' })"
-      >
+      <SituateButton size="small" autofocus @click="dismissIssue">
         {{ copy.closeManagementError }}
       </SituateButton>
     </template>

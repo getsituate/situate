@@ -12,7 +12,7 @@ npm ci
 npm run design
 ```
 
-This opens two desktop windows and starts Vite on port 1421. Close both windows, or stop the command, to exit. The workshop has its own npm package, entry point, build configuration and debug-only desktop Tauri crate, with the application identifier `dev.situate.design-workshop`. Its native host does not initialize workspace storage or register workspace/file-operation commands. Normal app builds do not load the workshop frontend.
+This opens two desktop windows and starts Vite on port 1421. Close both windows, or stop the command, to exit. The workshop has its own npm package, entry point, build configuration and debug-only desktop Tauri crate, with the application identifier `dev.situate.design-workshop`. Its native host does not initialize workspace storage or register commands that operate on workspace files. Normal app builds do not load the workshop frontend.
 
 For browser-only work:
 
@@ -39,7 +39,7 @@ Scenario selection, window size, and platform are always available. Other contro
 - **Action result** applies to subsequent workspace actions until changed. Select **Wait for manual completion**, interact with the preview, then use **Complete** or **Fail action** to advance it.
 - **New workspace folder already exists** changes creation validation without replacing the form or its selected example parent folder.
 
-Interactions in the preview update the controls. The preview can be reloaded or closed and reopened while the controls remain open. Reloading the controls starts the scenario again. Nothing is persisted as a real workspace. Native folder pickers are replaced by example locations, and Quit/Background actions keep the preview available.
+Interactions in the preview update the controls. The preview can be reloaded or closed and reopened while the controls remain open. Reloading the controls starts the scenario again. Nothing is persisted as a real workspace. Native folder pickers are replaced by example locations, and Quit/Background actions keep the preview available. **Open PDF** opens a sample recovery key in the system’s default PDF app. In the browser workshop, use **Download PDF** instead.
 
 In browser mode, the controls URL records the starting-state ID and platform, for example:
 

@@ -8,6 +8,7 @@ import {
   SituateSelect,
 } from "../ui";
 import type { Workspace } from "../workspaces/api";
+import copy from "../localization/en.synchronization.json";
 import SyncCodeForm from "./SyncCodeForm.vue";
 import SyncRecoveryKey from "./SyncRecoveryKey.vue";
 import SyncSignInHelp from "./SyncSignInHelp.vue";
@@ -46,8 +47,9 @@ const open = computed(
 );
 const canGoBack = computed(
   () =>
-    step.value !== "sign-in" ||
-    (props.store.accounts.length > 0 && props.page.intent !== "resume"),
+    props.page.intent !== "replace" &&
+    (step.value !== "sign-in" ||
+      (props.store.accounts.length > 0 && props.page.intent !== "resume")),
 );
 const reconnecting = computed(
   () => props.page.intent === "reconnect" || props.page.intent === "restart",
@@ -65,10 +67,11 @@ const primary = computed(() => {
   if (step.value === "sign-in") return "Send code";
   if (step.value === "verify") return "Verify code";
   if (step.value === "account") return "Continue";
+  if (step.value === "restart-key") return copy.startSynchronization;
   if (keyStep.value)
     return props.page.intent === "replace"
-      ? "Replace recovery key"
-      : "Start synchronization";
+      ? copy.replaceRecoveryKey
+      : copy.startSynchronization;
   return null;
 });
 const heading = computed(() => {
@@ -83,8 +86,14 @@ const heading = computed(() => {
       return "Choose an account";
     case "match-copy":
       return "Choose a synced workspace";
+    case "recovery-options":
+      return copy.workspaceRecoveryTitle;
+    case "restart-confirm":
+      return copy.restartSyncTitle;
+    case "restart-key":
+      return copy.saveRecoveryKey;
     default:
-      return keyStep.value ? "Save a recovery key" : "Reconnect local copy";
+      return keyStep.value ? copy.saveRecoveryKey : "Reconnect local copy";
   }
 });
 
@@ -126,7 +135,15 @@ function advance() {
       >
         {{ heading }}
       </h2>
-      <SituateIconButton icon="close" label="Close setup" @click="dismiss" />
+      <SituateIconButton
+        icon="close"
+        :label="
+          page.intent === 'replace'
+            ? copy.closeRecoveryKeyDialog
+            : 'Close setup'
+        "
+        @click="dismiss"
+      />
     </template>
 
     <template v-if="open">
@@ -191,10 +208,13 @@ function advance() {
         Create an account for {{ page.email }}?
       </p>
       <template v-else-if="keyStep">
-        <p data-dialog-help>{{ page.account }}</p>
+        <p data-dialog-help>
+          {{ page.intent === "replace" ? workspace.name : page.account }}
+        </p>
         <SyncRecoveryKey
           :form="formId"
-          :version="store.nextKey"
+          :version="page.replacementKey ?? store.nextKey"
+          :workspace="workspace.name"
           :replacing="page.intent === 'replace'"
           @saved="emit('action', { type: 'key-saved' })"
         />
@@ -218,6 +238,7 @@ function advance() {
         :remote="item"
         :local="workspace"
         :next-key="store.nextKey"
+        :restart-form="formId"
         @action="emit('action', $event)"
       />
     </template>
@@ -239,6 +260,18 @@ function advance() {
       <SituateButton v-if="primary" type="submit" size="small" :form="formId">{{
         primary
       }}</SituateButton>
+      <SituateButton
+        v-else-if="
+          (step === 'recovery-options' || step === 'restart-confirm') && item
+        "
+        size="small"
+        @click="emit('action', { type: 'restart' })"
+        >{{
+          step === "recovery-options"
+            ? copy.restartSyncFromLocal
+            : copy.restartSyncContinue
+        }}</SituateButton
+      >
       <SituateButton
         v-else-if="step === 'create-account'"
         size="small"
