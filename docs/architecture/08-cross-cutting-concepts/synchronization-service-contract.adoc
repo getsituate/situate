@@ -52,6 +52,41 @@ The <<strategy-sync-pilot,pilot limit>> covers all synchronized workspaces on th
 
 Deletion of a server copy or the entire account requires fresh email verification scoped to that action and target, followed by separate confirmation. Once deletion makes a copy unavailable, a staged upload, retry or stale grant cannot bring it back. The pilot has no server-copy backups; any later restore procedure must preserve deletions.
 
+==== Workspace HTTP interface
+
+Every workspace request uses `Authorization: Bearer <session>`. The service derives the account and device from the session, not from request data. Missing, invalid or revoked sessions return `401`; an authenticated device that lacks the required scope receives `403`. Copy and operation identifiers are opaque URL path segments. Credentialed responses use `Cache-Control: no-store`.
+
+[cols="2,3",options="header"]
+|===
+|Request |Result
+
+|`GET /v1/copies`
+|`200` with `{copies}`: identifiers for the account's published copies. Listing a copy does not establish a grant.
+
+|`POST /v1/copies` with `{creationId, recoveryRecordHex}`
+|`200` with `{copyId}`. An exact retry returns the original identifier. The recovery record is an opaque byte string encoded as hex.
+
+|`GET /v1/copies/{copy}/head`
+|`200` with `{head}`. The head is `null` before publication, or an object with `revision`, `manifest` and the ordered `payloads` list.
+
+|`PUT /v1/copies/{copy}/units/{unit}`
+|Submit a nonempty `application/octet-stream` body of at most 8 MiB and its hex SHA-256 digest in `X-Situate-Sha256`. `204` means the complete unit was staged or an identical unit was already present.
+
+|`HEAD /v1/copies/{copy}/units/{unit}`
+|`200` with `X-Situate-Sha256` and decimal `X-Situate-Unit-Length` for an accepted unit, including a staged unit. `404` means no accepted unit exists in the authorized copy.
+
+|`GET /v1/copies/{copy}/units/{unit}`
+|`200` with the same metadata headers and the `application/octet-stream` body of a retained unit. A staged but unpublished unit is not available for download.
+
+|`PUT /v1/copies/{copy}/publications/{operation}` with `{expectedHead, manifest, payloads}`
+|`200` with the recorded outcome. Set `expectedHead` to `null` for the first publication. A stale head or missing material records a rejection for this operation identifier, even if a later request could succeed.
+
+|`GET /v1/copies/{copy}/publications/{operation}`
+|`200` with the recorded outcome or `notRecorded`.
+|===
+
+An outcome has `kind: committed` and `revision`, `kind: rejected` and `reason: staleHead` or `missingMaterial`, or `kind: notRecorded` on lookup. `400` rejects invalid values, `409` rejects conflicting reuse of an identifier, `413` rejects bodies over the transfer limit, and `507` rejects capacity exhaustion. After a response is lost, clients check or retry the same operation before attempting a new publication. These endpoints do not create device grants for an existing copy or expose the recovery or deletion flows.
+
 ==== Contract checks
 
 [cols="2,3",options="header"]
