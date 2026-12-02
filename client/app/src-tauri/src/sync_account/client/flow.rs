@@ -1,9 +1,9 @@
-use std::{sync::Mutex, time::Duration};
+use std::time::Duration;
 
-use tokio::time::Instant;
+use tokio::{sync::Mutex, time::Instant};
 use tokio_util::sync::CancellationToken;
 
-use super::{Reason, Secret};
+use super::{Failure, Reason, Secret};
 
 // The server enforces both deadlines independently; starting the local clock before each
 // request ensures a delayed reply cannot extend the permitted local lifetime.
@@ -25,8 +25,8 @@ pub(super) struct Challenge {
 }
 
 impl SignIn {
-    pub fn start(&self) -> Result<CancellationToken, Reason> {
-        let mut current = self.0.lock().map_err(|_| Reason::Storage)?;
+    pub async fn start(&self) -> CancellationToken {
+        let mut current = self.0.lock().await;
         let token = CancellationToken::new();
         if let Some(previous) = current.replace(Attempt {
             token: token.clone(),
@@ -34,18 +34,17 @@ impl SignIn {
         }) {
             previous.token.cancel();
         }
-        Ok(token)
+        token
     }
 
-    pub fn cancel(&self) -> Result<(), Reason> {
-        if let Some(previous) = self.0.lock().map_err(|_| Reason::Storage)?.take() {
+    pub async fn cancel(&self) {
+        if let Some(previous) = self.0.lock().await.take() {
             previous.token.cancel();
         }
-        Ok(())
     }
 
-    pub fn cancel_for(&self, email: &str) -> Result<(), Reason> {
-        let mut current = self.0.lock().map_err(|_| Reason::Storage)?;
+    pub async fn cancel_for(&self, email: &str) {
+        let mut current = self.0.lock().await;
         if current
             .as_ref()
             .and_then(|a| a.challenge.as_ref())
@@ -54,29 +53,29 @@ impl SignIn {
         {
             previous.token.cancel();
         }
-        Ok(())
     }
 
-    pub fn update(
+    pub async fn complete<T>(
         &self,
         token: &CancellationToken,
-        challenge: Option<Challenge>,
-    ) -> Result<(), Reason> {
-        let mut current = self.0.lock().map_err(|_| Reason::Storage)?;
+        complete: impl FnOnce(&mut Option<Challenge>) -> Result<T, Failure>,
+    ) -> Result<T, Failure> {
+        let mut current = self.0.lock().await;
         if token.is_cancelled() {
-            return Err(Reason::Cancelled);
+            return Err(Reason::Cancelled.into());
         }
-        current.as_mut().ok_or(Reason::Cancelled)?.challenge = challenge;
-        Ok(())
+        // A cancellation or a replacement must order before or after credential persistence.
+        complete(&mut current.as_mut().ok_or(Reason::Cancelled)?.challenge)
     }
 
-    pub fn admitted(
+    pub async fn admit<T>(
         &self,
         email: &str,
         id: &str,
         needs_ticket: bool,
-    ) -> Result<(CancellationToken, Instant, Option<Secret>), Reason> {
-        let mut current = self.0.lock().map_err(|_| Reason::Storage)?;
+        prepare: impl FnOnce(Option<Secret>) -> Result<T, Reason>,
+    ) -> Result<(CancellationToken, Instant, T), Reason> {
+        let mut current = self.0.lock().await;
         let attempt = current.as_mut().ok_or(Reason::Rejected)?;
         let challenge = attempt
             .challenge
@@ -91,6 +90,12 @@ impl SignIn {
             attempt.challenge = None;
             return Err(Reason::Expired);
         }
-        Ok((attempt.token.clone(), challenge.deadline, challenge.ticket))
+        let deadline = challenge.deadline;
+        let ticket = challenge.ticket;
+        if needs_ticket {
+            // A second confirmation cannot recover the outcome of an earlier one.
+            attempt.challenge = None;
+        }
+        Ok((attempt.token.clone(), deadline, prepare(ticket)?))
     }
 }

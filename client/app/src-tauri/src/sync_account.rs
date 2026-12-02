@@ -132,7 +132,7 @@ pub(crate) async fn sync_account(app: tauri::AppHandle, request: Action) -> Resu
             });
         }
         let client = service.client.clone().ok_or(Reason::Unavailable)?;
-        let request = match client.prepare(request)? {
+        let request = match client.prepare(request).await {
             client::Prepared::Complete(reply) => return Ok(reply),
             request => request,
         };

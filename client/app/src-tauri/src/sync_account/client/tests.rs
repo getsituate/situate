@@ -17,7 +17,7 @@ impl Client {
         vault: &impl Vault,
         action: Action,
     ) -> Result<Reply, Failure> {
-        let prepared = self.prepare(action)?;
+        let prepared = self.prepare(action).await;
         self.perform(data, vault, prepared).await
     }
 }
@@ -673,7 +673,7 @@ async fn cancellation_discards_in_flight_code_request_and_pending_creation() {
         .prepare(Action::RequestCode {
             email: ADDRESS.into(),
         })
-        .unwrap();
+        .await;
     assert_eq!(
         client.execute(dir.path(), &vault, Action::Cancel).await,
         Ok(Reply::Cancelled)
@@ -875,9 +875,11 @@ async fn distinguishes_remote_signout_confirmation_from_stale_bearer_and_local_c
                 "408 Request Timeout" => {
                     assert_eq!(result, Err(Reason::Timeout.into()));
                     assert_eq!(
-                        client.execute(data.path(), &vault, session()).await,
+                        Client::new(client.http.clone(), b"worktree-a")
+                            .execute(data.path(), &vault, session())
+                            .await,
                         Ok(Reply::Session {
-                            has_saved_session: true
+                            has_saved_session: false
                         })
                     );
                 }
@@ -911,4 +913,193 @@ async fn distinguishes_remote_signout_confirmation_from_stale_bearer_and_local_c
         );
         assert!(futures_util::FutureExt::now_or_never(listener.accept()).is_none());
     }
+}
+
+#[tokio::test]
+async fn cancel_waits_if_completion_already_started_vault_persistence() {
+    let sign_in = std::sync::Arc::new(SignIn::default());
+    let token = sign_in.start().await;
+    let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    let runtime = tokio::runtime::Handle::current();
+    let writing = tokio::task::spawn_blocking({
+        let sign_in = sign_in.clone();
+        let token = token.clone();
+        move || {
+            runtime.block_on(sign_in.complete(&token, |_| {
+                started_tx.send(()).unwrap();
+                release_rx
+                    .recv_timeout(std::time::Duration::from_secs(3))
+                    .unwrap();
+                assert!(!token.is_cancelled());
+                Ok(Reply::SignedIn)
+            }))
+        }
+    });
+
+    started_rx.await.unwrap();
+    let cancel = sign_in.cancel();
+    tokio::pin!(cancel);
+    assert!(futures_util::FutureExt::now_or_never(cancel.as_mut()).is_none());
+    release_tx.send(()).unwrap();
+    assert_eq!(writing.await.unwrap(), Ok(Reply::SignedIn));
+    cancel.await;
+
+    let result = sign_in
+        .complete(&token, |_| panic!("cancelled completion must not write"))
+        .await;
+    assert_eq!(result, Err::<Reply, _>(Reason::Cancelled.into()));
+}
+
+#[tokio::test]
+async fn dispatched_confirmation_times_out_at_its_local_deadline_and_requires_a_fresh_code() {
+    use std::time::Duration;
+
+    let dir = tempfile::tempdir().unwrap();
+    let vault = TestVault(dir.path().to_owned());
+    let (client, listener) = setup(b"worktree-a").await;
+    request_challenge(&client, &listener, dir.path(), &vault, ADDRESS, CHALLENGE).await;
+    let (verified, _) = exchange(
+        client.execute(dir.path(), &vault, verify(ADDRESS, CHALLENGE)),
+        async {
+            Call::receive(&listener, "verify-code")
+                .await
+                .json(json!({"kind": "creationRequired", "ticket": TICKET}))
+                .await;
+        },
+    )
+    .await;
+    assert_eq!(verified, Ok(Reply::CreationRequired));
+
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(599)).await;
+    tokio::time::resume();
+    let confirmation = client.execute(dir.path(), &vault, confirm(ADDRESS));
+    tokio::pin!(confirmation);
+    let response = Call::receive(&listener, "confirm-creation");
+    tokio::pin!(response);
+    let _call = tokio::select! {
+        call = &mut response => call,
+        result = &mut confirmation => panic!("confirmation did not dispatch: {result:?}"),
+    };
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(2)).await;
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(1), &mut confirmation)
+            .await
+            .unwrap(),
+        Err(Reason::Timeout.into())
+    );
+    tokio::time::resume();
+    assert_eq!(
+        client.execute(dir.path(), &vault, confirm(ADDRESS)).await,
+        Err(Reason::Rejected.into())
+    );
+    assert_eq!(
+        client
+            .execute(
+                dir.path(),
+                &vault,
+                Action::Session {
+                    email: ADDRESS.into()
+                }
+            )
+            .await,
+        Ok(Reply::Session {
+            has_saved_session: false
+        })
+    );
+    request_challenge(
+        &client,
+        &listener,
+        dir.path(),
+        &vault,
+        ADDRESS,
+        FRESH_CHALLENGE,
+    )
+    .await;
+    let (recovered, _) = exchange(
+        client.execute(dir.path(), &vault, verify(ADDRESS, FRESH_CHALLENGE)),
+        async {
+            Call::receive(&listener, "verify-code")
+                .await
+                .json(json!({"kind": "signedIn", "bearer": BEARER}))
+                .await;
+        },
+    )
+    .await;
+    assert_eq!(recovered, Ok(Reply::SignedIn));
+}
+
+#[tokio::test]
+async fn sign_out_cannot_dispatch_without_a_pending_marker_and_failed_cleanup_stays_hidden() {
+    let data = tempfile::tempdir().unwrap();
+    let credentials = tempfile::tempdir().unwrap();
+    let vault = RemovalDenied(TestVault(credentials.path().to_owned()));
+    let (client, listener) = setup(b"worktree-a").await;
+    let action = || Action::SignOutAll {
+        email: ADDRESS.into(),
+    };
+    let scope = format!(
+        "{}:{:x}",
+        client.worktree,
+        Sha256::digest(b"Person+sync@example.test")
+    );
+    let markers = SessionMarkers::new(data.path(), &scope);
+    request_challenge(&client, &listener, data.path(), &vault, ADDRESS, CHALLENGE).await;
+    let (login, _) = exchange(
+        client.execute(data.path(), &vault, verify(ADDRESS, CHALLENGE)),
+        async {
+            Call::receive(&listener, "verify-code")
+                .await
+                .json(json!({"kind": "signedIn", "bearer": BEARER}))
+                .await;
+        },
+    )
+    .await;
+    assert_eq!(login, Ok(Reply::SignedIn));
+
+    fs::create_dir(&markers.pending).unwrap();
+    assert_eq!(
+        client.execute(data.path(), &vault, action()).await,
+        Err(Reason::Storage.into())
+    );
+    assert!(futures_util::FutureExt::now_or_never(listener.accept()).is_none());
+    fs::remove_dir(&markers.pending).unwrap();
+    let (result, _) = exchange(client.execute(data.path(), &vault, action()), async {
+        let call = Call::receive(&listener, "sign-out-all").await;
+        assert!(
+            markers.pending.is_file(),
+            "pending state must precede dispatch"
+        );
+        fs::create_dir(&markers.retired).unwrap();
+        call.send("HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")
+            .await;
+    })
+    .await;
+    assert_eq!(
+        result,
+        Ok(Reply::SignedOutAll {
+            credential_cleanup_pending: true
+        })
+    );
+    assert_eq!(fs::read_dir(credentials.path()).unwrap().count(), 2);
+    fs::remove_dir(&markers.retired).unwrap();
+    drop(client);
+
+    let (reopened, _) = setup(b"worktree-a").await;
+    assert_eq!(
+        reopened
+            .execute(
+                data.path(),
+                &vault,
+                Action::Session {
+                    email: ADDRESS.into()
+                }
+            )
+            .await,
+        Ok(Reply::Session {
+            has_saved_session: false
+        })
+    );
 }
