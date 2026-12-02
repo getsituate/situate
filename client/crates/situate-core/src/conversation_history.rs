@@ -34,8 +34,9 @@ fn fail_if(matches: impl FnOnce(Fault) -> bool) -> Result<(), &'static str> {
         Ok(())
     }
 }
-fn append_lines(output: &mut impl Write, lines: &[Vec<u8>]) -> Result<(), String> {
+fn append_lines(output: &mut impl Write, lines: &[impl AsRef<[u8]>]) -> Result<(), String> {
     for line in lines {
+        let line = line.as_ref();
         #[cfg(test)]
         if let Some(Fault::WriteAfter(count)) = FAULT.get() {
             FAULT.set(None);
@@ -176,6 +177,8 @@ pub(crate) use index::HistoryIndex;
 #[path = "conversation_history_reader.rs"]
 mod reader;
 pub use reader::{ConversationHistoryReader, HistoryReadEntry};
+#[path = "conversation_history_portable.rs"]
+pub(crate) mod portable;
 
 fn cached_index<'a>(
     cache: &'a mut HashMap<String, HistoryIndex>,
@@ -269,6 +272,13 @@ fn read_archive(dir: &Dir) -> Result<bool, String> {
         _ => Err(INVALID.into()),
     }
 }
+fn replace_archive(dir: &Dir, bytes: &[u8]) -> Result<(), String> {
+    let temp = format!("archive-{}.tmp", uuid::Uuid::new_v4());
+    if !Storage::replace_in(dir, ARCHIVE, &temp, bytes)? {
+        return Err(DURABILITY.into());
+    }
+    Ok(())
+}
 fn metadata(dir: &Dir, id: &str) -> Result<Option<ConversationMetadata>, String> {
     let Some(mut file) = file(dir, "metadata.json", false, false)? else {
         return Ok(None);
@@ -288,6 +298,9 @@ fn metadata(dir: &Dir, id: &str) -> Result<Option<ConversationMetadata>, String>
 }
 fn replace_metadata(dir: &Dir, value: &ConversationMetadata) -> Result<(), String> {
     let bytes = serde_json::to_vec(value).map_err(|_| INVALID)?;
+    replace_metadata_bytes(dir, &bytes)
+}
+fn replace_metadata_bytes(dir: &Dir, bytes: &[u8]) -> Result<(), String> {
     let temp = format!("metadata-{}.tmp", uuid::Uuid::new_v4());
     let mut options = OpenOptions::new();
     options
@@ -297,7 +310,7 @@ fn replace_metadata(dir: &Dir, value: &ConversationMetadata) -> Result<(), Strin
     situate_host::fs::private_file_options(&mut options);
     let mut output = dir.open_with(&temp, &options).map_err(|_| STORAGE)?;
     let result = (|| {
-        output.write_all(&bytes).map_err(|_| STORAGE)?;
+        output.write_all(bytes).map_err(|_| STORAGE)?;
         #[cfg(test)]
         fail_if(|fault| matches!(fault, Fault::MetadataSync))?;
         output.sync_all().map_err(|_| DURABILITY)?;
@@ -451,12 +464,8 @@ impl Storage {
         let dir = self.conversation_dir(id, false)?.ok_or(CONFLICT)?;
         metadata(&dir, id)?.ok_or(CONFLICT)?;
         read_archive(&dir)?;
-        let temp = format!("archive-{}.tmp", uuid::Uuid::new_v4());
         let bytes: &[u8] = if archived { b"true" } else { b"false" };
-        if !Self::replace_in(&dir, ARCHIVE, &temp, bytes)? {
-            return Err(DURABILITY.into());
-        }
-        Ok(())
+        replace_archive(&dir, bytes)
     }
 
     pub(crate) fn confirm_conversation_creation(&self, id: &str) -> Result<(), String> {

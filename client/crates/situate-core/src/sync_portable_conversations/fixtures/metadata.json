@@ -1,0 +1,12 @@
+{
+  "version": 3,
+  "id": "retained",
+  "title": "Retained work",
+  "titleInput": "Keep the original title seed",
+  "revision": 17,
+  "selectedEntryId": "queued-receipt",
+  "messageCount": 3,
+  "eventCount": 0,
+  "lastUserMessageAt": 9,
+  "legacyDraft": { "text": "Draft after reopening", "attachments": [], "references": [] }
+}
