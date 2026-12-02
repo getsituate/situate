@@ -27,7 +27,7 @@ Stop the local stack with Ctrl-C and wait for it to exit. In the same worktree, 
 bash services/sync/local-stack.sh --project situate-sync-my-worktree --migrate-v2-to-v3
 ```
 
-For a v1 store, run `--migrate-v1-to-v2` first, then `--migrate-v2-to-v3`. The script reads the database identity from the PostgreSQL container that mounts the project's volume, runs a one-shot upgrade, and stops PostgreSQL when it finishes. After it succeeds, start the stack normally with a new readiness file. If it fails, keep the volume and check the reported error. Do not remove the volume or try `--initialize` on it.
+For a v1 store, run `--migrate-v1-to-v2` first. The script reads the database identity from the PostgreSQL container that mounts the project's volume, runs a one-shot upgrade, and stops PostgreSQL when it finishes. Before starting the stack with the new image, complete the [v3-to-v4 database upgrade](#upgrade-an-existing-database). If an upgrade fails, keep the volume and check the reported error. Do not remove the volume or try `--initialize` on it.
 
 ## Smoke tests
 
@@ -55,11 +55,11 @@ FROM pg_catalog.pg_control_system() c, pg_catalog.pg_database d
 WHERE d.datname = pg_catalog.current_database();
 ```
 
-Run the new image with `--migrate-v2-to-v3 <system-identifier>:<database-oid>` and a direct `SITUATE_SYNC_DATABASE_URL` to that server, not a transaction pooler. For a v1 store, first run `--migrate-v1-to-v2` with the same identity and URL. The command opens no HTTP listener. It compares both values on the same connection it uses for the upgrade. A physical clone or promoted replica can share both values with the original; independently verify the server and volume as well.
+Run the new image with `--migrate-v3-to-v4 <system-identifier>:<database-oid>` and a direct `SITUATE_SYNC_DATABASE_URL` to that server, not a transaction pooler. For earlier stores, run each preceding step in order (`--migrate-v1-to-v2`, then `--migrate-v2-to-v3`, as applicable) with the same identity and URL. These commands open no HTTP listener. Each compares both identity values on the upgrade connection. A physical clone or promoted replica can share both values with the original; independently verify the server and volume as well.
 
 The upgrade login needs permission to create tables and indexes and to write the affected store tables. For v1 to v2 it must also be able to alter existing tables. The upgrade also requires `EXECUTE` on `pg_catalog.pg_control_system()`. A lookup failure, identity mismatch, running service, wrong schema version, or unrecognized schema stops the upgrade.
 
-Both steps preserve limits, sessions, ciphertext and publication outcomes. The v1-to-v2 step gives existing unpublished bytes a fresh seven-day grace period. The v2-to-v3 step adds a separate reservation store without converting legacy copies or grants. Each step commits as a single transaction. If the outcome is uncertain, check `SELECT version FROM public.store_format WHERE id = 1` on the intended database before retrying. Start the new image after confirming v3; older images cannot open it.
+All steps preserve limits, sessions, ciphertext and publication outcomes. The v1-to-v2 step gives existing unpublished bytes a fresh seven-day grace period. The v2-to-v3 step adds a separate reservation store without converting legacy copies or grants. The v3-to-v4 step adds ordinary genesis storage without rewriting reservations, their deadlines, or the deployment namespace. Each step commits as a single transaction. If the outcome is uncertain, check `SELECT version FROM public.store_format WHERE id = 1` on the intended database before retrying. Start the new image after confirming v4; older images cannot open it.
 
 ### Unpublished uploads
 

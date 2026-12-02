@@ -5,7 +5,7 @@ use sha2::{Digest as _, Sha256};
 
 use crate::{Digest, Error, Limits, Result, read_digest, units::STAGING_GRACE_SECONDS};
 
-const VERSION: i32 = 3;
+const VERSION: i32 = 4;
 // pg_get_constraintdef reports named NOT NULL constraints starting in PostgreSQL 18.
 const V1_FINGERPRINTS: &[&str] = &[
     "aeb12692e9c51487c9269cb5e9611c21a652284ab5071e7d8c68b0dcb4551c3e",
@@ -22,6 +22,10 @@ const V2_EARLIER_FINGERPRINTS: &[&str] = &[
 const V3_FINGERPRINTS: &[&str] = &[
     "19f45c90cbb2587cc66407d25f33c54da3544e52834fd6cf903b7ed451b1ba8b",
     "a8e435b798b8af929d50290a02d386a875fcdeab2eddb097944ba6f555628e77",
+];
+const V4_FINGERPRINTS: &[&str] = &[
+    "5b6b39dc6c52171dbf8ca35b381fd711db5e4a0cb543dde228b4681feab5a0c6",
+    "7813c03edb8b1924253b051eacc7766e350c8a285c253019be5d340c71292ee9",
 ];
 const STARTUP_LOCK: i64 = 0x5359_4e43_0000_0001;
 const SERVICE_LOCK: i64 = 0x5359_4e43_0000_0002;
@@ -100,7 +104,8 @@ pub(crate) fn open(
         )?;
         tx.execute("INSERT INTO auth_clock VALUES (1, 0)", &[])?;
         install_v2(&mut tx)?;
-        let fingerprint = install_v3(&mut tx)?;
+        install_v3(&mut tx)?;
+        let fingerprint = install_v4(&mut tx)?;
         tx.execute(
             "INSERT INTO store_format VALUES (1, $1, $2)",
             &[&VERSION, &fingerprint.as_slice()],
@@ -110,10 +115,7 @@ pub(crate) fn open(
         check_schema(&mut tx, VERSION)?;
         read_limits(&mut tx)?
     };
-    let deployment = tx
-        .query_opt("SELECT namespace FROM v1_deployment WHERE id = 1", &[])?
-        .ok_or(Error::CorruptData)?;
-    let namespace = read_digest(&deployment, 0)?;
+    let namespace = read_namespace(&mut tx)?;
     tx.commit()?;
     Ok((db, limits, namespace))
 }
@@ -137,6 +139,10 @@ pub(crate) fn migrate(database_url: &str, expected: DatabaseIdentity, from: i32)
                 )?;
             }
             install_v3(&mut tx)?
+        }
+        3 => {
+            read_namespace(&mut tx)?;
+            install_v4(&mut tx)?
         }
         _ => return Err(Error::IncompatibleStore),
     };
@@ -189,6 +195,22 @@ fn install_v3(tx: &mut Transaction<'_>) -> Result<Digest> {
         return Err(Error::IncompatibleStore);
     }
     Ok(fingerprint)
+}
+
+fn install_v4(tx: &mut Transaction<'_>) -> Result<Digest> {
+    tx.batch_execute(include_str!("schema/v4.sql"))?;
+    let fingerprint = schema_fingerprint(tx)?;
+    if !V4_FINGERPRINTS.contains(&hex::encode(fingerprint).as_str()) {
+        return Err(Error::IncompatibleStore);
+    }
+    Ok(fingerprint)
+}
+
+fn read_namespace(tx: &mut Transaction<'_>) -> Result<Digest> {
+    let deployment = tx
+        .query_opt("SELECT namespace FROM v1_deployment WHERE id = 1", &[])?
+        .ok_or(Error::CorruptData)?;
+    read_digest(&deployment, 0)
 }
 
 fn connect(database_url: &str) -> Result<Client> {
@@ -302,7 +324,8 @@ fn check_schema(tx: &mut Transaction<'_>, version: i32) -> Result<[u8; 32]> {
             V2_INDEXED_FINGERPRINTS.contains(&encoded.as_str())
                 || V2_EARLIER_FINGERPRINTS.contains(&encoded.as_str())
         }
-        VERSION => V3_FINGERPRINTS.contains(&encoded.as_str()),
+        3 => V3_FINGERPRINTS.contains(&encoded.as_str()),
+        VERSION => V4_FINGERPRINTS.contains(&encoded.as_str()),
         _ => false,
     };
     if !known
@@ -429,7 +452,7 @@ mod tests {
         };
         let earlier = set_marker(
             &mut pg,
-            "DROP TABLE v1_reservations, v1_deployment;
+            "DROP TABLE v1_genesis, v1_reservations, v1_deployment;
              DROP INDEX revision_units_reference;
              UPDATE store_format SET version = 2;
              UPDATE limits SET staging_bytes = 12",
@@ -477,18 +500,21 @@ mod tests {
             account_bytes: 1_000_000_000,
             staging_bytes: 12,
         };
-        let original = Store::open_with_limits(db.url(), false, limits)
+        let original: Vec<u8> = pg
+            .query_one("SELECT namespace FROM v1_deployment", &[])
             .unwrap()
-            .v1_service_namespace();
+            .get(0);
         assert!(matches!(
             Store::migrate_v2_to_v3(db.url(), identity()),
             Err(Error::IncompatibleStore)
         ));
+        Store::migrate_v3_to_v4(db.url(), identity()).unwrap();
         assert_eq!(
             Store::open_with_limits(db.url(), false, limits)
                 .unwrap()
-                .v1_service_namespace(),
-            original
+                .v1_service_namespace()
+                .as_slice(),
+            original.as_slice()
         );
     }
 }

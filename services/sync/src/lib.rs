@@ -1,4 +1,5 @@
 pub mod account;
+mod genesis;
 mod publication;
 mod reservations;
 mod restart_capacity;
@@ -15,6 +16,7 @@ use postgres::{Client, IsolationLevel, Row, Transaction};
 use thiserror::Error;
 use uuid::Uuid;
 
+pub use genesis::V1ProvisionalGenesis;
 pub use publication::{Head, Publication, PublicationOutcome, Rejection};
 pub use reservations::V1AccountScope;
 pub use schema::DatabaseIdentity;
@@ -150,6 +152,11 @@ impl Store {
     /// Adds the reservation store to an offline v2 database without rewriting legacy copies.
     pub fn migrate_v2_to_v3(database_url: &str, expected: DatabaseIdentity) -> Result<()> {
         schema::migrate(database_url, expected, 2)
+    }
+
+    /// Adds ordinary genesis storage to an offline v3 database.
+    pub fn migrate_v3_to_v4(database_url: &str, expected: DatabaseIdentity) -> Result<()> {
+        schema::migrate(database_url, expected, 3)
     }
 
     fn connect(

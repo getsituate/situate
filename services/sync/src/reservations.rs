@@ -126,7 +126,7 @@ fn canonical_uuid(text: &str) -> Result<[u8; 16]> {
     Ok(*id.as_bytes())
 }
 
-fn authorize(
+pub(crate) fn authorize(
     tx: &mut Transaction<'_>,
     session: &Session,
     scope: V1AccountScope,
@@ -152,7 +152,7 @@ fn receipt(
     row.map(|row| canonical_uuid(row.try_get(0)?)).transpose()
 }
 
-fn observe_time(tx: &mut Transaction<'_>) -> Result<i64> {
+pub(crate) fn observe_time(tx: &mut Transaction<'_>) -> Result<i64> {
     // A reservation can expire while this transaction waits for the row.
     tx.query_one("SELECT id FROM v1_deployment WHERE id = 1 FOR UPDATE", &[])?;
     // Persist observed time so a clock rollback cannot make an expired reservation live again.
