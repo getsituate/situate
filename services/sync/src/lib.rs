@@ -1,3 +1,4 @@
+pub mod account;
 mod publication;
 mod schema;
 mod units;
@@ -13,8 +14,6 @@ pub use units::{Digest, StagedUnit, UnitInfo};
 
 const MAX_ID_BYTES: usize = 128;
 const MAX_RECOVERY_BYTES: usize = 64 * 1024;
-const MAX_ACCOUNTS: i64 = 256;
-const MAX_DEVICES_PER_ACCOUNT: i64 = 64;
 const MAX_COPIES_PER_ACCOUNT: i64 = 128;
 
 #[derive(Debug, Error)]
@@ -29,12 +28,17 @@ pub enum Error {
     Capacity(&'static str),
     #[error("synchronization store is not initialized")]
     UninitializedStore,
+    /// Unpublished v1 stores must be retained for use with the v1 binary; there is no upgrade.
     #[error("incompatible synchronization store")]
     IncompatibleStore,
     #[error("cannot initialize a store in a non-empty data directory")]
     NonEmptyDataDirectory,
     #[error("stored synchronization data failed validation")]
     CorruptData,
+    #[error("operating system randomness is unavailable")]
+    RandomUnavailable,
+    #[error("server clock is outside the supported range")]
+    InvalidClock,
     #[error("storage I/O failed: {0}")]
     Io(#[from] std::io::Error),
     #[error("SQLite operation failed: {0}")]
@@ -43,11 +47,12 @@ pub enum Error {
 
 pub type Result<T> = std::result::Result<T, Error>;
 
-/// Identity capability issued only to trusted in-process callers. An ID is not a session.
+/// Resolved bearer identity. Storage operations recheck revocation in their own transaction.
 #[derive(Clone)]
 pub struct Session {
     account: String,
     device: String,
+    digest: Digest,
 }
 
 impl Session {
@@ -110,40 +115,6 @@ impl Store {
             return Err(Error::Invalid("ciphertext limits do not match the store"));
         }
         Ok(Self { db, limits })
-    }
-
-    /// Provisions a fresh account and first device; only the trusted identity layer may call this.
-    pub fn provision_account(&mut self) -> Result<Session> {
-        let tx = self.write()?;
-        let count = tx.query_row("SELECT count(*) FROM accounts", [], |row| {
-            row.get::<_, i64>(0)
-        })?;
-        if count >= MAX_ACCOUNTS {
-            return Err(Error::Capacity("accounts"));
-        }
-        let account = new_id();
-        tx.execute("INSERT INTO accounts VALUES (?1)", [&account])?;
-        let session = insert_device(&tx, &account)?;
-        tx.commit()?;
-        Ok(session)
-    }
-
-    /// Provisions a device for a verified account without granting access to any copy.
-    /// Only the trusted identity layer may call this.
-    pub fn provision_device(&mut self, session: &Session) -> Result<Session> {
-        let tx = self.write()?;
-        check_session(&tx, session)?;
-        let count = tx.query_row(
-            "SELECT count(*) FROM devices WHERE account_id = ?1",
-            [&session.account],
-            |row| row.get::<_, i64>(0),
-        )?;
-        if count >= MAX_DEVICES_PER_ACCOUNT {
-            return Err(Error::Capacity("devices"));
-        }
-        let device = insert_device(&tx, &session.account)?;
-        tx.commit()?;
-        Ok(device)
     }
 
     pub fn create_copy(
@@ -238,18 +209,6 @@ impl Store {
     }
 }
 
-fn insert_device(tx: &Transaction<'_>, account: &str) -> Result<Session> {
-    let device = new_id();
-    tx.execute(
-        "INSERT INTO devices VALUES (?1, ?2)",
-        params![account, device],
-    )?;
-    Ok(Session {
-        account: account.into(),
-        device,
-    })
-}
-
 fn new_id() -> String {
     Uuid::new_v4().to_string()
 }
@@ -263,8 +222,8 @@ fn check_id(id: &str) -> Result<()> {
 
 fn check_session(tx: &Transaction<'_>, session: &Session) -> Result<()> {
     if tx.query_row(
-        "SELECT EXISTS (SELECT 1 FROM devices WHERE account_id = ?1 AND id = ?2)",
-        params![session.account, session.device],
+        "SELECT EXISTS (SELECT 1 FROM sessions WHERE account_id = ?1 AND device_id = ?2 AND digest = ?3)",
+        params![session.account, session.device, session.digest],
         |row| row.get(0),
     )? {
         Ok(())
@@ -274,6 +233,7 @@ fn check_session(tx: &Transaction<'_>, session: &Session) -> Result<()> {
 }
 
 fn check_grant(tx: &Transaction<'_>, session: &Session, copy: &str) -> Result<()> {
+    check_session(tx, session)?;
     // The grant's foreign keys bind both the device and the copy to the same account.
     if tx.query_row(
         "SELECT EXISTS (SELECT 1 FROM grants WHERE copy_id = ?1 AND account_id = ?2 AND device_id = ?3 AND revoked = 0)",
