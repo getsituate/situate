@@ -198,6 +198,19 @@ impl OrdinaryReservation {
         scope: Scope,
         namespace: Digest,
     ) -> Result<Self> {
+        let copy = Self::load_scoped(tx, session, scope, namespace)?;
+        if copy.creator != session.device.parse().map_err(|_| Error::CorruptData)? {
+            return Err(Error::Denied);
+        }
+        Ok(copy)
+    }
+
+    pub(crate) fn load_scoped(
+        tx: &mut Transaction<'_>,
+        session: &Session,
+        scope: Scope,
+        namespace: Digest,
+    ) -> Result<Self> {
         authorize(
             tx,
             session,
@@ -208,24 +221,24 @@ impl OrdinaryReservation {
             namespace,
         )?;
         let copy = Uuid::from_bytes(*scope.copy.as_bytes()).to_string();
-        // v1_reservations only contains ordinary reservations. Restart needs its own bound state.
+        // This store only holds ordinary reservations; restart successors need separate state.
         let row = tx
             .query_opt(
-                "SELECT r.expires_at FROM v1_reservations r JOIN v1_deployment d ON d.id = 1
-             WHERE r.copy_id = $1 AND r.account_id = $2 AND r.creator_id = $3 AND d.namespace = $4",
-                &[
-                    &copy,
-                    &session.account,
-                    &session.device,
-                    &scope.service.as_slice(),
-                ],
+                "SELECT r.creator_id, r.expires_at FROM v1_reservations r JOIN v1_deployment d ON d.id = 1
+                 WHERE r.copy_id = $1 AND r.account_id = $2 AND d.namespace = $3
+                   AND NOT EXISTS (SELECT 1 FROM v1_device_fences f
+                                   WHERE f.copy_id = r.copy_id AND f.device_id = $4)",
+                &[&copy, &session.account, &scope.service.as_slice(), &session.device],
             )?
             .ok_or(Error::Denied)?;
         Ok(Self {
             scope,
             copy,
-            creator: session.device.parse().map_err(|_| Error::CorruptData)?,
-            expires_at: row.try_get(0)?,
+            creator: row
+                .try_get::<_, &str>(0)?
+                .parse()
+                .map_err(|_| Error::CorruptData)?,
+            expires_at: row.try_get(1)?,
         })
     }
 
@@ -275,7 +288,7 @@ impl OrdinaryReservation {
         )?.try_get(0)?)
     }
 
-    fn committed(&self, tx: &mut Transaction<'_>) -> Result<Option<RecordedGenesis>> {
+    pub(crate) fn committed(&self, tx: &mut Transaction<'_>) -> Result<Option<RecordedGenesis>> {
         tx.query_opt(
             "SELECT operation, entry_hash, entry, attachment FROM v1_genesis WHERE copy_id = $1",
             &[&self.copy],
@@ -360,11 +373,11 @@ pub(crate) fn migrate_v4_rejections(tx: &mut Transaction<'_>, namespace: Digest)
     Ok(())
 }
 
-struct RecordedGenesis {
+pub(crate) struct RecordedGenesis {
     hash: Digest,
-    log: V1ProvisionalGenesis,
-    ciphertext: [u8; RECOVERY_CIPHERTEXT_BYTES],
-    verified: VerifiedLog,
+    pub(crate) log: V1ProvisionalGenesis,
+    pub(crate) ciphertext: [u8; RECOVERY_CIPHERTEXT_BYTES],
+    pub(crate) verified: VerifiedLog,
 }
 
 impl RecordedGenesis {
