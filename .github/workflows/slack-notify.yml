@@ -8,6 +8,8 @@ on:
         required: true
       workflow_name:
         type: string
+      run_title:
+        type: string
       run_id:
         type: number
       run_attempt:
@@ -41,6 +43,7 @@ jobs:
         env:
           KIND: ${{ inputs.kind }}
           WORKFLOW_NAME: ${{ inputs.workflow_name }}
+          RUN_TITLE: ${{ inputs.run_title }}
           RUN_ID: ${{ inputs.run_id }}
           RUN_ATTEMPT: ${{ inputs.run_attempt }}
           RELEASE_ID: ${{ inputs.release_id }}
@@ -90,20 +93,22 @@ jobs:
               if [[ "$WORKFLOW_NAME" == 'Release macOS' || "$WORKFLOW_NAME" == 'Publish macOS' ]]; then
                 capacity=$(classify_macos_failure 2>/dev/null) || capacity=""
               fi
-              jq -n --arg workflow "$WORKFLOW_NAME" --arg attempt "$RUN_ATTEMPT" --arg capacity "$capacity" \
+              jq -n --arg workflow "$WORKFLOW_NAME" --arg runTitle "$RUN_TITLE" \
+                --arg attempt "$RUN_ATTEMPT" --arg capacity "$capacity" \
                 --arg url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/attempts/$RUN_ATTEMPT" '
                 def header($text): {type: "header", text: {type: "plain_text", text: $text}};
                 def section($text): {type: "section", text: {type: "plain_text", text: $text}};
-                (if $capacity == "unavailable" then "GitHub macOS runner unavailable"
-                  else "Workflow failed on main" end) as $title
+                (if $capacity == "unavailable" then "\($workflow[:120]): GitHub runner unavailable"
+                  else "\($workflow[:120]) failed on main" end) as $title
+                | (if $runTitle != "" and $runTitle != $workflow then "\($runTitle[:200]) · attempt \($attempt)"
+                   else "Attempt \($attempt)" end) as $context
                 | (if $capacity == "unavailable" then "GitHub could not assign a macOS runner. Retry the run later."
                    elif $capacity == "mixed" then "GitHub could not assign a macOS runner. Check the other unsuccessful jobs before retrying."
                    else "" end) as $detail
                 | {
-                  text: (if $detail == "" then "\($workflow[:200]) failed on main (attempt \($attempt))"
-                         else "\($title): \($workflow[:200]) (attempt \($attempt)). \($detail)" end),
+                  text: ([$title, $context, $detail] | map(select(length > 0)) | join("\n")),
                   mrkdwn: false, unfurl_links: false, unfurl_media: false,
-                  blocks: ([header($title), section("\($workflow[:200]) · attempt \($attempt)")]
+                  blocks: ([header($title), section($context)]
                     + (if $detail == "" then [] else [section($detail)] end)
                     + [{type: "section", text: {type: "mrkdwn", text: "<\($url)|Open failed run>"}}])
                 }' > "$payload"

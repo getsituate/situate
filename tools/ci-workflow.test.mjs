@@ -783,6 +783,14 @@ test("the Slack failure notifier observes repository workflows on main", () => {
   assert.match(workflow, /conclusion == 'failure'/);
   assert.match(workflow, /"pull_request","pull_request_target","merge_group"/);
   assert.match(workflow, /uses: \.\/\.github\/workflows\/slack-notify\.yml/);
+  assert.match(
+    workflow,
+    /workflow_name: >-\s+\$\{\{ \(github\.event\.workflow_run\.event == 'dynamic' &&\s+startsWith\(github\.event\.workflow_run\.path, 'dynamic\/dependabot\/'\) && 'Dependabot Updates'\) \|\|\s+github\.event\.workflow_run\.name \}\}/,
+  );
+  assert.match(
+    workflow,
+    /run_title: \$\{\{ github\.event\.workflow_run\.display_title \|\| github\.event\.workflow_run\.name \}\}/,
+  );
   assert.match(workflow, /secrets\.SLACK_FAILURE_WEBHOOK_URL/);
 });
 
@@ -845,7 +853,7 @@ test("Slack notifications skip message composition and delivery without a webhoo
   assert.match(notifier, /id: post\s+if: steps\.message\.outcome == 'success'/);
 });
 
-test("Slack distinguishes macOS runner shortages from other failures", (t) => {
+test("Slack identifies failed workflows and macOS runner shortages", (t) => {
   if (spawnSync("jq", ["--version"]).error?.code === "ENOENT")
     return t.skip("jq is not installed");
   const script = read("slack-notify").match(
@@ -889,7 +897,11 @@ test("Slack distinguishes macOS runner shortages from other failures", (t) => {
       "The job was not acquired by Runner of type hosted even after multiple attempts",
   };
   const cases = [
-    { jobs: [unassigned, gate], expected: "Retry the run later" },
+    {
+      jobs: [unassigned, gate],
+      heading: "Release macOS: GitHub runner unavailable",
+      expected: "Retry the run later",
+    },
     {
       jobs: [unassigned, gate, failed],
       expected: "Check the other unsuccessful jobs",
@@ -904,6 +916,7 @@ test("Slack distinguishes macOS runner shortages from other failures", (t) => {
     {
       jobs: [unassigned],
       workflow: "Publish macOS",
+      heading: "Publish macOS: GitHub runner unavailable",
       expected: "Retry the run later",
     },
     { jobs: [failed], expected: "failed on main" },
@@ -914,12 +927,27 @@ test("Slack distinguishes macOS runner shortages from other failures", (t) => {
     },
     { jobs: [unassigned], annotations: null, expected: "failed on main" },
     { jobs: null, expected: "failed on main" },
-    { jobs: [unassigned], workflow: "Verify", expected: "failed on main" },
+    {
+      jobs: [unassigned],
+      workflow: "Verify",
+      runTitle: "Verify",
+      expected: "failed on main",
+    },
+    {
+      jobs: null,
+      workflow: "Dependabot Updates",
+      runTitle: "npm_and_yarn in /. for cross-spawn - Update #12345",
+      context: "npm_and_yarn in /. for cross-spawn - Update #12345 · attempt 2",
+      expected: "failed on main",
+    },
   ];
   for (const {
     jobs,
     annotations = [[], [annotation]],
     workflow = "Release macOS",
+    runTitle = "",
+    heading = `${workflow} failed on main`,
+    context = "Attempt 2",
     expected,
   } of cases) {
     const request = join(root, "jobs-requested");
@@ -933,6 +961,7 @@ test("Slack distinguishes macOS runner shortages from other failures", (t) => {
           ...process.env,
           KIND: "failure",
           WORKFLOW_NAME: workflow,
+          RUN_TITLE: runTitle,
           RUN_ID: "12",
           RUN_ATTEMPT: "2",
           RUNNER_TEMP: root,
@@ -948,12 +977,15 @@ test("Slack distinguishes macOS runner shortages from other failures", (t) => {
     const payload = JSON.parse(
       readFileSync(join(root, "slack-message.json"), "utf8"),
     );
+    assert.equal(payload.blocks[0].text.text, heading);
+    assert.equal(payload.blocks[1].text.text, context);
+    assert.ok(payload.text.startsWith(`${heading}\n${context}`), payload.text);
     assert.ok(payload.text.includes(expected), payload.text);
     assert.equal(
       payload.text.includes("could not assign a macOS runner"),
       expected !== "failed on main",
     );
-    assert.equal(existsSync(request), workflow !== "Verify");
+    assert.equal(existsSync(request), workflow.endsWith(" macOS"));
     assert.equal(
       payload.blocks.at(-1).text.text,
       "<https://github.com/example/app/actions/runs/12/attempts/2|Open failed run>",
