@@ -3,124 +3,19 @@ use std::time::Duration;
 use postgres::{Client, Config, IsolationLevel, NoTls, Transaction, config::TargetSessionAttrs};
 use sha2::{Digest as _, Sha256};
 
-use crate::{Error, Limits, Result};
+use crate::{Error, Limits, Result, units::STAGING_GRACE_SECONDS};
 
-const VERSION: i32 = 1;
+const VERSION: i32 = 2;
+// pg_get_constraintdef reports named NOT NULL constraints starting in PostgreSQL 18.
+const V1_FINGERPRINTS: &[&str] = &[
+    "aeb12692e9c51487c9269cb5e9611c21a652284ab5071e7d8c68b0dcb4551c3e",
+    "b58ce8876336a63670468373602d15047aaf809275fb0894e7a3b9adb157e39f",
+];
 const STARTUP_LOCK: i64 = 0x5359_4e43_0000_0001;
 const SERVICE_LOCK: i64 = 0x5359_4e43_0000_0002;
 pub(crate) const WRITE_LOCK: i64 = 0x5359_4e43_0000_0003;
 
-// Caller-chosen identifiers use BYTEA so PostgreSQL preserves their UTF-8 bytes exactly.
-const SCHEMA: &str = "
-SET LOCAL search_path TO public;
-CREATE TABLE store_format (
-    id INTEGER PRIMARY KEY CHECK (id = 1),
-    version INTEGER NOT NULL,
-    fingerprint BYTEA NOT NULL CHECK (length(fingerprint) = 32)
-);
-CREATE TABLE limits (
-    id INTEGER PRIMARY KEY CHECK (id = 1),
-    account_bytes BIGINT NOT NULL,
-    staging_bytes BIGINT NOT NULL CHECK (staging_bytes > 0 AND staging_bytes <= account_bytes),
-    ciphertext_bytes BIGINT NOT NULL DEFAULT 0 CHECK (ciphertext_bytes >= 0)
-);
-CREATE TABLE accounts (
-    id TEXT COLLATE \"C\" PRIMARY KEY
-);
-CREATE TABLE devices (
-    account_id TEXT COLLATE \"C\" NOT NULL REFERENCES accounts(id),
-    id TEXT COLLATE \"C\" NOT NULL,
-    credential_digest BYTEA NOT NULL UNIQUE CHECK (length(credential_digest) = 32),
-    PRIMARY KEY (account_id, id)
-);
-CREATE TABLE account_emails (
-    email TEXT COLLATE \"C\" PRIMARY KEY,
-    account_id TEXT COLLATE \"C\" NOT NULL UNIQUE REFERENCES accounts(id)
-);
-CREATE TABLE sessions (
-    digest BYTEA PRIMARY KEY CHECK (length(digest) = 32),
-    account_id TEXT COLLATE \"C\" NOT NULL,
-    device_id TEXT COLLATE \"C\" NOT NULL,
-    UNIQUE (account_id, device_id),
-    FOREIGN KEY (account_id, device_id) REFERENCES devices(account_id, id)
-);
-CREATE TABLE email_requests (
-    email TEXT COLLATE \"C\" NOT NULL,
-    requested_at BIGINT NOT NULL
-);
-CREATE INDEX email_request_times ON email_requests(email, requested_at);
-CREATE TABLE email_challenges (
-    email TEXT COLLATE \"C\" PRIMARY KEY,
-    id BYTEA NOT NULL CHECK (length(id) = 16),
-    verifier BYTEA NOT NULL CHECK (length(verifier) = 32),
-    expires_at BIGINT NOT NULL,
-    attempts_left BIGINT NOT NULL CHECK (attempts_left > 0),
-    delivered BOOLEAN NOT NULL
-);
-CREATE TABLE creation_tickets (
-    email TEXT COLLATE \"C\" PRIMARY KEY,
-    digest BYTEA NOT NULL UNIQUE CHECK (length(digest) = 32),
-    device_digest BYTEA NOT NULL CHECK (length(device_digest) = 32),
-    expires_at BIGINT NOT NULL
-);
-CREATE TABLE auth_clock (
-    id INTEGER PRIMARY KEY CHECK (id = 1),
-    floor BIGINT NOT NULL CHECK (floor >= 0)
-);
-CREATE TABLE copies (
-    id TEXT COLLATE \"C\" PRIMARY KEY,
-    account_id TEXT COLLATE \"C\" NOT NULL,
-    creator_id TEXT COLLATE \"C\" NOT NULL,
-    creation_id BYTEA NOT NULL,
-    recovery_record BYTEA NOT NULL,
-    head TEXT COLLATE \"C\",
-    UNIQUE (id, account_id),
-    UNIQUE (account_id, creator_id, creation_id),
-    FOREIGN KEY (account_id, creator_id) REFERENCES devices(account_id, id)
-);
-CREATE TABLE grants (
-    copy_id TEXT COLLATE \"C\" NOT NULL,
-    account_id TEXT COLLATE \"C\" NOT NULL,
-    device_id TEXT COLLATE \"C\" NOT NULL,
-    revoked BOOLEAN NOT NULL,
-    PRIMARY KEY (copy_id, device_id),
-    FOREIGN KEY (copy_id, account_id) REFERENCES copies(id, account_id),
-    FOREIGN KEY (account_id, device_id) REFERENCES devices(account_id, id)
-);
-CREATE TABLE units (
-    copy_id TEXT COLLATE \"C\" NOT NULL REFERENCES copies(id),
-    id BYTEA NOT NULL,
-    byte_length INTEGER NOT NULL CHECK (byte_length BETWEEN 1 AND 8388608),
-    digest BYTEA NOT NULL CHECK (length(digest) = 32),
-    ciphertext BYTEA NOT NULL CHECK (length(ciphertext) = byte_length),
-    retained BOOLEAN NOT NULL,
-    PRIMARY KEY (copy_id, id)
-);
-CREATE INDEX unit_usage ON units(copy_id, retained, byte_length);
-CREATE TABLE publications (
-    copy_id TEXT COLLATE \"C\" NOT NULL,
-    device_id TEXT COLLATE \"C\" NOT NULL,
-    operation_id BYTEA NOT NULL,
-    request_digest BYTEA NOT NULL CHECK (length(request_digest) = 32),
-    revision TEXT COLLATE \"C\",
-    rejection TEXT COLLATE \"C\" CHECK (rejection IN ('stale_head', 'missing_material')),
-    CHECK ((revision IS NULL) != (rejection IS NULL)),
-    PRIMARY KEY (copy_id, device_id, operation_id),
-    UNIQUE (copy_id, revision),
-    FOREIGN KEY (copy_id, device_id) REFERENCES grants(copy_id, device_id)
-);
-ALTER TABLE copies ADD FOREIGN KEY (id, head) REFERENCES publications(copy_id, revision);
-CREATE TABLE revision_units (
-    copy_id TEXT COLLATE \"C\" NOT NULL,
-    revision TEXT COLLATE \"C\" NOT NULL,
-    ordinal INTEGER NOT NULL CHECK (ordinal >= 0),
-    unit_id BYTEA NOT NULL,
-    PRIMARY KEY (copy_id, revision, ordinal),
-    FOREIGN KEY (copy_id, revision) REFERENCES publications(copy_id, revision),
-    FOREIGN KEY (copy_id, unit_id) REFERENCES units(copy_id, id)
-);
-SET LOCAL search_path TO pg_catalog, public, pg_temp;
-";
+const V1_SCHEMA: &str = include_str!("schema/v1.sql");
 
 pub(crate) fn open(
     database_url: &str,
@@ -128,6 +23,64 @@ pub(crate) fn open(
     new_limits: Limits,
     service: bool,
 ) -> Result<(Client, Limits)> {
+    let mut db = connect(database_url, service)?;
+    let mut tx = startup(&mut db)?;
+    let limits = if initialize {
+        if !is_empty(&mut tx)? {
+            return Err(Error::NonEmptyDatabase);
+        }
+        tx.batch_execute(V1_SCHEMA)?;
+        tx.execute(
+            "INSERT INTO limits VALUES (1, $1, $2)",
+            &[&new_limits.account_bytes, &new_limits.staging_bytes],
+        )?;
+        tx.execute("INSERT INTO auth_clock VALUES (1, 0)", &[])?;
+        add_expiry(&mut tx)?;
+        let fingerprint = schema_fingerprint(&mut tx)?;
+        tx.execute(
+            "INSERT INTO store_format VALUES (1, $1, $2)",
+            &[&VERSION, &fingerprint.as_slice()],
+        )?;
+        new_limits
+    } else {
+        check_schema(&mut tx, VERSION)?;
+        read_limits(&mut tx)?
+    };
+    tx.commit()?;
+    Ok((db, limits))
+}
+
+pub(crate) fn migrate_v1_to_v2(database_url: &str) -> Result<()> {
+    let mut db = connect(database_url, true)?;
+    let mut tx = startup(&mut db)?;
+    tx.query_one("SELECT pg_advisory_xact_lock($1)", &[&WRITE_LOCK])?;
+    check_schema(&mut tx, 1)?;
+    read_limits(&mut tx)?;
+    add_expiry(&mut tx)?;
+    let fingerprint = schema_fingerprint(&mut tx)?;
+    tx.execute(
+        "UPDATE store_format SET version = $1, fingerprint = $2 WHERE id = 1",
+        &[&VERSION, &fingerprint.as_slice()],
+    )?;
+    tx.commit()?;
+    Ok(())
+}
+
+fn add_expiry(tx: &mut Transaction<'_>) -> Result<()> {
+    tx.batch_execute("ALTER TABLE units ADD COLUMN expires_at TIMESTAMPTZ")?;
+    tx.execute(
+        "UPDATE units SET expires_at = statement_timestamp() + make_interval(secs => $1::bigint)
+         WHERE NOT retained",
+        &[&STAGING_GRACE_SECONDS],
+    )?;
+    tx.batch_execute(
+        "ALTER TABLE units ADD CONSTRAINT unit_retention CHECK (retained = (expires_at IS NULL));
+         CREATE INDEX unit_expiry ON units(expires_at, copy_id, id) WHERE NOT retained;",
+    )?;
+    Ok(())
+}
+
+fn connect(database_url: &str, service: bool) -> Result<Client> {
     let mut config: Config = database_url.parse()?;
     if config.get_dbname().is_none_or(str::is_empty) {
         return Err(Error::Invalid("database name"));
@@ -149,6 +102,10 @@ pub(crate) fn open(
         return Err(Error::StoreLocked);
     }
 
+    Ok(db)
+}
+
+fn startup(db: &mut Client) -> Result<Transaction<'_>> {
     let mut tx = db
         .build_transaction()
         .isolation_level(IsolationLevel::ReadCommitted)
@@ -161,24 +118,10 @@ pub(crate) fn open(
     {
         return Err(Error::IncompatibleStore);
     }
-    if initialize {
-        if !is_empty(&mut tx)? {
-            return Err(Error::NonEmptyDatabase);
-        }
-        tx.batch_execute(SCHEMA)?;
-        tx.execute(
-            "INSERT INTO limits VALUES (1, $1, $2)",
-            &[&new_limits.account_bytes, &new_limits.staging_bytes],
-        )?;
-        tx.execute("INSERT INTO auth_clock VALUES (1, 0)", &[])?;
-        let fingerprint = schema_fingerprint(&mut tx)?;
-        tx.execute(
-            "INSERT INTO store_format VALUES (1, $1, $2)",
-            &[&VERSION, &fingerprint.as_slice()],
-        )?;
-    } else {
-        check_schema(&mut tx)?;
-    }
+    Ok(tx)
+}
+
+fn read_limits(tx: &mut Transaction<'_>) -> Result<Limits> {
     let row = tx
         .query_opt(
             "SELECT account_bytes, staging_bytes FROM limits WHERE id = 1",
@@ -196,8 +139,7 @@ pub(crate) fn open(
     {
         return Err(Error::CorruptData);
     }
-    tx.commit()?;
-    Ok((db, limits))
+    Ok(limits)
 }
 
 fn is_empty(tx: &mut Transaction<'_>) -> Result<bool> {
@@ -223,7 +165,7 @@ fn is_empty(tx: &mut Transaction<'_>) -> Result<bool> {
         .try_get(0)?)
 }
 
-fn check_schema(tx: &mut Transaction<'_>) -> Result<()> {
+fn check_schema(tx: &mut Transaction<'_>, version: i32) -> Result<()> {
     let marker_exists: bool = tx
         .query_one(
             "SELECT EXISTS (SELECT 1 FROM pg_class WHERE relnamespace = to_regnamespace('public')
@@ -240,6 +182,14 @@ fn check_schema(tx: &mut Transaction<'_>) -> Result<()> {
     }
     // Inspect catalog shape before reading any stored data from an unfamiliar schema.
     let fingerprint = schema_fingerprint(tx)?;
+    if version == 1
+        && (!V1_FINGERPRINTS.contains(&hex::encode(fingerprint).as_str())
+            || tx
+                .query_one("SELECT EXISTS (SELECT 1 FROM pg_event_trigger)", &[])?
+                .try_get(0)?)
+    {
+        return Err(Error::IncompatibleStore);
+    }
     let marker = tx
         .query_opt(
             "SELECT version, fingerprint FROM store_format WHERE id = 1",
@@ -257,7 +207,7 @@ fn check_schema(tx: &mut Transaction<'_>) -> Result<()> {
     let Some(marker) = marker else {
         return Err(Error::IncompatibleStore);
     };
-    if marker.try_get::<_, i32>(0).ok() != Some(VERSION)
+    if marker.try_get::<_, i32>(0).ok() != Some(version)
         || marker.try_get::<_, &[u8]>(1).ok() != Some(&fingerprint[..])
     {
         return Err(Error::IncompatibleStore);

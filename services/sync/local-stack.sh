@@ -5,10 +5,17 @@ set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/stack-common.sh"
 
 main() {
-  local usage="Usage: ${0##*/} --project <worktree-unique slug> --ready-file <new path>"
-  local ready_file='' ready_dir
+  local usage="Usage: ${0##*/} --project <worktree-unique slug> --ready-file <new path>
+       ${0##*/} --project <existing slug> --migrate-v1-to-v2"
+  local ready_file='' ready_dir migrate=0
   if [[ $# == 1 && "$1" == --help ]]; then printf '%s\n' "$usage"; return; fi
   while (( $# )); do
+    if [[ "$1" == --migrate-v1-to-v2 ]]; then
+      (( ! migrate )) || die "$usage"
+      migrate=1
+      shift
+      continue
+    fi
     [[ $# -ge 2 && -n "$2" ]] || die "$usage"
     case "$1" in
       --project) [[ -z "$project" ]] || die "$usage"; project="$2" ;;
@@ -17,7 +24,19 @@ main() {
     esac
     shift 2
   done
-  [[ -n "$project" && -n "$ready_file" ]] || die "$usage"
+  [[ -n "$project" ]] || die "$usage"
+  if (( migrate )); then
+    [[ -z "$ready_file" ]] || die "$usage"
+    prepare_stack
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+    [[ "$(existing_volume_owner docker_local)" == "$project/$SYNC_STACK_VOLUME_OWNER" ]] ||
+      die 'No PostgreSQL volume found for this project in this worktree.'
+    prepare_image ''
+    migrate_store
+    return
+  fi
+  [[ -n "$ready_file" ]] || die "$usage"
   [[ ! -e "$ready_file" && ! -L "$ready_file" ]] || die 'The readiness file already exists.'
   ready_dir="$(dirname -- "$ready_file")"
   [[ -d "$ready_dir" && -w "$ready_dir" ]] || die 'The readiness file needs a writable parent directory.'

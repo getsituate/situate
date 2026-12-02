@@ -689,7 +689,7 @@ fn initialization_never_replaces_an_unknown_or_incompatible_store() {
     );
     connection
         .batch_execute(
-            "UPDATE store_format SET version = 1;
+            "UPDATE store_format SET version = 2;
          ALTER TABLE grants DROP CONSTRAINT grants_copy_id_account_id_fkey",
         )
         .unwrap();

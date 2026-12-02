@@ -12,6 +12,16 @@ Choose a project name unique to the worktree and a readiness file that does not 
 
 Keep the script running while you use the stack. Ctrl-C stops and removes its containers but retains the PostgreSQL volume. Reuse the same project in the same worktree to reconnect to that volume. Use a new readiness file for each run. After an abrupt termination, inspect the project before restarting. The script refuses to take over existing containers or networks. If no supervisor is still running, remove any stale `/tmp/situate-sync-<project>.lock` directory before starting again.
 
+### Upgrade an existing local store
+
+Stop the local stack with Ctrl-C and wait for it to exit. In the same worktree, use the same project name:
+
+```sh
+bash services/sync/local-stack.sh --project situate-sync-my-worktree --migrate-v1-to-v2
+```
+
+This runs a one-shot upgrade against the existing volume and stops PostgreSQL when it finishes. After it succeeds, start the stack normally with a new readiness file. If it fails, keep the volume and check the reported error. Do not remove the volume or try `--initialize` on it.
+
 ## Smoke tests
 
 Run `bash services/sync/docker-smoke.sh` with the local stack prerequisites, `jq`, and curl 7.82 or newer. The test builds, saves and reloads the sync image. It checks that an empty database requires explicit initialization and creates two synthetic accounts with Mailpit. It stages synthetic binary units, checks publication and retry behavior, and reads back the published head, receipts, and bytes after replacing the PostgreSQL and backend containers while keeping the data volume. It also checks account isolation and session revocation. These checks cover the service HTTP interface, not client encryption or recovery from a network failure.
@@ -26,7 +36,9 @@ The image runs as UID and GID `65532`. Set `SITUATE_SYNC_DATABASE_URL` to the Po
 
 When initializing a new store with the image or `local-stack.sh`, set `SITUATE_SYNC_ACCOUNT_BYTES` to a positive decimal byte count to override the default of 1,000,000,000 bytes per account. `SITUATE_SYNC_STAGING_BYTES` caps unpublished bytes within that total. It defaults to the account limit and cannot exceed it. Both limits are stored in PostgreSQL at initialization; changing the environment does not change an existing store.
 
-`GET /healthz` checks liveness; `GET /readyz` checks readiness. If startup refuses a store, verify the database connection before attempting recovery. The service does not upgrade or replace an incompatible store. Keep the data and use a build that supports its schema to inspect it.
+`GET /healthz` checks liveness; `GET /readyz` checks readiness. If startup refuses a store, verify the database connection before attempting recovery. Normal startup does not upgrade or replace an incompatible store.
+
+To upgrade a v1 database outside the local stack, stop all sync processes that use it, then run the new image with the same database URL and `--migrate-v1-to-v2` as its only argument. It does not open an HTTP listener. The upgrade rejects a running service, a different version, or an unrecognized schema. It preserves stored limits, sessions, ciphertext and publication outcomes. Existing unpublished bytes receive seven days before they are eligible for cleanup. A failed transaction leaves v1 intact; if the upgrade's outcome is uncertain, check `SELECT version FROM public.store_format WHERE id = 1` before retrying. Start the new image after confirming v2. A v1 image cannot open v2.
 
 ## Publishing the image
 
