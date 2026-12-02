@@ -26,6 +26,14 @@ const snapshot = (
   ...incidents: DiagnosticIncident[]
 ) => ({ indicatorEnabled, incidents, truncated: false });
 
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((complete) => {
+    resolve = complete;
+  });
+  return { promise, resolve };
+}
+
 beforeEach(() => native.mockReset());
 afterEach(() => {
   vi.useRealTimers();
@@ -67,7 +75,7 @@ test("only a new unreviewed occurrence raises a notice, even within an existing 
 });
 
 test("loading shares a pending read and distinguishes a failure from an empty history", async () => {
-  const first = Promise.withResolvers<ReturnType<typeof snapshot>>();
+  const first = deferred<ReturnType<typeof snapshot>>();
   native
     .mockReturnValueOnce(first.promise)
     .mockRejectedValueOnce(new Error("unavailable"))
@@ -91,7 +99,7 @@ test("the setting baselines retained incidents, preserves them when turned off a
   const baseline = occurrence("existing");
   const duringOptIn = occurrence("during-opt-in");
   const newest = occurrence("newest");
-  const write = Promise.withResolvers<boolean>();
+  const write = deferred<boolean>();
   native
     .mockResolvedValueOnce(snapshot(false, baseline))
     .mockReturnValueOnce(write.promise)
