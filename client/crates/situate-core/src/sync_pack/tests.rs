@@ -237,6 +237,128 @@ fn pack_objects(repo: &Repository, objects: &[Oid]) -> git2::Buf {
     pack
 }
 
+fn ordinary_pack() -> (Vec<u8>, PackPreflightLimits) {
+    let source = tempdir().unwrap();
+    let repo = Repository::init_bare(source.path()).unwrap();
+    let root = commit(
+        &repo,
+        None,
+        &[],
+        "notes from an ordinary planning session\n"
+            .repeat(1024)
+            .as_str(),
+    );
+    let tree = repo.find_commit(root).unwrap().tree().unwrap();
+    let notes = tree.get_name("notes").unwrap().id();
+    let blob = tree.get_path(Path::new("notes/note.md")).unwrap().id();
+    let empty = repo.blob(b"").unwrap();
+    let objects = [root, tree.id(), notes, blob, empty];
+    let pack = pack_objects(&repo, &objects).to_vec();
+    let odb = repo.odb().unwrap();
+    let sizes = objects.map(|id| odb.read(id).unwrap().data().len() as u64);
+    let exact = PackPreflightLimits {
+        pack_bytes: pack.len() as u64,
+        objects: 5,
+        object_bytes: sizes.into_iter().max().unwrap(),
+        inflated_bytes: sizes.into_iter().sum(),
+    };
+    assert!(exact.object_bytes > 8 * 1024);
+    (pack, exact)
+}
+
+#[test]
+fn preflight_accepts_a_locally_generated_pack_at_exact_budgets() {
+    let (pack, exact) = ordinary_pack();
+    let summary = preflight_ordinary_pack(pack.as_slice(), exact).unwrap();
+    assert_eq!(
+        summary,
+        PackPreflight {
+            objects: 5,
+            inflated_bytes: exact.inflated_bytes
+        }
+    );
+
+    let mut one_byte = OneByte(pack.as_slice());
+    assert_eq!(
+        preflight_ordinary_pack(&mut one_byte, exact).unwrap(),
+        summary
+    );
+}
+
+struct OneByte<R>(R);
+
+impl<R: Read> Read for OneByte<R> {
+    fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+        let count = out.len().min(1);
+        self.0.read(&mut out[..count])
+    }
+}
+
+#[test]
+fn preflight_rejects_each_budget_one_below_exact_usage() {
+    let (pack, exact) = ordinary_pack();
+    for tighter in [
+        PackPreflightLimits {
+            pack_bytes: exact.pack_bytes - 1,
+            ..exact
+        },
+        PackPreflightLimits {
+            objects: exact.objects - 1,
+            ..exact
+        },
+        PackPreflightLimits {
+            object_bytes: exact.object_bytes - 1,
+            ..exact
+        },
+        PackPreflightLimits {
+            inflated_bytes: exact.inflated_bytes - 1,
+            ..exact
+        },
+    ] {
+        assert_eq!(
+            preflight_ordinary_pack(pack.as_slice(), tighter)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::FileTooLarge
+        );
+    }
+    let mut input = OneByte(pack.as_slice());
+    let rejected = PackPreflightLimits {
+        objects: 0,
+        ..exact
+    };
+    assert_eq!(
+        preflight_ordinary_pack(&mut input, rejected)
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::FileTooLarge
+    );
+    assert_eq!(input.0, &pack[12..]);
+}
+
+#[test]
+fn preflight_requires_a_complete_pack_and_exact_trailer() {
+    let (pack, exact) = ordinary_pack();
+    let mut changed_checksum = pack.clone();
+    *changed_checksum.last_mut().unwrap() ^= 1;
+    let doubled = [pack.as_slice(), pack.as_slice()].concat();
+    let limit = PackPreflightLimits {
+        pack_bytes: doubled.len() as u64,
+        ..exact
+    };
+    for input in [
+        &pack[..pack.len() / 2],
+        &pack[..pack.len() - 1],
+        &changed_checksum,
+        &doubled,
+    ] {
+        assert_eq!(
+            preflight_ordinary_pack(input, limit).unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
+    }
+}
+
 #[test]
 fn import_requires_selected_commit_roots_and_complete_typed_dependencies() {
     let workspace = tempdir().unwrap();
