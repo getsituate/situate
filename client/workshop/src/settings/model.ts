@@ -58,6 +58,7 @@ export type ProviderState = (typeof providerStates)[number]["id"];
 import appearanceCopy from "../localization/en.appearance.json" with { type: "json" };
 import updateCopy from "../localization/en.updates.json" with { type: "json" };
 import dictationCopy from "../localization/en.dictation.json" with { type: "json" };
+import guideCopy from "../localization/en.user-guide.json" with { type: "json" };
 import type { Accent } from "./accents";
 
 export type SettingsPage =
@@ -125,6 +126,7 @@ export const settingsScenarios = [
     label: "Customize keyboard shortcuts",
     page: "shortcuts",
   },
+  { id: "settings-user-guide", label: guideCopy.contents, page: "formats" },
   ...connectionFixtures.map(({ id, label }) => ({
     id,
     label,

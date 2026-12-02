@@ -31,6 +31,8 @@ import ImportStatus from "../onboarding/ImportStatus.vue";
 import { f as onboardingFlow } from "../onboarding/flow-content";
 import { selectFile } from "../editor/model";
 import SettingsView from "../settings/SettingsView.vue";
+import GuideView from "../user-guide/GuideView.vue";
+import type { GuideTarget } from "../user-guide/manual";
 import { accentStyle, contentAccentStyle } from "../settings/accents";
 import ChatModelPicker from "../settings/ChatModelPicker.vue";
 import ChatView from "../chat/ChatView.vue";
@@ -79,6 +81,31 @@ function navigateTopics() {
 }
 useVisualViewport();
 const state = shallowRef<Simulation | null>(null);
+const sceneContent = ref<HTMLElement>();
+const guide = shallowRef<GuideTarget>();
+let guideTrigger: HTMLElement | undefined;
+watch([() => state.value?.epoch, () => state.value?.scenario], () => {
+  guide.value =
+    state.value?.scenario === "settings-user-guide" ? {} : undefined;
+  guideTrigger = undefined;
+});
+function openGuide(target: GuideTarget, event: MouseEvent) {
+  guideTrigger =
+    event.currentTarget instanceof HTMLElement
+      ? event.currentTarget
+      : undefined;
+  guide.value = target;
+}
+async function closeGuide() {
+  const trigger = guideTrigger;
+  guideTrigger = undefined;
+  guide.value = undefined;
+  await nextTick();
+  (trigger?.isConnected
+    ? trigger
+    : sceneContent.value?.querySelector<HTMLElement>("[data-open-user-guide]")
+  )?.focus({ preventScroll: true });
+}
 const modeSessions = shallowReactive(new Map<string, PluginState>());
 watch(
   () => state.value?.epoch,
@@ -483,7 +510,12 @@ function openImport() {
     "
   >
     <div class="scene-stack">
-      <div class="scene-content">
+      <div
+        ref="sceneContent"
+        class="scene-content"
+        :inert="!!guide"
+        :aria-hidden="guide ? true : undefined"
+      >
         <ConversationSetup
           v-if="state.feature === 'setup-conversation' || setupVisible"
           :key="`conversation-setup-${host}-${state.epoch}`"
@@ -802,6 +834,7 @@ function openImport() {
                 :gmail-enabled="state.plugins.gmailExperiment?.enabled"
                 @gmail-toggle="setGmailEnabled"
                 @plugins="openPlugins"
+                @open-guide="openGuide"
                 @open-navigation="navigation.openNavigation"
               />
               <DocumentsView
@@ -1078,6 +1111,12 @@ function openImport() {
         :aria-hidden="finaleActive ? true : undefined"
         :state="state.onboarding"
         @open="openImport"
+      />
+      <GuideView
+        v-if="guide"
+        :key="state.epoch"
+        :entry="guide"
+        @close="closeGuide"
       />
     </div>
   </PreviewEnvironment>

@@ -32,6 +32,7 @@ jobs:
       - run: node tools/wait-for-hosting.mjs
         env:
           GH_TOKEN: ${{ github.token }}
+      - run: node tools/npm-ci.mjs client
       - run: node website/site.mjs --build
         env:
           SITUATE_POSTHOG_TOKEN: ${{ vars.SITUATE_POSTHOG_TOKEN }}

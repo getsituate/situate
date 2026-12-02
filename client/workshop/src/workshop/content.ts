@@ -3,6 +3,7 @@ import updateCopy from "../localization/en.updates.json" with { type: "json" };
 import dictationCopy from "../localization/en.dictation.json" with { type: "json" };
 import componentCopy from "../localization/en.components.json" with { type: "json" };
 import activityCopy from "../localization/en.scheduled-activity.json" with { type: "json" };
+import guideCopy from "../localization/en.user-guide.json" with { type: "json" };
 
 export const scenarioBrowser = {
   selected: "Selected scenario",
@@ -70,6 +71,7 @@ export const scenarioBrowser = {
     formats: "Language and formats",
     models: "AI settings",
     shortcuts: "Keyboard shortcuts",
+    userGuide: guideCopy.title,
     aiSetup: "Connect an AI provider",
   },
   search: "Search scenarios",

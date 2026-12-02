@@ -1,0 +1,34 @@
+= Create and edit a note in Files
+:description: Create a note in your workspace, add a couple of ideas, and find the note again by name.
+
+Use *Files* when you want to write or edit the text yourself. The example below uses a balcony project. If you’d rather have Situate save the idea for you, xref:capture-an-idea-in-chat.adoc[ask in chat].
+
+[[create-a-note]]
+== Create a note
+
+. Open *Files* from the workspace navigation. If you don’t see the file list, select *Expand file browser*.
+. Select the plus button (*New file or folder*) above the file list. In the menu, choose *New file…* to open the form.
++
+image::assets/note-create-menu.webp["The plus button above the file list opens a menu with New file… as its first item",width=358,height=301]
+. Enter a file name, such as `Plan the balcony`, and select *Create file*. Situate opens the new note for editing. The `.md` ending identifies a Markdown file, a plain text file that can show formatting such as lists.
+
+[[write-your-ideas]]
+== Write down two ideas
+
+In the editor, type these two lines. Start each line with a hyphen and a space to make it a list item.
+
+[source,markdown]
+.Example note in Markdown
+----
+- Measure the space by the railing.
+- Look for pots that fit.
+----
+
+Situate saves your edits as you type. When you see *Saved*, select *Read* to see the two lines as a list. To make another change, select *Edit source*.
+
+[[find-your-note]]
+== Find your note again
+
+To reopen the note later, type `balcony` in *Find a file…* in the file browser. Select `Plan the balcony.md` from the results. Check that both ideas are still there.
+
+When you’re ready to turn those ideas into a plan, xref:use-a-note-in-chat.adoc[start a chat with the note].

@@ -40,6 +40,7 @@ import type { Accent, AppearanceSnapshot } from "./accents";
 import type { WorkspaceTheme } from "./theme-tokens";
 import type { WorkspaceAiSettings } from "../ai/settings";
 import type { PluginRuntime } from "../plugins/runtime";
+import { useUserGuide } from "../user-guide/guide";
 import "./settings.css";
 const AiSettings = defineAsyncComponent(() => import("./AiSettings.vue"));
 const props = defineProps<{
@@ -75,6 +76,7 @@ const emit = defineEmits<{
   presentation: [value: PresentationValue];
 }>();
 const id = useId();
+const guide = useUserGuide();
 const pages = [
   "formats",
   "appearance",
@@ -383,6 +385,16 @@ function change(field: "language" | keyof Formats, event: Event): void {
         >
           <SituateIcon name="info" class="category-symbol" />
           <span>{{ t("releaseHistory.about") }}</span>
+          <span class="category-arrow" aria-hidden="true">›</span>
+        </SituateButton>
+        <SituateButton
+          v-if="guide.available"
+          variant="plain"
+          aria-haspopup="dialog"
+          @click="guide.show($event)"
+        >
+          <SituateIcon name="info" class="category-symbol" />
+          <span>{{ t("userGuide.title") }}</span>
           <span class="category-arrow" aria-hidden="true">›</span>
         </SituateButton>
       </nav>

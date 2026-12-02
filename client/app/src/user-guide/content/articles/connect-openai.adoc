@@ -1,0 +1,36 @@
+= Connect OpenAI to Situate
+:description: Connect OpenAI to Situate by signing in with ChatGPT or using an OpenAI API key. Choose a model and test your connection.
+
+Use an eligible ChatGPT account to sign in without an API key. If you prefer to use OpenAI’s API, get a key from your OpenAI developer account. OpenAI bills API use separately from ChatGPT.
+
+[[open-openai-connection]]
+== Open the OpenAI connection form
+
+During workspace setup, select *OpenAI* on the Choose a provider screen.
+
+If your workspace is already open, go to *Settings*, then *AI & models*. Select *Add connection*, then *OpenAI*.
+
+image::assets/ai-openai-access.webp["Connect OpenAI screen showing the choice between an API key and signing in with ChatGPT",width=650,height=570]
+
+[[sign-in-with-chatgpt]]
+== Sign in with ChatGPT
+
+. Choose *Sign in with ChatGPT*.
+. Select *Open sign-in in browser*.
+. Keep the workspace open while you sign in. Return to Situate when you’re done.
+
+If the sign-in link has expired, select *Try sign-in again* in Situate.
+
+[[use-an-api-key]]
+== Use an OpenAI API key
+
+. Choose *API key*.
+. Enter your key in *API key or token*. Never paste it into chat.
+. Select *Save AI access*.
+
+[[choose-an-openai-model]]
+== Choose an OpenAI model
+
+Choose *Recommended* if it’s available. The model Situate recommends can depend on whether you signed in with ChatGPT or used an API key.
+
+xref:connect-an-ai-provider.adoc#check-your-model[Check that your model replies] before you use it with your own notes. If it doesn’t reply, see xref:connect-an-ai-provider.adoc#connection-troubleshooting[connection and model troubleshooting].

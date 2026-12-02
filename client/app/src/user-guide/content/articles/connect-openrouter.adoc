@@ -1,0 +1,22 @@
+= Connect OpenRouter to Situate
+:description: Connect your OpenRouter account to Situate with an API key and choose a model available through that connection.
+
+Get an API key from your OpenRouter account. OpenRouter bills for requests made with that key.
+
+[[add-openrouter]]
+== Add your OpenRouter connection
+
+During workspace setup, select *OpenRouter* on the Choose a provider screen.
+
+If your workspace is already open, go to *Settings*, then *AI & models*. Select *Add connection*, then *OpenRouter*.
+
+. Choose *API key*.
+. Enter your OpenRouter key in *API key or token*. Never paste it into chat.
+. Select *Save AI access*.
+
+[[choose-an-openrouter-model]]
+== Choose an OpenRouter model
+
+Choose *Recommended* if it’s available, then xref:connect-an-ai-provider.adoc#check-your-model[check that the model replies]. Situate’s list can differ from the full OpenRouter catalog: it shows compatible models reported for your connection.
+
+If you can’t find a model or the model doesn’t reply, see xref:connect-an-ai-provider.adoc#connection-troubleshooting[connection and model troubleshooting].

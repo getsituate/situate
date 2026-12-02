@@ -7,16 +7,17 @@ The landing page introduces Situate through personal notes, tasks and documents 
 From the repository root, with Node.js 24 or newer:
 
 ```sh
+node tools/prepare-client.mjs
 node website/site.mjs
 ```
 
-Open `http://127.0.0.1:4173/` for the landing page or `http://127.0.0.1:4173/product.html` for the product tour. Legal pages are available at `/legal-notice.html` and `/privacy.html`, linked from every page's footer. The preview redirects the previous `/system/` URL to `/`.
+Open `http://127.0.0.1:4173/` for the landing page or `http://127.0.0.1:4173/product.html` for the product tour. The user guide is at `/guides/`. Legal pages are available at `/legal-notice.html` and `/privacy.html`, linked from every page's footer. The preview redirects the previous `/system/` URL to `/`.
 
 Set `PORT` to use a different local port. The server binds only to `127.0.0.1` and serves the website and approved brand asset paths, not arbitrary repository files. No app account or AI execution is connected. Optional consented PostHog analytics runs only on the exact production origin when configured; loopback and public previews do not send analytics. The optional platform waitlist loads EmailOctopus and Google services only after the visitor chooses **Open sign-up form**; it can submit real subscription requests.
 
-For a freshly built preview, use **Build & open website** (`v`) in `./dev.sh`. This builds `website/dist`, serves those generated files on a free loopback port, and opens the browser after the server is ready. Stop the preview from the console; rerun it to rebuild after changes. No client dependency installation or deployment is involved.
+For a freshly built preview, use **Build & open website** (`w`) in `./dev.sh`. The console offers to install missing build dependencies, then builds `website/dist`, including the AsciiDoc guide, and opens the browser on a free loopback port. Stop the preview from the console; rerun it to rebuild after changes. Nothing is deployed.
 
-The server-only equivalent is:
+After preparing dependencies, the server-only equivalent is:
 
 ```sh
 node website/site.mjs --build --serve

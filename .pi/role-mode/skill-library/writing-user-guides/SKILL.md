@@ -1,0 +1,68 @@
+---
+name: writing-user-guides
+description: Structure, draft, or revise end-user guides around a reader's task, learning goal, lookup, or problem. Use for tutorials, how-to articles, reference, explanations, and troubleshooting.
+---
+
+# Write user guides
+
+## Choose the article's job
+
+Identify the reader, what they already know, and what brought them to the page. Use their goal in the title, not the feature or menu name, when the page helps them act. Make the article useful to someone who lands on it directly.
+
+- **Tutorial:** guide a new reader through a small, safe example with visible progress.
+- **How-to:** get the reader from a known starting point to a concrete result.
+- **Troubleshooting:** start from a recognizable symptom. Order checks so the reader can choose the next action safely. Explain when to stop or seek help if there is a known escalation path.
+- **Reference:** make exact options, defaults, and limits easy to look up.
+- **Explanation:** show how something works or why a choice matters. Put background on its own page when it would interrupt a task; keep any context needed for the current decision next to that decision.
+
+Choose a primary purpose. Link to related material at the point it is useful; do not turn these forms into a mandatory site structure.
+
+## Teach AI-assisted work through examples
+
+Start with an everyday task and show what the reader can hand off. Carry an example across articles when the next task makes the benefit clearer: save an idea in a project note, then use that note to plan the next step in a later chat. Tell readers who arrive at the later article what they need to follow it without reading the whole series.
+
+Write example requests in everyday language. Name the material to use and say what should change or stay as it is when that distinction matters. If the task introduces a working method, contrast a one-time request with a preference saved for future work. Do not imply that saving a preference starts work on its own or reorganizes existing material.
+
+Distinguish a suggestion in chat from a saved change. For a request to change something, show where readers can see what actually changed and how to correct it if needed. Do not use the assistant's reply alone as confirmation.
+
+## Make the path usable
+
+Put relevant requirements, such as access, a supported platform, or a starting state, before the steps that depend on them. Give the location before the action if the reader could otherwise start in the wrong place. Number steps when order matters. Use one main action per step and distinguish optional actions or alternatives from the main path.
+
+Tell the reader what they can observe at points where it helps them continue, and how to recognize success. Put significant consequences before the action, especially for irreversible changes, costs, or sharing data. Keep recovery guidance near the point of failure; prefer an available next action to a list of possible causes.
+
+Show the main path first. When people need different steps depending on where they are, give each path a descriptive heading, such as “During workspace setup” or “In an existing workspace.” In troubleshooting, group fixes by recognizable symptom and start each group with the next action. Give separate conditions or decisions their own short paragraphs instead of packing them into one bullet.
+
+## Help readers make choices
+
+When options depend on what readers already have or need, organize the choices around those starting points. For AI access, help someone with an existing account or API key find their route, and explain what someone without either needs to get started. Define a technical term where it first affects the choice. Keep costs and data sharing in the flow before the relevant action; link to background such as local storage, offline use, or server configuration when it is not needed for the next step.
+
+When a step offers a choice, check what the product recommends and why. Look at visible guidance, maintained product documentation, or the behavior and tests for the target release. If there is a supported preference, tell readers what to choose, when the advice applies, and the practical reason. For example, when a model picker offers Recommended, check which connections it supports and explain that Situate maintains the recommendations. Do not promise that every account can use the model or that it is always the best choice.
+
+Use AsciiDoc `TIP:` for an optional recommendation or shortcut, and `NOTE:` for context that changes how the reader interprets a step or result. Put each next to the relevant decision. Keep essential prerequisites, required actions, and consequential warnings in the main flow before the action they affect. Skip callouts that repeat the surrounding text or have no concrete benefit.
+
+## Write for someone using the product
+
+Address the reader in the form used by the product. Use direct verbs and familiar words. Match control labels in the relevant interface language, use one term per concept, and explain specialist terms only where readers need them. Distinguish what the reader does from what the app does. Avoid internal names, promotional claims, and words such as “just” or “obviously.”
+
+Use descriptive headings and link text. Avoid directions that depend only on color, shape, or position. Reserve bold text for exact labels of interface controls the reader needs to find or use in an instruction. Leave provider names, general emphasis, and contextual labels in normal text. Use real headings for sections, not bold text followed by a colon.
+
+## Show text readers can enter
+
+Use a titled AsciiDoc literal block with the `.guide-input` role for an example message or an answer to a form. Give the block a short title that names what the reader will enter. Preserve the exact text and line breaks. Use source blocks for examples where syntax matters and quote blocks for attributed material. See `docs/user-manual/README.md` for the authoring syntax.
+
+## Decide what to illustrate
+
+As you outline or revise the flow, identify where a reader might hesitate because they cannot find a control, distinguish similar states, or recognize the expected result. For example, show the open menu when a command is hard to find, or the confirmation screen when completion is otherwise unclear. Skip images that only repeat a clear instruction. Reuse an existing image if it still matches the relevant state, version, and language; otherwise capture the useful state with `capturing-user-guide-screenshots`.
+
+Place the image beside the step or explanation it supports. Provide meaningful alternative text and keep essential instructions in text.
+
+## Review the draft
+
+Read the draft for repeated explanations and stiff phrasing. Use `humanizer` if available and the prose still sounds formulaic. Preserve exact interface labels, conditions, and consequences. In an introductory AI tutorial, check whether readers could apply the same approach to their own material and recognize the outcome without copying the example word for word.
+
+Open the rendered guide in its preview. At a wide and a narrow width, check whether you can find the relevant path and its first action from the headings and paragraph openings. If a reader has to read an entire block just to find their situation, separate the paths or move secondary detail closer to where it is needed. Fix unnecessary bolding in the source rather than relying on styling to hide it. If the preview cannot run, report that limitation.
+
+## References
+
+[Diátaxis: documentation types](https://diataxis.fr/start-here/) · [Google: procedures](https://developers.google.com/style/procedures) · [GOV.UK: bold text](https://guidance.publishing.service.gov.uk/formatting-content/text-formatting/bold/) · [W3C: writing for web accessibility](https://www.w3.org/WAI/tips/writing/)

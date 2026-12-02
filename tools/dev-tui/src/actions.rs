@@ -73,6 +73,9 @@ impl Task {
     pub fn is_client(self) -> bool {
         matches!(self, Self::Desktop | Self::Design)
     }
+    pub fn needs_client_dependencies(self) -> bool {
+        self.is_client() || self == Self::Website
+    }
     pub fn is_release(self) -> bool {
         matches!(self, Self::Workflow(_))
     }
@@ -186,6 +189,7 @@ mod tests {
         assert!(!website.handoff);
         assert!(!website.report);
         assert!(!Task::Website.is_client());
+        assert!(Task::Website.needs_client_dependencies());
         assert!(!Task::Website.is_test());
         assert!(!Task::Website.is_release());
         let requirements = Task::Requirements.command(root);

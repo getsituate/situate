@@ -243,16 +243,12 @@ test("Website layout, navigation and interactions", async () => {
     const menu = page.locator(".mobile-menu");
     const toggle = menu.locator("summary");
     const links = menu.locator("nav");
-    assert.deepEqual(await page.locator(".desktop-nav a").allTextContents(), [
-      "Home",
-      "Product",
-      "Principles",
-    ]);
-    assert.deepEqual(await links.locator("a").allTextContents(), [
-      "Home",
-      "Product",
-      "Principles",
-    ]);
+    const labels = ["Home", "Product", "Principles", "Guides"];
+    assert.deepEqual(
+      await page.locator(".desktop-nav a").allTextContents(),
+      labels,
+    );
+    assert.deepEqual(await links.locator("a").allTextContents(), labels);
     assert.equal(
       await page
         .locator('.desktop-nav a[href="/"]')
@@ -294,7 +290,7 @@ test("Website layout, navigation and interactions", async () => {
     const panel = await links.boundingBox();
     assert.equal(panel.x, 0);
     assert.equal(panel.width, size.width);
-    assert.ok(panel.height >= 144 && panel.height <= 176);
+    assert.ok(panel.height >= 176 && panel.height <= 224);
     assert.ok(panel.y + panel.height <= size.height);
     const typography = await links.locator("a").evaluateAll((anchors) =>
       anchors.map((anchor) => ({

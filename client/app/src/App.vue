@@ -23,7 +23,13 @@ import { invoke, isTauri } from "@tauri-apps/api/core";
 import RecoveryRoot from "./errors/RecoveryRoot.vue";
 import { trackDailyActivity } from "./analytics/runtime";
 import AnalyticsSettings from "./analytics/AnalyticsSettings.vue";
-import { captureIncident, retainIncidentScopes } from "./errors/runtime";
+import {
+  captureIncident,
+  openIncident,
+  retainIncidentScopes,
+} from "./errors/runtime";
+import GuideOverlay from "./user-guide/GuideOverlay.vue";
+import { openGuideKey, type GuideTarget } from "./user-guide/guide";
 import { installRecoveryLifecycle, recoveryPreparing } from "./errors/native";
 import { retainedWorkspaces, releaseWorkspace } from "./files/sessions";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
@@ -143,6 +149,22 @@ const setupProgress =
 const setupRecord = computed(() => setupProgress.value?.state.record);
 useVisualViewport();
 const state = ref<Snapshot | null>(null);
+const guide = shallowRef<{ invoker: HTMLElement; target: GuideTarget }>();
+provide(openGuideKey, (invoker, target) => {
+  guide.value ??= { invoker, target };
+});
+async function closeGuide() {
+  const invoker = guide.value?.invoker;
+  guide.value = undefined;
+  await nextTick();
+  if (invoker?.isConnected) invoker.focus({ preventScroll: true });
+}
+async function guideFailed(failure: unknown) {
+  await closeGuide();
+  openIncident(
+    captureIncident("view", failure, state.value?.current?.id, false),
+  );
+}
 watch(
   () => state.value?.error,
   (failure) => {
@@ -1248,6 +1270,12 @@ onBeforeUnmount(() => {
       :busy="stoppingClose"
       @cancel="cancelClose"
       @abort="abortAndClose"
+    />
+    <GuideOverlay
+      v-if="guide"
+      :target="guide.target"
+      @close="closeGuide"
+      @failure="guideFailed"
     />
   </div>
 </template>

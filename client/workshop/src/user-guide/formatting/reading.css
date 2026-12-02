@@ -1,0 +1,178 @@
+.guide-prose :is(h3, h4, h5, h6) {
+  margin-block: var(--situate-space-5) var(--situate-space-2);
+  line-height: 1.3;
+}
+
+.guide-prose h3 {
+  font-size: var(--situate-text-lead);
+}
+
+.guide-prose :is(h4, h5, h6) {
+  font-size: var(--situate-text-body);
+}
+
+.guide-prose :is(ul, ol) {
+  padding-inline-start: var(--situate-space-5);
+}
+
+.guide-prose li + li {
+  margin-block-start: var(--situate-space-1);
+}
+
+.guide-prose li::marker {
+  color: var(--situate-muted);
+}
+
+.guide-prose .checklist {
+  list-style: none;
+  padding-inline-start: 0;
+}
+
+.guide-prose
+  :is(dt, .exampleblock > .title, .sidebarblock > .content > .title) {
+  margin-block: var(--situate-space-2) var(--situate-space-1);
+  font-weight: var(--situate-weight-emphasis);
+}
+
+.guide-prose dd {
+  margin-inline-start: var(--situate-space-4);
+}
+
+.guide-prose
+  :is(
+    .literalblock,
+    .listingblock,
+    .imageblock,
+    .exampleblock,
+    .sidebarblock,
+    .quoteblock,
+    .verseblock
+  ) {
+  margin-block: var(--situate-space-4) var(--situate-space-6);
+  min-inline-size: 0;
+}
+
+.guide-prose :is(.literalblock, .listingblock) pre {
+  margin: 0;
+  padding: var(--situate-space-3) var(--situate-space-4);
+  border: 0;
+  border-radius: var(--situate-radius-inset);
+  background: var(--situate-paper);
+  font-family: var(--situate-font-mono);
+  font-size: var(--situate-text-small);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.guide-prose :is(.literalblock, .listingblock, .imageblock) > .title,
+.guide-prose .tableblock > caption {
+  color: var(--situate-muted);
+  font-size: var(--situate-text-small);
+  text-align: start;
+}
+
+.guide-prose :is(.literalblock, .listingblock) > .title,
+.guide-prose .tableblock > caption {
+  margin-block-end: var(--situate-space-2);
+}
+
+.guide-prose mark {
+  color: var(--situate-ink);
+  background: var(--situate-lilac);
+}
+
+.guide-prose .guide-input {
+  margin-inline: 0;
+  padding: var(--situate-space-3) var(--situate-space-4);
+  border: 1px solid var(--situate-line);
+  border-radius: var(--situate-radius-note);
+  background: var(--situate-surface);
+}
+
+.guide-prose .guide-input > .title {
+  margin-block-end: var(--situate-space-2);
+  color: var(--situate-muted);
+  font-weight: var(--situate-weight-emphasis);
+}
+
+.guide-prose .guide-input pre {
+  padding: 0;
+  background: none;
+  font: inherit;
+  user-select: text;
+}
+
+.guide-prose :is(.quoteblock, .verseblock) {
+  margin-inline: var(--situate-space-4);
+}
+
+.guide-prose .quoteblock blockquote,
+.guide-prose .verseblock pre {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  font-style: italic;
+}
+
+.guide-prose .quoteblock .attribution {
+  color: var(--situate-muted);
+  font-size: var(--situate-text-small);
+}
+
+.guide-prose :is(.exampleblock, .sidebarblock) {
+  padding: var(--situate-space-3) var(--situate-space-4);
+  border-radius: var(--situate-radius-inset);
+  background: var(--situate-paper);
+}
+
+.guide-prose :is(.exampleblock, .sidebarblock) > .content > :last-child,
+.guide-prose .sidebarblock > .content > .paragraph:last-child > p {
+  margin-block-end: 0;
+}
+
+.guide-prose .tableblock {
+  inline-size: 100%;
+  table-layout: fixed;
+}
+
+.guide-prose .tableblock :is(th, td) {
+  padding: var(--situate-space-2);
+  border: 0;
+  border-block-end: 1px solid var(--situate-line);
+  text-align: start;
+  vertical-align: top;
+  overflow-wrap: anywhere;
+}
+
+.guide-prose .tableblock th {
+  background: var(--situate-paper);
+}
+
+.guide-prose .imageblock img {
+  display: block;
+  max-inline-size: 100%;
+  block-size: auto;
+  border: 1px solid var(--situate-line);
+  border-radius: var(--situate-radius-inset);
+}
+
+.guide-prose .imageblock > .title {
+  margin-block-start: var(--situate-space-2);
+}
+
+.guide-prose kbd {
+  padding-inline: var(--situate-space-1);
+  border: 1px solid var(--situate-line);
+  border-radius: var(--situate-radius-tight);
+  font-family: var(--situate-font-mono);
+  font-size: 0.875em;
+}
+
+.guide-prose hr {
+  width: var(--situate-space-16);
+  margin-block: var(--situate-space-6);
+  border: 0;
+  border-block-start: 1px solid var(--situate-line);
+}

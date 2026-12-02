@@ -69,7 +69,7 @@ pub const PUBLICATION_UNCERTAIN: &str = "The remote outcome may be uncertain. In
 pub const RELEASE_CONFLICT: &str = "Release operations cannot overlap client, test, or other release runs. Stop the active run first.";
 pub const TESTS: &str = "Tests";
 pub const CONFIRM: &str = "Confirm";
-pub const INSTALL_CONFIRM: &str = "Client dependencies are missing.\nInstall them with npm ci --include=dev and start the selected app?\nThis downloads packages and may run package install scripts.";
+pub const INSTALL_CONFIRM: &str = "Client dependencies are missing.\nInstall them with npm ci --include=dev and continue?\nThis downloads packages and may run package install scripts.";
 pub const INSTALL_TITLE: &str = "Client setup";
 pub const INSTALL_TEST_CONFLICT: &str =
     "Wait for the test run to finish before installing client dependencies.";

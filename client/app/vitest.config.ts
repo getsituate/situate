@@ -9,6 +9,8 @@ const sourceRoots = [
   "../packages/ui",
   "../contracts",
   "../packages/localization",
+  "../scripts/user-guide-vite.mjs",
+  "../scripts/user-guide.mjs",
   "../../design/brand",
 ].map((path) => fileURLToPath(new URL(path, import.meta.url)));
 

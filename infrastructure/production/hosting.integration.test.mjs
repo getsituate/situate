@@ -610,6 +610,18 @@ test(
     writeFileSync(join(data, "public-pages/style.css"), "body {}", {
       mode: 0o644,
     });
+    const guideFiles = {
+      "guides/index.html": "<p>Guides</p>",
+      "guides/import.html": "<p>Import files</p>",
+      "guides/import.svg": '<svg xmlns="http://www.w3.org/2000/svg"/>',
+      "guides/sitemap.xml":
+        '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"/>',
+      "guides/other.xml": "<private/>",
+      "sitemap.xml": "<private/>",
+    };
+    mkdirSync(join(directory, "site/guides"), { mode: 0o755 });
+    for (const [path, body] of Object.entries(guideFiles))
+      writeFileSync(join(directory, "site", path), body, { mode: 0o644 });
     writeFileSync(
       join(metadata, "update.json"),
       '{"version":"1.2.3","distribution":"direct"}',
@@ -693,7 +705,26 @@ test(
       /connect-src 'self'/,
     );
     assert.equal(page.headers.get("x-robots-tag"), "noindex, nofollow");
+    const robots = await fetch(`${origin}/robots.txt`);
+    assert.equal(robots.status, 200);
+    assert.equal(await robots.text(), "User-agent: *\nDisallow: /\n");
     assert.equal((await fetch(`${origin}/download.js`)).status, 200);
+    for (const [route, file, type] of [
+      ["guides/", "guides/index.html", "text/html"],
+      ["guides/import.html", "guides/import.html", "text/html"],
+      ["guides/import.svg", "guides/import.svg", "image/svg+xml"],
+      ["guides/sitemap.xml", "guides/sitemap.xml", "application/xml"],
+    ]) {
+      const response = await fetch(`${origin}/${route}`, { redirect: "error" });
+      assert.equal(response.status, 200, route);
+      assert.equal(response.headers.get("content-type"), type, route);
+      assert.equal(
+        response.headers.get("x-robots-tag"),
+        "noindex, nofollow",
+        route,
+      );
+      assert.equal(await response.text(), guideFiles[file], route);
+    }
     for (const path of ["update.json", "download.json"]) {
       const response = await fetch(`${origin}/releases/current/${path}`);
       assert.equal(response.status, 200);
@@ -727,6 +758,8 @@ test(
       "/.env",
       "/.git/config",
       "/site.mjs",
+      "/sitemap.xml",
+      "/guides/other.xml",
       "/messages.en.json",
       "/publish.pending",
       "/releases/",

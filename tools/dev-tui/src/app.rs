@@ -208,8 +208,8 @@ impl App {
             {
                 return Some(text::RELEASE_CONFLICT);
             }
-            if run.task.is_client()
-                && task.is_client()
+            if run.task.needs_client_dependencies()
+                && task.needs_client_dependencies()
                 && (run.preparing || !client_dependencies_ready(&self.root))
             {
                 return Some(text::CLIENT_INSTALL_CONFLICT);
@@ -226,7 +226,10 @@ impl App {
             if run.task == Task::Full && task.is_client() {
                 return Some(text::TEST_CLIENT_CONFLICT);
             }
-            if run.task.is_test() && task.is_client() && !client_dependencies_ready(&self.root) {
+            if run.task.is_test()
+                && task.needs_client_dependencies()
+                && !client_dependencies_ready(&self.root)
+            {
                 return Some(text::INSTALL_TEST_CONFLICT);
             }
         }
@@ -237,7 +240,7 @@ impl App {
             self.notice = "Select a workflow and review its plan first.".into();
             return;
         }
-        if task.is_client() && !client_dependencies_ready(&self.root) {
+        if task.needs_client_dependencies() && !client_dependencies_ready(&self.root) {
             self.notice.clear();
             if let Some(reason) = self.conflict(task) {
                 self.notice = reason.into();
@@ -753,7 +756,7 @@ pub(crate) mod tests {
         assert_eq!(app.dialog, Some(Dialog::Releases));
     }
     #[tokio::test]
-    async fn website_is_independent_of_client_setup_and_prevents_duplicate_runs() {
+    async fn website_prevents_duplicate_runs_and_overlapping_dependency_installation() {
         let mut app = app();
         app.runs.push(fake_run(Task::Website));
         app.key(key('w'));
@@ -764,7 +767,10 @@ pub(crate) mod tests {
         app.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
         assert_eq!(app.notice, text::DUPLICATE);
         assert!(app.conflict(Task::Docs).is_none());
-        assert!(app.conflict(Task::Desktop).is_none());
+        assert_eq!(
+            app.conflict(Task::Desktop),
+            Some(text::CLIENT_INSTALL_CONFLICT)
+        );
         assert!(app.conflict(Task::Full).is_none());
     }
     #[tokio::test]

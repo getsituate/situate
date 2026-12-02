@@ -59,8 +59,10 @@ describe("workspace settings", () => {
       "dictation-download-waiting",
       "settings-appearance",
       "settings-formats",
+      "settings-gmail-off",
       "settings-ai",
       "settings-shortcuts",
+      "settings-user-guide",
     ]);
     for (const id of [
       "settings-advanced",
@@ -68,6 +70,11 @@ describe("workspace settings", () => {
       "settings-error",
     ] as const)
       expect(scenarioForState(id).id).toBe("settings-ai");
+  });
+  it("keeps Settings available behind the guide contents", () => {
+    const state = createSimulation("settings-user-guide");
+    expect(state.feature).toBe("settings");
+    expect(state.settings).toMatchObject({ page: "formats", detail: false });
   });
   it.each(connectionFixtures)(
     "opens $id inside Settings with its original connection state",

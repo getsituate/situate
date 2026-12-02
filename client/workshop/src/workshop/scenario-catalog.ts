@@ -376,6 +376,7 @@ const definitions = [
     ],
   },
   { name: "shortcuts", topic: "Settings", states: ["settings-shortcuts"] },
+  { name: "userGuide", topic: "Settings", states: ["settings-user-guide"] },
   {
     name: "aiSetup",
     topic: "AI access",
