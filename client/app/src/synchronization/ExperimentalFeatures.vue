@@ -6,18 +6,25 @@ import ErrorDialog from "../errors/ErrorDialog.vue";
 
 const props = defineProps<{
   enabled: boolean;
-  availability: boolean | null;
-  setEnabled: (enabled: boolean) => void;
+  setEnabled: (enabled: boolean) => Promise<void>;
 }>();
 const emit = defineEmits<{ close: [] }>();
 const id = useId();
 const failed = ref(false);
-function toggle() {
+const saving = ref(false);
+async function toggle() {
+  if (saving.value) return;
+  saving.value = true;
   try {
-    props.setEnabled(!props.enabled);
+    await props.setEnabled(!props.enabled);
   } catch {
     failed.value = true;
+  } finally {
+    saving.value = false;
   }
+}
+function close() {
+  if (!saving.value) emit("close");
 }
 </script>
 
@@ -25,7 +32,7 @@ function toggle() {
   <SituateDialog
     :open="true"
     :aria-labelledby="`${id}-title`"
-    @cancel.prevent="emit('close')"
+    @cancel.prevent="close"
   >
     <template #header>
       <h2 :id="`${id}-title`">{{ t("syncPilot.experimentalFeatures") }}</h2>
@@ -36,23 +43,21 @@ function toggle() {
     <SituateButton
       variant="secondary"
       :aria-describedby="`${id}-disclosure`"
+      :disabled="saving"
       @click="toggle"
     >
       {{ t(enabled ? "syncPilot.disable" : "syncPilot.enable") }}
     </SituateButton>
-    <p v-if="enabled" role="status">
-      {{
-        t(
-          availability === null
-            ? "syncPilot.checking"
-            : availability
-              ? "syncPilot.available"
-              : "syncPilot.unavailable",
-        )
-      }}
+    <p v-if="saving || enabled" role="status">
+      {{ t(saving ? "workspace.working" : "syncPilot.available") }}
     </p>
     <template #actions>
-      <SituateButton variant="secondary" autofocus @click="emit('close')">
+      <SituateButton
+        variant="secondary"
+        autofocus
+        :disabled="saving"
+        @click="close"
+      >
         {{ t("workspace.close") }}
       </SituateButton>
     </template>

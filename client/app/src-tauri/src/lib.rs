@@ -60,6 +60,7 @@ mod recovery;
 mod recovery_email;
 mod shell_host;
 mod sync_account;
+mod sync_pilot;
 mod updates;
 mod web_tools;
 #[cfg(any(target_os = "macos", windows))]
@@ -156,6 +157,7 @@ macro_rules! application_handler {
             crate::recovery::recovery_ack,
             crate::recovery_email::recovery_open_email,
             crate::sync_account::sync_account,
+            crate::sync_pilot::sync_pilot_preference,
             crate::workspaces::workspace_snapshot,
             crate::workspaces::workspace_parent,
             crate::workspaces::workspace_preflight,

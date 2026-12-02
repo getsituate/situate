@@ -1784,13 +1784,13 @@ export async function workspaceFixture(
               firstDay.record.started[suggestion] = conversationId;
               return { snapshot: persistFirstDay(), conversationId };
             }
+            if (command === "sync_pilot_preference") {
+              const preference = Reflect.get(window, "__syncPilotPreference");
+              return preference ? preference(args.enabled) : null;
+            }
             if (command === "sync_account") {
               const sync = Reflect.get(window, "__syncAccountInvoke");
               if (sync) return sync(args.request);
-              if (
-                Reflect.get(args.request as object, "action") === "availability"
-              )
-                return { kind: "availability", available: false };
               throw new Error("Unexpected sync account request");
             }
             if (command === "recovery_register")
