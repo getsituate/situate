@@ -603,13 +603,22 @@ async function retryQuitCancellation(): Promise<void> {
 }
 let alive = true;
 let revision = 0;
+let latestRefresh = Promise.resolve();
 let unlisten: UnlistenFn | undefined;
 let unlistenClose: UnlistenFn | undefined;
 let unlistenLoginClose: UnlistenFn | undefined;
 let unlistenQuit: UnlistenFn | undefined;
 let removeBack: (() => void) | undefined;
 async function refresh(): Promise<void> {
-  const request = ++revision;
+  let pending = readWorkspaceSnapshot(++revision);
+  latestRefresh = pending;
+  for (;;) {
+    await pending;
+    if (!alive || pending === latestRefresh) return;
+    pending = latestRefresh;
+  }
+}
+async function readWorkspaceSnapshot(request: number): Promise<void> {
   try {
     const value = await snapshot();
     if (alive && request === revision) {
@@ -650,7 +659,7 @@ async function refresh(): Promise<void> {
       );
     }
   } catch (e) {
-    if (alive) error.value = e;
+    if (alive && request === revision) error.value = e;
   }
 }
 const run: RunAction = async (command, id, name, accent) => {

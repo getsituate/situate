@@ -129,6 +129,7 @@ interface Session {
   disposed: boolean;
   deletion?: Promise<void>;
   statusVersion: number;
+  statusCompletion?: Promise<void>;
   draftModel?: string | null;
   draftThinking?: string | null;
   creationAttempted?: boolean;
@@ -697,8 +698,16 @@ export function workspaceChat(
       thinking: current.draftThinking ?? null,
     });
   }
-  async function refresh(confirmSelection = false): Promise<void> {
-    if (current.state.selectingModel || !live()) return;
+  function refresh(confirmSelection = false): Promise<void> {
+    if (current.state.selectingModel || !live()) return Promise.resolve();
+    const task = refreshStatus(confirmSelection).finally(() => {
+      if (current.statusCompletion === task)
+        current.statusCompletion = undefined;
+    });
+    current.statusCompletion = task;
+    return task;
+  }
+  async function refreshStatus(confirmSelection: boolean): Promise<void> {
     const version = ++current.statusVersion;
     const results = await Promise.allSettled([
       (current.state.ephemeral
@@ -719,9 +728,15 @@ export function workspaceChat(
       current.state.status = null;
       current.state.error = "ai.aiAccessOrConversationHistoryCouldNotBeRead";
     } else if (
-      current.state.error === "ai.aiAccessOrConversationHistoryCouldNotBeRead"
-    )
+      current.state.error ===
+        "ai.aiAccessOrConversationHistoryCouldNotBeRead" ||
+      (current.state.error === "ai.modelChoicesCouldNotBeRead" &&
+        !aiSettings().state.error)
+    ) {
+      if (current.actionError === current.state.error)
+        current.actionError = undefined;
       current.state.error = "";
+    }
   }
   async function selectPreference(
     kind: "model" | "thinking",
@@ -1003,6 +1018,48 @@ export function workspaceChat(
           if (live()) current.state.error = error;
         });
   };
+  function aiSettings() {
+    return workspaceAiSettings(
+      scope,
+      current.state.status?.config?.connectionId,
+    );
+  }
+  async function waitForAccess(signal: AbortSignal): Promise<void> {
+    let cancel!: () => void;
+    const stopped = new Promise<void>((resolve) => {
+      cancel = resolve;
+    });
+    signal.addEventListener("abort", cancel, { once: true });
+    try {
+      const resolvingStatus = !current.state.status && current.statusCompletion;
+      if (resolvingStatus) {
+        let pending: Promise<void> | undefined = resolvingStatus;
+        while (pending) {
+          await Promise.race([pending, stopped]);
+          if (signal.aborted || !live()) return;
+          pending = current.statusCompletion;
+        }
+        const status = current.state.status;
+        if (!status) throw "ai.aiAccessOrConversationHistoryCouldNotBeRead";
+        if (!status.available)
+          throw new Error(status.reason ?? "native.ai.access.required");
+        if (!status.selectedModel || status.modelError)
+          throw new Error(
+            status.modelError ?? "native.ai.prompt.modelUnavailable",
+          );
+      }
+      let settings = aiSettings();
+      while (settings.loadCompletion) {
+        await Promise.race([settings.loadCompletion, stopped]);
+        if (signal.aborted || !live()) return;
+        settings = aiSettings();
+      }
+      if (settings.state.error || settings.state.saving)
+        throw "ai.modelChoicesCouldNotBeRead";
+    } finally {
+      signal.removeEventListener("abort", cancel);
+    }
+  }
   async function submit(kind?: PendingKind): Promise<void> {
     const version = current.draftVersion;
     const preparation = new AbortController();
@@ -1010,6 +1067,7 @@ export function workspaceChat(
     const captured = input();
     let accepted = false;
     try {
+      await waitForAccess(preparation.signal);
       await current.attachmentWrites;
       if (preparation.signal.aborted || !live()) return;
       const pending: PendingInput = {
@@ -1513,14 +1571,10 @@ export function workspaceChat(
       }
     },
     send(kind: PendingKind = "steering"): Promise<void> {
-      const settings = workspaceAiSettings(
-        scope,
-        current.state.status?.config?.connectionId,
-      ).state;
+      const settings = aiSettings().state;
       if (
         blocked() ||
         current.state.switchingMode ||
-        settings.loading ||
         settings.saving ||
         settings.error ||
         (current.state.ephemeral && current.state.attachmentBusy) ||

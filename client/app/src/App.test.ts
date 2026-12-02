@@ -573,6 +573,7 @@ describe("onboarding handoff", () => {
   );
 
   it.each([
+    ["snapshot", false],
     ["refresh", false],
     ["open", false],
     ["flush", false],
@@ -580,23 +581,38 @@ describe("onboarding handoff", () => {
     ["flush", true],
     ["navigation", false],
   ] as const)(
-    "lets Skip reveal the shell while %s is pending (failure: %s)",
+    "hands off to the workspace with %s pending (failure: %s)",
     async (stage, fails) => {
       const startDevelopments = vi
         .spyOn(await import("./onboarding/agent"), "startSetupDevelopments")
         .mockResolvedValue([]);
       const initial = await snapshot();
       vi.mocked(snapshot).mockResolvedValue({ ...initial, onboarding: true });
-      vi.mocked(action).mockImplementation(async () => {
-        vi.mocked(snapshot).mockResolvedValue({
-          ...initial,
-          onboarding: false,
-        });
-        return true;
-      });
       let release!: () => void;
       const pending = new Promise<void>((resolve) => {
         release = resolve;
+      });
+      vi.mocked(action).mockImplementation(async () => {
+        const entered = { ...initial, onboarding: false };
+        vi.mocked(snapshot).mockResolvedValue(entered);
+        if (stage === "snapshot") {
+          vi.mocked(snapshot)
+            .mockImplementationOnce(async () => {
+              await Promise.resolve();
+              const listener = vi
+                .mocked(listen)
+                .mock.calls.find(
+                  ([event]) => event === "workspaces-changed",
+                )![1];
+              listener({ event: "workspaces-changed", id: 1, payload: null });
+              return entered;
+            })
+            .mockImplementationOnce(async () => {
+              await pending;
+              return entered;
+            });
+        }
+        return true;
       });
       const refresh = vi
         .spyOn(await import("./ai/chat"), "refreshWorkspaceChats")
@@ -689,6 +705,14 @@ describe("onboarding handoff", () => {
         await settleViews();
         await wrapper.get("button").trigger("click");
         await settleViews();
+        if (stage === "snapshot") {
+          expect(wrapper.find(".handoff-shell").exists()).toBe(false);
+          expect(wrapper.get(".handoff-skip").attributes("data-ready")).toBe(
+            "false",
+          );
+          release();
+          await settleViews();
+        }
         expect(wrapper.get(".handoff-skip").attributes("data-ready")).toBe(
           "true",
         );
@@ -723,6 +747,12 @@ describe("onboarding handoff", () => {
         expect(open).toHaveBeenCalledOnce();
         if (stage !== "open" || !fails) expect(flush).toHaveBeenCalledOnce();
       }
+      if (stage === "snapshot")
+        expect(
+          ui.session.state.document?.layout.tabs[0]?.panes[0]?.navigation.entries.at(
+            -1,
+          )?.target,
+        ).toEqual({ kind: "conversation", conversationId: "setup-chat" });
       if (fails) {
         expect(wrapper.get(".workspace-notice").text()).toContain(
           stage === "open"
