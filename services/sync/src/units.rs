@@ -80,24 +80,16 @@ impl Store {
     pub fn expire_staged_batch(&mut self) -> Result<i64> {
         // Keep cleanup from waiting indefinitely while it holds the shared writer lock.
         let mut tx = self.write_with_timeout(Some("1s"))?;
-        let deleted = tx.query_one(
-            "WITH expired AS (
-                SELECT copy_id, id FROM units WHERE NOT retained AND expires_at <= statement_timestamp()
-                ORDER BY expires_at, copy_id, id LIMIT $1
-             ), removed AS (
-                DELETE FROM units u USING expired e WHERE u.copy_id = e.copy_id AND u.id = e.id
-                RETURNING u.byte_length
-             )
-             SELECT count(*), coalesce(sum(byte_length), 0) FROM removed",
-            &[&EXPIRY_BATCH_UNITS],
-        )?;
-        let mut count: i64 = deleted.try_get(0)?;
-        let mut released: i64 = deleted.try_get(1)?;
-        if count < EXPIRY_BATCH_UNITS {
-            let (v1_count, v1_bytes) =
-                crate::v1_staging::expire(&mut tx, EXPIRY_BATCH_UNITS - count)?;
-            count += v1_count;
-            released += v1_bytes;
+        // Leave room for both formats when both have a backlog.
+        let (legacy_count, legacy_bytes) = expire_legacy(&mut tx, EXPIRY_BATCH_UNITS / 2)?;
+        let (v1_count, v1_bytes) =
+            crate::v1_staging::expire(&mut tx, EXPIRY_BATCH_UNITS - legacy_count)?;
+        let mut count = legacy_count + v1_count;
+        let mut released = legacy_bytes + v1_bytes;
+        if count < EXPIRY_BATCH_UNITS && legacy_count == EXPIRY_BATCH_UNITS / 2 {
+            let (extra_count, extra_bytes) = expire_legacy(&mut tx, EXPIRY_BATCH_UNITS - count)?;
+            count += extra_count;
+            released += extra_bytes;
         }
         if count > 0
             && tx.execute(
@@ -151,6 +143,21 @@ impl Store {
         check_grant(&mut tx, session, copy)?;
         read_verified_unit(&mut tx, copy, unit_id, true)
     }
+}
+
+fn expire_legacy(tx: &mut Transaction<'_>, batch: i64) -> Result<(i64, i64)> {
+    let row = tx.query_one(
+        "WITH expired AS (
+            SELECT copy_id, id FROM units WHERE NOT retained AND expires_at <= statement_timestamp()
+            ORDER BY expires_at, copy_id, id LIMIT $1
+         ), removed AS (
+            DELETE FROM units u USING expired e WHERE u.copy_id = e.copy_id AND u.id = e.id
+            RETURNING u.byte_length
+         )
+         SELECT count(*), coalesce(sum(byte_length), 0) FROM removed",
+        &[&batch],
+    )?;
+    Ok((row.try_get(0)?, row.try_get(1)?))
 }
 
 pub(crate) fn charge_staging(

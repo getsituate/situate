@@ -159,6 +159,15 @@ fn staging_requires_exact_authorized_scope_and_verified_genesis() {
     assert!(row.get::<_, bool>(1));
     assert_eq!(row.get::<_, i64>(2), 0);
 
+    pg.batch_execute("UPDATE v1_staged_units SET unit = set_byte(unit, 90, 0)")
+        .unwrap();
+    assert!(matches!(
+        store.inspect_v1_unit(&owner, scope, expected.id),
+        Err(Error::CorruptData)
+    ));
+    pg.execute("UPDATE v1_staged_units SET unit = $1", &[&bytes])
+        .unwrap();
+
     pg.batch_execute("UPDATE v1_genesis SET entry_hash = decode(repeat('00', 32), 'hex')")
         .unwrap();
     assert!(matches!(
@@ -175,6 +184,44 @@ fn staging_requires_exact_authorized_scope_and_verified_genesis() {
     )
     .unwrap();
     assert_denied(&mut store, &owner, scope);
+}
+
+#[test]
+fn cleanup_makes_v1_progress_while_legacy_has_a_full_batch_backlog() {
+    let db = TestDatabase::new();
+    let mut store = Store::open(db.url(), true).unwrap();
+    let mut pg = connect(db.url());
+    let owner = support::register(&mut store, OWNER);
+    let scope = reserve(&mut store, &owner, 1);
+    install(&mut store, &owner, scope);
+    let (reference, bytes) = unit([1; 32], 1, 4);
+    store
+        .put_v1_unit(&owner, scope, None, reference.id, &bytes)
+        .unwrap();
+    let legacy = store.create_copy(&owner, "legacy", b"recovery").unwrap();
+    for ordinal in 0..70 {
+        store
+            .stage_unit(&owner, &legacy, legacy_unit(&format!("unit-{ordinal}")))
+            .unwrap();
+    }
+    pg.batch_execute(
+        "UPDATE units SET expires_at = statement_timestamp() - interval '1 minute';
+         UPDATE v1_staged_units SET expires_at = (SELECT clock_floor FROM v1_deployment)",
+    )
+    .unwrap();
+
+    assert_eq!(store.expire_staged_batch().unwrap(), 64);
+    let remaining = pg
+        .query_one(
+            "SELECT ciphertext_bytes, (SELECT count(*) FROM units),
+                (SELECT count(*) FROM v1_staged_units WHERE unit IS NOT NULL)
+         FROM limits",
+            &[],
+        )
+        .unwrap();
+    assert_eq!(remaining.get::<_, i64>(0), 21);
+    assert_eq!(remaining.get::<_, i64>(1), 7);
+    assert_eq!(remaining.get::<_, i64>(2), 0);
 }
 
 #[test]
