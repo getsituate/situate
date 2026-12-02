@@ -1,0 +1,30 @@
+ifndef::architecture-repository-root[]
+:architecture-repository-root: ../../..
+endif::[]
+ifndef::architecture-diagrams-root[]
+:architecture-diagrams-root: ../diagrams
+endif::[]
+
+[[synchronizing-an-open-workspace]]
+=== Synchronizing an open workspace
+
+*Target runtime.* The Application Core starts the exchange after an authorized workspace opens and passes the <<workspace-migrations,compatibility gate>>. It runs automatically while the workspace is open. Users can read and edit existing local content while the exchange runs; synchronization status shows when remote changes may still be pending. A device receiving its first copy cannot open content that has not yet arrived.
+
+.Official synchronization of a workspace with local changes. The service handles only encrypted revisions; the core validates and reconciles them before publication.
+image::{architecture-diagrams-root}/workspace-synchronization.svg["The Application Core obtains the service head through Official Sync Transport, validates the missing data, and reconciles it locally. Official Sync Transport uploads ciphertext and conditionally publishes the revision. After a lost reply, it asks for the result by publication ID."]
+
+==== Receive and reconcile
+
+. The Application Core obtains the current service head through Official Sync Transport. The transport retrieves and authenticates the encrypted manifest and the packs and state exports the device lacks. It reuses fully verified units after an interruption. An incomplete or unauthenticated revision is never activated.
+. The core checks workspace binding, Git dependencies and released-format compatibility before integration. It stages the candidate, reconciles it with the current local state, and checks again that intervening local edits are accounted for before applying it. If both devices changed the workspace, the core uses Git for content merging and confirmed operation records for file identity; a clean Git merge is not sufficient when a path has been reused or identity is uncertain.
+. The active Git history remains linear for the compatible view. Where a merge has two input histories, a separate Git ref retains the two-parent merge. The transfer preserves the active history and the merge refs needed to resolve references from either input. The core applies supported conversation and other state exports through their owners; importing a completed turn does not start an agent run. Synchronization does not transfer device-local AI configuration or layout. See <<git-derived-file-references>> and <<encrypted-git-synchronization>> for the data boundaries and remaining representation decisions.
+
+A blocking conflict pauses synchronization for this workspace, not its local editing or other workspaces. The core keeps both versions available and waits for resolution; the transport does not select a winner. See <<strategy-sync-conflicts>>.
+
+==== Publish and resume
+
+. If local changes need publication, the core prepares a revision from a stable local state. Official Sync Transport encrypts the manifest and client-built Git packs, uploads the missing ciphertext, and requests publication against the head it reconciled with. It retains the publication identifier and original request until the outcome is known.
+. The <<synchronization-service-building-blocks,Publication Catalog>> makes the revision current only after the ciphertext is stored and the expected head and device authorization still match. If another device published first, the core keeps its local edits and reconciles against the new head before trying again.
+. If the reply is lost, the transport checks the outcome by publication identifier. It treats an exact retry as the same operation, rather than sending a new publication to resolve an unknown outcome. On reopening, it resumes verified transfers and checks unresolved publications before proceeding. Transfer recovery does not replay interrupted local file operations. See <<synchronization-service-contract>> for staging and publication outcomes.
+
+For “synchronize then close,” the core checks that the relevant local changes are covered by a confirmed publication and that the revision reconciled in this exchange has been integrated locally. This does not mean other devices have received it. Newly retained local changes still count as pending. Offline, incompatible, conflicted or failed exchanges do not satisfy the close condition; see link:{architecture-repository-root}/requirements/data/requirements/REQ-0013-synchronization-service.md[REQ-0013].

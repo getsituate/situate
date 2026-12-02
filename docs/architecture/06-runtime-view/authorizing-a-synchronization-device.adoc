@@ -1,0 +1,22 @@
+ifndef::architecture-repository-root[]
+:architecture-repository-root: ../../..
+endif::[]
+
+[[authorizing-a-synchronization-device]]
+=== Authorizing a device for synchronization
+
+*Target runtime.* The user signs in on a new device and selects an officially synchronized workspace. Signing in identifies the account to the <<synchronization-service-building-blocks,Synchronization API>>; it does not unlock content or grant another workspace's keys. The device obtains access through an authorized device or the selected workspace's recovery key.
+
+==== Approve from a device
+
+. The new device creates a device key and starts a pairing request. The approving device already has decryption access to the selected workspace. The devices verify the pairing keys using evidence independent of the service. A mismatch stops the flow before the approving device prepares a grant.
+. The approving device encrypts the workspace key for the verified recipient and binds the grant to the workspace and pairing attempt. Workspace Access records the device grant for that workspace and makes the encrypted key material available to the recipient. Approval does not grant access to another workspace or expose its recovery key.
+. The receiving device verifies and opens the grant locally. Only then can it <<open-a-synced-workspace-on-another-device,download the workspace>> to a chosen location or reconnect a matching local copy. A missing, rejected or unusable grant leaves content locked.
+
+==== Use or replace a recovery key
+
+. The new device uses the selected workspace's recovery key to unlock encrypted key material locally. The recovery secret is not sent to the service. A key for a different workspace does not unlock the selected workspace. After recovery and workspace authorization succeed, the user can choose how to open the workspace on that device. A fresh device accepts the authenticated published state offered by the service; without an independent checkpoint it cannot prove that the state is the newest ever published. Unpublished changes on other devices are reconciled on later exchanges.
+. To replace the recovery key, a device that can already decrypt the workspace generates a new one without retrieving the old one. The app shows the new key during this flow only and waits for the user to confirm that it is secured.
+. The replacement takes effect only when the service accepts it for the current recovery state. If the result is unknown, the user keeps any copies of both keys and Situate checks the original operation rather than starting another replacement. Cancellation or failure before activation leaves the previous key valid. After activation, the old key cannot recover the workspace through the current service state. Replacement does not affect other workspaces or make older copies of recovery records unusable.
+
+The account, workspace and key boundaries follow link:{architecture-repository-root}/requirements/data/requirements/REQ-0013-synchronization-service.md[REQ-0013]. The <<approve-sync-on-a-second-desktop,desktop pairing interaction>> defines what the user compares. The <<synchronization-service-contract,service contract>> defines authorization and recovery state transitions. The protocol that binds code comparison to pairing keys and the treatment of a rollback to a previously superseded state on a returning device still require design and review.

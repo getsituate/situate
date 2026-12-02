@@ -1,0 +1,314 @@
+ifndef::architecture-repository-root[]
+:architecture-repository-root: ../../..
+endif::[]
+ifndef::architecture-diagrams-root[]
+:architecture-diagrams-root: ../diagrams
+endif::[]
+
+[[synchronization-user-flows]]
+=== Synchronization user flows
+
+These flows describe the intended interactions for the official synchronization service, not released functionality. Synchronization is optional and configured separately for each workspace. A Situate account gives access to the service; signing in alone does not unlock a workspace on another device. The <<strategy-sync-pilot,experimental pilot>> requires opt-in before these flows are available.
+
+[[synchronization-settings]]
+==== Find synchronization settings
+
+*Settings → Synchronization* manages the open workspace. It shows the account connected to that workspace and actions that apply to it. The <<sync-while-working,sync indicator>> provides a shortcut.
+
+The workspace chooser has two separate actions: *Bring a workspace from sync* to open a synced workspace, and *Application actions → Synchronization* to manage an account’s synced workspaces and device access without opening a workspace. Either can ask the user to sign in or choose among signed-in accounts. Adding or switching accounts there does not change any workspace’s existing connection.
+
+Within a workspace, settings, synchronization, account settings and conflict review are destinations in the pane’s history. Going back or forward does not reopen a setup or confirmation dialog or repeat an action. Local use and custom synchronization plugins do not require a Situate account.
+
+[[set-up-sync-for-an-existing-workspace]]
+==== Set up sync for an existing workspace
+
+A user wants to use an existing local workspace on another device. They open that workspace’s <<synchronization-settings,Synchronization settings>> and choose *Set up synchronization*. Workspace creation does not start synchronization. The experimental pilot does not require a purchase or payment.
+
+image::{architecture-diagrams-root}/first-workspace-sync.svg["With the workspace selected on the Synchronization page, the user signs in if needed, then saves or prints the recovery key. Cancelling leaves the workspace local. Confirming starts the first background upload. Once the service confirms the upload, the workspace is ready to add on another device."]
+
+===== Before the first upload
+
+* The user can see which Situate account will be connected and switch it before starting. If the user signs in or creates an account, Situate returns to setup for the same workspace. Signing in does not start an upload.
+* Situate shows a new recovery key for this workspace. *Open PDF* generates a document and opens it in the system’s default PDF application, where the user can save or print it. Opening the PDF does not confirm that the key is secured. The user keeps the key apart from the workspace. Situate does not show or export the key again after setup. With access to the account, the key can unlock this workspace even if no previously authorized device is available.
+* Confirming that the key is saved also starts synchronization. The local folder stays in place. Workspace content and history are transferred with end-to-end encryption. Device-local AI settings and credentials do not transfer.
+
+===== While uploading and after completion
+
+The user can leave settings and keep working while the workspace is open. The first upload uses the same <<sync-while-working,progress and interruption states>> as later uploads. The workspace does not appear in *Bring a workspace from sync* until the service confirms the first usable state. Its settings then show how to open it on another device, without a success dialog. Newer edits may still be pending, and each additional device still needs <<authorizing-a-synchronization-device,access to the workspace>>.
+
+===== Cancellation and interruption
+
+[cols="2,3",options="header"]
+|===
+|If… |What happens
+
+|The user cancels before confirming the recovery key
+|The workspace stays local. No workspace content is uploaded. A completed sign-in is separate from workspace setup.
+
+|Situate cannot tell whether the connection succeeded
+|It checks the outcome before retrying, without reporting success or creating a second server copy.
+
+|The upload is interrupted
+|Local work remains available. The transfer resumes when the workspace is open and connectivity returns, subject to any other synchronization blockers.
+
+|The user closes the workspace with changes still pending
+|Situate <<close-with-pending-synchronization,tries to synchronize before closing>>. If changes are still pending after a short wait, the user can close now and keep the local changes for reopening.
+|===
+
+See link:{architecture-repository-root}/requirements/data/requirements/REQ-0013-synchronization-service.md[REQ-0013] for synchronization and recovery requirements and <<synchronizing-an-open-workspace,synchronizing an open workspace>> for the technical flow.
+
+[[open-a-synced-workspace-on-another-device]]
+==== Open a synced workspace on another device
+
+The first upload has completed. The user wants to open the same workspace on a device that does not have a local copy. The workspace entry window offers *Bring a workspace from sync* alongside the actions for creating a workspace or opening a local folder.
+
+image::{architecture-diagrams-root}/open-synced-workspace.svg["The user signs in if needed, selects a workspace, and gets access by approving the request on an authorized device or entering the workspace recovery key. They confirm a local folder, download the workspace, and open it once the download is ready."]
+
+===== Get access to the workspace
+
+After signing in, the user selects the workspace. The app shows *Approve on another device* first and keeps *Use recovery key* visible on the same screen. The user can choose the recovery key directly without first sending an approval request. A device that already has access to this workspace can approve a verified request; the recovery key for a different workspace cannot unlock it. See <<approve-sync-on-a-second-desktop,desktop pairing>> for the verification interaction and <<authorizing-a-synchronization-device>> for the technical flow.
+
+If the request is rejected or expires, the app explains that access was not granted. The user can try again or use the workspace recovery key. *Can’t unlock this workspace?* explains why the workspace remains locked if neither method is available. The download flow does not offer a sync restart from a local folder.
+
+[[approve-sync-on-a-second-desktop]]
+===== Approve a second desktop device
+
+On the new computer, the user selects the workspace and chooses *Approve on another device*. Situate opens *Approve device access* over the workspace on a computer that already has access. It identifies the requesting device and workspace. Both computers show a short verification code. The user approves only if the codes match. Closing the dialog without approving leaves the requester without access. This flow requires neither a camera nor a phone.
+
+image::{architecture-diagrams-root}/approve-sync-device.svg["The user requests access from a new computer. Situate shows the request on a computer that already has access. They compare the codes. If the codes match and the user approves, Situate grants the new computer access to the selected workspace. A mismatch stops the request."]
+
+If the request fails, expires, or is rejected, the workspace stays locked on the new device. The user can start a new request or use the workspace recovery key. The verification code is for this pairing attempt; it is not the email sign-in code or the workspace recovery key. Pairing verification must be independent of the service; the protocol for the comparison is open. See <<adr-0029>>.
+
+A future authorized mobile device could scan a pairing QR code shown on the new computer. The code would identify the pairing attempt, not contain a usable workspace key or a recovery key. QR-assisted approval does not replace a camera-free route on desktop.
+
+===== Download and open
+
+Situate proposes a location and shows the full destination path. The user can choose another location from the *Save in* row. Only *Download and open* starts the transfer. If it is interrupted, the user can resume it to the same destination; Situate opens the workspace only after the local copy is ready. Device-local AI settings and credentials are not copied.
+
+If a matching local copy already exists, the user can <<reconnect-an-existing-local-copy,reconnect it>> or choose another folder to download a separate copy. The separate download does not modify the existing folder or include its unsynced changes.
+
+See link:{architecture-repository-root}/requirements/data/requirements/REQ-0044-select-and-remember-workspaces.md[REQ-0044] for the workspace entry window and link:{architecture-repository-root}/requirements/data/requirements/REQ-0013-synchronization-service.md[REQ-0013] for workspace access and initial synchronization.
+
+[[reconnect-an-existing-local-copy]]
+==== Reconnect an existing local copy
+
+The user has a local copy of a workspace that is already synchronized on another device. The copy may contain edits that never reached the service. To keep using that folder, the user opens the local workspace and chooses *Reconnect this copy* in its <<synchronization-settings,Synchronization settings>>. Situate can also offer reconnection after the user authorizes access in *Bring a workspace from sync* and it finds a matching local folder.
+
+image::{architecture-diagrams-root}/reconnect-local-workspace.svg["The user selects a local workspace on the Synchronization page, chooses which synced workspace to reconnect it to and gets access if needed. If Situate can verify the match, the user confirms reconnection and Situate reconciles changes from both copies. Otherwise the local copy remains usable without a new connection."]
+
+===== Confirm the connection
+
+The user selects the synced workspace and <<authorizing-a-synchronization-device,authorizes this device>> if it does not already have access. Situate verifies that the local copy belongs to the selected workspace; a matching name alone is not enough. Before confirming, the user sees which local folder and synced workspace will be connected. Confirmation starts synchronization without changing the workspace recovery key, creating a new synced workspace, or replacing the local folder.
+
+If the match cannot be verified, access is unavailable, or the user cancels before confirming, the local copy remains usable. Situate does not modify the selected synced workspace. The user can check which synced workspace they selected, or download a separate copy if they have access.
+
+===== Keep changes from both sides
+
+Situate reconciles the local and synced changes before uploading a new shared state. It combines changes that do not require a decision. If a conflict needs a decision, the workspace stays usable locally, both versions remain available, and synchronization pauses for that workspace until the user resolves the conflict. Situate does not ask the user to choose a whole copy to overwrite the other. If the connection drops during the first exchange, local work remains available and synchronization stays pending. See <<synchronizing-an-open-workspace>> and <<strategy-sync-conflicts>>.
+
+[[sign-in-for-synchronization]]
+==== Sign in or create an account for synchronization
+
+Account setup and sign-in take place in the app. The initial service asks for an email address but no name or other profile details. It has no browser-based account flows.
+
+image::{architecture-diagrams-root}/sign-in-for-sync.svg["The user starts a sync task. If already signed in, they continue directly. Otherwise they sign in or create an account in Situate and continue the same task, or cancel and return without signing in."]
+
+When a user starts setting up sync or bringing a synced workspace to this device, Situate asks them to sign in or create an account only if needed. After sign-in, Situate shows the account and continues the same task. For a local workspace, the user proceeds to <<set-up-sync-for-an-existing-workspace,secure its recovery key>>. On a new device, the user proceeds to <<open-a-synced-workspace-on-another-device,workspace selection and device authorization>>. Signing in neither starts an upload nor grants access to encrypted content.
+
+If sign-in fails, the user can retry or cancel. Cancelling returns them to where they started without enabling synchronization. Existing local content remains usable.
+
+[[email-code-sign-in]]
+===== Sign in with an email code
+
+In the initial release, registration and sign-in start with the same email field. The user requests a one-time code and enters it in Situate without choosing between sign-in and registration first.
+
+image::{architecture-diagrams-root}/sync-sign-in-methods.svg["The user requests and enters an email code in Situate. If the code is rejected, they can check it or request a new one. If it is accepted, the user signs in to their existing account or confirms creation of a new one, then continues the same sync task."]
+
+Situate does not indicate whether an account exists until it accepts the code. An accepted code signs the user in if the address already has an account. Otherwise, Situate asks the user to confirm account creation. Cancelling at this point leaves the user signed out and creates no account.
+
+Passwords and single sign-on (SSO) are planned for later releases. SSO providers and how to add a sign-in method to an existing account remain open.
+
+[[recover-account-access]]
+===== Recover account access after losing access to email
+
+image::{architecture-diagrams-root}/recover-account-access.svg["A user who loses access to their email inbox can change and verify their address in Situate if still signed in on a device. If signed out everywhere, they can ask support to review an account recovery request."]
+
+*Still signed in.* The user can change their sign-in address in the app's account settings without needing access to the old inbox. The new address replaces the old one only after verification. The account and its workspaces stay the same. Any additional checks for changing the address are open.
+
+*Signed out everywhere.* The user can contact support from the sign-in flow without signing in. Support reviews whether it can verify account ownership. A request does not guarantee restored access. The verification procedure is open.
+
+Restoring account access does not unlock encrypted workspace content. A new device still needs <<authorizing-a-synchronization-device,workspace access>>. Support never asks for sign-in codes, passwords or workspace recovery keys.
+
+[[sign-out-on-all-devices]]
+===== Sign out on all devices
+
+Account sessions do not expire. The only sign-out action in account settings is *Sign out on all devices*. It ends all sessions for that account, including the current one. If Situate cannot confirm that all sessions ended, it does not report a successful sign-out.
+
+image::{architecture-diagrams-root}/sign-out-everywhere.svg["The user signs out on all devices. Once sign-out is confirmed, synchronization pauses and local work remains available. The user can sign in again on a device to resume synchronization there. If sign-out cannot be confirmed, Situate reports that outcome."]
+
+Signing out keeps local and synchronized copies intact. Users can still read and edit local content, and pending changes stay on the device. The synchronization status offers *Sign in again*. Signing in to the same account resumes synchronization on that device for open workspaces it is still authorized to access. It does not sign in other devices or restore any revoked workspace access.
+
+[[sync-while-working]]
+==== Check synchronization while working
+
+The user can work with existing local content immediately. For an open workspace with sync configured, Situate exchanges changes automatically when connected. The user does not have to save or start synchronization manually.
+
+image::{architecture-diagrams-root}/sync-while-working.svg["The user opens a workspace and works with local content. The indicator distinguishes inactive sync, active sync with no transfer in progress, and active sync sending or receiving changes."]
+
+The sync cloud sits beside *Settings* in the workspace sidebar. Its menu shows the current state, the last successful exchange when known, and a shortcut to *Synchronization settings*. Routine transfers and offline states do not draw attention. A conflict, storage limit or missing sign-in marks the indicator and takes the user to the relevant action. When the sidebar is hidden, the navigation control carries the mark instead.
+
+The settings and cloud menu show the same upload progress when transferred and total volume are known. *Upload interrupted* keeps the last reported progress in view. An info button beside the status in settings explains that the user can keep working locally and the transfer can resume. The bar disappears after completion. Upload progress alone does not establish that the service published the revision or that another device has received it.
+
+[cols="1,3",options="header"]
+|===
+|State |What the indicator conveys
+
+|Active, not transferring
+|Sync is running for this workspace, but no data is being sent or received right now. A lack of transfer does not mean that sync is off or that changes have reached other devices.
+
+|Transferring
+|Situate is sending or receiving workspace data. Changes may still be pending.
+
+|Inactive
+|Sync is not configured or is paused, for example because the device is offline, the user is signed out, or a conflict needs attention.
+|===
+
+When offline, changes stay on the device. If connectivity returns while the workspace is open and nothing else blocks sync, transfer resumes automatically. After <<sign-out-on-all-devices,signing out>>, the indicator offers a way to sign in again. See <<synchronizing-an-open-workspace>> for when an exchange counts as complete.
+
+[[review-synchronization-conflicts]]
+==== Review synchronization conflicts
+
+The user changes the same passage in a note on two devices. Situate cannot combine the changes automatically. Synchronization pauses for the affected workspace. The user can keep editing other items locally, and other workspaces continue to synchronize independently.
+
+image::{architecture-diagrams-root}/review-sync-conflicts.svg["Situate pauses synchronization and signals that conflicts need a decision. The user can keep working locally and return later, or open the conflict list, compare versions, choose a resolution and confirm it. Synchronization resumes once all conflicts are resolved."]
+
+The sync indicator opens the workspace’s conflict list. The user can inspect both versions before choosing, or return later without losing either version. The initial notice does not interrupt local work.
+
+The text comparison aligns the versions and scrolls them together. Long stretches of unchanged text are collapsed and can be expanded. Users can move between changes and enlarge the comparison without losing their place or selection.
+
+[cols="1,3",options="header"]
+|===
+|Conflict |Available choices
+
+|Text
+|Choose the version on this device or the incoming version. Choosing either version does not require AI. The pilot offers manual resolution only. For the regular release, a combined version prepared with the agent in chat must be reviewed before it is applied.
+
+|Binary file
+|Keep either version or keep both as separate files.
+
+|Different plugin source revisions with the same version number
+|Choose one revision. The other stays in history. Selecting a revision does not activate it.
+|===
+
+Inspecting or selecting a version does not apply it. The user confirms the resolution for each item. If applying it fails, both versions remain available and the item still needs attention. If a newer version makes a choice out of date, the user reviews the updated comparison before confirming. Synchronization resumes automatically after the last blocking conflict is resolved; it is not reported as complete until the exchange succeeds.
+
+See <<strategy-sync-conflicts>> for merge rules and the distinction between conflicts and damaged workspace history.
+
+[[close-with-pending-synchronization]]
+==== Close a workspace with changes still to sync
+
+When the user closes the last window of a workspace with changes still to sync, Situate dims the workspace and shows it is preparing to close. If synchronization succeeds within three seconds, the window closes without a decision dialog. Otherwise a dialog shows what is blocking closure and offers the choices below. It shows upload activity only while a transfer is running. A local-only workspace or one with no pending changes does not wait for synchronization.
+
+image::{architecture-diagrams-root}/close-with-pending-sync.svg["Situate shows closing feedback while trying to sync. If sync finishes within three seconds, the workspace closes without a decision dialog. Otherwise the user can keep waiting, close now with changes retained locally, or keep the workspace open."]
+
+[cols="1,3",options="header"]
+|===
+|Choice |What happens
+
+|Keep waiting
+|Situate continues trying to sync and closes the workspace automatically once synchronization succeeds. The user can still close now or cancel closing.
+
+|Close now
+|Situate keeps the local changes and stops synchronization for this workspace. It resumes on reopening when synchronization is available. Those changes may not yet be available on other devices.
+
+|Keep open
+|The workspace stays open without a scheduled close. Normal synchronization continues whenever it can.
+|===
+
+If the device is offline, a <<review-synchronization-conflicts,conflict needs a decision>>, or synchronization fails, the workspace stays open when the user chose to wait. Situate shows what is blocking synchronization and does not treat waiting as a completed exchange.
+
+Work already running in the workspace has its own close decision. Stopping that work does not choose what to do with pending changes. The two decisions do not require separate dialogs. See <<synchronizing-an-open-workspace>> for how Situate determines that synchronization has completed.
+
+[[manage-synced-workspace-devices]]
+==== See synced workspaces and manage device access
+
+Users can manage devices for the open workspace in its <<synchronization-settings,Synchronization settings>>. To manage another workspace without opening it, they use the chooser’s *Application actions → Synchronization*, sign in if needed, select the account and choose *View devices* for that workspace.
+
+image::{architecture-diagrams-root}/manage-synced-workspace-devices.svg["The user signs in if needed, selects a workspace on the Synchronization page and sees which devices have access. They select a device and confirm revocation without having to unlock the workspace. Cancelling leaves access unchanged. Confirming revocation stops the device from syncing this workspace."]
+
+The overview lists the workspaces connected to the official service. For each workspace, it shows which devices can synchronize it. The list identifies each device and marks the current one when present. Workspace content remains in the workspace itself; the overview does not display notes, files or chats. After signing in, the user can see the workspace and device lists and revoke device access even on a new device that has not unlocked any workspace. This lets the user remove a lost device without opening workspace content. The exact metadata shown in these lists remains open. Reading the synchronized content still requires <<authorizing-a-synchronization-device,authorizing the new device for the workspace>>.
+
+The user revokes access for one device in one workspace at a time. Before revoking access, Situate identifies the workspace and device and explains the effect: that device can no longer upload or download changes for this workspace through the service. This does not sign the device out of the account, change its access to other workspaces, or erase content already on it. The workspace and its copies remain intact. Situate reports revocation only once the service confirms it; if the result is unclear, it does not show the device as removed.
+
+Revoking service access is distinct from protecting future content if someone has obtained the workspace key from a compromised device. See <<adr-0029>> for key rotation and its limits.
+
+[[view-account-data-and-copy-workspaces]]
+==== View account data or copy a workspace
+
+image::{architecture-diagrams-root}/view-sync-data.svg["The user can view account and synchronization details in Situate, use the privacy contact for access to personal data held by the service, or copy a closed local workspace folder to keep a copy of its contents."]
+
+Account settings show the sign-in email address. The Synchronization page shows connected workspaces and their devices. To request access to personal data held by the service or a copy of that data, users use the contact listed in the https://getsituate.com/privacy.html[privacy notice]. The initial release has no in-app export for service-held data.
+
+To keep a copy of workspace content already on the device, the user closes the workspace and copies its folder. The service cannot provide a decrypted copy of workspace content. See link:{architecture-repository-root}/requirements/data/requirements/REQ-0038-copy-portable-workspaces.md[REQ-0038] for what a local workspace copy includes.
+
+[[replace-workspace-recovery-key]]
+==== Replace a workspace recovery key
+
+The user no longer has the recovery key but can still open the workspace on an authorized device. They select that workspace on the <<synchronization-settings,Synchronization page>> and choose *Replace recovery key*. A device that is only signed in cannot do this.
+
+image::{architecture-diagrams-root}/replace-workspace-recovery-key.svg["From a device that can decrypt the workspace, the user generates a new recovery key and saves or prints it. Cancelling before submission leaves the previous key valid. The new key replaces the old one only after the service confirms the change."]
+
+Situate shows the new key and offers *Open PDF* so the user can save or print the key in the system’s PDF application. The user confirms that the new key is secured; the previous key is not needed. Situate does not show or export the new key again after the replacement flow ends.
+
+Cancelling or failing before the replacement takes effect leaves the previous key valid. If Situate cannot confirm the outcome, it does not say which key is active. The user should keep any copies of both keys and use *Check recovery key status* in Synchronization settings before discarding either key. Once the service confirms the replacement, only the new key can recover this workspace through the current service state. Other workspaces are unaffected. See <<authorizing-a-synchronization-device>> for how replacement takes effect.
+
+[[restart-sync-from-a-local-copy]]
+==== Restart synchronization from a local copy
+
+If no authorized device or recovery key can unlock the synced workspace, the user can restart sync from a usable local copy. They open that copy, go to its <<synchronization-settings,Synchronization settings>> and choose *Reconnect this copy*. *Can’t unlock this workspace?* offers the restart after Situate matches the local workspace to the synced one. It is not available in *Bring a workspace from sync*.
+
+image::{architecture-diagrams-root}/restart-sync-from-local-copy.svg["If no device or recovery key can unlock the synced workspace, open a usable local copy and use its Synchronization settings to restart. Review the local folder, then secure a new recovery key before starting the upload."]
+
+Before proceeding, the user sees the local folder that will be the source. Situate explains that a restart does not recover changes that exist only in the old synced copy. If the user cancels before starting, the local folder stays usable and the existing sync state is unchanged.
+
+The user saves or prints a <<set-up-sync-for-an-existing-workspace,new workspace recovery key>> and confirms it is secured before the first upload. Synchronization starts from the selected folder; it does not restore the previous encrypted state. Other devices keep their local data. They must reconcile with the new sync state before publishing changes rather than silently replacing it with an old copy.
+
+Without a usable local copy or a way to unlock the encrypted workspace, Situate and support cannot recover the content. Recovering the account, restoring a file from its local history, and repairing damaged local history are separate tasks. See link:{architecture-repository-root}/requirements/data/requirements/REQ-0013-synchronization-service.md[REQ-0013] for the restart and recovery boundaries.
+
+[[sync-blocked-by-a-storage-limit]]
+==== Keep working when a storage limit blocks sync
+
+image::{architecture-diagrams-root}/sync-storage-limit.svg["A storage limit blocks a sync attempt. Situate explains what blocked the transfer. Local changes are retained and the user can keep working."]
+
+The pilot has no dedicated storage overview. If the <<strategy-sync-pilot,account storage limit>> or a local storage limit blocks a transfer, the standard error dialog explains which limit was reached. The workspace stays usable, and pending local changes remain on the device. Situate does not report the blocked transfer as complete.
+
+[[stop-syncing-on-this-device]]
+==== Stop syncing a workspace on this device
+
+The user wants to keep a workspace on this device without sending or receiving further changes here. They choose *Stop syncing on this device* in that workspace’s <<synchronization-settings,Synchronization settings>>.
+
+image::{architecture-diagrams-root}/use-workspace-locally.svg["The user selects the workspace and chooses to stop syncing on this device. Cancelling leaves synchronization unchanged. Confirming keeps the local copy and stops synchronization here without affecting other devices."]
+
+Before confirming, the user sees which workspace and device are affected and whether local changes are still pending. Confirming keeps the workspace folder and all local changes. It does not remove the copy held by the service, stop synchronization on other devices, or sign the user out. Cancelling leaves the connection unchanged. The user can <<reconnect-an-existing-local-copy,reconnect the local copy>> later.
+
+[[delete-a-workspace-from-sync]]
+==== Delete a workspace from the synchronization service
+
+In the workspace’s <<synchronization-settings,Synchronization settings>>, or from its device list in the workspace chooser’s *Synchronization* page, the user chooses *Delete synced copy*. Unlike <<stop-syncing-on-this-device,stopping sync on one device>>, this ends synchronization for that workspace on all devices.
+
+image::{architecture-diagrams-root}/delete-synced-workspace.svg["The user selects a workspace, reviews the consequences, verifies the request with a fresh email code and separately confirms deletion. A local copy is not required. Cancelling before submission leaves synchronization unchanged. Once the service confirms deletion, the workspace is no longer available from sync, and local copies remain. If the outcome is unclear, Situate does not report success."]
+
+Before confirming, Situate explains that local copies, including changes not yet uploaded, stay on their devices. Content that exists only in the service copy will no longer be available through sync. If Situate has no usable local copy on this device, *Download a copy first* opens the <<open-a-synced-workspace-on-another-device,authorization and download flow>>. A local copy is not required. The user verifies the deletion request with a fresh email code and then explicitly confirms deletion of the selected workspace’s server copy. Signing in earlier does not satisfy this verification. Cancelling before submission leaves the copy unchanged.
+
+Situate reports success only after the service confirms that the workspace is no longer available through sync. If the outcome is unclear, Situate does not report success. Devices cannot recreate the deleted service copy by uploading old changes. To use synchronization again, the user explicitly <<set-up-sync-for-an-existing-workspace,sets it up from a local workspace>>. See <<synchronization-service-contract>> for publication and deletion boundaries.
+
+[[delete-the-situate-account]]
+==== Delete the Situate account
+
+The user selects *Delete account* in the app's account settings. Before deleting anything, Situate identifies the account, lists the affected synced workspaces, and explains that local workspace folders and pending local changes stay on their devices. Copies that existed only with the service will no longer be available through sync. The user can back out to download a copy first; a download is not required.
+
+image::{architecture-diagrams-root}/delete-situate-account.svg["The user opens Delete account, reviews the consequences, and verifies the request with a fresh email code. They can cancel or confirm deletion. Once confirmed by the service, account access and synchronization end on all devices. Local workspaces remain."]
+
+The user verifies the request with a fresh email code and explicitly confirms deletion. Cancelling before sending the request leaves the account and synchronization unchanged. If Situate cannot confirm the outcome, it does not report that deletion succeeded.
+
+Once the service confirms deletion, the account can no longer sign in, its sessions end on all devices, and its workspace copies are no longer available through the service. Local workspaces still open without a Situate account. This does not erase device files or data held by a custom sync provider. The <<strategy-sync-pilot,pilot does not back up server copies>>.

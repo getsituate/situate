@@ -28,7 +28,7 @@ Several workspaces can operate independently in separate desktop windows. Mobile
 Execution and synchronization require that workspace to remain open, not merely a running application; closing its last window stops its agents, plugins, automation and synchronization without stopping other workspaces.
 The native host coordinates whether closure may start through <<glossary-lifecycle-admission,Lifecycle Admission>>, distinct from accepting individual requests through Operation Admission.
 The <<strategy-workspace-closure,closure policy>> blocks new starts while the user decides, preserves running work on cancellation and warns that aborting does not undo external effects.
-Pending synchronization remains a separate choice between synchronization before closure and retaining local changes for later. Combined presentation of those choices remains open.
+Situate tries to finish pending synchronization separately from handling running work. After a short wait it offers the <<close-with-pending-synchronization,synchronization choices>> if changes are still pending.
 Mobile work remains subject to operating-system limits; suspension and forced termination cannot guarantee interactive closure.
 
 At application startup, Situate automatically reopens the workspaces that were last open.

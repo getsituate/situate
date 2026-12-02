@@ -1,0 +1,18 @@
+digraph RestartSyncFromLocalCopy {
+  graph [rankdir=TB, bgcolor="#fffefa", pad=0.25, nodesep=0.4, ranksep=0.45];
+  node [shape=box, style="rounded,filled", fillcolor="#f6f3ee", color="#6a5c70", fontcolor="#30203e", fontname="Helvetica", fontsize=15, margin="0.18,0.12", penwidth=1.2];
+  edge [color="#6a5c70", fontcolor="#30203e", fontname="Helvetica", fontsize=12, arrowsize=0.75];
+
+  locked [label="No device or recovery key\ncan unlock the synced workspace"];
+  copy [label="Usable local\ncopy available?", shape=diamond, margin="0.1,0.06"];
+  unavailable [label="Content cannot be recovered"];
+  select [label="Open the local workspace\nand choose Reconnect this copy"];
+  confirm [label="Choose Restart sync from a local copy\nand review the source folder"];
+  secure [label="Save or print the new\nworkspace recovery key"];
+  restart [label="Confirm the key is secured\nand start sync from this copy", fillcolor="#eee7f9", color="#6232bc"];
+
+  locked -> copy;
+  copy -> unavailable [label=<<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="4"><TR><TD>No</TD></TR></TABLE>>];
+  copy -> select [label=<<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="4"><TR><TD>Yes</TD></TR></TABLE>>];
+  select -> confirm -> secure -> restart;
+}

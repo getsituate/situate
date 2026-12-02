@@ -1,0 +1,80 @@
+[[synchronization-service-contract]]
+=== Synchronization service contract
+
+The Situate Synchronization Service authorizes devices, stores encrypted revisions and selects the published revision. It treats encrypted manifests and payloads as opaque bytes; the client validates and reconciles the workspace data. This section defines the behavior at that boundary, independent of the wire encoding and cryptographic protocol.
+
+==== Scope and authority
+
+An account session identifies the account and device. A workspace grant authorizes that device to access one server copy. Local decryption is a separate check. An authenticated account can list and manage its copies without unlocking them; an account session alone does not permit reading revision payloads or issuing a content grant. The service uses its own non-reusable identifiers for server copies. A local path, workspace name or diagnostic identifier is not evidence of access or identity. Restarting synchronization creates a new server copy identity; old grants and transfers do not carry over.
+
+[cols="1,3",options="header"]
+|===
+|Operation |Precondition and result
+
+|Create a server copy
+|An authenticated device explicitly creates an unpublished copy under its account. The service records its new identity, the initial device grant and the opaque recovery record. Setup retries refer to the same creation. Creating a copy never grants access to an existing one or makes the new one available for download before first publication.
+
+|Request and approve pairing
+|A signed-in requester starts an expiring attempt for one copy and device. The client devices compare evidence derived independently of the service before approval. The approver must still have a current grant when the service accepts its approval. The service records the recipient's grant and encrypted key envelope together, once for that attempt. An attempt rejected, expired or cancelled before acceptance cannot grant access. The recipient checks the envelope against the verified sender, recipient, attempt, copy and key generation before using it. See <<adr-0029>>.
+
+|Recover access
+|A signed-in account may retrieve the selected copy's current encrypted recovery record without a workspace grant. The client opens it locally with the recovery secret. Granting access to a new device requires fresh, replay-resistant evidence of recovery bound to that device, server copy and current recovery generation. The service must verify that evidence without learning the secret or workspace content key. Opening a record locally is not a trusted service assertion; the proof mechanism remains open. Recovery does not expose revision payloads before authorization.
+
+|Replace recovery record
+|A device that can decrypt the workspace prepares a new record after the user secures the new key. The service checks the device grant and expected recovery generation. It replaces the record and its corresponding recovery authorization state together or leaves both unchanged. A retry or status lookup refers to the same replacement; a concurrent replacement cannot overwrite a newer generation. Replacing recovery protection does not rotate the content key or invalidate older records already copied elsewhere.
+
+|Revoke a device
+|The account can revoke one device's grant on one copy without decrypting the workspace. The service rejects new reads, uploads and publications under the revoked grant, including publication of ciphertext staged before revocation. This does not recall bytes already delivered, erase local data or replace content-key rotation.
+|===
+
+A fresh device can accept authenticated published state without proof that it is the newest ever published. A returning device must not silently integrate a state it already knows has been superseded. The production protocol still needs authenticated checkpoint and rollback handling. The service must not accept a client flag saying that pairing or recovery succeeded.
+
+==== Transfer and publication
+
+[cols="1,3",options="header"]
+|===
+|Operation |Precondition and result
+
+|Read the head
+|With a current grant, read the published revision identifier and references needed to retrieve its ciphertext, or observe that no revision has been published. Incomplete first uploads do not appear in the account's list of workspaces available to bring from sync.
+
+|Stage or resume ciphertext
+|Stage immutable units under the authorized server copy. A unit is reusable on upload only when the service has durably accepted the complete bytes and checked their length and ciphertext digest. A retry with matching bytes reuses the unit; conflicting bytes for the same unit are rejected. After interruption, the client can query accepted units and resend missing or incomplete units. A digest checks stored bytes, not whether the sender produced valid encrypted workspace data. On download, it keeps only complete units authenticated in the intended context; staging never activates a revision or changes working files.
+
+|Publish a revision
+|Submit an operation identifier, the expected previous head (absent for first publication), and opaque identifiers for the manifest and all required ciphertext units. In one publication decision the service checks the current authorization and copy state, expected head and availability of every declared unit, then advances the head and records the outcome. A rejected or incomplete request does not advance the head. Publication makes the referenced units ineligible for staging cleanup. The service checks the declared list; only the client can verify it against the encrypted manifest and validate its Git history and formats.
+
+|Check the outcome
+|The service scopes an operation identifier to its action, account, server copy and originating device. The authorized caller looks up the original operation after a missing response. Outcomes distinguish committed, rejected and not recorded. An exact retry is the same operation; reuse of the identifier with different input is rejected. An unrecorded result does not prove that the original request is no longer in flight. If a retry is needed, use the same identifier and input, not a second operation. After a stale-head rejection, reconcile with the new head before submitting a new publication. A successful upload is not a successful publication or proof of local integration.
+|===
+
+The <<strategy-sync-pilot,pilot limit>> covers all synchronized workspaces on the account. Enforcement must use server-observable ciphertext sizes, not client-reported plaintext sizes. Bound staging separately so incomplete uploads cannot consume unbounded space. Enforce admission across concurrent workspaces on the same account; a limit rejection does not replace the last published revision or alter local data. Which retained objects count, reservation lifetimes and cleanup ordering require a storage design before external use.
+
+Deletion of a server copy or the entire account requires fresh email verification scoped to that action and target, followed by separate confirmation. Once deletion makes a copy unavailable, a staged upload, retry or stale grant cannot bring it back. The pilot has no server-copy backups; any later restore procedure must preserve deletions.
+
+==== Contract checks
+
+[cols="2,3",options="header"]
+|===
+|Boundary |Expected result
+
+|Account or workspace mismatch; expired or rejected pairing; replay with another recipient
+|No payload access or new grant. No plaintext or key material is required for the service to deny the request.
+
+|Wrong recovery key or stale generation; two replacements from the same generation; lost replacement reply
+|A wrong key does not open the record or obtain a grant. Only one replacement takes effect; checking its outcome does not generate another key.
+
+|Interrupted transfer; wrong ciphertext on retry; cleanup racing publication
+|Verified units can be reused. Incomplete or mismatching input does not advance the head. Cleanup cannot remove a unit referenced by a published revision.
+
+|Competing publications; lost reply after commit; changed input under an existing identifier
+|Only one request advances the expected head. An exact retry recovers its result without publishing again. A changed request cannot reuse the identifier.
+
+|Revocation or deletion after staging; verification for a different deletion target
+|A stale grant or deleted copy cannot publish. Verification for another target cannot delete the selected copy or account.
+
+|Concurrent transfers across the account limit
+|Concurrent requests cannot exceed the account's allowance. The last published revision and local changes remain intact.
+|===
+
+Before external availability, specify version negotiation and retry retention, obtain independent review of the complete pairing and recovery protocol, and verify released-format compatibility and interrupted integration in the client. See <<encrypted-git-synchronization>> for the client and protocol boundaries.

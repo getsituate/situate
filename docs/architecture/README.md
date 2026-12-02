@@ -2,7 +2,7 @@
 
 Read [Situate Architecture](index.adoc). The document follows the [arc42 chapter structure](https://arc42.org/overview), with `index.adoc` as the entry point. Each numbered chapter file includes topic files from a directory with the same basename, such as [`04-solution-strategy/`](04-solution-strategy/).
 
-[ADR-0015](09-architecture-decisions/ADR-0015-client-encrypted-git-pack-transport.adoc) proposes client-encrypted incremental Git packs and records the rationale and alternatives. The [encrypted Git synchronization concept](08-cross-cutting-concepts/encrypted-git-synchronization.adoc) in chapter 8 covers candidate mechanisms, protection boundaries, conversation branching and unresolved integration, recovery and operating risks. Neither is an implemented service or finalized protocol.
+For official synchronization, see [encrypted Git synchronization](08-cross-cutting-concepts/encrypted-git-synchronization.adoc) for client-side transport and reconciliation, and the [synchronization service contract](08-cross-cutting-concepts/synchronization-service-contract.adoc) for access, transfer and publication.
 
 ## Render locally
 

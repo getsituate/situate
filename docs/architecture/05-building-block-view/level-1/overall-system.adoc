@@ -20,9 +20,9 @@ image::{architecture-diagrams-root}/system-building-blocks.svg["The Situate appl
 |[[situate-application]]Situate Application
 |Local content management, manual interaction, plugin execution and agent execution. It remains usable for local manual work without either Situate service or an AI model.
 |Workspace content, conversations, plugins, configuration and histories reside on the device.
-|Situate Synchronization Service
-|Optional exchange of end-to-end encrypted workspace data between the user's devices. Clients retain responsibility for versioning, merge decisions and recovery.
-|The service must not be able to decrypt synchronized user content. Device-local AI settings and credentials are excluded from synchronization; see <<glossary-device-local-ai-settings>>.
+|[[situate-synchronization-service]]Situate Synchronization Service
+|Optional exchange of end-to-end encrypted workspace data between the user's devices. Clients retain responsibility for versioning, merge decisions and content recovery. See the <<synchronization-service-building-blocks,target decomposition>>.
+|Encrypted workspace data and associated service authorization and publication metadata. The service has no usable decryption keys. Device-local AI settings and credentials are excluded from synchronization; see <<glossary-device-local-ai-settings>>.
 |Situate Marketplace (deferred)
 |Shared template discovery, marketplace publication submissions, per-version manual approval, reports and blocking. Local plugin management does not depend on marketplace delivery.
 |Public templates and store pages, submission state and administrator review feedback; not personal workspace content. Hosting and service internals remain unspecified.

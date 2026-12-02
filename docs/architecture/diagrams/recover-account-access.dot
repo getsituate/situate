@@ -1,0 +1,19 @@
+digraph RecoverAccountAccess {
+  graph [rankdir=TB, bgcolor="#fffefa", pad=0.25, nodesep=0.4, ranksep=0.45];
+  node [shape=box, style="rounded,filled", fillcolor="#f6f3ee", color="#6a5c70", fontcolor="#30203e", fontname="Helvetica", fontsize=15, margin="0.18,0.12", penwidth=1.2];
+  edge [color="#6a5c70", fontcolor="#30203e", fontname="Helvetica", fontsize=12, arrowsize=0.75];
+
+  lost [label="Lost access to your email inbox"];
+  signed_in [label="Still signed in\non a device?", shape=diamond, margin="0.1,0.06"];
+  change [label="Change your email address\nin account settings"];
+  verify [label="Verify the new email address"];
+  updated [label="Use the new address\nto sign in", fillcolor="#eee7f9", color="#6232bc"];
+  support [label="Contact support"];
+  review [label="Support reviews\nthe recovery request"];
+
+  lost -> signed_in;
+  signed_in -> change [label=<<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="4"><TR><TD>Yes</TD></TR></TABLE>>];
+  signed_in -> support [label=<<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="4"><TR><TD>No</TD></TR></TABLE>>];
+  change -> verify -> updated;
+  support -> review;
+}

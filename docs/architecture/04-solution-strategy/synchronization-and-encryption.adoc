@@ -20,9 +20,9 @@ Uncontrolled modification or transfer of Git internals can damage a repository r
 
 External changes from other programs are detected and incorporated through local file reconciliation or the applicable transport, subject to conflict resolution.
 How a transport represents and retrieves changes must match its storage format; arbitrary external edits to the official encrypted representation are not assumed to be interoperable.
-<<adr-0015,ADR-0015>> proposes client-encrypted incremental Git packs for the official transport, with client-owned reconciliation and an operator-blind service.
-<<encrypted-git-synchronization>> develops the candidate mechanisms and required evidence.
-The detailed protocol, merge-aware integration, consistent treatment of active internal state and security verification remain open.
+<<adr-0015,ADR-0015>> selects client-encrypted incremental Git packs and encrypted revision manifests for the official transport. Clients reconcile the data; the service cannot decrypt it.
+<<encrypted-git-synchronization>> describes how clients transfer and reconcile encrypted revisions.
+The <<synchronization-service-contract,service contract>> defines authorization and publication independently of workspace formats. The wire protocol, merge-aware integration and treatment of active internal state are separate design decisions.
 
 Initially every device synchronizing a workspace retains all of its workspace-local content and full history, including earlier attachments.
 This does not require migrating externally retained document originals into the workspace.
@@ -31,6 +31,13 @@ Selective document download, offline pinning and cache eviction are later stretc
 Notes and tasks remain fully local in that future direction.
 Git LFS-like references to remotely stored file versions are an option for later history optimization.
 See link:{strategy-requirements-root}/data/requirements/REQ-0008-local-content-availability.md[REQ-0008] and link:{strategy-requirements-root}/data/requirements/REQ-0013-synchronization-service.md[REQ-0013].
+
+[[strategy-sync-pilot]]
+=== Experimental synchronization pilot
+
+The desktop client hides the official synchronization interface by default. Users, including external users once the pilot is open, can show it under *Experimental Features*. Before enabling it, Situate explains that server copies may be reset or deleted during the pilot. A reset does not delete local folders or edits. The pilot uses the official service. The setting controls client visibility only; it neither enables a service mode nor grants authorization.
+
+The pilot does not back up server copies. A recovery key unlocks a published copy that is still available; it cannot restore a lost server copy. A user with a usable local copy can set up synchronization again. The pilot has a configurable limit of 1 GB per account across all its synchronized workspaces. Commercial capacity and backup policy are separate decisions.
 
 [[strategy-sync-conflicts]]
 === User-resolved merge conflicts
@@ -41,7 +48,7 @@ A later return to the retained revision is a new checked change, not a reset of 
 See link:{strategy-requirements-root}/data/requirements/REQ-0033-stage-and-activate-plugin-changes.md#data-formats-and-synchronized-changes[plugin source divergence].
 
 A merge conflict in an intact repository requires the user to choose either version or work with the agent in chat on a combined result, which the user approves before application.
-Manual resolution remains possible without AI.
+Manual resolution remains possible without AI. The experimental pilot offers manual resolution only; the regular release also requires the chat-assisted path.
 For conflicting binary files, users can keep either version or retain both as separate files; automatic binary merging is not assumed.
 
 An unresolved merge conflict pauses synchronization for the entire affected workspace.
@@ -61,10 +68,10 @@ image::{strategy-diagrams-root}/sync-merge-conflicts.svg["Non-conflicting change
 
 === Closing with pending synchronization
 
-Before closing a workspace with unsynchronized changes, Situate offers synchronization before closing or immediate closure with local changes retained.
-Synchronization before closing keeps the workspace open until the exchange completes; offline conditions, unresolved conflicts or transfer failures must not be presented as successful completion.
+Situate first attempts to synchronize a closing workspace without prompting. If changes remain pending after a short wait, the user can keep waiting, close while retaining local changes, or cancel closing. See <<close-with-pending-synchronization>>.
+Waiting keeps the workspace open until the exchange completes; offline conditions, unresolved conflicts or transfer failures must not be presented as successful completion.
 Immediate closure stops synchronization, retaining changes for the next opening rather than continuing work in the background.
-The synchronization state and decisions needed from the user must be recognizable; notification prominence, placement and exact UI remain open.
+The synchronization state must be recognizable without interrupting day-to-day work. The <<sync-while-working,workspace sync indicator>> distinguishes routine activity from issues that need a decision.
 
 === Encryption and device provisioning
 
@@ -76,20 +83,19 @@ A new device configures access independently without replacing another device's 
 Provider secrets remain protected by OS secure storage; authentication, model requests and token renewal go directly to the provider, not through a Situate credential broker.
 Separate device sessions must not share rotating refresh tokens or silently displace another device's session.
 
-For the official service, a new device signs in and is then provisioned through an existing authorized device or a user-held recovery key.
-Account login alone does not unlock content.
-One recovery key per Situate account recovers all officially synchronized workspaces while their configuration and runtime access remain independent.
-Onboarding requires saving and confirming the recovery material, offers PDF export, explains loss consequences and recommends a separately stored printed copy.
-An authorized device can reveal/export it again after explicit action and additional OS authentication where available.
+For the official service, a new device signs in and is provisioned for each workspace through an existing device authorized for it or its user-held recovery key.
+Account login alone does not unlock content, and a recovery key unlocks only its own workspace.
+Situate shows a newly generated key and offers PDF export during setup or replacement only. The user must confirm that the key is secured before it takes effect.
+A device with decryption access to the workspace can replace its recovery key without knowing the previous key. It cannot reveal an existing key.
 Ordinary use requires no extra Situate password, default application lock or routine biometric prompts beyond OS storage access restrictions.
 Without a usable local copy or authorized device and without the recovery key, Situate cannot recover the encrypted server content.
 QR-assisted provisioning is a possible interaction, not a selected security protocol.
 Local-only and custom-synchronized workspaces require no Situate recovery setup or portable credential vault.
-The device-local storage design in <<adr-0002,ADR-0002>> is separate from content recovery; the account recovery hierarchy and provisioning protocol are not yet selected.
+The device-local storage design in <<adr-0002,ADR-0002>> is separate from content recovery; the workspace key hierarchy and provisioning protocol are not yet selected.
 
 This keeps recovery outside operator control but places key-custody responsibility on the user.
 Authorized plaintext AI processing remains a separate flow and must not expose keys or plaintext to the official synchronization service.
-Cryptographic protocols, key separation, rotation, revocation and metadata protection remain to be designed.
+<<adr-0029>> selects cryptographic building blocks for device grants and recovery. The enrollment protocol, content-key rotation, revocation and metadata protection remain open.
 See link:{strategy-requirements-root}/data/requirements/REQ-0013-synchronization-service.md[REQ-0013].
 
 .Authorization routes for the official service; this is not a cryptographic handshake specification.

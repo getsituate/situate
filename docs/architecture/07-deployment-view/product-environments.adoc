@@ -31,7 +31,7 @@ Optional service rows describe required boundaries, not an operational service i
 |The endpoint remains outside Situate's product boundary, even on the same device. Native adapters communicate with it; the frontend does not take custody of provider credentials.
 
 |Situate Synchronization Service (optional)
-|Situate-operated EU-hosted infrastructure; concrete topology remains unspecified.
+|Rust backend delivered as a Docker image and run in a separate container in the existing Situate-operated EU Hetzner environment; see <<synchronization-service-deployment>>.
 |Exchanges end-to-end encrypted workspace data between the user's devices. Neither service nor operator may decrypt content. Versioning, merging and recovery remain client responsibilities.
 
 |Situate AI Router (optional)
@@ -46,7 +46,14 @@ Optional service rows describe required boundaries, not an operational service i
 The native conversation owner requests model work through link:{architecture-repository-root}/docs/architecture/index.adoc#glossary-model-access[Model Access], an internal host capability.
 Native adapters perform link:{architecture-repository-root}/docs/architecture/index.adoc#glossary-provider-transport[Provider Transport]: authentication, requests and streamed responses to the selected endpoint.
 See link:{architecture-repository-root}/requirements/data/requirements/REQ-0015-connect-user-provided-models.md[REQ-0015], link:{architecture-repository-root}/requirements/data/requirements/REQ-0016-managed-ai-access.md[REQ-0016] and link:{architecture-repository-root}/requirements/data/foundations.md#hosting-and-data-processing[hosting and processing constraints].
-Synchronization placement follows link:{architecture-repository-root}/requirements/data/requirements/REQ-0013-synchronization-service.md[REQ-0013]; no service topology is selected here.
+[[synchronization-service-deployment]]
+==== Synchronization service deployment
+
+The <<synchronization-service-building-blocks,official service>> has one Rust implementation. For local development, DevTui starts it on loopback with worktree-local state. The development client connects to that instance explicitly. The hosted instance runs in Docker and does not use development data or credentials.
+
+The delivery pipeline verifies and rolls out the service image independently of website and direct-release publication. Deployments identify the image by digest. The service keeps account and authorization state, revision metadata and ciphertext outside the container's writable layer. A replacement must preserve that state, and only a ready instance may receive requests. An image rollback must not rewind the published revisions or reintroduce deleted access. The <<strategy-sync-pilot,pilot>> has no backups of server copies.
+
+Configuration, access control and release readiness belong to the service deployment. The desktop feature flag controls client visibility only and has no effect on service authorization. See <<adr-0028>> for the hosting boundary.
 
 ==== Storage and configuration boundaries
 
@@ -75,5 +82,5 @@ A portable link:{architecture-repository-root}/docs/architecture/index.adoc#glos
 The native host separately associates requests with an authorized local session through a link:{architecture-repository-root}/docs/architecture/index.adoc#glossary-runtime-workspace-binding[Runtime Workspace Binding].
 See link:{architecture-repository-root}/requirements/data/foundations.md#workspace-storage-and-history[storage and history], link:{architecture-repository-root}/requirements/data/foundations.md#initial-file-editor-delivery[write scope] and link:{architecture-repository-root}/docs/architecture/index.adoc#client-diagnostics[client diagnostics].
 
-Service deployment topology, cryptographic protocols, supported OS versions and safe live-backup procedures remain unresolved.
+The AI Router topology, the synchronization store and key protocol, supported OS versions and safe live-backup procedures remain open design topics.
 The deferred marketplace has no selected hosting topology; it is not a prerequisite for local plugin management.

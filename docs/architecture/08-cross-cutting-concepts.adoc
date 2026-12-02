@@ -25,6 +25,8 @@ include::08-cross-cutting-concepts/native-filesystem-synchronization.adoc[]
 
 include::08-cross-cutting-concepts/encrypted-git-synchronization.adoc[]
 
+include::08-cross-cutting-concepts/synchronization-service-contract.adoc[]
+
 include::08-cross-cutting-concepts/deferred-ai-runtime-loading.adoc[]
 
 include::08-cross-cutting-concepts/initial-javascript-budget.adoc[]
