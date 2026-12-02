@@ -1,11 +1,9 @@
 mod flow;
 
 use std::{
-    collections::HashSet,
     fmt::Write as _,
     fs::{self, File, TryLockError},
-    path::Path,
-    sync::Mutex,
+    path::{Path, PathBuf},
 };
 
 use rand::{RngCore, rngs::OsRng};
@@ -55,7 +53,6 @@ pub(super) struct Client {
     pub(super) http: LocalHttp,
     worktree: String,
     sign_in: SignIn,
-    retired: Mutex<HashSet<String>>,
 }
 
 pub(super) enum Prepared {
@@ -91,22 +88,21 @@ impl Client {
             http,
             worktree: format!("{:x}", Sha256::digest(worktree)),
             sign_in: SignIn::default(),
-            retired: Mutex::new(HashSet::new()),
         }
     }
 
-    pub(super) fn prepare(&self, action: Action) -> Result<Prepared, Failure> {
+    pub(super) async fn prepare(&self, action: Action) -> Prepared {
         match action {
-            Action::Availability => Ok(Prepared::Complete(Reply::Availability { available: true })),
+            Action::Availability => Prepared::Complete(Reply::Availability { available: true }),
             Action::Cancel => {
-                self.sign_in.cancel()?;
-                Ok(Prepared::Complete(Reply::Cancelled))
+                self.sign_in.cancel().await;
+                Prepared::Complete(Reply::Cancelled)
             }
-            Action::RequestCode { email } => Ok(Prepared::RequestCode {
+            Action::RequestCode { email } => Prepared::RequestCode {
                 email,
-                token: self.sign_in.start()?,
-            }),
-            action => Ok(Prepared::UseAccount(action)),
+                token: self.sign_in.start().await,
+            },
+            action => Prepared::UseAccount(action),
         }
     }
 
@@ -134,9 +130,7 @@ impl Client {
         let scope = format!("{}:{:x}", self.worktree, Sha256::digest(email.as_bytes()));
         let continuity = format!("{scope}:continuity");
         let session = format!("{scope}:bearer");
-        let retirement = data
-            .join("sync-account-local-v1")
-            .join(format!("retired-{}", scope.replace(':', "-")));
+        let markers = SessionMarkers::new(data, &scope);
 
         match request {
             Action::Availability | Action::Cancel | Action::RequestCode { .. } => unreachable!(),
@@ -149,8 +143,12 @@ impl Client {
                 {
                     return Err(Reason::InvalidInput.into());
                 }
-                let (token, deadline, _) = self.sign_in.admitted(&email, &challenge_id, false)?;
-                let credential = self.continuity(vault, &continuity)?;
+                let (token, deadline, credential) = self
+                    .sign_in
+                    .admit(&email, &challenge_id, false, |_| {
+                        self.continuity(vault, &continuity)
+                    })
+                    .await?;
                 let ticket_deadline = Instant::now() + LIFETIME;
                 let request = self
                     .post("/v1/account/verify-code")
@@ -161,73 +159,73 @@ impl Client {
                 let response = sign_in_reply(&token, deadline, request)
                     .await
                     .and_then(|data| decode(&data));
-                match response {
-                    Ok(Verified::CreationRequired { ticket }) => {
-                        let ticket = decode_secret(&ticket);
-                        self.sign_in.update(
-                            &token,
-                            ticket.as_ref().ok().copied().map(|ticket| Challenge {
-                                email,
-                                id: challenge_id,
-                                deadline: ticket_deadline,
-                                ticket: Some(ticket),
-                            }),
-                        )?;
-                        ticket?;
-                        Ok(Reply::CreationRequired)
-                    }
-                    Ok(Verified::SignedIn { bearer }) => {
-                        self.sign_in.update(&token, None)?;
-                        self.save_session(vault, &session, &retirement, &bearer)
-                    }
-                    Err(Reason::Rejected) => Err(Reason::Rejected.into()),
-                    Err(error) => {
-                        self.sign_in.update(&token, None)?;
-                        Err(error.into())
-                    }
-                }
+                self.sign_in
+                    .complete(&token, |challenge| {
+                        if matches!(response, Err(Reason::Rejected)) {
+                            return Err(Reason::Rejected.into());
+                        }
+                        *challenge = None;
+                        let verified = response?;
+                        check_reply_deadline(deadline)?;
+                        match verified {
+                            Verified::CreationRequired { ticket } => {
+                                *challenge = Some(Challenge {
+                                    email,
+                                    id: challenge_id,
+                                    deadline: ticket_deadline,
+                                    ticket: Some(decode_secret(&ticket)?),
+                                });
+                                Ok(Reply::CreationRequired)
+                            }
+                            Verified::SignedIn { bearer } => {
+                                markers.save_session(vault, &session, &bearer)
+                            }
+                        }
+                    })
+                    .await
             }
             Action::ConfirmCreation { challenge_id, .. } => {
-                let (token, deadline, ticket) =
-                    self.sign_in.admitted(&email, &challenge_id, true)?;
-                // A lost response must be resolved with a fresh code, not another confirmation.
-                self.sign_in.update(&token, None)?;
-                let ticket = ticket.ok_or(Reason::Rejected)?;
-                let credential = vault.read(&continuity)?.ok_or(Reason::Storage)?;
+                let (token, deadline, (ticket, credential)) = self
+                    .sign_in
+                    .admit(&email, &challenge_id, true, |ticket| {
+                        let ticket = ticket.ok_or(Reason::Rejected)?;
+                        let credential = vault.read(&continuity)?.ok_or(Reason::Storage)?;
+                        Ok((ticket, credential))
+                    })
+                    .await?;
                 let request = self.post("/v1/account/confirm-creation").json(&serde_json::json!({
                     "ticket": encode_secret(&ticket), "deviceCredential": encode_secret(&credential),
                 }));
-                let result: Created = decode(&sign_in_reply(&token, deadline, request).await?)?;
-                self.sign_in.update(&token, None)?;
-                self.save_session(vault, &session, &retirement, &result.bearer)
+                let result = sign_in_reply(&token, deadline, request)
+                    .await
+                    .and_then(|data| decode::<Created>(&data));
+                self.sign_in
+                    .complete(&token, |_| {
+                        let result = result?;
+                        check_reply_deadline(deadline)?;
+                        markers.save_session(vault, &session, &result.bearer)
+                    })
+                    .await
             }
             Action::Session { .. } => Ok(Reply::Session {
-                has_saved_session: !self.is_retired(&session, &retirement)?
-                    && vault.read(&session)?.is_some(),
+                has_saved_session: markers.usable()? && vault.read(&session)?.is_some(),
             }),
             Action::SignOutAll { .. } => {
-                if self.is_retired(&session, &retirement)? {
+                if markers.retired()? {
                     return Err(Reason::SessionExpired.into());
                 }
                 let bearer = vault.read(&session)?.ok_or(Reason::SessionExpired)?;
-                self.sign_in.cancel_for(&email)?;
+                self.sign_in.cancel_for(&email).await;
+                markers.begin_sign_out()?;
                 let request = self
                     .post("/v1/account/sign-out-all")
                     .bearer_auth(encode_secret(&bearer));
                 match body(request, StatusCode::NO_CONTENT).await {
                     Ok(_) => Ok(Reply::SignedOutAll {
-                        credential_cleanup_pending: self.retire_session(
-                            vault,
-                            &session,
-                            &retirement,
-                        ),
+                        credential_cleanup_pending: markers.retire(vault, &session),
                     }),
                     Err(Reason::SessionExpired) => Err(Failure {
-                        credential_cleanup_pending: self.retire_session(
-                            vault,
-                            &session,
-                            &retirement,
-                        ),
+                        credential_cleanup_pending: markers.retire(vault, &session),
                         ..Reason::SessionExpired.into()
                     }),
                     Err(error) => Err(error.into()),
@@ -255,18 +253,20 @@ impl Client {
         if !is_hex(&result.challenge_id, 32) {
             return Err(Reason::InvalidResponse.into());
         }
-        self.sign_in.update(
-            token,
-            Some(Challenge {
-                email,
-                id: result.challenge_id.clone(),
-                deadline,
-                ticket: None,
-            }),
-        )?;
-        Ok(Reply::CodeSent {
-            challenge_id: result.challenge_id,
-        })
+        self.sign_in
+            .complete(token, |challenge| {
+                check_reply_deadline(deadline)?;
+                *challenge = Some(Challenge {
+                    email,
+                    id: result.challenge_id.clone(),
+                    deadline,
+                    ticket: None,
+                });
+                Ok(Reply::CodeSent {
+                    challenge_id: result.challenge_id,
+                })
+            })
+            .await
     }
 
     fn post(&self, path: &str) -> reqwest::RequestBuilder {
@@ -302,52 +302,75 @@ impl Client {
         vault.write(key, &secret)?;
         Ok(secret)
     }
+}
 
-    fn is_retired(&self, key: &str, marker: &Path) -> Result<bool, Reason> {
-        Ok(self
-            .retired
-            .lock()
-            .map_err(|_| Reason::Storage)?
-            .contains(key)
-            || marker.try_exists().map_err(|_| Reason::Storage)?)
+struct SessionMarkers {
+    pending: PathBuf,
+    retired: PathBuf,
+}
+
+impl SessionMarkers {
+    fn new(data: &Path, scope: &str) -> Self {
+        let directory = data.join("sync-account-local-v1");
+        let name = scope.replace(':', "-");
+        Self {
+            pending: directory.join(format!("pending-signout-{name}")),
+            retired: directory.join(format!("retired-{name}")),
+        }
     }
 
-    fn retire_session(&self, vault: &impl Vault, key: &str, marker: &Path) -> bool {
+    fn usable(&self) -> Result<bool, Reason> {
+        Ok(!self.pending.try_exists().map_err(|_| Reason::Storage)? && !self.retired()?)
+    }
+
+    fn retired(&self) -> Result<bool, Reason> {
+        self.retired.try_exists().map_err(|_| Reason::Storage)
+    }
+
+    fn begin_sign_out(&self) -> Result<(), Reason> {
+        // Keep the bearer only for an explicit sign-out retry, not as a usable saved session.
+        persist_marker(&self.pending).map_err(|_| Reason::Storage)
+    }
+
+    fn retire(&self, vault: &impl Vault, key: &str) -> bool {
         if vault.remove(key).is_ok() {
             return false;
         }
-        // Keep an unusable bearer from becoming the saved session again after restart.
-        if File::create(marker)
-            .and_then(|file| file.sync_all())
-            .is_err()
-        {
-            self.retired
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .insert(key.to_owned());
-        }
+        // The pre-dispatch marker still hides the bearer if terminal cleanup cannot be recorded.
+        let _ = persist_marker(&self.retired);
         true
     }
 
-    fn save_session(
-        &self,
-        vault: &impl Vault,
-        key: &str,
-        marker: &Path,
-        bearer: &str,
-    ) -> Result<Reply, Failure> {
+    fn save_session(&self, vault: &impl Vault, key: &str, bearer: &str) -> Result<Reply, Failure> {
         vault.write(key, &decode_secret(bearer)?)?;
-        match fs::remove_file(marker) {
-            Ok(()) => (),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
-            Err(_) => return Err(Reason::Storage.into()),
+        for marker in [&self.retired, &self.pending] {
+            match fs::remove_file(marker) {
+                Ok(()) => (),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
+                Err(_) => return Err(Reason::Storage.into()),
+            }
         }
-        self.retired
-            .lock()
-            .map_err(|_| Reason::Storage)?
-            .remove(key);
         Ok(Reply::SignedIn)
     }
+}
+
+fn persist_marker(path: &Path) -> std::io::Result<()> {
+    File::options()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(path)?
+        .sync_all()?;
+    #[cfg(unix)]
+    File::open(path.parent().expect("marker directory"))?.sync_all()?;
+    Ok(())
+}
+
+fn check_reply_deadline(deadline: Instant) -> Result<(), Reason> {
+    if Instant::now() >= deadline {
+        return Err(Reason::Timeout);
+    }
+    Ok(())
 }
 
 async fn sign_in_reply(
@@ -361,6 +384,7 @@ async fn sign_in_reply(
     tokio::select! {
         biased;
         () = token.cancelled() => Err(Reason::Cancelled),
+        () = tokio::time::sleep_until(deadline) => Err(Reason::Timeout),
         result = body(request, StatusCode::OK) => result,
     }
 }
