@@ -14,8 +14,8 @@ use situate_sync::{
     account::{AccountAuth, VerifiedCode},
 };
 use situate_sync_protocol::{
-    DeviceRecord, EntryBody, GenesisAttachment, RecoveryEnvelope, RestartBinding, Scope,
-    SignedEntry, Transition, UuidV4, create_recovery,
+    DeviceRecord, EntryBody, GenesisAttachment, RecoveryEnvelope, RecoveryKey, RestartBinding,
+    Scope, SignedEntry, Transition, UuidV4, create_recovery,
 };
 use uuid::Uuid;
 
@@ -50,9 +50,19 @@ fn genesis(
     operation: u8,
     restart: Option<RestartBinding>,
 ) -> (SignedEntry, RecoveryEnvelope) {
+    let (entry, envelope, _) = genesis_with_key(scope, actor, operation, restart);
+    (entry, envelope)
+}
+
+fn genesis_with_key(
+    scope: Scope,
+    actor: UuidV4,
+    operation: u8,
+    restart: Option<RestartBinding>,
+) -> (SignedEntry, RecoveryEnvelope, RecoveryKey) {
     let key = Ed25519KeyPair::from_seed_unchecked(&[7; 32]).unwrap();
     let signing_key = key.public_key().as_ref().try_into().unwrap();
-    let (_, envelope) = create_recovery(
+    let (recovery_key, envelope) = create_recovery(
         &scope,
         NonZeroU64::MIN,
         NonZeroU64::MIN,
@@ -75,7 +85,7 @@ fn genesis(
             restart,
         },
     };
-    (entry.sign(&scope, &key).unwrap(), envelope)
+    (entry.sign(&scope, &key).unwrap(), envelope, recovery_key)
 }
 
 fn attach(envelope: &RecoveryEnvelope) -> GenesisAttachment<'_> {
@@ -519,7 +529,8 @@ fn both_v4_layouts_preserve_committed_genesis_and_convert_stale_receipts() {
             (true, true) => "6209ca9bddbe1a6b0c72921889cd0d1937697b1fe319cb556afde4293f1471a8",
         };
         pg.batch_execute(
-            "DROP TABLE v1_first_publications, v1_staged_units, v1_genesis_rejections;
+            "DROP TABLE v1_recovery_admissions, v1_recovery_challenges, v1_device_fences;
+             DROP TABLE v1_first_publications, v1_staged_units, v1_genesis_rejections;
              DROP INDEX v1_reservation_expiry",
         )
         .unwrap();
@@ -578,6 +589,7 @@ fn both_v4_layouts_preserve_committed_genesis_and_convert_stale_receipts() {
         }
         migrate().unwrap();
         Store::migrate_v5_to_v6(db.url(), target.parse().unwrap()).unwrap();
+        Store::migrate_v6_to_v7(db.url(), target.parse().unwrap()).unwrap();
 
         let mut store = Store::open(db.url(), false).unwrap();
         let actual = store

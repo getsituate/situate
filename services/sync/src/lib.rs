@@ -6,6 +6,7 @@ mod restart_capacity;
 mod schema;
 mod units;
 mod v1_publication;
+mod v1_recovery;
 mod v1_staging;
 
 #[cfg(all(test, feature = "postgres-tests"))]
@@ -24,6 +25,7 @@ pub use reservations::V1AccountScope;
 pub use schema::DatabaseIdentity;
 pub use units::{Digest, MAX_UNIT_BYTES, StagedUnit, UnitInfo};
 pub use v1_publication::{V1FirstPublicationOutcome, V1FirstPublicationRejection};
+pub use v1_recovery::{V1RecoveryLogPage, V1RecoveryOpening};
 
 const MAX_ID_BYTES: usize = 128;
 const MAX_RECOVERY_BYTES: usize = 64 * 1024;
@@ -33,6 +35,8 @@ const MAX_COPIES_PER_ACCOUNT: i64 = 128;
 pub enum Error {
     #[error("access denied")]
     Denied,
+    #[error("resource not found")]
+    NotFound,
     #[error("invalid {0}")]
     Invalid(&'static str),
     #[error("an identifier is already in use for different data")]
@@ -171,6 +175,11 @@ impl Store {
     /// Adds first publication and retention to an offline v5 database.
     pub fn migrate_v5_to_v6(database_url: &str, expected: DatabaseIdentity) -> Result<()> {
         schema::migrate(database_url, expected, 5)
+    }
+
+    /// Adds recovery challenges and admissions to an offline v6 database.
+    pub fn migrate_v6_to_v7(database_url: &str, expected: DatabaseIdentity) -> Result<()> {
+        schema::migrate(database_url, expected, 6)
     }
 
     fn connect(

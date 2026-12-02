@@ -6,6 +6,9 @@ use situate_sync_protocol::{Head, SealedUnit, UnitPosition, UnitRef, seal};
 
 use super::*;
 
+#[path = "recovery.rs"]
+mod recovery;
+
 const REVISION: [u8; 32] = [40; 32];
 
 struct CopyFixture {
@@ -17,33 +20,46 @@ struct CopyFixture {
 
 impl CopyFixture {
     fn new(store: &mut Store, owner: &Session, creation: u8) -> Self {
+        Self::with_recovery(store, owner, creation).0
+    }
+
+    fn with_recovery(
+        store: &mut Store,
+        owner: &Session,
+        creation: u8,
+    ) -> (Self, RecoveryKey, RecoveryEnvelope) {
         let scope = reserve(store, owner, creation);
-        let (genesis, recovery) = genesis(scope, owner.device_id().parse().unwrap(), 10, None);
+        let (genesis, recovery, key) =
+            genesis_with_key(scope, owner.device_id().parse().unwrap(), 10, None);
         store
             .install_v1_genesis(owner, scope, &genesis, attach(&recovery))
             .unwrap();
-        Self {
-            scope,
-            genesis,
-            manifest: seal(
-                &scope,
-                NonZeroU64::MIN,
-                &[3; 32],
-                REVISION,
-                UnitPosition::Manifest,
-                b"inventory",
-            )
-            .unwrap(),
-            payload: seal(
-                &scope,
-                NonZeroU64::MIN,
-                &[3; 32],
-                REVISION,
-                UnitPosition::Payload(0),
-                b"payload",
-            )
-            .unwrap(),
-        }
+        (
+            Self {
+                scope,
+                genesis,
+                manifest: seal(
+                    &scope,
+                    NonZeroU64::MIN,
+                    &[3; 32],
+                    REVISION,
+                    UnitPosition::Manifest,
+                    b"inventory",
+                )
+                .unwrap(),
+                payload: seal(
+                    &scope,
+                    NonZeroU64::MIN,
+                    &[3; 32],
+                    REVISION,
+                    UnitPosition::Payload(0),
+                    b"payload",
+                )
+                .unwrap(),
+            },
+            key,
+            recovery,
+        )
     }
 
     fn stage(&self, store: &mut Store, owner: &Session, unit: &SealedUnit) {
@@ -978,6 +994,7 @@ fn v5_upgrade_preserves_live_and_cleared_staging_and_keeps_its_identity() {
         .batch_execute(
             "CREATE TEMP TABLE staged_fixture ON COMMIT DROP AS
              SELECT copy_id, id, byte_length, digest, expires_at, unit FROM v1_staged_units;
+         DROP TABLE v1_recovery_admissions, v1_recovery_challenges, v1_device_fences;
          DROP TABLE v1_first_publications, v1_staged_units;
          DROP INDEX v1_reservation_expiry;",
         )
@@ -1041,6 +1058,7 @@ fn v5_upgrade_preserves_live_and_cleared_staging_and_keeps_its_identity() {
     migrate().unwrap();
     assert!(matches!(migrate(), Err(Error::IncompatibleStore)));
     assert_eq!(snapshot(&mut pg), before);
+    Store::migrate_v6_to_v7(db.url(), format!("{system}:{oid}").parse().unwrap()).unwrap();
     let mut store = Store::open(db.url(), false).unwrap();
     assert_eq!(store.v1_service_namespace(), copy.scope.service);
     assert_eq!(

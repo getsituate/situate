@@ -8,7 +8,7 @@ use situate_sync_protocol::{
 
 use crate::{
     Digest, Error, Result, Session, Store, genesis::OrdinaryReservation, read_digest,
-    reservations::observe_time,
+    reservations::observe_time, v1_recovery::published_member_log,
 };
 
 const MAX_REJECTIONS_PER_COPY: i64 = 8;
@@ -29,8 +29,7 @@ pub enum V1FirstPublicationRejection {
 }
 
 impl Store {
-    /// Reads a unit in the verified first head. The creator's reservation may have expired.
-    /// This does not read unpublished staging or grant other devices access.
+    /// Reads a unit in the verified published head for an unfenced roster member.
     pub fn read_v1_retained_unit(
         &mut self,
         session: &Session,
@@ -39,12 +38,8 @@ impl Store {
     ) -> Result<Option<Vec<u8>>> {
         let namespace = self.namespace;
         let mut tx = self.read()?;
-        let reservation = OrdinaryReservation::load(&mut tx, session, scope, namespace)?;
-        if !reservation.is_published(&mut tx)? {
-            return Err(Error::Denied);
-        }
-        let mut log = reservation.verified_genesis(&mut tx)?;
-        committed_entry(&mut tx, &reservation, &mut log)?;
+        let reservation = OrdinaryReservation::load_scoped(&mut tx, session, scope, namespace)?;
+        let log = published_member_log(&mut tx, &reservation, session)?;
         let head = log.head().ok_or(Error::CorruptData)?;
         let Some(reference) = head_references(head).find(|reference| reference.id == id) else {
             return Ok(None);

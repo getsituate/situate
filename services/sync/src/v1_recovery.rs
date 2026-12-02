@@ -1,0 +1,445 @@
+use postgres::Transaction;
+use situate_sync_protocol::{
+    DeviceRecord, Error as ProtocolError, LogPin, MAX_LOG_ROSTER, OperationBinding,
+    RECOVERY_CIPHERTEXT_BYTES, RecoveryAdmissionContext, RecoveryChallenge, RecoveryRecord, Scope,
+    SessionIdentity, SignedEntry, Transition, UuidV4, VerifiedLog,
+};
+
+use crate::{
+    Digest, Error, Result, Session, Store, genesis::OrdinaryReservation, read_digest,
+    reservations::observe_time, v1_publication::committed_entry,
+};
+
+const CHALLENGE_SECONDS: i64 = 300;
+const MAX_PENDING_PER_COPY: i64 = 64;
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct V1RecoveryOpening {
+    pub challenge: RecoveryChallenge,
+    pub record: RecoveryRecord,
+    pub ciphertext: [u8; RECOVERY_CIPHERTEXT_BYTES],
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct V1RecoveryLogPage {
+    pub tip: LogPin,
+    pub entries: Vec<(SignedEntry, Option<RecoveryRecord>)>,
+}
+
+impl Store {
+    pub fn open_v1_recovery(
+        &mut self,
+        session: &Session,
+        scope: Scope,
+        recipient: DeviceRecord,
+    ) -> Result<V1RecoveryOpening> {
+        let namespace = self.namespace;
+        let mut tx = self.write()?;
+        let copy = OrdinaryReservation::load_scoped(&mut tx, session, scope, namespace)?;
+        if recipient.device != device(session)? {
+            return Err(Error::Denied);
+        }
+        let published = PublishedCopy::load(&mut tx, &copy)?;
+        require_candidate(&published.log, &recipient)?;
+        let Some(now) = recovery_time(&mut tx)? else {
+            tx.commit()?;
+            return Err(Error::InvalidClock);
+        };
+        tx.execute(
+            "DELETE FROM v1_recovery_challenges WHERE copy_id = $1 AND expires_at <= $2",
+            &[&copy.copy, &now],
+        )?;
+        let count: i64 = tx
+            .query_one(
+                "SELECT count(*) FROM v1_recovery_challenges WHERE copy_id = $1",
+                &[&copy.copy],
+            )?
+            .try_get(0)?;
+        if count >= MAX_PENDING_PER_COPY {
+            tx.commit()?;
+            return Err(Error::Capacity("v1 recovery challenges"));
+        }
+        let expires_at = now
+            .checked_add(CHALLENGE_SECONDS)
+            .ok_or(Error::InvalidClock)?;
+        let mut id = [0; 32];
+        getrandom::fill(&mut id).map_err(|_| Error::RandomUnavailable)?;
+        let record = *published.log.record();
+        let challenge = RecoveryChallenge {
+            id,
+            expires: expires_at as u64,
+            pin: published.log.tip().1,
+            epoch: record.epoch,
+            generation: record.generation,
+            record_hash: record.hash(&scope),
+            recipient,
+        };
+        if tx.execute(
+            "INSERT INTO v1_recovery_challenges (copy_id, device_id, id, expires_at, challenge)
+             SELECT $1, $2, $3, $4, $5 WHERE NOT EXISTS (
+                 SELECT 1 FROM v1_recovery_admissions WHERE copy_id = $1 AND challenge_id = $3)
+             ON CONFLICT DO NOTHING",
+            &[
+                &copy.copy,
+                &session.device,
+                &id.as_slice(),
+                &expires_at,
+                &challenge.encode(),
+            ],
+        )? != 1
+        {
+            tx.commit()?;
+            return Err(Error::Conflict);
+        }
+        tx.commit()?;
+        Ok(V1RecoveryOpening {
+            challenge,
+            record,
+            ciphertext: published.ciphertext,
+        })
+    }
+
+    /// Reads only the public chain at the candidate's live recovery challenge.
+    pub fn read_v1_recovery_log(
+        &mut self,
+        session: &Session,
+        scope: Scope,
+        challenge_id: Digest,
+        anchor: Option<Digest>,
+        limit: usize,
+    ) -> Result<V1RecoveryLogPage> {
+        let namespace = self.namespace;
+        let mut tx = self.write()?;
+        let copy = OrdinaryReservation::load_scoped(&mut tx, session, scope, namespace)?;
+        let published = PublishedCopy::load(&mut tx, &copy)?;
+        let challenge = pending(&mut tx, &copy, session, challenge_id)?;
+        let now = recovery_time(&mut tx)?;
+        tx.commit()?;
+        let (Some(challenge), Some(now)) = (challenge, now) else {
+            return Err(Error::Denied);
+        };
+        if now as u64 >= challenge.expires || !challenge_current(&published.log, &challenge) {
+            return Err(Error::Denied);
+        }
+        require_candidate(&published.log, &challenge.recipient)?;
+        page(scope, &published.log, published.entries, anchor, limit)
+    }
+
+    /// Before publication only the live reservation's creator can read genesis metadata.
+    pub fn read_v1_member_log(
+        &mut self,
+        session: &Session,
+        scope: Scope,
+        anchor: Option<Digest>,
+        limit: usize,
+    ) -> Result<V1RecoveryLogPage> {
+        let namespace = self.namespace;
+        let mut tx = self.write()?;
+        let copy = OrdinaryReservation::load_scoped(&mut tx, session, scope, namespace)?;
+        if copy.is_published(&mut tx)? {
+            let published = PublishedCopy::load(&mut tx, &copy)?;
+            require_member(&published.log, session)?;
+            tx.commit()?;
+            return page(scope, &published.log, published.entries, anchor, limit);
+        }
+        if copy.creator != device(session)? {
+            return Err(Error::Denied);
+        }
+        let now = observe_time(&mut tx)?;
+        let genesis = if copy.expires_at > now {
+            copy.committed(&mut tx)?
+        } else {
+            None
+        };
+        tx.commit()?;
+        let genesis = genesis.ok_or(if copy.expires_at <= now {
+            Error::Denied
+        } else {
+            Error::NotFound
+        })?;
+        page(
+            scope,
+            &genesis.verified,
+            vec![(genesis.log.entry, Some(genesis.log.record))],
+            anchor,
+            limit,
+        )
+    }
+
+    pub fn admit_v1_recovery(
+        &mut self,
+        session: &Session,
+        scope: Scope,
+        entry: &SignedEntry,
+    ) -> Result<Digest> {
+        let namespace = self.namespace;
+        let mut tx = self.write()?;
+        let copy = OrdinaryReservation::load_scoped(&mut tx, session, scope, namespace)?;
+        let actor = device(session)?;
+        let Transition::RecoveryAdmission {
+            challenge,
+            recipient,
+            counter,
+            ..
+        } = &entry.body().transition
+        else {
+            return Err(Error::Invalid("v1 recovery admission"));
+        };
+        if entry.body().actor != actor || recipient.device != actor {
+            return Err(Error::Denied);
+        }
+        let mut published = PublishedCopy::load(&mut tx, &copy)?;
+        let operation = entry.body().operation;
+        if let Some(saved) = admission_receipt(&published, actor, operation) {
+            return if saved == entry {
+                Ok(saved.hash(&scope))
+            } else {
+                Err(Error::Conflict)
+            };
+        }
+        require_candidate(&published.log, recipient)?;
+        let stored = pending(&mut tx, &copy, session, challenge.id)?;
+        let now = recovery_time(&mut tx)?;
+        let (Some(stored_challenge), Some(now)) = (stored, now) else {
+            tx.commit()?;
+            return Err(Error::Denied);
+        };
+        if stored_challenge != *challenge || now as u64 >= challenge.expires {
+            tx.commit()?;
+            return Err(Error::Denied);
+        }
+        let admitted = published.log.admit_recovery(
+            entry,
+            RecoveryAdmissionContext {
+                caller: SessionIdentity {
+                    account: scope.account,
+                    device: actor,
+                },
+                operation: OperationBinding::Unused,
+                stored_challenge,
+                now: now as u64,
+                // PublishedCopy loads only ordinary published state. This store has no cut or supersession transitions.
+                copy_current: true,
+                cut_open: false,
+                candidate_eligible: true,
+            },
+        );
+        if admitted.is_err() {
+            tx.commit()?;
+            return Err(Error::Invalid("v1 recovery proof or entry"));
+        }
+        if recovery_time(&mut tx)?.is_none_or(|now| now as u64 >= challenge.expires) {
+            tx.commit()?;
+            return Err(Error::Denied);
+        }
+        let hash = published.log.tip().1;
+        let counter = i64::try_from(counter.get()).map_err(|_| Error::CorruptData)?;
+        tx.execute(
+            "INSERT INTO v1_recovery_admissions (copy_id, counter, device_id, challenge_id, operation, entry_hash, entry)
+             VALUES ($1, $2, $3, $4, $5, $6, $7)",
+            &[&copy.copy, &counter, &session.device, &challenge.id.as_slice(), &operation.as_slice(), &hash.as_slice(), &entry.encode()],
+        )?;
+        // Every pending challenge on this copy is bound to the predecessor just replaced.
+        tx.execute(
+            "DELETE FROM v1_recovery_challenges WHERE copy_id = $1",
+            &[&copy.copy],
+        )?;
+        tx.commit()?;
+        Ok(hash)
+    }
+
+    pub fn v1_recovery_receipt(
+        &mut self,
+        session: &Session,
+        scope: Scope,
+        operation: Digest,
+    ) -> Result<Option<Digest>> {
+        let namespace = self.namespace;
+        let mut tx = self.read()?;
+        let copy = OrdinaryReservation::load_scoped(&mut tx, session, scope, namespace)?;
+        let published = PublishedCopy::load(&mut tx, &copy)?;
+        Ok(admission_receipt(&published, device(session)?, operation)
+            .map(|entry| entry.hash(&scope)))
+    }
+}
+
+pub(crate) fn published_member_log(
+    tx: &mut Transaction<'_>,
+    copy: &OrdinaryReservation,
+    session: &Session,
+) -> Result<VerifiedLog> {
+    let published = PublishedCopy::load(tx, copy)?;
+    require_member(&published.log, session)?;
+    Ok(published.log)
+}
+
+struct PublishedCopy {
+    log: VerifiedLog,
+    entries: Vec<(SignedEntry, Option<RecoveryRecord>)>,
+    ciphertext: [u8; RECOVERY_CIPHERTEXT_BYTES],
+}
+
+impl PublishedCopy {
+    fn load(tx: &mut Transaction<'_>, copy: &OrdinaryReservation) -> Result<Self> {
+        if !copy.is_published(tx)? {
+            return Err(Error::Denied);
+        }
+        let mut genesis = copy.committed(tx)?.ok_or(Error::CorruptData)?;
+        let first = committed_entry(tx, copy, &mut genesis.verified)?;
+        let mut entries = vec![(genesis.log.entry, Some(genesis.log.record)), (first, None)];
+        let rows = tx.query(
+            "SELECT counter, device_id, challenge_id, operation, entry_hash, entry
+             FROM v1_recovery_admissions WHERE copy_id = $1 ORDER BY counter",
+            &[&copy.copy],
+        )?;
+        if rows.len() >= MAX_LOG_ROSTER {
+            return Err(Error::CorruptData);
+        }
+        for row in rows {
+            let entry = SignedEntry::decode(row.try_get(5)?).map_err(|_| Error::CorruptData)?;
+            let Transition::RecoveryAdmission {
+                counter, challenge, ..
+            } = &entry.body().transition
+            else {
+                return Err(Error::CorruptData);
+            };
+            let actor: UuidV4 = row
+                .try_get::<_, &str>(1)?
+                .parse()
+                .map_err(|_| Error::CorruptData)?;
+            if counter.get() != row.try_get::<_, i64>(0)? as u64
+                || entry.body().actor != actor
+                || challenge.id != read_digest(&row, 2)?
+                || entry.body().operation != read_digest(&row, 3)?
+                || entry.hash(genesis.verified.scope()) != read_digest(&row, 4)?
+            {
+                return Err(Error::CorruptData);
+            }
+            genesis
+                .verified
+                .replay_recovery_admission(&entry)
+                .map_err(|_| Error::CorruptData)?;
+            entries.push((entry, None));
+        }
+        Ok(Self {
+            log: genesis.verified,
+            entries,
+            ciphertext: genesis.ciphertext,
+        })
+    }
+}
+
+fn device(session: &Session) -> Result<UuidV4> {
+    session.device.parse().map_err(|_| Error::CorruptData)
+}
+
+fn require_member(log: &VerifiedLog, session: &Session) -> Result<()> {
+    let device = device(session)?;
+    if log.roster().iter().any(|member| member.device == device) {
+        Ok(())
+    } else {
+        Err(Error::Denied)
+    }
+}
+
+fn require_candidate(log: &VerifiedLog, recipient: &DeviceRecord) -> Result<()> {
+    log.check_recovery_candidate(recipient)
+        .map_err(|error| match error {
+            ProtocolError::InvalidPublicKey => Error::Invalid("v1 recovery candidate keys"),
+            ProtocolError::LogCapacityExceeded => Error::Capacity("v1 recovery roster"),
+            _ => Error::Denied,
+        })
+}
+
+fn admission_receipt(
+    published: &PublishedCopy,
+    actor: UuidV4,
+    operation: Digest,
+) -> Option<&SignedEntry> {
+    published
+        .entries
+        .iter()
+        .skip(2)
+        .map(|(entry, _)| entry)
+        .find(|entry| entry.body().actor == actor && entry.body().operation == operation)
+}
+
+fn pending(
+    tx: &mut Transaction<'_>,
+    copy: &OrdinaryReservation,
+    session: &Session,
+    id: Digest,
+) -> Result<Option<RecoveryChallenge>> {
+    tx.query_opt(
+        "SELECT expires_at, challenge FROM v1_recovery_challenges
+         WHERE copy_id = $1 AND device_id = $2 AND id = $3",
+        &[&copy.copy, &session.device, &id.as_slice()],
+    )?
+    .map(|row| {
+        let challenge =
+            RecoveryChallenge::decode(row.try_get(1)?).map_err(|_| Error::CorruptData)?;
+        if challenge.expires != row.try_get::<_, i64>(0)? as u64
+            || challenge.id != id
+            || challenge.recipient.device != device(session)?
+        {
+            return Err(Error::CorruptData);
+        }
+        Ok(challenge)
+    })
+    .transpose()
+}
+
+fn challenge_current(log: &VerifiedLog, challenge: &RecoveryChallenge) -> bool {
+    let record = log.record();
+    challenge.pin == log.tip().1
+        && challenge.epoch == record.epoch
+        && challenge.generation == record.generation
+        && challenge.record_hash == record.hash(log.scope())
+}
+
+fn recovery_time(tx: &mut Transaction<'_>) -> Result<Option<i64>> {
+    tx.query_one("SELECT id FROM v1_deployment WHERE id = 1 FOR UPDATE", &[])?;
+    let row = tx.query_one(
+        "WITH sample AS MATERIALIZED (SELECT floor(extract(epoch FROM clock_timestamp()))::bigint AS wall)
+         UPDATE v1_deployment SET clock_floor = greatest(clock_floor, sample.wall) FROM sample
+         WHERE id = 1 RETURNING sample.wall, clock_floor",
+        &[],
+    )?;
+    let now: i64 = row.try_get(0)?;
+    let floor: i64 = row.try_get(1)?;
+    if now < floor {
+        // After observed rollback, catching up to the floor must not reactivate a proof.
+        tx.execute("DELETE FROM v1_recovery_challenges", &[])?;
+        return Ok(None);
+    }
+    Ok(Some(now))
+}
+
+fn page(
+    scope: Scope,
+    log: &VerifiedLog,
+    mut entries: Vec<(SignedEntry, Option<RecoveryRecord>)>,
+    anchor: Option<Digest>,
+    limit: usize,
+) -> Result<V1RecoveryLogPage> {
+    if !(1..=128).contains(&limit) {
+        return Err(Error::Invalid("v1 log page limit"));
+    }
+    let start = match anchor {
+        None => 0,
+        Some(anchor) => {
+            entries
+                .iter()
+                .position(|(entry, _)| entry.hash(&scope) == anchor)
+                .ok_or(Error::NotFound)?
+                + 1
+        }
+    };
+    let (counter, hash) = log.tip();
+    // One first publication (at most 8 MiB), one genesis and at most 63 small admissions fit in 9 MiB.
+    entries.truncate(start + limit);
+    Ok(V1RecoveryLogPage {
+        tip: LogPin { counter, hash },
+        entries: entries.split_off(start),
+    })
+}
