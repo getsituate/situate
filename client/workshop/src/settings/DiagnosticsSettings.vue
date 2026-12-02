@@ -314,7 +314,7 @@ defineExpose({ focusIncident: () => incidentTitle.value?.focus() });
 .incident-intro h3 {
   width: fit-content;
   font-size: var(--situate-text-lead);
-  outline-offset: 3px;
+  outline-offset: var(--situate-focus-offset);
 }
 .incident-intro .incident-meta {
   margin: 4px 0 0;

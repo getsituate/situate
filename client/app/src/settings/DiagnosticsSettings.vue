@@ -368,7 +368,7 @@ async function closeReport() {
 .incident-intro h3 {
   width: fit-content;
   font-size: var(--situate-text-lead);
-  outline-offset: 3px;
+  outline-offset: var(--situate-focus-offset);
 }
 .incident-intro .incident-meta {
   margin-top: var(--situate-space-1);
