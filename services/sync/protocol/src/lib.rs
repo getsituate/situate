@@ -47,8 +47,8 @@ pub use pairing::{PairingComparison, PairingContext, PairingRole, PairingTranscr
 pub use publication_wire::{MAX_PUBLICATION_REQUEST_BYTES, PublicationRequest};
 #[cfg(feature = "client")]
 pub use recovery::{
-    OpenedRecovery, ReceivedRecoveryChallenge, RecoveryEnvelope, RecoveryKey, RecoveryProofError,
-    create_recovery, open_recovery,
+    LocalRecoveryRecipient, OpenedRecovery, ReceivedRecoveryChallenge, RecoveryEnvelope,
+    RecoveryKey, RecoveryProofError, create_recovery, open_recovery,
 };
 pub use recovery_challenge::RecoveryChallenge;
 pub use reservation_wire::{

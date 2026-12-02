@@ -110,10 +110,11 @@ mod proofs {
         time::{Duration, Instant},
     };
 
-    use ring::signature::{ED25519, UnparsedPublicKey};
+    use ring::signature::{ED25519, Ed25519KeyPair, UnparsedPublicKey};
     use situate_sync_protocol::{
-        DeviceRecord, GenesisAttachment, Id, LogPin, ReceivedRecoveryChallenge, RecoveryKey,
-        RecoveryProofError, ReturningLog, SignedEntry, UuidV4, VerifiedLog, open_recovery,
+        DeviceRecord, GenesisAttachment, Id, LocalRecoveryRecipient, LogPin,
+        ReceivedRecoveryChallenge, RecoveryKey, RecoveryProofError, ReturningLog, SignedEntry,
+        UuidV4, VerifiedLog, open_recovery,
     };
 
     use super::*;
@@ -165,12 +166,20 @@ mod proofs {
         vector("genesis_key").try_into().unwrap()
     }
 
-    fn own_device() -> DeviceRecord {
-        DeviceRecord {
-            device: UuidV4::from_bytes(vector("recipient_id").try_into().unwrap()).unwrap(),
-            signing_key: vector("recipient_signing").try_into().unwrap(),
-            hpke_key: vector("recipient_hpke").try_into().unwrap(),
-        }
+    fn own_device() -> LocalRecoveryRecipient {
+        let device = UuidV4::from_bytes(vector("recipient_id").try_into().unwrap()).unwrap();
+        let signing = Ed25519KeyPair::from_seed_unchecked(&[b'N'; 32]).unwrap();
+        let recipient =
+            LocalRecoveryRecipient::from_local_keys(device, &signing, &[b'J'; 32]).unwrap();
+        assert_eq!(
+            recipient.record().signing_key.as_slice(),
+            vector("recipient_signing")
+        );
+        assert_eq!(
+            recipient.record().hpke_key.as_slice(),
+            vector("recipient_hpke")
+        );
+        recipient
     }
 
     fn key() -> RecoveryKey {
@@ -333,7 +342,7 @@ mod proofs {
                 Err(Error::InvalidRecord.into())
             );
         }
-        let recipient = own_device();
+        let recipient = own_device().record();
         for recipient in [
             DeviceRecord {
                 device: log.creator().device,
@@ -355,23 +364,30 @@ mod proofs {
                 ),
                 Err(Error::InvalidSigner.into())
             );
+            let challenge = RecoveryChallenge { recipient, ..base };
             assert_eq!(
-                ReceivedRecoveryChallenge::new(
-                    scenario.scope,
-                    RecoveryChallenge { recipient, ..base },
-                    now
-                )
-                .sign_proof(
-                    &log,
-                    &recipient,
-                    &key(),
-                    scenario.attachment(),
-                    &operation(),
-                    now,
-                ),
-                Err(Error::InvalidSigner.into())
+                challenge.verify_proof(&log, &recipient, &operation(), &[0; 64]),
+                Err(Error::InvalidSigner)
             );
         }
+        let wrong_local_key = Ed25519KeyPair::from_seed_unchecked(&[b'X'; 32]).unwrap();
+        let wrong_local = LocalRecoveryRecipient::from_local_keys(
+            recipient.device,
+            &wrong_local_key,
+            &[b'J'; 32],
+        )
+        .unwrap();
+        assert_eq!(
+            scenario.receive(now).sign_proof(
+                &log,
+                &wrong_local,
+                &key(),
+                scenario.attachment(),
+                &operation(),
+                now
+            ),
+            Err(Error::InvalidSigner.into()),
+        );
         let other = Scenario::new("other_");
         assert_eq!(
             sign(base, other.attachment()),

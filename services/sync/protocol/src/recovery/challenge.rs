@@ -1,12 +1,40 @@
 use std::time::{Duration, Instant};
 
+use ring::signature::{Ed25519KeyPair, KeyPair as _};
+
 use crate::{
-    DeviceRecord, Error, GenesisAttachment, Id, RecoveryChallenge, RecoveryKey, Scope, VerifiedLog,
+    DeviceRecord, Error, GenesisAttachment, Id, RecoveryChallenge, RecoveryKey, Scope, UuidV4,
+    VerifiedLog, pairing_envelope::hpke_public_bytes,
 };
 
 use super::open_with_signer;
 
 const CHALLENGE_LIFETIME: Duration = Duration::from_secs(300);
+
+/// A recipient record derived from the device's own signing and HPKE keys.
+pub struct LocalRecoveryRecipient(DeviceRecord);
+
+impl LocalRecoveryRecipient {
+    pub fn from_local_keys(
+        device: UuidV4,
+        signing: &Ed25519KeyPair,
+        hpke_secret: &[u8; 32],
+    ) -> Result<Self, Error> {
+        Ok(Self(DeviceRecord {
+            device,
+            signing_key: signing
+                .public_key()
+                .as_ref()
+                .try_into()
+                .map_err(|_| Error::InvalidPublicKey)?,
+            hpke_key: hpke_public_bytes(hpke_secret)?,
+        }))
+    }
+
+    pub fn record(&self) -> DeviceRecord {
+        self.0
+    }
+}
 
 /// An untrusted challenge associated with its original route and local receipt
 /// time. It does not represent a service grant or reserve an admission.
@@ -29,13 +57,12 @@ impl ReceivedRecoveryChallenge {
 
     /// Signs only against the verified published tip. For a returning device,
     /// supply the log produced by `ReturningLog::finish` with the saved pin.
-    /// `own_device` is the locally generated recipient record, not a value
-    /// supplied by the relay. Sample `now` on the same monotonic clock before
+    /// `own_device` is derived from local device keys. Sample `now` on the same monotonic clock before
     /// calling. The service still checks its own expiry, session and eligibility.
     pub fn sign_proof(
         &self,
         log: &VerifiedLog,
-        own_device: &DeviceRecord,
+        own_device: &LocalRecoveryRecipient,
         key: &RecoveryKey,
         attachment: GenesisAttachment<'_>,
         operation: &Id,
@@ -50,7 +77,7 @@ impl ReceivedRecoveryChallenge {
         if &self.scope != log.scope() {
             return Err(Error::Authentication.into());
         }
-        self.challenge.check_predecessor(log, own_device)?;
+        self.challenge.check_predecessor(log, &own_device.0)?;
         if &attachment.record != log.record() {
             return Err(Error::InvalidRecord.into());
         }

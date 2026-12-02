@@ -6,7 +6,7 @@ use zeroize::Zeroizing;
 use crate::{Error, GenesisAttachment, Id, RECOVERY_CIPHERTEXT_BYTES, RecoveryRecord, Scope, cbor};
 
 mod challenge;
-pub use challenge::{ReceivedRecoveryChallenge, RecoveryProofError};
+pub use challenge::{LocalRecoveryRecipient, ReceivedRecoveryChallenge, RecoveryProofError};
 
 const PREFIX: &str = "situate-r1-";
 const NONCE: [u8; 12] = [0; 12];
