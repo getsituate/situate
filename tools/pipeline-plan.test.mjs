@@ -157,6 +157,7 @@ test("sync input selects only service suites and shared policy", () => {
       "sync-format",
       "sync-clippy",
       "sync-test",
+      ...(path.endsWith("/rust-toolchain.toml") ? ["sync-protocol"] : []),
     ]);
     assert.deepEqual(plan.lanes[2].suites, ["sync-docker"]);
     assert.equal(plan.lanes[2].execution, "host-docker");
@@ -164,6 +165,17 @@ test("sync input selects only service suites and shared policy", () => {
     assert.equal(release.appImpact, false, path);
     assert.ok(!suites(release).some((id) => id.startsWith("sync-")));
   }
+});
+
+test("standalone sync protocol changes run the wire tests without building the service image", () => {
+  const path = "services/sync/protocol/src/unit.rs";
+  const plan = planPaths([path]);
+  assert.equal(plan.appImpact, false);
+  assert.deepEqual(
+    plan.lanes.map(({ id }) => id),
+    ["policy", "tooling"],
+  );
+  assert.deepEqual(plan.lanes[1].suites, ["sync-protocol"]);
 });
 
 test("sync preflight changes verify rollout evidence without building or releasing the app", () => {
@@ -199,6 +211,7 @@ test("tool image and container runtime inputs verify portable sync tools, not th
     "sync-format",
     "sync-clippy",
     "sync-test",
+    "sync-protocol",
     "sync-preflight",
   ])
     assert.deepEqual(suiteAffectedFiles(id, inputs), inputs);
@@ -207,7 +220,13 @@ test("tool image and container runtime inputs verify portable sync tools, not th
   assert.equal(plan.appImpact, false);
   assert.deepEqual(
     suites(plan).filter((id) => id.startsWith("sync-")),
-    ["sync-format", "sync-clippy", "sync-test", "sync-preflight"],
+    [
+      "sync-format",
+      "sync-clippy",
+      "sync-test",
+      "sync-protocol",
+      "sync-preflight",
+    ],
   );
 });
 
@@ -229,6 +248,7 @@ test("Verify reruns sync suites when their runner or workflow changes", () => {
         "sync-format",
         "sync-clippy",
         "sync-test",
+        "sync-protocol",
         "sync-preflight",
         "sync-docker",
       ],
@@ -243,6 +263,7 @@ test("lane validation fails if a declared sync suite is absent or not supported"
     "sync-format",
     "sync-clippy",
     "sync-test",
+    "sync-protocol",
     "sync-preflight",
     "sync-docker",
   ]) {
