@@ -20,7 +20,10 @@ test("uses distinct pane targets for the contents, an article, and a section", (
 });
 
 test("shares the local catalog request, retries failed reads, and reuses a successful read", async () => {
-  const pending = Promise.withResolvers<Response>();
+  let respond!: (response: Response) => void;
+  const pending = new Promise<Response>((resolve) => {
+    respond = resolve;
+  });
   const catalog: GuideCatalog = {
     chapters: [
       {
@@ -43,7 +46,7 @@ test("shares the local catalog request, retries failed reads, and reuses a succe
   };
   const request = vi
     .fn<typeof fetch>()
-    .mockReturnValueOnce(pending.promise)
+    .mockReturnValueOnce(pending)
     .mockResolvedValueOnce(Response.json({ ...catalog, articles: [] }))
     .mockResolvedValueOnce(Response.json(catalog));
   vi.stubGlobal("fetch", request);
@@ -53,7 +56,7 @@ test("shares the local catalog request, retries failed reads, and reuses a succe
   expect(request).toHaveBeenCalledExactlyOnceWith("/user-guide/content.json", {
     mode: "same-origin",
   });
-  pending.resolve(new Response(null, { status: 404 }));
+  respond(new Response(null, { status: 404 }));
   await expect(first).rejects.toThrow("Could not read the bundled user guide.");
   await expect(loadGuide()).rejects.toThrow("The bundled user guide is empty.");
   await expect(loadGuide()).resolves.toEqual(catalog);
