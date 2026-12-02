@@ -10,6 +10,7 @@ use std::{
 use ring::signature::{Ed25519KeyPair, KeyPair};
 use situate_sync::{
     Error, Session, Store, V1AccountScope,
+    V1GenesisOutcome::{Committed, RejectedStaleState},
     account::{AccountAuth, VerifiedCode},
 };
 use situate_sync_protocol::{
@@ -154,13 +155,13 @@ fn genesis_survives_reopen_but_only_its_receipt_outlives_the_reservation() {
         store
             .v1_genesis_receipt(&renewed, scope, operation)
             .unwrap(),
-        Some(expected)
+        Some(Committed(expected))
     );
     assert_eq!(
         store
             .install_v1_genesis(&renewed, scope, &entry, attach(&envelope))
             .unwrap(),
-        expected
+        Committed(expected)
     );
     assert!(matches!(
         store.read_v1_provisional_genesis(&renewed, scope),
@@ -207,7 +208,7 @@ fn genesis_survives_reopen_but_only_its_receipt_outlives_the_reservation() {
         store
             .v1_genesis_receipt(&renewed, scope, operation)
             .unwrap(),
-        Some(expected)
+        Some(Committed(expected))
     );
 }
 
@@ -327,7 +328,7 @@ fn genesis_requires_the_exact_reservation_caller_scope_and_authenticated_ordinar
 }
 
 #[test]
-fn competing_genesis_entries_commit_only_one_immutable_receipt() {
+fn competing_valid_genesis_entries_record_one_commit_and_one_stale_outcome() {
     let db = TestDatabase::new();
     let mut store = Store::open(db.url(), true).unwrap();
     let owner = support::register(&mut store, OWNER);
@@ -353,8 +354,8 @@ fn competing_genesis_entries_commit_only_one_immutable_receipt() {
             .map(|join| join.join().unwrap())
     });
     let (winner, loser, hash) = match results {
-        [Ok(hash), Err(Error::Conflict)] => (0, 1, hash),
-        [Err(Error::Conflict), Ok(hash)] => (1, 0, hash),
+        [Ok(Committed(hash)), Ok(RejectedStaleState)] => (0, 1, hash),
+        [Ok(RejectedStaleState), Ok(Committed(hash))] => (1, 0, hash),
         results => panic!("expected one winner, got {results:?}"),
     };
     assert_eq!(hash, entries[winner].0.hash(&target));
@@ -366,17 +367,228 @@ fn competing_genesis_entries_commit_only_one_immutable_receipt() {
             .entry,
         entries[winner].0
     );
+    drop(store);
+    connect(db.url())
+        .batch_execute(
+            "UPDATE v1_deployment SET clock_floor = (SELECT expires_at FROM v1_reservations)",
+        )
+        .unwrap();
+    let mut store = Store::open(db.url(), false).unwrap();
     assert_eq!(
         store
             .v1_genesis_receipt(&owner, target, entries[winner].0.body().operation)
             .unwrap(),
-        Some(hash)
+        Some(Committed(hash))
+    );
+    let (entry, envelope) = &entries[loser];
+    assert_eq!(
+        store
+            .v1_genesis_receipt(&owner, target, entry.body().operation)
+            .unwrap(),
+        Some(RejectedStaleState)
     );
     assert_eq!(
         store
-            .v1_genesis_receipt(&owner, target, entries[loser].0.body().operation)
+            .install_v1_genesis(&owner, target, entry, attach(envelope))
+            .unwrap(),
+        RejectedStaleState
+    );
+    let mut changed = *envelope;
+    changed.ciphertext[0] ^= 1;
+    assert!(matches!(
+        store.install_v1_genesis(&owner, target, entry, attach(&changed)),
+        Err(Error::Conflict)
+    ));
+}
+
+#[test]
+fn stale_genesis_capacity_never_evicts_or_binds_an_overflow_operation() {
+    let db = TestDatabase::new();
+    let mut store = Store::open(db.url(), true).unwrap();
+    let owner = support::register(&mut store, OWNER);
+    let outsider = support::register(&mut store, "other@example.test");
+    let target = reserve(&mut store, &owner, 1);
+    let other_copy = reserve(&mut store, &owner, 2);
+    let actor = owner.device_id().parse().unwrap();
+    let (entry, envelope) = genesis(target, actor, 0, None);
+    store
+        .install_v1_genesis(&owner, target, &entry, attach(&envelope))
+        .unwrap();
+
+    let (earliest, envelope) = genesis(target, actor, 1, None);
+    let mut changed = envelope;
+    changed.ciphertext[0] ^= 1;
+    assert!(matches!(
+        store.install_v1_genesis(&owner, target, &earliest, attach(&changed)),
+        Err(Error::Invalid(_))
+    ));
+    assert_eq!(
+        store
+            .v1_genesis_receipt(&owner, target, earliest.body().operation)
             .unwrap(),
         None
+    );
+    assert_eq!(
+        store
+            .install_v1_genesis(&owner, target, &earliest, attach(&envelope))
+            .unwrap(),
+        RejectedStaleState
+    );
+    for id in 2..=8 {
+        let (entry, envelope) = genesis(target, actor, id, None);
+        assert_eq!(
+            store
+                .install_v1_genesis(&owner, target, &entry, attach(&envelope))
+                .unwrap(),
+            RejectedStaleState
+        );
+    }
+    let (overflow, overflow_attachment) = genesis(target, actor, 9, None);
+    assert!(matches!(
+        store.install_v1_genesis(&owner, target, &overflow, attach(&overflow_attachment)),
+        Err(Error::Capacity(_))
+    ));
+    drop(store);
+
+    let mut store = Store::open(db.url(), false).unwrap();
+    assert_eq!(
+        store
+            .v1_genesis_receipt(&owner, target, overflow.body().operation)
+            .unwrap(),
+        None
+    );
+    assert!(matches!(
+        store.install_v1_genesis(&owner, target, &overflow, attach(&overflow_attachment)),
+        Err(Error::Capacity(_))
+    ));
+    assert_eq!(
+        store
+            .install_v1_genesis(&owner, target, &earliest, attach(&envelope))
+            .unwrap(),
+        RejectedStaleState
+    );
+    assert_eq!(
+        store
+            .v1_genesis_receipt(&owner, target, earliest.body().operation)
+            .unwrap(),
+        Some(RejectedStaleState)
+    );
+    assert_eq!(
+        store
+            .v1_genesis_receipt(&owner, other_copy, earliest.body().operation)
+            .unwrap(),
+        None
+    );
+    assert!(matches!(
+        store.v1_genesis_receipt(&outsider, target, earliest.body().operation),
+        Err(Error::Denied)
+    ));
+}
+
+#[test]
+fn tampered_committed_genesis_fails_closed_even_after_reopen() {
+    let db = TestDatabase::new();
+    let mut store = Store::open(db.url(), true).unwrap();
+    let owner = support::register(&mut store, OWNER);
+    let target = reserve(&mut store, &owner, 1);
+    let actor = owner.device_id().parse().unwrap();
+    let (entry, envelope) = genesis(target, actor, 1, None);
+    store
+        .install_v1_genesis(&owner, target, &entry, attach(&envelope))
+        .unwrap();
+    drop(store);
+
+    let hash = entry.hash(&target);
+    let op = entry.body().operation;
+    let key = Ed25519KeyPair::from_seed_unchecked(&[7; 32]).unwrap();
+    let other = UuidV4::from_bytes(*Uuid::new_v4().as_bytes()).unwrap();
+    let (wrong_actor, wrong_actor_envelope) = genesis(target, other, 1, None);
+    let mut wrong_creator_body = entry.body().clone();
+    let Transition::Genesis { creator, .. } = &mut wrong_creator_body.transition else {
+        unreachable!()
+    };
+    creator.device = other;
+    let wrong_creator = wrong_creator_body.sign(&target, &key).unwrap();
+    let mut bad_signature = *entry.signature();
+    bad_signature[0] ^= 1;
+    let bad_signature = SignedEntry::from_parts(entry.body().clone(), bad_signature).unwrap();
+    let mut bad_ciphertext = envelope;
+    bad_ciphertext.ciphertext[0] ^= 1;
+    let mut pg = connect(db.url());
+    let mut replace =
+        |stored_op: [u8; 32], stored_hash: [u8; 32], signed: &SignedEntry, attachment| {
+            pg.execute(
+            "UPDATE v1_genesis SET operation = $1, entry_hash = $2, entry = $3, attachment = $4",
+            &[&stored_op.as_slice(), &stored_hash.as_slice(), &signed.encode(), &attachment],
+        ).unwrap();
+        };
+    for (field, stored_op, stored_hash, signed, attachment) in [
+        (
+            "operation",
+            [2; 32],
+            hash,
+            &entry,
+            attach(&envelope).encode(),
+        ),
+        ("hash", op, [0; 32], &entry, attach(&envelope).encode()),
+        (
+            "signature",
+            op,
+            bad_signature.hash(&target),
+            &bad_signature,
+            attach(&envelope).encode(),
+        ),
+        (
+            "actor",
+            op,
+            wrong_actor.hash(&target),
+            &wrong_actor,
+            attach(&wrong_actor_envelope).encode(),
+        ),
+        (
+            "creator",
+            op,
+            wrong_creator.hash(&target),
+            &wrong_creator,
+            attach(&envelope).encode(),
+        ),
+        (
+            "ciphertext",
+            op,
+            hash,
+            &entry,
+            attach(&bad_ciphertext).encode(),
+        ),
+    ] {
+        replace(stored_op, stored_hash, signed, attachment);
+        let mut store = Store::open(db.url(), false).unwrap();
+        assert!(
+            matches!(
+                store.install_v1_genesis(&owner, target, &entry, attach(&envelope)),
+                Err(Error::CorruptData)
+            ),
+            "retry exposed a result for corrupted {field}"
+        );
+        assert!(
+            matches!(
+                store.v1_genesis_receipt(&owner, target, op),
+                Err(Error::CorruptData)
+            ),
+            "lookup exposed a result for corrupted {field}"
+        );
+        assert!(
+            matches!(
+                store.read_v1_provisional_genesis(&owner, target),
+                Err(Error::CorruptData)
+            ),
+            "log read exposed corrupted {field}"
+        );
+    }
+    replace(op, hash, &entry, attach(&envelope).encode());
+    let mut store = Store::open(db.url(), false).unwrap();
+    assert_eq!(
+        store.v1_genesis_receipt(&owner, target, op).unwrap(),
+        Some(Committed(hash))
     );
 }
 
