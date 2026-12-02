@@ -304,7 +304,7 @@ impl Console {
         );
         script(
             &root.path().join("bin/npm"),
-            "[ -z \"${SITUATE_DEV_SYNC_API_URL+x}${SITUATE_DEV_SYNC_API_CA+x}${situate_dev_sync_api_url+x}${situate_dev_sync_api_ca+x}\" ] || exit 89\nprintf '%s\\n' \"$@\" > ../client.args\necho $$ > ../client.pid\nwhile :; do printf 'client output\\n'; done",
+            "[ -z \"${SITUATE_DEV_SYNC_API_URL+x}${SITUATE_DEV_SYNC_API_CA+x}${situate_dev_sync_api_url+x}${situate_dev_sync_api_ca+x}${SITUATE_DEV_SYNC_SERVICE_NAMESPACE+x}${situate_dev_sync_service_namespace+x}\" ] || exit 89\nprintf '%s\\n' \"$@\" > ../client.args\necho $$ > ../client.pid\nwhile :; do printf 'client output\\n'; done",
         );
         script(
             &root.path().join("bin/node"),
@@ -317,7 +317,7 @@ impl Console {
         script(
             &node,
             &format!(
-                "[ -z \"${{SITUATE_DEV_SYNC_API_URL+x}}${{SITUATE_DEV_SYNC_API_CA+x}}${{situate_dev_sync_api_url+x}}${{situate_dev_sync_api_ca+x}}\" ] || exit 89\n{PIPELINE_CLI}\n{existing}"
+                "[ -z \"${{SITUATE_DEV_SYNC_API_URL+x}}${{SITUATE_DEV_SYNC_API_CA+x}}${{situate_dev_sync_api_url+x}}${{situate_dev_sync_api_ca+x}}${{SITUATE_DEV_SYNC_SERVICE_NAMESPACE+x}}${{situate_dev_sync_service_namespace+x}}\" ] || exit 89\n{PIPELINE_CLI}\n{existing}"
             ),
         );
         script(
@@ -353,6 +353,8 @@ impl Console {
             .env("SITUATE_DEV_SYNC_API_CA", "ambient-ca")
             .env("situate_dev_sync_api_url", "https://127.0.0.1:49003")
             .env("situate_dev_sync_api_ca", "ambient-lowercase-ca")
+            .env("SITUATE_DEV_SYNC_SERVICE_NAMESPACE", "de".repeat(32))
+            .env("situate_dev_sync_service_namespace", "ef".repeat(32))
             .env("SITUATE_SYNC_TEST_SECRET", "synthetic-parent-value")
             .env("DOCKER_HOST", "ssh://synthetic.invalid")
             .env("DOCKER_CONTEXT", "synthetic-remote")
@@ -989,15 +991,19 @@ const RESTARTED_CA: &str = include_str!("fixtures/sync-restarted-ca.b64");
 const FIRST_ENDPOINTS: &str = concat!(
     "https://127.0.0.1:41231\nhttp://127.0.0.1:48131\n",
     include_str!("fixtures/sync-first-ca.b64"),
+    "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\n",
 );
 const SECOND_ENDPOINTS: &str = concat!(
     "https://127.0.0.1:41232\nhttp://127.0.0.1:48132\n",
     include_str!("fixtures/sync-second-ca.b64"),
+    "ab0123456789cdefab0123456789cdefab0123456789cdefab0123456789cdef\n",
 );
 const DESKTOP_ARGS: &str = "--silent\n--logs-max=0\nrun\ndev:client\n";
 
-fn desktop_sync_args(port: u16, ca: &str) -> String {
-    format!("{DESKTOP_ARGS}--\n--dev-sync-api-url=https://127.0.0.1:{port}\n--dev-sync-api-ca={ca}")
+fn desktop_sync_args(port: u16, ca: &str, namespace: &str) -> String {
+    format!(
+        "{DESKTOP_ARGS}--\n--dev-sync-api-url=https://127.0.0.1:{port}\n--dev-sync-api-ca={ca}--dev-sync-api-namespace={namespace}\n"
+    )
 }
 
 fn sync_fixture(console: &Console) -> std::path::PathBuf {
@@ -1009,7 +1015,7 @@ fn sync_fixture(console: &Console) -> std::path::PathBuf {
     fs::write(root.join("tools/dev-tui/.sync/data/database"), "legacy").unwrap();
     fs::write(
         root.join(".env"),
-        "SITUATE_SYNC_TEST_SECRET=synthetic-dotenv-value\nSITUATE_DEV_SYNC_API_URL=https://127.0.0.1:49002\nSITUATE_DEV_SYNC_API_CA=dotenv-ca\n",
+        "SITUATE_SYNC_TEST_SECRET=synthetic-dotenv-value\nSITUATE_DEV_SYNC_API_URL=https://127.0.0.1:49002\nSITUATE_DEV_SYNC_API_CA=dotenv-ca\nSITUATE_DEV_SYNC_SERVICE_NAMESPACE=dotenv-namespace\n",
     )
     .unwrap();
     script(
@@ -1022,7 +1028,7 @@ exec /bin/bash "$@""#,
         r#"set -eu
 [ -f tools/test.mjs ] && [ -f client/package.json ]
 [ "${COMPOSE_DISABLE_ENV_FILE:-}" = 1 ]
-[ -z "${SITUATE_SYNC_TEST_SECRET+x}${DOCKER_HOST+x}${DOCKER_CONTEXT+x}${SITUATE_DEV_SYNC_API_URL+x}${SITUATE_DEV_SYNC_API_CA+x}" ]
+[ -z "${SITUATE_SYNC_TEST_SECRET+x}${DOCKER_HOST+x}${DOCKER_CONTEXT+x}${SITUATE_DEV_SYNC_API_URL+x}${SITUATE_DEV_SYNC_API_CA+x}${SITUATE_DEV_SYNC_SERVICE_NAMESPACE+x}${situate_dev_sync_service_namespace+x}" ]
 [ -d "$HOME" ]
 case "$PATH" in */bin:*) ;; *) exit 88;; esac
 [ "$#" -eq 4 ] && [ "$1" = --project ] && [ "$3" = --ready-file ]
@@ -1206,7 +1212,7 @@ fn desktop_launch_uses_only_its_ready_worktree_stack_and_never_retargets() {
     second.wait_for(|s| s.file("client.pid"));
     assert_eq!(
         fs::read_to_string(second.root.path().join("client.args")).unwrap(),
-        desktop_sync_args(41232, SECOND_CA)
+        desktop_sync_args(41232, SECOND_CA, &"ab0123456789cdef".repeat(4))
     );
     first.keys(b"\tks");
     first.wait_for(|s| s.text().contains("Desktop client · Cancelled"));
@@ -1214,14 +1220,15 @@ fn desktop_launch_uses_only_its_ready_worktree_stack_and_never_retargets() {
     first.keys(b"\x12");
     first.wait_for(|s| s.file("client.pid"));
     let bound = fs::read_to_string(&first_pid).unwrap();
-    let bound_args = desktop_sync_args(41231, FIRST_CA);
+    let namespace = "0123456789abcdef".repeat(4);
+    let bound_args = desktop_sync_args(41231, FIRST_CA, &namespace);
     assert_eq!(fs::read_to_string(&first_args).unwrap(), bound_args);
 
     first.keys(b"\tks");
     first.wait_for(|s| s.text().contains("Sync service · Stopped"));
     fs::write(
         service.join("endpoint"),
-        format!("https://127.0.0.1:41231\nhttp://127.0.0.1:48133\n{RESTARTED_CA}"),
+        format!("https://127.0.0.1:41231\nhttp://127.0.0.1:48133\n{RESTARTED_CA}{namespace}\n"),
     )
     .unwrap();
     first.keys(b"\x12");
@@ -1238,7 +1245,7 @@ fn desktop_launch_uses_only_its_ready_worktree_stack_and_never_retargets() {
     first.wait_for(|s| s.file("client.pid"));
     assert_eq!(
         fs::read_to_string(&first_args).unwrap(),
-        desktop_sync_args(41231, RESTARTED_CA)
+        desktop_sync_args(41231, RESTARTED_CA, &namespace)
     );
     for console in [&mut first, &mut second] {
         console.keys(b"qy");

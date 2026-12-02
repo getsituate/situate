@@ -7,6 +7,7 @@ import {
   mkdtempSync,
   readFileSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -50,21 +51,21 @@ test("the sync image uses pinned bases and an allowlisted build context", () => 
 
 test("Compose runs the read-only backend with one retained store and only loopback HTTP ports", () => {
   const compose = read("compose.yaml");
-  assert.match(compose, /^    read_only: true$/m);
+  assert.match(compose, /^ {4}read_only: true$/m);
   assert.match(
     compose,
-    /^    command: "--listen 0\.0\.0\.0:8080 \$\{SYNC_STACK_INITIALIZE:-\}"$/m,
+    /^ {4}command: "--listen 0\.0\.0\.0:8080 \$\{SYNC_STACK_INITIALIZE:-\}"$/m,
   );
   assert.match(
     compose,
-    /^    volumes: \[pgdata:\/var\/lib\/postgresql\/data\]$/m,
+    /^ {4}volumes: \[pgdata:\/var\/lib\/postgresql\/data\]$/m,
   );
   assert.deepEqual(
     compose.match(/^\s+ports: .+$/gm).map((line) => line.trim()),
     ['ports: ["127.0.0.1::8080"]', 'ports: ["127.0.0.1::8025"]'],
   );
   assert.deepEqual(
-    compose.match(/^(?:  postgres|  mailpit):\n    image: .+$/gm).length,
+    compose.match(/^ {2}(?:postgres|mailpit):\n {4}image: .+$/gm).length,
     2,
   );
   assert.match(compose, /postgres:17-alpine@sha256:[0-9a-f]{64}$/m);
@@ -104,7 +105,12 @@ case "$1" in
     touch "$TMPDIR/build"
     if [[ "$WAIT_IN_BUILD" == yes ]]; then sleep 20; fi ;;
   ps)
-    if [[ "$*" == *org.getsituate.sync.run=* ]]; then
+    if [[ "$*" == *com.docker.compose.service=postgres* ]]; then
+      [[ "$*" == *"com.docker.compose.project=$(<"$TMPDIR/project")"* &&
+         "$*" == *"org.getsituate.sync.run=$SYNC_STACK_RUN"* &&
+         "$*" == *"volume=$(<"$TMPDIR/project")_pgdata"* ]]
+      printf '%s\\n' "$POSTGRES_ID"
+    elif [[ "$*" == *org.getsituate.sync.run=* ]]; then
       if [[ -f "$TMPDIR/up" ]]; then printf '%s\n' owned-1 owned-2 owned-3; fi
     elif [[ "$FOREIGN" == container ]]; then echo foreign-container; fi ;;
   network)
@@ -138,6 +144,11 @@ case "$1" in
       ps) if [[ "$2" == --all ]]; then echo 123456789abc; else printf '%s\n' sync postgres mailpit; fi ;;
       *) exit 88 ;;
     esac ;;
+  exec)
+    [[ "$2" == "$POSTGRES_ID" && "$*" == *"psql -X -U situate -d situate"* &&
+       "$*" == *"FROM public.v1_deployment WHERE id = 1"* ]]
+    [[ "$STORE_NAMESPACE" != unavailable ]] || exit 1
+    printf '%s\\n' "$STORE_NAMESPACE" ;;
   inspect) echo 'exited:1:false:' ;;
   logs) echo 'situate-sync: cannot open store: synchronization store is not initialized' ;;
   stop|rm) ;;
@@ -196,6 +207,8 @@ if [[ "$url" == *:43211/readyz && ! -e "$TMPDIR/mail-ready" ]]; then echo 503; e
       IMAGE_ID: image,
       FOREIGN: "",
       INITIALIZED: "f",
+      POSTGRES_ID: "a1".repeat(32),
+      STORE_NAMESPACE: "ab".repeat(32),
       CLEANUP: "",
       ...options,
     },
@@ -221,7 +234,7 @@ async function until(predicate) {
 }
 
 for (const collision of [false, true]) {
-  test(`supervisor ${collision ? "preserves a file created during startup" : "publishes the ready origins and CA and handles TERM"}`, async (t) => {
+  test(`supervisor ${collision ? "preserves a file created during startup" : "publishes the ready origins, CA, and store namespace and handles TERM"}`, async (t) => {
     const { args, env, root, ready, trace } = fixture(t, {
       INITIALIZED: collision ? "t" : "f",
       SYNC_STACK_INITIALIZE: "ambient",
@@ -238,6 +251,7 @@ for (const collision of [false, true]) {
       commands().includes("curl http://127.0.0.1:43211/readyz"),
     );
     assert.equal(existsSync(ready), false);
+    assert.doesNotMatch(commands(), /FROM public\.v1_deployment/);
     if (collision) writeFileSync(ready, "existing\n");
     writeFileSync(join(root, "mail-ready"), "");
     if (collision) {
@@ -245,13 +259,15 @@ for (const collision of [false, true]) {
       assert.equal(readFileSync(ready, "utf8"), "existing\n");
     } else {
       await until(() => existsSync(ready));
+      assert.equal(statSync(ready).mode & 0o777, 0o600);
       const receipt = readFileSync(ready, "utf8").split("\n");
       assert.deepEqual(receipt.slice(0, 2), [
         "https://127.0.0.1:43210",
         "http://127.0.0.1:43211",
       ]);
-      assert.equal(receipt.length, 4);
-      assert.equal(receipt[3], "");
+      assert.equal(receipt.length, 5);
+      assert.equal(receipt[3], env.STORE_NAMESPACE);
+      assert.equal(receipt[4], "");
       const der = Buffer.from(receipt[2], "base64");
       assert.equal(der.toString("base64"), receipt[2]);
       const ca = new X509Certificate(der);
@@ -270,6 +286,27 @@ for (const collision of [false, true]) {
     assert.doesNotMatch(commands(), /volume rm|--volumes/);
   });
 }
+
+test("the supervisor publishes nothing without one owned PostgreSQL container and canonical namespace", (t) => {
+  for (const options of [
+    { POSTGRES_ID: "" },
+    { POSTGRES_ID: `${"a".repeat(64)}\n${"b".repeat(64)}` },
+    { STORE_NAMESPACE: "" },
+    { STORE_NAMESPACE: "AB".repeat(32) },
+    { STORE_NAMESPACE: "ab".repeat(31) },
+    { STORE_NAMESPACE: "unavailable" },
+  ]) {
+    const { args, root, env, ready } = fixture(t, options);
+    writeFileSync(join(root, "mail-ready"), "");
+    const result = run(supervisor, args, env);
+    assert.equal(result.status, 1, result.stderr);
+    assert.match(
+      result.stderr,
+      /Could not (identify the running PostgreSQL container|read the v1 namespace)/,
+    );
+    assert.equal(existsSync(ready), false);
+  }
+});
 
 for (const cleanup of ["fail", "hang"]) {
   test(

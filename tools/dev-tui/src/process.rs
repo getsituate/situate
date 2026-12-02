@@ -194,6 +194,7 @@ pub async fn execute(
         if name.to_str().is_some_and(|name| {
             name.eq_ignore_ascii_case(sync_service::API_URL_ENV)
                 || name.eq_ignore_ascii_case(sync_service::API_CA_ENV)
+                || name.eq_ignore_ascii_case(sync_service::SERVICE_NAMESPACE_ENV)
         }) {
             command.env_remove(name);
         }
@@ -205,6 +206,7 @@ pub async fn execute(
             "--",
             &format!("--dev-sync-api-url={}", api.url),
             &format!("--dev-sync-api-ca={}", api.ca),
+            &format!("--dev-sync-api-namespace={}", api.namespace),
         ]);
     }
     if let Some(path) = &spec.diagnostics_manifest {
