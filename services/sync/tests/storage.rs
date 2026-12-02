@@ -445,6 +445,74 @@ fn interrupted_publication_rolls_back_receipt_references_and_retention() {
 }
 
 #[test]
+fn publication_verifies_staged_bytes_but_does_not_rescan_retained_history() {
+    let dir = tempdir().unwrap();
+    let mut store = Store::open(dir.path(), true).unwrap();
+    let device = store.provision_account().unwrap();
+    let copy = store.create_copy(&device, "setup", b"record").unwrap();
+    store.stage_unit(&device, &copy, unit("retained")).unwrap();
+    let original = committed(
+        store
+            .publish(
+                &device,
+                &copy,
+                Publication {
+                    manifest: "retained",
+                    ..publication("initial", None, &[])
+                },
+            )
+            .unwrap(),
+    );
+    store.stage_unit(&device, &copy, unit("manifest")).unwrap();
+    store.stage_unit(&device, &copy, unit("pack")).unwrap();
+    let db = sqlite(dir.path());
+    db.execute(
+        "UPDATE units SET ciphertext = x'646566' WHERE id = 'pack'",
+        [],
+    )
+    .unwrap();
+    let request = publication("damaged", Some(&original), &["pack"]);
+    assert!(matches!(
+        store.publish(&device, &copy, request),
+        Err(Error::CorruptData)
+    ));
+    assert_eq!(
+        store
+            .publication_status(&device, &copy, request.id)
+            .unwrap(),
+        Outcome::NotRecorded
+    );
+    assert_eq!(
+        store.head(&device, &copy).unwrap().unwrap().revision,
+        original
+    );
+    assert_eq!(store.read_unit(&device, &copy, "manifest").unwrap(), None);
+
+    db.execute(
+        "UPDATE units SET ciphertext = x'646566' WHERE id = 'retained'",
+        [],
+    )
+    .unwrap();
+    let revision = committed(
+        store
+            .publish(
+                &device,
+                &copy,
+                publication("replacement", Some(&original), &["retained"]),
+            )
+            .unwrap(),
+    );
+    assert_eq!(
+        store.head(&device, &copy).unwrap().unwrap().revision,
+        revision
+    );
+    assert!(matches!(
+        store.read_unit(&device, &copy, "retained"),
+        Err(Error::CorruptData)
+    ));
+}
+
+#[test]
 fn concurrent_staging_shares_account_limits_and_publication_frees_staging_budget() {
     let dir = tempdir().unwrap();
     let limits = Limits {
@@ -543,4 +611,79 @@ fn initialization_never_replaces_an_unknown_or_incompatible_store() {
         Store::open(&data, true),
         Err(Error::IncompatibleStore)
     ));
+}
+
+#[test]
+#[ignore = "subprocess fixture for rollback-journal recovery"]
+fn interrupted_sqlite_write_fixture() {
+    let Some(path) = std::env::var_os("SITUATE_TEST_INTERRUPTED_SQLITE_DIR") else {
+        return;
+    };
+    let db = sqlite(Path::new(&path));
+    db.execute_batch(
+        "PRAGMA synchronous = EXTRA; PRAGMA cache_size = 2;
+        BEGIN IMMEDIATE;
+        CREATE TABLE interrupted (value BLOB);
+        INSERT INTO interrupted VALUES (zeroblob(131072));",
+    )
+    .unwrap();
+    // Leave SQLite's rollback journal on disk without closing the connection.
+    std::process::exit(0);
+}
+
+#[test]
+fn opening_recovers_a_compatible_hot_journal_but_does_not_touch_a_foreign_one() {
+    let compatible = tempdir().unwrap();
+    let mut store = Store::open(compatible.path(), true).unwrap();
+    let device = store.provision_account().unwrap();
+    let copy = store.create_copy(&device, "setup", b"record").unwrap();
+    drop(store);
+    let foreign = tempdir().unwrap();
+    sqlite(foreign.path())
+        .execute_batch(
+            "CREATE TABLE foreign_contents (value TEXT);
+        INSERT INTO foreign_contents VALUES ('untouched');",
+        )
+        .unwrap();
+
+    for (path, is_compatible) in [(compatible.path(), true), (foreign.path(), false)] {
+        let db_path = path.join("sync.sqlite3");
+        let journal_path = path.join("sync.sqlite3-journal");
+        let clean_db = fs::read(&db_path).unwrap();
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--ignored", "--exact", "interrupted_sqlite_write_fixture"])
+            .env("SITUATE_TEST_INTERRUPTED_SQLITE_DIR", path)
+            .output()
+            .unwrap();
+        assert!(
+            child.status.success(),
+            "fixture failed: {}",
+            String::from_utf8_lossy(&child.stderr)
+        );
+        let dirty_db = fs::read(&db_path).unwrap();
+        assert_ne!(clean_db, dirty_db, "fixture did not spill dirty pages");
+        let journal = fs::read(&journal_path).unwrap();
+        assert!(journal.starts_with(&[0xd9, 0xd5, 0x05, 0xf9, 0x20, 0xa1, 0x63, 0xd7]));
+
+        let guard = fs::File::open(path).unwrap();
+        guard.try_lock().unwrap();
+        if is_compatible {
+            let mut store = Store::open_for_service(path, false).unwrap();
+            assert_eq!(store.recovery_record(&device, &copy).unwrap(), b"record");
+            assert!(!journal_path.exists());
+        } else {
+            assert!(matches!(
+                Store::open_for_service(path, true),
+                Err(Error::IncompatibleStore)
+            ));
+            assert!(
+                fs::read(&db_path).unwrap() == dirty_db,
+                "foreign database changed"
+            );
+            assert!(
+                fs::read(&journal_path).unwrap() == journal,
+                "foreign journal changed"
+            );
+        }
+    }
 }

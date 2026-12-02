@@ -136,10 +136,13 @@ fn initializes_binds_and_restarts_without_replacing_readiness() {
     drop(service);
 
     let original = fs::read(&ready).unwrap();
+    let db = data.join("sync.sqlite3");
+    let original_db = fs::read(&db).unwrap();
     let mut service = Service::start("127.0.0.1:0", &data, &ready, false);
     assert!(!service.wait_exit().success());
     assert!(service.stderr().contains("cannot publish readiness"));
     assert_eq!(fs::read(&ready).unwrap(), original);
+    assert_eq!(fs::read(&db).unwrap(), original_db);
 
     let new_ready = dir.path().join("second.ready");
     let mut service = Service::start("127.0.0.1:0", &data, &new_ready, false);
@@ -194,13 +197,32 @@ fn failed_bind_or_open_never_reports_readiness() {
     let mut corrupt = Service::start("127.0.0.1:0", &data, &ready, true);
     assert!(!corrupt.wait_exit().success());
     let error = corrupt.stderr();
-    assert!(error.contains("cannot open store: SQLite operation failed"));
-    assert!(!error.contains("synchronization store is not initialized"));
+    assert_eq!(
+        error,
+        "situate-sync: cannot open store: stored synchronization data failed validation\n"
+    );
     assert!(!ready.exists());
     assert_eq!(
         fs::read(data.join("sync.sqlite3")).unwrap(),
         b"not a database"
     );
+    assert_eq!(fs::read_dir(&data).unwrap().count(), 1);
+
+    let foreign_db = data.join("sync.sqlite3");
+    fs::remove_file(&foreign_db).unwrap();
+    rusqlite::Connection::open(&foreign_db)
+        .unwrap()
+        .execute("CREATE TABLE foreign_contents (value TEXT)", [])
+        .unwrap();
+    let original_db = fs::read(&foreign_db).unwrap();
+    let mut wrong = Service::start("127.0.0.1:0", &data, &ready, true);
+    assert!(!wrong.wait_exit().success());
+    assert_eq!(
+        wrong.stderr(),
+        "situate-sync: cannot open store: incompatible synchronization store\n"
+    );
+    assert!(!ready.exists());
+    assert_eq!(fs::read(&foreign_db).unwrap(), original_db);
     assert_eq!(fs::read_dir(&data).unwrap().count(), 1);
 }
 

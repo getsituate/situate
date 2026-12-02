@@ -3,7 +3,9 @@ use std::collections::BTreeSet;
 use rusqlite::{OptionalExtension, Transaction, params};
 use sha2::{Digest as _, Sha256};
 
-use crate::{Digest, Error, Result, Session, Store, check_grant, check_id, new_id};
+use crate::{
+    Digest, Error, Result, Session, Store, check_grant, check_id, new_id, units::read_verified_unit,
+};
 
 const MAX_PAYLOADS: usize = 256;
 const MAX_PUBLICATIONS_PER_ACCOUNT: i64 = 8192;
@@ -202,6 +204,8 @@ fn retain_material(
     let mut retain = tx
         .prepare("UPDATE units SET retained = 1 WHERE copy_id = ?1 AND id = ?2 AND retained = 0")?;
     for (ordinal, id) in request.units().enumerate() {
+        // Recheck newly retained bytes without scanning already published history.
+        read_verified_unit(tx, copy, id, false)?;
         reference.execute(params![copy, revision, ordinal, id])?;
         retain.execute(params![copy, id])?;
     }
