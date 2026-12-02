@@ -5,7 +5,7 @@ use crate::{Error, Result, Session, Store, check_grant, check_id, read_digest};
 
 pub type Digest = [u8; 32];
 
-const MAX_UNIT_BYTES: usize = 8 * 1024 * 1024;
+pub const MAX_UNIT_BYTES: usize = 8 * 1024 * 1024;
 const MAX_UNITS_PER_ACCOUNT: i64 = 65_536;
 const MAX_STORE_CIPHERTEXT_BYTES: i64 = 8 * 1024 * 1024 * 1024;
 
@@ -23,6 +23,17 @@ pub struct StagedUnit<'a> {
 }
 
 impl Store {
+    pub fn check_upload_scope(
+        &mut self,
+        session: &Session,
+        copy: &str,
+        unit_id: &str,
+    ) -> Result<()> {
+        check_id(copy)?;
+        check_id(unit_id)?;
+        check_grant(&mut self.read()?, session, copy)
+    }
+
     pub fn stage_unit(
         &mut self,
         session: &Session,

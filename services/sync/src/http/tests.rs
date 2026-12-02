@@ -3,7 +3,10 @@ use axum::{
     http::Request,
 };
 use serde_json::{Value, json};
-use situate_sync::account::{DeliveryFailed, Secret};
+use situate_sync::{
+    Limits,
+    account::{DeliveryFailed, Secret},
+};
 use tower::ServiceExt as _;
 
 use super::*;
@@ -11,6 +14,7 @@ use super::*;
 #[allow(dead_code)]
 #[path = "../../tests/support/postgres.rs"]
 mod fixture_database;
+mod workspace;
 
 const EMAIL_CODE: &str = "/v1/account/email-code";
 const VERIFY: &str = "/v1/account/verify-code";
@@ -35,17 +39,21 @@ impl MailDelivery for Inbox {
 }
 
 fn fixture(test: impl AsyncFnOnce(AccountState<Inbox>)) {
+    fixture_with_limits(Limits::default(), async |state, _| test(state).await);
+}
+
+fn fixture_with_limits(limits: Limits, test: impl AsyncFnOnce(AccountState<Inbox>, &str)) {
     let db = fixture_database::TestDatabase::new();
     let state = Arc::new(Mutex::new(LocalAccount {
-        store: Store::open(db.url(), true).unwrap(),
+        store: Store::open_with_limits(db.url(), true, limits).unwrap(),
         auth: AccountAuth::new([42; 32]),
         mail: Inbox::default(),
     }));
     tokio::runtime::Builder::new_current_thread()
-        .enable_time()
+        .enable_all()
         .build()
         .unwrap()
-        .block_on(test(state.clone()));
+        .block_on(test(state.clone(), db.url()));
 }
 
 fn post(path: &str) -> axum::http::request::Builder {
