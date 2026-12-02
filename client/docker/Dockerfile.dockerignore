@@ -55,8 +55,6 @@
 !client/packages/localization/src/**
 !client/scripts/*.mjs
 !client/scripts/*.d.mts
-!services/sync/protocol/Cargo.toml
-!services/sync/protocol/src/**
 !design/brand/tokens.css
 !design/brand/assets/wordmark.svg
 !design/brand/bend/svg/wave-welcome.svg
