@@ -6,7 +6,6 @@ rust-version = "1.98.1"
 publish = false
 
 [features]
-default = ["client"]
 client = ["dep:ring"]
 
 [dependencies]

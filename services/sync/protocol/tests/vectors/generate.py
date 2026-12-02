@@ -108,7 +108,7 @@ def main():
             "short_id": encode([[*header[:2], cid[:-1], *header[3:]], ct]),
             "long_ct_length": b"\x82" + encode(header) + bytes([0x59, 0, len(ct)]) + ct,
             "indefinite_ct": b"\x82" + encode(header) + b"\x5f" + encode(ct) + b"\xff",
-            "huge_ct_length": b"\x82" + encode(header) + b"\x5b" + b"\xff" * 8,
+            "huge_ct_length": b"\x82" + encode(header) + b"\x5b" + b"\xff" * 8 + ct,
             "short_ct": encode([header, ct[:15]]),
             "empty_chunk": encode([header, ChaCha20Poly1305(key).encrypt(bytes(12), b"", aad)]),
             "bad_tag": bad_tag,
