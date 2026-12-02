@@ -99,7 +99,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         .map_err(|error| format!("cannot bind listener: {error}"))?;
     let _runtime_lock = lock_data_dir(&options.data_dir, options.initialize)
         .map_err(|error| format!("cannot open store: {error}"))?;
-    let _store = Store::open(options.data_dir, options.initialize)
+    let _store = Store::open_for_service(options.data_dir, options.initialize)
         .map_err(|error| format!("cannot open store: {error}"))?;
     if let Some(path) = options.ready_file {
         let std::net::SocketAddr::V4(bound) = listener.local_addr()? else {

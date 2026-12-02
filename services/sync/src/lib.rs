@@ -84,7 +84,15 @@ pub struct Store {
 
 impl Store {
     pub fn open(data_dir: impl AsRef<Path>, initialize: bool) -> Result<Self> {
-        let (db, limits) = schema::open(data_dir.as_ref(), initialize, Limits::default())?;
+        let (db, limits) = schema::open(data_dir.as_ref(), initialize, Limits::default(), false)?;
+        Ok(Self { db, limits })
+    }
+
+    /// Opens the first connection at service startup while the runtime lock is held.
+    /// A raw header read must not run alongside SQLite connections in this process:
+    /// closing the raw file descriptor can release their POSIX file locks.
+    pub fn open_for_service(data_dir: impl AsRef<Path>, initialize: bool) -> Result<Self> {
+        let (db, limits) = schema::open(data_dir.as_ref(), initialize, Limits::default(), true)?;
         Ok(Self { db, limits })
     }
 
@@ -97,7 +105,7 @@ impl Store {
         if !limits.valid() {
             return Err(Error::Invalid("ciphertext limits"));
         }
-        let (db, stored_limits) = schema::open(data_dir.as_ref(), initialize, limits)?;
+        let (db, stored_limits) = schema::open(data_dir.as_ref(), initialize, limits, false)?;
         if limits != stored_limits {
             return Err(Error::Invalid("ciphertext limits do not match the store"));
         }

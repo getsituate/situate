@@ -1,4 +1,9 @@
-use std::{fs, path::Path, time::Duration};
+use std::{
+    fs,
+    io::{ErrorKind, Read},
+    path::Path,
+    time::Duration,
+};
 
 use rusqlite::{Connection, OpenFlags, TransactionBehavior, params};
 use tempfile::NamedTempFile;
@@ -82,13 +87,14 @@ pub(crate) fn open(
     data_dir: &Path,
     initialize: bool,
     new_limits: Limits,
+    preflight_header: bool,
 ) -> Result<(Connection, Limits)> {
     if initialize {
         fs::create_dir_all(data_dir)?;
     }
     // SQLite's NOFOLLOW also rejects symlinked ancestors, including /var on macOS.
     let data_dir = match data_dir.canonicalize() {
-        Err(error) if !initialize && error.kind() == std::io::ErrorKind::NotFound => {
+        Err(error) if !initialize && error.kind() == ErrorKind::NotFound => {
             return Err(Error::UninitializedStore);
         }
         result => result?,
@@ -97,7 +103,7 @@ pub(crate) fn open(
     match fs::symlink_metadata(&path) {
         Ok(metadata) if metadata.is_file() => {}
         Ok(_) => return Err(Error::IncompatibleStore),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+        Err(error) if error.kind() == ErrorKind::NotFound => {
             if !initialize {
                 return Err(Error::UninitializedStore);
             }
@@ -114,6 +120,9 @@ pub(crate) fn open(
         Err(error) => return Err(error.into()),
     }
 
+    if preflight_header {
+        check_file_header(&path)?;
+    }
     let db = connect(&path)?;
     let journal_mode: String = db.pragma_query_value(None, "journal_mode", |row| row.get(0))?;
     if db.is_readonly("main")?
@@ -145,6 +154,34 @@ pub(crate) fn open(
         return Err(Error::CorruptData);
     }
     Ok((db, limits))
+}
+
+fn check_file_header(path: &Path) -> Result<()> {
+    // SQLite may roll back a hot journal on its first read. Check the fields that
+    // our transactions never change before giving SQLite access to the file.
+    let mut header = [0; 100];
+    if let Err(error) = fs::File::open(path)?.read_exact(&mut header) {
+        return if error.kind() == ErrorKind::UnexpectedEof {
+            Err(Error::CorruptData)
+        } else {
+            Err(error.into())
+        };
+    }
+    if &header[..16] != b"SQLite format 3\0" {
+        return Err(Error::CorruptData);
+    }
+    let page_size = i64::from(u16::from_be_bytes([header[16], header[17]]));
+    let format_versions = &header[18..20];
+    let user_version = i64::from(u32::from_be_bytes(header[60..64].try_into().unwrap()));
+    let application_id = i64::from(u32::from_be_bytes(header[68..72].try_into().unwrap()));
+    if application_id != APPLICATION_ID
+        || user_version != VERSION
+        || page_size != PAGE_SIZE
+        || format_versions != [1, 1]
+    {
+        return Err(Error::IncompatibleStore);
+    }
+    Ok(())
 }
 
 fn connect(path: &Path) -> Result<Connection> {
