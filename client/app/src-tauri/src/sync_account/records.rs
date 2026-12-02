@@ -1,4 +1,9 @@
-use std::{fs::File, num::NonZeroU64, ops::ControlFlow};
+use std::{
+    fs::File,
+    num::NonZeroU64,
+    ops::ControlFlow,
+    sync::{Arc, Mutex, PoisonError},
+};
 
 use tokio::{sync::OwnedSemaphorePermit, task::JoinSet};
 
@@ -42,6 +47,36 @@ struct Admission {
     lock: File,
     bearer: String,
     permit: OwnedSemaphorePermit,
+}
+
+struct QueuedAdmission(Arc<Mutex<Option<Admission>>>);
+
+impl Drop for QueuedAdmission {
+    fn drop(&mut self) {
+        let admission = self.0.lock().unwrap_or_else(PoisonError::into_inner).take();
+        drop(admission);
+    }
+}
+
+async fn prepare_admitted<T: Send + 'static>(
+    admission: Admission,
+    prepare: impl FnOnce() -> T + Send + 'static,
+) -> Result<(Admission, T), NewReservationError> {
+    // Drop the handoff before aborting the task: the blocking pool may retain an aborted closure.
+    let mut worker = JoinSet::new();
+    let handoff = QueuedAdmission(Arc::new(Mutex::new(Some(admission))));
+    let queued = Arc::clone(&handoff.0);
+    worker.spawn_blocking(move || {
+        let admission = queued.lock().ok()?.take()?;
+        // A running write keeps the lock, but only the awaiting exchange can dispatch.
+        Some((admission, prepare()))
+    });
+    worker
+        .join_next()
+        .await
+        .ok_or(NewReservationError::PrepareWorker)?
+        .map_err(|_| NewReservationError::PrepareWorker)?
+        .ok_or(NewReservationError::PrepareWorker)
 }
 
 #[derive(Debug)]
@@ -114,15 +149,7 @@ impl<'a> Records<'a> {
             return Err(NewReservationError::OwnerMismatch);
         }
 
-        // If cancelled after preparation starts, keep the account locked until its disk write ends.
-        // The worker never sends a request; only the awaiting exchange can dispatch.
-        let mut worker = JoinSet::new();
-        worker.spawn_blocking(move || (admission, prepare()));
-        let (admission, result) = worker
-            .join_next()
-            .await
-            .ok_or(NewReservationError::PrepareWorker)?
-            .map_err(|_| NewReservationError::PrepareWorker)?;
+        let (admission, result) = prepare_admitted(admission, prepare).await?;
         if let ControlFlow::Break(outcome) = result {
             return Ok(ControlFlow::Break(outcome));
         }
@@ -423,5 +450,91 @@ fn unconfirmed(mutation: bool) -> RecordError {
         RecordError::Indeterminate
     } else {
         RecordError::ReadFailed
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        fs::TryLockError,
+        sync::{
+            atomic::{AtomicBool, Ordering},
+            mpsc,
+        },
+        time::Duration,
+    };
+
+    use futures_util::FutureExt as _;
+    use tokio::{
+        sync::{Semaphore, oneshot},
+        time::timeout,
+    };
+
+    use super::*;
+
+    #[test]
+    fn cancellation_releases_queued_admission_but_keeps_started_write_locked() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .max_blocking_threads(1)
+            .build()
+            .unwrap();
+        let queued_ran = Arc::new(AtomicBool::new(false));
+        runtime.block_on(async {
+            let lockfile = tempfile::NamedTempFile::new().unwrap();
+            let budget = Arc::new(Semaphore::new(1));
+            let admit = || {
+                let lock = lockfile.reopen().unwrap();
+                lock.try_lock().unwrap();
+                Admission {
+                    lock,
+                    bearer: String::new(),
+                    permit: Arc::clone(&budget).try_acquire_owned().unwrap(),
+                }
+            };
+            let probe = lockfile.reopen().unwrap();
+            let (occupied, occupying) = oneshot::channel();
+            let (free_thread, wait) = mpsc::channel();
+            let blocker = tokio::task::spawn_blocking(move || {
+                occupied.send(()).unwrap();
+                let _ = wait.recv();
+            });
+            timeout(Duration::from_secs(5), occupying)
+                .await
+                .unwrap()
+                .unwrap();
+
+            let observed = Arc::clone(&queued_ran);
+            let queued = prepare_admitted(admit(), move || observed.store(true, Ordering::Relaxed));
+            assert!(queued.now_or_never().is_none());
+            // The pool is still occupied: an aborted closure cannot have been drained yet.
+            probe.try_lock().unwrap();
+            probe.unlock().unwrap();
+            assert!(budget.try_acquire().is_ok());
+            free_thread.send(()).unwrap();
+            blocker.await.unwrap();
+
+            let (started, running) = oneshot::channel();
+            let (finish_write, wait) = mpsc::channel();
+            let mut active = Box::pin(prepare_admitted(admit(), move || {
+                started.send(()).unwrap();
+                let _ = wait.recv();
+            }));
+            tokio::select! {
+                ready = timeout(Duration::from_secs(5), running) => ready.unwrap().unwrap(),
+                _ = &mut active => panic!("preparation finished before the write was released"),
+            }
+            drop(active);
+            assert!(matches!(probe.try_lock(), Err(TryLockError::WouldBlock)));
+            assert!(budget.try_acquire().is_err());
+            finish_write.send(()).unwrap();
+            let _permit = timeout(Duration::from_secs(5), budget.acquire())
+                .await
+                .unwrap()
+                .unwrap();
+            probe.try_lock().unwrap();
+        });
+        drop(runtime);
+        assert!(!queued_ran.load(Ordering::Relaxed));
     }
 }
