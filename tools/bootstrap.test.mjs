@@ -76,7 +76,10 @@ function checkWorkflowBootstrap(name, workflow) {
     if (name === "slack-notify.yml" && id === "send") {
       // The notifier uses runner-provided tools and must not execute repository code.
       assert.doesNotMatch(
-        steps,
+        steps.replace(
+          '== ["Run python3 tools/pipeline-container.py actions aggregate --workflow create"]',
+          "",
+        ),
         /^ +(?:- )?uses:|\btools\/|\b(?:node|npm|python3|volta)\b/m,
       );
       assert.match(steps, /^ {8}shell: bash$/m);

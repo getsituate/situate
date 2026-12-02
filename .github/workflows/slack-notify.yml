@@ -18,9 +18,6 @@ on:
       webhook_url:
         required: false
 
-permissions:
-  contents: read
-
 jobs:
   send:
     if: github.repository == 'getsituate/situate' && github.ref == 'refs/heads/main'
@@ -47,24 +44,68 @@ jobs:
           RUN_ID: ${{ inputs.run_id }}
           RUN_ATTEMPT: ${{ inputs.run_attempt }}
           RELEASE_ID: ${{ inputs.release_id }}
-          GH_TOKEN: ${{ inputs.kind == 'release' && github.token || '' }}
+          GH_TOKEN: ${{ (inputs.kind == 'release' || inputs.workflow_name == 'Release macOS' || inputs.workflow_name == 'Publish macOS') && github.token || '' }}
+          GH_PROMPT_DISABLED: "1"
         run: |
           payload="$RUNNER_TEMP/slack-message.json"
           case "$KIND" in
             failure)
               [[ "$RUN_ID" =~ ^[1-9][0-9]*$ && "$RUN_ATTEMPT" =~ ^[1-9][0-9]*$ ]]
-              jq -n --arg workflow "$WORKFLOW_NAME" --arg attempt "$RUN_ATTEMPT" \
+              classify_macos_failure() {
+                local jobs job_id unavailable=false other_failure=false
+                jobs=$(gh api --paginate --slurp \
+                  "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/attempts/$RUN_ATTEMPT/jobs?per_page=100" |
+                  jq -r --arg workflow "$WORKFLOW_NAME" '
+                    .[].jobs[]
+                    | select(.conclusion != "success" and .conclusion != "skipped" and .conclusion != "neutral")
+                    | if ((.conclusion == "cancelled" or .conclusion == "failure")
+                          and (.runner_id == 0 or .runner_id == null) and .steps == []
+                          and any(.labels[]; startswith("macos-")) and (.id | type == "number")) then .id
+                      # The release gate also fails when a required lane never starts.
+                      elif $workflow == "Release macOS" and .name == "Integrated verification"
+                          and .conclusion == "failure"
+                          and [.steps[] | select(.conclusion == "failure") | .name]
+                            == ["Run python3 tools/pipeline-container.py actions aggregate --workflow create"] then empty
+                      else "other" end') || return 1
+                [[ -n "$jobs" ]] || return 0
+                while IFS= read -r job_id; do
+                  if [[ "$job_id" =~ ^[1-9][0-9]*$ ]] &&
+                    gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/check-runs/$job_id/annotations?per_page=100" |
+                      jq -e 'any(.[][]; .annotation_level == "failure" and
+                        .message == "The job was not acquired by Runner of type hosted even after multiple attempts")' >/dev/null; then
+                    unavailable=true
+                  else
+                    other_failure=true
+                  fi
+                done <<< "$jobs"
+                if [[ "$unavailable" == true ]]; then
+                  if [[ "$other_failure" == true ]]; then
+                    printf '%s\n' mixed
+                  else
+                    printf '%s\n' unavailable
+                  fi
+                fi
+              }
+              capacity=""
+              if [[ "$WORKFLOW_NAME" == 'Release macOS' || "$WORKFLOW_NAME" == 'Publish macOS' ]]; then
+                capacity=$(classify_macos_failure 2>/dev/null) || capacity=""
+              fi
+              jq -n --arg workflow "$WORKFLOW_NAME" --arg attempt "$RUN_ATTEMPT" --arg capacity "$capacity" \
                 --arg url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/attempts/$RUN_ATTEMPT" '
                 def header($text): {type: "header", text: {type: "plain_text", text: $text}};
                 def section($text): {type: "section", text: {type: "plain_text", text: $text}};
-                {
-                  text: "\($workflow[:200]) failed on main (attempt \($attempt))",
+                (if $capacity == "unavailable" then "GitHub macOS runner unavailable"
+                  else "Workflow failed on main" end) as $title
+                | (if $capacity == "unavailable" then "GitHub could not assign a macOS runner. Retry the run later."
+                   elif $capacity == "mixed" then "GitHub could not assign a macOS runner. Check the other unsuccessful jobs before retrying."
+                   else "" end) as $detail
+                | {
+                  text: (if $detail == "" then "\($workflow[:200]) failed on main (attempt \($attempt))"
+                         else "\($title): \($workflow[:200]) (attempt \($attempt)). \($detail)" end),
                   mrkdwn: false, unfurl_links: false, unfurl_media: false,
-                  blocks: [
-                    header("Workflow failed on main"),
-                    section("\($workflow[:200]) · attempt \($attempt)"),
-                    {type: "section", text: {type: "mrkdwn", text: "<\($url)|Open failed run>"}}
-                  ]
+                  blocks: ([header($title), section("\($workflow[:200]) · attempt \($attempt)")]
+                    + (if $detail == "" then [] else [section($detail)] end)
+                    + [{type: "section", text: {type: "mrkdwn", text: "<\($url)|Open failed run>"}}])
                 }' > "$payload"
               ;;
             release)
