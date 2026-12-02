@@ -157,6 +157,32 @@ fn rollback_fork_and_stale_expected_state_leave_exact_bytes_unchanged() {
 }
 
 #[test]
+fn advancing_in_the_same_epoch_preserves_an_attached_key_reference() {
+    let root = tempfile::tempdir().unwrap();
+    let store = store(root.path());
+    let current = published();
+    let next = Pin {
+        counter: current.counter + 1,
+        entry_hash: [9; 32],
+        ..current
+    };
+    store.initialize_new(&current).unwrap();
+    for key_ref in [None, KeyRef::new(id(5))] {
+        let altered = Pin { key_ref, ..next };
+        assert_eq!(
+            store
+                .compare_and_replace(&current, &altered)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::InvalidInput
+        );
+        assert!(store.load().unwrap() == current);
+    }
+    store.compare_and_replace(&current, &next).unwrap();
+    assert!(store.load().unwrap() == next);
+}
+
+#[test]
 fn same_tip_allows_only_the_first_key_reference() {
     let root = tempfile::tempdir().unwrap();
     let original = store(root.path());
