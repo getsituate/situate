@@ -101,7 +101,8 @@ impl Store {
 
     /// Removes one batch of expired unpublished units and releases their storage charge.
     pub fn expire_staged_batch(&mut self) -> Result<i64> {
-        let mut tx = self.write()?;
+        // Earlier v2 stores lack the referencing index, so FK checks can scan history.
+        let mut tx = self.write_with_timeout(Some("1s"))?;
         let deleted = tx.query_one(
             "WITH expired AS (
                 SELECT copy_id, id FROM units WHERE NOT retained AND expires_at <= statement_timestamp()

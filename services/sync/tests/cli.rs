@@ -625,6 +625,17 @@ fn offline_upgrade_preserves_v1_data_and_rolls_back_on_interruption() {
 
     assert!(migrate().wait_exit().success());
     refused("incompatible synchronization store");
+    drop(Store::open(other_db.url(), true).unwrap());
+    let installed_layout = |pg: &mut postgres::Client| {
+        let row = pg.query_one(
+            "SELECT fingerprint, pg_get_indexdef('revision_units_reference'::regclass) FROM store_format",
+            &[],
+        ).unwrap();
+        (row.get::<_, Vec<u8>>(0), row.get::<_, String>(1))
+    };
+    let upgraded = installed_layout(&mut pg);
+    assert!(upgraded.1.ends_with("USING btree (copy_id, unit_id)"));
+    assert_eq!(upgraded, installed_layout(&mut connect(other_db.url())));
     let row = pg
         .query_one(
             "SELECT account_bytes, staging_bytes, ciphertext_bytes,
