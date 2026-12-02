@@ -1,5 +1,3 @@
-use std::fs::File;
-
 use reqwest::{Method, StatusCode, header};
 use situate_sync_protocol::{
     AccountScope, GenesisReceipt, GenesisRequest, GenesisSubmission, Id, MAX_GENESIS_REQUEST_BYTES,
@@ -7,7 +5,7 @@ use situate_sync_protocol::{
     ReservationResponse, Scope, SessionIdentity, Transition,
 };
 
-use super::local_http::LocalHttp;
+use super::{client::RecordSession, local_http::LocalHttp};
 
 const PATH: &str = "/v1/sync/records";
 const MEDIA_TYPE: &str = "application/vnd.situate.sync+cbor";
@@ -16,6 +14,9 @@ const MAX_RECEIPT_BYTES: usize = 128;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum RecordError {
     InvalidInput,
+    Busy,
+    SessionExpired,
+    LocalStorage,
     /// This HTTP request was refused; the status is not a durable operation receipt.
     Rejected(StatusCode),
     ReadFailed,
@@ -25,9 +26,7 @@ pub(crate) enum RecordError {
 
 pub(crate) struct Records<'a> {
     http: &'a LocalHttp,
-    bearer: String,
-    // Do not race dispatch with sign-out or session replacement in another app process.
-    _account_lock: File,
+    session: RecordSession,
 }
 
 #[cfg_attr(
@@ -38,12 +37,8 @@ pub(crate) struct Records<'a> {
     )
 )]
 impl<'a> Records<'a> {
-    pub(super) fn new(http: &'a LocalHttp, bearer: String, account_lock: File) -> Self {
-        Self {
-            http,
-            bearer,
-            _account_lock: account_lock,
-        }
+    pub(super) fn new(http: &'a LocalHttp, session: RecordSession) -> Self {
+        Self { http, session }
     }
 
     pub(crate) async fn identify(&self) -> Result<SessionIdentity, RecordError> {
@@ -167,11 +162,12 @@ impl<'a> Records<'a> {
         if service != self.http.service_namespace() {
             return Err(RecordError::InvalidInput);
         }
+        let (_account_lock, bearer) = self.session.admit().await?;
         let failed = unconfirmed(mutation);
         let mut response = self
             .http
             .request(Method::POST, PATH)
-            .bearer_auth(&self.bearer)
+            .bearer_auth(bearer)
             .header(header::CONTENT_TYPE, MEDIA_TYPE)
             .header(header::ACCEPT, MEDIA_TYPE)
             .header(header::ACCEPT_ENCODING, "identity")

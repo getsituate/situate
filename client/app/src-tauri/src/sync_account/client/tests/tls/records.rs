@@ -94,12 +94,12 @@ async fn posts_typed_records_and_never_resolves_an_uncertain_mutation_by_retryin
     let pki = tempfile::tempdir().unwrap();
     let data = tempfile::tempdir().unwrap();
     let credentials = tempfile::tempdir().unwrap();
-    let vault = TestVault(credentials.path().to_owned());
+    let vault = Arc::new(TestVault(credentials.path().to_owned()));
     let mut fixture = TlsFixture::start(pki.path());
     let launch = fixture.read().await;
     let client = fixture_client(&launch, "a", NAMESPACE);
     sign_in(&mut fixture, "a", &client, data.path(), &vault).await;
-    let records = client.records(data.path(), &vault, ADDRESS).unwrap();
+    let records = client.records(data.path(), vault.clone(), ADDRESS).unwrap();
 
     let identify = format!("8401835820{NAMESPACE}f6f61834");
     let identity = format!("{identify}8250{ACCOUNT}50{DEVICE}");
@@ -262,12 +262,155 @@ async fn posts_typed_records_and_never_resolves_an_uncertain_mutation_by_retryin
 }
 
 #[tokio::test]
+async fn cancelling_during_vault_read_releases_lock_without_waiting_for_worker() {
+    use std::sync::{Mutex, mpsc};
+    use tokio::sync::oneshot;
+
+    struct BlockedVault {
+        started: Mutex<Option<oneshot::Sender<()>>>,
+        release: Mutex<mpsc::Receiver<()>>,
+    }
+
+    impl Vault for BlockedVault {
+        fn read(&self, _: &str) -> Result<Option<Secret>, Reason> {
+            self.started
+                .lock()
+                .unwrap()
+                .take()
+                .unwrap()
+                .send(())
+                .unwrap();
+            let _ = self.release.lock().unwrap().recv();
+            Ok(Some([0xab; 32]))
+        }
+
+        fn write(&self, _: &str, _: &Secret) -> Result<(), Reason> {
+            unreachable!("record admission must not write credentials")
+        }
+
+        fn remove(&self, _: &str) -> Result<(), Reason> {
+            unreachable!("record admission must not delete credentials")
+        }
+    }
+
+    let data = tempfile::tempdir().unwrap();
+    let ca = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../../tools/dev-tui/tests/fixtures/sync-first-ca.b64"
+    ))
+    .trim_end();
+    let client = fixture_client(&json!({"port": 123, "a": ca}), "a", NAMESPACE);
+    let (started, observed) = oneshot::channel();
+    let (release, wait) = mpsc::channel();
+    let records = client
+        .records(
+            data.path(),
+            Arc::new(BlockedVault {
+                started: Mutex::new(Some(started)),
+                release: Mutex::new(wait),
+            }),
+            ADDRESS,
+        )
+        .unwrap();
+    let mut in_flight = Box::pin(records.identify());
+    tokio::select! {
+        observation = timeout(Duration::from_secs(3), observed) => observation.unwrap().unwrap(),
+        result = &mut in_flight => panic!("exchange ended before the vault read: {result:?}"),
+    }
+    assert!(matches!(client.lock(data.path()), Err(Reason::Busy)));
+    drop(in_flight);
+    {
+        let _lock = client.lock(data.path()).unwrap();
+        let scope = client.account_scope("Person+sync@example.test");
+        SessionMarkers::new(data.path(), &scope)
+            .begin_sign_out()
+            .unwrap();
+    }
+    release.send(()).unwrap();
+    assert_eq!(records.identify().await, Err(RecordError::SessionExpired));
+}
+
+#[tokio::test]
+#[ignore = "requires Python 3 and OpenSSL CLI to generate ephemeral private TLS fixtures"]
+async fn exchange_releases_lock_after_timeout_and_cancellation_and_idle_handle_observes_sign_out() {
+    let pki = tempfile::tempdir().unwrap();
+    let data = tempfile::tempdir().unwrap();
+    let credentials = tempfile::tempdir().unwrap();
+    let vault = Arc::new(TestVault(credentials.path().to_owned()));
+    let mut fixture = TlsFixture::start(pki.path());
+    let launch = fixture.read().await;
+    let client = fixture_client(&launch, "a", NAMESPACE);
+    sign_in(&mut fixture, "a", &client, data.path(), &vault).await;
+    let records = client.records(data.path(), vault.clone(), ADDRESS).unwrap();
+    let scope = Scope::decode(&unhex(vector("scope"))).unwrap();
+    let account = AccountScope {
+        service: scope.service,
+        account: scope.account,
+    };
+    let request = format!(
+        "8401835820{NAMESPACE}50{ACCOUNT}f61820825820{}80",
+        "52".repeat(32)
+    );
+    let sign_out = || Action::SignOutAll {
+        email: ADDRESS.into(),
+    };
+
+    for expire in [false, true] {
+        fixture
+            .input
+            .write_all(format!("a records {request} hold\n").as_bytes())
+            .await
+            .unwrap();
+        let mut in_flight = Box::pin(records.reserve(account, [b'R'; 32]));
+        tokio::select! {
+            observation = fixture.read() => assert_eq!(observation, json!({"held": true})),
+            result = &mut in_flight => panic!("exchange ended before the fixture held it: {result:?}"),
+        }
+        assert_eq!(
+            records.reserve(account, [b'R'; 32]).await,
+            Err(RecordError::Busy)
+        );
+        assert_eq!(
+            client.execute(data.path(), &*vault, sign_out()).await,
+            Err(Reason::Busy.into())
+        );
+        if expire {
+            tokio::time::pause();
+            tokio::time::advance(Duration::from_secs(13)).await;
+            assert_eq!(in_flight.await, Err(RecordError::Indeterminate));
+            tokio::time::resume();
+        } else {
+            drop(in_flight);
+        }
+        assert!(client.lock(data.path()).is_ok());
+        fixture.input.write_all(b"release\n").await.unwrap();
+        assert_eq!(fixture.read().await, json!({"recordRequest": true}));
+    }
+
+    let (result, observed) = fixture
+        .run(
+            "a signout",
+            client.execute(data.path(), &*vault, sign_out()),
+        )
+        .await;
+    assert_eq!(
+        result,
+        Ok(Reply::SignedOutAll {
+            credential_cleanup_pending: false
+        })
+    );
+    assert_eq!(observed, json!({"signOut": true}));
+    assert_eq!(records.identify().await, Err(RecordError::SessionExpired));
+    fixture.stop().await;
+}
+
+#[tokio::test]
 #[ignore = "requires Python 3 and OpenSSL CLI to generate ephemeral private TLS fixtures"]
 async fn replacement_store_requires_sign_in_without_changing_old_credentials_or_markers() {
     let pki = tempfile::tempdir().unwrap();
     let data = tempfile::tempdir().unwrap();
     let credentials = tempfile::tempdir().unwrap();
-    let vault = TestVault(credentials.path().to_owned());
+    let vault = Arc::new(TestVault(credentials.path().to_owned()));
     let mut fixture = TlsFixture::start(pki.path());
     let launch = fixture.read().await;
     let store_a = fixture_client(&launch, "a", NAMESPACE);
@@ -293,18 +436,23 @@ async fn replacement_store_requires_sign_in_without_changing_old_credentials_or_
         email: ADDRESS.into(),
     };
     assert_eq!(
-        store_a.execute(data.path(), &vault, session()).await,
+        store_a.execute(data.path(), &*vault, session()).await,
         Ok(Reply::Session {
             has_saved_session: false
         })
     );
-    assert!(matches!(
-        store_a.records(data.path(), &vault, ADDRESS),
-        Err(Reason::SessionExpired)
-    ));
+    let records = store_a
+        .records(data.path(), vault.clone(), ADDRESS)
+        .unwrap();
+    assert_eq!(records.identify().await, Err(RecordError::SessionExpired));
     sign_in(&mut fixture, "a", &store_a, data.path(), &vault).await;
     let rotated_ca = fixture_client(&launch, "b", NAMESPACE);
-    assert!(rotated_ca.records(data.path(), &vault, ADDRESS).is_ok());
+    assert_eq!(
+        rotated_ca.execute(data.path(), &*vault, session()).await,
+        Ok(Reply::Session {
+            has_saved_session: true
+        })
+    );
     assert_eq!(
         sign_in(&mut fixture, "b", &rotated_ca, data.path(), &vault).await,
         json!({"accountRequest": true, "sameContinuity": true})
@@ -313,30 +461,35 @@ async fn replacement_store_requires_sign_in_without_changing_old_credentials_or_
     let old_scope = store_a.account_scope(email);
     let old_markers = SessionMarkers::new(data.path(), &old_scope);
     old_markers.begin_sign_out().unwrap();
-    assert!(matches!(
-        rotated_ca.records(data.path(), &vault, ADDRESS),
-        Err(Reason::SessionExpired)
-    ));
+    assert_eq!(records.identify().await, Err(RecordError::SessionExpired));
     let replacement = fixture_client(&launch, "b", &"7a".repeat(32));
     assert_eq!(
-        replacement.execute(data.path(), &vault, session()).await,
+        replacement.execute(data.path(), &*vault, session()).await,
         Ok(Reply::Session {
             has_saved_session: false
         })
     );
     assert_eq!(
-        replacement.execute(data.path(), &vault, sign_out()).await,
+        replacement.execute(data.path(), &*vault, sign_out()).await,
         Err(Reason::SessionExpired.into())
     );
-    assert!(matches!(
-        replacement.records(data.path(), &vault, ADDRESS),
-        Err(Reason::SessionExpired)
-    ));
+    let replacement_records = replacement
+        .records(data.path(), vault.clone(), ADDRESS)
+        .unwrap();
+    assert_eq!(
+        replacement_records.identify().await,
+        Err(RecordError::SessionExpired)
+    );
     assert_eq!(
         sign_in(&mut fixture, "b", &replacement, data.path(), &vault).await,
         json!({"accountRequest": true, "sameContinuity": false})
     );
-    assert!(replacement.records(data.path(), &vault, ADDRESS).is_ok());
+    assert_eq!(
+        replacement.execute(data.path(), &*vault, session()).await,
+        Ok(Reply::Session {
+            has_saved_session: true
+        })
+    );
     assert_eq!(vault.read(&legacy_bearer).unwrap(), Some([1; 32]));
     assert_eq!(vault.read(&legacy_continuity).unwrap(), Some([2; 32]));
     assert_eq!(
