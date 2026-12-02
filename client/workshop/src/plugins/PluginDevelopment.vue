@@ -15,6 +15,7 @@ import EditorDialog from "../editor/EditorDialog.vue";
 import { SituateIcon, SituateIconButton, SituateButton } from "../ui";
 import { chatContent } from "../components/chat-content";
 import type { Event } from "../chat/model";
+import WorkspaceNavigationButton from "../components/WorkspaceNavigationButton.vue";
 import AssignmentFiles from "./AssignmentFiles.vue";
 import ChatCornerActions from "./ChatCornerActions.vue";
 import ChatTranscript from "../chat/ChatTranscript.vue";
@@ -284,9 +285,8 @@ defineExpose({
         />
       </template>
       <template #navigation>
-        <SituateIconButton
+        <WorkspaceNavigationButton
           v-if="!embedded && showNavigation"
-          icon="menu"
           :label="c.openNavigation"
           :aria-controls="navigationId"
           :aria-expanded="navigationOpen"

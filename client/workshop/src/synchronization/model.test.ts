@@ -14,6 +14,8 @@ import {
   type SyncMode,
 } from "./model";
 
+const completedAt = Date.UTC(2026, 9, 14, 9, 35);
+
 const fieldNotes = {
   id: "sample-1",
   name: "Field notes",
@@ -116,7 +118,8 @@ describe("synchronization account context", () => {
     expect(page.step).toBe("reconnect-copy");
     send({ type: "download-separate-copy" });
     send({ type: "download", folder: "/Example/Another folder" });
-    const newCopy = send({ type: "finish-download" })!;
+    const newCopy = send({ type: "finish-download", completedAt })!;
+    expect(store.lastSyncedAt).toEqual({ [newCopy.id]: completedAt });
     expect(newCopy.display).toBe("/Example/Another folder/Field notes");
     expect(newCopy.id).not.toBe(fieldNotes.id);
     expect(linkedRemote(store, fieldNotes.id)).toBeUndefined();
@@ -183,11 +186,12 @@ describe("synchronization account context", () => {
     send({ type: "dismiss-problem" });
     send({ type: "download", folder: "/Example/Another folder" });
     send({ type: "interrupt-download" });
-    expect(send({ type: "finish-download" })).toBeUndefined();
+    expect(send({ type: "finish-download", completedAt })).toBeUndefined();
     expect(store.links).toEqual({});
+    expect(store.lastSyncedAt).toEqual({});
     send({ type: "dismiss-problem" });
     send({ type: "resume-download" });
-    expect(send({ type: "finish-download" })).toMatchObject({
+    expect(send({ type: "finish-download", completedAt })).toMatchObject({
       id: "garden-journal",
       display: "/Example/Another folder/Garden journal",
     });

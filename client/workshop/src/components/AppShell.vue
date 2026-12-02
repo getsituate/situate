@@ -1,9 +1,11 @@
 <script setup lang="ts">
-import { SituateButton, SituateDialog, SituateIcon } from "../ui";
+import { SituateDialog } from "../ui";
 import {
+  computed,
   nextTick,
   onBeforeUnmount,
   onMounted,
+  provide,
   ref,
   useId,
   useTemplateRef,
@@ -11,10 +13,17 @@ import {
 import AppSidebar from "./AppSidebar.vue";
 import ChatPane from "./ChatPane.vue";
 import type { Workspace } from "../workspaces/api";
+import SyncIndicator from "../synchronization/SyncIndicator.vue";
+import {
+  indicatorLabel,
+  needsSyncAttention,
+  type SyncIndicatorState,
+} from "../synchronization/indicator";
+import { workspaceNavigationNotice } from "./workspace-navigation";
 
-defineProps<{
+const props = defineProps<{
   workspaceName?: string;
-  syncStatus?: string;
+  syncStatus?: SyncIndicatorState;
   openWorkspaces?: Workspace[];
   currentWorkspaceId?: string;
   mobile?: boolean;
@@ -32,6 +41,17 @@ const emit = defineEmits<{
   settings: [];
   plugins: [];
 }>();
+const syncNotice = computed(() =>
+  props.syncStatus && needsSyncAttention(props.syncStatus.status)
+    ? indicatorLabel(props.syncStatus.status)
+    : undefined,
+);
+provide(workspaceNavigationNotice, syncNotice);
+
+function reviewSync(): void {
+  closeNavigation();
+  emit("syncSettings");
+}
 function showWorkspaces(): void {
   closeNavigation();
   emit("workspaces");
@@ -114,7 +134,7 @@ onBeforeUnmount(() => {
     :class="{
       wide,
       'sidebar-collapsed': collapsed,
-      'has-footer': $slots.footer || syncStatus || $slots['sync-actions'],
+      'has-footer': $slots.footer || $slots['sync-actions'],
     }"
   >
     <aside v-if="!collapsed" class="desktop-sidebar">
@@ -143,6 +163,9 @@ onBeforeUnmount(() => {
         <template v-if="$slots['sidebar-content']" #content
           ><slot name="sidebar-content" :close-navigation="closeNavigation"
         /></template>
+        <template v-if="syncStatus" #status>
+          <SyncIndicator v-bind="syncStatus" @review="reviewSync" />
+        </template>
       </AppSidebar>
     </aside>
     <slot
@@ -158,26 +181,15 @@ onBeforeUnmount(() => {
         @open-navigation="openNavigation"
       />
     </slot>
-    <div v-if="$slots.footer || syncStatus || $slots['sync-actions']" class="shell-footer">
+    <div v-if="$slots.footer || $slots['sync-actions']" class="shell-footer">
       <slot name="footer" />
-      <footer
-        v-if="syncStatus || $slots['sync-actions']"
-        class="workspace-sync-status"
-      >
+      <footer v-if="$slots['sync-actions']" class="workspace-sync-actions">
         <slot name="sync-actions" />
-        <SituateButton
-          v-if="syncStatus"
-          variant="ghost"
-          size="small"
-          :aria-label="syncStatus"
-          aria-description="Open synchronization settings"
-          @click="emit('syncSettings')"
-        >
-          <SituateIcon name="update" />
-          <span role="status">{{ syncStatus }}</span>
-        </SituateButton>
       </footer>
     </div>
+    <span v-if="syncStatus" class="sr-only" role="status">{{
+      syncNotice
+    }}</span>
     <SituateDialog
       appearance="plain"
       :id="navigationId"
@@ -214,6 +226,9 @@ onBeforeUnmount(() => {
         <template v-if="$slots['sidebar-content']" #content
           ><slot name="sidebar-content" :close-navigation="closeNavigation"
         /></template>
+        <template v-if="syncStatus" #status>
+          <SyncIndicator v-bind="syncStatus" @review="reviewSync" />
+        </template>
       </AppSidebar>
     </SituateDialog>
   </div>
@@ -236,7 +251,7 @@ onBeforeUnmount(() => {
   grid-column: 1 / -1;
   min-width: 0;
 }
-.workspace-sync-status {
+.workspace-sync-actions {
   grid-column: 1 / -1;
   display: flex;
   flex-wrap: wrap;
@@ -245,16 +260,6 @@ onBeforeUnmount(() => {
   gap: var(--situate-space-2);
   border-block-start: 1px solid var(--situate-line);
   padding-inline: var(--situate-space-3);
-}
-.workspace-sync-status button {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--situate-space-2);
-  text-align: start;
-  overflow-wrap: anywhere;
-}
-.workspace-sync-status svg {
-  flex: none;
 }
 .desktop-sidebar {
   display: none;

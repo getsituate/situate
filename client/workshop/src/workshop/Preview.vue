@@ -60,10 +60,10 @@ import {
 import SynchronizationView from "../synchronization/SynchronizationView.vue";
 import SyncLifecycleDialogs from "../synchronization/SyncLifecycleDialogs.vue";
 import SyncApprovalDevice from "../synchronization/SyncApprovalDevice.vue";
+import type { SyncIndicatorState } from "../synchronization/indicator";
 import {
   isSynchronizationScenario,
   linkedRemote,
-  syncStatusLabel,
   type SyncMode,
 } from "../synchronization/model";
 import { accentStyle, contentAccentStyle } from "../settings/accents";
@@ -323,16 +323,29 @@ const standaloneSynchronization = computed(
     !!state.value?.synchronization &&
     state.value.synchronization.mode !== "settings",
 );
-const workspaceSyncStatus = computed(() => {
+const workspaceSyncStatus = computed<SyncIndicatorState | undefined>(() => {
   const current = state.value;
   const id = current?.snapshot.current?.id;
   if (!current || !id || !synchronizationAvailable.value) return undefined;
   const item = linkedRemote(current.sync, id);
   if (!item) return undefined;
-  return current.sync.accounts.includes(item.account)
-    ? syncStatusLabel(current.sync.statuses[id] ?? "idle")
-    : "Synchronization paused · Not signed in";
+  return {
+    status: current.sync.accounts.includes(item.account)
+      ? (current.sync.statuses[id] ?? "idle")
+      : "signed-out",
+    lastSyncedAt: current.sync.lastSyncedAt[id],
+  };
 });
+function reviewWorkspaceSync() {
+  const status = workspaceSyncStatus.value?.status;
+  if (status === "conflict")
+    dispatch({
+      type: "tabs",
+      action: { type: "navigate", view: "settings:synchronization/conflicts" },
+    });
+  else if (status === "limit") dispatch({ type: "sync-review-limit" });
+  else dispatch({ type: "sync-open", mode: "settings" });
+}
 const requesterWorkspaceStep = computed(() => {
   const page = state.value?.synchronization;
   return (
@@ -681,7 +694,15 @@ watch(
     if (!_key) return;
     const [, ids] = JSON.parse(_key) as [number, string[]];
     const timers = ids.map((id) =>
-      setTimeout(() => dispatch({ type: "sync-transfer-complete", id }), 2000),
+      setTimeout(
+        () =>
+          dispatch({
+            type: "sync-transfer-complete",
+            id,
+            completedAt: Date.now(),
+          }),
+        2000,
+      ),
     );
     onCleanup(() => timers.forEach((timer) => clearTimeout(timer)));
   },
@@ -695,7 +716,10 @@ watch(
     if (epoch == null) return;
     const timer = setTimeout(
       () =>
-        dispatch({ type: "sync-action", action: { type: "finish-download" } }),
+        dispatch({
+          type: "sync-action",
+          action: { type: "finish-download", completedAt: Date.now() },
+        }),
       1800,
     );
     onCleanup(() => clearTimeout(timer));
@@ -1183,7 +1207,7 @@ function openImport() {
             :synchronization-available="synchronizationAvailable"
             :sync-status="workspaceSyncStatus"
             @synchronization="openSynchronization"
-            @sync-settings="dispatch({ type: 'sync-open', mode: 'settings' })"
+            @sync-settings="reviewWorkspaceSync"
             plugins-available
             @plugins="openPlugins"
             :settings-active="

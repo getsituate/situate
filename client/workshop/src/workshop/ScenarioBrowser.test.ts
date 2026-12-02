@@ -52,10 +52,14 @@ describe("scenario catalog", () => {
       "sync-settings-signed-out",
     );
   });
-  it("groups offline changes and conflicts under the everyday sync scenario", () => {
-    const scenario = scenarioForState("sync-working-offline");
+  it("groups healthy, offline and conflicted states under the everyday sync scenario", () => {
+    const scenario = scenarioForState("sync-working-current");
     expect(scenario.label).toBe("Work with synchronization");
+    expect(scenarioForState("sync-working-offline")).toBe(scenario);
     expect(scenarioForState("sync-working-conflict")).toBe(scenario);
+    expect(
+      createSimulation("sync-working-current").sync.statuses["sample-1"],
+    ).toBe("idle");
     expect(
       createSimulation("sync-working-conflict").sync.statuses["sample-1"],
     ).toBe("conflict");

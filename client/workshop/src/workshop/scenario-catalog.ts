@@ -232,7 +232,11 @@ const definitions = [
   {
     name: "syncWorking",
     topic: "Workspaces",
-    states: ["sync-working-offline", "sync-working-conflict"],
+    states: [
+      "sync-working-current",
+      "sync-working-offline",
+      "sync-working-conflict",
+    ],
   },
   {
     name: "createWorkspace",
