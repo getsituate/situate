@@ -1263,12 +1263,25 @@ for (const platform of [
   });
 }
 
-test("opening a new chat from the empty pane focuses its composer on first load", async ({
+test("a new chat focuses its composer and accepts a send before AI access is ready", async ({
   page,
 }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await workspaceFixture(page, shellState, { layout: { records: {} } });
   await page.goto("/");
+  await page.evaluate(() => {
+    const native = Reflect.get(window, "__TAURI_INTERNALS__") as {
+      invoke(command: string, args: unknown): Promise<unknown>;
+    };
+    const invoke = native.invoke;
+    const access = new Promise<void>((resolve) => {
+      Reflect.set(window, "__releaseChatAccess", resolve);
+    });
+    native.invoke = async (command, args) => {
+      if (command === "ai_preview_conversation_status") await access;
+      return invoke(command, args);
+    };
+  });
   const chooser = page.getByRole("region", {
     name: "Open a view",
     exact: true,
@@ -1278,6 +1291,12 @@ test("opening a new chat from the empty pane focuses its composer on first load"
   await expect(composer).toBeFocused();
   await page.keyboard.type("A first message");
   await expect(composer).toHaveValue("A first message");
+  await page.getByRole("button", { name: "Send message", exact: true }).click();
+  expect(await nativeRequests(page)).toHaveLength(0);
+
+  await page.evaluate(() => Reflect.get(window, "__releaseChatAccess")());
+  await expect(page.locator(".message.user p")).toHaveText("A first message");
+  expect(await nativeRequests(page)).toHaveLength(1);
 });
 
 test("each tiled pane can be closed directly and its toolbar clears the divider", async ({

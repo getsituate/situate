@@ -35,9 +35,16 @@ export function workspaceAiSettings(scope: string, connectionId?: string) {
     error: boolean;
   }>({ settings: null, loading: false, saving: false, error: false });
   let revision = 0;
-  async function refresh(): Promise<void> {
-    if (state.saving) return;
-    const request = ++revision;
+  let loadCompletion: Promise<void> | undefined;
+  function refresh(): Promise<void> {
+    if (state.saving) return Promise.resolve();
+    const task = load(++revision).finally(() => {
+      if (loadCompletion === task) loadCompletion = undefined;
+    });
+    loadCompletion = task;
+    return task;
+  }
+  async function load(request: number): Promise<void> {
     state.loading = true;
     try {
       const settings = await invoke<WorkspaceAiSettings>("ai_settings_load", {
@@ -77,7 +84,14 @@ export function workspaceAiSettings(scope: string, connectionId?: string) {
       if (request === revision) state.saving = false;
     }
   }
-  const service = { state, refresh, save };
+  const service = {
+    state,
+    refresh,
+    save,
+    get loadCompletion() {
+      return loadCompletion;
+    },
+  };
   workspaces.set(cacheKey, service);
   return service;
 }
@@ -88,6 +102,7 @@ type Service = {
     saving: boolean;
     error: boolean;
   };
+  readonly loadCompletion: Promise<void> | undefined;
   refresh(): Promise<void>;
   save(settings: WorkspaceAiSettings): Promise<boolean>;
 };

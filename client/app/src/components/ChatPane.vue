@@ -155,6 +155,11 @@ async function sendMessage(kind: "steering" | "followUp") {
       text: chat.value!.state.draft,
     });
   else {
+    accessRequested.value = true;
+    if (accessReadError.value) {
+      errorDismissed.value = false;
+      return;
+    }
     if (!chat.value?.state.running) chatScroll.follow();
     await chat.value?.send(kind);
   }
@@ -382,12 +387,8 @@ const canShowAccessWelcome = computed(() => {
 const showAccessWelcome = computed(
   () => canShowAccessWelcome.value && accessNotice.value?.unconfigured,
 );
-const waitingForAccess = computed(
-  () =>
-    canShowAccessWelcome.value &&
-    (checkingConnections.value ||
-      (!aiStatus.value && !chat.value?.state.error)),
-);
+const accessRequested = ref(false);
+watch(chat, () => (accessRequested.value = false));
 const accessNoticeId = useId();
 const accessReadError = computed(() => {
   const state = chat.value?.state;
@@ -403,6 +404,8 @@ const accessReadError = computed(() => {
     return state.error;
   if (connectionInventory.value === "unreadable")
     return "chat.accessReadFailed";
+  if (state?.ephemeral && settings.value?.state.error)
+    return "ai.modelChoicesCouldNotBeRead";
   if (
     status &&
     !status.config &&
@@ -412,12 +415,23 @@ const accessReadError = computed(() => {
     return status.reason ?? undefined;
   return undefined;
 });
+const deferAccessError = computed(
+  () => chat.value?.state.ephemeral && !accessRequested.value,
+);
+const canSendBeforeAccessCheck = computed(
+  () =>
+    !accessNotice.value &&
+    ((!aiStatus.value && !chat.value?.state.error) ||
+      (deferAccessError.value && !!accessReadError.value)),
+);
 const retryingAccess = ref(false);
 async function retryAccess() {
   if (retryingAccess.value || checkingConnections.value) return;
   retryingAccess.value = true;
   try {
-    await chat.value?.refresh();
+    const owner = chat.value;
+    if (settings.value?.state.error) await settings.value.refresh();
+    await owner?.refresh();
   } finally {
     retryingAccess.value = false;
   }
@@ -488,7 +502,6 @@ const canDictate = computed(
     dictationPhase.value === "recording" ||
     (!!composer.value &&
       !showAccessWelcome.value &&
-      !waitingForAccess.value &&
       (!activeQuestion.value || !questionCollapsed.value) &&
       !loadError.value &&
       dictation.supported &&
@@ -598,7 +611,8 @@ const representedWorkError = computed(() => {
 });
 const presentedError = computed(() => {
   if (actionError.value) return actionError.value;
-  if (accessReadError.value) return accessReadError.value;
+  if (accessReadError.value)
+    return deferAccessError.value ? undefined : accessReadError.value;
   const state = chat.value?.state;
   if (
     state?.selectionUncertain &&
@@ -977,8 +991,7 @@ defineExpose({
           canSwitchMode &&
           !awaitingHistory &&
           !loadError &&
-          !showAccessWelcome &&
-          !waitingForAccess
+          !showAccessWelcome
         "
         ref="chatActions"
         class="regular-chat-actions"
@@ -1033,7 +1046,7 @@ defineExpose({
       >
         <div class="welcome">
           <ChatGreeting
-            v-if="!hasHistory && !accessNotice && !waitingForAccess"
+            v-if="!hasHistory && !accessNotice"
             :text="development ? t('pluginDevelopment.welcome') : greetingText"
             :active="!greetingSeen"
             :covered="navigationOpen || (!!development && developmentCovered)"
@@ -1311,16 +1324,9 @@ defineExpose({
                   :covered="navigationOpen || !!notice || !!confirmation"
                   @settings="openAiSettings"
                 />
-                <SituateLoading
-                  v-else-if="waitingForAccess"
-                  placement="inline"
-                  pending
-                  :label="t('ai.readingAIAccess')"
-                />
-                <div v-else :class="{ 'chat-access': accessNotice }">
+                <div v-else-if="accessNotice" class="chat-access">
                   <div role="status">
                     <component
-                      v-if="accessNotice"
                       :is="hasHistory ? 'p' : 'h2'"
                       :id="accessNoticeId"
                     >
@@ -1328,7 +1334,6 @@ defineExpose({
                     </component>
                   </div>
                   <SituateButton
-                    v-if="accessNotice"
                     :variant="hasHistory ? 'secondary' : 'primary'"
                     @click="openAiSettings"
                   >
@@ -1347,8 +1352,7 @@ defineExpose({
                 <ChatComposer
                   v-if="
                     chat &&
-                    (chat.state.draftAttachments.length ||
-                      (!showAccessWelcome && !waitingForAccess))
+                    (chat.state.draftAttachments.length || !showAccessWelcome)
                   "
                   ref="composer"
                   v-model:draft="chat.state.draft"
@@ -1381,16 +1385,15 @@ defineExpose({
                   :description="
                     activeQuestion
                       ? questionTextId
-                      : accessNotice && !showAccessWelcome && !waitingForAccess
+                      : accessNotice && !showAccessWelcome
                         ? accessNoticeId
                         : undefined
                   "
                   :send-unavailable-reason="accessNotice?.text"
                   :connected="
-                    !showAccessWelcome &&
-                    !waitingForAccess &&
-                    chat.state.status?.available
+                    !showAccessWelcome && chat.state.status?.available
                   "
+                  :allow-early-send="canSendBeforeAccessCheck"
                   :model-selected="
                     !!chat.state.status?.selectedModel &&
                     !chat.state.status?.modelError
@@ -1407,9 +1410,8 @@ defineExpose({
                     chat.state.selectionUncertain ||
                     chat.state.unsaved ||
                     (!activeQuestion &&
-                      (settings?.state.loading ||
-                        settings?.state.saving ||
-                        !!settings?.state.error))
+                      (settings?.state.saving ||
+                        (!!settings?.state.error && !canSendBeforeAccessCheck)))
                   "
                   @send="sendMessage"
                   @stop="chat.abort"

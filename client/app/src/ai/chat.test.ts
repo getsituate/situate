@@ -376,6 +376,15 @@ async function ready(scope = "scope", conversation = "chat") {
   await chat.refresh();
   return chat;
 }
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
 async function started(task: Promise<void>) {
   await flushPromises();
   expect(actionCalls("submit").length).toBeGreaterThan(0);
@@ -1009,7 +1018,7 @@ test("independent conversations retain drafts and stopping one cannot stop anoth
   finish("scope", "other");
   await b;
 });
-test.each(["loading", "saving", "error"] as const)(
+test.each(["saving", "error"] as const)(
   "%s model settings gate submission without consuming the draft",
   async (field) => {
     const chat = await ready();
@@ -1272,6 +1281,87 @@ test.each([
     expect(chat.state.error).toBe(error);
     expect(chat.state.draft).toBe("Keep this draft");
     expect(chat.state.attachmentBusy).toBe(false);
+  },
+);
+
+test("the first send waits for access and settings and submits the draft captured at send", async () => {
+  const access = deferred<typeof status>();
+  const preferences = deferred<unknown>();
+  mock.invoke.mockImplementation((command, args) => {
+    if (command === "ai_preview_conversation_status") return access.promise;
+    if (command === "ai_settings_load") return preferences.promise;
+    return native(command, args);
+  });
+  const id = (await workspaceConversations("scope").create())!;
+  const chat = workspaceChat("scope", id);
+  const refresh = chat.refresh();
+  chat.state.draft = "Review the notes";
+  const send = chat.send();
+  chat.state.draft = "A different draft";
+  expect(chat.send()).toBe(send);
+  await flushPromises();
+  expect(actionCalls("submit")).toHaveLength(0);
+
+  const settings = workspaceAiSettings("scope", "connection");
+  const loading = settings.refresh();
+  access.resolve(status);
+  await refresh;
+  await flushPromises();
+  expect(actionCalls("submit")).toHaveLength(0);
+
+  preferences.resolve({ version: 1, chat: null });
+  await loading;
+  await flushPromises();
+  expect(actionCalls("submit")).toHaveLength(1);
+  expect(actionCalls("submit")[0][1].action.input.text).toBe(
+    "Review the notes",
+  );
+  finish("scope", id);
+  await send;
+  expect(chat.state.draft).toBe("A different draft");
+});
+
+test.each(["unavailable", "read failure", "cancelled"])(
+  "a first send waiting for access leaves the draft intact when %s",
+  async (outcome) => {
+    const access = deferred<
+      Omit<typeof status, "config"> & { config: typeof status.config | null }
+    >();
+    mock.invoke.mockImplementation((command, args) =>
+      command === "ai_preview_conversation_status"
+        ? access.promise
+        : native(command, args),
+    );
+    const id = (await workspaceConversations("scope").create())!;
+    const chat = workspaceChat("scope", id);
+    const refresh = chat.refresh();
+    chat.state.draft = "Review the notes";
+    const send = chat.send();
+    if (outcome === "cancelled") {
+      chat.abort();
+      await send;
+      expect(chat.state.submitting).toBe(false);
+      access.resolve(status);
+    } else if (outcome === "read failure") {
+      access.reject(new Error("Read failed"));
+    } else {
+      access.resolve({ ...status, available: false, config: null });
+    }
+    await refresh;
+    await send;
+    expect(
+      mock.invoke.mock.calls.some(
+        ([command]) => command === "ai_create_conversation",
+      ),
+    ).toBe(false);
+    expect(actionCalls("submit")).toHaveLength(0);
+    expect(chat.state.draft).toBe("Review the notes");
+    if (outcome === "read failure")
+      expect(chat.state.error).toBe(
+        "ai.aiAccessOrConversationHistoryCouldNotBeRead",
+      );
+    if (outcome === "unavailable")
+      expect(chat.state.error).toEqual(new Error("native.ai.access.required"));
   },
 );
 
