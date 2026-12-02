@@ -5,7 +5,8 @@ use std::{env, ffi::OsStr, io, net::TcpListener, sync::Arc, time::Duration};
 
 use axum::{
     Json, Router,
-    extract::{State, rejection::JsonRejection},
+    body::to_bytes,
+    extract::{Request, State, rejection::JsonRejection},
     http::{HeaderMap, HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
     routing::{get, post},
@@ -30,6 +31,7 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 
 pub(crate) enum Config {
     ProbesOnly,
+    // This synthetic preview has no source-based admission and must not be exposed publicly.
     LocalMail([u8; 32]),
 }
 
@@ -248,18 +250,44 @@ async fn confirm_creation<M: MailDelivery + Send + 'static>(
     .await
 }
 
-async fn sign_out_all<M: MailDelivery + Send + 'static>(
-    State(state): State<AccountState<M>>,
-    headers: HeaderMap,
-) -> HttpResult<StatusCode> {
+fn bearer_token(headers: &HeaderMap) -> HttpResult<&str> {
     let mut values = headers.get_all(header::AUTHORIZATION).iter();
-    let bearer = values
+    values
         .next()
         .and_then(|value| value.to_str().ok())
         .and_then(|value| value.split_once(' '))
         .filter(|(scheme, _)| scheme.eq_ignore_ascii_case("Bearer") && values.next().is_none())
-        .map(|(_, token)| token.to_owned())
-        .ok_or(HttpError(StatusCode::UNAUTHORIZED))?;
+        .map(|(_, token)| token.trim_start_matches(' '))
+        .filter(|token| {
+            !token.is_empty()
+                && !token
+                    .bytes()
+                    .any(|byte| byte.is_ascii_whitespace() || byte == b',')
+        })
+        .ok_or(HttpError(StatusCode::UNAUTHORIZED))
+}
+
+async fn sign_out_all<M: MailDelivery + Send + 'static>(
+    State(state): State<AccountState<M>>,
+    request: Request,
+) -> HttpResult<StatusCode> {
+    let (parts, body) = request.into_parts();
+    let bearer = bearer_token(&parts.headers)?.to_owned();
+    let declares_body = parts
+        .headers
+        .get_all(header::CONTENT_LENGTH)
+        .iter()
+        .any(|value| {
+            let declared = value.as_bytes();
+            declared.is_empty() || declared.iter().any(|&byte| byte != b'0')
+        });
+    // Hyper discards Content-Length when Transfer-Encoding is present.
+    if declares_body
+        || parts.headers.contains_key(header::TRANSFER_ENCODING)
+        || to_bytes(body, 0).await.is_err()
+    {
+        return Err(HttpError(StatusCode::BAD_REQUEST));
+    }
     blocking(state, move |LocalAccount { store, .. }| {
         let auth_error = |error| match error {
             Error::Denied => HttpError(StatusCode::UNAUTHORIZED),
