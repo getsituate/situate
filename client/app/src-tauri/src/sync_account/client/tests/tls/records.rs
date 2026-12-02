@@ -258,6 +258,39 @@ async fn posts_typed_records_and_never_resolves_an_uncertain_mutation_by_retryin
             )),
         })
     );
+    let unit = unhex(vector("manifest"));
+    let reference =
+        situate_sync_protocol::UnitRef::decode(&unhex(vector("manifest_reference"))).unwrap();
+    assert_eq!(
+        exchange_record(
+            &mut fixture,
+            vector("put_unit"),
+            &canonical_reply(vector("put_unit_reply")),
+            records.put_staged_unit(scope, reference.id, &unit),
+        )
+        .await,
+        Ok(reference)
+    );
+    assert_eq!(
+        exchange_record(
+            &mut fixture,
+            vector("inspect_unit"),
+            &canonical_reply(vector("inspect_unit_reply")),
+            records.inspect_staged_unit(scope, reference.id),
+        )
+        .await,
+        Ok(reference)
+    );
+    assert_eq!(
+        exchange_record(
+            &mut fixture,
+            vector("put_unit"),
+            &canonical_reply(vector("inspect_unit_reply")),
+            records.put_staged_unit(scope, reference.id, &unit),
+        )
+        .await,
+        Err(RecordError::Indeterminate)
+    );
     fixture.stop().await;
 }
 
