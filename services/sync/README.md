@@ -6,7 +6,7 @@ Build and exercise the image from the repository root with a local Docker daemon
 bash services/sync/docker-smoke.sh
 ```
 
-The smoke test uses a disposable volume. It checks startup refusal on an uninitialized store, HTTP readiness after initialization, and startup with the same store in a replacement container. To test an existing local image without rebuilding or removing it, pass its image ID with `--image sha256:<id>`.
+The smoke test builds once, saves and reloads the image locally, and checks that its image ID is unchanged. With a disposable volume, it checks startup refusal on an uninitialized store, HTTP readiness after initialization, and startup with the same store in a replacement container. To test an existing local image without rebuilding, reloading, or removing it, pass its image ID with `--image sha256:<id>`.
 
 To keep a local store beyond the smoke test, build the image and create a named volume:
 
@@ -34,9 +34,9 @@ Use the same volume and omit `--initialize` for all later starts. If startup ref
 Before enabling publication in `getsituate/situate`:
 
 - Keep `main` as the protected default branch. Require review of changes to the workflow and service, and disallow force pushes.
-- Create the `sync-image-publication` environment. Allow deployments from `main` only (no tags), require reviewers, prevent self-review, and disallow bypass of the protection rules. Set `SYNC_IMAGE_PUBLICATION_ENABLED` to `true` **only** in this environment, not at repository or organization scope.
-- Allow the repository's Actions `GITHUB_TOKEN` to publish the dedicated GHCR package. If the package already exists, grant this repository write access under **Manage Actions access**. Confirm the intended package visibility separately. No registry secret or host credentials are needed.
+- Create the `sync-image-publication` environment. Under **Deployment branches and tags**, choose **Selected branches and tags** and add one branch rule for `main`, with no tag rules. Require at least one reviewer, enable **Prevent self-review**, and disallow administrator bypass. The workflow checks the environment and branch rules through GitHub's API before and after the build, and requires a recorded approval from someone other than the dispatcher. It does not use a configuration variable to enable publication.
+- The workflow's `GITHUB_TOKEN` uses `actions: read` to inspect environment rules and approval history and `contents: read` to verify the source. Only the publisher gets `packages: write`. If the dedicated GHCR package already exists, grant this repository write access under **Manage Actions access**. Confirm the intended package visibility separately. No additional token, registry secret, or host credentials are needed.
 
-Dispatch **Publish sync image** on `main` and review the source SHA and successful verification job before approving `sync-image-publication`. If `main` advances before publication, dispatch a new run instead of retrying an older one. The tag `sha-<source-sha>-<run-id>-<attempt>` identifies the attempt; use the immutable `ghcr.io/getsituate/situate-sync@sha256:…` reference from the successful run's summary. The `sync-image-provenance` artifact (named with the run ID and attempt) records the source SHA, target platform, tested image ID, registry digest, and checks. This is a workflow record, not a signed attestation.
+Dispatch **Publish sync image** on `main` and review the source SHA and successful verification job before approving `sync-image-publication`. GitHub's **Re-run jobs** actions cannot publish; dispatch a fresh run if you need to try again. The tag `sha-<source-sha>-<run-id>-<attempt>` identifies the attempt. Use the immutable `ghcr.io/getsituate/situate-sync@sha256:…` reference from the successful run's summary. The `sync-image-provenance` artifact (named with the run ID and attempt) records the source SHA, target platform, tested image ID, registry digest, and checks. This is a workflow record, not a signed attestation.
 
-If a run fails after the registry write starts, check the attempt's tag and run logs before dispatching again. A tag alone does not establish that publication verification completed.
+If the push or subsequent verification fails, inspect the attempt tag printed in the job log and summary. Compare its registry digest with the Docker push receipt in the log, if one is available, before dispatching again. A tag alone does not establish that publication verification completed.

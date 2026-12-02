@@ -26,6 +26,7 @@ cleanup() {
     docker image rm "$built_tag" >/dev/null || status=1
   fi
   if [[ -n "$work_dir" ]]; then
+    rm -f -- "$work_dir/image.tar" || status=1
     rmdir "$work_dir" || status=1
   fi
   exit "$status"
@@ -90,7 +91,7 @@ require_ready() {
 main() {
   local usage="Usage: ${0##*/} [--image sha256:<local-image-id>]"
   if [[ $# == 1 && "$1" == --help ]]; then
-    printf '%s\nCheck startup and store reuse with a disposable Docker volume. Build the image unless a local image ID is supplied.\n' "$usage"
+    printf '%s\nCheck startup and store reuse with a disposable Docker volume. Build, save and reload the image unless a local image ID is supplied.\n' "$usage"
     return
   fi
   if [[ $# != 0 ]]; then
@@ -110,9 +111,14 @@ main() {
     context="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
     work_dir="$(mktemp -d "${TMPDIR:-/tmp}/situate-sync.XXXXXXXX")"
     tag="situate-sync-smoke:${work_dir##*.}"
-    docker build --tag "$tag" "$context"
+    docker build --provenance=false --sbom=false --tag "$tag" "$context"
     built_tag="$tag"
     image="$(docker image inspect --format '{{.Id}}' "$built_tag")"
+    docker image save --output "$work_dir/image.tar" "$built_tag"
+    docker image rm "$built_tag" >/dev/null
+    docker image load --input "$work_dir/image.tar"
+    [[ "$(docker image inspect --format '{{.Id}}' "$built_tag")" == "$image" ]] ||
+      die 'The reloaded image does not match the built image.'
   fi
   [[ "$(docker image inspect --format '{{.Id}}' "$image")" == "$image" ]] ||
     die 'The requested local image is not available.'
