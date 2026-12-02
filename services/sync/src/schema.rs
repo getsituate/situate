@@ -110,11 +110,6 @@ pub(crate) fn open(
             if fs::read_dir(&data_dir)?.next().transpose()?.is_some() {
                 return Err(Error::NonEmptyDataDirectory);
             }
-            // An earlier attempt may have created any of these directories without syncing them.
-            #[cfg(unix)]
-            for parent in data_dir.ancestors().skip(1) {
-                fs::File::open(parent)?.sync_all()?;
-            }
             initialize_store(&data_dir, &path, new_limits)?;
         }
         Err(error) => return Err(error.into()),
@@ -152,6 +147,13 @@ pub(crate) fn open(
     )?;
     if !limits.valid() {
         return Err(Error::CorruptData);
+    }
+    // A previous start may have linked the database but exited before syncing its path.
+    #[cfg(unix)]
+    if preflight_header || initialize {
+        for directory in data_dir.ancestors() {
+            fs::File::open(directory)?.sync_all()?;
+        }
     }
     Ok((db, limits))
 }
@@ -210,9 +212,6 @@ fn initialize_store(data_dir: &Path, path: &Path, limits: Limits) -> Result<()> 
     db.close().map_err(|(_, error)| error)?;
     temp.as_file().sync_all()?;
     fs::hard_link(temp.path(), path)?;
-    drop(temp);
-    #[cfg(unix)]
-    fs::File::open(data_dir)?.sync_all()?;
     Ok(())
 }
 
