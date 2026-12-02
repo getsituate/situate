@@ -1,4 +1,6 @@
-use std::num::NonZeroU64;
+use std::{fs::File, num::NonZeroU64, ops::ControlFlow};
+
+use tokio::{sync::OwnedSemaphorePermit, task::JoinSet};
 
 use reqwest::{Method, StatusCode, header};
 use situate_sync_protocol::{
@@ -6,7 +8,7 @@ use situate_sync_protocol::{
     Id, MAX_CREATOR_LOG_PAGE_BYTES, MAX_RETAINED_UNIT_RESPONSE_BYTES, ProvisionalLogRequest,
     PublicationRequest, ReservationReceipt, ReservationRequest, ReservationResponse,
     RetainedUnitRequest, Scope, SessionIdentity, SignedEntry, StagedUnitRequest, Transition,
-    UnitRef,
+    UnitRef, UuidV4,
 };
 
 use super::{client::RecordSession, local_http::LocalHttp};
@@ -34,6 +36,25 @@ pub(crate) enum RecordError {
 pub(crate) struct Records<'a> {
     http: &'a LocalHttp,
     session: RecordSession,
+}
+
+struct Admission {
+    lock: File,
+    bearer: String,
+    permit: OwnedSemaphorePermit,
+}
+
+#[derive(Debug)]
+pub(super) enum NewReservationError {
+    Transport(RecordError),
+    OwnerMismatch,
+    PrepareWorker,
+}
+
+impl From<RecordError> for NewReservationError {
+    fn from(error: RecordError) -> Self {
+        Self::Transport(error)
+    }
 }
 
 #[cfg_attr(
@@ -65,6 +86,57 @@ impl<'a> Records<'a> {
     ) -> Result<ReservationReceipt, RecordError> {
         self.reservation_receipt(ReservationRequest::Reserve { scope, operation })
             .await
+    }
+
+    /// Keep one saved session from owner verification through first dispatch.
+    pub(super) async fn reserve_new<T: Send + 'static>(
+        &self,
+        scope: AccountScope,
+        device: UuidV4,
+        operation: Id,
+        prepare: impl FnOnce() -> ControlFlow<T> + Send + 'static,
+    ) -> Result<ControlFlow<T, ReservationReceipt>, NewReservationError> {
+        let admission = self.admit(scope.service).await?;
+        let identify = ReservationRequest::Identify {
+            service: scope.service,
+        };
+        let (admission, bytes) = self
+            .post_admitted(admission, identify.encode(), false, MAX_RECEIPT_BYTES)
+            .await?;
+        let response =
+            ReservationResponse::decode(identify, &bytes).map_err(|_| RecordError::ReadFailed)?;
+        if response
+            != ReservationResponse::Identity(SessionIdentity {
+                account: scope.account,
+                device,
+            })
+        {
+            return Err(NewReservationError::OwnerMismatch);
+        }
+
+        // If cancelled after preparation starts, keep the account locked until its disk write ends.
+        // The worker never sends a request; only the awaiting exchange can dispatch.
+        let mut worker = JoinSet::new();
+        worker.spawn_blocking(move || (admission, prepare()));
+        let (admission, result) = worker
+            .join_next()
+            .await
+            .ok_or(NewReservationError::PrepareWorker)?
+            .map_err(|_| NewReservationError::PrepareWorker)?;
+        if let ControlFlow::Break(outcome) = result {
+            return Ok(ControlFlow::Break(outcome));
+        }
+
+        let request = ReservationRequest::Reserve { scope, operation };
+        let (_, bytes) = self
+            .post_admitted(admission, request.encode(), true, MAX_RECEIPT_BYTES)
+            .await?;
+        let Ok(ReservationResponse::Receipt(receipt)) =
+            ReservationResponse::decode(request, &bytes)
+        else {
+            return Err(RecordError::Indeterminate.into());
+        };
+        Ok(ControlFlow::Continue(receipt))
     }
 
     /// An absent receipt does not prove that the original request failed to commit.
@@ -263,15 +335,36 @@ impl<'a> Records<'a> {
         mutation: bool,
         max_response_bytes: usize,
     ) -> Result<Vec<u8>, RecordError> {
+        let admission = self.admit(service).await?;
+        self.post_admitted(admission, record, mutation, max_response_bytes)
+            .await
+            .map(|(_, bytes)| bytes)
+    }
+
+    async fn admit(&self, service: Id) -> Result<Admission, RecordError> {
         if service != self.http.service_namespace() {
             return Err(RecordError::InvalidInput);
         }
-        let (account_lock, bearer, permit) = self.session.admit().await?;
+        let (lock, bearer, permit) = self.session.admit().await?;
+        Ok(Admission {
+            lock,
+            bearer,
+            permit,
+        })
+    }
+
+    async fn post_admitted(
+        &self,
+        admission: Admission,
+        record: Vec<u8>,
+        mutation: bool,
+        max_response_bytes: usize,
+    ) -> Result<(Admission, Vec<u8>), RecordError> {
         let failed = unconfirmed(mutation);
         let mut response = self
             .http
             .request(Method::POST, PATH)
-            .bearer_auth(bearer)
+            .bearer_auth(&admission.bearer)
             .header(header::CONTENT_TYPE, MEDIA_TYPE)
             .header(header::ACCEPT, MEDIA_TYPE)
             .header(header::ACCEPT_ENCODING, "identity")
@@ -282,7 +375,9 @@ impl<'a> Records<'a> {
         match response.status() {
             StatusCode::OK => (),
             StatusCode::UNAUTHORIZED => {
-                self.session.retire(account_lock, permit).await?;
+                self.session
+                    .retire(admission.lock, admission.permit)
+                    .await?;
                 return Err(RecordError::Rejected(StatusCode::UNAUTHORIZED));
             }
             status @ (StatusCode::BAD_REQUEST
@@ -315,7 +410,7 @@ impl<'a> Records<'a> {
             }
             bytes.extend_from_slice(&chunk);
         }
-        Ok(bytes)
+        Ok((admission, bytes))
     }
 }
 
