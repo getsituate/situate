@@ -240,7 +240,12 @@ impl MutationJournal {
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
             Err(error) => return Err(error),
         };
-        if !metadata.is_file() || !situate_host::fs::is_private_record(&metadata) {
+        self.open_record(&self.stage, &metadata)?;
+        self.dir.remove_file(&self.stage)
+    }
+
+    fn check_record_metadata(&self, metadata: &cap_std::fs::Metadata) -> io::Result<()> {
+        if !metadata.is_file() || !situate_host::fs::is_private_record(metadata) {
             return Err(io::ErrorKind::InvalidData.into());
         }
         #[cfg(unix)]
@@ -257,15 +262,28 @@ impl MutationJournal {
             if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
                 return Err(io::ErrorKind::InvalidData.into());
             }
-            let mut options = private_options();
-            options.read(true);
-            let file = self.dir.open_with(&self.stage, &options)?.into_std();
-            let metadata = file.metadata()?;
-            if !metadata.is_file() || !situate_host::fs::is_single_link(&file, &metadata)? {
+        }
+        Ok(())
+    }
+
+    fn open_record(
+        &self,
+        name: &str,
+        metadata: &cap_std::fs::Metadata,
+    ) -> io::Result<cap_std::fs::File> {
+        self.check_record_metadata(metadata)?;
+        let mut options = private_options();
+        options.read(true);
+        let file = self.dir.open_with(name, &options)?;
+        self.check_record_metadata(&file.metadata()?)?;
+        #[cfg(windows)]
+        {
+            let handle = file.try_clone()?.into_std();
+            if !situate_host::fs::is_single_link(&handle, &handle.metadata()?)? {
                 return Err(io::ErrorKind::InvalidData.into());
             }
         }
-        self.dir.remove_file(&self.stage)
+        Ok(file)
     }
 
     fn read_pending(&self) -> io::Result<Option<PendingMutation>> {
@@ -274,18 +292,10 @@ impl MutationJournal {
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(error),
         };
-        if !metadata.is_file() {
-            return Err(io::ErrorKind::InvalidData.into());
-        }
-        let mut options = private_options();
-        options.read(true);
-        let mut file = self.dir.open_with(&self.record, &options)?;
-        let metadata = file.metadata()?;
+        let mut file = self.open_record(&self.record, &metadata)?;
         let overhead = (HEADER_BYTES + CHECKSUM_BYTES) as u64;
-        let len = metadata.len();
-        if !metadata.is_file()
-            || !(overhead + 1..=overhead + MAX_REQUEST_BYTES as u64).contains(&len)
-        {
+        let len = file.metadata()?.len();
+        if !(overhead + 1..=overhead + MAX_REQUEST_BYTES as u64).contains(&len) {
             return Err(io::ErrorKind::InvalidData.into());
         }
         let mut header = [0; HEADER_BYTES];

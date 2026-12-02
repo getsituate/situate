@@ -293,6 +293,30 @@ fn failed_removal_barrier_is_retried_before_reporting_durable_absence() {
 }
 
 #[test]
+fn hard_linked_pending_record_is_neither_replayed_nor_removed() {
+    let root = tempfile::tempdir().unwrap();
+    let journal = journal(root.path());
+    let original = request();
+    journal.prepare(&original).unwrap();
+    let pending = path(root.path(), "pending");
+    let alias = root.path().join("linked-record");
+    fs::hard_link(&pending, &alias).unwrap();
+    let bytes = fs::read(&alias).unwrap();
+    assert_invalid(&journal);
+    assert_eq!(
+        journal
+            .resolve(&original, Resolution::VerifiedAndPinnedCommit)
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::InvalidData
+    );
+    assert_eq!(fs::read(&pending).unwrap(), bytes);
+    assert_eq!(fs::read(&alias).unwrap(), bytes);
+    fs::remove_file(alias).unwrap();
+    assert!(journal.pending().unwrap().unwrap() == original);
+}
+
+#[test]
 fn invalid_pending_records_remain_untouched() {
     let root = tempfile::tempdir().unwrap();
     let journal = journal(root.path());
