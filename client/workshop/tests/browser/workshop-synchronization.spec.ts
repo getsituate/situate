@@ -1702,6 +1702,53 @@ test("deleting from workspace settings keeps the open workspace and allows cance
   ).toBeVisible();
 });
 
+test("upload progress keeps the synced copy deletion code field focused", async ({
+  page,
+}) => {
+  const preview = await open(page, "sync-working-upload-interrupted");
+  await preview.setViewportSize({ width: 1280, height: 750 });
+  await syncIndicator(preview, "Upload interrupted").click();
+  await preview
+    .getByRole("menuitem", { name: "Synchronization settings" })
+    .click();
+  const progress = overview(preview).getByRole("progressbar", {
+    name: "Upload progress",
+    includeHidden: true,
+  });
+  await expect(progress).toHaveAttribute("aria-valuenow", "240");
+  await preview.getByRole("button", { name: "Delete synced copy" }).click();
+  const confirm = preview.getByRole("dialog", { name: "Delete synced copy?" });
+  await confirm
+    .getByRole("button", { name: "Continue to verification" })
+    .click();
+  const verification = preview.getByRole("dialog", {
+    name: "Verify synced copy deletion",
+  });
+  await expect(verification.getByRole("heading")).toBeFocused();
+  const code = await page
+    .getByText("Example synced copy deletion code:")
+    .locator("code")
+    .innerText();
+  const field = verification.getByRole("textbox", { name: "Email code" });
+  await field.fill(code.slice(0, 3));
+  await expect(field).toBeFocused();
+
+  await selectOption(
+    page.getByRole("combobox", { name: "Sync state" }),
+    "sending",
+  );
+  await expect(progress).toHaveAttribute(
+    "aria-valuenow",
+    /^(320|400|480|560)$/,
+  );
+  await expect(field).toBeFocused();
+  await expect(field).toHaveValue(code.slice(0, 3));
+  await preview.keyboard.type(code.slice(3));
+  await expect(field).toHaveValue(code);
+  await verification.getByRole("button", { name: "Verify code" }).click();
+  await expect(confirm.getByRole("heading")).toBeFocused();
+});
+
 test("account deletion requires a code and a final confirmation", async ({
   page,
 }, info) => {
