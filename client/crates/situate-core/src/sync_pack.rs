@@ -5,17 +5,20 @@ use std::{
     path::Path,
 };
 
-/// Exports the Git object closure of the given commit IDs, with no external delta bases.
-/// The caller must keep these commits retained throughout export. This follows Git
-/// ancestry and trees, not application-level references embedded in commit messages.
-/// Shallow repositories and empty selections are not supported.
+/// Packs the Git ancestry and trees of a valid set of commit IDs without external
+/// delta bases. The caller must keep the commits retained throughout export. This
+/// does not follow application-level links in commit messages. Successful export
+/// does not establish object integrity or readiness for activation; import must
+/// validate independently. Shallow repositories and empty selections are unsupported.
 ///
-/// `private_staging` must be an existing, access-restricted directory controlled by
-/// the caller, outside the workspace and repository. Only a successful export returns
-/// a file, positioned at byte zero. The temporary file is not published by name and
-/// is removed when its last handle closes. Keep the handle only for local processing;
-/// the plaintext must not be sent over the network or stored as a workspace artifact.
-/// `max_pack_bytes` caps the staged pack, not libgit2's working memory or traversal.
+/// `private_staging` must be an existing, private, application-owned directory outside
+/// the workspace and repository. The caller must keep it and its parent path stable
+/// during export; path checks do not protect against concurrent replacement.
+/// Only success returns a file, positioned at byte zero. The temporary file is not
+/// published by name and is removed when its last handle closes. Keep it only for
+/// local processing; do not send plaintext over the network or keep it in the workspace.
+/// `max_pack_bytes` limits disk writes, not memory or CPU use. Pack generation may
+/// continue after a size refusal or write failure, but no further bytes are staged.
 pub fn export_commits(
     source: &Repository,
     workspace_root: &Path,
@@ -65,19 +68,20 @@ pub fn export_commits(
     let mut remaining = max_pack_bytes;
     let mut failure = None;
     let result = builder.foreach(|bytes| {
-        let size = bytes.len() as u64;
-        if size > remaining {
-            failure = Some(io::Error::new(
-                io::ErrorKind::FileTooLarge,
-                "Git pack exceeds the staging size limit",
-            ));
-            return false;
+        // libgit2 1.9.7 can leak uncached deltas on callback abort; drain without writing.
+        if failure.is_none() {
+            let size = bytes.len() as u64;
+            if size > remaining {
+                failure = Some(io::Error::new(
+                    io::ErrorKind::FileTooLarge,
+                    "Git pack exceeds the staging size limit",
+                ));
+            } else if let Err(error) = file.write_all(bytes) {
+                failure = Some(error);
+            } else {
+                remaining -= size;
+            }
         }
-        if let Err(error) = file.write_all(bytes) {
-            failure = Some(error);
-            return false;
-        }
-        remaining -= size;
         true
     });
     if let Some(error) = failure {
