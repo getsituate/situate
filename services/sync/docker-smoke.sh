@@ -169,8 +169,14 @@ workspace_round_trip() {
   workspace_request "$owner" GET '' 200
   require_json "$discovered"
 
+  route="/$copy/units/abandoned"
+  upload "$owner" "$route" 204 "$(sha256 "$work_dir/payload-a")" "$work_dir/payload-a"
+  upload "$owner" "/$copy/units/extra" 507 "$(sha256 "$work_dir/payload-a")" "$work_dir/payload-a"
+  age_abandoned_unit
   recreate_postgres
   start_backend
+  workspace_request "$owner" HEAD "$route" 404
+  upload "$owner" "$route" 204 "$(sha256 "$work_dir/payload-a")" "$work_dir/payload-a"
   workspace_request "$owner" GET "/$copy/publications/first" 200
   require_json "$committed"
   workspace_request "$owner" GET "/$copy/publications/incomplete" 200
@@ -208,6 +214,16 @@ workspace_round_trip() {
   post sign-out-all '' 204 --header "@$owner"
   workspace_request "$owner" GET "/$copy/units/manifest" 401
   post sign-out-all '' 401 --header "@$owner"
+}
+
+age_abandoned_unit() {
+  (( disposable )) || die 'Upload expiry requires a disposable smoke store.'
+  local count
+  count="$(compose exec -T postgres psql -X -U situate -d situate -Atq -v ON_ERROR_STOP=1 -c \
+    "WITH aged AS (UPDATE units SET expires_at = clock_timestamp() - interval '1 second'
+                   WHERE id = 'abandoned'::bytea AND NOT retained RETURNING id)
+     SELECT count(*) FROM aged")"
+  [[ "$count" == 1 ]] || die 'Missing abandoned upload in the smoke store.'
 }
 
 postgres_id() {
@@ -266,6 +282,7 @@ main() {
   require openssl
   project="situate-sync-smoke-$(openssl rand -hex 12)"
   disposable=1
+  export SITUATE_SYNC_ACCOUNT_BYTES=15 SITUATE_SYNC_STAGING_BYTES=12
   prepare_stack
   prepare_image "$image"
   if [[ -z "$work_dir" ]]; then work_dir="$(mktemp -d "${TMPDIR:-/tmp}/situate-sync.XXXXXXXX")"; fi

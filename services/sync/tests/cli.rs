@@ -525,18 +525,44 @@ fn offline_upgrade_preserves_v1_data_and_rolls_back_on_interruption() {
         .unwrap();
     fixture.commit().unwrap();
 
-    let migrate = || {
+    let identity = |client: &mut postgres::Client| {
+        let row = client.query_one(
+            "SELECT system_identifier, oid FROM pg_control_system(), pg_database WHERE datname = current_database()",
+            &[],
+        ).unwrap();
+        (row.get::<_, i64>(0), row.get::<_, u32>(1))
+    };
+    let (system, oid) = identity(&mut pg);
+    let expected = format!("{system}:{oid}");
+    let spawn_upgrade = |target: &str| {
         Service::spawn(
             Command::new(env!("CARGO_BIN_EXE_situate-sync"))
-                .arg("--migrate-v1-to-v2")
+                .args(["--migrate-v1-to-v2", target])
                 .env("SITUATE_SYNC_DATABASE_URL", db.url()),
         )
     };
-    let refused = |message: &str| {
-        let mut service = migrate();
+    let migrate = || spawn_upgrade(&expected);
+    let refused_target = |target: &str, message: &str| {
+        let mut service = spawn_upgrade(target);
         assert!(!service.wait_exit().success());
-        assert!(service.stderr().contains(message));
+        let stderr = service.stderr();
+        assert!(stderr.contains(message), "{stderr}");
     };
+    let refused = |message| refused_target(&expected, message);
+    let other_db = TestDatabase::new();
+    let (same_system, other_oid) = identity(&mut connect(other_db.url()));
+    assert_eq!(same_system, system);
+    assert_ne!(other_oid, oid);
+    for wrong in [
+        format!("{system}:{other_oid}"),
+        format!("{}:{oid}", !system),
+    ] {
+        refused_target(
+            &wrong,
+            "database identity does not match the upgrade target",
+        );
+    }
+    refused_target("0:bad", "invalid database identity");
     assert!(matches!(
         Store::open(db.url(), false),
         Err(Error::IncompatibleStore)

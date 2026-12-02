@@ -636,6 +636,187 @@ fn concurrent_staging_shares_account_limits_and_publication_frees_staging_budget
 }
 
 #[test]
+fn expiry_only_releases_unpublished_bytes_that_were_not_accepted_again() {
+    let db = TestDatabase::new();
+    let mut store = Store::open_with_limits(
+        db.url(),
+        true,
+        Limits {
+            account_bytes: 12,
+            staging_bytes: 12,
+        },
+    )
+    .unwrap();
+    let device = support::register(&mut store, OWNER);
+    let copy = store.create_copy(&device, "setup", b"record").unwrap();
+    for id in ["manifest", "read", "replayed", "conflict"] {
+        store.stage_unit(&device, &copy, unit(id)).unwrap();
+    }
+    let published = publication("published", None, &[]);
+    let outcome = store.publish(&device, &copy, published).unwrap();
+    let revision = committed(outcome.clone());
+    let mut pg = connect(db.url());
+    pg.batch_execute(
+        "UPDATE units SET expires_at = clock_timestamp() - interval '1 second' WHERE NOT retained",
+    )
+    .unwrap();
+    assert!(store.unit_info(&device, &copy, "read").unwrap().is_some());
+    store.stage_unit(&device, &copy, unit("replayed")).unwrap();
+    store.stage_unit(&device, &copy, unit("manifest")).unwrap();
+    let conflict = ciphertext(
+        "conflict",
+        b"def",
+        "cb8379ac2098aa165029e3938a51da0bcecfc008fd6795f401178647f96c5b34",
+    );
+    assert!(matches!(
+        store.stage_unit(&device, &copy, conflict),
+        Err(Error::Conflict)
+    ));
+    assert!(matches!(
+        store.stage_unit(&device, &copy, unit("extra")),
+        Err(Error::Capacity("account ciphertext"))
+    ));
+    assert!(
+        pg.query_one(
+            "SELECT expires_at BETWEEN clock_timestamp() + interval '167 hours 59 minutes'
+                               AND clock_timestamp() + interval '168 hours'
+         FROM units WHERE id = 'replayed'::bytea",
+            &[]
+        )
+        .unwrap()
+        .get::<_, bool>(0)
+    );
+    assert_eq!(store.expire_staged_batch().unwrap(), 2);
+    assert_eq!(
+        pg.query_one("SELECT ciphertext_bytes FROM limits", &[])
+            .unwrap()
+            .get::<_, i64>(0),
+        6
+    );
+    for id in ["read", "conflict"] {
+        assert_eq!(store.unit_info(&device, &copy, id).unwrap(), None);
+    }
+    assert!(
+        store
+            .unit_info(&device, &copy, "replayed")
+            .unwrap()
+            .is_some()
+    );
+    assert_eq!(
+        store
+            .read_unit(&device, &copy, "manifest")
+            .unwrap()
+            .unwrap(),
+        b"abc"
+    );
+    assert_eq!(store.publish(&device, &copy, published).unwrap(), outcome);
+
+    let rejected = publication("after-expiry", Some(&revision), &["read"]);
+    assert_eq!(
+        store.publish(&device, &copy, rejected).unwrap(),
+        Outcome::Rejected(Rejection::MissingMaterial)
+    );
+    store.stage_unit(&device, &copy, unit("read")).unwrap();
+    assert_eq!(
+        store.publish(&device, &copy, rejected).unwrap(),
+        Outcome::Rejected(Rejection::MissingMaterial)
+    );
+    let new = publication("new-attempt", Some(&revision), &["read"]);
+    assert!(matches!(
+        store.publish(&device, &copy, new).unwrap(),
+        Outcome::Committed { .. }
+    ));
+}
+
+#[test]
+fn cleanup_and_publication_agree_on_whether_expired_material_was_retained() {
+    let db = TestDatabase::new();
+    let mut store = Store::open(db.url(), true).unwrap();
+    let device = support::register(&mut store, OWNER);
+    let copy = store.create_copy(&device, "setup", b"record").unwrap();
+    store.stage_unit(&device, &copy, unit("manifest")).unwrap();
+    connect(db.url())
+        .batch_execute("UPDATE units SET expires_at = clock_timestamp() - interval '1 second'")
+        .unwrap();
+    let mut cleaner = Store::open(db.url(), false).unwrap();
+    let ready = Barrier::new(2);
+    let request = publication("race", None, &[]);
+    let (outcome, removed) = thread::scope(|scope| {
+        let worker = scope.spawn(|| {
+            ready.wait();
+            cleaner.expire_staged_batch().unwrap()
+        });
+        ready.wait();
+        (
+            store.publish(&device, &copy, request).unwrap(),
+            worker.join().unwrap(),
+        )
+    });
+    match &outcome {
+        Outcome::Committed { .. } => {
+            assert_eq!(removed, 0);
+            assert_eq!(
+                store
+                    .read_unit(&device, &copy, "manifest")
+                    .unwrap()
+                    .unwrap(),
+                b"abc"
+            );
+        }
+        Outcome::Rejected(Rejection::MissingMaterial) => {
+            assert_eq!(removed, 1);
+            assert_eq!(store.unit_info(&device, &copy, "manifest").unwrap(), None);
+        }
+        _ => panic!("unexpected publication outcome: {outcome:?}"),
+    }
+    assert_eq!(store.publish(&device, &copy, request).unwrap(), outcome);
+}
+
+#[test]
+fn cleanup_is_bounded_and_rolls_back_if_it_cannot_release_the_charge() {
+    let db = TestDatabase::new();
+    let mut store = Store::open(db.url(), true).unwrap();
+    let session = support::register(&mut store, OWNER);
+    let copy = store.create_copy(&session, "setup", b"record").unwrap();
+    let mut pg = connect(db.url());
+    pg.execute(
+        "INSERT INTO units SELECT $1, convert_to(i::text, 'UTF8'), 3, sha256('abc'::bytea),
+              'abc', FALSE, statement_timestamp() - make_interval(secs => i)
+         FROM generate_series(1, 65) i",
+        &[&copy],
+    )
+    .unwrap();
+    assert!(matches!(
+        store.expire_staged_batch(),
+        Err(Error::CorruptData)
+    ));
+    assert_eq!(
+        pg.query_one("SELECT count(*) FROM units", &[])
+            .unwrap()
+            .get::<_, i64>(0),
+        65
+    );
+    pg.batch_execute("UPDATE limits SET ciphertext_bytes = 195")
+        .unwrap();
+    assert_eq!(store.expire_staged_batch().unwrap(), 64);
+    assert!(store.unit_info(&session, &copy, "1").unwrap().is_some());
+    assert_eq!(
+        pg.query_one("SELECT ciphertext_bytes FROM limits", &[])
+            .unwrap()
+            .get::<_, i64>(0),
+        3
+    );
+    assert_eq!(store.expire_staged_batch().unwrap(), 1);
+    assert_eq!(store.expire_staged_batch().unwrap(), 0);
+    assert_eq!(
+        pg.query_one("SELECT ciphertext_bytes FROM limits", &[])
+            .unwrap()
+            .get::<_, i64>(0),
+        0
+    );
+}
+
+#[test]
 fn initialization_never_replaces_an_unknown_or_incompatible_store() {
     let foreign = TestDatabase::new();
     assert!(matches!(

@@ -24,7 +24,7 @@ use tower_http::{
 
 use crate::{
     mail::{Mailpit, is_synthetic},
-    probes,
+    probes, retention,
 };
 
 const MAX_BODY_BYTES: usize = 4096;
@@ -65,6 +65,22 @@ pub(crate) fn serve(listener: TcpListener, store: Store, config: Config) -> io::
         .build()?;
     runtime.block_on(async {
         let listener = tokio::net::TcpListener::from_std(listener)?;
+        let maintenance = state.clone();
+        tokio::spawn(async move {
+            let interval_start = tokio::time::Instant::now() + retention::SWEEP_INTERVAL;
+            let mut interval = tokio::time::interval_at(interval_start, retention::SWEEP_INTERVAL);
+            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            loop {
+                interval.tick().await;
+                let mut account = maintenance.clone().lock_owned().await;
+                if tokio::task::spawn_blocking(move || retention::sweep(&mut account.store))
+                    .await
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        });
         axum::serve(listener, local_router(state.clone())).await
     })
 }

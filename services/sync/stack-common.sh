@@ -229,9 +229,19 @@ wait_ready() {
 }
 
 migrate_store() {
+  local postgres mounted identity
   owned=1
   stack_compose up --detach --no-build --wait --wait-timeout 60 postgres
-  stack_compose run --rm --no-TTY --no-deps sync --migrate-v1-to-v2
+  postgres="$(probe_compose ps --quiet postgres)"
+  [[ "$postgres" =~ ^[0-9a-f]{12,64}$ ]] || die 'Missing local PostgreSQL container.'
+  mounted="$(docker_local inspect --format \
+    '{{range .Mounts}}{{if eq .Destination "/var/lib/postgresql/data"}}{{.Name}}{{end}}{{end}}' "$postgres")"
+  [[ "$mounted" == "${project}_pgdata" ]] || die 'PostgreSQL did not mount the project volume.'
+  identity="$(docker_local exec "$postgres" psql -X -U situate -d situate -Atq -v ON_ERROR_STOP=1 -c \
+    "SELECT c.system_identifier || ':' || d.oid
+       FROM pg_catalog.pg_control_system() c, pg_catalog.pg_database d
+      WHERE d.datname = pg_catalog.current_database()")"
+  stack_compose run --rm --no-TTY --no-deps sync --migrate-v1-to-v2 "$identity"
 }
 
 start_dependencies() {

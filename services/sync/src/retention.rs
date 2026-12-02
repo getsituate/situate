@@ -1,0 +1,11 @@
+use std::time::Duration;
+
+use situate_sync::Store;
+
+pub(crate) const SWEEP_INTERVAL: Duration = Duration::from_secs(60);
+
+pub(crate) fn sweep(store: &mut Store) {
+    if let Err(error) = store.expire_staged_batch() {
+        eprintln!("situate-sync: cannot clean up expired uploads: {error}");
+    }
+}
