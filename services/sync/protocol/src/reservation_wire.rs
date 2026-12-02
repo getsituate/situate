@@ -56,6 +56,10 @@ struct Envelope {
 }
 
 impl ReservationRequest {
+    pub fn service(self) -> Id {
+        self.envelope().service
+    }
+
     pub fn decode(bytes: &[u8]) -> Result<Self, Error> {
         let mut input = Decoder(bytes);
         let header = Envelope::read(&mut input)?;

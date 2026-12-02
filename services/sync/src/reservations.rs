@@ -18,6 +18,15 @@ impl Store {
         self.namespace
     }
 
+    pub fn v1_session_identity(&mut self, session: &Session) -> Result<([u8; 16], [u8; 16])> {
+        let mut tx = self.read()?;
+        check_session(&mut tx, session)?;
+        Ok((
+            canonical_uuid(&session.account)?,
+            canonical_uuid(&session.device)?,
+        ))
+    }
+
     /// Action 32 takes only a creation ID: action, null copy and empty arguments are fixed,
     /// the namespace belongs to this store, and the actor comes from the current session.
     /// Capacity refusals do not bind new IDs. Exact retries return the original UUID even after expiry.

@@ -14,6 +14,7 @@ use super::*;
 #[allow(dead_code)]
 #[path = "../../tests/support/postgres.rs"]
 mod fixture_database;
+mod reservations;
 mod workspace;
 
 const EMAIL_CODE: &str = "/v1/account/email-code";
