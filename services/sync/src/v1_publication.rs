@@ -1,8 +1,9 @@
 use postgres::{Row, Transaction};
 use ring::signature::{ED25519, UnparsedPublicKey};
 use situate_sync_protocol::{
-    Error as ProtocolError, Head, MAX_LOG_PUBLICATIONS, OperationBinding, PublicationByteBudget,
-    PublicationRoute, Scope, SignedEntry, Transition, UnitRef, VerifiedLog,
+    Error as ProtocolError, Head, MAX_LOG_PUBLICATIONS, OperationBinding, ParsedUnit,
+    PublicationByteBudget, PublicationRoute, Scope, SignedEntry, Transition, UnitPosition, UnitRef,
+    VerifiedLog,
 };
 
 use crate::{
@@ -28,6 +29,44 @@ pub enum V1FirstPublicationRejection {
 }
 
 impl Store {
+    /// Reads a unit in the verified first head. The creator's reservation may have expired.
+    /// This does not read unpublished staging or grant other devices access.
+    pub fn read_v1_retained_unit(
+        &mut self,
+        session: &Session,
+        scope: Scope,
+        id: Digest,
+    ) -> Result<Option<Vec<u8>>> {
+        let namespace = self.namespace;
+        let mut tx = self.read()?;
+        let reservation = OrdinaryReservation::load(&mut tx, session, scope, namespace)?;
+        if !reservation.is_published(&mut tx)? {
+            return Err(Error::Denied);
+        }
+        let mut log = reservation.verified_genesis(&mut tx)?;
+        committed_entry(&mut tx, &reservation, &mut log)?;
+        let head = log.head().ok_or(Error::CorruptData)?;
+        let Some(reference) = head_references(head).find(|reference| reference.id == id) else {
+            return Ok(None);
+        };
+        let row = tx.query_opt(
+            "SELECT unit FROM v1_staged_units WHERE copy_id = $1 AND id = $2 AND retained AND unit IS NOT NULL",
+            &[&reservation.copy, &id.as_slice()],
+        )?.ok_or(Error::CorruptData)?;
+        let bytes: Vec<u8> = row.try_get(0)?;
+        let unit =
+            ParsedUnit::parse(&bytes, log.record().epoch, id).map_err(|_| Error::CorruptData)?;
+        unit.verify_reference(reference)
+            .map_err(|_| Error::CorruptData)?;
+        let header = unit.header();
+        if header.origin != head.revision()
+            || (header.position == UnitPosition::Manifest) != (id == head.manifest().id)
+        {
+            return Err(Error::CorruptData);
+        }
+        Ok(Some(bytes))
+    }
+
     /// Publishes an ordinary reservation's first signed head and pins its complete units.
     /// An exact authorized retry returns its receipt without checking the staging deadline again.
     pub fn publish_v1_first(
@@ -211,8 +250,7 @@ fn admit(
 }
 
 fn retain(tx: &mut Transaction<'_>, copy: &str, head: &Head, now: i64) -> Result<()> {
-    let ids: Vec<_> = std::iter::once(head.manifest())
-        .chain(head.payload())
+    let ids: Vec<_> = head_references(head)
         .map(|unit| unit.id.as_slice())
         .collect();
     let changed = tx.execute(
@@ -235,10 +273,15 @@ pub(crate) fn committed_entry(
         "SELECT operation, input_digest, entry FROM v1_first_publications WHERE copy_id = $1 AND rejection IS NULL",
         &[&reservation.copy],
     )?.ok_or(Error::CorruptData)?;
-    verify_committed_entry(log, &row)
+    verify_committed_entry(tx, &reservation.copy, log, &row)
 }
 
-fn verify_committed_entry(log: &mut VerifiedLog, row: &Row) -> Result<SignedEntry> {
+fn verify_committed_entry(
+    tx: &mut Transaction<'_>,
+    copy: &str,
+    log: &mut VerifiedLog,
+    row: &Row,
+) -> Result<SignedEntry> {
     let entry = SignedEntry::decode(row.try_get(2)?).map_err(|_| Error::CorruptData)?;
     if entry.body().operation != read_digest(row, 0)?
         || entry.hash(log.scope()) != read_digest(row, 1)?
@@ -247,7 +290,30 @@ fn verify_committed_entry(log: &mut VerifiedLog, row: &Row) -> Result<SignedEntr
     }
     log.replay_publication(&entry)
         .map_err(|_| Error::CorruptData)?;
+    let head = log.head().ok_or(Error::CorruptData)?;
+    let ids: Vec<_> = head_references(head)
+        .map(|unit| unit.id.as_slice())
+        .collect();
+    let lengths: Vec<_> = head_references(head)
+        .map(|unit| unit.byte_length() as i32)
+        .collect();
+    let digests: Vec<_> = head_references(head)
+        .map(|unit| unit.digest.as_slice())
+        .collect();
+    let matched: i64 = tx.query_one(
+        "SELECT count(*) FROM unnest($2::bytea[], $3::integer[], $4::bytea[]) AS signed(id, byte_length, digest)
+         JOIN v1_staged_units u USING (id, byte_length, digest)
+         WHERE u.copy_id = $1 AND u.retained AND u.unit IS NOT NULL",
+        &[&copy, &ids, &lengths, &digests],
+    )?.try_get(0)?;
+    if matched != ids.len() as i64 {
+        return Err(Error::CorruptData);
+    }
     Ok(entry)
+}
+
+pub(crate) fn head_references(head: &Head) -> impl Iterator<Item = &UnitRef> {
+    std::iter::once(head.manifest()).chain(head.payload())
 }
 
 fn receipt(
@@ -265,7 +331,7 @@ fn receipt(
         let reason = match row.try_get::<_, Option<i16>>(3)? {
             None => {
                 let mut log = reservation.verified_genesis(tx)?;
-                verify_committed_entry(&mut log, &row)?;
+                verify_committed_entry(tx, &reservation.copy, &mut log, &row)?;
                 return Ok((digest, V1FirstPublicationOutcome::Committed(digest)));
             }
             Some(0) => StaleState,

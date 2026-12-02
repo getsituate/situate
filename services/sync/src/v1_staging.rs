@@ -1,11 +1,11 @@
 use std::num::NonZeroU64;
 
 use postgres::Transaction;
-use situate_sync_protocol::{ParsedUnit, Scope, UnitRef};
+use situate_sync_protocol::{ParsedUnit, Scope, SignedEntry, Transition, UnitRef};
 
 use crate::{
     Digest, Error, Result, Session, Store, genesis::OrdinaryReservation, read_digest,
-    reservations::observe_time, units::charge_staging,
+    reservations::observe_time, units::charge_staging, v1_publication::head_references,
 };
 
 const LIFETIME_SECONDS: i64 = 24 * 60 * 60;
@@ -131,18 +131,19 @@ impl Store {
 
 pub(crate) fn expire(tx: &mut Transaction<'_>, batch: i64) -> Result<(i64, i64)> {
     let now = observe_time(tx)?;
-    // A permanently expired unpublished reservation cannot use or rebind these IDs.
-    // Give compaction some of the batch even when expired bytes have a backlog.
-    let row = tx.query_one(
+    // An ordinary copy permanently closes staging at first publication. A profile that
+    // opens staging after publication must preserve retired ID bindings before doing so.
+    let rows = tx.query(
         "WITH tombstones AS MATERIALIZED (
             SELECT u.copy_id, u.id, 0 AS released
             FROM v1_reservations r JOIN v1_staged_units u USING (copy_id)
-            WHERE r.expires_at <= $1 AND NOT u.retained AND u.unit IS NULL
-              AND NOT EXISTS (SELECT 1 FROM v1_first_publications p WHERE p.copy_id = r.copy_id AND p.rejection IS NULL)
+            WHERE NOT u.retained AND u.unit IS NULL AND (r.expires_at <= $1 OR EXISTS (
+                SELECT 1 FROM v1_first_publications p WHERE p.copy_id = r.copy_id AND p.rejection IS NULL
+            ))
             ORDER BY r.expires_at, r.copy_id, u.id LIMIT $2::bigint / 2
          ), expiring AS MATERIALIZED (
             SELECT u.copy_id, u.id, u.byte_length AS released,
-                r.expires_at <= $1 AND NOT EXISTS (
+                r.expires_at <= $1 OR EXISTS (
                     SELECT 1 FROM v1_first_publications p WHERE p.copy_id = u.copy_id AND p.rejection IS NULL
                 ) AS discard
             FROM v1_staged_units u JOIN v1_reservations r USING (copy_id)
@@ -152,13 +153,29 @@ pub(crate) fn expire(tx: &mut Transaction<'_>, batch: i64) -> Result<(i64, i64)>
             DELETE FROM v1_staged_units u USING (
                 SELECT copy_id, id, released FROM tombstones
                 UNION ALL SELECT copy_id, id, released FROM expiring WHERE discard
-            ) d WHERE u.copy_id = d.copy_id AND u.id = d.id RETURNING d.released
+            ) d WHERE u.copy_id = d.copy_id AND u.id = d.id RETURNING d.copy_id, d.id, d.released
          ), cleared AS (
             UPDATE v1_staged_units u SET unit = NULL FROM expiring e
-            WHERE u.copy_id = e.copy_id AND u.id = e.id AND NOT e.discard RETURNING e.released
-         ) SELECT count(*), coalesce(sum(released), 0)
-         FROM (SELECT * FROM discarded UNION ALL SELECT * FROM cleared) AS cleanup",
+            WHERE u.copy_id = e.copy_id AND u.id = e.id AND NOT e.discard RETURNING e.copy_id, e.id, e.released
+         ) SELECT c.id, c.released, p.entry
+         FROM (SELECT * FROM discarded UNION ALL SELECT * FROM cleared) AS c
+         LEFT JOIN v1_first_publications p ON p.copy_id = c.copy_id AND p.rejection IS NULL",
         &[&now, &batch],
     )?;
-    Ok((row.try_get(0)?, row.try_get(1)?))
+    let mut released = 0;
+    for row in &rows {
+        if let Some(encoded) = row.try_get::<_, Option<&[u8]>>(2)? {
+            let entry = SignedEntry::decode(encoded).map_err(|_| Error::CorruptData)?;
+            let Transition::Publication { head, .. } = &entry.body().transition else {
+                return Err(Error::CorruptData);
+            };
+            let id = read_digest(row, 0)?;
+            // Roll back cleanup if a corrupt retention flag made a signed reference eligible.
+            if head_references(head).any(|unit| unit.id == id) {
+                return Err(Error::CorruptData);
+            }
+        }
+        released += i64::from(row.try_get::<_, i32>(1)?);
+    }
+    Ok((rows.len() as i64, released))
 }

@@ -114,6 +114,10 @@ fn concurrent_first_heads_pin_only_the_winners_material_and_reopen_its_receipt()
     );
     assert_eq!(provisional.genesis.entry, copy.genesis);
     assert!(provisional.first_publication.is_none());
+    assert!(matches!(
+        store.read_v1_retained_unit(&owner, copy.scope, copy.manifest.reference.id),
+        Err(Error::Denied)
+    ));
     let first = copy.entry(1, copy.head());
     let second = copy.entry(
         2,
@@ -183,6 +187,40 @@ fn concurrent_first_heads_pin_only_the_winners_material_and_reopen_its_receipt()
             .unwrap(),
         None
     );
+    assert_eq!(
+        store
+            .read_v1_retained_unit(&owner, copy.scope, losing_manifest.reference.id)
+            .unwrap(),
+        None
+    );
+    assert!(matches!(
+        store.read_v1_retained_unit(&owner, other_copy, winning_manifest.reference.id),
+        Err(Error::Denied)
+    ));
+    pg.execute(
+        "UPDATE v1_staged_units SET expires_at = 1 WHERE id = $1",
+        &[&losing_manifest.reference.id.as_slice()],
+    )
+    .unwrap();
+    assert_eq!(store.expire_staged_batch().unwrap(), 1);
+    assert!(
+        !pg.query_one(
+            "SELECT EXISTS (SELECT 1 FROM v1_staged_units WHERE id = $1)",
+            &[&losing_manifest.reference.id.as_slice()]
+        )
+        .unwrap()
+        .get::<_, bool>(0)
+    );
+    assert!(matches!(
+        store.put_v1_unit(
+            &owner,
+            copy.scope,
+            None,
+            losing_manifest.reference.id,
+            &losing_manifest.bytes
+        ),
+        Err(Error::Denied)
+    ));
     drop(store);
 
     pg.batch_execute(
@@ -200,25 +238,13 @@ fn concurrent_first_heads_pin_only_the_winners_material_and_reopen_its_receipt()
     );
     assert_eq!(log.genesis, provisional.genesis);
     assert_eq!(log.first_publication.as_ref(), Some(winner));
-    assert_eq!(store.expire_staged_batch().unwrap(), 1);
     assert_eq!(store.expire_staged_batch().unwrap(), 0);
-    let units = pg
-        .query("SELECT id, retained, unit FROM v1_staged_units", &[])
-        .unwrap();
-    assert_eq!(units.len(), 3);
-    for (unit, retained) in [
-        (winning_manifest, true),
-        (&copy.payload, true),
-        (losing_manifest, false),
-    ] {
-        let row = units
-            .iter()
-            .find(|row| row.get::<_, &[u8]>(0) == unit.reference.id)
-            .unwrap();
-        assert_eq!(row.get::<_, bool>(1), retained);
+    for unit in [winning_manifest, &copy.payload] {
         assert_eq!(
-            row.get::<_, Option<&[u8]>>(2),
-            retained.then_some(unit.bytes.as_slice())
+            store
+                .read_v1_retained_unit(&owner, copy.scope, unit.reference.id)
+                .unwrap(),
+            Some(unit.bytes.clone())
         );
     }
     assert_eq!(
@@ -290,10 +316,18 @@ fn concurrent_first_heads_pin_only_the_winners_material_and_reopen_its_receipt()
             store.read_v1_creator_log(caller, scope),
             Err(Error::Denied)
         ));
+        assert!(matches!(
+            store.read_v1_retained_unit(caller, scope, winning_manifest.reference.id),
+            Err(Error::Denied)
+        ));
     }
     store.sign_out_all(&other_device).unwrap();
     assert!(matches!(
         store.v1_first_publication_receipt(&owner, copy.scope, op),
+        Err(Error::Denied)
+    ));
+    assert!(matches!(
+        store.read_v1_retained_unit(&owner, copy.scope, winning_manifest.reference.id),
         Err(Error::Denied)
     ));
 }
@@ -591,6 +625,150 @@ fn creator_log_and_committed_receipt_reject_corrupt_signed_state() {
             Err(Error::CorruptData)
         ));
     }
+}
+
+#[test]
+fn retained_reads_fail_closed_on_corrupt_bytes_or_bindings() {
+    let db = TestDatabase::new();
+    let mut store = Store::open(db.url(), true).unwrap();
+    let owner = support::register(&mut store, OWNER);
+    let copy = CopyFixture::new(&mut store, &owner, 1);
+    for unit in [&copy.manifest, &copy.payload] {
+        copy.stage(&mut store, &owner, unit);
+    }
+    let entry = copy.entry(1, copy.head());
+    let expected = store.publish_v1_first(&owner, copy.scope, &entry).unwrap();
+    let id = copy.payload.reference.id;
+    let mut pg = connect(db.url());
+    pg.execute(
+        "UPDATE v1_staged_units SET unit = set_byte(unit, 2, 2) WHERE id = $1",
+        &[&id.as_slice()],
+    )
+    .unwrap();
+    assert!(matches!(
+        store.read_v1_retained_unit(&owner, copy.scope, id),
+        Err(Error::CorruptData)
+    ));
+    assert!(
+        store
+            .read_v1_creator_log(&owner, copy.scope)
+            .unwrap()
+            .is_some()
+    );
+    assert_eq!(
+        store
+            .v1_first_publication_receipt(&owner, copy.scope, [1; 32])
+            .unwrap(),
+        Some(expected)
+    );
+    pg.execute(
+        "UPDATE v1_staged_units SET unit = $2 WHERE id = $1",
+        &[&id.as_slice(), &copy.payload.bytes],
+    )
+    .unwrap();
+
+    let corrupt = |store: &mut Store| {
+        assert!(matches!(
+            store.read_v1_retained_unit(&owner, copy.scope, copy.manifest.reference.id),
+            Err(Error::CorruptData)
+        ));
+        assert!(matches!(
+            store.read_v1_creator_log(&owner, copy.scope),
+            Err(Error::CorruptData)
+        ));
+        assert!(matches!(
+            store.v1_first_publication_receipt(&owner, copy.scope, [1; 32]),
+            Err(Error::CorruptData)
+        ));
+        assert!(matches!(
+            store.publish_v1_first(&owner, copy.scope, &entry),
+            Err(Error::CorruptData)
+        ));
+    };
+    pg.execute(
+        "UPDATE v1_staged_units SET digest = decode(repeat('00', 32), 'hex') WHERE id = $1",
+        &[&id.as_slice()],
+    )
+    .unwrap();
+    corrupt(&mut store);
+    pg.execute(
+        "UPDATE v1_staged_units SET digest = $2, retained = FALSE, expires_at = 1 WHERE id = $1",
+        &[&id.as_slice(), &copy.payload.reference.digest.as_slice()],
+    )
+    .unwrap();
+    corrupt(&mut store);
+    assert!(matches!(
+        store.expire_staged_batch(),
+        Err(Error::CorruptData)
+    ));
+    assert_eq!(
+        pg.query_one(
+            "SELECT unit FROM v1_staged_units WHERE id = $1",
+            &[&id.as_slice()]
+        )
+        .unwrap()
+        .get::<_, Vec<u8>>(0),
+        copy.payload.bytes
+    );
+    pg.execute(
+        "DELETE FROM v1_staged_units WHERE id = $1",
+        &[&id.as_slice()],
+    )
+    .unwrap();
+    corrupt(&mut store);
+}
+
+#[test]
+fn published_copy_compacts_unused_tombstones_without_reopening_staging() {
+    let db = TestDatabase::new();
+    let mut store = Store::open(db.url(), true).unwrap();
+    let owner = support::register(&mut store, OWNER);
+    let copy = CopyFixture::new(&mut store, &owner, 1);
+    let spare = seal(
+        &copy.scope,
+        NonZeroU64::MIN,
+        &[3; 32],
+        REVISION,
+        UnitPosition::Payload(1),
+        b"spare",
+    )
+    .unwrap();
+    copy.stage(&mut store, &owner, &spare);
+    let mut pg = connect(db.url());
+    let id = spare.reference.id;
+    pg.execute(
+        "UPDATE v1_staged_units SET expires_at = 1 WHERE id = $1",
+        &[&id.as_slice()],
+    )
+    .unwrap();
+    assert_eq!(store.expire_staged_batch().unwrap(), 1);
+    assert_eq!(store.expire_staged_batch().unwrap(), 0);
+    let rows = |pg: &mut postgres::Client| {
+        pg.query(
+            "SELECT unit IS NULL FROM v1_staged_units WHERE id = $1",
+            &[&id.as_slice()],
+        )
+        .unwrap()
+    };
+    assert!(rows(&mut pg)[0].get::<_, bool>(0));
+
+    for unit in [&copy.manifest, &copy.payload] {
+        copy.stage(&mut store, &owner, unit);
+    }
+    let entry = copy.entry(1, copy.head());
+    let committed = store.publish_v1_first(&owner, copy.scope, &entry).unwrap();
+    assert_eq!(store.expire_staged_batch().unwrap(), 1);
+    assert!(rows(&mut pg).is_empty());
+    assert_eq!(
+        store
+            .v1_first_publication_receipt(&owner, copy.scope, [1; 32])
+            .unwrap(),
+        Some(committed)
+    );
+    assert!(matches!(
+        store.put_v1_unit(&owner, copy.scope, None, id, &spare.bytes),
+        Err(Error::Denied)
+    ));
 }
 
 #[test]
