@@ -176,7 +176,6 @@ function filenames(root) {
   if (!directory(root)) return [];
   return readdirSync(root)
     .filter((file) => file.endsWith(".adoc"))
-    .sort()
     .map((file) => file.slice(0, -5));
 }
 
@@ -215,7 +214,9 @@ export async function compileGuideDirectory(root) {
     try {
       const source = read(path, "utf8").replaceAll("\r\n", "\n");
       assert(
-        !/^\s*include::/m.test(source),
+        !source
+          .split(/[\r\n\u2028\u2029]/u)
+          .some((line) => line.trimStart().startsWith("include::")),
         "Guide includes are not supported.",
       );
       const header = source.split("\n\n", 1)[0];

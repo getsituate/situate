@@ -129,8 +129,12 @@ async function fill(name, value, role = "AXTextField") {
 async function appPids(options) {
   const rows = await run("/bin/ps", ["-axo", "pid=,comm="], options);
   return rows.split("\n").flatMap((line) => {
-    const match = /^\s*(\d+)\s+(.*)$/u.exec(line);
-    return match?.[2] === executable ? [Number(match[1])] : [];
+    const row = line.trimStart();
+    const separator = row.search(/\s/u);
+    if (separator < 1 || row.slice(separator).trimStart() !== executable)
+      return [];
+    const pid = row.slice(0, separator);
+    return /^\d+$/u.test(pid) ? [Number(pid)] : [];
   });
 }
 async function requireSituateStopped(options) {

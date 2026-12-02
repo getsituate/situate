@@ -182,6 +182,11 @@ for (const [name, source, error] of [
     /includes are not supported/,
   ],
   [
+    "indented include after blank lines",
+    "Choose a workspace.\r\n\r\n  \tinclude::local.adoc[]",
+    /includes are not supported/,
+  ],
+  [
     "script",
     "++++\n<script>alert(1)</script>\n++++",
     /Invalid guide HTML element: script/,

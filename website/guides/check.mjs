@@ -31,7 +31,7 @@ async function builtSite(t) {
   return listen(t, createBuildServer(directory));
 }
 
-test("the default website build and source preview expose the same workspace guide", async (t) => {
+await test("the default website build and source preview expose the same workspace guide", async (t) => {
   const built = await builtSite(t);
   const preview = await listen(t, createPreviewServer());
   for (const origin of [built, preview]) {
@@ -84,7 +84,7 @@ test("the default website build and source preview expose the same workspace gui
   );
 });
 
-test("provider guides have separate pages and link back to model selection", async (t) => {
+await test("provider guides have separate pages and link back to model selection", async (t) => {
   const origin = await builtSite(t);
   const overview = await fetch(`${origin}/guides/connect-an-ai-provider.html`);
   assert.equal(overview.status, 200);
@@ -121,7 +121,7 @@ test("provider guides have separate pages and link back to model selection", asy
   }
 });
 
-test(
+await test(
   "the built guide keeps its navigation and readable steps at wide and narrow sizes",
   { skip: !process.env.GUIDE_BROWSER },
   async (t) => {
