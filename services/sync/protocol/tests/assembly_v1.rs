@@ -160,7 +160,7 @@ fn assembles_pack_and_export_in_descriptor_order_into_private_handles() {
         ),
     ] {
         let mut next = 0;
-        let mut assembled = inventory
+        let assembled = inventory
             .assemble(selector, dir.path(), expected.len() as u64, |reference| {
                 let unit = &units[next];
                 next += 1;
@@ -171,12 +171,68 @@ fn assembles_pack_and_export_in_descriptor_order_into_private_handles() {
             })
             .unwrap();
         assert_eq!(next, units.len());
+        let mut reader = inventory.open_assembled(selector, assembled).unwrap();
         let mut bytes = Vec::new();
-        assembled.read_to_end(&mut bytes).unwrap();
+        reader.read_to_end(&mut bytes).unwrap();
         assert_eq!(bytes, expected);
-        drop(assembled);
+        drop(reader);
         assert_eq!(dir.path().read_dir().unwrap().count(), 0);
     }
+}
+
+#[test]
+fn refuses_to_read_matching_bytes_as_a_different_descriptor_or_signed_head() {
+    let mut log = genesis();
+    let pack = pack_units(log.scope());
+    let export = seal(
+        log.scope(),
+        EPOCH,
+        &KEY,
+        REVISION,
+        UnitPosition::Payload(0),
+        PACK_BYTES,
+    )
+    .unwrap();
+    let pack_descriptor = payload(&pack, PACK_BYTES);
+    let export_descriptor = payload(&[export], PACK_BYTES);
+    assert_eq!(pack_descriptor.digest, export_descriptor.digest);
+    let sealed = publish(
+        &mut log,
+        pack_descriptor.clone(),
+        Some(export_descriptor.clone()),
+    );
+    let context = log.manifest_head().unwrap();
+    let inventory = AuthenticatedInventory::open(&context, &KEY, &sealed.bytes, &POLICY).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let assemble = || {
+        inventory
+            .assemble(Descriptor::Pack(0), dir.path(), 128, |reference| {
+                Ok(pack
+                    .iter()
+                    .find(|unit| unit.reference == *reference)
+                    .unwrap()
+                    .bytes
+                    .as_slice())
+            })
+            .unwrap()
+    };
+    assert!(matches!(
+        inventory.open_assembled(Descriptor::Export(0), assemble()),
+        Err(AssemblyError::DescriptorMismatch)
+    ));
+    assert_eq!(dir.path().read_dir().unwrap().count(), 0);
+
+    let mut fork = genesis();
+    let fork_sealed = publish(&mut fork, pack_descriptor, Some(export_descriptor));
+    let fork_context = fork.manifest_head().unwrap();
+    let fork_inventory =
+        AuthenticatedInventory::open(&fork_context, &KEY, &fork_sealed.bytes, &POLICY).unwrap();
+    assert_eq!(fork_inventory.manifest(), inventory.manifest());
+    assert!(matches!(
+        fork_inventory.open_assembled(Descriptor::Pack(0), assemble()),
+        Err(AssemblyError::DescriptorMismatch)
+    ));
+    assert_eq!(dir.path().read_dir().unwrap().count(), 0);
 }
 
 #[test]

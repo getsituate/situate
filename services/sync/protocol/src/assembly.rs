@@ -7,11 +7,13 @@ use sha2::{Digest as _, Sha256};
 use zeroize::Zeroizing;
 
 use crate::client::open_bounded;
-use crate::manifest::{Manifest, ManifestError, ManifestPolicy};
+use crate::manifest::{Manifest, ManifestError, ManifestPolicy, Payload};
 use crate::{
-    Digest, Error, MAX_UNIT_BYTES, Scope, UnitHeader, UnitPosition, UnitRef, VerifiedManifestHead,
+    Digest, Error, Id, MAX_UNIT_BYTES, Scope, UnitHeader, UnitPosition, UnitRef,
+    VerifiedManifestHead,
 };
 
+#[derive(Clone, Copy)]
 pub enum Descriptor {
     Pack(usize),
     Export(usize),
@@ -21,6 +23,7 @@ pub enum Descriptor {
 /// selected for assembly cannot be substituted with parsed but unverified data.
 pub struct AuthenticatedInventory<'a> {
     manifest: Manifest,
+    manifest_ref: UnitRef,
     scope: &'a Scope,
     epoch: NonZeroU64,
     epoch_key: &'a [u8; 32],
@@ -34,9 +37,10 @@ impl<'a> AuthenticatedInventory<'a> {
         policy: &ManifestPolicy<'_>,
     ) -> Result<Self, ManifestError> {
         let manifest = Manifest::open_current(context, epoch_key, bytes, policy)?;
-        let (scope, epoch, _, _) = context.binding();
+        let (scope, epoch, head, _) = context.binding();
         Ok(Self {
             manifest,
+            manifest_ref: *head.manifest(),
             scope,
             epoch,
             epoch_key,
@@ -63,15 +67,7 @@ impl<'a> AuthenticatedInventory<'a> {
         max_staged_bytes: u64,
         mut read_unit: impl FnMut(&UnitRef) -> io::Result<R>,
     ) -> Result<AssembledPayload, AssemblyError> {
-        let payload = match descriptor {
-            Descriptor::Pack(index) => self.manifest.packs.get(index),
-            Descriptor::Export(index) => self
-                .manifest
-                .exports
-                .get(index)
-                .map(|export| &export.payload),
-        }
-        .ok_or(AssemblyError::UnknownDescriptor)?;
+        let (binding, payload) = self.select(descriptor)?;
         if payload.byte_length > max_staged_bytes {
             return Err(AssemblyError::StagingLimit);
         }
@@ -113,23 +109,96 @@ impl<'a> AuthenticatedInventory<'a> {
             return Err(AssemblyError::DigestMismatch);
         }
         output.rewind().map_err(AssemblyError::Staging)?;
-        Ok(AssembledPayload(output))
+        Ok(AssembledPayload {
+            file: output,
+            binding,
+        })
+    }
+
+    /// Releases the read-only payload at byte zero only if it matches the
+    /// descriptor selected from this authenticated inventory. On mismatch the
+    /// supplied handle is dropped without exposing its contents.
+    pub fn open_assembled(
+        &self,
+        descriptor: Descriptor,
+        assembled: AssembledPayload,
+    ) -> Result<impl Read, AssemblyError> {
+        let (expected, _) = self.select(descriptor)?;
+        if assembled.binding != expected {
+            return Err(AssemblyError::DescriptorMismatch);
+        }
+        Ok(assembled.file)
+    }
+
+    fn select(&self, descriptor: Descriptor) -> Result<(PayloadBinding, &Payload), AssemblyError> {
+        let (identity, payload) = match descriptor {
+            Descriptor::Pack(index) => {
+                let pack = self
+                    .manifest
+                    .packs
+                    .get(index)
+                    .ok_or(AssemblyError::UnknownDescriptor)?;
+                (DescriptorIdentity::Pack(index), pack)
+            }
+            Descriptor::Export(index) => {
+                let export = self
+                    .manifest
+                    .exports
+                    .get(index)
+                    .ok_or(AssemblyError::UnknownDescriptor)?;
+                (
+                    DescriptorIdentity::Export {
+                        format: export.format,
+                        version: export.version,
+                        id: export.id,
+                    },
+                    &export.payload,
+                )
+            }
+        };
+        Ok((
+            PayloadBinding {
+                scope: *self.scope,
+                epoch: self.epoch,
+                revision: self.manifest.revision,
+                manifest_ref: self.manifest_ref,
+                identity,
+                digest: payload.digest,
+                byte_length: payload.byte_length,
+            },
+            payload,
+        ))
     }
 }
 
-/// A read-only handle to the complete authenticated payload, starting at byte
-/// zero. No path is exposed; dropping the handle closes the temporary file.
-pub struct AssembledPayload(File);
+/// Private staged bytes. Use [`AuthenticatedInventory::open_assembled`] with
+/// the expected descriptor to obtain a reader. Dropping closes the file.
+pub struct AssembledPayload {
+    file: File,
+    binding: PayloadBinding,
+}
 
-impl Read for AssembledPayload {
-    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        self.0.read(buf)
-    }
+#[derive(PartialEq, Eq)]
+struct PayloadBinding {
+    scope: Scope,
+    epoch: NonZeroU64,
+    revision: Id,
+    manifest_ref: UnitRef,
+    identity: DescriptorIdentity,
+    digest: Digest,
+    byte_length: u64,
+}
+
+#[derive(PartialEq, Eq)]
+enum DescriptorIdentity {
+    Pack(usize),
+    Export { format: u64, version: u64, id: Id },
 }
 
 #[derive(Debug)]
 pub enum AssemblyError {
     UnknownDescriptor,
+    DescriptorMismatch,
     StagingLimit,
     Input(io::Error),
     Staging(io::Error),
@@ -142,6 +211,9 @@ impl std::fmt::Display for AssemblyError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
             Self::UnknownDescriptor => "manifest descriptor does not exist",
+            Self::DescriptorMismatch => {
+                "assembled payload belongs to a different authenticated descriptor"
+            }
             Self::StagingLimit => "payload exceeds the private staging limit",
             Self::Input(_) => "could not read a sealed payload unit",
             Self::Staging(_) => "could not stage the payload privately",
