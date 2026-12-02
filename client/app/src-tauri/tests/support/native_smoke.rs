@@ -480,6 +480,9 @@ pub fn configure(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<tauri::W
                 #[cfg(target_os = "ios")]
                 {
                     webview
+                        .eval(include_str!("mobile-onboarding-smoke.js"))
+                        .expect("load native iOS onboarding test");
+                    webview
                         .eval(include_str!("mobile-smoke.js"))
                         .expect("load native iOS smoke test");
                 }

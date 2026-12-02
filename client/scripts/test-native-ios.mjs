@@ -36,7 +36,7 @@ import {
   sessionPaths,
   syncAppIcons,
 } from "./ios-xcode.mjs";
-import { responseEvents } from "./agent-e2e-fixture.mjs";
+import { fixtureTurn, responseEvents } from "./agent-e2e-fixture.mjs";
 import { runChild } from "./agent-e2e-runtime.mjs";
 
 export const BUNDLE = "dev.situate.client.smoke";
@@ -411,7 +411,11 @@ export async function startProvider(runId, supervisor) {
   const reports = new Map();
   const listeners = new Map();
   const recordName = `plugin_${createHash("sha256").update("native-ios-worker").digest("hex").slice(0, 16)}_record`;
+  let phase = "exercise";
   let requests = 0;
+  let onboardingRequests = 0;
+  let modelLists = 0;
+  const onboardingModel = "gpt-4o-mini";
   const dispatchCounts = { main: 0, title: 0, comment: 0, compaction: 0 };
   const server = createServer(async (request, response) => {
     try {
@@ -422,6 +426,16 @@ export async function startProvider(runId, supervisor) {
         !timingSafeEqual(supplied, expected)
       ) {
         response.writeHead(401).end();
+        return;
+      }
+      if (request.method === "GET" && request.url === "/v1/models") {
+        modelLists++;
+        if (phase !== "onboarding" || modelLists !== 1) {
+          response.writeHead(400).end();
+          return;
+        }
+        response.writeHead(200, { "content-type": "application/json" });
+        response.end(JSON.stringify({ data: [{ id: onboardingModel }] }));
         return;
       }
       let bytes = 0;
@@ -441,7 +455,9 @@ export async function startProvider(runId, supervisor) {
           body.version !== 1 ||
           body.runId !== runId ||
           !UUID.test(body.launchId) ||
-          !["exercise", "reopen", "cleanup"].includes(body.phase) ||
+          !["onboarding", "exercise", "reopen", "cleanup"].includes(
+            body.phase,
+          ) ||
           body.qualification !== "debug" ||
           body.supervisorSha256 !== supervisor ||
           typeof body.passed !== "boolean" ||
@@ -453,6 +469,8 @@ export async function startProvider(runId, supervisor) {
         reports.set(body.launchId, {
           ...body,
           providerRequests: requests,
+          onboardingRequests,
+          modelLists,
           dispatchCounts: { ...dispatchCounts },
         });
         listeners.get(body.launchId)?.(reports.get(body.launchId));
@@ -462,9 +480,8 @@ export async function startProvider(runId, supervisor) {
       }
       if (
         request.url !== "/v1/responses" ||
-        body.model !== MODEL ||
-        body.stream !== true ||
-        ++requests > 24
+        body.model !== (phase === "onboarding" ? onboardingModel : MODEL) ||
+        body.stream !== true
       ) {
         response.writeHead(400).end();
         return;
@@ -475,6 +492,25 @@ export async function startProvider(runId, supervisor) {
       const kind = request.headers["x-situate-test-kind"];
       if (!Object.hasOwn(dispatchCounts, kind))
         fail("The native request kind is missing.");
+      if (phase === "onboarding") {
+        if (modelLists !== 1 || ++onboardingRequests > 12)
+          fail("Unexpected iOS onboarding provider request.");
+        const { item } = fixtureTurn(body, kind);
+        response.writeHead(200, { "content-type": "text/event-stream" });
+        response.end(
+          responseEvents(
+            item,
+            onboardingModel,
+            onboardingRequests,
+            body.max_output_tokens,
+          ),
+        );
+        return;
+      }
+      if (++requests > 24 || phase !== "exercise")
+        fail(
+          "Unexpected native provider request outside the workspace exercise.",
+        );
       dispatchCounts[kind]++;
       if (
         kind !== "main" ||
@@ -589,6 +625,9 @@ export async function startProvider(runId, supervisor) {
   return {
     token,
     url: `http://127.0.0.1:${port}/v1/responses`,
+    startPhase(value) {
+      phase = value;
+    },
     report(launchId, signal) {
       if (reports.has(launchId)) return Promise.resolve(reports.get(launchId));
       return new Promise((done, reject) => {
@@ -665,6 +704,13 @@ export function isolatedEnvironment(environment) {
 export function nativeFailureStage(stage) {
   return [
     "bootstrap",
+    "onboarding-create",
+    "onboarding-connect",
+    "onboarding-check",
+    "onboarding-method",
+    "onboarding-confirm",
+    "onboarding-finish",
+    "onboarding-reopen",
     "workspace-parent",
     "workspace-create",
     "workspace-open",
@@ -747,6 +793,10 @@ export async function launchPhase(
           keysDeleted: report.keysDeleted === true,
           phase,
           runId,
+          ...(phase === "onboarding" && {
+            modelLists: report.modelLists,
+            providerRequests: report.onboardingRequests,
+          }),
           ...(sanitizeIpcTrace(report.ipcTrace).length
             ? { ipcTrace: sanitizeIpcTrace(report.ipcTrace) }
             : {}),
@@ -875,6 +925,27 @@ export function coordinationStep(paths, environment = process.env) {
   return environment.SITUATE_NATIVE_IOS_BUILD_HELD === paths.id
     ? null
     : "build";
+}
+
+function rejectPhaseEvidence(phase, report) {
+  throw Object.assign(
+    new Error("Native iOS phase evidence did not match the journey."),
+    {
+      code: "ios-native-evidence-failed",
+      nativeFailure: {
+        phase,
+        runId: report.runId,
+        providerRequests: report.providerRequests,
+        onboardingRequests: report.onboardingRequests,
+        modelLists: report.modelLists,
+        dispatchCounts: report.dispatchCounts,
+        keysDeleted: report.keysDeleted === true,
+        deletedKeys: Number.isSafeInteger(report.deletedKeys)
+          ? report.deletedKeys
+          : null,
+      },
+    },
+  );
 }
 
 export async function nativeIos(
@@ -1020,8 +1091,22 @@ export async function nativeIos(
     container = containers.data[0];
     claimContainer(container, runId);
     provider = await startProvider(runId, supervisor);
+    provider.startPhase("onboarding");
+    const onboarding = await launchPhase(
+      apple,
+      provider,
+      { container, runId, simulatorId, supervisor, phase: "onboarding" },
+      signal,
+    );
+    if (
+      onboarding.modelLists !== 1 ||
+      onboarding.onboardingRequests < 3 ||
+      onboarding.providerRequests !== 0
+    )
+      rejectPhaseEvidence("onboarding", onboarding);
     let previousRequests;
     for (const phase of ["exercise", "reopen"]) {
+      provider.startPhase(phase);
       const report = await launchPhase(
         apple,
         provider,
@@ -1029,18 +1114,18 @@ export async function nativeIos(
         signal,
       );
       if (
+        report.modelLists !== onboarding.modelLists ||
+        report.onboardingRequests !== onboarding.onboardingRequests ||
         report.providerRequests !== 4 ||
         Object.entries({ main: 4, title: 0, comment: 0, compaction: 0 }).some(
           ([kind, count]) => report.dispatchCounts?.[kind] !== count,
         ) ||
         (phase === "reopen" &&
           (!report.keysDeleted ||
-            report.deletedKeys < 1 ||
+            report.deletedKeys < 2 ||
             report.providerRequests !== previousRequests))
       )
-        fail(
-          "The native iOS journey did not preserve results or delete its owned credentials.",
-        );
+        rejectPhaseEvidence(phase, report);
       previousRequests = report.providerRequests;
     }
     completed = true;
@@ -1048,9 +1133,13 @@ export async function nativeIos(
       runId,
       passed: true,
       qualification: "debug",
-      launches: 2,
+      launches: 3,
       supervisorSha256: supervisor,
       providerRequests: previousRequests,
+      onboarding: {
+        modelLists: onboarding.modelLists,
+        providerRequests: onboarding.onboardingRequests,
+      },
       keysDeleted: true,
     };
   } catch (error) {
@@ -1073,6 +1162,7 @@ export async function nativeIos(
           } catch {
             /* The fresh launch identity below must still prove cleanup. */
           }
+          provider.startPhase("cleanup");
           const report = await launchPhase(
             apple,
             provider,
@@ -1147,7 +1237,7 @@ if (
     });
     if (values.help)
       console.log(
-        "Usage: node client/scripts/test-native-ios.mjs --simulator-id UUID [--timeout SECONDS]\nRuns two synthetic debug app launches on a simulator without an existing smoke container.",
+        "Usage: node client/scripts/test-native-ios.mjs --simulator-id UUID [--timeout SECONDS]\nRuns onboarding and workspace checks in an isolated debug app on a simulator without an existing smoke container.",
       );
     else {
       validateSimulator(values["simulator-id"]);
