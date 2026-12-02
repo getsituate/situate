@@ -23,7 +23,7 @@ The <<synchronization-service-contract,service contract>> specifies publication 
 An encrypted manifest binds the required repository roots and supported state exports into one _synchronization revision_. This is a transfer-consistent selection, not one global Git commit or proof that all component states are semantically consistent.
 The _synchronization head_ identifies the service's currently published revision, not a device's working files or its currently displayed conversation branch.
 
-Publication finalizes immutable ciphertext before conditionally advancing the head. It checks the expected prior head and workspace authorization and records the outcome under the operation identifier so a lost reply does not cause a second publication. The client authenticates and validates downloads before integration. See the <<synchronization-service-contract,service contract>> for retries and interrupted transfers. Encodings, persistence mechanisms and cleanup ordering remain open.
+Publication finalizes immutable ciphertext before conditionally advancing the head. It checks the expected prior head and workspace authorization and records the outcome under the operation identifier so a lost reply does not cause a second publication. The client authenticates and validates downloads before integration. See the <<synchronization-service-contract,service contract>> for retries and interrupted transfers. <<synchronization-key-protocol-v1,The proposed v1 protocol>> specifies authenticated encodings and reconstruction. Persistence mechanisms and cleanup ordering still need a storage design.
 
 The following boundaries constrain that design:
 

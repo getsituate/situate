@@ -95,7 +95,7 @@ The device-local storage design in <<adr-0002,ADR-0002>> is separate from conten
 
 This keeps recovery outside operator control but places key-custody responsibility on the user.
 Authorized plaintext AI processing remains a separate flow and must not expose keys or plaintext to the official synchronization service.
-<<adr-0029>> selects cryptographic building blocks for device grants and recovery. The enrollment protocol, content-key rotation, revocation and metadata protection remain open.
+<<adr-0029>> selects cryptographic building blocks for device grants and recovery. <<synchronization-key-protocol-v1,The proposed v1 protocol>> describes enrollment, content-key rotation, revocation and the metadata visible to the service.
 See link:{strategy-requirements-root}/data/requirements/REQ-0013-synchronization-service.md[REQ-0013].
 
 .Authorization routes for the official service; this is not a cryptographic handshake specification.

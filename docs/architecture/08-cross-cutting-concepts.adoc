@@ -1,7 +1,7 @@
 [[cross-cutting-concepts]]
 == Cross-cutting Concepts
 
-These concepts define the selected architecture; decision status and implementation evidence remain separate.
+These concepts describe the architecture and identify proposals where the design is not yet selected. Implementation evidence is separate.
 Conversation storage follows <<adr-0016>>.
 They do not establish delivery of the broader plugin, synchronization or mobile execution strategy.
 
@@ -26,6 +26,8 @@ include::08-cross-cutting-concepts/native-filesystem-synchronization.adoc[]
 include::08-cross-cutting-concepts/encrypted-git-synchronization.adoc[]
 
 include::08-cross-cutting-concepts/synchronization-service-contract.adoc[]
+
+include::08-cross-cutting-concepts/synchronization-key-protocol-v1.adoc[]
 
 include::08-cross-cutting-concepts/deferred-ai-runtime-loading.adoc[]
 

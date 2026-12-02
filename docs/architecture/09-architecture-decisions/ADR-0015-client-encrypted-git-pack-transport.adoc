@@ -55,7 +55,7 @@ The trade-off is ownership of encrypted manifests, dependency handling and a sec
 
 * Returning devices could retrieve missing packs rather than complete workspace snapshots. A new device still needs the required content and retained history; incremental does not mean byte-minimal for every device.
 * Clients must validate dependency closure and imported history. The server cannot independently verify encrypted Git completeness or a client's claimed uncompressed content size.
-* Pack sizing trades transfer efficiency against memory, temporary storage and retry volume. Measure limits on macOS and Windows, including a single object larger than the target pack size. A target pack size is not a hard bound on accepted objects. The encrypted framing, resource limits, and treatment of oversized objects remain open.
+* Pack sizing trades transfer efficiency against memory, temporary storage and retry volume. Measure limits on macOS and Windows, including a single object larger than the target pack size. A target pack size is not a hard bound on accepted objects. <<synchronization-key-protocol-v1,The proposed v1 protocol>> specifies encrypted framing. Native resource limits and the treatment of oversized objects still need qualification.
 * The current core's merge and file-reference limitations remain unresolved. This decision does not select merge semantics or permit guessed continuity or automatic replay of interrupted file mutations under ADR-0010 and ADR-0012.
 * Published data formats remain subject to REQ-0069 and REQ-0070, including supported compatibility, tested migrations and any explicitly approved format-specific exception. Choosing a transport does not waive those policies.
 

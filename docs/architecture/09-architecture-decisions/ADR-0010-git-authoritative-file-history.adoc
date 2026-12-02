@@ -1,3 +1,4 @@
+[[adr-0010]]
 = ADR-0010: Derive file references from Git-owned change history
 :lang: en
 

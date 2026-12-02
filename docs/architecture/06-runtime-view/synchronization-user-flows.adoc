@@ -77,7 +77,7 @@ On the new computer, the user selects the workspace and chooses *Approve on anot
 
 image::{architecture-diagrams-root}/approve-sync-device.svg["The user requests access from a new computer. Situate shows the request on a computer that already has access. They compare the codes. If the codes match and the user approves, Situate grants the new computer access to the selected workspace. A mismatch stops the request."]
 
-If the request fails, expires, or is rejected, the workspace stays locked on the new device. The user can start a new request or use the workspace recovery key. The verification code is for this pairing attempt; it is not the email sign-in code or the workspace recovery key. Pairing verification must be independent of the service; the protocol for the comparison is open. See <<adr-0029>>.
+If the request fails, expires, or is rejected, the workspace stays locked on the new device. The user can start a new request or use the workspace recovery key. The verification code is for this pairing attempt; it is not the email sign-in code or the workspace recovery key. Pairing verification must be independent of the service. In <<synchronization-key-protocol-v1,the proposed v1 protocol>>, the user confirms the comparison on both devices. See also <<adr-0029>>.
 
 A future authorized mobile device could scan a pairing QR code shown on the new computer. The code would identify the pairing attempt, not contain a usable workspace key or a recovery key. QR-assisted approval does not replace a camera-free route on desktop.
 

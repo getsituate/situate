@@ -44,7 +44,7 @@ The following gaps do not imply that all mechanisms are absent or that every ite
 ==== Synchronization and service design
 
 * Consistent transport representations and active-state snapshots; cadence and recording local edits during unresolved synchronization conflicts.
-* Cryptographic protocols, key separation, rotation, revocation, metadata protection and workspace recovery and device provisioning.
+* Independent review of the <<synchronization-key-protocol-v1,proposed v1 synchronization protocol>>, including recovery, rotation and metadata exposure.
 * Corrupt-history backup placement and coordination with remote histories after confirmed local reinitialization.
 * Cross-device trigger coordination, transport support and recovery after stale execution claims, without an exactly-once guarantee.
 * Deferred marketplace hosting, identity, submission/review storage, reports, blocking and general terms/administrator procedures; deployment providers and operating-system file integration remain open.
