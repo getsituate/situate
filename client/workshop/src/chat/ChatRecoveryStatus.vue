@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, useTemplateRef } from "vue";
-import { SituateButton } from "../ui";
+import { SituateButton, SituateIcon } from "../ui";
 import copy from "../localization/en.chat-recovery.json";
 import { recoveryRows, type ChatRecovery } from "./recovery";
 
@@ -22,7 +22,8 @@ defineExpose({
 <template>
   <div v-if="rows.length" class="recovery-status">
     <div v-for="row in rows" :key="row.key" class="recovery-line">
-      <p>
+      <p class="recovery-label">
+        <SituateIcon name="issue" class="recovery-icon" />
         {{ row.label
         }}<span v-if="row.note" class="recovery-note">{{
           ` ${row.note}`
@@ -74,9 +75,21 @@ defineExpose({
   align-items: baseline;
   flex-wrap: wrap;
   column-gap: var(--situate-space-3);
+  padding-inline-start: 1.6em;
 }
 .recovery-line p {
   margin: 0;
+}
+.recovery-label {
+  position: relative;
+}
+.recovery-icon {
+  position: absolute;
+  inset-inline-start: -1.6em;
+  inset-block-start: 0.2em;
+  inline-size: 1.15em;
+  block-size: 1.15em;
+  color: var(--situate-muted);
 }
 .recovery-note {
   color: var(--situate-muted);

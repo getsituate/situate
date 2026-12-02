@@ -23,6 +23,9 @@ test("the same failed lookup only adds an access explanation when it was recorde
   const historyTools = preview.locator(".history-tools > summary");
   await expect(preview.getByText(message, { exact: true })).toBeVisible();
   await expect(status(preview)).toHaveText(failure);
+  const marker = status(preview).locator(".recovery-icon");
+  await expect(marker).toBeVisible();
+  await expect(marker).toHaveAttribute("aria-hidden", "true");
   await expect(status(preview).getByRole("button")).toHaveCount(0);
   await activity.focus();
   await activity.press("Enter");
