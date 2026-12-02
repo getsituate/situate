@@ -225,6 +225,51 @@ fn import_requires_selected_commit_roots_and_complete_typed_dependencies() {
 }
 
 #[test]
+fn import_checks_tree_names_in_canonical_git_order() {
+    let scratch = tempdir().unwrap();
+    let repo = Repository::init_bare(scratch.path()).unwrap();
+    let odb = repo.odb().unwrap();
+    let blob = repo.blob(b"note").unwrap();
+    let directory = repo.treebuilder(None).unwrap().write().unwrap();
+    let staging = tempdir().unwrap();
+    let flat = (b"100644 notes.txt\0".as_slice(), blob);
+    let nested = (b"40000 notes\0".as_slice(), directory);
+    let same_name = (b"100644 notes\0".as_slice(), blob);
+    let bad_name = (b"100644 nested/name\0".as_slice(), blob);
+    for (entries, failure) in [
+        (&[flat, nested][..], None),
+        (&[nested, flat], Some("out of order")),
+        (&[flat, flat], Some("Duplicate")),
+        (&[same_name, flat, nested], Some("Duplicate")),
+        (&[bad_name], Some("Invalid Git tree entry name")),
+    ] {
+        let mut bytes = Vec::new();
+        for (entry, id) in entries {
+            bytes.extend_from_slice(entry);
+            bytes.extend_from_slice(id.as_bytes());
+        }
+        let tree = odb.write(ObjectType::Tree, &bytes).unwrap();
+        let tree = repo.find_tree(tree).unwrap();
+        let signature = Signature::new("Test", "test@example.invalid", &Time::new(1, 0)).unwrap();
+        let root = repo
+            .commit(None, &signature, &signature, "note", &tree, &[])
+            .unwrap();
+        let pack = pack_objects(&repo, &[root, tree.id(), directory, blob]);
+        if let Some(message) = failure {
+            let error = import_error(&pack[..], &[root], staging.path(), u64::MAX);
+            assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+            assert!(error.to_string().contains(message), "{error}");
+        } else {
+            let imported = import_commits(&pack[..], &[root], staging.path(), u64::MAX).unwrap();
+            assert_eq!(
+                imported.repository().find_commit(root).unwrap().tree_id(),
+                tree.id()
+            );
+        }
+    }
+}
+
+#[test]
 fn import_does_not_follow_gitlinks() {
     let workspace = tempdir().unwrap();
     let repo = Repository::init_bare(workspace.path()).unwrap();
@@ -283,10 +328,21 @@ fn import_requires_delta_bases_in_the_same_pack() {
     standalone[8..12].copy_from_slice(&6u32.to_be_bytes());
     let base_pack = pack_objects(&repo, &[base]);
     standalone.extend_from_slice(&base_pack[12..base_pack.len() - 20]);
+    let mut undercounted = standalone.clone();
+    undercounted[8..12].copy_from_slice(&5u32.to_be_bytes());
+    checksum(&mut undercounted);
     checksum(&mut thin);
     checksum(&mut standalone);
 
     let staging = tempdir().unwrap();
+    // Five ordinary objects and one deferred delta. Counting only indexed
+    // objects during append would miss the excess before resolving the delta.
+    let error = import_error(&undercounted[..], &[root], staging.path(), u64::MAX);
+    assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+    assert!(
+        error.to_string().contains("more objects than declared"),
+        "{error}"
+    );
     assert_eq!(
         import_error(&thin[..], &[root], staging.path(), u64::MAX).kind(),
         io::ErrorKind::InvalidData
@@ -356,6 +412,27 @@ fn enforces_byte_limit_and_discards_partial_output() {
         io::ErrorKind::FileTooLarge
     );
     assert!(staging.path().read_dir().unwrap().next().is_none());
+}
+
+#[test]
+fn export_checks_object_limit_before_staging() {
+    let workspace = tempdir().unwrap();
+    let repo = Repository::init_bare(workspace.path()).unwrap();
+    let root = commit(&repo, None, &[], "note");
+    let staging = tempdir().unwrap();
+    let export = |limit| {
+        let mut walk = repo.revwalk().unwrap();
+        walk.push(root).unwrap();
+        let mut builder = repo.packbuilder().unwrap();
+        builder.insert_walk(&mut walk).unwrap();
+        stage_export(builder, staging.path(), u64::MAX, limit)
+    };
+    // One commit, two trees and one blob.
+    let error = export(3).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::FileTooLarge);
+    assert!(error.to_string().contains("object count"));
+    assert!(staging.path().read_dir().unwrap().next().is_none());
+    assert!(export(4).is_ok());
 }
 
 #[test]

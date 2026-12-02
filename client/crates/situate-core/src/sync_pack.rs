@@ -1,9 +1,13 @@
-use git2::{Indexer, ObjectType, Oid, Repository, RepositoryInitOptions};
+use git2::{Indexer, ObjectType, Oid, PackBuilder, Repository, RepositoryInitOptions, TreeEntry};
 use std::{
+    cell::Cell,
+    collections::HashSet,
     fs::File,
     io::{self, Read, Seek, Write},
     path::Path,
 };
+
+const MAX_PACK_OBJECTS: usize = 1_000_000;
 
 /// Packs the Git ancestry and trees of a valid set of commit IDs without external
 /// delta bases. The caller must keep the commits retained throughout export. This
@@ -17,8 +21,9 @@ use std::{
 /// Only success returns a file, positioned at byte zero. The temporary file is not
 /// published by name and is removed when its last handle closes. Keep it only for
 /// local processing; do not send plaintext over the network or keep it in the workspace.
-/// `max_pack_bytes` limits disk writes, not memory or CPU use. Pack generation may
-/// continue after a size refusal or write failure, but no further bytes are staged.
+/// Exports share the import limit of 1,000,000 object entries. `max_pack_bytes`
+/// limits pack bytes staged, not memory or CPU use. Pack generation may continue
+/// after a byte limit refusal or write failure, but no further bytes are staged.
 pub fn export_commits(
     source: &Repository,
     workspace_root: &Path,
@@ -63,8 +68,19 @@ pub fn export_commits(
     }
     let mut builder = source.packbuilder().map_err(io::Error::other)?;
     builder.insert_walk(&mut walk).map_err(io::Error::other)?;
+    stage_export(builder, &staging, max_pack_bytes, MAX_PACK_OBJECTS)
+}
 
-    let mut file = staging_file(&staging)?;
+fn stage_export(
+    mut builder: PackBuilder<'_>,
+    staging: &Path,
+    max_pack_bytes: u64,
+    max_pack_objects: usize,
+) -> io::Result<File> {
+    if builder.object_count() > max_pack_objects {
+        return Err(pack_object_limit());
+    }
+    let mut file = staging_file(staging)?;
     let mut remaining = max_pack_bytes;
     let mut failure = None;
     let result = builder.foreach(|bytes| {
@@ -72,10 +88,7 @@ pub fn export_commits(
         if failure.is_none() {
             let size = bytes.len() as u64;
             if size > remaining {
-                failure = Some(io::Error::new(
-                    io::ErrorKind::FileTooLarge,
-                    "Git pack exceeds the staging size limit",
-                ));
+                failure = Some(pack_size_limit());
             } else if let Err(error) = file.write_all(bytes) {
                 failure = Some(error);
             } else {
@@ -104,8 +117,9 @@ fn staging_file(directory: &Path) -> io::Result<File> {
     tempfile::tempfile_in(directory)
 }
 
-/// Owns the private staging directory. Dropping it closes the repository before
-/// removing the directory. Do not retain independently opened handles across drop.
+/// Owns the private staging directory. Drop closes the repository and attempts
+/// to remove the directory. Cleanup is best effort, and a process crash can leave
+/// plaintext behind. Do not retain independently opened handles across drop.
 pub struct StagedPack {
     repository: Repository,
     _directory: tempfile::TempDir,
@@ -124,16 +138,18 @@ impl StagedPack {
 /// is used.
 ///
 /// Every packed object must be a readable commit, tree or blob with its Git
-/// dependencies present and correctly typed. Gitlinks are left opaque; commit
-/// messages and file contents are not interpreted as application records.
+/// dependencies present and correctly typed. Trees must have unique entry names
+/// in Git order. Gitlinks are left opaque; commit messages and file contents are
+/// not interpreted as application records.
 ///
-/// The byte limit bounds received pack data written to disk. Packs also have a
-/// fixed limit of 1,000,000 object entries, checked before libgit2 indexes them.
-/// Neither limit bounds inflated object size, memory use or CPU time; the byte
-/// limit excludes index, repository and filesystem allocation overhead. Staging
-/// is temporary, not a crash recovery mechanism. This does not authenticate
-/// ciphertext, check workspace compatibility, reconcile history, or activate
-/// data in a workspace.
+/// The byte limit bounds received pack data written to disk, not index,
+/// repository or filesystem allocation overhead. The header may declare up to
+/// 1,000,000 entries, and ingestion stops if the actual count exceeds the
+/// declaration. Neither limit bounds inflated object size, memory use or CPU
+/// time. Before accepting network-sourced packs, even from authenticated peers,
+/// the caller needs separate resource controls and recovery for orphaned staging
+/// directories. This does not authenticate ciphertext, check workspace
+/// compatibility, reconcile history, or activate data in a workspace.
 pub fn import_commits(
     mut pack: impl Read,
     roots: &[Oid],
@@ -158,12 +174,9 @@ pub fn import_commits(
             "Unsupported Git pack header",
         ));
     }
-    let object_count = u32::from_be_bytes(header[8..].try_into().unwrap());
-    if object_count > 1_000_000 {
-        return Err(io::Error::new(
-            io::ErrorKind::FileTooLarge,
-            "Git pack exceeds the object count limit",
-        ));
+    let object_count = u32::from_be_bytes(header[8..].try_into().unwrap()) as usize;
+    if object_count > MAX_PACK_OBJECTS {
+        return Err(pack_object_limit());
     }
 
     let directory = tempfile::tempdir_in(private_staging.canonicalize()?)?;
@@ -176,8 +189,15 @@ pub fn import_commits(
     .map_err(io::Error::other)?;
     // The indexer's connectivity check also requires submodule targets. Check
     // typed dependencies below instead, with no ODB supplied to resolve deltas.
+    let received = Cell::new(0);
     let mut indexer = Indexer::new(None, &repository.path().join("objects/pack"), 0o600, false)
         .map_err(io::Error::other)?;
+    indexer.progress(|progress| {
+        // Unlike indexed_objects, received_objects includes unresolved deltas.
+        let count = progress.received_objects();
+        received.set(count);
+        count <= object_count
+    });
     indexer.write_all(&header).map_err(invalid_pack)?;
     let mut buffer = [0; 16 * 1024];
     loop {
@@ -192,8 +212,19 @@ pub fn import_commits(
         if size as u64 > remaining {
             return Err(pack_size_limit());
         }
-        indexer.write_all(&buffer[..size]).map_err(invalid_pack)?;
+        indexer.write_all(&buffer[..size]).map_err(|error| {
+            if received.get() > object_count {
+                invalid_pack("Git pack contains more objects than declared")
+            } else {
+                invalid_pack(error)
+            }
+        })?;
         remaining -= size as u64;
+    }
+    if received.get() != object_count {
+        return Err(invalid_pack(
+            "Git pack contains fewer objects than declared",
+        ));
     }
     indexer.commit().map_err(invalid_pack)?;
     validate_pack(&repository, roots).map_err(invalid_pack)?;
@@ -207,6 +238,13 @@ fn pack_size_limit() -> io::Error {
     io::Error::new(
         io::ErrorKind::FileTooLarge,
         "Git pack exceeds the staging size limit",
+    )
+}
+
+fn pack_object_limit() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::FileTooLarge,
+        "Git pack exceeds the object count limit",
     )
 }
 
@@ -238,14 +276,28 @@ fn validate_pack(repository: &Repository, roots: &[Oid]) -> Result<(), git2::Err
                     require(parent, ObjectType::Commit)?;
                 }
             } else if let Some(tree) = object.as_tree() {
+                let mut names = HashSet::new();
+                let mut previous = None;
                 for entry in tree.iter() {
-                    let kind = match entry.filemode_raw() {
-                        0o040000 => ObjectType::Tree,
-                        0o100644 | 0o100755 | 0o120000 => ObjectType::Blob,
-                        0o160000 => continue,
+                    let name = entry.name_bytes();
+                    if matches!(name, b"." | b"..") || name.contains(&b'/') {
+                        return Err(git2::Error::from_str("Invalid Git tree entry name"));
+                    }
+                    if !names.insert(name.to_vec()) {
+                        return Err(git2::Error::from_str("Duplicate Git tree entry name"));
+                    }
+                    if let Some(prior) = previous.as_ref()
+                        && !tree_sort_key(prior).lt(tree_sort_key(&entry))
+                    {
+                        return Err(git2::Error::from_str("Git tree entries are out of order"));
+                    }
+                    match entry.filemode_raw() {
+                        0o040000 => require(entry.id(), ObjectType::Tree)?,
+                        0o100644 | 0o100755 | 0o120000 => require(entry.id(), ObjectType::Blob)?,
+                        0o160000 => (),
                         _ => return Err(git2::Error::from_str("Unsupported Git tree entry mode")),
-                    };
-                    require(entry.id(), kind)?;
+                    }
+                    previous = Some(entry);
                 }
             } else if object.kind() != Some(ObjectType::Blob) {
                 return Err(git2::Error::from_str("Unsupported Git pack object type"));
@@ -255,6 +307,17 @@ fn validate_pack(repository: &Repository, roots: &[Oid]) -> Result<(), git2::Err
         result.is_ok()
     });
     result.and(scan)
+}
+
+fn tree_sort_key<'a>(entry: &'a TreeEntry<'_>) -> impl Iterator<Item = u8> + 'a {
+    // Git compares directories as though their names end in '/'; all other
+    // entries, including gitlinks, compare as though their names end in NUL.
+    let suffix = if entry.filemode_raw() == 0o040000 {
+        b'/'
+    } else {
+        0
+    };
+    entry.name_bytes().iter().copied().chain([suffix])
 }
 
 #[cfg(test)]
