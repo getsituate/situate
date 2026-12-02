@@ -8,10 +8,10 @@ const STORAGE: &str = "Keep this key separate from the workspace. Don’t share 
 #[test]
 fn sheet_contains_the_exact_key_and_literal_workspace_label() {
     let key = Zeroizing::new(SAMPLE_KEY.to_owned());
-    let sheet = RecoveryPdf::generate(&key, "Café (Field notes) \\", TITLE, STORAGE).unwrap();
+    let sheet = RecoveryPdf::generate(&key, " Café (Field notes) \\ ", TITLE, STORAGE).unwrap();
     let pdf = std::str::from_utf8(&sheet._bytes).unwrap();
     assert!(pdf.starts_with("%PDF-1.4\n"));
-    assert!(pdf.contains("<436166e920284669656c64206e6f74657329205c> Tj ET"));
+    assert!(pdf.contains("<20436166e920284669656c64206e6f74657329205c20> Tj ET"));
     assert!(pdf.lines().any(|line| {
         line.split_once(" Td (")
             .and_then(|(_, text)| text.strip_suffix(") Tj ET"))

@@ -351,7 +351,7 @@ async fn posts_typed_records_and_never_resolves_an_uncertain_mutation_by_retryin
             &mut fixture,
             vector("genesis_read_log"),
             &canonical_reply(vector("genesis_page")),
-            records.read_creator_log(scope)
+            records.read_initial_creator_log(scope)
         )
         .await,
         Ok(CreatorLogPage {
@@ -425,7 +425,7 @@ async fn posts_typed_records_and_never_resolves_an_uncertain_mutation_by_retryin
         &mut fixture,
         vector("genesis_read_log"),
         &canonical_reply(vector("published_log")),
-        records.read_creator_log(scope),
+        records.read_initial_creator_log(scope),
     )
     .await
     .unwrap();

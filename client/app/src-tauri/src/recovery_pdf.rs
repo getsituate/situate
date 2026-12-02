@@ -99,8 +99,11 @@ impl<'key> RecoveryPdf<'key> {
 }
 
 fn sheet_text(text: &str, max_chars: usize) -> Result<Vec<u8>, RecoveryPdfError> {
+    if text.trim().is_empty() {
+        return Err(RecoveryPdfError::InvalidSheetText);
+    }
     let mut bytes = Vec::new();
-    for character in text.trim().chars() {
+    for character in text.chars() {
         if bytes.len() == max_chars {
             return Err(RecoveryPdfError::InvalidSheetText);
         }
@@ -111,9 +114,6 @@ fn sheet_text(text: &str, max_chars: usize) -> Result<Vec<u8>, RecoveryPdfError>
             '—' => 0x97,
             _ => return Err(RecoveryPdfError::InvalidSheetText),
         });
-    }
-    if bytes.is_empty() {
-        return Err(RecoveryPdfError::InvalidSheetText);
     }
     Ok(bytes)
 }
