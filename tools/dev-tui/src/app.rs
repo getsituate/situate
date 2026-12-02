@@ -69,7 +69,6 @@ pub struct Run {
     pub task: Task,
     pub status: Status,
     pub sync_endpoints: Option<crate::sync_service::Endpoints>,
-    pub sync_shutdown_unconfirmed: bool,
     pub started: Instant,
     pub duration: Option<std::time::Duration>,
     pub code: Option<i32>,
@@ -107,7 +106,6 @@ impl Run {
     pub(crate) fn finish(&mut self, outcome: Outcome) {
         self.preparing = false;
         self.sync_endpoints = None;
-        self.sync_shutdown_unconfirmed = outcome.sync_shutdown_unconfirmed;
         self.duration = Some(self.started.elapsed());
         self.code = outcome.code;
         let mut failed = !outcome.success();
@@ -123,11 +121,12 @@ impl Run {
                 }
             }
         }
-        let has_error = outcome.error.is_some() || self.sync_shutdown_unconfirmed;
+        let shutdown_unconfirmed = outcome.sync_shutdown_confirmed == Some(false);
+        let has_error = outcome.error.is_some() || shutdown_unconfirmed;
         if let Some(error) = outcome.error {
             self.log(error);
         }
-        if self.sync_shutdown_unconfirmed {
+        if shutdown_unconfirmed {
             self.log(text::SYNC_SHUTDOWN_UNCONFIRMED.into());
             failed = true;
         }
@@ -178,6 +177,7 @@ pub struct App {
     pub fixtures: crate::fixtures::Menu,
     pub historical_artifacts: String,
     pub quitting: bool,
+    sync_shutdown_unconfirmed: bool,
     inspect_run_id: Option<usize>,
     next_id: usize,
     tx: mpsc::Sender<Event>,
@@ -206,6 +206,7 @@ impl App {
             fixtures: crate::fixtures::Menu::default(),
             historical_artifacts: String::new(),
             quitting: false,
+            sync_shutdown_unconfirmed: false,
             inspect_run_id: None,
             next_id: 0,
         }
@@ -225,6 +226,13 @@ impl App {
     }
     pub fn active(&self) -> bool {
         self.runs.iter().any(|r| r.status.active())
+    }
+    pub fn sync_shutdown_unconfirmed(&self) -> bool {
+        self.sync_shutdown_unconfirmed
+            || self
+                .runs
+                .iter()
+                .any(|run| run.task == Task::SyncService && run.status.active())
     }
     pub fn conflict(&self, task: Task) -> Option<&'static str> {
         for run in self.runs.iter().filter(|r| r.status.active()) {
@@ -376,7 +384,6 @@ impl App {
                 Status::Running
             },
             sync_endpoints: None,
-            sync_shutdown_unconfirmed: false,
             started: Instant::now(),
             duration: None,
             code: None,
@@ -459,8 +466,21 @@ impl App {
                     run.sync_endpoints = Some(endpoints);
                 }
             }
-            Event::Finished(id, outcome) => {
+            Event::SyncEnding(id) => {
                 if let Some(run) = self.runs.iter_mut().find(|r| r.id == id) {
+                    run.status = Status::Stopping;
+                    run.sync_endpoints = None;
+                }
+            }
+            Event::Finished(id, mut outcome) => {
+                if let Some(run) = self.runs.iter_mut().find(|r| r.id == id) {
+                    if run.task == Task::SyncService {
+                        if let Some(confirmed) = outcome.sync_shutdown_confirmed {
+                            self.sync_shutdown_unconfirmed = !confirmed;
+                        } else if self.sync_shutdown_unconfirmed {
+                            outcome.sync_shutdown_confirmed = Some(false);
+                        }
+                    }
                     let action = match run.task {
                         Task::Workflow(action) => Some(action),
                         _ => None,
@@ -770,7 +790,6 @@ pub(crate) mod tests {
             task,
             status: Status::Running,
             sync_endpoints: None,
-            sync_shutdown_unconfirmed: false,
             started: Instant::now(),
             duration: None,
             code: None,
@@ -971,6 +990,50 @@ pub(crate) mod tests {
             },
         ));
         assert_eq!(app.runs[0].status, Status::Cancelled);
+    }
+    #[tokio::test]
+    async fn sync_cleanup_warning_survives_failed_retry_until_cleanup_is_confirmed() {
+        let mut app = app();
+        app.runs.push(fake_run(Task::SyncService));
+        app.event(Event::Finished(
+            0,
+            Outcome {
+                sync_shutdown_confirmed: Some(false),
+                ..Outcome::default()
+            },
+        ));
+        app.runs.clear();
+        assert!(app.sync_shutdown_unconfirmed());
+
+        app.runs.push(fake_run(Task::SyncService));
+        app.event(Event::Finished(
+            0,
+            Outcome {
+                error: Some("launcher could not start".into()),
+                ..Outcome::default()
+            },
+        ));
+        assert!(app.sync_shutdown_unconfirmed());
+        assert!(
+            app.runs[0]
+                .logs
+                .iter()
+                .any(|line| line == text::SYNC_SHUTDOWN_UNCONFIRMED)
+        );
+
+        app.runs.push(fake_run(Task::SyncService));
+        app.runs[1].id = 1;
+        app.event(Event::Finished(
+            1,
+            Outcome {
+                code: Some(0),
+                cancelled: true,
+                sync_shutdown_confirmed: Some(true),
+                ..Outcome::default()
+            },
+        ));
+        assert!(!app.sync_shutdown_unconfirmed());
+        assert_eq!(app.runs[1].status, Status::Stopped);
     }
     #[tokio::test]
     async fn bounded_logs_discard_old_lines() {

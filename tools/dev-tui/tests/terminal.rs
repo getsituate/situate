@@ -1012,7 +1012,8 @@ if [ -f fail ]; then echo database-start-failed >&2; exit 1; fi
 printf 'keep\n' >> "$project.volume"
 sleep 60 &
 worker=$!
-trap 'kill "$worker"; wait "$worker" || :; printf "%s\n" "$project" >> stopped;
+trap 'if [ -f hold-stop ]; then touch stop-requested; while :; do sleep 0.1; done; fi
+      kill "$worker"; wait "$worker" || :; printf "%s\n" "$project" >> stopped;
       if [ -f fail-stop ]; then echo compose-stop-failed >&2; exit 1; fi; exit 0' TERM
 echo "$worker" > descendant.pid
 echo $$ > service.pid
@@ -1153,7 +1154,7 @@ fn sync_launches_are_isolated_and_stop_only_their_own_stack() {
 }
 
 #[test]
-fn sync_stops_its_group_when_process_inspection_fails() {
+fn sync_requests_launcher_cleanup_when_process_inspection_fails() {
     let mut console = Console::start();
     let service = sync_fixture(&console);
     fs::write(service.join("endpoint"), FIRST_ENDPOINTS).unwrap();
@@ -1171,11 +1172,14 @@ fn sync_stops_its_group_when_process_inspection_fails() {
     let other_pid = fs::read_to_string(other_service.join("service.pid")).unwrap();
 
     fs::write(console.root.path().join("fail-process-inspection"), "").unwrap();
-    console.wait_for(|s| {
-        s.text().contains("Sync service · Failed")
-            && s.text().contains("ps exited")
-            && s.text().contains("Could not confirm sync stack shutdown")
-    });
+    console
+        .wait_for(|s| s.text().contains("Sync service · Failed") && s.text().contains("ps exited"));
+    assert!(service.join("stopped").is_file());
+    assert!(
+        !console
+            .text()
+            .contains("Could not confirm sync stack shutdown")
+    );
     assert!(process_stopped(&pid));
     assert!(
         process_stopped(&descendant),
@@ -1184,8 +1188,58 @@ fn sync_stops_its_group_when_process_inspection_fails() {
     assert!(!process_stopped(&other_pid));
     console.keys(b"q");
     console.finish();
+    assert!(
+        !String::from_utf8_lossy(&console.output).contains("Could not confirm sync stack shutdown")
+    );
     other.keys(b"qy");
     other.finish();
+}
+
+#[test]
+fn sync_requests_launcher_cleanup_when_initial_process_inspection_fails() {
+    let mut console = Console::start();
+    let service = sync_fixture(&console);
+    script(
+        &console.root.path().join("bin/ps"),
+        "for _ in $(seq 1 60); do [ ! -f services/sync/service.pid ] || break; sleep 0.05; done\nexit 1",
+    );
+    console.keys(b"S");
+    console
+        .wait_for(|s| s.text().contains("Sync service · Failed") && s.text().contains("ps exited"));
+    assert!(service.join("stopped").is_file());
+    assert!(
+        !console
+            .text()
+            .contains("Could not confirm sync stack shutdown")
+    );
+    console.keys(b"q");
+    console.finish();
+}
+
+#[test]
+fn sync_escalates_when_launcher_cleanup_exceeds_the_stop_budget() {
+    let mut console = Console::start();
+    let service = sync_fixture(&console);
+    fs::write(service.join("endpoint"), FIRST_ENDPOINTS).unwrap();
+    fs::write(service.join("hold-stop"), "").unwrap();
+    console.keys(b"S");
+    console.wait_for(|s| s.text().contains("Mailpit: http://127.0.0.1:48131"));
+    let pid = fs::read_to_string(service.join("service.pid")).unwrap();
+    let worker = fs::read_to_string(service.join("descendant.pid")).unwrap();
+    fs::write(console.root.path().join("fail-process-inspection"), "").unwrap();
+    console.wait_for(|s| {
+        s.file("services/sync/stop-requested") && s.text().contains("Sync service · Stopping")
+    });
+    assert!(!console.text().contains("Mailpit:"));
+    console.wait_for(|s| {
+        s.text().contains("Sync service · Failed")
+            && s.text().contains("ps exited")
+            && s.text().contains("Could not confirm sync stack shutdown")
+    });
+    assert!(process_stopped(&pid));
+    assert!(process_stopped(&worker));
+    console.keys(b"q");
+    console.finish();
 }
 
 #[test]
@@ -1221,18 +1275,50 @@ fn sync_reports_startup_and_receipt_failures() {
     fs::write(service.join("endpoint"), FIRST_ENDPOINTS).unwrap();
     console.keys(b"\x12");
     console.wait_for(|s| s.text().contains("Mailpit: http://127.0.0.1:48131"));
-    fs::write(service.join("exit"), "").unwrap();
-    console.wait_for(|s| {
-        s.text().contains("Sync service · Failed")
-            && s.text().contains("exited without a stop request")
-    });
+    console.keys(b"s");
+    console.wait_for(|s| s.text().contains("Sync service · Stopped"));
     assert!(!console.text().contains("http://127.0.0.1:"));
     console.keys(b"q");
     console.finish();
 }
 
 #[test]
-fn sync_reports_unconfirmed_cleanup_on_stop_and_after_quit() {
+fn sync_withdraws_endpoints_before_finishing_unexpected_exit() {
+    let mut console = Console::start();
+    let service = sync_fixture(&console);
+    script(
+        &console.root.path().join("bin/ps"),
+        r#"if [ -f hold-exit-inspection ] && [ -f services/sync/exit ]; then
+    pid=$(/bin/cat services/sync/service.pid)
+    if ! /bin/ps -p "$pid" -o pid= >/dev/null; then
+        touch exit-inspection-held
+        for _ in $(seq 1 60); do [ -f hold-exit-inspection ] || break; sleep 0.05; done
+    fi
+fi
+exec /bin/ps "$@""#,
+    );
+    fs::write(service.join("endpoint"), FIRST_ENDPOINTS).unwrap();
+    console.keys(b"S");
+    console.wait_for(|s| s.text().contains("Mailpit: http://127.0.0.1:48131"));
+
+    let hold = console.root.path().join("hold-exit-inspection");
+    fs::write(&hold, "").unwrap();
+    fs::write(service.join("exit"), "").unwrap();
+    console.wait_for(|s| s.file("exit-inspection-held"));
+    console.wait_for(|s| s.text().contains("Sync service · Stopping"));
+    assert!(!console.text().contains("http://127.0.0.1:"));
+    fs::remove_file(hold).unwrap();
+    console.wait_for(|s| {
+        s.text().contains("Sync service · Failed")
+            && s.text().contains("exited without a stop request")
+            && s.text().contains("Could not confirm sync stack shutdown")
+    });
+    console.keys(b"q");
+    console.finish();
+}
+
+#[test]
+fn sync_reports_unconfirmed_cleanup_after_failed_retry_and_quit() {
     let mut console = Console::start();
     let service = sync_fixture(&console);
     fs::write(service.join("endpoint"), FIRST_ENDPOINTS).unwrap();
@@ -1247,9 +1333,14 @@ fn sync_reports_unconfirmed_cleanup_on_stop_and_after_quit() {
     assert!(!console.text().contains("http://127.0.0.1:"));
     assert!(console.text().contains("compose-stop-failed"));
 
+    fs::write(service.join("fail"), "").unwrap();
     console.keys(b"\x12");
-    console.wait_for(|s| s.text().contains("Mailpit: http://127.0.0.1:48131"));
-    console.keys(b"qy");
+    console.wait_for(|s| {
+        s.text().contains("Sync service · Failed")
+            && s.text().contains("database-start-failed")
+            && s.text().contains("Could not confirm sync stack shutdown")
+    });
+    console.keys(b"q");
     console.finish();
     let raw = String::from_utf8_lossy(&console.output);
     let (_, after_restore) = raw.rsplit_once("\x1b[?1049l").unwrap();

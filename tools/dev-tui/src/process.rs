@@ -50,6 +50,7 @@ const STOP_GRACE: Duration = Duration::from_secs(5);
 #[derive(Debug)]
 pub enum Event {
     SyncReady(usize, sync_service::Endpoints),
+    SyncEnding(usize),
     Followup(usize),
     Output(usize, String),
     Finished(usize, Outcome),
@@ -60,7 +61,8 @@ pub struct Outcome {
     pub cancelled: bool,
     pub report: Vec<u8>,
     pub error: Option<String>,
-    pub sync_shutdown_unconfirmed: bool,
+    // None leaves the project's last known cleanup state unchanged.
+    pub sync_shutdown_confirmed: Option<bool>,
 }
 impl Outcome {
     pub fn success(&self) -> bool {
@@ -214,14 +216,17 @@ pub async fn execute(
     } else {
         None
     };
+    let sync = spec.sync_service.is_some();
     let mut owned = match OwnedProcesses::new(child.id().expect("spawned child has an id")) {
-        Ok(owned) => owned,
+        Ok(owned) => Some(owned),
         Err(error) => {
             outcome.error = Some(format!("{}: {error}", text::PROCESS_TABLE));
-            outcome.sync_shutdown_unconfirmed = spec.sync_service.is_some();
-            force_stop(&mut child, &mut outcome);
-            let _ = child.wait().await;
-            return outcome;
+            if !sync {
+                force_stop(&mut child, &mut outcome);
+                let _ = child.wait().await;
+                return outcome;
+            }
+            None
         }
     };
     let stdout: Box<dyn AsyncRead + Send + Unpin> = child.stdout.take().map_or_else(
@@ -244,6 +249,7 @@ pub async fn execute(
     let mut refresh = tokio::time::interval(Duration::from_millis(200));
     refresh.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let exited = loop {
+        let Some(owned) = &mut owned else { break None };
         tokio::select! {
             status = child.wait() => break Some(status),
             () = cancelled(&mut stop) => {
@@ -253,7 +259,9 @@ pub async fn execute(
             _ = refresh.tick() => {
                 if let Err(error) = owned.refresh() {
                     outcome.error = Some(format!("{}: {error}", text::PROCESS_TABLE));
-                    outcome.sync_shutdown_unconfirmed = spec.sync_service.is_some();
+                    if sync {
+                        break None;
+                    }
                     force_stop(&mut child, &mut outcome);
                     break Some(child.wait().await);
                 }
@@ -275,25 +283,29 @@ pub async fn execute(
             }
         }
     };
+    let exited = if sync {
+        let _ = tx.send(Event::SyncEnding(id)).await;
+        // A successful exit before SIGTERM does not confirm cleanup.
+        exited.or_else(|| child.try_wait().transpose())
+    } else {
+        exited
+    };
     let mut stop_deadline = None;
     let mut shutdown_confirmed = false;
     let status = if let Some(status) = exited {
         status
     } else {
-        let sync = spec.sync_service.is_some();
-        let deadline = tokio::time::Instant::now()
-            + if sync {
-                sync_service::STOP_GRACE
-            } else {
-                STOP_GRACE
-            };
+        let deadline = tokio::time::Instant::now() + STOP_GRACE;
         stop_deadline = Some(deadline);
         let signal = if sync {
             // Let the launcher stop its own Compose project without interrupting Docker.
             let pid = child.id().expect("launcher has not been reaped");
             kill(Pid::from_raw(pid as i32), Signal::SIGTERM).map_err(io::Error::from)
         } else {
-            owned.signal(Signal::SIGTERM)
+            owned
+                .as_mut()
+                .expect("non-sync process owner")
+                .signal(Signal::SIGTERM)
         };
         if let Err(error) = signal {
             outcome.error.get_or_insert_with(|| error.to_string());
@@ -312,34 +324,38 @@ pub async fn execute(
             }
         }
     };
-    owned.forget_root();
     match status {
         Ok(status) => outcome.code = status.code(),
         Err(e) => {
             outcome.error.get_or_insert_with(|| e.to_string());
         }
     }
-    outcome.cancelled |= *stop.borrow();
-    // Launchers can exit before their applications finish flushing on SIGTERM.
-    if let Some(deadline) = stop_deadline {
-        while tokio::time::Instant::now() < deadline {
-            match owned.has_live_processes() {
-                Ok(false) => break,
-                Err(error) => {
-                    outcome.error.get_or_insert_with(|| error.to_string());
-                    break;
+    if !sync {
+        outcome.cancelled |= *stop.borrow();
+    }
+    if let Some(mut owned) = owned {
+        owned.forget_root();
+        // Launchers can exit before their applications finish flushing on SIGTERM.
+        if let Some(deadline) = stop_deadline {
+            while tokio::time::Instant::now() < deadline {
+                match owned.has_live_processes() {
+                    Ok(false) => break,
+                    Err(error) => {
+                        outcome.error.get_or_insert_with(|| error.to_string());
+                        break;
+                    }
+                    Ok(true) => tokio::time::sleep(Duration::from_millis(50)).await,
                 }
-                Ok(true) => tokio::time::sleep(Duration::from_millis(50)).await,
             }
         }
+        // Successful browser handoffs outlive the console and do not retain its pipes.
+        if !(spec.handoff && outcome.success())
+            && let Err(error) = owned.signal(Signal::SIGKILL)
+        {
+            outcome.error.get_or_insert_with(|| error.to_string());
+        }
+        owned.disarm();
     }
-    // Successful browser handoffs outlive the console and do not retain its pipes.
-    if !(spec.handoff && outcome.success())
-        && let Err(error) = owned.signal(Signal::SIGKILL)
-    {
-        outcome.error.get_or_insert_with(|| error.to_string());
-    }
-    owned.disarm();
     let drained = tokio::time::timeout(Duration::from_secs(2), async {
         tokio::join!(&mut stdout, &mut stderr)
     })
@@ -349,26 +365,31 @@ pub async fn execute(
             for result in [out, err] {
                 match result {
                     Ok(Ok(capture)) if capture.overflow => {
-                        outcome.error = Some(text::REPORT_TOO_LARGE.into())
+                        outcome
+                            .error
+                            .get_or_insert_with(|| text::REPORT_TOO_LARGE.into());
                     }
                     Ok(Ok(capture)) if !capture.bytes.is_empty() => outcome.report = capture.bytes,
                     Ok(Ok(_)) => {}
-                    Ok(Err(e)) => outcome.error = Some(e.to_string()),
-                    Err(e) => outcome.error = Some(e.to_string()),
+                    Ok(Err(e)) => {
+                        outcome.error.get_or_insert_with(|| e.to_string());
+                    }
+                    Err(e) => {
+                        outcome.error.get_or_insert_with(|| e.to_string());
+                    }
                 }
             }
         }
         Err(_) => {
             stdout.abort();
             stderr.abort();
-            outcome.error = Some(text::PIPE_TIMEOUT.into());
+            outcome
+                .error
+                .get_or_insert_with(|| text::PIPE_TIMEOUT.into());
         }
     }
-    outcome.cancelled |= *stop.borrow();
-    if spec.sync_service.is_some() {
-        if outcome.cancelled || stop_deadline.is_some() {
-            outcome.sync_shutdown_unconfirmed |= !shutdown_confirmed;
-        }
+    if sync {
+        outcome.sync_shutdown_confirmed = Some(shutdown_confirmed);
         if !outcome.cancelled && outcome.error.is_none() {
             outcome.error = Some(
                 if ready {
@@ -379,6 +400,8 @@ pub async fn execute(
                 .into(),
             );
         }
+    } else {
+        outcome.cancelled |= *stop.borrow();
     }
     outcome
 }
