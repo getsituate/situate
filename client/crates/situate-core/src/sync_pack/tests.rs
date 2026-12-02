@@ -1,5 +1,5 @@
 use super::*;
-use git2::{Indexer, Signature, Time};
+use git2::{Signature, Time};
 use std::fs;
 use tempfile::tempdir;
 
@@ -53,14 +53,16 @@ fn reconstructs_selected_revisions_and_ancestors_without_changing_source() {
     // Leave room for the pack header but not the objects.
     assert_eq!(export(12).unwrap_err().kind(), io::ErrorKind::FileTooLarge);
     assert!(staging.path().read_dir().unwrap().next().is_none());
-    let mut pack = export(1024 * 1024).unwrap();
-    let target_dir = tempdir().unwrap();
-    let target = Repository::init_bare(target_dir.path()).unwrap();
-    let mut indexer = Indexer::new(None, &target.path().join("objects/pack"), 0, true).unwrap();
-    io::copy(&mut pack, &mut indexer).unwrap();
-    indexer.commit().unwrap();
-    drop(pack);
-    assert!(staging.path().read_dir().unwrap().next().is_none());
+    let pack = export(1024 * 1024).unwrap();
+    let size = pack.metadata().unwrap().len();
+    let imported = import_commits(pack, &[pinned, side], staging.path(), size).unwrap();
+    let target = imported.repository();
+    assert!(target.is_bare());
+    assert!(
+        target
+            .path()
+            .starts_with(staging.path().canonicalize().unwrap())
+    );
 
     for (id, parents, content) in [
         (base, &[][..], "base"),
@@ -71,19 +73,235 @@ fn reconstructs_selected_revisions_and_ancestors_without_changing_source() {
         (side, &[side_parent], "side"),
     ] {
         let commit = target.find_commit(id).unwrap();
+        let original = repo.find_commit(id).unwrap();
+        assert_eq!(commit.id(), id);
         assert_eq!(commit.parent_ids().collect::<Vec<_>>(), parents);
         let tree = commit.tree().unwrap();
-        let entry = tree.get_path(Path::new("notes/note.md")).unwrap();
+        let original_tree = original.tree().unwrap();
+        assert_eq!(tree.id(), original_tree.id());
+        assert_eq!(
+            tree.get_name("notes").unwrap().id(),
+            original_tree.get_name("notes").unwrap().id()
+        );
+        let note = Path::new("notes/note.md");
+        let entry = tree.get_path(note).unwrap();
         let blob = target.find_blob(entry.id()).unwrap();
+        assert_eq!(blob.id(), original_tree.get_path(note).unwrap().id());
         assert_eq!(blob.content(), content.as_bytes());
     }
     assert!(!target.odb().unwrap().exists(current));
     assert!(target.references().unwrap().next().is_none());
+    drop(imported);
+    assert!(staging.path().read_dir().unwrap().next().is_none());
     assert_eq!(repo.head().unwrap().target(), Some(current));
     assert_eq!(repo.refname_to_id(retained).unwrap(), side);
     assert_eq!(repo.references().unwrap().count(), 2);
     assert_eq!(fs::read(note).unwrap(), b"uncommitted");
     assert_eq!(fs::read(history.join("config")).unwrap(), config);
+}
+
+fn import_error(pack: impl Read, roots: &[Oid], staging: &Path, limit: u64) -> io::Error {
+    let error = import_commits(pack, roots, staging, limit)
+        .err()
+        .expect("pack should be rejected");
+    assert!(staging.read_dir().unwrap().next().is_none());
+    error
+}
+
+#[test]
+fn import_rejects_excessive_object_count_from_header_alone() {
+    let staging = tempdir().unwrap();
+    let header = b"PACK\0\0\0\x02\xff\xff\xff\xff";
+    let error = import_error(&header[..], &[Oid::ZERO_SHA1], staging.path(), 12);
+    assert_eq!(error.kind(), io::ErrorKind::FileTooLarge);
+    assert!(error.to_string().contains("object count"));
+}
+
+#[test]
+fn import_rejects_corruption_truncation_trailing_data_and_unsupported_version() {
+    let workspace = tempdir().unwrap();
+    let repo = Repository::init_bare(workspace.path()).unwrap();
+    let root = commit(&repo, Some("refs/heads/main"), &[], "note");
+    let staging = tempdir().unwrap();
+    let mut pack = Vec::new();
+    export_commits(&repo, workspace.path(), &[root], staging.path(), u64::MAX)
+        .unwrap()
+        .read_to_end(&mut pack)
+        .unwrap();
+    let size = pack.len();
+    let mut bad_checksum = pack.clone();
+    bad_checksum[size - 1] ^= 1;
+    let mut trailing = pack.clone();
+    trailing.push(0);
+    let mut bad_version = pack.clone();
+    bad_version[7] = 4;
+    for invalid in [&pack[..size - 1], &bad_checksum, &trailing, &bad_version] {
+        assert_eq!(
+            import_error(invalid, &[root], staging.path(), u64::MAX).kind(),
+            io::ErrorKind::InvalidData
+        );
+    }
+    assert_eq!(repo.refname_to_id("refs/heads/main").unwrap(), root);
+}
+
+struct Chunked(File);
+
+impl Read for Chunked {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        let chunk = buffer.len().min(17);
+        self.0.read(&mut buffer[..chunk])
+    }
+}
+
+#[test]
+fn import_stops_reading_at_the_byte_limit_plus_one() {
+    let workspace = tempdir().unwrap();
+    let repo = Repository::init_bare(workspace.path()).unwrap();
+    let root = commit(&repo, None, &[], "note");
+    let staging = tempdir().unwrap();
+    let pack = export_commits(&repo, workspace.path(), &[root], staging.path(), u64::MAX).unwrap();
+    let limit = pack.metadata().unwrap().len() / 2;
+    let mut pack = Chunked(pack);
+    assert_eq!(
+        import_error(&mut pack, &[root], staging.path(), limit).kind(),
+        io::ErrorKind::FileTooLarge
+    );
+    assert_eq!(pack.0.stream_position().unwrap(), limit + 1);
+    pack.0.rewind().unwrap();
+    let imported = import_commits(pack, &[root], staging.path(), u64::MAX).unwrap();
+    assert_eq!(imported.repository().find_commit(root).unwrap().id(), root);
+}
+
+fn pack_objects(repo: &Repository, objects: &[Oid]) -> git2::Buf {
+    let mut builder = repo.packbuilder().unwrap();
+    for &id in objects {
+        builder.insert_object(id, None).unwrap();
+    }
+    let mut pack = git2::Buf::new();
+    builder.write_buf(&mut pack).unwrap();
+    pack
+}
+
+#[test]
+fn import_requires_selected_commit_roots_and_complete_typed_dependencies() {
+    let workspace = tempdir().unwrap();
+    let repo = Repository::init_bare(workspace.path()).unwrap();
+    let first = commit(&repo, None, &[], "same tree");
+    let second = commit(&repo, None, &[first], "same tree");
+    let root = commit(&repo, None, &[first, second], "same tree");
+    let tree = repo.find_commit(root).unwrap().tree().unwrap();
+    let subtree = tree.get_name("notes").unwrap().id();
+    let blob = tree.get_path(Path::new("notes/note.md")).unwrap().id();
+    let staging = tempdir().unwrap();
+    let complete = [root, first, second, tree.id(), subtree, blob];
+    for missing in complete {
+        let objects: Vec<_> = complete.into_iter().filter(|id| *id != missing).collect();
+        let pack = pack_objects(&repo, &objects);
+        assert_eq!(
+            import_error(&pack[..], &[root], staging.path(), u64::MAX).kind(),
+            io::ErrorKind::InvalidData,
+            "missing {missing}"
+        );
+    }
+    let pack = pack_objects(&repo, &complete);
+    assert_eq!(
+        import_error(&pack[..], &[root, blob], staging.path(), u64::MAX).kind(),
+        io::ErrorKind::InvalidData
+    );
+    assert_eq!(
+        import_error(&pack[..], &[], staging.path(), u64::MAX).kind(),
+        io::ErrorKind::InvalidInput
+    );
+
+    let mut entry = b"100644 not-a-blob\0".to_vec();
+    entry.extend_from_slice(tree.id().as_bytes());
+    let mistyped = repo.odb().unwrap().write(ObjectType::Tree, &entry).unwrap();
+    let objects = [complete.as_slice(), &[mistyped]].concat();
+    let pack = pack_objects(&repo, &objects);
+    assert_eq!(
+        import_error(&pack[..], &[root], staging.path(), u64::MAX).kind(),
+        io::ErrorKind::InvalidData
+    );
+}
+
+#[test]
+fn import_does_not_follow_gitlinks() {
+    let workspace = tempdir().unwrap();
+    let repo = Repository::init_bare(workspace.path()).unwrap();
+    let external = Oid::from_str("1234567890123456789012345678901234567890").unwrap();
+    let mut tree = repo.treebuilder(None).unwrap();
+    tree.insert("linked", external, 0o160000).unwrap();
+    let tree = repo.find_tree(tree.write().unwrap()).unwrap();
+    let signature = Signature::new("Test", "test@example.invalid", &Time::new(1, 0)).unwrap();
+    let root = repo
+        .commit(None, &signature, &signature, "note", &tree, &[])
+        .unwrap();
+    let pack = pack_objects(&repo, &[root, tree.id()]);
+    let staging = tempdir().unwrap();
+    let imported = import_commits(&pack[..], &[root], staging.path(), u64::MAX).unwrap();
+    let target = imported.repository();
+    let commit = target.find_commit(root).unwrap();
+    assert_eq!(
+        commit.tree().unwrap().get_name("linked").unwrap().id(),
+        external
+    );
+    assert!(!target.odb().unwrap().exists(external));
+}
+
+#[test]
+fn import_requires_delta_bases_in_the_same_pack() {
+    let workspace = tempdir().unwrap();
+    let repo = Repository::init_bare(workspace.path()).unwrap();
+    let root = commit(&repo, None, &[], "note");
+    let tree = repo.find_commit(root).unwrap().tree_id();
+    let blob = repo
+        .find_tree(tree)
+        .unwrap()
+        .get_path(Path::new("notes/note.md"))
+        .unwrap()
+        .id();
+    let subtree = repo
+        .find_tree(tree)
+        .unwrap()
+        .get_name("notes")
+        .unwrap()
+        .id();
+    let complete = pack_objects(&repo, &[root, tree, subtree, blob]);
+    let base = repo.blob(b"a").unwrap();
+    let mut thin = complete[..complete.len() - 20].to_vec();
+    thin[8..12].copy_from_slice(&5u32.to_be_bytes());
+    thin.push(0x74); // REF_DELTA, four bytes after inflation.
+    thin.extend_from_slice(base.as_bytes());
+    // Zlib-compressed delta: one-byte base and output, insert literal 'b'.
+    thin.extend_from_slice(b"\x78\x9c\x63\x64\x64\x4c\x02\x00\x00\x6f\x00\x66");
+    let checksum = |pack: &mut Vec<u8>| {
+        let mut sha = sha1collisiondetection::Sha1CD::default();
+        sha.update(pack.as_slice());
+        pack.extend_from_slice(&sha.finalize_cd().unwrap());
+    };
+    let mut standalone = thin.clone();
+    standalone[8..12].copy_from_slice(&6u32.to_be_bytes());
+    let base_pack = pack_objects(&repo, &[base]);
+    standalone.extend_from_slice(&base_pack[12..base_pack.len() - 20]);
+    checksum(&mut thin);
+    checksum(&mut standalone);
+
+    let staging = tempdir().unwrap();
+    assert_eq!(
+        import_error(&thin[..], &[root], staging.path(), u64::MAX).kind(),
+        io::ErrorKind::InvalidData
+    );
+    assert_eq!(repo.find_blob(base).unwrap().content(), b"a");
+    let imported = import_commits(&standalone[..], &[root], staging.path(), u64::MAX).unwrap();
+    let delta_object = repo.blob(b"b").unwrap();
+    assert_eq!(
+        imported
+            .repository()
+            .find_blob(delta_object)
+            .unwrap()
+            .content(),
+        b"b"
+    );
 }
 
 #[test]
