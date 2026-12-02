@@ -10,7 +10,7 @@ pub(crate) fn log_fixture(name: &str) -> Vec<u8> {
     fixture(include_str!("../tests/vectors/log_v1.txt"), name)
 }
 
-fn fixture(source: &str, name: &str) -> Vec<u8> {
+pub(crate) fn fixture(source: &str, name: &str) -> Vec<u8> {
     let hex = source
         .lines()
         .filter_map(|line| line.split_once(' '))
