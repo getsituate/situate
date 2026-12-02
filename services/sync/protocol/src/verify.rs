@@ -10,6 +10,32 @@ use crate::{
 
 const INITIAL_GENERATION: NonZeroU64 = NonZeroU64::MIN;
 
+/// Per-copy replay ceiling, matching the pilot service's 8192-publication
+/// account ceiling. The service still counts rejected operations across copies.
+pub const MAX_LOG_PUBLICATIONS: u64 = 8192;
+
+/// Maximum aggregate ciphertext bytes in a publication, including the manifest.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PublicationByteBudget(u64);
+
+impl PublicationByteBudget {
+    pub const fn new(max_bytes: u64) -> Self {
+        Self(max_bytes)
+    }
+
+    fn check(self, head: &Head) -> Result<(), Error> {
+        std::iter::once(head.manifest())
+            .chain(head.payload())
+            .try_fold(0_u64, |total, unit| {
+                total
+                    .checked_add(unit.byte_length() as u64)
+                    .filter(|&bytes| bytes <= self.0)
+                    .ok_or(Error::PublicationBudgetExceeded)
+            })?;
+        Ok(())
+    }
+}
+
 type PublicKey = [u8; 32];
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -55,6 +81,9 @@ impl ReturningLog {
         entry: &SignedEntry,
         record: RecoveryRecord,
     ) -> Result<Self, Error> {
+        if pin.counter > MAX_LOG_PUBLICATIONS {
+            return Err(Error::LogCapacityExceeded);
+        }
         let log = VerifiedLog::from_genesis(scope, genesis_key, entry, record)?;
         if pin.counter == 0 && pin.hash != log.tip {
             return Err(Error::PinMismatch);
@@ -82,7 +111,10 @@ impl ReturningLog {
 }
 
 /// The authenticated projection of a same-scope chain supporting kinds 0 and 4.
-/// A verified chain is not proof of freshness, a service commit, or usable content.
+/// It retains one head and bounded indexes: at most 8192 operations, revisions,
+/// and manifest IDs each, and 8192 × 256 historical payload references. It does
+/// not retain past entries or ciphertext. Verification does not prove freshness,
+/// a service commit, or usable content.
 pub struct VerifiedLog {
     scope: Scope,
     creator: DeviceRecord,
@@ -215,14 +247,18 @@ impl VerifiedLog {
     /// status (including rejected IDs), and atomic persistence. Start from the
     /// committed log; replaying a signed entry alone does not establish commit.
     /// Units must come from the supplied scope and epoch; no AEAD is opened.
+    /// The aggregate budget is checked before any lookup. The verifier drops
+    /// each returned unit before requesting the next; the lookup can return
+    /// an owned buffer without preloading the publication.
     /// An exact retry is resolved from its receipt, not by calling this method.
-    pub fn admit_publication<'a>(
+    pub fn admit_publication<B: AsRef<[u8]>>(
         &mut self,
         entry: &SignedEntry,
         caller: UuidV4,
         operation: OperationBinding,
         route: PublicationRoute,
-        mut find_unit: impl FnMut(&Scope, NonZeroU64, &UnitRef) -> Option<&'a [u8]>,
+        budget: PublicationByteBudget,
+        mut find_unit: impl FnMut(&Scope, NonZeroU64, &UnitRef) -> Option<B>,
     ) -> Result<(), Error> {
         operation.require_unused()?;
         if caller != entry.body().actor {
@@ -239,12 +275,16 @@ impl VerifiedLog {
             (PublicationRoute::RestartCutover(actual), Some(expected)) if actual == expected => {}
             _ => return Err(Error::RestartMismatch),
         }
+        budget.check(head)?;
         let epoch = self.record.epoch;
         for (reference, manifest) in std::iter::once((head.manifest(), true))
             .chain(head.payload().iter().map(|reference| (reference, false)))
         {
             let bytes = find_unit(&self.scope, epoch, reference).ok_or(Error::MissingUnit)?;
-            let unit = ParsedUnit::parse(bytes, epoch, reference.id)?;
+            if bytes.as_ref().len() != reference.byte_length() {
+                return Err(Error::InvalidLength);
+            }
+            let unit = ParsedUnit::parse(bytes.as_ref(), epoch, reference.id)?;
             unit.verify_reference(reference)?;
             let header = unit.header();
             let origin = self
@@ -281,6 +321,9 @@ impl VerifiedLog {
         }
         if self.counter.checked_add(1) != Some(counter.get()) || *previous != self.tip {
             return Err(Error::InvalidPredecessor);
+        }
+        if counter.get() > MAX_LOG_PUBLICATIONS {
+            return Err(Error::LogCapacityExceeded);
         }
         if self.revisions.contains(&head.revision()) {
             return Err(Error::DuplicateRevision);

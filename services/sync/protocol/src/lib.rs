@@ -22,7 +22,7 @@ mod tests;
 #[cfg(feature = "client")]
 pub use client::{SealedUnit, open, seal};
 pub use log::{
-    DeviceRecord, EntryBody, GenesisAttachment, Head, MAX_LOG_ITEM_BYTES,
+    DeviceRecord, EntryBody, GenesisAttachment, Head, MAX_LOG_ITEM_BYTES, MAX_PAYLOAD_REFS,
     RECOVERY_CIPHERTEXT_BYTES, RecoveryRecord, RestartBinding, SignedEntry, Transition,
 };
 #[cfg(feature = "client")]
@@ -34,7 +34,10 @@ pub use reservation_wire::{
 pub use scope::{Scope, UuidV4};
 pub use unit::{Digest, Id, MAX_UNIT_BYTES, ParsedUnit, UnitHeader, UnitPosition, UnitRef};
 #[cfg(feature = "verify")]
-pub use verify::{LogPin, OperationBinding, PublicationRoute, ReturningLog, VerifiedLog};
+pub use verify::{
+    LogPin, MAX_LOG_PUBLICATIONS, OperationBinding, PublicationByteBudget, PublicationRoute,
+    ReturningLog, VerifiedLog,
+};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Error {
@@ -50,6 +53,9 @@ pub enum Error {
     Encryption,
     Authentication,
     LogItemTooLarge,
+    LogCapacityExceeded,
+    TooManyPayloadRefs,
+    PublicationBudgetExceeded,
     UnsupportedEntryKind,
     InvalidPredecessor,
     PinNotReached,
@@ -80,6 +86,9 @@ impl std::fmt::Display for Error {
             Self::Encryption => "unit encryption failed",
             Self::Authentication => "unit authentication failed",
             Self::LogItemTooLarge => "log item exceeds the size limit",
+            Self::LogCapacityExceeded => "publication log exceeds the entry limit",
+            Self::TooManyPayloadRefs => "publication head exceeds the payload reference limit",
+            Self::PublicationBudgetExceeded => "publication exceeds the ciphertext byte budget",
             Self::UnsupportedEntryKind => "unsupported log entry kind",
             Self::InvalidPredecessor => "log entry does not extend the expected predecessor",
             Self::PinNotReached => "log does not reach the saved checkpoint",
