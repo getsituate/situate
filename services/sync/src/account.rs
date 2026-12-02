@@ -265,15 +265,18 @@ impl AccountAuth {
     }
 
     fn advance_clock(&self, tx: &Transaction<'_>) -> Result<i64> {
-        let floor = tx.query_row(
-            "UPDATE auth_clock SET floor = max(floor, ?1) WHERE id = 1 RETURNING floor",
-            [self.now()?],
-            |row| row.get::<_, i64>(0),
-        )?;
+        let now = self.now()?;
+        let floor: i64 = tx.query_row("SELECT floor FROM auth_clock WHERE id = 1", [], |row| {
+            row.get(0)
+        })?;
         if floor > i64::MAX - REQUEST_WINDOW {
             return Err(Error::CorruptData);
         }
-        Ok(floor)
+        if now < floor {
+            return Err(Error::InvalidClock);
+        }
+        tx.execute("UPDATE auth_clock SET floor = ?1 WHERE id = 1", [now])?;
+        Ok(now)
     }
 
     fn code_mac(&self, email: &str, id: &[u8; 16], code: &str) -> CodeMac {

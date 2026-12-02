@@ -179,7 +179,7 @@ fn rolled_back_clock_cannot_revive_expired_codes_or_tickets_after_restart() {
     let mut store = Store::open(dir.path(), false).unwrap();
     assert!(matches!(
         verify(&at(START + 599), &mut store, ALICE, &code, DEVICE_A),
-        Err(Error::Denied)
+        Err(Error::InvalidClock)
     ));
 
     assert!(matches!(
@@ -190,8 +190,39 @@ fn rolled_back_clock_cannot_revive_expired_codes_or_tickets_after_restart() {
     let mut store = Store::open(dir.path(), false).unwrap();
     assert!(matches!(
         at(START + 600).confirm_creation(&mut store, pending.expose(), DEVICE_B),
-        Err(Error::Denied)
+        Err(Error::InvalidClock)
     ));
+}
+
+#[test]
+fn a_backward_clock_blocks_delivery_and_use_of_unexpired_credentials() {
+    let dir = tempdir().unwrap();
+    let mut store = Store::open(dir.path(), true).unwrap();
+    let code = send(&at(START), &mut store, ALICE);
+    let attempt = send(&at(START + 1), &mut store, BOB);
+    let pending = ticket(&at(START + 1), &mut store, BOB, &attempt, DEVICE_B);
+    drop(store);
+    let mut store = Store::open(dir.path(), false).unwrap();
+    let rolled_back = at(START - 600);
+    let mut inbox = Inbox::default();
+    assert!(matches!(
+        rolled_back.request_code(&mut store, &mut inbox, ALICE),
+        Err(Error::InvalidClock)
+    ));
+    assert!(inbox.0.is_empty());
+    assert!(matches!(
+        verify(&rolled_back, &mut store, ALICE, &code, DEVICE_A),
+        Err(Error::InvalidClock)
+    ));
+    assert!(matches!(
+        rolled_back.confirm_creation(&mut store, pending.expose(), DEVICE_B),
+        Err(Error::InvalidClock)
+    ));
+    assert!(
+        at(START + 2)
+            .confirm_creation(&mut store, pending.expose(), DEVICE_B)
+            .is_ok()
+    );
 }
 
 #[test]
@@ -461,25 +492,27 @@ fn a_failed_resend_invalidates_the_previous_code_and_preserves_cooldown() {
 fn an_older_delivery_cannot_overwrite_a_newer_challenge() {
     struct Delayed<'a> {
         path: &'a Path,
+        clock: &'a Cell<i64>,
         replacement: Option<(String, String)>,
     }
     impl MailDelivery for Delayed<'_> {
         fn deliver(&mut self, email: &str, _: &Secret) -> std::result::Result<(), DeliveryFailed> {
             let mut store = Store::open(self.path, false).unwrap();
-            self.replacement = Some(send(&at(START + 60), &mut store, email));
+            self.clock.set(START + 60);
+            self.replacement = Some(send(&at(self.clock.get()), &mut store, email));
             Ok(())
         }
     }
     let dir = tempdir().unwrap();
     let mut store = Store::open(dir.path(), true).unwrap();
+    let auth = at(START);
     let mut mail = Delayed {
         path: dir.path(),
+        clock: auth.time.as_ref().unwrap(),
         replacement: None,
     };
     assert_eq!(
-        at(START)
-            .request_code(&mut store, &mut mail, ALICE)
-            .unwrap(),
+        auth.request_code(&mut store, &mut mail, ALICE).unwrap(),
         CodeRequest::Unavailable
     );
     assert!(matches!(
