@@ -10,6 +10,8 @@ const nypon =
 const foerenlig =
   "https://www.ikea.com/gb/en/p/foerenlig-plant-pot-in-outdoor-white-40535948/";
 
+const textParts = (text) => [{ type: "text", text }];
+
 function chat(provider) {
   const messages = [{ role: "user", content: researchPrompt }];
   const tools = ["web_search", "web_fetch"].map((name) => ({
@@ -23,7 +25,7 @@ function chat(provider) {
       messages.push(response, {
         role: "tool",
         tool_call_id: response.tool_calls[0].id,
-        content: JSON.stringify(value),
+        content: textParts(JSON.stringify(value)),
       });
       response = next();
       return response;
@@ -49,7 +51,9 @@ test("the release's access check and title request do not consume a research ste
       messages: [
         {
           role: "user",
-          content: "Reply briefly to confirm that this connection can answer.",
+          content: textParts(
+            "Reply briefly to confirm that this connection can answer.",
+          ),
         },
       ],
     }).content,
@@ -60,8 +64,9 @@ test("the release's access check and title request do not consume a research ste
       messages: [
         {
           role: "system",
-          content:
+          content: textParts(
             "Write a short conversation title summarizing the user's request.",
+          ),
         },
         { role: "user", content: researchPrompt },
       ],

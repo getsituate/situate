@@ -228,6 +228,7 @@ try {
   provider = await startFinalArtifactProvider({
     signal,
     respond: research.respond,
+    listModels: false,
   });
   phase = "launch_signed_release";
   signal.throwIfAborted();
@@ -260,7 +261,7 @@ try {
     "AXCheckBox",
   );
   await click("Save AI access");
-  const model = target("Model", "AXComboBox", true);
+  const model = target("Model", "AXPopUpButton", true);
   const dismiss = target("Dismiss", "AXButton", true);
   let requestedConsent = false;
   await waitFor(
@@ -293,11 +294,20 @@ try {
     "The provider did not use the owned app profile",
   );
   console.log("Loopback provider saved.", provider.report());
-  await action("focus", model);
-  await key("down");
-  await action("assert", target(PINNED_AGENT_MODEL, "AXStaticText"));
-  await key("return");
+  phase = "select_manual_model";
+  await action("click", model);
+  await fill("Model ID", PINNED_AGENT_MODEL);
+  await click("Use model ID");
+  phase = "check_model_access";
   await click("Check and continue");
+  await waitFor("loopback model access check", () => {
+    const report = provider.report();
+    assert(
+      !report.failed,
+      "Loopback provider rejected the model access request",
+    );
+    return report.requests > 0;
+  });
   phase = "complete_onboarding";
   await click("Start without bringing existing content", "AXCheckBox");
   await fill(

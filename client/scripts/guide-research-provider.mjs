@@ -75,12 +75,25 @@ function measurement(page, requestedUrl, index) {
   };
 }
 
+function messageText(content) {
+  if (typeof content === "string") return content;
+  if (
+    Array.isArray(content) &&
+    content.every(
+      (part) => part?.type === "text" && typeof part.text === "string",
+    )
+  )
+    return content.map((part) => part.text).join("\n");
+}
+
 function output(body, id) {
   const matches = body.messages.filter(
     (message) => message.role === "tool" && message.tool_call_id === id,
   );
   assert(
-    matches.length === 1 && typeof matches[0].content === "string",
+    matches.length === 1 &&
+      typeof matches[0].content === "string" &&
+      matches[0].content,
     `Missing Situate result for ${id}`,
   );
   const content = matches[0].content;
@@ -124,6 +137,13 @@ export function createResearchProvider() {
   let phase = 0;
   let failure;
   function respond(body) {
+    body = {
+      ...body,
+      messages: body.messages.map((message) => ({
+        ...message,
+        content: messageText(message.content) ?? message.content,
+      })),
+    };
     const user = body.messages.findLast((message) => message.role === "user");
     const title = body.messages.some(
       (message) =>
@@ -153,9 +173,8 @@ export function createResearchProvider() {
     )
       return completionTurn(body);
     try {
-      assert.equal(
-        user?.content,
-        researchPrompt,
+      assert(
+        user?.content === researchPrompt,
         "Unexpected fixture conversation",
       );
       assert(!failure, "Research already failed");

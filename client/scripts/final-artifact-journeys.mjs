@@ -79,6 +79,7 @@ export async function startFinalArtifactProvider({
   signal,
   serverFactory = createServer,
   respond = completionTurn,
+  listModels = true,
 } = {}) {
   signal?.throwIfAborted();
   const token = randomBytes(32).toString("hex");
@@ -103,6 +104,10 @@ export async function startFinalArtifactProvider({
       assert(active <= 2, "Fixture concurrency exceeded");
       if (req.method === "GET" && req.url === "/v1/models") {
         models++;
+        if (!listModels) {
+          res.writeHead(404).end();
+          return;
+        }
         res.setHeader("content-type", "application/json");
         res.end(
           JSON.stringify({
