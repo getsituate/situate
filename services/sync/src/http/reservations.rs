@@ -9,29 +9,42 @@ use axum::{
     routing::post,
 };
 use situate_sync::{
-    Error, Session, Store, V1AccountScope, V1GenesisOutcome, account::MailDelivery,
+    Error, Session, Store, V1AccountScope, V1FirstPublicationOutcome, V1FirstPublicationRejection,
+    V1GenesisOutcome, account::MailDelivery,
 };
 use situate_sync_protocol::{
-    AccountScope, GenesisReceipt, GenesisRequest, MAX_STAGED_UNIT_REQUEST_BYTES,
-    ProvisionalLogPage, ProvisionalLogRequest, ReservationReceipt, ReservationRejection,
-    ReservationRequest, ReservationResponse, SessionIdentity, StagedUnitRequest, UuidV4,
+    AccountScope, CreatorLogPage, EntryReceipt, GenesisReceipt, GenesisRequest,
+    MAX_STAGED_UNIT_REQUEST_BYTES, ProvisionalLogRequest, PublicationRequest, ReservationReceipt,
+    ReservationRejection, ReservationRequest, ReservationResponse, RetainedUnitRequest,
+    SessionIdentity, StagedUnitRequest, UuidV4,
 };
 use tokio::sync::Semaphore;
 
-use super::{AccountState, HttpError, HttpResult, bearer_token, blocking};
+use super::{
+    AccountState, HttpError, HttpResult, bearer_token, blocking, workspace::buffered_download,
+};
 
 const CONTENT_TYPE: &str = "application/vnd.situate.sync+cbor";
+
+#[derive(Clone)]
+struct RecordSlots {
+    requests: Arc<Semaphore>,
+    downloads: Arc<Semaphore>,
+}
 
 pub(super) fn routes<M: MailDelivery + Send + 'static>(state: AccountState<M>) -> Router {
     Router::new()
         .route("/v1/sync/records", post(records::<M>))
-        .layer(Extension(Arc::new(Semaphore::new(8))))
+        .layer(Extension(RecordSlots {
+            requests: Arc::new(Semaphore::new(8)),
+            downloads: Arc::new(Semaphore::new(4)),
+        }))
         .with_state(state)
 }
 
 async fn records<M: Send + 'static>(
     State(state): State<AccountState<M>>,
-    Extension(slots): Extension<Arc<Semaphore>>,
+    Extension(slots): Extension<RecordSlots>,
     request: Request,
 ) -> HttpResult<Response> {
     let bearer = bearer_token(request.headers())?.to_owned();
@@ -56,16 +69,38 @@ async fn records<M: Send + 'static>(
         return Err(HttpError(StatusCode::UNSUPPORTED_MEDIA_TYPE));
     }
     let slot = slots
+        .requests
         .try_acquire_owned()
         .map_err(|_| HttpError(StatusCode::SERVICE_UNAVAILABLE))?;
     let bytes = to_bytes(request.into_body(), MAX_STAGED_UNIT_REQUEST_BYTES)
         .await
         .map_err(|_| HttpError(StatusCode::PAYLOAD_TOO_LARGE))?;
+    let download = match RetainedUnitRequest::decode(&bytes) {
+        Ok(read) => Some((
+            read,
+            slots
+                .downloads
+                .try_acquire_owned()
+                .map_err(|_| HttpError(StatusCode::SERVICE_UNAVAILABLE))?,
+        )),
+        Err(_) => None,
+    };
     let bytes = blocking(state, move |account| {
         let _slot = slot;
         let store = &mut account.store;
         let session = store.authenticate(&bearer).map_err(auth_error)?;
-        dispatch(store, &session, &bearer, &bytes)
+        if let Some((request, permit)) = download {
+            require_deployment(store, request.scope.service)?;
+            let unit = store
+                .read_v1_retained_unit(&session, request.scope, request.id)
+                .map_err(|error| record_error(store, &bearer, error))?
+                .ok_or(HttpError(StatusCode::NOT_FOUND))?;
+            return Ok(buffered_download(
+                request.encode_unit(&unit).map_err(encoding_error)?,
+                permit,
+            ));
+        }
+        dispatch(store, &session, &bearer, &bytes).map(Into::into)
     })
     .await?;
     Ok(([(header::CONTENT_TYPE, CONTENT_TYPE)], bytes).into_response())
@@ -106,6 +141,34 @@ fn dispatch(
         };
         return receipt.encode(&input).map_err(encoding_error);
     }
+    if let Ok(request) = PublicationRequest::decode(bytes) {
+        let scope = request.scope();
+        require_deployment(store, scope.service)?;
+        let outcome = match request.entry() {
+            Some(entry) => store.publish_v1_first(session, scope, entry).map(Some),
+            None => store.v1_first_publication_receipt(session, scope, request.operation()),
+        }
+        .map_err(|error| record_error(store, bearer, error))?;
+        let reply = match outcome {
+            Some(V1FirstPublicationOutcome::Committed(entry_hash)) => {
+                EntryReceipt::Committed { entry_hash }
+            }
+            Some(V1FirstPublicationOutcome::Rejected(reason)) => {
+                EntryReceipt::Rejected(match reason {
+                    V1FirstPublicationRejection::StaleState => ReservationRejection::StaleState,
+                    V1FirstPublicationRejection::MissingMaterial => {
+                        ReservationRejection::MissingMaterial
+                    }
+                    V1FirstPublicationRejection::Capacity => ReservationRejection::Capacity,
+                    V1FirstPublicationRejection::InvalidTransition => {
+                        ReservationRejection::InvalidTransition
+                    }
+                })
+            }
+            None => EntryReceipt::NotRecorded,
+        };
+        return request.encode_receipt(reply).map_err(encoding_error);
+    }
     if let Ok(request) = StagedUnitRequest::decode(bytes) {
         let scope = request.scope();
         require_deployment(store, scope.service)?;
@@ -123,19 +186,31 @@ fn dispatch(
         ProvisionalLogRequest::decode(bytes).map_err(|_| HttpError(StatusCode::BAD_REQUEST))?;
     let scope = request.scope();
     require_deployment(store, scope.service)?;
-    let genesis = store
-        .read_v1_provisional_genesis(session, scope)
+    let log = store
+        .read_v1_creator_log(session, scope)
         .map_err(|error| record_error(store, bearer, error))?
         .ok_or(HttpError(StatusCode::NOT_FOUND))?;
-    let tip = genesis.entry.hash(&scope);
-    let genesis = match request.anchor() {
-        None => Some((genesis.entry, genesis.record)),
-        Some(anchor) if anchor == tip => None,
+    let tip = log.tip.hash;
+    let (genesis, publication) = match request.anchor() {
+        None => (
+            Some((log.genesis.entry, log.genesis.record)),
+            if request.limit() > 1 {
+                log.first_publication
+            } else {
+                None
+            },
+        ),
+        Some(anchor) if anchor == tip => (None, None),
+        Some(anchor) if anchor == log.genesis.entry.hash(&scope) => (None, log.first_publication),
         _ => return Err(HttpError(StatusCode::NOT_FOUND)),
     };
-    ProvisionalLogPage { tip, genesis }
-        .encode(request)
-        .map_err(encoding_error)
+    CreatorLogPage {
+        tip,
+        genesis,
+        publication,
+    }
+    .encode(request)
+    .map_err(encoding_error)
 }
 
 fn reserve(

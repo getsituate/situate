@@ -2,11 +2,12 @@ use std::num::NonZeroU64;
 
 use ring::signature::{Ed25519KeyPair, KeyPair};
 use situate_sync_protocol::{
-    AccountScope, DeviceRecord, EntryBody, GenesisAttachment, GenesisReceipt, GenesisRequest,
-    GenesisSubmission, MAX_GENESIS_REQUEST_BYTES, MAX_STAGED_UNIT_REQUEST_BYTES,
-    ProvisionalLogPage, ProvisionalLogRequest, ReservationReceipt, ReservationRejection,
-    ReservationRequest, ReservationResponse, Scope, SignedEntry, StagedUnitRequest, Transition,
-    UnitPosition, create_recovery, seal,
+    AccountScope, CreatorLogPage, DeviceRecord, EntryBody, EntryReceipt, GenesisAttachment,
+    GenesisReceipt, GenesisRequest, GenesisSubmission, Head, MAX_CREATOR_LOG_PAGE_BYTES,
+    MAX_GENESIS_REQUEST_BYTES, MAX_RETAINED_UNIT_RESPONSE_BYTES, MAX_STAGED_UNIT_REQUEST_BYTES,
+    ProvisionalLogRequest, PublicationRequest, ReservationReceipt, ReservationRejection,
+    ReservationRequest, ReservationResponse, RetainedUnitRequest, Scope, SignedEntry,
+    StagedUnitRequest, Transition, UnitPosition, create_recovery, seal,
 };
 
 use super::{
@@ -120,8 +121,30 @@ async fn genesis_reply(app: &Router, owner: &str, request: &GenesisRequest<'_>) 
     GenesisReceipt::decode(request, &bytes).unwrap()
 }
 
+async fn publication_reply(
+    app: &Router,
+    caller: &str,
+    request: &PublicationRequest,
+) -> EntryReceipt {
+    let response = call_records(app, Some(caller), CBOR, request.encode()).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let bytes = to_bytes(response.into_body(), MAX_GENESIS_REQUEST_BYTES)
+        .await
+        .unwrap();
+    request.decode_receipt(&bytes).unwrap()
+}
+
+async fn log_page(app: &Router, caller: &str, request: ProvisionalLogRequest) -> CreatorLogPage {
+    let response = call_records(app, Some(caller), CBOR, request.encode()).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let bytes = to_bytes(response.into_body(), MAX_CREATOR_LOG_PAGE_BYTES)
+        .await
+        .unwrap();
+    CreatorLogPage::decode(request, &bytes).unwrap()
+}
+
 #[test]
-fn accepts_only_the_reservation_creators_genesis_and_reads_its_exact_result() {
+fn creator_publishes_only_a_complete_first_head_and_resolves_exact_outcomes() {
     fixture_with_limits(Limits::default(), async |state, url| {
         let app = local_router(state.clone());
         let owner = sign_in(&app, &state, EMAIL, 1).await;
@@ -293,6 +316,15 @@ fn accepts_only_the_reservation_creators_genesis_and_reads_its_exact_result() {
                 .unwrap();
             assert_eq!(request.decode_reference(&bytes).unwrap(), unit.reference);
         }
+        let download = RetainedUnitRequest {
+            scope,
+            id: unit.reference.id,
+        };
+        empty(
+            call_records(&app, Some(&owner), CBOR, download.encode()).await,
+            StatusCode::FORBIDDEN,
+        )
+        .await;
         let mut changed = unit.bytes.clone();
         *changed.last_mut().unwrap() ^= 1;
         let conflicting = StagedUnitRequest::Put {
@@ -312,17 +344,132 @@ fn accepts_only_the_reservation_creators_genesis_and_reads_its_exact_result() {
         .await;
 
         let after = ProvisionalLogRequest::new(scope, Some(hash), 1).unwrap();
-        for (request, genesis) in [(read, Some((entry, sealed.record))), (after, None)] {
-            let response = call_records(&app, Some(&owner), CBOR, request.encode()).await;
-            assert_eq!(response.status(), StatusCode::OK);
-            let bytes = to_bytes(response.into_body(), MAX_GENESIS_REQUEST_BYTES)
-                .await
-                .unwrap();
+        for (request, genesis) in [(read, Some((entry.clone(), sealed.record))), (after, None)] {
             assert_eq!(
-                ProvisionalLogPage::decode(request, &bytes).unwrap(),
-                ProvisionalLogPage { tip: hash, genesis }
+                log_page(&app, &owner, request).await,
+                CreatorLogPage {
+                    tip: hash,
+                    genesis,
+                    publication: None
+                }
             );
         }
+
+        let manifest = seal(
+            &scope,
+            NonZeroU64::MIN,
+            &[0x21; 32],
+            unit.header.origin,
+            UnitPosition::Manifest,
+            b"synthetic manifest",
+        )
+        .unwrap();
+        let head = Head::new(unit.header.origin, manifest.reference, vec![unit.reference]).unwrap();
+        let first = |operation| {
+            EntryBody {
+                actor: identity.device,
+                operation: [operation; 32],
+                transition: Transition::Publication {
+                    counter: NonZeroU64::MIN,
+                    previous: hash,
+                    head: head.clone(),
+                },
+            }
+            .sign(&scope, &keys)
+            .unwrap()
+        };
+        let rejected = PublicationRequest::publish(scope, first(0x20)).unwrap();
+        let rejected_lookup = PublicationRequest::read_receipt(scope, rejected.operation());
+        let missing = EntryReceipt::Rejected(ReservationRejection::MissingMaterial);
+        assert_eq!(publication_reply(&app, &owner, &rejected).await, missing);
+        assert_eq!(log_page(&app, &owner, read).await.tip, hash);
+
+        let put_manifest = StagedUnitRequest::Put {
+            scope,
+            id: manifest.reference.id,
+            bytes: &manifest.bytes,
+        };
+        let response = call_records(&app, Some(&owner), CBOR, put_manifest.encode().unwrap()).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(publication_reply(&app, &owner, &rejected).await, missing);
+        assert_eq!(
+            publication_reply(&app, &owner, &rejected_lookup).await,
+            missing
+        );
+
+        let publication = first(0x21);
+        let published_tip = publication.hash(&scope);
+        let publish = PublicationRequest::publish(scope, publication.clone()).unwrap();
+        let lookup = PublicationRequest::read_receipt(scope, publish.operation());
+        for input in [&publish, &lookup] {
+            empty(
+                call_records(&app, Some(&second), CBOR, input.encode()).await,
+                StatusCode::FORBIDDEN,
+            )
+            .await;
+        }
+        let committed = EntryReceipt::Committed {
+            entry_hash: published_tip,
+        };
+        for input in [&publish, &lookup, &publish] {
+            assert_eq!(publication_reply(&app, &owner, input).await, committed);
+        }
+        empty(
+            call_records(&app, Some(&second), CBOR, download.encode()).await,
+            StatusCode::FORBIDDEN,
+        )
+        .await;
+        let mut open_downloads = Vec::new();
+        for _ in 0..4 {
+            let response = call_records(&app, Some(&owner), CBOR, download.encode()).await;
+            assert_eq!(response.status(), StatusCode::OK);
+            open_downloads.push(response);
+        }
+        empty(
+            call_records(&app, Some(&owner), CBOR, download.encode()).await,
+            StatusCode::SERVICE_UNAVAILABLE,
+        )
+        .await;
+        assert_eq!(publication_reply(&app, &owner, &lookup).await, committed);
+        drop(open_downloads.pop());
+        let response = call_records(&app, Some(&owner), CBOR, download.encode()).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let bytes = to_bytes(response.into_body(), MAX_RETAINED_UNIT_RESPONSE_BYTES)
+            .await
+            .unwrap();
+        assert_eq!(
+            download
+                .decode_unit(&bytes, NonZeroU64::MIN, &unit.reference)
+                .unwrap(),
+            unit.bytes
+        );
+        drop(open_downloads);
+
+        let start = ProvisionalLogRequest::new(scope, None, 2).unwrap();
+        assert_eq!(
+            log_page(&app, &owner, start).await,
+            CreatorLogPage {
+                tip: published_tip,
+                genesis: Some((entry.clone(), sealed.record)),
+                publication: Some(publication.clone()),
+            }
+        );
+        assert_eq!(
+            log_page(&app, &owner, read).await,
+            CreatorLogPage {
+                tip: published_tip,
+                genesis: Some((entry, sealed.record)),
+                publication: None,
+            }
+        );
+        assert_eq!(
+            log_page(&app, &owner, after).await,
+            CreatorLogPage {
+                tip: published_tip,
+                genesis: None,
+                publication: Some(publication),
+            }
+        );
         let absent_anchor = ProvisionalLogRequest::new(scope, Some([0x42; 32]), 1).unwrap();
         empty(
             call_records(&app, Some(&owner), CBOR, absent_anchor.encode()).await,

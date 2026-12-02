@@ -424,7 +424,7 @@ test("preexisting project resources are not removed", (t) => {
 test("an upgrade only mounts the retained project volume and does not launch sync or Mailpit", (t) => {
   const { root, trace, env, project } = fixture(t);
   writeFileSync(join(root, "retained-volume"), project);
-  const migration = "--migrate-v4-to-v5";
+  const migration = "--migrate-v5-to-v6";
   const args = ["--project", project, migration];
   const result = run(supervisor, args, env);
   assert.equal(result.status, 0, result.stderr);
@@ -451,13 +451,13 @@ test("an upgrade only mounts the retained project volume and does not launch syn
 
 test("an upgrade refuses missing or foreign volumes, active project locks, and an unverified target", (t) => {
   const { root, trace, env, project, ready } = fixture(t);
-  const migration = "--migrate-v4-to-v5";
+  const migration = "--migrate-v5-to-v6";
   const args = ["--project", project, migration];
 
   assert.ok(run(supervisor, ["--help"], env).stdout.includes(migration));
   for (const extra of [
     [migration],
-    ["--migrate-v3-to-v4"],
+    ["--migrate-v4-to-v5"],
     ["--ready-file", ready],
   ]) {
     assert.match(run(supervisor, [...args, ...extra], env).stderr, /Usage:/);
