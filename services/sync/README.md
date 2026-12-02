@@ -8,11 +8,12 @@ Use Docker Engine 28 or newer with Compose and a local Unix socket, plus `curl`,
 bash services/sync/local-stack.sh --project situate-sync-my-worktree --ready-file /tmp/situate-sync-my-worktree.urls
 ```
 
-Choose a project name unique to the worktree and a readiness file that does not exist. The script builds the sync image and starts it with PostgreSQL and Mailpit. Once both endpoints are ready, it writes three lines to the file:
+Choose a project name unique to the worktree and a readiness file that does not exist. The script builds the sync image and starts it with PostgreSQL and Mailpit. Once both endpoints are ready, it publishes a private file with four newline-terminated lines:
 
 1. The sync API URL, `https://127.0.0.1:PORT`, without a trailing slash.
 2. The Mailpit inbox URL, `http://127.0.0.1:PORT`, without a trailing slash.
 3. The run's public CA certificate in DER form, encoded as standard base64 on a single line.
+4. The v1 store namespace, encoded as exactly 64 lowercase hexadecimal characters. The script reads it directly from the run's PostgreSQL container. If the read fails or the result is invalid, the script does not publish the file.
 
 Trust only the supplied CA for this API connection. Do not install it in system trust or reuse it for another run. Restart the stack before its seven-day certificate expires. PostgreSQL and SMTP are accessible only on the Docker network. Use `example.test` addresses; do not use real email addresses or deployment credentials.
 
@@ -30,7 +31,7 @@ For a v1 store, run `--migrate-v1-to-v2` first, then `--migrate-v2-to-v3`. The s
 
 ## Smoke tests
 
-Run `bash services/sync/docker-smoke.sh` with the local stack prerequisites, `jq`, and curl 7.82 or newer. The test builds, saves and reloads the sync image. It verifies HTTPS with the run's CA, rejects an unrelated CA, checks that an empty database requires explicit initialization, and creates two synthetic accounts with Mailpit. It stages synthetic binary units, checks publication and retry behavior, and replaces both the PostgreSQL and backend containers without replacing the volume. It verifies that the replacement rejects the previous CA, that cleanup released an abandoned upload's quota, and that the published head, receipts, and bytes survived. It also checks account isolation and session revocation. These checks cover the service API, not client encryption or recovery from a network failure.
+Run `bash services/sync/docker-smoke.sh` with the local stack prerequisites, `jq`, and curl 7.82 or newer. The test builds, saves and reloads the sync image. It verifies HTTPS with the run's CA, rejects an unrelated CA, checks that an empty database requires explicit initialization, and creates two synthetic accounts with Mailpit. It stages synthetic binary units, checks publication and retry behavior, and replaces both the PostgreSQL and backend containers without replacing the volume. It verifies that the replacement rejects the previous CA, that cleanup released an abandoned upload's quota, and that the published head, receipts, bytes, and v1 store identity survived. A second disposable store accepts its own namespace and rejects the first store's for v1 identification and reservation, even with working TLS and an active session. The smoke test also checks account isolation and session revocation. These checks cover the service API, not client encryption or recovery from a network failure.
 
 Pass `--image sha256:<local-image-id>` to run the same smoke test without rebuilding, reloading, or modifying that image. In both modes, the script runs the `postgres-tests` Cargo feature against a separate database on the disposable PostgreSQL instance and removes its test data on exit.
 

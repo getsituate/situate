@@ -103,7 +103,9 @@ async fn captured_tls_rejects_plaintext_and_wrong_ca_on_port_reuse() {
     let authority_b = launch["b"].as_str().unwrap();
     assert_ne!(authority_a, authority_b);
 
-    let captured_a = LocalHttp::from_handoff(Some(&url), Some(authority_a)).unwrap();
+    let namespace = "1a".repeat(32);
+    let captured_a =
+        LocalHttp::from_handoff(Some(&url), Some(authority_a), Some(&namespace)).unwrap();
     let absolute_path = captured_a
         .request(Method::POST, "//elsewhere.example.test:999/some/path")
         .build()
@@ -152,7 +154,8 @@ async fn captured_tls_rejects_plaintext_and_wrong_ca_on_port_reuse() {
         json!({"accountRequest": false, "unknownCa": true})
     );
 
-    let captured_b = LocalHttp::from_handoff(Some(&url), Some(authority_b)).unwrap();
+    let captured_b =
+        LocalHttp::from_handoff(Some(&url), Some(authority_b), Some(&namespace)).unwrap();
     let client_b = Client::new(captured_b, b"worktree-a");
     request_tls_challenge(&mut fixture, "b code", &client_b, data.path(), &vault).await;
     let (result, observed) = fixture

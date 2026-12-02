@@ -312,6 +312,22 @@ start_backend() {
   wait_ready
 }
 
+read_store_namespace() {
+  local deadline postgres namespace
+  deadline="$(python3 -c 'import time; print(time.monotonic() + 1.5)')"
+  postgres="$(before_deadline "$deadline" docker --host "$endpoint" ps --quiet --no-trunc \
+    --filter "label=com.docker.compose.project=$project" --filter "label=$run_label=$SYNC_STACK_RUN" \
+    --filter 'label=com.docker.compose.service=postgres' --filter "volume=${project}_pgdata")" &&
+    [[ "$postgres" =~ ^[0-9a-f]{64}$ ]] ||
+    die 'Could not identify the running PostgreSQL container for this synchronization stack.'
+  namespace="$(before_deadline "$deadline" docker --host "$endpoint" exec "$postgres" \
+    psql -X -U situate -d situate -Atq -v ON_ERROR_STOP=1 -c \
+    "SELECT pg_catalog.encode(namespace, 'hex') FROM public.v1_deployment WHERE id = 1")" &&
+    [[ "$namespace" =~ ^[0123456789abcdef]{64}$ ]] ||
+    die 'Could not read the v1 namespace from the synchronization store.'
+  printf '%s\n' "$namespace"
+}
+
 start_stack() {
   make_tls_authority "$SYNC_STACK_TLS_DIR"
   start_dependencies

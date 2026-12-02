@@ -109,6 +109,33 @@ require_json() {
     die "$last_workspace_request: unexpected response JSON."
 }
 
+v1_request() {
+  local session_header="$1" namespace="$2" expected="$3" identity_file="${4:-}" status
+  # The v1 envelope carries the namespace, optional account UUID, and operation kind.
+  python3 - "$namespace" "$identity_file" > "$work_dir/request.cbor" <<'PY'
+from pathlib import Path
+import sys
+
+service, identity_file = sys.argv[1:]
+envelope = bytes.fromhex("8401835820" + service)
+if identity_file:
+    identity = Path(identity_file).read_bytes()
+    if (len(identity) != 76 or identity[:5] != bytes.fromhex("8401835820")
+            or identity[37:43] != bytes.fromhex("f6f618348250") or identity[59] != 0x50):
+        sys.exit("Unexpected v1 identity reply")
+    account = identity[43:59]
+    payload = b"\x50" + account + bytes.fromhex("f61820825820") + b"\x01" * 32 + b"\x80"
+else:
+    payload = bytes.fromhex("f6f6183480")
+sys.stdout.buffer.write(envelope + payload)
+PY
+  status="$(api --max-time 12 --output "$response" --write-out '%{http_code}' \
+    --header "@$session_header" --header 'Content-Type: application/vnd.situate.sync+cbor' \
+    --data-binary "@$work_dir/request.cbor" "$api_url/v1/sync/records")"
+  [[ "$status" == "$expected" ]] ||
+    die "POST /v1/sync/records: expected HTTP $expected, got $status."
+}
+
 sha256() {
   local digest
   digest="$(openssl dgst -sha256 -r < "$1")"
@@ -301,7 +328,7 @@ PY
 }
 
 main() {
-  local usage="Usage: ${0##*/} [--image sha256:<local-image-id>]" image='' health owner_header other_header
+  local usage="Usage: ${0##*/} [--image sha256:<local-image-id>]" image='' health owner_header other_header namespace
   if [[ $# == 1 && "$1" == --help ]]; then
     printf '%s\nTest account access, workspace transfer and store reuse with disposable Docker resources.\n' "$usage"
     return
@@ -330,9 +357,38 @@ main() {
   other_header="$work_dir/other.header"
   create_account smoke@example.test "$owner_header"
   create_account smoke-other@example.test "$other_header"
+  namespace="$(read_store_namespace)"
+  v1_request "$other_header" "$namespace" 200
+  cp "$response" "$work_dir/original-identity"
   workspace_round_trip "$owner_header" "$other_header"
+  [[ "$(read_store_namespace)" == "$namespace" ]] || die 'Restart changed the v1 namespace.'
+  v1_request "$other_header" "$namespace" 200
+  cmp -s "$work_dir/original-identity" "$response" || die 'Restart changed the v1 session identity.'
+  replacement_store "$namespace" "$(docker_local image inspect --format '{{.Id}}' "$SYNC_STACK_IMAGE")" "$SYNC_STACK_TLS_DIR"
   postgres_tests
-  printf '%s\n' 'Sync TLS trust, account access, workspace transfer and store reuse passed.'
+  printf '%s\n' 'Sync TLS trust, account access, workspace transfer, and v1 store identity passed.'
 }
+
+replacement_store() (
+  local stale="$1" image_id="$2" test_ca="$3" fresh session_header response
+  local project lock_dir='' work_dir='' image_tag='' owned=0 disposable=1 SYNC_STACK_TLS_DIR
+  # Use a second disposable project and the same CA so TLS cannot mask a namespace rejection.
+  project="situate-sync-smoke-$(openssl rand -hex 12)"
+  prepare_stack
+  prepare_image "$image_id"
+  SYNC_STACK_TLS_DIR="$test_ca"
+  response="$work_dir/response.json"
+  start_dependencies
+  start_backend
+  fresh="$(read_store_namespace)"
+  [[ "$fresh" != "$stale" ]] || die 'A new test store reused the previous namespace.'
+  session_header="$work_dir/replacement.header"
+  create_account replacement@example.test "$session_header"
+  v1_request "$session_header" "$stale" 400
+  v1_request "$session_header" "$fresh" 200
+  cp "$response" "$work_dir/identity"
+  v1_request "$session_header" "$stale" 400 "$work_dir/identity"
+  v1_request "$session_header" "$fresh" 200 "$work_dir/identity"
+)
 
 if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then main "$@"; fi

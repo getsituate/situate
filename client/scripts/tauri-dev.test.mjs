@@ -67,7 +67,9 @@ test("launch uses the requested root, environment and running server URL", () =>
 
 const syncUrlKey = "SITUATE_DEV_SYNC_API_URL";
 const syncCaKey = "SITUATE_DEV_SYNC_API_CA";
+const syncNamespaceKey = "SITUATE_DEV_SYNC_SERVICE_NAMESPACE";
 const selected = {
+  namespace: "1a".repeat(32),
   url: "https://127.0.0.1:41231",
   ca: readFileSync(
     new URL(
@@ -78,10 +80,11 @@ const selected = {
   ).trimEnd(),
 };
 
-test("only an explicit desktop URL and CA pair reaches the Tauri child", async (t) => {
+test("only the explicit desktop URL, CA, and namespace reach the Tauri child", async (t) => {
   const ambient = {
     [syncUrlKey]: "https://127.0.0.1:49001",
     [syncCaKey]: "ambient-ca",
+    [syncNamespaceKey]: "2b".repeat(32),
   };
   for (const [key, value] of Object.entries(ambient)) {
     const previous = process.env[key];
@@ -97,6 +100,7 @@ test("only an explicit desktop URL and CA pair reaches the Tauri child", async (
   const launch = desktopDevLaunch([
     `--dev-sync-api-url=${selected.url}`,
     `--dev-sync-api-ca=${selected.ca}`,
+    `--dev-sync-api-namespace=${selected.namespace}`,
     "--no-watch",
   ]);
   await runTauriDev({
@@ -108,6 +112,7 @@ test("only an explicit desktop URL and CA pair reaches the Tauri child", async (
       assert.deepEqual(command.args.slice(3), ["--no-watch"]);
       assert.equal(command.env[syncUrlKey], selected.url);
       assert.equal(command.env[syncCaKey], selected.ca);
+      assert.equal(command.env[syncNamespaceKey], selected.namespace);
       for (const key of Object.keys(lowercase))
         assert.equal(Object.hasOwn(command.env, key), false);
       const child = new EventEmitter();
@@ -134,17 +139,34 @@ test("only an explicit desktop URL and CA pair reaches the Tauri child", async (
 test("partial and duplicate sync arguments are rejected without forwarding them", () => {
   const url = `--dev-sync-api-url=${selected.url}`;
   const ca = `--dev-sync-api-ca=${selected.ca}`;
-  for (const args of [[url], [ca], [url, ca, url], ["--no-watch", url, ca]]) {
-    assert.throws(() => desktopDevLaunch(args), /URL and CA together/);
+  const namespace = `--dev-sync-api-namespace=${selected.namespace}`;
+  for (const args of [
+    [url],
+    [ca],
+    [namespace],
+    [url, ca],
+    [url, ca, namespace, namespace],
+    ["--no-watch", url, ca, namespace],
+  ]) {
+    assert.throws(
+      () => desktopDevLaunch(args),
+      /URL, CA, and service namespace together/,
+    );
   }
 });
 
-test("the Tauri command rejects plaintext, a noncanonical CA and private key DER", () => {
+test("the Tauri command rejects an invalid origin, CA, or namespace", () => {
   const { privateKey } = generateKeyPairSync("ec", {
     namedCurve: "prime256v1",
   });
   for (const syncApi of [
     { url: selected.url },
+    { url: selected.url, ca: selected.ca },
+    { ...selected, namespace: "" },
+    { ...selected, namespace: selected.namespace.slice(1) },
+    { ...selected, namespace: selected.namespace.toUpperCase() },
+    { ...selected, namespace: `${selected.namespace}\n` },
+    { ...selected, namespace: `g${selected.namespace.slice(1)}` },
     { ...selected, url: "http://127.0.0.1:41231" },
     { ...selected, url: `${selected.url}/` },
     { ...selected, ca: `${selected.ca}\n` },
@@ -164,7 +186,7 @@ test("the Tauri command rejects plaintext, a noncanonical CA and private key DER
           {},
           { syncApi },
         ),
-      { message: "Invalid local sync API URL or CA." },
+      { message: "Invalid local sync API URL, CA, or service namespace." },
     );
   }
 });

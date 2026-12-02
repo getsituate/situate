@@ -16,6 +16,7 @@ use x509_cert::{Certificate, der::Decode as _, ext::pkix::BasicConstraints};
 const MAX_READY_BYTES: u64 = 8 * 1024;
 pub const API_URL_ENV: &str = "SITUATE_DEV_SYNC_API_URL";
 pub const API_CA_ENV: &str = "SITUATE_DEV_SYNC_API_CA";
+pub const SERVICE_NAMESPACE_ENV: &str = "SITUATE_DEV_SYNC_SERVICE_NAMESPACE";
 
 #[derive(Clone, Debug)]
 pub struct Launch {
@@ -26,6 +27,7 @@ pub struct Launch {
 pub struct DesktopApi {
     pub url: String,
     pub ca: String,
+    pub namespace: String,
 }
 
 #[derive(Debug)]
@@ -101,19 +103,30 @@ impl Launch {
         }
         let mut lines = std::str::from_utf8(&bytes)
             .map_err(|_| invalid())?
-            .split_terminator('\n');
+            .strip_suffix('\n')
+            .ok_or_else(invalid)?
+            .split('\n');
         let api = lines.next().ok_or_else(invalid)?;
         let mailpit = lines.next().ok_or_else(invalid)?;
         let ca = lines.next().ok_or_else(invalid)?;
+        let namespace = lines.next().ok_or_else(invalid)?;
         let api_port = loopback_port(api, "https://127.0.0.1:").ok_or_else(invalid)?;
         let mailpit_port = loopback_port(mailpit, "http://127.0.0.1:").ok_or_else(invalid)?;
-        if api_port == mailpit_port || lines.next().is_some() || !public_ca_der(ca) {
+        if api_port == mailpit_port
+            || lines.next().is_some()
+            || !public_ca_der(ca)
+            || namespace.len() != 64
+            || !namespace
+                .bytes()
+                .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+        {
             return Err(invalid());
         }
         Ok(Some(Endpoints {
             api: DesktopApi {
                 url: api.into(),
                 ca: ca.into(),
+                namespace: namespace.into(),
             },
             mailpit: mailpit.into(),
         }))
@@ -141,7 +154,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn receipt_requires_exact_loopback_origins_and_a_canonical_public_ca() {
+    fn receipt_requires_exact_origins_and_canonical_ca_and_namespace() {
         let root = tempfile::tempdir().unwrap();
         let launch = prepare(root.path()).unwrap().sync_service.unwrap();
         assert!(launch.endpoints().unwrap().is_none());
@@ -149,30 +162,43 @@ mod tests {
         let api = "https://127.0.0.1:41231";
         let mailpit = "http://127.0.0.1:48131";
         let ca = include_str!("../tests/fixtures/sync-first-ca.b64").trim_end();
-        let receipt = format!("{api}\n{mailpit}\n{ca}\n");
+        let namespace = "1a".repeat(32);
+        let receipt = format!("{api}\n{mailpit}\n{ca}\n{namespace}\n");
         fs::write(launch.ready_file(), &receipt).unwrap();
         let endpoints = launch.endpoints().unwrap().unwrap();
         assert_eq!(endpoints.api.url, api);
         assert_eq!(endpoints.api.ca, ca);
+        assert_eq!(endpoints.api.namespace, namespace);
         assert_eq!(endpoints.mailpit, mailpit);
 
         for invalid in [
             format!("{api}\n{mailpit}\n"),
             format!("{api}\n{mailpit}\n\n"),
             format!("{receipt}\n"),
-            format!("{api}/\n{mailpit}\n{ca}"),
-            format!("{api}\r\n{mailpit}\n{ca}"),
-            format!("http://127.0.0.1:41231\n{mailpit}\n{ca}"),
-            format!("https://127.0.0.1:04123\n{mailpit}\n{ca}"),
-            format!("https://127.0.0.1:65536\n{mailpit}\n{ca}"),
-            format!("{api}\nhttp://127.0.0.1:41231\n{ca}"),
-            format!("{api}\nhttp://127.0.0.1:0\n{ca}"),
-            format!("{api}\nhttp://127.0.0.1:48131@192.0.2.1:80\n{ca}"),
-            format!("{api}\nhttp://[::1]:48131\n{ca}"),
-            format!("{api}\n{mailpit}\n{ca} "),
-            format!("{api}\n{mailpit}\nMAMCAQA="),
-            format!("{api}\n{mailpit}\n{ca}="),
-            format!("{api}\n{mailpit}\n{}\n{}", &ca[..64], &ca[64..]),
+            format!("{api}/\n{mailpit}\n{ca}\n{namespace}\n"),
+            format!("{api}\r\n{mailpit}\n{ca}\n{namespace}\n"),
+            format!("http://127.0.0.1:41231\n{mailpit}\n{ca}\n{namespace}\n"),
+            format!("https://127.0.0.1:04123\n{mailpit}\n{ca}\n{namespace}\n"),
+            format!("https://127.0.0.1:65536\n{mailpit}\n{ca}\n{namespace}\n"),
+            format!("{api}\nhttp://127.0.0.1:41231\n{ca}\n{namespace}\n"),
+            format!("{api}\nhttp://127.0.0.1:0\n{ca}\n{namespace}\n"),
+            format!("{api}\nhttp://127.0.0.1:48131@192.0.2.1:80\n{ca}\n{namespace}\n"),
+            format!("{api}\nhttp://[::1]:48131\n{ca}\n{namespace}\n"),
+            format!("{api}\n{mailpit}\n{ca} \n{namespace}\n"),
+            format!("{api}\n{mailpit}\nMAMCAQA=\n{namespace}\n"),
+            format!("{api}\n{mailpit}\n{ca}=\n{namespace}\n"),
+            format!(
+                "{api}\n{mailpit}\n{}\n{}\n{namespace}\n",
+                &ca[..64],
+                &ca[64..]
+            ),
+            format!("{api}\n{mailpit}\n{ca}\n"),
+            format!("{api}\n{mailpit}\n{ca}\n\n"),
+            format!("{api}\n{mailpit}\n{ca}\n{namespace}"),
+            format!("{api}\n{mailpit}\n{ca}\n{namespace} \n"),
+            format!("{api}\n{mailpit}\n{ca}\n{}\n", namespace.to_uppercase()),
+            format!("{api}\n{mailpit}\n{ca}\n{}\n", &namespace[..63]),
+            format!("{api}\n{mailpit}\n{ca}\ng{}\n", &namespace[..63]),
             format!("{receipt}{}", "x".repeat(MAX_READY_BYTES as usize)),
         ] {
             fs::write(launch.ready_file(), &invalid).unwrap();
