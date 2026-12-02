@@ -36,7 +36,8 @@ const fakeDocker = `#!/usr/bin/env bash
 set -euo pipefail
 printf '%s\\n' "$*" >> "$TRACE"
 case "$1" in
-  build|start|rm|logs|image) ;;
+  build|start|rm|image) ;;
+  logs) printf '%s\\n' "$REFUSAL_LOG" >&2 ;;
   volume)
     if [[ "$2" == create ]]; then echo store; fi
     ;;
@@ -57,7 +58,14 @@ case "$1" in
 esac
 `;
 
-function runSmoke(t, { refusalExit = "1", readyStatus = "200" } = {}) {
+function runSmoke(
+  t,
+  {
+    refusalExit = "1",
+    refusalLog = "situate-sync: cannot open store: synchronization store is not initialized",
+    readyStatus = "200",
+  } = {},
+) {
   const root = mkdtempSync(join(tmpdir(), "sync-smoke-test-"));
   t.after(() => rmSync(root, { force: true, recursive: true }));
   const trace = join(root, "trace");
@@ -82,6 +90,7 @@ if [[ "$url" == */readyz ]]; then echo "$READY_STATUS"; else echo 200; fi
       TRACE: trace,
       TMPDIR: root,
       REFUSAL_EXIT: refusalExit,
+      REFUSAL_LOG: refusalLog,
       READY_STATUS: readyStatus,
     },
   });
@@ -117,10 +126,26 @@ test("sync smoke uses the same mounted store for refusal, initialization, and re
   assert.match(result.trace, /^image rm situate-sync-smoke:/m);
 });
 
-test("sync smoke fails and cleans up on an unexpected success or failed readiness", (t) => {
+test("sync smoke fails and cleans up on unexpected startup results or failed readiness", (t) => {
   for (const [settings, message, container] of [
     [{ refusalExit: "0" }, /reject an uninitialized store/, 1],
     [{ refusalExit: "127" }, /reject an uninitialized store/, 1],
+    [
+      {
+        refusalLog:
+          "situate-sync: cannot bind listener: Address already in use",
+      },
+      /exited without reporting a missing store/,
+      1,
+    ],
+    [
+      {
+        refusalLog:
+          "situate-sync: cannot open store: storage I/O failed: Permission denied",
+      },
+      /exited without reporting a missing store/,
+      1,
+    ],
     [{ readyStatus: "503" }, /did not return HTTP 200/, 2],
   ]) {
     const result = runSmoke(t, settings);

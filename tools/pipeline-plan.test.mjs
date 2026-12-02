@@ -4,7 +4,13 @@ import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync, mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { createPlan, planPaths } from "./pipeline-plan.mjs";
+import {
+  createPlan,
+  planPaths,
+  validateLaneInventory,
+} from "./pipeline-plan.mjs";
+import { imageInputs } from "./ci-image.mjs";
+import { suiteAffectedFiles } from "./test-inputs.mjs";
 import {
   createPlan as testPlan,
   parseOptions,
@@ -154,6 +160,54 @@ test("sync input selects only service suites and shared policy", () => {
     assert.equal(release.appImpact, false, path);
     assert.ok(!suites(release).some((id) => id.startsWith("sync-")));
   }
+});
+
+test("tool image and container runtime inputs verify sync Rust, not the service image", () => {
+  const inputs = [
+    ...imageInputs(root),
+    "tools/ci-image.lock.json",
+    "tools/ci-image.mjs",
+    "tools/pipeline-container.mjs",
+    "tools/pipeline-container.py",
+    "tools/pipeline-container-entry.mjs",
+    "tools/pipeline-environment.mjs",
+  ];
+  for (const id of ["sync-format", "sync-clippy", "sync-test"])
+    assert.deepEqual(suiteAffectedFiles(id, inputs), inputs);
+  assert.deepEqual(suiteAffectedFiles("sync-docker", inputs), ["package.json"]);
+  const plan = planPaths(["tools/ci-image.lock.json"]);
+  assert.equal(plan.appImpact, false);
+  assert.deepEqual(
+    suites(plan).filter((id) => id.startsWith("sync-")),
+    ["sync-format", "sync-clippy", "sync-test"],
+  );
+});
+
+test("lane validation fails if a declared sync suite is absent or not supported", () => {
+  const inventory = suiteInventory(sourceFiles(root), "darwin");
+  for (const id of ["sync-format", "sync-clippy", "sync-test", "sync-docker"]) {
+    assert.throws(
+      () => validateLaneInventory(inventory.filter((suite) => suite.id !== id)),
+      new RegExp(`Expected supported suite missing from inventory: ${id}`),
+    );
+  }
+  assert.throws(
+    () =>
+      validateLaneInventory(
+        inventory.map((suite) =>
+          suite.id === "sync-test" ? { ...suite, kind: "coverage" } : suite,
+        ),
+      ),
+    /Expected supported suite missing from inventory: sync-test/,
+  );
+  assert.throws(
+    () =>
+      validateLaneInventory([
+        ...inventory,
+        { id: "runner-fast", kind: "unit" },
+      ]),
+    /Missing lane assignment: runner-fast/,
+  );
 });
 
 test("mixed sync and client changes preserve client verification and release selection", () => {

@@ -1,3 +1,4 @@
+import { isImageInput } from "./ci-image.mjs";
 import { windowsNativeSuites } from "./test-scope.mjs";
 
 const shared =
@@ -62,6 +63,12 @@ const rust =
   /^client\/(crates|src-tauri|native|contracts)\/|^client\/app\/src-tauri\//;
 const tools = /^tools\/(?!dev-tui\/)/;
 const sync = (file) => file.startsWith("services/sync/");
+const syncRustSuites = ["sync-format", "sync-clippy", "sync-test"];
+const ciRuntime = (file) =>
+  isImageInput(file) ||
+  /^tools\/(?:ci-image\.(?:lock\.json|mjs)|pipeline-container(?:-entry)?\.(?:mjs|py)|pipeline-environment\.mjs)$/.test(
+    file,
+  );
 const design = /^(design|website|infrastructure\/website)\//;
 const productionInfrastructure = /^infrastructure\/(production|releases)\//;
 const catalog =
@@ -273,9 +280,7 @@ const rules = {
   "client-dictation-swift": (file) => rust.test(file),
   "client-workspace-access-swift": (file) => rust.test(file),
   "client-docker-context": (file) => /^client\/docker\//.test(file),
-  "sync-format": sync,
-  "sync-clippy": sync,
-  "sync-test": sync,
+  ...Object.fromEntries(syncRustSuites.map((id) => [id, sync])),
   "sync-docker": sync,
   "dev-tui-unit": dev,
   "dev-tui-macos": dev,
@@ -399,6 +404,7 @@ export function suiteAffectedFiles(suite, files) {
         ].includes(id) ||
         (id === "root-lint" && rule(file))
       );
+    if (syncRustSuites.includes(id) && ciRuntime(file)) return true;
     if (windowsNativeSuites.includes(id))
       return (
         requiresFullSelection(file) || clientConfig.test(file) || rule(file)
