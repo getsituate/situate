@@ -43,7 +43,12 @@ struct Relay<'a> {
 }
 
 impl ReservationTransport for Relay<'_> {
-    async fn authenticate(&self, caller: ReservationOwner) -> Result<(), ReservationError> {
+    async fn start(
+        &self,
+        caller: ReservationOwner,
+        operation: Id,
+        prepare: impl FnOnce() -> Preparation + Send + 'static,
+    ) -> Result<ControlFlow<ReservationState, ReservationReceipt>, ReservationError> {
         assert_eq!(caller.identity, owner().identity);
         assert_eq!(caller.service, owner().service);
         assert!(
@@ -53,7 +58,13 @@ impl ReservationTransport for Relay<'_> {
                 .unwrap()
                 .is_none()
         );
-        Ok(())
+        match prepare() {
+            ControlFlow::Continue(()) => self
+                .exchange(caller, &caller.request(operation).encode())
+                .await
+                .map(ControlFlow::Continue),
+            ControlFlow::Break(outcome) => outcome.map(ControlFlow::Break),
+        }
     }
 
     async fn exchange(
@@ -287,12 +298,20 @@ impl Pause {
 }
 
 impl ReservationTransport for Pause {
-    async fn authenticate(&self, caller: ReservationOwner) -> Result<(), ReservationError> {
+    async fn start(
+        &self,
+        caller: ReservationOwner,
+        _: Id,
+        prepare: impl FnOnce() -> Preparation + Send + 'static,
+    ) -> Result<ControlFlow<ReservationState, ReservationReceipt>, ReservationError> {
         assert!(self.before_prepare);
         assert_eq!(caller.identity, owner().identity);
         assert_eq!(caller.service, owner().service);
         self.wait().await;
-        Ok(())
+        match prepare() {
+            ControlFlow::Break(outcome) => outcome.map(ControlFlow::Break),
+            ControlFlow::Continue(()) => panic!("a competing start must not dispatch again"),
+        }
     }
 
     async fn exchange(
@@ -322,7 +341,12 @@ fn committed() -> ReservationReceipt {
 async fn failed_authentication_does_not_create_a_pending_slot() {
     struct Unauthenticated;
     impl ReservationTransport for Unauthenticated {
-        async fn authenticate(&self, _: ReservationOwner) -> Result<(), ReservationError> {
+        async fn start(
+            &self,
+            _: ReservationOwner,
+            _: Id,
+            _: impl FnOnce() -> Preparation + Send + 'static,
+        ) -> Result<ControlFlow<ReservationState, ReservationReceipt>, ReservationError> {
             Err(ReservationError::ScopeMismatch)
         }
 

@@ -532,6 +532,111 @@ async fn unauthorized_retires_only_the_current_session_while_forbidden_leaves_it
 
 #[tokio::test]
 #[ignore = "requires Python 3 and OpenSSL CLI to generate ephemeral private TLS fixtures"]
+async fn first_reservation_keeps_its_session_through_prepare_and_dispatch() {
+    use crate::sync_account::records::NewReservationError;
+    use situate_core::sync_mutation_journal::{MutationJournal, MutationKey, PendingMutation};
+    use std::{ops::ControlFlow, sync::mpsc};
+    use tokio::sync::oneshot;
+
+    let pki = tempfile::tempdir().unwrap();
+    let data = tempfile::tempdir().unwrap();
+    let credentials = tempfile::tempdir().unwrap();
+    let vault = Arc::new(TestVault(credentials.path().to_owned()));
+    let mut fixture = TlsFixture::start(pki.path());
+    let launch = fixture.read().await;
+    let client = fixture_client(&launch, "a", NAMESPACE);
+    sign_in(&mut fixture, "a", &client, data.path(), &vault).await;
+    let records = client.records(data.path(), vault, ADDRESS).unwrap();
+    let scope = Scope::decode(&unhex(vector("scope"))).unwrap();
+    let account = AccountScope {
+        service: scope.service,
+        account: scope.account,
+    };
+    let device = UuidV4::from_bytes(unhex(DEVICE).try_into().unwrap()).unwrap();
+    let operation = [b'R'; 32];
+    let identify = format!("8401835820{NAMESPACE}f6f61834");
+    let identify_request = format!("{identify}80");
+    let identify_response = canonical_reply(&format!("{identify}8250{ACCOUNT}50{DEVICE}"));
+    let reserve = format!(
+        "8401835820{NAMESPACE}50{ACCOUNT}f61820825820{}80",
+        "52".repeat(32)
+    );
+
+    assert!(client.lock(data.path()).is_ok());
+    for (binding, cancel) in [(42, true), (43, false)] {
+        let binding = uuid::Uuid::from_u128(binding);
+        let stored = MutationJournal::open(data.path(), binding).unwrap();
+        let journal = MutationJournal::open(data.path(), binding).unwrap();
+        let body = unhex(&reserve);
+        let original = PendingMutation::new(
+            binding,
+            MutationKey {
+                action: 32,
+                operation,
+                service: scope.service,
+                account: uuid::Uuid::from_bytes(*scope.account.as_bytes()),
+                copy: None,
+                device: uuid::Uuid::from_bytes(*device.as_bytes()),
+            },
+            body.clone(),
+        )
+        .unwrap();
+        let (entered, waiting) = oneshot::channel();
+        let (release, gate) = mpsc::channel();
+        let mut operation = Box::pin(records.reserve_new(account, device, operation, move || {
+            entered.send(()).unwrap();
+            gate.recv().unwrap();
+            assert!(journal.prepare_reservation(&original).unwrap().is_none());
+            ControlFlow::<()>::Continue(())
+        }));
+        exchange_record(&mut fixture, &identify_request, &identify_response, async {
+            tokio::select! {
+                reached = timeout(Duration::from_secs(8), waiting) => reached.unwrap().unwrap(),
+                result = &mut operation => panic!("reservation ended before prepare: {result:?}"),
+            }
+        })
+        .await;
+        assert!(stored.pending().unwrap().is_none());
+        assert!(matches!(client.lock(data.path()), Err(Reason::Busy)));
+
+        if cancel {
+            drop(operation);
+            assert!(matches!(client.lock(data.path()), Err(Reason::Busy)));
+            release.send(()).unwrap();
+            drop(
+                timeout(Duration::from_secs(8), client.record_vault.acquire())
+                    .await
+                    .unwrap()
+                    .unwrap(),
+            );
+        } else {
+            fixture
+                .input
+                .write_all(format!("a records {reserve} hold\n").as_bytes())
+                .await
+                .unwrap();
+            release.send(()).unwrap();
+            tokio::select! {
+                observation = fixture.read() => assert_eq!(observation, json!({"held": true})),
+                result = &mut operation => panic!("reservation ended before dispatch: {result:?}"),
+            }
+            assert_eq!(stored.pending().unwrap().unwrap().body(), body);
+            assert!(matches!(client.lock(data.path()), Err(Reason::Busy)));
+            fixture.input.write_all(b"release\n").await.unwrap();
+            assert!(matches!(
+                operation.await,
+                Err(NewReservationError::Transport(RecordError::Indeterminate))
+            ));
+            assert_eq!(fixture.read().await, json!({"recordRequest": true}));
+        }
+        assert_eq!(stored.pending().unwrap().unwrap().body(), body);
+        assert!(client.lock(data.path()).is_ok());
+    }
+    fixture.stop().await;
+}
+
+#[tokio::test]
+#[ignore = "requires Python 3 and OpenSSL CLI to generate ephemeral private TLS fixtures"]
 async fn exchange_releases_lock_after_timeout_and_cancellation_and_idle_handle_observes_sign_out() {
     let pki = tempfile::tempdir().unwrap();
     let data = tempfile::tempdir().unwrap();
