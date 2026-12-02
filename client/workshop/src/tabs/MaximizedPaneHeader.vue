@@ -7,18 +7,20 @@ import {
   SituateDialog,
 } from "../ui";
 import copy from "../localization/en.tabs.json";
-import PaneHistory from "./PaneHistory.vue";
+import PaneControls from "./PaneControls.vue";
 import type { Pane } from "./model";
 
 const props = defineProps<{
   pane: Pane;
   panes: { id: string; title: string }[];
+  optionsId?: string;
+  optionsOpen?: boolean;
 }>();
 const emit = defineEmits<{
   select: [id: string];
   restore: [];
   history: [delta: -1 | 1];
-  options: [event: MouseEvent];
+  options: [event: MouseEvent | KeyboardEvent];
 }>();
 const dialog = ref<InstanceType<typeof SituateDialog>>();
 const trigger = ref<InstanceType<typeof SituateButton>>();
@@ -65,7 +67,6 @@ onBeforeUnmount(() => dialog.value?.element?.close());
 <template>
   <header class="maximized-pane-header">
     <div class="maximized-pane-toolbar">
-      <PaneHistory :pane="pane" @navigate="emit('history', $event)" />
       <SituateButton
         variant="plain"
         ref="trigger"
@@ -76,8 +77,7 @@ onBeforeUnmount(() => dialog.value?.element?.close());
         aria-haspopup="dialog"
         @click="open"
       >
-        <span>{{ title }}</span
-        ><SituateIcon name="chevron" />
+        <span>{{ title }}</span><SituateIcon name="chevron" />
       </SituateButton>
       <SituateButton
         variant="plain"
@@ -89,10 +89,13 @@ onBeforeUnmount(() => dialog.value?.element?.close());
       >
         <SituateIcon name="restore" />
       </SituateButton>
-      <SituateIconButton
-        icon="more"
-        :label="`${copy.paneOptions}: ${title}`"
-        @click="emit('options', $event)"
+      <PaneControls
+        :pane="pane"
+        :title="title"
+        :options-id="optionsId"
+        :options-open="optionsOpen"
+        @history="emit('history', $event)"
+        @options="emit('options', $event)"
       />
     </div>
     <SituateDialog
@@ -177,13 +180,6 @@ onBeforeUnmount(() => dialog.value?.element?.close());
   flex-shrink: 0;
   width: 44px;
   justify-content: center;
-}
-.maximized-pane-toolbar :deep(.situate-icon-button) {
-  width: 44px;
-  height: 44px;
-  flex-basis: 44px;
-  padding: 12px;
-  border-radius: 8px;
 }
 @media (hover: hover) {
   .switch-pane:hover,

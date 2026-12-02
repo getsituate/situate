@@ -15,7 +15,7 @@ test("pane layout retains automatic focus but shows outlines only during keyboar
   page,
   visual,
 }) => {
-  const trigger = page.locator(".surface-pane-options");
+  const trigger = page.locator(".surface-pane-actions .pane-options-trigger");
   await trigger.click();
   const menu = page.getByRole("menu", { name: "Pane layout", exact: true });
   const first = menu.getByRole("menuitem", { name: "Add pane to the right" });
@@ -61,15 +61,14 @@ for (const width of [1440, 390]) {
         .getByRole("menuitem", { name: "Pane layout", exact: true })
         .click();
     } else {
-      await page.locator(".surface-pane-options").click();
+      await page.locator(".surface-pane-actions .pane-options-trigger").click();
     }
     const menu = page.getByRole("menu", { name: "Pane layout", exact: true });
     const actions = menu.getByRole("menuitem");
-    await expect(actions).toHaveText([
-      "Add pane to the right",
-      "Add pane below",
-      "Close pane",
-    ]);
+    await expect(actions).toHaveCount(3);
+    await expect(actions.nth(0)).toHaveAccessibleName("Add pane to the right");
+    await expect(actions.nth(1)).toHaveAccessibleName("Add pane below");
+    await expect(actions.nth(2)).toHaveAccessibleName("Close pane");
     await expect(menu.locator("svg")).toHaveCount(0);
     await expect(page.getByRole("dialog", { name: "Pane layout" })).toHaveCount(
       0,

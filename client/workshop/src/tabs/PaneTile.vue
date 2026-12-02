@@ -1,14 +1,9 @@
 <script setup lang="ts">
 import { computed } from "vue";
-import {
-  SituateIcon,
-  SituateIconButton,
-  SituateButton,
-  SituateLoading,
-} from "../ui";
+import { SituateIcon, SituateLoading } from "../ui";
 import copy from "../localization/en.tabs.json";
 import PaneBody from "./PaneBody.vue";
-import PaneHistory from "./PaneHistory.vue";
+import PaneControls from "./PaneControls.vue";
 import {
   currentView,
   viewIcons,
@@ -66,53 +61,29 @@ function activate() {
     @pointerdown="activate"
   >
     <header v-if="!compact" class="pane-toolbar">
-      <SituateButton
-        variant="plain"
+      <span
         class="pane-grip"
         draggable="true"
-        :aria-label="copy.drag"
+        aria-hidden="true"
         :title="copy.drag"
         @dragstart="dragStart"
         @dragend="emit('drag', null)"
-        :aria-haspopup="optionsId ? 'menu' : undefined"
-        :popovertarget="optionsId"
-        @click.prevent="emit('options', pane.id, $event)"
       >
         <SituateIcon name="grip" />
-      </SituateButton>
-      <PaneHistory
+      </span>
+      <div class="pane-title" tabindex="-1" :title="title">
+        <SituateIcon :name="viewIcons[currentView(pane)]" />
+        <span>{{ title }}</span>
+      </div>
+      <PaneControls
         :pane="pane"
-        @navigate="
+        :title="title"
+        :options-id="optionsId"
+        :options-open="optionsOpen"
+        @history="
           emit('action', { type: 'history', id: pane.id, delta: $event })
         "
-      />
-      <SituateButton
-        variant="plain"
-        class="pane-title"
-        :title="title"
-        :aria-haspopup="optionsId ? 'menu' : undefined"
-        :popovertarget="optionsId"
-        @click.prevent="emit('options', pane.id, $event)"
-      >
-        <SituateIcon
-          v-if="!optionsId"
-          :name="viewIcons[currentView(pane)]"
-        /><span>{{ title }}</span>
-      </SituateButton>
-      <SituateIconButton
-        icon="more"
-        :label="`${copy.paneOptions}: ${title}`"
-        :aria-haspopup="optionsId ? 'menu' : undefined"
-        :aria-expanded="optionsId ? optionsOpen : undefined"
-        :popovertarget="optionsId"
-        @click.prevent="emit('options', pane.id, $event)"
-        @keydown.down.prevent="emit('options', pane.id, $event)"
-      />
-      <SituateIconButton
-        v-if="optionsId"
-        icon="close"
-        :label="copy.closePane"
-        @click="emit('action', { type: 'close-pane', id: pane.id })"
+        @options="emit('options', pane.id, $event)"
       />
     </header>
     <div class="pane-body">
@@ -202,13 +173,6 @@ function activate() {
     var(--situate-surface)
   );
 }
-.pane-toolbar :deep(.situate-icon-button) {
-  width: 32px;
-  height: 36px;
-  flex-basis: 32px;
-  padding: 8px;
-  border-radius: 8px;
-}
 .pane-grip {
   display: grid;
   place-items: center;
@@ -258,7 +222,7 @@ function activate() {
 }
 .drop-targets {
   position: absolute;
-  inset: 48px 4px 4px;
+  inset: calc(var(--situate-target-min) + 9px) 4px 4px;
   display: grid;
   grid-template-columns: 1fr 1.5fr 1fr;
   grid-template-rows: 1fr 1fr 1fr;
@@ -290,16 +254,5 @@ function activate() {
 .drop-targets div:hover {
   background: var(--situate-accent-strong, var(--situate-violet-deep));
   color: var(--situate-surface);
-}
-@media (pointer: coarse) {
-  .pane-toolbar :deep(.situate-icon-button),
-  .pane-title,
-  .pane-grip {
-    height: 44px;
-  }
-  .pane-toolbar :deep(.situate-icon-button) {
-    width: 44px;
-    flex-basis: 44px;
-  }
 }
 </style>

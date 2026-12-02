@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { computed } from "vue";
-import { SituateButton, SituateIcon, SituateIconButton } from "@situate/ui";
+import { SituateIcon, SituateTooltip } from "@situate/ui";
 import { t } from "@situate/localization";
-import PaneHistory from "./PaneHistory.vue";
+import PaneControls from "./PaneControls.vue";
 import type { Pane, TopicTab, LayoutIntent } from "../model";
 import { currentEntry, type ViewTarget } from "../navigation";
 import type { ShortcutLookup } from "../shortcuts";
@@ -70,62 +70,38 @@ function activate() {
     @pointerdown="$event.button < 3 && activate()"
   >
     <header v-if="!compact" class="pane-toolbar">
-      <SituateButton
-        variant="plain"
+      <span
         class="pane-grip"
         draggable="true"
-        :aria-label="t('layoutUi.drag')"
+        aria-hidden="true"
         :title="t('layoutUi.drag')"
         @dragstart="dragStart"
         @dragend="emit('drag', null)"
-        aria-haspopup="menu"
-        :popovertarget="optionsId"
-        @click.prevent="showOptions"
-        @keydown.down.exact.prevent="showOptions"
-        @keydown.up.exact.prevent="showOptions"
       >
         <SituateIcon name="grip" />
-      </SituateButton>
-      <PaneHistory
+      </span>
+      <SituateTooltip
+        v-slot="{ triggerAttrs }"
+        :text="t('layoutUi.title', { title })"
+      >
+        <div class="pane-title" tabindex="-1" v-bind="triggerAttrs">
+          <span data-localization-content="user">{{ title }}</span>
+        </div>
+      </SituateTooltip>
+      <PaneControls
         :pane="pane"
+        :title="title"
         :shortcut="active ? shortcut : undefined"
-        @navigate="
+        :options-id="optionsId"
+        :options-open="optionsOpen"
+        @options="showOptions"
+        @history="
           emit('intent', {
             type: 'history',
             tabId: tab.id,
             paneId: pane.id,
             delta: $event,
           })
-        "
-      />
-      <SituateButton
-        variant="plain"
-        class="pane-title"
-        :title="t('layoutUi.title', { title })"
-        aria-haspopup="menu"
-        :popovertarget="optionsId"
-        @click.prevent="showOptions"
-        @keydown.down.exact.prevent="showOptions"
-        @keydown.up.exact.prevent="showOptions"
-      >
-        <span data-localization-content="user">{{ title }}</span>
-      </SituateButton>
-      <SituateIconButton
-        icon="more"
-        :label="t('layoutUi.namedPaneOptions', { title })"
-        aria-haspopup="menu"
-        :aria-expanded="optionsOpen"
-        :popovertarget="optionsId"
-        @click.prevent="showOptions"
-        @keydown.down.exact.prevent="showOptions"
-        @keydown.up.exact.prevent="showOptions"
-      />
-      <SituateIconButton
-        icon="close"
-        :label="t('layoutUi.closePane')"
-        :shortcut="active ? shortcut?.('layout.close-only-pane') : undefined"
-        @click="
-          emit('intent', { type: 'close-pane', tabId: tab.id, paneId: pane.id })
         "
       />
     </header>
@@ -186,7 +162,6 @@ function activate() {
   box-shadow: none;
 }
 .pane-toolbar {
-  --pane-control-size: 36px;
   display: flex;
   gap: 0;
   flex: 0 0 auto;
@@ -203,19 +178,12 @@ function activate() {
     var(--situate-surface)
   );
 }
-.pane-toolbar :deep(.situate-icon-button),
-.pane-grip {
-  width: var(--pane-control-size);
-  height: var(--pane-control-size);
-  flex: 0 0 var(--pane-control-size);
-  padding: var(--situate-space-2);
-  border-radius: var(--situate-radius-small);
-}
 .pane-grip {
   display: grid;
   place-items: center;
-  border: 0;
-  background: transparent;
+  width: 26px;
+  height: var(--situate-target-min);
+  flex: 0 0 26px;
   color: var(--situate-muted);
   cursor: grab;
 }
@@ -225,10 +193,8 @@ function activate() {
   align-items: center;
   flex: 1;
   min-width: 0;
-  height: var(--pane-control-size);
+  height: var(--situate-target-min);
   padding: 0 var(--situate-space-1-5);
-  border: 0;
-  background: transparent;
   text-align: start;
   font-size: var(--situate-text-caption);
   font-weight: 600;
@@ -238,11 +204,9 @@ function activate() {
   white-space: nowrap;
   text-overflow: ellipsis;
 }
-.pane-title svg {
-  width: 16px;
-  height: 16px;
-  flex-shrink: 0;
-  color: var(--situate-muted);
+.pane-title:focus-visible {
+  outline: var(--situate-stroke-focus) solid var(--situate-cobalt);
+  outline-offset: var(--situate-focus-offset);
 }
 .pane-view {
   height: 100%;
@@ -257,7 +221,7 @@ function activate() {
 }
 .drop-targets {
   position: absolute;
-  inset: 48px 4px 4px;
+  inset: calc(var(--situate-target-min) + 9px) 4px 4px;
   display: grid;
   grid-template-columns: 1fr 1.5fr 1fr;
   grid-template-rows: 1fr 1fr 1fr;
@@ -289,10 +253,5 @@ function activate() {
 .drop-targets div:hover {
   background: var(--situate-accent-strong, var(--situate-violet-deep));
   color: var(--situate-surface);
-}
-@media (pointer: coarse) {
-  .pane-toolbar {
-    --pane-control-size: var(--situate-target-min);
-  }
 }
 </style>

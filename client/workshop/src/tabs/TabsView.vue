@@ -21,6 +21,7 @@ import MaximizedPaneHeader from "./MaximizedPaneHeader.vue";
 import copy from "../localization/en.tabs.json";
 import SplitLayout from "./SplitLayout.vue";
 import PaneTile from "./PaneTile.vue";
+import PaneControls from "./PaneControls.vue";
 import PaneHistory from "./PaneHistory.vue";
 import PanePager from "./PanePager.vue";
 import TabActions from "./TabActions.vue";
@@ -41,7 +42,7 @@ import {
 const props = defineProps<{
   state: TabsState;
   initialMove?: boolean;
-  paneOptionsMenu?: boolean;
+  conversationTabTitles?: boolean;
   mobile: boolean;
   workspaceName: string;
   navigationId: string;
@@ -60,9 +61,13 @@ const emit = defineEmits<{
 const tab = computed(() => activeTab(props.state));
 const paneTitle = (pane: Pane) => titleForPane(pane, props.state);
 const tabName = (tab: Parameters<typeof titleForTab>[0]) =>
-  titleForTab(tab, props.paneOptionsMenu ? props.state : undefined);
+  titleForTab(tab, props.conversationTabTitles ? props.state : undefined);
 const paneMenuId = useId();
-const paneMenu = ref<{ id: string; anchor: HTMLElement }>();
+const paneMenu = ref<{
+  id: string;
+  anchor: HTMLElement;
+  initialFocus: "first" | "last";
+}>();
 const root = ref<HTMLElement>();
 const tablist = ref<HTMLElement>();
 const tabNavigation = ref<HTMLElement>();
@@ -97,7 +102,7 @@ const treeSize = computed(() =>
     : { width: 0, height: 0 },
 );
 const dragging = ref<string | null>(null);
-const mode = ref<"tab" | "pane" | "move" | "all">("tab");
+const mode = ref<"tab" | "move" | "all">("tab");
 const selectedPane = ref("");
 const selectedTab = ref("");
 const renameOrigin = ref<"surface" | "all">("surface");
@@ -116,11 +121,9 @@ const edge = ref<Edge>("right");
 const title = computed(() =>
   mode.value === "tab"
     ? copy.rename
-    : mode.value === "pane"
-      ? copy.paneOptions
-      : mode.value === "move"
-        ? copy.movePane
-        : copy.allTabs,
+    : mode.value === "move"
+      ? copy.movePane
+      : copy.allTabs,
 );
 let observer: ResizeObserver | undefined;
 let returnFocus: HTMLElement | null = null;
@@ -167,7 +170,7 @@ onMounted(() => {
   if (props.initialMove)
     void nextTick(() => {
       const trigger = root.value?.querySelector<HTMLElement>(
-        narrow.value ? ".mobile-pane-options" : ".pane-title",
+        narrow.value ? ".mobile-pane-options" : ".pane-options-trigger",
       );
       if (trigger) {
         open("move", trigger);
@@ -265,27 +268,40 @@ function focusDialog() {
       : '.tab-sheet-select[aria-current="true"]';
   dialog.value?.element
     ?.querySelector<HTMLElement>(
-      mode.value === "all"
-        ? allTarget
-        : "input, .situate-select-trigger, .pane-actions button",
+      mode.value === "all" ? allTarget : "input, .situate-select-trigger",
     )
     ?.focus();
 }
-function open(
-  which: typeof mode.value,
-  event: MouseEvent | KeyboardEvent | HTMLElement,
-  pane = "",
-) {
+function togglePaneMenu(id: string | undefined, event: Event | HTMLElement) {
+  if (!id) return;
   const anchor =
     event instanceof HTMLElement ? event : (event.currentTarget as HTMLElement);
-  if (which === "pane" && props.paneOptionsMenu) {
-    const id = pane || tab.value?.active;
-    if (!id) return;
-    paneMenu.value =
-      paneMenu.value?.anchor === anchor ? undefined : { id, anchor };
+  if (event instanceof MouseEvent && paneMenu.value?.anchor === anchor) {
+    anchor.focus({ preventScroll: true });
+    paneMenu.value = undefined;
     return;
   }
-  returnFocus = anchor;
+  paneMenu.value = {
+    id,
+    anchor,
+    initialFocus:
+      event instanceof KeyboardEvent && event.key === "ArrowUp"
+        ? "last"
+        : "first",
+  };
+}
+function movePane() {
+  const menu = paneMenu.value;
+  if (!menu) return;
+  void nextTick(() => open("move", menu.anchor, menu.id));
+}
+function open(
+  which: "move" | "all",
+  event: MouseEvent | HTMLElement,
+  pane = "",
+) {
+  returnFocus =
+    event instanceof HTMLElement ? event : (event.currentTarget as HTMLElement);
   returnFocus.focus();
   mode.value = which;
   renameOrigin.value = "surface";
@@ -305,7 +321,7 @@ function open(
     } else
       dialog.value?.element
         ?.querySelector<HTMLElement>(
-          '.pane-actions button, .tab-sheet-select[aria-current="true"], .situate-select-trigger',
+          '.tab-sheet-select[aria-current="true"], .situate-select-trigger',
         )
         ?.focus();
   });
@@ -566,24 +582,23 @@ defineExpose({ focusPaneHeader });
         @close="closeTab(tab.id, 'surface')"
       />
       <div v-if="focusPane && lonePane" class="surface-pane-actions">
+        <PaneControls
+          v-if="!narrow"
+          :pane="focusPane"
+          :title="paneTitle(focusPane)"
+          :options-id="paneMenuId"
+          :options-open="paneMenu?.id === focusPane.id"
+          @history="
+            paneAction({ type: 'history', id: focusPane.id, delta: $event })
+          "
+          @options="togglePaneMenu(focusPane.id, $event)"
+        />
         <PaneHistory
+          v-else
           :pane="focusPane"
           @navigate="
             paneAction({ type: 'history', id: focusPane.id, delta: $event })
           "
-        />
-        <SituateIconButton
-          v-if="!narrow"
-          class="surface-pane-options"
-          icon="split"
-          :label="`${copy.paneOptions}: ${paneTitle(focusPane)}`"
-          :aria-haspopup="paneOptionsMenu ? 'menu' : undefined"
-          :aria-expanded="
-            paneOptionsMenu ? paneMenu?.id === focusPane.id : undefined
-          "
-          :popovertarget="paneOptionsMenu ? paneMenuId : undefined"
-          @click.prevent="open('pane', $event, focusPane.id)"
-          @keydown.down.prevent="open('pane', $event, focusPane.id)"
         />
       </div>
       <TabActions
@@ -597,7 +612,7 @@ defineExpose({ focusPaneHeader });
         @close-all="act({ type: 'close-all-tabs' })"
         :label="lonePane ? copy.surfaceActions : copy.tabOptions"
         @create="createTab"
-        @layout="open('pane', $event, focusPane?.id)"
+        @layout="togglePaneMenu(focusPane?.id, $event)"
         @rename="renameTab(tab.id, 'surface', $event)"
         @close="closeTab(tab.id, 'surface')"
       />
@@ -626,12 +641,14 @@ defineExpose({ focusPaneHeader });
           v-if="tab.maximized && focusPane && !lonePane"
           :pane="focusPane"
           :panes="pagerPanes"
+          :options-id="paneMenuId"
+          :options-open="paneMenu?.id === focusPane.id"
           @select="emit('action', { type: 'select-pane', id: $event })"
           @restore="act({ type: 'maximize', id: focusPane.id })"
           @history="
             paneAction({ type: 'history', id: focusPane.id, delta: $event })
           "
-          @options="open('pane', $event, focusPane.id)"
+          @options="togglePaneMenu(focusPane.id, $event)"
         />
         <div
           v-else-if="narrow && !lonePane && focusPane"
@@ -653,13 +670,12 @@ defineExpose({ focusPaneHeader });
             class="mobile-pane-options"
             icon="more"
             :label="`${copy.paneOptions}: ${paneTitle(focusPane)}`"
-            :aria-haspopup="paneOptionsMenu ? 'menu' : undefined"
-            :aria-expanded="
-              paneOptionsMenu ? paneMenu?.id === focusPane.id : undefined
-            "
-            :popovertarget="paneOptionsMenu ? paneMenuId : undefined"
-            @click.prevent="open('pane', $event, focusPane.id)"
-            @keydown.down.prevent="open('pane', $event, focusPane.id)"
+            aria-haspopup="menu"
+            :aria-expanded="paneMenu?.id === focusPane.id"
+            :popovertarget="paneMenuId"
+            @click.prevent="togglePaneMenu(focusPane.id, $event)"
+            @keydown.down.exact.prevent="togglePaneMenu(focusPane.id, $event)"
+            @keydown.up.exact.prevent="togglePaneMenu(focusPane.id, $event)"
           />
         </div>
         <div class="layout-scroll">
@@ -678,9 +694,8 @@ defineExpose({ focusPaneHeader });
               active
               :dragging="null"
               :maximized="true"
-              :compact="narrow || lonePane || !!tab.maximized"
+              compact
               @action="paneAction"
-              @options="(id, event) => open('pane', event, id)"
             >
               <template v-if="$slots.pane" #pane="slotProps">
                 <slot name="pane" v-bind="slotProps" />
@@ -692,10 +707,10 @@ defineExpose({ focusPaneHeader });
               :tab="tab"
               :state="state"
               :dragging="dragging"
-              :options-id="paneOptionsMenu ? paneMenuId : undefined"
+              :options-id="paneMenuId"
               :options-pane-id="paneMenu?.id"
               @action="paneAction"
-              @options="(id, event) => open('pane', event, id)"
+              @options="togglePaneMenu"
               @drag="dragging = $event"
             >
               <template v-if="$slots.pane" #pane="slotProps">
@@ -707,11 +722,11 @@ defineExpose({ focusPaneHeader });
       </section>
     </div>
     <SituateMenu
-      v-if="paneOptionsMenu"
       :id="paneMenuId"
       :label="copy.paneOptions"
       :open="!!paneMenu"
       :anchor="paneMenu?.anchor"
+      :initial-focus="paneMenu?.initialFocus"
       @close="paneMenu = undefined"
     >
       <template v-if="paneMenu">
@@ -734,7 +749,7 @@ defineExpose({ focusPaneHeader });
           variant="plain"
           role="menuitem"
           tabindex="-1"
-          @click="open('move', paneMenu.anchor, paneMenu.id)"
+          @click="movePane"
           >{{ copy.movePane }}</SituateButton
         >
         <SituateButton
@@ -790,48 +805,15 @@ defineExpose({ focusPaneHeader });
             type="button"
             @click="close"
           >
-            {{ copy.cancel }}</SituateButton
-          ><SituateButton variant="primary" size="small" type="submit">
+            {{ copy.cancel }}</SituateButton><SituateButton
+            variant="primary"
+            size="small"
+            type="submit"
+          >
             {{ copy.save }}
           </SituateButton>
         </div>
       </form>
-      <div v-else-if="mode === 'pane' && tab" class="pane-actions">
-        <SituateButton
-          variant="plain"
-          @click="act({ type: 'split', id: selectedPane, edge: 'right' })"
-        >
-          <SituateIcon name="split" />{{ copy.splitRight }}
-        </SituateButton>
-        <SituateButton
-          variant="plain"
-          @click="act({ type: 'split', id: selectedPane, edge: 'bottom' })"
-        >
-          <SituateIcon name="split" class="rotate-icon" />{{ copy.splitBelow }}
-        </SituateButton>
-        <SituateButton
-          variant="plain"
-          v-if="paneIds.length > 1"
-          @click="mode = 'move'"
-        >
-          <SituateIcon name="grip" />{{ copy.movePane }}
-        </SituateButton>
-        <SituateButton
-          variant="plain"
-          v-if="!narrow && paneIds.length > 1"
-          @click="act({ type: 'maximize', id: selectedPane })"
-        >
-          <SituateIcon :name="tab.maximized ? 'restore' : 'expand'" />{{
-            tab.maximized ? copy.restore : copy.maximize
-          }}
-        </SituateButton>
-        <SituateButton
-          variant="plain"
-          @click="act({ type: 'close-pane', id: selectedPane })"
-        >
-          <SituateIcon name="close" />{{ copy.closePane }}
-        </SituateButton>
-      </div>
       <form
         v-else-if="mode === 'move' && tab"
         class="move-pane-form"
@@ -876,8 +858,10 @@ defineExpose({ focusPaneHeader });
         </SituateSelect>
         <div class="dialog-actions">
           <SituateButton variant="secondary" type="button" @click="close">
-            {{ copy.cancel }}</SituateButton
-          ><SituateButton variant="primary" type="submit">
+            {{ copy.cancel }}</SituateButton><SituateButton
+            variant="primary"
+            type="submit"
+          >
             {{ copy.move }}
           </SituateButton>
         </div>
@@ -1000,7 +984,6 @@ defineExpose({ focusPaneHeader });
 .surface-pane-actions {
   display: flex;
   align-items: center;
-  gap: 4px;
   padding-inline-start: 8px;
   margin-inline-start: 8px;
   border-inline-start: 1px solid var(--situate-line);
@@ -1146,36 +1129,6 @@ defineExpose({ focusPaneHeader });
 }
 .rename-form .dialog-actions {
   margin-top: 16px;
-}
-.pane-actions {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-.pane-actions button {
-  display: flex;
-  align-items: center;
-  gap: 14px;
-  min-height: 48px;
-  padding: 10px;
-  border: 0;
-  border-radius: 10px;
-  background: transparent;
-  text-align: start;
-  font-size: 14px;
-}
-.pane-actions button:hover {
-  background: var(--situate-accent-soft, var(--situate-lilac));
-}
-.pane-actions button svg {
-  flex-shrink: 0;
-  color: var(--situate-muted);
-}
-.pane-actions button svg:nth-child(2) {
-  margin-inline-start: auto;
-}
-.rotate-icon {
-  transform: rotate(90deg);
 }
 .all-tab-list {
   display: flex;
@@ -1350,8 +1303,5 @@ defineExpose({ focusPaneHeader });
   max-height: max(0px, calc(var(--app-content-height, 100dvh) - 12px));
   padding: 24px;
   border-radius: 24px 24px 0 0;
-}
-.pane-actions button:disabled {
-  color: var(--situate-control-line);
 }
 </style>

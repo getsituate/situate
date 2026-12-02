@@ -50,10 +50,10 @@ async function newTab(page: Page) {
 async function paneOptions(page: Page) {
   const trigger = page.locator(
     [
-      ".surface-pane-options",
+      ".surface-pane-actions .pane-options-trigger",
       ".mobile-pane-header > [aria-haspopup='menu']",
-      ".maximized-pane-toolbar > [aria-haspopup='menu']",
-      ".pane-tile.active .pane-toolbar > [aria-expanded][aria-haspopup='menu']",
+      ".maximized-pane-toolbar .pane-options-trigger",
+      ".pane-tile.active .pane-options-trigger",
     ].join(", "),
   );
   if (await trigger.isVisible()) await trigger.click();
@@ -210,7 +210,7 @@ for (const width of [1440, 390]) {
       const trigger = page.locator(
         width < 600
           ? ".mobile-pane-header > [aria-haspopup='menu']"
-          : ".pane-tile.active .pane-toolbar > [aria-expanded][aria-haspopup='menu']",
+          : ".pane-tile.active .pane-options-trigger",
       );
       await expect(trigger).toBeFocused();
       await (
@@ -453,13 +453,12 @@ for (const viewport of [
           .poll(async () => (await stored(page))?.layout.tabs[0]?.panes.length)
           .toBe(2);
         const iconButtons = page.locator(
-          ".pane-tile.active .pane-toolbar button:has(> svg)",
+          ".pane-tile.active .pane-controls button",
         );
-        await expect(iconButtons).toHaveCount(5);
+        await expect(iconButtons).toHaveCount(3);
         for (const control of await iconButtons.all()) {
-          const size = viewport.touch ? "44px" : "36px";
-          await expect(control).toHaveCSS("width", size);
-          await expect(control).toHaveCSS("height", size);
+          await expect(control).toHaveCSS("width", "44px");
+          await expect(control).toHaveCSS("height", "44px");
           await expectCenteredIcon(control);
         }
         await expect(page.locator(".topic-panel > footer")).toHaveCount(0);
@@ -1280,7 +1279,7 @@ test("opening a new chat from the empty pane focuses its composer on first load"
   await expect(composer).toHaveValue("A first message");
 });
 
-test("each tiled pane can be closed directly and its toolbar clears the divider", async ({
+test("the same pane controls move from the tab strip to each pane after splitting", async ({
   page,
 }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
@@ -1288,45 +1287,54 @@ test("each tiled pane can be closed directly and its toolbar clears the divider"
   await page.goto("/");
   const composer = page.getByRole("textbox", { name: "Message", exact: true });
   await composer.fill("Keep this draft");
-  await (
-    await paneOptions(page)
-  )
-    .getByRole("menuitem", { name: "Add pane to the right", exact: true })
-    .click();
+  const controls = (surface: ReturnType<Page["locator"]>) =>
+    surface.locator(".pane-controls").getByRole("button");
+  const tabHeader = page.locator(".tab-header");
+  await expect(page.locator(".pane-toolbar")).toHaveCount(0);
+  await expect(controls(tabHeader)).toHaveCount(3);
+  const stripControls = await controls(tabHeader).evaluateAll((buttons) =>
+    buttons.map((button) => ({
+      icon: button.querySelector("path")?.getAttribute("d"),
+      width: button.getBoundingClientRect().width,
+      height: button.getBoundingClientRect().height,
+    })),
+  );
+  const menu = await paneOptions(page);
+  await expect(menu.getByRole("menuitem")).toHaveCount(3);
+  await menu.getByRole("menuitem", { name: "Add pane to the right" }).click();
 
   const panes = page.locator(".pane-tile");
   await expect(panes).toHaveCount(2);
-  const left = panes.first();
-  const right = panes.last();
-  for (const pane of [left, right]) {
-    const more = pane.locator(
-      '.pane-toolbar > [aria-expanded][aria-haspopup="menu"]',
+  await expect(controls(tabHeader)).toHaveCount(0);
+  for (const pane of await panes.all()) {
+    await expect(controls(pane).nth(0)).toHaveAccessibleName(
+      "Back in this pane",
     );
-    const close = pane.getByRole("button", { name: "Close pane", exact: true });
-    await expect(more).toBeVisible();
-    await expect(close).toBeVisible();
-    const menuBox = (await more.boundingBox())!;
-    const closeBox = (await close.boundingBox())!;
-    expect(menuBox.x + menuBox.width).toBeLessThanOrEqual(closeBox.x);
-    await close.hover({
-      position: { x: closeBox.width - 1, y: closeBox.height / 2 },
-    });
-    await expect(close).toHaveCSS("cursor", "pointer");
-    await expect(close).toHaveCSS(
-      "background-color",
-      /^(?!rgba\(0, 0, 0, 0\))/,
+    await expect(controls(pane).nth(1)).toHaveAccessibleName(
+      "Forward in this pane",
     );
+    await expect(controls(pane).nth(2)).toHaveAccessibleName(/^Pane layout:/);
+    await expect(pane.getByRole("button", { name: "Close pane" })).toHaveCount(
+      0,
+    );
+    for (const [index, control] of (await controls(pane).all()).entries()) {
+      const expected = stripControls[index]!;
+      await expect(control.locator("path")).toHaveAttribute(
+        "d",
+        expected.icon!,
+      );
+      await expect(control).toHaveCSS("width", `${expected.width}px`);
+      await expect(control).toHaveCSS("height", `${expected.height}px`);
+    }
   }
 
-  const more = left.locator(
-    '.pane-toolbar > [aria-expanded][aria-haspopup="menu"]',
-  );
-  await more.click();
-  const menu = page.getByRole("menu", { name: "Pane layout", exact: true });
-  await expect(menu).toBeVisible();
-  await more.click();
+  const leftTrigger = panes.first().locator(".pane-options-trigger");
+  await leftTrigger.click();
+  await expect(menu.getByRole("menuitem")).toHaveCount(5);
+  await leftTrigger.click();
   await expect(menu).not.toBeVisible();
-  await right.getByRole("button", { name: "Close pane", exact: true }).click();
+  await panes.last().locator(".pane-options-trigger").click();
+  await menu.getByRole("menuitem", { name: "Close pane", exact: true }).click();
   await expect(panes).toHaveCount(1);
   await expect(composer).toHaveValue("Keep this draft");
   await expect(
@@ -1539,7 +1547,6 @@ test(
       .getByRole("button", { name: "Files", exact: true })
       .click();
     await panes.last().locator(".pane-title").click();
-    await page.keyboard.press("Escape");
     await (
       await navigation(page)
     )
