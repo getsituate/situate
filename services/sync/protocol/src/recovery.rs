@@ -5,6 +5,9 @@ use zeroize::Zeroizing;
 
 use crate::{Error, GenesisAttachment, Id, RECOVERY_CIPHERTEXT_BYTES, RecoveryRecord, Scope, cbor};
 
+mod challenge;
+pub use challenge::{ReceivedRecoveryChallenge, RecoveryProofError};
+
 const PREFIX: &str = "situate-r1-";
 const NONCE: [u8; 12] = [0; 12];
 const CLEAR_BYTES: usize = RECOVERY_CIPHERTEXT_BYTES - 16;
@@ -131,6 +134,14 @@ pub fn open_recovery(
     key: &RecoveryKey,
     attachment: GenesisAttachment<'_>,
 ) -> Result<OpenedRecovery, Error> {
+    open_with_signer(scope, key, attachment).map(|(opened, _)| opened)
+}
+
+fn open_with_signer(
+    scope: &Scope,
+    key: &RecoveryKey,
+    attachment: GenesisAttachment<'_>,
+) -> Result<(OpenedRecovery, signature::Ed25519KeyPair), Error> {
     attachment.verify_ciphertext(scope)?;
     let record = attachment.record;
     let signer = recovery_signing_key(scope, key, record.generation, &record.id)?;
@@ -150,10 +161,13 @@ pub fn open_recovery(
     let content_key = Zeroizing::new(decoder.bytes_fixed()?);
     let genesis_signing_key = decoder.bytes_fixed()?;
     decoder.finish()?;
-    Ok(OpenedRecovery {
-        content_key,
-        genesis_signing_key,
-    })
+    Ok((
+        OpenedRecovery {
+            content_key,
+            genesis_signing_key,
+        },
+        signer,
+    ))
 }
 
 struct SeedLength;
