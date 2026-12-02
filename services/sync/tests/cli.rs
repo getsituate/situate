@@ -321,6 +321,78 @@ fn connection_errors_never_report_readiness_or_echo_credentials() {
 }
 
 #[test]
+fn local_tls_configuration_fails_closed_before_opening_a_store() {
+    const CERT: &str = "SITUATE_SYNC_LOCAL_TLS_CERT_FILE";
+    const KEY: &str = "SITUATE_SYNC_LOCAL_TLS_KEY_FILE";
+    let dir = tempdir().unwrap();
+    let cert = dir.path().join("certificate.pem");
+    fs::write(&cert, "not a certificate").unwrap();
+    for (cert, key, listen, allow_http, expected) in [
+        (
+            Some(cert.as_path()),
+            None,
+            "127.0.0.1:0",
+            false,
+            "SITUATE_SYNC_LOCAL_TLS_CERT_FILE and SITUATE_SYNC_LOCAL_TLS_KEY_FILE must both be absolute file paths",
+        ),
+        (
+            None,
+            Some(cert.as_path()),
+            "127.0.0.1:0",
+            true,
+            "SITUATE_SYNC_LOCAL_TLS_CERT_FILE and SITUATE_SYNC_LOCAL_TLS_KEY_FILE must both be absolute file paths",
+        ),
+        (
+            Some(cert.as_path()),
+            Some(std::path::Path::new("relative.pem")),
+            "127.0.0.1:0",
+            false,
+            "SITUATE_SYNC_LOCAL_TLS_CERT_FILE and SITUATE_SYNC_LOCAL_TLS_KEY_FILE must both be absolute file paths",
+        ),
+        (
+            Some(cert.as_path()),
+            Some(cert.as_path()),
+            "127.0.0.1:0",
+            false,
+            "cannot read local TLS key PEM",
+        ),
+        (
+            None,
+            None,
+            "127.0.0.1:0",
+            false,
+            "local mail requires TLS or --allow-local-http on loopback",
+        ),
+        (
+            None,
+            None,
+            "0.0.0.0:0",
+            true,
+            "local mail requires TLS or --allow-local-http on loopback",
+        ),
+    ] {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_situate-sync"));
+        command
+            .args(["--listen", listen])
+            .env_remove("SITUATE_SYNC_DATABASE_URL")
+            .env("SITUATE_SYNC_LOCAL_MAIL", "1")
+            .env("SITUATE_SYNC_CODE_KEY", "ab".repeat(32));
+        for (name, value) in [(CERT, cert), (KEY, key)] {
+            match value {
+                Some(path) => command.env(name, path),
+                None => command.env_remove(name),
+            };
+        }
+        if allow_http {
+            command.arg("--allow-local-http");
+        }
+        let mut service = Service::spawn(&mut command);
+        assert!(!service.wait_exit().success());
+        assert_eq!(service.stderr(), format!("situate-sync: {expected}\n"));
+    }
+}
+
+#[test]
 #[cfg(feature = "postgres-tests")]
 fn local_account_routes_require_exact_opt_in_and_a_hex_key() {
     let dir = tempdir().unwrap();
@@ -342,6 +414,9 @@ fn local_account_routes_require_exact_opt_in_and_a_hex_key() {
             .env_remove("SITUATE_SYNC_CODE_KEY");
         if let Some(flag) = flag {
             command.env("SITUATE_SYNC_LOCAL_MAIL", flag);
+            if flag == "1" {
+                command.arg("--allow-local-http");
+            }
         }
         if let Some(key) = key {
             command.env("SITUATE_SYNC_CODE_KEY", key);

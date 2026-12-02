@@ -21,9 +21,24 @@ services:
       <<: *no-client-proxy
       SITUATE_SYNC_DATABASE_URL: postgres://situate:local-only@postgres:5432/situate
       SITUATE_SYNC_LOCAL_MAIL: "1"
+      SITUATE_SYNC_LOCAL_TLS_CERT_FILE: /run/situate-sync/tls.crt
+      SITUATE_SYNC_LOCAL_TLS_KEY_FILE: /run/situate-sync/tls.key
       SITUATE_SYNC_ACCOUNT_BYTES:
       SITUATE_SYNC_STAGING_BYTES:
       SITUATE_SYNC_CODE_KEY: ${SYNC_STACK_CODE_KEY:?Start with local-stack.sh}
+    volumes:
+      - type: bind
+        source: ${SYNC_STACK_TLS_DIR:?Start with local-stack.sh}/tls.crt
+        target: /run/situate-sync/tls.crt
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${SYNC_STACK_TLS_DIR:?Start with local-stack.sh}/tls.key
+        target: /run/situate-sync/tls.key
+        read_only: true
+        bind:
+          create_host_path: false
     ports: ["127.0.0.1::8080"]
     depends_on:
       postgres:

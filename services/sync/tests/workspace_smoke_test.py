@@ -3,6 +3,7 @@ import json
 import os
 import secrets
 import shutil
+import ssl
 import stat
 import subprocess
 import unittest
@@ -69,6 +70,10 @@ def run_flow(test, before, after):
     with TemporaryDirectory(prefix="sync-workspace-smoke-") as work:
         work_dir = Path(work)
         restarted = work_dir / "restarted"
+        subprocess.run([
+            "bash", "-c", 'source "$1"; umask 077; make_tls_authority "$2"',
+            "workspace-fixture", SMOKE, work_dir / "tls",
+        ], check=True, timeout=10)
         curl = shutil.which("curl")
         test.assertIsNotNone(curl, "curl is required for the fixture")
         curl_guard = work_dir / "curl"
@@ -135,6 +140,9 @@ exec "$WORKSPACE_FIXTURE_CURL" "$@"
             do_GET = do_HEAD = do_POST = do_PUT = handle_request
 
         with HTTPServer(("127.0.0.1", 0), Handler) as server:
+            tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            tls.load_cert_chain(work_dir / "tls/tls.crt", work_dir / "tls/tls.key")
+            server.socket = tls.wrap_socket(server.socket, server_side=True)
             thread = Thread(target=server.serve_forever)
             thread.start()
             try:
@@ -144,6 +152,7 @@ exec "$WORKSPACE_FIXTURE_CURL" "$@"
                     work_dir="$2"
                     response="$work_dir/response"
                     api_url="$3"
+                    SYNC_STACK_TLS_DIR="$work_dir/tls"
                     umask 077
                     for account in owner other; do
                       IFS= read -r account_response
@@ -152,10 +161,15 @@ exec "$WORKSPACE_FIXTURE_CURL" "$@"
                     done
                     age_abandoned_unit() { :; }
                     recreate_postgres() { touch "$work_dir/replaced"; }
-                    start_backend() { mv "$work_dir/replaced" "$work_dir/restarted"; }
+                    make_tls_authority() { :; }
+                    start_backend() {
+                      SYNC_STACK_TLS_DIR="$work_dir/tls"
+                      mv "$work_dir/replaced" "$work_dir/restarted"
+                    }
+                    require_untrusted() { :; }
                     workspace_round_trip "$work_dir/owner.header" "$work_dir/other.header"
                     ''',
-                    "workspace-fixture", SMOKE, work, f"http://127.0.0.1:{server.server_port}",
+                    "workspace-fixture", SMOKE, work, f"https://127.0.0.1:{server.server_port}",
                 ],
                     input="".join(json.dumps({"bearer": token}) + "\n" for token in (owner, other)),
                     capture_output=True, text=True, timeout=10,

@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+set +x
 
 stack_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 readonly stack_dir
@@ -162,6 +163,44 @@ prepare_stack() {
   existing="$(existing_volume_owner docker_local)"
   [[ -z "$existing" || ( "$disposable" == 0 && "$existing" == "$project/$SYNC_STACK_VOLUME_OWNER" ) ]] ||
     die "Compose project volume belongs to another stack: $project"
+  work_dir="$(mktemp -d "${TMPDIR:-/tmp}/situate-sync.XXXXXXXX")"
+  work_dir="$(cd "$work_dir" && pwd -P)"
+  export SYNC_STACK_TLS_DIR="$work_dir/tls"
+}
+
+make_tls_authority() {
+  local dir="$1" serial
+  mkdir -m 700 -- "$dir" "$dir/empty-trust"
+  openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:prime256v1 -out "$dir/ca.key"
+  openssl req -new -x509 -sha256 -days 7 -key "$dir/ca.key" -out "$dir/ca.crt" \
+    -subj '/CN=Situate local sync CA' -config /dev/stdin -extensions ca <<'EOF'
+[req]
+distinguished_name = dn
+[dn]
+[ca]
+basicConstraints = critical,CA:TRUE,pathlen:0
+keyUsage = critical,keyCertSign
+EOF
+  openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:prime256v1 -out "$dir/tls.key"
+  openssl req -new -sha256 -key "$dir/tls.key" -out "$dir/tls.csr" \
+    -subj '/CN=127.0.0.1' -config /dev/stdin <<'EOF'
+[req]
+distinguished_name = dn
+[dn]
+EOF
+  serial="$(openssl rand -hex 16)"
+  openssl x509 -req -sha256 -days 7 -in "$dir/tls.csr" -out "$dir/tls.crt" \
+    -CA "$dir/ca.crt" -CAkey "$dir/ca.key" -set_serial "0x$serial" \
+    -extfile /dev/stdin -extensions server 2>/dev/null <<'EOF'
+[server]
+basicConstraints = critical,CA:FALSE
+keyUsage = critical,digitalSignature
+extendedKeyUsage = serverAuth
+subjectAltName = IP:127.0.0.1
+EOF
+  rm -f -- "$dir/ca.key" "$dir/tls.csr"
+  # The private parent blocks host traversal; the nonroot container receives only these files.
+  chmod 0444 "$dir/tls.crt" "$dir/tls.key"
 }
 
 prepare_image() {
@@ -178,7 +217,6 @@ prepare_image() {
     "${build_proxy_args[@]}" --tag "$image_tag" "$stack_dir"
   if (( disposable )); then
     image_id="$(docker_local image inspect --format '{{.Id}}' "$image_tag")"
-    work_dir="$(mktemp -d "${TMPDIR:-/tmp}/situate-sync.XXXXXXXX")"
     stack_run docker --host "$endpoint" image save --output "$work_dir/image.tar" "$image_tag"
     docker_local image rm "$image_tag" >/dev/null
     stack_run docker --host "$endpoint" image load --input "$work_dir/image.tar"
@@ -205,22 +243,29 @@ assert_running() {
   done
 }
 
-loopback_url() {
+loopback_address() {
   local address
   address="$(probe_compose port "$@")"
   [[ "$address" =~ ^127\.0\.0\.1:[1-9][0-9]{0,4}$ ]] || die 'Missing loopback port.'
-  printf 'http://%s\n' "$address"
+  printf '%s\n' "$address"
 }
 
 http() { curl --disable --silent --show-error --noproxy '*' --max-time 2 "$@"; }
 
+api() {
+  http --proto '=https' --cacert "$SYNC_STACK_TLS_DIR/ca.crt" \
+    --capath "$SYNC_STACK_TLS_DIR/empty-trust" "$@"
+}
+
 wait_ready() {
   local attempt api_status mail_status
-  api_url="$(loopback_url sync 8080)"
-  mail_url="$(loopback_url mailpit 8025)"
+  api_url="$(loopback_address sync 8080)"
+  api_url="https://$api_url"
+  mail_url="$(loopback_address mailpit 8025)"
+  mail_url="http://$mail_url"
   for (( attempt=0; attempt<60; attempt++ )); do
     assert_running
-    api_status="$(http --max-time 1.5 --output /dev/null --write-out '%{http_code}' "$api_url/readyz" 2>/dev/null)" || api_status=
+    api_status="$(api --max-time 1.5 --output /dev/null --write-out '%{http_code}' "$api_url/readyz" 2>/dev/null)" || api_status=
     mail_status="$(http --max-time 1.5 --output /dev/null --write-out '%{http_code}' "$mail_url/readyz" 2>/dev/null)" || mail_status=
     if [[ "$api_status" == 200 && "$mail_status" == 200 ]]; then return; fi
     sleep 0.5
@@ -241,7 +286,11 @@ migrate_store() {
     "SELECT c.system_identifier || ':' || d.oid
        FROM pg_catalog.pg_control_system() c, pg_catalog.pg_database d
       WHERE d.datname = pg_catalog.current_database()")"
-  stack_compose run --rm --no-TTY --no-deps sync --migrate-v1-to-v2 "$identity"
+  SITUATE_SYNC_DATABASE_URL=postgres://situate:local-only@127.0.0.1:5432/situate \
+    stack_run docker --host "$endpoint" run --rm --network "container:$postgres" \
+    --label "com.docker.compose.project=$project" --label "$run_label=$SYNC_STACK_RUN" \
+    --env SITUATE_SYNC_DATABASE_URL --read-only --cap-drop ALL --security-opt no-new-privileges \
+    "$SYNC_STACK_IMAGE" --migrate-v1-to-v2 "$identity"
 }
 
 start_dependencies() {
@@ -264,6 +313,7 @@ start_backend() {
 }
 
 start_stack() {
+  make_tls_authority "$SYNC_STACK_TLS_DIR"
   start_dependencies
   start_backend
 }

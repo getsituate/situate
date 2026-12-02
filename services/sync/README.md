@@ -8,7 +8,13 @@ Use Docker Engine 28 or newer with Compose and a local Unix socket, plus `curl`,
 bash services/sync/local-stack.sh --project situate-sync-my-worktree --ready-file /tmp/situate-sync-my-worktree.urls
 ```
 
-Choose a project name unique to the worktree and a readiness file that does not exist. The script builds the sync image and starts it with PostgreSQL and Mailpit. Once both HTTP endpoints are ready, the file contains the loopback API URL on the first line and the Mailpit inbox URL on the second. PostgreSQL and SMTP are accessible only on the Docker network. Use `example.test` addresses; do not use real email addresses or deployment credentials.
+Choose a project name unique to the worktree and a readiness file that does not exist. The script builds the sync image and starts it with PostgreSQL and Mailpit. Once both endpoints are ready, it writes three lines to the file:
+
+1. The sync API URL, `https://127.0.0.1:PORT`, without a trailing slash.
+2. The Mailpit inbox URL, `http://127.0.0.1:PORT`, without a trailing slash.
+3. The run's public CA certificate in DER form, encoded as standard base64 on a single line.
+
+Trust only the supplied CA for this API connection. Do not install it in system trust or reuse it for another run. Restart the stack before its seven-day certificate expires. PostgreSQL and SMTP are accessible only on the Docker network. Use `example.test` addresses; do not use real email addresses or deployment credentials.
 
 Keep the script running while you use the stack. Ctrl-C stops and removes its containers but retains the PostgreSQL volume. Reuse the same project in the same worktree to reconnect to that volume. Use a new readiness file for each run. After an abrupt termination, inspect the project before restarting. The script refuses to take over existing containers or networks. If no supervisor is still running, remove any stale `/tmp/situate-sync-<project>.lock` directory before starting again.
 
@@ -24,15 +30,15 @@ The script reads the database identity from the PostgreSQL container that mounts
 
 ## Smoke tests
 
-Run `bash services/sync/docker-smoke.sh` with the local stack prerequisites, `jq`, and curl 7.82 or newer. The test builds, saves and reloads the sync image. It checks that an empty database requires explicit initialization and creates two synthetic accounts with Mailpit. It stages synthetic binary units, checks publication and retry behavior, and replaces both the PostgreSQL and backend containers without replacing the volume. It then verifies that cleanup released an abandoned upload's quota and that the published head, receipts, and bytes survived. It also checks account isolation and session revocation. These checks cover the service HTTP interface, not client encryption or recovery from a network failure.
+Run `bash services/sync/docker-smoke.sh` with the local stack prerequisites, `jq`, and curl 7.82 or newer. The test builds, saves and reloads the sync image. It verifies HTTPS with the run's CA, rejects an unrelated CA, checks that an empty database requires explicit initialization, and creates two synthetic accounts with Mailpit. It stages synthetic binary units, checks publication and retry behavior, and replaces both the PostgreSQL and backend containers without replacing the volume. It verifies that the replacement rejects the previous CA, that cleanup released an abandoned upload's quota, and that the published head, receipts, and bytes survived. It also checks account isolation and session revocation. These checks cover the service API, not client encryption or recovery from a network failure.
 
 Pass `--image sha256:<local-image-id>` to run the same smoke test without rebuilding, reloading, or modifying that image. In both modes, the script runs the `postgres-tests` Cargo feature against a separate database on the disposable PostgreSQL instance and removes its test data on exit.
 
-To check the smoke script against loopback HTTP fixtures without Docker, run `python3 services/sync/tests/workspace_smoke_test.py`. This does not exercise the service or PostgreSQL.
+To check the smoke script against loopback HTTPS fixtures without Docker, run `python3 services/sync/tests/workspace_smoke_test.py`. This does not exercise the service or PostgreSQL.
 
 ## Running the image with PostgreSQL
 
-The image runs as UID and GID `65532`. Set `SITUATE_SYNC_DATABASE_URL` to the PostgreSQL connection URL. Use `--listen 0.0.0.0:8080 --initialize` when initializing a new database; omit `--initialize` for regular starts. Do not enable local mail in a deployment.
+The image runs as UID and GID `65532`. Set `SITUATE_SYNC_DATABASE_URL` to the PostgreSQL connection URL. Use `--listen 0.0.0.0:8080 --initialize` when initializing a new database; omit `--initialize` for regular starts. Do not enable local mail in a deployment. For local mail, set `SITUATE_SYNC_LOCAL_TLS_CERT_FILE` and `SITUATE_SYNC_LOCAL_TLS_KEY_FILE` to absolute paths to PEM files, or use `--allow-local-http` with a loopback listener for standalone tests. Compose always uses TLS.
 
 When initializing a new store with the image or `local-stack.sh`, set `SITUATE_SYNC_ACCOUNT_BYTES` to a positive decimal byte count to override the default of 1,000,000,000 bytes per account. `SITUATE_SYNC_STAGING_BYTES` caps unpublished bytes within that total. It defaults to the account limit and cannot exceed it. Both limits are stored in PostgreSQL at initialization; changing the environment does not change an existing store.
 
