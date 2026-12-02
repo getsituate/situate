@@ -1907,7 +1907,34 @@ test("restarting sync starts in the settings of the open local copy", async ({
   await next.click();
   await expect(saved).not.toBeChecked();
   await saved.check();
-  await key.getByRole("button", { name: "Start synchronization" }).click();
+  await key.getByRole("button", { name: "Start upload" }).click();
+  const upload = preview.getByRole("dialog", {
+    name: "Uploading the new copy",
+  });
+  await expect(upload.getByRole("progressbar")).toBeVisible();
+  await expect(
+    upload.getByText(/old synced copy stays available/),
+  ).toBeVisible();
+  const verification = preview.getByRole("dialog", {
+    name: "Verify this restart",
+  });
+  const code = verification.getByLabel("Email code");
+  const verify = verification.getByRole("button", { name: "Verify code" });
+  await code.fill("123456");
+  await verify.click();
+  await expect(verification.getByRole("alert")).toHaveText(
+    "Check the code and try again.",
+  );
+  await code.fill("710001");
+  await verify.click();
+  const replace = preview.getByRole("dialog", {
+    name: "Replace the old synced copy?",
+  });
+  await expect(replace.getByRole("heading")).toBeFocused();
+  await expect(
+    replace.getByText(/Local files on all devices will stay in place/),
+  ).toBeVisible();
+  await replace.getByRole("button", { name: "Replace synced copy" }).click();
   await expectSyncStatus(preview, "private@example.com");
 });
 
