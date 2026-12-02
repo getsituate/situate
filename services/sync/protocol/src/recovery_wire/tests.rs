@@ -56,6 +56,79 @@ fn a_structurally_valid_prefix_cannot_be_used_as_a_complete_chain() {
     ));
 }
 
+#[cfg(feature = "client")]
+#[test]
+fn one_page_fits_the_largest_first_head_and_full_roster() {
+    use std::num::NonZeroU64;
+
+    use ring::signature::Ed25519KeyPair;
+
+    use crate::{EntryBody, Head, MAX_LOG_ROSTER, MAX_PAYLOAD_REFS, UnitRef, unit::MAX_UNIT_BYTES};
+
+    let scope = OpenRecoveryRequest::decode(&wire("open")).unwrap().scope;
+    let request = RecoveryLogRequest::new(scope, None, 128, None).unwrap();
+    let fixture = RecoveryLogPage::decode(request, &wire("full_page"), None).unwrap();
+    let (genesis, descriptor) = &fixture.entries[0];
+    let signer = Ed25519KeyPair::from_seed_unchecked(&[0x76; 32]).unwrap();
+    let reference = |index: usize| {
+        let mut id = [0; 32];
+        id[..2].copy_from_slice(&(index as u16).to_be_bytes());
+        UnitRef::new(id, MAX_UNIT_BYTES, [0x68; 32]).unwrap()
+    };
+    let head = Head::new(
+        [0x54; 32],
+        reference(0),
+        (1..=MAX_PAYLOAD_REFS).map(reference).collect(),
+    )
+    .unwrap();
+    let publication = EntryBody {
+        actor: genesis.body().actor,
+        operation: [0x78; 32],
+        transition: Transition::Publication {
+            counter: NonZeroU64::MIN,
+            previous: genesis.hash(&scope),
+            head,
+        },
+    }
+    .sign(&scope, &signer)
+    .unwrap();
+    let mut previous = publication.hash(&scope);
+    let mut entries = vec![(genesis.clone(), *descriptor), (publication, None)];
+    let opening = wire("opening");
+    let open = OpenRecoveryRequest::decode(&wire("open")).unwrap();
+    let challenge = RecoveryOpening::decode(open, &opening).unwrap().challenge;
+    // Codec capacity only: admission proof and roster semantics belong to the verifier tests.
+    for value in 2..=MAX_LOG_ROSTER as u64 {
+        let entry = EntryBody {
+            actor: challenge.recipient.device,
+            operation: [value as u8; 32],
+            transition: Transition::RecoveryAdmission {
+                counter: NonZeroU64::new(value).unwrap(),
+                previous,
+                challenge: RecoveryChallenge {
+                    pin: previous,
+                    expires: u64::MAX,
+                    ..challenge
+                },
+                proof: [0x31; 64],
+                recipient: challenge.recipient,
+            },
+        }
+        .sign(&scope, &signer)
+        .unwrap();
+        previous = entry.hash(&scope);
+        entries.push((entry, None));
+    }
+    let page = RecoveryLogPage {
+        tip: previous,
+        entries,
+    };
+    assert_eq!(
+        RecoveryLogPage::decode(request, &page.encode(request).unwrap(), None).unwrap(),
+        page
+    );
+}
+
 #[test]
 fn candidate_log_requires_its_fixed_challenge_tip_but_member_log_does_not() {
     let open = OpenRecoveryRequest::decode(&wire("open")).unwrap();

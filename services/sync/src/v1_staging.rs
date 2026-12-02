@@ -5,7 +5,8 @@ use situate_sync_protocol::{ParsedUnit, Scope, UnitRef};
 
 use crate::{
     Digest, Error, Result, Session, Store, genesis::OrdinaryReservation, read_digest,
-    reservations::observe_time, units::charge_staging,
+    reservations::observe_time, units::charge_staging, v1_publication::head_references,
+    v1_recovery::published_member_log,
 };
 
 const LIFETIME_SECONDS: i64 = 24 * 60 * 60;
@@ -80,14 +81,33 @@ impl Store {
         Ok(reference)
     }
 
-    /// Returns only metadata for live staging, never the transfer bytes.
+    /// Members can inspect references in the published head. Before publication,
+    /// only the creator can inspect live staging.
     pub fn inspect_v1_unit(
         &mut self,
         session: &Session,
         scope: Scope,
         unit_id: Digest,
     ) -> Result<Option<UnitRef>> {
-        let (mut tx, reservation, now) = self.provisional_staging(session, scope)?;
+        let namespace = self.namespace;
+        let mut tx = self.write()?;
+        let reservation = OrdinaryReservation::load_scoped(&mut tx, session, scope, namespace)?;
+        if reservation.is_published(&mut tx)? {
+            let log = published_member_log(&mut tx, &reservation, session)?;
+            let head = log.head().ok_or(Error::CorruptData)?;
+            return Ok(head_references(head)
+                .find(|reference| reference.id == unit_id)
+                .copied());
+        }
+        if reservation.creator != session.device.parse().map_err(|_| Error::CorruptData)? {
+            return Err(Error::Denied);
+        }
+        let now = observe_time(&mut tx)?;
+        if reservation.expires_at <= now {
+            tx.commit()?;
+            return Err(Error::Denied);
+        }
+        reservation.verified_genesis(&mut tx)?;
         let row = tx.query_opt(
             "SELECT byte_length, digest, unit FROM v1_staged_units
              WHERE copy_id = $1 AND id = $2 AND expires_at > $3 AND NOT retained AND unit IS NOT NULL",

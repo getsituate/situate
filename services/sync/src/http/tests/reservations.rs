@@ -182,11 +182,14 @@ async fn recover_device(
     let received_at = std::time::Instant::now();
     assert_eq!(opening.challenge.pin, published_tip);
     let download = RetainedUnitRequest { scope, id: unit.id };
-    empty(
-        call_records(app, Some(candidate), CBOR, download.encode()).await,
-        StatusCode::FORBIDDEN,
-    )
-    .await;
+    let inspect = StagedUnitRequest::Inspect { scope, id: unit.id };
+    for request in [download.encode(), inspect.encode().unwrap()] {
+        empty(
+            call_records(app, Some(candidate), CBOR, request).await,
+            StatusCode::FORBIDDEN,
+        )
+        .await;
+    }
     let candidate_log =
         RecoveryLogRequest::new(scope, None, 128, Some(opening.challenge.id)).unwrap();
     let response = call_records(app, Some(candidate), CBOR, candidate_log.encode()).await;
@@ -256,6 +259,15 @@ async fn recover_device(
         .unwrap();
     assert_eq!(log.tip(), (2, expected_tip));
     assert_eq!(log.device(identity.device), Some(&local.record()));
+    empty(
+        call_records(app, Some(outsider), CBOR, inspect.encode().unwrap()).await,
+        StatusCode::FORBIDDEN,
+    )
+    .await;
+    let response = call_records(app, Some(candidate), CBOR, inspect.encode().unwrap()).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let bytes = to_bytes(response.into_body(), 256).await.unwrap();
+    assert_eq!(inspect.decode_reference(&bytes).unwrap(), unit);
     let response = call_records(app, Some(candidate), CBOR, download.encode()).await;
     assert_eq!(response.status(), StatusCode::OK);
     let bytes = to_bytes(response.into_body(), MAX_RETAINED_UNIT_RESPONSE_BYTES)
