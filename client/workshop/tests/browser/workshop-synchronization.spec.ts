@@ -1,3 +1,4 @@
+import { readFile } from "node:fs/promises";
 import { selectOption } from "./select";
 import { expect, test, type Locator, type Page } from "./test";
 
@@ -1198,13 +1199,15 @@ test("long note comparison folds context, stays aligned and navigates between ch
 
   const getScroll = () => view.evaluate((element) => element.scrollTop);
   const beforeScroll = await getScroll();
-  await secondRemote.hover();
-  await preview.mouse.wheel(0, 60);
-  await expect.poll(getScroll).toBeGreaterThan(beforeScroll);
-  const remoteScroll = await getScroll();
-  await local.filter({ hasText: "Check the soil below the surface" }).hover();
-  await preview.mouse.wheel(0, -60);
-  await expect.poll(getScroll).toBeLessThan(remoteScroll);
+  const bounds = (await view.boundingBox())!;
+  const wheelY = bounds.y + bounds.height * 0.6;
+  await preview.mouse.move(bounds.x + bounds.width * 0.75, wheelY);
+  await preview.mouse.wheel(0, 40);
+  await expect.poll(getScroll).toBe(beforeScroll + 40);
+  await preview.mouse.move(bounds.x + bounds.width * 0.25, wheelY);
+  await preview.mouse.wheel(0, -40);
+  await expect.poll(getScroll).toBe(beforeScroll);
+  await expect(position).toHaveText("Change 2 of 3");
   await expect(apply).toBeDisabled();
 
   await next.press("Enter");
@@ -1295,6 +1298,94 @@ test("the expanded comparison keeps both versions and actions visible in a narro
   await expect(review).toHaveCount(0);
 });
 
+test("a recovery key PDF can be saved before replacing the key", async ({
+  page,
+}, info) => {
+  const preview = await open(page, "sync-settings-two-accounts");
+  await preview.setViewportSize({ width: 1280, height: 750 });
+  const replace = preview.getByRole("button", {
+    name: "Replace recovery key",
+    exact: true,
+  });
+  const keyDialog = preview.getByRole("dialog", {
+    name: "Save a recovery key",
+  });
+  await replace.click();
+  await expect(
+    keyDialog.getByText("Field notes", { exact: true }),
+  ).toBeVisible();
+  await expect(
+    keyDialog.getByText(/Once Situate confirms the replacement/),
+  ).toBeVisible();
+  await preview.screenshot({
+    path: info.outputPath("replace-workspace-key.png"),
+  });
+
+  const downloaded = preview.waitForEvent("download");
+  await keyDialog.getByRole("button", { name: "Download PDF" }).click();
+  const pdfDownload = await downloaded;
+  expect(pdfDownload.suggestedFilename()).toBe("Situate Recovery Key.pdf");
+  const path = info.outputPath("sample-recovery-key.pdf");
+  await pdfDownload.saveAs(path);
+  const pdf = await readFile(path, "ascii");
+  expect(pdf.startsWith("%PDF-1.4\n")).toBe(true);
+  for (const text of ["Field notes", "SITUATE-DEMO-0010"])
+    expect(pdf).toContain(`<${Buffer.from(text).toString("hex")}> Tj`);
+  await expect(keyDialog.getByRole("checkbox")).not.toBeChecked();
+  await keyDialog.getByRole("button", { name: "Cancel" }).click();
+  await expect(replace).toBeFocused();
+
+  await replace.click();
+  const outcome = page.getByRole("combobox", {
+    name: "Next recovery key result",
+  });
+  await selectOption(outcome, "failed");
+  await keyDialog.getByRole("checkbox").check();
+  await keyDialog
+    .getByRole("button", { name: "Replace recovery key", exact: true })
+    .click();
+  const failed = preview.getByRole("dialog", {
+    name: "Recovery key wasn’t replaced",
+  });
+  await expect(failed).toContainText("Your previous recovery key still works.");
+  await failed.getByRole("button", { name: "Close" }).click();
+  await expect(replace).toBeFocused();
+
+  await replace.click();
+  await selectOption(outcome, "unconfirmed");
+  await keyDialog.getByRole("checkbox").check();
+  await keyDialog
+    .getByRole("button", { name: "Replace recovery key", exact: true })
+    .click();
+  const unconfirmed = preview.getByRole("dialog", {
+    name: "Couldn’t confirm the new recovery key",
+  });
+  await expect(unconfirmed).toContainText("Keep copies of both keys");
+  await expect(keyDialog).toHaveCount(0);
+  await preview.screenshot({
+    path: info.outputPath("key-replacement-unconfirmed.png"),
+  });
+  await unconfirmed.getByRole("button", { name: "Close" }).click();
+  const check = preview.getByRole("button", {
+    name: "Check recovery key status",
+  });
+  await expect(check).toBeFocused();
+  await expect(replace).toHaveCount(0);
+
+  const history = preview.getByRole("group", { name: "Pane history" });
+  await history.getByRole("button", { name: "Back in this pane" }).click();
+  await history.getByRole("button", { name: "Forward in this pane" }).click();
+  await expect(check).toBeVisible();
+  await check.click();
+  await expect(
+    preview.getByRole("status").filter({
+      hasText: "Recovery key replaced. The previous key no longer works.",
+    }),
+  ).toBeVisible();
+  await expect(keyDialog).toHaveCount(0);
+  await expect(replace).toBeVisible();
+});
+
 test("device revocation, key replacement, and local stop affect only the targeted workspace", async ({
   page,
 }) => {
@@ -1309,7 +1400,9 @@ test("device revocation, key replacement, and local stop affect only the targete
   await preview.getByRole("button", { name: "Replace recovery key" }).click();
   const key = preview.getByRole("dialog", { name: "Save a recovery key" });
   await expect(
-    key.getByText(/Once the new key is active, the previous key won’t work/),
+    key.getByText(
+      /Once Situate confirms the replacement, the previous key won’t work/,
+    ),
   ).toBeVisible();
   await key.getByRole("checkbox").check();
   await key.getByRole("button", { name: "Replace recovery key" }).click();
@@ -1385,39 +1478,91 @@ test("account and server deletion leave local copies and other accounts alone", 
   await expect(preview.getByText("Field notes", { exact: true })).toBeVisible();
 });
 
-test("a locked workspace can restart from a local copy but not without one", async ({
+test("bringing a workspace never offers to restart synchronization from a local copy", async ({
   page,
-}) => {
-  const preview = await open(page, "sync-no-open-workspace-two-accounts");
+}, info) => {
+  const preview = await open(
+    page,
+    "sync-no-open-workspace-two-accounts",
+    "windows",
+  );
+  await preview.setViewportSize({ width: 640, height: 520 });
   await bring(preview).click();
   await selectOption(account(preview), "private@example.com");
-  await preview.getByRole("button", { name: "Open Garden journal" }).click();
-  await preview
-    .getByRole("button", { name: "Can’t unlock this workspace?", exact: true })
+  const help = preview.getByRole("button", {
+    name: "Can’t unlock this workspace?",
+  });
+  const back = preview.getByRole("button", { name: "Back", exact: true });
+  for (const workspace of ["Garden journal", "Field notes"]) {
+    await preview.getByRole("button", { name: "Open " + workspace }).click();
+    await help.click();
+    await expect(
+      preview.getByText(/This workspace stays locked/),
+    ).toBeVisible();
+    await expect(
+      preview.getByRole("button", { name: "Restart sync from a local copy" }),
+    ).toHaveCount(0);
+    if (workspace === "Garden journal")
+      await preview.screenshot({
+        path: info.outputPath("workspace-locked-on-download.png"),
+      });
+    await back.click();
+    await expect(help).toBeFocused();
+    await back.click();
+  }
+});
+
+test("restarting sync starts in the settings of the open local copy", async ({
+  page,
+}, info) => {
+  const preview = await open(
+    page,
+    "sync-settings-disconnected-copy",
+    "windows",
+  );
+  await preview.setViewportSize({ width: 640, height: 520 });
+  await preview.getByRole("button", { name: "Reconnect this copy" }).click();
+  const dialog = preview.getByRole("dialog");
+  await expect(account(dialog)).toHaveText("private@example.com");
+  await dialog.getByRole("button", { name: "Continue", exact: true }).click();
+  await dialog
+    .getByRole("button", { name: "Field notes", exact: true })
     .click();
-  await expect(
-    preview.getByText(/this workspace can’t be recovered/),
-  ).toBeVisible();
-  await preview.getByRole("button", { name: "Back", exact: true }).click();
-  await preview.getByRole("button", { name: "Back", exact: true }).click();
-  await preview.getByRole("button", { name: "Open Field notes" }).click();
-  await preview
-    .getByRole("button", { name: "Can’t unlock this workspace?", exact: true })
+  await dialog
+    .getByRole("button", { name: "Can’t unlock this workspace?" })
     .click();
-  await preview
+  await dialog
     .getByRole("button", { name: "Restart sync from a local copy" })
     .click();
+
+  const confirm = preview.getByRole("dialog", {
+    name: "Restart synchronization?",
+  });
   await expect(
-    preview
-      .getByRole("main", { name: "Bring a workspace from sync" })
-      .getByText("/Example/Workspaces/Field notes", { exact: true }),
+    confirm.getByText("/Example/Workspaces/Field notes", { exact: true }),
   ).toBeVisible();
-  await preview.getByRole("button", { name: "Continue", exact: true }).click();
-  await preview
-    .getByRole("checkbox", { name: "I saved this recovery key" })
-    .check();
-  await preview.getByRole("button", { name: "Start synchronization" }).click();
-  await expectSyncIndicatorReady(preview);
+  await expect(confirm.getByRole("heading")).toBeFocused();
+  await expect(
+    confirm.getByText(
+      /Changes that exist only in the old synced copy won’t be recovered/,
+    ),
+  ).toBeVisible();
+  await preview.screenshot({
+    path: info.outputPath("restart-sync-local-copy-windows.png"),
+  });
+  const next = confirm.getByRole("button", { name: "Continue", exact: true });
+  await next.click();
+  const key = preview.getByRole("dialog", { name: "Save a recovery key" });
+  const saved = key.getByRole("checkbox", {
+    name: "I saved this recovery key",
+  });
+  await saved.check();
+  await key.getByRole("button", { name: "Back", exact: true }).click();
+  await next.click();
+  await expect(saved).not.toBeChecked();
+  await saved.check();
+  await key.getByRole("button", { name: "Start synchronization" }).click();
+  await expectSyncStatus(preview, "private@example.com");
 });
 
 test("settings categories use the history of the pane they are opened in", async ({

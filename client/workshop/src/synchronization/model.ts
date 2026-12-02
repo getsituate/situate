@@ -16,6 +16,7 @@ export const exampleFolder = "/Example/Workspaces";
 export const synchronizationScenarios = [
   { id: "sync-settings-signed-out", label: "Settings, signed out" },
   { id: "sync-settings-signed-in", label: "Settings, signed in, sync off" },
+  { id: "sync-settings-disconnected-copy", label: "Local copy, disconnected" },
   {
     id: "sync-settings-two-accounts",
     label: "Settings, work and personal accounts",
@@ -74,7 +75,10 @@ export type SyncProblem =
   | "folder-exists"
   | "conflict-apply"
   | "revoke-unconfirmed"
-  | "sign-out-unconfirmed";
+  | "sign-out-unconfirmed"
+  | "key-replacement-failed"
+  | "key-replacement-unconfirmed";
+export type KeyReplacementOutcome = "confirmed" | "failed" | "unconfirmed";
 
 export type PairingRequest = {
   id: number;
@@ -101,6 +105,8 @@ export type SyncPage = {
   problem: SyncProblem | null;
   location: string | null;
   deleteVerified: boolean;
+  recoveryKeyReplaced?: boolean;
+  replacementKey?: number;
 };
 
 export type SyncRemote = {
@@ -111,6 +117,7 @@ export type SyncRemote = {
   account: string;
   devices: string[];
   key: number;
+  pendingKey?: number;
   ready: boolean;
 };
 export type SyncStore = {
@@ -141,11 +148,12 @@ export function createSyncStore(scenario: string): SyncStore {
         ? exampleSyncConflicts()
         : null;
   return {
-    accounts: signedInWithoutSync
-      ? [personalAccount]
-      : scenario.endsWith("-two-accounts") || working
-        ? [personalAccount, workAccount]
-        : [],
+    accounts:
+      signedInWithoutSync || scenario === "sync-settings-disconnected-copy"
+        ? [personalAccount]
+        : scenario.endsWith("-two-accounts") || working
+          ? [personalAccount, workAccount]
+          : [],
     registered: [personalAccount, workAccount],
     remotes: [
       {
@@ -297,12 +305,7 @@ export type SyncAction =
       email: string;
     }
   | {
-      type:
-        | "add-account"
-        | "create-account"
-        | "key-saved"
-        | "account-settings"
-        | "conflicts";
+      type: "add-account" | "create-account" | "account-settings" | "conflicts";
     }
   | {
       type: "resolve-conflict";
@@ -325,6 +328,10 @@ export type SyncAction =
   | {
       type: "approve" | "reject" | "expire-pair" | "change-approval-code";
       requestId: number;
+    }
+  | {
+      type: "key-saved" | "check-recovery-key";
+      outcome?: KeyReplacementOutcome;
     }
   | { type: "verify-key"; key: string }
   | { type: "download"; folder: string }
@@ -354,6 +361,8 @@ function overview(page: SyncPage) {
   page.location = null;
   page.remoteId = null;
   page.deleteVerified = false;
+  page.recoveryKeyReplaced = false;
+  delete page.replacementKey;
   if (page.mode === "settings") page.account = null;
   else page.workspaceId = null;
 }
@@ -369,6 +378,33 @@ export function applySyncAction(
     store.remotes.find(({ id }) => id === page.remoteId) ??
     linkedRemote(store, page.workspaceId ?? undefined);
   const selected = remote?.account === page.account ? remote : undefined;
+  const canReplaceKey = !!(
+    page.mode === "settings" &&
+    local &&
+    remote &&
+    store.links[local.id] === remote.id &&
+    remote.devices.includes("This device") &&
+    store.accounts.includes(remote.account)
+  );
+  function finishKeyReplacement(
+    item: SyncRemote,
+    version: number,
+    outcome: KeyReplacementOutcome = "confirmed",
+  ) {
+    overview(page);
+    if (outcome === "unconfirmed") {
+      item.pendingKey = version;
+      page.problem = "key-replacement-unconfirmed";
+      return;
+    }
+    delete item.pendingKey;
+    if (outcome === "failed") {
+      page.problem = "key-replacement-failed";
+      return;
+    }
+    item.key = version;
+    page.recoveryKeyReplaced = true;
+  }
   function signIn() {
     if (!page.email) return;
     if (!store.accounts.includes(page.email)) store.accounts.push(page.email);
@@ -422,10 +458,28 @@ export function applySyncAction(
       page.account = store.accounts.length === 1 ? store.accounts[0]! : null;
       break;
     case "replace":
-      if (!local || !remote || !store.accounts.includes(remote.account)) break;
+      if (
+        !canReplaceKey ||
+        !remote ||
+        remote.pendingKey !== undefined ||
+        page.step !== "overview" ||
+        page.problem
+      )
+        break;
+      page.recoveryKeyReplaced = false;
+      page.replacementKey = store.nextKey++;
       page.intent = "replace";
       page.account = remote.account;
       page.step = "next";
+      break;
+    case "check-recovery-key":
+      if (
+        canReplaceKey &&
+        remote?.pendingKey !== undefined &&
+        page.step === "overview" &&
+        !page.problem
+      )
+        finishKeyReplacement(remote, remote.pendingKey, action.outcome);
       break;
     case "resume":
       if (!remote) break;
@@ -652,10 +706,19 @@ export function applySyncAction(
       overview(page);
       return local;
     case "recovery-options":
-      page.step = "recovery-options";
+      if (page.step === "next" && selected) page.step = "recovery-options";
       break;
     case "restart":
-      if (!local || !selected) break;
+      if (
+        page.mode !== "settings" ||
+        (page.intent !== "reconnect" && page.intent !== "restart") ||
+        !local ||
+        !selected ||
+        !store.accounts.includes(selected.account) ||
+        !matchesLocalCopy(selected, local.id) ||
+        !["recovery-options", "restart-confirm"].includes(page.step)
+      )
+        break;
       page.intent = "restart";
       page.step =
         page.step === "restart-confirm" ? "restart-key" : "restart-confirm";
@@ -663,14 +726,40 @@ export function applySyncAction(
     case "key-saved": {
       if (!local || !page.account || !store.accounts.includes(page.account))
         break;
-      if (page.intent === "replace" && remote) remote.key = store.nextKey++;
-      else if (page.intent === "restart" && selected) {
+      if (page.intent === "replace") {
+        if (
+          canReplaceKey &&
+          remote &&
+          remote.pendingKey === undefined &&
+          page.step === "next" &&
+          page.replacementKey !== undefined
+        )
+          finishKeyReplacement(remote, page.replacementKey, action.outcome);
+        break;
+      } else if (page.intent === "restart") {
+        if (
+          page.mode !== "settings" ||
+          page.step !== "restart-key" ||
+          !selected ||
+          !matchesLocalCopy(selected, local.id)
+        )
+          break;
         selected.key = store.nextKey++;
+        delete selected.pendingKey;
         selected.devices = ["This device"];
         selected.ready = false;
-        clearSyncHistory(local.id);
+        for (const [id, remoteId] of Object.entries(store.links)) {
+          if (remoteId !== selected.id) continue;
+          delete store.links[id];
+          delete store.statuses[id];
+          clearSyncHistory(id);
+        }
         link(local, selected.id, "sending");
-      } else if (page.intent === "setup") {
+      } else if (
+        page.mode === "settings" &&
+        page.intent === "setup" &&
+        page.step === "next"
+      ) {
         const key = store.nextKey++;
         const id = `sync-copy-${key}`;
         store.remotes.push({
@@ -683,8 +772,7 @@ export function applySyncAction(
           ready: false,
         });
         link(local, id, "sending");
-      }
-      if (page.mode === "bring" && page.intent === "restart") return local;
+      } else break;
       overview(page);
       break;
     }

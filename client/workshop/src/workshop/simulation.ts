@@ -98,6 +98,7 @@ import {
   linkedRemote,
   openSyncPage,
   synchronizationScenarios,
+  type KeyReplacementOutcome,
   type SyncAction,
   type SyncMode,
   type SyncPage,
@@ -401,6 +402,7 @@ export interface Simulation {
   interruptNextSyncDownload: boolean;
   failNextConflictResolution: boolean;
   unconfirmNextSyncManagement: boolean;
+  nextKeyReplacementOutcome: KeyReplacementOutcome;
   creating: boolean;
   removingId: string | null;
   draftName: string;
@@ -533,6 +535,7 @@ export type Command =
   | { type: "sync-download-outcome"; interrupt: boolean }
   | { type: "sync-conflict-outcome"; fail: boolean }
   | { type: "sync-management-outcome"; unconfirmed: boolean }
+  | { type: "sync-key-replacement-outcome"; outcome: KeyReplacementOutcome }
   | { type: "sync-change-incoming-note" }
   | { type: "action"; operation: PendingAction };
 
@@ -606,6 +609,7 @@ export function createSimulation(
     interruptNextSyncDownload: false,
     failNextConflictResolution: false,
     unconfirmNextSyncManagement: false,
+    nextKeyReplacementOutcome: "confirmed",
     creating: false,
     removingId: null,
     draftName: "",
@@ -838,11 +842,7 @@ export function createSimulation(
       state.settings.detail = true;
     }
   }
-  if (
-    scenario === "sync-settings-signed-out" ||
-    scenario === "sync-settings-signed-in" ||
-    scenario === "sync-settings-two-accounts"
-  ) {
+  if (scenario.startsWith("sync-settings-")) {
     const current = known[0]!;
     state.snapshot.open = known.slice(
       0,
@@ -1923,6 +1923,17 @@ export function reduceSimulation(
         state.unconfirmNextSyncManagement = false;
         syncAction = { ...syncAction, unconfirmed: true };
       }
+      if (
+        syncAction.type === "check-recovery-key" ||
+        (syncAction.type === "key-saved" &&
+          state.synchronization.intent === "replace")
+      ) {
+        syncAction = {
+          ...syncAction,
+          outcome: state.nextKeyReplacementOutcome,
+        };
+        state.nextKeyReplacementOutcome = "confirmed";
+      }
       const workspace = applySyncAction(
         state.synchronization,
         state.sync,
@@ -1991,6 +2002,9 @@ export function reduceSimulation(
       break;
     case "sync-management-outcome":
       state.unconfirmNextSyncManagement = command.unconfirmed;
+      break;
+    case "sync-key-replacement-outcome":
+      state.nextKeyReplacementOutcome = command.outcome;
       break;
     case "sync-change-incoming-note": {
       const conflict =

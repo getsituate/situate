@@ -41,6 +41,7 @@ import {
   isSynchronizationScenario,
   linkedRemote,
   recoveryKey,
+  type KeyReplacementOutcome,
   type SyncStatus,
 } from "../synchronization/model";
 import { scenarioBrowser } from "./content";
@@ -773,6 +774,30 @@ onBeforeUnmount(() => {
           "
         >
           <option value="confirm">Confirm</option>
+          <option value="unconfirmed">Leave unconfirmed once</option>
+        </SituateSelect>
+      </template>
+      <template
+        v-if="
+          (state.synchronization?.intent === 'replace' &&
+            state.synchronization.step === 'next') ||
+          (state.synchronization?.mode === 'settings' &&
+            currentSyncLink?.pendingKey !== undefined)
+        "
+      >
+        <label for="key-replacement-outcome">Next recovery key result</label>
+        <SituateSelect
+          id="key-replacement-outcome"
+          :value="state.nextKeyReplacementOutcome"
+          @change="
+            dispatch({
+              type: 'sync-key-replacement-outcome',
+              outcome: value($event) as KeyReplacementOutcome,
+            })
+          "
+        >
+          <option value="confirmed">Confirm replacement</option>
+          <option value="failed">Keep previous key</option>
           <option value="unconfirmed">Leave unconfirmed once</option>
         </SituateSelect>
       </template>
