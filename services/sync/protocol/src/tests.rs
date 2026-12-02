@@ -3,7 +3,14 @@ use std::num::NonZeroU64;
 use crate::{Error, ParsedUnit, Scope, UnitPosition, UnitRef, UuidV4};
 
 pub(crate) fn vector(name: &str) -> Vec<u8> {
-    let source = include_str!("../tests/vectors/v1.txt");
+    fixture(include_str!("../tests/vectors/v1.txt"), name)
+}
+
+pub(crate) fn log_fixture(name: &str) -> Vec<u8> {
+    fixture(include_str!("../tests/vectors/log_v1.txt"), name)
+}
+
+fn fixture(source: &str, name: &str) -> Vec<u8> {
     let hex = source
         .lines()
         .filter_map(|line| line.split_once(' '))
