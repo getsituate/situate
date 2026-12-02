@@ -1,5 +1,6 @@
 #[cfg(all(test, feature = "postgres-tests"))]
 mod tests;
+mod workspace;
 
 use std::{env, ffi::OsStr, io, net::TcpListener, sync::Arc, time::Duration};
 
@@ -85,15 +86,12 @@ fn local_router<M: MailDelivery + Send + 'static>(state: AccountState<M>) -> Rou
         .route("/v1/account/confirm-creation", post(confirm_creation::<M>))
         .route("/v1/account/sign-out-all", post(sign_out_all::<M>))
         .layer(RequestBodyLimitLayer::new(MAX_BODY_BYTES))
+        .with_state(state.clone())
+        .merge(workspace::routes(state.clone()))
         .layer(TimeoutLayer::with_status_code(
             StatusCode::REQUEST_TIMEOUT,
             REQUEST_TIMEOUT,
-        ))
-        .layer(SetResponseHeaderLayer::overriding(
-            header::CACHE_CONTROL,
-            HeaderValue::from_static("no-store"),
-        ))
-        .with_state(state.clone());
+        ));
     Router::new()
         .route("/healthz", get(|| async { StatusCode::OK }))
         .route(
@@ -105,6 +103,10 @@ fn local_router<M: MailDelivery + Send + 'static>(state: AccountState<M>) -> Rou
         )
         .with_state(state)
         .merge(account)
+        .layer(SetResponseHeaderLayer::overriding(
+            header::CACHE_CONTROL,
+            HeaderValue::from_static("no-store"),
+        ))
 }
 
 async fn ready<M: Send + 'static>(State(state): State<AccountState<M>>) -> HttpResult<StatusCode> {
@@ -129,6 +131,7 @@ async fn blocking<M: Send + 'static, T: Send + 'static>(
         .map_err(|_| HttpError(StatusCode::INTERNAL_SERVER_ERROR))?
 }
 
+#[derive(Debug)]
 struct HttpError(StatusCode);
 
 impl IntoResponse for HttpError {

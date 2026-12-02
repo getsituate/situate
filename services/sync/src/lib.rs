@@ -10,7 +10,7 @@ use thiserror::Error;
 use uuid::Uuid;
 
 pub use publication::{Head, Publication, PublicationOutcome, Rejection};
-pub use units::{Digest, StagedUnit, UnitInfo};
+pub use units::{Digest, MAX_UNIT_BYTES, StagedUnit, UnitInfo};
 
 const MAX_ID_BYTES: usize = 128;
 const MAX_RECOVERY_BYTES: usize = 64 * 1024;
