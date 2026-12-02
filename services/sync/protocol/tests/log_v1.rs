@@ -78,7 +78,7 @@ fn malformed_and_unsupported_entries_are_rejected_without_crypto() {
         ("nonminimal_counter", Error::InvalidCbor),
         ("truncated_signature", Error::InvalidCbor),
         ("trailing_entry", Error::InvalidCbor),
-        ("huge_head_count", Error::InvalidCbor),
+        ("huge_head_count", Error::TooManyPayloadRefs),
     ] {
         assert_eq!(SignedEntry::decode(&vector(name)), Err(error), "{name}");
     }
@@ -94,12 +94,41 @@ fn malformed_and_unsupported_entries_are_rejected_without_crypto() {
     assert_eq!(SignedEntry::decode(&oversized), Err(Error::LogItemTooLarge));
 }
 
+#[test]
+fn a_head_accepts_256_payload_refs_but_not_257() {
+    use situate_sync_protocol::{Head, Transition, UnitRef};
+
+    let mut body = entry("publication").body().clone();
+    let Transition::Publication { head, .. } = &mut body.transition else {
+        panic!("expected publication")
+    };
+    let manifest = *head.manifest();
+    let revision = head.revision();
+    let payload: Vec<_> = (0_u16..257)
+        .map(|i| {
+            let mut id = [0; 32];
+            id[..2].copy_from_slice(&i.to_be_bytes());
+            UnitRef::new(id, 100, [9; 32]).unwrap()
+        })
+        .collect();
+    assert_eq!(
+        Head::new(revision, manifest, payload.clone()),
+        Err(Error::TooManyPayloadRefs)
+    );
+    *head = Head::new(revision, manifest, payload[..256].to_vec()).unwrap();
+    let signed = SignedEntry::from_parts(body, [0; 64]).unwrap();
+    assert_eq!(SignedEntry::decode(&signed.encode()), Ok(signed));
+}
+
 #[cfg(feature = "verify")]
 mod verification {
     use super::*;
     use situate_sync_protocol::{
-        LogPin, OperationBinding, PublicationRoute, ReturningLog, VerifiedLog,
+        LogPin, OperationBinding, PublicationByteBudget, PublicationRoute, ReturningLog,
+        VerifiedLog,
     };
+
+    const BUDGET: PublicationByteBudget = PublicationByteBudget::new(1_000_000_000);
 
     fn genesis_key() -> [u8; 32] {
         vector("rfc8032_key").try_into().unwrap()
@@ -349,15 +378,17 @@ mod verification {
         for (bad_bytes, expected) in [
             (None, Error::MissingUnit),
             (Some(&changed_chunk2[..]), Error::DigestMismatch),
+            (Some(&chunk2[..chunk2.len() - 1]), Error::InvalidLength),
         ] {
             let result = log.admit_publication(
                 &publication,
                 actor,
                 OperationBinding::Unused,
                 PublicationRoute::Ordinary,
+                BUDGET,
                 |_, _, unit| match unit.id[0] {
-                    b'M' => Some(&manifest),
-                    b'A' => Some(&chunk1),
+                    b'M' => Some(manifest.as_slice()),
+                    b'A' => Some(chunk1.as_slice()),
                     _ => bad_bytes,
                 },
             );
@@ -376,6 +407,7 @@ mod verification {
                     actor,
                     OperationBinding::Unused,
                     PublicationRoute::Ordinary,
+                    BUDGET,
                     |_, _, _| Some(&wire)
                 ),
                 Err(error)
@@ -396,7 +428,10 @@ mod verification {
                     caller,
                     operation,
                     PublicationRoute::Ordinary,
-                    |_, _, _| panic!("invalid admission must not fetch units")
+                    BUDGET,
+                    |_, _, _| -> Option<Vec<u8>> {
+                        panic!("invalid admission must not fetch units")
+                    }
                 ),
                 Err(error)
             );
@@ -422,6 +457,7 @@ mod verification {
             actor,
             OperationBinding::Unused,
             PublicationRoute::Ordinary,
+            BUDGET,
             lookup,
         )
         .unwrap();
@@ -430,10 +466,120 @@ mod verification {
             actor,
             OperationBinding::Unused,
             PublicationRoute::Ordinary,
+            BUDGET,
             lookup,
         )
         .unwrap();
         assert_eq!(log.tip(), (2, vector("second_hash").try_into().unwrap()));
+    }
+
+    #[cfg(feature = "client")]
+    #[test]
+    fn replay_accepts_8192_publications_but_does_not_grow_beyond_that() {
+        use ring::signature::Ed25519KeyPair;
+        use situate_sync_protocol::{EntryBody, Head, Transition, UnitRef};
+        use std::num::NonZeroU64;
+
+        let mut log = log("genesis");
+        let scope = scope();
+        let actor = entry("genesis").body().actor;
+        let key = Ed25519KeyPair::from_seed_unchecked(&vector("rfc8032_seed")).unwrap();
+        for n in 1_u64..=8193 {
+            let before = log.tip();
+            let mut id = [1; 32];
+            id[..8].copy_from_slice(&n.to_be_bytes());
+            let manifest = UnitRef::new(id, 100, [9; 32]).unwrap();
+            let body = EntryBody {
+                actor,
+                operation: id,
+                transition: Transition::Publication {
+                    counter: NonZeroU64::new(n).unwrap(),
+                    previous: before.1,
+                    head: Head::new(id, manifest, vec![]).unwrap(),
+                },
+            };
+            let signed = body.sign(&scope, &key).unwrap();
+            if n <= 8192 {
+                log.replay_publication(&signed).unwrap();
+            } else {
+                assert_eq!(
+                    log.replay_publication(&signed),
+                    Err(Error::LogCapacityExceeded)
+                );
+                assert_eq!(log.tip(), before);
+            }
+        }
+        assert_eq!(log.tip().0, 8192);
+    }
+
+    #[test]
+    fn publication_budget_includes_the_manifest_and_checks_before_loading_any_unit() {
+        use std::cell::Cell;
+
+        struct OwnedUnit<'a> {
+            bytes: Vec<u8>,
+            live: &'a Cell<bool>,
+        }
+        impl AsRef<[u8]> for OwnedUnit<'_> {
+            fn as_ref(&self) -> &[u8] {
+                &self.bytes
+            }
+        }
+        impl Drop for OwnedUnit<'_> {
+            fn drop(&mut self) {
+                self.live.set(false);
+            }
+        }
+
+        let mut log = log("genesis");
+        let before = log.tip();
+        let publication = entry("publication");
+        let actor = publication.body().actor;
+        let bytes = [vector("manifest"), vector("chunk1"), vector("chunk2")];
+        let total = bytes.iter().map(|unit| unit.len() as u64).sum::<u64>();
+        assert_eq!(
+            log.admit_publication(
+                &publication,
+                actor,
+                OperationBinding::Unused,
+                PublicationRoute::Ordinary,
+                PublicationByteBudget::new(total - 1),
+                |_, _, _| -> Option<Vec<u8>> {
+                    panic!("over-budget publication must not fetch units")
+                }
+            ),
+            Err(Error::PublicationBudgetExceeded)
+        );
+        assert_eq!(log.tip(), before);
+        assert!(log.head().is_none());
+
+        let live = Cell::new(false);
+        log.admit_publication(
+            &publication,
+            actor,
+            OperationBinding::Unused,
+            PublicationRoute::Ordinary,
+            PublicationByteBudget::new(total),
+            |_, _, unit| {
+                let index = match unit.id[0] {
+                    b'M' => 0,
+                    b'A' => 1,
+                    b'B' => 2,
+                    _ => return None,
+                };
+                assert!(!live.replace(true));
+                Some(OwnedUnit {
+                    bytes: bytes[index].clone(),
+                    live: &live,
+                })
+            },
+        )
+        .unwrap();
+        assert!(!live.get());
+        assert_eq!(
+            log.tip(),
+            (1, vector("publication_hash").try_into().unwrap())
+        );
     }
 
     #[test]
@@ -453,7 +599,8 @@ mod verification {
                     actor,
                     OperationBinding::Unused,
                     route,
-                    |_, _, _| panic!("wrong route must not fetch units")
+                    BUDGET,
+                    |_, _, _| -> Option<Vec<u8>> { panic!("wrong route must not fetch units") }
                 ),
                 Err(Error::RestartMismatch)
             );
@@ -468,6 +615,7 @@ mod verification {
                 actor,
                 OperationBinding::Unused,
                 PublicationRoute::RestartCutover(restart),
+                BUDGET,
                 |_, _, unit| match unit.id[0] {
                     b'M' => Some(&manifest),
                     b'A' => Some(&chunk1),

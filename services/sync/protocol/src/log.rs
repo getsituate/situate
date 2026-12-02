@@ -6,6 +6,8 @@ use crate::cbor::{self, Decoder};
 use crate::{Digest, Error, Id, Scope, UnitRef, UuidV4};
 
 pub const MAX_LOG_ITEM_BYTES: usize = 8 * 1024 * 1024;
+/// Pilot limit, matching service publication admission. The manifest is separate.
+pub const MAX_PAYLOAD_REFS: usize = 256;
 // E([W_e,G]) is one array byte and two 34-byte strings, plus the AEAD tag.
 pub const RECOVERY_CIPHERTEXT_BYTES: usize = 69 + crate::unit::TAG_BYTES;
 const MIN_UNIT_REF_BYTES: usize = 71;
@@ -69,8 +71,8 @@ pub struct Head {
 
 impl Head {
     pub fn new(revision: Id, manifest: UnitRef, payload: Vec<UnitRef>) -> Result<Self, Error> {
-        if payload.len() > MAX_LOG_ITEM_BYTES / MIN_UNIT_REF_BYTES {
-            return Err(Error::LogItemTooLarge);
+        if payload.len() > MAX_PAYLOAD_REFS {
+            return Err(Error::TooManyPayloadRefs);
         }
         if payload.windows(2).any(|pair| pair[0].id >= pair[1].id)
             || payload
@@ -113,6 +115,9 @@ impl Head {
         let revision = input.bytes_fixed()?;
         let manifest = UnitRef::read(input)?;
         let count = input.array_len()?;
+        if count > MAX_PAYLOAD_REFS as u64 {
+            return Err(Error::TooManyPayloadRefs);
+        }
         if count > (input.0.len() / MIN_UNIT_REF_BYTES) as u64 {
             return Err(Error::InvalidCbor);
         }
