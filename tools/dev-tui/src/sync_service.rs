@@ -42,8 +42,11 @@ pub fn prepare(root: &Path) -> io::Result<CommandSpec> {
         rustup_home,
     };
     let mut spec = CommandSpec::new(
-        "cargo",
+        "rustup",
         &[
+            "run",
+            "1.98.1",
+            "cargo",
             "run",
             "--locked",
             "--bin",

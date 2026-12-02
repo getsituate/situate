@@ -130,6 +130,7 @@ pub const WEBSITE_OPENED: &str = "Browser launch requested.";
 pub const REPORT_ERROR: &str = "Test runner error";
 pub const TRIMMED: &str = "Older output discarded";
 pub const EXIT: &str = "Exit";
+pub const PROCESS_STOP_FAILED: &str = "Could not stop the owned process group";
 pub const PROCESS_TABLE: &str = "Could not inspect owned processes";
 pub const INVALID_PID: &str = "Invalid root PID";
 pub const INVALID_PROCESS_TABLE: &str = "Invalid ps process table";
