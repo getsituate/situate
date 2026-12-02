@@ -90,7 +90,13 @@ The release workflow runs the Windows host and core tests on `windows-11-arm`. O
 
 The publication job downloads the exact completed GitHub Release, verifies the installer hashes and updater signatures again, and derives the Windows feed from those files. Set `SITUATE_WINDOWS_UPDATER_PUBLIC_KEY` in `macos-publication` to the same Windows public key. If publication needs a new attempt, use **Publish macOS** with the same combined GitHub Release ID. This workflow publishes the signed packages without rebuilding them or using a signing key.
 
-The publisher stores `metadata/windows-update.json` in the immutable release directory and updates `current-windows-release` under the release lock. The public endpoint `/releases/windows/current/update.json` is checked for the exact version, architecture URLs, signatures and `no-store`. A macOS-only release does not move the Windows pointer. The Windows release does not expose a website download link.
+The publisher copies both verified Windows installers into the same immutable directory as the macOS packages. `current-windows-release` selects both Windows metadata files under the release lock. A macOS-only release does not move this pointer.
+
+- `/releases/windows/current/update.json` continues to provide the GitHub URLs and version-bound signatures for the Windows updater.
+- `/releases/windows/current/download.json` provides `version`, `distribution: "direct"`, and `installers` entries for `x64` and `arm64`. Each entry contains an immutable website URL, `size` and `sha256`.
+- `/releases/<version>/<installer>` serves the same installer bytes as the GitHub Release. The publisher checks both public descriptors and verifies the size and SHA-256 of each mirrored installer.
+
+Deploy the production service configuration before publishing a release that includes the website descriptor. Existing version directories are not modified; the website downloads become available when the next combined release is published with both installers and the descriptor.
 
 ## Interrupted legacy local publication
 

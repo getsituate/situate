@@ -8,6 +8,7 @@
 
   const formId = "45818df2-b1a5-11f1-aa1c-8b3425440a79";
   const platforms = ["Windows", "Linux", "iOS", "Android"];
+  const retiredPlatform = platforms.indexOf("Windows");
   const pending = new Set();
   const text = status.dataset;
   let state = "closed";
@@ -41,7 +42,7 @@
       const index = platforms.findIndex(
         (platform) => platform.toLowerCase() === link.dataset.waitlistPlatform,
       );
-      if (index < 0) return;
+      if (index < 0 || index === retiredPlatform) return;
       if (state === "closed" || state === "loading") pending.add(index);
       if (state === "closed") {
         announce(
@@ -149,6 +150,10 @@
     for (const [index, option] of choices.entries()) {
       option.setAttribute("role", "checkbox");
       option.setAttribute("aria-label", platforms[index]);
+      if (index === retiredPlatform) {
+        if (option.getAttribute("aria-checked") === "true") option.click();
+        option.parentElement.hidden = true;
+      }
       if (!option.hasAttribute("aria-checked"))
         option.setAttribute("aria-checked", "false");
     }
@@ -206,7 +211,9 @@
         }
         if (
           !choices.some(
-            (choice) => choice.getAttribute("aria-checked") === "true",
+            (choice, index) =>
+              index !== retiredPlatform &&
+              choice.getAttribute("aria-checked") === "true",
           )
         ) {
           event.preventDefault();
@@ -214,7 +221,7 @@
           platformField.setAttribute("aria-invalid", "true");
           platformField.setAttribute("aria-describedby", status.id);
           announce(text.required);
-          choices[0].focus();
+          choices.find((_, index) => index !== retiredPlatform).focus();
           return;
         }
         platformField.removeAttribute("aria-invalid");

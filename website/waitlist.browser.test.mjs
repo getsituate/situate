@@ -192,7 +192,7 @@ export function checkWaitlist(browser, origin, proofs) {
       await section.screenshot({
         path: join(proofs, `waitlist-closed-${width}.png`),
       });
-      await page.locator('[data-waitlist-platform="windows"]').click();
+      await page.locator('[data-waitlist-platform="android"]').click();
       await page.locator('[data-waitlist-platform="ios"]').click();
       assert.deepEqual(
         external,
@@ -218,6 +218,12 @@ export function checkWaitlist(browser, origin, proofs) {
       assert.equal(
         await page
           .getByRole("checkbox", { name: "Windows", exact: true })
+          .count(),
+        0,
+      );
+      assert.equal(
+        await page
+          .getByRole("checkbox", { name: "Android", exact: true })
           .getAttribute("aria-checked"),
         "true",
       );
@@ -235,7 +241,7 @@ export function checkWaitlist(browser, origin, proofs) {
         .getByRole("textbox", { name: "Email address" })
         .fill("reader@example.invalid");
       await page
-        .getByRole("checkbox", { name: "Windows", exact: true })
+        .getByRole("checkbox", { name: "Android", exact: true })
         .press("Space");
       await page.locator('[data-waitlist-platform="linux"]').click();
       assert.ok(
@@ -251,7 +257,7 @@ export function checkWaitlist(browser, origin, proofs) {
       );
       assert.equal(
         await page
-          .getByRole("checkbox", { name: "Windows", exact: true })
+          .getByRole("checkbox", { name: "Android", exact: true })
           .getAttribute("aria-checked"),
         "false",
       );
@@ -319,6 +325,7 @@ export function checkWaitlist(browser, origin, proofs) {
       assert.equal(requests.length, 1);
       assert.match(requests[0], /name="field_3\[\]"\r\n\r\n4/);
       assert.match(requests[0], /name="field_3\[\]"\r\n\r\n3/);
+      assert.doesNotMatch(requests[0], /name="field_3\[\]"\r\n\r\n1/);
       if (width === 1440) assert.match(requests[0], /name="field_4"\r\n\r\n1/);
       else assert.doesNotMatch(requests[0], /name="field_4"/);
       assert.match(
@@ -361,9 +368,7 @@ export function checkWaitlist(browser, origin, proofs) {
       await page
         .getByRole("textbox", { name: "Email address" })
         .fill("reader@example.invalid");
-      await page
-        .getByRole("checkbox", { name: "Windows", exact: true })
-        .click();
+      await page.getByRole("checkbox", { name: "Linux", exact: true }).click();
       const submit = page.getByRole("button", {
         name: "Join waitlist",
         exact: true,

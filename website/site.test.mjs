@@ -459,7 +459,7 @@ test("privacy notice covers production delivery and app processing without a leg
   assert.match(messages[scope[0].key], /getsituate\.com/);
   assert.match(
     messages[scope[0].key],
-    /macOS and iOS builds of Situate distributed or linked through this website or Apple/,
+    /macOS, Windows and iOS builds of Situate distributed or linked through this website or Apple/,
   );
   assert.doesNotMatch(html, /prototype|new Situate client|new Situate app/i);
   assert.match(
@@ -565,12 +565,25 @@ test("download controls identify five platforms without linking to unavailable f
   assert.match(controls[0][0], /aria-disabled="true"/);
   assert.doesNotMatch(controls[0][0], /href=/);
   assert.match(controls[0][0], /aria-describedby="macos-availability"/);
+  const windowsButtons = [
+    ...html.matchAll(
+      /<button\b[^>]*data-windows-architecture="([^"]+)"[^>]*>/g,
+    ),
+  ];
+  assert.deepEqual(
+    windowsButtons.map((match) => match[1]),
+    ["x64", "arm64"],
+  );
+  for (const [markup] of windowsButtons)
+    assert.match(markup, /aria-haspopup="dialog"\s+disabled/);
+  assert.match(html, /<dialog\b[^>]*id="windows-download-dialog"/);
+  assert.doesNotMatch(html, /<a\b[^>]*href="[^"]*\.exe"/);
   const links = [
     ...html.matchAll(/<a\b[^>]*data-waitlist-platform="([^"]+)"[^>]*>/g),
   ];
   assert.deepEqual(
     links.map((match) => match[1]),
-    ["windows", "linux", "ios", "android"],
+    ["linux", "ios", "android"],
   );
   for (const [markup] of links) {
     assert.match(markup, /href="#platform-waitlist"/);

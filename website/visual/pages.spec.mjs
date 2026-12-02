@@ -4,6 +4,10 @@ import { readdirSync } from "node:fs";
 import { createRequire } from "node:module";
 import { join } from "node:path";
 import { createBuildServer } from "../site.mjs";
+import {
+  windowsDownloadPath,
+  windowsDownloadsFor,
+} from "../download-fixtures.mjs";
 
 const { test, expect } = createRequire(
   new URL("../../client/package.json", import.meta.url),
@@ -68,6 +72,8 @@ for (const [index, file] of routes.entries()) {
             distribution: "direct",
           },
         });
+      if (url.pathname === windowsDownloadPath)
+        return route.fulfill({ json: windowsDownloadsFor() });
       return route.continue();
     });
     page.on("response", (response) => {
@@ -75,10 +81,17 @@ for (const [index, file] of routes.entries()) {
     });
     expect((await page.goto(origin + path)).ok()).toBe(true);
     await expect(page.locator("h1")).toBeVisible();
-    if (path === "/")
+    if (path === "/") {
       await expect(
         page.locator('#download a[href$="/Situate.dmg"]'),
       ).toBeAttached();
+      await expect(
+        page.getByRole("button", { name: "Download x64" }),
+      ).toBeEnabled();
+      await expect(
+        page.getByRole("button", { name: "Download ARM64" }),
+      ).toBeEnabled();
+    }
     const links = await page.evaluate(async () => {
       await document.fonts.ready;
       const images = [...document.images].filter((img) =>
@@ -137,3 +150,20 @@ for (const [index, file] of routes.entries()) {
     );
   });
 }
+
+test("Windows installer confirmation", async ({ page }) => {
+  await page.route(`**${windowsDownloadPath}`, (route) =>
+    route.fulfill({ json: windowsDownloadsFor() }),
+  );
+  await page.route("**/releases/current/download.json", (route) =>
+    route.fulfill({ status: 404 }),
+  );
+  await page.goto(`${origin}/#download`);
+  await page.getByRole("button", { name: "Download x64" }).click();
+  const dialog = page.getByRole("dialog", {
+    name: "Download for Windows (x64)",
+  });
+  await expect(dialog).toBeVisible();
+  await expect(dialog.getByRole("button", { name: "Cancel" })).toBeFocused();
+  await expect(dialog).toHaveScreenshot("windows-installer.png");
+});

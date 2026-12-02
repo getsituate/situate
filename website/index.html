@@ -411,19 +411,49 @@
             </article>
             <article class="download-platform" data-download-platform="windows">
               <div class="platform-title">
-                <h3 data-featured-title="{{download.windowsTitle}}">
+                <h3
+                  id="windows-download-title"
+                  data-featured-title="{{download.windowsTitle}}"
+                >
                   {{download.windows}}
                 </h3>
-                <p class="platform-status">{{download.comingSoon}}</p>
+                <p
+                  class="platform-status"
+                  id="windows-availability"
+                  role="status"
+                  data-unavailable="{{download.windowsStatus}}"
+                  data-available="{{download.windowsAvailable}}"
+                >
+                  {{download.windowsStatus}}
+                </p>
               </div>
-              <a
-                class="download-button"
-                href="#platform-waitlist"
-                data-waitlist-platform="windows"
-                aria-label="{{download.windowsAction}}"
+              <div
+                class="windows-download-actions"
+                role="group"
+                aria-labelledby="windows-download-title"
               >
-                {{download.waitlistAction}}
-              </a>
+                <button
+                  class="download-button"
+                  type="button"
+                  data-windows-architecture="x64"
+                  aria-haspopup="dialog"
+                  disabled
+                >
+                  {{download.windowsX64}}
+                </button>
+                <button
+                  class="download-button"
+                  type="button"
+                  data-windows-architecture="arm64"
+                  aria-haspopup="dialog"
+                  disabled
+                >
+                  {{download.windowsArm64}}
+                </button>
+                <span id="windows-download-recommendation" hidden
+                  >{{download.windowsRecommended}}</span
+                >
+              </div>
             </article>
             <article class="download-platform" data-download-platform="linux">
               <div class="platform-title">
@@ -475,6 +505,37 @@
             </article>
           </div>
         </div>
+        <dialog
+          class="download-dialog"
+          id="windows-download-dialog"
+          aria-labelledby="windows-installer-title"
+          aria-describedby="windows-installer-notice"
+        >
+          <h2
+            id="windows-installer-title"
+            data-title="{{download.windowsDialogTitle}}"
+          >
+            {{download.windowsTitle}}
+          </h2>
+          <p id="windows-installer-notice">{{download.windowsUnsigned}}</p>
+          <p>{{download.windowsSupport}}</p>
+          <div class="download-dialog-actions">
+            <button
+              type="button"
+              class="download-button"
+              data-download-cancel
+              autofocus
+            >
+              {{download.cancel}}
+            </button>
+            <a
+              class="download-button"
+              data-download-confirm
+              referrerpolicy="no-referrer"
+              >{{download.windowsConfirm}}</a
+            >
+          </div>
+        </dialog>
         <p class="download-costs">{{download.costs}}</p>
         <section
           class="platform-waitlist"
