@@ -1,0 +1,34 @@
+{
+  "schemaVersion": 2,
+  "id": "suggest-plugin-changes-in-chat",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": [
+        {
+          "id": "suggest-plugin-changes-in-chat",
+          "type": "changed",
+          "platforms": ["macos"],
+          "title": "Plugin suggestions in chat",
+          "paragraphs": [
+            "When a plugin is missing a feature you need, Situate can offer to add it. Work starts only if you ask."
+          ]
+        }
+      ]
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": [
+        {
+          "id": "suggest-plugin-changes-in-chat",
+          "type": "changed",
+          "platforms": ["macos"],
+          "title": "Vorschläge für Plugin-Erweiterungen im Chat",
+          "paragraphs": [
+            "Wenn einem Plugin eine Funktion fehlt, die du gerade brauchst, kann Situate anbieten, sie zu ergänzen. Die Entwicklung beginnt erst, wenn du darum bittest."
+          ]
+        }
+      ]
+    }
+  }
+}

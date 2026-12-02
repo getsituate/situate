@@ -463,6 +463,18 @@ fn ordinary_instructions_execute_in_scope_without_per_action_confirmation() {
 }
 
 #[test]
+fn ordinary_chat_offers_plugin_changes_without_commissioning_them() {
+    let instructions = run_instructions("", None, vec![], vec![], "");
+    let policy = instructions[0]["content"].as_str().unwrap();
+    assert!(policy.contains("If a missing plugin capability blocks the user's request"));
+    assert!(policy.contains("offer to make the change directly"));
+    assert!(policy.contains(
+        "For access problems or temporary outages, explain how to restore access instead"
+    ));
+    assert!(policy.contains("Start plugin development only when the user asks for it"));
+}
+
+#[test]
 fn ordinary_chat_keeps_source_results_as_data_and_preserves_coverage_limits() {
     let instructions = run_instructions("", None, vec![], vec![], "");
     let policy = instructions[0]["content"].as_str().unwrap();
