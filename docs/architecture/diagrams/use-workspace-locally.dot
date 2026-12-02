@@ -1,0 +1,15 @@
+digraph UseWorkspaceLocally {
+  graph [rankdir=TB, bgcolor="#fffefa", pad=0.25, nodesep=0.4, ranksep=0.45];
+  node [shape=box, style="rounded,filled", fillcolor="#f6f3ee", color="#6a5c70", fontcolor="#30203e", fontname="Helvetica", fontsize=15, margin="0.18,0.12", penwidth=1.2];
+  edge [color="#6a5c70", fontcolor="#30203e", fontname="Helvetica", fontsize=12, arrowsize=0.75];
+
+  select [label="Select the workspace on\nthe Synchronization page"];
+  stop [label="Choose Stop syncing\non this device"];
+  confirm [label="Stop sync on\nthis device?", shape=diamond, margin="0.1,0.06"];
+  unchanged [label="Keep syncing on this device"];
+  local [label="Keep using the local copy\nOther devices are unaffected", fillcolor="#eee7f9", color="#6232bc"];
+
+  select -> stop -> confirm;
+  confirm -> unchanged [label=<<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="4"><TR><TD>Cancel</TD></TR></TABLE>>];
+  confirm -> local [label=<<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="4"><TR><TD>Confirm</TD></TR></TABLE>>];
+}

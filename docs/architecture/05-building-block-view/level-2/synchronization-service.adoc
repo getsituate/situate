@@ -1,0 +1,32 @@
+ifndef::architecture-diagrams-root[]
+:architecture-diagrams-root: ../../diagrams
+endif::[]
+
+[[synchronization-service-building-blocks]]
+==== Situate Synchronization Service
+
+Parent: <<situate-synchronization-service,Situate Synchronization Service>> in Level 1. This decomposition describes the target architecture.
+
+.Official synchronization. The network boundary separates client-owned workspace history and keys from service-owned publication state and ciphertext.
+image::{architecture-diagrams-root}/synchronization-building-blocks.svg["The Application Core uses Official Sync Transport. The transport calls the Synchronization API, which checks Workspace Access and uses the Publication Catalog and Ciphertext Store."]
+
+The service coordinates which encrypted revision is current. It neither traverses Git history nor decides how edits are merged. Authorization controls who may access the service; it does not give the service or a signed-in account access to plaintext.
+
+[cols="2,3,3",options="header"]
+|===
+|Block |Responsibility |Owned state
+|Synchronization API
+|Exposes workspace enrollment, revision lookup, transfer, conditional publication and publication status. Checks Workspace Access before operating on the catalog or store.
+|Request handling; no authoritative workspace or publication state of its own.
+|Workspace Access
+|Checks account sessions and workspace-scoped device grants. Coordinates access changes for enrollment and revocation. Enforces authorization at publication, not just at upload.
+|Account-to-workspace associations, device grants and their current authorization state, and encrypted provisioning and per-workspace recovery records. No usable content keys or recovery secrets.
+|Publication Catalog
+|Selects the current revision of each workspace. Advances it only after the required ciphertext is stored and the expected prior head and authorization state still match. Answers retries and status lookups by publication identifier.
+|Workspace head, published revision metadata and publication outcomes. An outcome binds the identifier to the original request and result; reuse with different input does not publish a second revision.
+|Ciphertext Store
+|Stores and serves immutable encrypted payloads. A completed upload is not visible as the current revision until the catalog publishes it.
+|Encrypted packs, manifests and supported state exports. Object identifiers used for storage need not expose Git object IDs or filenames.
+|===
+
+The access, publication and storage responsibilities are logical boundaries. They do not require separate deployments, databases or APIs for internal calls. The <<building-block-interfaces,Sync Transport interface>> separates the official implementation from the core so custom transports can use different storage or encryption policies without owning merge or recovery rules. See <<synchronizing-an-open-workspace>> for the exchange sequence and <<synchronization-service-contract>> for service behavior at the client boundary.

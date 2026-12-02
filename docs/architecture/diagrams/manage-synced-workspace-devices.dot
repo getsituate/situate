@@ -1,0 +1,22 @@
+digraph ManageSyncedWorkspaceDevices {
+  graph [rankdir=TB, bgcolor="#fffefa", pad=0.25, nodesep=0.4, ranksep=0.45];
+  node [shape=box, style="rounded,filled", fillcolor="#f6f3ee", color="#6a5c70", fontcolor="#30203e", fontname="Helvetica", fontsize=15, margin="0.18,0.12", penwidth=1.2];
+  edge [color="#6a5c70", fontcolor="#30203e", fontname="Helvetica", fontsize=12, arrowsize=0.75];
+
+  overview [label="Open Synchronization\nand sign in if needed"];
+  settings [label="Open workspace Synchronization settings"];
+  workspace [label="Select the account and workspace"];
+  preselected [label="Current workspace\nis already selected"];
+  devices [label="See devices with access\nNo workspace unlock needed"];
+  select [label="Select the device"];
+  confirm [label="Revoke sync access?", shape=diamond, margin="0.1,0.06"];
+  unchanged [label="Keep device access"];
+  revoked [label="Device can no longer sync\nthis workspace", fillcolor="#eee7f9", color="#6232bc"];
+
+  overview -> workspace;
+  settings -> preselected;
+  { workspace preselected } -> devices;
+  devices -> select -> confirm;
+  confirm -> revoked [label=<<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="4"><TR><TD>Confirmed</TD></TR></TABLE>>];
+  confirm -> unchanged [label=<<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="4"><TR><TD>Cancel</TD></TR></TABLE>>];
+}

@@ -40,23 +40,23 @@ participant "Sync Transport" as Sync
 
 Core -> Core: Assess pending synchronization
 opt Sync configured and changes pending
-  Core --> UI: Synchronization choice needed
-  UI -> User: Sync then close, or retain changes
-  User -> UI: Choose
-  UI -> Core: Return choice
-
-  alt Sync then close
-    Core -> Sync: Exchange pending data
-    note over Core, Sync: Keep workspace and required transport active
-    Sync --> Core: Exchange outcome
-    alt Offline, conflict or failure
-      Core --> UI: Still pending; workspace stays open
-      UI --> User: Show unresolved state
-    else Synchronization succeeds
-      Core -> Core: Sync condition satisfied
+  Core -> Sync: Start or continue exchange
+  note over Core, Sync: Keep workspace and transport active
+  alt Sync succeeds within the grace period
+    Sync --> Core: Exchange complete
+    Core -> Core: Sync condition satisfied
+  else Changes still pending
+    Core --> UI: Explain pending changes and any blocker
+    UI -> User: Keep waiting, close now, or cancel
+    User -> UI: Choose
+    UI -> Core: Return choice
+    alt Keep waiting
+      note over UI, Core: Close only after sync succeeds
+    else Close now
+      Core -> Core: Preserve changes for reopening
+    else Cancel closing
+      Core -> Core: Clear closure request
     end
-  else Close now, retaining local changes
-    Core -> Core: Preserve changes for reopening
   end
 end
 

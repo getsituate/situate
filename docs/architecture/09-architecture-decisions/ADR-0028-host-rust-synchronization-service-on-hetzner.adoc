@@ -1,0 +1,23 @@
+[[adr-0028]]
+= ADR-0028: Host the Rust synchronization service in the existing Hetzner environment
+:lang: en
+
+ifndef::architecture-repository-root[]
+:architecture-repository-root: ../../..
+endif::[]
+
+Date:: 2026-11-25
+
+== Context
+
+The official synchronization service accepts and stores encrypted revisions under link:{architecture-repository-root}/requirements/data/requirements/REQ-0013-synchronization-service.md[REQ-0013]. It does not merge workspace data or hold usable content keys. Situate operates an existing Hetzner environment in the EU for its website and direct release infrastructure. The service needs an independent application boundary without requiring a new hosting environment for initial delivery.
+
+== Decision
+
+Implement the official synchronization backend in Rust, package it as a Docker image and run it as a separate container in the existing EU Hetzner environment. Local development uses the same service implementation with separate configuration and data. Deployment and persistent state are independent of the website and direct releases. The container implements the responsibilities in <<synchronization-service-building-blocks>>; workspace plaintext and usable keys stay on the clients.
+
+A dedicated host would improve resource and failure isolation but add an environment to operate before demand is known. Folding synchronization into the website or release publisher would couple distinct state, access and recovery responsibilities. A separate container keeps the application and rollout boundaries distinct without requiring another host.
+
+== Consequences
+
+Container replacement must not discard or rewind ciphertext, authorization state or the publication catalog. Keep durable state outside the container's writable layer. The pilot has no server-copy backups; operational recovery from a failed rollout must preserve existing state and is not restoration of lost data. Shared infrastructure still creates shared capacity and failure risks. See <<synchronization-service-deployment>> for delivery and runtime boundaries.

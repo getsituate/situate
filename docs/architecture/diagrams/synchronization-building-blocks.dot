@@ -1,0 +1,34 @@
+digraph SynchronizationBuildingBlocks {
+  graph [rankdir=TB, bgcolor="#fffefa", pad=0.25, nodesep=0.4, ranksep=0.65, fontname="Helvetica", fontcolor="#30203e"];
+  node [shape=box, style="rounded,filled", fillcolor="#f6f3ee", color="#6a5c70", fontcolor="#30203e", fontname="Helvetica", fontsize=15, margin="0.17,0.12"];
+  edge [color="#6a5c70", fontcolor="#30203e", fontname="Helvetica", fontsize=12, arrowsize=0.75];
+
+  subgraph cluster_client {
+    label="Situate Application";
+    style=rounded;
+    color="#8c7a97";
+    margin=16;
+    core [label="Application Core", fillcolor="#eee7f9"];
+    transport [label="Official Sync Transport", fillcolor="#eee7f9"];
+    { rank=same; core; transport; }
+    core -> transport [label="Exchange revisions"];
+  }
+
+  subgraph cluster_service {
+    label="Situate Synchronization Service";
+    labelloc=b;
+    style=rounded;
+    color="#8c7a97";
+    margin=16;
+    api [label="Synchronization API", fillcolor="#eee7f9"];
+    access [label="Workspace Access"];
+    catalog [label="Publication Catalog"];
+    store [label="Ciphertext Store"];
+    { rank=same; access; catalog; store; }
+    api -> access [label="Check grants"];
+    api -> catalog [label="Read or publish head"];
+    api -> store [label="Transfer ciphertext"];
+  }
+
+  transport -> api [label=<<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="4"><TR><TD>Ciphertext and service metadata</TD></TR></TABLE>>];
+}

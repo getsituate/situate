@@ -1,0 +1,14 @@
+digraph ViewSyncData {
+  graph [rankdir=TB, bgcolor="#fffefa", pad=0.25, nodesep=0.4, ranksep=0.45];
+  node [shape=box, style="rounded,filled", fillcolor="#f6f3ee", color="#6a5c70", fontcolor="#30203e", fontname="Helvetica", fontsize=15, margin="0.18,0.12", penwidth=1.2];
+  edge [color="#6a5c70", fontcolor="#30203e", fontname="Helvetica", fontsize=12, arrowsize=0.75];
+
+  goal [label="What do you need?", shape=diamond, margin="0.1,0.06"];
+  overview [label="Open account or\nSynchronization settings"];
+  request [label="Use the contact in\nthe privacy notice"];
+  copy [label="Close the workspace\nand copy its local folder"];
+
+  goal -> overview [label=<<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="4"><TR><TD>View account or sync details</TD></TR></TABLE>>];
+  goal -> request [label=<<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="4"><TR><TD>Request data held by the service</TD></TR></TABLE>>];
+  goal -> copy [label=<<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="4"><TR><TD>Keep a copy of workspace content</TD></TR></TABLE>>];
+}

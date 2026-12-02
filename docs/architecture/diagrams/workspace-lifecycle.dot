@@ -20,8 +20,8 @@ digraph WorkspaceLifecycle {
   actions -> pending [label=<<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="4"><TR><TD>No</TD></TR></TABLE>>];
   abort -> pending;
   pending -> closed [label=<<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="4"><TR><TD>No / local-only</TD></TR></TABLE>>];
-  pending -> wait [label=<<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="4"><TR><TD>Yes: sync then close</TD></TR></TABLE>>];
-  pending -> retain [label=<<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="4"><TR><TD>Yes: close now</TD></TR></TABLE>>];
+  pending -> wait [label=<<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="4"><TR><TD>Yes: try sync</TD></TR></TABLE>>];
+  wait -> retain [label=<<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="4"><TR><TD>Still pending; user closes now</TD></TR></TABLE>>];
   wait -> closed [label=<<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="4"><TR><TD>Sync succeeds</TD></TR></TABLE>>];
   retain -> closed;
 }

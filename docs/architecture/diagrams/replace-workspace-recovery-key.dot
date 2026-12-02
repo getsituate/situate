@@ -1,0 +1,18 @@
+digraph ReplaceWorkspaceRecoveryKey {
+  graph [rankdir=TB, bgcolor="#fffefa", pad=0.25, nodesep=0.4, ranksep=0.45];
+  node [shape=box, style="rounded,filled", fillcolor="#f6f3ee", color="#6a5c70", fontcolor="#30203e", fontname="Helvetica", fontsize=15, margin="0.18,0.12", penwidth=1.2];
+  edge [color="#6a5c70", fontcolor="#30203e", fontname="Helvetica", fontsize=12, arrowsize=0.75];
+
+  open [label="Use a device that can\nopen the workspace"];
+  replace [label="Choose Replace recovery key"];
+  save [label="Save or print the new key"];
+  confirm [label="Confirm that\nthe key is secured?", shape=diamond, margin="0.1,0.06"];
+  previous [label="Previous key remains valid"];
+  submit [label="Submit the replacement"];
+  updated [label="New key takes effect", fillcolor="#eee7f9", color="#6232bc"];
+
+  open -> replace -> save -> confirm;
+  confirm -> previous [label=<<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="4"><TR><TD>Cancel</TD></TR></TABLE>>];
+  confirm -> submit [label=<<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="4"><TR><TD>Confirm</TD></TR></TABLE>>];
+  submit -> updated [label=<<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="4"><TR><TD>Service confirms</TD></TR></TABLE>>];
+}

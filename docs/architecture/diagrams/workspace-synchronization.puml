@@ -1,0 +1,42 @@
+@startuml
+hide footbox
+skinparam shadowing false
+skinparam backgroundColor #fffefa
+skinparam defaultFontName Helvetica
+skinparam defaultFontSize 14
+skinparam defaultFontColor #30203e
+skinparam roundcorner 12
+skinparam sequenceMessageAlign left
+skinparam sequence {
+  ArrowColor #6a5c70
+  ArrowFontColor #30203e
+  LifeLineBorderColor #8c7a97
+  ParticipantBorderColor #6a5c70
+  ParticipantBackgroundColor #eee7f9
+  GroupBorderColor #6a5c70
+  GroupBackgroundColor #f6f3ee
+}
+
+participant "Application Core" as Core
+participant "Official Sync Transport" as Transport
+participant "Synchronization API" as API
+
+Core -> Transport: Retrieve current revision
+Transport -> API: Get head and missing ciphertext
+API --> Transport: Head and encrypted payloads
+Transport --> Core: Authenticated revision
+Core -> Core: Validate, reconcile and integrate locally
+
+opt Local changes ready to publish
+  Core -> Transport: Publish against the reconciled head
+  Transport -> API: Upload ciphertext
+  Transport -> API: Publish with expected head and publication ID
+  alt Reply received
+    API --> Transport: Accepted or head changed
+  else Reply lost
+    Transport -> API: Look up publication ID
+    API --> Transport: Recorded result, if known
+  end
+  Transport --> Core: Publication outcome
+end
+@enduml

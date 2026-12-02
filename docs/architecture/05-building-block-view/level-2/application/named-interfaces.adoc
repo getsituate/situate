@@ -41,9 +41,9 @@ This is an architectural rule for trusted code, not a security sandbox against m
 |Conversation Owner, driving Rig
 |Provide the Conversation Owner with the internal <<glossary-model-access,Model Access>> capability for requesting model work. Native adapters use <<glossary-provider-transport,Provider Transport>> to communicate with the selected endpoint directly or through the Situate AI Router. They retain credential custody and validate each request's caller, workspace, connection and destination through <<glossary-operation-admission,Operation Admission>>. Credentials, model defaults and conversation overrides remain device-local, associated with the workspace's <<glossary-device-local-workspace-namespace,Device-local Workspace Namespace>>; portable conversation history does not contain them. Capability differences require adapters or checks rather than an assumption of universal compatibility.
 |Sync Transport
-|Built-in transport adapter or custom synchronization plugin
+|Official Sync Transport or custom synchronization plugin
 |Application Core
-|Transfer data through the selected service or storage backend. The core owns versioning, merge-conflict handling and history recovery for every transport; transfer success alone does not establish a consistent workspace history.
+|Exchange revisions through the selected service or storage backend. The core owns versioning, merge-conflict handling and history recovery for every transport; transfer success alone does not establish a consistent workspace history. Official Sync Transport handles client-side encryption, decryption and resumable transfer. It uses the <<synchronization-service-building-blocks,Synchronization API>>, which receives ciphertext, not usable keys.
 |===
 
 Model Access and Sync Transport are adapter interfaces within the application.

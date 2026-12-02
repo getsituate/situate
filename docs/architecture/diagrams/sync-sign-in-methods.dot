@@ -1,0 +1,21 @@
+digraph SyncEmailCodeSignIn {
+  graph [rankdir=TB, bgcolor="#fffefa", pad=0.25, nodesep=0.4, ranksep=0.45];
+  node [shape=box, style="rounded,filled", fillcolor="#f6f3ee", color="#6a5c70", fontcolor="#30203e", fontname="Helvetica", fontsize=15, margin="0.18,0.12", penwidth=1.2];
+  edge [color="#6a5c70", fontcolor="#30203e", fontname="Helvetica", fontsize=12, arrowsize=0.75];
+
+  address [label="Enter your email address"];
+  send [label="Request a code"];
+  enter [label="Enter the code in Situate"];
+  verified [label="Code\naccepted?", shape=diamond, margin="0.1,0.06"];
+  retry [label="Check the code or\nrequest a new one"];
+  existing [label="Account\nexists?", shape=diamond, margin="0.1,0.06"];
+  create [label="Confirm account creation"];
+  resume [label="Continue the same sync task", fillcolor="#eee7f9", color="#6232bc"];
+
+  address -> send -> enter -> verified;
+  verified -> existing [label=<<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="4"><TR><TD>Yes</TD></TR></TABLE>>];
+  verified -> retry [label=<<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="4"><TR><TD>No</TD></TR></TABLE>>];
+  existing -> resume [label=<<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="4"><TR><TD>Yes: sign in</TD></TR></TABLE>>];
+  existing -> create [label=<<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="4"><TR><TD>No</TD></TR></TABLE>>];
+  create -> resume [label=<<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="4"><TR><TD>Account created</TD></TR></TABLE>>];
+}
