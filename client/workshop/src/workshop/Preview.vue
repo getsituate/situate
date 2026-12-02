@@ -747,7 +747,7 @@ watch(
     const timer = setInterval(() => {
       dispatch({
         type: "sync-action",
-        action: { type: "restart-upload-step", key },
+        action: { type: "restart-upload-step", key, now: Date.now() },
       });
     }, 400);
     onCleanup(() => clearInterval(timer));

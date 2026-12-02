@@ -247,13 +247,24 @@ function advance() {
         <p>{{ copy.restartUploadBody }}</p>
         <SyncUploadProgress :progress="page.restart.upload" />
       </template>
-      <SyncCodeForm
-        v-else-if="step === 'restart-code' && page.restart?.code"
-        :id="formId"
-        :email="page.account"
-        :expected-code="page.restart.code"
-        @verify="emit('action', { type: 'verify-restart-code', code: $event })"
-      />
+      <template
+        v-else-if="step === 'restart-code' && page.restart?.verification"
+      >
+        <p>{{ copy.restartVerifyExpiry }}</p>
+        <SyncCodeForm
+          :id="formId"
+          :email="page.account"
+          :expected-code="page.restart.verification.code"
+          @attempt="
+            emit('action', {
+              type: 'verify-restart-code',
+              key: page.restart.key,
+              code: $event,
+              now: Date.now(),
+            })
+          "
+        />
+      </template>
       <p v-else-if="step === 'restart-replace'">
         {{ copy.restartReplaceBody }}
       </p>
@@ -262,7 +273,6 @@ function advance() {
         :page="page"
         :remote="item"
         :local="workspace"
-        :next-key="store.nextKey"
         :restart-form="formId"
         @action="emit('action', $event)"
       />
@@ -298,10 +308,14 @@ function advance() {
         }}</SituateButton
       >
       <SituateButton
-        v-else-if="step === 'restart-replace'"
+        v-else-if="step === 'restart-replace' && page.restart"
         size="small"
         @click="
-          emit('action', { type: 'publish-restart', completedAt: Date.now() })
+          emit('action', {
+            type: 'publish-restart',
+            key: page.restart.key,
+            now: Date.now(),
+          })
         "
         >{{ copy.restartReplaceAction }}</SituateButton
       >

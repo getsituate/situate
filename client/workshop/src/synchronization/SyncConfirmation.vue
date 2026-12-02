@@ -66,7 +66,17 @@ const labels = {
 const accountCopies = computed(() =>
   props.store.remotes.filter(({ account }) => account === props.page.account),
 );
-const keyIssue = computed(() => {
+const actionIssue = computed(() => {
+  if (props.page.problem === "restart-verification-expired")
+    return {
+      title: copy.restartExpiredTitle,
+      body: copy.restartExpiredBody,
+    };
+  if (props.page.problem === "copy-needs-reconciliation")
+    return {
+      title: copy.reconnectNeedsReconciliationTitle,
+      body: copy.reconnectNeedsReconciliationBody,
+    };
   if (props.page.problem === "key-replacement-failed")
     return {
       title: copy.keyReplacementFailedTitle,
@@ -81,11 +91,11 @@ const keyIssue = computed(() => {
 });
 function dismissIssue() {
   emit("action", {
-    type: keyIssue.value ? "dismiss-problem" : "dismiss-confirm",
+    type: actionIssue.value ? "dismiss-problem" : "dismiss-confirm",
   });
 }
 const issue = computed(() => {
-  if (keyIssue.value) return keyIssue.value;
+  if (actionIssue.value) return actionIssue.value;
   if (props.page.problem === "deletion-unconfirmed")
     return {
       title: copy.deletionUnconfirmedTitle,

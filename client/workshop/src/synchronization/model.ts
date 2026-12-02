@@ -91,7 +91,9 @@ export type SyncProblem =
   | "sign-out-unconfirmed"
   | "deletion-unconfirmed"
   | "key-replacement-failed"
-  | "key-replacement-unconfirmed";
+  | "key-replacement-unconfirmed"
+  | "restart-verification-expired"
+  | "copy-needs-reconciliation";
 export type KeyReplacementOutcome = "confirmed" | "failed" | "unconfirmed";
 
 export type PairingRequest = {
@@ -125,8 +127,9 @@ export type SyncPage = {
   restart?: {
     key: number;
     oldCopy: string;
+    workspaceId: string;
     upload: UploadProgress;
-    code?: string;
+    verification?: { code: string; issuedAt: number; verified: boolean };
   };
 };
 
@@ -168,6 +171,7 @@ export type SyncStore = {
   registered: string[];
   remotes: SyncRemote[];
   links: Record<string, string>;
+  supersededCopies: string[];
   statuses: Record<string, SyncStatus>;
   lastSyncedAt: Record<string, number>;
   conflicts: Record<string, SyncConflict[]>;
@@ -242,6 +246,7 @@ export function createSyncStore(scenario: string): SyncStore {
         (!signedInWithoutSync && scenario !== "sync-settings-signed-out"),
     ),
     links: linked ? { "sample-1": "sample-1", "sample-2": "sample-2" } : {},
+    supersededCopies: [],
     statuses: working
       ? {
           "sample-1": conflicts
@@ -287,6 +292,10 @@ export function canDownloadSeparateCopy(store: SyncStore, remote: SyncRemote) {
 
 export function linkedRemote(store: SyncStore, id: string | undefined) {
   return store.remotes.find((remote) => id && remote.id === store.links[id]);
+}
+
+export function needsSyncReconciliation(store: SyncStore, id: string) {
+  return store.supersededCopies.includes(store.links[id] ?? "");
 }
 
 export function syncedWorkspaces(store: SyncStore, account: string | null) {
@@ -361,9 +370,14 @@ export type SyncAction =
       choice: SyncConflictChoice;
       fail?: boolean;
     }
-  | { type: "verify-code" | "verify-restart-code"; code: string }
-  | { type: "restart-upload-step"; key: number }
-  | { type: "publish-restart"; completedAt: number }
+  | { type: "verify-code"; code: string }
+  | { type: "start-restart-upload"; key: number }
+  | { type: "verify-restart-code"; key: number; code: string; now: number }
+  | {
+      type: "restart-upload-step" | "publish-restart";
+      key: number;
+      now: number;
+    }
   | { type: "choose-workspace"; id: string }
   | {
       type:
@@ -436,8 +450,11 @@ export function applySyncAction(
     page.intent === "restart" &&
     page.mode === "settings" &&
     local &&
+    !store.links[local.id] &&
+    local.id === page.restart?.workspaceId &&
     selected &&
-    selected.id === page.restart?.oldCopy &&
+    selected.id === page.remoteId &&
+    selected.id === page.restart.oldCopy &&
     selected.ready &&
     store.accounts.includes(selected.account) &&
     matchesLocalCopy(selected, local.id)
@@ -493,7 +510,18 @@ export function applySyncAction(
     if (page.intent === "resume") overview(page);
     else page.step = page.mode === "settings" ? "account" : "overview";
   }
+  function refuseUnreconciledCopy() {
+    if (!local || !needsSyncReconciliation(store, local.id)) return false;
+    page.problem = "copy-needs-reconciliation";
+    return true;
+  }
   function unlock() {
+    if (refuseUnreconciledCopy()) {
+      page.step = "next";
+      page.approvalDevice = false;
+      page.pairing = null;
+      return;
+    }
     page.step =
       page.mode === "settings" || local ? "reconnect-copy" : "location";
   }
@@ -511,6 +539,12 @@ export function applySyncAction(
   }
   function freshCopyCode() {
     return String(store.nextCopyVerificationCode++ % 1000000).padStart(6, "0");
+  }
+  function expireRestartVerification(issuedAt: number, now: number) {
+    if (now >= issuedAt && now - issuedAt < 10 * 60 * 1000) return false;
+    overview(page);
+    page.problem = "restart-verification-expired";
+    return true;
   }
   function clearSyncHistory(id: string) {
     delete store.lastSyncedAt[id];
@@ -536,6 +570,7 @@ export function applySyncAction(
     case "reconnect":
       if (page.mode !== "settings" || !local || linkedRemote(store, local.id))
         break;
+      if (action.type === "setup" && refuseUnreconciledCopy()) break;
       page.intent = action.type;
       page.step = store.accounts.length ? "account" : "sign-in";
       page.account = store.accounts.length === 1 ? store.accounts[0]! : null;
@@ -800,7 +835,8 @@ export function applySyncAction(
         !local ||
         !selected ||
         page.step !== "reconnect-copy" ||
-        !matchesLocalCopy(selected, local.id)
+        !matchesLocalCopy(selected, local.id) ||
+        refuseUnreconciledCopy()
       )
         break;
       if (!selected.devices.includes("This device"))
@@ -817,14 +853,27 @@ export function applySyncAction(
         (page.intent !== "reconnect" && page.intent !== "restart") ||
         !local ||
         !selected ||
+        selected.id !== page.remoteId ||
         !store.accounts.includes(selected.account) ||
         !matchesLocalCopy(selected, local.id) ||
         !["recovery-options", "restart-confirm"].includes(page.step)
       )
         break;
+      if (refuseUnreconciledCopy() || store.links[local.id]) break;
       page.intent = "restart";
-      page.step =
-        page.step === "restart-confirm" ? "restart-key" : "restart-confirm";
+      if (page.step === "restart-confirm") {
+        page.restart = {
+          key: store.nextKey++,
+          oldCopy: selected.id,
+          workspaceId: local.id,
+          upload: exampleUpload(),
+        };
+        page.step = "restart-key";
+      } else page.step = "restart-confirm";
+      break;
+    case "start-restart-upload":
+      if (page.step === "restart-key" && restarting?.key === action.key)
+        page.step = "restart-upload";
       break;
     case "restart-upload-step": {
       if (page.step !== "restart-upload" || restarting?.key !== action.key)
@@ -835,22 +884,39 @@ export function applySyncAction(
         upload.uploadedMegabytes + 80,
       );
       if (upload.uploadedMegabytes === upload.totalMegabytes) {
-        restarting.code = freshCopyCode();
+        restarting.verification = {
+          code: freshCopyCode(),
+          issuedAt: action.now,
+          verified: false,
+        };
         page.step = "restart-code";
       }
       break;
     }
-    case "verify-restart-code":
+    case "verify-restart-code": {
+      const verification = restarting?.verification;
       if (
-        page.step === "restart-code" &&
-        restarting?.code === action.code.trim()
-      ) {
-        delete restarting.code;
-        page.step = "restart-replace";
-      }
+        page.step !== "restart-code" ||
+        restarting?.key !== action.key ||
+        !verification ||
+        expireRestartVerification(verification.issuedAt, action.now) ||
+        verification.code !== action.code.trim()
+      )
+        break;
+      verification.verified = true;
+      page.step = "restart-replace";
       break;
+    }
     case "publish-restart": {
-      if (page.step !== "restart-replace" || !restarting || !selected || !local)
+      const verification = restarting?.verification;
+      if (
+        page.step !== "restart-replace" ||
+        restarting?.key !== action.key ||
+        !verification?.verified ||
+        !selected ||
+        !local ||
+        expireRestartVerification(verification.issuedAt, action.now)
+      )
         break;
       const id = `sync-copy-${restarting.key}`;
       const successor: SyncRemote = {
@@ -874,8 +940,9 @@ export function applySyncAction(
       };
       store.remotes = store.remotes.filter((item) => item.id !== selected.id);
       store.remotes.push(successor);
+      store.supersededCopies.push(selected.id);
       link(local, id, "idle");
-      store.lastSyncedAt[local.id] = action.completedAt;
+      store.lastSyncedAt[local.id] = action.now;
       overview(page);
       break;
     }
@@ -892,25 +959,11 @@ export function applySyncAction(
         )
           finishKeyReplacement(remote, page.replacementKey, action.outcome);
         break;
-      } else if (page.intent === "restart") {
-        if (
-          page.mode !== "settings" ||
-          page.step !== "restart-key" ||
-          !selected?.ready ||
-          !matchesLocalCopy(selected, local.id)
-        )
-          break;
-        page.restart = {
-          key: store.nextKey++,
-          oldCopy: selected.id,
-          upload: exampleUpload(),
-        };
-        page.step = "restart-upload";
-        break;
       } else if (
         page.mode === "settings" &&
         page.intent === "setup" &&
-        page.step === "next"
+        page.step === "next" &&
+        !refuseUnreconciledCopy()
       ) {
         const key = store.nextKey++;
         const id = `sync-copy-${key}`;
@@ -1162,6 +1215,7 @@ export function applySyncAction(
           page.step = "recovery-options";
           break;
         case "restart-key":
+          delete page.restart;
           page.step = "restart-confirm";
           break;
         case "match-copy":
