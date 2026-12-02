@@ -411,14 +411,18 @@ impl VerifiedLog {
     }
 }
 
-fn verify_signature(key: &PublicKey, message: &[u8], signature: &[u8; 64]) -> Result<(), Error> {
+pub(crate) fn verify_signature(
+    key: &PublicKey,
+    message: &[u8],
+    signature: &[u8; 64],
+) -> Result<(), Error> {
     check_ed25519_key(*key)?;
     UnparsedPublicKey::new(&ED25519, key)
         .verify(message, signature)
         .map_err(|_| Error::InvalidSignature)
 }
 
-fn check_ed25519_key(key: PublicKey) -> Result<(), Error> {
+pub(crate) fn check_ed25519_key(key: PublicKey) -> Result<(), Error> {
     CompressedEdwardsY(key)
         .decompress_rfc8032()
         .filter(|point| !point.is_small_order())
@@ -426,7 +430,7 @@ fn check_ed25519_key(key: PublicKey) -> Result<(), Error> {
         .ok_or(Error::InvalidPublicKey)
 }
 
-fn check_x25519_encoding(key: PublicKey) -> Result<(), Error> {
+pub(crate) fn check_x25519_encoding(key: PublicKey) -> Result<(), Error> {
     const OTHER_LOW_ORDER: [PublicKey; 2] = [
         decode_hex(b"e0eb7a7c3b41b8ae1656e3faf19fc46ada098deb9c32b1fd866205165f49b800"),
         decode_hex(b"5f9c95bca3508c24b1d0b1559c83ef5b04445cc4581c8e86d8224eddd09f1157"),

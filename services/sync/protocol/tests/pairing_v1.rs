@@ -6,6 +6,10 @@ use situate_sync_protocol::{
 
 use PairingRole::{Approver, Recipient};
 
+#[cfg(feature = "client")]
+#[path = "pairing_v1/envelope.rs"]
+mod envelope;
+
 fn vector(name: &str) -> Vec<u8> {
     let hex = include_str!("vectors/pairing_v1.txt")
         .lines()
