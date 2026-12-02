@@ -13,13 +13,15 @@ pub const ACTIONS: [&str; 10] = [
 ];
 pub const SYNC_SERVICE: &str = "Sync service";
 pub const SYNC_PREPARE_FAILED: &str = "Could not prepare the local sync service";
-pub const SYNC_RUSTUP_HOME: &str = "Set HOME or RUSTUP_HOME to locate the Rust toolchain.";
-pub const SYNC_PRIVATE_DIRECTORY: &str = "Expected a private directory with mode 0700";
+pub const SYNC_API: &str = "API:";
+pub const SYNC_MAILPIT: &str = "Mailpit:";
 pub const SYNC_INVALID_PATH: &str = "Unsupported sync service path.";
 pub const SYNC_INVALID_READY: &str = "Invalid sync service readiness file.";
 pub const SYNC_READY_FAILED: &str = "Could not read sync service readiness";
 pub const SYNC_EXITED_EARLY: &str = "Sync service exited before it reported readiness.";
 pub const SYNC_EXITED: &str = "Sync service exited without a stop request.";
+pub const SYNC_SHUTDOWN_UNCONFIRMED: &str =
+    "Could not confirm sync stack shutdown. Check Docker for containers still running.";
 pub const SCREENSHOT_REVIEW: &str = "Screenshot review";
 pub const SCREENSHOT_REVIEW_READY: &str = "Screenshot review: ";
 pub const REQUIREMENTS: &str = "Requirements preview";

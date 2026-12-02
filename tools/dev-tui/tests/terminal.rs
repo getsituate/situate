@@ -345,8 +345,10 @@ impl Console {
             .current_dir(root.path())
             .env("TERM", "xterm-256color")
             .env("SITUATE_SYNC_TEST_SECRET", "synthetic-parent-value")
-            .env("RUSTUP_TOOLCHAIN", "synthetic-parent-toolchain")
-            .env("CARGO_TARGET_DIR", "synthetic-parent-target")
+            .env("DOCKER_HOST", "ssh://synthetic.invalid")
+            .env("DOCKER_CONTEXT", "synthetic-remote")
+            .env("COMPOSE_DISABLE_ENV_FILE", "0")
+            .env("HOME", root.path().join("home"))
             .env("NO_COLOR", if color { "" } else { "1" })
             .env(
                 "PATH",
@@ -972,145 +974,180 @@ fn preview_actions_open_once_and_support_stop_rerun_and_quit() {
     }
 }
 
+const FIRST_ENDPOINTS: &str = "http://127.0.0.1:41231\nhttp://127.0.0.1:48131\n";
+const SECOND_ENDPOINTS: &str = "http://127.0.0.1:41232\nhttp://127.0.0.1:48132\n";
+
 fn sync_fixture(console: &Console) -> std::path::PathBuf {
-    let project = console.root.path().join("services/sync");
-    fs::create_dir_all(&project).unwrap();
-    fs::create_dir_all(console.root.path().join("tools/dev-tui")).unwrap();
+    let root = console.root.path();
+    let service = root.join("services/sync");
+    fs::create_dir_all(&service).unwrap();
+    fs::create_dir_all(root.join("home")).unwrap();
+    fs::create_dir_all(root.join("tools/dev-tui/.sync/data")).unwrap();
+    fs::write(root.join("tools/dev-tui/.sync/data/database"), "legacy").unwrap();
     fs::write(
-        console.root.path().join(".env"),
+        root.join(".env"),
         "SITUATE_SYNC_TEST_SECRET=synthetic-dotenv-value\n",
     )
     .unwrap();
     script(
-        &console.root.path().join("bin/rustup"),
-        r#"set -eu
-if [ "${SITUATE_SYNC_TEST_SECRET+x}${RUSTUP_TOOLCHAIN+x}${CARGO_TARGET_DIR+x}" ]; then
-    echo unexpected-env >&2; exit 1
-fi
-printf '%s\n' "$@" > args
-[ "$1 $2 $3" = 'run 1.98.1 cargo' ]
-shift 3
-printf '%s\n' "$HOME" "$CARGO_HOME" > homes
-echo 'http://127.0.0.1:11111'
-if [ -f fail ]; then echo storage-open-failed >&2; exit 1; fi
-printf 'keep\n' >> "${9}/database"
-sleep 15 &
-echo $! > descendant.pid
-echo $$ > service.pid
-while [ ! -f endpoint ]; do sleep 0.05; done
-[ ! -e "${12}" ]
-[ ! -L "${12}" ]
-cp endpoint "${12}.tmp"
-ln "${12}.tmp" "${12}"
-rm "${12}.tmp"
-while [ ! -f exit ]; do sleep 0.05; done"#,
+        &root.join("bin/bash"),
+        r#"printf '%s\n' "$@" > services/sync/args
+exec /bin/bash "$@""#,
     );
-    project
+    script(
+        &service.join("local-stack.sh"),
+        r#"set -eu
+[ -f tools/test.mjs ] && [ -f client/package.json ]
+[ "${COMPOSE_DISABLE_ENV_FILE:-}" = 1 ]
+[ -z "${SITUATE_SYNC_TEST_SECRET+x}${DOCKER_HOST+x}${DOCKER_CONTEXT+x}" ]
+[ -d "$HOME" ]
+case "$PATH" in */bin:*) ;; *) exit 88;; esac
+[ "$#" -eq 4 ] && [ "$1" = --project ] && [ "$3" = --ready-file ]
+project=$2
+receipt=$4
+printf '%s\n' "$PWD" "$HOME" > services/sync/context
+cd services/sync
+if [ -f fail ]; then echo database-start-failed >&2; exit 1; fi
+[ ! -e "$receipt" ] && [ ! -L "$receipt" ]
+printf 'keep\n' >> "$project.volume"
+sleep 60 &
+worker=$!
+trap 'kill "$worker"; wait "$worker" || :; printf "%s\n" "$project" >> stopped;
+      if [ -f fail-stop ]; then echo compose-stop-failed >&2; exit 1; fi; exit 0' TERM
+echo "$worker" > descendant.pid
+echo $$ > service.pid
+until [ -f endpoint ]; do sleep 0.05; done
+cp endpoint "$receipt.tmp"
+mv "$receipt.tmp" "$receipt"
+until [ -f exit ]; do sleep 0.05; done
+kill "$worker"
+wait "$worker" || :"#,
+    );
+    service
 }
 
-fn assert_sync_launch(
-    console: &Console,
-    project: &Path,
-) -> (std::path::PathBuf, std::path::PathBuf) {
+fn assert_sync_launch(console: &Console, service: &Path) -> (String, std::path::PathBuf) {
     let root = console.root.path().canonicalize().unwrap();
-    let state = root.join("tools/dev-tui/.sync");
-    let data = state.join("data");
-    let args = fs::read_to_string(project.join("args")).unwrap();
+    let args = fs::read_to_string(service.join("args")).unwrap();
     let args: Vec<_> = args.lines().collect();
-    let ready = std::path::PathBuf::from(args[14]);
+    let project = args[2];
+    let receipt = std::path::PathBuf::from(args[4]);
     assert_eq!(
         args,
         [
-            "run",
-            "1.98.1",
-            "cargo",
-            "run",
-            "--locked",
-            "--bin",
-            "situate-sync",
-            "--",
-            "--listen",
-            "127.0.0.1:0",
-            "--data-dir",
-            data.to_str().unwrap(),
-            "--initialize",
+            "services/sync/local-stack.sh",
+            "--project",
+            project,
             "--ready-file",
-            ready.to_str().unwrap(),
+            receipt.to_str().unwrap(),
         ]
     );
-    let ready_dir = ready.parent().unwrap();
-    assert_eq!(ready_dir.parent(), Some(state.as_path()));
-    for private in [state.as_path(), data.as_path(), ready_dir] {
-        assert_eq!(
-            fs::metadata(private).unwrap().permissions().mode() & 0o777,
-            0o700
-        );
-    }
-    assert!(!ready.exists());
-    assert_eq!(
-        fs::read_to_string(project.join("homes")).unwrap(),
-        format!("{0}/home\n{0}/home/.cargo\n", state.display()),
+    let slug = project.strip_prefix("situate-sync-").unwrap();
+    assert_eq!(slug.len(), 32);
+    assert!(
+        slug.bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
     );
-    (data, ready)
+    assert!(receipt.is_absolute());
+    assert_eq!(
+        fs::metadata(receipt.parent().unwrap())
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777,
+        0o700
+    );
+    assert!(!receipt.exists());
+    let home = console.root.path().join("home");
+    assert_eq!(
+        fs::read_to_string(service.join("context")).unwrap(),
+        format!("{}\n{}\n", root.display(), home.display())
+    );
+    (project.into(), receipt)
 }
 
 #[test]
-fn sync_launches_are_isolated_and_stop_only_owned_processes() {
+fn sync_launches_are_isolated_and_stop_only_their_own_stack() {
     let mut first = Console::start();
     let mut second = Console::start();
-    let project = sync_fixture(&first);
-    let other_project = sync_fixture(&second);
+    let service = sync_fixture(&first);
+    let other_service = sync_fixture(&second);
     first.click("[S] Sync service");
     second.keys(b"S");
     for console in [&mut first, &mut second] {
         console.wait_for(|s| s.file("services/sync/service.pid") && s.text().contains("Starting"));
-        assert!(!console.text().contains("Ready ·"));
+        assert!(!console.text().contains("Mailpit:"));
         assert!(!console.file("setup.started"));
         assert!(!console.file("client.pid"));
     }
-    let (data, receipt) = assert_sync_launch(&first, &project);
-    let (other_data, other_receipt) = assert_sync_launch(&second, &other_project);
-    assert_ne!(data, other_data);
+    let (project, receipt) = assert_sync_launch(&first, &service);
+    let (other_project, other_receipt) = assert_sync_launch(&second, &other_service);
+    assert_ne!(project, other_project);
     assert_ne!(receipt, other_receipt);
-    fs::write(project.join("endpoint"), "http://127.0.0.1:41231\n").unwrap();
-    fs::write(other_project.join("endpoint"), "http://127.0.0.1:41232").unwrap();
-    first.wait_for(|s| s.text().contains("Ready · http://127.0.0.1:41231"));
-    second.wait_for(|s| s.text().contains("Ready · http://127.0.0.1:41232"));
+    fs::write(service.join("endpoint"), FIRST_ENDPOINTS).unwrap();
+    fs::write(other_service.join("endpoint"), SECOND_ENDPOINTS).unwrap();
+    first.wait_for(|s| {
+        s.text().contains("API: http://127.0.0.1:41231")
+            && s.text().contains("Mailpit: http://127.0.0.1:48131")
+    });
+    second.wait_for(|s| {
+        s.text().contains("API: http://127.0.0.1:41232")
+            && s.text().contains("Mailpit: http://127.0.0.1:48132")
+    });
     first.keys(b"S");
     first.wait_for(|s| s.text().contains("already running"));
-    let pid = fs::read_to_string(project.join("service.pid")).unwrap();
-    let descendant = fs::read_to_string(project.join("descendant.pid")).unwrap();
-    let other_pid = fs::read_to_string(other_project.join("service.pid")).unwrap();
+    let pid = fs::read_to_string(service.join("service.pid")).unwrap();
+    let descendant = fs::read_to_string(service.join("descendant.pid")).unwrap();
+    let other_pid = fs::read_to_string(other_service.join("service.pid")).unwrap();
     first.keys(b"s");
     first.wait_for(|s| s.text().contains("Sync service · Stopped"));
-    assert!(!first.text().contains("http://127.0.0.1:41231"));
+    assert!(!first.text().contains("http://127.0.0.1:"));
     assert!(process_stopped(&pid));
     assert!(process_stopped(&descendant));
     assert!(!process_stopped(&other_pid));
-    assert_eq!(fs::read_to_string(data.join("database")).unwrap(), "keep\n");
+    assert_eq!(
+        fs::read_to_string(service.join("stopped")).unwrap(),
+        format!("{project}\n")
+    );
+    assert!(!other_service.join("stopped").exists());
+    let volume = service.join(format!("{project}.volume"));
+    assert_eq!(fs::read_to_string(&volume).unwrap(), "keep\n");
+    assert_eq!(
+        fs::read_to_string(first.root.path().join("tools/dev-tui/.sync/data/database")).unwrap(),
+        "legacy"
+    );
 
-    fs::remove_file(project.join("service.pid")).unwrap();
-    fs::remove_file(project.join("endpoint")).unwrap();
+    fs::remove_file(service.join("service.pid")).unwrap();
+    fs::remove_file(service.join("endpoint")).unwrap();
+    assert!(!receipt.parent().unwrap().exists());
     fs::create_dir(receipt.parent().unwrap()).unwrap();
-    fs::write(&receipt, "http://127.0.0.1:41231\n").unwrap();
+    fs::write(&receipt, FIRST_ENDPOINTS).unwrap();
     first.keys(b"\x12");
     first.wait_for(|s| s.file("services/sync/service.pid") && s.text().contains("Starting"));
-    assert_ne!(assert_sync_launch(&first, &project).1, receipt);
-    assert!(!first.text().contains("http://127.0.0.1:41231"));
-    let pid = fs::read_to_string(project.join("service.pid")).unwrap();
+    let (restarted_project, new_receipt) = assert_sync_launch(&first, &service);
+    assert_eq!(restarted_project, project);
+    assert_ne!(new_receipt, receipt);
+    assert!(!first.text().contains("http://127.0.0.1:"));
+    fs::remove_dir_all(receipt.parent().unwrap()).unwrap();
+
+    let pid = fs::read_to_string(service.join("service.pid")).unwrap();
     first.keys(b"qy");
     first.finish();
+    assert!(
+        !String::from_utf8_lossy(&first.output).contains("Could not confirm sync stack shutdown")
+    );
     assert!(process_stopped(&pid));
     assert!(!process_stopped(&other_pid));
     assert_eq!(
-        fs::read_to_string(data.join("database")).unwrap(),
-        "keep\nkeep\n"
+        fs::read_to_string(service.join("stopped")).unwrap(),
+        format!("{project}\n{project}\n")
     );
+    assert_eq!(fs::read_to_string(volume).unwrap(), "keep\nkeep\n");
     second.keys(b"qy");
     second.finish();
     assert!(process_stopped(&other_pid));
     assert_eq!(
-        fs::read_to_string(other_data.join("database")).unwrap(),
+        fs::read_to_string(other_service.join(format!("{other_project}.volume"))).unwrap(),
         "keep\n"
     );
 }
@@ -1118,24 +1155,27 @@ fn sync_launches_are_isolated_and_stop_only_owned_processes() {
 #[test]
 fn sync_stops_its_group_when_process_inspection_fails() {
     let mut console = Console::start();
-    let project = sync_fixture(&console);
-    fs::write(project.join("endpoint"), "http://127.0.0.1:41231\n").unwrap();
+    let service = sync_fixture(&console);
+    fs::write(service.join("endpoint"), FIRST_ENDPOINTS).unwrap();
     console.keys(b"S");
-    console.wait_for(|s| s.text().contains("Ready · http://127.0.0.1:41231"));
-    let pid = fs::read_to_string(project.join("service.pid")).unwrap();
-    let descendant = fs::read_to_string(project.join("descendant.pid")).unwrap();
+    console.wait_for(|s| s.text().contains("API: http://127.0.0.1:41231"));
+    let pid = fs::read_to_string(service.join("service.pid")).unwrap();
+    let descendant = fs::read_to_string(service.join("descendant.pid")).unwrap();
     assert!(!process_stopped(&descendant));
 
     let mut other = Console::start();
-    let other_project = sync_fixture(&other);
-    fs::write(other_project.join("endpoint"), "http://127.0.0.1:41232\n").unwrap();
+    let other_service = sync_fixture(&other);
+    fs::write(other_service.join("endpoint"), SECOND_ENDPOINTS).unwrap();
     other.keys(b"S");
-    other.wait_for(|s| s.text().contains("Ready · http://127.0.0.1:41232"));
-    let other_pid = fs::read_to_string(other_project.join("service.pid")).unwrap();
+    other.wait_for(|s| s.text().contains("API: http://127.0.0.1:41232"));
+    let other_pid = fs::read_to_string(other_service.join("service.pid")).unwrap();
 
     fs::write(console.root.path().join("fail-process-inspection"), "").unwrap();
-    console
-        .wait_for(|s| s.text().contains("Sync service · Failed") && s.text().contains("ps exited"));
+    console.wait_for(|s| {
+        s.text().contains("Sync service · Failed")
+            && s.text().contains("ps exited")
+            && s.text().contains("Could not confirm sync stack shutdown")
+    });
     assert!(process_stopped(&pid));
     assert!(
         process_stopped(&descendant),
@@ -1151,39 +1191,69 @@ fn sync_stops_its_group_when_process_inspection_fails() {
 #[test]
 fn sync_reports_startup_and_receipt_failures() {
     let mut console = Console::start();
-    let project = sync_fixture(&console);
-    fs::write(project.join("fail"), "").unwrap();
+    let service = sync_fixture(&console);
+    fs::write(service.join("fail"), "").unwrap();
     console.keys(b"S");
     console.wait_for(|s| s.text().contains("Sync service · Failed"));
-    assert!(console.text().contains("storage-open-failed"));
+    assert!(console.text().contains("database-start-failed"));
     assert!(
         console
             .text()
             .contains("exited before it reported readiness")
     );
 
-    fs::remove_file(project.join("fail")).unwrap();
-    fs::write(project.join("endpoint"), "http://192.0.2.1:41231\n").unwrap();
+    fs::remove_file(service.join("fail")).unwrap();
+    fs::write(
+        service.join("endpoint"),
+        "http://127.0.0.1:41231\nhttp://192.0.2.1:48131\n",
+    )
+    .unwrap();
     console.keys(b"\x12");
     console.wait_for(|s| {
         s.text().contains("Sync service · Failed")
             && s.text().contains("Invalid sync service readiness file")
     });
-    let pid = fs::read_to_string(project.join("service.pid")).unwrap();
+    let pid = fs::read_to_string(service.join("service.pid")).unwrap();
     assert!(process_stopped(&pid));
-    assert!(!console.text().contains("Ready ·"));
+    assert!(!console.text().contains("API:"));
+    assert!(!console.text().contains("Mailpit:"));
 
-    fs::write(project.join("endpoint"), "http://127.0.0.1:41231\n").unwrap();
+    fs::write(service.join("endpoint"), FIRST_ENDPOINTS).unwrap();
     console.keys(b"\x12");
-    console.wait_for(|s| s.text().contains("Ready · http://127.0.0.1:41231"));
-    fs::write(project.join("exit"), "").unwrap();
+    console.wait_for(|s| s.text().contains("Mailpit: http://127.0.0.1:48131"));
+    fs::write(service.join("exit"), "").unwrap();
     console.wait_for(|s| {
         s.text().contains("Sync service · Failed")
             && s.text().contains("exited without a stop request")
     });
-    assert!(!console.text().contains("http://127.0.0.1:41231"));
+    assert!(!console.text().contains("http://127.0.0.1:"));
     console.keys(b"q");
     console.finish();
+}
+
+#[test]
+fn sync_reports_unconfirmed_cleanup_on_stop_and_after_quit() {
+    let mut console = Console::start();
+    let service = sync_fixture(&console);
+    fs::write(service.join("endpoint"), FIRST_ENDPOINTS).unwrap();
+    fs::write(service.join("fail-stop"), "").unwrap();
+    console.keys(b"S");
+    console.wait_for(|s| s.text().contains("Mailpit: http://127.0.0.1:48131"));
+    console.keys(b"s");
+    console.wait_for(|s| {
+        s.text().contains("Sync service · Failed")
+            && s.text().contains("Could not confirm sync stack shutdown")
+    });
+    assert!(!console.text().contains("http://127.0.0.1:"));
+    assert!(console.text().contains("compose-stop-failed"));
+
+    console.keys(b"\x12");
+    console.wait_for(|s| s.text().contains("Mailpit: http://127.0.0.1:48131"));
+    console.keys(b"qy");
+    console.finish();
+    let raw = String::from_utf8_lossy(&console.output);
+    let (_, after_restore) = raw.rsplit_once("\x1b[?1049l").unwrap();
+    assert!(after_restore.contains("Could not confirm sync stack shutdown"));
 }
 
 #[test]

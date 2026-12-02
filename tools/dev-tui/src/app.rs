@@ -68,7 +68,8 @@ pub struct Run {
     pub id: usize,
     pub task: Task,
     pub status: Status,
-    pub ready_url: Option<String>,
+    pub sync_endpoints: Option<crate::sync_service::Endpoints>,
+    pub sync_shutdown_unconfirmed: bool,
     pub started: Instant,
     pub duration: Option<std::time::Duration>,
     pub code: Option<i32>,
@@ -99,13 +100,14 @@ impl Run {
     fn stop(&mut self) {
         if self.status.active() {
             self.status = Status::Stopping;
-            self.ready_url = None;
+            self.sync_endpoints = None;
             let _ = self.stop.send(true);
         }
     }
     pub(crate) fn finish(&mut self, outcome: Outcome) {
         self.preparing = false;
-        self.ready_url = None;
+        self.sync_endpoints = None;
+        self.sync_shutdown_unconfirmed = outcome.sync_shutdown_unconfirmed;
         self.duration = Some(self.started.elapsed());
         self.code = outcome.code;
         let mut failed = !outcome.success();
@@ -121,9 +123,13 @@ impl Run {
                 }
             }
         }
-        let has_error = outcome.error.is_some();
+        let has_error = outcome.error.is_some() || self.sync_shutdown_unconfirmed;
         if let Some(error) = outcome.error {
             self.log(error);
+        }
+        if self.sync_shutdown_unconfirmed {
+            self.log(text::SYNC_SHUTDOWN_UNCONFIRMED.into());
+            failed = true;
         }
         if matches!(self.task, Task::Workflow(action) if action.writes())
             && (failed || outcome.cancelled)
@@ -369,7 +375,8 @@ impl App {
             } else {
                 Status::Running
             },
-            ready_url: None,
+            sync_endpoints: None,
+            sync_shutdown_unconfirmed: false,
             started: Instant::now(),
             duration: None,
             code: None,
@@ -444,12 +451,12 @@ impl App {
                     self.log_view.discard(1);
                 }
             }
-            Event::Ready(id, url) => {
+            Event::SyncReady(id, endpoints) => {
                 if let Some(run) = self.runs.iter_mut().find(|r| r.id == id)
                     && run.status == Status::Starting
                 {
                     run.status = Status::Ready;
-                    run.ready_url = Some(url);
+                    run.sync_endpoints = Some(endpoints);
                 }
             }
             Event::Finished(id, outcome) => {
@@ -762,7 +769,8 @@ pub(crate) mod tests {
             id: 0,
             task,
             status: Status::Running,
-            ready_url: None,
+            sync_endpoints: None,
+            sync_shutdown_unconfirmed: false,
             started: Instant::now(),
             duration: None,
             code: None,
