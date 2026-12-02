@@ -21,6 +21,8 @@ services:
       <<: *no-client-proxy
       SITUATE_SYNC_DATABASE_URL: postgres://situate:local-only@postgres:5432/situate
       SITUATE_SYNC_LOCAL_MAIL: "1"
+      SITUATE_SYNC_ACCOUNT_BYTES:
+      SITUATE_SYNC_STAGING_BYTES:
       SITUATE_SYNC_CODE_KEY: ${SYNC_STACK_CODE_KEY:?Start with local-stack.sh}
     ports: ["127.0.0.1::8080"]
     depends_on:

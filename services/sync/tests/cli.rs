@@ -148,6 +148,69 @@ fn assert_unready_after_disconnect(db: &TestDatabase, address: SocketAddrV4) {
 
 #[test]
 #[cfg(feature = "postgres-tests")]
+fn initialization_limits_are_validated_and_persisted() {
+    let dir = tempdir().unwrap();
+    let ready = dir.path().join("ready");
+    let start = |db: &TestDatabase, initialize, account, staging| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_situate-sync"));
+        command
+            .args(["--listen", "127.0.0.1:0", "--ready-file"])
+            .arg(&ready)
+            .env("SITUATE_SYNC_DATABASE_URL", db.url());
+        if initialize {
+            command.arg("--initialize");
+        }
+        for (name, value) in [
+            ("SITUATE_SYNC_ACCOUNT_BYTES", account),
+            ("SITUATE_SYNC_STAGING_BYTES", staging),
+        ] {
+            match value {
+                Some(value) => {
+                    command.env(name, value);
+                }
+                None => {
+                    command.env_remove(name);
+                }
+            }
+        }
+        Service::spawn(&mut command)
+    };
+    for (account, staging, expected) in [
+        (None, None, (1_000_000_000_i64, 1_000_000_000_i64)),
+        (Some("15"), None, (15, 15)),
+        (Some("12"), Some("3"), (12, 3)),
+    ] {
+        let db = TestDatabase::new();
+        for (invalid, too_large) in [
+            (Some("+3"), None),
+            (Some("0"), None),
+            (Some("1"), Some("2")),
+        ] {
+            let mut refused = start(&db, true, invalid, too_large);
+            assert!(!refused.wait_exit().success());
+            assert!(!ready.exists());
+            assert!(matches!(
+                Store::open(db.url(), false),
+                Err(situate_sync::Error::UninitializedStore)
+            ));
+        }
+        start(&db, true, account, staging).wait_ready(&ready);
+        fs::remove_file(&ready).unwrap();
+        let mut reopened = start(&db, false, Some("2"), Some("1"));
+        reopened.wait_ready(&ready);
+        let row = connect(db.url())
+            .query_one(
+                "SELECT account_bytes, staging_bytes FROM limits WHERE id = 1",
+                &[],
+            )
+            .unwrap();
+        assert_eq!((row.get(0), row.get(1)), expected);
+        fs::remove_file(&ready).unwrap();
+    }
+}
+
+#[test]
+#[cfg(feature = "postgres-tests")]
 fn initializes_binds_and_restarts_without_replacing_readiness() {
     let dir = tempdir().unwrap();
     let db = TestDatabase::new();
