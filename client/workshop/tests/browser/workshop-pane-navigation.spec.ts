@@ -75,22 +75,17 @@ test("compact maximized pane toolbar keeps history, switching and restore; keybo
   await header
     .getByRole("button", { name: "Pane layout: Garden chat", exact: true })
     .click();
-  const options = preview.getByRole("dialog", {
+  const options = preview.getByRole("menu", {
     name: "Pane layout",
     exact: true,
   });
-  const menuRestore = options.getByRole("button", {
-    name: "Restore arrangement",
-    exact: true,
-  });
-  await expect(menuRestore).toBeVisible();
-  await expect(menuRestore).toHaveText("Restore arrangement");
-  await expect(menuRestore.locator("path")).toHaveAttribute("d", restoreIcon!);
-  const split = options.getByRole("button", {
-    name: "Add pane to the right",
-    exact: true,
-  });
-  expect(await split.locator("path").getAttribute("d")).not.toBe(restoreIcon);
+  await expect(options.getByRole("menuitem")).toHaveText([
+    "Add pane to the right",
+    "Add pane below",
+    "Move pane",
+    "Restore arrangement",
+    "Close pane",
+  ]);
   await preview.screenshot({ path: info.outputPath("restore-menu.png") });
   await preview.keyboard.press("Escape");
   const draft = preview.getByRole("textbox", { name: "Message", exact: true });
@@ -152,15 +147,13 @@ test("compact maximized pane toolbar keeps history, switching and restore; keybo
   await expect(preview.locator(".pane-tile")).toHaveCount(3);
   await expect(preview.locator(".pane-tile.active .pane-title")).toBeFocused();
   await expect(draft).toHaveValue("Keep Saturday afternoon free.");
-  await preview.locator(".pane-tile.active .pane-title").click();
-  const maximize = options.getByRole("button", {
-    name: "Maximize pane",
-    exact: true,
-  });
-  await expect(maximize).toBeVisible();
-  expect(await maximize.locator("path").getAttribute("d")).not.toBe(
-    restoreIcon,
-  );
+  await preview
+    .locator(".pane-tile.active")
+    .getByRole("button", { name: /Pane layout:/ })
+    .click();
+  await expect(
+    options.getByRole("menuitem", { name: "Maximize pane", exact: true }),
+  ).toBeVisible();
   await preview.keyboard.press("Escape");
   await page
     .getByRole("button", { name: "Reset scenario", exact: true })
@@ -407,7 +400,7 @@ test.describe("touch pane controls", () => {
       );
       await header.getByRole("button", { name: /^Pane layout:/ }).tap();
       await preview
-        .getByRole("button", { name: "Move pane", exact: true })
+        .getByRole("menuitem", { name: "Move pane", exact: true })
         .tap();
       const moveDialog = preview.getByRole("dialog", {
         name: "Move pane",

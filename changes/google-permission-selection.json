@@ -1,0 +1,34 @@
+{
+  "schemaVersion": 2,
+  "id": "google-permission-selection",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": [
+        {
+          "id": "google-permission-selection",
+          "type": "changed",
+          "platforms": ["macos"],
+          "title": "Choose Google permissions more easily",
+          "paragraphs": [
+            "Read and search email includes message details, text, and attachments. Use Adjust reading access to limit access to details such as subjects and senders. You can also select all permissions at once before continuing to Google."
+          ]
+        }
+      ]
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": [
+        {
+          "id": "google-permission-selection",
+          "type": "changed",
+          "platforms": ["macos"],
+          "title": "Google-Berechtigungen einfacher auswählen",
+          "paragraphs": [
+            "E-Mails lesen und suchen umfasst Nachrichtendetails, Nachrichtentexte und Anhänge. Unter Lesezugriff anpassen kannst du den Zugriff auf Details wie Betreff und Absender begrenzen. Du kannst auch alle Berechtigungen auf einmal auswählen, bevor du zu Google weitergehst."
+          ]
+        }
+      ]
+    }
+  }
+}

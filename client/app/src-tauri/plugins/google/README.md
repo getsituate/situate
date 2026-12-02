@@ -8,6 +8,12 @@ Google is separate from the Gmail connection. To switch, connect the account in 
 
 Declare `"dependencies": ["situate-google"]` and call `listAccounts` through `context.dependencies.invoke` in a service or `host.dependencies.invoke` in a view. Each account returns `id`, `email`, `permissions`, `missing`, `partial`, and `reconnect`. Gmail exports use the same arguments as the Gmail connection. Manage consent in the Google connection settings, not the calling plugin.
 
+### Gmail drafts
+
+`createDraft` takes `input: { raw, threadId? }` and requires draft permission. To draft a reply, pass the Gmail thread ID as `threadId`. Gmail also requires the base64url-encoded MIME message in `raw` to have a matching `Subject` and valid `In-Reply-To` and `References` headers. Use the original message’s `Message-ID` header for `In-Reply-To`, not Gmail’s internal message ID. Omit `threadId` for a standalone draft. This operation does not send the message.
+
+### Calendar operations
+
 Use `calendarRequest` with `{ accountId, input: { operation, path?, query?, body? } }`. Calendar results use Google Calendar v3 resources. Deleting a calendar or clearing the primary calendar requires confirmation. If the outcome of a write is uncertain, check Google Calendar before repeating it.
 
 ```js

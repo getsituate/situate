@@ -30,7 +30,7 @@ import {
   type ToolActivity,
   type ConversationRuntime,
 } from "./queue-runtime";
-import type { FileSelection } from "./attachment-runtime";
+import { storePastedImages, type FileSelection } from "./attachment-runtime";
 import { workspaceAiSettings } from "./settings";
 import { provisionalTitle } from "./title-runtime";
 import { modelRequestError } from "./request-errors";
@@ -1092,8 +1092,11 @@ export function workspaceChat(
       ownsDictation(scope, conversation)
     );
   }
-  function attachFiles(select: () => Promise<FileSelection>): Promise<void> {
-    if (current.state.attachmentBusy) return current.attachmentWrites;
+  function attachFiles(
+    select: () => Promise<FileSelection>,
+    queue = false,
+  ): Promise<void> {
+    if (!queue && current.state.attachmentBusy) return current.attachmentWrites;
     current.state.attachmentBusy = true;
     const task = current.attachmentWrites.then(async () => {
       try {
@@ -1472,6 +1475,8 @@ export function workspaceChat(
       attachFiles(() =>
         invoke<FileSelection>("ai_attachment_drop", { scope, dropId }),
       ),
+    attachPastedImages: (images: File[]) =>
+      attachFiles(() => storePastedImages(scope, images), true),
     removeAttachment(id: string) {
       current.state.draftAttachments = current.state.draftAttachments.filter(
         (item) => item.id !== id,

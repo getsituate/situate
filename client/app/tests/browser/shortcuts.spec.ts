@@ -247,7 +247,7 @@ test("shows the assigned navigation key and the effective layout shortcuts @visu
   await expect(newTab).toHaveAttribute("aria-keyshortcuts", "Control+T");
   await newTab.hover();
   await expect(page.getByRole("tooltip").locator("kbd")).toHaveText("Ctrl+T");
-  await page.locator(".surface-pane-options").click();
+  await page.locator(".surface-pane-actions .pane-options-trigger").click();
   const menu = page.getByRole("menu", { name: "Pane layout", exact: true });
   const split = menu.getByRole("menuitem", {
     name: "Add pane to the right",

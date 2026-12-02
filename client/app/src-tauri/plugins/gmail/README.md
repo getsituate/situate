@@ -20,6 +20,8 @@ Mail operations take `{ accountId, input? }` and return Gmail v1 resources. `lis
 
 `getMessage` takes `input: { id, format? }` and requires read permission. Use `format: "metadata"` for headers without the body. Omit `format` or pass `"full"` to read the message body. With metadata permission alone, use `getMetadata` with `input: { id }`; that permission does not allow search or access to message bodies. `sendMessage` takes `input: { raw }` (base64url MIME). `plugin.json` lists all export names. Plugins can call `deleteMessage` from views and chat tools. Permanent deletion requires the account’s deletion permission and native confirmation. If Situate reports that Gmail may have completed an action, check Gmail before repeating it.
 
+`createDraft` takes `input: { raw, threadId? }` and requires draft permission. To draft a reply, pass the Gmail thread ID as `threadId`. Gmail also requires the base64url-encoded MIME message in `raw` to have a matching `Subject` and valid `In-Reply-To` and `References` headers. Use the original message’s `Message-ID` header for `In-Reply-To`, not Gmail’s internal message ID. Omit `threadId` for a standalone draft. This operation does not send the message.
+
 ## Checking a consumer
 
 Checks never use connected accounts. In the consumer's `checks` item, supply `responses` entries keyed by `POST https://gmail.situate.invalid/<exportName>` for each Gmail export the script exercises. These addresses are fixture keys, not network endpoints. Checks validate arguments just as live calls do. Invalid arguments and missing fixtures fail the operation.

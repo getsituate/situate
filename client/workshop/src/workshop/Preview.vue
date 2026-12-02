@@ -673,7 +673,7 @@ function openImport() {
                 :key="state.snapshot.current?.id"
                 :state="state.tabs"
                 :initial-move="initialMove"
-                :pane-options-menu="!!modeConversation"
+                :conversation-tab-titles="!!modeConversation"
                 @initial-move-opened="initialMove = false"
                 :mobile="state.snapshot.mobile"
                 :workspace-name="state.snapshot.current?.name ?? 'Field notes'"

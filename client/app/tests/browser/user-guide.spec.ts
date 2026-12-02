@@ -122,9 +122,7 @@ test("user guide is a pane view with article history and retained work @visual-d
   await expect(draft).toHaveValue("Outline the weekend planting plan.");
 
   await page
-    .locator(
-      ".surface-pane-options, .pane-tile.active .pane-toolbar > [aria-expanded][aria-haspopup='menu']",
-    )
+    .getByRole("button", { name: "Pane layout: New chat", exact: true })
     .click();
   await page
     .getByRole("menuitem", { name: "Add pane to the right", exact: true })

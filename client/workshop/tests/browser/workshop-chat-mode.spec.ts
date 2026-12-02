@@ -111,14 +111,20 @@ test("plugin development keeps its content controls while the layout owns split 
   await expect(
     frame.getByRole("button", { name: `Pane layout: ${title}` }),
   ).toBeVisible();
-  await expect(frame.getByRole("button", { name: "Close pane" })).toBeVisible();
+  await expect(frame.getByRole("button", { name: "Close pane" })).toHaveCount(
+    0,
+  );
   await preview.screenshot({
     path: test.info().outputPath("development-split-layout.png"),
   });
   await preview
     .locator(".pane-tile")
     .filter({ hasNot: preview.locator(".plugin-development") })
-    .getByRole("button", { name: "Close pane" })
+    .getByRole("button", { name: /Pane layout:/ })
+    .click();
+  await preview
+    .getByRole("menu", { name: "Pane layout" })
+    .getByRole("menuitem", { name: "Close pane" })
     .click();
   await expect(request).toHaveValue(draft);
   await expect(added).toContainText("limit = 20");

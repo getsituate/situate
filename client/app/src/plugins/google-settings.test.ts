@@ -63,7 +63,10 @@ function checkbox(
 ) {
   return view
     .findAll("label")
-    .find((item) => item.text() === label)!
+    .find(
+      (item) =>
+        item.element.querySelector('[id$="-label"]')?.textContent === label,
+    )!
     .get<HTMLInputElement>("input");
 }
 
@@ -77,7 +80,7 @@ it("begins with five unchecked actions and preserves selected individual rights 
   expect(common.every((input) => !input.element.checked)).toBe(true);
   await button(view, "More Gmail permissions").trigger("click");
   await button(view, "More Google Calendar permissions").trigger("click");
-  expect(view.findAll('input[type="checkbox"]')).toHaveLength(41);
+  expect(view.findAll('input[type="checkbox"]')).toHaveLength(40);
   await checkbox(view, "Send email").setValue(true);
   await button(view, "Fewer Gmail permissions").trigger("click");
   expect(view.text()).toContain("Still selected: Send email");
@@ -89,6 +92,68 @@ it("begins with five unchecked actions and preserves selected individual rights 
   expect(invoke).toHaveBeenCalledExactlyOnceWith("listAccounts", {});
 });
 
+it.each([
+  { mode: "full", permissions: ["read", "metadata"] },
+  { mode: "limited", permissions: ["metadata"] },
+])(
+  "requests $mode reading access after choosing a Gmail reading mode",
+  async ({ mode, permissions }) => {
+    const invoke = vi
+      .fn()
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce({ ...account, permissions });
+    const view = await openSettings(invoke);
+    await flushPromises();
+    await button(view, "Connect account").trigger("click");
+    await checkbox(view, "Read and search email").setValue(true);
+    expect(
+      view.get<HTMLInputElement>('input[type="radio"][value="read"]').element
+        .checked,
+    ).toBe(true);
+    if (mode === "limited") {
+      await view
+        .get<HTMLInputElement>('input[type="radio"][value="metadata"]')
+        .setValue();
+      expect(checkbox(view, "Read message details only").element.checked).toBe(
+        true,
+      );
+      await button(view, "Back to accounts").trigger("click");
+      await button(view, "Connect account").trigger("click");
+      expect(checkbox(view, "Read message details only").element.checked).toBe(
+        true,
+      );
+    }
+    await view.get("form").trigger("submit");
+    await flushPromises();
+    expect(invoke).toHaveBeenLastCalledWith("authorize", {
+      id: expect.any(String),
+      accountId: undefined,
+      permissions,
+    });
+  },
+);
+
+it("selects all permissions for the service being edited without starting authorization", async () => {
+  const invoke = vi.fn().mockResolvedValue([account]);
+  const view = await openSettings(invoke);
+  await flushPromises();
+  await view
+    .get('[aria-label="Edit permissions for Gmail: calendar@example.test"]')
+    .trigger("click");
+  await button(view, "Select all permissions").trigger("click");
+  const permissions = view.findAll<HTMLInputElement>('input[type="checkbox"]');
+  expect(permissions).toHaveLength(9);
+  expect(permissions.every((input) => input.element.checked)).toBe(true);
+  expect(
+    view.get<HTMLInputElement>('input[type="radio"][value="read"]').element
+      .checked,
+  ).toBe(true);
+  expect(view.text()).toContain(
+    "Still selected: Read and search email · Check your availability",
+  );
+  expect(invoke).toHaveBeenCalledExactlyOnceWith("listAccounts", {});
+});
+
 it("edits one service without changing other accounts or asking again for denied permissions", async () => {
   const other = {
     ...account,
@@ -97,7 +162,7 @@ it("edits one service without changing other accounts or asking again for denied
   };
   const granted = {
     ...account,
-    permissions: [...account.permissions, "draft"],
+    permissions: [...account.permissions, "draft", "metadata"],
     missing: [],
   };
   const invoke = vi
@@ -110,7 +175,10 @@ it("edits one service without changing other accounts or asking again for denied
     .get('[aria-label="Edit permissions for Gmail: calendar@example.test"]')
     .trigger("click");
   expect(view.get("h1").text()).toBe("Edit Gmail permissions");
-  expect(view.text()).not.toContain("Check your availability");
+  expect(view.findAll("section h2").map((item) => item.text())).toEqual([
+    "Gmail",
+  ]);
+  expect(view.text()).toContain("To request: Read message details");
   await checkbox(view, "Manage drafts").setValue(true);
   expect(view.text()).toContain(
     "Still selected: Read and search email · Check your availability",
@@ -120,13 +188,47 @@ it("edits one service without changing other accounts or asking again for denied
   expect(invoke).toHaveBeenLastCalledWith("authorize", {
     id: expect.any(String),
     accountId: account.id,
-    permissions: ["read", "calendarOwnAvailability", "draft"],
+    permissions: ["read", "calendarOwnAvailability", "draft", "metadata"],
   });
   expect(view.findAll("article h2").map((item) => item.text())).toEqual([
     account.email,
     other.email,
   ]);
   expect(view.get("article h2").element).toBe(document.activeElement);
+});
+
+it("keeps message details and other services when reducing full reading access", async () => {
+  const connected = {
+    ...account,
+    permissions: [...account.permissions, "metadata"],
+  };
+  const limited = {
+    ...account,
+    permissions: ["calendarOwnAvailability", "metadata"],
+    missing: [],
+  };
+  const invoke = vi
+    .fn()
+    .mockResolvedValueOnce([connected])
+    .mockResolvedValueOnce(limited);
+  const view = await openSettings(invoke);
+  await flushPromises();
+  await view
+    .get('[aria-label="Edit permissions for Gmail: calendar@example.test"]')
+    .trigger("click");
+  await view
+    .get<HTMLInputElement>('input[type="radio"][value="metadata"]')
+    .setValue();
+  await view.get("form").trigger("submit");
+  expect(view.get("dialog li").text()).toBe("Read and search email");
+  expect(invoke).toHaveBeenCalledTimes(1);
+  await button(view, "Revoke and reconnect").trigger("click");
+  await flushPromises();
+  expect(invoke).toHaveBeenLastCalledWith("authorize", {
+    id: expect.any(String),
+    accountId: account.id,
+    permissions: ["calendarOwnAvailability", "metadata"],
+  });
 });
 
 it("confirms revocation separately and shows reconnection after canceled sign-in", async () => {

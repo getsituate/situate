@@ -911,8 +911,6 @@ export async function workspaceFixture(
         input: ConversationInput,
         timestamp: number,
       ): UserMessage {
-        if (!input.attachments.length)
-          return { role: "user", content: input.text, timestamp };
         const content: (TextContent | ImageContent)[] = input.text
           ? [{ type: "text", text: input.text }]
           : [];
@@ -923,13 +921,41 @@ export async function workspaceFixture(
               data: `attachment:${attachment.id}`,
               mimeType: attachment.mimeType,
             });
-          else
+          else {
+            const preview = options.aiAttachmentPreviews?.[attachment.id];
+            if (preview)
+              content.push({
+                type: "image",
+                data: `file-image:${JSON.stringify({
+                  target: { kind: "attachment", id: attachment.id },
+                  name: attachment.name,
+                })}`,
+                mimeType: preview.split(/[;:]/)[1]!,
+              });
+            else
+              content.push({
+                type: "text",
+                text: `${attachment.name}\n${new TextDecoder().decode(new Uint8Array(nativeAttachments.get(attachment.id)?.bytes ?? []))}`,
+              });
+          }
+        }
+        for (const reference of input.references) {
+          const preview = options.aiAttachmentPreviews?.[reference.path];
+          if (preview)
             content.push({
-              type: "text",
-              text: `${attachment.name}\n${new TextDecoder().decode(new Uint8Array(nativeAttachments.get(attachment.id)?.bytes ?? []))}`,
+              type: "image",
+              data: `file-image:${JSON.stringify({
+                target: { kind: "reference", reference },
+                name: reference.path.split("/").at(-1),
+              })}`,
+              mimeType: preview.split(/[;:]/)[1]!,
             });
         }
-        return { role: "user", content, timestamp };
+        return {
+          role: "user",
+          content: content.length > (input.text ? 1 : 0) ? content : input.text,
+          timestamp,
+        };
       }
       function beginNativeRun(
         scope: string,
@@ -3006,8 +3032,12 @@ export async function workspaceFixture(
                   ? target.id
                   : target.reference.path;
               const preview = options.aiAttachmentPreviews?.[key];
-              if (!preview) throw "chat.attachmentUnavailable";
-              return preview;
+              if (preview) return preview;
+              const stored =
+                target.kind === "attachment" && nativeAttachments.get(key);
+              if (stored && stored.reference.mimeType.startsWith("image/"))
+                return `data:${stored.reference.mimeType};base64,${btoa(String.fromCharCode(...stored.bytes))}`;
+              throw "chat.attachmentUnavailable";
             }
             if (command === "ai_attachment_put") {
               const reference: AttachmentRef = {
