@@ -116,6 +116,7 @@ async fn transports_bound_recovery_records_without_retrying_an_admission() {
         )
     };
     let request = OpenRecoveryRequest::decode(&unhex(wire("open"))).unwrap();
+    let before_open = std::time::Instant::now();
     let opened = exchange_record(
         &mut tls,
         wire("open"),
@@ -124,6 +125,7 @@ async fn transports_bound_recovery_records_without_retrying_an_admission() {
     )
     .await
     .unwrap();
+    assert!((before_open..=std::time::Instant::now()).contains(&opened.received_at));
     assert_eq!(opened.challenge.recipient, request.recipient);
     let attachment = GenesisAttachment {
         record: opened.record,

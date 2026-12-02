@@ -3,6 +3,7 @@ use std::{
     num::NonZeroU64,
     ops::ControlFlow,
     sync::{Arc, Mutex, PoisonError},
+    time::Instant,
 };
 
 use tokio::{sync::OwnedSemaphorePermit, task::JoinSet};
@@ -48,6 +49,7 @@ pub(crate) enum RecordError {
     )
 )]
 pub(crate) struct PendingRecovery {
+    pub received_at: Instant,
     pub challenge: RecoveryChallenge,
     pub record: RecoveryRecord,
     pub ciphertext: [u8; RECOVERY_CIPHERTEXT_BYTES],
@@ -229,9 +231,11 @@ impl<'a> Records<'a> {
                 MAX_RECOVERY_OPENING_BYTES,
             )
             .await?;
+        let received_at = Instant::now();
         let opening =
             RecoveryOpening::decode(request, &bytes).map_err(|_| RecordError::ReadFailed)?;
         Ok(PendingRecovery {
+            received_at,
             challenge: opening.challenge,
             record: opening.attachment.record,
             ciphertext: *opening.attachment.ciphertext,
@@ -257,6 +261,7 @@ impl<'a> Records<'a> {
         RecoveryLogPage::decode(request, &bytes, challenge_tip).map_err(|_| RecordError::ReadFailed)
     }
 
+    /// Journal the signed entry before dispatch. Resolve that operation before opening a new challenge.
     pub(crate) async fn submit_recovery_admission(
         &self,
         scope: Scope,
