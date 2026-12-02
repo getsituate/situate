@@ -307,7 +307,7 @@ fn verify_committed_entry(
     Ok(entry)
 }
 
-fn head_references(head: &Head) -> impl Iterator<Item = &UnitRef> {
+pub(crate) fn head_references(head: &Head) -> impl Iterator<Item = &UnitRef> {
     std::iter::once(head.manifest()).chain(head.payload())
 }
 

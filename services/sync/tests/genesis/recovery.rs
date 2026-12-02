@@ -364,6 +364,10 @@ fn admission_consumes_challenge_and_enables_only_scoped_member_reads_and_exact_r
         store.read_v1_retained_unit(&renewed, scope, copy.manifest.reference.id),
         Err(Error::Denied)
     ));
+    assert!(matches!(
+        store.inspect_v1_unit(&renewed, scope, copy.manifest.reference.id),
+        Err(Error::Denied)
+    ));
 }
 
 #[test]

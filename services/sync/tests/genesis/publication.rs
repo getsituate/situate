@@ -192,10 +192,18 @@ fn concurrent_first_heads_pin_only_the_winners_material_and_reopen_its_receipt()
         ),
         Err(Error::Denied)
     ));
-    assert!(matches!(
-        store.inspect_v1_unit(&owner, copy.scope, winning_manifest.reference.id),
-        Err(Error::Denied)
-    ));
+    assert_eq!(
+        store
+            .inspect_v1_unit(&owner, copy.scope, winning_manifest.reference.id)
+            .unwrap(),
+        Some(winning_manifest.reference)
+    );
+    assert_eq!(
+        store
+            .inspect_v1_unit(&owner, copy.scope, losing_manifest.reference.id)
+            .unwrap(),
+        None
+    );
     let other_copy = reserve(&mut store, &owner, 2);
     assert_eq!(
         store
@@ -686,6 +694,10 @@ fn retained_reads_fail_closed_on_corrupt_bytes_or_bindings() {
     let corrupt = |store: &mut Store| {
         assert!(matches!(
             store.read_v1_retained_unit(&owner, copy.scope, copy.manifest.reference.id),
+            Err(Error::CorruptData)
+        ));
+        assert!(matches!(
+            store.inspect_v1_unit(&owner, copy.scope, copy.manifest.reference.id),
             Err(Error::CorruptData)
         ));
         assert!(matches!(
