@@ -1,11 +1,10 @@
 //! Device-local rollback floor for the signed v1 log, not a local integration marker.
 
-use crate::durable_storage::{SyncBatch, rename_noreplace, sync_directory};
-use cap_fs_ext::{FollowSymlinks, OpenOptionsFollowExt};
-use cap_std::{
-    ambient_authority,
-    fs::{Dir, DirBuilder, OpenOptions},
+use crate::durable_storage::{
+    SyncBatch, open_sync_storage_parent, rename_noreplace, sync_directory,
 };
+use cap_fs_ext::{FollowSymlinks, OpenOptionsFollowExt};
+use cap_std::fs::{Dir, DirBuilder, OpenOptions};
 use sha1collisiondetection::Sha1CD;
 use std::{
     fs::File,
@@ -76,7 +75,7 @@ pub struct PinStore {
 impl PinStore {
     /// Use a private, application-owned device-local directory outside all workspaces.
     /// Keep the directory, its ancestors and the lock file stable while in use.
-    /// On Windows the directory must provide a private inherited ACL.
+    /// On Windows the directory must provide a private inherited ACL and not resolve to UNC storage.
     pub fn open(app_data: &Path, scope: PinScope) -> io::Result<Self> {
         if scope.binding.is_nil()
             || ![scope.account, scope.copy, scope.device]
@@ -85,7 +84,7 @@ impl PinStore {
         {
             return Err(io::ErrorKind::InvalidInput.into());
         }
-        let parent = Dir::open_ambient_dir(app_data, ambient_authority())?;
+        let parent = open_sync_storage_parent(app_data)?;
         let mut builder = DirBuilder::new();
         situate_host::fs::private_dir_builder(&mut builder);
         match parent.create_dir_with(DIRECTORY, &builder) {
@@ -97,6 +96,8 @@ impl PinStore {
             &parent.try_clone()?.into_std_file(),
             Path::new(DIRECTORY),
         )?);
+        #[cfg(windows)]
+        situate_host::fs::check_cap_std_mutation_dir(&dir)?;
         #[cfg(unix)]
         {
             use cap_std::fs::{MetadataExt, PermissionsExt};
@@ -148,8 +149,9 @@ impl PinStore {
     /// that chain. Store any referenced key durably first, under a new ID for a
     /// new epoch. Keep keys needed by pending operations.
     ///
-    /// An exact retry is allowed when `expected == next`; other equal-counter
-    /// changes are rejected. `AlreadyExists` means the expected state is stale.
+    /// At the same checkpoint, attach a key reference only if none is pinned and
+    /// the caller has verified the key for that epoch. An unchanged pin is also
+    /// accepted. `AlreadyExists` means the expected state is stale.
     /// Only success or a successful reload of the required authenticated pin
     /// permits clearing a committed journal entry. An error after rename leaves
     /// durability uncertain: reload, reverify, and keep the journal and keys until
@@ -166,15 +168,23 @@ impl PinStore {
             self.discard_stage()?;
             return self.flush();
         }
-        if next.genesis_key != current.genesis_key
-            || next.counter <= current.counter
-            || next.entry_hash == current.entry_hash
-            || next.epoch < current.epoch
-            || (next.epoch != current.epoch
-                && next.key_ref.is_some()
-                && next.key_ref == current.key_ref)
-            || next.recovery_generation < current.recovery_generation
-            || (current.head_revision.is_some() && next.head_revision.is_none())
+        let attaches_key = current.key_ref.is_none()
+            && next.key_ref.is_some()
+            && current
+                == (Pin {
+                    key_ref: None,
+                    ..*next
+                });
+        if !attaches_key
+            && (next.genesis_key != current.genesis_key
+                || next.counter <= current.counter
+                || next.entry_hash == current.entry_hash
+                || next.epoch < current.epoch
+                || (next.epoch != current.epoch
+                    && next.key_ref.is_some()
+                    && next.key_ref == current.key_ref)
+                || next.recovery_generation < current.recovery_generation
+                || (current.head_revision.is_some() && next.head_revision.is_none()))
         {
             return Err(io::ErrorKind::InvalidInput.into());
         }

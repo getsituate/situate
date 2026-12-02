@@ -42,6 +42,15 @@ pub(crate) fn sync_directory(dir: &Dir) -> io::Result<()> {
     HostFs::directory_for_sync(dir)?.sync_all()
 }
 
+pub(crate) fn open_sync_storage_parent(path: &Path) -> io::Result<Dir> {
+    #[cfg(windows)]
+    situate_host::fs::check_cap_std_mutation_path(path)?;
+    let dir = Dir::open_ambient_dir(path, ambient_authority())?;
+    #[cfg(windows)]
+    situate_host::fs::check_cap_std_mutation_dir(&dir)?;
+    Ok(dir)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -73,6 +82,37 @@ mod tests {
             assert!(open_beneath_storage_anchor(&alias, Path::new(path).components()).is_err());
         }
         assert_eq!(fs::read_dir(outside).unwrap().count(), 0);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn sync_stores_reject_unc_before_opening_the_share() {
+        use crate::{
+            sync_mutation_journal::MutationJournal,
+            sync_pin::{PinScope, PinStore},
+        };
+        use uuid::Uuid;
+
+        let id = Uuid::from_u128(0x00112233_4455_4677_8899_aabbccddee01);
+        let scope = PinScope {
+            binding: id,
+            service: [2; 32],
+            account: id,
+            copy: id,
+            device: id,
+        };
+        for path in [
+            r"\\?\UNC\localhost\synthetic-sync-test",
+            r"\\localhost\synthetic-sync-test",
+        ] {
+            let path = Path::new(path);
+            assert!(
+                matches!(PinStore::open(path, scope), Err(error) if error.kind() == io::ErrorKind::Unsupported)
+            );
+            assert!(
+                matches!(MutationJournal::open(path, id), Err(error) if error.kind() == io::ErrorKind::Unsupported)
+            );
+        }
     }
 
     #[test]

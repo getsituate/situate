@@ -157,6 +157,78 @@ fn rollback_fork_and_stale_expected_state_leave_exact_bytes_unchanged() {
 }
 
 #[test]
+fn same_tip_allows_only_the_first_key_reference() {
+    let root = tempfile::tempdir().unwrap();
+    let original = store(root.path());
+    let locked = Pin {
+        key_ref: None,
+        ..published()
+    };
+    original.initialize_new(&locked).unwrap();
+    let file = path(root.path(), "pin");
+    let before = fs::read(&file).unwrap();
+    let attached = published();
+    for different_tip in [
+        Pin {
+            entry_hash: [9; 32],
+            ..attached
+        },
+        Pin {
+            genesis_key: [9; 32],
+            ..attached
+        },
+        Pin {
+            head_revision: Some([9; 32]),
+            ..attached
+        },
+        Pin {
+            recovery_generation: NonZeroU64::new(2).unwrap(),
+            ..attached
+        },
+        Pin {
+            counter: 2,
+            ..attached
+        },
+    ] {
+        assert_eq!(
+            original
+                .compare_and_replace(&locked, &different_tip)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::InvalidInput
+        );
+    }
+    assert_eq!(fs::read(&file).unwrap(), before);
+    original.compare_and_replace(&locked, &attached).unwrap();
+    drop(original);
+
+    let reopened = store(root.path());
+    assert!(reopened.load().unwrap() == attached);
+    let replacement = Pin {
+        key_ref: KeyRef::new(id(5)),
+        ..attached
+    };
+    assert_eq!(
+        reopened
+            .compare_and_replace(&locked, &replacement)
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::AlreadyExists
+    );
+    for changed in [replacement, locked] {
+        assert_eq!(
+            reopened
+                .compare_and_replace(&attached, &changed)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::InvalidInput
+        );
+    }
+    reopened.compare_and_replace(&attached, &attached).unwrap();
+    assert!(reopened.load().unwrap() == attached);
+}
+
+#[test]
 fn independent_writers_compare_under_one_binding_lock() {
     let root = tempfile::tempdir().unwrap();
     let first = store(root.path());

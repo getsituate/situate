@@ -1,9 +1,8 @@
-use crate::durable_storage::{SyncBatch, rename_noreplace, sync_directory};
-use cap_fs_ext::{FollowSymlinks, OpenOptionsFollowExt};
-use cap_std::{
-    ambient_authority,
-    fs::{Dir, DirBuilder, OpenOptions},
+use crate::durable_storage::{
+    SyncBatch, open_sync_storage_parent, rename_noreplace, sync_directory,
 };
+use cap_fs_ext::{FollowSymlinks, OpenOptionsFollowExt};
+use cap_std::fs::{Dir, DirBuilder, OpenOptions};
 use sha1collisiondetection::Sha1CD;
 use std::{
     fs::File,
@@ -115,12 +114,13 @@ pub struct MutationJournal {
 impl MutationJournal {
     /// `app_data` must be an existing private, application-owned device-local
     /// directory, outside all workspaces. Keep it and its ancestors stable
-    /// while this journal is open. On Windows the child inherits its ACL.
+    /// while this journal is open. On Windows the child inherits its ACL,
+    /// and the directory must not resolve to UNC storage.
     pub fn open(app_data: &Path, binding: Uuid) -> io::Result<Self> {
         if binding.is_nil() {
             return Err(io::ErrorKind::InvalidInput.into());
         }
-        let parent = Dir::open_ambient_dir(app_data, ambient_authority())?;
+        let parent = open_sync_storage_parent(app_data)?;
         let mut builder = DirBuilder::new();
         situate_host::fs::private_dir_builder(&mut builder);
         match parent.create_dir_with(DIRECTORY, &builder) {
@@ -132,6 +132,8 @@ impl MutationJournal {
             &parent.try_clone()?.into_std_file(),
             Path::new(DIRECTORY),
         )?);
+        #[cfg(windows)]
+        situate_host::fs::check_cap_std_mutation_dir(&dir)?;
         // A previous process may have stopped between creating the directory and syncing its parent.
         sync_directory(&parent)?;
         Ok(Self {
