@@ -85,7 +85,9 @@ Every workspace request uses `Authorization: Bearer <session>`. The service deri
 |`200` with the recorded outcome or `notRecorded`.
 |===
 
-An outcome has `kind: committed` and `revision`, `kind: rejected` and `reason: staleHead` or `missingMaterial`, or `kind: notRecorded` on lookup. `400` rejects invalid values, `409` rejects conflicting reuse of an identifier, `413` rejects bodies over the transfer limit, and `507` rejects capacity exhaustion. A timeout or missing response does not establish the operation's outcome. Clients check or retry the same operation before attempting a new publication. These endpoints do not create device grants for an existing copy or expose the recovery or deletion flows.
+An outcome has `kind: committed` and `revision`, `kind: rejected` and `reason: staleHead` or `missingMaterial`, or `kind: notRecorded` on lookup. `400` rejects invalid values, `409` rejects conflicting reuse of an identifier, `413` rejects bodies over the transfer limit, `503` can indicate that all transfer slots are busy, and `507` rejects storage capacity exhaustion.
+
+A request that returns `408` or loses its response may still commit. Clients check or retry the same operation before attempting a new publication. These endpoints do not create device grants for an existing copy or expose the recovery or deletion flows.
 
 ==== Contract checks
 
