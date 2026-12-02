@@ -3,7 +3,7 @@ use std::num::NonZeroU64;
 use sha2::{Digest as _, Sha256};
 
 use crate::cbor::{self, Decoder};
-use crate::{Digest, Error, Id, Scope, UnitRef, UuidV4};
+use crate::{Digest, Error, Id, RecoveryChallenge, Scope, UnitRef, UuidV4};
 
 pub const MAX_LOG_ITEM_BYTES: usize = 8 * 1024 * 1024;
 /// Pilot limit, matching service publication admission. The manifest is separate.
@@ -234,6 +234,13 @@ pub enum Transition {
         record_hash: Digest,
         restart: Option<RestartBinding>,
     },
+    RecoveryAdmission {
+        counter: NonZeroU64,
+        previous: Digest,
+        challenge: RecoveryChallenge,
+        proof: [u8; 64],
+        recipient: DeviceRecord,
+    },
     Publication {
         counter: NonZeroU64,
         previous: Digest,
@@ -249,6 +256,22 @@ pub struct EntryBody {
 }
 
 impl EntryBody {
+    pub fn counter(&self) -> u64 {
+        match &self.transition {
+            Transition::Genesis { .. } => 0,
+            Transition::Publication { counter, .. }
+            | Transition::RecoveryAdmission { counter, .. } => counter.get(),
+        }
+    }
+
+    pub fn previous(&self) -> Option<Digest> {
+        match &self.transition {
+            Transition::Genesis { .. } => None,
+            Transition::Publication { previous, .. }
+            | Transition::RecoveryAdmission { previous, .. } => Some(*previous),
+        }
+    }
+
     pub fn signing_bytes(&self, scope: &Scope) -> Vec<u8> {
         let mut out = cbor::binding(1, scope);
         self.write(&mut out);
@@ -272,17 +295,10 @@ impl EntryBody {
 
     fn write(&self, out: &mut Vec<u8>) {
         cbor::array(out, 6);
-        match &self.transition {
-            Transition::Genesis { .. } => {
-                cbor::uint(out, 0);
-                cbor::null(out);
-            }
-            Transition::Publication {
-                counter, previous, ..
-            } => {
-                cbor::uint(out, counter.get());
-                cbor::bytes(out, previous);
-            }
+        cbor::uint(out, self.counter());
+        match self.previous() {
+            Some(previous) => cbor::bytes(out, &previous),
+            None => cbor::null(out),
         }
         cbor::bytes(out, self.actor.as_bytes());
         cbor::bytes(out, &self.operation);
@@ -300,6 +316,18 @@ impl EntryBody {
                     Some(binding) => binding.write(out),
                     None => cbor::null(out),
                 }
+            }
+            Transition::RecoveryAdmission {
+                challenge,
+                proof,
+                recipient,
+                ..
+            } => {
+                cbor::uint(out, 2);
+                cbor::array(out, 3);
+                challenge.write(out);
+                cbor::bytes(out, proof);
+                recipient.write(out);
             }
             Transition::Publication { head, .. } => {
                 cbor::uint(out, 4);
@@ -339,6 +367,16 @@ impl EntryBody {
                     restart,
                 }
             }
+            (2, Some(counter), Some(previous)) => {
+                input.array(3)?;
+                Transition::RecoveryAdmission {
+                    counter,
+                    previous,
+                    challenge: RecoveryChallenge::read(input)?,
+                    proof: input.bytes_fixed()?,
+                    recipient: DeviceRecord::read(input)?,
+                }
+            }
             (4, Some(counter), Some(previous)) => {
                 input.array(1)?;
                 Transition::Publication {
@@ -347,7 +385,7 @@ impl EntryBody {
                     head: Head::read(input)?,
                 }
             }
-            (0 | 4, _, _) => return Err(Error::InvalidPredecessor),
+            (0 | 2 | 4, _, _) => return Err(Error::InvalidPredecessor),
             _ => return Err(Error::UnsupportedEntryKind),
         };
         Ok(Self {

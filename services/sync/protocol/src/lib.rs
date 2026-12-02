@@ -20,6 +20,7 @@ pub mod pairing_envelope;
 mod publication_wire;
 #[cfg(feature = "client")]
 mod recovery;
+mod recovery_admission_wire;
 mod recovery_challenge;
 mod reservation_wire;
 mod restart_verification_wire;
@@ -50,6 +51,7 @@ pub use recovery::{
     LocalRecoveryRecipient, OpenedRecovery, ReceivedRecoveryChallenge, RecoveryEnvelope,
     RecoveryKey, RecoveryProofError, create_recovery, open_recovery,
 };
+pub use recovery_admission_wire::{MAX_RECOVERY_ADMISSION_REQUEST_BYTES, RecoveryAdmissionRequest};
 pub use recovery_challenge::RecoveryChallenge;
 pub use reservation_wire::{
     AccountScope, ReservationReceipt, ReservationRejection, ReservationRequest,
@@ -69,8 +71,8 @@ pub use unit::{Digest, Id, MAX_UNIT_BYTES, ParsedUnit, UnitHeader, UnitPosition,
 pub use verify::VerifiedManifestHead;
 #[cfg(feature = "verify")]
 pub use verify::{
-    LogPin, MAX_LOG_PUBLICATIONS, OperationBinding, PublicationByteBudget, PublicationRoute,
-    ReturningLog, VerifiedLog,
+    LogPin, MAX_LOG_PUBLICATIONS, MAX_LOG_ROSTER, OperationBinding, PublicationByteBudget,
+    PublicationRoute, RecoveryAdmissionContext, ReturningLog, VerifiedLog,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -102,6 +104,10 @@ pub enum Error {
     InvalidHead,
     RestartMismatch,
     DuplicateOperation,
+    DuplicateRecoveryChallenge,
+    RecoveryChallengeMismatch,
+    RecoveryChallengeExpired,
+    RecoveryUnavailable,
     DuplicateRevision,
     MissingUnit,
     PairingViewMismatch,
@@ -128,7 +134,7 @@ impl std::fmt::Display for Error {
             Self::Encryption => "encryption failed",
             Self::Authentication => "authentication failed",
             Self::LogItemTooLarge => "log item exceeds the size limit",
-            Self::LogCapacityExceeded => "publication log exceeds the entry limit",
+            Self::LogCapacityExceeded => "log exceeds the publication or roster limit",
             Self::TooManyPayloadRefs => "publication head exceeds the payload reference limit",
             Self::PublicationBudgetExceeded => "publication exceeds the ciphertext byte budget",
             Self::UnsupportedEntryKind => "unsupported log entry kind",
@@ -142,6 +148,14 @@ impl std::fmt::Display for Error {
             Self::InvalidHead => "invalid publication head references",
             Self::RestartMismatch => "publication or genesis does not match the restart binding",
             Self::DuplicateOperation => "log operation is already bound",
+            Self::DuplicateRecoveryChallenge => "another admission used this recovery challenge",
+            Self::RecoveryChallengeMismatch => {
+                "recovery challenge does not match the stored challenge"
+            }
+            Self::RecoveryChallengeExpired => "recovery challenge expired",
+            Self::RecoveryUnavailable => {
+                "the copy or device is not eligible for recovery admission"
+            }
             Self::DuplicateRevision => "revision is already in the log",
             Self::MissingUnit => "publication unit is missing",
             Self::PairingViewMismatch => "pairing scope or context changed",
