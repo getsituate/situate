@@ -121,6 +121,11 @@ impl PreparedRestart {
         self.target
     }
 
+    #[cfg(target_os = "macos")]
+    pub(crate) fn rebind_preview(&self) -> (Pin, &Successor) {
+        (self.source, &self.successor)
+    }
+
     fn scope(&self) -> Scope {
         Scope {
             copy: self.target.successor,

@@ -90,7 +90,10 @@ pub(in crate::sync_account) fn address(pin: &Pin, key_ref: KeyRef) -> String {
     format!("{digest:x}")
 }
 
-pub(super) fn load_pinned(vault: &dyn Vault, pin: &Pin) -> io::Result<Zeroizing<[u8; 32]>> {
+pub(in crate::sync_account) fn load_pinned(
+    vault: &dyn Vault,
+    pin: &Pin,
+) -> io::Result<Zeroizing<[u8; 32]>> {
     let key_ref = pin.key_ref.ok_or(io::ErrorKind::NotFound)?;
     read(vault, &address(pin, key_ref))?.ok_or_else(|| io::ErrorKind::NotFound.into())
 }

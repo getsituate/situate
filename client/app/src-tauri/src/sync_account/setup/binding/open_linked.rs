@@ -2,6 +2,8 @@ use std::path::PathBuf;
 
 use super::*;
 use crate::sync_account::portable::private_data_root;
+#[cfg(target_os = "macos")]
+use situate_core::sync_pin::Pin;
 
 pub(in crate::sync_account) struct OpenLinkedBinding {
     data: PathBuf,
@@ -64,6 +66,55 @@ impl OpenLinkedBinding {
 
     pub(in crate::sync_account) fn is_creator(&self) -> bool {
         matches!(self.binding.origin, Origin::Creator { .. })
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(in crate::sync_account::setup) fn pin_scope(&self) -> PinScope {
+        PinScope {
+            binding: self.id(),
+            service: self.scope.service,
+            account: self.binding.account,
+            copy: Uuid::from_bytes(*self.scope.copy.as_bytes()),
+            device: self.binding.device,
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(in crate::sync_account::setup) fn replace_after_restart(&self, pin: Pin) -> io::Result<()> {
+        let old = self.pin_scope();
+        if pin.scope.binding == old.binding
+            || pin.scope.copy == old.copy
+            || pin.scope
+                != (PinScope {
+                    binding: pin.scope.binding,
+                    copy: pin.scope.copy,
+                    ..old
+                })
+            || pin.counter != 1
+            || pin.key_ref.is_none()
+        {
+            return Err(invalid());
+        }
+        let record = Binding {
+            source: self.source.clone(),
+            id: pin.scope.binding,
+            service: pin.scope.service,
+            account: pin.scope.account,
+            device: pin.scope.device,
+            origin: Origin::Restored {
+                copy: pin.scope.copy,
+                installed: Some(InstalledRevision {
+                    counter: pin.counter,
+                    entry_hash: pin.entry_hash,
+                    revision: pin.head_revision.ok_or_else(invalid)?,
+                }),
+            },
+        };
+        self.store.persist_with(&record, |dir, stage| {
+            self.store.flush_current(dir)?;
+            self.recheck()?;
+            dir.rename(stage, dir, &self.store.file)
+        })
     }
 
     pub(in crate::sync_account) fn recheck(&self) -> io::Result<()> {
