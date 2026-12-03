@@ -31,9 +31,12 @@ const emit = defineEmits<{
 function showOptions(event: Event) {
   emit("options", props.pane.id, event);
 }
-const title = computed(() =>
-  props.titleFor(currentEntry(props.pane.navigation).target),
-);
+const entry = computed(() => currentEntry(props.pane.navigation));
+const title = computed(() => props.titleFor(entry.value.target));
+const pluginView = computed(() => {
+  const { target } = entry.value;
+  return target.kind === "view" && target.viewId.includes(":");
+});
 function dragStart(event: DragEvent) {
   event.dataTransfer?.setData("application/x-situate-pane", props.pane.id);
   if (event.dataTransfer) event.dataTransfer.effectAllowed = "move";
@@ -106,7 +109,14 @@ function activate() {
       />
     </header>
     <div class="pane-body">
-      <div :key="currentEntry(pane.navigation).id" class="pane-view">
+      <div
+        :key="entry.id"
+        class="pane-view"
+        :class="{ 'plugin-view-scroll': pluginView }"
+        :role="pluginView ? 'group' : undefined"
+        :aria-label="pluginView ? t('layoutUi.title', { title }) : undefined"
+        :tabindex="pluginView ? 0 : undefined"
+      >
         <slot name="pane" :pane="pane" :tab="tab" :active="active" />
       </div>
     </div>
@@ -212,6 +222,9 @@ function activate() {
   height: 100%;
   min-height: 0;
   min-width: 0;
+}
+.plugin-view-scroll {
+  overflow: auto;
 }
 .pane-body {
   position: relative;
