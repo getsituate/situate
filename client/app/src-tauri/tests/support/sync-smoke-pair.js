@@ -101,10 +101,70 @@ window.syncSmokePair = (() => {
       (status) => status.lastIntegratedAt > (before.lastIntegratedAt ?? 0),
     );
   };
-  const time = () =>
-    document.querySelector(".sync-time time")?.getAttribute("datetime") ?? null;
+  const settingsTime = () => {
+    const element = [
+      ...document.querySelectorAll(".settings-view .sync-time time"),
+    ].find(
+      (element) =>
+        element.getClientRects().length && !element.closest("[inert]"),
+    );
+    return {
+      rendered: !!element,
+      datetime: element?.getAttribute("datetime") ?? null,
+    };
+  };
+  const time = () => settingsTime().datetime;
   const expectedTime = (at) =>
     at === null ? null : new Date(at).toISOString();
+  const baselinePhases = [
+    "checking",
+    "quiet",
+    "paused",
+    "signInRequired",
+    "reconciliationRequired",
+    "pending",
+    "unavailable",
+  ];
+
+  async function reopenBaseline({ sync, mark, readTime, report }) {
+    await mark("linked-baseline-native");
+    let lastStatus;
+    let baseline;
+    try {
+      baseline = await quiet(async () => {
+        lastStatus = await sync();
+        return lastStatus;
+      });
+    } finally {
+      const phase = baselinePhases.includes(lastStatus?.phase)
+        ? lastStatus.phase
+        : "no-observed-phase";
+      const pending = lastStatus?.knownPending === true;
+      const hasTime =
+        Number.isSafeInteger(lastStatus?.lastIntegratedAt) &&
+        lastStatus.lastIntegratedAt > 0;
+      await report(
+        `native-${phase}-pending-${pending}-has-time-${hasTime}`,
+      ).catch(() => {});
+    }
+
+    await mark("linked-baseline-settings-time");
+    let rendered = false;
+    let matches = false;
+    try {
+      await wait(() => {
+        const settings = readTime();
+        rendered = settings.rendered === true;
+        matches = settings.datetime === expectedTime(baseline.lastIntegratedAt);
+        return matches;
+      }, "Unexpected initial last-synced time");
+    } finally {
+      await report(
+        `settings-time-rendered-${rendered}-matches-${matches}`,
+      ).catch(() => {});
+    }
+    return baseline;
+  }
 
   async function publisher({ state, mark, heading, click, fixture, signIn }) {
     const scope = state.current.id;
@@ -275,12 +335,20 @@ window.syncSmokePair = (() => {
     }
 
     await mark("linked-workspace-reopened");
-    const baseline = await quiet(sync);
-    await wait(
-      () => time() === expectedTime(baseline.lastIntegratedAt),
-      "Unexpected initial last-synced time",
-    );
+    const baseline = await reopenBaseline({
+      sync,
+      mark,
+      readTime: settingsTime,
+      report: (category) =>
+        invoke(
+          "smoke_progress",
+          { stage: `sync-linked-baseline-${category}` },
+          { timeout: 1000 },
+        ),
+    });
+    await mark("linked-arm-incomplete-receive");
     await channel.publish("offline");
+    await mark("linked-await-following-change");
     await channel.take("following");
     await mark("incomplete-receive");
     await channel.publish("transfer");
@@ -328,5 +396,5 @@ window.syncSmokePair = (() => {
     await channel.publish("reopenPaused");
     close();
   }
-  return { publisher, chooser, receiver };
+  return { publisher, chooser, receiver, reopenBaseline };
 })();
