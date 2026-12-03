@@ -6,6 +6,9 @@ use situate_sync_protocol::{
 
 use super::*;
 
+#[path = "catalog.rs"]
+mod catalog;
+
 fn sign_in(db: &TestDatabase, store: &mut Store, credential: &str) -> Session {
     connect(db.url())
         .execute(

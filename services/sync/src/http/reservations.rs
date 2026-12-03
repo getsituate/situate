@@ -13,8 +13,8 @@ use situate_sync::{
     V1PublicationRejection, account::MailDelivery,
 };
 use situate_sync_protocol::{
-    AccountScope, EntryReceipt, GenesisAttachment, GenesisReceipt, GenesisRequest,
-    MAX_STAGED_UNIT_REQUEST_BYTES, OpenRecoveryRequest, PublicationRequest,
+    AccountScope, CopyCatalogRequest, EntryReceipt, GenesisAttachment, GenesisReceipt,
+    GenesisRequest, MAX_STAGED_UNIT_REQUEST_BYTES, OpenRecoveryRequest, PublicationRequest,
     RecoveryAdmissionRequest, RecoveryLogPage, RecoveryLogRequest, RecoveryOpening,
     ReservationReceipt, ReservationRejection, ReservationRequest, ReservationResponse,
     RetainedUnitRequest, SessionIdentity, StagedUnitRequest, UuidV4,
@@ -118,6 +118,13 @@ fn dispatch(
         let reply =
             reserve(store, session, input).map_err(|error| record_error(store, bearer, error))?;
         return reply.encode(input).map_err(encoding_error);
+    }
+    if let Ok(request) = CopyCatalogRequest::decode(bytes) {
+        require_deployment(store, request.scope().service)?;
+        let page = store
+            .list_v1_copies(session, request)
+            .map_err(|error| record_error(store, bearer, error))?;
+        return page.encode(request).map_err(encoding_error);
     }
     if let Ok(input) = GenesisRequest::decode(bytes) {
         let scope = input.scope();

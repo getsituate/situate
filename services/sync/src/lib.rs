@@ -5,6 +5,7 @@ mod reservations;
 mod restart_capacity;
 mod schema;
 mod units;
+mod v1_catalog;
 mod v1_publication;
 mod v1_recovery;
 mod v1_staging;

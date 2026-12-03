@@ -128,6 +128,21 @@ impl ReservationRequest {
 }
 
 impl AccountScope {
+    pub(crate) fn read_envelope(input: &mut Decoder<'_>, action: u64) -> Result<Self, Error> {
+        let envelope = Envelope::read(input)?;
+        if envelope.action != action {
+            return Err(Error::InvalidCbor);
+        }
+        Ok(Self {
+            service: envelope.service,
+            account: envelope.account.ok_or(Error::InvalidCbor)?,
+        })
+    }
+
+    pub(crate) fn record_envelope(self, action: u64) -> Vec<u8> {
+        self.envelope(action).encode()
+    }
+
     fn envelope(self, action: u64) -> Envelope {
         Envelope {
             service: self.service,
