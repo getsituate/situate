@@ -172,6 +172,7 @@ async fn drive<R: tauri::Runtime>(
             held.check()?;
             return Ok(Reply::Devices {
                 copy_id: to_uuid(selection.scope.copy),
+                current_device_id: to_uuid(selection.actor),
                 devices: devices.into_iter().map(to_uuid).collect(),
             });
         }
