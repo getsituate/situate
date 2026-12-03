@@ -1391,6 +1391,7 @@ pub(crate) fn process_reply(
 )]
 pub(crate) fn with_capture_store<T>(
     session: &Session,
+    root: &Path,
     capture: impl FnOnce(&ContentStore) -> T,
 ) -> Result<T, String> {
     // Do not wait for a file operation (which may be running a shell command)
@@ -1403,11 +1404,18 @@ pub(crate) fn with_capture_store<T>(
     if !content.pending_paths.is_empty() {
         return Err("native.content.store.busy".into());
     }
-    let store = content
-        .store
-        .as_ref()
-        .ok_or("native.files.operation.unavailable")?;
-    Ok(capture(store))
+    if let Some(store) = &content.store {
+        return Ok(capture(store));
+    }
+    let marker = root.join(".situate");
+    // Opening existing history for capture must not record unobserved edits.
+    let store = match marker.join("history.git").symlink_metadata() {
+        Ok(_) => ContentStore::open_existing_history(root, &marker),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => ContentStore::open(root),
+        Err(error) => return Err(err(error)),
+    }
+    .map_err(err)?;
+    Ok(capture(&store))
 }
 
 #[cfg(all(test, unix, desktop))]
