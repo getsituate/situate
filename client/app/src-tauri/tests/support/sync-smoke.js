@@ -9,8 +9,12 @@
   };
   const visible = (element) =>
     element?.getClientRects().length && !element.closest("[inert]");
-  const text = (element) =>
-    (element.querySelector("strong") ?? element).textContent.trim();
+  const text = (element) => {
+    const label = (element.querySelector("strong") ?? element).cloneNode(true);
+    for (const decoration of label.querySelectorAll('[aria-hidden="true"]'))
+      decoration.remove();
+    return label.textContent.trim();
+  };
   const button = (label, root = document) =>
     [...root.querySelectorAll("button")].find(
       (element) =>
