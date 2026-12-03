@@ -6,11 +6,13 @@ import {
   type LayoutState,
   type LayoutIntent,
 } from "../../src/layout/model";
+import type { AttachmentRef } from "../../src/ai/queue-runtime";
 import { filesFixture } from "./files-fixture";
 import {
   shellState,
   workspaceFixture,
   nativeRequests,
+  type NativeConversationFixture,
 } from "./workspace-fixture";
 
 test.use({ localizationMode: "real" });
@@ -170,6 +172,87 @@ test("arranging panes keeps the plugin view and its local input", async ({
   await expect(note).toHaveAttribute("data-mount", "2");
   await act("Close pane");
   await expect(note).not.toBeAttached();
+});
+
+test("dismissing a text attachment preview keeps the chat pane active", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  let sequence = 0;
+  const nextId = () => `pane-preview-${++sequence}`;
+  const initial = reduceLayout(
+    emptyLayout(),
+    { type: "open", target: { kind: "view", viewId: "settings" } },
+    nextId,
+  );
+  const tab = initial.tabs[0]!;
+  const layout = reduceLayout(
+    initial,
+    {
+      type: "split",
+      tabId: tab.id,
+      paneId: tab.activePaneId,
+      edge: "right",
+      target: { kind: "conversation", conversationId: "legacy" },
+    },
+    nextId,
+  );
+  await workspaceFixture(page, shellState, {
+    aiConversations: [{ id: "legacy", title: "Garden plans", draft: "" }],
+    layout: {
+      records: {
+        garden: {
+          revision: "saved",
+          data: { version: 1, pinnedViews: [], layout },
+        },
+      },
+    },
+  });
+  await page.goto("/");
+  const otherTitle = page.locator(
+    `[data-pane="${tab.activePaneId}"] .pane-title`,
+  );
+  await expect(otherTitle).toBeVisible();
+  await page.evaluate(async () => {
+    const invoke = Reflect.get(window, "__TAURI_INTERNALS__").invoke;
+    const attachment: AttachmentRef = await invoke("ai_attachment_put", {
+      name: "Garden note",
+      mimeType: "text/plain",
+      bytes: [...new TextEncoder().encode("Plant the tomatoes.")],
+    });
+    const native = Reflect.get(
+      window,
+      "__nativeConversationFixture",
+    ) as NativeConversationFixture;
+    const record = native.getRecord("garden", "legacy");
+    native.saveRecord("garden", {
+      ...record,
+      runtime: {
+        events: [],
+        pending: [],
+        runs: [],
+        ...record.runtime,
+        draftAttachments: [attachment],
+      },
+    });
+  });
+  const preview = page.getByRole("button", {
+    name: "Garden note",
+    exact: true,
+  });
+  await expect(preview).toBeVisible();
+  const chatPane = page.locator(".pane-tile").filter({ has: preview });
+  await otherTitle.focus();
+  await chatPane.dispatchEvent("pointerdown", { button: 0 });
+  await expect(chatPane).toHaveClass(/active/);
+  await expect(otherTitle).toBeFocused();
+
+  await preview.evaluate((button: HTMLButtonElement) => button.click());
+  const dialog = page.getByRole("dialog", { name: "Garden note", exact: true });
+  await expect(dialog).toContainText("Plant the tomatoes.");
+  await dialog.getByRole("button", { name: "Dismiss", exact: true }).click();
+  await expect(chatPane).toHaveClass(/active/);
+  await expect(preview).toBeFocused();
 });
 
 test("settings and plugins open in the chosen pane without replacing another pane @visual-desktop", async ({
