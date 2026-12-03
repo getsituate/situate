@@ -565,7 +565,7 @@ function change(field: "language" | keyof Formats, event: Event): void {
               !mobile &&
               workspaceScope &&
               workspaceName &&
-              (syncStatus === 'published' || syncStatus === 'linked')
+              (sync?.status === 'published' || sync?.status === 'linked')
             "
             :key="`pairing:${workspaceScope}`"
             :scope="workspaceScope"
