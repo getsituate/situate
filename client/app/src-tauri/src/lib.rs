@@ -165,6 +165,8 @@ macro_rules! application_handler {
             crate::sync_account::replacement_ipc::workspace_sync_replacement,
             #[cfg(target_os = "macos")]
             crate::sync_account::setup::exchange::runtime::workspace_sync_runtime,
+            #[cfg(target_os = "macos")]
+            crate::sync_account::reconnect_ipc::workspace_sync_reconnect,
             crate::workspaces::workspace_snapshot,
             crate::workspaces::workspace_parent,
             crate::workspaces::workspace_preflight,
@@ -248,7 +250,8 @@ pub fn run() {
         .manage(sync_account::management_ipc::Sessions::default())
         .manage(sync_account::replacement_ipc::Sessions::default())
         .manage(sync_account::setup::exchange::runtime::Sessions::default())
-        .manage(sync_account::pairing_ipc::Sessions::default());
+        .manage(sync_account::pairing_ipc::Sessions::default())
+        .manage(sync_account::reconnect_ipc::Sessions::default());
     let builder = builder
         .manage(recovery_mode)
         .manage(keyboard_shortcuts::ShortcutPlugins::default())

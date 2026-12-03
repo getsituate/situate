@@ -4,6 +4,7 @@ import { t } from "@situate/localization";
 import { SituateButton, SituateDialog } from "@situate/ui";
 import ErrorDialog from "../errors/ErrorDialog.vue";
 import SyncSignIn from "./SyncSignIn.vue";
+import SyncReconnect from "./SyncReconnect.vue";
 import SyncLastIntegrated from "./SyncLastIntegrated.vue";
 import {
   exchangeLabel,
@@ -68,6 +69,11 @@ async function run(action: "resume" | "syncNow" | "pause", email?: string) {
     >
       {{ t("syncPilot.signIn") }}
     </SituateButton>
+    <SyncReconnect
+      v-else-if="exchange.phase === 'paused'"
+      :scope="scope"
+      :workspace-name="workspaceName"
+    />
     <SituateButton
       v-else-if="exchange.phase === 'unavailable'"
       size="small"
