@@ -2,6 +2,7 @@
   if (window.syncSmokeRunning) return;
   window.syncSmokeRunning = true;
   const { invoke, wait } = window.nativeSmokeWait;
+  let signInMailObservedAt;
   let checkpoint = "readiness";
   const mark = async (stage) => {
     checkpoint = stage;
@@ -48,23 +49,64 @@
     }, "Input not ready");
     field.value = value;
     field.dispatchEvent(new Event("input", { bubbles: true }));
+    return field;
   };
   const fixture = (action, key) => invoke("smoke_sync", { action, key });
   const signIn = async (creator, saved = false) => {
     await mark("sign-in-address");
-    await fill("dialog[open] input[type=email]", await fixture("email"));
+    const email = await fill(
+      "dialog[open] input[type=email]",
+      await fixture("email"),
+    );
     if (saved) {
-      await click("Use saved sign-in");
-      await click("Continue");
+      if (window.syncSmokeStep !== "restart") {
+        await click("Use saved sign-in");
+        await click("Continue");
+        return;
+      }
+      const dialog = email.closest("dialog");
+      let submitted = false;
+      email.form?.addEventListener(
+        "submit",
+        () => {
+          submitted = true;
+        },
+        { once: true },
+      );
+      await click("Use saved sign-in", dialog);
+      await mark(
+        submitted
+          ? "restart-saved-sign-in-submitted"
+          : "restart-saved-sign-in-no-submit",
+      );
+      await wait(async () => {
+        const error = document.querySelector("dialog.error-dialog[open]");
+        if (error) {
+          const label = error
+            .querySelector('[role="alert"]')
+            ?.textContent.trim();
+          await mark(
+            label ===
+              "There’s no saved sign-in for this email on this device. Send a code to sign in."
+              ? "restart-saved-sign-in-missing"
+              : "restart-saved-sign-in-error-dialog",
+          );
+          throw new Error("Could not use the saved sign-in");
+        }
+        const next = button("Continue", dialog);
+        return dialog.open && next && !next.disabled;
+      }, "Saved sign-in did not become ready");
+      await mark("restart-saved-sign-in-ready");
+      await click("Continue", dialog);
       return;
     }
     await click("Send code");
     await mark("sign-in-mail");
     await heading("Check your email");
-    await fill(
-      'dialog[open] input[autocomplete="one-time-code"]',
-      await fixture("code"),
-    );
+    const code = await fixture("code");
+    if (creator && window.syncSmokeStep === "restart")
+      signInMailObservedAt = performance.now();
+    await fill('dialog[open] input[autocomplete="one-time-code"]', code);
     await mark("sign-in-verify");
     await click("Verify code");
     if (creator) {
@@ -243,6 +285,7 @@
             fixture,
             signIn,
             setupStatus,
+            signInMailObservedAt,
           });
         } else if (step === "publisher") {
           await window.syncSmokePair.publisher({
