@@ -1106,6 +1106,8 @@ pub fn prepare_close(app: &tauri::AppHandle, scope: &str, window: &str) -> Resul
         .lock()
         .map_err(|_| NETWORK_ERROR)?
         .insert(scope.into());
+    app.state::<conversations::Conversations>()
+        .cancel_prefetch(Some(scope));
     if crate::plugin_host::prepare_process_close(app, scope)? {
         let _ = app.emit_to(
             window,
@@ -1535,14 +1537,28 @@ pub async fn ai_conversations(
     app: tauri::AppHandle,
     window: tauri::WebviewWindow,
     scope: String,
+    archived: Option<bool>,
+    after: Option<situate_core::conversation_store::ConversationCursor>,
 ) -> Result<Vec<ConversationSummary>, String> {
-    conversation_storage_command(
-        app,
-        window,
-        scope,
-        false,
-        Storage::list_conversations_for_navigation,
-    )
+    conversation_storage_command(app, window, scope, false, move |storage| match archived {
+        Some(archived) => storage.list_conversation_navigation_page(archived, after),
+        None => storage.list_conversations_for_navigation(),
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn ai_conversation_title(
+    app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
+    scope: String,
+    conversation: String,
+) -> Result<Option<String>, String> {
+    conversation_storage_command(app, window, scope, false, move |storage| {
+        Ok(storage
+            .read_conversation_metadata(&conversation)?
+            .map(|metadata| metadata.title))
+    })
     .await
 }
 

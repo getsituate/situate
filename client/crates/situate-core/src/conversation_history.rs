@@ -778,6 +778,42 @@ impl Storage {
             })
             .transpose()
     }
+    pub fn warm_conversation_index(
+        &self,
+        id: &str,
+        keep_reading: impl Fn() -> bool,
+    ) -> Result<bool, String> {
+        if !keep_reading() {
+            return Ok(false);
+        }
+        let dir = self.conversation_dir(id, false)?.ok_or(CONFLICT)?;
+        let history = file(&dir, "history.jsonl", false, false)?.ok_or(INVALID)?;
+        let mut candidate = HistoryIndex::default();
+        candidate.bind(&self.dir, &self.scope)?;
+        // Scan a private index without the workspace lock; a writer may append or replace the file.
+        if !candidate.refresh_until(&history, &keep_reading)? || !keep_reading() {
+            return Ok(false);
+        }
+        let Some(dir) = self.conversation_dir(id, false)? else {
+            return Ok(false);
+        };
+        let Some(latest) = file(&dir, "history.jsonl", false, false)? else {
+            return Ok(false);
+        };
+        if !candidate.matches(&latest)? {
+            return Ok(false);
+        }
+        let mut cache = self.conversation_indexes.lock().map_err(|_| STORAGE)?;
+        if !keep_reading() {
+            return Ok(false);
+        }
+        let index = cached_index(&mut cache, id, &self.dir, &self.scope)?;
+        if !index.matches(&latest)? {
+            *index = candidate;
+        }
+        Ok(true)
+    }
+
     pub fn read_conversation_history(
         &self,
         id: &str,

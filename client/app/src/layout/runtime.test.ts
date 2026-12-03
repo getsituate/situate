@@ -67,6 +67,8 @@ vi.mock("@tauri-apps/api/event", () => ({
 vi.mock("../ai/chat", () => ({
   workspaceConversations: () => ({
     state: { conversations: [], deletedConversationIds: new Set() },
+    isLocalDraft: () => false,
+    openedTitle: () => undefined,
   }),
 }));
 

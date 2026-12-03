@@ -153,6 +153,9 @@ interface Session {
     developmentPaused?: true;
   };
 }
+type ListCursor = Pick<ConversationSummary, "id" | "lastUserMessageAt">;
+const conversationPageSize = 30;
+
 interface WorkspaceChats {
   state: {
     conversations: ConversationSummary[];
@@ -162,10 +165,20 @@ interface WorkspaceChats {
     loading: boolean;
     creating: boolean;
     loaded: boolean;
+    hasMore: boolean;
+    archive: {
+      open: boolean;
+      loaded: boolean;
+      loading: boolean;
+      hasMore: boolean;
+    };
     error: unknown;
   };
   sessions: Map<string, Session>;
   listVersion: number;
+  archiveVersion: number;
+  cursors: { active?: ListCursor; archive?: ListCursor };
+  loadedPages: { active: number; archive: number };
   activityVersion: number;
 }
 const workspaces = new Map<string, WorkspaceChats>();
@@ -181,10 +194,15 @@ function workspace(scope: string): WorkspaceChats {
         loading: false,
         creating: false,
         loaded: false,
+        hasMore: false,
+        archive: { open: false, loaded: false, loading: false, hasMore: false },
         error: null,
       }),
       sessions: shallowReactive(new Map()),
       listVersion: 0,
+      archiveVersion: 0,
+      cursors: {},
+      loadedPages: { active: 0, archive: 0 },
       activityVersion: 0,
     };
     workspaces.set(scope, value);
@@ -206,6 +224,7 @@ function display(message: AgentMessage): { role: string; text: string } {
 function updateSummary(
   owner: WorkspaceChats,
   record: ConversationRecord,
+  created = false,
 ): void {
   if (
     record.development &&
@@ -220,48 +239,128 @@ function updateSummary(
   const index = owner.state.conversations.findIndex(
     (item) => item.id === record.id,
   );
-  if (index < 0) owner.state.conversations.push(summary);
-  else {
-    const archived = owner.state.conversations[index]!.archived;
-    owner.state.conversations[index] = archived
-      ? { ...summary, archived }
-      : summary;
+  if (index < 0) {
+    if (!created) return;
+    owner.state.conversations.push(summary);
+  } else {
+    const previous = owner.state.conversations[index]!;
+    owner.state.conversations[index] = {
+      ...summary,
+      lastUserMessageAt:
+        summary.lastUserMessageAt ?? previous.lastUserMessageAt,
+      archived: previous.archived,
+    };
   }
   owner.state.conversations.sort(compareConversations);
 }
 export function workspaceConversations(scope: string) {
   const owner = workspace(scope);
+  async function loadPage(
+    archived: boolean,
+    mode: "refresh" | "open" | "more",
+  ): Promise<void> {
+    const append = mode === "more";
+    const state = archived ? owner.state.archive : owner.state;
+    const generation = archived ? "archiveVersion" : "listVersion";
+    const partition = archived ? "archive" : "active";
+    let after = append ? owner.cursors[partition] : undefined;
+    if (append && (!after || state.loading)) return;
+    const pages = append ? 1 : Math.max(1, owner.loadedPages[partition]);
+    let loaded = 0;
+    const version = ++owner[generation];
+    const current = () =>
+      version === owner[generation] && workspaces.get(scope) === owner;
+    state.loading = true;
+    try {
+      const rows: ConversationSummary[] = [];
+      for (let index = 0; index < pages; index++) {
+        const list = readConversationList(
+          await invoke("ai_conversations", { scope, archived, after }),
+        ).filter((item) => !!item.archived === archived);
+        if (!current()) return;
+        const page = list.slice(0, conversationPageSize);
+        rows.push(...page);
+        loaded++;
+        const last = page.at(-1);
+        after =
+          list.length > conversationPageSize && last
+            ? { id: last.id, lastUserMessageAt: last.lastUserMessageAt }
+            : undefined;
+        if (!after) break;
+      }
+      state.hasMore = !!after;
+      owner.cursors[partition] = after;
+      owner.loadedPages[partition] =
+        (append ? owner.loadedPages[partition] : 0) + loaded;
+      const next = new Map(
+        owner.state.conversations
+          .filter((item) => append || !!item.archived !== archived)
+          .map((item) => [item.id, item]),
+      );
+      for (const item of rows) {
+        if (owner.state.deletedConversationIds.has(item.id)) continue;
+        const record = owner.sessions.get(item.id)?.record;
+        const newer =
+          record && record.revision > item.revision
+            ? conversationSummary(record)
+            : undefined;
+        next.set(
+          item.id,
+          newer
+            ? {
+                ...newer,
+                lastUserMessageAt:
+                  newer.lastUserMessageAt ?? item.lastUserMessageAt,
+                archived: item.archived,
+              }
+            : item,
+        );
+      }
+      owner.state.conversations = [...next.values()].sort(compareConversations);
+      state.loaded = true;
+      if (!archived) owner.state.error = null;
+    } catch (error) {
+      if (current()) {
+        if (!archived) owner.state.error = error;
+        captureIncident(
+          "conversation",
+          error,
+          scope,
+          mode === "refresh" && !archived,
+        );
+        throw error;
+      }
+    } finally {
+      if (current()) state.loading = false;
+    }
+  }
   return {
     state: owner.state,
     async refresh(): Promise<void> {
       if (owner.state.creating) return;
-      const version = ++owner.listVersion;
-      owner.state.loading = true;
-      try {
-        const list = readConversationList(
-          await invoke("ai_conversations", { scope }),
-        );
-        if (version !== owner.listVersion || workspaces.get(scope) !== owner)
-          return;
-        // A listing may finish after a local save; do not replace newer summaries.
-        owner.state.conversations = list
-          .map((item) => {
-            const record = owner.sessions.get(item.id)?.record;
-            return record && record.revision > item.revision
-              ? { ...conversationSummary(record), archived: item.archived }
-              : item;
-          })
-          .sort(compareConversations);
-        owner.state.loaded = true;
-        owner.state.error = null;
-      } catch (error) {
-        if (version === owner.listVersion && workspaces.get(scope) === owner) {
-          owner.state.error = error;
-          captureIncident("conversation", error, scope);
-        }
-      } finally {
-        if (version === owner.listVersion) owner.state.loading = false;
+      await Promise.allSettled([
+        loadPage(false, "refresh"),
+        ...(owner.state.archive.open ? [loadPage(true, "refresh")] : []),
+      ]);
+    },
+    async setArchiveOpen(open: boolean): Promise<void> {
+      if (
+        owner.state.archive.open === open &&
+        (!open || owner.state.archive.loading || owner.state.archive.loaded)
+      )
+        return;
+      owner.state.archive.open = open;
+      if (open) {
+        owner.state.archive.loaded = false;
+        await loadPage(true, "open");
+      } else {
+        ++owner.archiveVersion;
+        owner.state.archive.loading = false;
       }
+    },
+    loadMore(archived: boolean): Promise<void> {
+      if (archived && !owner.state.archive.open) return Promise.resolve();
+      return loadPage(archived, "more");
     },
     async setArchived(conversation: string, archived: boolean): Promise<void> {
       await invoke("ai_conversation_archive", {
@@ -275,7 +374,15 @@ export function workspaceConversations(scope: string) {
       );
       if (item) item.archived = archived;
       // A listing started before the save may still carry the old archive status.
-      if (owner.state.loading) void this.refresh();
+      if (owner.state.loading || owner.state.archive.loading)
+        await this.refresh();
+    },
+    openedTitle(id: string): string | undefined {
+      const state = owner.sessions.get(id)?.state;
+      return state?.hydrated ? state.title : undefined;
+    },
+    isLocalDraft(id: string): boolean {
+      return owner.sessions.get(id)?.state.ephemeral === true;
     },
     async create(): Promise<string | undefined> {
       if (owner.state.creating || owner.state.loading) return;
@@ -696,7 +803,7 @@ export function workspaceChat(
       });
     if (replaceDraft) setInput(current.draftBase);
     current.state.hydrated = true;
-    updateSummary(owner, record);
+    updateSummary(owner, record, current.creationAttempted);
   }
   async function load(): Promise<void> {
     if (current.state.ephemeral || !live()) return;
@@ -987,7 +1094,7 @@ export function workspaceChat(
         current.state.ephemeral = false;
         ++owner.listVersion;
         owner.state.loading = false;
-        updateSummary(owner, stored);
+        updateSummary(owner, stored, true);
       }
       if (current.draftModel != null) {
         if (!(await selectPreference("model", current.draftModel)))
@@ -1327,7 +1434,9 @@ export function workspaceChat(
       current.preparation?.abort();
       clearTimeout(current.draftTimer);
       ++owner.listVersion;
+      ++owner.archiveVersion;
       owner.state.loading = false;
+      owner.state.archive.loading = false;
       const deletion = (async () => {
         await Promise.allSettled([
           current.draftWrites,
@@ -1341,7 +1450,9 @@ export function workspaceChat(
         owner.sessions.delete(conversation);
         owner.state.deletedConversationIds.add(conversation);
         ++owner.listVersion;
+        ++owner.archiveVersion;
         owner.state.loading = false;
+        owner.state.archive.loading = false;
         owner.state.conversations = owner.state.conversations.filter(
           (item) => item.id !== conversation,
         );

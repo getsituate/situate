@@ -35,6 +35,13 @@ const props = withDefaults(
     selectedConversation?: string;
     conversationsLoading?: boolean;
     conversationsLoaded?: boolean;
+    conversationsHaveMore?: boolean;
+    archive?: {
+      open: boolean;
+      loaded: boolean;
+      loading: boolean;
+      hasMore: boolean;
+    };
     conversationCreating?: boolean;
     conversationRunning?: (id: string) => boolean;
     availableViews?: { id: string; title: string; icon: IconName }[];
@@ -68,6 +75,8 @@ const emit = defineEmits<{
   conversation: [id: string];
   conversationInNewTab: [id: string];
   newConversation: [];
+  archiveOpen: [open: boolean];
+  moreConversations: [archived: boolean];
   view: [id: string];
   viewInNewTab: [id: string];
   pin: [id: string];
@@ -487,14 +496,19 @@ const views = computed<{ label: string; icon: IconName }[]>(() => [
           </li>
         </ul>
         <p
-          v-else-if="
-            (!currentWorkspaceId || conversationsLoaded) &&
-            !archivedConversations.length
-          "
+          v-else-if="!currentWorkspaceId || conversationsLoaded"
           class="empty-conversations"
         >
           {{ t("navigation.noConversationsYet") }}
         </p>
+        <SituateButton
+          v-if="conversationsHaveMore"
+          variant="plain"
+          type="button"
+          :disabled="conversationsLoading"
+          @click="emit('moreConversations', false)"
+          >{{ t("navigation.loadMoreConversations") }}</SituateButton
+        >
         <SituateDisclosure
           v-if="
             currentWorkspaceId && (conversationsLoaded || conversations?.length)
@@ -502,11 +516,20 @@ const views = computed<{ label: string; icon: IconName }[]>(() => [
           :key="currentWorkspaceId"
           class="conversation-archive"
           :label="t('navigation.conversationArchive')"
+          :open="archive?.open"
+          @update:open="emit('archiveOpen', $event)"
         >
+          <SituateLoading
+            v-if="archive?.loading && !archive?.loaded"
+            class="conversation-loading"
+            placement="inline"
+            pending
+            :label="t('navigation.loadingConversations')"
+          />
           <ul
-            v-if="archivedConversations.length"
+            v-if="archive?.open && archivedConversations.length"
             class="nav-list"
-            :aria-busy="conversationsLoading || undefined"
+            :aria-busy="archive?.loading || undefined"
           >
             <li v-for="item in archivedConversations" :key="item.id">
               <ConversationListItem
@@ -520,9 +543,20 @@ const views = computed<{ label: string; icon: IconName }[]>(() => [
               />
             </li>
           </ul>
-          <p v-else-if="conversationsLoaded" class="empty-conversations">
+          <p
+            v-else-if="archive?.open && archive.loaded"
+            class="empty-conversations"
+          >
             {{ t("navigation.noArchivedConversations") }}
           </p>
+          <SituateButton
+            v-if="archive?.open && archive.hasMore"
+            variant="plain"
+            type="button"
+            :disabled="archive.loading"
+            @click="emit('moreConversations', true)"
+            >{{ t("navigation.loadMoreConversations") }}</SituateButton
+          >
         </SituateDisclosure>
         <span class="sr-only" role="status">{{ archiveFeedback }}</span>
       </section>

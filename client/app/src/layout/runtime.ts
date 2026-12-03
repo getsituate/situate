@@ -1,6 +1,11 @@
 import { t } from "@situate/localization";
-import { isTauri } from "@tauri-apps/api/core";
-import { defineAsyncComponent, shallowRef, watchEffect } from "vue";
+import { invoke, isTauri } from "@tauri-apps/api/core";
+import {
+  defineAsyncComponent,
+  shallowReactive,
+  shallowRef,
+  watchEffect,
+} from "vue";
 import type { PluginRuntime } from "../plugins/runtime";
 import { guideViewId } from "../user-guide/guide";
 
@@ -35,15 +40,46 @@ import {
   createUiCoordinator,
   createViewRegistry,
   resolveViewTarget,
+  type ViewAvailability,
 } from "./registry";
 import { retainLayouts, workspaceLayout } from "./session";
-import type { ViewTarget } from "./navigation";
+import { currentEntry, type ViewTarget } from "./navigation";
 import { createWorkspaceShortcuts } from "./workspace-shortcuts";
 
 function createWorkspaceUi(workspaceId: string) {
   const session = workspaceLayout(workspaceId);
   const shortcuts = createWorkspaceShortcuts(workspaceId);
   const registry = createViewRegistry(workspaceId);
+  const inventory = workspaceConversations(workspaceId);
+  const retainedTitles = shallowReactive(
+    new Map<string, ViewAvailability & { title?: string }>(),
+  );
+  let current = true;
+  async function loadTitle(conversation: string): Promise<void> {
+    const pending = { status: "loading" } as const;
+    retainedTitles.set(conversation, pending);
+    const live = () => current && retainedTitles.get(conversation) === pending;
+    try {
+      const title = await invoke<unknown>("ai_conversation_title", {
+        scope: workspaceId,
+        conversation,
+      });
+      if (!live()) return;
+      if (title !== null && typeof title !== "string")
+        throw new Error("native.ai.conversation.versionInvalid");
+      retainedTitles.set(
+        conversation,
+        title === null ? { status: "missing" } : { status: "ready", title },
+      );
+    } catch (error) {
+      if (live())
+        retainedTitles.set(conversation, {
+          status: "error",
+          error,
+          retry: () => loadTitle(conversation),
+        });
+    }
+  }
   registry.register({
     id: "files",
     title: () => t("navigation.files"),
@@ -88,21 +124,12 @@ function createWorkspaceUi(workspaceId: string) {
     component: ChatPane,
     availability(target) {
       if (target.kind !== "conversation") return { status: "ready" };
-      const inventory = workspaceConversations(workspaceId);
-      if (
-        inventory.state.conversations.some(
-          (item) => item.id === target.conversationId,
-        )
-      )
+      const id = target.conversationId;
+      if (inventory.state.deletedConversationIds.has(id))
+        return { status: "missing" };
+      if (inventory.state.conversations.some((item) => item.id === id))
         return { status: "ready" };
-      if (inventory.state.loaded) return { status: "missing" };
-      if (inventory.state.error)
-        return {
-          status: "error",
-          error: inventory.state.error,
-          retry: () => inventory.refresh(),
-        };
-      return { status: "loading" };
+      return retainedTitles.get(id) ?? { status: "loading" };
     },
   });
   const coordinator = createUiCoordinator(session, registry, titleFor);
@@ -110,11 +137,35 @@ function createWorkspaceUi(workspaceId: string) {
   let previous = new Set<string>();
   const abandoned = new Set<string>();
   const stopChats = watchEffect(() => {
-    const { conversations, deletedConversationIds } =
-      workspaceConversations(workspaceId).state;
+    const { conversations, deletedConversationIds } = inventory.state;
     session.forgetConversations(deletedConversationIds);
     const durable = new Set(conversations.map((item) => item.id));
     const layout = session.state.document?.layout;
+    const retained = new Set(
+      layout?.tabs.flatMap((tab) =>
+        tab.panes.flatMap((pane) => {
+          const target = currentEntry(pane.navigation).target;
+          if (
+            target.kind === "conversation" ||
+            (target.kind === "new-conversation" &&
+              !inventory.isLocalDraft(target.conversationId))
+          )
+            return [target.conversationId];
+          return [];
+        }),
+      ),
+    );
+    for (const id of retainedTitles.keys())
+      if (!retained.has(id) || deletedConversationIds.has(id))
+        retainedTitles.delete(id);
+    if (inventory.state.loaded || inventory.state.error) {
+      for (const id of retained) {
+        if (deletedConversationIds.has(id)) continue;
+        const lookup = retainedTitles.get(id);
+        if (lookup?.status === "ready") durable.add(id);
+        else if (!lookup && !durable.has(id)) void loadTitle(id);
+      }
+    }
     const currentIds = new Set(
       layout?.tabs.flatMap((tab) =>
         tab.panes.flatMap((pane) => {
@@ -162,7 +213,6 @@ function createWorkspaceUi(workspaceId: string) {
       return discarded.has(target.conversationId) ? { kind: "empty" } : target;
     });
   });
-  let current = true;
   const pluginRuntime = shallowRef<PluginRuntime>();
   let inventoryTimer: ReturnType<typeof setInterval> | undefined;
   let stopPluginLayout: (() => void) | undefined;
@@ -216,13 +266,14 @@ function createWorkspaceUi(workspaceId: string) {
       return t("layoutHost.newTab");
     if (target.kind === "new-conversation") return t("navigation.newChat");
     if (target.kind === "conversation") {
-      const inventory = workspaceConversations(workspaceId).state;
-      const conversation = inventory.conversations.find(
-        (item) => item.id === target.conversationId,
-      );
-      return conversation
-        ? conversation.title || t("navigation.newChat")
-        : t("layoutHost.conversation");
+      const id = target.conversationId;
+      const title =
+        inventory.state.conversations.find((item) => item.id === id)?.title ??
+        inventory.openedTitle(id) ??
+        retainedTitles.get(id)?.title;
+      return title === undefined
+        ? t("layoutHost.conversation")
+        : title || t("navigation.newChat");
     }
     if (target.viewId === "files" && target.contentId)
       return target.contentId.split("/").at(-1)!;
