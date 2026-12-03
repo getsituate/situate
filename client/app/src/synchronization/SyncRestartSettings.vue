@@ -66,6 +66,8 @@ const title = computed(() => {
       return t("syncRestart.verifyTitle");
     case "replace":
       return t("syncRestart.replaceTitle");
+    default:
+      return undefined;
   }
 });
 
