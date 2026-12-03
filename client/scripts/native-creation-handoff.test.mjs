@@ -17,6 +17,7 @@ async function journey({
   replaceWindow = false,
   dictationSupported = true,
   handoff = "create",
+  focusAvailable = true,
 } = {}) {
   let focused = false;
   const reopened = handoff === "reopen" && initialCurrent;
@@ -95,7 +96,7 @@ async function journey({
       case "smoke_window_state":
         if (args?.focus) {
           assert.ok(!leavingFullscreen, "refocused during fullscreen exit");
-          if (reopened && accessReady) return state();
+          if (!focusAvailable || (reopened && accessReady)) return state();
           assert.ok(
             handoff !== "reopen" || current,
             "reopened entry stole workspace foreground",
@@ -257,6 +258,16 @@ test("the reopened entry waits for registry readiness without taking workspace f
 
 test("the reopened workspace opens the form if native focus is lost after setup appears", async () => {
   const result = await journey({ handoff: "reopen", initialCurrent: true });
+  assert.equal(result.providerSelections, 1);
+  assert.equal(result.report, null);
+});
+
+test("the reopened visible workspace verifies setup without native focus", async () => {
+  const result = await journey({
+    handoff: "reopen",
+    initialCurrent: true,
+    focusAvailable: false,
+  });
   assert.equal(result.providerSelections, 1);
   assert.equal(result.report, null);
 });
