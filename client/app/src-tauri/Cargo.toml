@@ -94,6 +94,7 @@ semver = "1"
 rfd = "0.17"
 ring = "0.17.14"
 situate-sync-protocol = { path = "../../../services/sync/protocol", features = ["client"] }
+zeroize = "=1.9.2"
 
 [dev-dependencies]
 rcgen = { version = "=0.13.2", default-features = false, features = ["ring"] }

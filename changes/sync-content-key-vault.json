@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 2,
+  "id": "sync-content-key-vault",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": []
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": []
+    }
+  },
+  "emptyReason": "The private workspace recovery flow is not available in the app interface."
+}

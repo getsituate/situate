@@ -1,3 +1,5 @@
+use zeroize::Zeroizing;
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Error {
     Missing,
@@ -24,7 +26,7 @@ impl Store {
     }
 
     pub(crate) fn get(self, account: &str) -> Result<[u8; 32], Error> {
-        os::get(self.service, account)?
+        Zeroizing::new(os::get(self.service, account)?)
             .as_slice()
             .try_into()
             .map_err(|_| Error::Invalid)

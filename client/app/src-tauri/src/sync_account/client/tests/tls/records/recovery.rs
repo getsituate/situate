@@ -6,14 +6,17 @@ use situate_core::{
     sync_pin::{KeyRef, Pin, PinScope, PinStore},
 };
 use situate_sync_protocol::{
-    EntryBody, Id, RecoveryKey, RecoveryLogPage, RecoveryOpening, ReservationRejection,
-    ReservationRequest, ReservationResponse, Transition,
+    EntryBody, Head, Id, LocalRecoveryRecipient, ReceivedRecoveryChallenge, RecoveryKey,
+    RecoveryLogPage, RecoveryOpening, ReservationRejection, ReservationRequest,
+    ReservationResponse, RetainedUnitRequest, SealedUnit, Transition, UnitPosition,
+    manifest::{Manifest, ManifestPolicy},
+    seal,
 };
 use uuid::Uuid;
 
 use super::*;
 use crate::sync_account::recovery::{
-    RecoveryAttempt, RecoveryError, RecoveryKeys, RecoveryTarget, coordinate,
+    RecoveryAttempt, RecoveryError, RecoveryKeys, RecoveryTarget, coordinate, reopen_member,
 };
 
 fn wire(name: &str) -> &'static str {
@@ -50,13 +53,19 @@ struct Scenario {
     key: RecoveryKey,
     pin: Pin,
     before: RecoveryLogPage,
+    opening: Vec<u8>,
+    manifest: SealedUnit,
 }
 
 impl Scenario {
     fn new() -> Self {
+        Self::with_manifest_key(&[b'W'; 32])
+    }
+
+    fn with_manifest_key(manifest_key: &[u8; 32]) -> Self {
         let open = OpenRecoveryRequest::decode(&unhex(wire("open"))).unwrap();
         let opening_bytes = unhex(wire("opening"));
-        let opening = RecoveryOpening::decode(open, &opening_bytes).unwrap();
+        let mut opening = RecoveryOpening::decode(open, &opening_bytes).unwrap();
         let target = RecoveryTarget {
             binding: Uuid::new_v4(),
             scope: open.scope,
@@ -68,6 +77,56 @@ impl Scenario {
             .unwrap();
         let operation = challenge_vector("operation").try_into().unwrap();
         let genesis_key = challenge_vector("genesis_key").try_into().unwrap();
+        let member_request = RecoveryLogRequest::new(target.scope, None, 128, None).unwrap();
+        let mut before =
+            RecoveryLogPage::decode(member_request, &unhex(wire("full_page")), None).unwrap();
+        let revision = [0x62; 32];
+        let plaintext = Manifest {
+            revision,
+            parent: None,
+            active: [0x63; 20],
+            retained: vec![],
+            packs: vec![],
+            exports: vec![],
+        }
+        .encode(&ManifestPolicy {
+            max_manifest_bytes: 1024,
+            max_retained_refs: 0,
+            max_ref_name_bytes: 0,
+            max_payload_bytes: 0,
+            allows_retained_ref: &|_| false,
+            supported_exports: &[],
+        })
+        .unwrap();
+        let manifest = seal(
+            &target.scope,
+            opening.challenge.epoch,
+            manifest_key,
+            revision,
+            UnitPosition::Manifest,
+            &plaintext,
+        )
+        .unwrap();
+        let mut publication = before.entries[1].0.body().clone();
+        publication.transition = Transition::Publication {
+            counter: NonZeroU64::MIN,
+            previous: before.entries[0].0.hash(&target.scope),
+            head: Head::new(revision, manifest.reference, vec![]).unwrap(),
+        };
+        let creator = Ed25519KeyPair::from_seed_unchecked(&[b'G'; 32]).unwrap();
+        let publication = publication.sign(&target.scope, &creator).unwrap();
+        before.tip = publication.hash(&target.scope);
+        before.entries[1].0 = publication;
+        opening.challenge.pin = before.tip;
+        let log = before
+            .verify_complete(target.scope, genesis_key, None)
+            .unwrap();
+        let local =
+            LocalRecoveryRecipient::from_local_keys(target.device, &signing, &[b'J'; 32]).unwrap();
+        let now = std::time::Instant::now();
+        let proof = ReceivedRecoveryChallenge::new(target.scope, opening.challenge, now)
+            .sign_proof(&log, &local, &key, opening.attachment, &operation, now)
+            .unwrap();
         let entry = EntryBody {
             actor: target.device,
             operation,
@@ -75,18 +134,12 @@ impl Scenario {
                 counter: NonZeroU64::new(2).unwrap(),
                 previous: opening.challenge.pin,
                 challenge: opening.challenge,
-                proof: challenge_vector("proof").try_into().unwrap(),
+                proof,
                 recipient: open.recipient,
             },
         }
         .sign(&target.scope, &signing)
         .unwrap();
-        let member_request = RecoveryLogRequest::new(target.scope, None, 128, None).unwrap();
-        let before =
-            RecoveryLogPage::decode(member_request, &unhex(wire("full_page")), None).unwrap();
-        let Transition::Publication { head, .. } = &before.entries[1].0.body().transition else {
-            panic!("expected publication")
-        };
         let pin = Pin {
             scope: PinScope {
                 binding: target.binding,
@@ -100,7 +153,7 @@ impl Scenario {
             entry_hash: entry.hash(&target.scope),
             epoch: opening.challenge.epoch,
             recovery_generation: opening.challenge.generation,
-            head_revision: Some(head.revision()),
+            head_revision: Some(revision),
             key_ref: None,
         };
         let submit = RecoveryAdmissionRequest::admit(target.scope, entry).unwrap();
@@ -112,6 +165,8 @@ impl Scenario {
             key,
             pin,
             before,
+            opening: opening.encode(open).unwrap(),
+            manifest,
         }
     }
 
@@ -148,11 +203,29 @@ impl Scenario {
     }
 
     async fn candidate(&self, tls: &mut TlsFixture) {
-        reply(tls, wire("open"), &canonical_reply(wire("opening"))).await;
+        reply(tls, wire("open"), &record_reply(&self.opening)).await;
+        self.send_page(tls, "candidate_log", &self.before).await;
+    }
+
+    async fn send_page(&self, tls: &mut TlsFixture, request: &str, page: &RecoveryLogPage) {
+        let query = RecoveryLogRequest::decode(&unhex(wire(request))).unwrap();
         reply(
             tls,
-            wire("candidate_log"),
-            &canonical_reply(wire("full_page")),
+            wire(request),
+            &record_reply(&page.encode(query).unwrap()),
+        )
+        .await;
+    }
+
+    async fn send_manifest(&self, tls: &mut TlsFixture) {
+        let request = RetainedUnitRequest {
+            scope: self.target.scope,
+            id: self.manifest.reference.id,
+        };
+        reply(
+            tls,
+            &hex(&request.encode()),
+            &record_reply(&request.encode_unit(&self.manifest.bytes).unwrap()),
         )
         .await;
     }
@@ -160,6 +233,32 @@ impl Scenario {
 
 async fn reply(tls: &mut TlsFixture, request: &str, response: &[u8]) {
     exchange_record(tls, request, response, std::future::ready(())).await;
+}
+
+struct GatedVault {
+    inner: Arc<TestVault>,
+    start: std::sync::Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
+    release: std::sync::Mutex<std::sync::mpsc::Receiver<()>>,
+}
+
+impl Vault for GatedVault {
+    fn read(&self, name: &str) -> Result<Option<[u8; 32]>, Reason> {
+        self.inner.read(name)
+    }
+
+    fn write(&self, name: &str, key: &[u8; 32]) -> Result<(), Reason> {
+        self.start.lock().unwrap().take().unwrap().send(()).unwrap();
+        self.release
+            .lock()
+            .unwrap()
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .map_err(|_| Reason::Storage)?;
+        self.inner.write(name, key)
+    }
+
+    fn remove(&self, _name: &str) -> Result<(), Reason> {
+        panic!("a recovery attempt must not remove any vault item")
+    }
 }
 
 #[tokio::test]
@@ -181,6 +280,7 @@ async fn exact_terminal_reply_clears_the_request_without_pinning_or_opening_agai
     let (result, ()) = tokio::join!(
         coordinate(
             records(),
+            vault.clone(),
             data.path(),
             target,
             RecoveryAttempt::Begin(scenario.operation),
@@ -204,6 +304,7 @@ async fn exact_terminal_reply_clears_the_request_without_pinning_or_opening_agai
     let (result, ()) = tokio::join!(
         coordinate(
             records(),
+            vault.clone(),
             data.path(),
             target,
             RecoveryAttempt::Retry,
@@ -240,6 +341,7 @@ async fn lost_recovery_reply_resolves_only_the_original_packet_and_signed_chain(
     let (result, ()) = tokio::join!(
         coordinate(
             records(),
+            vault.clone(),
             data.path(),
             target,
             RecoveryAttempt::Begin(scenario.operation),
@@ -275,6 +377,7 @@ async fn lost_recovery_reply_resolves_only_the_original_packet_and_signed_chain(
     let (result, ()) = tokio::join!(
         coordinate(
             records(),
+            vault.clone(),
             data.path(),
             target,
             RecoveryAttempt::Begin([9; 32]),
@@ -289,6 +392,7 @@ async fn lost_recovery_reply_resolves_only_the_original_packet_and_signed_chain(
     let (result, ()) = tokio::join!(
         coordinate(
             records(),
+            vault.clone(),
             data.path(),
             target,
             RecoveryAttempt::Lookup,
@@ -303,6 +407,7 @@ async fn lost_recovery_reply_resolves_only_the_original_packet_and_signed_chain(
     let (result, ()) = tokio::join!(
         coordinate(
             records(),
+            vault.clone(),
             data.path(),
             target,
             RecoveryAttempt::Retry,
@@ -331,6 +436,7 @@ async fn lost_recovery_reply_resolves_only_the_original_packet_and_signed_chain(
     let (result, ()) = tokio::join!(
         coordinate(
             records(),
+            vault.clone(),
             data.path(),
             target,
             RecoveryAttempt::Lookup,
@@ -339,20 +445,62 @@ async fn lost_recovery_reply_resolves_only_the_original_packet_and_signed_chain(
         async {
             scenario.identify(&mut tls).await;
             reply(&mut tls, &lookup_hex, &committed).await;
-            reply(
-                &mut tls,
-                wire("member_log"),
-                &canonical_reply(wire("full_page")),
-            )
-            .await;
+            scenario
+                .send_page(&mut tls, "member_log", &scenario.before)
+                .await;
         },
     );
     assert!(matches!(result, Err(RecoveryError::Unconfirmed)));
     assert!(matches!(pins.load(), Err(error) if error.kind() == std::io::ErrorKind::NotFound));
 
+    let (start, started) = tokio::sync::oneshot::channel();
+    let (release, proceed) = std::sync::mpsc::channel();
+    let key_vault = Arc::new(GatedVault {
+        inner: vault.clone(),
+        start: std::sync::Mutex::new(Some(start)),
+        release: std::sync::Mutex::new(proceed),
+    });
+    let ((), ()) = tokio::join!(
+        async {
+            tokio::select! {
+                _ = coordinate(records(), key_vault, data.path(), target, RecoveryAttempt::Lookup, scenario.keys()) => {
+                    panic!("the recovery must wait for the in-flight vault write");
+                }
+                signal = started => signal.unwrap(),
+            }
+        },
+        async {
+            scenario.identify(&mut tls).await;
+            reply(&mut tls, &lookup_hex, &committed).await;
+            let mut page = scenario.before.clone();
+            page.tip = scenario.pin.entry_hash;
+            page.entries
+                .push((scenario.submit.entry().unwrap().clone(), None));
+            scenario.send_page(&mut tls, "member_log", &page).await;
+            scenario.send_manifest(&mut tls).await;
+        },
+    );
+    assert!(matches!(client.lock(data.path()), Err(Reason::Busy)));
+    release.send(()).unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            match client.lock(data.path()) {
+                Ok(_) => break,
+                Err(Reason::Busy) => tokio::task::yield_now().await,
+                Err(reason) => panic!("unexpected account lock error: {reason:?}"),
+            }
+        }
+    })
+    .await
+    .unwrap();
+    assert!(pins.load().unwrap() == scenario.pin);
+    assert_eq!(journal.pending().unwrap().unwrap().body(), exact);
+    let vault_entries_after_late_write = std::fs::read_dir(vault_dir.path()).unwrap().count();
+
     let (result, ()) = tokio::join!(
         coordinate(
             records(),
+            vault.clone(),
             data.path(),
             target,
             RecoveryAttempt::Lookup,
@@ -383,11 +531,147 @@ async fn lost_recovery_reply_resolves_only_the_original_packet_and_signed_chain(
                 &record_reply(&next.encode(next_query).unwrap()),
             )
             .await;
+            scenario.send_manifest(&mut tls).await;
         },
     );
     let confirmed = result.unwrap();
     assert_eq!(confirmed.log.tip(), (2, scenario.pin.entry_hash));
     assert_eq!(confirmed.content_key(), &[b'W'; 32]);
+    let pinned = pins.load().unwrap();
+    assert!(pinned.key_ref.is_some());
+    assert!(
+        Pin {
+            key_ref: None,
+            ..pinned
+        } == scenario.pin
+    );
+    assert!(journal.pending().unwrap().is_none());
+    assert_eq!(
+        std::fs::read_dir(vault_dir.path()).unwrap().count(),
+        vault_entries_after_late_write
+    );
+    drop(confirmed);
+    let (result, ()) = tokio::join!(
+        reopen_member(records(), vault.clone(), data.path(), target),
+        async {
+            scenario.identify(&mut tls).await;
+            reply(
+                &mut tls,
+                wire("member_log"),
+                b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            )
+            .await;
+        },
+    );
+    assert!(matches!(
+        result,
+        Err(RecoveryError::Transport(RecordError::Rejected(
+            reqwest::StatusCode::FORBIDDEN
+        )))
+    ));
+    let (result, ()) = tokio::join!(
+        reopen_member(records(), vault.clone(), data.path(), target),
+        async {
+            scenario.identify(&mut tls).await;
+            let mut committed = scenario.before.clone();
+            committed.tip = scenario.pin.entry_hash;
+            committed
+                .entries
+                .push((scenario.submit.entry().unwrap().clone(), None));
+            scenario.send_page(&mut tls, "member_log", &committed).await;
+            scenario.send_manifest(&mut tls).await;
+        },
+    );
+    let reopened = result.unwrap();
+    assert_eq!(reopened.log.tip(), (2, pinned.entry_hash));
+    assert_eq!(reopened.content_key(), &[b'W'; 32]);
+    assert!(journal.pending().unwrap().is_none());
+    tls.stop().await;
+}
+
+#[tokio::test]
+#[ignore = "requires Python 3 and OpenSSL CLI to generate ephemeral private TLS fixtures"]
+async fn a_valid_admission_does_not_pin_a_key_that_cannot_open_the_signed_manifest() {
+    let pki = tempfile::tempdir().unwrap();
+    let data = tempfile::tempdir().unwrap();
+    let vault_dir = tempfile::tempdir().unwrap();
+    let vault = Arc::new(TestVault(vault_dir.path().to_owned()));
+    let mut tls = TlsFixture::start(pki.path());
+    let client = fixture_client(&tls.read().await, "a", NAMESPACE);
+    sign_in(&mut tls, "a", &client, data.path(), &vault).await;
+    let entries_before = std::fs::read_dir(vault_dir.path()).unwrap().count();
+    let scenario = Scenario::with_manifest_key(&[b'X'; 32]);
+    let exact = scenario.submit.encode();
+    let (result, ()) = tokio::join!(
+        coordinate(
+            client.records(data.path(), vault.clone(), ADDRESS).unwrap(),
+            vault.clone(),
+            data.path(),
+            scenario.target,
+            RecoveryAttempt::Begin(scenario.operation),
+            scenario.keys()
+        ),
+        async {
+            scenario.identify(&mut tls).await;
+            scenario.candidate(&mut tls).await;
+            reply(
+                &mut tls,
+                &hex(&exact),
+                &record_reply(
+                    &scenario
+                        .submit
+                        .encode_receipt(scenario.committed())
+                        .unwrap(),
+                ),
+            )
+            .await;
+            let mut committed = scenario.before.clone();
+            committed.tip = scenario.pin.entry_hash;
+            committed
+                .entries
+                .push((scenario.submit.entry().unwrap().clone(), None));
+            scenario.send_page(&mut tls, "member_log", &committed).await;
+            scenario.send_manifest(&mut tls).await;
+        },
+    );
+    assert!(matches!(
+        result,
+        Err(RecoveryError::Protocol(
+            situate_sync_protocol::Error::Authentication
+        ))
+    ));
+    let pins = PinStore::open(data.path(), scenario.pin.scope).unwrap();
+    assert!(pins.load().unwrap() == scenario.pin);
+    let journal = MutationJournal::open(data.path(), scenario.target.binding).unwrap();
+    assert_eq!(journal.pending().unwrap().unwrap().body(), exact);
+    assert_eq!(
+        std::fs::read_dir(vault_dir.path()).unwrap().count(),
+        entries_before
+    );
+    let lookup = scenario.lookup();
+    let (result, ()) = tokio::join!(
+        coordinate(
+            client.records(data.path(), vault.clone(), ADDRESS).unwrap(),
+            vault,
+            data.path(),
+            scenario.target,
+            RecoveryAttempt::Lookup,
+            scenario.keys()
+        ),
+        async {
+            scenario.identify(&mut tls).await;
+            reply(
+                &mut tls,
+                &hex(&lookup.encode()),
+                &record_reply(&lookup.encode_receipt(scenario.committed()).unwrap()),
+            )
+            .await;
+            scenario
+                .send_page(&mut tls, "member_log", &scenario.before)
+                .await;
+        },
+    );
+    assert!(matches!(result, Err(RecoveryError::PinMismatch)));
     assert!(pins.load().unwrap() == scenario.pin);
     assert_eq!(journal.pending().unwrap().unwrap().body(), exact);
     tls.stop().await;
@@ -410,7 +694,8 @@ async fn returning_recovery_rejects_a_valid_prefix_behind_its_pin() {
     pins.initialize_new(&scenario.pin).unwrap();
     let (result, ()) = tokio::join!(
         coordinate(
-            client.records(data.path(), vault, ADDRESS).unwrap(),
+            client.records(data.path(), vault.clone(), ADDRESS).unwrap(),
+            vault,
             data.path(),
             scenario.target,
             RecoveryAttempt::Begin(scenario.operation),
