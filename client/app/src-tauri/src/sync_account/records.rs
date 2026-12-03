@@ -36,6 +36,8 @@ const MAX_REFERENCE_BYTES: usize = 256;
 pub(crate) enum RecordError {
     InvalidInput,
     Busy,
+    #[cfg(target_os = "macos")]
+    AdmissionClosed,
     SessionExpired,
     /// The server refused the session, but local retirement was not confirmed.
     SessionRetirementFailed,
@@ -58,6 +60,8 @@ pub(crate) struct Records<'a> {
     http: &'a LocalHttp,
     session: RecordSession,
     selected: Option<tokio::sync::Mutex<Option<Admission>>>,
+    #[cfg(target_os = "macos")]
+    dispatch_allowed: Option<&'a (dyn Fn() -> bool + Sync)>,
 }
 
 struct Admission {
@@ -122,7 +126,28 @@ impl<'a> Records<'a> {
             http,
             session,
             selected: None,
+            #[cfg(target_os = "macos")]
+            dispatch_allowed: None,
         }
+    }
+
+    /// Recheck before each HTTPS request, including session identification.
+    /// The callback must release any workspace locks before returning.
+    #[cfg(target_os = "macos")]
+    pub(super) fn with_dispatch_check<'b>(
+        self,
+        check: &'b (dyn Fn() -> bool + Sync),
+    ) -> Result<Records<'b>, RecordError>
+    where
+        'a: 'b,
+    {
+        if !self.http.is_https() || self.selected.is_some() {
+            return Err(RecordError::InvalidInput);
+        }
+        Ok(Records {
+            dispatch_allowed: Some(check),
+            ..self
+        })
     }
 
     pub(super) async fn select_owner(
@@ -574,6 +599,10 @@ impl<'a> Records<'a> {
         mutation: bool,
         max_response_bytes: usize,
     ) -> Result<(Admission, Vec<u8>), RecordError> {
+        #[cfg(target_os = "macos")]
+        if self.dispatch_allowed.is_some_and(|check| !check()) {
+            return Err(RecordError::AdmissionClosed);
+        }
         let failed = unconfirmed(mutation);
         let mut response = self
             .http

@@ -108,6 +108,67 @@ fn record_reply(body: &[u8]) -> Vec<u8> {
     response
 }
 
+#[cfg(target_os = "macos")]
+#[tokio::test]
+#[ignore = "requires Python 3 and OpenSSL CLI to generate ephemeral private TLS fixtures"]
+async fn dispatch_guard_rechecks_an_already_selected_owner() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    use situate_sync_protocol::{ReservationRequest, ReservationResponse};
+
+    let pki = tempfile::tempdir().unwrap();
+    let data = tempfile::tempdir().unwrap();
+    let vault_dir = tempfile::tempdir().unwrap();
+    let vault = Arc::new(TestVault(vault_dir.path().to_owned()));
+    let mut tls = TlsFixture::start(pki.path());
+    let launch = tls.read().await;
+    let client = fixture_client(&launch, "a", NAMESPACE);
+    sign_in(&mut tls, "a", &client, data.path(), &vault).await;
+    let scope = Scope::decode(&unhex(vector("scope"))).unwrap();
+    let device = UuidV4::from_bytes(unhex(DEVICE).try_into().unwrap()).unwrap();
+    let open = AtomicBool::new(false);
+    let allowed = || open.load(Ordering::Acquire);
+    let guarded = || {
+        client
+            .records(data.path(), vault.clone(), ADDRESS)
+            .unwrap()
+            .with_dispatch_check(&allowed)
+            .unwrap()
+    };
+    assert!(matches!(
+        guarded().select_owner(scope, device).await,
+        Err(RecordError::AdmissionClosed)
+    ));
+
+    open.store(true, Ordering::Release);
+    let identify = ReservationRequest::Identify {
+        service: scope.service,
+    };
+    let identity = ReservationResponse::Identity(SessionIdentity {
+        account: scope.account,
+        device,
+    });
+    let mut packet = String::new();
+    for byte in identify.encode() {
+        write!(packet, "{byte:02x}").unwrap();
+    }
+    let records = exchange_record(
+        &mut tls,
+        &packet,
+        &record_reply(&identity.encode(identify).unwrap()),
+        guarded().select_owner(scope, device),
+    )
+    .await
+    .unwrap();
+    open.store(false, Ordering::Release);
+    let request = RecoveryLogRequest::new(scope, None, 128, None).unwrap();
+    assert!(matches!(
+        records.read_recovery_log(request, None).await,
+        Err(RecordError::AdmissionClosed)
+    ));
+    tls.stop().await;
+}
+
 #[tokio::test]
 #[ignore = "requires Python 3 and OpenSSL CLI to generate ephemeral private TLS fixtures"]
 async fn transports_bound_recovery_records_without_retrying_an_admission() {
