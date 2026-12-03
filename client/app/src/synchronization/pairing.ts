@@ -6,16 +6,35 @@ export interface PairingDeviceChoice {
   label: string;
 }
 
-type Request =
+export type PairingStart =
   | {
       action: "start";
       email: string;
       selected: CopySelection;
       approver: string;
     }
+  | {
+      action: "join";
+      email: string;
+      scope: string;
+      after: number[] | null;
+      offer: number[];
+    };
+
+type Request =
+  | PairingStart
+  | { action: "inbox"; email: string; scope: string; after: number[] | null }
   | { action: "poll" | "confirmMatch" | "decline" | "close"; attempt: string };
 
+export type PairingInbox = {
+  kind: "offers";
+  offers: { attempt: number[]; requester: string }[];
+  next: number[] | null;
+  requesterLabels?: Record<string, string>;
+};
+
 type Reply =
+  | PairingInbox
   | { kind: "started"; attempt: string }
   | { kind: "comparing"; code: string }
   | {
@@ -24,6 +43,7 @@ type Reply =
         | "awaitingDecision"
         | "waitingForPeer"
         | "admitted"
+        | "grantSent"
         | "declined"
         | "closed";
     };

@@ -57,6 +57,9 @@ import { guideTarget } from "../user-guide/guide";
 import type { ViewTarget } from "../layout/navigation";
 import "./settings.css";
 const AiSettings = defineAsyncComponent(() => import("./AiSettings.vue"));
+const SyncPairingApprover = defineAsyncComponent(
+  () => import("../synchronization/SyncPairingApprover.vue"),
+);
 const SyncSetupSettings = defineAsyncComponent(
   () => import("../synchronization/SyncSetupSettings.vue"),
 );
@@ -555,6 +558,18 @@ function change(field: "language" | keyof Formats, event: Event): void {
             :status="sync.status"
             :transfer="sync.transfer"
             @status="emit('syncStatus', workspaceScope, $event)"
+          />
+          <SyncPairingApprover
+            v-if="
+              page === 'sync' &&
+              !mobile &&
+              workspaceScope &&
+              workspaceName &&
+              (syncStatus === 'published' || syncStatus === 'linked')
+            "
+            :key="`pairing:${workspaceScope}`"
+            :scope="workspaceScope"
+            :workspace="workspaceName"
           />
           <UpdateSettings v-if="page === 'updates' && updates.supported" />
           <AboutSituate v-if="page === 'about'" />
