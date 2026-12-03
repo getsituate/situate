@@ -13,6 +13,7 @@ use std::{
 thread_local! {
     static COLLISION: RefCell<Option<&'static str>> = const { RefCell::new(None) };
     static INTERRUPT_AFTER_REF: Cell<bool> = const { Cell::new(false) };
+    static WRITE_AT_RETIREMENT: Cell<bool> = const { Cell::new(false) };
     static DIRECTORY_RACE: Cell<Option<DirectoryRace>> = const { Cell::new(None) };
 }
 
@@ -33,6 +34,12 @@ pub(super) fn after_ref() -> Result<()> {
         return Err(io::Error::other("interrupted apply").into());
     }
     Ok(())
+}
+
+pub(super) fn before_retirement(parent: &Dir, name: &str) {
+    if WRITE_AT_RETIREMENT.replace(false) {
+        parent.write(name, b"External save at adoption").unwrap();
+    }
 }
 
 pub(super) fn before_rename(root: &Dir, name: &str) {
@@ -488,6 +495,62 @@ fn both_devices_adopt_one_conflict_copy_and_keep_their_own_reference_lineage() {
 }
 
 #[test]
+fn competing_file_renames_keep_each_devices_version_and_anchor() {
+    let mut copies = Copies::new();
+    let local_path = "Schedule.md";
+    let incoming_path = "Calendar.md";
+    let conflict_path = "Schedule (Conflict copy).md";
+    let mut anchors = Vec::new();
+    for (store, path, text) in [
+        (&mut copies.writer, local_path, "Local schedule"),
+        (&mut copies.other, incoming_path, "Incoming schedule"),
+    ] {
+        store.move_entry("original.md", path).unwrap();
+        let base = store.read_text(path).unwrap();
+        store.save(path, &base, text).unwrap();
+        anchors.push(store.capture_reference("synthetic", path, None).unwrap());
+    }
+    let staged = stage_pair(&copies);
+    prepare_fast_forward(&copies.local_selection(), &staged)
+        .unwrap()
+        .apply(&mut copies.writer)
+        .unwrap();
+    let peer = copies
+        .other
+        .select_git_history(copies.incoming.path(), copies.private.path())
+        .unwrap();
+    let (plan, _) = prepare_resolved_addition(&peer, &staged).unwrap();
+    plan.apply(&mut copies.other).unwrap();
+    for root in [copies.local.path(), copies.incoming.path()] {
+        let reopened = if root == copies.local.path() {
+            &copies.writer
+        } else {
+            &copies.other
+        };
+        assert_eq!(fs::read(root.join(local_path)).unwrap(), b"Local schedule");
+        assert_eq!(
+            fs::read(root.join(conflict_path)).unwrap(),
+            b"Incoming schedule"
+        );
+        assert!(!root.join(incoming_path).exists());
+        assert_eq!(
+            reopened
+                .resolve_reference_path(&anchors[0])
+                .unwrap()
+                .as_deref(),
+            Some(local_path)
+        );
+        assert_eq!(
+            reopened
+                .resolve_reference_path(&anchors[1])
+                .unwrap()
+                .as_deref(),
+            Some(conflict_path)
+        );
+    }
+}
+
+#[test]
 fn a_binary_conflict_in_an_existing_directory_preserves_both_raw_files() {
     let mut copies = Copies::new();
     let original = "existing/data.bin";
@@ -514,6 +577,144 @@ fn a_binary_conflict_in_an_existing_directory_preserves_both_raw_files() {
         assert_eq!(fs::read(root.join(original)).unwrap(), [0, 0xf1]);
         assert_eq!(fs::read(root.join(sibling)).unwrap(), [0, 0x7f]);
     }
+}
+
+#[test]
+fn clean_merge_converges_with_both_anchors_and_accepts_a_later_write() {
+    let mut copies = Copies::new();
+    let path = "original.md";
+    let common = "first\ncommon\ncommon\nlast\n";
+    let local = "local\ncommon\ncommon\nlast\n";
+    let remote = "first\ncommon\ncommon\nremote\n";
+    let merged = "local\ncommon\ncommon\nremote\n";
+    let base = copies.other.read_text(path).unwrap();
+    copies.other.save(path, &base, common).unwrap();
+    let selection = copies.local_selection();
+    let (incoming, roots) = copies.stage_incoming();
+    prepare_copy(&selection, &incoming, &roots)
+        .unwrap()
+        .apply(&mut copies.writer)
+        .unwrap();
+    for (store, text) in [(&mut copies.writer, local), (&mut copies.other, remote)] {
+        let base = store.read_text(path).unwrap();
+        store.save(path, &base, text).unwrap();
+    }
+    let first = copies
+        .writer
+        .capture_reference("synthetic", path, None)
+        .unwrap();
+    let second = copies
+        .other
+        .capture_reference("synthetic", path, None)
+        .unwrap();
+    let result = stage_pair(&copies);
+    prepare_fast_forward(&copies.local_selection(), &result)
+        .unwrap()
+        .apply(&mut copies.writer)
+        .unwrap();
+    let peer = copies
+        .other
+        .select_git_history(copies.incoming.path(), copies.private.path())
+        .unwrap();
+    let (plan, proof) = prepare_resolved_addition(&peer, &result).unwrap();
+    assert!(proof.copies.is_empty());
+    assert_eq!(proof.writes, [path]);
+    plan.apply(&mut copies.other).unwrap();
+
+    let base = copies.other.read_text(path).unwrap();
+    assert_eq!(base.text, merged);
+    assert_eq!(copies.writer.read_text(path).unwrap().text, merged);
+    copies.other.save(path, &base, "Later change").unwrap();
+    let selection = copies.local_selection();
+    let (incoming, roots) = copies.stage_incoming();
+    prepare_copy(&selection, &incoming, &roots)
+        .unwrap()
+        .apply(&mut copies.writer)
+        .unwrap();
+    for (store, root) in [
+        (copies.writer, copies.local.path()),
+        (copies.other, copies.incoming.path()),
+    ] {
+        drop(store);
+        let reopened = ContentStore::open(root).unwrap();
+        assert_eq!(reopened.read_text(path).unwrap().text, "Later change");
+        for anchor in [&first, &second] {
+            assert_eq!(
+                reopened.resolve_reference_path(anchor).unwrap().as_deref(),
+                Some(path)
+            );
+        }
+        assert_eq!(tip(&reopened), roots.active);
+    }
+}
+
+#[test]
+fn a_task_conflict_has_distinct_task_ids_and_preserves_the_original_editor_inode() {
+    let mut copies = Copies::new();
+    let id = "83901d28-121a-4f08-a0c5-406aad7c7c17";
+    let path = "original.md";
+    let copy = "original (Conflict copy).md";
+    let text = |title| format!("- [ ] {title} <!-- situate-task-id: {id} -->\n");
+    for (root, store, title) in [
+        (copies.local.path(), &mut copies.writer, "Local task"),
+        (copies.incoming.path(), &mut copies.other, "Incoming task"),
+    ] {
+        fs::write(root.join(path), text(title)).unwrap();
+        store.record_external_changes().unwrap();
+    }
+    let anchor = copies
+        .other
+        .capture_reference("synthetic", path, None)
+        .unwrap();
+    let mut editor = fs::OpenOptions::new()
+        .write(true)
+        .open(copies.incoming.path().join(path))
+        .unwrap();
+    let stage = stage_pair(&copies);
+    prepare_fast_forward(&copies.local_selection(), &stage)
+        .unwrap()
+        .apply(&mut copies.writer)
+        .unwrap();
+    let peer = copies
+        .other
+        .select_git_history(copies.incoming.path(), copies.private.path())
+        .unwrap();
+    let (plan, _) = prepare_resolved_addition(&peer, &stage).unwrap();
+    plan.apply(&mut copies.other).unwrap();
+    let parsed = |root: &Path| {
+        crate::metadata::inspect_tasks(&fs::read_to_string(root.join(copy)).unwrap()).unwrap()
+    };
+    let task = parsed(copies.local.path());
+    assert_eq!(task.len(), 1);
+    assert_eq!(task[0].text, "Incoming task");
+    assert_ne!(task[0].id, id);
+    assert_eq!(task, parsed(copies.incoming.path()));
+    assert_eq!(
+        fs::read_to_string(copies.incoming.path().join(path)).unwrap(),
+        text("Local task")
+    );
+    assert_eq!(
+        copies
+            .other
+            .resolve_reference_path(&anchor)
+            .unwrap()
+            .as_deref(),
+        Some(copy)
+    );
+    let archived = retained_version(copies.incoming.path());
+    assert_eq!(
+        fs::read_to_string(&archived).unwrap(),
+        text("Incoming task")
+    );
+    editor.set_len(0).unwrap();
+    editor
+        .write_all(text("Later external edit").as_bytes())
+        .unwrap();
+    assert_eq!(
+        fs::read_to_string(archived).unwrap(),
+        text("Later external edit")
+    );
+    assert_eq!(task, parsed(copies.incoming.path()));
 }
 
 #[test]
@@ -722,6 +923,104 @@ fn a_written_ref_does_not_make_an_interrupted_apply_successful() {
         format!("{}\n{}\n", local.roots().active, roots.active)
     );
     assert!(ContentStore::open(root).is_err());
+}
+
+fn retained_version(root: &Path) -> std::path::PathBuf {
+    let mut entries =
+        fs::read_dir(root.join(".situate/history.git/sync-retained-files-v1")).unwrap();
+    let version = entries.next().unwrap().unwrap().path().join("previous");
+    assert!(entries.next().is_none());
+    version
+}
+
+#[test]
+fn proven_existing_file_edit_installs_and_keeps_late_writes_through_the_old_handle() {
+    let mut copies = Copies::new();
+    let root = copies.local.path();
+    let path = "original.md";
+    let anchor = copies
+        .writer
+        .capture_reference("synthetic", path, None)
+        .unwrap();
+    let mut editor = fs::OpenOptions::new()
+        .write(true)
+        .open(root.join(path))
+        .unwrap();
+    let base = copies.other.read_text(path).unwrap();
+    copies.other.save(path, &base, "New version").unwrap();
+    let local = copies.local_selection();
+    let (incoming, roots) = copies.stage_incoming();
+    prepare_copy(&local, &incoming, &roots)
+        .unwrap()
+        .apply(&mut copies.writer)
+        .unwrap();
+    let old = retained_version(root);
+    assert_eq!(fs::read(&old).unwrap(), b"same bytes");
+    let selection = copies.local_selection();
+    assert_eq!(*selection.roots(), roots);
+    drop(copies.writer);
+    let reopened = ContentStore::open(root).unwrap();
+    editor.set_len(0).unwrap();
+    editor
+        .write_all(b"Untouched editor's later change")
+        .unwrap();
+    assert_eq!(fs::read(&old).unwrap(), b"Untouched editor's later change");
+    assert_eq!(fs::read(root.join(path)).unwrap(), b"New version");
+    assert_eq!(
+        reopened.resolve_reference(&anchor).unwrap().unwrap().2.text,
+        "New version"
+    );
+    assert!(matches!(
+        reopened.select_git_history(root, copies.private.path()),
+        Err(ContentError::History(key)) if key == "native.content.history.syncRetainedFileChanged"
+    ));
+}
+
+#[test]
+fn a_save_after_checking_the_preimage_stops_integration_without_losing_the_save() {
+    let mut copies = Copies::new();
+    let path = "original.md";
+    let base = copies.other.read_text(path).unwrap();
+    copies.other.save(path, &base, "New version").unwrap();
+    let local = copies.local_selection();
+    let (incoming, roots) = copies.stage_incoming();
+    let plan = prepare_copy(&local, &incoming, &roots).unwrap();
+    WRITE_AT_RETIREMENT.set(true);
+    assert!(matches!(
+        plan.apply(&mut copies.writer),
+        Err(ApplyError::Interrupted)
+    ));
+    assert_eq!(tip(&copies.writer), local.roots().active);
+    let root = copies.local.path();
+    assert_eq!(
+        fs::read(retained_version(root)).unwrap(),
+        b"External save at adoption"
+    );
+    drop(copies.writer);
+    assert!(
+        matches!(ContentStore::open(root), Err(ContentError::History(key))
+        if key == "native.content.history.syncApplyInterrupted")
+    );
+}
+
+#[test]
+fn a_late_occupant_during_a_verified_write_is_not_replaced() {
+    let mut copies = Copies::new();
+    let path = "original.md";
+    let base = copies.other.read_text(path).unwrap();
+    copies.other.save(path, &base, "New version").unwrap();
+    let local = copies.local_selection();
+    let (incoming, roots) = copies.stage_incoming();
+    let plan = prepare_copy(&local, &incoming, &roots).unwrap();
+    COLLISION.set(Some(path));
+    assert!(matches!(
+        plan.apply(&mut copies.writer),
+        Err(ApplyError::Interrupted)
+    ));
+    assert_eq!(tip(&copies.writer), local.roots().active);
+    let root = copies.local.path();
+    assert_eq!(fs::read(root.join(path)).unwrap(), b"external work");
+    assert_eq!(fs::read(retained_version(root)).unwrap(), b"same bytes");
 }
 
 #[test]

@@ -477,11 +477,17 @@ async fn open_exchange_resumes_the_exact_capture_and_keeps_later_heads_detached(
 
 #[tokio::test]
 #[ignore = "requires Python 3 and OpenSSL CLI to generate ephemeral private TLS fixtures"]
-async fn integrates_an_authenticated_append_and_converges_on_one_conflict_copy() {
+async fn integrates_an_authenticated_edit_and_converges_on_a_merge_and_one_task_conflict_copy() {
     let mut s = Scenario::new(false);
     let source = Source::new();
     let peer = source.copy_with_edits(|store| {
-        store.create_text("Remote.md", "An addition").unwrap();
+        store
+            .create_text("Remote.md", "first\ncommon\ncommon\nlast\n")
+            .unwrap();
+        let base = store.read_text("Garden.md").unwrap();
+        store
+            .save("Garden.md", &base, "A confirmed existing-file edit")
+            .unwrap();
     });
     let (first, original) = capture(&s, &source, None, 10);
     let (next, appended) = capture(&s, &peer, Some(&first), 20);
@@ -532,8 +538,11 @@ async fn integrates_an_authenticated_append_and_converges_on_one_conflict_copy()
         retained(&mut tls, s.scope, &appended, true).await;
     });
     assert!(matches!(result.unwrap(), Exchange::Integrated));
-    assert_eq!(fs::read(added).unwrap(), b"An addition");
-    assert_eq!(fs::read(&local_note).unwrap(), b"Keep this note");
+    assert_eq!(fs::read(added).unwrap(), b"first\ncommon\ncommon\nlast\n");
+    assert_eq!(
+        fs::read(&local_note).unwrap(),
+        b"A confirmed existing-file edit"
+    );
     assert!(
         MutationJournal::open(data, target.binding)
             .unwrap()
@@ -548,14 +557,33 @@ async fn integrates_an_authenticated_append_and_converges_on_one_conflict_copy()
     });
     assert!(matches!(result.unwrap(), Exchange::Unchanged));
 
-    let edit = |store: &mut ContentStore, text: &str| {
-        let base = store.read_text("Garden.md").unwrap();
-        store.save("Garden.md", &base, text).unwrap();
+    const TASK: &str = "83901d28-121a-4f08-a0c5-406aad7c7c17";
+    let task_text = |title: &str| {
+        format!("---\nsituate-id: {TASK}\n---\n\n- [ ] {title} <!-- situate-task-id: {TASK} -->\n")
     };
-    let peer = source.copy_with_edits(|store| edit(store, "Incoming edit"));
+    let edit = |store: &mut ContentStore, name: &str, title: &str, clean: &str| {
+        store.move_entry("Garden.md", name).unwrap();
+        let base = store.read_text(name).unwrap();
+        store.save(name, &base, &task_text(title)).unwrap();
+        let base = store.read_text("Remote.md").unwrap();
+        store.save("Remote.md", &base, clean).unwrap();
+    };
+    let peer = source.copy_with_edits(|store| {
+        edit(
+            store,
+            "Meadow.md",
+            "Incoming task",
+            "first\ncommon\ncommon\nincoming\n",
+        )
+    });
     let (location, files) = source.authorization.file_context();
     crate::files::with_sync_writer(&files, Path::new(&location.handle), |store| {
-        edit(store, "Local edit")
+        edit(
+            store,
+            "Orchard.md",
+            "Local task",
+            "local\ncommon\ncommon\nlast\n",
+        )
     })
     .unwrap();
     let (diverged, units) = capture(&s, &peer, Some(&next), 30);
@@ -565,12 +593,24 @@ async fn integrates_an_authenticated_append_and_converges_on_one_conflict_copy()
         retained(&mut tls, s.scope, &units, true).await;
     });
     assert!(matches!(result.unwrap(), Exchange::Resolved(files) if files.len() == 1));
-    let copy = "Garden (Conflict copy).md";
-    assert_eq!(fs::read(&local_note).unwrap(), b"Local edit");
+    let copy = "Orchard (Conflict copy).md";
     assert_eq!(
-        fs::read(source.root.path().join(copy)).unwrap(),
-        b"Incoming edit"
+        fs::read_to_string(source.root.path().join("Orchard.md")).unwrap(),
+        task_text("Local task")
     );
+    let projected = fs::read_to_string(source.root.path().join(copy)).unwrap();
+    let task = situate_core::metadata::inspect_tasks(&projected).unwrap();
+    assert_eq!(task.len(), 1);
+    assert_eq!(task[0].text, "Incoming task");
+    assert_ne!(task[0].id, TASK);
+    assert_eq!(
+        projected,
+        task_text("Incoming task").replace(
+            &format!("situate-task-id: {TASK}"),
+            &format!("situate-task-id: {}", task[0].id)
+        )
+    );
+    assert!(!local_note.exists());
 
     let (result, (submitted, published_units)) = tokio::join!(run(true), async {
         s.identify(&mut tls).await;
@@ -666,9 +706,18 @@ async fn integrates_an_authenticated_append_and_converges_on_one_conflict_copy()
         });
     }
     for root in [source.root.path(), peer.root.path()] {
-        assert_eq!(fs::read(root.join("Garden.md")).unwrap(), b"Local edit");
-        assert_eq!(fs::read(root.join(copy)).unwrap(), b"Incoming edit");
-        assert!(!root.join("Garden (Conflict copy 2).md").exists());
+        assert_eq!(
+            fs::read_to_string(root.join("Orchard.md")).unwrap(),
+            task_text("Local task")
+        );
+        assert_eq!(fs::read_to_string(root.join(copy)).unwrap(), projected);
+        assert_eq!(
+            fs::read(root.join("Remote.md")).unwrap(),
+            b"local\ncommon\ncommon\nincoming\n"
+        );
+        for absent in ["Garden.md", "Meadow.md", "Orchard (Conflict copy 2).md"] {
+            assert!(!root.join(absent).exists());
+        }
     }
     tls.stop().await;
 }

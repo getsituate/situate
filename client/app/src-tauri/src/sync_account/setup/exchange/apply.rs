@@ -15,11 +15,12 @@ use super::{
 use crate::sync_account::upload::{OpenWorkspaceCapture, PrepareError};
 
 const INTERRUPTED: &str = "native.content.history.syncApplyInterrupted";
+const RETAINED_CHANGED: &str = "native.content.history.syncRetainedFileChanged";
 
 pub(super) fn capture_error(error: PrepareError) -> ExchangeError {
     match &error {
         PrepareError::Content(ContentError::History(message)) | PrepareError::Session(message)
-            if message == INTERRUPTED =>
+            if matches!(message.as_str(), INTERRUPTED | RETAINED_CHANGED) =>
         {
             ExchangeError::ApplyInterrupted
         }
@@ -30,7 +31,9 @@ pub(super) fn capture_error(error: PrepareError) -> ExchangeError {
 pub(super) fn apply_error(error: ApplyError) -> ExchangeError {
     match &error {
         ApplyError::Interrupted => ExchangeError::ApplyInterrupted,
-        ApplyError::Content(ContentError::History(message)) if message == INTERRUPTED => {
+        ApplyError::Content(ContentError::History(message))
+            if matches!(message.as_str(), INTERRUPTED | RETAINED_CHANGED) =>
+        {
             ExchangeError::ApplyInterrupted
         }
         _ => ExchangeError::Apply(error),
