@@ -32,11 +32,9 @@ pub(crate) mod records;
 )]
 pub(crate) mod recovery;
 #[cfg(desktop)]
-#[allow(
-    dead_code,
-    reason = "Recovery replacement has no workspace caller yet."
-)]
-pub(crate) mod replacement;
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+mod replacement;
+pub(crate) mod replacement_ipc;
 #[cfg(desktop)]
 pub(crate) mod reservation;
 #[cfg(desktop)]

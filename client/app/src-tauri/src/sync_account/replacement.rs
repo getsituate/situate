@@ -127,22 +127,40 @@ impl ReplacementConsent {
     }
 }
 
+/// Reads only the intent for this already-authorized local binding.
+pub(super) fn pending_operation(
+    data: &Path,
+    target: RecoveryTarget,
+) -> Result<Option<Id>, RecoveryError> {
+    if !target.returning {
+        return Err(RecoveryError::PinMismatch);
+    }
+    let saved = PinStore::open(data, target.pin_scope())?.load()?;
+    if saved.key_ref.is_none() {
+        return Err(RecoveryError::PinMismatch);
+    }
+    let journal = MutationJournal::open(data, target.binding)?;
+    journal
+        .pending()?
+        .filter(|pending| pending.key().action == ACTION)
+        .map(|pending| checked_request(&pending, target, &saved).map(|request| request.operation()))
+        .transpose()
+}
+
 pub(super) async fn resume(
     records: Records<'_>,
     data: &Path,
     target: RecoveryTarget,
+    operation: Id,
     attempt: Resume,
 ) -> Result<Outcome, RecoveryError> {
     let records = select_returning(records, target).await?;
     let (state, pending) = Journal::load(&records, data, target).await?;
-    resolve(
-        &records,
-        state,
-        pending.ok_or(RecoveryError::NoPending)?,
-        target,
-        Some(attempt),
-    )
-    .await
+    let pending = pending.ok_or(RecoveryError::NoPending)?;
+    if pending.key() != mutation_key(target, operation) {
+        return Err(RecoveryError::InvalidPacket);
+    }
+    resolve(&records, state, pending, target, Some(attempt)).await
 }
 
 struct Journal {

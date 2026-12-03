@@ -160,6 +160,7 @@ macro_rules! application_handler {
             crate::sync_pilot::sync_pilot_preference,
             crate::sync_account::setup_ipc::workspace_sync_setup,
             crate::sync_account::management_ipc::workspace_sync_management,
+            crate::sync_account::replacement_ipc::workspace_sync_replacement,
             crate::workspaces::workspace_snapshot,
             crate::workspaces::workspace_parent,
             crate::workspaces::workspace_preflight,
@@ -237,6 +238,7 @@ pub fn run() {
     let builder = builder
         .manage(sync_account::setup::product::Sessions::default())
         .manage(sync_account::management_ipc::Sessions::default())
+        .manage(sync_account::replacement_ipc::Sessions::default())
         .manage(sync_account::pairing_ipc::Sessions::default());
     let builder = builder
         .manage(recovery_mode)

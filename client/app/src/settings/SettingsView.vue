@@ -48,6 +48,8 @@ import {
 } from "../diagnostics/incidents";
 import { analyticsPreference } from "../analytics/runtime";
 import UpdateSymbol from "../updates/UpdateSymbol.vue";
+import { useSyncPilot } from "../synchronization/pilot";
+import { workspaceSyncReplacement } from "../synchronization/replacement";
 import type { SetupSnapshot, SetupStatus } from "../synchronization/setup";
 import type { Accent, AppearanceSnapshot } from "./accents";
 import type { WorkspaceTheme } from "./theme-tokens";
@@ -62,6 +64,9 @@ const SyncPairingApprover = defineAsyncComponent(
 );
 const SyncSetupSettings = defineAsyncComponent(
   () => import("../synchronization/SyncSetupSettings.vue"),
+);
+const SyncRecoveryKeySettings = defineAsyncComponent(
+  () => import("../synchronization/SyncRecoveryKeySettings.vue"),
 );
 const props = defineProps<{
   mobile?: boolean;
@@ -186,9 +191,27 @@ function updateShortcutSearch(search: string) {
   });
 }
 const aiVisited = ref(false);
-const syncAvailable = computed(() => !!props.sync && !!props.workspaceScope);
-watch(syncAvailable, (available) => {
-  if (!available && page.value === "sync") void openPage("formats");
+const { enabled: syncEnabled } = useSyncPilot(
+  () => !props.mobile && !!props.workspaceScope,
+);
+const replacementAvailable = ref(false);
+const syncAvailable = computed(
+  () => !!props.workspaceScope && (!!props.sync || replacementAvailable.value),
+);
+watch(
+  [() => props.workspaceScope, syncEnabled],
+  async ([scope, enabled], _, onCleanup) => {
+    replacementAvailable.value = false;
+    if (!scope || !enabled) return;
+    let current = true;
+    onCleanup(() => { current = false; });
+    const reply = await workspaceSyncReplacement(scope, { action: "status" }).catch(() => null);
+    if (current) replacementAvailable.value = reply?.kind === "ready" || reply?.kind === "pending";
+  },
+  { immediate: true },
+);
+watch([syncAvailable, syncEnabled], ([available, enabled]) => {
+  if (!available && !enabled && page.value === "sync") void openPage("formats");
 });
 watch(
   [page, () => props.workspaceScope],
@@ -570,6 +593,17 @@ function change(field: "language" | keyof Formats, event: Event): void {
             :key="`pairing:${workspaceScope}`"
             :scope="workspaceScope"
             :workspace="workspaceName"
+          />
+          <SyncRecoveryKeySettings
+            v-if="
+              page === 'sync' &&
+              workspaceScope &&
+              (replacementAvailable ||
+                sync?.status === 'published' ||
+                sync?.status === 'linked')
+            "
+            :key="`recovery-${workspaceScope}`"
+            :scope="workspaceScope"
           />
           <UpdateSettings v-if="page === 'updates' && updates.supported" />
           <AboutSituate v-if="page === 'about'" />

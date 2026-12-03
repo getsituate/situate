@@ -1797,6 +1797,14 @@ export async function workspaceFixture(
                   )
                 : { kind: "status", status: null };
             }
+            if (command === "workspace_sync_replacement") {
+              const replacement = Reflect.get(
+                window,
+                "__syncReplacementInvoke",
+              );
+              if (replacement) return replacement(args);
+              throw new Error("Workspace recovery replacement unavailable");
+            }
             if (command === "sync_restore") {
               const restore = Reflect.get(window, "__syncRestoreInvoke");
               if (restore) return restore(args.request);

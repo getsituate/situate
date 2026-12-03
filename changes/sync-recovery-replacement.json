@@ -11,5 +11,5 @@
       "entries": []
     }
   },
-  "emptyReason": "Recovery key replacement is not available in the app interface."
+  "emptyReason": "Recovery key replacement is available only in the opt-in local synchronization pilot."
 }
