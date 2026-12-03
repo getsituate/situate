@@ -1,0 +1,98 @@
+use super::{
+    Choice, ComparedEntry, ConflictPlan, PreparationError, Proposal, Resolution, ReviewReason,
+    StagedConflictTree, file_pair, occupied_paths, ordinary_file, paths, portable_name,
+    prepare_verified_tree, verify_review,
+};
+use git2::Repository;
+use std::{collections::BTreeSet, path::Path};
+
+const MAX_NAME_ATTEMPTS: usize = 256;
+
+/// Cleans up a file-only divergence in a private tree. A name reserved against
+/// both inputs still needs an exclusive create at live installation.
+pub fn prepare_automatic_file_resolution(
+    local: &Repository,
+    incoming: &Repository,
+    reviewed: &ConflictPlan,
+    copy_label: &str,
+    private_staging: &Path,
+) -> Result<StagedConflictTree, PreparationError> {
+    verify_review(local, incoming, reviewed)?;
+    let mut occupied = occupied_paths(local, incoming, reviewed.revisions)?;
+    let mut resolutions = Vec::new();
+    for (entry, row) in reviewed.entries.iter().enumerate() {
+        let Proposal::Review(reason) = &row.proposal else {
+            continue;
+        };
+        let choice = if let Some((left, _)) = file_pair(row, reason) {
+            let incoming_name = copy_name(&left.path, copy_label, &mut occupied)
+                .ok_or(PreparationError::InvalidCopyName { entry })?;
+            Choice::KeepBoth { incoming_name }
+        } else if *reason == ReviewReason::Structural
+            && row.base.as_ref().is_some_and(ordinary_file)
+        {
+            match (&row.local, &row.incoming) {
+                (ComparedEntry::Present(file), ComparedEntry::Absent) if ordinary_file(file) => {
+                    Choice::Local
+                }
+                (ComparedEntry::Absent, ComparedEntry::Present(file)) if ordinary_file(file) => {
+                    Choice::Incoming
+                }
+                _ => return Err(PreparationError::UnsupportedChoice { entry }),
+            }
+        } else {
+            return Err(PreparationError::UnsupportedChoice { entry });
+        };
+        resolutions.push(Resolution { entry, choice });
+    }
+    prepare_verified_tree(local, incoming, reviewed, &resolutions, private_staging)
+}
+
+fn copy_name(path: &str, label: &str, occupied: &mut BTreeSet<String>) -> Option<String> {
+    let (parent, name) = path.rsplit_once('/').unwrap_or(("", path));
+    if portable_name(name).is_err()
+        || portable_name(label).is_err()
+        || !matches!(paths::validate_portable_path(label), Ok(parts) if parts.len() == 1)
+    {
+        return None;
+    }
+    let prefix = if parent.is_empty() {
+        0
+    } else {
+        parent.len() + 1
+    };
+    let limit = 255.min(4096usize.checked_sub(prefix)?);
+    let (stem, extension) = name
+        .rsplit_once('.')
+        .filter(|(stem, _)| !stem.is_empty())
+        .map_or((name, ""), |(stem, _)| (stem, &name[stem.len()..]));
+    for ordinal in 1..=MAX_NAME_ATTEMPTS {
+        let suffix = if ordinal == 1 {
+            format!(" ({label})")
+        } else {
+            format!(" ({label} {ordinal})")
+        };
+        let free = limit.checked_sub(suffix.len())?;
+        // Preserve the extension when there is also room for part of the stem.
+        let ext = if extension.len() < free {
+            extension
+        } else {
+            ""
+        };
+        let keep = stem.len().min(free - ext.len());
+        let stem = stem.get(..keep)?.trim_end_matches([' ', '.']);
+        if stem.is_empty() {
+            return None;
+        }
+        let name = format!("{stem}{suffix}{ext}");
+        let full = if parent.is_empty() {
+            name.to_ascii_lowercase()
+        } else {
+            format!("{parent}/{name}").to_ascii_lowercase()
+        };
+        if occupied.insert(full) {
+            return Some(name);
+        }
+    }
+    None
+}

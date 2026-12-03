@@ -4,7 +4,7 @@ use crate::content::{
     git_snapshot::portable_name,
     git_storage::write_tree,
     history_records::{Envelope, Fact, MAX_COMMITS, Operation, summary},
-    lineage::{completed_with_budget, validated_history_from},
+    lineage::{completed_with_budget, tree_image, validated_history_from},
     tree_facts::validate_operation_tree,
 };
 use git2::{Commit, Oid, Repository, Signature, Time, Tree};
@@ -58,6 +58,116 @@ pub fn prove_linear_history(retained: StagedRetainedMerge) -> Result<LinearConfl
     Ok(LinearConflictProof { retained, tip })
 }
 
+/// Keeps the local active lineage and records new paths in the same form as
+/// ordinary batch creation. The original incoming history remains detached.
+pub fn prove_additive_resolution(retained: StagedRetainedMerge) -> Result<LinearConflictProof> {
+    if !retained.stage.preserves_local_entries {
+        return Err(LinearProofError::UnsupportedHistory);
+    }
+    let repo = &retained.stage.repository;
+    let local = repo.find_commit(retained.revisions().local)?;
+    let local_tree = local.tree()?;
+    let result_tree = retained.stage.tree()?;
+    let before = tree_image(repo, local_tree.id())?;
+    let after = tree_image(repo, result_tree.id())?;
+    if before
+        .iter()
+        .any(|(path, entry)| after.get(path) != Some(entry))
+    {
+        return Err(LinearProofError::UnsupportedHistory);
+    }
+    let mut directories = Vec::new();
+    let mut files = Vec::new();
+    for (path, entry) in after.iter().filter(|(path, _)| !before.contains_key(*path)) {
+        if path
+            .rsplit_once('/')
+            .is_some_and(|(dir, _)| !before.contains_key(dir))
+        {
+            continue;
+        }
+        if entry.is_none() {
+            directories.push(path);
+        } else {
+            files.push(path.clone());
+        }
+    }
+    if directories.len() + usize::from(!files.is_empty()) > MAX_OPERATIONS
+        || directories.is_empty() && files.is_empty()
+    {
+        return Err(LinearProofError::UnsupportedHistory);
+    }
+    let signature = Signature::new("Situate", "content@situate.invalid", &Time::new(0, 0))?;
+    let mut budget = 100_000;
+    let mut parent = local;
+    for path in directories {
+        let current = parent.tree()?;
+        let next = repo.find_tree(insert_directory(repo, &current, &result_tree, path)?)?;
+        let commit = append_operation(
+            repo,
+            &signature,
+            &parent,
+            &next,
+            Operation::Create {
+                destination: path.clone(),
+            },
+            "native.history.externalChanges",
+            &mut budget,
+        )?;
+        parent = repo.find_commit(commit)?;
+    }
+    if !files.is_empty() {
+        let commit = append_operation(
+            repo,
+            &signature,
+            &parent,
+            &result_tree,
+            Operation::CreateBatch {
+                destinations: files,
+            },
+            "native.history.externalChanges",
+            &mut budget,
+        )?;
+        parent = repo.find_commit(commit)?;
+    }
+    if parent.tree_id() != result_tree.id() {
+        return Err(LinearProofError::ReviewedTreeMismatch);
+    }
+    let tip = parent.id();
+    validated_history_from(repo, parent, &mut (100_000 - MAX_COMMITS))?;
+    drop((result_tree, local_tree));
+    Ok(LinearConflictProof { retained, tip })
+}
+
+fn insert_directory(
+    repo: &Repository,
+    before: &Tree<'_>,
+    after: &Tree<'_>,
+    path: &str,
+) -> Result<Oid> {
+    let (name, rest) = path
+        .split_once('/')
+        .map_or((path, None), |(name, rest)| (name, Some(rest)));
+    let target = after
+        .get_name(name)
+        .ok_or(LinearProofError::ReviewedTreeMismatch)?;
+    let subtree = if let Some(rest) = rest {
+        let previous = before
+            .get_name(name)
+            .ok_or(LinearProofError::ReviewedTreeMismatch)?;
+        insert_directory(
+            repo,
+            &repo.find_tree(previous.id())?,
+            &repo.find_tree(target.id())?,
+            rest,
+        )?
+    } else {
+        target.id()
+    };
+    let mut builder = repo.treebuilder(Some(before))?;
+    builder.insert(name, subtree, 0o040000)?;
+    Ok(write_tree(repo, &mut builder)?)
+}
+
 fn project(retained: &StagedRetainedMerge) -> Result<Oid> {
     let repo = &retained.stage.repository;
     let revisions = retained.revisions();
@@ -96,37 +206,14 @@ fn project(retained: &StagedRetainedMerge) -> Result<Oid> {
             builder.insert(path.as_str(), *blob, *mode)?;
         }
         let tree = repo.find_tree(write_tree(repo, &mut builder)?)?;
-        validate_operation_tree(
-            repo,
-            parent.tree_id(),
-            tree.id(),
-            &step.operation,
-            &[],
-            &mut budget,
-        )?;
-        let before = parent.tree()?;
-        let boundary = record(
+        let completed = append_operation(
             repo,
             &signature,
             &parent,
-            &before,
-            "native.history.operationBoundary",
-            Fact::Boundary {
-                operation: step.operation,
-                expected_tree: tree.id().to_string(),
-                patches: vec![],
-            },
-        )?;
-        let boundary = repo.find_commit(boundary)?;
-        let completed = record(
-            repo,
-            &signature,
-            &boundary,
             &tree,
+            step.operation,
             &summary(&step.completed)?,
-            Fact::Completed {
-                boundary: boundary.id().to_string(),
-            },
+            &mut budget,
         )?;
         parent = repo.find_commit(completed)?;
     }
@@ -215,6 +302,40 @@ fn regular_file(tree: &Tree<'_>, path: &str) -> Result<File> {
         return Err(LinearProofError::UnsupportedHistory);
     }
     Ok((entry.id(), entry.filemode_raw()))
+}
+
+fn append_operation(
+    repo: &Repository,
+    signature: &Signature<'_>,
+    parent: &Commit<'_>,
+    tree: &Tree<'_>,
+    operation: Operation,
+    label: &str,
+    budget: &mut usize,
+) -> Result<Oid> {
+    validate_operation_tree(repo, parent.tree_id(), tree.id(), &operation, &[], budget)?;
+    let boundary = record(
+        repo,
+        signature,
+        parent,
+        &parent.tree()?,
+        "native.history.operationBoundary",
+        Fact::Boundary {
+            operation,
+            expected_tree: tree.id().to_string(),
+            patches: vec![],
+        },
+    )?;
+    record(
+        repo,
+        signature,
+        &repo.find_commit(boundary)?,
+        tree,
+        label,
+        Fact::Completed {
+            boundary: boundary.to_string(),
+        },
+    )
 }
 
 fn record(
