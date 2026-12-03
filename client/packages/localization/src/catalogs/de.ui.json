@@ -271,6 +271,7 @@
   "syncRestore.destinationPending": "Der Ordner existiert bereits. Wähle einen anderen Ordner oder setze den Download fort, wenn der Speicherort wieder frei ist.",
   "syncRestore.previousDestination": "Der Download konnte an diesem Speicherort nicht fortgesetzt werden. Wähle den ursprünglichen Ordner erneut oder lege den bisherigen Download beiseite, um einen anderen Ordner zu wählen.",
   "syncRestore.couldNotChangeFolder": "Der bisherige Download konnte nicht beiseitegelegt werden. Setze ihn fort, um den ursprünglichen Ordner zu prüfen.",
+  "syncRestore.installedRevisionChanged": "Der synchronisierte Arbeitsbereich hat sich während des Downloads geändert. Deine Dateien liegen im gewählten Ordner, aber Situate konnte diese Kopie nicht mit der Synchronisierung verbinden.",
   "syncRestore.destinationChanged": "Der ausgewählte Ordner konnte nicht überprüft werden. Wähle ihn erneut aus.",
   "syncRestore.accountChanged": "Das ausgewählte Konto konnte nicht bestätigt werden. Melde dich erneut an, um fortzufahren.",
   "syncRestore.sameVolume": "Wähle einen Ordner auf demselben Laufwerk wie die lokalen Daten von Situate.",

@@ -360,18 +360,18 @@ fn exact_revision_reopens_in_an_independent_workspace_without_activating_recover
     };
     pins.compare_and_replace(&later, &advanced).unwrap();
     let receipt = recover_installation(receiver.path(), pin.scope, &target).unwrap();
-    assert_eq!(&receipt.path, restored);
+    assert_eq!(receipt.path(), restored);
     assert_eq!(fs::read(unrelated.join("preserve")).unwrap(), b"unrelated");
     assert_eq!(
         fs::read(
             receipt
-                .recovery_root
+                .recovery_root()
                 .join("plugin-activation/sample/runtime-state.json")
         )
         .unwrap(),
         activation
     );
-    let drafts = fs::read_dir(receipt.recovery_root.join("file-drafts"))
+    let drafts = fs::read_dir(receipt.recovery_root().join("file-drafts"))
         .unwrap()
         .collect::<io::Result<Vec<_>>>()
         .unwrap();

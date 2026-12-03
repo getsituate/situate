@@ -16,7 +16,7 @@ use std::{
 
 mod installation;
 pub use installation::{
-    InstallError, InstalledWorkspace, NewWorkspaceFolder, recover_installation,
+    InstallError, InstalledAdmission, InstalledWorkspace, NewWorkspaceFolder, recover_installation,
     retire_unpublished_installation,
 };
 

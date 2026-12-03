@@ -203,11 +203,11 @@ fn closed_workspace_preparation_collects_all_owned_domains_without_changing_the_
 fn reconstruct_example(mut prepared: PreparedRevision, version: &str, identity: &[u8]) {
     use crate::sync_account::{
         download::StagedRevision, reconstruct::recover_new_folder_installation,
-        recovery::RecoveryTarget,
+        recovery::RecoveryTarget, setup::binding::attach_restored,
     };
     use situate_core::{
         sync_pin::{KeyRef, Pin, PinStore},
-        sync_portable_inventory::NewWorkspaceFolder,
+        sync_portable_inventory::{InstallError, NewWorkspaceFolder},
     };
     use situate_sync_protocol::LogPin;
     use std::sync::Arc;
@@ -330,17 +330,18 @@ fn reconstruct_example(mut prepared: PreparedRevision, version: &str, identity: 
         .unwrap()
         .install_new_folder(binding, &destination)
         .unwrap();
-    assert_eq!(installed.path, parent_path.join("Restored"));
+    let restored = installed.path();
+    assert_eq!(restored, parent_path.join("Restored"));
     assert_eq!(
-        fs::read(installed.path.join(".situate/workspace.json")).unwrap(),
+        fs::read(restored.join(".situate/workspace.json")).unwrap(),
         identity
     );
     assert_eq!(
-        fs::read(installed.path.join("Garden.md")).unwrap(),
+        fs::read(restored.join("Garden.md")).unwrap(),
         b"Read at the destination"
     );
     assert!(
-        ContentStore::open(&installed.path)
+        ContentStore::open(restored)
             .unwrap()
             .drafts()
             .unwrap()
@@ -354,8 +355,88 @@ fn reconstruct_example(mut prepared: PreparedRevision, version: &str, identity: 
     assert_eq!(
         recover_new_folder_installation(receiver.path(), binding, &destination)
             .unwrap()
-            .path,
-        installed.path
+            .path(),
+        restored
+    );
+
+    let displaced = parent_path.join("Displaced");
+    fs::rename(restored, &displaced).unwrap();
+    fs::create_dir_all(restored.join(".situate")).unwrap();
+    fs::write(restored.join(".situate/workspace.json"), identity).unwrap();
+    fs::write(restored.join("Garden.md"), b"Separate workspace data").unwrap();
+    assert!(installed.with_admission(attach_restored).is_err());
+    assert!(!receiver.path().join("sync-bindings-v1").exists());
+    assert_eq!(
+        fs::read(restored.join("Garden.md")).unwrap(),
+        b"Separate workspace data"
+    );
+    let replacement = parent_path.join("Separate workspace");
+    fs::rename(restored, &replacement).unwrap();
+    fs::rename(&displaced, restored).unwrap();
+    let old_marker = parent_path.join("Original marker");
+    installed
+        .with_admission(|admission| {
+            fs::rename(restored.join(".situate"), &old_marker).unwrap();
+            fs::rename(replacement.join(".situate"), restored.join(".situate")).unwrap();
+            assert!(attach_restored(admission).is_err());
+            assert!(crate::workspace_preparation::prepare_installation(admission).is_err());
+            assert!(!receiver.path().join("sync-bindings-v1").exists());
+            fs::rename(restored.join(".situate"), replacement.join(".situate")).unwrap();
+            fs::rename(&old_marker, restored.join(".situate")).unwrap();
+        })
+        .unwrap();
+
+    installed
+        .with_admission(|admission| {
+            let prepared = situate_migrations::prepare_opened_with_plugin_history(
+                admission.path(),
+                admission.root(),
+                admission.marker(),
+                version,
+                situate_core::plugins::sources::migrate_manifest_revision,
+            )
+            .unwrap();
+            prepared
+                .matches_opened(admission.root(), admission.marker())
+                .unwrap();
+            attach_restored(admission).unwrap();
+        })
+        .unwrap();
+    installed.with_admission(attach_restored).unwrap().unwrap();
+    let record = fs::read_dir(receiver.path().join("sync-bindings-v1"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let original = fs::read(&record).unwrap();
+    let binding_record: serde_json::Value = serde_json::from_slice(&original).unwrap();
+    assert_eq!(binding_record["id"], pin.scope.binding.to_string());
+    assert_eq!(
+        binding_record["origin"]["installed"]["revision"],
+        serde_json::json!(pin.head_revision.unwrap())
+    );
+
+    let advanced = Pin {
+        counter: pin.counter + 1,
+        entry_hash: [9; 32],
+        head_revision: Some([10; 32]),
+        ..pin
+    };
+    PinStore::open(receiver.path(), pin.scope)
+        .unwrap()
+        .compare_and_replace(&pin, &advanced)
+        .unwrap();
+    let recovered =
+        recover_new_folder_installation(receiver.path(), binding, &destination).unwrap();
+    assert!(matches!(
+        recovered.with_admission(attach_restored),
+        Err(InstallError::PinChanged)
+    ));
+    assert_eq!(fs::read(&record).unwrap(), original);
+    assert_eq!(
+        fs::read(restored.join("Garden.md")).unwrap(),
+        b"Read at the destination"
     );
 }
 

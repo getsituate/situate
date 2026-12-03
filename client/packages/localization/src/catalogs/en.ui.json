@@ -271,6 +271,7 @@
   "syncRestore.destinationPending": "The folder already exists. Resume after freeing the location, or choose a different folder.",
   "syncRestore.previousDestination": "Couldn’t continue at this location. Choose the original folder again, or set aside the previous download to choose another folder.",
   "syncRestore.couldNotChangeFolder": "Couldn’t set aside the previous download. Resume to check the original folder.",
+  "syncRestore.installedRevisionChanged": "The synced workspace changed during the download. Your files are in the selected folder, but Situate couldn’t link this copy to sync.",
   "syncRestore.destinationChanged": "Couldn’t verify the selected folder. Choose it again.",
   "syncRestore.accountChanged": "Couldn’t confirm the selected account. Sign in again to continue.",
   "syncRestore.sameVolume": "Choose a folder on the same drive as Situate’s local data.",

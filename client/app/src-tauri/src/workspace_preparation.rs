@@ -50,6 +50,16 @@ impl PreparedWorkspace {
         })
     }
 
+    #[cfg(target_os = "macos")]
+    pub(crate) fn matches_installation(
+        &self,
+        installed: &situate_core::sync_portable_inventory::InstalledAdmission<'_>,
+    ) -> Result<(), String> {
+        self._lease
+            .matches_opened(installed.root(), installed.marker())
+            .map_err(localized_error)
+    }
+
     #[cfg(desktop)]
     #[cfg_attr(
         all(not(test), not(target_os = "macos")),
@@ -95,6 +105,21 @@ pub(crate) fn prepare(
             .ok_or("native.workspace.migration.unavailable")?;
         prepare_local(&root)
     }
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn prepare_installation(
+    installed: &situate_core::sync_portable_inventory::InstalledAdmission<'_>,
+) -> Result<PreparedWorkspace, String> {
+    Ok(PreparedWorkspace {
+        _lease: situate_migrations::prepare_opened_with_plugin_history(
+            installed.path(),
+            installed.root(),
+            installed.marker(),
+            situate_core::plugins::sources::migrate_manifest_revision,
+        )
+        .map_err(localized_error)?,
+    })
 }
 
 #[cfg(all(test, unix, desktop))]
