@@ -277,6 +277,7 @@ targets:
   assert.match(host, /dash\.framework/);
   assert.doesNotMatch(host, /bridge\.m/);
   assert.match(extension, /type: extensionkit-extension/);
+  assert.match(extension, /INFOPLIST_KEY_CFBundleDisplayName: Situate\n/);
   assert.doesNotMatch(extension, /dash\.framework/);
   assert.ok(extension.includes("@executable_path/../../Frameworks"));
   assert.match(extension, /bridge\.m/);

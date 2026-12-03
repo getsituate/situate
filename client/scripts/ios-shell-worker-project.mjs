@@ -104,6 +104,7 @@ export function workerProjectSpec(source, paths, kit, { bundleId, team } = {}) {
     "        CLANG_ENABLE_OBJC_ARC: YES",
     "        EX_ENABLE_EXTENSION_POINT_GENERATION: YES",
     "        GENERATE_INFOPLIST_FILE: YES",
+    "        INFOPLIST_KEY_CFBundleDisplayName: Situate",
     '        SWIFT_VERSION: "5.0"',
     `        SWIFT_OBJC_BRIDGING_HEADER: ${workerSource("WorkerBridge.h")}`,
     "        LD_RUNPATH_SEARCH_PATHS: $(inherited) @executable_path/../../Frameworks",
