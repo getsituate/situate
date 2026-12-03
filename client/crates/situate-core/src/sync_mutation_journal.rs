@@ -135,6 +135,7 @@ pub enum Resolution {
     AuthorizedTerminalRejection,
     VerifiedAndPinnedCommit,
     ConfirmedManagementReceipt,
+    ClosedPairingAttempt,
 }
 
 /// One pending v1 mutation per stable device-local binding. The same binding must
@@ -379,6 +380,7 @@ impl MutationJournal {
         if original.binding != self.binding
             || (matches!(resolution, Resolution::ConfirmedManagementReceipt)
                 && !matches!(original.key.action, 33 | 35))
+            || (matches!(resolution, Resolution::ClosedPairingAttempt) && original.key.action != 34)
         {
             return Err(io::ErrorKind::InvalidInput.into());
         }

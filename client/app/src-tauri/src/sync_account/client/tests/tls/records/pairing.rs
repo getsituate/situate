@@ -162,7 +162,7 @@ async fn pairing_actor_sends_comparison_only_after_confirmation_by_its_exact_own
     use crate::sync_account::pairing::{
         PairingError, PairingTarget,
         actor::{Action, DeviceKeys, Owner, Status, View},
-        tests::recipient_actor_after_opening,
+        tests::{recipient_actor_after_opening, resume_cancellation_with_vault},
     };
     use ring::signature::Ed25519KeyPair;
     use situate_sync_protocol::{
@@ -192,7 +192,10 @@ async fn pairing_actor_sends_comparison_only_after_confirmation_by_its_exact_own
         .unwrap()
         .as_secs()
         + 60;
-    let scope = open.scope;
+    let scope = Scope {
+        copy: "1fdcba98-7654-4210-b123-456789abcdef".parse().unwrap(),
+        ..open.scope
+    };
     let view = PairingView { scope, context };
     let target = PairingTarget {
         binding: uuid::Uuid::new_v4(),
@@ -208,7 +211,7 @@ async fn pairing_actor_sends_comparison_only_after_confirmation_by_its_exact_own
     let salts = ([3; 32], [4; 32]);
     let make_signer = || Ed25519KeyPair::from_seed_unchecked(&[b'B'; 32]).unwrap();
     let actor = recipient_actor_after_opening(
-        (client, vault, data.path(), ADDRESS),
+        (client.clone(), vault.clone(), data.path(), ADDRESS),
         owner.clone(),
         view,
         DeviceKeys {
@@ -345,8 +348,65 @@ async fn pairing_actor_sends_comparison_only_after_confirmation_by_its_exact_own
             .unwrap()
             .is_none()
     );
-    actor.stop();
+    let (cancel, lookup) = cancellation_packets(
+        view,
+        "541e9320c6e096337d1434784828c641fa87d18b4a06bd3664b91a8c5d529c75",
+    );
+    let unknown = lookup
+        .encode_response(&PairingResponse::Cancellation(
+            situate_sync_protocol::PairingCancellationReceipt::NotRecorded,
+        ))
+        .unwrap();
+    let (declined, ()) = tokio::join!(actor.call(&owner, Action::Decline), async {
+        respond(&mut tls, &identify.encode(), &record_reply(&identity)).await;
+        respond(&mut tls, &lookup.encode().unwrap(), &record_reply(&unknown)).await;
+        respond(&mut tls, &cancel.encode().unwrap(), &[]).await;
+    });
+    assert!(matches!(
+        declined,
+        Err(PairingError::Transport(RecordError::Indeterminate))
+    ));
+    actor.wait_closed().await;
+    let cancelled = lookup
+        .encode_response(&PairingResponse::Cancellation(
+            situate_sync_protocol::PairingCancellationReceipt::Committed,
+        ))
+        .unwrap();
+    let (resumed, ()) = tokio::join!(
+        resume_cancellation_with_vault(client, data.path(), ADDRESS, target, vault),
+        async {
+            respond(&mut tls, &identify.encode(), &record_reply(&identity)).await;
+            respond(
+                &mut tls,
+                &lookup.encode().unwrap(),
+                &record_reply(&cancelled),
+            )
+            .await;
+        }
+    );
+    resumed.unwrap();
     tls.stop().await;
+}
+
+fn cancellation_packets(
+    view: PairingView,
+    operation_hex: &str,
+) -> (PairingRequest, PairingRequest) {
+    use situate_sync_protocol::PairingAction;
+    let operation = unhex(operation_hex).try_into().unwrap();
+    (
+        PairingRequest {
+            scope: view.scope,
+            action: PairingAction::Cancel {
+                operation,
+                attempt: view.context.attempt,
+            },
+        },
+        PairingRequest {
+            scope: view.scope,
+            action: PairingAction::CancellationReceipt { operation },
+        },
+    )
 }
 
 fn hex(input: &[u8]) -> String {
@@ -574,16 +634,66 @@ async fn pairing_resume_pins_a_key_only_after_authentication_of_the_current_sign
         respond(&mut tls, &receipt.encode().unwrap(), &record_reply(&absent)).await;
     });
     assert!(matches!(result, Err(PairingError::Unconfirmed)));
-    let (result, ()) = tokio::join!(resume(PairingResume::Retry), async {
+    let (cancel, lookup) = cancellation_packets(
+        view,
+        "f0e7069f525186f1882a0f9f0a3419832b3e93fa41ba942a5f398c79099eb31c",
+    );
+    let unknown = lookup
+        .encode_response(&PairingResponse::Cancellation(
+            situate_sync_protocol::PairingCancellationReceipt::NotRecorded,
+        ))
+        .unwrap();
+    let (result, ()) = tokio::join!(resume(PairingResume::CancelUnconfirmed), async {
         respond(&mut tls, &identify.encode(), &record_reply(&identity)).await;
         respond(&mut tls, &receipt.encode().unwrap(), &record_reply(&absent)).await;
-        respond(&mut tls, &exact, &[]).await;
+        respond(&mut tls, &lookup.encode().unwrap(), &record_reply(&unknown)).await;
+        respond(&mut tls, &cancel.encode().unwrap(), &[]).await;
+        respond(&mut tls, &identify.encode(), &record_reply(&identity)).await;
+        respond(&mut tls, &receipt.encode().unwrap(), &record_reply(&absent)).await;
     });
     assert!(matches!(
         result,
         Err(PairingError::Transport(RecordError::Indeterminate))
     ));
     assert_eq!(journal.pending().unwrap().unwrap().body(), exact);
+
+    let separate = tempfile::tempdir().unwrap();
+    let separate_pins = PinStore::open(separate.path(), pin_scope).unwrap();
+    let predecessor = pins.load().unwrap();
+    separate_pins.initialize_new(&predecessor).unwrap();
+    let separate_journal = MutationJournal::open(separate.path(), binding).unwrap();
+    separate_journal
+        .prepare(&journal.pending().unwrap().unwrap())
+        .unwrap();
+    let terminal = lookup
+        .encode_response(&PairingResponse::Cancellation(
+            situate_sync_protocol::PairingCancellationReceipt::Committed,
+        ))
+        .unwrap();
+    let (result, ()) = tokio::join!(
+        resume_with_vaults(
+            &client,
+            separate.path(),
+            ADDRESS,
+            target,
+            &keys,
+            PairingResume::CancelUnconfirmed,
+            (vault.clone(), key_vault.clone())
+        ),
+        async {
+            respond(&mut tls, &identify.encode(), &record_reply(&identity)).await;
+            respond(&mut tls, &receipt.encode().unwrap(), &record_reply(&absent)).await;
+            respond(
+                &mut tls,
+                &lookup.encode().unwrap(),
+                &record_reply(&terminal),
+            )
+            .await;
+        }
+    );
+    assert!(matches!(result, Err(PairingError::Rejected)));
+    assert!(separate_journal.pending().unwrap().is_none());
+    assert!(separate_pins.load().unwrap() == predecessor);
 
     let member = RecoveryLogRequest::new(scope, None, 128, None).unwrap();
     page.entries.push((entry, None));

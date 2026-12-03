@@ -10,7 +10,7 @@ use situate_sync_protocol::{
     pairing_envelope::{OpenedPairingCandidate, PairingEnvelope, reopen_pairing_grant},
 };
 
-use super::{PairingError, PairingKeys, PairingTarget, Selection, exchange, random};
+use super::{PairingError, PairingKeys, PairingTarget, Selection, cancellation, exchange, random};
 use crate::sync_account::{
     client::RECORD_VAULT_TIMEOUT,
     records::Records,
@@ -20,7 +20,7 @@ use crate::sync_account::{
 #[derive(Clone, Copy)]
 pub(crate) enum PairingResume {
     Lookup,
-    Retry,
+    CancelUnconfirmed,
 }
 
 /// The exact admission and its key have been verified and pinned. No workspace
@@ -57,7 +57,7 @@ pub(super) async fn check_new(
     records
         .prepare_selected(move || {
             let journal = MutationJournal::open(&data, target.binding)?;
-            if journal.pending()?.is_some() {
+            if journal.pending()?.is_some() || cancellation::has_pending(&data, target)? {
                 return Err(PairingError::Pending);
             }
             let pins = PinStore::open(&data, target.pin_scope())?;
@@ -198,24 +198,63 @@ pub(super) async fn resume(
     {
         return Err(PairingError::ScopeMismatch);
     }
-    let action = PairingAction::AdmissionReceipt {
-        operation: pending.key().operation,
-    };
-    let PairingResponse::Admission(mut receipt) = exchange(&records, target.scope, action).await?
-    else {
-        return Err(PairingError::InvalidReply);
-    };
+    let operation = pending.key().operation;
+    let attempt = context.attempt;
+    let receipt = read_receipt(&records, target, operation).await?;
     let prepared = Prepared {
         pending,
         request,
         candidate,
         saved,
     };
-    if matches!(resume, PairingResume::Retry) && receipt == EntryReceipt::NotRecorded && predecessor
+    if !matches!(resume, PairingResume::CancelUnconfirmed)
+        || receipt != EntryReceipt::NotRecorded
+        || !predecessor
     {
-        receipt = submit(&records, &prepared).await?;
+        return finish(&selection, &records, prepared, receipt).await;
     }
-    finish(&selection, &records, prepared, receipt).await
+
+    match cancellation::confirm(&selection, &records, Some(attempt)).await {
+        Ok(cancelled) => {
+            let data = selection.data.clone();
+            records
+                .prepare_selected(move || {
+                    MutationJournal::open(&data, target.binding)?
+                        .resolve(&prepared.pending, Resolution::AuthorizedTerminalRejection)?;
+                    cancellation::resolve(&data, target, &cancelled)
+                })
+                .await??;
+            Err(PairingError::Rejected)
+        }
+        Err(cancel_error) => {
+            // A concurrent admission may have ended the mailbox before the cancellation.
+            // The original admission is never resent outside the live comparison.
+            drop(records);
+            let records = selection.records().await?;
+            let receipt = read_receipt(&records, target, operation).await?;
+            if receipt == EntryReceipt::NotRecorded {
+                return Err(cancel_error);
+            }
+            finish(&selection, &records, prepared, receipt).await
+        }
+    }
+}
+
+async fn read_receipt(
+    records: &Records<'_>,
+    target: PairingTarget,
+    operation: Id,
+) -> Result<EntryReceipt, PairingError> {
+    let PairingResponse::Admission(receipt) = exchange(
+        records,
+        target.scope,
+        PairingAction::AdmissionReceipt { operation },
+    )
+    .await?
+    else {
+        return Err(PairingError::InvalidReply);
+    };
+    Ok(receipt)
 }
 
 pub(super) async fn finish(
@@ -277,6 +316,7 @@ pub(super) async fn finish(
         .await??;
     confirm_content_key(records, &log, &candidate.content_key).await?;
     let operation = pending.key().operation;
+    let attempt = candidate.view.context.attempt;
     let vault = selection.key_vault.clone();
     let secured = tokio::time::timeout(
         RECORD_VAULT_TIMEOUT,
@@ -290,7 +330,8 @@ pub(super) async fn finish(
     records
         .prepare_selected(move || {
             let journal = MutationJournal::open(&data, target.binding)?;
-            secured.commit(&journal, &pending, &pins)
+            secured.commit(&journal, &pending, &pins)?;
+            cancellation::resolve_committed_admission(&data, target, attempt)
         })
         .await??;
     Ok(PairingAdmission)
