@@ -6,7 +6,7 @@ use super::{
     restart::verification_deadline, sample_code, spend_email_request,
 };
 use crate::{
-    Digest, Error, Result, Session, Store,
+    Digest, Error, Result, Session, Store, read_digest,
     v1_management::owned_published_copy,
     v1_restart::{require_active_copy, strict_restart_time},
 };
@@ -25,6 +25,16 @@ impl AccountAuth {
         require_active_copy(&mut tx, &copy)?;
         let mail_now = self.advance_clock(&mut tx)?;
         let now = strict_restart_time(&mut tx)?;
+        // Action 55 has no request ID. Reuse an unexpired issuance without replacing its proof.
+        if let Some(row) = tx.query_opt(
+            "SELECT id, expires_at FROM v1_deletion_verifications
+             WHERE copy_id = $1 AND device_id = $2 AND expires_at > $3",
+            &[&copy, &session.device, &now],
+        )? {
+            let deadline = verification_deadline(read_digest(&row, 0)?, row.try_get(1)?)?;
+            tx.commit()?;
+            return Ok(deadline);
+        }
         let email: String = tx
             .query_opt(
                 "SELECT email FROM account_emails WHERE account_id = $1",
