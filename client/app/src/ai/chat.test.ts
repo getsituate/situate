@@ -551,6 +551,57 @@ test("archiving survives an in-flight listing and later conversation updates", a
   });
 });
 
+test("refresh keeps the number of open pages even if a conversation was removed", async () => {
+  const inventory = workspaceConversations("scope");
+  const rows = Array.from({ length: 31 }, (_, index) => ({
+    id: `chat-${index}`,
+    title: `Title ${index}`,
+    revision: 1,
+  }));
+  const added = { id: "added", title: "A new chat", revision: 1 };
+  mock.invoke.mockResolvedValueOnce(rows).mockResolvedValueOnce(rows.slice(30));
+  await inventory.refresh();
+  await inventory.loadMore(false);
+  expect(inventory.state.conversations).toHaveLength(31);
+
+  const refreshed = [added, ...rows.slice(1)];
+  mock.invoke
+    .mockResolvedValueOnce(refreshed)
+    .mockResolvedValueOnce(refreshed.slice(30));
+  await inventory.refresh();
+  expect(inventory.state.conversations.map(({ id }) => id)).toEqual(
+    expect.arrayContaining(["added", "chat-30"]),
+  );
+  expect(inventory.state.conversations.some(({ id }) => id === "chat-0")).toBe(
+    false,
+  );
+  expect(inventory.state.hasMore).toBe(false);
+});
+
+test("an archive response from before closing cannot replace the reopened archive", async () => {
+  const inventory = workspaceConversations("scope");
+  let finishClosed!: (value: unknown) => void;
+  mock.invoke.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        finishClosed = resolve;
+      }),
+  );
+  const firstOpen = inventory.setArchiveOpen(true);
+  await inventory.setArchiveOpen(false);
+  mock.invoke.mockResolvedValueOnce([
+    { id: "current", title: "Current archive", revision: 1, archived: true },
+  ]);
+  await inventory.setArchiveOpen(true);
+  finishClosed([
+    { id: "old", title: "Old archive", revision: 1, archived: true },
+  ]);
+  await firstOpen;
+  expect(inventory.state.conversations.map(({ id }) => id)).toEqual([
+    "current",
+  ]);
+});
+
 test("listing conversations does not read AI access or attach chat owners", async () => {
   ensure();
   const list = workspaceConversations("scope");

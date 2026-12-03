@@ -17,10 +17,18 @@ const chats = vi.hoisted(() => ({
 }));
 vi.mock("@tauri-apps/api/core", () => ({
   isTauri: () => false,
-  invoke: vi.fn(async () => ({ revision: null, data: null })),
+  invoke: vi.fn(async (command: string, args: { conversation?: string }) => {
+    if (command === "ai_conversation_title")
+      return args.conversation === "older" ? "Garden" : null;
+    return { revision: null, data: null };
+  }),
 }));
 vi.mock("../ai/chat", () => ({
-  workspaceConversations: () => ({ state: chats.summaries }),
+  workspaceConversations: () => ({
+    state: chats.summaries,
+    openedTitle: () => undefined,
+    isLocalDraft: (id: string) => chats.sessions.get(id)?.ephemeral === true,
+  }),
   workspaceChat: (_scope: string, id: string) => ({
     state: chats.sessions.get(id)!,
   }),
@@ -62,16 +70,20 @@ function temporary(id: string) {
   return { kind: "new-conversation", conversationId: id } as const;
 }
 
-it("uses the new-tab title for a conversation confirmed missing from the inventory", async () => {
+it("resolves retained conversations independently of the visible list", async () => {
   const ui = await setup();
-  const target = { kind: "conversation", conversationId: "deleted" } as const;
-  expect(ui.titleFor(target)).toBe("⟦layoutHost.conversation⟧");
+  const target = { kind: "conversation", conversationId: "older" } as const;
   chats.summaries.loaded = true;
-  expect(ui.titleFor(target)).toBe("⟦layoutHost.newTab⟧");
-  chats.summaries.conversations = [{ id: "deleted", title: "Garden" }];
-  expect(ui.titleFor(target)).toBe("Garden");
-  chats.summaries.conversations = [];
-  expect(ui.titleFor(target)).toBe("⟦layoutHost.newTab⟧");
+  expect(ui.titleFor(target)).toBe("⟦layoutHost.conversation⟧");
+  await ui.coordinator.open(target);
+  await vi.waitFor(() => expect(ui.titleFor(target)).toBe("Garden"));
+  expect(chats.summaries.conversations).toEqual([]);
+
+  const missing = { kind: "conversation", conversationId: "deleted" } as const;
+  await ui.coordinator.open(missing);
+  await vi.waitFor(() =>
+    expect(ui.titleFor(missing)).toBe("⟦layoutHost.newTab⟧"),
+  );
 });
 it("retains temporary chats across hidden panes and inactive tabs, then clears abandoned histories and closed tabs", async () => {
   const ui = await setup();

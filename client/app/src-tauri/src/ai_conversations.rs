@@ -17,6 +17,9 @@ use std::sync::{
 };
 use tokio::sync::{Notify, OnceCell};
 
+#[path = "conversation_prefetch.rs"]
+mod prefetch;
+
 pub(crate) const START_CHAT: &str = "start_chat";
 pub(crate) const PROMPT_MAX_BYTES: usize = 16_384;
 const PREPARED_RUN_PREFIX: &str = "start-";
@@ -1581,6 +1584,7 @@ struct Entry {
 #[derive(Default)]
 pub(crate) struct Conversations {
     entries: Mutex<HashMap<OwnerKey, Arc<Entry>>>,
+    prefetch: Mutex<prefetch::Prefetch>,
     lifecycles: Mutex<HashMap<OwnerKey, (String, Arc<ConversationLifecycle>)>>,
     subscribers: Mutex<HashMap<(String, OwnerKey), Arc<Attachment>>>,
     checks: Mutex<HashMap<(usize, String), Check>>,
@@ -1925,11 +1929,16 @@ impl Conversations {
         };
         let app = context.app.clone();
         let lifecycle = self.lifecycle(&context, &conversation)?;
-        self.resolve_entry(&app, key, || {
+        self.resolve_entry(&app, key.clone(), || {
+            let (cache, warmup) = self
+                .prefetch
+                .lock()
+                .map(|mut prefetch| prefetch.foreground(&key))
+                .unwrap_or_default();
             let host = Arc::new(NativeHost {
                 context,
                 conversation,
-                cache: Default::default(),
+                cache,
                 file_images: ModelFileImages::new(),
                 state: Arc::default(),
             });
@@ -1947,6 +1956,9 @@ impl Conversations {
             });
             let initializing = entry.clone();
             tokio::spawn(async move {
+                if let Some(warmup) = warmup {
+                    warmup.cancelled().await;
+                }
                 let result = tokio::spawn(Owner::open(host))
                     .await
                     .map_err(|_| NETWORK_ERROR.to_owned())
@@ -2130,7 +2142,31 @@ impl Conversations {
             None => Ok(()),
         }
     }
+    pub(crate) fn cancel_prefetch(&self, scope: Option<&str>) {
+        if let Ok(prefetch) = self.prefetch.lock() {
+            prefetch.cancel_scope(scope);
+        }
+    }
+
+    fn history_cache(
+        &self,
+        context: &Context,
+        conversation: &str,
+    ) -> Result<Option<situate_core::ai_storage::ConversationCache>, String> {
+        let key = OwnerKey {
+            session: context.authorization.identity(),
+            conversation: conversation.into(),
+        };
+        Ok(self
+            .entries
+            .lock()
+            .map_err(|_| NETWORK_ERROR)?
+            .get(&key)
+            .map(|entry| entry.host.cache.clone()))
+    }
+
     pub(crate) fn abort(&self, scope: Option<&str>) {
+        self.cancel_prefetch(scope);
         if let Ok(entries) = self.entries.lock() {
             for entry in entries
                 .values()
@@ -2167,6 +2203,9 @@ impl Conversations {
         }
     }
     pub(crate) fn invalidate_scope(&self, scope: &str) {
+        if let Ok(mut prefetch) = self.prefetch.lock() {
+            prefetch.invalidate_scope(scope);
+        }
         if let Ok(mut attachments) = self.subscribers.lock() {
             attachments.retain(|_, attachment| {
                 if attachment.scope == scope {
@@ -2295,6 +2334,79 @@ fn authorized(
     ))
 }
 #[tauri::command]
+pub(crate) async fn ai_conversation_prefetch(
+    app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
+    scope: String,
+    conversation: String,
+    cancel: Option<bool>,
+) -> Result<bool, String> {
+    let context = authorized(app.clone(), &window, scope)?;
+    let registry = app.state::<Conversations>();
+    let key = OwnerKey {
+        session: context.authorization.identity(),
+        conversation: conversation.clone(),
+    };
+    if cancel == Some(true) {
+        registry
+            .prefetch
+            .lock()
+            .map_err(|_| NETWORK_ERROR)?
+            .cancel(&key);
+        return Ok(false);
+    }
+    let work = context.control(|| {
+        if app
+            .state::<Ai>()
+            .closing
+            .lock()
+            .map_err(|_| NETWORK_ERROR)?
+            .contains(&context.scope)
+            || crate::updates::ensure_mutation_admitted(&app).is_err()
+        {
+            return Ok(None);
+        }
+        let entries = registry.entries.lock().map_err(|_| NETWORK_ERROR)?;
+        if entries.contains_key(&key) {
+            return Ok(None);
+        }
+        Ok(registry
+            .prefetch
+            .lock()
+            .map_err(|_| NETWORK_ERROR)?
+            .start(key, context.scope.clone()))
+    })?;
+    let Some(work) = work else {
+        return Ok(true);
+    };
+    tokio::spawn(async move {
+        let candidate = work.clone();
+        let warmed = tauri::async_runtime::spawn_blocking(move || {
+            let warmed = {
+                let storage = context
+                    .with_location(|location| local_storage(&context.app, location))?
+                    .with_conversation_cache(candidate.cache);
+                storage.warm_conversation_index(&conversation, || !candidate.stop.is_cancelled())?
+            };
+            // Release storage access before checking the session again; close may be waiting for it.
+            context.validate()?;
+            Ok::<_, String>(warmed)
+        })
+        .await
+        .is_ok_and(|result| result == Ok(true));
+        let registry = app.state::<Conversations>();
+        registry
+            .prefetch
+            .lock()
+            .map_err(|_| NETWORK_ERROR)?
+            .finish(warmed);
+        Ok(!work.stop.is_cancelled())
+    })
+    .await
+    .map_err(|_| NETWORK_ERROR.to_owned())?
+}
+
+#[tauri::command]
 pub(crate) async fn ai_conversations_activity(
     app: tauri::AppHandle,
     window: tauri::WebviewWindow,
@@ -2340,13 +2452,17 @@ pub(crate) async fn ai_conversation_ancestor(
     selected: String,
 ) -> Result<bool, String> {
     let context = conversation_context(app, &window, scope, &conversation, true)?;
+    let cache = context
+        .app
+        .state::<Conversations>()
+        .history_cache(&context, &conversation)?;
     context
         .conversation_storage(
             crate::diagnostics::OperationKind::Conversation {
                 save: false,
                 initiator: "user",
             },
-            None,
+            cache,
             move |storage| storage.is_conversation_ancestor(&conversation, &ancestor, &selected),
         )
         .await
@@ -2361,13 +2477,17 @@ pub(crate) async fn ai_conversation_history(
     limit: usize,
 ) -> Result<HistoryPage, String> {
     let context = conversation_context(app, &window, scope, &conversation, true)?;
+    let cache = context
+        .app
+        .state::<Conversations>()
+        .history_cache(&context, &conversation)?;
     context
         .conversation_storage(
             crate::diagnostics::OperationKind::Conversation {
                 save: false,
                 initiator: "user",
             },
-            None,
+            cache,
             move |storage| {
                 let mut page = storage.read_conversation_history(
                     &conversation,
