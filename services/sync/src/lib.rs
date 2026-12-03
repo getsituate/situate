@@ -24,7 +24,7 @@ pub use publication::{Head, Publication, PublicationOutcome, Rejection};
 pub use reservations::V1AccountScope;
 pub use schema::DatabaseIdentity;
 pub use units::{Digest, MAX_UNIT_BYTES, StagedUnit, UnitInfo};
-pub use v1_publication::{V1FirstPublicationOutcome, V1FirstPublicationRejection};
+pub use v1_publication::{V1PublicationOutcome, V1PublicationRejection};
 pub use v1_recovery::{V1RecoveryLogPage, V1RecoveryOpening};
 
 const MAX_ID_BYTES: usize = 128;
@@ -180,6 +180,11 @@ impl Store {
     /// Adds recovery challenges and admissions to an offline v6 database.
     pub fn migrate_v6_to_v7(database_url: &str, expected: DatabaseIdentity) -> Result<()> {
         schema::migrate(database_url, expected, 6)
+    }
+
+    /// Adds subsequent publication storage to an offline v7 database.
+    pub fn migrate_v7_to_v8(database_url: &str, expected: DatabaseIdentity) -> Result<()> {
+        schema::migrate(database_url, expected, 7)
     }
 
     fn connect(

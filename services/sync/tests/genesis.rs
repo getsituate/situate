@@ -529,7 +529,7 @@ fn both_v4_layouts_preserve_committed_genesis_and_convert_stale_receipts() {
             (true, true) => "6209ca9bddbe1a6b0c72921889cd0d1937697b1fe319cb556afde4293f1471a8",
         };
         pg.batch_execute(
-            "DROP TABLE v1_recovery_admissions, v1_recovery_challenges, v1_device_fences;
+            "DROP TABLE v1_following_publications, v1_recovery_admissions, v1_recovery_challenges, v1_device_fences;
              DROP TABLE v1_first_publications, v1_staged_units, v1_genesis_rejections;
              DROP INDEX v1_reservation_expiry",
         )
@@ -590,6 +590,7 @@ fn both_v4_layouts_preserve_committed_genesis_and_convert_stale_receipts() {
         migrate().unwrap();
         Store::migrate_v5_to_v6(db.url(), target.parse().unwrap()).unwrap();
         Store::migrate_v6_to_v7(db.url(), target.parse().unwrap()).unwrap();
+        Store::migrate_v7_to_v8(db.url(), target.parse().unwrap()).unwrap();
 
         let mut store = Store::open(db.url(), false).unwrap();
         let actual = store

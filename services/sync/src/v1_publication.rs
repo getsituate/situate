@@ -3,25 +3,28 @@ use ring::signature::{ED25519, UnparsedPublicKey};
 use situate_sync_protocol::{
     Error as ProtocolError, Head, MAX_LOG_PUBLICATIONS, OperationBinding, ParsedUnit,
     PublicationByteBudget, PublicationRoute, Scope, SignedEntry, Transition, UnitPosition, UnitRef,
-    VerifiedLog,
+    UuidV4, VerifiedLog,
 };
 
 use crate::{
-    Digest, Error, Result, Session, Store, genesis::OrdinaryReservation, read_digest,
-    reservations::observe_time, v1_recovery::published_member_log,
+    Digest, Error, Result, Session, Store,
+    genesis::OrdinaryReservation,
+    read_digest,
+    reservations::observe_time,
+    v1_recovery::{MAX_FOLLOWING_LOG_BYTES, PublishedCopy},
 };
 
-const MAX_REJECTIONS_PER_COPY: i64 = 8;
+const MAX_REJECTIONS_PER_DEVICE: i64 = 8;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum V1FirstPublicationOutcome {
+pub enum V1PublicationOutcome {
     Committed(Digest),
-    Rejected(V1FirstPublicationRejection),
+    Rejected(V1PublicationRejection),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(i16)]
-pub enum V1FirstPublicationRejection {
+pub enum V1PublicationRejection {
     StaleState = 0,
     MissingMaterial = 2,
     Capacity = 3,
@@ -29,7 +32,7 @@ pub enum V1FirstPublicationRejection {
 }
 
 impl Store {
-    /// Reads a unit in the verified published head for an unfenced roster member.
+    /// Reads a signed, retained unit for an unfenced roster member.
     pub fn read_v1_retained_unit(
         &mut self,
         session: &Session,
@@ -39,9 +42,8 @@ impl Store {
         let namespace = self.namespace;
         let mut tx = self.read()?;
         let reservation = OrdinaryReservation::load_scoped(&mut tx, session, scope, namespace)?;
-        let log = published_member_log(&mut tx, &reservation, session)?;
-        let head = log.head().ok_or(Error::CorruptData)?;
-        let Some(reference) = head_references(head).find(|reference| reference.id == id) else {
+        let published = PublishedCopy::load_member(&mut tx, &reservation, session)?;
+        let Some((reference, origin, manifest)) = published.retained_reference(id) else {
             return Ok(None);
         };
         let row = tx.query_opt(
@@ -49,32 +51,31 @@ impl Store {
             &[&reservation.copy, &id.as_slice()],
         )?.ok_or(Error::CorruptData)?;
         let bytes: Vec<u8> = row.try_get(0)?;
-        let unit =
-            ParsedUnit::parse(&bytes, log.record().epoch, id).map_err(|_| Error::CorruptData)?;
-        unit.verify_reference(reference)
+        let unit = ParsedUnit::parse(&bytes, published.log.record().epoch, id)
+            .map_err(|_| Error::CorruptData)?;
+        unit.verify_reference(&reference)
             .map_err(|_| Error::CorruptData)?;
         let header = unit.header();
-        if header.origin != head.revision()
-            || (header.position == UnitPosition::Manifest) != (id == head.manifest().id)
-        {
+        if header.origin != origin || (header.position == UnitPosition::Manifest) != manifest {
             return Err(Error::CorruptData);
         }
         Ok(Some(bytes))
     }
 
-    /// Publishes an ordinary reservation's first signed head and pins its complete units.
-    /// An exact authorized retry returns its receipt without checking the staging deadline again.
-    pub fn publish_v1_first(
+    /// Commits a signed head against the exact verified tip of an ordinary copy.
+    pub fn publish_v1(
         &mut self,
         session: &Session,
         scope: Scope,
         entry: &SignedEntry,
-    ) -> Result<V1FirstPublicationOutcome> {
+    ) -> Result<V1PublicationOutcome> {
+        use V1PublicationRejection::*;
         let namespace = self.namespace;
         let budget = PublicationByteBudget::new(self.limits.account_bytes as u64);
         let mut tx = self.write()?;
-        let reservation = OrdinaryReservation::load(&mut tx, session, scope, namespace)?;
-        if entry.body().actor != reservation.creator {
+        let reservation = OrdinaryReservation::load_scoped(&mut tx, session, scope, namespace)?;
+        let actor: UuidV4 = session.device.parse().map_err(|_| Error::CorruptData)?;
+        if entry.body().actor != actor {
             return Err(Error::Denied);
         }
         let Transition::Publication {
@@ -85,103 +86,154 @@ impl Store {
         else {
             return Err(Error::Invalid("v1 publication entry"));
         };
-        let copy = &reservation.copy;
         let operation = entry.body().operation;
         let input_digest = entry.hash(&scope);
-        if let Some((saved_digest, outcome)) = receipt(&mut tx, &reservation, operation)? {
-            return if input_digest == saved_digest {
+        let published = publication_context(&mut tx, &reservation, session, actor)?;
+        if let Some((digest, outcome)) =
+            receipt(&mut tx, &reservation, published.as_ref(), actor, operation)?
+        {
+            return if input_digest == digest {
                 Ok(outcome)
             } else {
                 Err(Error::Conflict)
             };
         }
         let now = observe_time(&mut tx)?;
-        if reservation.expires_at <= now {
-            tx.commit()?;
-            return Err(Error::Denied);
-        }
-        let mut log = reservation.verified_genesis(&mut tx)?;
-        let count: i64 = tx.query_one(
-            "SELECT count(*) FROM v1_reservations r JOIN v1_first_publications p USING (copy_id)
-             WHERE r.account_id = $1",
-            &[&session.account],
-        )?.try_get(0)?;
-        if count >= MAX_LOG_PUBLICATIONS as i64 {
-            return Err(Error::Capacity("v1 publication receipts"));
-        }
+        let first = published.is_none();
+        let (mut log, following_bytes) = if let Some(published) = published {
+            (published.log, published.following_bytes)
+        } else {
+            if reservation.expires_at <= now {
+                tx.commit()?;
+                return Err(Error::Denied);
+            }
+            let count: i64 = tx.query_one(
+                "SELECT count(*) FROM v1_reservations r JOIN v1_first_publications p USING (copy_id)
+                 WHERE r.account_id = $1",
+                &[&session.account],
+            )?.try_get(0)?;
+            if count >= MAX_LOG_PUBLICATIONS as i64 {
+                return Err(Error::Capacity("v1 publication receipts"));
+            }
+            (reservation.verified_genesis(&mut tx)?, 0)
+        };
+        let signer = log
+            .roster()
+            .iter()
+            .find(|member| member.device == actor)
+            .ok_or(Error::Denied)?;
+        UnparsedPublicKey::new(&ED25519, signer.signing_key)
+            .verify(&entry.body().signing_bytes(&scope), entry.signature())
+            .map_err(|_| Error::Invalid("v1 publication signature"))?;
 
+        let encoded = entry.encode();
+        let (number, tip) = log.tip();
         let mut units_expire_at = i64::MAX;
-        let mut rejection =
-            if reservation.is_published(&mut tx)? || counter.get() != 1 || *previous != log.tip().1
-            {
-                // A stale predecessor is rejected before signature verification by the log verifier.
-                UnparsedPublicKey::new(&ED25519, log.creator().signing_key)
-                    .verify(&entry.body().signing_bytes(&scope), entry.signature())
-                    .map_err(|_| Error::Invalid("v1 publication signature"))?;
-                Some(V1FirstPublicationRejection::StaleState)
-            } else {
-                admit(
-                    &mut tx,
-                    &reservation,
-                    &mut log,
-                    entry,
-                    budget,
-                    now,
-                    &mut units_expire_at,
-                )?
-            };
-
+        let mut rejection = if *previous != tip || number.checked_add(1) != Some(counter.get()) {
+            Some(StaleState)
+        } else if !first && following_bytes + encoded.len() as i64 > MAX_FOLLOWING_LOG_BYTES {
+            Some(Capacity)
+        } else {
+            admit(
+                &mut tx,
+                &reservation,
+                &mut log,
+                entry,
+                budget,
+                now,
+                &mut units_expire_at,
+            )?
+        };
         let now = observe_time(&mut tx)?;
-        if reservation.expires_at <= now {
+        if first && reservation.expires_at <= now {
             tx.commit()?;
             return Err(Error::Denied);
         }
         if rejection.is_none() && units_expire_at <= now {
-            rejection = Some(V1FirstPublicationRejection::MissingMaterial);
+            rejection = Some(MissingMaterial);
         }
-        let (outcome, encoded) = if let Some(reason) = rejection {
-            let count: i64 = tx.query_one(
-                "SELECT count(*) FROM v1_first_publications WHERE copy_id = $1 AND rejection IS NOT NULL",
-                &[copy],
-            )?.try_get(0)?;
-            if count >= MAX_REJECTIONS_PER_COPY {
+        let copy = &reservation.copy;
+        if rejection.is_some() {
+            let count: i64 = if first {
+                tx.query_one(
+                    "SELECT count(*) FROM v1_first_publications WHERE copy_id = $1 AND rejection IS NOT NULL",
+                    &[copy],
+                )?
+            } else {
+                tx.query_one(
+                    "SELECT count(*) FROM v1_following_publications
+                     WHERE copy_id = $1 AND device_id = $2 AND rejection IS NOT NULL",
+                    &[copy, &session.device],
+                )?
+            }.try_get(0)?;
+            if count >= MAX_REJECTIONS_PER_DEVICE {
                 tx.commit()?;
                 return Err(Error::Capacity("v1 publication receipts"));
             }
-            (V1FirstPublicationOutcome::Rejected(reason), None)
         } else {
             retain(&mut tx, copy, head, now)?;
-            (
-                V1FirstPublicationOutcome::Committed(input_digest),
-                Some(entry.encode()),
-            )
-        };
-        tx.execute(
-            "INSERT INTO v1_first_publications (copy_id, operation, input_digest, rejection, entry)
-             VALUES ($1, $2, $3, $4, $5)",
-            &[
-                copy,
-                &operation.as_slice(),
-                &input_digest.as_slice(),
-                &rejection.map(|r| r as i16),
-                &encoded,
-            ],
-        )?;
+            if !first {
+                // The replaced tip cannot authorize a recovery admission.
+                tx.execute(
+                    "DELETE FROM v1_recovery_challenges WHERE copy_id = $1",
+                    &[copy],
+                )?;
+            }
+        }
+        let encoded = rejection.is_none().then_some(encoded);
+        let reason = rejection.map(|reason| reason as i16);
+        if first {
+            tx.execute(
+                "INSERT INTO v1_first_publications (copy_id, operation, input_digest, rejection, entry)
+                 VALUES ($1, $2, $3, $4, $5)",
+                &[copy, &operation.as_slice(), &input_digest.as_slice(), &reason, &encoded],
+            )?;
+        } else {
+            let counter = rejection.is_none().then_some(counter.get() as i64);
+            tx.execute(
+                "INSERT INTO v1_following_publications (copy_id, device_id, operation, input_digest, counter, rejection, entry)
+                 VALUES ($1, $2, $3, $4, $5, $6, $7)",
+                &[copy, &session.device, &operation.as_slice(), &input_digest.as_slice(), &counter, &reason, &encoded],
+            )?;
+        }
         tx.commit()?;
-        Ok(outcome)
+        Ok(rejection.map_or(
+            V1PublicationOutcome::Committed(input_digest),
+            V1PublicationOutcome::Rejected,
+        ))
     }
 
-    /// Returns only the originating creator's outcome, even after reservation expiry.
-    pub fn v1_first_publication_receipt(
+    /// Returns only receipts bound to the calling device, including first-publication receipts.
+    pub fn v1_publication_receipt(
         &mut self,
         session: &Session,
         scope: Scope,
         operation: Digest,
-    ) -> Result<Option<V1FirstPublicationOutcome>> {
+    ) -> Result<Option<V1PublicationOutcome>> {
         let namespace = self.namespace;
         let mut tx = self.read()?;
-        let reservation = OrdinaryReservation::load(&mut tx, session, scope, namespace)?;
-        Ok(receipt(&mut tx, &reservation, operation)?.map(|(_, outcome)| outcome))
+        let reservation = OrdinaryReservation::load_scoped(&mut tx, session, scope, namespace)?;
+        let actor: UuidV4 = session.device.parse().map_err(|_| Error::CorruptData)?;
+        let published = publication_context(&mut tx, &reservation, session, actor)?;
+        Ok(
+            receipt(&mut tx, &reservation, published.as_ref(), actor, operation)?
+                .map(|(_, outcome)| outcome),
+        )
+    }
+}
+
+fn publication_context(
+    tx: &mut Transaction<'_>,
+    reservation: &OrdinaryReservation,
+    session: &Session,
+    actor: UuidV4,
+) -> Result<Option<PublishedCopy>> {
+    if reservation.is_published(tx)? {
+        PublishedCopy::load_member(tx, reservation, session).map(Some)
+    } else if actor == reservation.creator {
+        Ok(None)
+    } else {
+        Err(Error::Denied)
     }
 }
 
@@ -193,27 +245,28 @@ fn admit(
     budget: PublicationByteBudget,
     now: i64,
     units_expire_at: &mut i64,
-) -> Result<Option<V1FirstPublicationRejection>> {
+) -> Result<Option<V1PublicationRejection>> {
     let mut lookup_error = None;
     let mut metadata_mismatch = false;
     let admitted = log.admit_publication(
         entry,
-        reservation.creator,
+        entry.body().actor,
         OperationBinding::Unused,
         PublicationRoute::Ordinary,
         budget,
-        // Ordinary staging is scoped by the authorized copy and accepts only epoch one.
         |_, _, reference: &UnitRef| {
             let mut load = || -> Result<Option<Vec<u8>>> {
                 let Some(row) = tx.query_opt(
-                    "SELECT unit, expires_at, byte_length, digest FROM v1_staged_units
-                     WHERE copy_id = $1 AND id = $2 AND NOT retained AND unit IS NOT NULL AND expires_at > $3
+                    "SELECT unit, expires_at, byte_length, digest, retained FROM v1_staged_units
+                     WHERE copy_id = $1 AND id = $2 AND unit IS NOT NULL AND (retained OR expires_at > $3)
                      FOR UPDATE",
                     &[&reservation.copy, &reference.id.as_slice(), &now],
                 )? else {
                     return Ok(None);
                 };
-                *units_expire_at = (*units_expire_at).min(row.try_get(1)?);
+                if !row.try_get::<_, bool>(4)? {
+                    *units_expire_at = (*units_expire_at).min(row.try_get(1)?);
+                }
                 metadata_mismatch |= row.try_get::<_, i32>(2)? as usize != reference.byte_length()
                     || read_digest(&row, 3)? != reference.digest;
                 Ok(Some(row.try_get(0)?))
@@ -237,9 +290,11 @@ fn admit(
             return Err(Error::Invalid("v1 publication signature"));
         }
         Err(ProtocolError::RestartMismatch) => return Err(Error::Denied),
-        Err(ProtocolError::MissingUnit) => V1FirstPublicationRejection::MissingMaterial,
-        Err(ProtocolError::PublicationBudgetExceeded) => V1FirstPublicationRejection::Capacity,
-        Err(_) => V1FirstPublicationRejection::InvalidTransition,
+        Err(ProtocolError::MissingUnit) => V1PublicationRejection::MissingMaterial,
+        Err(ProtocolError::PublicationBudgetExceeded | ProtocolError::LogCapacityExceeded) => {
+            V1PublicationRejection::Capacity
+        }
+        Err(_) => V1PublicationRejection::InvalidTransition,
     };
     Ok(Some(reason))
 }
@@ -248,15 +303,12 @@ fn retain(tx: &mut Transaction<'_>, copy: &str, head: &Head, now: i64) -> Result
     let ids: Vec<_> = head_references(head)
         .map(|unit| unit.id.as_slice())
         .collect();
-    let changed = tx.execute(
+    tx.execute(
         "UPDATE v1_staged_units SET retained = TRUE WHERE copy_id = $1 AND id = ANY($2)
          AND NOT retained AND unit IS NOT NULL AND expires_at > $3",
         &[&copy, &ids, &now],
     )?;
-    if changed != ids.len() as u64 {
-        return Err(Error::CorruptData);
-    }
-    Ok(())
+    verify_retained_metadata(tx, copy, head)
 }
 
 pub(crate) fn committed_entry(
@@ -285,7 +337,15 @@ fn verify_committed_entry(
     }
     log.replay_publication(&entry)
         .map_err(|_| Error::CorruptData)?;
-    let head = log.head().ok_or(Error::CorruptData)?;
+    verify_retained_metadata(tx, copy, log.head().ok_or(Error::CorruptData)?)?;
+    Ok(entry)
+}
+
+pub(crate) fn verify_retained_metadata(
+    tx: &mut Transaction<'_>,
+    copy: &str,
+    head: &Head,
+) -> Result<()> {
     let ids: Vec<_> = head_references(head)
         .map(|unit| unit.id.as_slice())
         .collect();
@@ -304,38 +364,65 @@ fn verify_committed_entry(
     if matched != ids.len() as i64 {
         return Err(Error::CorruptData);
     }
-    Ok(entry)
+    Ok(())
 }
 
-pub(crate) fn head_references(head: &Head) -> impl Iterator<Item = &UnitRef> {
+fn head_references(head: &Head) -> impl Iterator<Item = &UnitRef> {
     std::iter::once(head.manifest()).chain(head.payload())
 }
 
 fn receipt(
     tx: &mut Transaction<'_>,
     reservation: &OrdinaryReservation,
+    published: Option<&PublishedCopy>,
+    actor: UuidV4,
     operation: Digest,
-) -> Result<Option<(Digest, V1FirstPublicationOutcome)>> {
-    let row = tx.query_opt(
-        "SELECT operation, input_digest, entry, rejection FROM v1_first_publications WHERE copy_id = $1 AND operation = $2",
-        &[&reservation.copy, &operation.as_slice()],
-    )?;
-    row.map(|row| {
-        use V1FirstPublicationRejection::*;
-        let digest = read_digest(&row, 1)?;
-        let reason = match row.try_get::<_, Option<i16>>(3)? {
-            None => {
-                let mut log = reservation.verified_genesis(tx)?;
-                verify_committed_entry(tx, &reservation.copy, &mut log, &row)?;
-                return Ok((digest, V1FirstPublicationOutcome::Committed(digest)));
-            }
-            Some(0) => StaleState,
-            Some(2) => MissingMaterial,
-            Some(3) => Capacity,
-            Some(4) => InvalidTransition,
-            _ => return Err(Error::CorruptData),
+) -> Result<Option<(Digest, V1PublicationOutcome)>> {
+    let row = if actor == reservation.creator {
+        tx.query_opt(
+            "SELECT input_digest, rejection FROM v1_first_publications WHERE copy_id = $1 AND operation = $2",
+            &[&reservation.copy, &operation.as_slice()],
+        )?
+    } else {
+        None
+    };
+    if let Some(row) = row {
+        let digest = read_digest(&row, 0)?;
+        let outcome = match row.try_get::<_, Option<i16>>(1)? {
+            Some(reason) => rejection_outcome(reason)?,
+            None if published.is_some() => V1PublicationOutcome::Committed(digest),
+            None => return Err(Error::CorruptData),
         };
-        Ok((digest, V1FirstPublicationOutcome::Rejected(reason)))
-    })
+        return Ok(Some((digest, outcome)));
+    }
+    let Some(published) = published else {
+        return Ok(None);
+    };
+    if let Some((entry, _)) = published.entries.iter().skip(2).find(|(entry, _)| {
+        matches!(entry.body().transition, Transition::Publication { .. })
+            && entry.body().actor == actor
+            && entry.body().operation == operation
+    }) {
+        let digest = entry.hash(published.log.scope());
+        return Ok(Some((digest, V1PublicationOutcome::Committed(digest))));
+    }
+    let actor = uuid::Uuid::from_bytes(*actor.as_bytes()).to_string();
+    tx.query_opt(
+        "SELECT input_digest, rejection FROM v1_following_publications
+         WHERE copy_id = $1 AND device_id = $2 AND operation = $3 AND rejection IS NOT NULL",
+        &[&reservation.copy, &actor, &operation.as_slice()],
+    )?
+    .map(|row| Ok((read_digest(&row, 0)?, rejection_outcome(row.try_get(1)?)?)))
     .transpose()
+}
+
+fn rejection_outcome(reason: i16) -> Result<V1PublicationOutcome> {
+    use V1PublicationRejection::*;
+    Ok(V1PublicationOutcome::Rejected(match reason {
+        0 => StaleState,
+        2 => MissingMaterial,
+        3 => Capacity,
+        4 => InvalidTransition,
+        _ => return Err(Error::CorruptData),
+    }))
 }

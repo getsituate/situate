@@ -9,8 +9,8 @@ use axum::{
     routing::post,
 };
 use situate_sync::{
-    Error, Session, Store, V1AccountScope, V1FirstPublicationOutcome, V1FirstPublicationRejection,
-    V1GenesisOutcome, account::MailDelivery,
+    Error, Session, Store, V1AccountScope, V1GenesisOutcome, V1PublicationOutcome,
+    V1PublicationRejection, account::MailDelivery,
 };
 use situate_sync_protocol::{
     AccountScope, EntryReceipt, GenesisAttachment, GenesisReceipt, GenesisRequest,
@@ -146,26 +146,22 @@ fn dispatch(
         let scope = request.scope();
         require_deployment(store, scope.service)?;
         let outcome = match request.entry() {
-            Some(entry) => store.publish_v1_first(session, scope, entry).map(Some),
-            None => store.v1_first_publication_receipt(session, scope, request.operation()),
+            Some(entry) => store.publish_v1(session, scope, entry).map(Some),
+            None => store.v1_publication_receipt(session, scope, request.operation()),
         }
         .map_err(|error| record_error(store, bearer, error))?;
         let reply = match outcome {
-            Some(V1FirstPublicationOutcome::Committed(entry_hash)) => {
+            Some(V1PublicationOutcome::Committed(entry_hash)) => {
                 EntryReceipt::Committed { entry_hash }
             }
-            Some(V1FirstPublicationOutcome::Rejected(reason)) => {
-                EntryReceipt::Rejected(match reason {
-                    V1FirstPublicationRejection::StaleState => ReservationRejection::StaleState,
-                    V1FirstPublicationRejection::MissingMaterial => {
-                        ReservationRejection::MissingMaterial
-                    }
-                    V1FirstPublicationRejection::Capacity => ReservationRejection::Capacity,
-                    V1FirstPublicationRejection::InvalidTransition => {
-                        ReservationRejection::InvalidTransition
-                    }
-                })
-            }
+            Some(V1PublicationOutcome::Rejected(reason)) => EntryReceipt::Rejected(match reason {
+                V1PublicationRejection::StaleState => ReservationRejection::StaleState,
+                V1PublicationRejection::MissingMaterial => ReservationRejection::MissingMaterial,
+                V1PublicationRejection::Capacity => ReservationRejection::Capacity,
+                V1PublicationRejection::InvalidTransition => {
+                    ReservationRejection::InvalidTransition
+                }
+            }),
             None => EntryReceipt::NotRecorded,
         };
         return request.encode_receipt(reply).map_err(encoding_error);
