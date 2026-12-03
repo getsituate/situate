@@ -924,6 +924,28 @@ fn offline_upgrade_preserves_v1_data_and_rolls_back_on_interruption() {
     let mut upgrade = spawn_upgrade(step, &expected);
     assert!(upgrade.wait_exit().success(), "{}", upgrade.stderr());
     assert!(!spawn_upgrade(step, &expected).wait_exit().success());
+    let step = "--migrate-v10-to-v11";
+    assert!(
+        !spawn_upgrade(step, &format!("{system}:{other_oid}"))
+            .wait_exit()
+            .success()
+    );
+    interrupt(&mut pg, step);
+    assert!(matches!(
+        Store::open(db.url(), false),
+        Err(Error::IncompatibleStore)
+    ));
+    assert!(
+        pg.query_one(
+            "SELECT version = 10 AND to_regclass('v1_pairing_attempts') IS NULL FROM store_format",
+            &[],
+        )
+        .unwrap()
+        .get::<_, bool>(0)
+    );
+    let mut upgrade = spawn_upgrade(step, &expected);
+    assert!(upgrade.wait_exit().success(), "{}", upgrade.stderr());
+    assert!(!spawn_upgrade(step, &expected).wait_exit().success());
     drop(Store::open(other_db.url(), true).unwrap());
     let installed_layout = |pg: &mut postgres::Client| {
         let row = pg.query_one(

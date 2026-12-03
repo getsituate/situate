@@ -14,11 +14,11 @@ use situate_sync::{
 };
 use situate_sync_protocol::{
     AccountScope, CopyCatalogRequest, EntryReceipt, GenesisAttachment, GenesisReceipt,
-    GenesisRequest, MAX_STAGED_UNIT_REQUEST_BYTES, OpenRecoveryRequest, PublicationRequest,
-    RecoveryAdmissionRequest, RecoveryLogPage, RecoveryLogRequest, RecoveryOpening,
-    ReservationReceipt, ReservationRejection, ReservationRequest, ReservationResponse,
-    RestartRequest, RestartVerificationReply, RestartVerificationRequest, RetainedUnitRequest,
-    SessionIdentity, StagedUnitRequest, UuidV4,
+    GenesisRequest, MAX_STAGED_UNIT_REQUEST_BYTES, OpenRecoveryRequest, PairingLogRequest,
+    PairingRequest, PublicationRequest, RecoveryAdmissionRequest, RecoveryLogPage,
+    RecoveryLogRequest, RecoveryOpening, ReservationReceipt, ReservationRejection,
+    ReservationRequest, ReservationResponse, RestartRequest, RestartVerificationReply,
+    RestartVerificationRequest, RetainedUnitRequest, SessionIdentity, StagedUnitRequest, UuidV4,
 };
 use tokio::sync::Semaphore;
 
@@ -260,6 +260,20 @@ fn dispatch(
         .map_err(|error| record_error(store, bearer, error))?
         .ok_or(HttpError(StatusCode::NOT_FOUND))?;
         return request.encode_reference(reference).map_err(encoding_error);
+    }
+    if let Ok(request) = PairingRequest::decode(bytes) {
+        require_deployment(store, request.scope.service)?;
+        let reply = store
+            .v1_pairing(session, &request)
+            .map_err(|error| record_error(store, bearer, error))?;
+        return request.encode_response(&reply).map_err(encoding_error);
+    }
+    if let Ok(request) = PairingLogRequest::decode(bytes) {
+        require_deployment(store, request.scope().service)?;
+        let (view, page) = store
+            .read_v1_pairing_log(session, request)
+            .map_err(|error| record_error(store, bearer, error))?;
+        return request.encode_page(&view, &page).map_err(encoding_error);
     }
     let request =
         RecoveryLogRequest::decode(bytes).map_err(|_| HttpError(StatusCode::BAD_REQUEST))?;

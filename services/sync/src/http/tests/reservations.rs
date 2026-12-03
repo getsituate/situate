@@ -20,6 +20,7 @@ use super::{
 
 #[path = "catalog.rs"]
 mod catalog;
+mod pairing;
 mod restart;
 
 const RECORDS: &str = "/v1/sync/records";

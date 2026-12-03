@@ -8,4 +8,7 @@ pub(crate) fn sweep(store: &mut Store) {
     if let Err(error) = store.expire_staged_batch() {
         eprintln!("situate-sync: cannot clean up expired uploads: {error}");
     }
+    if let Err(error) = store.expire_pairing_batch() {
+        eprintln!("situate-sync: cannot clean up expired pairing attempts: {error}");
+    }
 }

@@ -1,3 +1,8 @@
+use situate_sync_protocol::{
+    PairingAction, PairingLogRequest, PairingPhase, PairingResponse, PairingValue,
+};
+
+use super::super::pairing::{pairing_call, pairing_reply, write_phase};
 use super::*;
 use situate_sync_protocol::{CopyCatalogPage, CopyCatalogRequest, CopyCatalogState};
 
@@ -240,6 +245,35 @@ fn cutover_rejection_and_transaction_rollback_keep_old_current_until_exact_publi
                 .unwrap();
             let (recovery_open, admission) =
                 prepare_admission(&app, &candidate, other.device, scope, &key).await;
+            let PairingResponse::Opened(pairing) = pairing_reply(
+                &app,
+                &candidate,
+                scope,
+                PairingAction::Open {
+                    approver: identity.device,
+                    recipient: recovery_open.recipient,
+                },
+            )
+            .await
+            else {
+                panic!()
+            };
+            let phase = PairingPhase::ApproverCommitment;
+            let value = PairingValue::Commitment([0x50; 32]);
+            assert_eq!(
+                pairing_reply(
+                    &app,
+                    &owner,
+                    scope,
+                    write_phase(pairing, phase, value.clone())
+                )
+                .await,
+                PairingResponse::Written
+            );
+            let pairing_read = PairingAction::Read {
+                attempt: pairing.attempt,
+                phase,
+            };
             let old_read = RetainedUnitRequest {
                 scope,
                 id: old_manifest.id,
@@ -285,6 +319,10 @@ fn cutover_rejection_and_transaction_rollback_keep_old_current_until_exact_publi
             .unwrap();
             let rejection = RestartReceipt::Rejected(ReservationRejection::MissingMaterial);
             assert_eq!(restart_record(&app, &owner, &request).await, rejection);
+            assert_eq!(
+                pairing_reply(&app, &candidate, scope, pairing_read.clone()).await,
+                PairingResponse::Phase(Some(value.clone()))
+            );
             assert_eq!(
                 restart_record(&app, &owner, &lookup(RestartAction::Cutover, scope, 7)).await,
                 rejection
@@ -364,6 +402,10 @@ fn cutover_rejection_and_transaction_rollback_keep_old_current_until_exact_publi
                     .status(),
                 StatusCode::OK
             );
+            assert_eq!(
+                pairing_reply(&app, &candidate, scope, pairing_read.clone()).await,
+                PairingResponse::Phase(Some(value))
+            );
             let db_url = url.to_owned();
             blocking(state.clone(), move |_| {
             fixture_database::connect(&db_url).batch_execute("DROP TRIGGER reject_retirement ON v1_staged_units; DROP FUNCTION reject_retirement();").unwrap();
@@ -389,14 +431,29 @@ fn cutover_rejection_and_transaction_rollback_keep_old_current_until_exact_publi
                   (SELECT count(*) FROM v1_recovery_challenges WHERE copy_id = $1),
                   (SELECT attachment IS NULL FROM v1_genesis WHERE copy_id = $1),
                   (SELECT array_agg(device_id) FROM v1_restart_supersession_members WHERE successor_id = $2),
-                  (SELECT verifier IS NULL FROM v1_restart_verifications WHERE successor_id = $2) FROM limits",
+                  (SELECT verifier IS NULL FROM v1_restart_verifications WHERE successor_id = $2),
+                  (SELECT count(*) FROM v1_pairing_phases WHERE copy_id = $1),
+                  (SELECT count(*) FROM v1_pairing_attempts WHERE copy_id = $1 AND context IS NULL)
+                 FROM limits",
                 &[&old_id, &successor_id],
             ).unwrap();
             assert_eq!((row.get::<_, i64>(0), row.get::<_, i64>(1), row.get::<_, i64>(2)), (100, 0, 0));
             assert!(row.get::<_, bool>(3) && row.get::<_, bool>(5));
             assert_eq!(row.get::<_, Vec<String>>(4), vec![old_actor]);
+            assert_eq!((row.get::<_, i64>(6), row.get::<_, i64>(7)), (0, 1));
             Ok(())
         }).await.unwrap();
+            empty(
+                pairing_call(&app, &candidate, scope, pairing_read).await,
+                StatusCode::FORBIDDEN,
+            )
+            .await;
+            let pairing_log = PairingLogRequest::new(scope, None, 128, pairing.attempt).unwrap();
+            empty(
+                call_records(&app, Some(&candidate), CBOR, pairing_log.encode()).await,
+                StatusCode::FORBIDDEN,
+            )
+            .await;
             let committed = RestartReceipt::Committed {
                 successor: target.successor,
                 entry_hash: target.first_entry_hash,
