@@ -1,4 +1,4 @@
-import { expect, test, type Page } from "./test";
+import { expect, test, type Locator, type Page } from "./test";
 import {
   shellState,
   workspaceFixture,
@@ -558,6 +558,11 @@ for (const width of [1280, 1000]) {
   });
 }
 
+async function clickConversationOptions(options: Locator) {
+  await options.locator("..").hover();
+  await options.click();
+}
+
 test("right-click opens the conversation menu without selecting the row", async ({
   page,
 }) => {
@@ -622,7 +627,7 @@ for (const viewport of [
       ).toBe("nowrap");
       const before = await row.boundingBox();
       await visual.capture("chat.conversations.title-single-line");
-      await options.click();
+      await clickConversationOptions(options);
       const menu = page.getByRole("menu", {
         name: `Conversation options: ${fullTitle}`,
         exact: true,
@@ -660,7 +665,7 @@ for (const viewport of [
         );
       }
       await visual.capture("chat.conversations.title-renamed");
-      await options.click();
+      await clickConversationOptions(options);
       await page
         .getByRole("menuitem", { name: "Rename conversation", exact: true })
         .click();
@@ -681,7 +686,7 @@ for (const viewport of [
           exact: true,
         }),
       ).toBeVisible();
-      await options.click();
+      await clickConversationOptions(options);
       await page
         .getByRole("menuitem", { name: "Rename conversation", exact: true })
         .click();
@@ -690,7 +695,7 @@ for (const viewport of [
         .getByRole("button", { name: "Cancel rename", exact: true })
         .click();
       await expect(title).toHaveText("Garden with reading corner");
-      await options.click();
+      await clickConversationOptions(options);
       await page
         .getByRole("menuitem", { name: "Rename conversation", exact: true })
         .click();
@@ -747,8 +752,10 @@ test(
     await item.hover();
     await expect(shortcut).toHaveCSS("opacity", "1");
     await expect(options).toHaveCSS("opacity", "1");
-    expect(await titleText.evaluate((node) => node.clientWidth)).toBeLessThan(
-      idleWidth,
+    const archiveWidth = (await shortcut.boundingBox())!.width;
+    const optionsWidth = (await options.boundingBox())!.width;
+    expect(await titleText.evaluate((node) => node.clientWidth)).toBe(
+      idleWidth - archiveWidth - optionsWidth,
     );
     await page.mouse.move(0, 0);
     await expect(shortcut).toHaveCSS("opacity", "0");
@@ -810,7 +817,7 @@ test("narrow sidebar keeps archive in the menu and reports a failed save", async
   const options = sidebar.getByRole("button", {
     name: "Conversation options: Garden plans",
   });
-  await options.hover();
+  await options.locator("..").hover();
   await expect(
     sidebar.getByRole("button", { name: "Archive Garden plans", exact: true }),
   ).toHaveCount(0);
@@ -818,7 +825,7 @@ test("narrow sidebar keeps archive in the menu and reports a failed save", async
     name: "Archive conversation",
     exact: true,
   });
-  await options.click();
+  await clickConversationOptions(options);
   await action.click();
   const error = page
     .getByRole("alert")
@@ -826,7 +833,7 @@ test("narrow sidebar keeps archive in the menu and reports a failed save", async
   await expect(error).toBeVisible();
   await error.locator("..").press("Escape");
   await expect(options).toBeFocused();
-  await options.click();
+  await clickConversationOptions(options);
   await action.click();
   const archive = sidebar.locator(".conversation-archive");
   const summary = archive.locator("summary");
@@ -994,7 +1001,7 @@ for (const viewport of [
         name: "Conversation options: Garden plan",
         exact: true,
       });
-      await options.click();
+      await clickConversationOptions(options);
       await page
         .getByRole("menuitem", { name: "Delete conversation…", exact: true })
         .click();
@@ -1011,7 +1018,7 @@ for (const viewport of [
       await dialog.press("Escape");
       await expect(dialog).toBeHidden();
       await expect(options).toBeFocused();
-      await options.click();
+      await clickConversationOptions(options);
       await page
         .getByRole("menuitem", { name: "Delete conversation…", exact: true })
         .press("Enter");
@@ -1096,12 +1103,11 @@ for (const viewport of [
         .getByRole("button", { name: "Reading list", exact: true })
         .click();
       await openNavigation(page);
-      await page
-        .getByRole("button", {
-          name: "Conversation options: Garden plan",
-          exact: true,
-        })
-        .click();
+      const options = page.getByRole("button", {
+        name: "Conversation options: Garden plan",
+        exact: true,
+      });
+      await clickConversationOptions(options);
       await page
         .getByRole("menuitem", { name: "Delete conversation…", exact: true })
         .click();
@@ -1115,12 +1121,7 @@ for (const viewport of [
       await expect(
         page.locator(".conversation-destination .working-indicator"),
       ).toHaveCount(1);
-      await page
-        .getByRole("button", {
-          name: "Conversation options: Garden plan",
-          exact: true,
-        })
-        .click();
+      await clickConversationOptions(options);
       await page
         .getByRole("menuitem", { name: "Delete conversation…", exact: true })
         .click();
@@ -1145,6 +1146,8 @@ for (const viewport of [
     `switching the visible chat leaves a background response running at ${viewport.width}px`,
     { tag: viewport.width < 600 ? "@visual-mobile" : "@visual-desktop" },
     async ({ page, visual }) => {
+      const firstTitle =
+        "Plan the garden with a quiet reading corner and plenty of space for herbs and vegetables";
       await workspaceFixture(
         page,
         { ...shellState, mobile: viewport.width < 600 },
@@ -1156,7 +1159,7 @@ for (const viewport of [
           aiModel: "test-model",
           aiHoldResponse: true,
           aiConversations: [
-            { id: "legacy", title: "", draft: "" },
+            { id: "legacy", title: firstTitle, draft: "" },
             { id: "second", title: "", draft: "" },
           ],
         },
@@ -1167,6 +1170,14 @@ for (const viewport of [
         name: "Message",
         exact: true,
       });
+      const tabTitle = page
+        .locator(".topic-tab-select, .mobile-tab-trigger")
+        .getByText(firstTitle, { exact: true });
+      await expect(tabTitle).toBeVisible();
+      const idleTabWidth = await tabTitle.evaluate((node) => node.clientWidth);
+      expect(
+        await tabTitle.evaluate((node) => node.scrollWidth),
+      ).toBeGreaterThan(idleTabWidth);
       await draft.fill("First topic");
       await page
         .getByRole("button", {
@@ -1198,16 +1209,13 @@ for (const viewport of [
           .first()
           .getByRole("img", { name: "Responding…", exact: true }),
       ).toBeVisible();
-      await expect(
-        page.locator(".conversation-destination").first(),
-      ).toContainText("First topic");
       const activity = page.locator(
         ".topic-tabs .working-indicator, .mobile-tab-trigger .working-indicator",
       );
       await expect(activity).toHaveCount(0);
       await expect(
         page.locator(".conversation-destination").first(),
-      ).toHaveText("First topic");
+      ).toHaveText(firstTitle);
       await page.emulateMedia({ reducedMotion: "reduce" });
       if (viewport.width >= 600) {
         await page.locator(".conversations .section-heading button").hover();
@@ -1226,6 +1234,9 @@ for (const viewport of [
       await page.locator(".conversation-destination").first().click();
       await expect(activity).toHaveCount(1);
       await expect(activity).toHaveAccessibleName("Working");
+      expect(await tabTitle.evaluate((node) => node.clientWidth)).toBeLessThan(
+        idleTabWidth,
+      );
       await expect(activity.locator("svg")).toHaveAttribute(
         "data-mini-frame",
         "rest",
@@ -1252,6 +1263,7 @@ for (const viewport of [
         "A streamed test response.",
       );
       await expect(activity).toHaveCount(0);
+      await expect(tabTitle).toHaveJSProperty("clientWidth", idleTabWidth);
       await expect(
         page.locator(".conversation-destination .working-indicator"),
       ).toHaveCount(0);
@@ -1259,7 +1271,7 @@ for (const viewport of [
       await openNavigation(page);
       await expect(
         page.locator(".conversation-destination").first(),
-      ).toHaveAccessibleName("First topic");
+      ).toHaveAccessibleName(firstTitle);
       await page.locator(".conversation-destination").last().click();
       await expect(draft).toHaveValue("Unsent second topic");
       expect(
