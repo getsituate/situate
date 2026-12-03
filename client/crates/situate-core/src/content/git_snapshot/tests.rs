@@ -1,5 +1,8 @@
 use super::*;
-use crate::sync_git_snapshot::{allows_retained_ref, stage_local_history};
+use crate::{
+    sync_git_snapshot::{allows_retained_ref, stage_local_history},
+    sync_pack::StagedPack,
+};
 use std::fs;
 
 const LIMIT: u64 = 1024 * 1024;

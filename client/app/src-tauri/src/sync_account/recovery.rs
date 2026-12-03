@@ -15,7 +15,7 @@ use situate_sync_protocol::{
     Digest, EntryBody, EntryReceipt, GenesisAttachment, Id, LocalRecoveryRecipient, OpenedRecovery,
     ReceivedRecoveryChallenge, RecoveryAdmissionRequest, RecoveryKey, RecoveryLogRequest,
     RecoveryProofError, ReservationRejection, Scope, SignedEntry, Transition, UnitHeader,
-    UnitPosition, UuidV4, VerifiedLog, manifest::ManifestPolicy, open, open_recovery,
+    UnitPosition, UuidV4, VerifiedLog, open, open_recovery,
 };
 use uuid::Uuid;
 use zeroize::Zeroizing;
@@ -144,14 +144,14 @@ impl Service {
         data: &Path,
         email: &str,
         target: RecoveryTarget,
-        policy: &ManifestPolicy<'_>,
+        max_staged_bytes: u64,
     ) -> Result<StagedRevision, DownloadError> {
         stage_member_revision(
             self.recovery_records(data, email)?,
             Arc::new(key_handoff::KEY_VAULT),
             data,
             target,
-            policy,
+            max_staged_bytes,
         )
         .await
     }

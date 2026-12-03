@@ -45,6 +45,48 @@ struct Note {
     text: String,
 }
 
+/// Reject managed entries that are neither covered by a portable owner nor explicitly device-local.
+/// The workspace lease must already exclude a running or interrupted migration.
+pub fn validate_workspace_inventory(root: &Path) -> io::Result<()> {
+    let root = std::path::absolute(root)?;
+    let marker = open_root(&root)?.open_dir_nofollow(MARKER)?;
+    for entry in marker.entries()? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let name = name
+            .to_str()
+            .ok_or_else(|| invalid("Unclassified workspace state"))?;
+        let kind = entry.file_type()?;
+        let expected = match name {
+            // Subtrees validated by their owning stores, or protected by the migration lease.
+            "history.git" | "drafts" | "plugins" | "conversations" | ".migrations" => kind.is_dir(),
+            // Workspace records, device-local state, and owner locks.
+            workspace_identity::FILE
+            | WORKSPACE_METADATA_FILE
+            | onboarding::FILE
+            | WORKING_METHOD
+            | "layout.json"
+            | "chat-model.json"
+            | "ai-settings.json"
+            | "ai-connection.json"
+            | "content.lock"
+            | "conversations.lock"
+            | "attachments.lock"
+            | "native-onboarding.lock"
+            | "plugin-state.lock"
+            | "plugin-migration.lock"
+            | "ai-settings.lock"
+            | "ai-connection.lock" => kind.is_file(),
+            name if name.starts_with("attachment-") => kind.is_file(),
+            _ => false,
+        };
+        if !expected {
+            return Err(invalid("Unclassified workspace state"));
+        }
+    }
+    Ok(())
+}
+
 /// Captures workspace identity, compatibility and onboarding records, even for a workspace
 /// with history. The caller must capture all other domains separately from the same
 /// closed, quiescent workspace; this record is not a complete inventory.

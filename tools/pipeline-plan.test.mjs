@@ -194,7 +194,12 @@ test("sync wire code is a shared service and native client build input", () => {
   );
   assert.deepEqual(vectors.lanes[1].suites, ["sync-protocol"]);
 
-  for (const name of ["log", "recovery_wire", "recovery_admission"]) {
+  for (const name of [
+    "log",
+    "manifest",
+    "recovery_wire",
+    "recovery_admission",
+  ]) {
     const embedded = `services/sync/protocol/tests/vectors/${name}_v1.txt`;
     const fixture = planPaths([embedded]);
     assert.equal(fixture.appImpact, false);

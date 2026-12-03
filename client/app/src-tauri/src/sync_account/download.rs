@@ -5,22 +5,24 @@ use situate_sync_protocol::{
     assembly::{
         AssembledPayload, AssemblyError, AuthenticatedInventory, Descriptor, PayloadReader,
     },
-    manifest::{Manifest, ManifestError, ManifestPolicy},
+    manifest::{Manifest, ManifestError},
 };
 
 use super::{
     client::Vault,
+    portable::{
+        MAX_STAGED_BYTES, fits_domain_limits, lists_every_domain, manifest_policy, staging_dir,
+    },
     records::{RecordError, Records},
     recovery::{RecoveryError, RecoveryTarget, load_verified_member},
 };
-
-const MAX_STAGED_PLAINTEXT_BYTES: u64 = 1_000_000_000;
 
 #[derive(Debug)]
 pub(crate) enum DownloadError {
     Recovery(RecoveryError),
     Transport(RecordError),
     Manifest(ManifestError),
+    IncompleteInventory,
     Assembly(AssemblyError),
     Staging(io::Error),
 }
@@ -46,12 +48,12 @@ impl From<AssemblyError> for DownloadError {
 /// The exact signed revision and its privately staged, authenticated bytes, in
 /// manifest order. No Git object, portable record or workspace has been opened.
 pub(crate) struct StagedRevision {
-    pub(crate) scope: Scope,
-    pub(crate) checkpoint: LogPin,
-    pub(crate) manifest: Manifest,
-    pub(crate) packs: Vec<AuthenticatedPack>,
-    pub(crate) exports: Vec<PayloadReader>,
-    _staging: Arc<tempfile::TempDir>,
+    pub(super) scope: Scope,
+    pub(super) checkpoint: LogPin,
+    pub(super) manifest: Manifest,
+    pub(super) packs: Vec<AuthenticatedPack>,
+    pub(super) exports: Vec<PayloadReader>,
+    pub(super) _staging: Arc<tempfile::TempDir>,
 }
 
 pub(super) async fn stage_member_revision(
@@ -59,7 +61,7 @@ pub(super) async fn stage_member_revision(
     key_vault: Arc<dyn Vault>,
     data: &Path,
     target: RecoveryTarget,
-    policy: &ManifestPolicy<'_>,
+    max_staged_bytes: u64,
 ) -> Result<StagedRevision, DownloadError> {
     let records = records.select_owner(target.scope, target.device).await?;
     let (log, key) = load_verified_member(&records, key_vault, data, target).await?;
@@ -70,18 +72,21 @@ pub(super) async fn stage_member_revision(
     let manifest = records
         .read_retained_unit(scope, epoch, head.manifest())
         .await?;
-    let mut budget = policy.max_payload_bytes.min(MAX_STAGED_PLAINTEXT_BYTES);
-    let policy = ManifestPolicy {
-        max_payload_bytes: budget,
-        ..*policy
-    };
+    let mut budget = max_staged_bytes.min(MAX_STAGED_BYTES);
+    let policy = manifest_policy(budget);
     let inventory = AuthenticatedInventory::open(&context, &key.content_key, &manifest, &policy)
         .map_err(DownloadError::Manifest)?;
     let manifest = inventory.manifest();
+    if !lists_every_domain(manifest) {
+        return Err(DownloadError::IncompleteInventory);
+    }
+    if !fits_domain_limits(manifest) {
+        return Err(AssemblyError::StagingLimit.into());
+    }
     let data = data.to_owned();
     let staging = Arc::new(
         records
-            .prepare_selected(move || staging_dir(&data))
+            .prepare_selected(move || staging_dir(&data, ".sync-download-"))
             .await?
             .map_err(DownloadError::Staging)?,
     );
@@ -131,32 +136,4 @@ async fn assemble(
     Ok(records
         .prepare_selected(move || assembly.finish())
         .await??)
-}
-
-#[cfg(unix)]
-fn staging_dir(data: &Path) -> io::Result<tempfile::TempDir> {
-    use std::{fs, os::unix::fs::PermissionsExt};
-
-    let parent = data.canonicalize()?;
-    for ancestor in parent.ancestors() {
-        match ancestor.join(".situate").symlink_metadata() {
-            Ok(_) => {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    "Synchronization staging cannot be inside a workspace",
-                ));
-            }
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error),
-        }
-    }
-    tempfile::Builder::new()
-        .prefix(".sync-download-")
-        .permissions(fs::Permissions::from_mode(0o700))
-        .tempdir_in(parent)
-}
-
-#[cfg(not(unix))]
-fn staging_dir(_data: &Path) -> io::Result<tempfile::TempDir> {
-    Err(io::ErrorKind::Unsupported.into())
 }

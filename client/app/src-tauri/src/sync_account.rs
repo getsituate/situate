@@ -12,6 +12,14 @@ mod download;
 #[cfg(desktop)]
 pub(crate) mod local_http;
 #[cfg(desktop)]
+mod portable;
+#[cfg(desktop)]
+#[expect(
+    dead_code,
+    reason = "Detached reconstruction has no workspace admission caller yet."
+)]
+mod reconstruct;
+#[cfg(desktop)]
 pub(crate) mod records;
 #[cfg(desktop)]
 #[expect(
@@ -21,6 +29,12 @@ pub(crate) mod records;
 pub(crate) mod recovery;
 #[cfg(desktop)]
 pub(crate) mod reservation;
+#[cfg(desktop)]
+#[expect(
+    dead_code,
+    reason = "Prepared ciphertext is not connected to the publication coordinator yet."
+)]
+mod upload;
 
 #[derive(Deserialize)]
 #[serde(
