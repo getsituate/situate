@@ -352,7 +352,7 @@ impl Workspaces {
         )
     }
 
-    fn with_authorization_session<T>(
+    pub(crate) fn with_authorization_session<T>(
         &self,
         window: &str,
         authorization: &AuthorizationSession,
