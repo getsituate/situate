@@ -33,19 +33,27 @@ pub(crate) struct LocalHttp {
     origin: Url,
     http: reqwest::Client,
     service_namespace: [u8; 32],
+    profile: Option<&'static str>,
 }
 
 impl LocalHttp {
     pub(super) fn capture() -> Option<Self> {
         #[cfg(all(dev, debug_assertions))]
         {
-            Self::from_handoff(
+            let mut http = Self::from_handoff(
                 std::env::var("SITUATE_DEV_SYNC_API_URL").ok().as_deref(),
                 std::env::var("SITUATE_DEV_SYNC_API_CA").ok().as_deref(),
                 std::env::var("SITUATE_DEV_SYNC_SERVICE_NAMESPACE")
                     .ok()
                     .as_deref(),
-            )
+            )?;
+            http.profile = match std::env::var("SITUATE_DEV_SYNC_PROFILE").as_deref() {
+                Ok("primary") => Some("primary"),
+                Ok("secondary") => Some("secondary"),
+                Err(std::env::VarError::NotPresent) => None,
+                _ => return None,
+            };
+            Some(http)
         }
         #[cfg(not(all(dev, debug_assertions)))]
         None
@@ -76,6 +84,7 @@ impl LocalHttp {
             origin,
             http,
             service_namespace,
+            profile: None,
         })
     }
 
@@ -86,11 +95,16 @@ impl LocalHttp {
             origin: Url::parse(&format!("http://{endpoint}")).unwrap(),
             http: client_builder().build().unwrap(),
             service_namespace: [0; 32],
+            profile: None,
         }
     }
 
     pub(super) fn is_https(&self) -> bool {
         self.origin.scheme() == "https"
+    }
+
+    pub(super) fn profile(&self) -> Option<&'static str> {
+        self.profile
     }
 
     pub(super) fn service_namespace(&self) -> [u8; 32] {

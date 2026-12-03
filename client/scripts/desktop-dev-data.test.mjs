@@ -42,6 +42,33 @@ test("desktop data is persistent, independent per worktree and canonical across 
   assert.equal(await desktopDevDataRoot(alias), paths[0]);
 });
 
+test("sync profiles keep independent app data without opening ordinary development data", async (t) => {
+  const root = await fixture(t);
+  const app = join(root, "client", "app");
+  await mkdir(app, { recursive: true });
+  const ordinary = await desktopDevDataRoot(app);
+  const primary = await desktopDevDataRoot(app, "primary");
+  const secondary = await desktopDevDataRoot(app, "secondary");
+  assert.notEqual(primary, secondary);
+  assert.notEqual(primary, ordinary);
+  assert.notEqual(secondary, ordinary);
+  await writeFile(join(primary, "preference"), "first device");
+  assert.equal(
+    await readFile(
+      join(await desktopDevDataRoot(app, "primary"), "preference"),
+      "utf8",
+    ),
+    "first device",
+  );
+  await assert.rejects(readFile(join(secondary, "preference")), {
+    code: "ENOENT",
+  });
+  await assert.rejects(
+    desktopDevDataRoot(app, ".."),
+    /Invalid local sync profile/,
+  );
+});
+
 for (const nested of [false, true]) {
   test(`desktop data rejects ${nested ? "nested" : "root"} symlinks without touching their target`, async (t) => {
     const root = await fixture(t);

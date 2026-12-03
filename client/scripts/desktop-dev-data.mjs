@@ -10,8 +10,11 @@ async function rejectSymlinks(directory) {
   }
 }
 
-export async function desktopDevDataRoot(appRoot) {
-  const directory = join(dirname(await realpath(appRoot)), ".desktop-dev-data");
+export function isSyncProfile(profile) {
+  return profile === "primary" || profile === "secondary";
+}
+
+async function privateDirectory(directory) {
   try {
     await mkdir(directory, { mode: 0o700 });
   } catch (error) {
@@ -20,6 +23,19 @@ export async function desktopDevDataRoot(appRoot) {
   const stat = await lstat(directory);
   if (!stat.isDirectory() || stat.isSymbolicLink())
     throw new Error(`Unsafe desktop development data directory: ${directory}`);
+  return directory;
+}
+
+export async function desktopDevDataRoot(appRoot, profile) {
+  const client = dirname(await realpath(appRoot));
+  if (profile !== undefined && !isSyncProfile(profile))
+    throw new Error("Invalid local sync profile.");
+  const root = await privateDirectory(
+    join(client, profile ? ".desktop-sync-dev-data" : ".desktop-dev-data"),
+  );
+  const directory = profile
+    ? await privateDirectory(join(root, profile))
+    : root;
   await rejectSymlinks(directory);
   return directory;
 }

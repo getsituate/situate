@@ -40,6 +40,7 @@ test("desktop launches use the current checkout branch in the product name", asy
         fileURLToPath(new URL("./macos-desktop-dev.mjs", import.meta.url)),
         root,
         "Situate - dev-build-app-name",
+        "{}",
       ]);
       const child = new EventEmitter();
       queueMicrotask(() => child.emit("exit", 0, null));
@@ -141,6 +142,14 @@ test("partial and duplicate sync arguments are rejected without forwarding them"
   const ca = `--dev-sync-api-ca=${selected.ca}`;
   const namespace = `--dev-sync-api-namespace=${selected.namespace}`;
   for (const args of [
+    ["--dev-sync-profile=secondary"],
+    [
+      url,
+      ca,
+      namespace,
+      "--dev-sync-profile=primary",
+      "--dev-sync-profile=secondary",
+    ],
     [url],
     [ca],
     [namespace],
@@ -153,6 +162,71 @@ test("partial and duplicate sync arguments are rejected without forwarding them"
       /URL, CA, and service namespace together/,
     );
   }
+});
+
+test("the second sync client uses a distinct profile and the fixture release version", () => {
+  const launch = desktopDevLaunch([
+    `--dev-sync-api-url=${selected.url}`,
+    `--dev-sync-api-ca=${selected.ca}`,
+    `--dev-sync-api-namespace=${selected.namespace}`,
+    "--dev-sync-profile=secondary",
+  ]);
+  assert.equal(launch.profile, "secondary");
+  assert.deepEqual(launch.args, []);
+  const appRoot = "/client/app";
+  const root = "/client/.desktop-sync-dev-data/secondary";
+  const productName = "Situate - sync (secondary)";
+  const version = "2026.12.4";
+  const command = tauriDevCommand(
+    appRoot,
+    "http://127.0.0.1:49152",
+    [],
+    {},
+    {
+      ...launch,
+      appDataRoot: root,
+      productName,
+      runner: macosDesktopDevRunner(appRoot, productName, {
+        profile: launch.profile,
+        version,
+      }),
+      version,
+    },
+  );
+  assert.equal(command.env.SITUATE_DEV_SYNC_PROFILE, "secondary");
+  assert.equal(command.env[syncNamespaceKey], selected.namespace);
+  const config = JSON.parse(command.args[2]);
+  assert.equal(config.version, "2026.12.4");
+  assert.equal(config.identifier, "dev.situate.client.sync.secondary");
+  assert.equal(config.productName, "Situate - sync (secondary)");
+  const runnerArgs = config.build.runner.args[1];
+  const prefix = `target.'cfg(target_os = "macos")'.runner = `;
+  assert.deepEqual(JSON.parse(runnerArgs.slice(prefix.length)).slice(2), [
+    "/client/app",
+    "Situate - sync (secondary)",
+    '{"profile":"secondary","version":"2026.12.4"}',
+  ]);
+  assert.deepEqual(config.app, { appDirectoriesOverride: root });
+  assert.throws(
+    () =>
+      tauriDevCommand(
+        "/client/app",
+        "http://127.0.0.1:49152",
+        [],
+        {},
+        { profile: "secondary" },
+      ),
+    /requires a version, data folder, and sync service/,
+  );
+  const ordinary = tauriDevCommand(
+    "/client/app",
+    "http://127.0.0.1:49152",
+    [],
+    {
+      situate_dev_sync_profile: "secondary",
+    },
+  );
+  assert.equal(Object.hasOwn(ordinary.env, "situate_dev_sync_profile"), false);
 });
 
 test("the Tauri command rejects an invalid origin, CA, or namespace", () => {

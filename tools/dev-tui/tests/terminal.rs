@@ -1002,7 +1002,7 @@ const DESKTOP_ARGS: &str = "--silent\n--logs-max=0\nrun\ndev:client\n";
 
 fn desktop_sync_args(port: u16, ca: &str, namespace: &str) -> String {
     format!(
-        "{DESKTOP_ARGS}--\n--dev-sync-api-url=https://127.0.0.1:{port}\n--dev-sync-api-ca={ca}--dev-sync-api-namespace={namespace}\n"
+        "{DESKTOP_ARGS}--\n--dev-sync-api-url=https://127.0.0.1:{port}\n--dev-sync-api-ca={ca}--dev-sync-api-namespace={namespace}\n--dev-sync-profile=primary\n"
     )
 }
 
@@ -1251,6 +1251,29 @@ fn desktop_launch_uses_only_its_ready_worktree_stack_and_never_retargets() {
         console.keys(b"qy");
         console.finish();
     }
+}
+
+#[test]
+fn second_desktop_uses_a_separate_profile_at_the_ready_local_service() {
+    let mut console = Console::start();
+    let service = sync_fixture(&console);
+    console.keys(b"C");
+    console.wait_for(|s| s.text().contains("Start the local sync service"));
+    assert!(!console.root.path().join("client.pid").exists());
+
+    fs::write(service.join("endpoint"), FIRST_ENDPOINTS).unwrap();
+    console.keys(b"S");
+    console.wait_for(|s| s.text().contains("API: https://127.0.0.1:41231"));
+    console.keys(b"C");
+    console.wait_for(|s| s.file("client.pid"));
+    let args = fs::read_to_string(console.root.path().join("client.args")).unwrap();
+    assert_eq!(
+        args,
+        desktop_sync_args(41231, FIRST_CA, &"0123456789abcdef".repeat(4))
+            .replace("--dev-sync-profile=primary", "--dev-sync-profile=secondary")
+    );
+    console.keys(b"qy");
+    console.finish();
 }
 
 #[test]
