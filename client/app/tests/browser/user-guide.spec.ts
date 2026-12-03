@@ -20,6 +20,33 @@ async function openSettings(page: Page) {
     .click();
 }
 
+test("middle-click opens a guide cross-reference in a new tab", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await workspaceFixture(page, shellState);
+  await page.goto("/");
+  await openSettings(page);
+  await page.getByRole("button", { name: "User guide", exact: true }).click();
+  await page
+    .getByRole("navigation", { name: "Topics" })
+    .getByRole("button", { name: guideTitle })
+    .click();
+  const heading = page.getByRole("heading", {
+    name: "Connect an AI provider",
+    exact: true,
+  });
+  await page
+    .getByRole("link", { name: "Connect an AI provider", exact: true })
+    .click({ button: "middle" });
+  await expect(page.getByRole("tab")).toHaveCount(2);
+  await expect(heading).toBeVisible();
+  await page.getByRole("tab").first().click();
+  await expect(
+    page.getByRole("heading", { name: guideTitle, exact: true }),
+  ).toBeVisible();
+});
+
 test("user guide is a pane view with article history and retained work @visual-desktop", async ({
   page,
   visual,

@@ -16,7 +16,7 @@ const props = defineProps<{
   period: HistoryPeriod;
   scope: string;
   resumableRun?: string;
-  openReference?: (reference: ContentReference) => void;
+  openReference?: (reference: ContentReference, inNewTab?: boolean) => void;
 }>();
 const emit = defineEmits<{
   preview: [preview: NonNullable<RetainedQuestion["preview"]>];

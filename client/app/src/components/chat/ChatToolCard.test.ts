@@ -7,6 +7,7 @@ import ChatTranscript from "./ChatTranscript.vue";
 import { initialFormats, setPreferences } from "@situate/localization";
 import type { AssistantMessage, ToolResultMessage } from "../../ai/contracts";
 import { bindCoordinator } from "../../layout/registry";
+import { openInNewTabKey } from "../../layout/tab-navigation";
 
 enableAutoUnmount(afterEach);
 
@@ -55,6 +56,7 @@ test("opens a document result with its exact reference in the originating worksp
   const ref = { source, id: "r-1", identity: "stable", revision: "v3" };
   const unnamed = { ...ref, id: "r-2" };
   const open = vi.fn(async () => true);
+  const openInNewTab = vi.fn();
   const unbind = bindCoordinator({
     workspaceId: "garden",
     open,
@@ -68,6 +70,7 @@ test("opens a document result with its exact reference in the originating worksp
   });
   try {
     const wrapper = mount(ChatToolCard, {
+      global: { provide: { [openInNewTabKey]: openInNewTab } },
       props: {
         scope: "garden",
         call: {
@@ -104,6 +107,12 @@ test("opens a document result with its exact reference in the originating worksp
       undefined,
       { document: unnamed },
     );
+    await links[0]!.trigger("mousedown", { button: 1 });
+    expect(openInNewTab).toHaveBeenCalledExactlyOnceWith(
+      { kind: "view", viewId: "documents" },
+      { document: ref },
+    );
+    expect(open).toHaveBeenCalledTimes(1);
   } finally {
     unbind();
   }

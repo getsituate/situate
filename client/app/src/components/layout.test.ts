@@ -374,6 +374,80 @@ describe("workspace view host", () => {
     },
   );
 
+  it("opens a fresh chat and its file reference in separate tabs", async () => {
+    const wrapper = await mountHost();
+    await openNavigation(wrapper);
+    const newChat = hostButton(wrapper, "⟦navigation.newChat⟧");
+    await newChat.trigger("mousedown", { button: 1 });
+    await settleViews();
+    expect(wrapper.findAll('[role="tab"]')).toHaveLength(1);
+    const release = new MouseEvent("mouseup", {
+      button: 1,
+      bubbles: true,
+      cancelable: true,
+    });
+    newChat.element.dispatchEvent(release);
+    expect(release.defaultPrevented).toBe(true);
+    await newChat.trigger("auxclick", { button: 1 });
+    await settleViews();
+    const composer = wrapper.get<HTMLTextAreaElement>("textarea");
+    expect(composer.element.value).toBe("");
+    expect(document.activeElement).toBe(composer.element);
+    const originalTabs = wrapper.findAll('[role="tab"]');
+    expect(originalTabs).toHaveLength(2);
+    expect(originalTabs[1]!.attributes("aria-selected")).toBe("true");
+
+    const id = wrapper.getComponent(ChatPane).props("conversationId")!;
+    const chat = workspaceChat("garden", id);
+    chat.state.draft = "Check these notes";
+    const reference = {
+      kind: "live",
+      workspaceId: "garden",
+      path: "Notes/Garden.md",
+      anchorRevision: "a".repeat(40),
+    } as const;
+    chat.state.draftReferences = [reference];
+    const nativeInvoke = vi.mocked(invoke).getMockImplementation()!;
+    vi.mocked(invoke).mockImplementation((command, args, options) => {
+      const request = (args as { request?: FilesRequest })?.request;
+      if (
+        command === "files_request" &&
+        (request?.operation === "openExternal" ||
+          request?.operation === "resolveReference")
+      ) {
+        expect(request).toMatchObject({ reference });
+        return Promise.resolve({
+          status: "ok",
+          ...(request.operation === "resolveReference" ? { reference } : {}),
+          document: {
+            path: "Notes/Garden.md",
+            version: { text: "# Garden", revision: "base" },
+            html: "<h1>Garden</h1>",
+            issues: [],
+          },
+        });
+      }
+      return nativeInvoke(command, args, options);
+    });
+    await settleViews();
+    await wrapper
+      .get(".draft-references .reference-open")
+      .trigger("mousedown", {
+        button: 1,
+      });
+    await settleViews();
+    const tabs = wrapper.findAll('[role="tab"]');
+    expect(tabs).toHaveLength(3);
+    expect(tabs[2]!.attributes("aria-selected")).toBe("true");
+    expect(wrapper.get(".document-location h3").text()).toBe("Garden.md");
+
+    await tabs[1]!.trigger("click");
+    await settleViews();
+    expect(wrapper.get<HTMLTextAreaElement>("textarea").element.value).toBe(
+      "Check these notes",
+    );
+  });
+
   it("opens sidebar destinations in new tabs and closes the navigation drawer", async () => {
     const wrapper = await mountHost();
     const destinations = [

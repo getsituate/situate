@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { enableAutoUnmount, flushPromises, mount } from "@vue/test-utils";
 import RenderedFile from "./RenderedFile.vue";
+import { openInNewTabKey } from "../layout/tab-navigation";
 import { filesRequest } from "./api";
 import {
   releaseWorkspace,
@@ -13,8 +14,12 @@ vi.mock("./api", async (original) => ({
 }));
 const invoke = vi.mocked(filesRequest);
 let count = 0;
-function render(html: string, text = "# One") {
+function render(html: string, openInNewTab?: (target: unknown) => void) {
+  const text = "# One";
   return mount(RenderedFile, {
+    global: {
+      provide: openInNewTab ? { [openInNewTabKey]: openInNewTab } : {},
+    },
     props: {
       session: workspaceSession(`renderer-${++count}`),
       path: "Notes/One.md",
@@ -156,6 +161,43 @@ describe("passive Markdown rendering", () => {
     await wrapper.findAll("a")[2]!.trigger("click");
     await flushPromises();
     expect(wrapper.emitted("navigate")).toEqual([["Notes/Two.md"]]);
+  });
+
+  it("opens only internal document targets in a new tab on middle-click", async () => {
+    const openInNewTab = vi.fn();
+    const wrapper = render(
+      '<a href="Two.md">Next</a><a href="https://example.org/article">Elsewhere</a>',
+      openInNewTab,
+    );
+    const link = wrapper.get("a");
+    await link.trigger("auxclick", { button: 2 });
+    expect(invoke).not.toHaveBeenCalled();
+
+    invoke.mockResolvedValueOnce({
+      status: "ok",
+      document: {
+        path: "Notes/Two.md",
+        version: { text: "# Two", revision: "two" },
+        html: "",
+        issues: [],
+      },
+    });
+    await link.trigger("auxclick", { button: 1 });
+    await flushPromises();
+    expect(openInNewTab).toHaveBeenCalledExactlyOnceWith({
+      kind: "view",
+      viewId: "files",
+      contentId: "Notes/Two.md",
+    });
+
+    await wrapper.findAll("a")[1]!.trigger("auxclick", { button: 1 });
+    await flushPromises();
+    expect(invoke.mock.calls[1]?.[0]).toMatchObject({
+      operation: "openExternal",
+      href: "https://example.org/article",
+    });
+    expect(openInNewTab).toHaveBeenCalledTimes(1);
+    expect(wrapper.emitted("navigate")).toBeUndefined();
   });
 
   it("ignores an old workspace link reply even when the new document has identical content", async () => {

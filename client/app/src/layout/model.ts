@@ -128,7 +128,11 @@ export interface PaneAddress {
 }
 
 export type LayoutIntent =
-  | { readonly type: "new-tab"; readonly target?: ViewTarget }
+  | {
+      readonly type: "new-tab";
+      readonly target?: ViewTarget;
+      readonly presentation?: PresentationValue;
+    }
   | { readonly type: "select-tab"; readonly tabId: string }
   | {
       readonly type: "rename-tab";
@@ -354,10 +358,17 @@ function entry(target: ViewTarget, nextId: () => string): NavigationEntry {
   return { id: nextId(), target, presentation: null };
 }
 
-function createPane(target: ViewTarget, nextId: () => string): Pane {
+function createPane(
+  target: ViewTarget,
+  nextId: () => string,
+  presentation: PresentationValue = null,
+): Pane {
   return {
     id: nextId(),
-    navigation: { entries: [entry(target, nextId)], cursor: 0 },
+    navigation: {
+      entries: [{ ...entry(target, nextId), presentation }],
+      cursor: 0,
+    },
   };
 }
 
@@ -365,10 +376,11 @@ function addTab(
   state: LayoutState,
   target: ViewTarget,
   nextId: () => string,
+  presentation?: PresentationValue,
 ): LayoutState {
   if (state.tabs.length >= MAX_OPEN_TABS) return state;
   const id = nextId();
-  const pane = createPane(target, nextId);
+  const pane = createPane(target, nextId, presentation);
   const tab: TopicTab = {
     id,
     name: "",
@@ -425,7 +437,12 @@ export function reduceLayout(
   if (layoutLimit(state, intent)) return state;
   switch (intent.type) {
     case "new-tab":
-      return addTab(state, intent.target ?? { kind: "empty" }, nextId);
+      return addTab(
+        state,
+        intent.target ?? { kind: "empty" },
+        nextId,
+        intent.presentation,
+      );
     case "select-tab":
       return state.tabs.some((tab) => tab.id === intent.tabId) &&
         state.activeTabId !== intent.tabId

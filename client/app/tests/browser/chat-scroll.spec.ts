@@ -462,6 +462,105 @@ test("the scroll-to-end button works in the onboarding conversation", async ({
   await expect(button).toBeHidden();
 });
 
+test("middle-click opens an AI-linked note and its internal Markdown link in separate tabs", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await openChat(page, false, false, "Keep this draft");
+  await page.evaluate((revision) => {
+    const reference = {
+      kind: "live",
+      workspaceId: "garden",
+      path: "Notes/Reading.md",
+      anchorRevision: revision,
+    };
+    const reading = {
+      path: reference.path,
+      version: { text: "# Reading", revision },
+      html: '<h1>Reading</h1><p><a href="Follow-up.md">Follow-up note</a></p>',
+      issues: [],
+    };
+    const followUp = {
+      path: "Notes/Follow-up.md",
+      version: { text: "# Follow-up", revision },
+      html: "<h1>Follow-up</h1>",
+      issues: [],
+    };
+    const host = Reflect.get(window, "__TAURI_INTERNALS__");
+    const invoke = host.invoke.bind(host);
+    host.invoke = async (
+      command: string,
+      args: {
+        request?: {
+          operation: string;
+          path?: string;
+          href?: string;
+          reference?: typeof reference;
+        };
+      },
+    ) => {
+      const request = args.request;
+      if (command === "files_request" && request) {
+        if (
+          request.reference?.anchorRevision === reference.anchorRevision &&
+          request.reference.path === reference.path
+        ) {
+          if (request.operation === "openExternal")
+            return { status: "ok", document: reading };
+          if (request.operation === "resolveReference")
+            return { status: "ok", reference, document: reading };
+        }
+        if (
+          (request.operation === "read" && request.path === followUp.path) ||
+          (request.operation === "openExternal" &&
+            request.href === "Follow-up.md")
+        )
+          return { status: "ok", document: followUp };
+      }
+      return invoke(command, args);
+    };
+    const state = Reflect.get(window, "__scrollChat").state;
+    state.transcript = [
+      ...state.transcript,
+      {
+        role: "toolResult",
+        toolCallId: "linked-note",
+        toolName: "link_file",
+        content: [],
+        isError: false,
+        timestamp: Date.now(),
+        details: { reference },
+      },
+    ];
+  }, revision);
+
+  await page
+    .getByRole("button", { name: "Open Notes/Reading.md" })
+    .click({ button: "middle" });
+  const reading = page.getByRole("tab", {
+    name: "Reading.md",
+    exact: true,
+    selected: true,
+  });
+  await expect(reading).toBeFocused();
+  await page
+    .getByRole("link", { name: "Follow-up note" })
+    .click({ button: "middle" });
+  await expect(
+    page.getByRole("tab", {
+      name: "Follow-up.md",
+      exact: true,
+      selected: true,
+    }),
+  ).toBeFocused();
+  await expect(page.getByRole("tab")).toHaveCount(3);
+
+  await page.getByRole("tab", { name: "Reading notes", exact: true }).click();
+  await expect(
+    page.getByRole("textbox", { name: "Message", exact: true }),
+  ).toHaveValue("Keep this draft");
+});
+
 test("opens an AI-linked document through its workspace reference", async ({
   page,
 }) => {

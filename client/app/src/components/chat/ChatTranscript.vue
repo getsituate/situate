@@ -22,7 +22,7 @@ const props = defineProps<{
   activity: ToolActivity[];
   running: boolean;
   scope: string;
-  openReference?: (reference: ContentReference) => void;
+  openReference?: (reference: ContentReference, inNewTab?: boolean) => void;
   notices?: PluginNotice[];
   questions?: RetainedQuestion[];
   announcement?: PluginNotice;

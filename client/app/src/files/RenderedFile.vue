@@ -1,6 +1,15 @@
 <script setup lang="ts">
 import { localizeError } from "@situate/localization";
-import { computed, onBeforeUnmount, ref, useTemplateRef, watch } from "vue";
+import {
+  computed,
+  inject,
+  onBeforeUnmount,
+  ref,
+  useTemplateRef,
+  watch,
+} from "vue";
+import { openInNewTabKey } from "../layout/tab-navigation";
+import { safeFileTarget } from "./presentation";
 import { request, type WorkspaceSession } from "./sessions";
 import type { FileDocument } from "./api";
 const props = defineProps<{
@@ -13,6 +22,7 @@ const props = defineProps<{
 const emit = defineEmits<{
   navigate: [path: string];
 }>();
+const openInNewTab = inject(openInNewTabKey, undefined);
 const html = ref("");
 const content = useTemplateRef<HTMLElement>("content");
 const error = ref<unknown>("");
@@ -151,6 +161,7 @@ async function follow(event: MouseEvent): Promise<void> {
   const anchor = (event.target as Element).closest("a");
   if (!anchor) return;
   event.preventDefault();
+  if (event.button > 1) return;
   const current = generation;
   const href = anchor.getAttribute("data-file-href") ?? "";
   try {
@@ -177,7 +188,12 @@ async function follow(event: MouseEvent): Promise<void> {
     if (current !== generation) return;
     if (reply.status !== "ok")
       throw new Error(reply.message ?? "files.theLinkCouldNotBeOpened");
-    if (reply.document) emit("navigate", reply.document.path);
+    const path = reply.document?.path;
+    if (!path) return;
+    if (event.button === 1 && openInNewTab) {
+      if (safeFileTarget(path))
+        openInNewTab({ kind: "view", viewId: "files", contentId: path });
+    } else emit("navigate", path);
   } catch (reason) {
     if (current === generation) error.value = reason;
   }

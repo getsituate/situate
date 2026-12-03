@@ -3,6 +3,7 @@ import { t, localizeError } from "@situate/localization";
 import {
   computed,
   defineAsyncComponent,
+  inject,
   nextTick,
   onBeforeUnmount,
   onMounted,
@@ -25,6 +26,7 @@ import {
 import { filesRequest } from "../files/api";
 import { resolveReference } from "../files/reference-operations";
 import type { PresentationValue, ViewTarget } from "../layout/navigation";
+import { openInNewTabKey } from "../layout/tab-navigation";
 import {
   SituateButton,
   SituateIcon,
@@ -817,11 +819,14 @@ function attachDroppedFiles(event: CustomEvent<string>) {
   if (!composer.value || loadError.value || props.navigationOpen) return;
   void chat.value?.attachDroppedFiles(event.detail);
 }
+const openInNewTab = inject(openInNewTabKey, undefined);
 let referenceNavigation = 0;
 async function openReference(
   reference: ContentReference,
   useDefaultApplication = false,
+  inNewTab = false,
 ): Promise<void> {
+  if (inNewTab && !openInNewTab) return;
   const scope = props.workspaceScope,
     owner = chat.value;
   const navigation = ++referenceNavigation;
@@ -859,7 +864,12 @@ async function openReference(
         ? { revision: reference.revision }
         : {}),
     };
-    if (reference.kind === "live") emit("navigate", target, { reference });
+    if (inNewTab)
+      openInNewTab?.(
+        target,
+        reference.kind === "live" ? { reference } : undefined,
+      );
+    else if (reference.kind === "live") emit("navigate", target, { reference });
     else emit("navigate", target);
   } catch (error) {
     if (current()) actionError.value = error;
@@ -1101,6 +1111,9 @@ defineExpose({
                   class="reference-open"
                   :aria-label="t('references.open', { path: reference.path })"
                   @click="openReference(reference)"
+                  @mousedown.middle.prevent="
+                    openReference(reference, false, true)
+                  "
                 >
                   <SituateIcon name="notes" />
                   <span data-localization-content="user">{{
@@ -1122,7 +1135,10 @@ defineExpose({
                 :key="`${workspaceScope}:${conversationId ?? ''}`"
                 :messages="displayedTranscript"
                 :message-offset="chat.state.messageOffset"
-                :open-reference="(reference) => openReference(reference, true)"
+                :open-reference="
+                  (reference, inNewTab) =>
+                    openReference(reference, true, inNewTab)
+                "
                 @preview="questionPreview = $event"
                 :questions="questions"
                 :notices="chat.state.pluginNotices"
@@ -1278,6 +1294,9 @@ defineExpose({
                 class="reference-open"
                 :aria-label="t('references.open', { path: reference.path })"
                 @click="openReference(reference)"
+                @mousedown.middle.prevent="
+                  openReference(reference, false, true)
+                "
               >
                 <span data-localization-content="user">{{
                   reference.path
@@ -1463,6 +1482,9 @@ defineExpose({
                           t('references.open', { path: reference.path })
                         "
                         @click="openReference(reference, true)"
+                        @mousedown.middle.prevent="
+                          openReference(reference, true, true)
+                        "
                       >
                         <ChatAttachmentPreview
                           :scope="workspaceScope"

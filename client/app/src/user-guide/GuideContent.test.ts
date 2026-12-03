@@ -24,7 +24,7 @@ const article: GuideArticle = {
   `,
 };
 
-test("routes article and section links to the pane but does not open unapproved links", async () => {
+test("distinguishes middle clicks on article links without opening unapproved links", async () => {
   const wrapper = mount(GuideContent, { props: { article } });
   await wrapper.get(".guide-prose p").trigger("click");
   await wrapper.get(".guide-prose strong").trigger("click");
@@ -41,7 +41,7 @@ test("routes article and section links to the pane but does not open unapproved 
   expect(offsite.defaultPrevented).toBe(true);
   expect(wrapper.emitted("open")).toEqual([
     [{ article: "workspace", section: "choose-folder" }],
-    [{ article: "take-notes", section: "first-note" }],
+    [{ article: "take-notes", section: "first-note" }, true],
   ]);
   expect(invoke).not.toHaveBeenCalled();
 });

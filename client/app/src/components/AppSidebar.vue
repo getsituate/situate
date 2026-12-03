@@ -78,6 +78,7 @@ const emit = defineEmits<{
   conversationInNewTab: [id: string];
   archive: [id: string, archived: boolean];
   newConversation: [];
+  newConversationInNewTab: [];
   archiveOpen: [open: boolean];
   moreConversations: [archived: boolean];
   view: [id: string];
@@ -405,6 +406,7 @@ const views = computed<{ label: string; icon: IconName }[]>(() => [
       >
         <div class="section-heading">
           <h2 class="section-label">{{ t("navigation.conversations") }}</h2>
+          <!-- Chromium on Linux can paste the primary selection on middle-button release. -->
           <SituateIconButton
             icon="plus"
             :label="t('navigation.newChat')"
@@ -414,6 +416,9 @@ const views = computed<{ label: string; icon: IconName }[]>(() => [
               conversationCreating ? undefined : shortcut?.('chat.new')
             "
             @click="emit('newConversation')"
+            @mousedown.middle.prevent
+            @mouseup.middle.prevent
+            @auxclick.middle.prevent="emit('newConversationInNewTab')"
           />
         </div>
         <SituateLoading
