@@ -17,6 +17,8 @@ mod v1_staging;
 #[path = "../tests/support/postgres.rs"]
 mod postgres_fixture;
 
+pub mod hosted_accounts;
+
 use std::cell::RefCell;
 
 use postgres::{Client, IsolationLevel, Row, Transaction};
