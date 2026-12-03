@@ -22,8 +22,8 @@ use situate_core::{
 };
 use situate_host_macos::fs::{directory_for_sync, rename_noreplace};
 use situate_sync_protocol::{
-    Id, ReservationReceipt, ReservationRejection, ReservationResponse, Scope, SessionIdentity,
-    UuidV4,
+    Id, PublicationRequest, ReservationReceipt, ReservationRejection, ReservationResponse, Scope,
+    SessionIdentity, UuidV4,
 };
 use uuid::Uuid;
 
@@ -484,12 +484,42 @@ impl Binding {
                     Ok(Phase::Genesis(target, key.operation))
                 }
                 (None, 0, None) => Ok(Phase::FirstUpload(target)),
-                (Some(packet), 0 | 1, _)
+                (Some(packet), _, _)
                     if packet.key().action == 4 && matches_scope(packet.key(), scope) =>
                 {
-                    Ok(Phase::ResumeUpload(target))
+                    let request =
+                        PublicationRequest::decode(packet.body()).map_err(|_| invalid())?;
+                    let entry = request.entry().ok_or_else(invalid)?;
+                    if request.scope() != target.scope
+                        || request.operation() != packet.key().operation
+                        || entry.body().actor != target.device
+                        || request.encode() != packet.body()
+                    {
+                        return Err(invalid());
+                    }
+                    if entry.body().counter() == 1 {
+                        return match (pin.counter, pin.head_revision) {
+                            (0, None) => Ok(Phase::ResumeUpload(target)),
+                            (1, Some(_)) if pin.entry_hash == entry.hash(&target.scope) => {
+                                Ok(Phase::ResumeUpload(target))
+                            }
+                            _ => Err(invalid()),
+                        };
+                    }
+                    if pin.counter > 0 && pin.head_revision.is_some() && pin.key_ref.is_some() {
+                        Ok(Phase::Published)
+                    } else {
+                        Err(invalid())
+                    }
                 }
-                (None, 1, Some(_)) => Ok(Phase::Published),
+                (packet, 1.., Some(_))
+                    if pin.key_ref.is_some()
+                        && packet
+                            .as_ref()
+                            .is_none_or(|packet| matches_scope(packet.key(), scope)) =>
+                {
+                    Ok(Phase::Published)
+                }
                 _ => Err(invalid()),
             };
         }
@@ -531,6 +561,9 @@ mod tests {
         sync_pin::{KeyRef, Pin},
         workspaces,
     };
+
+    use ring::signature::{Ed25519KeyPair, KeyPair};
+    use situate_sync_protocol::{EntryBody, Head, Transition, UnitRef};
 
     use super::*;
 
@@ -671,9 +704,10 @@ mod tests {
             matches!(binding.phase(dir.path()), Ok(Phase::Genesis(_, operation)) if operation == [4; 32])
         );
         let pins = PinStore::open(dir.path(), scope).unwrap();
+        let signing = Ed25519KeyPair::from_seed_unchecked(&[5; 32]).unwrap();
         let pin = Pin {
             scope,
-            genesis_key: [5; 32],
+            genesis_key: signing.public_key().as_ref().try_into().unwrap(),
             counter: 0,
             entry_hash: [6; 32],
             epoch: NonZeroU64::MIN,
@@ -689,23 +723,48 @@ mod tests {
             binding.phase(dir.path()),
             Ok(Phase::FirstUpload(_))
         ));
-        let publication = PendingMutation::new(
-            binding.id(),
-            MutationKey {
-                action: 4,
-                operation: [7; 32],
-                ..genesis.key()
-            },
-            b"synthetic publication".to_vec(),
-        )
-        .unwrap();
+        let make_publication = |counter, previous, label: u8| {
+            let operation = [label; 32];
+            let revision = [label + 1; 32];
+            let head = Head::new(
+                revision,
+                UnitRef::new([12; 32], 96, [13; 32]).unwrap(),
+                vec![UnitRef::new([14; 32], 96, [15; 32]).unwrap()],
+            )
+            .unwrap();
+            let entry = EntryBody {
+                actor: target.device,
+                operation,
+                transition: Transition::Publication {
+                    counter: NonZeroU64::new(counter).unwrap(),
+                    previous,
+                    head,
+                },
+            }
+            .sign(&target.scope, &signing)
+            .unwrap();
+            let hash = entry.hash(&target.scope);
+            let request = PublicationRequest::publish(target.scope, entry).unwrap();
+            let pending = PendingMutation::new(
+                binding.id(),
+                MutationKey {
+                    action: 4,
+                    operation,
+                    ..genesis.key()
+                },
+                request.encode(),
+            )
+            .unwrap();
+            (pending, revision, hash)
+        };
+        let (publication, revision, hash) = make_publication(1, pin.entry_hash, 7);
         journal
             .prepare_publication(&publication, |file| file.write_all(b"synthetic ciphertext"))
             .unwrap();
         let advanced = Pin {
             counter: 1,
-            entry_hash: [8; 32],
-            head_revision: Some([9; 32]),
+            entry_hash: hash,
+            head_revision: Some(revision),
             ..pin
         };
         pins.compare_and_replace(&pin, &advanced).unwrap();
@@ -713,9 +772,26 @@ mod tests {
             binding.phase(dir.path()),
             Ok(Phase::ResumeUpload(_))
         ));
+        let reopen = || OpenLinkedBinding::load(&data, "path:first", &source, owner.service);
+        assert!(matches!(reopen(), Err(ref error) if error.kind() == io::ErrorKind::NotFound));
         journal
             .resolve_publication(&publication, Resolution::VerifiedAndPinnedCommit)
             .unwrap();
         assert!(matches!(binding.phase(dir.path()), Ok(Phase::Published)));
+        let (following, revision, hash) = make_publication(2, advanced.entry_hash, 16);
+        journal
+            .prepare_publication(&following, |file| file.write_all(b"synthetic ciphertext"))
+            .unwrap();
+        assert!(matches!(binding.phase(dir.path()), Ok(Phase::Published)));
+        assert_eq!(reopen().unwrap().scope(), target.scope);
+        let later = Pin {
+            counter: 2,
+            entry_hash: hash,
+            head_revision: Some(revision),
+            ..advanced
+        };
+        pins.compare_and_replace(&advanced, &later).unwrap();
+        assert!(matches!(binding.phase(dir.path()), Ok(Phase::Published)));
+        assert_eq!(journal.pending().unwrap().unwrap().body(), following.body());
     }
 }
