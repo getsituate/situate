@@ -18,7 +18,8 @@ import ErrorDialog from "../errors/ErrorDialog.vue";
 import { syncAccount } from "./pilot";
 
 type Step = "email" | "verify" | "create" | "account" | "signOut";
-const emit = defineEmits<{ close: [] }>();
+const props = defineProps<{ setup?: boolean }>();
+const emit = defineEmits<{ close: []; continue: [email: string] }>();
 const id = useId();
 const heading = useTemplateRef<HTMLElement>("heading");
 const field = useTemplateRef<InstanceType<typeof SituateInput>>("field");
@@ -271,14 +272,16 @@ async function submit(event: SubmitEvent) {
       </p>
       <template v-else-if="step === 'account'">
         <p>{{ t("syncPilot.sessionSaved", { email }) }}</p>
-        <p>{{ t("syncPilot.accountOnly") }}</p>
-        <SituateButton
-          type="button"
-          variant="secondary"
-          @click="show('signOut')"
-        >
-          {{ t("syncPilot.signOut") }}
-        </SituateButton>
+        <template v-if="!props.setup">
+          <p>{{ t("syncPilot.accountOnly") }}</p>
+          <SituateButton
+            type="button"
+            variant="secondary"
+            @click="show('signOut')"
+          >
+            {{ t("syncPilot.signOut") }}
+          </SituateButton>
+        </template>
       </template>
       <p v-else>{{ t("syncPilot.signOutHelp", { email }) }}</p>
     </form>
@@ -298,6 +301,14 @@ async function submit(event: SubmitEvent) {
         @click="leave('close')"
       >
         {{ t("workspace.close") }}
+      </SituateButton>
+      <SituateButton
+        v-if="step === 'account' && props.setup"
+        type="button"
+        :disabled="busy || leaving"
+        @click="emit('continue', email)"
+      >
+        {{ t("syncPilot.continue") }}
       </SituateButton>
       <SituateButton
         v-if="step !== 'account'"

@@ -272,7 +272,7 @@ test("verifies a code before asking to create an account; Back cancels the chall
     `A sign-in for ${email} is saved on this device.`,
   );
   await expect(account).toContainText(
-    "Workspace synchronization is not available.",
+    "Signing in here does not set up synchronization for any workspace.",
   );
   await button(page, "Close").click();
   await expect(menu(page)).toBeFocused();

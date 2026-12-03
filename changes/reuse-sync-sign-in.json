@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 2,
+  "id": "reuse-sync-sign-in",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": []
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": []
+    }
+  },
+  "emptyReason": "Reuse the pilot account dialog from workspace flows; the pilot is not available in distributed builds."
+}
