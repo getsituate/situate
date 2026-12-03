@@ -18,15 +18,17 @@
         (element.getAttribute("aria-label") === label ||
           text(element) === label),
     );
-  const click = async (label) =>
-    (
-      await wait(() => {
-        const control = button(label);
-        return control && !control.disabled && control;
-      }, `Action not ready: ${label}`)
-    ).click();
-  const heading = (label, timeout = 15000) =>
-    wait(
+  const click = async (label) => {
+    checkpoint = `action: ${label}`;
+    const control = await wait(() => {
+      const buttonForLabel = button(label);
+      return buttonForLabel && !buttonForLabel.disabled && buttonForLabel;
+    }, `Action not ready: ${label}`);
+    control.click();
+  };
+  const heading = (label, timeout = 15000) => {
+    checkpoint = `heading: ${label}`;
+    return wait(
       () =>
         [...document.querySelectorAll("h1, h2, h3")].some(
           (node) => visible(node) && text(node) === label,
@@ -34,6 +36,7 @@
       `Heading not visible: ${label}`,
       { timeout },
     );
+  };
   const fill = async (selector, value) => {
     const field = await wait(() => {
       const node = document.querySelector(selector);
@@ -69,10 +72,12 @@
   };
   try {
     const step = window.syncSmokeStep;
-    await wait(async () => {
-      const state = await invoke("workspace_snapshot");
+    const state = await wait(async () => {
+      const snapshot = await invoke("workspace_snapshot");
       return (
-        state.ready && (step === "restore" ? !state.current : state.current)
+        snapshot.ready &&
+        (step === "restore" ? !snapshot.current : snapshot.current) &&
+        snapshot
       );
     }, "Native workspace window not ready");
     await invoke("smoke_window_state", { focus: true });
@@ -88,6 +93,13 @@
       )
         throw new Error("Pilot was not explicitly enabled");
       if (step === "setup") {
+        await mark("setup-status");
+        const status = await invoke("workspace_sync_setup", {
+          scope: state.current.id,
+          request: { action: "status" },
+        });
+        if (status.kind !== "status" || status.status !== "local")
+          throw new Error("Synthetic workspace is not available for setup");
         await mark("setup-settings");
         await settings();
         await heading("Only on this device");
