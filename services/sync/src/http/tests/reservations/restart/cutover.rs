@@ -1,4 +1,15 @@
 use super::*;
+use situate_sync_protocol::{CopyCatalogPage, CopyCatalogRequest, CopyCatalogState};
+
+async fn catalog(app: &Router, caller: &str, request: CopyCatalogRequest) -> CopyCatalogPage {
+    let response = call_records(app, Some(caller), CBOR, request.encode()).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    CopyCatalogPage::decode(
+        request,
+        &to_bytes(response.into_body(), 128 * 1024).await.unwrap(),
+    )
+    .unwrap()
+}
 
 async fn restart_record(app: &Router, caller: &str, request: &RestartRequest) -> RestartReceipt {
     let response = call_records(app, Some(caller), CBOR, request.encode()).await;
@@ -436,6 +447,34 @@ fn cutover_rejection_and_transaction_rollback_keep_old_current_until_exact_publi
                 Reply::Issued(deadline)
             );
             assert!(state.lock().await.mail.delivery.is_none());
+            let listing = CopyCatalogRequest::new(
+                AccountScope {
+                    service,
+                    account: identity.account,
+                },
+                None,
+                2,
+            )
+            .unwrap();
+            let listed = catalog(&app, &owner, listing).await;
+            assert_eq!(listed.rows.len(), 2);
+            let hint = listed
+                .rows
+                .iter()
+                .find(|row| row.copy == scope.copy)
+                .unwrap();
+            assert_eq!(
+                hint.state,
+                CopyCatalogState::Superseded {
+                    successor: target.successor
+                }
+            );
+            let active = catalog(&app, &candidate, listing).await;
+            assert_eq!(active.rows.len(), 1);
+            assert_eq!(active.rows[0].copy, successor_scope.copy);
+            assert!(
+                matches!(active.rows[0].state, CopyCatalogState::Active { tip, .. } if tip == target.first_entry_hash)
+            );
             for (caller, operation) in [
                 (&owner, old_read.encode()),
                 (
