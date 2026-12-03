@@ -17,17 +17,68 @@ use super::records::{RecordError, Records};
 mod catalog;
 #[cfg(any(test, target_os = "macos"))]
 pub(in crate::sync_account) use catalog::eligible_devices;
+#[cfg(target_os = "macos")]
+mod chooser_deletion;
+#[cfg(target_os = "macos")]
+pub(in crate::sync_account) use chooser_deletion::lookup_chooser_deletion;
 
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub(crate) struct ManagementSelection {
     pub(crate) scope: Scope,
     pub(crate) actor: UuidV4,
+    journal: JournalKind,
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum JournalKind {
+    Workspace,
+    ChooserFence,
+    ChooserDeletion,
 }
 
 impl ManagementSelection {
+    pub(crate) fn new(scope: Scope, actor: UuidV4) -> Self {
+        Self {
+            scope,
+            actor,
+            journal: JournalKind::Workspace,
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(super) fn for_chooser_deletion(self) -> Self {
+        Self {
+            journal: JournalKind::ChooserDeletion,
+            ..self
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(super) fn for_chooser_fence(self) -> Self {
+        Self {
+            journal: JournalKind::ChooserFence,
+            ..self
+        }
+    }
+
+    fn accepts(self, action: CopyManagementAction) -> bool {
+        match self.journal {
+            JournalKind::Workspace => true,
+            JournalKind::ChooserFence => action == CopyManagementAction::Fence,
+            JournalKind::ChooserDeletion => action == CopyManagementAction::Delete,
+        }
+    }
+
     fn binding(self) -> Uuid {
+        let domain: &[u8] = match self.journal {
+            JournalKind::Workspace => b"situate/native/copy-management/v1\0",
+            JournalKind::ChooserFence => b"situate/native/chooser-fence/v1\0",
+            JournalKind::ChooserDeletion => {
+                return chooser_deletion_binding(self.scope.service, self.scope.account, self.actor);
+            }
+        };
         let hash = Sha256::new()
-            .chain_update(b"situate/native/copy-management/v1\0")
+            .chain_update(domain)
             .chain_update(self.scope.encode())
             .chain_update(self.actor.as_bytes())
             .finalize();
@@ -97,6 +148,9 @@ impl ConfirmedManagement {
         selection: ManagementSelection,
         device: UuidV4,
     ) -> Result<Self, ManagementError> {
+        if !selection.accepts(CopyManagementAction::Fence) {
+            return Err(ManagementError::InvalidIntent);
+        }
         let operation = random_operation()?;
         Ok(Self {
             actor: selection.actor,
@@ -112,7 +166,7 @@ impl ConfirmedManagement {
         selection: ManagementSelection,
         verified: VerifiedDeletion,
     ) -> Result<Self, ManagementError> {
-        if verified.selection != selection {
+        if verified.selection != selection || !selection.accepts(CopyManagementAction::Delete) {
             return Err(ManagementError::InvalidIntent);
         }
         let operation = random_operation()?;
@@ -306,6 +360,16 @@ pub(crate) async fn manage_copy(
     })))
 }
 
+fn chooser_deletion_binding(service: Id, account: UuidV4, actor: UuidV4) -> Uuid {
+    let hash = Sha256::new()
+        .chain_update(b"situate/native/chooser-deletion/v1\0")
+        .chain_update(service)
+        .chain_update(account.as_bytes())
+        .chain_update(actor.as_bytes())
+        .finalize();
+    Uuid::from_bytes(hash[..16].try_into().expect("SHA-256 prefix"))
+}
+
 fn random_operation() -> Result<Id, ManagementError> {
     let mut operation = [0; 32];
     SystemRandom::new()
@@ -329,6 +393,7 @@ fn decode_pending(
         .map_err(|_| ManagementError::InvalidIntent)?;
     let (action, operation) = mutation(request)?;
     if request.scope() != selection.scope
+        || !selection.accepts(action)
         || original.key() != selection.key(action, operation.operation)
         || request.encode() != original.body()
     {
