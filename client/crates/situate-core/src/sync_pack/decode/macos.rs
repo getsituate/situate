@@ -14,7 +14,7 @@ use super::{DecodedPack, ObjectRecord, PackObjectKind, PackPreflightLimits};
 use crate::sync_pack::{
     bind_ordinary_pack, clamp_network_limits, invalid_pack,
     preflight::{PackSink, scan_ordinary_pack},
-    staging_file,
+    staging_file, write_loose_header,
 };
 
 const DECODE_TIME: Duration = Duration::from_secs(15);
@@ -105,12 +105,7 @@ impl PackSink for LooseObjects {
     }
 
     fn begin_object(&mut self, kind: PackObjectKind, bytes: u64) -> io::Result<()> {
-        let name = match kind {
-            PackObjectKind::Commit => "commit",
-            PackObjectKind::Tree => "tree",
-            PackObjectKind::Blob => "blob",
-        };
-        write!(self.hash, "{name} {bytes}\0")?;
+        write_loose_header(&mut self.hash, kind, bytes)?;
         self.objects.push(ObjectRecord {
             kind,
             id: [0; 20],

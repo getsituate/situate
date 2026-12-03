@@ -31,7 +31,7 @@ mod macos {
     use sha2::{Digest, Sha256};
     use situate_core::sync_pack::{
         PackObjectKind, PackPreflight, PackPreflightLimits, decode_authenticated_pack,
-        export_commits, preflight_authenticated_pack_isolated,
+        export_commits, materialize_decoded_pack, preflight_authenticated_pack_isolated,
     };
     use situate_sync_protocol::{
         AuthenticatedPack, EntryBody, Head, RecoveryRecord, Scope, SignedEntry, Transition,
@@ -186,7 +186,7 @@ mod macos {
         assert_eq!(unsafe { libc::close(fd) }, 0);
         assert!(fs::read_dir(stage.path()).unwrap().next().is_none());
         verify_export_round_trip(stage.path());
-        println!("Authenticated pack worker and decoded object transport passed");
+        println!("Authenticated pack preflight, decode and bare repository round trip passed");
     }
 
     fn verify_export_round_trip(stage: &Path) {
@@ -232,7 +232,10 @@ mod macos {
             object_bytes,
             inflated_bytes,
         };
-        let decode = || decode_authenticated_pack(authenticate(&bytes, stage), limits, stage);
+        let root = commit.as_bytes().try_into().unwrap();
+        let decode = || {
+            decode_authenticated_pack(authenticate_with_root(&bytes, stage, root), limits, stage)
+        };
         let mut decoded = decode().unwrap();
         assert_eq!(decoded.object_count(), 3);
         assert_eq!(decoded.inflated_bytes(), inflated_bytes);
@@ -249,12 +252,94 @@ mod macos {
         }
         assert!(expected.is_empty());
         assert!(decoded.object(3).unwrap().is_none());
-        drop(decoded);
-        assert!(decode().is_ok());
+        let staged = materialize_decoded_pack(decoded, &[root], stage).unwrap();
+        let staged_path = staged.path().to_owned();
+        {
+            let bare = git2::Repository::open_bare(staged.path()).unwrap();
+            assert!(bare.is_bare());
+            assert!(bare.references().unwrap().next().is_none());
+            assert!(bare.head().is_err());
+            let imported = bare.find_commit(commit).unwrap();
+            assert_eq!(imported.tree_id(), tree.id());
+            assert_eq!(
+                imported.tree().unwrap().get_name("note.md").unwrap().id(),
+                blob
+            );
+            assert_eq!(bare.find_blob(blob).unwrap().content(), b"notes");
+        }
+        assert_eq!(
+            materialize_decoded_pack(decode().unwrap(), &[root], stage)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::WouldBlock
+        );
+        drop(staged);
+        assert!(!staged_path.exists());
+        for payload in [b"extra", b"notes"] {
+            let mut augmented = bytes[..bytes.len() - 20].to_vec();
+            augmented[8..12].copy_from_slice(&4u32.to_be_bytes());
+            augmented.push(0x35);
+            let mut compressed = ZlibEncoder::new(Vec::new(), Compression::default());
+            compressed.write_all(payload).unwrap();
+            augmented.extend(compressed.finish().unwrap());
+            let mut checksum = Sha1CD::default();
+            checksum.update(&augmented);
+            augmented.extend(checksum.finalize_cd().unwrap());
+            let decoded = decode_authenticated_pack(
+                authenticate_with_root(&augmented, stage, root),
+                PackPreflightLimits {
+                    pack_bytes: augmented.len() as u64,
+                    objects: 4,
+                    inflated_bytes: inflated_bytes + 5,
+                    ..limits
+                },
+                stage,
+            )
+            .unwrap();
+            assert_eq!(
+                materialize_decoded_pack(decoded, &[root], stage)
+                    .unwrap_err()
+                    .kind(),
+                io::ErrorKind::InvalidData
+            );
+            assert!(fs::read_dir(stage).unwrap().next().is_none());
+        }
+        for invalid in [[1; 20], blob.as_bytes().try_into().unwrap()] {
+            assert_eq!(
+                materialize_decoded_pack(decode().unwrap(), &[invalid], stage)
+                    .unwrap_err()
+                    .kind(),
+                io::ErrorKind::InvalidData
+            );
+            assert!(fs::read_dir(stage).unwrap().next().is_none());
+        }
+        let unrelated = tempfile::tempdir().unwrap();
+        let preserved = unrelated.path().join("preserved");
+        fs::write(&preserved, b"unrelated").unwrap();
+        std::os::unix::fs::symlink(unrelated.path(), &staged_path).unwrap();
+        assert_eq!(
+            materialize_decoded_pack(decode().unwrap(), &[root], stage)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::PermissionDenied
+        );
+        assert_eq!(fs::read(&preserved).unwrap(), b"unrelated");
+        fs::remove_file(&staged_path).unwrap();
+        fs::create_dir(&staged_path).unwrap();
+        fs::set_permissions(&staged_path, fs::Permissions::from_mode(0o700)).unwrap();
+        let interrupted = staged_path.join("partial");
+        fs::write(&interrupted, b"unfinished stage").unwrap();
+        let staged = materialize_decoded_pack(decode().unwrap(), &[root], stage).unwrap();
+        assert!(!interrupted.exists());
+        drop(staged);
         assert!(fs::read_dir(stage).unwrap().next().is_none());
     }
 
     fn authenticate(bytes: &[u8], stage: &Path) -> AuthenticatedPack {
+        authenticate_with_root(bytes, stage, [5; 20])
+    }
+
+    fn authenticate_with_root(bytes: &[u8], stage: &Path, active: [u8; 20]) -> AuthenticatedPack {
         let mut log = VerifiedLog::from_genesis(
             Scope::decode(&fixture("scope")).unwrap(),
             fixture("genesis_key").try_into().unwrap(),
@@ -274,7 +359,7 @@ mod macos {
         let manifest = Manifest {
             revision: REVISION,
             parent: None,
-            active: [5; 20],
+            active,
             retained: vec![],
             packs: vec![Payload {
                 byte_length: bytes.len() as u64,

@@ -9,12 +9,24 @@ use std::{
 };
 
 mod decode;
+mod materialize;
 mod preflight;
 mod worker;
 
 pub use decode::{DecodedPack, DecodedPackObject, decode_authenticated_pack};
+pub use materialize::{MaterializedPack, materialize_decoded_pack};
 pub use preflight::{PackObjectKind, PackPreflight, PackPreflightLimits, preflight_ordinary_pack};
 pub use worker::{preflight_authenticated_pack_isolated, run_pack_preflight_worker};
+
+#[cfg(target_os = "macos")]
+fn write_loose_header(mut output: impl Write, kind: PackObjectKind, bytes: u64) -> io::Result<()> {
+    let name = match kind {
+        PackObjectKind::Commit => "commit",
+        PackObjectKind::Tree => "tree",
+        PackObjectKind::Blob => "blob",
+    };
+    write!(output, "{name} {bytes}\0")
+}
 
 const MAX_PACK_OBJECTS: usize = 1_000_000;
 const PACK_V2: &[u8; 8] = b"PACK\0\0\0\x02";

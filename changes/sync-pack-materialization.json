@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 2,
+  "id": "sync-pack-materialization",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": []
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": []
+    }
+  },
+  "emptyReason": "Adds internal validation and staging for Git history without enabling workspace restore."
+}
