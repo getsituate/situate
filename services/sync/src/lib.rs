@@ -8,6 +8,7 @@ mod units;
 mod v1_catalog;
 mod v1_publication;
 mod v1_recovery;
+mod v1_restart;
 mod v1_staging;
 
 #[cfg(all(test, feature = "postgres-tests"))]
@@ -186,6 +187,10 @@ impl Store {
     /// Adds subsequent publication storage to an offline v7 database.
     pub fn migrate_v7_to_v8(database_url: &str, expected: DatabaseIdentity) -> Result<()> {
         schema::migrate(database_url, expected, 7)
+    }
+
+    pub fn migrate_v8_to_v9(database_url: &str, expected: DatabaseIdentity) -> Result<()> {
+        schema::migrate(database_url, expected, 8)
     }
 
     fn connect(

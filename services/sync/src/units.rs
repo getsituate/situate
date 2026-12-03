@@ -66,7 +66,7 @@ impl Store {
             }
             return Ok(());
         }
-        charge_staging(&mut tx, limits, &session.account, length)?;
+        charge_staging(&mut tx, limits, &session.account, None, length)?;
         tx.execute(
             "INSERT INTO units (copy_id, id, byte_length, digest, ciphertext, retained, expires_at)
              VALUES ($1, $2, $3, $4, $5, FALSE, statement_timestamp() + make_interval(secs => $6::bigint))",
@@ -171,6 +171,7 @@ pub(crate) fn charge_staging(
     tx: &mut Transaction<'_>,
     limits: crate::Limits,
     account: &str,
+    target: Option<&str>,
     length: i32,
 ) -> Result<()> {
     let usage = tx.query_one(
@@ -189,14 +190,33 @@ pub(crate) fn charge_staging(
     if usage.try_get::<_, i64>(0)? >= MAX_UNITS_PER_ACCOUNT {
         return Err(Error::Capacity("account ciphertext"));
     }
+    let restart = tx.query_opt(
+        "SELECT s.allowance, coalesce(sum(u.byte_length),0), coalesce(s.successor_id = $2, FALSE)
+           FROM v1_restarts s LEFT JOIN v1_staged_units u ON u.copy_id = s.successor_id
+                AND NOT u.retained AND u.unit IS NOT NULL
+          WHERE s.account_id = $1 GROUP BY s.successor_id
+         HAVING count(u.id) > 0 OR s.successor_id = $2 LIMIT 2",
+        &[&account, &target],
+    )?;
+    let (restart, target_is_successor) = if let Some(row) = restart {
+        (
+            RestartUsage {
+                old_retained: row.try_get(0)?,
+                successor_staged: row.try_get(1)?,
+            },
+            row.try_get(2)?,
+        )
+    } else {
+        (RestartUsage::default(), false)
+    };
     let size = i64::from(length);
     check_staging(
         limits,
         usage.try_get(1)?,
         usage.try_get(2)?,
         size,
-        RestartUsage::default(),
-        false,
+        restart,
+        target_is_successor,
     )?;
     if tx.execute(
         "UPDATE limits SET ciphertext_bytes = ciphertext_bytes + $1

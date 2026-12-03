@@ -535,6 +535,7 @@ fn v7_to_v8_preserves_existing_published_recovery_material_and_receipts() {
         "CREATE TEMP TABLE staged_fixture ON COMMIT DROP AS
              SELECT copy_id, id, byte_length, digest, expires_at, unit, retained FROM v1_staged_units;
          CREATE TEMP TABLE first_fixture ON COMMIT DROP AS SELECT * FROM v1_first_publications;
+         DROP TABLE v1_restart_verifications, v1_restarts;
          DROP TABLE v1_following_publications, v1_first_publications, v1_staged_units;
          DROP INDEX v1_reservation_expiry;
          ALTER TABLE v1_recovery_admissions DROP CONSTRAINT v1_recovery_admissions_counter_check;
@@ -570,6 +571,7 @@ fn v7_to_v8_preserves_existing_published_recovery_material_and_receipts() {
          WHERE datname = current_database()", &[],
     ).unwrap().get(0);
     Store::migrate_v7_to_v8(db.url(), target.parse().unwrap()).unwrap();
+    Store::migrate_v8_to_v9(db.url(), target.parse().unwrap()).unwrap();
     let mut store = Store::open(db.url(), false).unwrap();
     let next_candidate = sign_in(&db, &mut store, &support::fresh_device());
     let (_, next_recipient) = recipient(&next_candidate, 9);

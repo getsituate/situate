@@ -37,6 +37,10 @@ impl MailDelivery for Inbox {
         self.delivery = Some((email.to_owned(), code.expose().to_owned()));
         Ok(())
     }
+
+    fn deliver_restart(&mut self, email: &str, code: &Secret) -> Result<(), DeliveryFailed> {
+        self.deliver(email, code)
+    }
 }
 
 fn fixture(test: impl AsyncFnOnce(AccountState<Inbox>)) {

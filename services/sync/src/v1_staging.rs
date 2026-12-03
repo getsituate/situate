@@ -33,7 +33,7 @@ impl Store {
             (published.log.record().epoch, i64::MAX)
         } else {
             if reservation.creator != session.device.parse().map_err(|_| Error::CorruptData)?
-                || reservation.expires_at <= now
+                || !reservation.live(&mut tx, now)?
             {
                 tx.commit()?;
                 return Err(Error::Denied);
@@ -79,7 +79,7 @@ impl Store {
             }
         }
         if !charged {
-            charge_staging(&mut tx, limits, &session.account, length)?;
+            charge_staging(&mut tx, limits, &session.account, Some(&copy), length)?;
         }
         let expires_at = deadline.min(
             now.checked_add(LIFETIME_SECONDS)
@@ -131,7 +131,7 @@ impl Store {
             }
             published.log.record().epoch
         } else {
-            if !creator || reservation.expires_at <= now {
+            if !creator || !reservation.live(&mut tx, now)? {
                 tx.commit()?;
                 return Err(Error::Denied);
             }
@@ -169,19 +169,27 @@ pub(crate) fn expire(
     batch: i64,
 ) -> Result<(i64, i64)> {
     let now = observe_time(tx)?;
+    tx.execute(
+        "UPDATE v1_restart_verifications SET verifier = NULL, attempts_left = 0
+        WHERE expires_at <= $1 AND verifier IS NOT NULL",
+        &[&now],
+    )?;
     let (published_count, published_bytes) =
         expire_published(tx, namespace, published_after, now, batch / 2)?;
     let row = tx.query_one(
         "WITH tombstones AS MATERIALIZED (
             SELECT u.copy_id, u.id, 0 AS released
             FROM v1_reservations r JOIN v1_staged_units u USING (copy_id)
-            WHERE r.expires_at <= $1 AND NOT u.retained AND u.unit IS NULL
+            LEFT JOIN v1_restarts s ON s.successor_id = r.copy_id
+            WHERE (r.expires_at <= $1 OR s.cancelled) AND NOT u.retained AND u.unit IS NULL
               AND NOT EXISTS (SELECT 1 FROM v1_first_publications p WHERE p.copy_id = r.copy_id AND p.rejection IS NULL)
             ORDER BY r.expires_at, r.copy_id, u.id LIMIT $2::bigint / 2
          ), expiring AS MATERIALIZED (
-            SELECT u.copy_id, u.id, u.byte_length AS released, r.expires_at <= $1 AS discard
+            SELECT u.copy_id, u.id, u.byte_length AS released,
+                   (r.expires_at <= $1 OR coalesce(s.cancelled,FALSE)) AS discard
             FROM v1_staged_units u JOIN v1_reservations r USING (copy_id)
-            WHERE NOT u.retained AND u.unit IS NOT NULL AND u.expires_at <= $1
+            LEFT JOIN v1_restarts s ON s.successor_id = r.copy_id
+            WHERE NOT u.retained AND u.unit IS NOT NULL AND (u.expires_at <= $1 OR s.cancelled)
               AND NOT EXISTS (SELECT 1 FROM v1_first_publications p WHERE p.copy_id = r.copy_id AND p.rejection IS NULL)
             ORDER BY u.expires_at, u.copy_id, u.id LIMIT $2 - (SELECT count(*) FROM tombstones)
          ), discarded AS (

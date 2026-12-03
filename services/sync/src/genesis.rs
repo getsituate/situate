@@ -1,8 +1,8 @@
 use postgres::{Row, Transaction};
 use sha2::{Digest as _, Sha256};
 use situate_sync_protocol::{
-    GenesisAttachment, LogPin, OperationBinding, RECOVERY_CIPHERTEXT_BYTES, RecoveryRecord, Scope,
-    SignedEntry, Transition, UuidV4, VerifiedLog,
+    GenesisAttachment, LogPin, OperationBinding, RECOVERY_CIPHERTEXT_BYTES, RecoveryRecord,
+    RestartBinding, Scope, SignedEntry, Transition, UuidV4, VerifiedLog,
 };
 use uuid::Uuid;
 
@@ -10,6 +10,7 @@ use crate::{
     Digest, Error, Result, Session, Store, read_digest,
     reservations::{V1AccountScope, authorize, observe_time},
     v1_publication::committed_entry,
+    v1_restart::current_tip,
 };
 
 const MAX_STALE_GENESIS_RECEIPTS_PER_COPY: i64 = 8;
@@ -46,9 +47,12 @@ impl Store {
         let reservation = OrdinaryReservation::load(&mut tx, session, scope, namespace)?;
         let record = reservation.committed(&mut tx)?;
         let published = reservation.is_published(&mut tx)?;
-        if !published && reservation.expires_at <= observe_time(&mut tx)? {
-            tx.commit()?;
-            return Err(Error::Denied);
+        if !published {
+            let now = observe_time(&mut tx)?;
+            if !reservation.live(&mut tx, now)? {
+                tx.commit()?;
+                return Err(Error::Denied);
+            }
         }
         let Some(mut record) = record else {
             return Ok(None);
@@ -104,13 +108,20 @@ impl Store {
                 return Ok(V1GenesisOutcome::RejectedStaleState);
             }
         }
-        if reservation.expires_at <= observe_time(&mut tx)? {
+        let now = observe_time(&mut tx)?;
+        if !reservation.live(&mut tx, now)? {
             tx.commit()?;
             return Err(Error::Denied);
         }
-        let hash = verify_genesis(scope, reservation.creator, entry, attachment)?
-            .tip()
-            .1;
+        let hash = verify_genesis(
+            scope,
+            reservation.creator,
+            reservation.restart,
+            entry,
+            attachment,
+        )?
+        .tip()
+        .1;
         let outcome = if committed.is_some() {
             let count: i64 = tx
                 .query_one(
@@ -174,7 +185,8 @@ impl Store {
         let namespace = self.namespace;
         let mut tx = self.write()?;
         let reservation = OrdinaryReservation::load(&mut tx, session, scope, namespace)?;
-        if reservation.expires_at <= observe_time(&mut tx)? || reservation.is_published(&mut tx)? {
+        let now = observe_time(&mut tx)?;
+        if !reservation.live(&mut tx, now)? || reservation.is_published(&mut tx)? {
             tx.commit()?;
             return Err(Error::Denied);
         }
@@ -189,6 +201,8 @@ pub(crate) struct OrdinaryReservation {
     pub(crate) copy: String,
     pub(crate) creator: UuidV4,
     pub(crate) expires_at: i64,
+    pub(crate) restart: Option<RestartBinding>,
+    cancelled: bool,
 }
 
 impl OrdinaryReservation {
@@ -221,16 +235,27 @@ impl OrdinaryReservation {
             namespace,
         )?;
         let copy = Uuid::from_bytes(*scope.copy.as_bytes()).to_string();
-        // This store only holds ordinary reservations; restart successors need separate state.
         let row = tx
             .query_opt(
-                "SELECT r.creator_id, r.expires_at FROM v1_reservations r JOIN v1_deployment d ON d.id = 1
+                "SELECT r.creator_id, r.expires_at, s.old_copy_id, s.old_tip, s.cutover, s.cancelled
+                 FROM v1_reservations r JOIN v1_deployment d ON d.id = 1
+                 LEFT JOIN v1_restarts s ON s.successor_id = r.copy_id
                  WHERE r.copy_id = $1 AND r.account_id = $2 AND d.namespace = $3
                    AND NOT EXISTS (SELECT 1 FROM v1_device_fences f
                                    WHERE f.copy_id = r.copy_id AND f.device_id = $4)",
                 &[&copy, &session.account, &scope.service.as_slice(), &session.device],
             )?
             .ok_or(Error::Denied)?;
+        let restart = row
+            .try_get::<_, Option<&str>>(2)?
+            .map(|old_copy| {
+                Ok::<_, Error>(RestartBinding {
+                    old_copy: old_copy.parse().map_err(|_| Error::CorruptData)?,
+                    old_tip: read_digest(&row, 3)?,
+                    cutover_operation: read_digest(&row, 4)?,
+                })
+            })
+            .transpose()?;
         Ok(Self {
             scope,
             copy,
@@ -239,7 +264,26 @@ impl OrdinaryReservation {
                 .parse()
                 .map_err(|_| Error::CorruptData)?,
             expires_at: row.try_get(1)?,
+            restart,
+            cancelled: row.try_get::<_, Option<bool>>(5)?.unwrap_or(false),
         })
+    }
+
+    pub(crate) fn live(&self, tx: &mut Transaction<'_>, now: i64) -> Result<bool> {
+        if self.cancelled || self.expires_at <= now {
+            return Ok(false);
+        }
+        if let Some(restart) = self.restart {
+            return current_tip(
+                tx,
+                Scope {
+                    copy: restart.old_copy,
+                    ..self.scope
+                },
+                restart.old_tip,
+            );
+        }
+        Ok(true)
     }
 
     pub(crate) fn published_for_cleanup(
@@ -268,6 +312,8 @@ impl OrdinaryReservation {
                 .parse()
                 .map_err(|_| Error::CorruptData)?,
             expires_at: row.try_get(2)?,
+            restart: None,
+            cancelled: false,
         };
         crate::v1_recovery::PublishedCopy::load(tx, &reservation)
     }
@@ -353,6 +399,8 @@ pub(crate) fn migrate_v4_rejections(tx: &mut Transaction<'_>, namespace: Digest)
                 copy: row.try_get(4)?,
                 creator: uuid(6)?,
                 expires_at: row.try_get(7)?,
+                restart: None,
+                cancelled: false,
             };
             let record = RecordedGenesis::verify(&row, &reservation)?;
             let digest = reservation.input_digest(row.try_get(2)?, row.try_get(3)?);
@@ -380,8 +428,14 @@ impl RecordedGenesis {
         let entry = SignedEntry::decode(row.try_get(2)?).map_err(|_| Error::CorruptData)?;
         let attachment =
             GenesisAttachment::decode(row.try_get(3)?).map_err(|_| Error::CorruptData)?;
-        let verified = verify_genesis(reservation.scope, reservation.creator, &entry, attachment)
-            .map_err(|_| Error::CorruptData)?;
+        let verified = verify_genesis(
+            reservation.scope,
+            reservation.creator,
+            reservation.restart,
+            &entry,
+            attachment,
+        )
+        .map_err(|_| Error::CorruptData)?;
         let hash = verified.tip().1;
         if entry.body().operation != read_digest(row, 0)? || hash != read_digest(row, 1)? {
             return Err(Error::CorruptData);
@@ -412,6 +466,7 @@ impl RecordedGenesis {
 fn verify_genesis(
     scope: Scope,
     caller: UuidV4,
+    restart: Option<RestartBinding>,
     entry: &SignedEntry,
     attachment: GenesisAttachment<'_>,
 ) -> Result<VerifiedLog> {
@@ -423,7 +478,7 @@ fn verify_genesis(
         scope,
         creator.signing_key,
         caller,
-        None,
+        restart,
         OperationBinding::Unused,
         entry,
         attachment,

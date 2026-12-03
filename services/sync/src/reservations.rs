@@ -44,8 +44,8 @@ impl Store {
         }
         let now = observe_time(&mut tx)?;
         let counts = tx.query_one(
-            "SELECT count(*), count(*) FILTER (WHERE expires_at > $2)
-             FROM v1_reservations WHERE account_id = $1",
+            "SELECT count(*), count(*) FILTER (WHERE expires_at > $2 AND s.successor_id IS NULL)
+             FROM v1_reservations r LEFT JOIN v1_restarts s ON s.successor_id = r.copy_id WHERE r.account_id = $1",
             &[&session.account, &now],
         )?;
         if counts.try_get::<_, i64>(0)? >= MAX_BINDINGS_PER_ACCOUNT
@@ -101,7 +101,8 @@ impl Store {
         let live: bool = tx
             .query_one(
                 "SELECT EXISTS (SELECT 1 FROM v1_reservations
-             WHERE copy_id = $1 AND account_id = $2 AND creator_id = $3 AND expires_at > $4)",
+             WHERE copy_id = $1 AND account_id = $2 AND creator_id = $3 AND expires_at > $4
+               AND NOT EXISTS (SELECT 1 FROM v1_restarts WHERE successor_id = $1))",
                 &[
                     &Uuid::from_bytes(copy).to_string(),
                     &session.account,
@@ -146,7 +147,8 @@ fn receipt(
     creation_id: &Digest,
 ) -> Result<Option<[u8; 16]>> {
     let row = tx.query_opt(
-        "SELECT copy_id FROM v1_reservations WHERE account_id = $1 AND creator_id = $2 AND creation_id = $3",
+        "SELECT copy_id FROM v1_reservations r WHERE account_id = $1 AND creator_id = $2 AND creation_id = $3
+          AND NOT EXISTS (SELECT 1 FROM v1_restarts s WHERE s.successor_id = r.copy_id)",
         &[&session.account, &session.device, &creation_id.as_slice()],
     )?;
     row.map(|row| canonical_uuid(row.try_get(0)?)).transpose()

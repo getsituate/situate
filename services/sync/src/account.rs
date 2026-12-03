@@ -2,6 +2,7 @@
 //! Use the peer or a trusted proxy for source identity, never a request-body field. The store's
 //! address and mail budgets do not replace this gate.
 
+mod restart;
 #[cfg(all(test, feature = "postgres-tests"))]
 mod tests;
 
@@ -50,6 +51,14 @@ pub struct DeliveryFailed;
 pub trait MailDelivery {
     /// Acknowledge handoff of the six-digit code, not arrival in the inbox. An uncertain handoff is a failure.
     fn deliver(&mut self, email: &str, code: &Secret) -> std::result::Result<(), DeliveryFailed>;
+
+    fn deliver_restart(
+        &mut self,
+        _email: &str,
+        _code: &Secret,
+    ) -> std::result::Result<(), DeliveryFailed> {
+        Err(DeliveryFailed)
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -95,19 +104,7 @@ impl AccountAuth {
         let mut tx = store.write()?;
         let now = self.advance_clock(&mut tx)?;
         prune(&mut tx, now)?;
-        let row = tx.query_one(
-            "SELECT count(*), max(requested_at) FROM email_requests WHERE email = $1",
-            &[&email],
-        )?;
-        let count: i64 = row.try_get(0)?;
-        let latest: Option<i64> = row.try_get(1)?;
-        let total: i64 = tx
-            .query_one("SELECT count(*) FROM email_requests", &[])?
-            .try_get(0)?;
-        if count >= REQUESTS_PER_ADDRESS
-            || total >= REQUESTS_PER_STORE
-            || latest.is_some_and(|latest| latest > now - RESEND_DELAY)
-        {
+        if !spend_email_request(&mut tx, &email, now)? {
             tx.commit()?;
             return Ok(CodeRequest::Throttled);
         }
@@ -117,10 +114,6 @@ impl AccountAuth {
             .code_mac(&email, &challenge, code.expose())
             .finalize()
             .into_bytes();
-        tx.execute(
-            "INSERT INTO email_requests (email, requested_at) VALUES ($1, $2)",
-            &[&email, &now],
-        )?;
         tx.execute(
             "INSERT INTO email_challenges VALUES ($1, $2, $3, $4, $5, FALSE)
              ON CONFLICT(email) DO UPDATE SET id = excluded.id, verifier = excluded.verifier,
@@ -379,6 +372,29 @@ fn issue_session(tx: &mut Transaction<'_>, account: &str, device: &str) -> Resul
         &[&digest.as_slice(), &account, &device],
     )?;
     Ok(bearer)
+}
+
+fn spend_email_request(tx: &mut Transaction<'_>, email: &str, now: i64) -> Result<bool> {
+    let row = tx.query_one(
+        "SELECT count(*), max(requested_at) FROM email_requests WHERE email = $1",
+        &[&email],
+    )?;
+    let count: i64 = row.try_get(0)?;
+    let latest: Option<i64> = row.try_get(1)?;
+    let total: i64 = tx
+        .query_one("SELECT count(*) FROM email_requests", &[])?
+        .try_get(0)?;
+    if count >= REQUESTS_PER_ADDRESS
+        || total >= REQUESTS_PER_STORE
+        || latest.is_some_and(|latest| latest > now - RESEND_DELAY)
+    {
+        return Ok(false);
+    }
+    tx.execute(
+        "INSERT INTO email_requests (email, requested_at) VALUES ($1, $2)",
+        &[&email, &now],
+    )?;
+    Ok(true)
 }
 
 fn prune(tx: &mut Transaction<'_>, now: i64) -> Result<()> {

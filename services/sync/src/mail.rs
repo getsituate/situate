@@ -28,13 +28,19 @@ impl Mailpit {
 
 impl MailDelivery for Mailpit {
     fn deliver(&mut self, email: &str, code: &Secret) -> Result<(), DeliveryFailed> {
-        let message = code_message(email, code.expose())?;
+        let message = code_message(email, code.expose(), "Situate sign-in code")?;
+        self.0.send(&message).map_err(|_| DeliveryFailed)?;
+        Ok(())
+    }
+
+    fn deliver_restart(&mut self, email: &str, code: &Secret) -> Result<(), DeliveryFailed> {
+        let message = code_message(email, code.expose(), "Situate sync restart code")?;
         self.0.send(&message).map_err(|_| DeliveryFailed)?;
         Ok(())
     }
 }
 
-fn code_message(email: &str, code: &str) -> Result<Message, DeliveryFailed> {
+fn code_message(email: &str, code: &str, subject: &str) -> Result<Message, DeliveryFailed> {
     if !is_synthetic(email) {
         return Err(DeliveryFailed);
     }
@@ -42,7 +48,7 @@ fn code_message(email: &str, code: &str) -> Result<Message, DeliveryFailed> {
     Message::builder()
         .from("sync@example.test".parse().expect("valid fixed sender"))
         .to(Mailbox::new(None, address))
-        .subject("Situate sign-in code")
+        .subject(subject)
         .header(ContentType::TEXT_PLAIN)
         .body(code.to_owned())
         .map_err(|_| DeliveryFailed)
@@ -54,8 +60,9 @@ mod tests {
 
     #[test]
     fn mail_has_only_the_synthetic_recipient_and_a_plain_text_code() {
-        assert!(code_message("user@external.invalid", "012345").is_err());
-        let Ok(message) = code_message("user@example.test", "012345") else {
+        let subject = "Situate sync restart code";
+        assert!(code_message("user@external.invalid", "012345", subject).is_err());
+        let Ok(message) = code_message("user@example.test", "012345", subject) else {
             panic!("valid synthetic message was rejected");
         };
         assert_eq!(
@@ -66,6 +73,7 @@ mod tests {
         assert_eq!(message.envelope().to()[0].to_string(), "user@example.test");
         let formatted = String::from_utf8(message.formatted()).unwrap();
         let (headers, body) = formatted.split_once("\r\n\r\n").unwrap();
+        assert!(headers.contains("Subject: Situate sync restart code"));
         assert!(headers.contains("Content-Type: text/plain"));
         assert_eq!(body.trim_end(), "012345");
     }

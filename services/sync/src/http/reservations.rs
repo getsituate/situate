@@ -17,7 +17,8 @@ use situate_sync_protocol::{
     GenesisRequest, MAX_STAGED_UNIT_REQUEST_BYTES, OpenRecoveryRequest, PublicationRequest,
     RecoveryAdmissionRequest, RecoveryLogPage, RecoveryLogRequest, RecoveryOpening,
     ReservationReceipt, ReservationRejection, ReservationRequest, ReservationResponse,
-    RetainedUnitRequest, SessionIdentity, StagedUnitRequest, UuidV4,
+    RestartVerificationReply, RestartVerificationRequest, RetainedUnitRequest, SessionIdentity,
+    StagedUnitRequest, UuidV4,
 };
 use tokio::sync::Semaphore;
 
@@ -43,7 +44,7 @@ pub(super) fn routes<M: MailDelivery + Send + 'static>(state: AccountState<M>) -
         .with_state(state)
 }
 
-async fn records<M: Send + 'static>(
+async fn records<M: MailDelivery + Send + 'static>(
     State(state): State<AccountState<M>>,
     Extension(slots): Extension<RecordSlots>,
     request: Request,
@@ -100,6 +101,31 @@ async fn records<M: Send + 'static>(
                 request.encode_unit(&unit).map_err(encoding_error)?,
                 permit,
             ));
+        }
+        if let Ok(request) = RestartVerificationRequest::decode(&bytes) {
+            require_deployment(store, request.scope().service)?;
+            let reply = match &request {
+                RestartVerificationRequest::Start(target) => account
+                    .auth
+                    .start_restart_verification(store, &mut account.mail, &session, *target)
+                    .map(RestartVerificationReply::Issued),
+                RestartVerificationRequest::Verify {
+                    scope,
+                    transaction,
+                    code,
+                } => account
+                    .auth
+                    .verify_restart_code(store, &session, *scope, *transaction, code)
+                    .map(|()| RestartVerificationReply::Checked),
+                RestartVerificationRequest::Status(target) => {
+                    store.v1_restart_verification_status(&session, *target)
+                }
+            }
+            .map_err(|error| record_error(store, &bearer, error))?;
+            return reply
+                .encode(&request)
+                .map(Into::into)
+                .map_err(encoding_error);
         }
         dispatch(store, &session, &bearer, &bytes).map(Into::into)
     })

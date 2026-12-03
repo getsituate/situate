@@ -103,7 +103,7 @@ impl Store {
         let (mut log, following_bytes) = if let Some(published) = published {
             (published.log, published.following_bytes)
         } else {
-            if reservation.expires_at <= now {
+            if reservation.restart.is_some() || reservation.expires_at <= now {
                 tx.commit()?;
                 return Err(Error::Denied);
             }
@@ -173,6 +173,7 @@ impl Store {
         } else {
             retain(&mut tx, copy, head, now)?;
             if !first {
+                crate::v1_restart::invalidate_for_changed_tip(&mut tx, copy)?;
                 // The replaced tip cannot authorize a recovery admission.
                 tx.execute(
                     "DELETE FROM v1_recovery_challenges WHERE copy_id = $1",
