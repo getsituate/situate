@@ -520,4 +520,44 @@ mod verification {
             fixture("entry")
         );
     }
+
+    #[cfg(feature = "client")]
+    #[test]
+    fn reopens_only_the_exact_signed_grant_with_the_original_recipient_keys() {
+        use ring::signature::Ed25519KeyPair;
+        use situate_sync_protocol::pairing_envelope::reopen_pairing_grant;
+        let mut log = predecessor();
+        let scope = view().scope;
+        let signer = Ed25519KeyPair::from_seed_unchecked(&[b'B'; 32]).unwrap();
+        let wrong_signer = Ed25519KeyPair::from_seed_unchecked(&[b'Z'; 32]).unwrap();
+        let hpke = fixture("recipient_hpke").try_into().unwrap();
+        let PairingValue::Grant(grant) = phase("write5").1 else {
+            panic!()
+        };
+        let original = entry("entry");
+        let opened = reopen_pairing_grant(scope, &original, &signer, &hpke, &grant).unwrap();
+        assert_eq!(opened.genesis_signing_key, log.creator().signing_key);
+        log.replay(&original).unwrap();
+        assert_eq!(*opened.content_key, [b'W'; 32]);
+        let mut other = scope;
+        other.service[0] ^= 1;
+        assert!(reopen_pairing_grant(other, &original, &signer, &hpke, &grant).is_err());
+        assert!(reopen_pairing_grant(scope, &original, &wrong_signer, &hpke, &grant).is_err());
+        assert!(reopen_pairing_grant(scope, &original, &signer, &[8; 32], &grant).is_err());
+        for name in [
+            "wrong_token",
+            "wrong_proof_operation",
+            "wrong_previous",
+            "different_grant",
+        ] {
+            assert!(
+                reopen_pairing_grant(scope, &entry(name), &signer, &hpke, &grant).is_err(),
+                "{name}"
+            );
+        }
+        let PairingValue::Grant(corrupted) = phase("corrupted_grant").1 else {
+            panic!()
+        };
+        assert!(reopen_pairing_grant(scope, &original, &signer, &hpke, &corrupted).is_err());
+    }
 }

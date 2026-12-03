@@ -12,6 +12,7 @@ use std::{
 use uuid::Uuid;
 
 mod creator;
+mod pairing;
 mod publication;
 
 const DIRECTORY: &str = "sync-mutation-journal";
@@ -53,7 +54,7 @@ pub struct PendingMutation {
     binding: Uuid,
     key: MutationKey,
     body: Vec<u8>,
-    sealed_recovery: Option<Vec<u8>>,
+    sealed_attachment: Option<Vec<u8>>,
 }
 
 impl PendingMutation {
@@ -68,7 +69,7 @@ impl PendingMutation {
             binding,
             key,
             body,
-            sealed_recovery: None,
+            sealed_attachment: None,
         })
     }
 
@@ -80,12 +81,14 @@ impl PendingMutation {
         {
             return Err(io::ErrorKind::InvalidInput.into());
         }
-        self.sealed_recovery = Some(attachment);
+        self.sealed_attachment = Some(attachment);
         Ok(self)
     }
 
     pub fn sealed_recovery(&self) -> Option<&[u8]> {
-        self.sealed_recovery.as_deref()
+        (self.key.action == RECOVERY_ADMISSION)
+            .then_some(self.sealed_attachment.as_deref())
+            .flatten()
     }
 
     pub fn key(&self) -> MutationKey {
@@ -225,19 +228,22 @@ impl MutationJournal {
     }
 
     fn publish_pending(&self, request: &PendingMutation) -> io::Result<()> {
-        if let Some(attachment) = request.sealed_recovery() {
+        let attachment = request
+            .sealed_recovery()
+            .map(|bytes| (RECOVERY_MAGIC, bytes))
+            .or_else(|| {
+                request
+                    .sealed_pairing_grant()
+                    .map(|bytes| (pairing::MAGIC, bytes))
+            });
+        if let Some((magic, attachment)) = attachment {
             let framed = [
                 &(attachment.len() as u16).to_be_bytes()[..],
                 attachment,
                 request.body(),
             ]
             .concat();
-            return self.publish(
-                &self.stage,
-                &self.record,
-                &request.header(RECOVERY_MAGIC),
-                &framed,
-            );
+            return self.publish(&self.stage, &self.record, &request.header(magic), &framed);
         }
         self.publish(
             &self.stage,
@@ -500,7 +506,7 @@ impl MutationJournal {
         let overhead = (HEADER_BYTES + CHECKSUM_BYTES) as u64;
         let len = file.metadata()?.len();
         let extra = if magic == MAGIC {
-            ATTACHMENT_LENGTH_BYTES + MAX_RECOVERY_ATTACHMENT_BYTES
+            ATTACHMENT_LENGTH_BYTES + MAX_RECOVERY_ATTACHMENT_BYTES.max(pairing::MAX_GRANT_BYTES)
         } else {
             0
         };
@@ -510,7 +516,8 @@ impl MutationJournal {
         let mut header = [0; HEADER_BYTES];
         file.read_exact(&mut header)?;
         let recovery = magic == MAGIC && header.starts_with(RECOVERY_MAGIC);
-        if (!recovery && !header.starts_with(magic)) || header[8] != VERSION {
+        let pairing = magic == MAGIC && header.starts_with(pairing::MAGIC);
+        if (!recovery && !pairing && !header.starts_with(magic)) || header[8] != VERSION {
             return Err(io::ErrorKind::InvalidData.into());
         }
         let binding = Uuid::from_bytes(header[10..26].try_into().unwrap());
@@ -534,7 +541,7 @@ impl MutationJournal {
             return Err(io::ErrorKind::InvalidData.into());
         }
         let invalid = io::ErrorKind::InvalidData;
-        let (body, attachment) = if recovery {
+        let (body, attachment) = if recovery || pairing {
             let (length, rest) = body
                 .split_first_chunk::<ATTACHMENT_LENGTH_BYTES>()
                 .ok_or(invalid)?;
@@ -549,9 +556,12 @@ impl MutationJournal {
         }
         let mut pending = PendingMutation::new(binding, key, body).map_err(|_| invalid)?;
         if let Some(attachment) = attachment {
-            pending = pending
-                .with_sealed_recovery(attachment)
-                .map_err(|_| invalid)?;
+            pending = if pairing {
+                pending.with_sealed_pairing_grant(attachment)
+            } else {
+                pending.with_sealed_recovery(attachment)
+            }
+            .map_err(|_| invalid)?;
         }
         Ok(Some(pending))
     }
