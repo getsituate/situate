@@ -156,7 +156,7 @@
       if (status.kind !== "status" || status.status !== "linked")
         throw new Error("Restored workspace is not linked");
     } else if (step === "receiver") {
-      await syncSmokePair.receiver({
+      await window.syncSmokePair.receiver({
         state,
         mark,
         settings,
@@ -232,7 +232,7 @@
             invoke("smoke_progress", { stage: `sync-publication-${category}` }),
         });
         if (step === "publisher") {
-          await syncSmokePair.publisher({
+          await window.syncSmokePair.publisher({
             state,
             mark,
             heading,
@@ -242,7 +242,7 @@
           });
         }
       } else if (step === "pair") {
-        await syncSmokePair.chooser({
+        await window.syncSmokePair.chooser({
           mark,
           heading,
           click,

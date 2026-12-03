@@ -92,9 +92,9 @@ export async function pairBridge(path, receiverRelay, verifyOffline) {
   return {
     async close() {
       for (const socket of sockets) socket.destroy();
-      await new Promise((resolve, reject) =>
-        server.close((error) => (error ? reject(error) : resolve())),
-      );
+      await new Promise((resolve, reject) => {
+        server.close((error) => (error ? reject(error) : resolve()));
+      });
     },
   };
 }
@@ -132,6 +132,7 @@ export async function runSyncPairSmoke(executable, { syncPair, signal }) {
   const lifetime = signal
     ? AbortSignal.any([signal, controller.signal])
     : controller.signal;
+  let closed;
   try {
     const publisher = await relay(paths.api);
     const receiver = await relay(paths.api);
@@ -200,11 +201,11 @@ export async function runSyncPairSmoke(executable, { syncPair, signal }) {
       );
     }
   } finally {
-    const closed = await Promise.allSettled(
-      resources.reverse().map((resource) => resource.close()),
+    closed = await Promise.allSettled(
+      resources.reverse().map(async (resource) => resource.close()),
     );
-    for (const result of closed) {
-      if (result.status === "rejected") throw result.reason;
-    }
+  }
+  for (const result of closed) {
+    if (result.status === "rejected") throw result.reason;
   }
 }
