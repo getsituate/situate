@@ -5,8 +5,9 @@ use super::{
         retention_input, validate_active_tree_size,
     },
     git_storage,
-    history_records::{Envelope, Fact, Operation, invalid},
+    history_records::{Envelope, Fact, Operation, below, invalid},
     lineage::tree_image,
+    paths::technical,
     read_file_bounded, sync_dir, sync_tree, temporary_file,
 };
 use crate::{
@@ -17,14 +18,16 @@ use cap_fs_ext::{FollowSymlinks, OpenOptionsFollowExt};
 use cap_std::fs::{Dir, DirBuilder, OpenOptions};
 use git2::{Oid, Repository, Tree};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     io::{self, Write},
+    rc::Rc,
 };
 
 // Outside the ref and object namespaces: this intent is local, even during capture.
 const INTENT: &str = "sync-apply-v1";
 const MAX_INCOMING_COMMITS: usize = 64;
 const MAX_PINNED_TREE_ENTRIES: usize = 128;
+const MAX_DESTINATION_PARENTS: usize = 32;
 
 type ApplyResult<T> = std::result::Result<T, ApplyError>;
 
@@ -76,8 +79,8 @@ enum Addition {
     Directory(Oid),
 }
 
-/// Only accepts a linear suffix that adds ordinary files or complete subtrees at
-/// the root. A matching final tree does not prove continuity across a deletion.
+/// Only accepts a linear suffix that adds ordinary files or complete subtrees.
+/// A matching final tree does not prove continuity across a deletion.
 pub fn prepare_fast_forward<'stage>(
     local: &'stage GitHistorySelection,
     incoming: &'stage ValidatedGitHistory,
@@ -117,6 +120,7 @@ fn prove_additions(
     tip: Oid,
 ) -> ApplyResult<BTreeMap<String, Addition>> {
     let mut additions = BTreeMap::new();
+    let mut budget = 100_000;
     let mut commit = repo.find_commit(tip)?;
     validate_active_tree_size(repo, &commit.tree()?, &mut { MAX_EXPANDED_BYTES })?;
     for _ in 0..MAX_INCOMING_COMMITS {
@@ -136,7 +140,14 @@ fn prove_additions(
             _ => return Err(ApplyError::Unsupported),
         }
         if commit.tree_id() != parent.tree_id() {
-            additions.extend(root_additions(&parent.tree()?, &commit.tree()?)?);
+            collect_additions(
+                repo,
+                &parent.tree()?,
+                &commit.tree()?,
+                "",
+                &mut additions,
+                &mut budget,
+            )?;
         }
         if parent.id() == base {
             // A completed record cannot start after a boundary in a captured tip.
@@ -145,7 +156,7 @@ fn prove_additions(
             {
                 return Err(ApplyError::Unsupported);
             }
-            validate_directories(repo, &additions)?;
+            validate_additions(repo, &additions)?;
             return Ok(additions);
         }
         commit = parent;
@@ -153,20 +164,29 @@ fn prove_additions(
     Err(ApplyError::Unsupported)
 }
 
-fn validate_directories(
+fn validate_additions(
     repo: &Repository,
     additions: &BTreeMap<String, Addition>,
 ) -> ApplyResult<()> {
+    let parents = additions
+        .keys()
+        .map(|path| path.rsplit_once('/').map_or("", |(parent, _)| parent))
+        .collect::<BTreeSet<_>>();
+    if parents.len() > MAX_DESTINATION_PARENTS {
+        return Err(ApplyError::Unsupported);
+    }
     let directories = additions.values().filter_map(|addition| match addition {
         Addition::Directory(oid) => Some(*oid),
         Addition::File(_) => None,
     });
-    let mut remaining = MAX_PINNED_TREE_ENTRIES;
+    let mut remaining = MAX_PINNED_TREE_ENTRIES
+        .checked_sub(additions.len())
+        .ok_or(ApplyError::Unsupported)?;
     for oid in directories {
         let image = tree_image(repo, oid)?;
-        // Every entry, including each directory root, stays pinned until apply finishes.
+        // Keep every installed identity pinned until the active ref is durable.
         remaining = remaining
-            .checked_sub(image.len() + 1)
+            .checked_sub(image.len())
             .ok_or(ApplyError::Unsupported)?;
         if image.values().flatten().any(|&(_, mode)| mode != 0o100644) {
             return Err(ApplyError::Unsupported);
@@ -175,29 +195,66 @@ fn validate_directories(
     Ok(())
 }
 
-fn root_additions(before: &Tree<'_>, after: &Tree<'_>) -> ApplyResult<BTreeMap<String, Addition>> {
+fn collect_additions(
+    repo: &Repository,
+    before: &Tree<'_>,
+    after: &Tree<'_>,
+    prefix: &str,
+    additions: &mut BTreeMap<String, Addition>,
+    budget: &mut usize,
+) -> ApplyResult<()> {
+    *budget = budget
+        .checked_sub(before.len() + after.len())
+        .ok_or(ApplyError::Unsupported)?;
     for entry in before.iter() {
-        if !after
+        let next = after
             .get_name_bytes(entry.name_bytes())
-            .is_some_and(|next| {
-                next.id() == entry.id() && next.filemode_raw() == entry.filemode_raw()
-            })
-        {
+            .ok_or(ApplyError::Unsupported)?;
+        if entry.filemode_raw() != next.filemode_raw() {
             return Err(ApplyError::Unsupported);
         }
+        if entry.id() == next.id() {
+            continue;
+        }
+        let name = entry.name()?;
+        if entry.filemode_raw() != 0o040000 || technical(name) {
+            return Err(ApplyError::Unsupported);
+        }
+        collect_additions(
+            repo,
+            &repo.find_tree(entry.id())?,
+            &repo.find_tree(next.id())?,
+            &format!("{prefix}{name}/"),
+            additions,
+            budget,
+        )?;
     }
-    let mut additions = BTreeMap::new();
     for entry in after.iter() {
         if before.get_name_bytes(entry.name_bytes()).is_none() {
+            let name = entry.name()?;
+            if technical(name) {
+                return Err(ApplyError::Unsupported);
+            }
             let addition = match entry.filemode_raw() {
                 0o100644 => Addition::File(entry.id()),
                 0o040000 => Addition::Directory(entry.id()),
                 _ => return Err(ApplyError::Unsupported),
             };
-            additions.insert(entry.name()?.to_owned(), addition);
+            let path = format!("{prefix}{name}");
+            // Earlier commits can have added the directory that holds a later addition.
+            if additions
+                .keys()
+                .any(|other| below(other, &path) || below(&path, other))
+            {
+                return Err(ApplyError::Unsupported);
+            }
+            additions.insert(path, addition);
+            if additions.len() > MAX_PINNED_TREE_ENTRIES {
+                return Err(ApplyError::Unsupported);
+            }
         }
     }
-    Ok(additions)
+    Ok(())
 }
 
 impl FastForward<'_> {
@@ -230,10 +287,11 @@ impl FastForward<'_> {
 
     fn has_target_draft(&self, store: &ContentStore) -> Result<bool> {
         Ok(store.drafts()?.iter().any(|draft| {
-            let root = draft.path.split('/').next().unwrap_or_default();
-            self.additions
-                .keys()
-                .any(|name| name.eq_ignore_ascii_case(root))
+            let path = draft.path.to_ascii_lowercase();
+            self.additions.keys().any(|target| {
+                let target = target.to_ascii_lowercase();
+                below(&path, &target) || below(&target, &path)
+            })
         }))
     }
 
@@ -264,8 +322,10 @@ impl FastForward<'_> {
         file.sync_all()?;
         sync_dir(&store.history_dir)?;
         let intent_id = same_file::Handle::from_file(file)?;
-        let mut directories = Vec::new();
-        for (name, addition) in &self.additions {
+        let mut installed = Vec::new();
+        let mut parents = BTreeMap::new();
+        for (path, addition) in &self.additions {
+            let destination = Destination::bind(&store.root, path, &mut parents)?;
             let (stage, identity) = match *addition {
                 Addition::File(oid) => {
                     let blob = store.repo.find_blob(oid)?;
@@ -284,23 +344,26 @@ impl FastForward<'_> {
                 *addition,
                 &store.repo,
             )?;
-            if let Addition::Directory(_) = addition {
-                require_unoccupied_root(&store.root, name)?;
-                if self.has_target_draft(store)? {
-                    return Err(invalid());
-                }
+            require_unoccupied(&destination.parent.dir, destination.name)?;
+            if self.has_target_draft(store)? {
+                return Err(invalid());
             }
             store.check_capture_binding(&self.local.workspace)?;
             require_identity(&store.history_dir, &stage, &identity)?;
             #[cfg(test)]
-            tests::before_rename(&store.root, name);
-            rename_noreplace(&store.history_dir, &stage, &store.root, name)?;
+            tests::before_rename(&store.root, path);
+            destination.recheck(&store.root)?;
+            rename_noreplace(
+                &store.history_dir,
+                &stage,
+                &destination.parent.dir,
+                destination.name,
+            )?;
+            sync_dir(&destination.parent.dir)?;
             #[cfg(test)]
-            tests::after_addition(store, name);
-            require_identity(&store.root, name, &identity)?;
-            if let Addition::Directory(oid) = addition {
-                directories.push((name, identity, *oid));
-            }
+            tests::after_addition(store, path);
+            require_identity(&destination.parent.dir, destination.name, &identity)?;
+            installed.push((destination, identity, *addition));
         }
         sync_dir(&store.root)?;
         sync_dir(&store.history_dir)?;
@@ -312,14 +375,8 @@ impl FastForward<'_> {
             &store.repo,
             TreeLocation::Root(".situate"),
         )?;
-        for (name, identity, oid) in &directories {
-            check_addition(
-                &store.root,
-                name,
-                identity,
-                Addition::Directory(*oid),
-                &store.repo,
-            )?;
+        for (destination, identity, addition) in &installed {
+            destination.check_installed(store, identity, *addition)?;
         }
         if self.has_target_draft(store)?
             || &read_roots(&store.repo, &store.history_dir)? != self.local.roots()
@@ -336,14 +393,8 @@ impl FastForward<'_> {
         git_storage::sync_controls(&store.history_dir)?;
         #[cfg(test)]
         tests::after_ref()?;
-        for (name, identity, oid) in &directories {
-            check_addition(
-                &store.root,
-                name,
-                identity,
-                Addition::Directory(*oid),
-                &store.repo,
-            )?;
+        for (destination, identity, addition) in &installed {
+            destination.check_installed(store, identity, *addition)?;
         }
         store.check_capture_binding(&self.local.workspace)?;
         if self.has_target_draft(store)?
@@ -359,7 +410,65 @@ impl FastForward<'_> {
     }
 }
 
-fn require_unoccupied_root(root: &Dir, name: &str) -> Result<()> {
+struct Destination<'a> {
+    path: &'a str,
+    name: &'a str,
+    parent: Rc<HeldParent>,
+}
+
+struct HeldParent {
+    dir: Dir,
+    identity: same_file::Handle,
+}
+
+impl<'a> Destination<'a> {
+    fn bind(
+        root: &Dir,
+        path: &'a str,
+        parents: &mut BTreeMap<&'a str, Rc<HeldParent>>,
+    ) -> Result<Self> {
+        let (path, name) = path.rsplit_once('/').unwrap_or(("", path));
+        let parent = if let Some(parent) = parents.get(path) {
+            Rc::clone(parent)
+        } else {
+            let dir = Self::open_parent(root, path)?;
+            let identity = directory_identity(&dir)?;
+            let parent = Rc::new(HeldParent { dir, identity });
+            parents.insert(path, Rc::clone(&parent));
+            parent
+        };
+        Ok(Self { path, name, parent })
+    }
+
+    fn open_parent(root: &Dir, path: &str) -> Result<Dir> {
+        let mut dir = root.try_clone()?;
+        if !path.is_empty() {
+            for name in path.split('/') {
+                dir = child_dir(&dir, name)?;
+            }
+        }
+        Ok(dir)
+    }
+
+    fn recheck(&self, root: &Dir) -> Result<()> {
+        if directory_identity(&Self::open_parent(root, self.path)?)? != self.parent.identity {
+            return Err(invalid());
+        }
+        Ok(())
+    }
+
+    fn check_installed(
+        &self,
+        store: &ContentStore,
+        entry: &PinnedEntry,
+        addition: Addition,
+    ) -> Result<()> {
+        self.recheck(&store.root)?;
+        check_addition(&self.parent.dir, self.name, entry, addition, &store.repo)
+    }
+}
+
+fn require_unoccupied(root: &Dir, name: &str) -> Result<()> {
     for entry in root.entries()? {
         if entry?
             .file_name()

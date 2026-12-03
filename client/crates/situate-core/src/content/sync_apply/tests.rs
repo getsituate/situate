@@ -16,6 +16,7 @@ thread_local! {
 enum DirectoryRace {
     OccupyAlias,
     OccupyAtRename,
+    ReplaceParent,
     StagedIdentity,
     PublishedIdentity,
     PublishedChildIdentity,
@@ -37,9 +38,18 @@ pub(super) fn before_rename(root: &Dir, name: &str) {
             root.write(name, b"external work").unwrap();
         }
     });
-    if matches!(DIRECTORY_RACE.get(), Some(DirectoryRace::OccupyAtRename)) {
-        DIRECTORY_RACE.take();
-        root.create_dir(name).unwrap();
+    match DIRECTORY_RACE.get() {
+        Some(DirectoryRace::OccupyAtRename) => {
+            DIRECTORY_RACE.take();
+            root.create_dir(name).unwrap();
+        }
+        Some(DirectoryRace::ReplaceParent) => {
+            DIRECTORY_RACE.take();
+            root.rename("existing", root, "former").unwrap();
+            root.create_dir("existing").unwrap();
+            root.write("existing/local.md", b"racing edit").unwrap();
+        }
+        _ => {}
     }
 }
 
@@ -283,23 +293,77 @@ fn rejects_a_directory_that_changes_on_the_suffix() {
 }
 
 #[test]
-fn rejects_adding_to_a_directory_already_in_the_common_history() {
+fn adds_a_file_inside_an_existing_directory_without_replacing_its_siblings() {
     let mut copies = Copies::new();
-    copies
+    let path = "existing/next.md";
+    copies.other.create_text(path, "another entry").unwrap();
+    let reference = copies
         .other
-        .create_text("existing/next.md", "another entry")
+        .capture_reference("synthetic", path, None)
         .unwrap();
     let local = copies.local_selection();
     let (incoming, roots) = copies.stage_incoming();
-    assert!(matches!(
-        prepare_copy(&local, &incoming, &roots),
-        Err(ApplyError::Unsupported)
-    ));
+    prepare_copy(&local, &incoming, &roots)
+        .unwrap()
+        .apply(&mut copies.writer)
+        .unwrap();
+    drop(copies.writer);
+    let reopened = ContentStore::open(copies.local.path()).unwrap();
+    assert_eq!(tip(&reopened), roots.active);
     assert_eq!(
         fs::read(copies.local.path().join("existing/local.md")).unwrap(),
         b"existing bytes"
     );
-    assert!(!copies.local.path().join("existing/next.md").exists());
+    assert_eq!(
+        reopened
+            .resolve_reference(&reference)
+            .unwrap()
+            .unwrap()
+            .2
+            .text,
+        "another entry"
+    );
+}
+
+#[test]
+fn a_late_parent_replacement_or_name_collision_keeps_existing_files_and_does_not_publish() {
+    for replace_parent in [false, true] {
+        let mut copies = Copies::new();
+        let path = "existing/next.md";
+        copies.other.create_text(path, "incoming bytes").unwrap();
+        let local = copies.local_selection();
+        let (incoming, roots) = copies.stage_incoming();
+        let prepared = prepare_copy(&local, &incoming, &roots).unwrap();
+        if replace_parent {
+            DIRECTORY_RACE.set(Some(DirectoryRace::ReplaceParent));
+        } else {
+            COLLISION.set(Some(path));
+        }
+        assert!(matches!(
+            prepared.apply(&mut copies.writer),
+            Err(ApplyError::Interrupted)
+        ));
+        assert_eq!(tip(&copies.writer), local.roots().active);
+        let root = copies.local.path();
+        if replace_parent {
+            assert_eq!(
+                fs::read(root.join("existing/local.md")).unwrap(),
+                b"racing edit"
+            );
+            assert_eq!(
+                fs::read(root.join("former/local.md")).unwrap(),
+                b"existing bytes"
+            );
+            assert!(!root.join(path).exists());
+            assert!(!root.join("former/next.md").exists());
+        } else {
+            assert_eq!(fs::read(root.join(path)).unwrap(), b"external work");
+            assert_eq!(
+                fs::read(root.join("existing/local.md")).unwrap(),
+                b"existing bytes"
+            );
+        }
+    }
 }
 
 #[test]
