@@ -155,6 +155,7 @@ macro_rules! application_handler {
             crate::recovery::recovery_ack,
             crate::recovery_email::recovery_open_email,
             crate::sync_account::sync_account,
+            crate::sync_account::deletion_ipc::sync_account_deletion,
             crate::sync_account::restore_ipc::sync_restore,
             crate::sync_account::pairing_ipc::sync_pairing,
             crate::sync_pilot::sync_pilot_preference,

@@ -65,6 +65,8 @@ pub(super) struct Client {
     worktree: String,
     sign_in: SignIn,
     record_vault: Arc<Semaphore>,
+    #[cfg(target_os = "macos")]
+    pub(super) deletion: super::deletion_ipc::Flow,
 }
 
 pub(super) enum Prepared {
@@ -102,6 +104,8 @@ impl Client {
             worktree,
             sign_in: SignIn::default(),
             record_vault: Arc::new(Semaphore::new(1)),
+            #[cfg(target_os = "macos")]
+            deletion: super::deletion_ipc::Flow::default(),
         }
     }
 
@@ -565,7 +569,7 @@ fn canonical_email(raw: &str) -> Result<String, Reason> {
     Ok(format!("{local}@example.test"))
 }
 
-fn is_hex(value: &str, len: usize) -> bool {
+pub(super) fn is_hex(value: &str, len: usize) -> bool {
     value.len() == len && value.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
@@ -589,7 +593,10 @@ fn decode_secret(hex: &str) -> Result<Secret, Reason> {
     Ok(secret)
 }
 
-async fn body(request: reqwest::RequestBuilder, expected: StatusCode) -> Result<Vec<u8>, Reason> {
+pub(super) async fn body(
+    request: reqwest::RequestBuilder,
+    expected: StatusCode,
+) -> Result<Vec<u8>, Reason> {
     let network_error = |error: reqwest::Error| {
         if error.is_timeout() {
             Reason::Timeout

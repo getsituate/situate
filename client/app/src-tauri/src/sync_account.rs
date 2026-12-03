@@ -4,6 +4,7 @@ use uuid::Uuid;
 pub(crate) mod chooser_management_ipc;
 #[cfg(desktop)]
 mod client;
+pub(crate) mod deletion_ipc;
 #[cfg(desktop)]
 #[cfg_attr(not(target_os = "macos"), expect(dead_code))]
 mod download;
@@ -126,6 +127,8 @@ enum Reason {
     Cancelled,
     Expired,
     SessionExpired,
+    #[cfg(target_os = "macos")]
+    DeletionUnconfirmed,
     Conflict,
     Throttled,
     Timeout,
