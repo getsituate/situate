@@ -209,7 +209,8 @@ pub(crate) fn authorize_restart(
     )?;
     if tx
         .query_opt(
-            "SELECT 1 FROM v1_reservations WHERE copy_id = $1 AND account_id = $2",
+            "SELECT 1 FROM v1_reservations WHERE copy_id = $1 AND account_id = $2
+               AND NOT EXISTS (SELECT 1 FROM v1_deleted_copies WHERE copy_id = $1)",
             &[&copy_text(scope.copy), &session.account],
         )?
         .is_none()
@@ -258,10 +259,11 @@ pub(crate) fn strict_restart_time(tx: &mut Transaction<'_>) -> Result<i64> {
     Ok(now)
 }
 
-pub(crate) fn require_not_superseded(tx: &mut Transaction<'_>, copy: &str) -> Result<()> {
+pub(crate) fn require_active_copy(tx: &mut Transaction<'_>, copy: &str) -> Result<()> {
     if tx
         .query_opt(
-            "SELECT 1 FROM v1_restart_cutovers WHERE old_copy_id = $1 AND rejection IS NULL",
+            "SELECT 1 FROM v1_deleted_copies WHERE copy_id = $1
+             UNION ALL SELECT 1 FROM v1_restart_cutovers WHERE old_copy_id = $1 AND rejection IS NULL LIMIT 1",
             &[&copy],
         )?
         .is_some()

@@ -233,10 +233,20 @@ fn bound_successor(
 ) -> Result<String> {
     authorize_restart(tx, session, target.old_scope, namespace)?;
     let successor = copy_text(target.successor);
-    let bound: String = tx.query_opt(
-        "SELECT successor_id FROM v1_restarts WHERE old_copy_id = $1 AND account_id = $2 AND caller_id = $3 AND cutover = $4",
-        &[&copy_text(target.old_scope.copy), &session.account, &session.device, &&target.cutover[..]],
-    )?.ok_or(Error::Denied)?.try_get(0)?;
+    let bound: String = tx
+        .query_opt(
+            "SELECT s.successor_id FROM v1_restarts s
+         WHERE s.old_copy_id = $1 AND s.account_id = $2 AND s.caller_id = $3 AND s.cutover = $4
+           AND NOT EXISTS (SELECT 1 FROM v1_deleted_copies WHERE copy_id = s.successor_id)",
+            &[
+                &copy_text(target.old_scope.copy),
+                &session.account,
+                &session.device,
+                &&target.cutover[..],
+            ],
+        )?
+        .ok_or(Error::Denied)?
+        .try_get(0)?;
     if bound != successor {
         return Err(Error::Conflict);
     }
@@ -266,7 +276,10 @@ fn deadline(row: &Row) -> Result<VerificationDeadline> {
     verification_deadline(read_digest(row, 0)?, row.try_get(1)?)
 }
 
-fn verification_deadline(transaction: Digest, expires_at: i64) -> Result<VerificationDeadline> {
+pub(super) fn verification_deadline(
+    transaction: Digest,
+    expires_at: i64,
+) -> Result<VerificationDeadline> {
     let expires = u64::try_from(expires_at)
         .ok()
         .and_then(NonZeroU64::new)

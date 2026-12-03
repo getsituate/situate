@@ -44,8 +44,9 @@ impl Store {
         }
         let now = observe_time(&mut tx)?;
         let counts = tx.query_one(
-            "SELECT count(*), count(*) FILTER (WHERE expires_at > $2 AND s.successor_id IS NULL)
-             FROM v1_reservations r LEFT JOIN v1_restarts s ON s.successor_id = r.copy_id WHERE r.account_id = $1",
+            "SELECT count(*), count(*) FILTER (WHERE expires_at > $2 AND s.successor_id IS NULL AND gone.copy_id IS NULL)
+             FROM v1_reservations r LEFT JOIN v1_restarts s ON s.successor_id = r.copy_id
+             LEFT JOIN v1_deleted_copies gone USING (copy_id) WHERE r.account_id = $1",
             &[&session.account, &now],
         )?;
         if counts.try_get::<_, i64>(0)? >= MAX_BINDINGS_PER_ACCOUNT
@@ -102,6 +103,7 @@ impl Store {
             .query_one(
                 "SELECT EXISTS (SELECT 1 FROM v1_reservations
              WHERE copy_id = $1 AND account_id = $2 AND creator_id = $3 AND expires_at > $4
+               AND NOT EXISTS (SELECT 1 FROM v1_deleted_copies WHERE copy_id = $1)
                AND NOT EXISTS (SELECT 1 FROM v1_restarts WHERE successor_id = $1))",
                 &[
                     &Uuid::from_bytes(copy).to_string(),

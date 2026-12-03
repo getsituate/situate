@@ -1,6 +1,8 @@
 use situate_sync::V1PublicationOutcome;
 use situate_sync_protocol::{
-    CopyManagementAction, CopyManagementReply as Reply, CopyManagementRequest as Request, UuidV4,
+    CopyCatalogRequest, CopyManagementAction, CopyManagementReply as Reply,
+    CopyManagementRequest as Request, ManagementCode, RestartVerificationRequest, UuidV4,
+    VerificationDeadline,
 };
 
 use super::{restart::install_and_stage, *};
@@ -59,6 +61,236 @@ async fn published_copy(
     })
     .await
     .unwrap()
+}
+
+async fn deletion_verification(
+    state: &AccountState<Inbox>,
+    app: &Router,
+    caller: &str,
+    scope: Scope,
+) -> (VerificationDeadline, [u8; 6]) {
+    let Reply::VerificationIssued(deadline) =
+        management(app, caller, Request::StartDeletion { scope }).await
+    else {
+        panic!()
+    };
+    let (recipient, code) = state.lock().await.mail.delivery.take().unwrap();
+    assert_eq!(recipient, EMAIL);
+    (deadline, code.as_bytes().try_into().unwrap())
+}
+
+fn verify_bytes(scope: Scope, transaction: [u8; 32], code: [u8; 6]) -> Vec<u8> {
+    RestartVerificationRequest::Verify {
+        scope,
+        transaction,
+        code: ManagementCode::from_bytes(code).unwrap(),
+    }
+    .encode()
+    .unwrap()
+}
+
+async fn fixture_sql(state: &AccountState<Inbox>, url: &str, sql: &'static str) {
+    let url = url.to_owned();
+    blocking(state.clone(), move |_| {
+        fixture_database::connect(&url).batch_execute(sql).unwrap();
+        Ok(())
+    })
+    .await
+    .unwrap();
+}
+
+#[test]
+fn deletion_needs_scoped_verification_and_separate_confirmation() {
+    fixture_with_limits(Limits::default(), async |state, url| {
+        let app = local_router(state.clone());
+        let owner = sign_in(&app, &state, EMAIL, 1).await;
+        end_email_cooldown(&state, url, EMAIL).await;
+        let manager = sign_in(&app, &state, EMAIL, 2).await;
+        let (scope, publication, unit, _) = published_copy(&state, &app, &owner, [41; 32]).await;
+        let (other, _, other_unit, _) = published_copy(&state, &app, &owner, [42; 32]).await;
+        end_email_cooldown(&state, url, EMAIL).await;
+        let (deadline, code) = deletion_verification(&state, &app, &manager, scope).await;
+        let verification = deadline.transaction;
+        let premature = Request::Delete {
+            scope,
+            operation: [43; 32],
+            verification,
+        };
+        let unusable = Reply::Rejected(ReservationRejection::UnusableProof);
+        assert_eq!(management(&app, &manager, premature).await, unusable);
+        let verify = verify_bytes(scope, verification, code);
+        empty(
+            call_records(&app, Some(&owner), CBOR, verify.clone()).await,
+            StatusCode::FORBIDDEN,
+        )
+        .await;
+        empty(
+            call_records(
+                &app,
+                Some(&manager),
+                CBOR,
+                verify_bytes(other, verification, code),
+            )
+            .await,
+            StatusCode::FORBIDDEN,
+        )
+        .await;
+        assert_eq!(
+            call_records(&app, Some(&manager), CBOR, verify.clone())
+                .await
+                .status(),
+            StatusCode::OK
+        );
+        assert_eq!(
+            call_records(&app, Some(&manager), CBOR, verify.clone())
+                .await
+                .status(),
+            StatusCode::OK
+        );
+        assert_eq!(management(&app, &manager, premature).await, unusable);
+
+        let before = RetainedUnitRequest { scope, id: unit.id };
+        assert_eq!(
+            call_records(&app, Some(&owner), CBOR, before.encode())
+                .await
+                .status(),
+            StatusCode::OK
+        );
+        let operation = [44; 32];
+        let delete = Request::Delete {
+            scope,
+            operation,
+            verification,
+        };
+        assert_eq!(management(&app, &owner, delete).await, unusable);
+        assert_eq!(
+            management(
+                &app,
+                &manager,
+                Request::Delete {
+                    scope: other,
+                    operation,
+                    verification
+                }
+            )
+            .await,
+            unusable
+        );
+        let lookup = Request::ReadReceipt {
+            scope,
+            action: CopyManagementAction::Delete,
+            operation,
+        };
+        fixture_sql(
+            &state,
+            url,
+            "CREATE FUNCTION fail_management_receipt() RETURNS trigger LANGUAGE plpgsql
+             AS $$ BEGIN RAISE EXCEPTION 'fixture failure'; END; $$;
+             CREATE TRIGGER reject_receipt BEFORE INSERT ON v1_management_receipts
+             FOR EACH ROW EXECUTE FUNCTION fail_management_receipt()",
+        )
+        .await;
+        empty(
+            call_records(&app, Some(&manager), CBOR, delete.encode()).await,
+            StatusCode::INTERNAL_SERVER_ERROR,
+        )
+        .await;
+        assert_eq!(management(&app, &manager, lookup).await, Reply::NotRecorded);
+        assert_eq!(
+            call_records(&app, Some(&owner), CBOR, before.encode())
+                .await
+                .status(),
+            StatusCode::OK
+        );
+        fixture_sql(&state, url, "DROP TRIGGER reject_receipt ON v1_management_receipts; DROP FUNCTION fail_management_receipt()").await;
+        assert_eq!(management(&app, &manager, delete).await, Reply::Committed);
+
+        let test_url = url.to_owned();
+        let owner_session = owner.clone();
+        blocking(state.clone(), move |account| {
+            account.store = Store::open(&test_url, false).unwrap();
+            let store = &mut account.store;
+            let owner = store.authenticate(&owner_session).unwrap();
+            assert!(matches!(store.publish_v1(&owner, scope, &publication), Err(situate_sync::Error::Denied)));
+            assert!(matches!(store.read_v1_retained_unit(&owner, scope, unit.id), Err(situate_sync::Error::Denied)));
+            assert!(store.read_v1_retained_unit(&owner, other, other_unit.id).unwrap().is_some());
+            let catalog = store.list_v1_copies(&owner, CopyCatalogRequest::new(AccountScope { service: scope.service, account: scope.account }, None, 10).unwrap()).unwrap();
+            assert_eq!(catalog.rows.iter().map(|row| row.copy).collect::<Vec<_>>(), [other.copy]);
+            let mut db = fixture_database::connect(&test_url);
+            let copy = uuid::Uuid::from_bytes(*scope.copy.as_bytes()).to_string();
+            assert!(db.query_one(
+                "SELECT attachment IS NULL AND EXISTS (SELECT 1 FROM v1_deleted_copies WHERE copy_id = $1)
+                    AND NOT EXISTS (SELECT 1 FROM v1_staged_units WHERE copy_id = $1 AND unit IS NOT NULL)
+                    AND NOT EXISTS (SELECT 1 FROM v1_deletion_verifications WHERE copy_id = $1)
+                    AND (SELECT ciphertext_bytes FROM limits) = $2
+                 FROM v1_reservations JOIN v1_genesis USING (copy_id) WHERE copy_id = $1",
+                &[&copy, &(other_unit.byte_length() as i64)],
+            ).unwrap().get::<_, bool>(0));
+            Ok(())
+        }).await.unwrap();
+        assert_eq!(management(&app, &manager, delete).await, Reply::Committed);
+        assert_eq!(management(&app, &manager, lookup).await, Reply::Committed);
+        assert_eq!(management(&app, &owner, lookup).await, unusable);
+        empty(
+            call_records(&app, Some(&manager), CBOR, verify).await,
+            StatusCode::FORBIDDEN,
+        )
+        .await;
+        let changed = Request::Delete {
+            scope,
+            operation,
+            verification: [45; 32],
+        };
+        empty(
+            call_records(&app, Some(&manager), CBOR, changed.encode()).await,
+            StatusCode::CONFLICT,
+        )
+        .await;
+    });
+}
+
+#[test]
+fn verified_deletion_code_expires_before_confirmation() {
+    fixture_with_limits(Limits::default(), async |state, url| {
+        let app = local_router(state.clone());
+        let owner = sign_in(&app, &state, EMAIL, 1).await;
+        let (scope, _, _, _) = published_copy(&state, &app, &owner, [51; 32]).await;
+        end_email_cooldown(&state, url, EMAIL).await;
+        let (deadline, code) = deletion_verification(&state, &app, &owner, scope).await;
+        let verify = verify_bytes(scope, deadline.transaction, code);
+        assert_eq!(
+            call_records(&app, Some(&owner), CBOR, verify.clone())
+                .await
+                .status(),
+            StatusCode::OK
+        );
+        let test_url = url.to_owned();
+        blocking(state.clone(), move |_| {
+            fixture_database::connect(&test_url).execute(
+                "UPDATE v1_deletion_verifications SET expires_at = floor(extract(epoch FROM clock_timestamp()))::bigint WHERE id = $1",
+                &[&deadline.transaction.as_slice()],
+            ).unwrap();
+            Ok(())
+        }).await.unwrap();
+        assert_eq!(
+            management(
+                &app,
+                &owner,
+                Request::Delete {
+                    scope,
+                    operation: [52; 32],
+                    verification: deadline.transaction
+                }
+            )
+            .await,
+            Reply::Rejected(ReservationRejection::UnusableProof)
+        );
+        empty(
+            call_records(&app, Some(&owner), CBOR, verify).await,
+            StatusCode::FORBIDDEN,
+        )
+        .await;
+    });
 }
 
 #[test]

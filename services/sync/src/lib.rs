@@ -208,6 +208,10 @@ impl Store {
         schema::migrate(database_url, expected, 11)
     }
 
+    pub fn migrate_v12_to_v13(database_url: &str, expected: DatabaseIdentity) -> Result<()> {
+        schema::migrate(database_url, expected, 12)
+    }
+
     fn connect(
         database_url: &str,
         initialize: bool,
