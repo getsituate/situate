@@ -69,6 +69,34 @@ fn header_of_a_versioned_workspace_stages_without_publishing_a_marker() {
 }
 
 #[test]
+fn header_preserves_onboarding_progress_and_refuses_unknown_records() {
+    let source = fixture(V2);
+    let root = source.path().canonicalize().unwrap();
+    let store = onboarding::OnboardingStorage::open(&root, "sender").unwrap();
+    let initial = store.initialize().unwrap();
+    let mut record = initial.record.unwrap();
+    record.description = "Plan the garden".into();
+    store.save(initial.revision.as_deref(), record).unwrap();
+    let marker = source.path().join(MARKER);
+    let original = fs::read(marker.join(onboarding::FILE)).unwrap();
+    let bytes = capture_header(source.path()).unwrap();
+    let staging = tempfile::tempdir().unwrap();
+    let staged = stage_header(&bytes, staging.path(), NEWER).unwrap();
+    assert_eq!(
+        fs::read(staged.path().join(STAGED_MARKER).join(onboarding::FILE)).unwrap(),
+        original
+    );
+    assert!(!staged.path().join(MARKER).exists());
+
+    let mut unknown: Value = serde_json::from_slice(&original).unwrap();
+    unknown["record"]["unclassified"] = json!("retain on source");
+    let altered = serde_json::to_vec(&unknown).unwrap();
+    fs::write(marker.join(onboarding::FILE), &altered).unwrap();
+    assert!(capture_header(source.path()).is_err());
+    assert_eq!(fs::read(marker.join(onboarding::FILE)).unwrap(), altered);
+}
+
+#[test]
 fn incompatible_or_unclassified_header_leaves_no_staging_tree() {
     let source = fixture(V3);
     let mut bytes = capture_header(source.path()).unwrap();
