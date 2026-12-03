@@ -32,6 +32,7 @@ mod macos {
     use situate_core::sync_pack::{
         PackObjectKind, PackPreflight, PackPreflightLimits, decode_authenticated_pack,
         export_commits, materialize_decoded_pack, preflight_authenticated_pack_isolated,
+        preflight_ordinary_pack,
     };
     use situate_sync_protocol::{
         AuthenticatedPack, EntryBody, Head, RecoveryRecord, Scope, SignedEntry, Transition,
@@ -45,11 +46,12 @@ mod macos {
     const EPOCH: NonZeroU64 = NonZeroU64::MIN;
     const KEY: [u8; 32] = [9; 32];
     const REVISION: [u8; 32] = [10; 32];
+    const TEST_PACK_LIMIT: u64 = 16 * 1024;
     const POLICY: ManifestPolicy<'static> = ManifestPolicy {
         max_manifest_bytes: 4096,
         max_retained_refs: 0,
         max_ref_name_bytes: 0,
-        max_payload_bytes: 4096,
+        max_payload_bytes: TEST_PACK_LIMIT,
         allows_retained_ref: &|_| false,
         supported_exports: &[],
     };
@@ -186,7 +188,8 @@ mod macos {
         assert_eq!(unsafe { libc::close(fd) }, 0);
         assert!(fs::read_dir(stage.path()).unwrap().next().is_none());
         verify_export_round_trip(stage.path());
-        println!("Authenticated pack preflight, decode and bare repository round trip passed");
+        verify_snapshot_round_trip(stage.path());
+        println!("Authenticated pack preflight, decode and bare repository round trips passed");
     }
 
     fn verify_export_round_trip(stage: &Path) {
@@ -335,6 +338,71 @@ mod macos {
         assert!(fs::read_dir(stage).unwrap().next().is_none());
     }
 
+    fn verify_snapshot_round_trip(stage: &Path) {
+        let source = tempfile::tempdir().unwrap();
+        fs::create_dir(source.path().join(".situate")).unwrap();
+        fs::write(
+            source.path().join(".situate/working-method.md"),
+            b"Keep the most recent review notes.",
+        )
+        .unwrap();
+        let note = "note.md";
+        let common = "Weekly planning notes and shared context.\n".repeat(256);
+        let versions: Vec<_> = (0..6)
+            .map(|version| format!("{common}Revision {version}\n"))
+            .collect();
+        fs::write(source.path().join(note), &versions[0]).unwrap();
+        let mut store = situate_core::content::ContentStore::open(source.path()).unwrap();
+        for version in &versions[1..] {
+            let base = store.read_text(note).unwrap();
+            store.save(note, &base, version).unwrap();
+        }
+        let capture = || {
+            let captured = store
+                .capture_git_history(source.path(), stage, TEST_PACK_LIMIT)
+                .unwrap();
+            let mut bytes = Vec::new();
+            let mut pack = captured.pack;
+            pack.read_to_end(&mut bytes).unwrap();
+            (captured.roots.active, bytes)
+        };
+        let (active, bytes) = capture();
+        assert_eq!(capture(), (active, bytes.clone()));
+        let limits = PackPreflightLimits {
+            pack_bytes: bytes.len() as u64,
+            objects: 32,
+            object_bytes: 32 * 1024,
+            inflated_bytes: 256 * 1024,
+        };
+        preflight_ordinary_pack(bytes.as_slice(), limits).unwrap();
+        let root = active.as_bytes().try_into().unwrap();
+        let authenticated = authenticate_with_root(&bytes, stage, root);
+        let decoded = decode_authenticated_pack(authenticated, limits, stage).unwrap();
+        let materialized = materialize_decoded_pack(decoded, &[root], stage).unwrap();
+        let repository = git2::Repository::open_bare(materialized.path()).unwrap();
+        let mut next = Some(active);
+        let mut observed = Vec::<Vec<u8>>::new();
+        while let Some(id) = next {
+            let commit = repository.find_commit(id).unwrap();
+            let tree = commit.tree().unwrap();
+            let entry = tree.get_name(note).unwrap();
+            let blob = repository.find_blob(entry.id()).unwrap();
+            if observed.last().is_none_or(|prior| prior != blob.content()) {
+                observed.push(blob.content().to_vec());
+            }
+            next = commit.parent_ids().next();
+        }
+        assert_eq!(
+            observed,
+            versions
+                .into_iter()
+                .rev()
+                .map(String::into_bytes)
+                .collect::<Vec<_>>()
+        );
+        assert!(repository.references().unwrap().next().is_none());
+    }
+
     fn authenticate(bytes: &[u8], stage: &Path) -> AuthenticatedPack {
         authenticate_with_root(bytes, stage, [5; 20])
     }
@@ -399,7 +467,7 @@ mod macos {
         let inventory =
             AuthenticatedInventory::open(&context, &KEY, &sealed.bytes, &POLICY).unwrap();
         let pack = inventory
-            .assemble(Descriptor::Pack(0), stage, 4096, |_| {
+            .assemble(Descriptor::Pack(0), stage, TEST_PACK_LIMIT, |_| {
                 Ok(unit.bytes.as_slice())
             })
             .unwrap();

@@ -1,0 +1,167 @@
+use std::{
+    fs::File,
+    io::{self, BufWriter, Seek, Write},
+    path::Path,
+};
+
+use flate2::{Compression, write::ZlibEncoder};
+use git2::{ObjectFormat, ObjectType, Odb, Oid, Repository};
+use sha1collisiondetection::Sha1CD;
+
+use super::{
+    LocalPack, NETWORK_PREFLIGHT_CAPS, PACK_V2, PackObjectKind, PackPreflightLimits,
+    export_staging, invalid_pack, pack_object_limit, pack_size_limit, staging_file,
+    write_loose_header,
+};
+
+#[cfg(test)]
+mod tests;
+
+/// Encodes exactly the verified closure, in ascending, unique SHA-1 ID order.
+/// The content owner must keep the source stable and validate its dependencies
+/// before supplying IDs. This uses the trusted local ODB, not a received pack.
+/// Keep the returned plaintext in private local staging until encryption.
+pub(crate) fn export_verified_ordinary_objects(
+    source: &Repository,
+    workspace_root: &Path,
+    objects: &[Oid],
+    private_staging: &Path,
+    max_pack_bytes: u64,
+) -> io::Result<LocalPack> {
+    if source.is_shallow() || source.object_format() != ObjectFormat::Sha1 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Ordinary pack export requires a non-shallow SHA-1 repository",
+        ));
+    }
+    let limits = PackPreflightLimits {
+        pack_bytes: max_pack_bytes.min(NETWORK_PREFLIGHT_CAPS.pack_bytes),
+        ..NETWORK_PREFLIGHT_CAPS
+    };
+    let staging = export_staging(source, workspace_root, private_staging)?;
+    let database = source.odb().map_err(io::Error::other)?;
+    write_pack(&database, objects, &staging, limits)
+}
+
+fn write_pack(
+    database: &Odb<'_>,
+    objects: &[Oid],
+    staging: &Path,
+    limits: PackPreflightLimits,
+) -> io::Result<LocalPack> {
+    if objects.len() > limits.objects as usize {
+        return Err(pack_object_limit());
+    }
+    if objects.is_empty()
+        || objects
+            .iter()
+            .any(|id| id.object_format() != ObjectFormat::Sha1 || id.is_zero())
+        || objects
+            .windows(2)
+            .any(|pair| pair[0].as_bytes() >= pair[1].as_bytes())
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Ordinary pack export requires sorted unique SHA-1 object IDs",
+        ));
+    }
+    let mut remaining = limits.inflated_bytes;
+    let mut output = PackOutput {
+        remaining: limits
+            .pack_bytes
+            .checked_sub(20)
+            .ok_or_else(pack_size_limit)?,
+        file: BufWriter::with_capacity(16 * 1024, staging_file(staging)?),
+        hash: Sha1CD::default(),
+    };
+    output.write_all(PACK_V2)?;
+    output.write_all(&(objects.len() as u32).to_be_bytes())?;
+    for &id in objects {
+        let (size, object_type) = database.read_header(id).map_err(io::Error::other)?;
+        let kind = match object_type {
+            ObjectType::Commit => PackObjectKind::Commit,
+            ObjectType::Tree => PackObjectKind::Tree,
+            ObjectType::Blob => PackObjectKind::Blob,
+            _ => return Err(invalid_pack("Unsupported ordinary Git object type")),
+        };
+        if size as u64 > limits.object_bytes || size as u64 > remaining {
+            return Err(io::Error::new(
+                io::ErrorKind::FileTooLarge,
+                "Git pack exceeds the inflation budget",
+            ));
+        }
+        remaining -= size as u64;
+        let object = database.read(id).map_err(io::Error::other)?;
+        if object.kind() != object_type || object.data().len() != size {
+            return Err(invalid_pack("Git object does not match its header"));
+        }
+        write_entry(&mut output, id, kind, object.data())?;
+    }
+    let checksum = output
+        .hash
+        .finalize_cd()
+        .map_err(|_| invalid_pack("Git pack checksum has a SHA-1 collision"))?;
+    output.file.write_all(&checksum)?;
+    let mut file = output
+        .file
+        .into_inner()
+        .map_err(|error| error.into_error())?;
+    file.rewind()?;
+    Ok(LocalPack(file))
+}
+
+fn write_entry(
+    output: &mut impl Write,
+    id: Oid,
+    kind: PackObjectKind,
+    body: &[u8],
+) -> io::Result<()> {
+    let mut hash = Sha1CD::default();
+    write_loose_header(&mut hash, kind, body.len() as u64)?;
+    hash.update(body);
+    let actual = hash
+        .finalize_cd()
+        .map_err(|_| invalid_pack("Git object has a SHA-1 collision"))?;
+    if actual.as_slice() != id.as_bytes() {
+        return Err(invalid_pack("Git object does not match its ID"));
+    }
+    let entry_type = match kind {
+        PackObjectKind::Commit => 1,
+        PackObjectKind::Tree => 2,
+        PackObjectKind::Blob => 3,
+    };
+    let mut size = body.len();
+    let mut byte = (entry_type << 4) | (size & 15) as u8;
+    size >>= 4;
+    while size != 0 {
+        output.write_all(&[byte | 128])?;
+        byte = (size & 127) as u8;
+        size >>= 7;
+    }
+    output.write_all(&[byte])?;
+    let mut compressed = ZlibEncoder::new(output, Compression::fast());
+    compressed.write_all(body)?;
+    compressed.try_finish()
+}
+
+struct PackOutput {
+    remaining: u64,
+    file: BufWriter<File>,
+    hash: Sha1CD,
+}
+
+impl Write for PackOutput {
+    fn write(&mut self, input: &[u8]) -> io::Result<usize> {
+        if input.len() as u64 > self.remaining {
+            return Err(pack_size_limit());
+        }
+        let written = self.file.write(input)?;
+        self.hash.update(&input[..written]);
+        self.remaining -= written as u64;
+        Ok(written)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.file.flush()
+    }
+}
