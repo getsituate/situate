@@ -3,16 +3,13 @@ digraph ReviewSyncConflicts {
   node [shape=box, style="rounded,filled", fillcolor="#f6f3ee", color="#6a5c70", fontcolor="#30203e", fontname="Helvetica", fontsize=15, margin="0.18,0.12", penwidth=1.2];
   edge [color="#6a5c70", fontcolor="#30203e", fontname="Helvetica", fontsize=12, arrowsize=0.75];
 
-  paused [label="Sync is paused\nConflicts need your decision"];
-  review [label="Review now?", shape=diamond, margin="0.1,0.06"];
-  later [label="Keep working locally\nReview remains available"];
-  compare [label="Open the conflict list\nand compare versions"];
-  choose [label="Choose a resolution"];
-  confirm [label="Confirm the resolution"];
-  resume [label="Sync resumes when all\nconflicts are resolved", fillcolor="#eee7f9", color="#6232bc"];
+  retained [label="Both versions saved"];
+  notice [label="Show the two filenames"];
+  sync [label="Continue synchronization", fillcolor="#eee7f9", color="#6232bc"];
+  compare [label="Compare files later"];
+  reconcile [label="Reconcile if needed"];
 
-  paused -> review;
-  review -> compare [label=<<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="4"><TR><TD>Yes</TD></TR></TABLE>>];
-  review -> later [label=<<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="4"><TR><TD>Later</TD></TR></TABLE>>];
-  compare -> choose -> confirm -> resume;
+  retained -> notice -> compare -> reconcile;
+  retained -> sync;
+  { rank=same; notice; sync; }
 }

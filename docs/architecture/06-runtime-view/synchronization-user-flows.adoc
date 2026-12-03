@@ -106,7 +106,7 @@ If the match cannot be verified, access is unavailable, or the user cancels befo
 
 ===== Keep changes from both sides
 
-Situate reconciles the local and synced changes before uploading a new shared state. It combines changes that do not require a decision. If a conflict needs a decision, the workspace stays usable locally, both versions remain available, and synchronization pauses for that workspace until the user resolves the conflict. Situate does not ask the user to choose a whole copy to overwrite the other. If the connection drops during the first exchange, local work remains available and synchronization stays pending. See <<synchronizing-an-open-workspace>> and <<strategy-sync-conflicts>>.
+Situate reconciles the local and synced changes before uploading a new shared state. It combines compatible changes and keeps both versions of ordinary conflicting files. It does not ask the user to choose a whole copy to overwrite the other. If the connection drops during the first exchange, local work remains available and synchronization stays pending. See <<synchronizing-an-open-workspace>> and <<strategy-sync-conflicts>>.
 
 [[sign-in-for-synchronization]]
 ==== Sign in or create an account for synchronization
@@ -157,7 +157,7 @@ The user can work with existing local content immediately. For an open workspace
 
 image::{architecture-diagrams-root}/sync-while-working.svg["The user opens a workspace and works with local content. The indicator distinguishes inactive sync, active sync with no transfer in progress, and active sync sending or receiving changes."]
 
-The sync cloud sits beside *Settings* in the workspace sidebar. Its menu shows the current state, the last successful exchange when known, and a shortcut to *Synchronization settings*. Routine transfers and offline states do not draw attention. A conflict, storage limit or missing sign-in marks the indicator and takes the user to the relevant action. When the sidebar is hidden, the navigation control carries the mark instead.
+The sync cloud sits beside *Settings* in the workspace sidebar. Its menu shows the current state, the last successful exchange when known, and a shortcut to *Synchronization settings*. Routine transfers and offline states do not draw attention. A conflict copy is reported without interrupting work. A condition that requires action, such as a storage limit or missing sign-in, marks the indicator and takes the user to the relevant action. When the sidebar is hidden, the navigation control carries the mark instead.
 
 The settings and cloud menu show the same upload progress when transferred and total volume are known. *Upload interrupted* keeps the last reported progress in view. An info button beside the status in settings explains that the user can keep working locally and the transfer can resume. The bar disappears after completion. Upload progress alone does not establish that the service published the revision or that another device has received it.
 
@@ -180,29 +180,13 @@ When offline, changes stay on the device. If connectivity returns while the work
 [[review-synchronization-conflicts]]
 ==== Review synchronization conflicts
 
-The user changes the same passage in a note on two devices. Situate cannot combine the changes automatically. Synchronization pauses for the affected workspace. The user can keep editing other items locally, and other workspaces continue to synchronize independently.
+The user changes the same passage in a note on two devices. Situate cannot combine the changes automatically. It leaves the local note at its current path and saves the incoming version as a separately named copy. A notice identifies the two files, and synchronization continues without waiting for a choice.
 
-image::{architecture-diagrams-root}/review-sync-conflicts.svg["Situate pauses synchronization and signals that conflicts need a decision. The user can keep working locally and return later, or open the conflict list, compare versions, choose a resolution and confirm it. Synchronization resumes once all conflicts are resolved."]
+image::{architecture-diagrams-root}/review-sync-conflicts.svg["Situate keeps both file versions and continues synchronization. The user can keep working or compare and reconcile the files later."]
 
-The sync indicator opens the workspace’s conflict list. The user can inspect both versions before choosing, or return later without losing either version. The initial notice does not interrupt local work.
+The user can leave both files as they are or compare and reconcile them later. The text comparison aligns the versions and scrolls them together. Long stretches of unchanged text are collapsed and can be expanded. A combined version prepared with the agent in chat must be reviewed before it is applied.
 
-The text comparison aligns the versions and scrolls them together. Long stretches of unchanged text are collapsed and can be expanded. Users can move between changes and enlarge the comparison without losing their place or selection.
-
-[cols="1,3",options="header"]
-|===
-|Conflict |Available choices
-
-|Text
-|Choose the version on this device or the incoming version. Choosing either version does not require AI. The pilot offers manual resolution only. For the regular release, a combined version prepared with the agent in chat must be reviewed before it is applied.
-
-|Binary file
-|Keep either version or keep both as separate files.
-
-|Different plugin source revisions with the same version number
-|Choose one revision. The other stays in history. Selecting a revision does not activate it.
-|===
-
-Inspecting or selecting a version does not apply it. The user confirms the resolution for each item. If applying it fails, both versions remain available and the item still needs attention. If a newer version makes a choice out of date, the user reviews the updated comparison before confirming. Synchronization resumes automatically after the last blocking conflict is resolved; it is not reported as complete until the exchange succeeds.
+A divergent plugin source under the same declared version still requires a choice. The user selects one revision and the other stays in history. Selecting a revision does not activate it. If a newer revision makes a choice stale, Situate shows the updated comparison before accepting a decision.
 
 See <<strategy-sync-conflicts>> for merge rules and the distinction between conflicts and damaged workspace history.
 

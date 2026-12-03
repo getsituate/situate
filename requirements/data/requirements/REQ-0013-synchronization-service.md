@@ -40,7 +40,11 @@ A device that can already decrypt the workspace can replace its recovery key wit
 
 If no usable key access remains, users may explicitly choose a local plaintext workspace as the starting point for a new encrypted synchronization state. This is a synchronization restart, not recovery of the old encrypted server content. The choice must explain that remote-only changes cannot be recovered without the old keys. Replacing the old server copy requires a fresh email code for this restart and a separate final confirmation. The old copy remains active until the first publication of the new copy succeeds. During the pilot, the new copy can temporarily use extra space up to the size of the old copy, capped at 1 GB. After replacement the ordinary account limit applies. Other devices retain their local data and must reconcile with the new state rather than silently overwrite it with an old one. Without key access or a usable local copy, Situate cannot recover the content. Thirty-day retention and separate recovery of the old encrypted synchronization state after such a restart are deferred together; no such recovery window is promised.
 
-Non-conflicting edits are merged automatically, except genuinely divergent plugin source revisions under the same declared version: [plugin change handling](REQ-0033-stage-and-activate-plugin-changes.md#data-formats-and-synchronized-changes) requires explicit user selection and retains the unselected revision in history, even when a textual merge would be clean. Ordinary Git merge conflicts require the user to choose either version or discuss a combined result with the agent in chat and decide before it is applied. Manual resolution must work without AI. Conflicting binary versions allow choosing either version or preserving both as separate files, with user confirmation; universal binary auto-merging is not required. An unresolved merge conflict pauses synchronization for the whole affected workspace, not just conflicting files. Other local edits remain possible and other workspaces remain unaffected. Resolving the conflicts resumes synchronization.
+Non-conflicting file edits merge automatically. If ordinary text or binary versions cannot safely be combined, Situate keeps both. The local file stays at its current path and the incoming version gets a recognizable, unused name. Keeping both does not require confirmation or pause synchronization once both versions are durably preserved. A notice identifies the files so the user can compare or reconcile them later. Manual reconciliation must work without AI. A result proposed in chat requires the user's approval before it is applied.
+
+If a file changes during integration, Situate rechecks the current versions rather than overwriting the intervening edit. If it cannot safely retain the versions, it reports what prevented integration, keeps local work available and does not report the exchange as complete. Other workspaces remain unaffected.
+
+Genuinely divergent plugin source revisions under the same declared version still require explicit user selection, even when a textual merge would be clean. [Plugin change handling](REQ-0033-stage-and-activate-plugin-changes.md#data-formats-and-synchronized-changes) retains the unselected revision in history. Keeping two ordinary files does not resolve a plugin source conflict or a conflict in saved conversation state.
 
 Synchronization performs no additional semantic conflict checking. A rare accidental UUID-generation collision may be reported as an error without special recovery. This is distinct from the user-directed, versioned repair of externally copied IDs when an ambiguous reference is used under [REQ-0035](REQ-0035-preserve-file-and-task-identity.md).
 
@@ -92,9 +96,10 @@ Private multi-device AI configuration clarification; date not recorded, not publ
 - Custom plugins can transport a complete workspace directory, including `.git` and internal files, or use Git-server-based transfer; versioning, conflicts and file/history recovery remain core responsibilities.
 - Users are informed that uncontrolled directory or Git-internal modifications can corrupt history; directory transfer is not presented as inherently consistent.
 - Non-conflicting offline edits are merged automatically without additional semantic conflict checking; genuinely divergent same-version plugin revisions follow the explicit user-selection rule in REQ-0033.
-- For a Git merge conflict, users can choose either version without AI or discuss a combined result in chat; no proposed resolution is applied before their decision.
-- For conflicting binary versions, users can confirm either version or preservation of both as separate files.
-- An unresolved merge conflict pauses all synchronization of the affected workspace while permitting other local edits and leaving other workspaces unaffected; resolving its conflicts resumes synchronization.
+- When ordinary text or binary versions cannot safely merge, both become available under distinct names without confirmation. The local file keeps its path and existing valid live references do not silently switch to the copy. A name already in use is not overwritten.
+- After both versions are durably retained, synchronization continues and a notice identifies the preserved files. Users can reconcile them without AI, and any combined result suggested in chat requires approval before application.
+- An edit made between checking and applying a received file is neither overwritten nor mistaken for the checked version. The next attempt uses the current file state.
+- If versions cannot be safely preserved, the affected workspace remains editable, the exchange is not reported as complete, and other workspaces continue independently.
 - For every synchronization mode, provider credentials remain in device-local OS secure storage scoped to workspace and device. Neither synchronization payloads nor the portable directory and its histories contain operational AI configuration or provider credentials.
 - Connecting, modifying or removing AI access on one device produces no synchronization change to another device's connections, addresses, selected access, defaults or conversation overrides.
 - A newly synchronized workspace without local AI access offers device setup while content remains usable; it is not reported as a failed connection or synchronization error. No shareable provider key is transferred as an exception.
@@ -114,9 +119,9 @@ Private multi-device AI configuration clarification; date not recorded, not publ
 
 ## Open questions
 
-- How are deletions and conflicting structural changes represented within Git merge-conflict resolution? The merge algorithm and whether conflicts appear in working files remain undecided.
+- How are conflicting structural changes, such as a directory move versus a deletion, represented without losing either history?
 - How are plugin dependencies represented and handled across synchronized changes?
-- How is an additional binary copy's filename chosen, given the initial path-reference model without stable non-Markdown IDs in [REQ-0035](REQ-0035-preserve-file-and-task-identity.md)?
+- How does a conflict copy indicate its origin in the filename while remaining portable and distinct from existing sibling files?
 - What synchronization batching cadence and performance limits are appropriate?
 - How are synchronization state and close decisions presented, including notification prominence and dialog placement?
 - How are access rights and external sources reachable only from one device represented on other devices?
