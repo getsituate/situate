@@ -71,6 +71,11 @@ impl OpenLinkedBinding {
     }
 
     #[cfg(target_os = "macos")]
+    pub(in crate::sync_account::setup) fn workspace_path(&self) -> &Path {
+        &self.workspace
+    }
+
+    #[cfg(target_os = "macos")]
     pub(in crate::sync_account::setup) fn pin_scope(&self) -> PinScope {
         PinScope {
             binding: self.id(),

@@ -159,6 +159,7 @@ macro_rules! application_handler {
             crate::sync_account::pairing_ipc::sync_pairing,
             crate::sync_pilot::sync_pilot_preference,
             crate::sync_account::setup_ipc::workspace_sync_setup,
+            crate::sync_account::restart_ipc::workspace_sync_restart,
             crate::sync_account::management_ipc::workspace_sync_management,
             crate::sync_account::chooser_management_ipc::sync_chooser_management,
             crate::sync_account::replacement_ipc::workspace_sync_replacement,

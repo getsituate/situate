@@ -276,6 +276,67 @@ fn requires_the_exact_pinned_successor_capture_and_selected_source() {
 }
 
 #[test]
+fn exact_terminal_rejection_clears_only_the_initiating_requests() {
+    use situate_core::sync_mutation_journal::{MutationJournal, MutationKey, PendingMutation};
+    use situate_sync_protocol::{RestartAction, RestartRequest};
+
+    for exact in [false, true] {
+        let fixture = Fixture::new();
+        let target = fixture.prepared.target();
+        let (_, successor) = fixture.prepared.rebind_preview();
+        let key = MutationKey {
+            action: RestartAction::Cutover as u8,
+            operation: target.cutover,
+            service: fixture.source.scope.service,
+            account: fixture.source.scope.account,
+            copy: Some(fixture.source.scope.copy),
+            device: fixture.source.scope.device,
+        };
+        let original = RestartRequest::Cutover {
+            scope: target.old_scope,
+            operation: target.cutover,
+            old_tip: if exact {
+                fixture.source.entry_hash
+            } else {
+                [99; 32]
+            },
+            successor: target.successor,
+            verification: [100; 32],
+            entry: Box::new(successor.first.clone()),
+        };
+        let journal = MutationJournal::open(&fixture.data, fixture.source.scope.binding).unwrap();
+        let request =
+            PendingMutation::new(fixture.source.scope.binding, key, original.encode()).unwrap();
+        journal.prepare(&request).unwrap();
+        let reserve_id = Uuid::new_v4();
+        let reserve = MutationJournal::open(&fixture.data, reserve_id).unwrap();
+        let reservation = RestartRequest::Reserve {
+            scope: target.old_scope,
+            operation: [101; 32],
+            old_tip: fixture.source.entry_hash,
+            cutover: target.cutover,
+        };
+        let saved = PendingMutation::new(
+            reserve_id,
+            MutationKey {
+                action: RestartAction::Reserve as u8,
+                operation: [101; 32],
+                ..key
+            },
+            reservation.encode(),
+        )
+        .unwrap();
+        reserve.prepare(&saved).unwrap();
+        let result =
+            super::product::resolve_rejection(&fixture.prepared, &journal, &reserve, Some(&saved));
+        assert_eq!(result.is_ok(), exact);
+        assert_eq!(journal.pending().unwrap().is_none(), exact);
+        assert_eq!(reserve.pending().unwrap().is_none(), exact);
+        assert_eq!(fixture.selected().id(), fixture.source.scope.binding);
+    }
+}
+
+#[test]
 fn stale_old_pin_cannot_install_even_after_preparation() {
     let fixture = Fixture::new();
     let selected = fixture.selected();

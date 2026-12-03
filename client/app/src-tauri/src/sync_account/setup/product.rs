@@ -44,8 +44,10 @@ const OTHER_ACCOUNT: &str = "syncSetup.otherAccount";
 pub(crate) struct Sessions(Mutex<HashMap<String, Arc<SetupSession>>>);
 
 #[derive(Default)]
-struct SetupSession {
-    stopped: CancellationToken,
+pub(in crate::sync_account) struct SetupSession {
+    pub(in crate::sync_account) stopped: CancellationToken,
+    pub(in crate::sync_account) restart:
+        tokio::sync::Mutex<super::exchange::restart_rebind::product::Session>,
     draft: tokio::sync::Mutex<Option<Draft>>,
     transfer: Mutex<Option<(Uuid, Transfer)>>,
 }
@@ -58,7 +60,7 @@ struct Draft {
 }
 
 impl Sessions {
-    fn select(&self, scope: &str) -> Result<Arc<SetupSession>, String> {
+    pub(in crate::sync_account) fn select(&self, scope: &str) -> Result<Arc<SetupSession>, String> {
         let mut sessions = self.0.lock().map_err(|_| FAILED)?;
         Ok(sessions.entry(scope.to_owned()).or_default().clone())
     }

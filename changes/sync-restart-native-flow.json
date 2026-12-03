@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 2,
+  "id": "sync-restart-native-flow",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": []
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": []
+    }
+  },
+  "emptyReason": "Native restart commands without a settings entry point."
+}
