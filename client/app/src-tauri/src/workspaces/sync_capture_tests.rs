@@ -120,6 +120,36 @@ impl Source {
 }
 
 #[test]
+fn captures_before_the_first_file_view_opens_without_observing_edits() {
+    let mut source = Source::new();
+    let location = source.authorization.file_context().0;
+    source.state.inner.lock().unwrap().sessions[0].files =
+        Arc::new(crate::files::Session::default());
+    source.authorization = source
+        .state
+        .authorization_session(WINDOW, &location.id, false, || false)
+        .unwrap();
+    drop(source.prepare(WINDOW, &source.authorization).unwrap());
+
+    let tip = source
+        .root
+        .path()
+        .join(".situate/history.git/refs/heads/main");
+    let before = fs::read(&tip).unwrap();
+    let note = source.root.path().join("Garden.md");
+    fs::write(&note, "An edit from another program").unwrap();
+    assert!(matches!(
+        source.prepare(WINDOW, &source.authorization),
+        Err(PrepareError::Content(_))
+    ));
+    assert_eq!(fs::read(tip).unwrap(), before);
+    assert_eq!(
+        fs::read_to_string(note).unwrap(),
+        "An edit from another program"
+    );
+}
+
+#[test]
 fn prepares_under_the_shared_lease_and_preserves_unobserved_edits() {
     let source = Source::new();
     assert!(matches!(

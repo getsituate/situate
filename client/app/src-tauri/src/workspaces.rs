@@ -411,11 +411,14 @@ impl Workspaces {
                 .as_ref()
                 .filter(|_| location.kind == "path")
                 .ok_or("native.workspace.migration.unavailable")?;
-            super::files::with_capture_store(&session.files, |store| {
-                preparation
-                    .validate_for_capture()
-                    .map_err(PrepareError::Migration)?;
-                let root = Path::new(&location.handle).canonicalize()?;
+            if let Err(error) = preparation.validate_for_capture() {
+                return Ok(Err(PrepareError::Migration(error)));
+            }
+            let root = match Path::new(&location.handle).canonicalize() {
+                Ok(root) => root,
+                Err(error) => return Ok(Err(error.into())),
+            };
+            super::files::with_capture_store(&session.files, &root, |store| {
                 let captured = capture(&root, &location.id, store)?;
                 preparation
                     .validate_for_capture()
