@@ -550,7 +550,10 @@ async fn verify_log(
         let page = records
             .read_recovery_log(request, challenge.map(|(_, tip)| tip))
             .await?;
-        if *tip.get_or_insert(page.tip) != page.tip {
+        // Member pages can advance while we read. Verify through the first
+        // advertised tip, not a moving target. Candidate pages are challenge-bound.
+        let target = *tip.get_or_insert(page.tip);
+        if page.entries.is_empty() {
             return Err(RecoveryError::Unconfirmed);
         }
         for (entry, descriptor) in page.entries {
@@ -578,17 +581,19 @@ async fn verify_log(
                 pin_matched = true;
             }
             entry_matched |= exact_entry == Some(&entry);
+            if hash == target {
+                if !pin_matched {
+                    return Err(RecoveryError::PinMismatch);
+                }
+                if !entry_matched {
+                    return Err(RecoveryError::Unconfirmed);
+                }
+                return log.ok_or(RecoveryError::InvalidPacket);
+            }
         }
-        let verified = log.as_ref().ok_or(RecoveryError::InvalidPacket)?;
-        let current = verified.tip().1;
+        let current = log.as_ref().ok_or(RecoveryError::InvalidPacket)?.tip().1;
         if current == page.tip {
-            if !pin_matched {
-                return Err(RecoveryError::PinMismatch);
-            }
-            if !entry_matched {
-                return Err(RecoveryError::Unconfirmed);
-            }
-            break log.ok_or(RecoveryError::InvalidPacket);
+            return Err(RecoveryError::Unconfirmed);
         }
         anchor = Some(current);
     }

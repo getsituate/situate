@@ -580,9 +580,33 @@ async fn lost_recovery_reply_resolves_only_the_original_packet_and_signed_chain(
             .await;
             let next_query =
                 RecoveryLogRequest::new(target.scope, Some(previous), 128, None).unwrap();
+            let revision = [0x71; 32];
+            let manifest = seal(
+                &target.scope,
+                scenario.pin.epoch,
+                &[b'W'; 32],
+                revision,
+                UnitPosition::Manifest,
+                b"new revision",
+            )
+            .unwrap();
+            let following = EntryBody {
+                actor: target.device,
+                operation: [0x72; 32],
+                transition: Transition::Publication {
+                    counter: NonZeroU64::new(3).unwrap(),
+                    previous: first.tip,
+                    head: Head::new(revision, manifest.reference, vec![]).unwrap(),
+                },
+            }
+            .sign(&target.scope, &scenario.signing)
+            .unwrap();
             let next = RecoveryLogPage {
-                tip: first.tip,
-                entries: vec![(scenario.submit.entry().unwrap().clone(), None)],
+                tip: following.hash(&target.scope),
+                entries: vec![
+                    (scenario.submit.entry().unwrap().clone(), None),
+                    (following, None),
+                ],
             };
             reply(
                 &mut tls,
