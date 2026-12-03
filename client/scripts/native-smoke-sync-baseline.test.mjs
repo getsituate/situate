@@ -24,7 +24,7 @@ runInNewContext(
   ),
   { window },
 );
-const { reopenBaseline } = window.syncSmokePair;
+const { reopenBaseline, checkStoppedReopen } = window.syncSmokePair;
 const observe = (sync, readTime) => {
   const stages = [];
   const record = async (stage) => {
@@ -76,6 +76,80 @@ test("the reopened Settings timestamp must still match the native quiet baseline
       `settings-time-rendered-${rendered}-matches-${matches}`,
     ]);
   }
+});
+
+test("paused native state does not substitute for the reopened Settings heading", async () => {
+  for (const [surface, category] of [
+    [
+      { settings: true, linkedHeading: true, footer: true, linkedFooter: true },
+      "settings-true-section-linked-footer-linked",
+    ],
+    [
+      {
+        settings: true,
+        pendingSetupHeading: true,
+        footer: true,
+        pendingSetupFooter: true,
+      },
+      "settings-true-section-setup-pending-footer-setup-pending",
+    ],
+    [{}, "settings-false-section-other-footer-absent"],
+  ]) {
+    const stages = [];
+    await assert.rejects(
+      checkStoppedReopen({
+        status: {
+          phase: "paused",
+          bindingId: "private binding",
+          checkId: null,
+        },
+        binding: "private binding",
+        readSurface: () => surface,
+        report: async (stage) => {
+          stages.push(stage);
+        },
+        heading: async (label) => {
+          assert.equal(label, "Sync stopped on this device");
+          assert.deepEqual(stages, [
+            "native-paused-binding-matches-true-has-check-false",
+            category,
+          ]);
+          throw new Error("Stopped heading missing");
+        },
+      }),
+      /Stopped heading missing/,
+    );
+    assert.deepEqual(stages, [
+      "native-paused-binding-matches-true-has-check-false",
+      category,
+    ]);
+  }
+});
+
+test("the stopped reopen check reports a heading that appears after the initial snapshot", async () => {
+  const stages = [];
+  let pausedHeading = false;
+  await checkStoppedReopen({
+    status: { phase: "paused", bindingId: "private binding", checkId: null },
+    binding: "private binding",
+    readSurface: () => ({
+      settings: true,
+      pausedHeading,
+      footer: true,
+      pausedFooter: true,
+    }),
+    report: async (stage) => {
+      stages.push(stage);
+    },
+    heading: async () => {
+      pausedHeading = true;
+    },
+  });
+  assert.deepEqual(stages, [
+    "native-paused-binding-matches-true-has-check-false",
+    "settings-true-section-other-footer-paused",
+    "settings-true-section-paused-footer-paused",
+  ]);
 });
 
 test("the probe does not report unknown phases or raw native errors", async () => {
