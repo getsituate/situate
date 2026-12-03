@@ -2,7 +2,7 @@ use std::num::NonZeroU64;
 
 use ring::{
     rand::{SecureRandom, SystemRandom},
-    signature::{Ed25519KeyPair, KeyPair},
+    signature::Ed25519KeyPair,
 };
 use situate_sync_protocol::{
     EntryBody, Error, GenesisAttachment, GenesisSubmission, Id, LocalRecoveryRecipient,
