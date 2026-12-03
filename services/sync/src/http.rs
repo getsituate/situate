@@ -1,3 +1,4 @@
+mod account_deletion;
 mod reservations;
 #[cfg(all(test, feature = "postgres-tests"))]
 mod tests;
@@ -82,9 +83,17 @@ pub(crate) fn serve(
             loop {
                 interval.tick().await;
                 let mut account = maintenance.clone().lock_owned().await;
-                if tokio::task::spawn_blocking(move || retention::sweep(&mut account.store))
-                    .await
-                    .is_err()
+                if tokio::task::spawn_blocking(move || {
+                    let LocalAccount { store, auth, .. } = &mut *account;
+                    if let Err(error) = auth.prune_expired(store) {
+                        eprintln!(
+                            "situate-sync: cannot clean up expired email verifications: {error}"
+                        );
+                    }
+                    retention::sweep(store);
+                })
+                .await
+                .is_err()
                 {
                     break;
                 }
@@ -124,6 +133,7 @@ fn local_router<M: MailDelivery + Send + 'static>(state: AccountState<M>) -> Rou
         .route("/v1/account/sign-out-all", post(sign_out_all::<M>))
         .layer(RequestBodyLimitLayer::new(MAX_BODY_BYTES))
         .with_state(state.clone())
+        .merge(account_deletion::routes(state.clone()))
         .merge(workspace::routes(state.clone()))
         .merge(reservations::routes(state.clone()))
         .layer(TimeoutLayer::with_status_code(

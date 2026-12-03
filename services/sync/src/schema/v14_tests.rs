@@ -152,6 +152,7 @@ fn populated_v13_recovery_survives_upgrade_and_failed_backfill() {
     )
     .unwrap();
     Store::migrate_v13_to_v14(database.url(), identity()).unwrap();
+    Store::migrate_v14_to_v15(database.url(), identity()).unwrap();
     let mut reopened = Store::open(database.url(), false).unwrap();
     let page = reopened
         .read_v1_member_log(&session, scope, None, 128)

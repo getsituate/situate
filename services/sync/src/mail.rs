@@ -43,6 +43,16 @@ impl MailDelivery for Mailpit {
         self.0.send(&message).map_err(|_| DeliveryFailed)?;
         Ok(())
     }
+
+    fn deliver_account_deletion(
+        &mut self,
+        email: &str,
+        code: &Secret,
+    ) -> Result<(), DeliveryFailed> {
+        let message = code_message(email, code.expose(), "Situate account deletion code")?;
+        self.0.send(&message).map_err(|_| DeliveryFailed)?;
+        Ok(())
+    }
 }
 
 fn code_message(email: &str, code: &str, subject: &str) -> Result<Message, DeliveryFailed> {

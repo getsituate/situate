@@ -15,7 +15,7 @@ async fn management(app: &Router, caller: &str, request: Request) -> Reply {
         .unwrap()
 }
 
-async fn published_copy(
+pub(super) async fn published_copy(
     state: &AccountState<Inbox>,
     app: &Router,
     owner: &str,

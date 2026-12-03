@@ -219,6 +219,10 @@ impl Store {
         schema::migrate(database_url, expected, 13)
     }
 
+    pub fn migrate_v14_to_v15(database_url: &str, expected: DatabaseIdentity) -> Result<()> {
+        schema::migrate(database_url, expected, 14)
+    }
+
     fn connect(
         database_url: &str,
         initialize: bool,
@@ -399,7 +403,8 @@ fn allocate_copy_id(tx: &mut Transaction<'_>) -> Result<Uuid> {
     if tx
         .query_one(
             "SELECT EXISTS (SELECT 1 FROM copies WHERE id = $1
-                        UNION ALL SELECT 1 FROM v1_reservations WHERE copy_id = $1)",
+                        UNION ALL SELECT 1 FROM v1_reservations WHERE copy_id = $1
+                        UNION ALL SELECT 1 FROM account_deleted_copies WHERE id = $1)",
             &[&id.to_string()],
         )?
         .try_get(0)?
