@@ -109,6 +109,7 @@ const windowsNative = (file) =>
   !isPlainDocumentation(file) &&
   (product(file) ||
     guideAppScript(file) ||
+    syncProtocolSource.test(file) ||
     /^client\/app\//.test(file) ||
     /^client\/scripts\/(?:ai-catalog|localization-check|ui-boundary)\.mjs$/.test(
       file,
