@@ -9,8 +9,10 @@ use std::{
 };
 
 mod preflight;
+mod worker;
 
 pub use preflight::{PackPreflight, PackPreflightLimits, preflight_ordinary_pack};
+pub use worker::{preflight_authenticated_pack_isolated, run_pack_preflight_worker};
 
 const MAX_PACK_OBJECTS: usize = 1_000_000;
 const PACK_V2: &[u8; 8] = b"PACK\0\0\0\x02";
