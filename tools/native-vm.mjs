@@ -15,6 +15,7 @@ import {
 import { homedir, tmpdir } from "node:os";
 import path from "node:path";
 import { isIP } from "node:net";
+import { syncSocketPaths } from "../client/scripts/native-smoke-sync-handoff.mjs";
 
 export function nativeVmConfiguration(environment = process.env) {
   const executor = environment.SITUATE_NATIVE_EXECUTOR;
@@ -138,6 +139,31 @@ function command(
   });
 }
 
+export function syncForwardArguments(root, ports) {
+  if (
+    !ports ||
+    Object.keys(ports).sort().join(",") !== "api,mail" ||
+    ![ports.api, ports.mail].every(
+      (port) => Number.isInteger(port) && port > 0 && port <= 65535,
+    ) ||
+    ports.api === ports.mail
+  )
+    throw new Error("Invalid native VM synchronization ports.");
+  const paths = syncSocketPaths(root);
+  return [
+    "-o",
+    "ExitOnForwardFailure=yes",
+    "-o",
+    "HostKeyAlgorithms=ssh-ed25519",
+    "-o",
+    "IdentityAgent=none",
+    "-R",
+    `${paths.api}:127.0.0.1:${ports.api}`,
+    "-R",
+    `${paths.mail}:127.0.0.1:${ports.mail}`,
+  ];
+}
+
 export async function createNativeVmRun({
   environment = process.env,
   signal,
@@ -188,14 +214,18 @@ export async function createNativeVmRun({
     config.identityFile,
     `${config.user}@${ip}`,
   ];
-  const remote = (operation, data = {}, options = {}) => {
+  const remote = (operation, data = {}, { forwards = [], ...options } = {}) => {
     const request = Buffer.from(
       JSON.stringify({ operation, root, id, node: config.node, ...data }),
     ).toString("base64");
     const script = `import base64;exec(compile(base64.b64decode(${JSON.stringify(supervisor)}),'native-vm-supervisor.py','exec'))`;
     return command(
       "ssh",
-      [...sshArgs, `/usr/bin/python3 -c ${quote(script)} ${quote(request)}`],
+      [
+        ...forwards,
+        ...sshArgs,
+        `/usr/bin/python3 -c ${quote(script)} ${quote(request)}`,
+      ],
       { environment, ...options },
     );
   };
@@ -301,7 +331,7 @@ export async function createNativeVmRun({
         await rm(temporary, { recursive: true, force: true });
       }
     },
-    async execute({ entrypoint, args = [], timeoutMs = 1800000 }) {
+    async execute({ entrypoint, args = [], timeoutMs = 1800000, syncPorts }) {
       if (
         state !== "uploaded" ||
         !safeRelative(entrypoint) ||
@@ -311,12 +341,15 @@ export async function createNativeVmRun({
         timeoutMs <= 0
       )
         throw new Error("Invalid native VM execution.");
+      const forwards =
+        syncPorts === undefined ? [] : syncForwardArguments(root, syncPorts);
       state = "executing";
       const result = await remote(
         "execute",
         { entrypoint, args, timeoutMs },
         {
           heartbeat: true,
+          forwards,
           forward: true,
           signal,
         },

@@ -10,6 +10,7 @@ import {
 } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { validateSyncHandoff } from "./native-smoke-sync-handoff.mjs";
 
 export const repository = fileURLToPath(new URL("../../", import.meta.url));
 export const manifestName = "native-vm-manifest.json";
@@ -18,6 +19,8 @@ const scripts = [
   "native-vm-build.mjs",
   "native-vm-package.mjs",
   "native-vm-host.mjs",
+  "native-smoke-sync-handoff.mjs",
+  "native-smoke-sync.mjs",
   "test-native.mjs",
   "document-source-fixtures.mjs",
   "test-agent-e2e.mjs",
@@ -72,11 +75,12 @@ const digest = (bytes) => createHash("sha256").update(bytes).digest("hex");
 
 export async function stagePackage(
   directory,
-  { run, kind, args, modes, executable, source = repository },
+  { run, kind, args, modes, executable, sync, source = repository },
 ) {
   validateRun(run);
   if (!["native", "agent"].includes(kind))
     throw new Error("Invalid native VM journey.");
+  checkSyncJourney(kind, args, modes, sync);
   const files = {};
   async function stage(from, name) {
     const info = await lstat(from);
@@ -98,6 +102,7 @@ export async function stagePackage(
     kind,
     args,
     modes,
+    ...(sync !== undefined && { sync }),
     isolation: guestIsolation(run),
     executable: "runtime/situate-client",
     files,
@@ -107,6 +112,17 @@ export async function stagePackage(
     mode: 0o400,
   });
   return manifest;
+}
+
+function checkSyncJourney(kind, args, modes, sync) {
+  const selected = kind === "native" && args.includes("--sync-workspace");
+  if (selected) {
+    if (args.length !== 1 || modes.handoff || modes.process)
+      throw new Error("Invalid synchronization VM journey.");
+    validateSyncHandoff(sync);
+  } else if (sync !== undefined) {
+    throw new Error("Unexpected synchronization handoff.");
+  }
 }
 
 export async function readPackage(directory) {
@@ -130,6 +146,7 @@ export async function readPackage(directory) {
     Object.values(manifest.modes).some((value) => typeof value !== "boolean")
   )
     throw new Error("Invalid native VM manifest.");
+  checkSyncJourney(manifest.kind, manifest.args, manifest.modes, manifest.sync);
   const expected = [...inputs, "runtime/situate-client"].sort((a, b) =>
     a < b ? -1 : a > b ? 1 : 0,
   );

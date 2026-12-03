@@ -1,0 +1,290 @@
+use std::{
+    fs::{self, OpenOptions},
+    io::Write,
+    os::unix::fs::{MetadataExt, OpenOptionsExt},
+    path::{Path, PathBuf},
+    sync::{Mutex, OnceLock},
+    time::Duration,
+};
+
+use security_framework::os::macos::keychain::{
+    CreateOptions, KeychainUserInteractionLock, SecKeychain,
+};
+use serde::Deserialize;
+use tauri::{Manager, utils::config::AppDirectoriesOverride};
+
+use crate::sync_account::{Service, local_http::LocalHttp};
+
+const INVALID: &str = "Invalid synchronization smoke isolation";
+const MAIL: &str = "Could not read the synchronization smoke email";
+static STEP: OnceLock<&str> = OnceLock::new();
+static VAULT: OnceLock<Mutex<SecKeychain>> = OnceLock::new();
+static NO_DIALOGS: OnceLock<KeychainUserInteractionLock> = OnceLock::new();
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Handoff {
+    api_port: u16,
+    mail_port: u16,
+    ca: String,
+    namespace: String,
+    email: String,
+}
+
+pub(crate) fn active() -> bool {
+    STEP.get().is_some()
+}
+
+pub(crate) fn prepare_context(
+    context: &mut tauri::Context<tauri::Wry>,
+) -> Result<(), &'static str> {
+    let mut args = std::env::args().skip(1);
+    let Some(arg) = args.next() else {
+        return Ok(());
+    };
+    let Some(step) = arg.strip_prefix("--sync-workspace-smoke=") else {
+        return if arg == "--sync-workspace-smoke" {
+            Err(INVALID)
+        } else {
+            Ok(())
+        };
+    };
+    let step = match step {
+        "setup" => "setup",
+        "restore" => "restore",
+        _ => return Err(INVALID),
+    };
+    let Some(AppDirectoriesOverride::Root(parent)) = &context.config().app.app_directories_override
+    else {
+        return Err(INVALID);
+    };
+    let owner = std::env::var("SITUATE_SMOKE_OWNER").map_err(|_| INVALID)?;
+    let root = parent.join(step);
+    if !cfg!(debug_assertions)
+        || args.next().is_some()
+        || crate::agent_e2e::enabled()
+        || context.config().identifier != "dev.situate.client.smoke"
+        || !parent.ends_with(format!(".situate-test-runs/{owner}/isolation"))
+        || uuid::Uuid::parse_str(&owner).is_err()
+        || std::env::var_os("SITUATE_SMOKE_ROOT")
+            .map(PathBuf::from)
+            .as_ref()
+            != Some(&root)
+        || root.canonicalize().map_err(|_| INVALID)? != root
+        || !private_directory(parent)?
+        || !private_directory(&root)?
+        || read_private(&parent.join(".smoke-owner"), 36)? != owner
+        || read_private(&root.join(".smoke-owner"), 36)? != owner
+    {
+        return Err(INVALID);
+    }
+    STEP.set(step).map_err(|_| INVALID)?;
+    context.config_mut().app.app_directories_override = Some(AppDirectoriesOverride::Root(root));
+    Ok(())
+}
+
+fn private_directory(path: &Path) -> Result<bool, &'static str> {
+    let info = fs::symlink_metadata(path).map_err(|_| INVALID)?;
+    Ok(info.is_dir() && info.mode() & 0o077 == 0)
+}
+
+fn read_private(path: &Path, max: u64) -> Result<String, &'static str> {
+    use std::io::Read;
+    let mut file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)
+        .map_err(|_| INVALID)?;
+    let info = file.metadata().map_err(|_| INVALID)?;
+    if !info.is_file() || info.nlink() != 1 || info.mode() & 0o077 != 0 || info.len() > max {
+        return Err(INVALID);
+    }
+    let mut text = String::new();
+    (&mut file)
+        .take(max + 1)
+        .read_to_string(&mut text)
+        .map_err(|_| INVALID)?;
+    (text.len() as u64 <= max).then_some(text).ok_or(INVALID)
+}
+
+pub(super) fn service(
+    app: &tauri::AppHandle,
+    root: &Path,
+) -> Result<Service, Box<dyn std::error::Error>> {
+    let handoff: Handoff =
+        serde_json::from_str(&read_private(&root.join("sync-smoke.json"), 8192)?)
+            .map_err(|_| INVALID)?;
+    let owner = read_private(&root.join(".smoke-owner"), 36)?;
+    if handoff.api_port == 0
+        || handoff.mail_port == 0
+        || handoff.api_port == handoff.mail_port
+        || handoff.email != format!("workspace-{owner}@example.test")
+    {
+        return Err(INVALID.into());
+    }
+    let http = LocalHttp::from_handoff(
+        Some(&format!("https://127.0.0.1:{}", handoff.api_port)),
+        Some(&handoff.ca),
+        Some(&handoff.namespace),
+    )
+    .ok_or(INVALID)?;
+    NO_DIALOGS
+        .set(SecKeychain::disable_user_interaction()?)
+        .map_err(|_| INVALID)?;
+    let password = uuid::Uuid::new_v4().simple().to_string();
+    let mut vault = CreateOptions::new()
+        .password(&password)
+        .prompt_user(false)
+        .create(root.join("sync-smoke.keychain"))?;
+    vault.unlock(Some(&password))?;
+    VAULT.set(Mutex::new(vault)).map_err(|_| INVALID)?;
+    app.manage(handoff);
+    if STEP.get() == Some(&"setup") {
+        let location = situate_core::workspaces::create(root, "Garden")?;
+        let path = Path::new(&location.handle);
+        let _lease = crate::workspace_preparation::prepare_local(path)?;
+        situate_core::content::ContentStore::open(path)?
+            .create_text("gate.md", "The garden gate opens at ten.\n")?;
+        let mut registry = situate_core::workspace_registry::Registry::default();
+        registry.opened(location, true);
+        registry.save(&root.join("workspaces-v1.json"))?;
+    }
+    Ok(Service::from_local_http(Some(http)))
+}
+
+pub(crate) fn with_vault<T>(
+    operation: impl FnOnce(&SecKeychain) -> Result<T, crate::device_secret::Error>,
+) -> Option<Result<T, crate::device_secret::Error>> {
+    active().then(|| {
+        use crate::device_secret::Error;
+        let keychain = VAULT
+            .get()
+            .ok_or(Error::Unavailable)?
+            .lock()
+            .map_err(|_| Error::Failed)?;
+        operation(&keychain)
+    })
+}
+
+async fn code(handoff: &Handoff, expected: usize) -> Result<String, &'static str> {
+    let origin = format!("http://127.0.0.1:{}", handoff.mail_port);
+    let http = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(2))
+        .build()
+        .map_err(|_| MAIL)?;
+    async fn get(http: &reqwest::Client, url: String) -> Result<serde_json::Value, &'static str> {
+        let mut response = http.get(url).send().await.map_err(|_| MAIL)?;
+        if response.status() != reqwest::StatusCode::OK {
+            return Err(MAIL);
+        }
+        let mut bytes = Vec::new();
+        while let Some(chunk) = response.chunk().await.map_err(|_| MAIL)? {
+            if bytes.len() + chunk.len() > 32768 {
+                return Err(MAIL);
+            }
+            bytes.extend_from_slice(&chunk);
+        }
+        serde_json::from_slice(&bytes).map_err(|_| MAIL)
+    }
+    for _ in 0..30 {
+        let listing = get(&http, format!("{origin}/api/v1/messages")).await?;
+        let messages: Vec<_> = listing["messages"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|message| {
+                message["To"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .any(|address| address["Address"] == handoff.email)
+            })
+            .collect();
+        if messages.len() == expected {
+            let id = messages[0]["ID"]
+                .as_str()
+                .filter(|id| {
+                    !id.is_empty()
+                        && id.len() <= 64
+                        && id
+                            .bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+                })
+                .ok_or(MAIL)?;
+            let message = get(&http, format!("{origin}/api/v1/message/{id}")).await?;
+            if message["From"]["Address"] != "sync@example.test" {
+                return Err(MAIL);
+            }
+            let mut candidates = message["Text"]
+                .as_str()
+                .ok_or(MAIL)?
+                .split(|c: char| !c.is_ascii_digit())
+                .filter(|word| word.len() == 6);
+            let code = candidates.next().ok_or(MAIL)?;
+            return candidates
+                .next()
+                .is_none()
+                .then(|| code.to_owned())
+                .ok_or(MAIL);
+        }
+        if messages.len() > expected {
+            return Err(MAIL);
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    Err(MAIL)
+}
+
+pub(super) async fn invoke(
+    window: tauri::WebviewWindow,
+    action: &str,
+    key: Option<String>,
+) -> Result<String, &'static str> {
+    let app = window.app_handle();
+    let root = app.path().app_data_dir().map_err(|_| INVALID)?;
+    let recovery = root.parent().ok_or(INVALID)?.join("recovery-key");
+    let handoff = app.try_state::<Handoff>().ok_or(INVALID)?;
+    match (STEP.get().copied(), window.label(), action) {
+        (Some("setup"), label, "email" | "code" | "saveKey") if label.starts_with("workspace-") => {
+            match action {
+                "email" => Ok(handoff.email.clone()),
+                "code" => code(&handoff, 1).await,
+                _ => {
+                    let key = key.ok_or(INVALID)?;
+                    situate_sync_protocol::RecoveryKey::parse(&key).map_err(|_| INVALID)?;
+                    OpenOptions::new()
+                        .write(true)
+                        .create_new(true)
+                        .mode(0o600)
+                        .open(recovery)
+                        .and_then(|mut file| file.write_all(key.as_bytes()))
+                        .map_err(|_| INVALID)?;
+                    Ok(String::new())
+                }
+            }
+        }
+        (Some("restore"), "main", "email") => Ok(handoff.email.clone()),
+        (Some("restore"), "main", "code") => code(&handoff, 2).await,
+        (Some("restore"), "main", "readKey") => {
+            let key = read_private(&recovery, 128)?;
+            fs::remove_file(recovery).map_err(|_| INVALID)?;
+            Ok(key)
+        }
+        _ => Err(INVALID),
+    }
+}
+
+pub(super) fn inject(webview: &tauri::Webview<tauri::Wry>) -> tauri::Result<()> {
+    let view = match (STEP.get().copied(), webview.label()) {
+        (Some("setup"), label) if label.starts_with("workspace-") => "setup",
+        (Some("restore"), "main") => "restore",
+        (Some("restore"), label) if label.starts_with("workspace-") => "restored",
+        _ => return Ok(()),
+    };
+    webview.eval(format!(
+        "window.syncSmokeStep = '{view}';\n{}",
+        include_str!("sync-smoke.js")
+    ))
+}

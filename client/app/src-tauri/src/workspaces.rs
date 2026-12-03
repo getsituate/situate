@@ -1307,6 +1307,10 @@ pub async fn workspace_parent(app: tauri::AppHandle, pick: bool) -> Result<Optio
     if !pick && std::env::var_os("SITUATE_ONBOARDING_HANDOFF_PHASE").is_some() {
         return smoke::smoke_parent(app).await.map(Some);
     }
+    #[cfg(all(feature = "native-smoke", target_os = "macos"))]
+    if crate::native_smoke::sync::active() {
+        return smoke::smoke_parent(app).await.map(Some);
+    }
     tauri::async_runtime::spawn_blocking(move || {
         let operation = match (pick, cfg!(target_os = "ios")) {
             (false, _) => "default",
