@@ -132,6 +132,63 @@ async fn send_extended_log(
     .await;
 }
 
+fn link_creator(
+    s: &Scenario,
+    source: &Source,
+    first: &SignedEntry,
+    vault: &TestVault,
+) -> (RecoveryTarget, Pin) {
+    let Transition::Publication { head, .. } = &first.body().transition else {
+        panic!("expected publication");
+    };
+    let data = source.data.path();
+    let location = source.authorization.file_context().0;
+    let target = RecoveryTarget {
+        binding: s.pin.scope.binding,
+        scope: s.scope,
+        device: s.genesis.body().actor,
+        returning: true,
+    };
+    let (binding, reservation) = create_fixture_binding(data, &location, target).unwrap();
+    let target = RecoveryTarget { binding, ..target };
+    let genesis_pin = Pin {
+        scope: target.pin_scope(),
+        ..s.pin
+    };
+    let pin = Pin {
+        counter: 1,
+        entry_hash: first.hash(&s.scope),
+        head_revision: Some(head.revision()),
+        ..genesis_pin
+    };
+    let journal = MutationJournal::open(data, binding).unwrap();
+    let genesis = PendingMutation::new(
+        binding,
+        MutationKey {
+            action: 0,
+            operation: s.genesis.body().operation,
+            copy: Some(pin.scope.copy),
+            ..reservation
+        },
+        unhex(vector("genesis_submit")),
+    )
+    .unwrap();
+    journal.prepare(&genesis).unwrap();
+    let pins = PinStore::open(data, pin.scope).unwrap();
+    pins.initialize_new(&genesis_pin).unwrap();
+    journal
+        .record_creator_completion(&genesis, genesis_pin.entry_hash)
+        .unwrap();
+    pins.compare_and_replace(&genesis_pin, &pin).unwrap();
+    vault
+        .write(
+            &key_handoff::address(&pin, pin.key_ref.unwrap()),
+            &CONTENT_KEY,
+        )
+        .unwrap();
+    (target, pin)
+}
+
 #[tokio::test]
 #[ignore = "requires Python 3 and OpenSSL CLI to generate ephemeral private TLS fixtures"]
 async fn open_exchange_resumes_the_exact_capture_and_keeps_later_heads_detached() {
@@ -141,13 +198,7 @@ async fn open_exchange_resumes_the_exact_capture_and_keeps_later_heads_detached(
         store.create_text("Remote.md", "Remote only").unwrap();
     });
     let (first, original) = capture(&s, &source, None, 10);
-    let pin = Pin {
-        counter: 1,
-        entry_hash: first.hash(&s.scope),
-        head_revision: Some([10; 32]),
-        ..s.pin
-    };
-    s.prefix = Some(first);
+    s.prefix = Some(first.clone());
     let data = source.data.path();
     let pki = tempfile::tempdir().unwrap();
     let vault_dir = tempfile::tempdir().unwrap();
@@ -156,12 +207,6 @@ async fn open_exchange_resumes_the_exact_capture_and_keeps_later_heads_detached(
     let launch = tls.read().await;
     let client = fixture_client(&launch, "a", NAMESPACE);
     sign_in(&mut tls, "a", &client, data, &vault).await;
-    let target = RecoveryTarget {
-        binding: pin.scope.binding,
-        scope: s.scope,
-        device: s.genesis.body().actor,
-        returning: true,
-    };
     let run = |may_sign: bool| {
         exchange(
             client.records(data, vault.clone(), ADDRESS).unwrap(),
@@ -187,42 +232,10 @@ async fn open_exchange_resumes_the_exact_capture_and_keeps_later_heads_detached(
         "unexpected error: {:?}",
         unlinked.err()
     );
-    let location = source.authorization.file_context().0;
-    let (binding, reservation) = create_fixture_binding(data, &location, target).unwrap();
-    let target = RecoveryTarget { binding, ..target };
-    let pin = Pin {
-        scope: target.pin_scope(),
-        ..pin
-    };
+    let (target, pin) = link_creator(&s, &source, &first, &vault);
     let journal = MutationJournal::open(data, target.binding).unwrap();
-    let genesis = PendingMutation::new(
-        binding,
-        MutationKey {
-            action: 0,
-            operation: s.genesis.body().operation,
-            copy: Some(pin.scope.copy),
-            ..reservation
-        },
-        unhex(vector("genesis_submit")),
-    )
-    .unwrap();
-    journal.prepare(&genesis).unwrap();
     let pins = PinStore::open(data, pin.scope).unwrap();
-    let genesis_pin = Pin {
-        scope: pin.scope,
-        ..s.pin
-    };
-    pins.initialize_new(&genesis_pin).unwrap();
-    journal
-        .record_creator_completion(&genesis, genesis_pin.entry_hash)
-        .unwrap();
-    pins.compare_and_replace(&genesis_pin, &pin).unwrap();
-    vault
-        .write(
-            &key_handoff::address(&pin, pin.key_ref.unwrap()),
-            &CONTENT_KEY,
-        )
-        .unwrap();
+    let location = source.authorization.file_context().0;
     let linked = OpenLinkedBinding::load(
         data,
         &location.id,
@@ -394,5 +407,74 @@ async fn open_exchange_resumes_the_exact_capture_and_keeps_later_heads_detached(
         assert_eq!(tls.read().await, json!({"recordRequest": true}));
     });
     assert!(matches!(result, Err(ExchangeError::Closed)));
+    tls.stop().await;
+}
+
+#[tokio::test]
+#[ignore = "requires Python 3 and OpenSSL CLI to generate ephemeral private TLS fixtures"]
+async fn integrates_an_authenticated_append_without_uploading_or_rewriting_local_owners() {
+    let mut s = Scenario::new(false);
+    let source = Source::new();
+    let peer = source.copy_with_edits(|store| {
+        store.create_text("Remote.md", "An addition").unwrap();
+    });
+    let (first, original) = capture(&s, &source, None, 10);
+    let (next, appended) = capture(&s, &peer, Some(&first), 20);
+    s.prefix = Some(first.clone());
+    let data = source.data.path();
+    let pki = tempfile::tempdir().unwrap();
+    let vault_dir = tempfile::tempdir().unwrap();
+    let vault = Arc::new(TestVault(vault_dir.path().to_owned()));
+    let mut tls = TlsFixture::start(pki.path());
+    let launch = tls.read().await;
+    let client = fixture_client(&launch, "a", NAMESPACE);
+    sign_in(&mut tls, "a", &client, data, &vault).await;
+    let (target, _) = link_creator(&s, &source, &first, &vault);
+    let run = || {
+        exchange(
+            client.records(data, vault.clone(), ADDRESS).unwrap(),
+            data,
+            s.scope.service,
+            OpenSession {
+                workspaces: &source.state,
+                window: WINDOW,
+                authorization: &source.authorization,
+                quit_pending: &|| false,
+            },
+            VERSION,
+            vault.clone(),
+            |_, _, _| panic!("receiving cannot load signing material"),
+        )
+    };
+    let (result, ()) = tokio::join!(run(), async {
+        s.identify(&mut tls).await;
+        s.send_log(&mut tls, None).await;
+        retained(&mut tls, s.scope, &original, true).await;
+    });
+    assert!(matches!(result.unwrap(), Exchange::Unchanged));
+    let local_note = source.root.path().join("Garden.md");
+    let added = source.root.path().join("Remote.md");
+    assert!(!added.exists());
+    let (result, ()) = tokio::join!(run(), async {
+        s.identify(&mut tls).await;
+        s.send_log(&mut tls, Some(&next)).await;
+        retained(&mut tls, s.scope, &appended, true).await;
+    });
+    assert!(matches!(result.unwrap(), Exchange::Integrated));
+    assert_eq!(fs::read(added).unwrap(), b"An addition");
+    assert_eq!(fs::read(local_note).unwrap(), b"Keep this note");
+    assert!(
+        MutationJournal::open(data, target.binding)
+            .unwrap()
+            .pending()
+            .unwrap()
+            .is_none()
+    );
+    let (result, ()) = tokio::join!(run(), async {
+        s.identify(&mut tls).await;
+        s.send_log(&mut tls, Some(&next)).await;
+        retained(&mut tls, s.scope, &appended, false).await;
+    });
+    assert!(matches!(result.unwrap(), Exchange::Unchanged));
     tls.stop().await;
 }

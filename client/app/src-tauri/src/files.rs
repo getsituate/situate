@@ -1394,16 +1394,7 @@ pub(crate) fn with_capture_store<T>(
     root: &Path,
     capture: impl FnOnce(&ContentStore) -> T,
 ) -> Result<T, String> {
-    // Do not wait for a file operation (which may be running a shell command)
-    // while holding the workspace operation lease.
-    let content = session
-        .inner
-        .try_lock()
-        .map_err(|_| "native.content.store.busy")?;
-    require_active(session, &content)?;
-    if !content.pending_paths.is_empty() {
-        return Err("native.content.store.busy".into());
-    }
+    let content = sync_content_gate(session)?;
     if let Some(store) = &content.store {
         return Ok(capture(store));
     }
@@ -1416,6 +1407,37 @@ pub(crate) fn with_capture_store<T>(
     }
     .map_err(err)?;
     Ok(capture(&store))
+}
+
+#[cfg(desktop)]
+fn sync_content_gate(
+    session: &Session,
+) -> Result<std::sync::MutexGuard<'_, ContentSession>, String> {
+    // A file operation may be waiting for a shell command; do not wait under the workspace lease.
+    let content = session
+        .inner
+        .try_lock()
+        .map_err(|_| "native.content.store.busy")?;
+    require_active(session, &content)?;
+    if !content.pending_paths.is_empty() {
+        return Err("native.content.store.busy".into());
+    }
+    Ok(content)
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn with_sync_writer<T>(
+    session: &Session,
+    root: &Path,
+    apply: impl FnOnce(&mut ContentStore) -> T,
+) -> Result<T, String> {
+    let mut content = sync_content_gate(session)?;
+    if let Some(store) = &mut content.store {
+        return Ok(apply(store));
+    }
+    let mut store =
+        ContentStore::open_existing_history(root, &root.join(".situate")).map_err(err)?;
+    Ok(apply(&mut store))
 }
 
 #[cfg(all(test, unix, desktop))]

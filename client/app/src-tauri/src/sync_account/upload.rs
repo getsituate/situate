@@ -206,7 +206,7 @@ impl OpenWorkspaceCapture {
         })
     }
 
-    fn verify(
+    pub(in crate::sync_account) fn verify(
         &self,
         source: &Path,
         workspace_id: &str,
