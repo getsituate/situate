@@ -10,6 +10,7 @@ mod v1_management;
 mod v1_pairing;
 mod v1_publication;
 mod v1_recovery;
+mod v1_replacement;
 mod v1_restart;
 mod v1_staging;
 
@@ -212,6 +213,10 @@ impl Store {
 
     pub fn migrate_v12_to_v13(database_url: &str, expected: DatabaseIdentity) -> Result<()> {
         schema::migrate(database_url, expected, 12)
+    }
+
+    pub fn migrate_v13_to_v14(database_url: &str, expected: DatabaseIdentity) -> Result<()> {
+        schema::migrate(database_url, expected, 13)
     }
 
     fn connect(

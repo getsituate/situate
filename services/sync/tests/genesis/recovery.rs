@@ -1,13 +1,15 @@
 use situate_sync::V1RecoveryOpening;
 use situate_sync_protocol::{
     EntryReceipt, LocalRecoveryRecipient, ReceivedRecoveryChallenge, RecoveryChallenge,
-    ReservationRejection, VerifiedLog,
+    RecoveryReplacementRequest, ReservationRejection, VerifiedLog, open_recovery,
 };
 
 use super::*;
 
 #[path = "catalog.rs"]
 mod catalog;
+#[path = "replacement.rs"]
+mod replacement;
 
 fn sign_in(db: &TestDatabase, store: &mut Store, credential: &str) -> Session {
     connect(db.url())
@@ -535,6 +537,7 @@ fn v7_to_v8_preserves_existing_published_recovery_material_and_receipts() {
         "CREATE TEMP TABLE staged_fixture ON COMMIT DROP AS
              SELECT copy_id, id, byte_length, digest, expires_at, unit, retained FROM v1_staged_units;
          CREATE TEMP TABLE first_fixture ON COMMIT DROP AS SELECT * FROM v1_first_publications;
+         DROP TABLE v1_recovery_replacements, v1_genesis_recovery_records;
          DROP TABLE v1_deleted_copies, v1_deletion_verifications, v1_management_receipts;
          DROP TABLE v1_pairing_receipts, v1_pairing_admissions, v1_pairing_phases, v1_pairing_attempts;
          DROP TABLE v1_restart_supersession_members, v1_restart_cutovers, v1_restart_reservation_rejections;
@@ -580,6 +583,7 @@ fn v7_to_v8_preserves_existing_published_recovery_material_and_receipts() {
     Store::migrate_v10_to_v11(db.url(), target.parse().unwrap()).unwrap();
     Store::migrate_v11_to_v12(db.url(), target.parse().unwrap()).unwrap();
     Store::migrate_v12_to_v13(db.url(), target.parse().unwrap()).unwrap();
+    Store::migrate_v13_to_v14(db.url(), target.parse().unwrap()).unwrap();
     let mut store = Store::open(db.url(), false).unwrap();
     let next_candidate = sign_in(&db, &mut store, &support::fresh_device());
     let (_, next_recipient) = recipient(&next_candidate, 9);

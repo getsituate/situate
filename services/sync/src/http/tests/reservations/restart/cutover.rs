@@ -216,33 +216,37 @@ fn cutover_rejection_and_transaction_rollback_keep_old_current_until_exact_publi
                 copy,
             };
             let bearer = owner.clone();
-            let (old_tip, old_manifest, old_staged, key) =
-                blocking(state.clone(), move |account| {
-                    let store = &mut account.store;
-                    let session = store.authenticate(&bearer).unwrap();
-                    let (entry, manifest, key) =
-                        install_and_stage(store, &session, scope, identity.device, None);
-                    let tip = entry.hash(&scope);
-                    assert_eq!(
-                        store.publish_v1(&session, scope, &entry).unwrap(),
-                        situate_sync::V1PublicationOutcome::Committed(tip)
-                    );
-                    let extra = seal(
-                        &scope,
-                        NonZeroU64::MIN,
-                        &[1; 32],
-                        [10; 32],
-                        UnitPosition::Manifest,
-                        b"x",
-                    )
-                    .unwrap();
-                    store
-                        .put_v1_unit(&session, scope, None, extra.reference.id, &extra.bytes)
-                        .unwrap();
-                    Ok((tip, manifest, extra.reference, key))
-                })
-                .await
+            let (first, old_manifest, old_staged) = blocking(state.clone(), move |account| {
+                let store = &mut account.store;
+                let session = store.authenticate(&bearer).unwrap();
+                let (entry, manifest, _) =
+                    install_and_stage(store, &session, scope, identity.device, None);
+                let tip = entry.hash(&scope);
+                assert_eq!(
+                    store.publish_v1(&session, scope, &entry).unwrap(),
+                    situate_sync::V1PublicationOutcome::Committed(tip)
+                );
+                let extra = seal(
+                    &scope,
+                    NonZeroU64::MIN,
+                    &[1; 32],
+                    [10; 32],
+                    UnitPosition::Manifest,
+                    b"x",
+                )
                 .unwrap();
+                store
+                    .put_v1_unit(&session, scope, None, extra.reference.id, &extra.bytes)
+                    .unwrap();
+                Ok((entry, manifest, extra.reference))
+            })
+            .await
+            .unwrap();
+            let (replacement, old_tip, key) =
+                super::super::replacement::replace_after_first_publication(
+                    &app, &owner, scope, &first,
+                )
+                .await;
             let (recovery_open, admission) =
                 prepare_admission(&app, &candidate, other.device, scope, &key).await;
             let PairingResponse::Opened(pairing) = pairing_reply(
@@ -419,6 +423,11 @@ fn cutover_rejection_and_transaction_rollback_keep_old_current_until_exact_publi
             let response = call_records(&app, Some(&owner), CBOR, request.encode()).await;
             assert_eq!(response.status(), StatusCode::OK);
             drop(response);
+            empty(
+                call_records(&app, Some(&owner), CBOR, replacement.encode()).await,
+                StatusCode::FORBIDDEN,
+            )
+            .await;
             let db_url = url.to_owned();
             let old_id = uuid::Uuid::from_bytes(*scope.copy.as_bytes()).to_string();
             let successor_id = uuid::Uuid::from_bytes(*target.successor.as_bytes()).to_string();

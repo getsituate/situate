@@ -107,6 +107,9 @@ fn deletion_needs_scoped_verification_and_separate_confirmation() {
         end_email_cooldown(&state, url, EMAIL).await;
         let manager = sign_in(&app, &state, EMAIL, 2).await;
         let (scope, publication, unit, _) = published_copy(&state, &app, &owner, [41; 32]).await;
+        let (replacement, _, _) =
+            super::replacement::replace_after_first_publication(&app, &owner, scope, &publication)
+                .await;
         let (other, _, other_unit, _) = published_copy(&state, &app, &owner, [42; 32]).await;
         end_email_cooldown(&state, url, EMAIL).await;
         let (deadline, code) = deletion_verification(&state, &app, &manager, scope).await;
@@ -212,6 +215,7 @@ fn deletion_needs_scoped_verification_and_separate_confirmation() {
             let store = &mut account.store;
             let owner = store.authenticate(&owner_session).unwrap();
             assert!(matches!(store.publish_v1(&owner, scope, &publication), Err(situate_sync::Error::Denied)));
+            assert!(matches!(store.replace_v1_recovery(&owner, &replacement), Err(situate_sync::Error::Denied)));
             assert!(matches!(store.read_v1_retained_unit(&owner, scope, unit.id), Err(situate_sync::Error::Denied)));
             assert!(store.read_v1_retained_unit(&owner, other, other_unit.id).unwrap().is_some());
             let catalog = store.list_v1_copies(&owner, CopyCatalogRequest::new(AccountScope { service: scope.service, account: scope.account }, None, 10).unwrap()).unwrap();
@@ -219,7 +223,10 @@ fn deletion_needs_scoped_verification_and_separate_confirmation() {
             let mut db = fixture_database::connect(&test_url);
             let copy = uuid::Uuid::from_bytes(*scope.copy.as_bytes()).to_string();
             assert!(db.query_one(
-                "SELECT attachment IS NULL AND EXISTS (SELECT 1 FROM v1_deleted_copies WHERE copy_id = $1)
+                "SELECT attachment IS NULL
+                    AND EXISTS (SELECT 1 FROM v1_genesis_recovery_records WHERE copy_id = $1)
+                    AND EXISTS (SELECT 1 FROM v1_recovery_replacements WHERE copy_id = $1 AND record IS NOT NULL)
+                    AND EXISTS (SELECT 1 FROM v1_deleted_copies WHERE copy_id = $1)
                     AND NOT EXISTS (SELECT 1 FROM v1_staged_units WHERE copy_id = $1 AND unit IS NOT NULL)
                     AND NOT EXISTS (SELECT 1 FROM v1_deletion_verifications WHERE copy_id = $1)
                     AND (SELECT ciphertext_bytes FROM limits) = $2

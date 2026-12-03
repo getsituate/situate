@@ -104,6 +104,7 @@ impl Store {
         let now = observe_time(&mut tx)?;
         let first = published.is_none();
         let (mut log, following_bytes) = if let Some(published) = published {
+            published.require_following_slot()?;
             (published.log, published.following_bytes)
         } else {
             if reservation.restart.is_some() || reservation.expires_at <= now {

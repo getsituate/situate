@@ -17,9 +17,9 @@ use situate_sync_protocol::{
     GenesisAttachment, GenesisReceipt, GenesisRequest, MAX_STAGED_UNIT_REQUEST_BYTES,
     OpenRecoveryRequest, PairingLogRequest, PairingRequest, PublicationRequest,
     RecoveryAdmissionRequest, RecoveryLogPage, RecoveryLogRequest, RecoveryOpening,
-    ReservationReceipt, ReservationRejection, ReservationRequest, ReservationResponse,
-    RestartRequest, RestartVerificationReply, RestartVerificationRequest, RetainedUnitRequest,
-    SessionIdentity, StagedUnitRequest, UuidV4,
+    RecoveryReplacementRequest, ReservationReceipt, ReservationRejection, ReservationRequest,
+    ReservationResponse, RestartRequest, RestartVerificationReply, RestartVerificationRequest,
+    RetainedUnitRequest, SessionIdentity, StagedUnitRequest, UuidV4,
 };
 use tokio::sync::Semaphore;
 
@@ -243,6 +243,16 @@ fn dispatch(
             }),
             None => EntryReceipt::NotRecorded,
         };
+        return request.encode_receipt(reply).map_err(encoding_error);
+    }
+    if let Ok(request) = RecoveryReplacementRequest::decode(bytes) {
+        require_deployment(store, request.scope().service)?;
+        let reply = if request.submission().is_some() {
+            store.replace_v1_recovery(session, &request)
+        } else {
+            store.v1_recovery_replacement_receipt(session, &request)
+        }
+        .map_err(|error| record_error(store, bearer, error))?;
         return request.encode_receipt(reply).map_err(encoding_error);
     }
     if let Ok(request) = OpenRecoveryRequest::decode(bytes) {

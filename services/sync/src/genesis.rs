@@ -1,8 +1,8 @@
 use postgres::{Row, Transaction};
 use sha2::{Digest as _, Sha256};
 use situate_sync_protocol::{
-    GenesisAttachment, LogPin, OperationBinding, RECOVERY_CIPHERTEXT_BYTES, RecoveryRecord,
-    RestartBinding, Scope, SignedEntry, Transition, UuidV4, VerifiedLog,
+    GenesisAttachment, LogPin, RECOVERY_CIPHERTEXT_BYTES, RecoveryRecord, RestartBinding, Scope,
+    SignedEntry, Transition, UuidV4, VerifiedLog,
 };
 use uuid::Uuid;
 
@@ -113,12 +113,15 @@ impl Store {
             tx.commit()?;
             return Err(Error::Denied);
         }
+        attachment
+            .verify_ciphertext(&scope)
+            .map_err(|_| Error::Invalid("v1 genesis attachment"))?;
         let hash = verify_genesis(
             scope,
             reservation.creator,
             reservation.restart,
             entry,
-            attachment,
+            attachment.record,
         )?
         .tip()
         .1;
@@ -148,6 +151,7 @@ impl Store {
                     &attachment.encode(),
                 ],
             )?;
+            store_genesis_descriptor(&mut tx, &reservation.copy, attachment.record)?;
             V1GenesisOutcome::Committed(hash)
         };
         tx.commit()?;
@@ -315,7 +319,11 @@ impl OrdinaryReservation {
     }
 
     pub(crate) fn verified_genesis(&self, tx: &mut Transaction<'_>) -> Result<VerifiedLog> {
-        Ok(self.committed(tx)?.ok_or(Error::Denied)?.verified)
+        let genesis = self.committed(tx)?.ok_or(Error::Denied)?;
+        if genesis.current_record != genesis.log.record {
+            return Err(Error::CorruptData);
+        }
+        Ok(genesis.verified)
     }
 
     pub(crate) fn is_published(&self, tx: &mut Transaction<'_>) -> Result<bool> {
@@ -327,10 +335,17 @@ impl OrdinaryReservation {
 
     pub(crate) fn committed(&self, tx: &mut Transaction<'_>) -> Result<Option<RecordedGenesis>> {
         tx.query_opt(
-            "SELECT operation, entry_hash, entry, attachment FROM v1_genesis WHERE copy_id = $1",
+            "SELECT g.operation, g.entry_hash, g.entry, g.attachment, r.record FROM v1_genesis g
+             LEFT JOIN v1_genesis_recovery_records r USING (copy_id) WHERE g.copy_id = $1",
             &[&self.copy],
         )?
-        .map(|row| RecordedGenesis::verify(&row, self))
+        .map(|row| {
+            let bytes = row
+                .try_get::<_, Option<&[u8]>>(4)?
+                .ok_or(Error::CorruptData)?;
+            let descriptor = RecoveryRecord::decode(bytes).map_err(|_| Error::CorruptData)?;
+            RecordedGenesis::verify(&row, self, Some(descriptor))
+        })
         .transpose()
     }
 
@@ -398,7 +413,7 @@ pub(crate) fn migrate_v4_rejections(tx: &mut Transaction<'_>, namespace: Digest)
                 restart: None,
                 cancelled: false,
             };
-            let record = RecordedGenesis::verify(&row, &reservation)?;
+            let record = RecordedGenesis::verify(&row, &reservation, None)?;
             let digest = reservation.input_digest(row.try_get(2)?, row.try_get(3)?);
             insert_rejection(
                 tx,
@@ -412,24 +427,106 @@ pub(crate) fn migrate_v4_rejections(tx: &mut Transaction<'_>, namespace: Digest)
     Ok(())
 }
 
+pub(crate) fn migrate_v13_recovery_descriptors(
+    tx: &mut Transaction<'_>,
+    namespace: Digest,
+) -> Result<()> {
+    if tx.query_one(
+        "SELECT EXISTS (SELECT 1 FROM v1_genesis g WHERE (g.attachment IS NULL) <> (
+          EXISTS (SELECT 1 FROM v1_deleted_copies d WHERE d.copy_id = g.copy_id)
+          OR EXISTS (SELECT 1 FROM v1_restart_cutovers c WHERE c.old_copy_id = g.copy_id AND c.rejection IS NULL)))",
+        &[],
+    )?.try_get::<_, bool>(0)? {
+        return Err(Error::CorruptData);
+    }
+    tx.batch_execute(
+        "DECLARE v13_recovery NO SCROLL CURSOR FOR
+         SELECT g.operation, g.entry_hash, g.entry, g.attachment, r.copy_id, r.account_id,
+                r.creator_id, r.expires_at, s.old_copy_id, s.old_tip, s.cutover, s.cancelled
+         FROM v1_genesis g JOIN v1_reservations r USING (copy_id)
+         LEFT JOIN v1_restarts s ON s.successor_id = g.copy_id WHERE g.attachment IS NOT NULL",
+    )?;
+    loop {
+        let rows = tx.query("FETCH FORWARD 64 FROM v13_recovery", &[])?;
+        if rows.is_empty() {
+            break;
+        }
+        for row in rows {
+            let uuid = |index| -> Result<UuidV4> {
+                row.try_get::<_, &str>(index)?
+                    .parse()
+                    .map_err(|_| Error::CorruptData)
+            };
+            let reservation = OrdinaryReservation {
+                scope: Scope {
+                    service: namespace,
+                    account: uuid(5)?,
+                    copy: uuid(4)?,
+                },
+                copy: row.try_get(4)?,
+                creator: uuid(6)?,
+                expires_at: row.try_get(7)?,
+                restart: row
+                    .try_get::<_, Option<&str>>(8)?
+                    .map(|old_copy| {
+                        Ok::<_, Error>(RestartBinding {
+                            old_copy: old_copy.parse().map_err(|_| Error::CorruptData)?,
+                            old_tip: read_digest(&row, 9)?,
+                            cutover_operation: read_digest(&row, 10)?,
+                        })
+                    })
+                    .transpose()?,
+                cancelled: row.try_get::<_, Option<bool>>(11)?.unwrap_or(false),
+            };
+            let genesis = RecordedGenesis::verify(&row, &reservation, None)?;
+            store_genesis_descriptor(tx, &reservation.copy, genesis.log.record)?;
+        }
+    }
+    tx.batch_execute("CLOSE v13_recovery")?;
+    Ok(())
+}
+
+fn store_genesis_descriptor(
+    tx: &mut Transaction<'_>,
+    copy: &str,
+    record: RecoveryRecord,
+) -> Result<()> {
+    tx.execute(
+        "INSERT INTO v1_genesis_recovery_records (copy_id, record) VALUES ($1, $2)",
+        &[&copy, &record.encode()],
+    )?;
+    Ok(())
+}
+
 pub(crate) struct RecordedGenesis {
     hash: Digest,
     pub(crate) log: V1ProvisionalGenesis,
+    pub(crate) current_record: RecoveryRecord,
     pub(crate) ciphertext: [u8; RECOVERY_CIPHERTEXT_BYTES],
     pub(crate) verified: VerifiedLog,
 }
 
 impl RecordedGenesis {
-    fn verify(row: &Row, reservation: &OrdinaryReservation) -> Result<Self> {
+    fn verify(
+        row: &Row,
+        reservation: &OrdinaryReservation,
+        descriptor: Option<RecoveryRecord>,
+    ) -> Result<Self> {
         let entry = SignedEntry::decode(row.try_get(2)?).map_err(|_| Error::CorruptData)?;
-        let attachment =
-            GenesisAttachment::decode(row.try_get(3)?).map_err(|_| Error::CorruptData)?;
+        let bytes = row
+            .try_get::<_, Option<&[u8]>>(3)?
+            .ok_or(Error::CorruptData)?;
+        let attachment = GenesisAttachment::decode(bytes).map_err(|_| Error::CorruptData)?;
+        attachment
+            .verify_ciphertext(&reservation.scope)
+            .map_err(|_| Error::CorruptData)?;
+        let record = descriptor.unwrap_or(attachment.record);
         let verified = verify_genesis(
             reservation.scope,
             reservation.creator,
             reservation.restart,
             &entry,
-            attachment,
+            record,
         )
         .map_err(|_| Error::CorruptData)?;
         let hash = verified.tip().1;
@@ -438,20 +535,17 @@ impl RecordedGenesis {
         }
         Ok(Self {
             hash,
-            log: V1ProvisionalGenesis {
-                entry,
-                record: attachment.record,
-            },
+            log: V1ProvisionalGenesis { entry, record },
+            current_record: attachment.record,
             ciphertext: *attachment.ciphertext,
             verified,
         })
     }
 
     fn require_exact(&self, entry: &SignedEntry, attachment: GenesisAttachment<'_>) -> Result<()> {
-        // Both types have a single canonical encoding, including the opaque ciphertext bytes.
         if self.log.entry != *entry
             || self.log.record != attachment.record
-            || self.ciphertext != *attachment.ciphertext
+            || attachment.verify_ciphertext(self.verified.scope()).is_err()
         {
             return Err(Error::Conflict);
         }
@@ -464,20 +558,20 @@ fn verify_genesis(
     caller: UuidV4,
     restart: Option<RestartBinding>,
     entry: &SignedEntry,
-    attachment: GenesisAttachment<'_>,
+    record: RecoveryRecord,
 ) -> Result<VerifiedLog> {
-    let Transition::Genesis { creator, .. } = &entry.body().transition else {
+    let Transition::Genesis {
+        creator,
+        restart: signed_restart,
+        ..
+    } = &entry.body().transition
+    else {
         return Err(Error::Invalid("v1 genesis entry"));
     };
+    if caller != entry.body().actor || restart != *signed_restart {
+        return Err(Error::Invalid("v1 genesis reservation binding"));
+    }
     // The authenticated reservation authorizes its creator to introduce the first key.
-    VerifiedLog::admit_genesis(
-        scope,
-        creator.signing_key,
-        caller,
-        restart,
-        OperationBinding::Unused,
-        entry,
-        attachment,
-    )
-    .map_err(|_| Error::Invalid("v1 genesis"))
+    VerifiedLog::from_genesis(scope, creator.signing_key, entry, record)
+        .map_err(|_| Error::Invalid("v1 genesis"))
 }
