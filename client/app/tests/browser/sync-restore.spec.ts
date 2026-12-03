@@ -21,7 +21,7 @@ const button = (page: Page, name: string | RegExp) =>
   page.getByRole("button", { name });
 
 const laptop = "c1c6bda8-965d-4c85-8113-f11f88ba8707";
-const desktop = "672f00b5-48a8-4578-9395-54964a50bfc1";
+const desktop = "672f00b5-48a8-4578-9395-111a88ba8707";
 const pairingAttempt = "5b45522c-0dd8-4951-9799-5401489c9525";
 
 async function start(
@@ -67,7 +67,11 @@ async function start(
         (request: { action: string }) => {
           switch (request.action) {
             case "start":
-              return { kind: "started", attempt: pairingAttempt };
+              return {
+                kind: "started",
+                attempt: pairingAttempt,
+                request: Array<number>(32).fill(12),
+              };
             case "poll":
               return confirmed
                 ? { kind: "admitted" }
@@ -93,15 +97,11 @@ async function start(
                 kind: "catalog",
                 ...owner,
                 copies: [other, copy],
+                approvingDevices: {},
                 next: null,
                 ...(pairing
                   ? {
-                      approvingDevices: {
-                        [copy]: [
-                          { id: desktop, label: "Studio desktop" },
-                          { id: laptop, label: "Field laptop" },
-                        ],
-                      },
+                      approvingDevices: { [copy]: [desktop, laptop] },
                     }
                   : {}),
               };
@@ -183,9 +183,9 @@ test("restores the selected copy only after explicit download and resumes the sa
     page.getByRole("heading", { name: "Synced workspaces" }),
   ).toBeVisible();
   await expect(
-    page.getByRole("listitem").getByText(/^[0-9a-f]{8}-[0-9a-f]{4}$/u),
-  ).toHaveText(["4fc216a3-c27b", "f73f286f-77ff"]);
-  await button(page, "Select workspace f73f286f-77ff").click();
+    page.getByRole("listitem").getByText(/^[0-9a-f]{4} [0-9a-f]{4}$/u),
+  ).toHaveText(["5ca3 c27b", "1c3d 77ff"]);
+  await button(page, "Select workspace 1c3d 77ff").click();
   await expect(button(page, "Approve on another device")).toHaveCount(0);
   await page.getByText("Can’t unlock this workspace?", { exact: true }).click();
   await expect(
@@ -256,13 +256,21 @@ test("pairs only the explicitly selected copy and device before offering a downl
   await page.getByLabel("Email address").fill(email);
   await button(page, "Use saved sign-in").click();
   await button(page, "Continue").click();
-  await button(page, "Select workspace 4fc216a3-c27b").click();
+  await button(page, "Select workspace 5ca3 c27b").click();
   await expect(button(page, "Approve on another device")).toHaveCount(0);
   await page.getByRole("button", { name: "Back", exact: true }).click();
-  await button(page, "Select workspace f73f286f-77ff").click();
+  await button(page, "Select workspace 1c3d 77ff").click();
   await expect(button(page, "Approve on another device")).toBeDisabled();
-  await page.getByRole("combobox", { name: "Approving device" }).click();
-  await page.getByRole("option", { name: "Field laptop" }).click();
+  await page
+    .getByRole("combobox", { name: "Approving device reference" })
+    .click();
+  await expect(
+    page.getByRole("option", { name: "111a 88ba 8707" }),
+  ).toBeVisible();
+  await page.getByRole("option", { name: "f11f 88ba 8707" }).click();
+  await expect(
+    page.getByText("c1c6 bda8 965d 4c85 8113 f11f 88ba 8707", { exact: true }),
+  ).toBeVisible();
   await button(page, "Approve on another device").click();
   await expect(page.getByText("731204", { exact: true })).toBeVisible();
   expect(await requests(page, "sync_pairing")).toEqual([

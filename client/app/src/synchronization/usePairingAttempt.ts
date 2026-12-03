@@ -1,5 +1,6 @@
 import { computed, onBeforeUnmount, ref } from "vue";
 import { syncPairing, type PairingStart } from "./pairing";
+import { requestReference } from "./pairing-references";
 
 type Done = "admitted" | "grantSent";
 type Phase = "idle" | "waitingForCode" | "comparing" | "waitingForPeer";
@@ -9,6 +10,7 @@ export function usePairingAttempt(
   complete: (result: Done | "declined") => void,
 ) {
   const attempt = ref("");
+  const reference = ref("");
   const phase = ref<Phase>("idle");
   const code = ref("");
   const busy = ref(false);
@@ -23,6 +25,7 @@ export function usePairingAttempt(
     clearTimeout(timer);
     stop(attempt.value);
     attempt.value = "";
+    reference.value = "";
     code.value = "";
     phase.value = "idle";
   }
@@ -53,6 +56,7 @@ export function usePairingAttempt(
         return;
       }
       attempt.value = reply.attempt;
+      reference.value = requestReference(reply.request);
       phase.value = "waitingForCode";
       poll();
     } catch (cause) {
@@ -91,6 +95,7 @@ export function usePairingAttempt(
   }
   return {
     phase,
+    reference,
     code,
     busy,
     error,

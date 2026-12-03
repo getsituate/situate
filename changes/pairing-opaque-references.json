@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 2,
+  "id": "pairing-opaque-references",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": []
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": []
+    }
+  },
+  "emptyReason": "Match workspaces, devices and requests by their references in the local synchronization pilot."
+}

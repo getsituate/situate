@@ -1,4 +1,4 @@
-use std::{io, path::Path};
+use std::{collections::BTreeMap, io, path::Path};
 
 use ring::rand::{SecureRandom, SystemRandom};
 use situate_core::{
@@ -9,7 +9,8 @@ use situate_core::{
     },
 };
 use situate_sync_protocol::{
-    AccountScope, CopyCatalogRequest, CopyCatalogState, RecoveryKey, Scope, UuidV4,
+    AccountScope, CopyCatalogRequest, CopyCatalogRow, CopyCatalogState, CopyDeviceStatus,
+    RecoveryKey, Scope, UuidV4,
 };
 use tauri::Manager;
 use uuid::Uuid;
@@ -83,16 +84,12 @@ pub(super) async fn restore(app: tauri::AppHandle, request: Action) -> Result<Re
             } else {
                 None
             };
-            let copies = page
-                .rows
-                .into_iter()
-                .filter(|row| matches!(row.state, CopyCatalogState::Active { .. }))
-                .map(|row| uuid(row.copy))
-                .collect();
+            let (copies, approving_devices) = project_active_copies(page.rows, owner.device);
             Ok(Reply::Catalog {
                 account: current.0,
                 device: current.1,
                 copies,
+                approving_devices,
                 next,
             })
         }
@@ -281,6 +278,31 @@ pub(super) async fn restore(app: tauri::AppHandle, request: Action) -> Result<Re
     }
 }
 
+fn project_active_copies(
+    rows: Vec<CopyCatalogRow>,
+    current: UuidV4,
+) -> (Vec<Uuid>, BTreeMap<Uuid, Vec<Uuid>>) {
+    let mut copies = Vec::new();
+    let mut approving_devices = BTreeMap::new();
+    for row in rows {
+        if let CopyCatalogState::Active { devices, .. } = row.state {
+            let copy = uuid(row.copy);
+            copies.push(copy);
+            approving_devices.insert(
+                copy,
+                devices
+                    .into_iter()
+                    .filter(|(device, status)| {
+                        *device != current && *status == CopyDeviceStatus::Eligible
+                    })
+                    .map(|(device, _)| uuid(device))
+                    .collect(),
+            );
+        }
+    }
+    (copies, approving_devices)
+}
+
 async fn progress(
     state: &Service,
     data: &Path,
@@ -448,6 +470,41 @@ fn install_failure(error: InstallError) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn catalog_lists_only_other_eligible_devices_on_the_exact_active_copy() {
+        let id = || protocol_id(Uuid::new_v4()).unwrap();
+        let (active, retired, other, current, peer, fenced) = (id(), id(), id(), id(), id(), id());
+        let rows = vec![
+            CopyCatalogRow {
+                copy: active,
+                state: CopyCatalogState::Active {
+                    tip: [1; 32],
+                    devices: vec![
+                        (current, CopyDeviceStatus::Eligible),
+                        (peer, CopyDeviceStatus::Eligible),
+                        (fenced, CopyDeviceStatus::FencedOrRetired),
+                    ],
+                },
+            },
+            CopyCatalogRow {
+                copy: retired,
+                state: CopyCatalogState::Superseded { successor: other },
+            },
+            CopyCatalogRow {
+                copy: other,
+                state: CopyCatalogState::Active {
+                    tip: [2; 32],
+                    devices: vec![],
+                },
+            },
+        ];
+        let (copies, devices) = project_active_copies(rows, current);
+        assert_eq!(copies, [uuid(active), uuid(other)]);
+        assert_eq!(devices[&uuid(active)], [uuid(peer)]);
+        assert!(devices[&uuid(other)].is_empty());
+        assert!(!devices.contains_key(&uuid(retired)));
+    }
 
     #[test]
     fn an_unlocked_workspace_requires_a_key_not_just_a_verified_predecessor() {

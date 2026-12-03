@@ -13,6 +13,7 @@ import ErrorDialog from "../errors/ErrorDialog.vue";
 import { chooseParent, nameError, type Workspace } from "../workspaces/api";
 import SyncPairingChooser from "./SyncPairingChooser.vue";
 import SyncSignIn from "./SyncSignIn.vue";
+import { fullReference, shortReference } from "./pairing-references";
 import { syncRestore, type Catalog, type CopySelection } from "./restore";
 
 type Step = "catalog" | "access" | "key" | "destination" | "paused";
@@ -45,7 +46,7 @@ const approvingDevices = computed(
 let selectionTrigger: HTMLElement | null = null;
 
 function copyReference(copy: string) {
-  return `${copy.slice(0, 8)}-${copy.slice(-4)}`;
+  return shortReference(copy, catalog.value?.copies ?? []);
 }
 const path = computed(() =>
   parent.value && name.value && !nameError(name.value)
@@ -297,8 +298,11 @@ defineExpose({ back });
     </template>
     <template v-else-if="step === 'access'">
       <h2>{{ t("syncRestore.unlockTitle") }}</h2>
-      <p v-if="selected" data-localization-content="user">
-        {{ copyReference(selected.copy) }}
+      <p v-if="selected">
+        {{ t("syncPairing.copyReference") }}
+        <code dir="ltr" data-localization-content="user">{{
+          fullReference(selected.copy)
+        }}</code>
       </p>
       <SyncPairingChooser
         v-if="selected && approvingDevices?.length"

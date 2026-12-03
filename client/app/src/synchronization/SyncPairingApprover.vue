@@ -2,6 +2,7 @@
 import {
   computed,
   onBeforeUnmount,
+  onMounted,
   ref,
   useId,
   useTemplateRef,
@@ -11,12 +12,14 @@ import { localizeError, t } from "@situate/localization";
 import { SituateButton, SituateDialog } from "@situate/ui";
 import ErrorDialog from "../errors/ErrorDialog.vue";
 import SyncPairingCode from "./SyncPairingCode.vue";
+import SyncPairingReferences from "./SyncPairingReferences.vue";
 import SyncSignIn from "./SyncSignIn.vue";
+import { requestReference, shortReference } from "./pairing-references";
 import { syncPairing } from "./pairing";
 import { usePairingAttempt } from "./usePairingAttempt";
 
 const props = defineProps<{ scope: string; workspace: string }>();
-type Choice = { offer: number[]; after: number[] | null; label: string };
+type Choice = { offer: number[]; after: number[] | null; requester: string };
 const id = useId();
 const trigger = useTemplateRef<InstanceType<typeof SituateButton>>("trigger");
 const heading = useTemplateRef<HTMLElement>("heading");
@@ -27,11 +30,18 @@ const email = ref("");
 const choices = ref<Choice[]>([]);
 const selected = ref<Choice>();
 const next = ref<number[] | null>(null);
-const missingLabels = ref(false);
+const enrolled = ref<{ copy: string; device: string }>();
 const outcome = ref<"grantSent" | "declined">();
 let alive = true;
 onBeforeUnmount(() => {
   alive = false;
+});
+onMounted(async () => {
+  const reply = await syncPairing({
+    action: "references",
+    scope: props.scope,
+  }).catch(() => null);
+  if (alive && reply?.kind === "references") enrolled.value = reply;
 });
 
 const { phase, code, busy, error, active, begin, advance } = usePairingAttempt(
@@ -56,7 +66,6 @@ async function inbox(address: string, after: number[] | null = null) {
     next.value = null;
     selected.value = undefined;
     outcome.value = undefined;
-    missingLabels.value = false;
   }
   email.value = address;
   signIn.value = false;
@@ -70,11 +79,13 @@ async function inbox(address: string, after: number[] | null = null) {
     });
     if (!alive) return;
     if (reply.kind !== "offers") throw new Error();
-    for (const offer of reply.offers) {
-      const label = reply.requesterLabels?.[offer.requester]?.trim();
-      if (label) choices.value.push({ offer: offer.attempt, after, label });
-      else missingLabels.value = true;
-    }
+    choices.value.push(
+      ...reply.offers.map((offer) => ({
+        offer: offer.attempt,
+        requester: offer.requester,
+        after,
+      })),
+    );
     next.value = reply.next;
   } catch (cause) {
     if (alive)
@@ -82,6 +93,19 @@ async function inbox(address: string, after: number[] | null = null) {
   } finally {
     loading.value = false;
   }
+}
+
+function deviceSuffix(choice: Choice) {
+  return shortReference(
+    choice.requester,
+    choices.value.map((row) => row.requester),
+  );
+}
+function requestSuffix(choice: Choice) {
+  return shortReference(
+    requestReference(choice.offer),
+    choices.value.map((row) => requestReference(row.offer)),
+  );
 }
 
 function review(choice: Choice) {
@@ -110,9 +134,14 @@ function close() {
 </script>
 
 <template>
-  <SituateButton ref="trigger" variant="secondary" @click="signIn = true">{{
-    t("syncPairing.reviewRequests")
-  }}</SituateButton>
+  <section v-if="enrolled" class="settings-group">
+    <h3>{{ t("syncPairing.referencesTitle") }}</h3>
+    <SyncPairingReferences :copy="enrolled.copy" :device="enrolled.device" />
+    <p>{{ t("syncPairing.shareReferences") }}</p>
+    <SituateButton ref="trigger" variant="secondary" @click="signIn = true">{{
+      t("syncPairing.reviewRequests")
+    }}</SituateButton>
+  </section>
   <SyncSignIn v-if="signIn" setup @close="close" @continue="inbox($event)" />
   <SituateDialog
     v-if="open"
@@ -143,14 +172,11 @@ function close() {
       </p>
     </template>
     <template v-else-if="selected">
-      <p>
-        {{
-          t("syncPairing.approverDescription", {
-            device: selected.label,
-            workspace,
-          })
-        }}
-      </p>
+      <p>{{ t("syncPairing.approverDescription", { workspace }) }}</p>
+      <SyncPairingReferences
+        :device="selected.requester"
+        :request="requestReference(selected.offer)"
+      />
       <template v-if="phase === 'comparing'">
         <p>{{ t("syncPairing.compareGuidance") }}</p>
         <SyncPairingCode v-if="code" :code="code" />
@@ -167,13 +193,22 @@ function close() {
     </template>
     <template v-else>
       <p v-if="loading" role="status">{{ t("workspace.working") }}</p>
+      <p v-if="choices.length">{{ t("syncPairing.matchRequest") }}</p>
       <ul v-if="choices.length" class="pairing-requests">
         <li v-for="choice in choices" :key="choice.offer.join(',')">
-          <span data-localization-content="user">{{ choice.label }}</span>
+          <span>{{
+            t("syncPairing.requestFromReference", {
+              device: deviceSuffix(choice),
+              request: requestSuffix(choice),
+            })
+          }}</span>
           <SituateButton
             variant="secondary"
             :aria-label="
-              t('syncPairing.reviewDevice', { device: choice.label })
+              t('syncPairing.reviewDevice', {
+                device: deviceSuffix(choice),
+                request: requestSuffix(choice),
+              })
             "
             :disabled="working"
             @click="review(choice)"
@@ -181,8 +216,7 @@ function close() {
           >
         </li>
       </ul>
-      <p v-if="missingLabels">{{ t("syncPairing.requesterUnavailable") }}</p>
-      <p v-else-if="!loading && !choices.length && !next && !error">
+      <p v-if="!loading && !choices.length && !next && !error">
         {{ t("syncPairing.noRequests") }}
       </p>
       <SituateButton
