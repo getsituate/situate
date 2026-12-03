@@ -1,7 +1,10 @@
 use std::sync::atomic::Ordering;
 
 use sha2::{Digest, Sha256};
-use situate_core::ai_storage::Storage;
+use situate_core::{
+    ai_storage::Storage,
+    sync_mutation_journal::{MutationKey, PendingMutation},
+};
 use situate_sync_protocol::RetainedUnitRequest;
 
 use super::*;
@@ -156,11 +159,11 @@ async fn open_exchange_resumes_the_exact_capture_and_keeps_later_heads_detached(
         device: s.genesis.body().actor,
         returning: true,
     };
-    let run = |target, may_sign: bool| {
+    let run = |may_sign: bool| {
         exchange(
             client.records(data, vault.clone(), ADDRESS).unwrap(),
             data,
-            target,
+            s.scope.service,
             OpenSession {
                 workspaces: &source.state,
                 window: WINDOW,
@@ -175,28 +178,48 @@ async fn open_exchange_resumes_the_exact_capture_and_keeps_later_heads_detached(
             },
         )
     };
-    let unlinked = run(target, false).await;
+    let unlinked = run(false).await;
     assert!(
         matches!(unlinked, Err(ExchangeError::NotLinked)),
         "unexpected error: {:?}",
         unlinked.err()
     );
     let location = source.authorization.file_context().0;
-    let binding = create_fixture_binding(data, &location, target).unwrap();
+    let (binding, reservation) = create_fixture_binding(data, &location, target).unwrap();
     let target = RecoveryTarget { binding, ..target };
     let pin = Pin {
         scope: target.pin_scope(),
         ..pin
     };
+    let journal = MutationJournal::open(data, target.binding).unwrap();
+    let genesis = PendingMutation::new(
+        binding,
+        MutationKey {
+            action: 0,
+            operation: s.genesis.body().operation,
+            copy: Some(pin.scope.copy),
+            ..reservation
+        },
+        unhex(vector("genesis_submit")),
+    )
+    .unwrap();
+    journal.prepare(&genesis).unwrap();
     let pins = PinStore::open(data, pin.scope).unwrap();
-    pins.initialize_new(&pin).unwrap();
+    let genesis_pin = Pin {
+        scope: pin.scope,
+        ..s.pin
+    };
+    pins.initialize_new(&genesis_pin).unwrap();
+    journal
+        .record_creator_completion(&genesis, genesis_pin.entry_hash)
+        .unwrap();
+    pins.compare_and_replace(&genesis_pin, &pin).unwrap();
     vault
         .write(
             &key_handoff::address(&pin, pin.key_ref.unwrap()),
             &CONTENT_KEY,
         )
         .unwrap();
-    let run = |may_sign| run(target, may_sign);
     let (result, ()) = tokio::join!(run(false), async {
         s.identify(&mut tls).await;
         s.send_log(&mut tls, None).await;
@@ -213,7 +236,6 @@ async fn open_exchange_resumes_the_exact_capture_and_keeps_later_heads_detached(
     storage
         .create_conversation("local", "Local conversation")
         .unwrap();
-    let journal = MutationJournal::open(data, target.binding).unwrap();
     let (result, (submitted, manifest)) = tokio::join!(run(true), async {
         s.identify(&mut tls).await;
         s.send_log(&mut tls, None).await;

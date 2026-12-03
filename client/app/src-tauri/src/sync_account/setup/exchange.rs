@@ -5,23 +5,17 @@ use ring::{
     signature::Ed25519KeyPair,
 };
 use situate_core::{
-    sync_git_snapshot::stage_local_history,
-    sync_mutation_journal::MutationJournal,
-    sync_pack::StagedPack,
-    sync_pin::{Pin, PinStore},
-    workspace_identity,
+    sync_git_snapshot::stage_local_history, sync_mutation_journal::MutationJournal,
+    sync_pack::StagedPack, sync_pin::Pin,
 };
 use situate_sync_protocol::{Id, ReservationRejection};
 
-use super::{
-    binding::{BindingStore, Source},
-    creator::lookup_creator_device_keys,
-};
+use super::{binding::OpenLinkedBinding, creator::lookup_creator_device_keys};
 use crate::{
     sync_account::{
         client::Vault,
         download::{DownloadError, open_inventory, read_manifest_unit, stage_inventory},
-        portable::{MAX_STAGED_BYTES, PACK_LIMITS, private_data_root},
+        portable::{MAX_STAGED_BYTES, PACK_LIMITS},
         recipient_keys,
         reconstruct::{DetachedWorkspace, ReconstructionError},
         records::{RecordError, Records},
@@ -49,6 +43,32 @@ pub(crate) struct OpenSession<'a> {
 }
 
 impl OpenSession<'_> {
+    fn resolve(&self, data: &Path, service: Id) -> Result<OpenLinkedBinding, ExchangeError> {
+        self.workspaces
+            .with_authorization_session(
+                self.window,
+                self.authorization,
+                self.quit_pending,
+                |location| {
+                    self.authorization.check_sync_capture_open()?;
+                    if location.kind != "path" {
+                        return Ok(Err(io::ErrorKind::NotFound.into()));
+                    }
+                    Ok(OpenLinkedBinding::load(
+                        data,
+                        &location.id,
+                        Path::new(&location.handle),
+                        service,
+                    ))
+                },
+            )
+            .map_err(|_| ExchangeError::Closed)?
+            .map_err(|error| match error.kind() {
+                io::ErrorKind::NotFound => ExchangeError::NotLinked,
+                _ => ExchangeError::Storage(error),
+            })
+    }
+
     fn admits(&self) -> bool {
         self.workspaces
             .with_authorized_control(self.window, self.authorization, self.quit_pending, || {
@@ -122,18 +142,18 @@ pub(crate) struct Reconciliation {
 }
 
 /// Run on a blocking workspace worker that can await native Records I/O. The
-/// caller selects an existing binding and its saved account; this never links a folder.
+/// copy is resolved from the open workspace; this never links a folder.
 pub(crate) async fn run(
     records: Records<'_>,
     data: &Path,
-    target: RecoveryTarget,
+    service: Id,
     session: OpenSession<'_>,
     recipient_app: &str,
 ) -> Result<Exchange, ExchangeError> {
     exchange(
         records,
         data,
-        target,
+        service,
         session,
         recipient_app,
         Arc::new(KEY_VAULT),
@@ -166,49 +186,23 @@ fn load_signing(
 pub(in crate::sync_account) async fn exchange(
     records: Records<'_>,
     data: &Path,
-    target: RecoveryTarget,
+    service: Id,
     session: OpenSession<'_>,
     recipient_app: &str,
     vault: Arc<dyn Vault>,
     signing: impl FnOnce(Pin, RecoveryTarget, bool) -> Result<Ed25519KeyPair, ExchangeError>,
 ) -> Result<Exchange, ExchangeError> {
-    if !session.admits() {
-        return Err(ExchangeError::Closed);
-    }
-    let (location, _) = session.authorization.file_context();
-    if location.kind != "path" || !target.returning {
-        return Err(ExchangeError::NotLinked);
-    }
-    let data = private_data_root(data)?;
-    let data = data.as_path();
-    let path = Path::new(&location.handle);
-    let source = Source::read(path)?;
-    let identity = workspace_identity::read(path).ok_or(ExchangeError::NotLinked)?;
-    let store = BindingStore::new(data, &location.id, source.clone(), target.scope.service)?;
-    let binding = store.load()?.ok_or(ExchangeError::NotLinked)?;
-    let owner = binding.owner()?;
-    if binding.id() != target.binding
-        || owner.identity.account != target.scope.account
-        || owner.identity.device != target.device
-        || owner.service != target.scope.service
-    {
-        return Err(ExchangeError::NotLinked);
-    }
-    let creator = binding.reservation().is_ok();
-    let check = || {
-        Source::read(path).is_ok_and(|current| current == source)
-            && store
-                .load()
-                .is_ok_and(|current| current.as_ref() == Some(&binding))
-            && session.admits()
+    let binding = session.resolve(data, service)?;
+    let data = binding.data();
+    let target = RecoveryTarget {
+        binding: binding.id(),
+        scope: binding.scope(),
+        device: binding.actor(),
+        returning: true,
     };
-    let scope = target.pin_scope();
-    let cursor = Arc::new(Store::acquire(data, scope)?);
+    let check = || binding.recheck().is_ok() && session.admits();
+    let cursor = Arc::new(Store::acquire(data, target.pin_scope())?);
     let state = cursor.load()?;
-    let saved = PinStore::open(data, scope)?.load()?;
-    if saved.head_revision.is_none() || saved.key_ref.is_none() {
-        return Err(ExchangeError::NotLinked);
-    }
     let pending = MutationJournal::open(data, target.binding)?.pending()?;
     if pending
         .as_ref()
@@ -263,6 +257,7 @@ pub(in crate::sync_account) async fn exchange(
             .map_err(download_error)?;
         let data = data.to_owned();
         let recipient_app = recipient_app.to_owned();
+        let identity = binding.workspace_identity().to_owned();
         let base = state.integrated;
         let inputs = records
             .prepare_selected(move || {
@@ -314,7 +309,7 @@ pub(in crate::sync_account) async fn exchange(
         return Ok(Exchange::Unchanged);
     }
 
-    let signing = signing(pin, target, creator)?;
+    let signing = signing(pin, target, binding.is_creator())?;
     let operation = random_id()?;
     let revision = random_id()?;
     let prepared = {
@@ -403,9 +398,11 @@ pub(in crate::sync_account) fn create_fixture_binding(
     data: &Path,
     location: &situate_core::workspaces::Location,
     target: RecoveryTarget,
-) -> io::Result<uuid::Uuid> {
-    use crate::sync_account::reservation::ReservationOwner;
-    use situate_sync_protocol::SessionIdentity;
+) -> io::Result<(uuid::Uuid, situate_core::sync_mutation_journal::MutationKey)> {
+    use super::binding::{BindingStore, Source};
+    use crate::sync_account::{portable::private_data_root, reservation::ReservationOwner};
+    use situate_core::sync_mutation_journal::PendingMutation;
+    use situate_sync_protocol::{ReservationReceipt, ReservationResponse, SessionIdentity};
 
     let source = Source::read(Path::new(&location.handle))?;
     let data = private_data_root(data)?;
@@ -417,7 +414,21 @@ pub(in crate::sync_account) fn create_fixture_binding(
             device: target.device,
         },
     };
-    Ok(store.create(owner, [0x64; 32])?.id())
+    let reservation = [0x64; 32];
+    let binding = store.create(owner, reservation)?.id();
+    let key = owner.key(reservation);
+    let request = owner.request(reservation);
+    let pending = PendingMutation::new(binding, key, request.encode())?;
+    let journal = MutationJournal::open(&data, binding)?;
+    journal.prepare_reservation(&pending)?;
+    let receipt = ReservationResponse::Receipt(ReservationReceipt::Committed {
+        copy: target.scope.copy,
+    });
+    journal.record_reservation_receipt(
+        &pending,
+        &receipt.encode(request).map_err(io::Error::other)?,
+    )?;
+    Ok((binding, key))
 }
 
 fn random_id() -> io::Result<Id> {
