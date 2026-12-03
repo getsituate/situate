@@ -68,6 +68,17 @@ test("developer-only inputs and required declarations do not activate app lanes"
   );
 });
 
+test("screenshot review changes run the browser check in the tooling lane", () => {
+  const plan = planPaths(["tools/screenshot-review/review.mjs"]);
+  assert.equal(plan.appImpact, false);
+  assert.ok(
+    plan.lanes
+      .find(({ id }) => id === "tooling")
+      ?.suites.includes("runner-screenshot-review-browser"),
+  );
+  assert.ok(!plan.lanes.some(({ id }) => id === "browser"));
+});
+
 test("large visual updates keep the Actions plan small without changing suite selection", () => {
   const snapshots = Array.from(
     { length: 1_000 },
