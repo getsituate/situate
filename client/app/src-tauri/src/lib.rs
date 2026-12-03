@@ -166,6 +166,10 @@ macro_rules! application_handler {
             crate::sync_account::setup::exchange::runtime::workspace_sync_runtime,
             #[cfg(target_os = "macos")]
             crate::sync_account::reconnect_ipc::workspace_sync_reconnect,
+            #[cfg(target_os = "macos")]
+            crate::sync_account::setup::exchange::runtime::conflict::workspace_sync_conflict_offer,
+            #[cfg(target_os = "macos")]
+            crate::sync_account::setup::exchange::runtime::conflict::workspace_sync_conflict_compare,
             crate::workspaces::workspace_snapshot,
             crate::workspaces::workspace_parent,
             crate::workspaces::workspace_preflight,
