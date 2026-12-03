@@ -12,6 +12,7 @@ import {
 } from "@situate/localization";
 import {
   computed,
+  shallowRef,
   defineAsyncComponent,
   nextTick,
   onBeforeUnmount,
@@ -28,6 +29,7 @@ import {
   discardUnsentChat,
 } from "../ai/chat";
 import { workspaceAiSettings } from "../ai/settings";
+import { scheduleConversationPrefetch } from "../ai/conversation-prefetch";
 import { investigationContext, type ActionIssue } from "../ai/chat-recovery";
 import { captureReference } from "../files/reference-operations";
 import AppSidebar from "./AppSidebar.vue";
@@ -426,6 +428,34 @@ watch(
     void ui.value?.session.load();
   },
   { immediate: true },
+);
+const prefetchCandidates = computed(() => {
+  const state = conversations.value?.state;
+  if (
+    !state?.loaded ||
+    !document.value ||
+    (wide.value ? sidebarCollapsed.value : !navigationOpen.value)
+  )
+    return [];
+  const active = state.conversations
+    .filter((item) => !item.archived)
+    .slice(0, 3);
+  const archive =
+    state.archive.open && state.archive.loaded
+      ? state.conversations.filter((item) => item.archived).slice(0, 2)
+      : [];
+  return [...active, ...archive].map((item) => item.id);
+});
+watch(
+  [
+    () => props.currentWorkspaceId,
+    () => JSON.stringify(prefetchCandidates.value),
+  ],
+  ([scope], _, cleanup) => {
+    if (scope && prefetchCandidates.value.length)
+      cleanup(scheduleConversationPrefetch(scope, prefetchCandidates.value));
+  },
+  { flush: "post", immediate: true },
 );
 function closeNavigation() {
   const opened = drawer.value?.open;
@@ -882,6 +912,8 @@ const sidebar = computed(() => ({
       : undefined,
   conversationsLoading: !!conversations.value?.state.loading,
   conversationsLoaded: !!conversations.value?.state.loaded,
+  conversationsHaveMore: conversations.value?.state.hasMore,
+  archive: conversations.value?.state.archive,
   conversationCreating: !!conversations.value?.state.creating,
   conversationRunning: conversations.value?.running,
   filesActive:
@@ -912,8 +944,43 @@ async function openInNewTab(target: ViewTarget) {
     await focusView();
   }
 }
+type ChatList = NonNullable<typeof conversations.value>;
+const listFailure = shallowRef<{
+  chats: ChatList;
+  error: unknown;
+  retry: () => void;
+}>();
+const currentListFailure = computed(() =>
+  listFailure.value?.chats === conversations.value
+    ? listFailure.value
+    : undefined,
+);
+watch(conversations, () => {
+  listFailure.value = undefined;
+});
+async function runConversationListAction(
+  action: (chats: ChatList) => Promise<void>,
+) {
+  const chats = conversations.value;
+  if (!chats) return;
+  listFailure.value = undefined;
+  try {
+    await action(chats);
+  } catch (error) {
+    if (chats === conversations.value)
+      listFailure.value = {
+        chats,
+        error,
+        retry: () => void runConversationListAction(action),
+      };
+  }
+}
 const sidebarActions = {
   archive: changeArchive,
+  archiveOpen: (open: boolean) =>
+    runConversationListAction((chats) => chats.setArchiveOpen(open)),
+  moreConversations: (archived: boolean) =>
+    runConversationListAction((chats) => chats.loadMore(archived)),
   conversation: (id: string) =>
     open({ kind: "conversation", conversationId: id }),
   conversationInNewTab: (id: string) =>
@@ -1176,6 +1243,18 @@ const sidebarActions = {
         :message="placementError"
         @dismiss="ui.coordinator.dismissPlacementError()"
       />
+      <ErrorDialog
+        v-if="currentListFailure"
+        open
+        :message="localizeError(currentListFailure.error)"
+        @dismiss="listFailure = undefined"
+      >
+        <template #actions>
+          <SituateButton @click="currentListFailure.retry()">{{
+            t("layoutHost.retry")
+          }}</SituateButton>
+        </template>
+      </ErrorDialog>
       <ErrorDialog
         :open="!!themeError"
         :message="themeError ? localizeError(themeError) : ''"

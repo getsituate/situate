@@ -6,13 +6,16 @@ import {
   type NativeConversationFixture,
 } from "./workspace-fixture";
 
-function withoutDiagnostics<T extends { command: string }>(calls: T[]): T[] {
+function withoutBackgroundActivity<T extends { command: string }>(
+  calls: T[],
+): T[] {
   return calls.filter(
     (call) =>
       ![
         "diagnostics_register",
         "diagnostics_emit",
         "diagnostics_release",
+        "ai_conversation_prefetch",
       ].includes(call.command),
   );
 }
@@ -37,7 +40,7 @@ test("desktop navigation collapses and restores without changing the workspace",
       ),
     )
     .not.toBeNull();
-  const calls = withoutDiagnostics(
+  const calls = withoutBackgroundActivity(
     await page.evaluate(() => Reflect.get(window, "__ipcCalls")),
   );
   await page
@@ -63,7 +66,7 @@ test("desktop navigation collapses and restores without changing the workspace",
   ).toBeFocused();
   await expect(open).toBeHidden();
   expect(
-    withoutDiagnostics(
+    withoutBackgroundActivity(
       await page.evaluate(() => Reflect.get(window, "__ipcCalls")),
     ),
   ).toEqual(calls);
@@ -384,7 +387,7 @@ test("disabled controls leave the empty draft and unrelated storage untouched", 
     }),
   ).toHaveCount(0);
   await expect(message).toHaveValue("");
-  const beforeDisabledClicks = withoutDiagnostics(
+  const beforeDisabledClicks = withoutBackgroundActivity(
     await page.evaluate(() => Reflect.get(window, "__ipcCalls")),
   ).filter(
     (call) =>
@@ -403,7 +406,7 @@ test("disabled controls leave the empty draft and unrelated storage untouched", 
     await button.evaluate((element) => (element as HTMLButtonElement).click());
   }
   await page.clock.runFor(2000);
-  const calls = withoutDiagnostics(
+  const calls = withoutBackgroundActivity(
     await page.evaluate(
       () =>
         Reflect.get(window, "__ipcCalls") as {
@@ -454,6 +457,8 @@ test("disabled controls leave the empty draft and unrelated storage untouched", 
           "ai_settings_load",
           "ai_conversations",
           "ai_conversations_activity",
+          "ai_conversation_prefetch",
+          "ai_conversation_title",
           "ai_conversation_read",
           "ai_conversation_subscribe",
           "ai_conversation_ack",

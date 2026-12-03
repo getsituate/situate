@@ -1,5 +1,6 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { flushPromises, mount } from "@vue/test-utils";
+import { invoke } from "@tauri-apps/api/core";
 import {
   defineComponent,
   h,
@@ -12,10 +13,14 @@ import {
 import ViewHost from "./ViewHost.vue";
 import { closeChats, saveChatDrafts, workspaceConversations } from "../ai/chat";
 import { workspaceUi, retainWorkspaceUi, type WorkspaceUi } from "./runtime";
-import type { Pane, TopicTab } from "./model";
+import { emptyLayout, reduceLayout, type Pane, type TopicTab } from "./model";
 import { acceptRecoveryState } from "../recovery";
 
 const diagnostics = vi.hoisted(() => ({ emit: vi.fn(), resolve: vi.fn() }));
+vi.mock("@tauri-apps/api/core", async (original) => ({
+  ...(await original<typeof import("@tauri-apps/api/core")>()),
+  invoke: vi.fn(),
+}));
 vi.mock("../diagnostics", () => ({
   diagnosticsFor: diagnostics.resolve,
 }));
@@ -186,7 +191,7 @@ it("renders temporary chats with conversation props and preserves the mounted pa
   }
 });
 
-it("waits for inventory before mounting a retained target and leaves no missing session to flush", async () => {
+it("waits for a retained chat lookup, retries a read failure, and never opens a missing chat", async () => {
   const mounted = vi.fn();
   const component = markRaw(
     defineComponent({
@@ -209,18 +214,35 @@ it("waits for inventory before mounting a retained target and leaves no missing 
       ],
     },
   };
+  const lookup = vi
+    .fn()
+    .mockRejectedValueOnce("native.ai.storage.failed")
+    .mockResolvedValueOnce(null);
+  const layout = reduceLayout(
+    emptyLayout(),
+    { type: "open", target: pane.navigation.entries[0]!.target },
+    () => crypto.randomUUID(),
+  );
+  vi.mocked(invoke).mockImplementation(async (command, args) => {
+    if (command === "layout_load")
+      return {
+        revision: "retained",
+        data: { version: 1, pinnedViews: [], layout },
+      };
+    if (command === "ai_conversation_title") return lookup(args);
+    throw new Error(`Unexpected command: ${command}`);
+  });
+  const active = workspaceUi("workspace");
+  await active.session.load();
   const ui = {
-    session: {
-      workspaceId: "workspace",
-      capture: () => ({}),
-      state: { document: null },
-    },
+    ...active,
     registry: {
+      ...active.registry,
       definitions: new Map([
         ["conversation", conversationDefinition(component)],
       ]),
     },
-  } as unknown as WorkspaceUi;
+  };
   const wrapper = mount(ViewHost, {
     props: {
       ui,
@@ -239,12 +261,13 @@ it("waits for inventory before mounting a retained target and leaves no missing 
     });
     expect(mounted).not.toHaveBeenCalled();
     const inventory = workspaceConversations("workspace").state;
-    inventory.error = "ai.aiAccessOrConversationHistoryCouldNotBeRead";
-    await flushPromises();
-    expect(wrapper.get("button").text()).toBe("⟦layoutHost.retry⟧");
-    inventory.error = "";
     inventory.loaded = true;
     await flushPromises();
+    const retry = wrapper.get("button");
+    expect(retry.text()).toBe("⟦layoutHost.retry⟧");
+    await retry.trigger("click");
+    await flushPromises();
+    expect(lookup).toHaveBeenCalledTimes(2);
     expect(wrapper.get(".view-chooser").text()).toContain(
       "⟦layoutHost.chooserTitle⟧",
     );
@@ -297,7 +320,7 @@ it("shows the new-tab chooser for an unavailable conversation target", async () 
   try {
     await flushPromises();
     expect(wrapper.findComponent(component).exists()).toBe(true);
-    inventory.conversations = [];
+    inventory.deletedConversationIds.add("garden");
     await flushPromises();
     expect(wrapper.findComponent(component).exists()).toBe(false);
     expect(wrapper.get(".view-chooser").text()).toContain(

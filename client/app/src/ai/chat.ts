@@ -7,7 +7,7 @@ import {
   type WorkBlock,
   type ActiveWorkBlock,
 } from "./work-blocks";
-import type { AgentMessage } from "./contracts";
+import type { AgentMessage, UserMessage } from "./contracts";
 import {
   readQuestion,
   retainedQuestions,
@@ -72,6 +72,9 @@ export interface ChatState extends DictationDraft {
   draftReferences: ContentReference[];
   readonly runReferences: readonly ContentReference[];
   pending: PendingInput[];
+  recalling?: boolean;
+  startingInputId?: string;
+  outgoing?: { id: string; message: UserMessage };
   transcript: AgentMessage[];
   historyBefore?: string | null;
   messageOffset?: number;
@@ -125,6 +128,7 @@ interface Session {
   submissionId?: string;
   submissionInput?: ConversationInput;
   submissionVersion?: number;
+  optimisticSubmit?: boolean;
   preparation?: AbortController;
   disposed: boolean;
   deletion?: Promise<void>;
@@ -133,7 +137,7 @@ interface Session {
   draftModel?: string | null;
   draftThinking?: string | null;
   creationAttempted?: boolean;
-  initialInput?: PendingInput;
+  initialInput?: ConversationInput;
   preparedSubmitted?: boolean;
   preparedSubmission?: {
     id: string;
@@ -154,6 +158,8 @@ interface ArchiveChange {
   writing?: Promise<boolean>;
   failed: boolean;
 }
+type ListCursor = Pick<ConversationSummary, "id" | "lastUserMessageAt">;
+const conversationPageSize = 30;
 interface WorkspaceChats {
   archiveChanges: Map<string, ArchiveChange>;
   state: {
@@ -164,10 +170,20 @@ interface WorkspaceChats {
     loading: boolean;
     creating: boolean;
     loaded: boolean;
+    hasMore: boolean;
+    archive: {
+      open: boolean;
+      loaded: boolean;
+      loading: boolean;
+      hasMore: boolean;
+    };
     error: unknown;
   };
   sessions: Map<string, Session>;
   listVersion: number;
+  archiveVersion: number;
+  cursors: { active?: ListCursor; archive?: ListCursor };
+  loadedPages: { active: number; archive: number };
   activityVersion: number;
 }
 const workspaces = new Map<string, WorkspaceChats>();
@@ -183,11 +199,16 @@ function workspace(scope: string): WorkspaceChats {
         loading: false,
         creating: false,
         loaded: false,
+        hasMore: false,
+        archive: { open: false, loaded: false, loading: false, hasMore: false },
         error: null,
       }),
       sessions: shallowReactive(new Map()),
       archiveChanges: shallowReactive(new Map()),
       listVersion: 0,
+      archiveVersion: 0,
+      cursors: {},
+      loadedPages: { active: 0, archive: 0 },
       activityVersion: 0,
     };
     workspaces.set(scope, value);
@@ -209,6 +230,7 @@ function display(message: AgentMessage): { role: string; text: string } {
 function updateSummary(
   owner: WorkspaceChats,
   record: ConversationRecord,
+  created = false,
 ): void {
   if (
     record.development &&
@@ -223,12 +245,17 @@ function updateSummary(
   const index = owner.state.conversations.findIndex(
     (item) => item.id === record.id,
   );
-  if (index < 0) owner.state.conversations.push(summary);
-  else {
-    const archived = owner.state.conversations[index]!.archived;
-    owner.state.conversations[index] = archived
-      ? { ...summary, archived }
-      : summary;
+  if (index < 0) {
+    if (!created) return;
+    owner.state.conversations.push(summary);
+  } else {
+    const previous = owner.state.conversations[index]!;
+    owner.state.conversations[index] = {
+      ...summary,
+      lastUserMessageAt:
+        summary.lastUserMessageAt ?? previous.lastUserMessageAt,
+      archived: previous.archived,
+    };
   }
   owner.state.conversations.sort(compareConversations);
 }
@@ -243,7 +270,8 @@ export function workspaceConversations(scope: string) {
     );
     if (item) item.archived = archived;
     // A listing already in flight can still carry the previous archive status.
-    if (owner.state.loading) void inventory.refresh();
+    if (owner.state.loading || owner.state.archive.loading)
+      void inventory.refresh();
   }
   async function writeArchive(conversation: string, change: ArchiveChange) {
     const current = () =>
@@ -289,6 +317,92 @@ export function workspaceConversations(scope: string) {
       change.writing = undefined;
     }
   }
+  async function loadPage(
+    archived: boolean,
+    mode: "refresh" | "open" | "more",
+  ): Promise<void> {
+    const append = mode === "more";
+    const state = archived ? owner.state.archive : owner.state;
+    const generation = archived ? "archiveVersion" : "listVersion";
+    const partition = archived ? "archive" : "active";
+    let after = append ? owner.cursors[partition] : undefined;
+    if (append && (!after || state.loading)) return;
+    const pages = append ? 1 : Math.max(1, owner.loadedPages[partition]);
+    let loaded = 0;
+    const version = ++owner[generation];
+    const current = () =>
+      version === owner[generation] && workspaces.get(scope) === owner;
+    state.loading = true;
+    try {
+      const rows: ConversationSummary[] = [];
+      for (let index = 0; index < pages; index++) {
+        const list = readConversationList(
+          await invoke("ai_conversations", { scope, archived, after }),
+        ).filter((item) => !!item.archived === archived);
+        if (!current()) return;
+        const page = list.slice(0, conversationPageSize);
+        rows.push(...page);
+        loaded++;
+        const last = page.at(-1);
+        after =
+          list.length > conversationPageSize && last
+            ? { id: last.id, lastUserMessageAt: last.lastUserMessageAt }
+            : undefined;
+        if (!after) break;
+      }
+      state.hasMore = !!after;
+      owner.cursors[partition] = after;
+      owner.loadedPages[partition] =
+        (append ? owner.loadedPages[partition] : 0) + loaded;
+      const next = new Map(
+        owner.state.conversations
+          .filter(
+            (item) =>
+              append ||
+              !!item.archived !== archived ||
+              owner.archiveChanges.has(item.id),
+          )
+          .map((item) => [item.id, item]),
+      );
+      for (const item of rows) {
+        if (owner.state.deletedConversationIds.has(item.id)) continue;
+        const previous = next.get(item.id);
+        if (previous && owner.archiveChanges.has(item.id)) continue;
+        const record = owner.sessions.get(item.id)?.record;
+        const newer =
+          record && record.revision > item.revision
+            ? conversationSummary(record)
+            : undefined;
+        next.set(
+          item.id,
+          newer
+            ? {
+                ...newer,
+                lastUserMessageAt:
+                  newer.lastUserMessageAt ?? item.lastUserMessageAt,
+                archived: item.archived,
+              }
+            : item,
+        );
+      }
+      owner.state.conversations = [...next.values()].sort(compareConversations);
+      state.loaded = true;
+      if (!archived) owner.state.error = null;
+    } catch (error) {
+      if (current()) {
+        if (!archived) owner.state.error = error;
+        captureIncident(
+          "conversation",
+          error,
+          scope,
+          mode === "refresh" && !archived,
+        );
+        throw error;
+      }
+    } finally {
+      if (current()) state.loading = false;
+    }
+  }
   const inventory = {
     state: owner.state,
     get visibleConversations(): ConversationSummary[] {
@@ -308,31 +422,29 @@ export function workspaceConversations(scope: string) {
     },
     async refresh(): Promise<void> {
       if (owner.state.creating) return;
-      const version = ++owner.listVersion;
-      owner.state.loading = true;
-      try {
-        const list = await readList();
-        if (version !== owner.listVersion || workspaces.get(scope) !== owner)
-          return;
-        // A listing may finish after a local save; do not replace newer summaries.
-        owner.state.conversations = list
-          .map((item) => {
-            const record = owner.sessions.get(item.id)?.record;
-            return record && record.revision > item.revision
-              ? { ...conversationSummary(record), archived: item.archived }
-              : item;
-          })
-          .sort(compareConversations);
-        owner.state.loaded = true;
-        owner.state.error = null;
-      } catch (error) {
-        if (version === owner.listVersion && workspaces.get(scope) === owner) {
-          owner.state.error = error;
-          captureIncident("conversation", error, scope);
-        }
-      } finally {
-        if (version === owner.listVersion) owner.state.loading = false;
+      await Promise.allSettled([
+        loadPage(false, "refresh"),
+        ...(owner.state.archive.open ? [loadPage(true, "refresh")] : []),
+      ]);
+    },
+    async setArchiveOpen(open: boolean): Promise<void> {
+      if (
+        owner.state.archive.open === open &&
+        (!open || owner.state.archive.loading || owner.state.archive.loaded)
+      )
+        return;
+      owner.state.archive.open = open;
+      if (open) {
+        owner.state.archive.loaded = false;
+        await loadPage(true, "open");
+      } else {
+        ++owner.archiveVersion;
+        owner.state.archive.loading = false;
       }
+    },
+    loadMore(archived: boolean): Promise<void> {
+      if (archived && !owner.state.archive.open) return Promise.resolve();
+      return loadPage(archived, "more");
     },
     async setArchived(
       conversation: string,
@@ -362,6 +474,13 @@ export function workspaceConversations(scope: string) {
         if (latest()) throw error;
         return false;
       }
+    },
+    openedTitle(id: string): string | undefined {
+      const state = owner.sessions.get(id)?.state;
+      return state?.hydrated ? state.title : undefined;
+    },
+    isLocalDraft(id: string): boolean {
+      return owner.sessions.get(id)?.state.ephemeral === true;
     },
     async create(): Promise<string | undefined> {
       if (owner.state.creating || owner.state.loading) return;
@@ -417,6 +536,11 @@ function recordInput(record?: ConversationRecord): ConversationInput {
     attachments: record?.runtime?.draftAttachments ?? [],
     references: record?.runtime?.draftReferences ?? [],
   };
+}
+function nativeDraft(session: Session): ConversationInput {
+  return session.client.snapshot
+    ? recordInput(session.client.snapshot.record)
+    : session.draftBase;
 }
 export function workspaceChat(
   scope: string,
@@ -608,10 +732,11 @@ export function workspaceChat(
     const previousQuestions = current.state.questions;
     const local = input();
     const replaceDraft =
-      sameInput(local, current.draftBase) ||
-      (current.submissionInput !== undefined &&
-        current.submissionVersion === current.draftVersion &&
-        sameInput(local, current.submissionInput));
+      !current.optimisticSubmit &&
+      (sameInput(local, current.draftBase) ||
+        (current.submissionInput !== undefined &&
+          current.submissionVersion === current.draftVersion &&
+          sameInput(local, current.submissionInput)));
     current.record = record;
     current.runtime = presentedRuntime;
     current.draftBase = recordInput(record);
@@ -629,6 +754,17 @@ export function workspaceChat(
     const error = snapshot.error ?? current.actionError ?? "";
     current.state.activityComment = snapshot.activityComment ?? "";
     current.state.pending = current.runtime.pending;
+    current.state.startingInputId =
+      snapshot.taskActive && snapshot.phase !== "persistenceFailed"
+        ? runtime.runs.find((run) => run.state === "running")?.id
+        : undefined;
+    const outgoing = current.state.outgoing;
+    if (
+      outgoing &&
+      (snapshot.messageEntryIds?.includes(`input-${outgoing.id}`) ||
+        runtime.runs.some((run) => run.id === outgoing.id))
+    )
+      current.state.outgoing = undefined;
     current.state.transcript = [
       ...record.messages,
       ...(snapshot.partialMessage ? [snapshot.partialMessage] : []),
@@ -766,7 +902,7 @@ export function workspaceChat(
       });
     if (replaceDraft) setInput(current.draftBase);
     current.state.hydrated = true;
-    updateSummary(owner, record);
+    updateSummary(owner, record, current.creationAttempted);
   }
   async function load(): Promise<void> {
     if (current.state.ephemeral || !live()) return;
@@ -901,26 +1037,46 @@ export function workspaceChat(
   async function saveDraft(): Promise<void> {
     clearTimeout(current.draftTimer);
     const save = current.draftWrites.then(async () => {
-      if (!live() || current.state.ephemeral) return;
-      if (!sameInput(input(), current.draftBase)) await load();
+      if (!live() || current.state.ephemeral || current.optimisticSubmit)
+        return;
+      if (!sameInput(input(), nativeDraft(current))) await load();
       if (current.client.hasUncertainAction || current.state.unsaved)
         throw new Error("ai.saveTheConversationBeforeClosing");
       current.actionError = undefined;
-      while (live() && !sameInput(input(), current.draftBase)) {
+      while (live() && !current.optimisticSubmit) {
         const value = input();
+        const expected = nativeDraft(current);
+        if (sameInput(value, expected)) return;
         const version = current.draftVersion;
-        const expected = current.draftBase;
         await current.client.action({
           version: 1,
           type: "draft",
           expected,
           input: value,
         });
-        if (version === current.draftVersion) setInput(current.draftBase);
+        if (!current.optimisticSubmit && version === current.draftVersion)
+          setInput(nativeDraft(current));
       }
     });
     current.draftWrites = save.catch(() => {});
     return save;
+  }
+  function scheduleDraftSave() {
+    clearTimeout(current.draftTimer);
+    if (
+      current.state.ephemeral ||
+      current.state.unsaved ||
+      current.state.submitting
+    )
+      return;
+    current.draftTimer = setTimeout(() => {
+      void saveDraft().catch((error) => {
+        if (live()) {
+          current.state.unsaved = true;
+          current.state.error = error;
+        }
+      });
+    }, 300);
   }
   if (!current.stopWatching) {
     const effects = effectScope(true);
@@ -934,20 +1090,7 @@ export function workspaceChat(
         () => {
           if (current.restoringDraft || !live()) return;
           current.draftVersion++;
-          clearTimeout(current.draftTimer);
-          if (
-            !current.state.ephemeral &&
-            !current.state.unsaved &&
-            !current.state.submitting
-          )
-            current.draftTimer = setTimeout(() => {
-              void saveDraft().catch((error) => {
-                if (live()) {
-                  current.state.unsaved = true;
-                  current.state.error = error;
-                }
-              });
-            }, 300);
+          scheduleDraftSave();
         },
         { flush: "sync" },
       ),
@@ -955,7 +1098,7 @@ export function workspaceChat(
     current.stopWatching = () => effects.stop();
   }
   async function startConversation(
-    input?: PendingInput,
+    input?: ConversationInput,
     canStart = live,
   ): Promise<void> {
     if (!current.state.ephemeral && !current.initialConversation) return;
@@ -1050,7 +1193,7 @@ export function workspaceChat(
         current.state.ephemeral = false;
         ++owner.listVersion;
         owner.state.loading = false;
-        updateSummary(owner, stored);
+        updateSummary(owner, stored, true);
       }
       if (current.draftModel != null) {
         if (!(await selectPreference("model", current.draftModel)))
@@ -1156,50 +1299,63 @@ export function workspaceChat(
     const preparation = new AbortController();
     current.preparation = preparation;
     const captured = input();
+    const actionId = crypto.randomUUID();
+    const timestamp = Date.now();
+    if (!kind) {
+      current.optimisticSubmit = true;
+      current.state.outgoing = {
+        id: actionId,
+        message: {
+          role: "user",
+          content: [
+            captured.text,
+            ...captured.attachments.map(({ name }) => name),
+            ...captured.references.map(({ path }) => path),
+          ]
+            .filter(Boolean)
+            .join("\n"),
+          timestamp,
+        },
+      };
+      setInput(recordInput());
+    }
     let accepted = false;
     try {
       await waitForAccess(preparation.signal);
       await current.attachmentWrites;
       if (preparation.signal.aborted || !live()) return;
-      const pending: PendingInput = {
-        id: crypto.randomUUID(),
-        kind: kind ?? "steering",
-        state: "pending",
-        ...captured,
-        timestamp: Date.now(),
-      };
       if (current.state.ephemeral || current.initialConversation)
         await startConversation(
-          pending,
+          captured,
           () => live() && !preparation.signal.aborted,
         );
       if (preparation.signal.aborted || !live()) return;
       await load();
-      await saveDraft();
+      if (kind) await saveDraft();
+      else {
+        await current.draftWrites;
+        if (preparation.signal.aborted || !live()) return;
+        if (current.state.unsaved || current.client.hasUncertainAction)
+          throw new Error("ai.saveTheConversationBeforeClosing");
+        const expected = nativeDraft(current);
+        if (!sameInput(captured, expected))
+          await current.client.action({
+            version: 1,
+            type: "draft",
+            expected,
+            input: captured,
+          });
+      }
       if (preparation.signal.aborted || !live()) return;
-      current.submissionInput = {
-        text: pending.text,
-        attachments: pending.attachments,
-        references: pending.references ?? [],
-      };
-      current.submissionVersion = version;
-      const actionId = crypto.randomUUID();
+      if (kind) {
+        current.submissionInput = captured;
+        current.submissionVersion = version;
+      }
       current.submissionId = actionId;
       await current.client.action(
         kind
-          ? {
-              version: 1,
-              type: "enqueue",
-              kind,
-              input: current.submissionInput,
-              timestamp: pending.timestamp,
-            }
-          : {
-              version: 1,
-              type: "submit",
-              input: current.submissionInput,
-              timestamp: pending.timestamp,
-            },
+          ? { version: 1, type: "enqueue", kind, input: captured, timestamp }
+          : { version: 1, type: "submit", input: captured, timestamp },
         actionId,
       );
       accepted = true;
@@ -1211,12 +1367,45 @@ export function workspaceChat(
           current.state.unsaved || current.client.hasUncertainAction;
       }
     } finally {
+      if (
+        !kind &&
+        !accepted &&
+        live() &&
+        current.state.outgoing?.id === actionId &&
+        !(current.submissionId && current.client.hasUncertainAction)
+      ) {
+        const draft = input();
+        setInput({
+          text: [captured.text, draft.text].filter(Boolean).join("\n\n"),
+          attachments: [
+            ...new Map(
+              [...captured.attachments, ...draft.attachments].map((item) => [
+                item.id,
+                item,
+              ]),
+            ).values(),
+          ],
+          references: mergeReferences([
+            ...captured.references,
+            ...draft.references,
+          ]),
+        });
+        current.state.outgoing = undefined;
+      }
+      current.optimisticSubmit = undefined;
       current.preparation = undefined;
       current.state.submitting = false;
       current.submissionId = undefined;
       current.submissionInput = undefined;
       if (current.client.snapshot) project(current.client.snapshot);
       else current.state.running = false;
+      if (
+        accepted &&
+        !kind &&
+        live() &&
+        !sameInput(input(), nativeDraft(current))
+      )
+        scheduleDraftSave();
     }
     if (accepted && !kind) {
       try {
@@ -1344,7 +1533,9 @@ export function workspaceChat(
       current.preparation?.abort();
       clearTimeout(current.draftTimer);
       ++owner.listVersion;
+      ++owner.archiveVersion;
       owner.state.loading = false;
+      owner.state.archive.loading = false;
       const deletion = (async () => {
         await Promise.allSettled([
           current.draftWrites,
@@ -1360,7 +1551,9 @@ export function workspaceChat(
         owner.sessions.delete(conversation);
         owner.state.deletedConversationIds.add(conversation);
         ++owner.listVersion;
+        ++owner.archiveVersion;
         owner.state.loading = false;
+        owner.state.archive.loading = false;
         owner.state.conversations = owner.state.conversations.filter(
           (item) => item.id !== conversation,
         );
@@ -1595,8 +1788,14 @@ export function workspaceChat(
     selectThinking: (thinking: string | null) => select("thinking", thinking),
     inheritModel: () => select("model", null),
     async recallPending() {
-      await saveDraft();
-      await action({ version: 1, type: "recall" });
+      if (current.state.submitting || current.state.recalling) return;
+      current.state.recalling = true;
+      try {
+        await saveDraft();
+        await action({ version: 1, type: "recall" });
+      } finally {
+        current.state.recalling = false;
+      }
     },
     async addReference(reference: ContentReference) {
       if (
@@ -1668,6 +1867,7 @@ export function workspaceChat(
       if (
         blocked() ||
         current.state.switchingMode ||
+        current.state.recalling ||
         settings.saving ||
         settings.error ||
         (current.state.ephemeral && current.state.attachmentBusy) ||
@@ -1801,7 +2001,7 @@ export async function saveChatDrafts(scope?: string): Promise<void> {
           session.state.questionBusy ||
           session.state.selectingModel ||
           session.state.unsaved ||
-          (!session.state.ephemeral && !sameInput(local, session.draftBase))
+          (!session.state.ephemeral && !sameInput(local, nativeDraft(session)))
         )
           throw new Error("ai.saveTheConversationBeforeClosing");
       }

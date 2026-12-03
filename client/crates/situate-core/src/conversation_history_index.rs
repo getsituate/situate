@@ -664,12 +664,20 @@ impl HistoryIndex {
         Ok(ordered.into_iter().map(|(_, id)| id).collect())
     }
     pub(super) fn refresh(&mut self, file: &File) -> Result<(), String> {
+        self.refresh_until(file, || true).map(|_| ())
+    }
+
+    pub(super) fn refresh_until(
+        &mut self,
+        file: &File,
+        keep_reading: impl Fn() -> bool,
+    ) -> Result<bool, String> {
         let stamp = file_stamp(file)?;
         if !self.disk.valid() {
             self.reset();
         }
         if self.stamp.as_ref() == Some(&stamp) {
-            return Ok(());
+            return Ok(true);
         }
         if self.stamp.is_some() {
             self.reset();
@@ -678,12 +686,16 @@ impl HistoryIndex {
             return Err(INVALID.into());
         }
         self.partial_length = 0;
+        let mut reader = BufReader::new(PositionedReader {
+            file: file.try_clone().map_err(|_| STORAGE)?.into_std(),
+            offset: self.length,
+        });
+        let mut line = Vec::new();
         while self.length < stamp.size {
-            let mut reader = BufReader::new(PositionedReader {
-                file: file.try_clone().map_err(|_| STORAGE)?.into_std(),
-                offset: self.length,
-            });
-            let mut line = Vec::new();
+            if !keep_reading() {
+                return Ok(false);
+            }
+            line.clear();
             let length = reader.read_until(b'\n', &mut line).map_err(|_| STORAGE)?;
             if line.last() != Some(&b'\n') {
                 self.partial_length = line.len() as u64;
@@ -698,8 +710,13 @@ impl HistoryIndex {
             }
         }
         self.stamp = Some(stamp);
-        Ok(())
+        Ok(true)
     }
+
+    pub(super) fn matches(&self, file: &File) -> Result<bool, String> {
+        Ok(self.stamp.as_ref() == Some(&file_stamp(file)?))
+    }
+
     pub(super) fn read(&mut self, file: &File, id: &str) -> Result<HistoryEntry, String> {
         let position = self.position(file, id)?.ok_or(INVALID)?;
         let (entry, length) = read_entry(file, position.offset)?;

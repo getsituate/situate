@@ -571,7 +571,9 @@ test.each([
         return;
       }
       if (command === "ai_conversations")
-        return [{ id: "chat", title: "Chat", revision: 0, archived: stored }];
+        return args.archived === stored
+          ? [{ id: "chat", title: "Chat", revision: 0, archived: stored }]
+          : [];
       return native(command, args);
     });
     await inventory.refresh();
@@ -584,6 +586,14 @@ test.each([
     expect(inventory.visibleConversations[0]?.archived).toBe(final);
     expect(stored).toBe(false);
     expect(started).toEqual([true]);
+
+    stored = true;
+    await inventory.refresh();
+    expect(inventory.visibleConversations[0]?.archived).toBe(final);
+    await inventory.setArchiveOpen(true);
+    expect(inventory.visibleConversations).toEqual([
+      expect.objectContaining({ id: "chat", archived: final }),
+    ]);
 
     const closing = vi.fn();
     const flush = saveChatDrafts("scope").then(closing);
@@ -673,6 +683,57 @@ test("matching readback does not announce a failed write as durable", async () =
   mock.invoke.mockResolvedValueOnce(undefined);
   await expect(inventory.setArchived("chat", true)).resolves.toBe(true);
   expect(inventory.archiveRetries.size).toBe(0);
+});
+
+test("refresh keeps the number of open pages even if a conversation was removed", async () => {
+  const inventory = workspaceConversations("scope");
+  const rows = Array.from({ length: 31 }, (_, index) => ({
+    id: `chat-${index}`,
+    title: `Title ${index}`,
+    revision: 1,
+  }));
+  const added = { id: "added", title: "A new chat", revision: 1 };
+  mock.invoke.mockResolvedValueOnce(rows).mockResolvedValueOnce(rows.slice(30));
+  await inventory.refresh();
+  await inventory.loadMore(false);
+  expect(inventory.state.conversations).toHaveLength(31);
+
+  const refreshed = [added, ...rows.slice(1)];
+  mock.invoke
+    .mockResolvedValueOnce(refreshed)
+    .mockResolvedValueOnce(refreshed.slice(30));
+  await inventory.refresh();
+  expect(inventory.state.conversations.map(({ id }) => id)).toEqual(
+    expect.arrayContaining(["added", "chat-30"]),
+  );
+  expect(inventory.state.conversations.some(({ id }) => id === "chat-0")).toBe(
+    false,
+  );
+  expect(inventory.state.hasMore).toBe(false);
+});
+
+test("an archive response from before closing cannot replace the reopened archive", async () => {
+  const inventory = workspaceConversations("scope");
+  let finishClosed!: (value: unknown) => void;
+  mock.invoke.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        finishClosed = resolve;
+      }),
+  );
+  const firstOpen = inventory.setArchiveOpen(true);
+  await inventory.setArchiveOpen(false);
+  mock.invoke.mockResolvedValueOnce([
+    { id: "current", title: "Current archive", revision: 1, archived: true },
+  ]);
+  await inventory.setArchiveOpen(true);
+  finishClosed([
+    { id: "old", title: "Old archive", revision: 1, archived: true },
+  ]);
+  await firstOpen;
+  expect(inventory.state.conversations.map(({ id }) => id)).toEqual([
+    "current",
+  ]);
 });
 
 test("listing conversations does not read AI access or attach chat owners", async () => {
@@ -1118,6 +1179,9 @@ test("an uncertain action is never automatically resent and explicit retry uses 
   await flushPromises();
   expect(chat.state.unsaved).toBe(true);
   expect(actionCalls("submit")).toHaveLength(1);
+  expect(chat.state.outgoing).toBeUndefined();
+  expect(chat.state.messages).toEqual([{ role: "user", text: "Run" }]);
+  expect(chat.state.draft).toBe("");
   finish();
   await chat.retrySave();
   const submits = actionCalls("submit");
@@ -1127,6 +1191,35 @@ test("an uncertain action is never automatically resent and explicit retry uses 
     ensure().record.messages.filter((message) => message.role === "user"),
   ).toHaveLength(1);
 });
+test("a submission of unknown outcome stays visible until explicit retry confirms it", async () => {
+  const chat = await ready();
+  chat.state.draft = "Keep this request";
+  mock.invoke.mockImplementation((command, args) =>
+    command === "ai_conversation_action" && args.action.type === "submit"
+      ? Promise.reject(new Error("delivery unknown"))
+      : native(command, args),
+  );
+  await chat.send();
+  expect(chat.state.unsaved).toBe(true);
+  expect(chat.state.outgoing?.message.content).toBe("Keep this request");
+  expect(chat.state.draft).toBe("");
+  const firstId = actionCalls("submit")[0][1].actionId;
+
+  mock.invoke.mockImplementation(native);
+  chat.state.draft = "Next request";
+  await chat.retrySave();
+
+  expect(actionCalls("submit").map(([, args]) => args.actionId)).toEqual([
+    firstId,
+    firstId,
+  ]);
+  expect(chat.state.outgoing).toBeUndefined();
+  expect(chat.state.messages).toEqual([
+    { role: "user", text: "Keep this request" },
+  ]);
+  expect(chat.state.draft).toBe("Next request");
+});
+
 test("independent conversations retain drafts and stopping one cannot stop another", async () => {
   const first = await ready(),
     second = await ready("scope", "other");
@@ -1928,19 +2021,65 @@ test("a title explicitly chosen before first send reaches the owner before autom
 });
 test("a deterministic admission rejection remains visible without dropping the captured draft or replaying", async () => {
   const chat = await ready();
+  await chat.pickAttachments();
   chat.state.draft = "Keep my input";
+  const acknowledgement = deferred<ConversationSnapshot>();
   mock.invoke.mockImplementation((command, args) =>
     command === "ai_conversation_action" && args.action.type === "submit"
-      ? Promise.reject("native.ai.conversation.conflict")
+      ? acknowledgement.promise
       : native(command, args),
   );
-  await chat.send();
+  const sending = chat.send();
   await flushPromises();
-  expect(chat.state.draft).toBe("Keep my input");
+  expect(chat.state.outgoing?.message.content).toBe(
+    "Keep my input\nreport.pdf\nfiles/report.xlsx",
+  );
+  expect(chat.state.draftAttachments).toEqual([]);
+  expect(chat.state.draftReferences).toEqual([]);
+  chat.state.draft = "New typing";
+  acknowledgement.reject("native.ai.conversation.conflict");
+  await sending;
+  expect(chat.state.outgoing).toBeUndefined();
+  expect(chat.state.draft).toBe("Keep my input\n\nNew typing");
+  expect(chat.state.draftAttachments).toMatchObject([
+    { id: "selected-attachment" },
+  ]);
+  expect(chat.state.draftReferences).toMatchObject([
+    { path: "files/report.xlsx" },
+  ]);
   expect(chat.state.error).toBe("native.ai.conversation.conflict");
   expect(chat.state.unsaved).toBe(false);
   expect(actionCalls("submit")).toHaveLength(1);
 });
+test("sending waits for a recall to finish merging the draft", async () => {
+  const chat = await ready();
+  ensure().record.runtime!.pending.push({
+    id: "queued",
+    kind: "followUp",
+    state: "pending",
+    text: "Waiting input",
+    timestamp: 1,
+    attachments: [],
+    references: [],
+  });
+  publish(ensure());
+  chat.state.draft = "Draft";
+  const release = deferred<void>();
+  mock.invoke.mockImplementation(async (command, args) => {
+    if (command === "ai_conversation_action" && args.action.type === "recall")
+      await release.promise;
+    return native(command, args);
+  });
+  const recalling = chat.recallPending();
+  await flushPromises();
+  await chat.send();
+  expect(actionCalls("submit")).toHaveLength(0);
+  expect(chat.state.draft).toBe("Draft");
+  release.resolve();
+  await recalling;
+  expect(chat.state.draft).toBe("Waiting input\n\nDraft");
+});
+
 test("prepared assignments keep the composer busy until native acceptance", async () => {
   const chat = await ready();
   chat.state.draft = "Prepared assignment";

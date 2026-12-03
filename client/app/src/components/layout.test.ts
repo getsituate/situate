@@ -1404,9 +1404,11 @@ describe("workspace view host", () => {
 
     expect(saveArchive.mock.calls).toEqual([[true], [true]]);
     expect(wrapper.find(".archive-retry").exists()).toBe(false);
-    expect(
-      wrapper.get(".conversation-archive .conversation-destination").text(),
-    ).toBe("Garden chat");
+    const archive = wrapper.get<HTMLDetailsElement>(".conversation-archive");
+    archive.element.open = true;
+    await archive.trigger("toggle");
+    await settleViews();
+    expect(archive.get(".conversation-destination").text()).toBe("Garden chat");
     expect(wrapper.get('.conversations .sr-only[role="status"]').text()).toBe(
       "⟦chat.conversationArchived⟧",
     );

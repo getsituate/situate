@@ -289,7 +289,10 @@ const modeUnavailable = computed(() => {
 const developmentCovered = ref(false);
 const loadError = computed(() => chat.value?.state.loadError);
 const awaitingHistory = computed(
-  () => chat.value?.state.hydrated === false && !chat.value.state.ephemeral,
+  () =>
+    chat.value?.state.hydrated === false &&
+    !chat.value.state.ephemeral &&
+    !chat.value.state.outgoing,
 );
 watch(
   () => awaitingHistory.value && !loadError.value,
@@ -446,7 +449,9 @@ function openAiSettings() {
 const waiting = computed(
   () =>
     chat.value?.state.pending.filter(
-      (message) => message.state === "pending",
+      (message) =>
+        message.state === "pending" &&
+        message.id !== chat.value?.state.startingInputId,
     ) ?? [],
 );
 const showPending = ref(false);
@@ -472,11 +477,18 @@ const submittedReferences = computed(() =>
       .flatMap((input) => input.references ?? []) ?? []),
   ]),
 );
+const displayedTranscript = computed(() => {
+  const state = chat.value?.state;
+  if (!state) return [];
+  return state.outgoing
+    ? [...state.transcript, state.outgoing.message]
+    : state.transcript;
+});
 const hasHistory = computed(
   () =>
     !!(
       chat.value?.state.questions?.length ||
-      chat.value?.state.transcript.length ||
+      displayedTranscript.value.length ||
       chat.value?.state.activeWork ||
       chat.value?.state.workBlocks?.length ||
       chat.value?.state.pluginNotices?.length
@@ -1108,7 +1120,7 @@ defineExpose({
               />
               <ChatTranscript
                 :key="`${workspaceScope}:${conversationId ?? ''}`"
-                :messages="chat.state.transcript"
+                :messages="displayedTranscript"
                 :message-offset="chat.state.messageOffset"
                 :open-reference="(reference) => openReference(reference, true)"
                 @preview="questionPreview = $event"
@@ -1248,7 +1260,11 @@ defineExpose({
                 {{ t("navigation.retrySavingConversation") }}
               </SituateButton>
             </div>
-            <ChatPending :messages="pending" @recall="recall" />
+            <ChatPending
+              :messages="pending"
+              :recall-disabled="chat?.state.submitting || chat?.state.recalling"
+              @recall="recall"
+            />
             <div
               v-if="pendingReferences.length"
               class="content-references pending-references"
@@ -1387,7 +1403,11 @@ defineExpose({
                   :attachments="chat.state.draftAttachments"
                   :attachment-scope="workspaceScope"
                   :attaching="chat.state.attachmentBusy"
-                  :has-pending="!!pending.length"
+                  :has-pending="
+                    !!pending.length &&
+                    !chat.state.submitting &&
+                    !chat.state.recalling
+                  "
                   :has-references="!!chat.state.draftReferences.length"
                   @recall="recall"
                   @attach="attach"
@@ -1415,6 +1435,7 @@ defineExpose({
                     !!loadError ||
                     chat.state.questionBusy ||
                     chat.state.submitting ||
+                    chat.state.recalling ||
                     !!chat.state.switchingMode ||
                     !!questionActionPending ||
                     (activeQuestion && chat.state.running) ||
@@ -1493,6 +1514,7 @@ defineExpose({
                     ><ChatActivity
                       v-if="chat.state.running"
                       :comment="chat.state.activityComment"
+                      :starting="chat.state.submitting && !!chat.state.outgoing"
                       :compacting="chat.state.compacting"
                       :suspended="
                         navigationOpen || (!!development && developmentCovered)

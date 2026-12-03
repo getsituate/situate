@@ -47,6 +47,7 @@ test("archives and restores a conversation without closing the other entries", a
       conversations,
       selectedConversation: "garden",
       conversationsLoaded: true,
+      archive: { open: false, loaded: false, loading: false, hasMore: false },
       conversationRunning: (id: string) => id === "garden",
       onArchive: (id: string, archived: boolean) => {
         conversations.find((item) => item.id === id)!.archived = archived;
@@ -63,11 +64,17 @@ test("archives and restores a conversation without closing the other entries", a
   expect(wrapper.get(".conversation-actions").element).toBe(
     document.activeElement,
   );
+  expect(archive.find(".conversation-destination").exists()).toBe(false);
+  archive.element.open = true;
+  await archive.trigger("toggle");
+  expect(wrapper.emitted("archiveOpen")?.at(-1)).toEqual([true]);
+  await wrapper.setProps({
+    archive: { open: true, loaded: true, loading: false, hasMore: false },
+  });
   expect(
     archive.get('.conversation-destination[aria-current="page"]').text(),
   ).toBe("Garden");
   expect(archive.find(".quick-archive").exists()).toBe(false);
-  archive.element.open = true;
   await archive
     .get(".conversation-destination")
     .trigger("mousedown", { button: 1 });

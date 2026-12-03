@@ -85,6 +85,7 @@
   "chat.pauseAnimation": "Animation pausieren",
   "chat.resumeAnimation": "Animation fortsetzen",
   "chat.working": "Situate arbeitet",
+  "chat.activityStarting": "Deine Anfrage wird vorbereitet",
   "chat.activityWorking": "Deine Anfrage wird bearbeitet",
   "chat.activityProcessing": "Die Bearbeitung läuft",
   "chat.activityOngoing": "Deine Anfrage ist noch in Arbeit",
