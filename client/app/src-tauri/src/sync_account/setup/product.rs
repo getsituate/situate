@@ -420,6 +420,14 @@ async fn change<R: tauri::Runtime>(
         session,
         binding: binding_id,
     };
+    #[cfg(feature = "native-smoke")]
+    if matches!(request, Request::StartUpload { .. }) {
+        crate::native_smoke::sync::publication_trace(match &phase {
+            Phase::ShowKey(_) => "sync-start-upload-phase-show-key",
+            Phase::Published => "sync-start-upload-phase-published",
+            _ => "sync-start-upload-phase-mismatch",
+        });
+    }
     let result = match (&request, phase) {
         (_, Phase::Published) => Ok(Reply::Published),
         (_, Phase::ReservationRejected(reason)) => Err(rejected(reason)),
@@ -458,8 +466,12 @@ async fn change<R: tauri::Runtime>(
                     && draft.target.scope == target.scope
                     && draft.target.device == target.device
             }) {
+                #[cfg(feature = "native-smoke")]
+                crate::native_smoke::sync::publication_trace("sync-start-upload-intent-mismatch");
                 return Err(FAILED.into());
             }
+            #[cfg(feature = "native-smoke")]
+            crate::native_smoke::sync::publication_trace("sync-start-upload-intent-matched");
             let draft = slot.take().ok_or(FAILED)?;
             first_upload(
                 service,
@@ -539,19 +551,23 @@ async fn first_upload<R: tauri::Runtime>(
         GenesisIntent::Confirmed(confirmed) => (GenesisAttempt::Start(confirmed), None),
         GenesisIntent::Resume(operation) => (GenesisAttempt::Lookup, operation),
     };
+    #[cfg(feature = "native-smoke")]
+    crate::native_smoke::sync::publication_trace("sync-genesis-started");
     let mut state = service
         .creator_genesis(&native.data, email, target, attempt)
         .await
-        .map_err(genesis_error)?;
+        .map_err(first_upload_genesis_error)?;
     if let GenesisState::Pending(operation) = state {
         if expected != Some(operation) {
+            #[cfg(feature = "native-smoke")]
+            crate::native_smoke::sync::publication_trace("sync-genesis-unconfirmed-receipt");
             return Err(FAILED.into());
         }
         native.reauthorize()?;
         state = service
             .creator_genesis(&native.data, email, target, GenesisAttempt::Retry)
             .await
-            .map_err(genesis_error)?;
+            .map_err(first_upload_genesis_error)?;
     }
     let GenesisState::Ready(creator) = state else {
         return Err(FAILED.into());
@@ -699,8 +715,18 @@ async fn local_io<T: Send + 'static>(
 async fn inspect(data: &Path, binding: Binding) -> Result<(Binding, Phase), String> {
     let data = data.to_owned();
     local_io(move || {
-        let phase = binding.phase(&data)?;
-        Ok((binding, phase))
+        let phase = binding.phase(&data);
+        #[cfg(feature = "native-smoke")]
+        if let Err(error) = &phase {
+            crate::native_smoke::sync::publication_trace(
+                if error.kind() == io::ErrorKind::WouldBlock {
+                    "sync-setup-phase-read-would-block"
+                } else {
+                    "sync-setup-phase-read-failed"
+                },
+            );
+        }
+        Ok((binding, phase?))
     })
     .await
 }
@@ -720,6 +746,37 @@ fn rejected(reason: ReservationRejection) -> String {
         FAILED
     }
     .into()
+}
+
+fn first_upload_genesis_error(error: GenesisError) -> String {
+    #[cfg(feature = "native-smoke")]
+    crate::native_smoke::sync::publication_trace(match &error {
+        GenesisError::Unavailable => "sync-genesis-unavailable",
+        GenesisError::ScopeMismatch => "sync-genesis-scope-mismatch",
+        GenesisError::Conflict => "sync-genesis-conflict",
+        GenesisError::Unconfirmed => "sync-genesis-unconfirmed",
+        GenesisError::Rejected(_) => "sync-genesis-receipt-rejected",
+        GenesisError::KeyStorage => "sync-genesis-key-storage-failed",
+        GenesisError::KeyStorageTimeout => "sync-genesis-key-storage-timeout",
+        GenesisError::Storage(error) if error.kind() == io::ErrorKind::WouldBlock => {
+            "sync-genesis-storage-would-block"
+        }
+        GenesisError::Storage(_) => "sync-genesis-storage-failed",
+        GenesisError::Transport(RecordError::Rejected(status))
+            if *status == reqwest::StatusCode::UNAUTHORIZED
+                || *status == reqwest::StatusCode::FORBIDDEN =>
+        {
+            "sync-genesis-http-denied"
+        }
+        GenesisError::Transport(RecordError::Rejected(_)) => "sync-genesis-http-rejected",
+        GenesisError::Transport(RecordError::SessionExpired) => "sync-genesis-session-expired",
+        GenesisError::Transport(RecordError::Busy) => "sync-genesis-transport-busy",
+        GenesisError::Transport(RecordError::Indeterminate) => {
+            "sync-genesis-transport-indeterminate"
+        }
+        GenesisError::Transport(_) => "sync-genesis-transport-failed",
+    });
+    genesis_error(error)
 }
 
 fn genesis_error(error: GenesisError) -> String {
