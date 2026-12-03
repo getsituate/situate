@@ -57,7 +57,11 @@ pub(crate) enum Request {
 )]
 pub(crate) enum Reply {
     #[cfg(target_os = "macos")]
-    Devices { copy_id: Uuid, devices: Vec<Uuid> },
+    Devices {
+        copy_id: Uuid,
+        current_device_id: Uuid,
+        devices: Vec<Uuid>,
+    },
     #[cfg(target_os = "macos")]
     FencePrepared {
         confirmation_id: Uuid,
@@ -181,6 +185,25 @@ pub(crate) use macos::Sessions;
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn devices_reply_identifies_the_calling_device_without_naming_devices() {
+        let copy = Uuid::new_v4();
+        let current = Uuid::new_v4();
+        let other = Uuid::new_v4();
+        let reply = Reply::Devices {
+            copy_id: copy,
+            current_device_id: current,
+            devices: vec![other],
+        };
+        assert_eq!(
+            serde_json::to_value(reply).unwrap(),
+            json!({
+                "kind": "devices", "copyId": copy, "currentDeviceId": current, "devices": [other],
+            })
+        );
+    }
 
     #[test]
     fn requests_cannot_supply_a_copy_or_skip_preparation() {
