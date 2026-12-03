@@ -263,7 +263,10 @@ pub(crate) fn require_active_copy(tx: &mut Transaction<'_>, copy: &str) -> Resul
     if tx
         .query_opt(
             "SELECT 1 FROM v1_deleted_copies WHERE copy_id = $1
-             UNION ALL SELECT 1 FROM v1_restart_cutovers WHERE old_copy_id = $1 AND rejection IS NULL LIMIT 1",
+             UNION ALL SELECT 1 FROM v1_restart_cutovers WHERE old_copy_id = $1 AND rejection IS NULL
+             UNION ALL SELECT 1 FROM v1_restarts s JOIN v1_deleted_copies d ON d.copy_id = s.old_copy_id
+                       WHERE s.successor_id = $1 AND s.cancelled
+                       LIMIT 1",
             &[&copy],
         )?
         .is_some()

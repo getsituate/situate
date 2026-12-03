@@ -1,8 +1,8 @@
 use situate_sync::V1PublicationOutcome;
 use situate_sync_protocol::{
     CopyCatalogRequest, CopyManagementAction, CopyManagementReply as Reply,
-    CopyManagementRequest as Request, ManagementCode, RestartVerificationRequest, UuidV4,
-    VerificationDeadline,
+    CopyManagementRequest as Request, ManagementCode, RestartBinding, RestartReceipt,
+    RestartVerificationRequest, UuidV4, VerificationDeadline,
 };
 
 use super::{restart::install_and_stage, *};
@@ -106,11 +106,43 @@ fn deletion_needs_scoped_verification_and_separate_confirmation() {
         let owner = sign_in(&app, &state, EMAIL, 1).await;
         end_email_cooldown(&state, url, EMAIL).await;
         let manager = sign_in(&app, &state, EMAIL, 2).await;
-        let (scope, publication, unit, _) = published_copy(&state, &app, &owner, [41; 32]).await;
-        let (replacement, _, _) =
+        let (scope, publication, unit, creator) =
+            published_copy(&state, &app, &owner, [41; 32]).await;
+        let (replacement, old_tip, _) =
             super::replacement::replace_after_first_publication(&app, &owner, scope, &publication)
                 .await;
         let (other, _, other_unit, _) = published_copy(&state, &app, &owner, [42; 32]).await;
+        let bearer = owner.clone();
+        let (successor, successor_unit) = blocking(state.clone(), move |account| {
+            let store = &mut account.store;
+            let session = store.authenticate(&bearer).unwrap();
+            let binding = RestartBinding {
+                old_copy: scope.copy,
+                old_tip,
+                cutover_operation: [46; 32],
+            };
+            let RestartReceipt::Reserved { successor, .. } = store
+                .reserve_v1_restart(
+                    &session,
+                    scope,
+                    [47; 32],
+                    old_tip,
+                    binding.cutover_operation,
+                )
+                .unwrap()
+            else {
+                panic!("expected a pending restart reservation")
+            };
+            let successor = Scope {
+                copy: successor,
+                ..scope
+            };
+            let (_, unit, _) =
+                install_and_stage(store, &session, successor, creator, Some(binding));
+            Ok((successor, unit))
+        })
+        .await
+        .unwrap();
         end_email_cooldown(&state, url, EMAIL).await;
         let (deadline, code) = deletion_verification(&state, &app, &manager, scope).await;
         let verification = deadline.transaction;
@@ -150,6 +182,12 @@ fn deletion_needs_scoped_verification_and_separate_confirmation() {
                 .status(),
             StatusCode::OK
         );
+        end_email_cooldown(&state, url, EMAIL).await;
+        assert_eq!(
+            management(&app, &manager, Request::StartDeletion { scope }).await,
+            Reply::VerificationIssued(deadline)
+        );
+        assert!(state.lock().await.mail.delivery.is_none());
         assert_eq!(management(&app, &manager, premature).await, unusable);
 
         let before = RetainedUnitRequest { scope, id: unit.id };
@@ -205,6 +243,20 @@ fn deletion_needs_scoped_verification_and_separate_confirmation() {
                 .status(),
             StatusCode::OK
         );
+        let bearer = owner.clone();
+        blocking(state.clone(), move |account| {
+            let store = &mut account.store;
+            let session = store.authenticate(&bearer).unwrap();
+            assert_eq!(
+                store
+                    .inspect_v1_unit(&session, successor, successor_unit.id)
+                    .unwrap(),
+                Some(successor_unit)
+            );
+            Ok(())
+        })
+        .await
+        .unwrap();
         fixture_sql(&state, url, "DROP TRIGGER reject_receipt ON v1_management_receipts; DROP FUNCTION fail_management_receipt()").await;
         assert_eq!(management(&app, &manager, delete).await, Reply::Committed);
 
@@ -221,7 +273,9 @@ fn deletion_needs_scoped_verification_and_separate_confirmation() {
             let catalog = store.list_v1_copies(&owner, CopyCatalogRequest::new(AccountScope { service: scope.service, account: scope.account }, None, 10).unwrap()).unwrap();
             assert_eq!(catalog.rows.iter().map(|row| row.copy).collect::<Vec<_>>(), [other.copy]);
             let mut db = fixture_database::connect(&test_url);
+            assert!(matches!(store.read_v1_creator_log(&owner, successor), Err(situate_sync::Error::Denied)));
             let copy = uuid::Uuid::from_bytes(*scope.copy.as_bytes()).to_string();
+            let successor = uuid::Uuid::from_bytes(*successor.copy.as_bytes()).to_string();
             assert!(db.query_one(
                 "SELECT attachment IS NULL
                     AND EXISTS (SELECT 1 FROM v1_genesis_recovery_records WHERE copy_id = $1)
@@ -230,8 +284,11 @@ fn deletion_needs_scoped_verification_and_separate_confirmation() {
                     AND NOT EXISTS (SELECT 1 FROM v1_staged_units WHERE copy_id = $1 AND unit IS NOT NULL)
                     AND NOT EXISTS (SELECT 1 FROM v1_deletion_verifications WHERE copy_id = $1)
                     AND (SELECT ciphertext_bytes FROM limits) = $2
+                    AND (SELECT cancelled AND attachment IS NULL FROM v1_restarts s
+                         JOIN v1_genesis g ON g.copy_id = s.successor_id WHERE s.successor_id = $3)
+                    AND NOT EXISTS (SELECT 1 FROM v1_staged_units WHERE copy_id = $3 AND unit IS NOT NULL)
                  FROM v1_reservations JOIN v1_genesis USING (copy_id) WHERE copy_id = $1",
-                &[&copy, &(other_unit.byte_length() as i64)],
+                &[&copy, &(other_unit.byte_length() as i64), &successor],
             ).unwrap().get::<_, bool>(0));
             Ok(())
         }).await.unwrap();
@@ -253,6 +310,128 @@ fn deletion_needs_scoped_verification_and_separate_confirmation() {
             StatusCode::CONFLICT,
         )
         .await;
+    });
+}
+
+#[test]
+fn expiry_at_receipt_write_rolls_back_deletion_and_persists_observed_time() {
+    fixture_with_limits(Limits::default(), async |state, url| {
+        let app = local_router(state.clone());
+        let owner = sign_in(&app, &state, EMAIL, 1).await;
+        let (scope, _, unit, _) = published_copy(&state, &app, &owner, [61; 32]).await;
+        end_email_cooldown(&state, url, EMAIL).await;
+        let (deadline, code) = deletion_verification(&state, &app, &owner, scope).await;
+        let verify = verify_bytes(scope, deadline.transaction, code);
+        assert_eq!(
+            call_records(&app, Some(&owner), CBOR, verify)
+                .await
+                .status(),
+            StatusCode::OK
+        );
+        fixture_sql(
+            &state,
+            url,
+            "CREATE SCHEMA receipt_clock;
+             CREATE FUNCTION receipt_clock.clock_timestamp() RETURNS timestamptz LANGUAGE sql
+               AS $$ SELECT to_timestamp(4102444800) $$;
+             CREATE FUNCTION advance_receipt_clock() RETURNS trigger LANGUAGE plpgsql
+               AS $$ BEGIN
+                 IF NEW.rejection IS NULL THEN
+                   PERFORM set_config('search_path', 'receipt_clock, pg_catalog, public', true);
+                 END IF;
+                 RETURN NEW;
+               END $$;
+             CREATE TRIGGER advance_receipt_clock BEFORE INSERT ON v1_management_receipts
+               FOR EACH ROW EXECUTE FUNCTION advance_receipt_clock()",
+        )
+        .await;
+        let request = Request::Delete {
+            scope,
+            operation: [62; 32],
+            verification: deadline.transaction,
+        };
+        let unusable = Reply::Rejected(ReservationRejection::UnusableProof);
+        assert_eq!(management(&app, &owner, request).await, unusable);
+        assert_eq!(management(&app, &owner, request).await, unusable);
+        let read = RetainedUnitRequest { scope, id: unit.id };
+        assert_eq!(
+            call_records(&app, Some(&owner), CBOR, read.encode())
+                .await
+                .status(),
+            StatusCode::OK
+        );
+        let url = url.to_owned();
+        blocking(state.clone(), move |_| {
+            let row = fixture_database::connect(&url).query_one(
+                "SELECT clock_floor, NOT EXISTS (SELECT 1 FROM v1_deletion_verifications WHERE id = $1),
+                        (SELECT count(*) FROM v1_deleted_copies)
+                 FROM v1_deployment WHERE id = 1", &[&deadline.transaction.as_slice()],
+            ).unwrap();
+            assert_eq!(row.get::<_, i64>(0), 4_102_444_800);
+            assert!(row.get::<_, bool>(1));
+            assert_eq!(row.get::<_, i64>(2), 0);
+            Ok(())
+        }).await.unwrap();
+    });
+}
+
+#[test]
+fn deletion_rejection_capacity_does_not_prevent_verified_confirmation() {
+    fixture_with_limits(Limits::default(), async |state, url| {
+        let app = local_router(state.clone());
+        let owner = sign_in(&app, &state, EMAIL, 1).await;
+        let (scope, _, _, _) = published_copy(&state, &app, &owner, [71; 32]).await;
+        end_email_cooldown(&state, url, EMAIL).await;
+        let (deadline, code) = deletion_verification(&state, &app, &owner, scope).await;
+        let verification = deadline.transaction;
+        let unusable = Reply::Rejected(ReservationRejection::UnusableProof);
+        for byte in 0..128 {
+            let request = Request::Delete {
+                scope,
+                operation: [byte; 32],
+                verification,
+            };
+            assert_eq!(management(&app, &owner, request).await, unusable);
+        }
+        let operation = [128; 32];
+        let request = Request::Delete {
+            scope,
+            operation,
+            verification,
+        };
+        empty(
+            call_records(&app, Some(&owner), CBOR, request.encode()).await,
+            StatusCode::INSUFFICIENT_STORAGE,
+        )
+        .await;
+        let lookup = Request::ReadReceipt {
+            scope,
+            action: CopyManagementAction::Delete,
+            operation,
+        };
+        assert_eq!(management(&app, &owner, lookup).await, Reply::NotRecorded);
+        let verify = verify_bytes(scope, verification, code);
+        assert_eq!(
+            call_records(&app, Some(&owner), CBOR, verify)
+                .await
+                .status(),
+            StatusCode::OK
+        );
+        assert_eq!(management(&app, &owner, request).await, Reply::Committed);
+        assert_eq!(management(&app, &owner, lookup).await, Reply::Committed);
+        assert_eq!(
+            management(
+                &app,
+                &owner,
+                Request::Delete {
+                    scope,
+                    operation: [0; 32],
+                    verification
+                }
+            )
+            .await,
+            unusable
+        );
     });
 }
 

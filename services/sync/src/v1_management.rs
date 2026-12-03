@@ -12,6 +12,7 @@ use crate::{
 };
 
 const MAX_RECEIPTS_PER_DEVICE: i64 = 128;
+const UNUSABLE_PROOF: i16 = 1;
 
 impl Store {
     pub fn fence_v1_device(
@@ -106,8 +107,7 @@ impl Store {
             };
         }
         require_active_copy(&mut tx, &copy)?;
-        require_receipt_capacity(&mut tx, session, &copy, action)?;
-        let now = strict_restart_time(&mut tx)?;
+        let mut observed = strict_restart_time(&mut tx)?;
         let deadline = tx
             .query_opt(
                 "SELECT expires_at FROM v1_deletion_verifications
@@ -116,30 +116,56 @@ impl Store {
             )?
             .map(|row| row.try_get::<_, i64>(0))
             .transpose()?;
-        let mut rejection = Some(1);
-        if let Some(deadline) = deadline.filter(|deadline| *deadline > now) {
+        if let Some(deadline) = deadline.filter(|deadline| *deadline > observed) {
             let mut deletion = tx.transaction()?;
             tombstone(&mut deletion, &copy)?;
-            if strict_restart_time(&mut deletion)? < deadline {
+            record(
+                &mut deletion,
+                session,
+                &copy,
+                action,
+                operation,
+                digest,
+                None,
+            )?;
+            observed = strict_restart_time(&mut deletion)?;
+            if observed < deadline {
                 deletion.commit()?;
-                rejection = None;
-            } else {
-                deletion.rollback()?;
-                strict_restart_time(&mut tx)?;
+                tx.commit()?;
+                return Ok(CopyManagementReply::Committed);
             }
-        }
-        if rejection.is_some() {
+            deletion.rollback()?;
+            // A savepoint rollback also rolls back the clock write, not the observed expiry.
             tx.execute(
-                "DELETE FROM v1_deletion_verifications WHERE copy_id = $1 AND device_id = $2
-                   AND id = $3 AND expires_at <= (SELECT clock_floor FROM v1_deployment WHERE id = 1)",
-                &[&copy, &session.device, &verification.as_slice()],
+                "UPDATE v1_deployment SET clock_floor = $1 WHERE id = 1",
+                &[&observed],
             )?;
         }
-        record(
-            &mut tx, session, &copy, action, operation, digest, rejection,
+        tx.execute(
+            "DELETE FROM v1_deletion_verifications WHERE copy_id = $1 AND device_id = $2
+               AND id = $3 AND expires_at <= $4",
+            &[&copy, &session.device, &verification.as_slice(), &observed],
         )?;
+        let mut rejected = tx.transaction()?;
+        let recorded =
+            require_receipt_capacity(&mut rejected, session, &copy, action).and_then(|()| {
+                record(
+                    &mut rejected,
+                    session,
+                    &copy,
+                    action,
+                    operation,
+                    digest,
+                    Some(UNUSABLE_PROOF),
+                )
+            });
+        match &recorded {
+            Ok(()) => rejected.commit()?,
+            Err(_) => rejected.rollback()?,
+        }
         tx.commit()?;
-        outcome(rejection)
+        recorded?;
+        outcome(Some(UNUSABLE_PROOF))
     }
 
     pub fn expire_v1_deletion_verifications(&mut self) -> Result<()> {
@@ -192,19 +218,30 @@ fn tombstone(tx: &mut Transaction<'_>, copy: &str) -> Result<()> {
         "DELETE FROM v1_deletion_verifications WHERE copy_id = $1",
         &[&copy],
     )?;
+    let successors = tx.query(
+        "UPDATE v1_restarts s SET cancelled = TRUE WHERE old_copy_id = $1
+           AND NOT EXISTS (SELECT 1 FROM v1_restart_cutovers c WHERE c.successor_id = s.successor_id AND c.rejection IS NULL)
+         RETURNING successor_id",
+        &[&copy],
+    )?.into_iter().map(|row| row.try_get::<_, String>(0))
+        .collect::<std::result::Result<Vec<_>, _>>()?;
     tx.execute(
-        "WITH cancelled AS (UPDATE v1_restarts s SET cancelled = TRUE WHERE old_copy_id = $1
-                AND NOT EXISTS (SELECT 1 FROM v1_restart_cutovers c WHERE c.successor_id = s.successor_id AND c.rejection IS NULL)
-                RETURNING successor_id)
-         UPDATE v1_restart_verifications v SET verifier = NULL, attempts_left = 0
-              FROM cancelled c WHERE v.successor_id = c.successor_id",
-        &[&copy],
+        "UPDATE v1_restart_verifications SET verifier = NULL, attempts_left = 0
+         WHERE successor_id = ANY($1)",
+        &[&successors],
     )?;
-    let released: i64 = tx.query_one(
-        "WITH discarded AS (DELETE FROM v1_staged_units WHERE copy_id = $1 RETURNING byte_length, unit IS NOT NULL AS charged)
+    tx.execute(
+        "UPDATE v1_genesis SET attachment = NULL WHERE copy_id = ANY($1) AND attachment IS NOT NULL",
+        &[&successors],
+    )?;
+    let released: i64 = tx
+        .query_one(
+            "WITH discarded AS (DELETE FROM v1_staged_units WHERE copy_id = $1 OR copy_id = ANY($2)
+                            RETURNING byte_length, unit IS NOT NULL AS charged)
          SELECT coalesce(sum(byte_length) FILTER (WHERE charged),0) FROM discarded",
-        &[&copy],
-    )?.try_get(0)?;
+            &[&copy, &successors],
+        )?
+        .try_get(0)?;
     if tx.execute("UPDATE limits SET ciphertext_bytes = ciphertext_bytes - $1 WHERE id = 1 AND ciphertext_bytes >= $1", &[&released])? != 1 {
         return Err(Error::CorruptData);
     }
@@ -264,10 +301,18 @@ fn require_receipt_capacity(
     copy: &str,
     action: CopyManagementAction,
 ) -> Result<()> {
-    let count: i64 = tx.query_one(
-        "SELECT count(*) FROM v1_management_receipts WHERE copy_id = $1 AND device_id = $2 AND action = $3",
-        &[&copy, &session.device, &(action as i16)],
-    )?.try_get(0)?;
+    let count: i64 = tx
+        .query_one(
+            "SELECT count(*) FROM v1_management_receipts
+         WHERE copy_id = $1 AND device_id = $2 AND action = $3 AND ($4 OR rejection IS NOT NULL)",
+            &[
+                &copy,
+                &session.device,
+                &(action as i16),
+                &(action == CopyManagementAction::Fence),
+            ],
+        )?
+        .try_get(0)?;
     if count >= MAX_RECEIPTS_PER_DEVICE {
         return Err(Error::Capacity("copy management receipts"));
     }
@@ -295,7 +340,7 @@ fn outcome(rejection: Option<i16>) -> Result<CopyManagementReply> {
     Ok(match rejection {
         None => CopyManagementReply::Committed,
         Some(0) => CopyManagementReply::Rejected(ReservationRejection::StaleState),
-        Some(1) => CopyManagementReply::Rejected(ReservationRejection::UnusableProof),
+        Some(UNUSABLE_PROOF) => CopyManagementReply::Rejected(ReservationRejection::UnusableProof),
         Some(4) => CopyManagementReply::Rejected(ReservationRejection::InvalidTransition),
         _ => return Err(Error::CorruptData),
     })
