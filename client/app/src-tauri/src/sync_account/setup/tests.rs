@@ -11,7 +11,7 @@ fn attempt(operation: u8) -> (Scope, UuidV4, SetupDraft) {
     (
         scope,
         device,
-        SetupDraft::new(scope, device, [operation; 32]).unwrap(),
+        SetupDraft::new(Uuid::new_v4(), scope, device, [operation; 32]).unwrap(),
     )
 }
 
