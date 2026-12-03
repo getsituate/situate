@@ -126,7 +126,9 @@ window.syncSmokeDeletion = async ({
   check(!button(action, openDialog()));
   await mark("deletion-mail-cooldown");
   // Sign-in and management share a 60-second send interval at the service.
-  await new Promise((resolve) => setTimeout(resolve, 61_000));
+  await new Promise((resolve) => {
+    setTimeout(resolve, 61_000);
+  });
   await click("Continue to verification", openDialog());
   await mark("deletion-verify-code");
   await heading(
