@@ -1,13 +1,13 @@
 use postgres::Transaction;
 use situate_sync_protocol::{
     CopyCatalogPage, CopyCatalogRequest, CopyCatalogRow, CopyCatalogState, CopyDeviceStatus,
-    MAX_COPY_CATALOG_DEVICES, Scope, UuidV4, VerifiedLog,
+    MAX_COPY_CATALOG_DEVICES, UuidV4, VerifiedLog,
 };
 use uuid::Uuid;
 
 use crate::{
     Error, Result, Session, Store, V1AccountScope, genesis::OrdinaryReservation,
-    reservations::authorize, v1_recovery::PublishedCopy,
+    reservations::authorize,
 };
 
 impl Store {
@@ -34,7 +34,7 @@ impl Store {
             .map(|id| Uuid::from_bytes(*id.as_bytes()).to_string())
             .unwrap_or_default();
         let published = tx.query(
-            "SELECT r.copy_id, r.creator_id, r.expires_at
+            "SELECT r.copy_id
              FROM v1_reservations r JOIN v1_first_publications p USING (copy_id)
              WHERE r.account_id = $1 AND r.copy_id > $2 AND p.rejection IS NULL
              ORDER BY r.copy_id LIMIT $3",
@@ -45,19 +45,11 @@ impl Store {
             let copy: String = row.try_get(0)?;
             let id = uuid(&copy)?;
             // A copy fence limits workspace access, not authenticated account metadata.
-            let reservation = OrdinaryReservation {
-                scope: Scope {
-                    service: namespace,
-                    account: account.account,
-                    copy: id,
-                },
-                copy,
-                creator: uuid(row.try_get(1)?)?,
-                expires_at: row.try_get(2)?,
-            };
-            let published = PublishedCopy::load(&mut tx, &reservation)?;
-            let devices =
-                device_statuses(&mut tx, &session.account, &reservation.copy, &published.log)?;
+            let published = OrdinaryReservation::published_for_cleanup(&mut tx, namespace, &copy)?;
+            if published.log.scope().account != account.account {
+                return Err(Error::CorruptData);
+            }
+            let devices = device_statuses(&mut tx, &session.account, &copy, &published.log)?;
             rows.push(CopyCatalogRow {
                 copy: id,
                 state: CopyCatalogState::Active {
