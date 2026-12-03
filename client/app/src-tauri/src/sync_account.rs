@@ -32,6 +32,12 @@ pub(crate) mod records;
 )]
 pub(crate) mod recovery;
 #[cfg(desktop)]
+#[allow(
+    dead_code,
+    reason = "Recovery replacement has no workspace caller yet."
+)]
+pub(crate) mod replacement;
+#[cfg(desktop)]
 pub(crate) mod reservation;
 #[cfg(desktop)]
 #[allow(
