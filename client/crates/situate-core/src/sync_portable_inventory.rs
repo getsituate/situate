@@ -17,7 +17,10 @@ mod assembly;
 #[cfg(target_os = "macos")]
 pub(crate) use assembly::is_private_stage;
 #[cfg(target_os = "macos")]
-pub use assembly::{CompleteWorkspace, WorkspaceReservation};
+pub use assembly::{
+    CompleteWorkspace, InstallError, InstalledWorkspace, NewWorkspaceFolder, WorkspaceReservation,
+    recover_installation,
+};
 
 const MARKER: &str = ".situate";
 const STAGED_MARKER: &str = ".portable-marker";

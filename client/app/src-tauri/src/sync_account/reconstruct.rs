@@ -3,8 +3,6 @@ use std::{
     path::{Path, PathBuf},
 };
 
-#[cfg(target_os = "macos")]
-use situate_core::sync_portable_inventory::{CompleteWorkspace, WorkspaceReservation};
 use situate_core::{
     content::{
         ContentError,
@@ -15,11 +13,21 @@ use situate_core::{
     sync_portable_inventory::{StagedWorkspaceHeader, stage_header},
     sync_portable_plugins::{self, StagedPlugins},
 };
+#[cfg(target_os = "macos")]
+use situate_core::{
+    sync_pin::Pin,
+    sync_portable_inventory::{
+        CompleteWorkspace, InstallError, InstalledWorkspace, NewWorkspaceFolder,
+        WorkspaceReservation, recover_installation,
+    },
+};
 use situate_sync_protocol::{LogPin, Scope, assembly::PayloadReader};
 use zeroize::Zeroizing;
 
 #[cfg(not(target_os = "macos"))]
 use super::portable::staging_dir;
+#[cfg(target_os = "macos")]
+use super::recovery::RecoveryTarget;
 use super::{
     download::StagedRevision,
     portable::{PACK_LIMITS, fits_domain_limits, lists_every_domain},
@@ -56,23 +64,39 @@ pub(crate) struct DetachedWorkspace {
     pub(crate) drafts: StagedDraftRecovery,
     #[cfg(target_os = "macos")]
     reservation: WorkspaceReservation,
+    #[cfg(target_os = "macos")]
+    pin: Pin,
     #[cfg(not(target_os = "macos"))]
     _stage: tempfile::TempDir,
 }
 
 #[cfg(target_os = "macos")]
 pub(crate) struct AssembledRevision {
-    scope: Scope,
-    checkpoint: LogPin,
-    pub(crate) workspace: CompleteWorkspace,
+    pin: Pin,
+    workspace: CompleteWorkspace,
 }
 
 #[cfg(target_os = "macos")]
 impl AssembledRevision {
-    /// Admission must hold the pin writer's lock from the persisted read through publication.
-    pub(crate) fn matches_pin(&self, scope: &Scope, latest: &LogPin) -> bool {
-        &self.scope == scope && &self.checkpoint == latest
+    pub(crate) fn install_new_folder(
+        self,
+        binding: RecoveryTarget,
+        destination: &NewWorkspaceFolder,
+    ) -> Result<InstalledWorkspace, InstallError> {
+        if self.pin.scope != binding.pin_scope() {
+            return Err(InstallError::PinChanged);
+        }
+        self.workspace.install(destination, &self.pin)
     }
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn recover_new_folder_installation(
+    app_data: &Path,
+    binding: RecoveryTarget,
+    destination: &NewWorkspaceFolder,
+) -> Result<InstalledWorkspace, InstallError> {
+    recover_installation(app_data, binding.pin_scope(), destination)
 }
 
 #[cfg(target_os = "macos")]
@@ -86,8 +110,7 @@ impl DetachedWorkspace {
             self.drafts,
         )?;
         Ok(AssembledRevision {
-            scope: self.scope,
-            checkpoint: self.checkpoint,
+            pin: self.pin,
             workspace,
         })
     }
@@ -105,6 +128,16 @@ impl StagedRevision {
             || !fits_domain_limits(&self.manifest)
             || self.packs.len() != 1
             || self.exports.len() != 4
+        {
+            return Err(ReconstructionError::Inventory);
+        }
+        #[cfg(target_os = "macos")]
+        if self.pin.head_revision != Some(self.manifest.revision)
+            || self.pin.counter != self.checkpoint.counter
+            || self.pin.entry_hash != self.checkpoint.hash
+            || self.pin.scope.service != self.scope.service
+            || self.pin.scope.account.as_bytes() != self.scope.account.as_bytes()
+            || self.pin.scope.copy.as_bytes() != self.scope.copy.as_bytes()
         {
             return Err(ReconstructionError::Inventory);
         }
@@ -151,6 +184,8 @@ impl StagedRevision {
             drafts,
             #[cfg(target_os = "macos")]
             reservation: owner_stage,
+            #[cfg(target_os = "macos")]
+            pin: self.pin,
             #[cfg(not(target_os = "macos"))]
             _stage: owner_stage,
         })

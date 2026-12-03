@@ -14,6 +14,11 @@ use std::{
     path::PathBuf,
 };
 
+mod installation;
+pub use installation::{
+    InstallError, InstalledWorkspace, NewWorkspaceFolder, recover_installation,
+};
+
 const STAGING: &str = ".sync-workspace-stage-v1";
 const PRIVATE_STAGE: &str = "private-reconstruction";
 const PENDING: &str = "pending";
@@ -26,8 +31,10 @@ const UNPUBLISHED_MARKER: &str = ".situate-write-sync-marker";
 #[derive(Debug)]
 pub struct WorkspaceReservation {
     path: PathBuf,
+    app_data: PathBuf,
     parent: Dir,
     lock: File,
+    cleanup_pending: bool,
 }
 
 /// A privately assembled workspace plus its detached recovery records. Neither the
@@ -36,7 +43,7 @@ pub struct CompleteWorkspace {
     path: PathBuf,
     plugins: StagedPlugins,
     drafts: StagedDraftRecovery,
-    _reservation: WorkspaceReservation,
+    reservation: WorkspaceReservation,
 }
 
 impl CompleteWorkspace {
@@ -50,14 +57,6 @@ impl CompleteWorkspace {
 
     pub fn draft_recovery(&self) -> &StagedDraftRecovery {
         &self.drafts
-    }
-
-    #[cfg(test)]
-    fn publish_for_test(&self) -> io::Result<()> {
-        let root = open_root(self.path())?;
-        let marker = root.open_dir_nofollow(UNPUBLISHED_MARKER)?;
-        host::publish_workspace_marker(&root, UNPUBLISHED_MARKER, &marker)?;
-        sync_directory(&root)
     }
 }
 
@@ -96,7 +95,13 @@ impl WorkspaceReservation {
             Err(error) => return Err(error),
         }
         DirBuilder::new().mode(0o700).create(&path)?;
-        let reserved = Self { path, parent, lock };
+        let reserved = Self {
+            path,
+            app_data,
+            parent,
+            lock,
+            cleanup_pending: true,
+        };
         sync_directory(&reserved.parent)?;
         Ok(reserved)
     }
@@ -127,7 +132,9 @@ impl WorkspaceReservation {
             return Err(invalid("Workspace owner records belong to another reservation").into());
         }
         let staging = open_root(self.path())?;
-        staging.create_dir(WORKSPACE)?;
+        let mut builder = cap_std::fs::DirBuilder::new();
+        host::private_dir_builder(&mut builder);
+        staging.create_dir_with(WORKSPACE, &builder)?;
         let root = staging.open_dir_nofollow(WORKSPACE)?;
         let header_root = open_root(header.path())?;
         let expected = WorkspaceHeader::read(&header_root.open_dir_nofollow(STAGED_MARKER)?)?;
@@ -167,7 +174,7 @@ impl WorkspaceReservation {
             path,
             plugins,
             drafts,
-            _reservation: self,
+            reservation: self,
         })
     }
 }
@@ -234,8 +241,10 @@ fn require_private_directory(metadata: &fs::Metadata) -> io::Result<()> {
 
 impl Drop for WorkspaceReservation {
     fn drop(&mut self) {
-        let _ = self.parent.remove_dir_all(PENDING);
-        let _ = sync_directory(&self.parent);
+        if self.cleanup_pending {
+            let _ = self.parent.remove_dir_all(PENDING);
+            let _ = sync_directory(&self.parent);
+        }
         let _ = self.lock.unlock();
     }
 }

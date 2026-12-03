@@ -123,11 +123,22 @@ impl PinStore {
     /// interrupted replacement. `NotFound` on a known binding is checkpoint loss,
     /// not permission to provision again.
     pub fn load(&self) -> io::Result<Pin> {
+        self.with_stable_pin(Ok)
+    }
+
+    /// Run a synchronous disk decision with the same lock used by pin writers.
+    /// The callback must not reenter this binding's PinStore.
+    pub(crate) fn with_stable_pin<T, E: From<io::Error>>(
+        &self,
+        decide: impl FnOnce(Pin) -> Result<T, E>,
+    ) -> Result<T, E> {
         let _lock = self.acquire()?;
-        let pin = self.read_pin()?.ok_or(io::ErrorKind::NotFound)?;
+        let pin = self
+            .read_pin()?
+            .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))?;
         self.discard_stage()?;
         self.flush()?;
-        Ok(pin)
+        decide(pin)
     }
 
     /// Only call for a binding independently known to be new, after authenticating
@@ -301,7 +312,7 @@ impl Pin {
                     && self.head_revision.is_none()))
     }
 
-    fn encode(&self) -> io::Result<Vec<u8>> {
+    pub(crate) fn encode(&self) -> io::Result<Vec<u8>> {
         let mut bytes = prefix(self.scope);
         bytes.extend_from_slice(&self.genesis_key);
         bytes.extend_from_slice(&self.counter.to_be_bytes());
@@ -315,7 +326,7 @@ impl Pin {
         Ok(bytes)
     }
 
-    fn decode(scope: PinScope, bytes: &[u8]) -> io::Result<Self> {
+    pub(crate) fn decode(scope: PinScope, bytes: &[u8]) -> io::Result<Self> {
         let invalid = io::ErrorKind::InvalidData;
         if bytes.len() != RECORD_BYTES {
             return Err(invalid.into());

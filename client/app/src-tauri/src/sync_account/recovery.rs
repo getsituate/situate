@@ -166,7 +166,7 @@ impl Service {
 }
 
 impl RecoveryTarget {
-    fn pin_scope(self) -> PinScope {
+    pub(super) fn pin_scope(self) -> PinScope {
         PinScope {
             binding: self.binding,
             service: self.scope.service,
@@ -421,7 +421,7 @@ pub(super) async fn reopen_member(
     target: RecoveryTarget,
 ) -> Result<ConfirmedRecovery, RecoveryError> {
     let records = records.select_owner(target.scope, target.device).await?;
-    let (log, opened) = load_verified_member(&records, key_vault, data, target).await?;
+    let (log, opened, _) = load_verified_member(&records, key_vault, data, target).await?;
     confirm_content_key(&records, &log, &opened.content_key).await?;
     Ok(ConfirmedRecovery { log, opened })
 }
@@ -433,7 +433,7 @@ pub(super) async fn load_verified_member(
     key_vault: Arc<dyn Vault>,
     data: &Path,
     target: RecoveryTarget,
-) -> Result<(VerifiedLog, OpenedRecovery), RecoveryError> {
+) -> Result<(VerifiedLog, OpenedRecovery, Pin), RecoveryError> {
     let storage_path = data.to_owned();
     let (pins, saved) = records
         .prepare_selected(move || {
@@ -476,6 +476,7 @@ pub(super) async fn load_verified_member(
             content_key,
             genesis_signing_key: saved.genesis_key,
         },
+        next,
     ))
 }
 

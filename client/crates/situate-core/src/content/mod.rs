@@ -1349,7 +1349,10 @@ fn sync_tree(dir: &Dir) -> Result<()> {
     Ok(())
 }
 
-fn sync_tree_in_batch(dir: &Dir, batch: &mut crate::durable_storage::SyncBatch) -> Result<()> {
+pub(crate) fn sync_tree_in_batch(
+    dir: &Dir,
+    batch: &mut crate::durable_storage::SyncBatch,
+) -> Result<()> {
     for entry in dir.entries()? {
         let entry = entry?;
         let kind = entry.file_type()?;
