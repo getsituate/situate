@@ -463,15 +463,20 @@ fn ordinary_instructions_execute_in_scope_without_per_action_confirmation() {
 }
 
 #[test]
-fn ordinary_chat_offers_plugin_changes_without_commissioning_them() {
+fn ordinary_chat_offers_plugin_repair_or_extensions_without_starting_them() {
     let instructions = run_instructions("", None, vec![], vec![], "");
     let policy = instructions[0]["content"].as_str().unwrap();
-    assert!(policy.contains("If a missing plugin capability blocks the user's request"));
-    assert!(policy.contains("offer to make the change directly"));
+    assert!(policy.contains("a plugin-backed action fails or relevant plugin results conflict"));
+    assert!(policy.contains("if the evidence points to a possible plugin defect"));
+    assert!(policy.contains("offer to start a separate plugin development chat"));
+    assert!(policy.contains("offer to add it and say what it would enable"));
     assert!(policy.contains(
-        "For access problems or temporary outages, explain how to restore access instead"
+        "For known access problems or temporary outages, explain how to restore access instead"
     ));
     assert!(policy.contains("Start plugin development only when the user asks for it"));
+    assert!(policy.contains("start it only if the tool is available"));
+    assert!(policy.contains("without credentials or unrelated personal content"));
+    assert!(policy.contains("Do not retry the original action automatically after a fix"));
 }
 
 #[test]

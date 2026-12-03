@@ -1,0 +1,34 @@
+{
+  "schemaVersion": 2,
+  "id": "suggest-plugin-repair-in-chat",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": [
+        {
+          "id": "suggest-plugin-repair-in-chat",
+          "type": "changed",
+          "platforms": ["macos"],
+          "title": "Help with possible plugin errors",
+          "paragraphs": [
+            "If a plugin may be causing a problem, Situate can offer to investigate it in a separate development chat. The investigation starts only if you agree."
+          ]
+        }
+      ]
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": [
+        {
+          "id": "suggest-plugin-repair-in-chat",
+          "type": "changed",
+          "platforms": ["macos"],
+          "title": "Hilfe bei möglichen Plugin-Fehlern",
+          "paragraphs": [
+            "Wenn ein Plugin möglicherweise ein Problem verursacht, kann Situate anbieten, es in einem separaten Entwicklungs-Chat zu untersuchen. Die Untersuchung beginnt erst, wenn du zustimmst."
+          ]
+        }
+      ]
+    }
+  }
+}
