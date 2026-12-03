@@ -15,8 +15,15 @@ pub enum InstallError {
     Storage(io::Error),
     PinChanged,
     Pending,
+    /// The atomic rename found an existing destination and did not publish.
+    DestinationOccupied,
     /// A workspace may already be visible. Reconcile without replacing it.
     PublicationUnconfirmed(io::Error),
+    /// The private move succeeded, but its durability was not confirmed.
+    RetirementUnconfirmed {
+        recovery_root: PathBuf,
+        error: io::Error,
+    },
 }
 
 impl From<io::Error> for InstallError {
@@ -115,7 +122,6 @@ impl CompleteWorkspace {
         let bundle = bundle_name(expected.scope);
         reservation.verify()?;
         target.verify(&reservation.namespace)?;
-        require_absent(&target.directory, &target.name)?;
         match require_absent(&reservation.namespace.dir, &bundle) {
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
                 return Err(InstallError::Pending);
@@ -175,24 +181,18 @@ impl CompleteWorkspace {
         batch.finish()?;
 
         reservation.verify()?;
-        let pins = PinStore::open_in(&reservation.namespace.app_root, expected.scope)?;
-        pins.with_stable_pin(|current| {
-            if current != *expected {
-                return Err(InstallError::PinChanged);
-            }
-            target.verify(&reservation.namespace)?;
-            require_absent(&target.directory, &target.name)?;
-            reservation.verify()?;
-            let namespace = &reservation.namespace;
-            rename_noreplace(&namespace.dir, &reservation.name, &namespace.dir, &bundle)?;
-            reservation.cleanup_pending = false;
+        let namespace = &reservation.namespace;
+        rename_noreplace(&namespace.dir, &reservation.name, &namespace.dir, &bundle)?;
+        reservation.cleanup_pending = false;
+        flush_directories(&[&namespace.dir])?;
+        PinStore::open_in(&namespace.app_root, expected.scope)?.with_stable_pin(|current| {
             finish(
                 namespace,
                 &bundle,
-                &reservation.pending,
+                pending,
                 &receipt,
                 target,
-                true,
+                current == *expected,
             )
         })
     }
@@ -208,25 +208,8 @@ pub fn recover_installation(
     target: &NewWorkspaceFolder,
 ) -> std::result::Result<InstalledWorkspace, InstallError> {
     let namespace = NamespaceLease::acquire(app_data, false)?;
-    target.verify(&namespace)?;
     let bundle = bundle_name(scope);
-    let pending = namespace.dir.open_dir_nofollow(&bundle)?;
-    require_private_directory(&pending.try_clone()?.into_std_file().metadata()?)?;
-    let file = host::history_file_for_sync(&pending, RECEIPT.as_ref())?;
-    let metadata = file.metadata()?;
-    if !metadata.is_file()
-        || metadata.mode() & 0o077 != 0
-        || metadata.uid() != unsafe { libc::geteuid() }
-        || metadata.nlink() != 1
-        || metadata.len() > RECEIPT_LIMIT
-    {
-        return Err(invalid("Invalid installation receipt").into());
-    }
-    let mut bytes = Vec::new();
-    file.take(RECEIPT_LIMIT + 1).read_to_end(&mut bytes)?;
-    let receipt: Receipt = serde_json::from_slice(&bytes).map_err(io::Error::other)?;
-    let original = Pin::decode(scope, &receipt.pin)?;
-    require_install_pin(&original)?;
+    let (pending, receipt, original) = read_bundle(&namespace, &bundle, scope)?;
     if receipt.parent != target.parent
         || receipt.name != target.name
         || receipt.parent_id != DirectoryId::read(&target.directory)?
@@ -251,6 +234,66 @@ pub fn recover_installation(
     })
 }
 
+/// Move the binding's prepared bundle aside only if its original workspace and
+/// marker are still inside it. The returned private directory retains the
+/// receipt, drafts and plugin activation evidence. No destination is accessed.
+pub fn retire_unpublished_installation(
+    app_data: &Path,
+    scope: PinScope,
+) -> std::result::Result<PathBuf, InstallError> {
+    let namespace = NamespaceLease::acquire(app_data, false)?;
+    let bundle = bundle_name(scope);
+    let (pending, receipt, _) = read_bundle(&namespace, &bundle, scope)?;
+    let root = optional_directory(&pending, WORKSPACE)?
+        .ok_or_else(|| InstallError::PublicationUnconfirmed(io::ErrorKind::NotFound.into()))?;
+    verify_detached(&pending, &receipt)?;
+    let retired = format!("retired-{}", uuid::Uuid::new_v4());
+    let recovery_root = namespace.app_data.join(STAGING).join(&retired);
+    namespace.verify()?;
+    verify_child(&namespace.dir, &bundle, &pending)?;
+    verify_workspace(&root, &receipt)?;
+    verify_child(&pending, WORKSPACE, &root)?;
+    rename_noreplace(&namespace.dir, &bundle, &namespace.dir, &retired)?;
+    let confirm = || {
+        flush_directories(&[&pending, &namespace.dir])?;
+        namespace.verify()?;
+        verify_child(&namespace.dir, &retired, &pending)
+    };
+    match confirm() {
+        Ok(()) => Ok(recovery_root),
+        Err(error) => Err(InstallError::RetirementUnconfirmed {
+            recovery_root,
+            error,
+        }),
+    }
+}
+
+fn read_bundle(
+    namespace: &NamespaceLease,
+    bundle: &str,
+    scope: PinScope,
+) -> io::Result<(Dir, Receipt, Pin)> {
+    namespace.verify()?;
+    let pending = namespace.dir.open_dir_nofollow(bundle)?;
+    require_private_directory(&pending.try_clone()?.into_std_file().metadata()?)?;
+    let file = host::history_file_for_sync(&pending, RECEIPT.as_ref())?;
+    let metadata = file.metadata()?;
+    if !metadata.is_file()
+        || metadata.mode() & 0o077 != 0
+        || metadata.uid() != unsafe { libc::geteuid() }
+        || metadata.nlink() != 1
+        || metadata.len() > RECEIPT_LIMIT
+    {
+        return Err(invalid("Invalid installation receipt"));
+    }
+    let mut bytes = Vec::new();
+    file.take(RECEIPT_LIMIT + 1).read_to_end(&mut bytes)?;
+    let receipt: Receipt = serde_json::from_slice(&bytes).map_err(io::Error::other)?;
+    let original = Pin::decode(scope, &receipt.pin)?;
+    require_install_pin(&original)?;
+    Ok((pending, receipt, original))
+}
+
 fn finish(
     namespace: &NamespaceLease,
     bundle: &str,
@@ -263,32 +306,27 @@ fn finish(
         target.verify(namespace)?;
         verify_child(&namespace.dir, bundle, pending)
     };
-    verify_parent_and_bundle()?;
-    if DirectoryId::read(&pending.open_dir_nofollow(DRAFTS)?)? != receipt.drafts_id
-        || optional_directory(pending, ACTIVATION)?
-            .as_ref()
-            .map(DirectoryId::read)
-            .transpose()?
-            != receipt.activation_id
-    {
-        return Err(invalid("Detached recovery directory changed").into());
-    }
-    match pending.open_dir_nofollow(WORKSPACE) {
-        Ok(root) => {
-            if !may_publish {
-                return Err(InstallError::PinChanged);
-            }
-            verify_workspace(&root, receipt)?;
-            // Commit the recovery bundle and evidence before the workspace can appear.
-            flush_directories(&[pending, &namespace.dir])?;
-            verify_parent_and_bundle()?;
-            rename_noreplace(pending, WORKSPACE, &target.directory, &target.name)
-                .map_err(InstallError::PublicationUnconfirmed)?;
+    if let Some(root) = optional_directory(pending, WORKSPACE)? {
+        if !may_publish {
+            return Err(InstallError::PinChanged);
         }
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-        Err(error) => return Err(error.into()),
+        // Commit the recovery bundle and evidence before the workspace can appear.
+        flush_directories(&[pending, &namespace.dir])?;
+        verify_parent_and_bundle()?;
+        verify_detached(pending, receipt)?;
+        verify_workspace(&root, receipt)?;
+        verify_child(pending, WORKSPACE, &root)?;
+        rename_noreplace(pending, WORKSPACE, &target.directory, &target.name).map_err(|error| {
+            if error.kind() == io::ErrorKind::AlreadyExists {
+                InstallError::DestinationOccupied
+            } else {
+                InstallError::PublicationUnconfirmed(error)
+            }
+        })?;
     }
     let confirm = || {
+        verify_parent_and_bundle()?;
+        verify_detached(pending, receipt)?;
         verify_workspace(&target.directory.open_dir_nofollow(&target.name)?, receipt)?;
         flush_directories(&[&target.directory, pending, &namespace.dir])?;
         verify_parent_and_bundle()?;
@@ -299,6 +337,19 @@ fn finish(
         path: target.parent.join(&target.name),
         recovery_root: namespace.app_data.join(STAGING).join(bundle),
     })
+}
+
+fn verify_detached(pending: &Dir, receipt: &Receipt) -> io::Result<()> {
+    if DirectoryId::read(&pending.open_dir_nofollow(DRAFTS)?)? != receipt.drafts_id
+        || optional_directory(pending, ACTIVATION)?
+            .as_ref()
+            .map(DirectoryId::read)
+            .transpose()?
+            != receipt.activation_id
+    {
+        return Err(invalid("Detached recovery directory changed"));
+    }
+    Ok(())
 }
 
 fn verify_workspace(root: &Dir, receipt: &Receipt) -> io::Result<()> {
