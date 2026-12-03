@@ -1434,6 +1434,7 @@ function openImport() {
                     :pane="pane"
                     :active="active"
                     :state="state.tabs"
+                    :settings-available="synchronizationAvailable"
                     @action="dispatch({ type: 'tabs', action: $event })"
                   />
                 </template>

@@ -2105,7 +2105,9 @@ test("settings categories use the history of the pane they are opened in", async
   await preview.setViewportSize({ width: 1500, height: 820 });
   await preview.getByRole("button", { name: "Manage account" }).click();
   await preview.getByRole("button", { name: "Pane layout: Settings" }).click();
-  await preview.getByRole("button", { name: "Add pane to the right" }).click();
+  await preview
+    .getByRole("menuitem", { name: "Add pane to the right", exact: true })
+    .click();
   await preview
     .getByRole("region", { name: "Pane: New pane", exact: true })
     .getByRole("button", { name: "All views" })
