@@ -19,9 +19,21 @@ window.syncSmokePair = (() => {
   })();
   const newPath = "greenhouse/soil.txt";
   const nested = "Seedlings · 水\n";
-  const publisherEdit = "The garden gate opens at noon.\n";
-  const receiverEdit = "The garden gate opens at dawn.\n";
-  const conflictCopy = "gate (Conflict copy).md";
+  const gate = "gate.md";
+  const oneSidedGate =
+    "The garden gate opens at noon.\nBeds need mulch.\nSeedlings need shade.\nThe gate closes at six.\n";
+  const publisherEdit = oneSidedGate.replace("at noon", "at nine");
+  const receiverEdit = oneSidedGate.replace("at six", "at eight");
+  const mergedGate = publisherEdit.replace("at six", "at eight");
+  const originalTask = "schedule.md";
+  const publisherTask = "review-plan.md";
+  const primaryTask = "garden-plan.md";
+  const conflictCopy = "garden-plan (Conflict copy).md";
+  const originalId = "83901d28-121a-4f08-a0c5-406aad7c7c17";
+  const taskText = (title, id = originalId) =>
+    `---\nsituate-id: 'cd906f2c-d76e-4927-bb88-8ad0fa2b6101'\nowner: garden\n---\n\n- [ ] ${title} <!-- situate-task-id: ${id} -->\n[Task](situate:${id})\n`;
+  const publisherTitle = "Plan spring beds";
+  const receiverTitle = "Plan winter beds";
   const afterResolution = "A new note after the conflict.\n";
   const afterStop =
     "This note stays on the publishing device and synced copy.\n";
@@ -93,9 +105,13 @@ window.syncSmokePair = (() => {
     invoke("files_request", {
       request: { workspaceId: scope, operation, path, text },
     });
-  const read = async (scope, path, expected) => {
+  const readText = async (scope, path) => {
     const reply = await file(scope, "read", path);
-    require(reply.status === "ok" && reply.document.version.text === expected);
+    require(reply.status === "ok");
+    return reply.document.version.text;
+  };
+  const read = async (scope, path, expected) => {
+    require((await readText(scope, path)) === expected);
   };
   const edit = async (scope, path, text) => {
     const existing = await file(scope, "read", path);
@@ -110,19 +126,6 @@ window.syncSmokePair = (() => {
       },
     });
     require(reply.status === "saved");
-  };
-  const checkConflict = async (scope) => {
-    await read(scope, "gate.md", receiverEdit);
-    await read(scope, conflictCopy, publisherEdit);
-    const reply = await invoke("workspace_sync_runtime", {
-      scope,
-      request: { action: "status" },
-    });
-    require(reply.scope === scope && reply.preservedFiles?.length === 1);
-    require(
-      reply.preservedFiles[0].primary === "gate.md" &&
-        reply.preservedFiles[0].copy === conflictCopy,
-    );
   };
   const capture = async (scope, path) => {
     const result = await file(scope, "captureReference", path);
@@ -145,6 +148,66 @@ window.syncSmokePair = (() => {
         reply.document.path === path &&
         reply.document.version.text === text,
     );
+  };
+  const diverge = async (scope, gateText, destination, title) => {
+    await edit(scope, gate, gateText);
+    const cleanAnchor = await capture(scope, gate);
+    await read(scope, originalTask, taskText("Plan beds"));
+    const renamed = await invoke("files_request", {
+      request: {
+        workspaceId: scope,
+        operation: "rename",
+        path: originalTask,
+        destination,
+      },
+    });
+    require(renamed.status === "ok");
+    await edit(scope, destination, taskText(title));
+    const renameAnchor = await capture(scope, destination);
+    return `${cleanAnchor.anchorRevision}:${renameAnchor.anchorRevision}`;
+  };
+  const checkResolution = async (
+    scope,
+    channel,
+    { notice, expectedId } = {},
+  ) => {
+    await read(scope, gate, mergedGate);
+    const primary = taskText(receiverTitle);
+    await read(scope, primaryTask, primary);
+    const copy = await readText(scope, conflictCopy);
+    const id = copy.match(
+      /<!-- situate-task-id: ([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[89ab][0-9a-f]{3}-[0-9a-f]{12}) -->/u,
+    )?.[1];
+    require(id && id !== originalId && (!expectedId || expectedId === id));
+    require(copy === taskText(publisherTitle, id));
+    if (notice) {
+      const reply = await invoke("workspace_sync_runtime", {
+        scope,
+        request: { action: "status" },
+      });
+      require(reply.scope === scope && reply.preservedFiles?.length === 1);
+      require(
+        reply.preservedFiles[0].primary === primaryTask &&
+          reply.preservedFiles[0].copy === conflictCopy,
+      );
+    }
+    const reference = (path, anchorRevision) => ({
+      kind: "live",
+      workspaceId: scope,
+      path,
+      anchorRevision,
+    });
+    for (const [field, from, to, expected] of [
+      ["receiverEdited", primaryTask, primaryTask, primary],
+      ["publisherEdited", publisherTask, conflictCopy, copy],
+    ]) {
+      const [gateRevision, renameRevision] = (
+        await channel.request(field)
+      ).split(":");
+      await resolve(scope, reference(gate, gateRevision), gate, mergedGate);
+      await resolve(scope, reference(from, renameRevision), to, expected);
+    }
+    return id;
   };
   const publishFile = async (scope, path, contents) => {
     const sync = runtime(scope);
@@ -363,26 +426,43 @@ window.syncSmokePair = (() => {
     );
     await channel.publish("directory", revision);
 
-    await mark("publish-conflicting-edit");
+    await mark("publish-existing-file-write");
+    await channel.take("directoryApplied");
+    const beforeWrite = await quiet(sync);
+    await read(scope, gate, seed);
+    await edit(scope, gate, oneSidedGate);
+    await sync("syncNow");
+    const writePublished = await quiet(
+      sync,
+      (status) => status.lastIntegratedAt > beforeWrite.lastIntegratedAt,
+    );
+    await channel.publish("writePublished");
+
+    await mark("record-offline-publisher-branch");
     await channel.take("receiverEdited");
-    const beforeConflict = await quiet(sync);
-    await edit(scope, "gate.md", publisherEdit);
-    const publisherAnchor = await capture(scope, "gate.md");
+    const anchors = await diverge(
+      scope,
+      publisherEdit,
+      publisherTask,
+      publisherTitle,
+    );
+    await mark("publish-publisher-branch");
+    await channel.publish("publisherOnline");
     await sync("syncNow");
     const ownEdit = await quiet(
       sync,
-      (status) => status.lastIntegratedAt > beforeConflict.lastIntegratedAt,
+      (status) => status.lastIntegratedAt > writePublished.lastIntegratedAt,
     );
-    await channel.publish("publisherEdited");
-    await channel.take("resolutionSent");
-    await mark("adopt-conflict-copy");
+    await channel.publish("publisherEdited", anchors);
+    const expectedId = await channel.take("resolutionSent");
+    await mark("adopt-merge-and-renamed-copy");
     await sync("syncNow");
     await quiet(
       sync,
       (status) => status.lastIntegratedAt > ownEdit.lastIntegratedAt,
     );
-    await checkConflict(scope);
-    await resolve(scope, publisherAnchor, conflictCopy, publisherEdit);
+    await mark("verify-publisher-resolution");
+    await checkResolution(scope, channel, { notice: true, expectedId });
     await publishFile(scope, "continued.md", afterResolution);
     await channel.publish("continued");
 
@@ -513,8 +593,10 @@ window.syncSmokePair = (() => {
       });
       const stopped = await sync("syncNow");
       require(stopped.phase === "paused" && stopped.checkId === null);
-      await read(scope, "gate.md", receiverEdit);
-      await read(scope, conflictCopy, publisherEdit);
+      await mark("verify-reopened-resolution");
+      await checkResolution(scope, channel, {
+        expectedId: await channel.request("resolutionSent"),
+      });
       await read(scope, "continued.md", afterResolution);
       await read(scope, "frost.md", addition);
       await read(scope, newPath, nested);
@@ -591,24 +673,40 @@ window.syncSmokePair = (() => {
     );
     await read(scope, newPath, nested);
     require((await directoryRevision(scope)) === revision);
+    const gateBeforeWrite = await capture(scope, gate);
     await channel.publish("directoryApplied");
 
-    await mark("edit-offline-conflicting-file");
+    await mark("verified-existing-file-write-receive");
+    await channel.take("writePublished");
+    await sync("syncNow");
+    const writeInstalled = await quiet(
+      sync,
+      (status) =>
+        status.bindingId === binding &&
+        status.lastIntegratedAt > directoryInstalled.lastIntegratedAt,
+    );
+    await resolve(scope, gateBeforeWrite, gate, oneSidedGate);
+
+    await mark("record-offline-receiver-branch");
     await channel.publish("conflictOffline");
-    await edit(scope, "gate.md", receiverEdit);
-    const receiverAnchor = await capture(scope, "gate.md");
-    await channel.publish("receiverEdited");
+    const anchors = await diverge(
+      scope,
+      receiverEdit,
+      primaryTask,
+      receiverTitle,
+    );
+    await channel.publish("receiverEdited", anchors);
     await channel.take("publisherEdited");
     await channel.publish("conflictOnline");
-    await mark("preserve-and-publish-conflict-copy");
+    await mark("publish-merge-and-renamed-copy");
     await sync("syncNow");
     const resolved = await quiet(
       sync,
-      (status) => status.lastIntegratedAt > directoryInstalled.lastIntegratedAt,
+      (status) => status.lastIntegratedAt > writeInstalled.lastIntegratedAt,
     );
-    await checkConflict(scope);
-    await resolve(scope, receiverAnchor, "gate.md", receiverEdit);
-    await channel.publish("resolutionSent");
+    await mark("verify-receiver-resolution");
+    const id = await checkResolution(scope, channel, { notice: true });
+    await channel.publish("resolutionSent", id);
     await channel.take("continued");
     await mark("receive-after-conflict");
     await sync("syncNow");
@@ -630,5 +728,12 @@ window.syncSmokePair = (() => {
     await channel.publish("reopenPaused");
     close();
   }
-  return { publisher, chooser, receiver, reopenBaseline, checkStoppedReopen };
+  return {
+    publisher,
+    chooser,
+    receiver,
+    reopenBaseline,
+    checkStoppedReopen,
+    checkResolution,
+  };
 })();

@@ -181,6 +181,12 @@ pub(super) fn service(
             ) || !matches!(
                 files.create_text("seed-bed/soil.txt", "Seedlings · 水\n")?,
                 SaveOutcome::Saved { .. }
+            ) || !matches!(
+                files.create_text(
+                    "schedule.md",
+                    "---\nsituate-id: 'cd906f2c-d76e-4927-bb88-8ad0fa2b6101'\nowner: garden\n---\n\n- [ ] Plan beds <!-- situate-task-id: 83901d28-121a-4f08-a0c5-406aad7c7c17 -->\n[Task](situate:83901d28-121a-4f08-a0c5-406aad7c7c17)\n",
+                )?,
+                SaveOutcome::Saved { .. }
             ) {
                 return Err(INVALID.into());
             }

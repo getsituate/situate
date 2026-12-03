@@ -17,7 +17,7 @@ import { syncForwardArguments } from "../../tools/native-vm.mjs";
 import { parseSmokeOptions } from "./native-smoke-runtime.mjs";
 import { validateSyncHandoff } from "./native-smoke-sync-handoff.mjs";
 import { loopbackRelay, syncWorkspaceSteps } from "./native-smoke-sync.mjs";
-import { pairBridge } from "./native-smoke-sync-pair.mjs";
+import { pairBridge, verifyPairResolution } from "./native-smoke-sync-pair.mjs";
 import { readPackage, stagePackage } from "./native-vm-package.mjs";
 import { main as nativeMain } from "./test-native.mjs";
 
@@ -265,12 +265,18 @@ for (const matches of [true, false]) {
     const path = join(await temporary(t, "/tmp"), "pair.sock");
     const gate = [];
     let directoryBytesVerified = false;
+    let writeBytesVerified = false;
     const bridge = await pairBridge(
       path,
       {
-        setOnline: (value) => gate.push(value),
-        truncateAfter: (bytes) => gate.push(bytes),
-        truncated: true,
+        publisher: {
+          setOnline: (value) => gate.push(`publisher ${value}`),
+        },
+        receiver: {
+          setOnline: (value) => gate.push(value),
+          truncateAfter: (bytes) => gate.push(bytes),
+          truncated: true,
+        },
       },
       {
         verifyOffline: async () => gate.push("checked"),
@@ -278,6 +284,10 @@ for (const matches of [true, false]) {
         verifyDirectoryReceived: async () => {
           assert.ok(directoryBytesVerified);
           gate.push("directory verified");
+        },
+        verifyWriteReceived: async () => {
+          assert.ok(writeBytesVerified);
+          gate.push("write verified");
         },
       },
     );
@@ -315,22 +325,53 @@ for (const matches of [true, false]) {
       assert.equal(await send(`publisher directory ${revision}`), "");
       assert.equal(await send("receiver directory"), revision);
       assert.equal(await send("receiver directoryApplied 1"), "!");
+      assert.equal(await send("publisher writePublished 1"), "!");
       assert.equal(await send("receiver stopped 1"), "!");
       directoryBytesVerified = true;
       assert.equal(await send("receiver directoryApplied 1"), "");
       assert.equal(await send("receiver stopped 1"), "!");
+      assert.equal(await send("receiver conflictOffline 1"), "!");
+      assert.equal(await send("publisher writePublished 1"), "");
+      assert.equal(await send("receiver conflictOffline 1"), "!");
+      writeBytesVerified = true;
       assert.equal(await send("receiver conflictOffline 1"), "");
+      assert.equal(await send("publisher publisherOnline 1"), "!");
+      const receiverAnchors = `${"aa".repeat(20)}:${"bb".repeat(20)}`;
+      const publisherAnchors = `${"cc".repeat(20)}:${"dd".repeat(20)}`;
+      assert.equal(await send("receiver receiverEdited 1"), "!");
+      assert.equal(
+        await send(`receiver receiverEdited ${receiverAnchors}`),
+        "",
+      );
+      assert.equal(await send("publisher receiverEdited"), receiverAnchors);
+      assert.equal(
+        await send(`publisher publisherEdited ${publisherAnchors}`),
+        "!",
+      );
+      assert.equal(await send("publisher publisherOnline 1"), "");
       assert.equal(await send("receiver conflictOnline 1"), "!");
-      assert.equal(await send("receiver receiverEdited 1"), "");
-      assert.equal(await send("publisher publisherEdited 1"), "");
+      assert.equal(
+        await send(`publisher publisherEdited ${publisherAnchors}`),
+        "",
+      );
+      assert.equal(await send("receiver publisherEdited"), publisherAnchors);
       assert.equal(await send("receiver conflictOnline 1"), "");
-      assert.equal(await send("receiver resolutionSent 1"), "");
+      const copyId = "82901d28-121a-8f08-a0c5-406aad7c7c17";
+      assert.equal(await send("receiver resolutionSent 1"), "!");
+      assert.equal(await send(`receiver resolutionSent ${copyId}`), "");
+      assert.equal(await send("publisher resolutionSent"), copyId);
       assert.equal(await send("publisher continued 1"), "");
       assert.equal(await send("receiver stopped 1"), "");
+      assert.equal(await send("receiver reopenPaused 1"), "!");
+      assert.equal(await send("publisher last 1"), "");
+      assert.equal(await send("receiver reopenPaused 1"), "");
       assert.deepEqual(gate.slice(4), [
         "directory absent",
         "directory verified",
+        "write verified",
         false,
+        "publisher false",
+        "publisher true",
         true,
       ]);
     } finally {
@@ -338,3 +379,44 @@ for (const matches of [true, false]) {
     }
   });
 }
+
+test("paired resolution requires exact merged bytes, task identities and no duplicate", async (t) => {
+  const source = await temporary(t);
+  const received = await temporary(t);
+  const originalId = "83901d28-121a-4f08-a0c5-406aad7c7c17";
+  const freshId = "82901d28-121a-8f08-a0c5-406aad7c7c17";
+  const frontmatter =
+    "---\nsituate-id: 'cd906f2c-d76e-4927-bb88-8ad0fa2b6101'\nowner: garden\n---\n\n";
+  const task = (title, id) =>
+    `${frontmatter}- [ ] ${title} <!-- situate-task-id: ${id} -->\n[Task](situate:${id})\n`;
+  const copy = task("Plan spring beds", freshId);
+  const receivedCopy = join(received, "garden-plan (Conflict copy).md");
+  const mergedGate =
+    "The garden gate opens at nine.\nBeds need mulch.\nSeedlings need shade.\nThe gate closes at eight.\n";
+  for (const workspace of [source, received]) {
+    await writeFile(join(workspace, "gate.md"), mergedGate);
+    await writeFile(
+      join(workspace, "garden-plan.md"),
+      task("Plan winter beds", originalId),
+    );
+    await writeFile(join(workspace, "garden-plan (Conflict copy).md"), copy);
+  }
+  await verifyPairResolution(source, received);
+  const receivedGate = join(received, "gate.md");
+  await writeFile(receivedGate, mergedGate.replace("at eight", "at six"));
+  await assert.rejects(verifyPairResolution(source, received));
+  await writeFile(receivedGate, mergedGate);
+  for (const changed of [
+    task("Plan spring beds", originalId),
+    task("Plan spring beds", "92901d28-121a-8f08-a0c5-406aad7c7c17"),
+    copy.replace("owner: garden", "owner: orchard"),
+    copy.replace("cd906f2c-d76e-4927-bb88-8ad0fa2b6101", freshId),
+    copy.replace(`(situate:${freshId})`, `(situate:${originalId})`),
+  ]) {
+    await writeFile(receivedCopy, changed);
+    await assert.rejects(verifyPairResolution(source, received));
+  }
+  await writeFile(receivedCopy, copy);
+  await writeFile(join(received, "garden-plan (Conflict copy 2).md"), copy);
+  await assert.rejects(verifyPairResolution(source, received));
+});
