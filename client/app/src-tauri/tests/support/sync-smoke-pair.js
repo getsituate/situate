@@ -124,15 +124,27 @@ window.syncSmokePair = (() => {
         reply.preservedFiles[0].copy === conflictCopy,
     );
   };
-  const directoryRevision = async (scope) => {
-    const result = await file(scope, "captureReference", newPath);
+  const capture = async (scope, path) => {
+    const result = await file(scope, "captureReference", path);
     require(
       result.status === "ok" &&
         result.reference.kind === "live" &&
-        result.reference.path === newPath &&
+        result.reference.path === path &&
         /^[0-9a-f]{40}$/u.test(result.reference.anchorRevision),
     );
-    return result.reference.anchorRevision;
+    return result.reference;
+  };
+  const directoryRevision = async (scope) =>
+    (await capture(scope, newPath)).anchorRevision;
+  const resolve = async (scope, reference, path, text) => {
+    const reply = await invoke("files_request", {
+      request: { workspaceId: scope, operation: "resolveReference", reference },
+    });
+    require(
+      reply.status === "ok" &&
+        reply.document.path === path &&
+        reply.document.version.text === text,
+    );
   };
   const publishFile = async (scope, path, contents) => {
     const sync = runtime(scope);
@@ -355,6 +367,7 @@ window.syncSmokePair = (() => {
     await channel.take("receiverEdited");
     const beforeConflict = await quiet(sync);
     await edit(scope, "gate.md", publisherEdit);
+    const publisherAnchor = await capture(scope, "gate.md");
     await sync("syncNow");
     const ownEdit = await quiet(
       sync,
@@ -369,6 +382,7 @@ window.syncSmokePair = (() => {
       (status) => status.lastIntegratedAt > ownEdit.lastIntegratedAt,
     );
     await checkConflict(scope);
+    await resolve(scope, publisherAnchor, conflictCopy, publisherEdit);
     await publishFile(scope, "continued.md", afterResolution);
     await channel.publish("continued");
 
@@ -504,10 +518,12 @@ window.syncSmokePair = (() => {
       await read(scope, "continued.md", afterResolution);
       await read(scope, "frost.md", addition);
       await read(scope, newPath, nested);
-      require(
-        (await directoryRevision(scope)) ===
-          (await channel.request("directory")),
-      );
+      await mark("verify-retained-directory-reference");
+      const directoryAnchor = {
+        ...(await capture(scope, newPath)),
+        anchorRevision: await channel.request("directory"),
+      };
+      await resolve(scope, directoryAnchor, newPath, nested);
       await invoke("finish_smoke_test", { error: null });
       return;
     }
@@ -580,6 +596,7 @@ window.syncSmokePair = (() => {
     await mark("edit-offline-conflicting-file");
     await channel.publish("conflictOffline");
     await edit(scope, "gate.md", receiverEdit);
+    const receiverAnchor = await capture(scope, "gate.md");
     await channel.publish("receiverEdited");
     await channel.take("publisherEdited");
     await channel.publish("conflictOnline");
@@ -590,6 +607,7 @@ window.syncSmokePair = (() => {
       (status) => status.lastIntegratedAt > directoryInstalled.lastIntegratedAt,
     );
     await checkConflict(scope);
+    await resolve(scope, receiverAnchor, "gate.md", receiverEdit);
     await channel.publish("resolutionSent");
     await channel.take("continued");
     await mark("receive-after-conflict");

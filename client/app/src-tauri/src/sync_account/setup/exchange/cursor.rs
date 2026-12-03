@@ -44,6 +44,18 @@ impl Cursor {
         })
     }
 
+    pub(super) fn discard_unapplied_resolution(&mut self, local: Digest) -> bool {
+        if self
+            .resolution
+            .is_some_and(|resolution| resolution.before == local && resolution.after != local)
+        {
+            self.resolution = None;
+            true
+        } else {
+            false
+        }
+    }
+
     pub(super) fn integrate(&mut self, snapshot: Integrated) {
         if self.integrated != Some(snapshot) {
             self.integrated = Some(snapshot);
@@ -349,6 +361,10 @@ mod tests {
         assert!(pending.integrated.is_none() && pending.integrated_at.is_none());
         assert!(pending.can_publish_resolution(predecessor, offer.captured.domains));
         assert!(!pending.can_publish_resolution(predecessor, resolution.before));
+        let mut unchanged = pending;
+        assert!(!unchanged.discard_unapplied_resolution(resolution.after));
+        assert!(unchanged.discard_unapplied_resolution(resolution.before));
+        assert!(unchanged.resolution.is_none());
         assert!(!pending.can_publish_resolution(
             Integrated {
                 head: ExactHead::new(1, &head(8)),

@@ -79,7 +79,13 @@ pub(super) fn resolve_locally(
             resolution: Some(resolution),
             ..checkpoint.old
         })?;
-        plan.apply(store).map_err(apply_error)
+        match plan.apply(store) {
+            Err(ApplyError::Stale) => {
+                checkpoint.cursor.save(checkpoint.old)?;
+                Err(ExchangeError::Apply(ApplyError::Stale))
+            }
+            result => result.map_err(apply_error),
+        }
     })
 }
 

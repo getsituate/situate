@@ -314,7 +314,7 @@ async fn exchange_bound(
     let check = || recheck_binding(binding).is_ok() && session.admits();
     recheck_binding(binding)?;
     let cursor = Arc::new(Store::acquire(data, target.pin_scope())?);
-    let state = cursor.load()?;
+    let mut state = cursor.load()?;
     let pending = MutationJournal::open(data, target.binding)?.pending()?;
     if pending.is_some() {
         (poll.pending_work)();
@@ -374,6 +374,10 @@ async fn exchange_bound(
     let local = fingerprint::capture(&capture.snapshot);
     if !check() {
         return Err(ExchangeError::Closed);
+    }
+    // Capture rejects a partially applied workspace before this exact preimage check.
+    if state.discard_unapplied_resolution(local) {
+        cursor.save(state)?;
     }
     if local != incoming.domains || state.integrated.is_some_and(|base| base != incoming) {
         (poll.pending_work)();
@@ -528,7 +532,13 @@ async fn exchange_bound(
         return Ok(Exchange::Reconcile(inputs));
     }
     if local == incoming.domains {
-        if let Some(cache) = verified::Cache::retain(owner, member) {
+        if let Some(cache) = verified::Cache::retain(
+            verified::Owner {
+                cursor: state,
+                ..owner
+            },
+            member,
+        ) {
             if PinStore::open(data, pin.scope)?.load()? != pin || cursor.load()? != state {
                 return Err(ExchangeError::Recovery(RecoveryError::PinMismatch));
             }
