@@ -100,7 +100,7 @@ image::{architecture-diagrams-root}/reconnect-local-workspace.svg["The user sele
 
 ===== Confirm the connection
 
-The user selects the synced workspace and <<authorizing-a-synchronization-device,authorizes this device>> if it does not already have access. Situate verifies that the local copy belongs to the selected workspace; a matching name alone is not enough. Before confirming, the user sees which local folder and synced workspace will be connected. Confirmation starts synchronization without changing the workspace recovery key, creating a new synced workspace, or replacing the local folder.
+The user selects the synced workspace and <<authorizing-a-synchronization-device,authorizes this device>> if it does not already have access. Situate verifies that the local copy belongs to the selected workspace; a matching name alone is not enough. In the pilot, reconnection requires the previously registered local folder and a saved checkpoint that Situate can verify against the current synced copy. Copying a folder or its workspace identifier does not transfer that registration. Before confirming, the user sees which local folder and synced workspace will be connected. Confirmation starts synchronization without changing the workspace recovery key, creating a new synced workspace, or replacing the local folder.
 
 If the match cannot be verified, access is unavailable, or the user cancels before confirming, the local copy remains usable. Situate does not modify the selected synced workspace. The user can check which synced workspace they selected, or download a separate copy if they have access.
 
