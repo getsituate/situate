@@ -30,6 +30,15 @@ pub(crate) mod recovery;
 #[cfg(desktop)]
 pub(crate) mod reservation;
 #[cfg(desktop)]
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "Workspace setup does not yet request a recovery key."
+    )
+)]
+mod setup;
+#[cfg(desktop)]
 #[expect(
     dead_code,
     reason = "Prepared ciphertext is not connected to the publication coordinator yet."
