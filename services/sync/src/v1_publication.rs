@@ -178,6 +178,7 @@ impl Store {
             if !first {
                 crate::v1_restart::invalidate_for_changed_tip(&mut tx, copy)?;
                 // The replaced tip cannot authorize a recovery admission.
+                crate::v1_pairing::invalidate_pairing(&mut tx, Some(copy))?;
                 tx.execute(
                     "DELETE FROM v1_recovery_challenges WHERE copy_id = $1",
                     &[copy],

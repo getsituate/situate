@@ -11,6 +11,7 @@ use crate::{
     genesis::OrdinaryReservation,
     read_digest,
     reservations::observe_time,
+    v1_pairing::invalidate_pairing,
     v1_publication::{committed_entry, verify_retained_metadata},
 };
 
@@ -47,7 +48,7 @@ impl Store {
         }
         let published = PublishedCopy::load(&mut tx, &copy)?;
         require_candidate(&published.log, &recipient)?;
-        let Some(now) = recovery_time(&mut tx)? else {
+        let Some(now) = proof_time(&mut tx)? else {
             tx.commit()?;
             return Err(Error::InvalidClock);
         };
@@ -139,7 +140,7 @@ impl Store {
         let copy = OrdinaryReservation::load_scoped(&mut tx, session, scope, namespace)?;
         let published = PublishedCopy::load(&mut tx, &copy)?;
         let challenge = pending(&mut tx, &copy, session, challenge_id)?;
-        let now = recovery_time(&mut tx)?;
+        let now = proof_time(&mut tx)?;
         tx.commit()?;
         let (Some(challenge), Some(now)) = (challenge, now) else {
             return Err(Error::Denied);
@@ -225,7 +226,7 @@ impl Store {
             };
         }
         let stored = pending(&mut tx, &copy, session, challenge.id)?;
-        let Some(now) = recovery_time(&mut tx)? else {
+        let Some(now) = proof_time(&mut tx)? else {
             tx.commit()?;
             return Err(Error::Denied);
         };
@@ -235,7 +236,7 @@ impl Store {
         }
         if now as u64 >= challenge.expires || published.log.tip().1 != *previous {
             // Commit the clock floor before replying: the deadline cannot become live again.
-            published.verify_recovery_at(entry, *previous)?;
+            published.verify_at(entry, *previous, "v1 recovery proof or entry")?;
             tx.commit()?;
             return Ok(EntryReceipt::Rejected(ReservationRejection::UnusableProof));
         }
@@ -264,7 +265,7 @@ impl Store {
             tx.commit()?;
             return Err(Error::Invalid("v1 recovery proof or entry"));
         }
-        let Some(now) = recovery_time(&mut tx)? else {
+        let Some(now) = proof_time(&mut tx)? else {
             tx.commit()?;
             return Err(Error::Denied);
         };
@@ -280,7 +281,8 @@ impl Store {
             &[&copy.copy, &counter, &session.device, &challenge.id.as_slice(), &operation.as_slice(), &hash.as_slice(), &entry.encode()],
         )?;
         crate::v1_restart::invalidate_for_changed_tip(&mut tx, &copy.copy)?;
-        // Every pending challenge on this copy is bound to the predecessor just replaced.
+        // Every pending proof on this copy is bound to the predecessor just replaced.
+        invalidate_pairing(&mut tx, Some(&copy.copy))?;
         tx.execute(
             "DELETE FROM v1_recovery_challenges WHERE copy_id = $1",
             &[&copy.copy],
@@ -340,10 +342,14 @@ impl PublishedCopy {
         })
     }
 
-    fn verify_recovery_at(&mut self, entry: &SignedEntry, predecessor: Digest) -> Result<()> {
-        let invalid = |_| Error::Invalid("v1 recovery proof or entry");
+    pub(crate) fn verify_at(
+        &mut self,
+        entry: &SignedEntry,
+        predecessor: Digest,
+        invalid: &'static str,
+    ) -> Result<()> {
         if self.log.tip().1 == predecessor {
-            return self.log.replay_recovery_admission(entry).map_err(invalid);
+            return self.log.replay(entry).map_err(|_| Error::Invalid(invalid));
         }
         let Some(((genesis, Some(record)), following)) = self.entries.split_first() else {
             return Err(Error::CorruptData);
@@ -360,7 +366,7 @@ impl PublishedCopy {
             }
             prefix.replay(next).map_err(|_| Error::CorruptData)?;
         }
-        prefix.replay_recovery_admission(entry).map_err(invalid)
+        prefix.replay(entry).map_err(|_| Error::Invalid(invalid))
     }
 
     pub(crate) fn load(tx: &mut Transaction<'_>, copy: &OrdinaryReservation) -> Result<Self> {
@@ -381,10 +387,13 @@ impl PublishedCopy {
             return Err(Error::CorruptData);
         }
         let rows = tx.query(
-            "SELECT counter, device_id, challenge_id, operation, entry_hash, entry
+            "SELECT counter, device_id, challenge_id, operation, entry_hash, entry, 2 AS kind
                FROM v1_recovery_admissions WHERE copy_id = $1
              UNION ALL
-             SELECT counter, device_id, NULL, operation, input_digest, entry
+             SELECT counter, device_id, attempt_id, operation, entry_hash, entry, 1
+               FROM v1_pairing_admissions WHERE copy_id = $1
+             UNION ALL
+             SELECT counter, device_id, NULL, operation, input_digest, entry, 4
                FROM v1_following_publications WHERE copy_id = $1 AND counter IS NOT NULL
              ORDER BY counter",
             &[&copy.copy],
@@ -394,11 +403,14 @@ impl PublishedCopy {
         }
         for row in rows {
             let entry = SignedEntry::decode(row.try_get(5)?).map_err(|_| Error::CorruptData)?;
-            let challenge_id: Option<&[u8]> = row.try_get(2)?;
-            match &entry.body().transition {
-                Transition::RecoveryAdmission { challenge, .. }
-                    if challenge_id == Some(challenge.id.as_slice()) => {}
-                Transition::Publication { .. } if challenge_id.is_none() => {}
+            let proof_id: Option<&[u8]> = row.try_get(2)?;
+            let kind: i32 = row.try_get(6)?;
+            match (&entry.body().transition, kind) {
+                (Transition::PairingAdmission { approval, .. }, 1)
+                    if proof_id == Some(approval.context().attempt.as_slice()) => {}
+                (Transition::RecoveryAdmission { challenge, .. }, 2)
+                    if proof_id == Some(challenge.id.as_slice()) => {}
+                (Transition::Publication { .. }, 4) if proof_id.is_none() => {}
                 _ => return Err(Error::CorruptData),
             }
             let actor: UuidV4 = row
@@ -508,7 +520,7 @@ fn challenge_current(log: &VerifiedLog, challenge: &RecoveryChallenge) -> bool {
         && challenge.record_hash == record.hash(log.scope())
 }
 
-fn recovery_time(tx: &mut Transaction<'_>) -> Result<Option<i64>> {
+pub(crate) fn proof_time(tx: &mut Transaction<'_>) -> Result<Option<i64>> {
     tx.query_one("SELECT id FROM v1_deployment WHERE id = 1 FOR UPDATE", &[])?;
     let row = tx.query_one(
         "WITH sample AS MATERIALIZED (SELECT floor(extract(epoch FROM clock_timestamp()))::bigint AS wall)
@@ -521,12 +533,13 @@ fn recovery_time(tx: &mut Transaction<'_>) -> Result<Option<i64>> {
     if now < floor {
         // After observed rollback, catching up to the floor must not reactivate a proof.
         tx.execute("DELETE FROM v1_recovery_challenges", &[])?;
+        invalidate_pairing(tx, None)?;
         return Ok(None);
     }
     Ok(Some(now))
 }
 
-fn page(
+pub(crate) fn page(
     scope: Scope,
     log: &VerifiedLog,
     mut entries: Vec<(SignedEntry, Option<RecoveryRecord>)>,

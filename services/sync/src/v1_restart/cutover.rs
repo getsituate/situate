@@ -207,6 +207,7 @@ fn retire_old(
            AND NOT EXISTS (SELECT 1 FROM v1_device_fences f WHERE f.copy_id = $3 AND f.device_id = d.id)",
         &[&successor, &account, &old_copy, &roster],
     )?;
+    crate::v1_pairing::invalidate_pairing(tx, Some(old_copy))?;
     tx.execute(
         "DELETE FROM v1_recovery_challenges WHERE copy_id = $1",
         &[&old_copy],
