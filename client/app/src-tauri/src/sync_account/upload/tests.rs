@@ -386,8 +386,28 @@ fn reconstruct_example(mut prepared: PreparedRevision, version: &str, identity: 
         })
         .unwrap();
 
-    installed
-        .with_admission(|admission| {
+    use crate::sync_account::{Reason, restore_ipc::finish_install};
+    assert!(
+        finish_install(
+            &installed,
+            other_binding,
+            || panic!("wrong binding locator"),
+            |_| panic!("wrong binding open")
+        )
+        .is_err()
+    );
+    assert!(!receiver.path().join("sync-bindings-v1").exists());
+    let remembered = std::cell::Cell::new(false);
+    finish_install(
+        &installed,
+        binding,
+        || {
+            assert!(receiver.path().join("sync-bindings-v1").exists());
+            remembered.set(true);
+            Err(Reason::Storage.into())
+        },
+        |admission| {
+            assert!(remembered.get());
             let prepared = situate_migrations::prepare_opened_with_plugin_history(
                 admission.path(),
                 admission.root(),
@@ -399,9 +419,10 @@ fn reconstruct_example(mut prepared: PreparedRevision, version: &str, identity: 
             prepared
                 .matches_opened(admission.root(), admission.marker())
                 .unwrap();
-            attach_restored(admission).unwrap();
-        })
-        .unwrap();
+            Ok(())
+        },
+    )
+    .unwrap();
     installed.with_admission(attach_restored).unwrap().unwrap();
     let record = fs::read_dir(receiver.path().join("sync-bindings-v1"))
         .unwrap()

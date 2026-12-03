@@ -5,7 +5,8 @@ use situate_core::{
     sync_mutation_journal::MutationJournal,
     sync_pin::{Pin, PinStore},
     sync_portable_inventory::{
-        InstallError, InstalledWorkspace, NewWorkspaceFolder, retire_unpublished_installation,
+        InstallError, InstalledAdmission, InstalledWorkspace, NewWorkspaceFolder,
+        retire_unpublished_installation,
     },
 };
 use situate_sync_protocol::{
@@ -19,7 +20,7 @@ use zeroize::Zeroizing;
 use super::{Action, Reply, Selection};
 use crate::{
     sync_account::{
-        Service,
+        Failure, Service,
         client::RECORD_VAULT_TIMEOUT,
         download::DownloadError,
         portable::MAX_STAGED_BYTES,
@@ -27,7 +28,7 @@ use crate::{
         reconstruct::{ReconstructionError, recover_new_folder_installation},
         records::RecordError,
         recovery::{RecoveryAttempt, RecoveryError, RecoveryKeys, RecoveryTarget},
-        setup::binding::attach_restored,
+        setup::{binding::attach_restored, exchange::runtime::remember_account},
     },
     workspaces::{open_sync_restore, sync_restore_parent},
 };
@@ -210,12 +211,19 @@ pub(super) async fn restore(app: tauri::AppHandle, request: Action) -> Result<Re
                 .await
                 .map_err(record_failure)?;
             let storage = data.clone();
+            let saved_email = email.clone();
             let opening_app = app.clone();
             let result = records
                 .prepare_selected(move || {
                     match recover_new_folder_installation(&storage, target, &target_folder) {
                         Ok(installed) => {
-                            bind_and_open(&opening_app, &installed)?;
+                            bind_and_open(
+                                &opening_app,
+                                &storage,
+                                &saved_email,
+                                target,
+                                &installed,
+                            )?;
                             Ok(None)
                         }
                         Err(InstallError::Storage(error))
@@ -269,7 +277,7 @@ pub(super) async fn restore(app: tauri::AppHandle, request: Action) -> Result<Re
                     let installed = assembled
                         .install_new_folder(target, &target_folder)
                         .map_err(install_failure)?;
-                    bind_and_open(&opening_app, &installed)
+                    bind_and_open(&opening_app, &data, &email, target, &installed)
                 })
                 .await
                 .map_err(record_failure)??;
@@ -335,11 +343,35 @@ fn confirm_destination(
     NewWorkspaceFolder::select(parent, name).map_err(|_| changed)
 }
 
-fn bind_and_open(app: &tauri::AppHandle, installed: &InstalledWorkspace) -> Result<(), String> {
+fn bind_and_open(
+    app: &tauri::AppHandle,
+    data: &Path,
+    email: &str,
+    target: RecoveryTarget,
+    installed: &InstalledWorkspace,
+) -> Result<(), String> {
+    finish_install(
+        installed,
+        target,
+        || remember_account(app, data, email, target.scope, target.device),
+        |admission| open_sync_restore(app, admission),
+    )
+}
+
+pub(in crate::sync_account) fn finish_install(
+    installed: &InstalledWorkspace,
+    target: RecoveryTarget,
+    remember: impl FnOnce() -> Result<(), Failure>,
+    open: impl FnOnce(&InstalledAdmission<'_>) -> Result<(), String>,
+) -> Result<(), String> {
     installed
         .with_admission(|admission| {
+            if admission.pin().scope != target.pin_scope() {
+                return Err("syncRestore.accountChanged".into());
+            }
             attach_restored(admission).map_err(|_| INTERRUPTED)?;
-            open_sync_restore(app, admission)
+            let _ = remember();
+            open(admission)
         })
         .map_err(|error| match error {
             InstallError::PinChanged => "syncRestore.installedRevisionChanged",
