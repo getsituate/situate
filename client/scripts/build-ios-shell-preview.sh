@@ -4,14 +4,15 @@ umask 077
 
 platform=simulator
 sdk=iphonesimulator
-triple=arm64-apple-ios17.0-simulator
+minimum_ios=17.0
+triple="arm64-apple-ios${minimum_ios}-simulator"
 slice=ios-arm64_x86_64-simulator
 info=basic_Info_Simulator.plist
 if [[ ${1:-} == --device ]]; then
     shift
     platform=device
     sdk=iphoneos
-    triple=arm64-apple-ios17.0
+    triple="arm64-apple-ios${minimum_ios}"
     slice=ios-arm64
     info=basic_Info.plist
 fi
@@ -63,7 +64,7 @@ PY
 
 build_args=(--project-path "$work/ios_system/ios_system.xcodeproj" --scheme ios_system
     --configuration Release --derived-data-path "$work/core-build" --prefer-xcodebuild
-    --json '{"extraArgs":["CODE_SIGNING_ALLOWED=NO","ARCHS=arm64","IPHONEOS_DEPLOYMENT_TARGET=17.0"]}')
+    --json "{\"extraArgs\":[\"CODE_SIGNING_ALLOWED=NO\",\"ARCHS=arm64\",\"IPHONEOS_DEPLOYMENT_TARGET=${minimum_ios}\"]}")
 if [[ $platform == simulator ]]; then
     build_args+=(--simulator-id "$destination")
 fi
@@ -90,6 +91,7 @@ fi
 plutil -replace CFBundleExecutable -string dash "$kit/dash.framework/Info.plist"
 plutil -replace CFBundleIdentifier -string Nicolas-Holzschuch.dash "$kit/dash.framework/Info.plist"
 plutil -replace CFBundleName -string dash "$kit/dash.framework/Info.plist"
+plutil -replace MinimumOSVersion -string "$minimum_ios" "$kit/dash.framework/Info.plist"
 install_name_tool -id @rpath/dash.framework/dash "$kit/dash.framework/dash" >&2
 
 release=https://github.com/holzschu/ios_system/releases/download/v3.0.6
