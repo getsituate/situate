@@ -1,7 +1,7 @@
 //! Portable v1 bootstrap for workspaces that have not initialized history or other stores.
 //! This is not a workspace revision: it neither carries Git history nor admits a workspace.
 
-use crate::{content, durable_storage, onboarding, workspace_identity};
+use crate::{content, durable_storage, localization, onboarding, workspace_identity};
 use cap_fs_ext::{DirExt, FollowSymlinks, OpenOptionsFollowExt};
 use cap_std::fs::{Dir, OpenOptions};
 use serde::{Deserialize, Serialize};
@@ -10,7 +10,11 @@ use situate_migrations::{
     WORKSPACE_METADATA_FILE, WORKSPACE_METADATA_LIMIT, restore_portable_bootstrap,
     validate_portable_bootstrap,
 };
-use std::{collections::BTreeSet, io, io::Read, path::Path};
+use std::{
+    collections::BTreeSet,
+    io::{self, Read, Write},
+    path::Path,
+};
 
 #[cfg(target_os = "macos")]
 mod assembly;
@@ -37,6 +41,8 @@ struct WorkspaceHeader {
     identity: String,
     compatibility: String,
     onboarding: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    localization: Option<String>,
 }
 
 #[derive(Deserialize, Serialize, PartialEq, Eq)]
@@ -74,6 +80,8 @@ pub fn validate_workspace_inventory(root: &Path) -> io::Result<()> {
             workspace_identity::FILE
             | WORKSPACE_METADATA_FILE
             | onboarding::FILE
+            | localization::FILE
+            | localization::LOCK
             | WORKING_METHOD
             | "layout.json"
             | "chat-model.json"
@@ -169,6 +177,17 @@ pub fn stage_header(
     if let Some(record) = &header.onboarding {
         onboarding::restore_portable_marker(&marker, record.as_bytes(), &scope)?;
     }
+    if let Some(record) = &header.localization {
+        let mut options = OpenOptions::new();
+        options
+            .write(true)
+            .create_new(true)
+            .follow(FollowSymlinks::No);
+        host::private_file_options(&mut options);
+        let mut file = marker.open_with(localization::FILE, &options)?;
+        file.write_all(record.as_bytes())?;
+        file.sync_all()?;
+    }
     if WorkspaceHeader::read(&marker)? != header {
         return Err(invalid("Workspace header staging verification failed"));
     }
@@ -191,15 +210,8 @@ impl WorkspaceHeader {
                 workspace_identity::MAX_BYTES,
             )?,
             compatibility: read_record(marker, WORKSPACE_METADATA_FILE, WORKSPACE_METADATA_LIMIT)?,
-            onboarding: match marker.symlink_metadata(onboarding::FILE) {
-                Ok(_) => Some(read_record(
-                    marker,
-                    onboarding::FILE,
-                    onboarding::MAX_BYTES,
-                )?),
-                Err(error) if error.kind() == io::ErrorKind::NotFound => None,
-                Err(error) => return Err(error),
-            },
+            onboarding: read_optional_record(marker, onboarding::FILE, onboarding::MAX_BYTES)?,
+            localization: read_optional_record(marker, localization::FILE, localization::LIMIT)?,
         };
         header.validate(None)?;
         Ok(header)
@@ -212,6 +224,16 @@ impl WorkspaceHeader {
         let scope = validate_markers(&self.identity, &self.compatibility, recipient)?;
         if let Some(record) = &self.onboarding {
             onboarding::validate_portable_record(record.as_bytes(), &scope)?;
+        }
+        if let Some(record) = &self.localization {
+            if record.len() as u64 > localization::LIMIT {
+                return Err(invalid("Workspace localization exceeds byte limit"));
+            }
+            localization::decode(
+                Some(record.as_bytes()),
+                &localization::Preferences::initial("en", None, None, None),
+            )
+            .map_err(|_| invalid("Invalid workspace localization record"))?;
         }
         Ok(scope)
     }
@@ -455,6 +477,14 @@ fn valid_note_name(name: &str) -> bool {
             stem.strip_prefix(prefix)
                 .is_some_and(|tail| tail.len() == 1 && tail.as_bytes()[0].is_ascii_digit())
         })
+}
+
+fn read_optional_record(dir: &Dir, name: &str, limit: u64) -> io::Result<Option<String>> {
+    match dir.symlink_metadata(name) {
+        Ok(_) => read_record(dir, name, limit).map(Some),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
 }
 
 fn read_record(dir: &Dir, name: &str, limit: u64) -> io::Result<String> {

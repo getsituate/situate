@@ -97,6 +97,41 @@ fn header_preserves_onboarding_progress_and_refuses_unknown_records() {
 }
 
 #[test]
+fn header_carries_workspace_localization_without_its_writer_lock() {
+    let source = fixture(V3);
+    let marker = source.path().join(MARKER);
+    let original = br#"{"version":1,"language":"en","formats":{"time":"24","date":"ymd","number":"comma-dot"},"retained":true}"#;
+    fs::write(marker.join(localization::FILE), original).unwrap();
+    fs::write(marker.join(localization::LOCK), []).unwrap();
+    validate_workspace_inventory(source.path()).unwrap();
+    let bytes = capture_header(source.path()).unwrap();
+    let staging = tempfile::tempdir().unwrap();
+    let staged = stage_header(&bytes, staging.path(), NEWER).unwrap();
+    let installed = staged.path().join(STAGED_MARKER);
+    assert_eq!(
+        fs::read(installed.join(localization::FILE)).unwrap(),
+        original
+    );
+    assert!(!installed.join(localization::LOCK).exists());
+
+    let invalid = br#"{"version":1,"language":"xx"}"#;
+    fs::write(marker.join(localization::FILE), invalid).unwrap();
+    assert!(capture_header(source.path()).is_err());
+    assert_eq!(fs::read(marker.join(localization::FILE)).unwrap(), invalid);
+    let mut altered: Value = serde_json::from_slice(&bytes).unwrap();
+    altered["localization"] = json!(std::str::from_utf8(invalid).unwrap());
+    assert!(
+        stage_header(
+            &serde_json::to_vec(&altered).unwrap(),
+            staging.path(),
+            NEWER
+        )
+        .is_err()
+    );
+    assert_eq!(fs::read_dir(staging.path()).unwrap().count(), 1);
+}
+
+#[test]
 fn incompatible_or_unclassified_header_leaves_no_staging_tree() {
     let source = fixture(V3);
     let mut bytes = capture_header(source.path()).unwrap();

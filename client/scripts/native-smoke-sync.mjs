@@ -134,10 +134,12 @@ export async function runSyncWorkspaceSmoke(
         "The garden gate opens at ten.\n",
       );
     }
-    assert.deepEqual(
-      await readFile(join(installed, ".situate/workspace.json")),
-      await readFile(join(source, ".situate/workspace.json")),
-    );
+    for (const record of ["workspace.json", "localization.json"]) {
+      assert.deepEqual(
+        await readFile(join(installed, ".situate", record)),
+        await readFile(join(source, ".situate", record)),
+      );
+    }
   } finally {
     for (const relay of relays.reverse()) await relay.close();
   }
