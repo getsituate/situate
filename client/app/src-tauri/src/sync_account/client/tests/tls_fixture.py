@@ -1,4 +1,5 @@
 import base64
+import hashlib
 import json
 from pathlib import Path
 import socket
@@ -80,9 +81,14 @@ def serve(raw, context, action, args, original):
                 release, response = sys.stdin.readline().split()
                 assert release == "release"
             else:
-                assert body == bytes.fromhex(expected)
+                held = {"held": True}
+                if expected == "digest":
+                    assert response == "hold"
+                    held["bodyDigest"] = hashlib.sha256(body).hexdigest()
+                else:
+                    assert body == bytes.fromhex(expected)
                 if response == "hold" or response.startswith("hold:"):
-                    print(json.dumps({"held": True}))
+                    print(json.dumps(held))
                     assert sys.stdin.readline().strip() == "release"
                     response = response.partition(":")[2]
             if response and response != "-":

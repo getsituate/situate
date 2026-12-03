@@ -15,6 +15,7 @@ mod pairing;
 #[path = "../../../upload/publication/tls_tests.rs"]
 mod publication;
 mod recovery;
+mod replacement;
 mod restart;
 
 const NAMESPACE: &str = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f";

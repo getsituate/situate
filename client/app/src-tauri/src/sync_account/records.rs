@@ -15,8 +15,9 @@ use situate_sync_protocol::{
     MAX_RECOVERY_OPENING_BYTES, MAX_RETAINED_UNIT_RESPONSE_BYTES, OpenRecoveryRequest,
     ProvisionalLogRequest, PublicationRequest, RECOVERY_CIPHERTEXT_BYTES, RecoveryAdmissionRequest,
     RecoveryChallenge, RecoveryLogPage, RecoveryLogRequest, RecoveryOpening, RecoveryRecord,
-    ReservationReceipt, ReservationRequest, ReservationResponse, RetainedUnitRequest, Scope,
-    SessionIdentity, SignedEntry, StagedUnitRequest, Transition, UnitRef, UuidV4,
+    RecoveryReplacementRequest, ReservationReceipt, ReservationRequest, ReservationResponse,
+    RetainedUnitRequest, Scope, SessionIdentity, SignedEntry, StagedUnitRequest, Transition,
+    UnitRef, UuidV4,
 };
 
 use super::{client::RecordSession, local_http::LocalHttp};
@@ -360,6 +361,38 @@ impl<'a> Records<'a> {
             return Err(RecordError::InvalidInput);
         }
         let mutation = request.entry().is_some();
+        let bytes = self
+            .post(
+                request.scope().service,
+                packet.to_vec(),
+                mutation,
+                MAX_RECEIPT_BYTES,
+            )
+            .await?;
+        request
+            .decode_receipt(&bytes)
+            .map_err(|_| unconfirmed(mutation))
+    }
+
+    pub(super) async fn read_replacement_receipt(
+        &self,
+        scope: Scope,
+        operation: Id,
+    ) -> Result<EntryReceipt, RecordError> {
+        let request = RecoveryReplacementRequest::read_receipt(scope, operation);
+        self.post_replacement_packet(&request, &request.encode())
+            .await
+    }
+
+    pub(super) async fn post_replacement_packet(
+        &self,
+        request: &RecoveryReplacementRequest,
+        packet: &[u8],
+    ) -> Result<EntryReceipt, RecordError> {
+        if request.encode() != packet {
+            return Err(RecordError::InvalidInput);
+        }
+        let mutation = request.submission().is_some();
         let bytes = self
             .post(
                 request.scope().service,
