@@ -12,6 +12,9 @@ mod download;
 #[cfg(desktop)]
 pub(crate) mod local_http;
 #[cfg(desktop)]
+#[expect(dead_code, reason = "Native pairing has no workspace IPC caller yet.")]
+pub(crate) mod pairing;
+#[cfg(desktop)]
 mod portable;
 #[cfg(desktop)]
 #[expect(

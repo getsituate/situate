@@ -480,7 +480,7 @@ pub(super) async fn load_verified_member(
     ))
 }
 
-fn pin_for_log(
+pub(super) fn pin_for_log(
     scope: PinScope,
     genesis_key: [u8; 32],
     log: &VerifiedLog,
@@ -498,7 +498,7 @@ fn pin_for_log(
     }
 }
 
-async fn confirm_content_key(
+pub(super) async fn confirm_content_key(
     records: &Records<'_>,
     log: &VerifiedLog,
     key: &[u8; 32],

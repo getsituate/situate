@@ -7,10 +7,6 @@ use super::{RecordError, Records, unconfirmed};
 
 const MAX_INBOX_BYTES: usize = 40 * 1024;
 
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "Pairing is not exposed through IPC.")
-)]
 impl Records<'_> {
     pub(in crate::sync_account) async fn pairing(
         &self,

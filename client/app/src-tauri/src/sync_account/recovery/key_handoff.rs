@@ -17,12 +17,12 @@ pub(in crate::sync_account) const KEY_VAULT: Store = Store::new(
     "Situate workspace synchronization key",
 );
 
-pub(super) struct SecuredPin {
+pub(in crate::sync_account) struct SecuredPin {
     expected: Pin,
     ready: Pin,
 }
 
-pub(super) fn secure(
+pub(in crate::sync_account) fn secure(
     vault: &dyn Vault,
     operation: [u8; 32],
     checkpoint: Pin,
@@ -53,7 +53,7 @@ pub(super) fn secure(
 }
 
 impl SecuredPin {
-    pub(super) fn commit(
+    pub(in crate::sync_account) fn commit(
         self,
         journal: &MutationJournal,
         pending: &PendingMutation,
