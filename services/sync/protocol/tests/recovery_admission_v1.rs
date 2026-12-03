@@ -1,6 +1,6 @@
 use situate_sync_protocol::{
-    EntryReceipt, Error, RecoveryAdmissionRequest, RecoveryChallenge, Scope, SignedEntry,
-    Transition,
+    EntryReceipt, Error, RecoveryAdmissionRequest, RecoveryChallenge, ReservationRejection, Scope,
+    SignedEntry, Transition,
 };
 
 fn fixture(source: &str, name: &str) -> Vec<u8> {
@@ -77,7 +77,7 @@ fn canonical_entry_request_and_receipts_match_independent_vectors() {
             "committed",
         ),
         (
-            lookup,
+            lookup.clone(),
             "lookup",
             EntryReceipt::NotRecorded,
             "lookup_pending",
@@ -93,6 +93,14 @@ fn canonical_entry_request_and_receipts_match_independent_vectors() {
         assert_eq!(request.encode_receipt(receipt), Ok(vector(receipt_wire)));
         assert_eq!(request.decode_receipt(&vector(receipt_wire)), Ok(receipt));
     }
+    let unusable = EntryReceipt::Rejected(ReservationRejection::UnusableProof);
+    assert_eq!(submit.encode_receipt(unusable), Ok(vector("unusable")));
+    assert_eq!(submit.decode_receipt(&vector("unusable")), Ok(unusable));
+    assert_eq!(
+        lookup.decode_receipt(&vector("lookup_unusable")),
+        Err(Error::InvalidCbor)
+    );
+    assert_eq!(lookup.encode_receipt(unusable), Err(Error::InvalidCbor));
     let mut wrong_hash = vector("committed");
     *wrong_hash.last_mut().unwrap() ^= 1;
     assert_eq!(submit.decode_receipt(&wrong_hash), Err(Error::InvalidCbor));

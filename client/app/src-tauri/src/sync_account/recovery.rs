@@ -8,13 +8,14 @@ use std::{
 
 use ring::signature::Ed25519KeyPair;
 use situate_core::{
-    sync_mutation_journal::{MutationJournal, MutationKey, PendingMutation},
+    sync_mutation_journal::{MutationJournal, MutationKey, PendingMutation, Resolution},
     sync_pin::{Pin, PinScope, PinStore},
 };
 use situate_sync_protocol::{
     Digest, EntryBody, EntryReceipt, GenesisAttachment, Id, LocalRecoveryRecipient, OpenedRecovery,
     ReceivedRecoveryChallenge, RecoveryAdmissionRequest, RecoveryKey, RecoveryLogRequest,
-    RecoveryProofError, Scope, SignedEntry, Transition, UuidV4, VerifiedLog, open_recovery,
+    RecoveryProofError, ReservationRejection, Scope, SignedEntry, Transition, UuidV4, VerifiedLog,
+    open_recovery,
 };
 use uuid::Uuid;
 
@@ -35,6 +36,7 @@ pub(crate) struct RecoveryTarget {
 
 #[derive(Clone, Copy)]
 pub(crate) enum RecoveryAttempt {
+    /// A new operation uses a fresh ID, never the ID of an earlier attempt.
     Begin(Id),
     Lookup,
     Retry,
@@ -47,6 +49,7 @@ pub(crate) enum RecoveryError {
     NoPending,
     InvalidPacket,
     Unconfirmed,
+    AttemptClosed,
     PinMismatch,
     Storage(io::Error),
     Transport(RecordError),
@@ -147,10 +150,10 @@ pub(super) async fn coordinate(
         return Err(RecoveryError::InvalidPacket);
     }
     let records = records.select_owner(target.scope, target.device).await?;
-    let data = data.to_owned();
+    let storage_path = data.to_owned();
     let (journal, pins, pending, saved) = records
         .prepare_selected(move || {
-            let journal = MutationJournal::open(&data, target.binding)?;
+            let journal = MutationJournal::open(&storage_path, target.binding)?;
             let pending = journal.pending()?;
             match (attempt, pending.is_some()) {
                 (RecoveryAttempt::Begin(_), true) => return Err(RecoveryError::Pending),
@@ -159,7 +162,7 @@ pub(super) async fn coordinate(
                 }
                 _ => (),
             }
-            let pins = PinStore::open(&data, target.pin_scope())?;
+            let pins = PinStore::open(&storage_path, target.pin_scope())?;
             let saved = match pins.load() {
                 Ok(pin) if target.returning || pending.is_some() => Some(pin),
                 Ok(_) => return Err(RecoveryError::PinMismatch),
@@ -286,12 +289,19 @@ pub(super) async fn coordinate(
             }
         }
     };
-    if receipt
-        != (EntryReceipt::Committed {
-            entry_hash: entry.hash(&scope),
-        })
-    {
-        return Err(RecoveryError::Unconfirmed);
+    match receipt {
+        EntryReceipt::Committed { entry_hash } if entry_hash == entry.hash(&scope) => {}
+        EntryReceipt::Rejected(ReservationRejection::UnusableProof) => {
+            let storage_path = data.to_owned();
+            records
+                .prepare_selected(move || {
+                    MutationJournal::open(&storage_path, target.binding)?
+                        .resolve(&pending, Resolution::AuthorizedTerminalRejection)
+                })
+                .await??;
+            return Err(RecoveryError::AttemptClosed);
+        }
+        _ => return Err(RecoveryError::Unconfirmed),
     }
     let log = verify_log(
         &records,

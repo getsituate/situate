@@ -188,14 +188,17 @@ fn dispatch(
     if let Ok(request) = RecoveryAdmissionRequest::decode(bytes) {
         let scope = request.scope();
         require_deployment(store, scope.service)?;
-        let committed = match request.entry() {
-            Some(entry) => store.admit_v1_recovery(session, scope, entry).map(Some),
-            None => store.v1_recovery_receipt(session, scope, request.operation()),
+        let receipt = match request.entry() {
+            Some(entry) => store.admit_v1_recovery(session, scope, entry),
+            None => store
+                .v1_recovery_receipt(session, scope, request.operation())
+                .map(|committed| {
+                    committed.map_or(EntryReceipt::NotRecorded, |entry_hash| {
+                        EntryReceipt::Committed { entry_hash }
+                    })
+                }),
         }
         .map_err(|error| record_error(store, bearer, error))?;
-        let receipt = committed.map_or(EntryReceipt::NotRecorded, |entry_hash| {
-            EntryReceipt::Committed { entry_hash }
-        });
         return request.encode_receipt(receipt).map_err(encoding_error);
     }
     if let Ok(request) = StagedUnitRequest::decode(bytes) {

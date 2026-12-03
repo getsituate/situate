@@ -6,8 +6,8 @@ use situate_core::{
     sync_pin::{KeyRef, Pin, PinScope, PinStore},
 };
 use situate_sync_protocol::{
-    EntryBody, Id, RecoveryKey, RecoveryLogPage, RecoveryOpening, ReservationRequest,
-    ReservationResponse, Transition,
+    EntryBody, Id, RecoveryKey, RecoveryLogPage, RecoveryOpening, ReservationRejection,
+    ReservationRequest, ReservationResponse, Transition,
 };
 use uuid::Uuid;
 
@@ -164,6 +164,65 @@ async fn reply(tls: &mut TlsFixture, request: &str, response: &[u8]) {
 
 #[tokio::test]
 #[ignore = "requires Python 3 and OpenSSL CLI to generate ephemeral private TLS fixtures"]
+async fn exact_terminal_reply_clears_the_request_without_pinning_or_opening_again() {
+    let pki = tempfile::tempdir().unwrap();
+    let data = tempfile::tempdir().unwrap();
+    let vault_dir = tempfile::tempdir().unwrap();
+    let vault = Arc::new(TestVault(vault_dir.path().to_owned()));
+    let mut tls = TlsFixture::start(pki.path());
+    let client = fixture_client(&tls.read().await, "a", NAMESPACE);
+    sign_in(&mut tls, "a", &client, data.path(), &vault).await;
+    let scenario = Scenario::new();
+    let target = scenario.target;
+    let records = || client.records(data.path(), vault.clone(), ADDRESS).unwrap();
+    let pins = PinStore::open(data.path(), scenario.pin.scope).unwrap();
+    let journal = MutationJournal::open(data.path(), target.binding).unwrap();
+    let exact = scenario.submit.encode();
+    let (result, ()) = tokio::join!(
+        coordinate(
+            records(),
+            data.path(),
+            target,
+            RecoveryAttempt::Begin(scenario.operation),
+            scenario.keys()
+        ),
+        async {
+            scenario.identify(&mut tls).await;
+            scenario.candidate(&mut tls).await;
+            reply(&mut tls, &hex(&exact), &[]).await;
+        },
+    );
+    assert!(matches!(
+        result,
+        Err(RecoveryError::Transport(RecordError::Indeterminate))
+    ));
+    assert_eq!(journal.pending().unwrap().unwrap().body(), exact);
+    let lookup = scenario.lookup();
+    let absent = record_reply(&lookup.encode_receipt(EntryReceipt::NotRecorded).unwrap());
+    let unusable = EntryReceipt::Rejected(ReservationRejection::UnusableProof);
+    let terminal = record_reply(&scenario.submit.encode_receipt(unusable).unwrap());
+    let (result, ()) = tokio::join!(
+        coordinate(
+            records(),
+            data.path(),
+            target,
+            RecoveryAttempt::Retry,
+            scenario.keys()
+        ),
+        async {
+            scenario.identify(&mut tls).await;
+            reply(&mut tls, &hex(&lookup.encode()), &absent).await;
+            reply(&mut tls, &hex(&exact), &terminal).await;
+        },
+    );
+    assert!(matches!(result, Err(RecoveryError::AttemptClosed)));
+    assert!(journal.pending().unwrap().is_none());
+    assert!(matches!(pins.load(), Err(error) if error.kind() == std::io::ErrorKind::NotFound));
+    tls.stop().await;
+}
+
+#[tokio::test]
+#[ignore = "requires Python 3 and OpenSSL CLI to generate ephemeral private TLS fixtures"]
 async fn lost_recovery_reply_resolves_only_the_original_packet_and_signed_chain() {
     let pki = tempfile::tempdir().unwrap();
     let data = tempfile::tempdir().unwrap();
@@ -212,7 +271,7 @@ async fn lost_recovery_reply_resolves_only_the_original_packet_and_signed_chain(
     ));
     assert!(matches!(pins.load(), Err(error) if error.kind() == std::io::ErrorKind::NotFound));
 
-    // Neither a fresh start, absence, nor a rejected exact replay can replace the packet.
+    // Neither a fresh start, absence, nor an access denial can replace the packet.
     let (result, ()) = tokio::join!(
         coordinate(
             records(),

@@ -1,5 +1,5 @@
 use crate::cbor::{self, Decoder};
-use crate::{EntryReceipt, Error, Id, Scope, SignedEntry, Transition};
+use crate::{EntryReceipt, Error, Id, ReservationRejection, Scope, SignedEntry, Transition};
 
 const ADMIT_RECOVERY: u64 = 2;
 const READ_RECEIPT: u64 = 51;
@@ -122,9 +122,11 @@ impl RecoveryAdmissionRequest {
     }
 
     fn check_receipt(&self, receipt: EntryReceipt) -> Result<(), Error> {
-        if let Some(entry) = self.entry() {
-            receipt.check_submission(entry, &self.scope)?;
+        match (self.entry(), receipt) {
+            (Some(_), EntryReceipt::Rejected(ReservationRejection::UnusableProof)) => Ok(()),
+            (_, EntryReceipt::Rejected(_)) => Err(Error::InvalidCbor),
+            (Some(entry), _) => receipt.check_submission(entry, &self.scope),
+            (None, _) => Ok(()),
         }
-        Ok(())
     }
 }
