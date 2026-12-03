@@ -420,22 +420,15 @@ async function save() {
 }
 @media (hover: hover) and (pointer: fine) {
   .conversation-row:not(:hover, :has(:focus-visible))
-    .conversation-actions[aria-expanded="false"] {
+    :is(.conversation-actions[aria-expanded="false"], .quick-archive) {
+    position: absolute;
+    inset-inline-end: 0;
     opacity: 0;
+    pointer-events: none;
   }
   @container conversation-list (min-width: 14rem) {
     .quick-archive.situate-icon-button {
       display: inline-grid;
-      position: absolute;
-      inset-inline-end: 0;
-      opacity: 0;
-      pointer-events: none;
-    }
-    .conversation-row:hover .quick-archive.situate-icon-button,
-    .conversation-row:has(:focus-visible) .quick-archive.situate-icon-button {
-      position: static;
-      opacity: 1;
-      pointer-events: auto;
     }
   }
 }
