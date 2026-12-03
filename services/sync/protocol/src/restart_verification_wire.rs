@@ -127,14 +127,14 @@ pub struct VerificationDeadline {
 }
 
 impl VerificationDeadline {
-    fn read(input: &mut Decoder<'_>) -> Result<Self, Error> {
+    pub(crate) fn read(input: &mut Decoder<'_>) -> Result<Self, Error> {
         Ok(Self {
             transaction: input.bytes_fixed()?,
             expires: NonZeroU64::new(input.uint()?).ok_or(Error::InvalidRecord)?,
         })
     }
 
-    fn write(self, out: &mut Vec<u8>) {
+    pub(crate) fn write(self, out: &mut Vec<u8>) {
         cbor::bytes(out, &self.transaction);
         cbor::uint(out, self.expires.get());
     }
