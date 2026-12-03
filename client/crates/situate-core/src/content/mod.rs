@@ -170,6 +170,7 @@ mod observation;
 #[cfg(test)]
 mod operation_tests;
 mod operations;
+pub mod portable_drafts;
 #[cfg(test)]
 mod publication_tests;
 mod references;
@@ -652,10 +653,7 @@ impl ContentStore {
                 draft: draft.clone(),
             })
             .map_err(|e| ContentError::DraftPersistence(e.to_string()))?;
-            let temp = temporary_file(&self.drafts, &bytes)?;
-            self.drafts.rename(&temp, &self.drafts, name)?;
-            sync_dir(&self.drafts)?;
-            Ok(())
+            write_draft_record(&self.drafts, &name, &bytes, DraftPublication::Replace)
         };
         persist().map_err(|error| match error {
             ContentError::DraftPersistence(_) => error,
@@ -984,14 +982,7 @@ fn read_drafts(directory: &Dir) -> Result<Vec<Draft>> {
         let Some(name) = name.to_str() else {
             continue;
         };
-        let Some(hash) = name.strip_suffix(".json") else {
-            continue;
-        };
-        if hash.len() != 40
-            || !hash
-                .bytes()
-                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-        {
+        if !is_draft_name(name) {
             continue;
         }
         let (bytes, _) = read_file(directory, name)?;
@@ -1138,12 +1129,41 @@ fn text_version(bytes: Vec<u8>) -> Result<TextVersion> {
     };
     version(&text)
 }
+fn is_draft_name(name: &str) -> bool {
+    name.strip_suffix(".json").is_some_and(|hash| {
+        hash.len() == 40
+            && hash
+                .bytes()
+                .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+    })
+}
+
 fn draft_name(path: &str) -> Result<String> {
     Ok(format!(
         "{}.json",
         Oid::hash_object(git2::ObjectType::Blob, path.as_bytes())?
     ))
 }
+enum DraftPublication {
+    Create,
+    Replace,
+}
+
+fn write_draft_record(
+    dir: &Dir,
+    name: &str,
+    bytes: &[u8],
+    publication: DraftPublication,
+) -> Result<()> {
+    let staged = temporary_file(dir, bytes)?;
+    match publication {
+        DraftPublication::Create => publish_new_file(dir, &staged, name)?,
+        DraftPublication::Replace => dir.rename(&staged, dir, name)?,
+    }
+    sync_dir(dir)?;
+    Ok(())
+}
+
 fn sync_dir(dir: &Dir) -> io::Result<()> {
     crate::durable_storage::sync_directory(dir)
 }
