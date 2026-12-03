@@ -818,8 +818,10 @@ function repository(t) {
   git("config", "user.name", "Fixture");
   git("config", "user.email", "fixture@example.invalid");
   // The registry checks test discovery without reading test contents.
-  for (const path of sourceFiles(root).filter((path) =>
-    /\.(test|spec)\.[cm]?[jt]sx?$/.test(path),
+  for (const path of sourceFiles(root).filter(
+    (path) =>
+      /\.(test|spec)\.[cm]?[jt]sx?$/.test(path) ||
+      path === "tools/screenshot-review/review.browser.mjs",
   )) {
     mkdirSync(dirname(join(directory, path)), { recursive: true });
     writeFileSync(join(directory, path), "");
