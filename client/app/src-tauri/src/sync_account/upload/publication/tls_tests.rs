@@ -323,6 +323,11 @@ async fn first_publication_reopens_exact_spool_and_confirms_lost_commit() {
     assert!(journal.pending().unwrap().is_some());
     assert!(pins.load().unwrap() == s.pin);
 
+    let spool = data
+        .path()
+        .join("sync-mutation-journal")
+        .join(format!("{}.publication", s.pin.scope.binding));
+    fs::remove_file(spool).unwrap();
     let (result, ()) = tokio::join!(run(PublicationAttempt::Lookup), async {
         s.identify(&mut tls).await;
         send_receipt(&mut tls, &lookup, committed).await;
@@ -383,7 +388,10 @@ async fn following_publication_preserves_intent_until_exact_terminal_reply() {
     let mut damaged = original.clone();
     *damaged.last_mut().unwrap() ^= 1;
     fs::write(&spool, &damaged).unwrap();
-    let (result, ()) = tokio::join!(run(PublicationAttempt::Retry), s.identify(&mut tls));
+    let (result, ()) = tokio::join!(run(PublicationAttempt::Retry), async {
+        s.identify(&mut tls).await;
+        send_receipt(&mut tls, &lookup, EntryReceipt::NotRecorded).await;
+    });
     assert!(matches!(result, Err(PublicationError::Protocol(_))));
     assert!(journal.pending().unwrap().unwrap() == pending);
     fs::write(&spool, original).unwrap();
