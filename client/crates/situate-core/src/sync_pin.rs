@@ -136,12 +136,26 @@ impl PinStore {
         decide: impl FnOnce(Pin) -> Result<T, E>,
     ) -> Result<T, E> {
         let _lock = self.acquire()?;
-        let pin = self
-            .read_pin()?
-            .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))?;
+        decide(self.load_locked()?)
+    }
+
+    /// Like the blocking pin decision, but returns `WouldBlock` without calling
+    /// `decide` if the pin is busy. Use when already holding a workspace lease.
+    /// The callback is local and synchronous and must not reenter pin storage.
+    pub fn try_with_stable_pin<T, E: From<io::Error>>(
+        &self,
+        decide: impl FnOnce(Pin) -> Result<T, E>,
+    ) -> Result<T, E> {
+        let lock = self.lock_file()?;
+        lock.try_lock().map_err(io::Error::from)?;
+        decide(self.load_locked()?)
+    }
+
+    fn load_locked(&self) -> io::Result<Pin> {
+        let pin = self.read_pin()?.ok_or(io::ErrorKind::NotFound)?;
         self.discard_stage()?;
         self.flush()?;
-        decide(pin)
+        Ok(pin)
     }
 
     /// Only call for a binding independently known to be new, after authenticating
@@ -218,11 +232,15 @@ impl PinStore {
     }
 
     fn acquire(&self) -> io::Result<File> {
-        let mut options = private_options();
-        options.read(true).write(true).create(true);
-        let file = self.open_checked(&self.lock, &options)?.into_std();
+        let file = self.lock_file()?;
         file.lock()?;
         Ok(file)
+    }
+
+    fn lock_file(&self) -> io::Result<File> {
+        let mut options = private_options();
+        options.read(true).write(true).create(true);
+        Ok(self.open_checked(&self.lock, &options)?.into_std())
     }
 
     fn open_checked(&self, name: &str, options: &OpenOptions) -> io::Result<cap_std::fs::File> {

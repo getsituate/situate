@@ -65,6 +65,34 @@ fn stable_decision_excludes_pin_writers_until_it_returns() {
 }
 
 #[test]
+fn nonblocking_decision_defers_to_a_held_pin_and_excludes_writers_during_apply() {
+    let root = tempfile::tempdir().unwrap();
+    let pins = store(root.path());
+    pins.initialize_new(&genesis()).unwrap();
+    let lock = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(path(root.path(), "lock"))
+        .unwrap();
+    lock.try_lock().unwrap();
+    let busy: io::Result<()> =
+        pins.try_with_stable_pin(|_| panic!("a busy pin cannot admit local writes"));
+    assert_eq!(busy.unwrap_err().kind(), io::ErrorKind::WouldBlock);
+    lock.unlock().unwrap();
+    pins.compare_and_replace(&genesis(), &published()).unwrap();
+    pins.try_with_stable_pin(|current| -> io::Result<()> {
+        assert!(current == published());
+        assert!(matches!(
+            lock.try_lock(),
+            Err(std::fs::TryLockError::WouldBlock)
+        ));
+        Ok(())
+    })
+    .unwrap();
+    lock.try_lock().unwrap();
+}
+
+#[test]
 fn a_missing_returning_pin_cannot_be_replaced() {
     let root = tempfile::tempdir().unwrap();
     let first = store(root.path());
