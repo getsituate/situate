@@ -294,6 +294,14 @@ async fn open_exchange_resumes_the_exact_capture_and_keeps_later_heads_detached(
         )))
     ));
     assert_eq!(pins.load().unwrap().head_revision, Some([10; 32]));
+    let pending = journal.pending().unwrap().unwrap();
+    linked.set_sync_enabled(false).unwrap();
+    assert!(matches!(run(false).await, Err(ExchangeError::Closed)));
+    let retained_intent = journal.pending().unwrap().unwrap();
+    assert!(retained_intent.key() == pending.key());
+    assert!(retained_intent.body() == pending.body());
+    assert_eq!(pins.load().unwrap().head_revision, Some([10; 32]));
+    linked.set_sync_enabled(true).unwrap();
     let committed = submitted.entry().unwrap();
     let Transition::Publication { head, previous, .. } = &committed.body().transition else {
         panic!("expected publication");
