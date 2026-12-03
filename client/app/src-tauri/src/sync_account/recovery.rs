@@ -434,6 +434,43 @@ pub(super) async fn load_verified_member(
     data: &Path,
     target: RecoveryTarget,
 ) -> Result<(VerifiedLog, OpenedRecovery, Pin), RecoveryError> {
+    let (member, opened) = load_member(records, key_vault, data, target, None, false).await?;
+    Ok((member.log, opened, member.pin))
+}
+
+pub(super) struct PinnedMemberLog {
+    pub log: VerifiedLog,
+    pub pin: Pin,
+    measured_bytes: Option<usize>,
+}
+
+#[cfg(target_os = "macos")]
+impl PinnedMemberLog {
+    pub(super) fn cacheable(&self) -> bool {
+        self.measured_bytes.is_some()
+    }
+}
+
+/// The selected owner and pending-journal checks are still required on cache hits.
+#[cfg(target_os = "macos")]
+pub(super) async fn load_exchange_member(
+    records: &Records<'_>,
+    key_vault: Arc<dyn Vault>,
+    data: &Path,
+    target: RecoveryTarget,
+    seed: Option<PinnedMemberLog>,
+) -> Result<(PinnedMemberLog, OpenedRecovery), RecoveryError> {
+    load_member(records, key_vault, data, target, seed, true).await
+}
+
+async fn load_member(
+    records: &Records<'_>,
+    key_vault: Arc<dyn Vault>,
+    data: &Path,
+    target: RecoveryTarget,
+    seed: Option<PinnedMemberLog>,
+    measure: bool,
+) -> Result<(PinnedMemberLog, OpenedRecovery), RecoveryError> {
     let storage_path = data.to_owned();
     let (pins, saved) = records
         .prepare_selected(move || {
@@ -448,22 +485,52 @@ pub(super) async fn load_verified_member(
             Ok::<_, RecoveryError>((pins, saved))
         })
         .await??;
-    let log = verify_pinned_member_log(records, target, &saved).await?;
+    let start = seed
+        .filter(|seed| seed.matches(target.scope, saved))
+        .map_or(ReplayStart::genesis(measure), |seed| ReplayStart {
+            log: Some(seed.log),
+            measured_bytes: seed.measured_bytes,
+        });
+    let (log, measured_bytes) = replay_log(
+        records,
+        target.scope,
+        saved.genesis_key,
+        Some(&saved),
+        None,
+        None,
+        start,
+    )
+    .await?;
+    require_pinned_member(&log, target, &saved)?;
     let next = pin_for_log(saved.scope, saved.genesis_key, &log, saved.key_ref);
     records
         .prepare_selected(move || pins.compare_and_replace(&saved, &next))
         .await??;
     let content_key = load_member_key(records, key_vault, next).await?;
     Ok((
-        log,
+        PinnedMemberLog {
+            log,
+            pin: next,
+            measured_bytes,
+        },
         OpenedRecovery {
             content_key,
             genesis_signing_key: saved.genesis_key,
         },
-        next,
     ))
 }
 
+impl PinnedMemberLog {
+    fn matches(&self, scope: Scope, saved: Pin) -> bool {
+        self.pin == saved
+            && self.measured_bytes.is_some()
+            && self.log.scope() == &scope
+            && self.log.creator().signing_key == saved.genesis_key
+            && pin_for_log(saved.scope, saved.genesis_key, &self.log, saved.key_ref) == saved
+    }
+}
+
+#[cfg(target_os = "macos")]
 async fn verify_pinned_member_log(
     records: &Records<'_>,
     target: RecoveryTarget,
@@ -478,10 +545,19 @@ async fn verify_pinned_member_log(
         None,
     )
     .await?;
+    require_pinned_member(&log, target, saved)?;
+    Ok(log)
+}
+
+fn require_pinned_member(
+    log: &VerifiedLog,
+    target: RecoveryTarget,
+    saved: &Pin,
+) -> Result<(), RecoveryError> {
     if log.device(target.device).is_none() || log.record().epoch != saved.epoch {
         return Err(RecoveryError::Unconfirmed);
     }
-    Ok(log)
+    Ok(())
 }
 
 async fn load_member_key(
@@ -583,11 +659,56 @@ pub(super) async fn verify_log(
     challenge: Option<(Id, Digest)>,
     exact_entry: Option<&SignedEntry>,
 ) -> Result<VerifiedLog, RecoveryError> {
+    replay_log(
+        records,
+        scope,
+        genesis,
+        saved,
+        challenge,
+        exact_entry,
+        ReplayStart::genesis(false),
+    )
+    .await
+    .map(|(log, _)| log)
+}
+
+const MAX_CACHED_FOLLOWING_BYTES: usize = 16 * 1024 * 1024;
+
+struct ReplayStart {
+    log: Option<VerifiedLog>,
+    measured_bytes: Option<usize>,
+}
+
+impl ReplayStart {
+    fn genesis(measure: bool) -> Self {
+        Self {
+            log: None,
+            measured_bytes: measure.then_some(0),
+        }
+    }
+}
+
+async fn replay_log(
+    records: &Records<'_>,
+    scope: Scope,
+    genesis: [u8; 32],
+    saved: Option<&Pin>,
+    challenge: Option<(Id, Digest)>,
+    exact_entry: Option<&SignedEntry>,
+    start: ReplayStart,
+) -> Result<(VerifiedLog, Option<usize>), RecoveryError> {
     check_genesis(saved, genesis)?;
-    let mut log: Option<VerifiedLog> = None;
-    let mut anchor = None;
+    let ReplayStart {
+        mut log,
+        mut measured_bytes,
+    } = start;
+    let mut anchor = log.as_ref().map(|base| base.tip().1);
+    let seeded = anchor.is_some();
+    if seeded && (saved.is_none() || challenge.is_some() || exact_entry.is_some()) {
+        return Err(RecoveryError::InvalidPacket);
+    }
     let mut tip = challenge.map(|(_, tip)| tip);
-    let mut pin_matched = saved.is_none();
+    let mut pin_matched = saved.is_none() || seeded;
     let mut entry_matched = exact_entry.is_none();
     loop {
         let request = RecoveryLogRequest::new(scope, anchor, 128, challenge.map(|(id, _)| id))?;
@@ -596,9 +717,14 @@ pub(super) async fn verify_log(
             .await?;
         // Member pages can advance while we read. Verify through the first
         // advertised tip, not a moving target. Candidate pages are challenge-bound.
+        let first = tip.is_none();
         let target = *tip.get_or_insert(page.tip);
         if page.entries.is_empty() {
-            return Err(RecoveryError::Unconfirmed);
+            return if seeded && first && anchor == Some(target) {
+                Ok((log.ok_or(RecoveryError::InvalidPacket)?, measured_bytes))
+            } else {
+                Err(RecoveryError::Unconfirmed)
+            };
         }
         for (entry, descriptor) in page.entries {
             match &mut log {
@@ -611,6 +737,21 @@ pub(super) async fn verify_log(
                         descriptor.ok_or(RecoveryError::InvalidPacket)?,
                     )?)
                 }
+            }
+            // Genesis, the first publication and the bounded roster have separate limits.
+            if entry.body().counter() > 1
+                && matches!(
+                    entry.body().transition,
+                    Transition::Publication { .. } | Transition::RecoveryReplacement { .. }
+                )
+            {
+                measured_bytes = measured_bytes
+                    .map(|bytes| {
+                        bytes
+                            + entry.encode().len()
+                            + descriptor.map_or(0, |record| record.encode().len())
+                    })
+                    .filter(|&bytes| bytes <= MAX_CACHED_FOLLOWING_BYTES);
             }
             let projection = log.as_ref().ok_or(RecoveryError::InvalidPacket)?;
             let (counter, hash) = projection.tip();
@@ -632,7 +773,7 @@ pub(super) async fn verify_log(
                 if !entry_matched {
                     return Err(RecoveryError::Unconfirmed);
                 }
-                return log.ok_or(RecoveryError::InvalidPacket);
+                return Ok((log.ok_or(RecoveryError::InvalidPacket)?, measured_bytes));
             }
         }
         let current = log.as_ref().ok_or(RecoveryError::InvalidPacket)?.tip().1;

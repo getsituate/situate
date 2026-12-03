@@ -13,7 +13,10 @@ use crate::{
         recovery::{RecoveryTarget, key_handoff},
         setup::{
             binding::OpenLinkedBinding,
-            exchange::{Exchange, ExchangeError, OpenSession, create_fixture_binding, exchange},
+            exchange::{
+                Exchange, ExchangeError, OpenSession, TestPoll, create_fixture_binding, exchange,
+                exchange_with_poll,
+            },
         },
         upload::prepare_open_workspace,
     },
@@ -132,6 +135,25 @@ async fn send_extended_log(
     .await;
 }
 
+async fn anchored_log(
+    tls: &mut TlsFixture,
+    scope: Scope,
+    anchor: Id,
+    entries: Vec<(SignedEntry, Option<RecoveryRecord>)>,
+) {
+    let tip = entries
+        .last()
+        .map_or(anchor, |(entry, _)| entry.hash(&scope));
+    let page = RecoveryLogPage { tip, entries };
+    let request = RecoveryLogRequest::new(scope, Some(anchor), 128, None).unwrap();
+    reply(
+        tls,
+        &request.encode(),
+        &record_reply(&page.encode(request).unwrap()),
+    )
+    .await;
+}
+
 fn link_creator(
     s: &Scenario,
     source: &Source,
@@ -207,11 +229,11 @@ async fn open_exchange_resumes_the_exact_capture_and_keeps_later_heads_detached(
     let launch = tls.read().await;
     let client = fixture_client(&launch, "a", NAMESPACE);
     sign_in(&mut tls, "a", &client, data, &vault).await;
-    let run = |may_sign: bool| {
-        exchange(
+    let mut poll = TestPoll::default();
+    let run = async |may_sign: bool, poll: &mut TestPoll| {
+        exchange_with_poll(
             client.records(data, vault.clone(), ADDRESS).unwrap(),
-            data,
-            s.scope.service,
+            (data, s.scope.service),
             OpenSession {
                 workspaces: &source.state,
                 window: WINDOW,
@@ -224,9 +246,11 @@ async fn open_exchange_resumes_the_exact_capture_and_keeps_later_heads_detached(
                 assert!(may_sign, "only a new publication may load signing material");
                 Ok(Ed25519KeyPair::from_seed_unchecked(&unhex(vector("rfc8032_seed"))).unwrap())
             },
+            poll,
         )
+        .await
     };
-    let unlinked = run(false).await;
+    let unlinked = run(false, &mut poll).await;
     assert!(
         matches!(unlinked, Err(ExchangeError::NotLinked)),
         "unexpected error: {:?}",
@@ -244,16 +268,32 @@ async fn open_exchange_resumes_the_exact_capture_and_keeps_later_heads_detached(
     )
     .unwrap();
     linked.set_sync_enabled(false).unwrap();
-    assert!(matches!(run(false).await, Err(ExchangeError::Closed)));
+    assert!(matches!(
+        run(false, &mut poll).await,
+        Err(ExchangeError::Closed)
+    ));
     linked.set_sync_enabled(true).unwrap();
 
-    let (result, ()) = tokio::join!(run(false), async {
+    let (result, ()) = tokio::join!(run(false, &mut poll), async {
         s.identify(&mut tls).await;
         s.send_log(&mut tls, None).await;
         retained(&mut tls, s.scope, &original, true).await;
     });
     assert!(matches!(result.unwrap(), Exchange::Unchanged));
-    let (result, ()) = tokio::join!(run(false), async {
+    let (result, ()) = tokio::join!(run(false, &mut poll), async {
+        s.identify(&mut tls).await;
+        s.send_log(&mut tls, None).await;
+        retained(&mut tls, s.scope, &original, false).await;
+    });
+    assert!(matches!(result.unwrap(), Exchange::Unchanged));
+    let (result, ()) = tokio::join!(run(false, &mut poll), async {
+        s.identify(&mut tls).await;
+        anchored_log(&mut tls, s.scope, pin.entry_hash, vec![]).await;
+        retained(&mut tls, s.scope, &original, false).await;
+    });
+    assert!(matches!(result.unwrap(), Exchange::Unchanged));
+    poll.account_locator = [7; 32];
+    let (result, ()) = tokio::join!(run(false, &mut poll), async {
         s.identify(&mut tls).await;
         s.send_log(&mut tls, None).await;
         retained(&mut tls, s.scope, &original, false).await;
@@ -263,9 +303,9 @@ async fn open_exchange_resumes_the_exact_capture_and_keeps_later_heads_detached(
     storage
         .create_conversation("local", "Local conversation")
         .unwrap();
-    let (result, (submitted, manifest)) = tokio::join!(run(true), async {
+    let (result, (submitted, manifest)) = tokio::join!(run(true, &mut poll), async {
         s.identify(&mut tls).await;
-        s.send_log(&mut tls, None).await;
+        anchored_log(&mut tls, s.scope, pin.entry_hash, vec![]).await;
         retained(&mut tls, s.scope, &original, false).await;
         let mut uploaded = Vec::new();
         for _ in &original {
@@ -296,7 +336,10 @@ async fn open_exchange_resumes_the_exact_capture_and_keeps_later_heads_detached(
     assert_eq!(pins.load().unwrap().head_revision, Some([10; 32]));
     let pending = journal.pending().unwrap().unwrap();
     linked.set_sync_enabled(false).unwrap();
-    assert!(matches!(run(false).await, Err(ExchangeError::Closed)));
+    assert!(matches!(
+        run(false, &mut poll).await,
+        Err(ExchangeError::Closed)
+    ));
     let retained_intent = journal.pending().unwrap().unwrap();
     assert!(retained_intent.key() == pending.key());
     assert!(retained_intent.body() == pending.body());
@@ -309,7 +352,7 @@ async fn open_exchange_resumes_the_exact_capture_and_keeps_later_heads_detached(
     assert_eq!(previous.as_slice(), pin.entry_hash);
     assert_eq!(head.manifest(), &manifest[0].0);
     let lookup = PublicationRequest::read_receipt(s.scope, submitted.operation());
-    let (result, ()) = tokio::join!(run(false), async {
+    let (result, ()) = tokio::join!(run(false, &mut poll), async {
         s.identify(&mut tls).await;
         send_receipt(
             &mut tls,
@@ -323,7 +366,7 @@ async fn open_exchange_resumes_the_exact_capture_and_keeps_later_heads_detached(
     });
     assert!(matches!(result.unwrap(), Exchange::Published));
     assert!(journal.pending().unwrap().is_none());
-    let (result, ()) = tokio::join!(run(false), async {
+    let (result, ()) = tokio::join!(run(false, &mut poll), async {
         s.identify(&mut tls).await;
         send_extended_log(&mut tls, &s, committed, None).await;
         retained(&mut tls, s.scope, &manifest, false).await;
@@ -339,10 +382,20 @@ async fn open_exchange_resumes_the_exact_capture_and_keeps_later_heads_detached(
         .path()
         .join(".situate/history.git/refs/heads/main");
     let local_tip = fs::read(&tip).unwrap();
-    for _ in 0..2 {
-        let (result, ()) = tokio::join!(run(false), async {
+    for index in 0..2 {
+        let (result, ()) = tokio::join!(run(false, &mut poll), async {
             s.identify(&mut tls).await;
-            send_extended_log(&mut tls, &s, committed, Some(&second)).await;
+            if index == 0 {
+                anchored_log(
+                    &mut tls,
+                    s.scope,
+                    committed.hash(&s.scope),
+                    vec![(second.clone(), None)],
+                )
+                .await;
+            } else {
+                send_extended_log(&mut tls, &s, committed, Some(&second)).await;
+            }
             retained(&mut tls, s.scope, &changed, true).await;
         });
         let Exchange::Reconcile(inputs) = result.unwrap() else {
@@ -392,7 +445,7 @@ async fn open_exchange_resumes_the_exact_capture_and_keeps_later_heads_detached(
         account: s.scope.account,
         device: target.device,
     });
-    let (result, ()) = tokio::join!(run(false), async {
+    let (result, ()) = tokio::join!(run(false, &mut poll), async {
         tls.input
             .write_all(
                 format!(

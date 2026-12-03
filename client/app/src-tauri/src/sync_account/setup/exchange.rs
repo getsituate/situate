@@ -9,7 +9,7 @@ use situate_core::{
     sync_git_snapshot::stage_local_history,
     sync_mutation_journal::MutationJournal,
     sync_pack::StagedPack,
-    sync_pin::Pin,
+    sync_pin::{Pin, PinStore},
 };
 use situate_sync_protocol::{Id, ReservationRejection};
 
@@ -22,7 +22,7 @@ use crate::{
         recipient_keys,
         reconstruct::{DetachedWorkspace, ReconstructionError},
         records::{RecordError, Records},
-        recovery::{RecoveryError, RecoveryTarget, key_handoff::KEY_VAULT, load_verified_member},
+        recovery::{RecoveryError, RecoveryTarget, key_handoff::KEY_VAULT, load_exchange_member},
         upload::{
             PrepareError, SealContext, WorkspaceCapture, capture_open_workspace,
             publication::{
@@ -37,6 +37,7 @@ mod apply;
 mod cursor;
 mod fingerprint;
 pub(crate) mod runtime;
+mod verified;
 pub(crate) use cursor::{ExactHead, Integrated};
 use cursor::{Offer, Store};
 
@@ -155,6 +156,12 @@ pub(crate) struct Reconciliation {
     pub(in crate::sync_account) identical_owner_exports: bool,
 }
 
+struct Poll<'a> {
+    cache: &'a mut Option<verified::Cache>,
+    account_locator: Id,
+    pending_work: &'a (dyn Fn() + Sync),
+}
+
 /// Run on a blocking workspace worker that can await native Records I/O. The
 /// copy is resolved from the open workspace; this never links a folder.
 async fn run(
@@ -162,7 +169,7 @@ async fn run(
     binding: &OpenLinkedBinding,
     session: OpenSession<'_>,
     recipient_app: &str,
-    pending_work: impl Fn(),
+    poll: Poll<'_>,
 ) -> Result<Exchange, ExchangeError> {
     exchange_bound(
         records,
@@ -171,7 +178,7 @@ async fn run(
         recipient_app,
         Arc::new(KEY_VAULT),
         load_signing,
-        pending_work,
+        poll,
     )
     .await
 }
@@ -214,6 +221,13 @@ fn load_signing(
 }
 
 #[cfg(test)]
+#[derive(Default)]
+pub(in crate::sync_account) struct TestPoll {
+    cache: Option<verified::Cache>,
+    pub account_locator: Id,
+}
+
+#[cfg(test)]
 pub(in crate::sync_account) async fn exchange(
     records: Records<'_>,
     data: &Path,
@@ -223,7 +237,29 @@ pub(in crate::sync_account) async fn exchange(
     vault: Arc<dyn Vault>,
     signing: impl FnOnce(Pin, RecoveryTarget, bool) -> Result<Ed25519KeyPair, ExchangeError>,
 ) -> Result<Exchange, ExchangeError> {
-    let binding = session.resolve(data, service)?;
+    exchange_with_poll(
+        records,
+        (data, service),
+        session,
+        recipient_app,
+        vault,
+        signing,
+        &mut TestPoll::default(),
+    )
+    .await
+}
+
+#[cfg(test)]
+pub(in crate::sync_account) async fn exchange_with_poll(
+    records: Records<'_>,
+    location: (&Path, Id),
+    session: OpenSession<'_>,
+    recipient_app: &str,
+    vault: Arc<dyn Vault>,
+    signing: impl FnOnce(Pin, RecoveryTarget, bool) -> Result<Ed25519KeyPair, ExchangeError>,
+    tick: &mut TestPoll,
+) -> Result<Exchange, ExchangeError> {
+    let binding = session.resolve(location.0, location.1)?;
     exchange_bound(
         records,
         &binding,
@@ -231,7 +267,11 @@ pub(in crate::sync_account) async fn exchange(
         recipient_app,
         vault,
         signing,
-        || {},
+        Poll {
+            cache: &mut tick.cache,
+            account_locator: tick.account_locator,
+            pending_work: &|| {},
+        },
     )
     .await
 }
@@ -243,8 +283,9 @@ async fn exchange_bound(
     recipient_app: &str,
     vault: Arc<dyn Vault>,
     signing: impl FnOnce(Pin, RecoveryTarget, bool) -> Result<Ed25519KeyPair, ExchangeError>,
-    pending_work: impl Fn(),
+    poll: Poll<'_>,
 ) -> Result<Exchange, ExchangeError> {
+    let previous_cache = poll.cache.take();
     let data = binding.data();
     let target = target(binding);
     let check = || recheck_binding(binding).is_ok() && session.admits();
@@ -253,7 +294,7 @@ async fn exchange_bound(
     let state = cursor.load()?;
     let pending = MutationJournal::open(data, target.binding)?.pending()?;
     if pending.is_some() {
-        pending_work();
+        (poll.pending_work)();
     }
     if pending
         .as_ref()
@@ -277,18 +318,27 @@ async fn exchange_bound(
         .await;
     }
 
-    let (log, key, pin) = load_verified_member(&records, vault, data, target)
+    let owner = verified::Owner {
+        binding: target.pin_scope(),
+        authorization: session.authorization.identity(),
+        account_locator: poll.account_locator,
+        cursor: state,
+    };
+    let seed = previous_cache.and_then(|cache| cache.take(&owner));
+    let (member, key) = load_exchange_member(&records, vault, data, target, seed)
         .await
         .map_err(|error| match error {
             RecoveryError::Transport(RecordError::AdmissionClosed) => ExchangeError::Closed,
             error => ExchangeError::Recovery(error),
         })?;
+    let pin = member.pin;
+    let log = &member.log;
     let context = log
         .manifest_head()
         .ok_or(ExchangeError::RemoteHeadMissing)?;
     let head = log.head().ok_or(ExchangeError::RemoteHeadMissing)?;
     let remote = ExactHead::new(pin.epoch.get(), head);
-    let bytes = read_manifest_unit(&records, &log)
+    let bytes = read_manifest_unit(&records, log)
         .await
         .map_err(download_error)?;
     let inventory = open_inventory(&context, &key.content_key, &bytes, MAX_STAGED_BYTES)
@@ -303,11 +353,11 @@ async fn exchange_bound(
         return Err(ExchangeError::Closed);
     }
     if local != incoming.domains || state.integrated.is_some_and(|base| base != incoming) {
-        pending_work();
+        (poll.pending_work)();
     }
     if state.integrated != Some(incoming) {
         let same_history = fingerprint::same_history(&capture.snapshot, inventory.manifest());
-        let staged = stage_inventory(&records, data, &log, pin, &inventory, MAX_STAGED_BYTES)
+        let staged = stage_inventory(&records, data, log, pin, &inventory, MAX_STAGED_BYTES)
             .await
             .map_err(download_error)?;
         let stage_data = data.to_owned();
@@ -393,6 +443,15 @@ async fn exchange_bound(
         return Ok(Exchange::Reconcile(inputs));
     }
     if local == incoming.domains {
+        if let Some(cache) = verified::Cache::retain(owner, member) {
+            if PinStore::open(data, pin.scope)?.load()? != pin || cursor.load()? != state {
+                return Err(ExchangeError::Recovery(RecoveryError::PinMismatch));
+            }
+            if !check() {
+                return Err(ExchangeError::Closed);
+            }
+            *poll.cache = Some(cache);
+        }
         return Ok(Exchange::Unchanged);
     }
 
@@ -435,7 +494,7 @@ async fn exchange_bound(
     })?;
     let attempt = PublicationAttempt::Begin(Box::new(NewPublication {
         operation,
-        predecessor: log,
+        predecessor: member.log,
         prepared,
         signing: &signing,
     }));
