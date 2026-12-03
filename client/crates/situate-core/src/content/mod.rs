@@ -177,6 +177,7 @@ mod publication_tests;
 mod references;
 #[cfg(test)]
 mod reversal_lineage_tests;
+pub mod sync_apply;
 pub mod sync_conflicts;
 #[cfg(test)]
 mod text_write_tests;
@@ -281,6 +282,7 @@ impl ContentStore {
         };
         let repo = if exists {
             let directory = child_dir(&marker, "history.git")?;
+            sync_apply::require_no_interrupted_apply(&directory)?;
             reject_links(&directory)?;
             // Older Unix writers could leave unflushed, unreferenced objects.
             // Older Windows initialization failed before publishing history.git.

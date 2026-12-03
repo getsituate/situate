@@ -1,0 +1,316 @@
+use super::*;
+use crate::{content::Draft, sync_git_snapshot::stage_local_history, sync_pack::StagedPack};
+use std::{
+    cell::{Cell, RefCell},
+    fs,
+    path::Path,
+};
+
+thread_local! {
+    static COLLISION: RefCell<Option<&'static str>> = const { RefCell::new(None) };
+    static INTERRUPT_AFTER_REF: Cell<bool> = const { Cell::new(false) };
+}
+
+pub(super) fn after_ref() -> Result<()> {
+    if INTERRUPT_AFTER_REF.replace(false) {
+        return Err(io::Error::other("interrupted apply").into());
+    }
+    Ok(())
+}
+
+pub(super) fn before_addition(root: &Dir, name: &str) {
+    COLLISION.with(|target| {
+        if *target.borrow() == Some(name) {
+            target.take();
+            root.write(name, b"external work").unwrap();
+        }
+    });
+}
+
+const LIMIT: u64 = 1024 * 1024;
+
+struct Copies {
+    local: tempfile::TempDir,
+    incoming: tempfile::TempDir,
+    private: tempfile::TempDir,
+    writer: ContentStore,
+    other: ContentStore,
+}
+
+impl Copies {
+    fn new() -> Self {
+        let local = tempfile::tempdir().unwrap();
+        let incoming = tempfile::tempdir().unwrap();
+        let private = tempfile::tempdir().unwrap();
+        for root in [&local, &incoming] {
+            fs::create_dir(root.path().join(".situate")).unwrap();
+            fs::write(root.path().join("original.md"), b"same bytes").unwrap();
+        }
+        let writer = ContentStore::open(local.path()).unwrap();
+        copy_directory(
+            &local.path().join(".situate/history.git"),
+            &incoming.path().join(".situate/history.git"),
+        );
+        let other = ContentStore::open(incoming.path()).unwrap();
+        assert_eq!(tip(&writer), tip(&other));
+        Self {
+            local,
+            incoming,
+            private,
+            writer,
+            other,
+        }
+    }
+
+    fn local_selection(&self) -> GitHistorySelection {
+        self.writer
+            .select_git_history(self.local.path(), self.private.path())
+            .unwrap()
+    }
+
+    fn stage_incoming(&self) -> (StagedPack, GitHistoryRoots) {
+        let capture = self
+            .other
+            .capture_git_history(self.incoming.path(), self.private.path(), LIMIT)
+            .unwrap();
+        let roots = capture.roots.clone();
+        (
+            stage_local_history(capture, self.private.path(), LIMIT).unwrap(),
+            roots,
+        )
+    }
+}
+
+fn copy_directory(from: &Path, to: &Path) {
+    fs::create_dir(to).unwrap();
+    for entry in fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let target = to.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy_directory(&entry.path(), &target);
+        } else {
+            fs::copy(entry.path(), target).unwrap();
+        }
+    }
+}
+
+fn tip(store: &ContentStore) -> Oid {
+    store.repo.refname_to_id(ACTIVE_REF).unwrap()
+}
+
+fn prepare_copy<'a>(
+    local: &'a GitHistorySelection,
+    stage: &'a StagedPack,
+    roots: &GitHistoryRoots,
+) -> ApplyResult<FastForward<'a>> {
+    prepare(
+        local,
+        Repository::open_bare(stage.repository().path()).unwrap(),
+        roots,
+    )
+}
+
+#[test]
+fn adds_incoming_files_with_original_anchors_without_touching_local_files_or_drafts() {
+    let mut copies = Copies::new();
+    let base = copies.writer.read_text("original.md").unwrap();
+    let draft = Draft {
+        path: "original.md".into(),
+        base: Some(base),
+        text: "pending local edit".into(),
+    };
+    copies.writer.stage_draft(&draft).unwrap();
+    let original = copies.local.path().join("original.md");
+    let identity = same_file::Handle::from_path(&original).unwrap();
+    let old_anchor = copies
+        .writer
+        .capture_reference("synthetic", "original.md", None)
+        .unwrap();
+    copies
+        .other
+        .create_text("incoming.md", "from another device")
+        .unwrap();
+    let new_anchor = copies
+        .other
+        .capture_reference("synthetic", "incoming.md", None)
+        .unwrap();
+    let local = copies.local_selection();
+    let (incoming, roots) = copies.stage_incoming();
+    prepare_copy(&local, &incoming, &roots)
+        .unwrap()
+        .apply(&mut copies.writer)
+        .unwrap();
+
+    drop(copies.writer);
+    let reopened = ContentStore::open(copies.local.path()).unwrap();
+    assert_eq!(tip(&reopened), roots.active);
+    assert_eq!(fs::read(&original).unwrap(), b"same bytes");
+    assert_eq!(same_file::Handle::from_path(&original).unwrap(), identity);
+    assert_eq!(reopened.drafts().unwrap(), vec![draft]);
+    assert_eq!(
+        reopened
+            .resolve_reference_path(&old_anchor)
+            .unwrap()
+            .as_deref(),
+        Some("original.md")
+    );
+    assert_eq!(
+        reopened
+            .resolve_reference(&new_anchor)
+            .unwrap()
+            .unwrap()
+            .2
+            .text,
+        "from another device"
+    );
+    assert!(!is_interrupted(&reopened.history_dir).unwrap());
+}
+
+#[test]
+fn a_written_ref_does_not_make_an_interrupted_apply_successful() {
+    let mut copies = Copies::new();
+    copies
+        .other
+        .create_text("incoming.md", "from another device")
+        .unwrap();
+    let local = copies.local_selection();
+    let (incoming, roots) = copies.stage_incoming();
+    INTERRUPT_AFTER_REF.set(true);
+    let apply = prepare_copy(&local, &incoming, &roots).unwrap();
+    assert!(matches!(
+        apply.apply(&mut copies.writer),
+        Err(ApplyError::Interrupted)
+    ));
+    assert_eq!(tip(&copies.writer), roots.active);
+    assert!(
+        copies
+            .writer
+            .select_git_history(copies.local.path(), copies.private.path())
+            .is_err()
+    );
+    drop(copies.writer);
+    let root = copies.local.path();
+    assert_eq!(
+        fs::read(root.join("incoming.md")).unwrap(),
+        b"from another device"
+    );
+    assert_eq!(
+        fs::read_to_string(root.join(".situate/history.git").join(INTENT)).unwrap(),
+        format!("{}\n{}\n", local.roots().active, roots.active)
+    );
+    assert!(ContentStore::open(root).is_err());
+}
+
+#[test]
+fn matching_tree_does_not_authorize_delete_and_reuse() {
+    let mut copies = Copies::new();
+    copies.other.delete_entry("original.md").unwrap();
+    copies
+        .other
+        .create_text("original.md", "same bytes")
+        .unwrap();
+    copies
+        .other
+        .create_text("next.md", "additional entry")
+        .unwrap();
+    let local = copies.local_selection();
+    let (incoming, roots) = copies.stage_incoming();
+    assert!(matches!(
+        prepare_copy(&local, &incoming, &roots),
+        Err(ApplyError::Unsupported)
+    ));
+    assert_eq!(tip(&copies.writer), local.roots().active);
+    assert!(!copies.local.path().join("next.md").exists());
+}
+
+#[test]
+fn diverged_history_does_not_integrate_even_with_disjoint_changes() {
+    let mut copies = Copies::new();
+    copies.writer.create_text("local.md", "local").unwrap();
+    copies.other.create_text("incoming.md", "incoming").unwrap();
+    let local = copies.local_selection();
+    let (incoming, roots) = copies.stage_incoming();
+    assert!(matches!(
+        prepare_copy(&local, &incoming, &roots),
+        Err(ApplyError::Unsupported)
+    ));
+    assert_eq!(
+        fs::read(copies.local.path().join("local.md")).unwrap(),
+        b"local"
+    );
+    assert!(!copies.local.path().join("incoming.md").exists());
+}
+
+#[test]
+fn rejects_intervening_commit_and_pending_draft_at_incoming_path() {
+    let mut copies = Copies::new();
+    copies.other.create_text("incoming.md", "incoming").unwrap();
+    let local = copies.local_selection();
+    let (incoming, roots) = copies.stage_incoming();
+    let draft = Draft {
+        path: "incoming.md".into(),
+        base: None,
+        text: "local draft".into(),
+    };
+    copies.writer.stage_draft(&draft).unwrap();
+    let apply = prepare_copy(&local, &incoming, &roots).unwrap();
+    assert!(matches!(
+        apply.apply(&mut copies.writer),
+        Err(ApplyError::Stale)
+    ));
+    assert_eq!(copies.writer.drafts().unwrap(), vec![draft]);
+    copies.writer.discard_draft("incoming.md").unwrap();
+    copies.writer.create_text("later.md", "local edit").unwrap();
+    let later = tip(&copies.writer);
+    let apply = prepare_copy(&local, &incoming, &roots).unwrap();
+    assert!(matches!(
+        apply.apply(&mut copies.writer),
+        Err(ApplyError::Stale)
+    ));
+    assert_eq!(tip(&copies.writer), later);
+    assert!(!copies.local.path().join("incoming.md").exists());
+    assert!(!is_interrupted(&copies.writer.history_dir).unwrap());
+}
+
+#[test]
+fn late_collision_retains_both_snapshots_and_blocks_replay_after_reopen() {
+    let mut copies = Copies::new();
+    copies.other.create_text("a.md", "first addition").unwrap();
+    copies.other.create_text("b.md", "second addition").unwrap();
+    let local = copies.local_selection();
+    let (incoming, roots) = copies.stage_incoming();
+    COLLISION.set(Some("b.md"));
+    let apply = prepare_copy(&local, &incoming, &roots).unwrap();
+    assert!(matches!(
+        apply.apply(&mut copies.writer),
+        Err(ApplyError::Interrupted)
+    ));
+    assert_eq!(tip(&copies.writer), local.roots().active);
+    assert!(copies.writer.record_external_changes().is_err());
+    assert!(matches!(
+        prepare_copy(&local, &incoming, &roots)
+            .unwrap()
+            .apply(&mut copies.writer),
+        Err(ApplyError::Interrupted)
+    ));
+    drop(copies.writer);
+    drop(incoming);
+    let root = copies.local.path();
+    assert_eq!(fs::read(root.join("a.md")).unwrap(), b"first addition");
+    assert_eq!(fs::read(root.join("b.md")).unwrap(), b"external work");
+    let repo = Repository::open_bare(root.join(".situate/history.git")).unwrap();
+    let tree = repo.find_commit(roots.active).unwrap().tree().unwrap();
+    assert_eq!(
+        repo.find_blob(tree.get_name("b.md").unwrap().id())
+            .unwrap()
+            .content(),
+        b"second addition"
+    );
+    assert_eq!(
+        repo.refname_to_id(ACTIVE_REF).unwrap(),
+        local.roots().active
+    );
+    assert!(
+        matches!(ContentStore::open(root), Err(ContentError::History(message)) if message == "native.content.history.syncApplyInterrupted")
+    );
+}

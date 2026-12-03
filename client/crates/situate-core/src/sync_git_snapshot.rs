@@ -86,7 +86,6 @@ pub fn stage_local_history(
 /// Private bare history verified by both the bounded Git reader and the content writer.
 pub struct ValidatedGitHistory {
     pack: MaterializedPack,
-    #[cfg(target_os = "macos")]
     roots: GitHistoryRoots,
 }
 
@@ -95,7 +94,6 @@ impl ValidatedGitHistory {
         self.pack.path()
     }
 
-    #[cfg(target_os = "macos")]
     pub(crate) fn roots(&self) -> &GitHistoryRoots {
         &self.roots
     }
@@ -121,7 +119,6 @@ pub fn stage_authenticated_history(
     git_snapshot::install_staged_refs(&repo, roots)?;
     Ok(ValidatedGitHistory {
         pack: staged,
-        #[cfg(target_os = "macos")]
         roots: roots.clone(),
     })
 }
