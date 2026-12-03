@@ -322,6 +322,60 @@ test("ongoing close waits for its own native check and shows only a durable sync
   await expect.poll(() => closes(page)).toEqual([false]);
 });
 
+test("stopping synchronization keeps pending work without waiting on close", async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    let status: ExchangeStatus = {
+      bindingId: "429debbc-9aba-4f82-84c6-775f8abec96a",
+      phase: "pending",
+      checkId: null,
+      lastIntegratedAt: null,
+      knownPending: true,
+    };
+    Reflect.set(
+      window,
+      "__syncRuntimeInvoke",
+      (
+        { scope, request }: { scope: string; request: { action: string } },
+        emit: (name: string, payload: unknown) => void,
+      ) => {
+        if (request.action === "pause") {
+          status = { ...status, phase: "paused" };
+          emit("workspace-sync-runtime-changed", { scope, status });
+        }
+        if (request.action === "syncNow")
+          throw new Error("Unexpected sync check");
+        return { scope, status };
+      },
+    );
+  });
+  await settings(page, true, true, "linked");
+  await button(page, "Synchronization").click();
+  const stop = button(page, "Stop syncing on this device");
+  await stop.click();
+  const confirmation = page.getByRole("dialog", {
+    name: "Stop syncing on this device?",
+  });
+  await expect(confirmation).toContainText(
+    "Changes that haven’t synced stay on this device.",
+  );
+  await confirmation
+    .getByRole("button", { name: "Cancel", exact: true })
+    .click();
+  await expect(stop).toBeVisible();
+  await stop.click();
+  await confirmation
+    .getByRole("button", { name: "Stop syncing", exact: true })
+    .click();
+  await expect(
+    page.getByRole("heading", { name: "Sync stopped on this device" }),
+  ).toBeVisible();
+  await button(page, "Workspace menu").click();
+  await page.getByRole("menuitem", { name: "Close workspace" }).click();
+  await expect.poll(() => closes(page)).toEqual([false]);
+});
+
 test("waiting closes only after the native publication signal", async ({
   page,
 }) => {

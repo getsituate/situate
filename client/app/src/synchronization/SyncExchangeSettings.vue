@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { onBeforeUnmount, ref, useId } from "vue";
 import { t } from "@situate/localization";
-import { SituateButton } from "@situate/ui";
+import { SituateButton, SituateDialog } from "@situate/ui";
 import ErrorDialog from "../errors/ErrorDialog.vue";
 import SyncSignIn from "./SyncSignIn.vue";
 import SyncLastIntegrated from "./SyncLastIntegrated.vue";
@@ -11,28 +11,39 @@ import {
   type ExchangeStatus,
 } from "./exchange-status";
 
-const props = defineProps<{ scope: string; exchange: ExchangeStatus }>();
+const props = defineProps<{
+  scope: string;
+  workspaceName: string;
+  exchange: ExchangeStatus;
+}>();
 const id = useId();
 const signIn = ref(false);
+const confirmStop = ref(false);
 const busy = ref(false);
-const error = ref(false);
+const error = ref<"pause" | "continue">();
 let active = true;
 onBeforeUnmount(() => {
   active = false;
 });
 
-async function run(action: "resume" | "syncNow", email?: string) {
+async function run(action: "resume" | "syncNow" | "pause", email?: string) {
   if (busy.value) return;
   busy.value = true;
   signIn.value = false;
+  confirmStop.value = false;
   try {
     const reply = await workspaceExchange(
       props.scope,
       action === "resume" ? { action, email } : { action },
     );
-    if (reply.scope !== props.scope || !reply.status) throw new Error();
+    if (
+      reply.scope !== props.scope ||
+      reply.status?.bindingId !== props.exchange.bindingId ||
+      (action === "pause" && reply.status.phase !== "paused")
+    )
+      throw new Error();
   } catch {
-    if (active) error.value = true;
+    if (active) error.value = action === "pause" ? "pause" : "continue";
   } finally {
     if (active) busy.value = false;
   }
@@ -58,14 +69,6 @@ async function run(action: "resume" | "syncNow", email?: string) {
       {{ t("syncPilot.signIn") }}
     </SituateButton>
     <SituateButton
-      v-else-if="exchange.phase === 'paused'"
-      size="small"
-      :disabled="busy"
-      @click="run('resume')"
-    >
-      {{ t("syncExchange.resume") }}
-    </SituateButton>
-    <SituateButton
       v-else-if="exchange.phase === 'unavailable'"
       size="small"
       :disabled="busy"
@@ -73,7 +76,41 @@ async function run(action: "resume" | "syncNow", email?: string) {
     >
       {{ t("syncExchange.checkAgain") }}
     </SituateButton>
+    <SituateButton
+      v-if="exchange.phase !== 'paused'"
+      variant="secondary"
+      size="small"
+      :disabled="busy"
+      @click="confirmStop = true"
+    >
+      {{ t("syncExchange.stop") }}
+    </SituateButton>
   </section>
+  <SituateDialog
+    :open="confirmStop"
+    :aria-labelledby="`${id}-stop`"
+    :aria-describedby="`${id}-stop-effect`"
+    @cancel.prevent="confirmStop = false"
+  >
+    <template #header>
+      <h2 :id="`${id}-stop`">{{ t("syncExchange.stopTitle") }}</h2>
+    </template>
+    <div :id="`${id}-stop-effect`">
+      <p>
+        <strong>{{ workspaceName }}</strong>
+      </p>
+      <p>{{ t("syncExchange.stopEffect") }}</p>
+      <p v-if="exchange.knownPending">{{ t("syncExchange.stopPending") }}</p>
+    </div>
+    <template #actions>
+      <SituateButton variant="secondary" autofocus @click="confirmStop = false">
+        {{ t("navigation.cancel") }}
+      </SituateButton>
+      <SituateButton @click="run('pause')">
+        {{ t("syncExchange.stopConfirm") }}
+      </SituateButton>
+    </template>
+  </SituateDialog>
   <SyncSignIn
     v-if="signIn"
     setup
@@ -81,8 +118,12 @@ async function run(action: "resume" | "syncNow", email?: string) {
     @continue="run('resume', $event)"
   />
   <ErrorDialog
-    :open="error"
-    :message="t('syncExchange.actionFailed')"
-    @dismiss="error = false"
+    :open="!!error"
+    :message="
+      error === 'pause'
+        ? t('syncExchange.stopFailed')
+        : t('syncExchange.actionFailed')
+    "
+    @dismiss="error = undefined"
   />
 </template>

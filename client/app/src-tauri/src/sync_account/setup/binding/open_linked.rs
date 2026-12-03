@@ -5,6 +5,8 @@ use crate::sync_account::portable::private_data_root;
 #[cfg(target_os = "macos")]
 use situate_core::sync_pin::Pin;
 
+mod local_use;
+
 pub(in crate::sync_account) struct OpenLinkedBinding {
     data: PathBuf,
     workspace: PathBuf,
@@ -254,6 +256,13 @@ mod tests {
         assert_eq!(held.id(), scope.binding);
         assert_eq!(held.scope().copy.as_bytes(), scope.copy.as_bytes());
         assert_eq!(held.actor().as_bytes(), scope.device.as_bytes());
+        assert!(held.sync_enabled().unwrap());
+        let saved = PinStore::open(&data, scope).unwrap().load().unwrap();
+        held.set_sync_enabled(false).unwrap();
+        assert!(!open().unwrap().sync_enabled().unwrap());
+        assert!(PinStore::open(&data, scope).unwrap().load().unwrap() == saved);
+        open().unwrap().set_sync_enabled(true).unwrap();
+        assert!(held.sync_enabled().unwrap());
         fs::rename(&data, root.join("old-data")).unwrap();
         fs::create_dir(&data).unwrap();
         assert!(held.recheck().is_err());

@@ -11,7 +11,10 @@ use super::*;
 use crate::{
     sync_account::{
         recovery::{RecoveryTarget, key_handoff},
-        setup::exchange::{Exchange, ExchangeError, OpenSession, create_fixture_binding, exchange},
+        setup::{
+            binding::OpenLinkedBinding,
+            exchange::{Exchange, ExchangeError, OpenSession, create_fixture_binding, exchange},
+        },
         upload::prepare_open_workspace,
     },
     workspaces::sync_capture_tests::{Source, VERSION, WINDOW},
@@ -220,6 +223,17 @@ async fn open_exchange_resumes_the_exact_capture_and_keeps_later_heads_detached(
             &CONTENT_KEY,
         )
         .unwrap();
+    let linked = OpenLinkedBinding::load(
+        data,
+        &location.id,
+        Path::new(&location.handle),
+        s.scope.service,
+    )
+    .unwrap();
+    linked.set_sync_enabled(false).unwrap();
+    assert!(matches!(run(false).await, Err(ExchangeError::Closed)));
+    linked.set_sync_enabled(true).unwrap();
+
     let (result, ()) = tokio::join!(run(false), async {
         s.identify(&mut tls).await;
         s.send_log(&mut tls, None).await;
