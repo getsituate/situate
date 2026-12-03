@@ -229,6 +229,8 @@ pub(in crate::sync_account) async fn coordinate(
     content_vault: Arc<dyn Vault>,
 ) -> Result<GenesisState, GenesisError> {
     let records = records.select_owner(target.scope, target.device).await?;
+    #[cfg(all(feature = "native-smoke", target_os = "macos"))]
+    crate::native_smoke::sync::publication_trace("sync-genesis-owner-selected");
     let lookup = matches!(attempt, GenesisAttempt::Lookup);
     let path = data.to_owned();
     let (journal, pins, prepared) = tokio::time::timeout(
@@ -253,6 +255,8 @@ pub(in crate::sync_account) async fn coordinate(
     let Some(Candidate { pin, keys, pending }) = prepared else {
         return Ok(GenesisState::Idle);
     };
+    #[cfg(all(feature = "native-smoke", target_os = "macos"))]
+    crate::native_smoke::sync::publication_trace("sync-genesis-keys-ready");
     if let Some(pending) = &pending {
         let operation = pending.key().operation;
         let receipt = if lookup {
@@ -260,7 +264,10 @@ pub(in crate::sync_account) async fn coordinate(
                 .read_genesis_receipt(target.scope, operation)
                 .await?
         } else {
-            records.submit_genesis(submission(target, pending)?).await?
+            let submission = submission(target, pending)?;
+            #[cfg(all(feature = "native-smoke", target_os = "macos"))]
+            crate::native_smoke::sync::publication_trace("sync-genesis-submit-request");
+            records.submit_genesis(submission).await?
         };
         match receipt {
             GenesisReceipt::NotRecorded => return Ok(GenesisState::Pending(operation)),

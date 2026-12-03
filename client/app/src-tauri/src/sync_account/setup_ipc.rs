@@ -101,13 +101,35 @@ pub(crate) async fn workspace_sync_setup<R: tauri::Runtime>(
     #[cfg(target_os = "macos")]
     {
         use tauri::Manager;
-        super::setup::product::dispatch(
+        #[cfg(feature = "native-smoke")]
+        let first_upload = matches!(request, Request::StartUpload { .. });
+        #[cfg(feature = "native-smoke")]
+        if first_upload {
+            crate::native_smoke::sync::publication_trace("sync-start-upload-received");
+        }
+        let result = super::setup::product::dispatch(
             webview.app_handle().clone(),
             webview.window().label(),
             &scope,
             request,
         )
-        .await
+        .await;
+        #[cfg(feature = "native-smoke")]
+        if first_upload {
+            use crate::native_smoke::sync::publication_trace;
+            publication_trace(match &result {
+                Ok(Reply::Published) => "sync-start-upload-published",
+                Ok(_) => "sync-start-upload-unexpected-reply",
+                Err(error) => match error.as_str() {
+                    "syncSetup.capacity" => "sync-start-upload-capacity",
+                    "syncSetup.workspaceBusy" => "sync-start-upload-busy",
+                    "syncSetup.otherAccount" => "sync-start-upload-other-account",
+                    "syncSetup.unsupportedWorkspace" => "sync-start-upload-unsupported",
+                    _ => "sync-start-upload-rejected",
+                },
+            });
+        }
+        result
     }
     #[cfg(not(target_os = "macos"))]
     {

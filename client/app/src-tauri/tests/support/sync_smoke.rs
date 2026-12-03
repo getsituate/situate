@@ -35,6 +35,12 @@ pub(crate) fn active() -> bool {
     STEP.get().is_some()
 }
 
+pub(crate) fn publication_trace(stage: &'static str) {
+    if matches!(STEP.get().copied(), Some("setup" | "publisher")) {
+        super::progress("", stage, serde_json::Value::Null);
+    }
+}
+
 pub(crate) fn watchdog_seconds() -> u64 {
     if matches!(STEP.get().copied(), Some("publisher" | "receiver")) {
         300
@@ -364,7 +370,8 @@ pub(super) fn inject(webview: &tauri::Webview<tauri::Wry>) -> tauri::Result<()> 
         ""
     };
     webview.eval(format!(
-        "window.syncSmokeStep = '{view}';\n{pair}\n{}",
+        "window.syncSmokeStep = '{view}';\n{pair}\n{}\n{}",
+        include_str!("sync-smoke-publication.js"),
         include_str!("sync-smoke.js")
     ))
 }

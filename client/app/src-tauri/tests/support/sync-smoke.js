@@ -87,6 +87,29 @@
   };
   const setupStatus = (scope) =>
     invoke("workspace_sync_setup", { scope, request: { action: "status" } });
+  const listenForPublication = async (receive) => {
+    const event = "workspace-sync-published";
+    const ipc = window.__TAURI_INTERNALS__;
+    const handler = ipc.transformCallback(({ payload }) => receive(payload));
+    let eventId;
+    try {
+      eventId = await invoke("plugin:event|listen", {
+        event,
+        target: { kind: "Any" },
+        handler,
+      });
+    } catch (error) {
+      ipc.unregisterCallback(handler);
+      throw error;
+    }
+    return async () => {
+      try {
+        await invoke("plugin:event|unlisten", { event, eventId });
+      } finally {
+        ipc.unregisterCallback(handler);
+      }
+    };
+  };
   const openCatalog = async () => {
     await mark("restore-account");
     await wait(() => {
@@ -171,21 +194,43 @@
             dialog.querySelector("code")?.textContent.trim(),
           );
         }
-        dialog.querySelector('[role="checkbox"], input[type=checkbox]').click();
-        await click("Start upload");
-        await mark("publication");
-        await wait(
-          async () => {
-            const result = await setupStatus(state.current.id);
-            return (
-              result.kind === "status" &&
-              result.status === "published" &&
-              !document.querySelector("dialog[open]")
-            );
+        let submission = start.form ? "no-submit" : "no-form";
+        start.form?.addEventListener(
+          "submit",
+          () => {
+            submission = "submitted";
           },
-          "First upload did not complete",
-          { timeout: 60000 },
+          { once: true },
         );
+        start.form?.addEventListener(
+          "invalid",
+          () => {
+            submission = "invalid";
+          },
+          { capture: true, once: true },
+        );
+        dialog.querySelector('[role="checkbox"], input[type=checkbox]').click();
+        await mark("publication");
+        await window.waitForSyncSmokePublication({
+          scope: state.current.id,
+          listen: listenForPublication,
+          start: async () => {
+            await click("Start upload", dialog);
+            checkpoint = "publication";
+            await invoke("smoke_progress", {
+              stage: `sync-publication-form-${submission}`,
+            });
+          },
+          wait,
+          readStatus: () => setupStatus(state.current.id),
+          readDialog: () => ({
+            errorOpen: !!document.querySelector("dialog.error-dialog[open]"),
+            confirmationOpen: dialog.isConnected && dialog.open,
+            otherOpen: !!document.querySelector("dialog[open]"),
+          }),
+          report: (category) =>
+            invoke("smoke_progress", { stage: `sync-publication-${category}` }),
+        });
         if (step === "publisher") {
           await syncSmokePair.publisher({
             state,
@@ -207,6 +252,7 @@
         });
         return;
       } else {
+        await openCatalog();
         const copies = await wait(() => {
           const entries = [
             ...document.querySelectorAll(".restore-catalog button"),
