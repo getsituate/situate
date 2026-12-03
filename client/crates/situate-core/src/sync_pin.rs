@@ -131,7 +131,7 @@ impl PinStore {
 
     /// Run a synchronous disk decision with the same lock used by pin writers.
     /// The callback must not reenter this binding's PinStore.
-    pub(crate) fn with_stable_pin<T, E: From<io::Error>>(
+    pub fn with_stable_pin<T, E: From<io::Error>>(
         &self,
         decide: impl FnOnce(Pin) -> Result<T, E>,
     ) -> Result<T, E> {

@@ -227,6 +227,16 @@ impl BindingStore {
     }
 
     fn persist(&self, record: &Binding) -> io::Result<()> {
+        self.persist_with(record, |dir, stage| {
+            rename_noreplace(dir, stage, dir, &self.file)
+        })
+    }
+
+    fn persist_with(
+        &self,
+        record: &Binding,
+        install: impl FnOnce(&Dir, &str) -> io::Result<()>,
+    ) -> io::Result<()> {
         let dir = self.directory(true)?;
         let stage = format!(".binding-{}", Uuid::new_v4());
         let mut options = OpenOptions::new();
@@ -238,7 +248,7 @@ impl BindingStore {
             serde_json::to_writer(&mut file, record)?;
             file.write_all(b"\n")?;
             file.sync_all()?;
-            rename_noreplace(&dir, &stage, &dir, &self.file)?;
+            install(&dir, &stage)?;
             self.flush_current(&dir)
         })();
         if written.is_err() {

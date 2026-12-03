@@ -36,6 +36,12 @@ pub(crate) mod runtime;
 pub(crate) use cursor::{ExactHead, Integrated};
 use cursor::{Offer, Store};
 
+#[allow(
+    dead_code,
+    reason = "Native restart handoff has no workspace settings caller yet."
+)]
+pub(crate) mod restart_rebind;
+
 pub(crate) struct OpenSession<'a> {
     pub(crate) workspaces: &'a Workspaces,
     pub(crate) window: &'a str,
