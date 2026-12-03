@@ -498,7 +498,7 @@ impl<'a> PairingCopy<'a> {
             None
         };
         if let Some(reason) = reason {
-            self.published.verify_at(entry, *previous, EVIDENCE)?;
+            self.published.verify_at(entry, None, *previous, EVIDENCE)?;
             return self.reject_admission(tx, context.attempt, operation, digest, reason);
         }
         let view = PairingView {
@@ -507,6 +507,7 @@ impl<'a> PairingCopy<'a> {
         };
         self.require_current(context)?;
         let mailbox = self.mailbox(tx, view, now)?;
+        self.published.require_following_slot()?;
         self.published
             .log
             .admit_pairing(

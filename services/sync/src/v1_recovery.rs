@@ -1,9 +1,9 @@
 use postgres::Transaction;
 use situate_sync_protocol::{
-    DeviceRecord, EntryReceipt, Error as ProtocolError, LogPin, MAX_LOG_PUBLICATIONS,
-    MAX_LOG_ROSTER, MAX_RECOVERY_LOG_BYTES, OperationBinding, RECOVERY_CIPHERTEXT_BYTES,
-    RecoveryAdmissionContext, RecoveryChallenge, RecoveryRecord, ReservationRejection, Scope,
-    SessionIdentity, SignedEntry, Transition, UnitRef, UuidV4, VerifiedLog,
+    DeviceRecord, EntryReceipt, Error as ProtocolError, LogPin, MAX_LOG_COUNTER,
+    MAX_RECOVERY_LOG_BYTES, OperationBinding, RECOVERY_CIPHERTEXT_BYTES, RecoveryAdmissionContext,
+    RecoveryChallenge, RecoveryRecord, ReservationRejection, Scope, SessionIdentity, SignedEntry,
+    Transition, UnitRef, UuidV4, VerifiedLog,
 };
 
 use crate::{
@@ -19,6 +19,7 @@ const CHALLENGE_SECONDS: i64 = 300;
 const MAX_PENDING_PER_COPY: i64 = 64;
 // The store replays the complete signed history to authorize requests.
 pub(crate) const MAX_FOLLOWING_LOG_BYTES: i64 = 16 * 1024 * 1024;
+const MAX_FOLLOWING_ROWS: i64 = MAX_LOG_COUNTER as i64 - 1;
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct V1RecoveryOpening {
@@ -236,7 +237,7 @@ impl Store {
         }
         if now as u64 >= challenge.expires || published.log.tip().1 != *previous {
             // Commit the clock floor before replying: the deadline cannot become live again.
-            published.verify_at(entry, *previous, "v1 recovery proof or entry")?;
+            published.verify_at(entry, None, *previous, "v1 recovery proof or entry")?;
             tx.commit()?;
             return Ok(EntryReceipt::Rejected(ReservationRejection::UnusableProof));
         }
@@ -245,6 +246,7 @@ impl Store {
             tx.commit()?;
             return Err(Error::Denied);
         };
+        published.require_following_slot()?;
         let admitted = published.log.admit_recovery(
             entry,
             RecoveryAdmissionContext {
@@ -310,10 +312,18 @@ pub(crate) struct PublishedCopy {
     pub(crate) log: VerifiedLog,
     pub(crate) entries: Vec<(SignedEntry, Option<RecoveryRecord>)>,
     pub(crate) following_bytes: i64,
+    following_rows: i64,
     ciphertext: [u8; RECOVERY_CIPHERTEXT_BYTES],
 }
 
 impl PublishedCopy {
+    pub(crate) fn require_following_slot(&self) -> Result<()> {
+        if self.following_rows >= MAX_FOLLOWING_ROWS {
+            return Err(Error::Capacity("v1 following log"));
+        }
+        Ok(())
+    }
+
     pub(crate) fn load_member(
         tx: &mut Transaction<'_>,
         copy: &OrdinaryReservation,
@@ -345,11 +355,15 @@ impl PublishedCopy {
     pub(crate) fn verify_at(
         &mut self,
         entry: &SignedEntry,
+        descriptor: Option<RecoveryRecord>,
         predecessor: Digest,
         invalid: &'static str,
     ) -> Result<()> {
         if self.log.tip().1 == predecessor {
-            return self.log.replay(entry).map_err(|_| Error::Invalid(invalid));
+            return self
+                .log
+                .replay_item(entry, descriptor)
+                .map_err(|_| Error::Invalid(invalid));
         }
         let Some(((genesis, Some(record)), following)) = self.entries.split_first() else {
             return Err(Error::CorruptData);
@@ -360,13 +374,17 @@ impl PublishedCopy {
         let mut prefix =
             VerifiedLog::from_genesis(*self.log.scope(), creator.signing_key, genesis, *record)
                 .map_err(|_| Error::CorruptData)?;
-        for (next, _) in following {
+        for (next, record) in following {
             if prefix.tip().1 == predecessor {
                 break;
             }
-            prefix.replay(next).map_err(|_| Error::CorruptData)?;
+            prefix
+                .replay_item(next, *record)
+                .map_err(|_| Error::CorruptData)?;
         }
-        prefix.replay(entry).map_err(|_| Error::Invalid(invalid))
+        prefix
+            .replay_item(entry, descriptor)
+            .map_err(|_| Error::Invalid(invalid))
     }
 
     pub(crate) fn load(tx: &mut Transaction<'_>, copy: &OrdinaryReservation) -> Result<Self> {
@@ -376,29 +394,44 @@ impl PublishedCopy {
         let mut genesis = copy.committed(tx)?.ok_or(Error::CorruptData)?;
         let first = committed_entry(tx, copy, &mut genesis.verified)?;
         let mut entries = vec![(genesis.log.entry, Some(genesis.log.record)), (first, None)];
-        let following_bytes: i64 = tx
+        let rejections_and_bytes = tx.query_one(
+            "SELECT count(*) FILTER (WHERE counter IS NULL),
+                    coalesce(sum(octet_length(entry) + octet_length(record)), 0)
+               FROM v1_recovery_replacements WHERE copy_id = $1",
+            &[&copy.copy],
+        )?;
+        let rejected: i64 = rejections_and_bytes.try_get(0)?;
+        let replacement_bytes: i64 = rejections_and_bytes.try_get(1)?;
+        let publication_bytes: i64 = tx
             .query_one(
                 "SELECT coalesce(sum(octet_length(entry)), 0) FROM v1_following_publications
              WHERE copy_id = $1 AND counter IS NOT NULL",
                 &[&copy.copy],
             )?
             .try_get(0)?;
-        if following_bytes > MAX_FOLLOWING_LOG_BYTES {
+        let following_bytes = publication_bytes
+            .checked_add(replacement_bytes)
+            .ok_or(Error::CorruptData)?;
+        if following_bytes > MAX_FOLLOWING_LOG_BYTES || rejected > MAX_FOLLOWING_ROWS {
             return Err(Error::CorruptData);
         }
         let rows = tx.query(
-            "SELECT counter, device_id, challenge_id, operation, entry_hash, entry, 2 AS kind
+            "SELECT counter, device_id, challenge_id, operation, entry_hash, entry, 2 AS kind, NULL::bytea AS record
                FROM v1_recovery_admissions WHERE copy_id = $1
              UNION ALL
-             SELECT counter, device_id, attempt_id, operation, entry_hash, entry, 1
+             SELECT counter, device_id, attempt_id, operation, entry_hash, entry, 1, NULL
                FROM v1_pairing_admissions WHERE copy_id = $1
              UNION ALL
-             SELECT counter, device_id, NULL, operation, input_digest, entry, 4
+             SELECT counter, device_id, NULL, operation, input_digest, entry, 4, NULL
                FROM v1_following_publications WHERE copy_id = $1 AND counter IS NOT NULL
-             ORDER BY counter",
-            &[&copy.copy],
+             UNION ALL
+             SELECT counter, device_id, NULL, operation, input_digest, entry, 3, record
+               FROM v1_recovery_replacements WHERE copy_id = $1 AND counter IS NOT NULL
+             ORDER BY counter LIMIT $2",
+            &[&copy.copy, &(MAX_FOLLOWING_ROWS - rejected + 1)],
         )?;
-        if rows.len() > MAX_LOG_PUBLICATIONS as usize + MAX_LOG_ROSTER - 2 {
+        let following_rows = rejected + rows.len() as i64;
+        if following_rows > MAX_FOLLOWING_ROWS {
             return Err(Error::CorruptData);
         }
         for row in rows {
@@ -411,8 +444,14 @@ impl PublishedCopy {
                 (Transition::RecoveryAdmission { challenge, .. }, 2)
                     if proof_id == Some(challenge.id.as_slice()) => {}
                 (Transition::Publication { .. }, 4) if proof_id.is_none() => {}
+                (Transition::RecoveryReplacement { .. }, 3) if proof_id.is_none() => {}
                 _ => return Err(Error::CorruptData),
             }
+            let descriptor = row
+                .try_get::<_, Option<&[u8]>>(7)?
+                .map(RecoveryRecord::decode)
+                .transpose()
+                .map_err(|_| Error::CorruptData)?;
             let actor: UuidV4 = row
                 .try_get::<_, &str>(1)?
                 .parse()
@@ -426,11 +465,14 @@ impl PublishedCopy {
             }
             genesis
                 .verified
-                .replay(&entry)
+                .replay_item(&entry, descriptor)
                 .map_err(|_| Error::CorruptData)?;
-            entries.push((entry, None));
+            entries.push((entry, descriptor));
         }
-        if following_bytes != 0 {
+        if genesis.verified.record() != &genesis.current_record {
+            return Err(Error::CorruptData);
+        }
+        if publication_bytes != 0 {
             verify_retained_metadata(
                 tx,
                 &copy.copy,
@@ -441,6 +483,7 @@ impl PublishedCopy {
             log: genesis.verified,
             entries,
             following_bytes,
+            following_rows,
             ciphertext: genesis.ciphertext,
         })
     }

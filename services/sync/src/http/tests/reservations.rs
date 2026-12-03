@@ -22,6 +22,7 @@ use super::{
 mod catalog;
 mod management;
 mod pairing;
+mod replacement;
 mod restart;
 
 const RECORDS: &str = "/v1/sync/records";
