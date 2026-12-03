@@ -19,7 +19,9 @@ use uuid::Uuid;
 use super::*;
 use crate::sync_account::{
     download::stage_member_revision,
-    recovery::{RecoveryAttempt, RecoveryKeys, RecoveryTarget, coordinate as recover},
+    recovery::{
+        RecoveryAttempt, RecoveryKeys, RecoveryTarget, coordinate as recover, reopen_member,
+    },
     reservation::ReservationOwner,
     setup::creator::{
         CreatorTarget, GenesisAttempt, GenesisState, coordinate as create_genesis, prepare_draft,
@@ -34,6 +36,7 @@ const APP_VERSION: &str = situate_core::application_version();
 const BUDGET: u64 = 4 * 1024 * 1024;
 const NOTE: &str = "The garden gate opens at ten.";
 const DRAFT: &str = "Confirm the opening time before Friday.";
+const UPDATE: &str = "Bring the spare key on Friday.";
 
 #[tokio::test]
 #[ignore = "requires the isolated HTTPS/PostgreSQL/Mailpit instance from native-workspace-smoke.sh"]
@@ -207,6 +210,57 @@ async fn two_native_sessions_publish_and_restore_a_workspace() {
     assert_eq!(recovery.log.tip().0, 2);
     drop(recovery);
     drop(recovery_key);
+
+    let owner = reopen_member(
+        a_records(),
+        a_vault.clone(),
+        a,
+        RecoveryTarget {
+            binding: a_pin.binding,
+            scope,
+            device: a_identity.device,
+            returning: true,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(owner.log.tip().0, 2);
+    {
+        let mut files = ContentStore::open(source).unwrap();
+        files.create_text("Notes/Friday.md", UPDATE).unwrap();
+    }
+    let next_revision = random_id();
+    let prepared = prepare_closed_workspace(
+        SealContext {
+            scope,
+            epoch: owner.log.record().epoch,
+            content_key: owner.content_key(),
+            revision: next_revision,
+            parent: Some(revision),
+        },
+        source,
+        workspace_id,
+        APP_VERSION,
+        a,
+        BUDGET,
+    )
+    .unwrap();
+    let following = publish(
+        a_records(),
+        a,
+        a_pin,
+        PublicationAttempt::Begin(Box::new(NewPublication {
+            operation: random_id(),
+            predecessor: owner.log,
+            prepared,
+            signing: &creator.signing,
+        })),
+    )
+    .await
+    .unwrap();
+    assert_eq!(following.body().counter(), 3);
+    assert_eq!(pins.load().unwrap().head_revision, Some(next_revision));
+
     let staged = stage_member_revision(
         b_records(),
         b_vault.clone(),
@@ -232,7 +286,10 @@ async fn two_native_sessions_publish_and_restore_a_workspace() {
     .unwrap();
     let restored = ready.install_new_folder(target, &destination).unwrap();
     let latest = PinStore::open(b, b_pin).unwrap().load().unwrap();
-    assert_eq!((latest.counter, latest.head_revision), (2, Some(revision)));
+    assert_eq!(
+        (latest.counter, latest.head_revision),
+        (3, Some(next_revision))
+    );
     let root = &restored.path;
     assert_eq!(
         fs::read_to_string(root.join("Notes/Gate.md")).unwrap(),
@@ -249,6 +306,7 @@ async fn two_native_sessions_publish_and_restore_a_workspace() {
         history.read_text("Notes/Notice.md").unwrap().text,
         "New notice"
     );
+    assert_eq!(history.read_text("Notes/Friday.md").unwrap().text, UPDATE);
     assert!(history.drafts().unwrap().is_empty());
     let detached = fs::read_dir(restored.recovery_root.join("file-drafts"))
         .unwrap()
