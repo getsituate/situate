@@ -1,0 +1,34 @@
+{
+  "schemaVersion": 2,
+  "id": "plugin-view-scroll",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": [
+        {
+          "id": "plugin-view-scroll",
+          "type": "fixed",
+          "platforms": ["macos"],
+          "title": "Scroll through growing plugin views",
+          "paragraphs": [
+            "When a plugin adds more content than fits in its pane, you can scroll within the pane to see the rest."
+          ]
+        }
+      ]
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": [
+        {
+          "id": "plugin-view-scroll",
+          "type": "fixed",
+          "platforms": ["macos"],
+          "title": "Wachsende Plugin-Ansichten scrollen",
+          "paragraphs": [
+            "Wenn ein Plugin mehr Inhalt anzeigt, als in seinen Bereich passt, kannst du im Bereich weiterscrollen."
+          ]
+        }
+      ]
+    }
+  }
+}

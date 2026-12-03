@@ -229,6 +229,33 @@ afterEach(() => {
 });
 
 describe("workspace layout rendering", () => {
+  it("adds a named keyboard scroll target only for plugin views", async () => {
+    const state = fixture(false);
+    const wrapper = render(state);
+    const scrollTarget = '[role="group"][aria-label^="⟦layoutUi.title"]';
+    expect(wrapper.find(scrollTarget).exists()).toBe(false);
+
+    const pluginLayout = reduceLayout(
+      state,
+      {
+        type: "open",
+        target: {
+          kind: "view",
+          viewId: "garden-plan:main",
+          contentId: "Garden plan",
+        },
+      },
+      () => "plugin-entry",
+    );
+    await wrapper.setProps({ state: pluginLayout });
+    const target = wrapper.get(scrollTarget);
+    expect(target.attributes("aria-label")).toContain("Garden plan");
+    expect(target.attributes("tabindex")).toBe("0");
+
+    await wrapper.setProps({ state });
+    expect(wrapper.find(scrollTarget).exists()).toBe(false);
+  });
+
   it("explains the tab limit only after an attempted creation and allows another attempt", async () => {
     let state = fixture(false);
     let next = 0;
