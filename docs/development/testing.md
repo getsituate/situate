@@ -264,7 +264,7 @@ Re-run setup after changing the repository's Node/npm pins. Stop an idle guest w
 
 #### Synchronization setup and restore
 
-Run this opt-in journey from the repository root with a running native test VM and local Docker Engine 28 or newer. Supply the immutable ID of a locally built sync service image. The PostgreSQL and Mailpit images pinned in `services/sync/compose.yaml` must also be present. The command builds the debug smoke **client**, but does not build or pull container images.
+Run this opt-in journey from the repository root with a running native test VM and local Docker Engine 28 or newer. Build the sync service image from the same revision as the client and supply its immutable image ID. The PostgreSQL and Mailpit images pinned in `services/sync/compose.yaml` must also be present. The command builds the debug client but does not build or pull container images.
 
 ```sh
 bash services/sync/native-vm-workspace-smoke.sh "$LOCAL_SYNC_IMAGE_ID"
