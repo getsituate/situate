@@ -216,6 +216,7 @@ pub(in crate::sync_account) async fn dispatch<R: tauri::Runtime>(
         outcome = change(&service, &native, store, http.service_namespace(), &session, request) => outcome,
     };
     if matches!(result, Ok(Reply::Published)) {
+        super::exchange::runtime::start(&app, window, scope);
         let _ = app.emit_to(window, "workspace-sync-published", scope);
     }
     result
@@ -637,6 +638,21 @@ async fn publish<R: tauri::Runtime>(
     attempt: PublicationAttempt<'_>,
     reporter: &Reporter<'_, R>,
 ) -> Result<Reply, String> {
+    native.recheck_source().await?;
+    let app = native.app.clone();
+    let data = native.data.clone();
+    let address = email.to_owned();
+    local_io(move || {
+        super::exchange::runtime::remember_account(
+            &app,
+            &data,
+            &address,
+            target.scope,
+            target.device,
+        )
+        .map_err(|_| io::Error::other("Synchronization sign-in could not be saved"))
+    })
+    .await?;
     native.recheck_source().await?;
     coordinate_with_progress(
         service.records(&native.data, email).map_err(|_| FAILED)?,
