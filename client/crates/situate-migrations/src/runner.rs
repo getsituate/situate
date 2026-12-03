@@ -21,6 +21,16 @@ pub struct WorkspaceLease {
 impl WorkspaceLease {
     /// Recheck pathname binding before reusing an admitted session.
     pub fn validate(&self) -> Result<()> {
+        self.validate_binding(self.exclusive)
+    }
+
+    /// Check the admitted source without changing the lock mode. Captures must
+    /// reject unclassified migration state even when the session lease is shared.
+    pub fn validate_for_capture(&self) -> Result<()> {
+        self.validate_binding(true)
+    }
+
+    fn validate_binding(&self, require_idle: bool) -> Result<()> {
         let root = Dir::open_ambient_dir(&self.path, ambient_authority())?;
         let managed = fs::child(&root, ".situate")?;
         let same = |a: &Dir, b: &Dir| -> Result<bool> {
@@ -42,7 +52,7 @@ impl WorkspaceLease {
         if !current(&managed, &control, registry::MIGRATIONS)? {
             return Err(MigrationError::new(MigrationErrorKind::Busy));
         }
-        if self.exclusive {
+        if require_idle {
             validate_idle_control(&control)?;
         }
         Ok(())

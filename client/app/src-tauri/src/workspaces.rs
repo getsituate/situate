@@ -9,6 +9,8 @@ pub mod smoke;
 
 pub mod setup_edit;
 
+#[cfg(desktop)]
+use crate::sync_account::upload::{self, PrepareError, PreparedRevision, SealContext};
 use serde::Serialize;
 use situate_core::{workspace_registry::Registry, workspaces::Location};
 use std::path::Path;
@@ -376,6 +378,47 @@ impl Workspaces {
         operation(&location)
     }
 
+    #[cfg(desktop)]
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "Open-workspace synchronization has no production caller yet."
+        )
+    )]
+    pub(crate) fn with_sync_capture<T>(
+        &self,
+        window: &str,
+        authorization: &AuthorizationSession,
+        quit_pending: impl FnOnce() -> bool,
+        capture: impl FnOnce(
+            &Path,
+            &str,
+            &situate_core::content::ContentStore,
+        ) -> Result<T, PrepareError>,
+    ) -> Result<T, PrepareError> {
+        let session = &authorization.0;
+        self.with_authorization_session(window, authorization, quit_pending, |location| {
+            let preparation = session
+                .preparation
+                .as_ref()
+                .filter(|_| location.kind == "path")
+                .ok_or("native.workspace.migration.unavailable")?;
+            super::files::with_capture_store(&session.files, |store| {
+                preparation
+                    .validate_for_capture()
+                    .map_err(PrepareError::Migration)?;
+                let root = Path::new(&location.handle).canonicalize()?;
+                let captured = capture(&root, &location.id, store)?;
+                preparation
+                    .validate_for_capture()
+                    .map_err(PrepareError::Migration)?;
+                Ok(captured)
+            })
+        })
+        .map_err(PrepareError::Session)?
+    }
+
     fn with_authorized_read<P, T>(
         &self,
         window: &str,
@@ -449,7 +492,7 @@ impl Workspaces {
         Ok(candidate.window != window || require_generation(current, Some(candidate)).is_err())
     }
 
-    fn with_authorized_control<T>(
+    pub(crate) fn with_authorized_control<T>(
         &self,
         window: &str,
         authorization: &AuthorizationSession,
@@ -1853,6 +1896,35 @@ pub(crate) async fn authorization_session_async<R: tauri::Runtime>(
     .map_err(|_| "native.workspace.operations.unavailable".to_owned())?
 }
 
+/// Blocking preparation only. Call off the UI thread with an already authorized
+/// session and a private application-data directory outside all workspaces.
+#[cfg(desktop)]
+#[expect(
+    dead_code,
+    reason = "Open-workspace synchronization has no production caller yet."
+)]
+pub(crate) fn prepare_sync_revision(
+    app: &tauri::AppHandle,
+    window: &str,
+    authorization: &AuthorizationSession,
+    context: SealContext<'_>,
+    data: &Path,
+    available_ciphertext_bytes: u64,
+) -> Result<PreparedRevision, PrepareError> {
+    upload::prepare_open_workspace(
+        &app.state::<Workspaces>(),
+        window,
+        authorization,
+        || {
+            crate::lifecycle::quit_pending(app)
+                || crate::recovery::admission_held(app, Some(&authorization.0.location.id))
+        },
+        context,
+        data,
+        available_ciphertext_bytes,
+    )
+}
+
 /// Continues native-held authorization after a workspace switch, but never after its session closes.
 /// The callback holds the originating operation lease and must not acquire another session lease.
 pub(crate) fn with_authorization_session<T>(
@@ -2037,6 +2109,9 @@ pub(crate) fn with_test_authorized_root<T>(
         )
     }
 }
+
+#[cfg(all(test, unix, desktop))]
+mod sync_capture_tests;
 
 #[cfg(test)]
 mod scope_tests {
