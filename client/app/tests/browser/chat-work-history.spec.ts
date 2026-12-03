@@ -27,6 +27,10 @@ const result = (id: string, name: string, timestamp: number, details = {}) => ({
   details,
 });
 const id = "44444444-4444-4444-8444-444444444444";
+const skills = [
+  { skillId: "books/reading-plan.md", skillName: "Reading plan" },
+  { skillId: "books/discussion.md", skillName: "Discussion prompts" },
+];
 const messages = [
   {
     role: "user" as const,
@@ -45,6 +49,12 @@ const messages = [
         text: "I’ll check the previous plan.",
         textSignature: '{"v":1,"id":"progress","phase":"commentary"}',
       },
+      ...skills.map(({ skillId }, index) => ({
+        type: "toolCall" as const,
+        id: `skill-${index}`,
+        name: "load_plugin_skill",
+        arguments: { id: skillId },
+      })),
       {
         type: "toolCall",
         id: "first",
@@ -54,7 +64,19 @@ const messages = [
     ],
     2,
   ),
-  result("first", "read", 3),
+  ...skills.map((skill, index) => {
+    const receipt = {
+      ...skill,
+      pluginName: "Book shelf",
+      runId: "run",
+      digest: String(index + 1).repeat(64),
+    };
+    return {
+      ...result(`skill-${index}`, "load_plugin_skill", index + 3, receipt),
+      content: [{ type: "text" as const, text: JSON.stringify(receipt) }],
+    };
+  }),
+  result("first", "read", 5),
   assistant(
     [
       {
@@ -64,9 +86,9 @@ const messages = [
         arguments: { path: "Reading evenings.md", offset: 100 },
       },
     ],
-    4,
+    6,
   ),
-  result("second", "read", 5),
+  result("second", "read", 7),
   assistant(
     [
       {
@@ -76,9 +98,9 @@ const messages = [
         arguments: { query: "The Lantern Orchard" },
       },
     ],
-    6,
+    8,
   ),
-  result("books", "books_search", 7),
+  result("books", "books_search", 9),
   assistant(
     [
       {
@@ -88,9 +110,9 @@ const messages = [
         arguments: { path: "Reading evenings.md" },
       },
     ],
-    8,
+    10,
   ),
-  result("edit", "edit", 9, {
+  result("edit", "edit", 11, {
     change: {
       path: "Reading evenings.md",
       before: "18:30 — Arrive and settle in.",
@@ -107,7 +129,7 @@ const messages = [
         textSignature: '{"v":1,"id":"answer","phase":"final_answer"}',
       },
     ],
-    10,
+    12,
   ),
 ];
 function answerReady(long = false) {
@@ -423,7 +445,7 @@ for (const width of [1280, 390]) {
                     data: {
                       name: "books_search",
                       args: { query: "The Lantern Orchard" },
-                      messageIndex: 5,
+                      messageIndex: 5 + skills.length,
                       pluginId: "books",
                       pluginName: "Book shelf",
                     },
@@ -477,7 +499,37 @@ for (const width of [1280, 390]) {
           ".work-history-heading .plugin-name, .response-stopped, .reasoning",
         ),
       ).toHaveCount(0);
+      const skillsGroup = page.locator("details.history-skills");
+      const skillSummary = skillsGroup.locator(":scope > summary");
+      const groups = page.locator("details.history-tools");
+      await expect(groups.first()).toBeHidden();
+      await expect(skillSummary).toContainText(
+        t("chat.historySkillsLoaded", { count: 2 }),
+      );
+      await expect(skillSummary).toContainText(
+        "Reading plan · Discussion prompts",
+      );
+      await expect(skillsGroup).not.toHaveAttribute("open");
+      await skillSummary.scrollIntoViewIfNeeded();
+      await expect(skillSummary).toBeInViewport();
       await visual.capture("chat.work-history.closed");
+
+      await skillSummary.click();
+      const skillCalls = skillsGroup.locator(".call-details");
+      await expect(skillCalls.locator(".plugin-name")).toHaveText([
+        "Book shelf",
+        "Book shelf",
+      ]);
+      await skillCalls.first().locator(":scope > summary").click();
+      const skillDetails = skillCalls.first().locator(".tool-content");
+      await expect(skillDetails.locator(".tool-identifier")).toHaveText(
+        "load_plugin_skill",
+      );
+      await skillDetails.scrollIntoViewIfNeeded();
+      await expect(skillDetails).toBeInViewport();
+      await visual.capture("chat.work-history.skill-details");
+      await skillSummary.click();
+
       await toggle.scrollIntoViewIfNeeded();
       const historyTop = (await toggle.boundingBox())!.y;
       await toggle.focus();
@@ -489,7 +541,6 @@ for (const width of [1280, 390]) {
       await expect(page.locator(".history-reasoning h3")).toHaveText(
         "Keep the evening open",
       );
-      const groups = page.locator("details.history-tools");
       await expect(groups).toHaveCount(2);
       await expect(groups.first().locator(":scope > summary")).toHaveText(
         t("chat.historyReadFile"),
@@ -500,7 +551,9 @@ for (const width of [1280, 390]) {
         groups.first().locator(".call-details > summary").first(),
       ).toContainText("Reading evenings.md");
       await groups.last().locator(":scope > summary").click();
-      await expect(page.locator(".plugin-name")).toContainText("Book shelf");
+      await expect(groups.last().locator(".plugin-name")).toContainText(
+        "Book shelf",
+      );
       const pluginCall = groups
         .last()
         .locator(".call-details")
@@ -509,12 +562,13 @@ for (const width of [1280, 390]) {
         });
       await expect(pluginCall).not.toHaveAttribute("open");
       await groups.first().locator(".call-details > summary").first().click();
-      await expect(
-        groups.first().locator(".tool-identifier").first(),
-      ).toHaveText("read");
+      const readDetails = groups.first().locator(".tool-content").first();
+      await expect(readDetails.locator(".tool-identifier")).toHaveText("read");
+      await readDetails.scrollIntoViewIfNeeded();
+      await expect(readDetails).toBeInViewport();
       await visual.capture("chat.work-history.call-details");
       await toggle.click();
-      await expect(page.locator(".plugin-name")).toBeHidden();
+      await expect(groups.last().locator(".plugin-name")).toBeHidden();
       await expect(
         page.getByRole("textbox", {
           name: t("navigation.message"),
