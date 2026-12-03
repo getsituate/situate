@@ -22,39 +22,70 @@ export function useSyncSetupStatus(
   const sync = shallowRef<SetupSnapshot | null>(null);
   watch(
     [scope, enabled],
-    async ([workspace, enabled], _, onCleanup) => {
+    async ([workspace, pilotEnabled], _, onCleanup) => {
       sync.value = null;
-      if (!workspace || !enabled) return;
+      if (!workspace || !pilotEnabled) return;
       let active = true;
-      let published = false;
       let latestTransfer: Transfer | null | undefined;
-      let exchangeUpdates = 0;
+      let exchangeVersion = 0;
+      const isCurrent = () => active && scope() === workspace && enabled.value;
       const applyExchange = (reply: ExchangeReply) => {
-        if (!active || reply.scope !== workspace || !sync.value) return;
-        if (sync.value.status === "published" || sync.value.status === "linked")
-          sync.value = { ...sync.value, exchange: reply.status };
+        if (!isCurrent() || reply.scope !== workspace || !reply.status) return;
+        exchangeVersion++;
+        sync.value = {
+          status: sync.value?.status === "published" ? "published" : "linked",
+          transfer: null,
+          exchange: reply.status,
+        };
       };
       const readExchange = async () => {
-        if (
-          sync.value?.status !== "published" &&
-          sync.value?.status !== "linked"
-        )
-          return;
-        const updates = exchangeUpdates;
+        const version = ++exchangeVersion;
         const reply = await workspaceExchange(workspace, {
           action: "status",
         }).catch(() => null);
-        if (reply && updates === exchangeUpdates) applyExchange(reply);
+        if (reply && version === exchangeVersion) applyExchange(reply);
+      };
+      const readSetup = async () => {
+        const reply = await workspaceSyncSetup(workspace, {
+          action: "status",
+        }).catch(() => null);
+        const current = sync.value;
+        if (
+          !isCurrent() ||
+          current?.status === "published" ||
+          reply?.kind !== "status" ||
+          !reply.status
+        )
+          return;
+        if (current?.exchange) {
+          if (reply.status === "published")
+            sync.value = { ...current, status: "published" };
+          return;
+        }
+        const transfer =
+          latestTransfer === undefined
+            ? (reply.transfer ?? null)
+            : latestTransfer;
+        sync.value = {
+          status:
+            transfer && reply.status === "local" ? "pending" : reply.status,
+          transfer,
+        };
       };
       const listeners = [
         listen<string>("workspace-sync-published", ({ payload }) => {
-          if (!active || payload !== workspace) return;
-          published = true;
+          if (!isCurrent() || payload !== workspace) return;
           sync.value = { ...sync.value, status: "published", transfer: null };
           void readExchange();
         }),
         listen<TransferEvent>("workspace-sync-transfer", ({ payload }) => {
-          if (!active || payload.scope !== workspace || published) return;
+          if (
+            !isCurrent() ||
+            payload.scope !== workspace ||
+            sync.value?.status === "published" ||
+            sync.value?.exchange
+          )
+            return;
           latestTransfer = payload.transfer;
           if (sync.value)
             sync.value = {
@@ -67,8 +98,6 @@ export function useSyncSetupStatus(
             };
         }),
         listen<ExchangeReply>(exchangeChanged, ({ payload }) => {
-          if (!active || payload.scope !== workspace) return;
-          exchangeUpdates++;
           applyExchange(payload);
         }),
       ].map((listener) => listener.catch(() => undefined));
@@ -78,28 +107,18 @@ export function useSyncSetupStatus(
           void listener.then((stop) => stop?.());
       });
       await Promise.all(listeners);
-      if (!active) return;
-      const reply = await workspaceSyncSetup(workspace, {
-        action: "status",
-      }).catch(() => null);
-      if (!active || published || reply?.kind !== "status" || !reply.status)
-        return;
-      const transfer =
-        latestTransfer === undefined
-          ? (reply.transfer ?? null)
-          : latestTransfer;
-      sync.value = {
-        status: transfer && reply.status === "local" ? "pending" : reply.status,
-        transfer,
-      };
-      await readExchange();
+      if (isCurrent()) await Promise.all([readSetup(), readExchange()]);
     },
     { immediate: true },
   );
 
   function updateStatus(workspace: string, status: SetupStatus) {
     if (workspace !== scope() || !enabled.value || !sync.value) return;
-    if (sync.value.status === "published" && status !== "published") return;
+    if (
+      (sync.value.status === "published" || sync.value.exchange) &&
+      status !== "published"
+    )
+      return;
     sync.value = {
       ...sync.value,
       status,

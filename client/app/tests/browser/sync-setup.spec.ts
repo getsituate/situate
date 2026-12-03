@@ -401,6 +401,36 @@ test("ongoing close waits for its own native check and shows only a durable sync
   await expect.poll(() => closes(page)).toEqual([false]);
 });
 
+test("a paused workspace opens synchronization settings without a setup reply", async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    Reflect.set(
+      window,
+      "__syncRuntimeInvoke",
+      ({ scope }: { scope: string }) => ({
+        scope,
+        status: {
+          bindingId: "209b77ce-c741-441b-901a-403ae2144d1f",
+          phase: "paused",
+          checkId: null,
+          lastIntegratedAt: 1700000000000,
+          knownPending: false,
+        },
+      }),
+    );
+  });
+  await settings(page, true, false);
+  await button(page, "Synchronization").click();
+  await expect(
+    page.getByRole("heading", { name: "Sync stopped on this device" }),
+  ).toBeVisible();
+  await expect(
+    button(page, "Synchronization: Sync stopped on this device"),
+  ).toBeVisible();
+  await expect(button(page, "Set up synchronization")).toHaveCount(0);
+});
+
 test("stopping synchronization keeps pending work without waiting on close", async ({
   page,
 }) => {
