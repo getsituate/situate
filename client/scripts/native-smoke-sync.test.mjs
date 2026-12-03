@@ -15,6 +15,7 @@ import test from "node:test";
 import { syncForwardArguments } from "../../tools/native-vm.mjs";
 import { validateSyncHandoff } from "./native-smoke-sync-handoff.mjs";
 import { loopbackRelay } from "./native-smoke-sync.mjs";
+import { pairBridge } from "./native-smoke-sync-pair.mjs";
 import { readPackage, stagePackage } from "./native-vm-package.mjs";
 import { main as nativeMain } from "./test-native.mjs";
 
@@ -44,52 +45,54 @@ async function temporary(t, path = tmpdir()) {
   return directory;
 }
 
-test("sync is explicit and cannot fall back to the host", async (t) => {
-  const directory = await temporary(t);
-  const file = join(directory, "handoff.json");
-  const args = ["--sync-workspace", file];
-  await writeFile(file, JSON.stringify(sync), { mode: 0o600 });
-  const environment = {
-    SITUATE_NATIVE_EXECUTOR: "vm",
-    SITUATE_DEV_SYNC_API_URL: "https://external.example",
-  };
-  const remote = async (kind, args, options) => {
-    assert.equal(kind, "native");
-    assert.deepEqual(args, ["--sync-workspace"]);
-    assert.deepEqual(options.sync, sync);
-    return 17;
-  };
-  const local = () => assert.fail("sync must never use the host desktop");
-  const transport = { nativeVmConfiguration: () => ({}) };
-  assert.equal(
-    await nativeMain(args, { environment, transport, remote, local }),
-    17,
-  );
-  await assert.rejects(
-    nativeMain(args, { environment: {}, transport, remote, local }),
-    /explicit VM/,
-  );
-  await assert.rejects(
-    nativeMain(args, {
-      environment,
-      transport: { nativeVmConfiguration: () => null },
-      remote,
-      local,
-    }),
-    /requires the native VM/,
-  );
-  await chmod(file, 0o644);
-  await assert.rejects(
-    nativeMain(args, { environment, transport, remote, local }),
-    /private, owned/,
-  );
-  const link = join(directory, "link");
-  await symlink(file, link);
-  await assert.rejects(
-    nativeMain([args[0], link], { environment, transport, remote, local }),
-    { code: "ELOOP" },
-  );
-});
+for (const flag of ["--sync-workspace", "--sync-workspace-ongoing"]) {
+  test(`${flag} is explicit and cannot fall back to the host`, async (t) => {
+    const directory = await temporary(t);
+    const file = join(directory, "handoff.json");
+    const args = [flag, file];
+    await writeFile(file, JSON.stringify(sync), { mode: 0o600 });
+    const environment = {
+      SITUATE_NATIVE_EXECUTOR: "vm",
+      SITUATE_DEV_SYNC_API_URL: "https://external.example",
+    };
+    const remote = async (kind, args, options) => {
+      assert.equal(kind, "native");
+      assert.deepEqual(args, [flag]);
+      assert.deepEqual(options.sync, sync);
+      return 17;
+    };
+    const local = () => assert.fail("sync must never use the host desktop");
+    const transport = { nativeVmConfiguration: () => ({}) };
+    assert.equal(
+      await nativeMain(args, { environment, transport, remote, local }),
+      17,
+    );
+    await assert.rejects(
+      nativeMain(args, { environment: {}, transport, remote, local }),
+      /explicit VM/,
+    );
+    await assert.rejects(
+      nativeMain(args, {
+        environment,
+        transport: { nativeVmConfiguration: () => null },
+        remote,
+        local,
+      }),
+      /requires the native VM/,
+    );
+    await chmod(file, 0o644);
+    await assert.rejects(
+      nativeMain(args, { environment, transport, remote, local }),
+      /private, owned/,
+    );
+    const link = join(directory, "link");
+    await symlink(file, link);
+    await assert.rejects(
+      nativeMain([args[0], link], { environment, transport, remote, local }),
+      { code: "ELOOP" },
+    );
+  });
+}
 
 test("the guest package carries only bounded public trust inputs for the selected journey", async (t) => {
   for (const invalid of [
@@ -118,8 +121,13 @@ test("the guest package carries only bounded public trust inputs for the selecte
     }),
     /Invalid synchronization/,
   );
-  await stagePackage(staging, { ...options, args: ["--sync-workspace"] });
-  assert.deepEqual((await readPackage(staging)).sync, sync);
+  for (const flag of ["--sync-workspace", "--sync-workspace-ongoing"]) {
+    const target = join(directory, flag);
+    await stagePackage(target, { ...options, args: [flag] });
+    const manifest = await readPackage(target);
+    assert.deepEqual(manifest.args, [flag]);
+    assert.deepEqual(manifest.sync, sync);
+  }
 });
 
 test("SSH forwards only fixed reverse Unix sockets to IPv4 loopback on the host", () => {
@@ -152,22 +160,79 @@ test("the guest relay reaches the owned Unix socket through an ephemeral loopbac
   const directory = await temporary(t, "/tmp");
   const path = join(directory, "test.sock");
   await assert.rejects(loopbackRelay(directory), /Missing owned/);
-  const upstream = createServer((client) =>
-    client.once("data", (value) => client.write(value)),
-  );
+  const upstream = createServer((client) => client.pipe(client));
   upstream.listen(path);
   await once(upstream, "listening");
   t.after(() => upstream.close());
-  const relay = await loopbackRelay(path);
-  const client = createConnection({ port: relay.port, host: "127.0.0.1" });
+  const publisher = await loopbackRelay(path);
+  const receiver = await loopbackRelay(path);
+  const connect = (relay) =>
+    createConnection({ port: relay.port, host: "127.0.0.1" });
+  const echo = async (socket, input) => {
+    const result = once(socket, "data");
+    socket.write(input);
+    assert.equal((await result)[0].toString(), input);
+  };
+  const peer = connect(publisher);
   try {
-    await once(client, "connect");
-    client.write("opaque TLS bytes");
-    const [echo] = await once(client, "data");
-    assert.equal(echo.toString(), "opaque TLS bytes");
+    receiver.truncateAfter(5);
+    const client = connect(receiver);
+    await echo(client, "one");
+    const done = once(client, "close");
+    client.write("enough to cut the stream");
+    await done;
+    assert.equal(receiver.truncated, true);
+    await echo(peer, "uninterrupted publisher");
+    receiver.setOnline(true);
+    await echo(connect(receiver), "retry gets the full response");
   } finally {
-    const closed = once(client, "close");
-    await relay.close();
+    const closed = once(peer, "close");
+    await Promise.all([publisher.close(), receiver.close()]);
     await closed;
   }
 });
+
+for (const matches of [true, false]) {
+  test(`pair bridge ${matches ? "accepts identical" : "rejects different"} independent code displays`, async (t) => {
+    const path = join(await temporary(t, "/tmp"), "pair.sock");
+    const gate = [];
+    const bridge = await pairBridge(
+      path,
+      {
+        setOnline: (value) => gate.push(value),
+        truncateAfter: (bytes) => gate.push(bytes),
+        truncated: true,
+      },
+      async () => gate.push("checked"),
+    );
+    const send = async (message) => {
+      const client = createConnection(path);
+      client.setEncoding("utf8");
+      client.end(message);
+      let reply = "";
+      for await (const chunk of client) reply += chunk;
+      return reply;
+    };
+    try {
+      assert.equal(await send("publisher code 12AB-CD34"), "");
+      assert.equal(await send("publisher matched"), "");
+      assert.equal(await send("publisher code 12AB-CD34"), "!");
+      assert.equal(
+        await send(`receiver code ${matches ? "12AB-CD34" : "AB12-34CD"}`),
+        "",
+      );
+      assert.equal(await send("receiver matched"), matches ? "yes" : "!");
+      assert.equal(await send("receiver code"), "!");
+      assert.equal(await send("publisher offline 1"), "!");
+      assert.equal(await send("receiver online 1"), "!");
+      assert.equal(await send("receiver offline 1"), "");
+      assert.equal(await send("receiver transfer 1"), "!");
+      assert.equal(await send("publisher following 1"), "");
+      assert.equal(await send("receiver transfer 1"), "");
+      assert.equal(await send("receiver online 1"), "");
+      assert.deepEqual(gate, [false, 65536, "checked", true]);
+    } finally {
+      await bridge.close();
+    }
+  });
+}

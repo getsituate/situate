@@ -5,7 +5,11 @@ import { workerBudget } from "../../tools/test-budget.mjs";
 import { nativeSmokeBuildEnvironment } from "../../tools/compiler-cache.mjs";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { isAbsolute, join, resolve } from "node:path";
-import { withSmokeRoot, parseSmokeOptions } from "./native-smoke-runtime.mjs";
+import {
+  isSyncSmokeFlag,
+  parseSmokeOptions,
+  withSmokeRoot,
+} from "./native-smoke-runtime.mjs";
 import { requireNativeDesktop } from "./native-desktop-session.mjs";
 import { runCoordinatedSmokePhase as runSmokePhase } from "./coordinated-native-smoke.mjs";
 import { startDocumentSourceServer } from "./document-source-fixtures.mjs";
@@ -124,6 +128,7 @@ export async function runNative(
     documentSourcesOnly,
     legacyWorkspaceOnly,
     syncWorkspaceOnly,
+    syncOngoing,
     profile,
     release,
   } = parseSmokeOptions(args);
@@ -173,6 +178,13 @@ export async function runNative(
       signal: signal,
       timeout: profile ? 120000 : 105000,
     };
+    if (syncOngoing) {
+      return phase(executable, {
+        ...options,
+        phase: "ongoing synchronization",
+        syncPair: { root: isolated.root, owner: isolated.owner, sync },
+      });
+    }
     if (syncWorkspaceOnly) {
       const { runSyncWorkspaceSmoke } = await import("./native-smoke-sync.mjs");
       return runSyncWorkspaceSmoke(executable, options, isolated, sync, phase);
@@ -299,15 +311,16 @@ export async function main(
     process.on(signal, interrupt);
   try {
     let sync;
-    if (args[0] === "--sync-workspace") {
-      if (args.length !== 2 || !isAbsolute(args[1]))
-        throw new Error("--sync-workspace requires an absolute handoff path.");
+    if (isSyncSmokeFlag(args[0])) {
+      const [journey, handoff] = args;
+      if (args.length !== 2 || !isAbsolute(handoff))
+        throw new Error(`${journey} requires an absolute handoff path.`);
       if (environment.SITUATE_NATIVE_EXECUTOR !== "vm")
-        throw new Error("--sync-workspace requires explicit VM execution.");
+        throw new Error(`${journey} requires explicit VM execution.`);
       const { readSyncHandoff } =
         await import("./native-smoke-sync-handoff.mjs");
-      sync = await readSyncHandoff(args[1]);
-      args = ["--sync-workspace"];
+      sync = await readSyncHandoff(handoff);
+      args = [journey];
     }
     const options = parseSmokeOptions(args);
     if (options.syncWorkspaceOnly && !sync)

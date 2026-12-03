@@ -15,7 +15,14 @@ export async function loopbackRelay(path) {
   if (!(await lstat(path)).isSocket())
     throw new Error("Missing owned synchronization tunnel.");
   const connections = new Set();
+  let online = true;
+  let remaining = null;
+  let truncated = false;
+  const disconnect = () => {
+    for (const socket of connections) socket.destroy();
+  };
   const server = createServer((client) => {
+    if (!online) return client.destroy();
     const upstream = createConnection({ path });
     for (const [socket, peer] of [
       [client, upstream],
@@ -28,14 +35,45 @@ export async function loopbackRelay(path) {
         peer.destroy();
       });
     }
-    client.pipe(upstream).pipe(client);
+    client.pipe(upstream);
+    if (remaining === null) {
+      upstream.pipe(client);
+    } else {
+      client.on("drain", () => upstream.resume());
+      upstream.on("data", (chunk) => {
+        if (!online) return;
+        if (chunk.length >= remaining) {
+          truncated = true;
+          online = false;
+          if (remaining > 0) client.write(chunk.subarray(0, remaining));
+          disconnect();
+        } else {
+          remaining -= chunk.length;
+          if (!client.write(chunk)) upstream.pause();
+        }
+      });
+    }
   });
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
   return {
     port: server.address().port,
+    setOnline(value) {
+      remaining = null;
+      online = value;
+      if (!online) disconnect();
+    },
+    truncateAfter(bytes) {
+      disconnect();
+      remaining = bytes;
+      truncated = false;
+      online = true;
+    },
+    get truncated() {
+      return truncated;
+    },
     async close() {
-      for (const socket of connections) socket.destroy();
+      disconnect();
       await new Promise((resolve, reject) =>
         server.close((error) => (error ? reject(error) : resolve())),
       );
@@ -43,7 +81,7 @@ export async function loopbackRelay(path) {
   };
 }
 
-function checkTls(port, der) {
+export function checkTls(port, der) {
   const ca = new X509Certificate(Buffer.from(der, "base64")).toString();
   return new Promise((resolve, reject) => {
     const request = httpsRequest(
@@ -67,6 +105,25 @@ function checkTls(port, der) {
   });
 }
 
+export async function createSyncProfile(isolated, step, api, mail, sync) {
+  const directory = join(isolated.root, step);
+  await mkdir(directory, { mode: 0o700 });
+  const write = (name, value) =>
+    writeFile(join(directory, name), value, { flag: "wx", mode: 0o600 });
+  await write(".smoke-owner", isolated.owner);
+  await write(
+    "sync-smoke.json",
+    JSON.stringify({
+      apiPort: api.port,
+      mailPort: mail.port,
+      ca: sync.ca,
+      namespace: sync.namespace,
+      email: `workspace-${isolated.owner}@example.test`,
+    }),
+  );
+  return directory;
+}
+
 export async function runSyncWorkspaceSmoke(
   executable,
   options,
@@ -83,20 +140,12 @@ export async function runSyncWorkspaceSmoke(
     const [api, mail] = relays;
     await checkTls(api.port, sync.ca);
     for (const step of ["setup", "restore"]) {
-      const directory = join(isolated.root, step);
-      await mkdir(directory, { mode: 0o700 });
-      const write = (name, value) =>
-        writeFile(join(directory, name), value, { flag: "wx", mode: 0o600 });
-      await write(".smoke-owner", isolated.owner);
-      await write(
-        "sync-smoke.json",
-        JSON.stringify({
-          apiPort: api.port,
-          mailPort: mail.port,
-          ca: sync.ca,
-          namespace: sync.namespace,
-          email: `workspace-${isolated.owner}@example.test`,
-        }),
+      const directory = await createSyncProfile(
+        isolated,
+        step,
+        api,
+        mail,
+        sync,
       );
       if (step === "restore") {
         // Requesting another code for the same address has a 60-second cooldown.

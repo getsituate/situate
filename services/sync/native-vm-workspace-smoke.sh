@@ -5,8 +5,13 @@ set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/stack-common.sh"
 
 main() {
+  local journey=--sync-workspace
+  if [[ ${1:-} == --ongoing ]]; then
+    journey=--sync-workspace-ongoing
+    shift
+  fi
   [[ $# == 1 && "$1" =~ ^sha256:[0-9a-f]{64}$ ]] ||
-    die "Usage: ${0##*/} sha256:<local-sync-image-id>"
+    die "Usage: ${0##*/} [--ongoing] sha256:<local-sync-image-id>"
   [[ "$(uname -s)" == Darwin ]] || die 'Native synchronization smoke requires macOS.'
   require openssl
   require node
@@ -27,7 +32,7 @@ main() {
   (umask 077; printf '{"apiPort":%s,"mailPort":%s,"ca":"%s","namespace":"%s"}\n' \
     "${api_url##*:}" "${mail_url##*:}" "$ca_der" "$namespace" > "$handoff")
   cd "$root"
-  SITUATE_NATIVE_EXECUTOR=vm stack_run node client/scripts/test-native.mjs --sync-workspace "$handoff"
+  SITUATE_NATIVE_EXECUTOR=vm stack_run node client/scripts/test-native.mjs "$journey" "$handoff"
 }
 
 main "$@"

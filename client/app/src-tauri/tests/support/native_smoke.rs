@@ -512,6 +512,10 @@ pub fn configure(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<tauri::W
             if std::env::var_os("SITUATE_UPGRADE_SMOKE_PHASE").is_some() {
                 return Ok(());
             }
+            #[cfg(target_os = "macos")]
+            let sync_timeout = sync_active.then(sync::watchdog_seconds);
+            #[cfg(not(target_os = "macos"))]
+            let sync_timeout = None;
             let handle = app.handle().clone();
             thread::spawn(move || {
                 let interactive = handle
@@ -527,9 +531,7 @@ pub fn configure(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<tauri::W
                         std::env::var("SITUATE_PUBLIC_REPOSITORY_ONLY").as_deref() == Ok("1");
                     let process_connection_only =
                         std::env::var("SITUATE_PROCESS_CONNECTION_ONLY").as_deref() == Ok("1");
-                    let seconds = if sync_active {
-                        150
-                    } else {
+                    let seconds = sync_timeout.unwrap_or_else(|| {
                         watchdog_seconds(
                             interactive,
                             std::env::var_os("SITUATE_DIAGNOSTICS_PROFILE").is_some(),
@@ -537,7 +539,7 @@ pub fn configure(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<tauri::W
                             process_connection_only,
                             std::env::var("SITUATE_PLUGIN_CHECKS_PHASE").as_deref() == Ok("block"),
                         )
-                    };
+                    });
                     progress(
                         "",
                         "watchdog-configured",
