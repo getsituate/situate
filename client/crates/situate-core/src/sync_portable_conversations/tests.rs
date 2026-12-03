@@ -36,7 +36,7 @@ impl Fixture {
 }
 
 #[test]
-fn deleting_the_last_conversation_keeps_its_retained_attachment_portable() {
+fn deleting_the_last_conversation_keeps_its_unreferenced_attachment_local() {
     let source = Fixture::new();
     let storage = source.storage();
     storage.delete_conversation("retained").unwrap();
@@ -47,10 +47,19 @@ fn deleting_the_last_conversation_keeps_its_retained_attachment_portable() {
     let staged = reconstruct(&capture(&storage).unwrap(), parent.path()).unwrap();
     let reopened = open_records(&staged, "recipient").unwrap();
     assert!(reopened.read_conversation("retained").unwrap().is_none());
-    assert_eq!(
-        reopened.read_attachment(ID).unwrap(),
-        storage.read_attachment(ID).unwrap()
-    );
+    assert!(reopened.read_attachment(ID).is_err());
+    assert_eq!(storage.read_attachment(ID).unwrap().1, IMAGE);
+}
+
+#[test]
+fn reconstruction_refuses_attachment_bytes_without_a_portable_reference() {
+    let source = Fixture::new();
+    let bytes = capture(&source.storage()).unwrap();
+    let mut exported: Value = serde_json::from_slice(&bytes).unwrap();
+    exported["records"]["conversations"] = json!([]);
+    let parent = tempfile::tempdir().unwrap();
+    assert!(reconstruct(&serde_json::to_vec(&exported).unwrap(), parent.path()).is_err());
+    assert_eq!(parent.path().read_dir().unwrap().count(), 0);
 }
 
 #[test]

@@ -70,11 +70,21 @@ fn exact_revision_reopens_in_an_independent_workspace_without_activating_recover
     store.stage_draft(&draft).unwrap();
     let expected_history = store.history().unwrap();
     let ai = Storage::open(&sender, "synthetic").unwrap();
-    ai.create_conversation("retained", "Garden").unwrap();
-    ai.set_conversation_archived("retained", true).unwrap();
     let attachment = ai
         .put_attachment("text/plain", "note.txt", b"Attachment")
         .unwrap();
+    ai.create_conversation_with_draft(
+        "retained",
+        "Garden",
+        "Notes".into(),
+        crate::conversation_runtime::Runtime {
+            draft_attachments: vec![attachment.clone()],
+            ..Default::default()
+        },
+        None,
+    )
+    .unwrap();
+    ai.set_conversation_archived("retained", true).unwrap();
     let chat = ai.read_conversation("retained").unwrap().unwrap();
     sources::create(&sender, PLUGIN).unwrap();
     sources::write(&sender, PLUGIN, "plugin.json", MANIFEST, None).unwrap();
