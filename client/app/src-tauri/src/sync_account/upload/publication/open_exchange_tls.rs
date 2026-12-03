@@ -116,12 +116,16 @@ async fn send_extended_log(
     committed: &SignedEntry,
     later: Option<&SignedEntry>,
 ) {
+    let tail: Vec<_> = std::iter::once(committed).chain(later).collect();
+    send_publication_log(tls, s, &tail).await;
+}
+
+async fn send_publication_log(tls: &mut TlsFixture, s: &Scenario, tail: &[&SignedEntry]) {
     let mut entries = vec![
         (s.genesis.clone(), Some(s.record)),
         (s.prefix.clone().unwrap(), None),
-        (committed.clone(), None),
     ];
-    entries.extend(later.map(|entry| (entry.clone(), None)));
+    entries.extend(tail.iter().map(|entry| ((*entry).clone(), None)));
     let log = RecoveryLogPage {
         tip: entries.last().unwrap().0.hash(&s.scope),
         entries,
@@ -473,7 +477,7 @@ async fn open_exchange_resumes_the_exact_capture_and_keeps_later_heads_detached(
 
 #[tokio::test]
 #[ignore = "requires Python 3 and OpenSSL CLI to generate ephemeral private TLS fixtures"]
-async fn integrates_an_authenticated_append_and_compares_later_divergence_without_writing() {
+async fn integrates_an_authenticated_append_and_converges_on_one_conflict_copy() {
     let mut s = Scenario::new(false);
     let source = Source::new();
     let peer = source.copy_with_edits(|store| {
@@ -491,7 +495,7 @@ async fn integrates_an_authenticated_append_and_compares_later_divergence_withou
     let client = fixture_client(&launch, "a", NAMESPACE);
     sign_in(&mut tls, "a", &client, data, &vault).await;
     let (target, _) = link_creator(&s, &source, &first, &vault);
-    let run = || {
+    let run = |may_sign: bool| {
         exchange(
             client.records(data, vault.clone(), ADDRESS).unwrap(),
             data,
@@ -504,10 +508,16 @@ async fn integrates_an_authenticated_append_and_compares_later_divergence_withou
             },
             VERSION,
             vault.clone(),
-            |_, _, _| panic!("receiving cannot load signing material"),
+            move |_, _, _| {
+                assert!(
+                    may_sign,
+                    "only the new publication may load signing material"
+                );
+                Ok(Ed25519KeyPair::from_seed_unchecked(&unhex(vector("rfc8032_seed"))).unwrap())
+            },
         )
     };
-    let (result, ()) = tokio::join!(run(), async {
+    let (result, ()) = tokio::join!(run(false), async {
         s.identify(&mut tls).await;
         s.send_log(&mut tls, None).await;
         retained(&mut tls, s.scope, &original, true).await;
@@ -516,7 +526,7 @@ async fn integrates_an_authenticated_append_and_compares_later_divergence_withou
     let local_note = source.root.path().join("Garden.md");
     let added = source.root.path().join("Remote.md");
     assert!(!added.exists());
-    let (result, ()) = tokio::join!(run(), async {
+    let (result, ()) = tokio::join!(run(false), async {
         s.identify(&mut tls).await;
         s.send_log(&mut tls, Some(&next)).await;
         retained(&mut tls, s.scope, &appended, true).await;
@@ -531,7 +541,7 @@ async fn integrates_an_authenticated_append_and_compares_later_divergence_withou
             .unwrap()
             .is_none()
     );
-    let (result, ()) = tokio::join!(run(), async {
+    let (result, ()) = tokio::join!(run(false), async {
         s.identify(&mut tls).await;
         s.send_log(&mut tls, Some(&next)).await;
         retained(&mut tls, s.scope, &appended, false).await;
@@ -549,39 +559,116 @@ async fn integrates_an_authenticated_append_and_compares_later_divergence_withou
     })
     .unwrap();
     let (diverged, units) = capture(&s, &peer, Some(&next), 30);
-    let (result, ()) = tokio::join!(run(), async {
+    let (result, ()) = tokio::join!(run(false), async {
         s.identify(&mut tls).await;
         send_extended_log(&mut tls, &s, &next, Some(&diverged)).await;
         retained(&mut tls, s.scope, &units, true).await;
     });
-    let Exchange::Reconcile(inputs) = result.unwrap() else {
-        panic!("expected staged inputs");
+    assert!(matches!(result.unwrap(), Exchange::Resolved(files) if files.len() == 1));
+    let copy = "Garden (Conflict copy).md";
+    assert_eq!(fs::read(&local_note).unwrap(), b"Local edit");
+    assert_eq!(
+        fs::read(source.root.path().join(copy)).unwrap(),
+        b"Incoming edit"
+    );
+
+    let (result, (submitted, published_units)) = tokio::join!(run(true), async {
+        s.identify(&mut tls).await;
+        send_extended_log(&mut tls, &s, &next, Some(&diverged)).await;
+        retained(&mut tls, s.scope, &units, false).await;
+        let mut uploaded = Vec::new();
+        loop {
+            let packet = receive_packet(&mut tls).await;
+            if let Ok(request @ StagedUnitRequest::Put { scope, id, bytes }) =
+                StagedUnitRequest::decode(&packet)
+            {
+                assert_eq!(scope, s.scope);
+                let unit = UnitRef::new(id, bytes.len(), Sha256::digest(bytes).into()).unwrap();
+                uploaded.push((unit, bytes.to_vec()));
+                release_packet(&mut tls, Some(&request.encode_reference(unit).unwrap())).await;
+            } else {
+                let request = PublicationRequest::decode(&packet).unwrap();
+                release_packet(&mut tls, None).await;
+                let Transition::Publication { head, previous, .. } =
+                    &request.entry().unwrap().body().transition
+                else {
+                    panic!("expected publication")
+                };
+                assert_eq!(*previous, diverged.hash(&s.scope));
+                assert!(uploaded.iter().any(|(unit, _)| unit == head.manifest()));
+                break (request, uploaded);
+            }
+        }
+    });
+    assert!(matches!(
+        result,
+        Err(ExchangeError::Publication(PublicationError::Transport(
+            RecordError::Indeterminate
+        )))
+    ));
+    let committed = submitted.entry().unwrap();
+    let lookup = PublicationRequest::read_receipt(s.scope, submitted.operation());
+    let (result, ()) = tokio::join!(run(false), async {
+        s.identify(&mut tls).await;
+        send_receipt(
+            &mut tls,
+            &lookup,
+            EntryReceipt::Committed {
+                entry_hash: committed.hash(&s.scope),
+            },
+        )
+        .await;
+        send_publication_log(&mut tls, &s, &[&next, &diverged, committed]).await;
+    });
+    assert!(matches!(result.unwrap(), Exchange::Published));
+
+    let peer_data = peer.data.path();
+    sign_in(&mut tls, "a", &client, peer_data, &vault).await;
+    link_creator(&s, &peer, &first, &vault);
+    let receive = || {
+        exchange(
+            client.records(peer_data, vault.clone(), ADDRESS).unwrap(),
+            peer_data,
+            s.scope.service,
+            OpenSession {
+                workspaces: &peer.state,
+                window: WINDOW,
+                authorization: &peer.authorization,
+                quit_pending: &|| false,
+            },
+            VERSION,
+            vault.clone(),
+            |_, _, _| panic!("adoption must not create another publication"),
+        )
     };
-    let reviews = situate_core::content::sync_conflicts::review::Reviews::plan(
-        &inputs.local_history,
-        inputs.local_capture.snapshot.git.roots().active,
-        &inputs.incoming.history,
-    )
-    .unwrap();
-    assert_eq!(reviews.items()[0].path(), "Garden.md");
-    let (local, incoming) = reviews
-        .read(&inputs.local_history, &inputs.incoming.history, 0)
-        .unwrap();
-    use situate_core::content::sync_conflicts::review::Side;
-    assert_eq!(
-        local,
-        Side::Text {
-            path: "Garden.md".into(),
-            text: "Local edit".into()
-        }
-    );
-    assert_eq!(
-        incoming,
-        Side::Text {
-            path: "Garden.md".into(),
-            text: "Incoming edit".into()
-        }
-    );
-    assert_eq!(fs::read(local_note).unwrap(), b"Local edit");
+    for first_read in [true, false] {
+        let (result, ()) = tokio::join!(receive(), async {
+            s.identify(&mut tls).await;
+            send_publication_log(&mut tls, &s, &[&next, &diverged, committed]).await;
+            let count = if first_read { published_units.len() } else { 1 };
+            let mut seen = std::collections::BTreeSet::new();
+            for _ in 0..count {
+                let request = RetainedUnitRequest::decode(&receive_packet(&mut tls).await).unwrap();
+                assert_eq!(request.scope, s.scope);
+                assert!(seen.insert(request.id));
+                let (_, bytes) = published_units
+                    .iter()
+                    .find(|(unit, _)| unit.id == request.id)
+                    .unwrap();
+                release_packet(&mut tls, Some(&request.encode_unit(bytes).unwrap())).await;
+            }
+        });
+        let result = result.unwrap();
+        assert!(if first_read {
+            matches!(result, Exchange::Resolved(files) if files.len() == 1)
+        } else {
+            matches!(result, Exchange::Unchanged)
+        });
+    }
+    for root in [source.root.path(), peer.root.path()] {
+        assert_eq!(fs::read(root.join("Garden.md")).unwrap(), b"Local edit");
+        assert_eq!(fs::read(root.join(copy)).unwrap(), b"Incoming edit");
+        assert!(!root.join("Garden (Conflict copy 2).md").exists());
+    }
     tls.stop().await;
 }

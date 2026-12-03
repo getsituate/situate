@@ -449,6 +449,8 @@
   "syncExchange.reconciliationRequired": "Changes need review",
   "syncExchange.lastSynced": "Last synced",
   "syncExchange.reconciliationHelp": "Local changes stay on this device. Synchronization won’t replace them while the changes need review.",
+  "syncExchange.versionsKept": "Both versions were kept on this device.",
+  "syncExchange.preservedPair": "{primary} and {copy}",
   "syncConflict.title": "Synchronization conflicts",
   "syncConflict.compare": "Compare versions",
   "syncConflict.compareItem": "Compare versions of {name}",

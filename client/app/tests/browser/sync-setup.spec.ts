@@ -401,6 +401,37 @@ test("ongoing close waits for its own native check and shows only a durable sync
   await expect.poll(() => closes(page)).toEqual([false]);
 });
 
+test("preserved conflict versions are listed without pausing synchronization", async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    Reflect.set(
+      window,
+      "__syncRuntimeInvoke",
+      ({ scope }: { scope: string }) => ({
+        scope,
+        status: {
+          bindingId: "429debbc-9aba-4f82-84c6-775f8abec96a",
+          phase: "quiet",
+          checkId: null,
+          lastIntegratedAt: 1700000000000,
+          knownPending: false,
+        },
+        preservedFiles: [
+          { primary: "Garden.md", copy: "Garden (Conflict copy).md" },
+        ],
+      }),
+    );
+  });
+  await settings(page, true, true, "linked");
+  await button(page, "Synchronization").click();
+  await expect(
+    page.getByText("Garden.md and Garden (Conflict copy).md"),
+  ).toBeVisible();
+  await expect(button(page, "Stop syncing on this device")).toBeVisible();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+});
+
 test("a paused workspace opens synchronization settings without a setup reply", async ({
   page,
 }) => {

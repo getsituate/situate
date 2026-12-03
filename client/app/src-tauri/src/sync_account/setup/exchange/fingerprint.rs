@@ -1,11 +1,15 @@
 use sha2::{Digest as _, Sha256};
+use situate_core::sync_git_snapshot::GitHistoryRoots;
 use situate_sync_protocol::{Digest, manifest::Manifest};
 
 use crate::sync_account::upload::OpenWorkspaceCapture;
 
 // Pack encoding and chunk boundaries are not portable domain changes.
 pub(super) fn capture(capture: &OpenWorkspaceCapture) -> Digest {
-    let roots = capture.git.roots();
+    with_roots(capture, capture.git.roots())
+}
+
+pub(super) fn with_roots(capture: &OpenWorkspaceCapture, roots: &GitHistoryRoots) -> Digest {
     fingerprint(
         roots.active.as_bytes(),
         roots

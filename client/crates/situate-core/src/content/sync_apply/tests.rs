@@ -1,5 +1,9 @@
 use super::*;
-use crate::{content::Draft, sync_git_snapshot::stage_local_history, sync_pack::StagedPack};
+use crate::{
+    content::Draft,
+    sync_git_snapshot::{stage_local_history, stage_projected_addition},
+    sync_pack::StagedPack,
+};
 use std::{
     cell::{Cell, RefCell},
     fs,
@@ -183,7 +187,7 @@ fn prepare_copy<'a>(
     local: &'a GitHistorySelection,
     stage: &'a StagedPack,
     roots: &GitHistoryRoots,
-) -> ApplyResult<FastForward<'a>> {
+) -> ApplyResult<FileIntegration<'a>> {
     prepare(
         local,
         Repository::open_bare(stage.repository().path()).unwrap(),
@@ -364,6 +368,145 @@ fn a_late_parent_replacement_or_name_collision_keeps_existing_files_and_does_not
             );
         }
     }
+}
+
+fn resolved_pair() -> (Copies, ValidatedGitHistory) {
+    let mut copies = Copies::new();
+    let path = "original.md";
+    for (store, text) in [
+        (&mut copies.writer, "Local edit"),
+        (&mut copies.other, "Incoming edit"),
+    ] {
+        let base = store.read_text(path).unwrap();
+        store.save(path, &base, text).unwrap();
+    }
+    let parent = copies.private.path();
+    let local = stage_local_history(
+        copies.local_selection().export(LIMIT).unwrap(),
+        parent,
+        LIMIT,
+    )
+    .unwrap();
+    let remote = stage_projected_addition(
+        copies
+            .other
+            .capture_git_history(copies.incoming.path(), parent, LIMIT)
+            .unwrap(),
+        parent,
+        LIMIT,
+    )
+    .unwrap();
+    let resolution = stage_file_resolution(&local, &remote, "Conflict copy", parent).unwrap();
+    (copies, resolution)
+}
+
+#[test]
+fn both_devices_adopt_one_conflict_copy_and_keep_their_own_reference_lineage() {
+    let (mut copies, resolution) = resolved_pair();
+    let path = "original.md";
+    let conflict = "original (Conflict copy).md";
+    let original = copies
+        .writer
+        .capture_reference("synthetic", path, None)
+        .unwrap();
+    let incoming = copies
+        .other
+        .capture_reference("synthetic", path, None)
+        .unwrap();
+    let mut editor = fs::OpenOptions::new()
+        .write(true)
+        .open(copies.incoming.path().join(path))
+        .unwrap();
+    let selection = copies.local_selection();
+    prepare_fast_forward(&selection, &resolution)
+        .unwrap()
+        .apply(&mut copies.writer)
+        .unwrap();
+    copies
+        .writer
+        .create_text("further.md", "An additional change")
+        .unwrap();
+    let latest = stage_projected_addition(
+        copies
+            .writer
+            .capture_git_history(copies.local.path(), copies.private.path(), LIMIT)
+            .unwrap(),
+        copies.private.path(),
+        LIMIT,
+    )
+    .unwrap();
+    let peer = copies
+        .other
+        .select_git_history(copies.incoming.path(), copies.private.path())
+        .unwrap();
+    let (plan, _) = prepare_resolved_addition(&peer, &latest).unwrap();
+    plan.apply(&mut copies.other).unwrap();
+    for (store, root) in [
+        (&copies.writer, copies.local.path()),
+        (&copies.other, copies.incoming.path()),
+    ] {
+        assert_eq!(tip(store), latest.roots().active);
+        assert_eq!(
+            fs::read(root.join("further.md")).unwrap(),
+            b"An additional change"
+        );
+        assert_eq!(fs::read(root.join(path)).unwrap(), b"Local edit");
+        assert_eq!(fs::read(root.join(conflict)).unwrap(), b"Incoming edit");
+        assert_eq!(
+            store.resolve_reference_path(&original).unwrap().as_deref(),
+            Some(path)
+        );
+        assert_eq!(
+            store.resolve_reference_path(&incoming).unwrap().as_deref(),
+            Some(conflict)
+        );
+        assert_eq!(
+            store
+                .capture_git_history(root, copies.private.path(), LIMIT)
+                .unwrap()
+                .roots,
+            *latest.roots()
+        );
+    }
+    editor.set_len(0).unwrap();
+    editor
+        .write_all(b"Later edit through the open handle")
+        .unwrap();
+    assert_eq!(
+        fs::read(copies.incoming.path().join(conflict)).unwrap(),
+        b"Later edit through the open handle"
+    );
+    assert_eq!(
+        fs::read(copies.incoming.path().join(path)).unwrap(),
+        b"Local edit"
+    );
+}
+
+#[test]
+fn adopting_a_resolution_does_not_replace_a_racing_copy_occupant() {
+    let (mut copies, resolution) = resolved_pair();
+    let peer = copies
+        .other
+        .select_git_history(copies.incoming.path(), copies.private.path())
+        .unwrap();
+    let conflict = "original (Conflict copy).md";
+    COLLISION.set(Some(conflict));
+    assert!(matches!(
+        prepare_resolved_addition(&peer, &resolution)
+            .unwrap()
+            .0
+            .apply(&mut copies.other),
+        Err(ApplyError::Interrupted)
+    ));
+    assert_eq!(tip(&copies.other), peer.roots().active);
+    assert_eq!(
+        fs::read(copies.incoming.path().join("original.md")).unwrap(),
+        b"Incoming edit"
+    );
+    assert_eq!(
+        fs::read(copies.incoming.path().join(conflict)).unwrap(),
+        b"external work"
+    );
 }
 
 #[test]

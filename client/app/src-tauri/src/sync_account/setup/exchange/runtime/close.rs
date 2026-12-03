@@ -37,6 +37,7 @@ impl Blocked {
                 Reply {
                     scope: scope.to_owned(),
                     status: Some(status),
+                    preserved_files: vec![],
                 },
             ),
             Self::FirstUpload(transfer) => app.emit_to(

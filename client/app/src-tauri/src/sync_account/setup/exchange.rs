@@ -5,7 +5,9 @@ use ring::{
     signature::Ed25519KeyPair,
 };
 use situate_core::{
-    content::sync_apply::{ApplyError, prepare_fast_forward},
+    content::sync_apply::{
+        ApplyError, prepare_fast_forward, prepare_resolved_addition, stage_file_resolution,
+    },
     sync_git_snapshot::stage_local_history,
     sync_mutation_journal::MutationJournal,
     sync_pack::StagedPack,
@@ -39,7 +41,7 @@ mod fingerprint;
 pub(crate) mod runtime;
 mod verified;
 pub(crate) use cursor::{ExactHead, Integrated};
-use cursor::{Offer, Store};
+use cursor::{LocalResolution, Offer, Store};
 
 #[allow(
     dead_code,
@@ -139,9 +141,30 @@ pub(crate) enum Exchange {
     /// Acknowledges exactly one capture, not edits made after that capture.
     Published,
     Integrated,
+    Resolved(Vec<PreservedFiles>),
     PendingMutation,
     RemoteAdvanced,
     Reconcile(Box<Reconciliation>),
+}
+
+#[derive(Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct PreservedFiles {
+    primary: String,
+    copy: String,
+}
+
+fn preserved_files(
+    proof: &situate_core::sync_git_snapshot::ResolvedAddition,
+) -> Vec<PreservedFiles> {
+    proof
+        .copies
+        .iter()
+        .map(|copy| PreservedFiles {
+            primary: copy.primary_path.clone(),
+            copy: copy.copy_path.clone(),
+        })
+        .collect()
 }
 
 /// The baseline can be absent on a device with no recorded integration. These
@@ -355,7 +378,7 @@ async fn exchange_bound(
     if local != incoming.domains || state.integrated.is_some_and(|base| base != incoming) {
         (poll.pending_work)();
     }
-    if state.integrated != Some(incoming) {
+    if state.integrated != Some(incoming) && !state.can_publish_resolution(incoming, local) {
         let same_history = fingerprint::same_history(&capture.snapshot, inventory.manifest());
         let staged = stage_inventory(&records, data, log, pin, &inventory, MAX_STAGED_BYTES)
             .await
@@ -414,6 +437,22 @@ async fn exchange_bound(
                     Err(error) => return Err(apply::apply_error(error)),
                 }
             }
+            match prepare_resolved_addition(&capture.snapshot.git, &incoming_workspace.history) {
+                Ok((plan, proof)) => {
+                    let files = preserved_files(proof);
+                    apply::integrate(
+                        &session,
+                        binding,
+                        checkpoint(),
+                        incoming,
+                        &capture.snapshot,
+                        Some(plan),
+                    )?;
+                    return Ok(Exchange::Resolved(files));
+                }
+                Err(ApplyError::Unsupported | ApplyError::Stale) => (),
+                Err(error) => return Err(apply::apply_error(error)),
+            }
         }
         let inputs = records
             .prepare_selected(move || {
@@ -439,6 +478,52 @@ async fn exchange_bound(
             .map_err(apply::capture_error)?;
         if !check() {
             return Err(ExchangeError::Closed);
+        }
+        if identical_owner_exports && state.integrated.is_some() && state.resolution.is_none() {
+            let (inputs, resolved) = records
+                .prepare_selected(move || {
+                    let label = situate_core::messages::text(
+                        inputs.incoming.header.language()?,
+                        "native.content.conflictCopyName",
+                    );
+                    let resolved = stage_file_resolution(
+                        &inputs.local_history,
+                        &inputs.incoming.history,
+                        &label,
+                        inputs.local_capture.staging.path(),
+                    );
+                    Ok::<_, io::Error>((inputs, resolved))
+                })
+                .await??;
+            match resolved {
+                Ok(resolved) => {
+                    let capture = &inputs.local_capture.snapshot;
+                    let plan = prepare_fast_forward(&capture.git, &resolved)
+                        .map_err(apply::apply_error)?;
+                    let resolution = LocalResolution {
+                        predecessor: incoming,
+                        before: local,
+                        after: fingerprint::with_roots(capture, resolved.roots()),
+                    };
+                    let checkpoint = apply::Checkpoint {
+                        cursor: &cursor,
+                        old: state,
+                        pin,
+                    };
+                    let proof = resolved
+                        .resolved_addition(resolved.roots().active)
+                        .ok_or(ExchangeError::Apply(ApplyError::Stale))?;
+                    let files = preserved_files(proof);
+                    apply::resolve_locally(
+                        &session, binding, checkpoint, capture, plan, resolution,
+                    )?;
+                    return Ok(Exchange::Resolved(files));
+                }
+                Err(ApplyError::Unsupported | ApplyError::Stale) => {
+                    return Ok(Exchange::Reconcile(inputs));
+                }
+                Err(error) => return Err(apply::apply_error(error)),
+            }
         }
         return Ok(Exchange::Reconcile(inputs));
     }

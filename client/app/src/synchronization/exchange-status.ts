@@ -16,9 +16,15 @@ export type ExchangeStatus = {
   checkId: number | null;
   lastIntegratedAt: number | null;
   knownPending: boolean;
+  preservedFiles?: PreservedFiles[];
 };
 
-export type ExchangeReply = { scope: string; status: ExchangeStatus | null };
+export type PreservedFiles = { primary: string; copy: string };
+export type ExchangeReply = {
+  scope: string;
+  status: ExchangeStatus | null;
+  preservedFiles?: PreservedFiles[];
+};
 export const exchangeChanged = "workspace-sync-runtime-changed";
 
 type Request =

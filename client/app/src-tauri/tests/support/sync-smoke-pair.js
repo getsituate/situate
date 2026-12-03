@@ -19,6 +19,10 @@ window.syncSmokePair = (() => {
   })();
   const newPath = "greenhouse/soil.txt";
   const nested = "Seedlings · 水\n";
+  const publisherEdit = "The garden gate opens at noon.\n";
+  const receiverEdit = "The garden gate opens at dawn.\n";
+  const conflictCopy = "gate (Conflict copy).md";
+  const afterResolution = "A new note after the conflict.\n";
   const afterStop =
     "This note stays on the publishing device and synced copy.\n";
   const require = (condition) => {
@@ -92,6 +96,33 @@ window.syncSmokePair = (() => {
   const read = async (scope, path, expected) => {
     const reply = await file(scope, "read", path);
     require(reply.status === "ok" && reply.document.version.text === expected);
+  };
+  const edit = async (scope, path, text) => {
+    const existing = await file(scope, "read", path);
+    require(existing.status === "ok");
+    const reply = await invoke("files_request", {
+      request: {
+        workspaceId: scope,
+        operation: "save",
+        path,
+        text,
+        base: existing.document.version,
+      },
+    });
+    require(reply.status === "saved");
+  };
+  const checkConflict = async (scope) => {
+    await read(scope, "gate.md", receiverEdit);
+    await read(scope, conflictCopy, publisherEdit);
+    const reply = await invoke("workspace_sync_runtime", {
+      scope,
+      request: { action: "status" },
+    });
+    require(reply.scope === scope && reply.preservedFiles?.length === 1);
+    require(
+      reply.preservedFiles[0].primary === "gate.md" &&
+        reply.preservedFiles[0].copy === conflictCopy,
+    );
   };
   const directoryRevision = async (scope) => {
     const result = await file(scope, "captureReference", newPath);
@@ -320,6 +351,27 @@ window.syncSmokePair = (() => {
     );
     await channel.publish("directory", revision);
 
+    await mark("publish-conflicting-edit");
+    await channel.take("receiverEdited");
+    const beforeConflict = await quiet(sync);
+    await edit(scope, "gate.md", publisherEdit);
+    await sync("syncNow");
+    const ownEdit = await quiet(
+      sync,
+      (status) => status.lastIntegratedAt > beforeConflict.lastIntegratedAt,
+    );
+    await channel.publish("publisherEdited");
+    await channel.take("resolutionSent");
+    await mark("adopt-conflict-copy");
+    await sync("syncNow");
+    await quiet(
+      sync,
+      (status) => status.lastIntegratedAt > ownEdit.lastIntegratedAt,
+    );
+    await checkConflict(scope);
+    await publishFile(scope, "continued.md", afterResolution);
+    await channel.publish("continued");
+
     await mark("publish-after-peer-stops");
     await channel.take("stopped");
     await publishFile(scope, "pruning.md", afterStop);
@@ -447,7 +499,9 @@ window.syncSmokePair = (() => {
       });
       const stopped = await sync("syncNow");
       require(stopped.phase === "paused" && stopped.checkId === null);
-      await read(scope, "gate.md", seed);
+      await read(scope, "gate.md", receiverEdit);
+      await read(scope, conflictCopy, publisherEdit);
+      await read(scope, "continued.md", afterResolution);
       await read(scope, "frost.md", addition);
       await read(scope, newPath, nested);
       require(
@@ -513,7 +567,7 @@ window.syncSmokePair = (() => {
     await channel.publish("directoryReady");
     const revision = await channel.take("directory");
     await sync("syncNow");
-    await quiet(
+    const directoryInstalled = await quiet(
       sync,
       (status) =>
         status.bindingId === binding &&
@@ -522,6 +576,29 @@ window.syncSmokePair = (() => {
     await read(scope, newPath, nested);
     require((await directoryRevision(scope)) === revision);
     await channel.publish("directoryApplied");
+
+    await mark("edit-offline-conflicting-file");
+    await channel.publish("conflictOffline");
+    await edit(scope, "gate.md", receiverEdit);
+    await channel.publish("receiverEdited");
+    await channel.take("publisherEdited");
+    await channel.publish("conflictOnline");
+    await mark("preserve-and-publish-conflict-copy");
+    await sync("syncNow");
+    const resolved = await quiet(
+      sync,
+      (status) => status.lastIntegratedAt > directoryInstalled.lastIntegratedAt,
+    );
+    await checkConflict(scope);
+    await channel.publish("resolutionSent");
+    await channel.take("continued");
+    await mark("receive-after-conflict");
+    await sync("syncNow");
+    await quiet(
+      sync,
+      (status) => status.lastIntegratedAt > resolved.lastIntegratedAt,
+    );
+    await read(scope, "continued.md", afterResolution);
 
     await mark("stop-on-receiver");
     await click("Stop syncing on this device");

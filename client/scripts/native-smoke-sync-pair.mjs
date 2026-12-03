@@ -15,7 +15,9 @@ import {
   loopbackRelay,
 } from "./native-smoke-sync.mjs";
 
-const seed = "The garden gate opens at ten.\n";
+const receiverEdit = "The garden gate opens at dawn.\n";
+const publisherEdit = "The garden gate opens at noon.\n";
+const afterResolution = "A new note after the conflict.\n";
 const frostSha256 =
   "c6b153c4a9fac040f6475ae13f4812c7e030c2fadf5049a6e510a64b5b74aacc";
 const afterStop = "This note stays on the publishing device and synced copy.\n";
@@ -50,6 +52,12 @@ export async function pairBridge(
     directoryReady: ["receiver", /^1$/],
     directory: ["publisher", /^[0-9a-f]{40}$/],
     directoryApplied: ["receiver", /^1$/],
+    conflictOffline: ["receiver", /^1$/],
+    receiverEdited: ["receiver", /^1$/],
+    publisherEdited: ["publisher", /^1$/],
+    conflictOnline: ["receiver", /^1$/],
+    resolutionSent: ["receiver", /^1$/],
+    continued: ["publisher", /^1$/],
     stopped: ["receiver", /^1$/],
     last: ["publisher", /^1$/],
     reopenPaused: ["receiver", /^1$/],
@@ -92,7 +100,19 @@ export async function pairBridge(
       if (!messages.has("directory")) return "!";
       await verifyDirectoryReceived();
     }
-    if (key === "stopped" && !messages.has("directoryApplied")) return "!";
+    const requires = {
+      conflictOffline: "directoryApplied",
+      receiverEdited: "conflictOffline",
+      publisherEdited: "receiverEdited",
+      conflictOnline: "publisherEdited",
+      resolutionSent: "conflictOnline",
+      continued: "resolutionSent",
+      stopped: "continued",
+    };
+    if (Object.hasOwn(requires, key) && !messages.has(requires[key]))
+      return "!";
+    if (key === "conflictOffline") receiverRelay.setOnline(false);
+    if (key === "conflictOnline") receiverRelay.setOnline(true);
     messages.set(key, value);
     return "";
   }
@@ -214,7 +234,19 @@ export async function runSyncPairSmoke(executable, { syncPair, signal }) {
     for (const workspace of [source, installed]) {
       assert.deepEqual(
         await readFile(join(workspace, "gate.md")),
-        Buffer.from(seed),
+        Buffer.from(receiverEdit),
+      );
+      assert.deepEqual(
+        await readFile(join(workspace, "gate (Conflict copy).md")),
+        Buffer.from(publisherEdit),
+      );
+      await assert.rejects(
+        lstat(join(workspace, "gate (Conflict copy 2).md")),
+        { code: "ENOENT" },
+      );
+      assert.deepEqual(
+        await readFile(join(workspace, "continued.md")),
+        Buffer.from(afterResolution),
       );
       await verifyNewDirectory(workspace);
       const frost = await readFile(join(workspace, "frost.md"));

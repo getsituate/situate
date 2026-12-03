@@ -372,62 +372,33 @@ impl ContentStore {
         self.admit_lineage()?;
         validate_path(path)?;
         let anchor = Oid::from_str(anchor)?;
-        let mut commit = self.repo.head()?.peel_to_commit()?;
-        let mut lineage = Vec::new();
-        loop {
-            if lineage.len() >= MAX_COMMITS {
-                return Err(invalid());
+        let active = self.repo.head()?.peel_to_commit()?;
+        let current = match trace_to(
+            &self.repo,
+            active.clone(),
+            anchor,
+            path,
+            directory,
+            remaining,
+            metadata_remaining,
+        )? {
+            Trace::Present(path) => path,
+            Trace::Absent => return Ok(None),
+            Trace::Foreign if !directory => {
+                let Some(path) = self.resolve_retained_copy(
+                    &active,
+                    anchor,
+                    path,
+                    remaining,
+                    metadata_remaining,
+                )?
+                else {
+                    return Ok(None);
+                };
+                path
             }
-            *remaining = remaining.checked_sub(1).ok_or_else(invalid)?;
-            *metadata_remaining = metadata_remaining
-                .checked_sub(commit.message_bytes().len())
-                .ok_or_else(invalid)?;
-            let record = Envelope::read(&commit)?;
-            if commit.id() == anchor {
-                if matches!(record.fact, Fact::Boundary { .. }) {
-                    return Err(invalid());
-                }
-                let entry = commit.tree()?.get_path(Path::new(path))?;
-                if !supported_mode(entry.filemode(), directory) {
-                    return Err(invalid());
-                }
-                // Completed anchors must themselves carry valid completion evidence.
-                completed_with_budget(&self.repo, &commit, remaining)?;
-                break;
-            }
-            if commit.parent_count() != 1 {
-                return Err(invalid());
-            }
-            let parent = commit.parent(0)?;
-            lineage.push((commit, record));
-            commit = parent;
-        }
-        lineage.reverse();
-        let mut current = path.to_owned();
-        for (index, (commit, record)) in lineage.iter().enumerate() {
-            let next = lineage.get(index + 1).map(|(_, record)| &record.fact);
-            let completed = if matches!(record.fact, Fact::Completed { .. }) {
-                completed_with_budget(&self.repo, commit, remaining)?
-            } else {
-                None
-            };
-            match trace_step(
-                &mut current,
-                directory,
-                commit,
-                &record.fact,
-                next,
-                completed.as_ref(),
-            )? {
-                Continuity::Present => {}
-                Continuity::Deleted | Continuity::Missing => return Ok(None),
-                Continuity::Uncertain => {
-                    return Err(ContentError::History(
-                        "native.content.reference.moveUncertain".into(),
-                    ));
-                }
-            }
-        }
+            Trace::Foreign => return Err(invalid()),
+        };
         let (dir, name) = match self.parent(&current) {
             Ok(parent) => parent,
             Err(ContentError::Io(error)) if error.kind() == io::ErrorKind::NotFound => {
@@ -451,4 +422,133 @@ impl ContentStore {
             Err(error) => Err(error.into()),
         }
     }
+
+    fn resolve_retained_copy(
+        &self,
+        active: &git2::Commit<'_>,
+        anchor: Oid,
+        path: &str,
+        remaining: &mut usize,
+        metadata_remaining: &mut usize,
+    ) -> Result<Option<String>> {
+        let mut resolved = None;
+        for proof in self.resolved_additions_for_references()?.into_values() {
+            if active.id() != proof.projection
+                && !self
+                    .repo
+                    .graph_descendant_of(active.id(), proof.projection)?
+            {
+                continue;
+            }
+            let source = self.repo.find_commit(proof.incoming_source)?;
+            let Trace::Present(path) = trace_to(
+                &self.repo,
+                source,
+                anchor,
+                path,
+                false,
+                remaining,
+                metadata_remaining,
+            )?
+            else {
+                continue;
+            };
+            let Some(copy) = proof
+                .copies
+                .iter()
+                .find(|copy| copy.incoming_source_path == path)
+            else {
+                continue;
+            };
+            let landed = match trace_to(
+                &self.repo,
+                active.clone(),
+                proof.projection,
+                &copy.copy_path,
+                false,
+                remaining,
+                metadata_remaining,
+            )? {
+                Trace::Foreign => return Err(invalid()),
+                Trace::Absent => None,
+                Trace::Present(path) => Some(path),
+            };
+            if resolved.replace(landed).is_some() {
+                return Err(invalid());
+            }
+        }
+        resolved.ok_or_else(invalid)
+    }
+}
+
+enum Trace {
+    Present(String),
+    Absent,
+    Foreign,
+}
+
+fn trace_to(
+    repo: &Repository,
+    mut commit: git2::Commit<'_>,
+    anchor: Oid,
+    path: &str,
+    directory: bool,
+    remaining: &mut usize,
+    metadata_remaining: &mut usize,
+) -> Result<Trace> {
+    let mut lineage = Vec::new();
+    loop {
+        if lineage.len() >= MAX_COMMITS {
+            return Err(invalid());
+        }
+        *remaining = remaining.checked_sub(1).ok_or_else(invalid)?;
+        *metadata_remaining = metadata_remaining
+            .checked_sub(commit.message_bytes().len())
+            .ok_or_else(invalid)?;
+        let record = Envelope::read(&commit)?;
+        if commit.id() == anchor {
+            if matches!(record.fact, Fact::Boundary { .. }) {
+                return Err(invalid());
+            }
+            let entry = commit.tree()?.get_path(Path::new(path))?;
+            if !supported_mode(entry.filemode(), directory) {
+                return Err(invalid());
+            }
+            completed_with_budget(repo, &commit, remaining)?;
+            break;
+        }
+        if commit.parent_count() == 0 {
+            return Ok(Trace::Foreign);
+        }
+        let parent = commit.parent(0)?;
+        lineage.push((commit, record));
+        commit = parent;
+    }
+    lineage.reverse();
+    let mut current = path.to_owned();
+    for (index, (commit, record)) in lineage.iter().enumerate() {
+        let next = lineage.get(index + 1).map(|(_, record)| &record.fact);
+        let completed = if matches!(record.fact, Fact::Completed { .. }) {
+            completed_with_budget(repo, commit, remaining)?
+        } else {
+            None
+        };
+        match trace_step(
+            &mut current,
+            directory,
+            commit,
+            &record.fact,
+            next,
+            completed.as_ref(),
+        )? {
+            Continuity::Present => {}
+            Continuity::Deleted | Continuity::Missing => return Ok(Trace::Absent),
+            Continuity::Uncertain => {
+                return Err(ContentError::History(
+                    "native.content.reference.moveUncertain".into(),
+                ));
+            }
+        }
+    }
+    Ok(Trace::Present(current))
 }

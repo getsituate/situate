@@ -31,6 +31,10 @@ const MAX_DESTINATION_PARENTS: usize = 32;
 
 type ApplyResult<T> = std::result::Result<T, ApplyError>;
 
+mod adoption;
+use adoption::MoveToCopy;
+pub use adoption::{prepare_resolved_addition, stage_file_resolution};
+
 #[derive(Debug)]
 pub enum ApplyError {
     Unsupported,
@@ -62,15 +66,15 @@ fn is_interrupted(history: &Dir) -> io::Result<bool> {
     }
 }
 
-/// A fast-forward from one exact content selection to one validated private stage.
-/// The workspace coordinator must authorize both and verify that the other owners'
-/// records need no writes before calling `apply` under the content owner's lock.
-pub struct FastForward<'stage> {
+/// The coordinator must authorize both selections and verify the other owners
+/// need no writes before calling `apply` under the content owner's lock.
+pub struct FileIntegration<'stage> {
     local: &'stage GitHistorySelection,
     incoming: GitHistoryRoots,
     repo: Repository,
     objects: Vec<Oid>,
     additions: BTreeMap<String, Addition>,
+    moves: Vec<MoveToCopy>,
 }
 
 #[derive(Clone, Copy)]
@@ -84,7 +88,7 @@ enum Addition {
 pub fn prepare_fast_forward<'stage>(
     local: &'stage GitHistorySelection,
     incoming: &'stage ValidatedGitHistory,
-) -> ApplyResult<FastForward<'stage>> {
+) -> ApplyResult<FileIntegration<'stage>> {
     prepare(
         local,
         Repository::open_bare(incoming.path())?,
@@ -96,22 +100,34 @@ fn prepare<'stage>(
     local: &'stage GitHistorySelection,
     repo: Repository,
     incoming: &GitHistoryRoots,
-) -> ApplyResult<FastForward<'stage>> {
+) -> ApplyResult<FileIntegration<'stage>> {
     let (roots, objects) = retention_input(&repo, incoming.active)?;
     if &roots != incoming {
         return Err(ApplyError::Stale);
     }
-    if roots.retained != local.roots().retained || roots.active == local.roots().active {
-        return Err(ApplyError::Unsupported);
-    }
+    require_retained(local, &roots)?;
     let additions = prove_additions(&repo, local.roots().active, roots.active)?;
-    Ok(FastForward {
+    Ok(FileIntegration {
         local,
         incoming: roots,
         repo,
         objects: objects.into_keys().collect(),
         additions,
+        moves: vec![],
     })
+}
+
+fn require_retained(local: &GitHistorySelection, incoming: &GitHistoryRoots) -> ApplyResult<()> {
+    if incoming.active == local.roots().active
+        || !local
+            .roots()
+            .retained
+            .iter()
+            .all(|root| incoming.retained.binary_search(root).is_ok())
+    {
+        return Err(ApplyError::Unsupported);
+    }
+    Ok(())
 }
 
 fn prove_additions(
@@ -156,7 +172,7 @@ fn prove_additions(
             {
                 return Err(ApplyError::Unsupported);
             }
-            validate_additions(repo, &additions)?;
+            validate_additions(repo, &additions, &[])?;
             return Ok(additions);
         }
         commit = parent;
@@ -167,9 +183,16 @@ fn prove_additions(
 fn validate_additions(
     repo: &Repository,
     additions: &BTreeMap<String, Addition>,
+    moves: &[MoveToCopy],
 ) -> ApplyResult<()> {
     let parents = additions
         .keys()
+        .map(String::as_str)
+        .chain(
+            moves
+                .iter()
+                .flat_map(|movement| [movement.source.as_str(), movement.copy.as_str()]),
+        )
         .map(|path| path.rsplit_once('/').map_or("", |(parent, _)| parent))
         .collect::<BTreeSet<_>>();
     if parents.len() > MAX_DESTINATION_PARENTS {
@@ -180,7 +203,7 @@ fn validate_additions(
         Addition::File(_) => None,
     });
     let mut remaining = MAX_PINNED_TREE_ENTRIES
-        .checked_sub(additions.len())
+        .checked_sub(additions.len() + moves.len())
         .ok_or(ApplyError::Unsupported)?;
     for oid in directories {
         let image = tree_image(repo, oid)?;
@@ -257,7 +280,7 @@ fn collect_additions(
     Ok(())
 }
 
-impl FastForward<'_> {
+impl FileIntegration<'_> {
     pub fn apply(self, store: &mut ContentStore) -> ApplyResult<()> {
         if is_interrupted(&store.history_dir)? {
             return Err(ApplyError::Interrupted);
@@ -266,7 +289,10 @@ impl FastForward<'_> {
         self.import_objects(store)?;
         self.recheck(store)?;
         let before = self.local.roots().active;
-        let intent = format!("{before}\n{}\n", self.incoming.active);
+        let mut intent = format!("{before}\n{}\n", self.incoming.active);
+        for movement in &self.moves {
+            intent.push_str(&format!("{}\n{}\n", movement.source, movement.copy));
+        }
         let mut options = OpenOptions::new();
         options
             .write(true)
@@ -288,10 +314,18 @@ impl FastForward<'_> {
     fn has_target_draft(&self, store: &ContentStore) -> Result<bool> {
         Ok(store.drafts()?.iter().any(|draft| {
             let path = draft.path.to_ascii_lowercase();
-            self.additions.keys().any(|target| {
-                let target = target.to_ascii_lowercase();
-                below(&path, &target) || below(&target, &path)
-            })
+            self.additions
+                .keys()
+                .map(String::as_str)
+                .chain(
+                    self.moves
+                        .iter()
+                        .flat_map(|movement| [movement.source.as_str(), movement.copy.as_str()]),
+                )
+                .any(|target| {
+                    let target = target.to_ascii_lowercase();
+                    below(&path, &target) || below(&target, &path)
+                })
         }))
     }
 
@@ -324,6 +358,10 @@ impl FastForward<'_> {
         let intent_id = same_file::Handle::from_file(file)?;
         let mut installed = Vec::new();
         let mut parents = BTreeMap::new();
+        for movement in &self.moves {
+            let (destination, pin) = self.move_source(store, movement, &mut parents)?;
+            installed.push((destination, pin, Addition::File(movement.blob)));
+        }
         for (path, addition) in &self.additions {
             let destination = Destination::bind(&store.root, path, &mut parents)?;
             let (stage, identity) = match *addition {
@@ -383,6 +421,22 @@ impl FastForward<'_> {
         {
             return Err(invalid());
         }
+        for (name, oid) in &self.incoming.retained {
+            if self
+                .local
+                .roots()
+                .retained
+                .binary_search_by(|(prior, _)| prior.cmp(name))
+                .is_err()
+            {
+                store.repo.reference(
+                    std::str::from_utf8(name).map_err(|_| invalid())?,
+                    *oid,
+                    false,
+                    "",
+                )?;
+            }
+        }
         store.repo.reference_matching(
             ACTIVE_REF,
             self.incoming.active,
@@ -407,6 +461,33 @@ impl FastForward<'_> {
         store.history_dir.remove_file(INTENT)?;
         sync_dir(&store.history_dir)?;
         Ok(())
+    }
+
+    fn move_source<'a>(
+        &self,
+        store: &ContentStore,
+        movement: &'a MoveToCopy,
+        parents: &mut BTreeMap<&'a str, Rc<HeldParent>>,
+    ) -> Result<(Destination<'a>, PinnedEntry)> {
+        let source = Destination::bind(&store.root, &movement.source, parents)?;
+        let copy = Destination::bind(&store.root, &movement.copy, parents)?;
+        let pin = PinnedEntry::File(file_identity(&source.parent.dir, source.name)?);
+        store.check_capture_binding(&self.local.workspace)?;
+        if self.has_target_draft(store)? {
+            return Err(invalid());
+        }
+        require_unoccupied(&copy.parent.dir, copy.name)?;
+        #[cfg(test)]
+        tests::before_rename(&store.root, &movement.copy);
+        let addition = Addition::File(movement.blob);
+        source.check_installed(store, &pin, addition)?;
+        copy.recheck(&store.root)?;
+        rename_noreplace(&source.parent.dir, source.name, &copy.parent.dir, copy.name)?;
+        sync_dir(&copy.parent.dir)?;
+        // Moving the actual file keeps writes through an already-open handle
+        // on the preserved version. A failed check must never publish history.
+        copy.check_installed(store, &pin, addition)?;
+        Ok((copy, pin))
     }
 }
 
