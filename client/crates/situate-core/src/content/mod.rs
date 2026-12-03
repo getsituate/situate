@@ -16,6 +16,7 @@
 //! on every error, especially `DraftPersistence`, which promises no restart recovery.
 
 mod file_kind;
+pub(crate) mod git_snapshot;
 pub use file_kind::{FileContent, classify_file};
 mod import_batch;
 pub(crate) use import_batch::read_direct_source;

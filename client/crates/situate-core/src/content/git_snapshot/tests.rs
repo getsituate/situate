@@ -1,0 +1,368 @@
+use super::*;
+use crate::sync_git_snapshot::{allows_retained_ref, stage_local_history};
+use std::fs;
+
+const LIMIT: u64 = 1024 * 1024;
+
+fn fixture(files: &[(&str, &str)]) -> (tempfile::TempDir, ContentStore) {
+    let root = tempfile::tempdir().unwrap();
+    fs::create_dir(root.path().join(".situate")).unwrap();
+    for (path, text) in files {
+        fs::write(root.path().join(path), text).unwrap();
+    }
+    let store = ContentStore::open(root.path()).unwrap();
+    (root, store)
+}
+
+fn stage(root: &Path, store: &ContentStore, staging: &Path) -> StagedPack {
+    let capture = store.capture_git_history(root, staging, LIMIT).unwrap();
+    let expected = store.repo.head().unwrap().target().unwrap();
+    assert_eq!(capture.roots.active, expected);
+    let stage = stage_local_history(capture, staging, LIMIT).unwrap();
+    assert_eq!(stage.repository().head().unwrap().target(), Some(expected));
+    stage
+}
+
+fn reader(staged: &StagedPack, files: &[(&str, &str)]) -> (tempfile::TempDir, ContentStore) {
+    let (root, mut reader) = fixture(files);
+    let path = staged.repository().path();
+    reader.repo = Repository::open_bare(path).unwrap();
+    reader.history_dir = Dir::open_ambient_dir(path, ambient_authority()).unwrap();
+    (root, reader)
+}
+
+#[test]
+fn move_then_edit_keeps_live_and_historical_anchors_in_a_separate_repository() {
+    let (source, mut store) = fixture(&[("note.md", "original")]);
+    let anchor = store
+        .capture_reference("synthetic", "note.md", None)
+        .unwrap();
+    let revision = store.repo.head().unwrap().target().unwrap().to_string();
+    store.move_entry("note.md", "moved.md").unwrap();
+    let base = store.read_text("moved.md").unwrap();
+    store.save("moved.md", &base, "edited").unwrap();
+    let staging = tempfile::tempdir().unwrap();
+    let staged = stage(source.path(), &store, staging.path());
+    drop(store);
+    source.close().unwrap();
+
+    let (_replica, reader) = reader(&staged, &[("moved.md", "edited")]);
+    let (_, path, current) = reader.resolve_reference(&anchor).unwrap().unwrap();
+    assert_eq!(path, "moved.md");
+    assert_eq!(current.text, "edited");
+    assert_eq!(
+        reader.read_revision("note.md", &revision).unwrap(),
+        b"original"
+    );
+}
+
+#[test]
+fn delete_and_reuse_does_not_rebind_the_original_anchor() {
+    let (source, mut store) = fixture(&[("note.md", "first")]);
+    let first = store
+        .capture_reference("synthetic", "note.md", None)
+        .unwrap();
+    store.delete_entry("note.md").unwrap();
+    store.create_text("note.md", "replacement").unwrap();
+    let replacement = store
+        .capture_reference("synthetic", "note.md", None)
+        .unwrap();
+    let staging = tempfile::tempdir().unwrap();
+    let staged = stage(source.path(), &store, staging.path());
+    let (_replica, reader) = reader(&staged, &[("note.md", "replacement")]);
+    assert!(reader.resolve_reference(&first).unwrap().is_none());
+    assert_eq!(
+        reader
+            .resolve_reference(&replacement)
+            .unwrap()
+            .unwrap()
+            .2
+            .text,
+        "replacement"
+    );
+}
+
+#[test]
+fn writer_retained_ref_keeps_original_and_off_branch_migration_commit() {
+    let (source, mut store) = fixture(&[("plugin.json", "old")]);
+    let original = store.repo.head().unwrap().target().unwrap();
+    let name = format!("refs/situate/migrations/plugin-manifests/{original}");
+    let retained = store
+        .retain_revision_edit(&original.to_string(), "plugin.json", b"migrated", &name)
+        .unwrap();
+    store.create_text("note.md", "active").unwrap();
+    let staging = tempfile::tempdir().unwrap();
+    let capture = store
+        .capture_git_history(source.path(), staging.path(), LIMIT)
+        .unwrap();
+    assert!(allows_retained_ref(name.as_bytes()));
+    assert!(!allows_retained_ref(name.to_ascii_uppercase().as_bytes()));
+    assert!(!allows_retained_ref(format!("{name}/child").as_bytes()));
+    assert_eq!(
+        capture.roots.retained,
+        vec![(name.as_bytes().to_vec(), Oid::from_str(&retained).unwrap())]
+    );
+    let staged = stage_local_history(capture, staging.path(), LIMIT).unwrap();
+    assert_eq!(
+        staged
+            .repository()
+            .refname_to_id(&name)
+            .unwrap()
+            .to_string(),
+        retained
+    );
+    let (_replica, reader) = reader(&staged, &[]);
+    assert_eq!(
+        reader.read_revision("plugin.json", &retained).unwrap(),
+        b"migrated"
+    );
+    assert_eq!(
+        reader
+            .read_revision("plugin.json", &original.to_string())
+            .unwrap(),
+        b"old"
+    );
+}
+
+#[test]
+fn undispatched_write_blocks_capture_without_recording_or_replacing_it() {
+    let (source, store) = fixture(&[("note.md", "head")]);
+    let head = store.repo.head().unwrap().target().unwrap();
+    let staging = tempfile::tempdir().unwrap();
+    let path = source.path().join("note.md");
+    fs::write(&path, "edit").unwrap();
+    assert!(
+        store
+            .capture_git_history(source.path(), staging.path(), LIMIT)
+            .is_err()
+    );
+    assert_eq!(store.repo.head().unwrap().target(), Some(head));
+    assert_eq!(fs::read_to_string(path).unwrap(), "edit");
+    assert!(matches!(
+        ContentStore::open_existing_history(source.path(), &source.path().join(".situate")),
+        Err(ContentError::Busy)
+    ));
+}
+
+#[test]
+fn interrupted_operation_keeps_the_gap_without_replaying_or_packing_its_intent() {
+    let (source, mut store) = fixture(&[("note.md", "original")]);
+    let old = store
+        .capture_reference("synthetic", "note.md", None)
+        .unwrap();
+    live_references::INTERRUPT.set(1);
+    assert!(store.move_entry("note.md", "other.md").is_err());
+    let staging = tempfile::tempdir().unwrap();
+    assert!(
+        store
+            .capture_git_history(source.path(), staging.path(), LIMIT)
+            .is_err()
+    );
+
+    let boundary = store.repo.head().unwrap().peel_to_commit().unwrap();
+    let Fact::Boundary { expected_tree, .. } = Envelope::read(&boundary).unwrap().fact else {
+        panic!("expected a persisted operation boundary");
+    };
+    let expected_tree = Oid::from_str(&expected_tree).unwrap();
+    drop(boundary);
+    store.record_external_changes().unwrap();
+    let staged = stage(source.path(), &store, staging.path());
+    assert!(!staged.repository().odb().unwrap().exists(expected_tree));
+    let (_replica, reader) = reader(&staged, &[("note.md", "original")]);
+    assert_eq!(
+        reader.resolve_reference(&old).unwrap_err().to_string(),
+        "native.content.reference.moveUncertain"
+    );
+    assert!(!source.path().join("other.md").exists());
+}
+
+#[test]
+fn working_file_hardlink_cannot_alias_a_path_outside_the_workspace() {
+    let (source, store) = fixture(&[("note.md", "linked")]);
+    let staging = tempfile::tempdir().unwrap();
+    let outside = staging.path().join("outside.txt");
+    fs::hard_link(source.path().join("note.md"), &outside).unwrap();
+    assert!(
+        store
+            .capture_git_history(source.path(), staging.path(), LIMIT)
+            .is_err()
+    );
+    assert_eq!(fs::read_to_string(outside).unwrap(), "linked");
+}
+
+#[test]
+fn working_method_is_captured_without_other_marker_records() {
+    let (source, mut store) = fixture(&[]);
+    let marker = source.path().join(".situate");
+    fs::write(marker.join("working-method.md"), "method").unwrap();
+    fs::write(marker.join("layout.json"), "device-local").unwrap();
+    store.record_external_changes().unwrap();
+    let staging = tempfile::tempdir().unwrap();
+    let staged = stage(source.path(), &store, staging.path());
+    let tree = staged.repository().head().unwrap().peel_to_tree().unwrap();
+    assert!(tree.get_path(Path::new(WORKING_METHOD_PATH)).is_ok());
+    assert!(tree.get_path(Path::new(".situate/layout.json")).is_err());
+}
+
+#[test]
+fn malformed_or_unknown_loose_refs_and_symbolic_aliases_block_capture() {
+    let (source, store) = fixture(&[]);
+    let staging = tempfile::tempdir().unwrap();
+    let unexpected = store.repo.path().join("refs/heads/extra");
+    fs::write(&unexpected, "invalid but not ignorable\n").unwrap();
+    assert!(
+        store
+            .capture_git_history(source.path(), staging.path(), LIMIT)
+            .is_err()
+    );
+    fs::remove_file(unexpected).unwrap();
+    store
+        .repo
+        .reference_symbolic("refs/heads/main", "refs/heads/alias", true, "")
+        .unwrap();
+    assert!(
+        store
+            .capture_git_history(source.path(), staging.path(), LIMIT)
+            .is_err()
+    );
+}
+
+#[test]
+fn excluded_paths_and_case_collisions_in_ancestry_block_capture() {
+    for paths in [&[".DS_Store"][..], &["Note.md", "note.md"][..]] {
+        let (source, store) = fixture(&[]);
+        let mut builder = store.repo.treebuilder(None).unwrap();
+        let blob = store.repo.blob(b"excluded").unwrap();
+        for path in paths {
+            builder.insert(path, blob, 0o100644).unwrap();
+        }
+        let old = store.repo.find_tree(builder.write().unwrap()).unwrap();
+        let invented =
+            git_storage::commit(&store.repo, &store.history_dir, &old, &[], "synthetic").unwrap();
+        let current = store
+            .repo
+            .find_tree(store.repo.treebuilder(None).unwrap().write().unwrap())
+            .unwrap();
+        git_storage::commit(
+            &store.repo,
+            &store.history_dir,
+            &current,
+            &[&store.repo.find_commit(invented).unwrap()],
+            "native.history.externalChanges",
+        )
+        .unwrap();
+        let st = tempfile::tempdir().unwrap();
+        assert!(
+            store
+                .capture_git_history(source.path(), st.path(), LIMIT)
+                .is_err()
+        );
+    }
+}
+
+#[test]
+fn staging_rejects_mismatched_closure_and_cleans_up_without_touching_source() {
+    let (source, mut store) = fixture(&[("note.md", "first")]);
+    let old = store.repo.head().unwrap().target().unwrap();
+    store.create_text("next.md", "next").unwrap();
+    let current = store.repo.head().unwrap().target();
+    let st = tempfile::tempdir().unwrap();
+    let mut capture = store
+        .capture_git_history(source.path(), st.path(), LIMIT)
+        .unwrap();
+    capture.roots.active = old;
+    assert!(stage_local_history(capture, st.path(), LIMIT).is_err());
+    assert!(fs::read_dir(st.path()).unwrap().next().is_none());
+    assert_eq!(store.repo.head().unwrap().target(), current);
+    assert_eq!(
+        fs::read_to_string(source.path().join("next.md")).unwrap(),
+        "next"
+    );
+}
+
+#[test]
+fn a_later_observation_cannot_hide_a_false_move_completion() {
+    let (source, store) = fixture(&[("note.md", "original")]);
+    let repo = &store.repo;
+    let original = repo.head().unwrap().peel_to_commit().unwrap();
+    let tree = original.tree().unwrap();
+    let boundary = git_storage::commit_fact(
+        repo,
+        &store.history_dir,
+        &tree,
+        &[&original],
+        "synthetic move",
+        Fact::Boundary {
+            operation: Operation::Move {
+                source: "note.md".into(),
+                destination: "other.md".into(),
+            },
+            expected_tree: tree.id().to_string(),
+            patches: vec![],
+        },
+    )
+    .unwrap();
+    let false_completion = git_storage::commit_fact(
+        repo,
+        &store.history_dir,
+        &tree,
+        &[&repo.find_commit(boundary).unwrap()],
+        "synthetic completion",
+        Fact::Completed {
+            boundary: boundary.to_string(),
+        },
+    )
+    .unwrap();
+    git_storage::commit(
+        repo,
+        &store.history_dir,
+        &tree,
+        &[&repo.find_commit(false_completion).unwrap()],
+        "native.history.externalChanges",
+    )
+    .unwrap();
+    let staging = tempfile::tempdir().unwrap();
+    assert!(
+        store
+            .capture_git_history(source.path(), staging.path(), LIMIT)
+            .is_err()
+    );
+}
+
+#[test]
+fn staging_rejects_a_pack_with_a_corrupt_ancestor_fact_even_if_the_tip_is_valid() {
+    let (source, store) = fixture(&[]);
+    let repo = &store.repo;
+    let tip = repo.head().unwrap().peel_to_commit().unwrap();
+    let tree = tip.tree().unwrap();
+    let sig = Signature::now("Synthetic", "fixture@invalid.test").unwrap();
+    let invalid = tip
+        .message()
+        .unwrap()
+        .replace("\"version\":1", "\"version\":2");
+    let old = repo.commit(None, &sig, &sig, &invalid, &tree, &[]).unwrap();
+    let current = git_storage::commit(
+        repo,
+        &store.history_dir,
+        &tree,
+        &[&repo.find_commit(old).unwrap()],
+        "native.history.externalChanges",
+    )
+    .unwrap();
+    let st = tempfile::tempdir().unwrap();
+    assert!(
+        store
+            .capture_git_history(source.path(), st.path(), LIMIT)
+            .is_err()
+    );
+    let pack = export_commits(repo, source.path(), &[current], st.path(), LIMIT).unwrap();
+    let capture = CapturedGitHistory {
+        roots: GitHistoryRoots {
+            active: current,
+            retained: vec![],
+        },
+        pack,
+    };
+    assert!(stage_local_history(capture, st.path(), LIMIT).is_err());
+    assert!(fs::read_dir(st.path()).unwrap().next().is_none());
+}

@@ -27,6 +27,7 @@ mod reference_storage_json;
 #[cfg(test)]
 mod reference_storage_tests;
 pub mod rendering;
+pub mod sync_git_snapshot;
 pub mod sync_mutation_journal;
 pub mod sync_pack;
 pub mod sync_pin;

@@ -50,7 +50,7 @@ pub(super) fn summary(commit: &git2::Commit<'_>) -> Result<String> {
         .into())
 }
 
-pub(super) fn invalid() -> ContentError {
+pub(crate) fn invalid() -> ContentError {
     ContentError::History("native.content.reference.invalid".into())
 }
 fn record_path(path: &str) -> Result<()> {
