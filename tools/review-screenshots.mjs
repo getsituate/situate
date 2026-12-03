@@ -101,7 +101,7 @@ async function compare(root) {
         path.endsWith(".png") &&
         directories.some((dir) => path.startsWith(`${dir}/`)),
     )
-    .sort();
+    .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
   const files = [];
   for (let start = 0; start < paths.length; start += 16) {
     const batch = await Promise.all(

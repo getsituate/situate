@@ -62,7 +62,11 @@ try {
   await expect(heading).toContainText("1 / 4");
   await expect(before).toBeVisible();
   await expect(after).toBeVisible();
-  assert.deepEqual([...images].sort(), ["/image/0/after", "/image/0/before"]);
+  assert.equal(images.length, 2);
+  assert.deepEqual(
+    new Set(images),
+    new Set(["/image/0/after", "/image/0/before"]),
+  );
   assert.ok((await before.boundingBox()).x < (await after.boundingBox()).x);
 
   await press("2");
