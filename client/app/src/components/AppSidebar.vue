@@ -32,6 +32,8 @@ const props = withDefaults(
     pluginsAvailable?: boolean;
     pluginsActive?: boolean;
     conversations?: ConversationSummary[];
+    archiveRetries?: ReadonlyMap<string, boolean>;
+    archiveFeedback?: string;
     selectedConversation?: string;
     conversationsLoading?: boolean;
     conversationsLoaded?: boolean;
@@ -67,6 +69,7 @@ const emit = defineEmits<{
   plugins: [];
   conversation: [id: string];
   conversationInNewTab: [id: string];
+  archive: [id: string, archived: boolean];
   newConversation: [];
   view: [id: string];
   viewInNewTab: [id: string];
@@ -74,7 +77,6 @@ const emit = defineEmits<{
 }>();
 const menuOpen = ref(false);
 const moreOpen = ref(false);
-const archiveFeedback = ref("");
 const initialListLoading = computed(
   () =>
     !!props.conversationsLoading &&
@@ -87,12 +89,6 @@ const activeConversations = computed(() =>
 const archivedConversations = computed(() =>
   (props.conversations ?? []).filter((item) => item.archived),
 );
-function archiveChanged(scope: string, archived: boolean) {
-  if (scope !== props.currentWorkspaceId) return;
-  archiveFeedback.value = t(
-    archived ? "chat.conversationArchived" : "chat.conversationRestored",
-  );
-}
 const moreId = useId();
 const navigation = useTemplateRef<HTMLElement>("navigation");
 const pinnedChoices = computed(() =>
@@ -118,7 +114,6 @@ watch(
   () => props.currentWorkspaceId,
   () => {
     moreOpen.value = false;
-    archiveFeedback.value = "";
   },
 );
 async function pin(id: string): Promise<void> {
@@ -474,15 +469,17 @@ const views = computed<{ label: string; icon: IconName }[]>(() => [
           <li
             v-for="item in activeConversations"
             :key="`${currentWorkspaceId}:${item.id}`"
+            :data-conversation-id="item.id"
           >
             <ConversationListItem
               :item="item"
+              :archive-retry="archiveRetries?.get(item.id)"
               :scope="currentWorkspaceId"
               :selected="selectedConversation === item.id"
               :running="!!conversationRunning?.(item.id)"
               @open="emit('conversation', item.id)"
               @open-in-new-tab="emit('conversationInNewTab', item.id)"
-              :announce-archive-change="archiveChanged"
+              @archive="emit('archive', item.id, $event)"
             />
           </li>
         </ul>
@@ -508,15 +505,20 @@ const views = computed<{ label: string; icon: IconName }[]>(() => [
             class="nav-list"
             :aria-busy="conversationsLoading || undefined"
           >
-            <li v-for="item in archivedConversations" :key="item.id">
+            <li
+              v-for="item in archivedConversations"
+              :key="item.id"
+              :data-conversation-id="item.id"
+            >
               <ConversationListItem
                 :item="item"
+                :archive-retry="archiveRetries?.get(item.id)"
                 :scope="currentWorkspaceId"
                 :selected="selectedConversation === item.id"
                 :running="!!conversationRunning?.(item.id)"
                 @open="emit('conversation', item.id)"
                 @open-in-new-tab="emit('conversationInNewTab', item.id)"
-                :announce-archive-change="archiveChanged"
+                @archive="emit('archive', item.id, $event)"
               />
             </li>
           </ul>

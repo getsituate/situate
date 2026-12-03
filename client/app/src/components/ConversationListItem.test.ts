@@ -5,21 +5,18 @@ import { reactive } from "vue";
 import AppSidebar from "./AppSidebar.vue";
 import ConversationListItem from "./ConversationListItem.vue";
 import { dictation } from "../dictation/runtime";
-const { renameTitle, deleteConversation, setArchived } = vi.hoisted(() => ({
+const { renameTitle, deleteConversation } = vi.hoisted(() => ({
   renameTitle: vi.fn(async () => {}),
   deleteConversation: vi.fn(async () => {}),
-  setArchived: vi.fn<(id: string, archived: boolean) => Promise<void>>(),
 }));
 vi.mock("../ai/chat", () => ({
   workspaceChat: vi.fn(() => ({ renameTitle, deleteConversation })),
-  workspaceConversations: vi.fn(() => ({ setArchived })),
 }));
 enableAutoUnmount(afterEach);
 afterEach(() => {
   vi.restoreAllMocks();
   renameTitle.mockReset().mockResolvedValue(undefined);
   deleteConversation.mockReset().mockResolvedValue(undefined);
-  setArchived.mockReset();
   dictation.owner = null;
   document.body.replaceChildren();
 });
@@ -43,9 +40,6 @@ test("archives and restores a conversation without closing the other entries", a
     { id: "garden", title: "Garden", revision: 1, archived: false },
     { id: "notes", title: "Notes", revision: 2, archived: false },
   ]);
-  setArchived.mockImplementation(async (id, archived) => {
-    conversations.find((item) => item.id === id)!.archived = archived;
-  });
   const wrapper = mount(AppSidebar, {
     attachTo: document.body,
     props: {
@@ -54,6 +48,9 @@ test("archives and restores a conversation without closing the other entries", a
       selectedConversation: "garden",
       conversationsLoaded: true,
       conversationRunning: (id: string) => id === "garden",
+      onArchive: (id: string, archived: boolean) => {
+        conversations.find((item) => item.id === id)!.archived = archived;
+      },
     },
   });
   const archive = wrapper.get<HTMLDetailsElement>(".conversation-archive");
@@ -62,10 +59,7 @@ test("archives and restores a conversation without closing the other entries", a
   expect(archive.element.open).toBe(false);
   await wrapper.get(".quick-archive").trigger("click");
   await flushPromises();
-  expect(setArchived).toHaveBeenCalledExactlyOnceWith("garden", true);
-  expect(wrapper.get('[role="status"].sr-only').text()).toBe(
-    "⟦chat.conversationArchived⟧",
-  );
+  expect(wrapper.emitted("archive")).toEqual([["garden", true]]);
   expect(wrapper.get(".conversation-actions").element).toBe(
     document.activeElement,
   );
@@ -87,10 +81,10 @@ test("archives and restores a conversation without closing the other entries", a
   expect(restore).toBeDefined();
   restore!.click();
   await flushPromises();
-  expect(setArchived).toHaveBeenLastCalledWith("garden", false);
-  expect(wrapper.get('[role="status"].sr-only').text()).toBe(
-    "⟦chat.conversationRestored⟧",
-  );
+  expect(wrapper.emitted("archive")).toEqual([
+    ["garden", true],
+    ["garden", false],
+  ]);
   expect(archive.text()).toContain("⟦navigation.noArchivedConversations⟧");
   expect(summary.element).toBe(document.activeElement);
   expect(
@@ -129,46 +123,6 @@ test.each([
     expect(document.activeElement).toBe(actions);
   },
 );
-
-test("keeps the row in place on archive failure and allows retry", async () => {
-  let reject!: (error: Error) => void;
-  setArchived.mockImplementationOnce(
-    () =>
-      new Promise((_resolve, fail) => {
-        reject = fail;
-      }),
-  );
-  const wrapper = render();
-  const announceArchiveChange = vi.fn();
-  await wrapper.setProps({ announceArchiveChange });
-  const shortcut = wrapper.get(".quick-archive");
-  await shortcut.trigger("click");
-  await shortcut.trigger("click");
-  await wrapper
-    .get(".conversation-destination")
-    .trigger("contextmenu", { clientX: 24 });
-  expect(wrapper.get(".conversation-actions").attributes("aria-expanded")).toBe(
-    "false",
-  );
-  expect(setArchived).toHaveBeenCalledTimes(1);
-  expect(announceArchiveChange).not.toHaveBeenCalled();
-  reject(new Error("Storage unavailable"));
-  await flushPromises();
-  const error = wrapper.get(".error-dialog");
-  expect(error.text()).toContain("⟦chat.archiveChangeFailed⟧");
-  await error.trigger("cancel");
-  expect(wrapper.find(".error-dialog").exists()).toBe(false);
-  expect(wrapper.get(".conversation-actions").element).toBe(
-    document.activeElement,
-  );
-  setArchived.mockResolvedValueOnce();
-  await shortcut.trigger("click");
-  await flushPromises();
-  expect(announceArchiveChange).toHaveBeenCalledExactlyOnceWith(
-    "workspace",
-    true,
-  );
-});
 
 async function edit(wrapper: ReturnType<typeof render>) {
   await wrapper.get(".conversation-actions").trigger("click");

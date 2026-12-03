@@ -402,6 +402,8 @@ const drawerControl =
   useTemplateRef<InstanceType<typeof SituateDialog>>("drawerControl");
 const drawer = computed(() => drawerControl.value?.element);
 const shell = useTemplateRef<HTMLElement>("shell");
+const archiveFeedback = ref("");
+const archiveError = ref<{ id: string; archived: boolean }>();
 const layout = useTemplateRef<InstanceType<typeof WorkspaceLayout>>("layout");
 const activeView = useTemplateRef<InstanceType<typeof ViewHost>>("activeView");
 let viewFocusPending = false;
@@ -416,6 +418,8 @@ watch(
     composerFocus.value = undefined;
     investigationFocus.value = undefined;
     operationError.value = "";
+    archiveFeedback.value = "";
+    archiveError.value = undefined;
     closeNavigation();
     void conversations.value?.refresh();
     void conversations.value?.refreshActivity();
@@ -821,13 +825,57 @@ onBeforeUnmount(() => {
   window.removeEventListener("mouseup", handleMouseHistory);
   closeNavigation();
 });
+async function changeArchive(id: string, archived: boolean) {
+  const generation = workspaceGeneration;
+  archiveFeedback.value = "";
+  try {
+    if (
+      (await conversations.value?.setArchived(id, archived)) &&
+      generation === workspaceGeneration
+    ) {
+      archiveFeedback.value = t(
+        archived ? "chat.conversationArchived" : "chat.conversationRestored",
+      );
+    }
+  } catch {
+    if (generation === workspaceGeneration)
+      archiveError.value = { id, archived };
+  }
+}
+async function dismissArchiveError() {
+  const id = archiveError.value?.id;
+  archiveError.value = undefined;
+  await nextTick();
+  const sidebar =
+    shell.value?.querySelector(".desktop-sidebar") ??
+    (drawer.value?.open ? drawer.value : undefined);
+  const row = Array.from(
+    sidebar?.querySelectorAll<HTMLElement>("[data-conversation-id]") ?? [],
+  ).find(
+    (item) =>
+      item.dataset.conversationId === id &&
+      item.closest("details")?.open !== false,
+  );
+  const target =
+    row?.querySelector<HTMLElement>(".conversation-actions") ??
+    sidebar?.querySelector<HTMLElement>(".conversation-archive summary");
+  if (target) target.focus();
+  else focusNavigation();
+}
+function retryArchive() {
+  const failure = archiveError.value;
+  void dismissArchiveError();
+  if (failure) void changeArchive(failure.id, failure.archived);
+}
 const sidebar = computed(() => ({
   brandAssets: selectedTheme.value?.brandAssets,
   workspaceName: props.workspaceName,
   openWorkspaces: props.openWorkspaces,
   currentWorkspaceId: props.currentWorkspaceId,
   mobile: props.mobile,
-  conversations: conversations.value?.state.conversations,
+  conversations: conversations.value?.visibleConversations,
+  archiveRetries: conversations.value?.archiveRetries,
+  archiveFeedback: archiveFeedback.value,
   selectedConversation:
     activeTarget.value?.kind === "conversation"
       ? activeTarget.value.conversationId
@@ -865,6 +913,7 @@ async function openInNewTab(target: ViewTarget) {
   }
 }
 const sidebarActions = {
+  archive: changeArchive,
   conversation: (id: string) =>
     open({ kind: "conversation", conversationId: id }),
   conversationInNewTab: (id: string) =>
@@ -1174,6 +1223,17 @@ const sidebarActions = {
     >
       <AppSidebar v-if="!wide" v-bind="sidebar" drawer v-on="sidebarActions" />
     </SituateDialog>
+    <ErrorDialog
+      :open="!!archiveError"
+      :message="t('chat.archiveChangeFailed')"
+      @dismiss="dismissArchiveError"
+    >
+      <template #actions>
+        <SituateButton variant="primary" @click="retryArchive">
+          {{ t("navigation.retry") }}
+        </SituateButton>
+      </template>
+    </ErrorDialog>
   </div>
 </template>
 

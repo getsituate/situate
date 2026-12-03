@@ -215,6 +215,7 @@ interface FixtureOptions {
   aiSaveError?: boolean;
   aiDeleteFailures?: number;
   aiArchiveFailures?: number;
+  aiHoldArchive?: boolean;
   aiHoldConversationList?: boolean;
   aiHoldConversationSnapshot?: string;
   aiConversationLoadErrors?: Record<string, string>;
@@ -535,6 +536,11 @@ export async function workspaceFixture(
       let selectionFailures = options.aiSelectionFailures ?? 0;
       let deleteFailures = options.aiDeleteFailures ?? 0;
       let archiveFailures = options.aiArchiveFailures ?? 0;
+      const archiveGate = options.aiHoldArchive
+        ? new Promise<void>((resolve) => {
+            Reflect.set(window, "__releaseArchive", resolve);
+          })
+        : Promise.resolve();
       const conversationListGate = options.aiHoldConversationList
         ? new Promise<void>((resolve) => {
             Reflect.set(window, "__releaseConversationList", resolve);
@@ -2996,6 +3002,7 @@ export async function workspaceFixture(
               return snapshot;
             }
             if (command === "ai_conversation_archive") {
+              if (args.archived) await archiveGate;
               const key = nativeKey(
                 String(args.scope),
                 String(args.conversation),

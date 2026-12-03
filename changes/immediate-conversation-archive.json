@@ -1,0 +1,34 @@
+{
+  "schemaVersion": 2,
+  "id": "immediate-conversation-archive",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": [
+        {
+          "id": "immediate-conversation-archive",
+          "type": "changed",
+          "platforms": ["macos"],
+          "title": "Archive and restore conversations without waiting",
+          "paragraphs": [
+            "Conversations move between the main list and the archive immediately. You can change your mind while the archive is still saving."
+          ]
+        }
+      ]
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": [
+        {
+          "id": "immediate-conversation-archive",
+          "type": "changed",
+          "platforms": ["macos"],
+          "title": "Gespräche ohne Wartezeit archivieren und wiederherstellen",
+          "paragraphs": [
+            "Gespräche wechseln sofort zwischen der Hauptliste und dem Archiv. Du kannst deine Entscheidung ändern, während Situate noch speichert."
+          ]
+        }
+      ]
+    }
+  }
+}

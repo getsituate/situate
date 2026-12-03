@@ -10,8 +10,7 @@ import {
   SituateDialog,
 } from "@situate/ui";
 import WorkingIndicator from "./WorkingIndicator.vue";
-import { workspaceChat, workspaceConversations } from "../ai/chat";
-import ErrorDialog from "../errors/ErrorDialog.vue";
+import { workspaceChat } from "../ai/chat";
 import { ownsDictation } from "../dictation/runtime";
 import type { ConversationSummary } from "../ai/conversation-record";
 
@@ -20,9 +19,13 @@ const props = defineProps<{
   scope: string;
   selected: boolean;
   running: boolean;
-  announceArchiveChange?: (scope: string, archived: boolean) => void;
+  archiveRetry?: boolean;
 }>();
-const emit = defineEmits<{ open: []; openInNewTab: [] }>();
+const emit = defineEmits<{
+  open: [];
+  openInNewTab: [];
+  archive: [archived: boolean];
+}>();
 const title = computed(() => props.item.title || t("navigation.newChat"));
 const interruptsWork = computed(
   () => props.running || ownsDictation(props.scope, props.item.id),
@@ -41,14 +44,11 @@ const editing = ref(false);
 const saving = ref(false);
 const error = ref(false);
 const draft = ref("");
-const moving = ref(false);
-const archiveError = ref(false);
 const trigger =
   useTemplateRef<InstanceType<typeof SituateIconButton>>("trigger");
 const anchor = computed(() => trigger.value?.element);
 const input = useTemplateRef<InstanceType<typeof SituateInput>>("input");
 function openMenu(open: boolean, point?: { x: number; y: number }) {
-  if (moving.value) return;
   menuPoint.value = point;
   menuOpen.value = open;
 }
@@ -62,10 +62,7 @@ function contextMenu(event: MouseEvent) {
       : undefined,
   );
 }
-async function changeArchive() {
-  if (moving.value) return;
-  const archived = !props.item.archived;
-  const { scope, announceArchiveChange } = props;
+async function changeArchive(archived: boolean) {
   const button = trigger.value?.element;
   const row = button?.closest(".conversation-row");
   const entry = row?.closest("li");
@@ -75,28 +72,15 @@ async function changeArchive() {
     ?.querySelector<HTMLElement>("summary");
   menuOpen.value = false;
   button?.focus();
-  moving.value = true;
-  try {
-    await workspaceConversations(scope).setArchived(props.item.id, archived);
-    announceArchiveChange?.(scope, archived);
-    await nextTick();
-    if (document.activeElement === document.body) {
-      const target = neighbor?.querySelector<HTMLElement>(
-        ".conversation-actions",
-      );
-      if (target?.isConnected) target.focus();
-      else if (summary?.isConnected) summary.focus();
-    }
-  } catch {
-    archiveError.value = true;
-  } finally {
-    moving.value = false;
-  }
-}
-async function dismissArchiveError() {
-  archiveError.value = false;
+  emit("archive", archived);
   await nextTick();
-  trigger.value?.focus();
+  if (document.activeElement === document.body) {
+    const target = neighbor?.querySelector<HTMLElement>(
+      ".conversation-actions",
+    );
+    if (target?.isConnected) target.focus();
+    else if (summary?.isConnected) summary.focus();
+  }
 }
 async function confirmDelete() {
   menuOpen.value = false;
@@ -279,8 +263,14 @@ async function save() {
         class="quick-archive"
         icon="archive"
         :label="t('chat.archiveConversationNamed', { title })"
-        :aria-disabled="moving || undefined"
-        @click="changeArchive"
+        @click="changeArchive(true)"
+      />
+      <SituateIconButton
+        v-if="archiveRetry !== undefined"
+        icon="issue"
+        class="archive-retry"
+        :label="t('chat.retryArchiveChangeNamed', { title })"
+        @click="changeArchive(archiveRetry)"
       />
       <SituateIconButton
         ref="trigger"
@@ -291,7 +281,6 @@ async function save() {
         aria-haspopup="menu"
         :aria-controls="menuId"
         :popovertarget="menuId"
-        :aria-disabled="moving || undefined"
         @click.prevent="openMenu(!menuOpen)"
         @keydown.down.prevent="openMenu(true)"
       />
@@ -315,7 +304,7 @@ async function save() {
           variant="plain"
           role="menuitem"
           tabindex="-1"
-          @click="changeArchive"
+          @click="changeArchive(!item.archived)"
           >{{
             t(
               item.archived
@@ -368,11 +357,6 @@ async function save() {
         </SituateButton>
       </template>
     </SituateDialog>
-    <ErrorDialog
-      :open="archiveError"
-      :message="t('chat.archiveChangeFailed')"
-      @dismiss="dismissArchiveError"
-    />
   </div>
 </template>
 
@@ -427,6 +411,7 @@ async function save() {
   color: var(--situate-muted);
 }
 .conversation-actions,
+.archive-retry,
 .quick-archive {
   flex: none;
 }

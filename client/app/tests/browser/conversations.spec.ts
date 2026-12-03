@@ -771,6 +771,8 @@ test(
     await expect(summary).toBeFocused();
     await expect(item).toHaveCount(0);
     await expect(page.getByText(message, { exact: true })).toBeVisible();
+    const archiveFeedback = sidebar.locator('.sr-only[role="status"]');
+    await expect(archiveFeedback).toHaveText("Conversation archived.");
     await page.reload();
     await expect(archive).toHaveJSProperty("open", false);
     await summary.press("Enter");
@@ -788,10 +790,98 @@ test(
       .click();
     await expect(archive.getByText("No archived conversations.")).toBeVisible();
     await expect(item).toBeVisible();
+    await expect(archiveFeedback).toHaveText("Conversation restored.");
     await page.reload();
     await expect(item).toBeVisible();
   },
 );
+
+test("restores a conversation while its archive write is still pending", async ({
+  page,
+}) => {
+  const title = "Garden plans";
+  await workspaceFixture(page, shellState, {
+    aiConversationTitle: title,
+    aiHoldArchive: true,
+  });
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.goto("/");
+  const sidebar = page.getByRole("navigation", {
+    name: "Workspace navigation",
+  });
+  const item = sidebar.getByRole("button", { name: title, exact: true });
+  const archive = sidebar.locator(".conversation-archive");
+  const feedback = sidebar.locator('.sr-only[role="status"]');
+  await item.hover();
+  await sidebar
+    .getByRole("button", { name: `Archive ${title}`, exact: true })
+    .click();
+  await expect(item).toHaveCount(0);
+  await expect(feedback).toBeEmpty();
+  await archive.locator("summary").click();
+  await expect(item).toBeVisible();
+  await archive
+    .getByRole("button", { name: `Conversation options: ${title}` })
+    .click();
+  await page
+    .getByRole("menuitem", { name: "Restore conversation", exact: true })
+    .click();
+  await expect(
+    archive.getByRole("button", { name: title, exact: true }),
+  ).toHaveCount(0);
+  await expect(item).toBeVisible();
+  await expect(feedback).toBeEmpty();
+  expect(
+    await page.evaluate(() => {
+      const calls = Reflect.get(window, "__ipcCalls") as {
+        command: string;
+        args: { archived: boolean };
+      }[];
+      return calls
+        .filter(({ command }) => command === "ai_conversation_archive")
+        .map(({ args }) => args.archived);
+    }),
+  ).toEqual([true]);
+  await page.evaluate(() => Reflect.get(window, "__releaseArchive")());
+  await expect(feedback).toHaveText("Conversation restored.");
+  await page.reload();
+  await expect(item).toBeVisible();
+});
+
+test("can retry a failed archive after collapsing the sidebar", async ({
+  page,
+}) => {
+  const title = "Garden plans";
+  await workspaceFixture(page, shellState, {
+    aiConversationTitle: title,
+    aiHoldArchive: true,
+    aiArchiveFailures: 1,
+  });
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.goto("/");
+  const sidebar = page.getByRole("navigation", {
+    name: "Workspace navigation",
+  });
+  const item = sidebar.getByRole("button", { name: title, exact: true });
+  await item.hover();
+  await sidebar
+    .getByRole("button", { name: `Archive ${title}`, exact: true })
+    .click();
+  await expect(item).toHaveCount(0);
+  await sidebar.getByRole("button", { name: "Collapse sidebar" }).click();
+  await page.evaluate(() => Reflect.get(window, "__releaseArchive")());
+  const error = page
+    .getByRole("dialog")
+    .filter({ hasText: "The change to the archive could not be confirmed." });
+  await error.getByRole("button", { name: "Retry", exact: true }).click();
+  await expect(error).toHaveCount(0);
+  await page.getByRole("button", { name: "Open navigation" }).click();
+  await expect(sidebar.locator('.sr-only[role="status"]')).toHaveText(
+    "Conversation archived.",
+  );
+  await sidebar.locator(".conversation-archive summary").click();
+  await expect(item).toBeVisible();
+});
 
 test("narrow sidebar keeps archive in the menu and reports a failed save", async ({
   page,
@@ -826,8 +916,9 @@ test("narrow sidebar keeps archive in the menu and reports a failed save", async
   await expect(error).toBeVisible();
   await error.locator("..").press("Escape");
   await expect(options).toBeFocused();
-  await options.click();
-  await action.click();
+  await sidebar
+    .getByRole("button", { name: "Retry archive change for Garden plans" })
+    .click();
   const archive = sidebar.locator(".conversation-archive");
   const summary = archive.locator("summary");
   await expect(summary).toBeFocused();
