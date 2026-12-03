@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 2,
+  "id": "synchronization-footer",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": []
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": []
+    }
+  },
+  "emptyReason": "Show setup and upload status in the workspace footer for the local development pilot."
+}

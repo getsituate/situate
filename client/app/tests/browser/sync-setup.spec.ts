@@ -176,6 +176,81 @@ async function closes(page: Page) {
   );
 }
 
+test("the cloud shares the upload state and opens the existing settings page", async ({
+  page,
+}) => {
+  await startUpload(page);
+  const cloud = button(page, "Synchronization: Uploading");
+  const settings = button(page, "Settings");
+  await expect(cloud).toHaveAttribute("aria-haspopup", "menu");
+  await page.getByRole("separator", { name: "Resize sidebar" }).press("Home");
+  const cloudBounds = await cloud.boundingBox();
+  const settingsBounds = await settings.boundingBox();
+  expect(cloudBounds && settingsBounds).toBeTruthy();
+  expect(cloudBounds!.x).toBeGreaterThan(settingsBounds!.x);
+  expect(
+    Math.abs(
+      cloudBounds!.y +
+        cloudBounds!.height / 2 -
+        settingsBounds!.y -
+        settingsBounds!.height / 2,
+    ),
+  ).toBeLessThan(2);
+
+  await button(page, "Files").click();
+  await cloud.press("ArrowDown");
+  const menu = page.getByRole("menu", { name: "Synchronization details" });
+  const syncSettings = menu.getByRole("menuitem", {
+    name: "Synchronization settings",
+  });
+  await expect(syncSettings).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(menu).toHaveCount(0);
+  await expect(cloud).toBeFocused();
+  await cloud.press("Enter");
+  await expect(
+    menu.getByRole("progressbar", { name: "Upload progress" }),
+  ).toHaveAttribute("aria-valuetext", "12 of 12 MB");
+  await syncSettings.click();
+  await expect(page.getByRole("heading", { name: "Uploading" })).toBeVisible();
+  expect((await actions(page)).filter((action) => action === "status")).toEqual(
+    ["status"],
+  );
+
+  await button(page, "Files").click();
+  await finish(page, false);
+  const interrupted = button(page, "Synchronization: Upload interrupted");
+  await expect(interrupted).not.toHaveAttribute("aria-haspopup");
+  await interrupted.click();
+  await expect(button(page, "Continue setup")).toBeVisible();
+  await expect(
+    page.getByRole("progressbar", { name: "Upload progress" }),
+  ).toHaveAttribute("aria-valuenow", "12000000");
+});
+
+test("the narrow workspace drawer keeps the cloud beside Settings", async ({
+  page,
+}) => {
+  await settings(page, true, true);
+  await page.setViewportSize({ width: 820, height: 680 });
+  await button(page, "Open navigation").click();
+  const drawer = page.getByRole("dialog", { name: "Workspace navigation" });
+  const cloud = drawer.getByRole("button", {
+    name: "Synchronization: Only on this device",
+  });
+  await expect(
+    drawer.getByRole("button", { name: "Settings", exact: true }),
+  ).toBeVisible();
+  await cloud.click();
+  await drawer
+    .getByRole("menuitem", { name: "Synchronization settings" })
+    .click();
+  await expect(drawer).not.toBeVisible();
+  await expect(
+    page.getByRole("heading", { name: "Only on this device" }),
+  ).toBeVisible();
+});
+
 test("waiting closes only after the native publication signal", async ({
   page,
 }) => {
@@ -221,6 +296,9 @@ for (const [label, optedIn, available] of [
     await settings(page, optedIn, available);
     if (optedIn) await expect.poll(() => actions(page)).toContain("status");
     await expect(button(page, "Synchronization")).toHaveCount(0);
+    await expect(
+      page.getByRole("button", { name: /^Synchronization:/ }),
+    ).toHaveCount(0);
   });
 }
 
@@ -303,6 +381,11 @@ test("first upload requires the displayed key, resumes without redisplaying it, 
   await expect(
     page.getByRole("heading", { name: "First upload complete" }),
   ).toBeVisible();
+  await button(page, "Synchronization: First upload complete").click();
+  const details = page.getByRole("menu", { name: "Synchronization details" });
+  await expect(details).toContainText("First upload complete");
+  await expect(details).not.toContainText(/current|last synced/i);
+  await expect(details.locator("time")).toHaveCount(0);
   expect(
     (await actions(page)).filter((action) => action.endsWith("Upload")),
   ).toEqual(["startUpload", "resumeUpload"]);

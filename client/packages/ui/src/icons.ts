@@ -1,4 +1,10 @@
+const syncCloud =
+  "M6.75 19a4.25 4.25 0 0 1-.55-8.46 5.9 5.9 0 0 1 11.34-1.1A4.8 4.8 0 0 1 17.25 19Z";
+
 export const icons = {
+  "sync-cloud": syncCloud,
+  "sync-transfer": `${syncCloud}M9 13.5h6m-2-2 2 2-2 2`,
+  "sync-attention": `${syncCloud}M12 11.5v2.5m0 2v.1`,
   menu: "M4 6h16M4 12h16M4 18h16",
   search: "M16 10a6 6 0 1 1-12 0 6 6 0 0 1 12 0Zm-1 5 5 5",
   keyboard:

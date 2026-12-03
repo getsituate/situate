@@ -27,6 +27,7 @@ export type Transfer =
   | { state: "working"; progress: UploadProgress | null }
   | { state: "attention"; progress: UploadProgress | null; capacity: boolean };
 export type TransferEvent = { scope: string; transfer: Transfer | null };
+export type SetupSnapshot = { status: SetupStatus; transfer: Transfer | null };
 
 export function workspaceSyncSetup(scope: string, request: SetupRequest) {
   return invoke<SetupReply>("workspace_sync_setup", { scope, request });
