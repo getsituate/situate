@@ -31,6 +31,8 @@ use super::{
     },
 };
 
+#[cfg(any(target_os = "macos", test))]
+pub(crate) mod actor;
 mod admission;
 #[cfg(test)]
 pub(super) mod tests;
@@ -106,7 +108,7 @@ impl PairingOffer {
 }
 
 /// Display this code on the local device; no API accepts a code from the relay.
-pub(crate) struct ComparisonCode(String);
+pub(crate) struct ComparisonCode(Zeroizing<String>);
 
 impl ComparisonCode {
     pub(crate) fn as_str(&self) -> &str {
@@ -120,8 +122,8 @@ pub(crate) enum ComparisonDecision {
     DoesNotMatch,
 }
 
-struct Selection<'a> {
-    client: &'a Client,
+struct Selection {
+    client: Arc<Client>,
     account_vault: Arc<dyn Vault>,
     data: PathBuf,
     email: String,
@@ -129,7 +131,7 @@ struct Selection<'a> {
     key_vault: Arc<dyn Vault>,
 }
 
-impl Selection<'_> {
+impl Selection {
     async fn records(&self) -> Result<Records<'_>, PairingError> {
         Ok(self
             .client
@@ -163,14 +165,14 @@ impl PairingTarget {
 }
 
 impl Service {
-    fn pairing_selection<'a>(
-        &'a self,
+    fn pairing_selection(
+        &self,
         data: &Path,
         email: &str,
         target: PairingTarget,
-    ) -> Result<Selection<'a>, PairingError> {
+    ) -> Result<Selection, PairingError> {
         Ok(Selection {
-            client: self.client.as_deref().ok_or(PairingError::Unavailable)?,
+            client: self.client.clone().ok_or(PairingError::Unavailable)?,
             account_vault: Arc::new(VAULT),
             data: data.to_owned(),
             email: email.to_owned(),
@@ -212,25 +214,25 @@ impl Service {
             .collect()
     }
 
-    pub(crate) async fn request_pairing<'a>(
-        &'a self,
+    pub(crate) async fn request_pairing(
+        &self,
         data: &Path,
         email: &str,
         target: PairingTarget,
         approver: UuidV4,
         keys: &PairingKeys<'_>,
-    ) -> Result<PairingAttempt<'a>, PairingError> {
+    ) -> Result<PairingAttempt, PairingError> {
         request(self.pairing_selection(data, email, target)?, approver, keys).await
     }
 
-    pub(crate) async fn join_pairing<'a>(
-        &'a self,
+    pub(crate) async fn join_pairing(
+        &self,
         data: &Path,
         email: &str,
         target: PairingTarget,
         offer: PairingOffer,
         keys: &PairingKeys<'_>,
-    ) -> Result<PairingAttempt<'a>, PairingError> {
+    ) -> Result<PairingAttempt, PairingError> {
         join(self.pairing_selection(data, email, target)?, offer, keys).await
     }
 
@@ -246,11 +248,11 @@ impl Service {
     }
 }
 
-async fn request<'a>(
-    selection: Selection<'a>,
+async fn request(
+    selection: Selection,
     approver: UuidV4,
     keys: &PairingKeys<'_>,
-) -> Result<PairingAttempt<'a>, PairingError> {
+) -> Result<PairingAttempt, PairingError> {
     let target = selection.target;
     let recipient = target.local_device(keys)?;
     let claim = Claim::take(target)?;
@@ -285,11 +287,11 @@ async fn request<'a>(
     })
 }
 
-async fn join<'a>(
-    selection: Selection<'a>,
+async fn join(
+    selection: Selection,
     offer: PairingOffer,
     keys: &PairingKeys<'_>,
-) -> Result<PairingAttempt<'a>, PairingError> {
+) -> Result<PairingAttempt, PairingError> {
     let target = selection.target;
     let view = offer.0;
     let local = target.local_device(keys)?;
@@ -317,13 +319,13 @@ async fn join<'a>(
     })
 }
 
-pub(crate) struct PairingAttempt<'a> {
-    selection: Selection<'a>,
+pub(crate) struct PairingAttempt {
+    selection: Selection,
     view: PairingView,
     live: Option<Live>,
 }
 
-impl PairingAttempt<'_> {
+impl PairingAttempt {
     /// A pending phase is polled only when asked. Network failure terminates the
     /// local interaction; it never starts a fresh comparison automatically.
     pub(crate) async fn poll_comparison(&mut self) -> Result<Option<ComparisonCode>, PairingError> {
@@ -633,7 +635,7 @@ impl Live {
         Ok(self
             .transcript
             .comparison()
-            .map(|value| ComparisonCode(value.code())))
+            .map(|value| ComparisonCode(Zeroizing::new(value.code()))))
     }
 
     async fn check_authorized(
