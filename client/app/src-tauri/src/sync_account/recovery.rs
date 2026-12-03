@@ -27,7 +27,7 @@ use super::{
     records::{RecordError, Records},
 };
 
-mod key_handoff;
+pub(super) mod key_handoff;
 
 #[derive(Clone, Copy)]
 pub(crate) struct RecoveryTarget {

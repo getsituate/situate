@@ -37,7 +37,7 @@ pub(crate) mod reservation;
         reason = "Workspace setup does not yet request a recovery key."
     )
 )]
-mod setup;
+pub(crate) mod setup;
 #[cfg(desktop)]
 #[expect(
     dead_code,

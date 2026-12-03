@@ -8,7 +8,10 @@ use situate_sync_protocol::{
     EntryBody, Error, GenesisAttachment, GenesisSubmission, Id, LocalRecoveryRecipient,
     RecoveryEnvelope, RecoveryKey, Scope, SignedEntry, Transition, UuidV4, create_recovery,
 };
+use uuid::Uuid;
 use zeroize::Zeroizing;
+
+pub(crate) mod creator;
 
 pub(crate) struct SetupDraft {
     recovery: RecoveryKey,
@@ -20,11 +23,12 @@ pub(crate) struct SetupDraft {
 pub(crate) struct ShownSetup(ConfirmedSetup);
 
 pub(crate) struct ConfirmedSetup {
-    pub(crate) scope: Scope,
-    pub(crate) device: UuidV4,
-    pub(crate) signing_seed: Zeroizing<[u8; 32]>,
-    pub(crate) hpke_secret: Zeroizing<[u8; 32]>,
-    pub(crate) content_key: Zeroizing<[u8; 32]>,
+    binding: Uuid,
+    scope: Scope,
+    device: UuidV4,
+    signing_seed: Zeroizing<[u8; 32]>,
+    hpke_secret: Zeroizing<[u8; 32]>,
+    content_key: Zeroizing<[u8; 32]>,
     genesis: SignedEntry,
     envelope: RecoveryEnvelope,
 }
@@ -32,7 +36,7 @@ pub(crate) struct ConfirmedSetup {
 impl SetupDraft {
     /// Call for the explicitly selected reservation and registered device.
     /// Preparation starts no transport and persists no plaintext.
-    pub(crate) fn new(scope: Scope, device: UuidV4, operation: Id) -> Result<Self, Error> {
+    fn new(binding: Uuid, scope: Scope, device: UuidV4, operation: Id) -> Result<Self, Error> {
         let random = SystemRandom::new();
         let signing_seed = random_key(&random)?;
         let hpke_secret = random_key(&random)?;
@@ -66,6 +70,7 @@ impl SetupDraft {
         Ok(Self {
             recovery,
             setup: ConfirmedSetup {
+                binding,
                 scope,
                 device,
                 signing_seed,
@@ -90,9 +95,13 @@ impl ShownSetup {
 }
 
 impl ConfirmedSetup {
-    /// The caller must securely save the local keys and journal the exact signed
-    /// submission under the same authenticated session before dispatch.
-    pub(crate) fn genesis_submission(&self) -> Result<GenesisSubmission<'_>, Error> {
+    #[cfg(test)]
+    pub(in crate::sync_account) fn test_packet(&self) -> Vec<u8> {
+        situate_sync_protocol::GenesisRequest::Submit(Box::new(self.genesis_submission().unwrap()))
+            .encode()
+    }
+
+    fn genesis_submission(&self) -> Result<GenesisSubmission<'_>, Error> {
         GenesisSubmission::new(
             self.scope,
             self.genesis.clone(),

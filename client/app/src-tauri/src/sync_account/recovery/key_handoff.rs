@@ -12,7 +12,7 @@ use crate::device_secret::Store;
 
 use super::super::client::Vault;
 
-pub(super) const KEY_VAULT: Store = Store::new(
+pub(in crate::sync_account) const KEY_VAULT: Store = Store::new(
     "dev.situate.sync-content-key.local.v1",
     "Situate workspace synchronization key",
 );
@@ -83,7 +83,7 @@ fn operation_key_ref(pin: &Pin, operation: [u8; 32]) -> KeyRef {
     KeyRef::new(Builder::from_random_bytes(bytes).into_uuid()).expect("RFC 4122 UUIDv4")
 }
 
-fn address(pin: &Pin, key_ref: KeyRef) -> String {
+pub(in crate::sync_account) fn address(pin: &Pin, key_ref: KeyRef) -> String {
     let digest = context(b"situate-content-key-vault-address-v1", pin)
         .chain_update(key_ref.id().as_bytes())
         .finalize();

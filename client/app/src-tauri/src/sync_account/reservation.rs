@@ -42,7 +42,7 @@ impl ReservationOwner {
         )
     }
 
-    fn key(self, operation: Id) -> MutationKey {
+    pub(super) fn key(self, operation: Id) -> MutationKey {
         MutationKey {
             action: 32,
             operation,
@@ -53,7 +53,7 @@ impl ReservationOwner {
         }
     }
 
-    fn request(self, operation: Id) -> ReservationRequest {
+    pub(super) fn request(self, operation: Id) -> ReservationRequest {
         ReservationRequest::Reserve {
             scope: self.scope(),
             operation,
