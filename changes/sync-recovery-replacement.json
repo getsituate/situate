@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 2,
+  "id": "sync-recovery-replacement",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": []
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": []
+    }
+  },
+  "emptyReason": "Recovery key replacement is not available in the app interface."
+}

@@ -1,5 +1,8 @@
 use situate_sync_protocol::{Error, GenesisAttachment, RecoveryRecord, Scope, SignedEntry};
 
+#[path = "log_v1/replacement.rs"]
+mod replacement;
+
 fn vector(name: &str) -> Vec<u8> {
     let hex = include_str!("vectors/log_v1.txt")
         .lines()
@@ -32,6 +35,7 @@ fn canonical_log_entries_and_domains_match_independent_vectors() {
         "restart_genesis",
         "publication",
         "restart_publication",
+        "replacement",
         "second",
     ] {
         let entry = entry(name);
@@ -71,6 +75,7 @@ fn malformed_and_unsupported_entries_are_rejected_without_crypto() {
         ("genesis_parent", Error::InvalidPredecessor),
         ("genesis_counter", Error::InvalidPredecessor),
         ("publication_null_parent", Error::InvalidPredecessor),
+        ("replacement_null_parent", Error::InvalidPredecessor),
         ("publication_zero_counter", Error::InvalidPredecessor),
         ("head_unordered", Error::InvalidHead),
         ("head_duplicate", Error::InvalidHead),

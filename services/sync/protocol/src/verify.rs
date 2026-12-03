@@ -6,8 +6,8 @@ use ring::signature::{ED25519, UnparsedPublicKey};
 
 use crate::{
     DeviceRecord, Digest, EntryBody, Error, GenesisAttachment, Head, Id, PairingMailbox,
-    PairingView, ParsedUnit, RecoveryChallenge, RecoveryRecord, RestartBinding, Scope,
-    SessionIdentity, SignedEntry, Transition, UnitPosition, UnitRef, UuidV4,
+    PairingView, ParsedUnit, RecoveryAttachment, RecoveryChallenge, RecoveryRecord, RestartBinding,
+    Scope, SessionIdentity, SignedEntry, Transition, UnitPosition, UnitRef, UuidV4,
 };
 
 const INITIAL_GENERATION: NonZeroU64 = NonZeroU64::MIN;
@@ -17,7 +17,8 @@ const INITIAL_GENERATION: NonZeroU64 = NonZeroU64::MIN;
 pub const MAX_LOG_PUBLICATIONS: u64 = 8192;
 /// Pilot roster ceiling, matching the account device limit.
 pub const MAX_LOG_ROSTER: usize = 64;
-const MAX_LOG_COUNTER: u64 = MAX_LOG_PUBLICATIONS + MAX_LOG_ROSTER as u64 - 1;
+/// Aggregate number of entries after genesis, across all transition kinds.
+pub const MAX_LOG_COUNTER: u64 = MAX_LOG_PUBLICATIONS + MAX_LOG_ROSTER as u64 - 1;
 
 /// Maximum aggregate ciphertext bytes in a publication, including the manifest.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -77,6 +78,17 @@ pub struct RecoveryAdmissionContext {
     pub candidate_eligible: bool,
 }
 
+/// Authorization facts loaded in the commit transaction. An unfenced grant
+/// is required in addition to the signed predecessor roster membership.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct RecoveryReplacementContext {
+    pub caller: SessionIdentity,
+    pub operation: OperationBinding,
+    pub copy_current: bool,
+    pub cut_open: bool,
+    pub member_unfenced: bool,
+}
+
 /// Pending mailbox and authorization facts loaded under the same copy in the
 /// commit transaction. Cancelled or consumed attempts must not be supplied.
 pub struct PairingAdmissionContext<'a> {
@@ -123,15 +135,17 @@ impl ReturningLog {
     }
 
     pub fn replay(&mut self, entry: &SignedEntry) -> Result<(), Error> {
-        match &entry.body().transition {
-            Transition::Publication { .. } => self.replay_publication(entry),
-            Transition::RecoveryAdmission { .. } => self.replay_recovery_admission(entry),
-            Transition::PairingAdmission { counter, .. } => {
-                self.check_pin(entry, *counter)?;
-                self.log.replay_pairing_admission(entry)
-            }
-            _ => Err(Error::UnsupportedEntryKind),
-        }
+        self.replay_item(entry, None)
+    }
+
+    pub fn replay_item(
+        &mut self,
+        entry: &SignedEntry,
+        descriptor: Option<RecoveryRecord>,
+    ) -> Result<(), Error> {
+        let counter = NonZeroU64::new(entry.body().counter()).ok_or(Error::UnsupportedEntryKind)?;
+        self.check_pin(entry, counter)?;
+        self.log.replay_item(entry, descriptor)
     }
 
     pub fn replay_publication(&mut self, entry: &SignedEntry) -> Result<(), Error> {
@@ -194,9 +208,8 @@ impl VerifiedManifestHead<'_> {
     }
 }
 
-/// The authenticated projection of a same-scope chain supporting kinds 0, 2
-/// and 4, with bounded membership and publication indexes. Verification does
-/// not prove freshness, a service commit, or usable content.
+/// The authenticated projection of a same-scope chain through kinds 0–4.
+/// Verification does not prove freshness, a service commit, or usable content.
 pub struct VerifiedLog {
     scope: Scope,
     creator: DeviceRecord,
@@ -210,6 +223,8 @@ pub struct VerifiedLog {
     roster: Vec<DeviceRecord>,
     recovery_challenges: HashSet<Id>,
     pairing_attempts: HashSet<Id>,
+    replacement_operations: HashSet<(UuidV4, Id)>,
+    recovery_record_ids: HashSet<Id>,
     publication_operations: HashSet<(UuidV4, Id)>,
     revisions: HashSet<Id>,
     payload_history: HashMap<Id, (UnitRef, Id)>,
@@ -271,6 +286,8 @@ impl VerifiedLog {
             roster: vec![*creator],
             recovery_challenges: HashSet::new(),
             pairing_attempts: HashSet::new(),
+            replacement_operations: HashSet::new(),
+            recovery_record_ids: HashSet::from([record.id]),
             publication_operations: HashSet::new(),
             revisions: HashSet::new(),
             payload_history: HashMap::new(),
@@ -348,14 +365,108 @@ impl VerifiedLog {
         })
     }
 
-    /// Replay the next supported entry without a clock or service authorization.
     pub fn replay(&mut self, entry: &SignedEntry) -> Result<(), Error> {
-        match &entry.body().transition {
-            Transition::Publication { .. } => self.replay_publication(entry),
-            Transition::RecoveryAdmission { .. } => self.replay_recovery_admission(entry),
-            Transition::PairingAdmission { .. } => self.replay_pairing_admission(entry),
+        self.replay_item(entry, None)
+    }
+
+    /// Replay the next entry using public metadata only, without today's service policy.
+    pub fn replay_item(
+        &mut self,
+        entry: &SignedEntry,
+        descriptor: Option<RecoveryRecord>,
+    ) -> Result<(), Error> {
+        match (&entry.body().transition, descriptor) {
+            (Transition::RecoveryReplacement { .. }, Some(record)) => {
+                self.replay_recovery_replacement(entry, record)
+            }
+            (Transition::RecoveryReplacement { .. }, None) | (_, Some(_)) => {
+                Err(Error::InvalidRecord)
+            }
+            (Transition::Publication { .. }, None) => self.replay_publication(entry),
+            (Transition::RecoveryAdmission { .. }, None) => self.replay_recovery_admission(entry),
+            (Transition::PairingAdmission { .. }, None) => self.replay_pairing_admission(entry),
             _ => Err(Error::UnsupportedEntryKind),
         }
+    }
+
+    /// Check a new submission after resolving any exact retry. The caller must
+    /// commit the record, ciphertext, log entry and receipt atomically.
+    pub fn admit_recovery_replacement(
+        &mut self,
+        entry: &SignedEntry,
+        attachment: RecoveryAttachment<'_>,
+        context: RecoveryReplacementContext,
+    ) -> Result<(), Error> {
+        context.operation.require_unused()?;
+        if context.caller.account != self.scope.account
+            || context.caller.device != entry.body().actor
+        {
+            return Err(Error::InvalidSigner);
+        }
+        if !context.copy_current || context.cut_open || !context.member_unfenced {
+            return Err(Error::RecoveryUnavailable);
+        }
+        attachment.verify_ciphertext(&self.scope)?;
+        self.replay_recovery_replacement(entry, attachment.record)
+    }
+
+    fn replay_recovery_replacement(
+        &mut self,
+        entry: &SignedEntry,
+        record: RecoveryRecord,
+    ) -> Result<(), Error> {
+        let EntryBody {
+            actor,
+            operation,
+            transition,
+        } = entry.body();
+        let Transition::RecoveryReplacement {
+            counter,
+            previous,
+            record_hash,
+        } = transition
+        else {
+            return Err(Error::UnsupportedEntryKind);
+        };
+        self.check_successor(*counter, *previous)?;
+        if self.head.is_none() {
+            return Err(Error::InvalidPredecessor);
+        }
+        let signer = self.device(*actor).ok_or(Error::InvalidSigner)?;
+        if self.replacement_operations.contains(&(*actor, *operation)) {
+            return Err(Error::DuplicateOperation);
+        }
+        if record.epoch != self.record.epoch {
+            return Err(Error::EpochMismatch);
+        }
+        if self.record.generation.get().checked_add(1) != Some(record.generation.get())
+            || record.hash(&self.scope) != *record_hash
+            || self.recovery_record_ids.contains(&record.id)
+        {
+            return Err(Error::InvalidRecord);
+        }
+        check_ed25519_key(record.recovery_key)?;
+        verify_signature(
+            &signer.signing_key,
+            &entry.body().signing_bytes(&self.scope),
+            entry.signature(),
+        )?;
+        self.replacement_operations.insert((*actor, *operation));
+        self.recovery_record_ids.insert(record.id);
+        self.record = record;
+        self.counter = counter.get();
+        self.tip = entry.hash(&self.scope);
+        Ok(())
+    }
+
+    fn check_successor(&self, counter: NonZeroU64, previous: Digest) -> Result<(), Error> {
+        if self.counter.checked_add(1) != Some(counter.get()) || previous != self.tip {
+            return Err(Error::InvalidPredecessor);
+        }
+        if counter.get() > MAX_LOG_COUNTER {
+            return Err(Error::LogCapacityExceeded);
+        }
+        Ok(())
     }
 
     /// Validate signed-state bindings before using an attempt. The service must
@@ -433,9 +544,7 @@ impl VerifiedLog {
         else {
             return Err(Error::UnsupportedEntryKind);
         };
-        if self.counter.checked_add(1) != Some(counter.get()) || *previous != self.tip {
-            return Err(Error::InvalidPredecessor);
-        }
+        self.check_successor(*counter, *previous)?;
         let context = *approval.context();
         if *actor != context.recipient.device {
             return Err(Error::InvalidSigner);
@@ -503,9 +612,7 @@ impl VerifiedLog {
         else {
             return Err(Error::InvalidPredecessor);
         };
-        if self.counter.checked_add(1) != Some(counter.get()) || *previous != self.tip {
-            return Err(Error::InvalidPredecessor);
-        }
+        self.check_successor(*counter, *previous)?;
         if *actor != recipient.device {
             return Err(Error::InvalidSigner);
         }
@@ -644,9 +751,7 @@ impl VerifiedLog {
         if self.publication_operations.contains(&(*actor, *operation)) {
             return Err(Error::DuplicateOperation);
         }
-        if self.counter.checked_add(1) != Some(counter.get()) || *previous != self.tip {
-            return Err(Error::InvalidPredecessor);
-        }
+        self.check_successor(*counter, *previous)?;
         if self.revisions.len() as u64 >= MAX_LOG_PUBLICATIONS {
             return Err(Error::LogCapacityExceeded);
         }

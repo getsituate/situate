@@ -104,6 +104,17 @@ def main():
     emit("first_fork", encode(signed([*publication[:3], b"F" * 32, *publication[4:]])))
     entry_vector("restart_publication", [1, restart_hash, *publication[2:]])
 
+    new_ct = ct[::-1]
+    new_record = [[1, 2, b"E" * 32, public], sha256(domain(24, new_ct)).digest()]
+    replacement = [2, pub_hash, actor, b"K" * 32, 3, [sha256(domain(16, new_record)).digest()]]
+    replacement_hash = entry_vector("replacement", replacement)
+    emit("replacement_submit", encode([1, scope, 3, [signed(replacement), [new_record, new_ct]]]))
+    emit("replacement_lookup", encode([1, scope, 51, [3, replacement[3]]]))
+    emit("replacement_reply", encode([1, scope, 3, [0, replacement_hash]]))
+    emit("replacement_page", encode([1, scope, 41, [replacement_hash, [
+        first_log_item, published_log_item, [signed(replacement), new_record],
+    ]]]))
+
     next_revision = b"S" * 32
     manifest2 = unit("manifest2", next_revision, b"N", 0, 0)
     next_head = [next_revision, manifest2, [chunk2]]
@@ -118,7 +129,8 @@ def main():
 
     bad = {
         "unknown_kind": [*genesis[:4], 255, genesis[5]],
-        "unimplemented_kind": [*genesis[:4], 3, genesis[5]],
+        "unimplemented_kind": [*genesis[:4], 5, genesis[5]],
+        "replacement_null_parent": [2, None, *replacement[2:]],
         "genesis_parent": [0, bytes(32), *genesis[2:]],
         "genesis_counter": [1, *genesis[1:]],
         "publication_null_parent": [1, None, *publication[2:]],
