@@ -210,10 +210,22 @@ fn current_task<R: Runtime>(app: &AppHandle<R>, scope: &str) -> Option<Arc<Task>
         .cloned()
 }
 
-pub(crate) fn report_blocked_close<R: Runtime>(app: &AppHandle<R>, scope: &str) -> bool {
+/// The caller already holds the selected participant's operation lease.
+pub(crate) fn report_blocked_close<R: Runtime>(
+    app: &AppHandle<R>,
+    scope: &str,
+    window: &str,
+    authorization: &AuthorizationSession,
+) -> bool {
     let Some(task) = current_task(app, scope) else {
         return false;
     };
+    if task.window != window
+        || task.authorization.identity() != authorization.identity()
+        || task.cancel.is_cancelled()
+    {
+        return false;
+    }
     let Some(status) = task.status().filter(|status| status.known_pending) else {
         return false;
     };
@@ -546,7 +558,7 @@ async fn cycle<R: Runtime>(app: &AppHandle<R>, task: &Task) -> Outcome {
                     authorization: &task.authorization,
                     quit_pending: &quit,
                 },
-                &app.package_info().version.to_string(),
+                situate_core::application_version(),
                 || {
                     let snapshot = task.state.lock().ok().and_then(|mut state| {
                         if state.status.known_pending {
