@@ -122,7 +122,7 @@ async function settings(
               draft = undefined;
               return { kind: "cancelled" };
             case "confirmFence":
-            case "confirmDeletion":
+            case "confirmDeletion": {
               check(
                 draft ===
                   (request.action === "confirmFence" ? "fence" : "deletion") &&
@@ -145,6 +145,7 @@ async function settings(
               )
                 throw "unconfirmed";
               return result;
+            }
             case "lookup":
               return !operation
                 ? { kind: "idle" }
