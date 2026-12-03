@@ -32,6 +32,8 @@ const props = withDefaults(
     pluginsAvailable?: boolean;
     pluginsActive?: boolean;
     conversations?: ConversationSummary[];
+    archiveRetries?: ReadonlyMap<string, boolean>;
+    archiveFeedback?: string;
     selectedConversation?: string;
     conversationsLoading?: boolean;
     conversationsLoaded?: boolean;
@@ -74,6 +76,7 @@ const emit = defineEmits<{
   plugins: [];
   conversation: [id: string];
   conversationInNewTab: [id: string];
+  archive: [id: string, archived: boolean];
   newConversation: [];
   archiveOpen: [open: boolean];
   moreConversations: [archived: boolean];
@@ -83,7 +86,6 @@ const emit = defineEmits<{
 }>();
 const menuOpen = ref(false);
 const moreOpen = ref(false);
-const archiveFeedback = ref("");
 const initialListLoading = computed(
   () =>
     !!props.conversationsLoading &&
@@ -96,30 +98,28 @@ const activeConversations = computed(() =>
 const archivedConversations = computed(() =>
   (props.conversations ?? []).filter((item) => item.archived),
 );
-function archiveChanged(scope: string, archived: boolean) {
-  if (scope !== props.currentWorkspaceId) return;
-  archiveFeedback.value = t(
-    archived ? "chat.conversationArchived" : "chat.conversationRestored",
-  );
-}
-const moreId = useId();
+const viewListId = useId();
 const navigation = useTemplateRef<HTMLElement>("navigation");
 const pinnedChoices = computed(() =>
   (props.pinnedViews ?? []).flatMap(
     (id) => props.availableViews?.filter((view) => view.id === id) ?? [],
   ),
 );
+function isPinned(viewId: string): boolean {
+  return props.pinnedViews?.includes(viewId) ?? false;
+}
 const additionalViews = computed(() =>
-  (props.availableViews ?? []).filter(
-    (view) => !props.pinnedViews?.includes(view.id),
-  ),
-);
-const directViews = computed(() =>
-  pinnedChoices.value.length ? pinnedChoices.value : additionalViews.value,
+  (props.availableViews ?? []).filter((view) => !isPinned(view.id)),
 );
 const hasMore = computed(
   () => pinnedChoices.value.length > 0 && additionalViews.value.length > 0,
 );
+const visibleViews = computed(() => {
+  if (!pinnedChoices.value.length) return additionalViews.value;
+  return moreOpen.value
+    ? [...pinnedChoices.value, ...additionalViews.value]
+    : pinnedChoices.value;
+});
 watch(hasMore, (value) => {
   if (!value) moreOpen.value = false;
 });
@@ -127,12 +127,10 @@ watch(
   () => props.currentWorkspaceId,
   () => {
     moreOpen.value = false;
-    archiveFeedback.value = "";
   },
 );
 async function pin(id: string): Promise<void> {
-  if (!pinnedChoices.value.length || props.pinnedViews?.includes(id))
-    moreOpen.value = true;
+  if (!pinnedChoices.value.length || isPinned(id)) moreOpen.value = true;
   emit("pin", id);
   await nextTick();
   Array.from(
@@ -318,98 +316,47 @@ const views = computed<{ label: string; icon: IconName }[]>(() => [
             size="small"
             class="more-views"
             :aria-expanded="moreOpen"
-            :aria-controls="moreId"
+            :aria-controls="viewListId"
             @click="moreOpen = !moreOpen"
           >
             <span class="more-views-content">
-              {{ t("navigation.more") }}<SituateIcon name="chevron" />
+              {{ t(moreOpen ? "navigation.less" : "navigation.more") }}
+              <SituateIcon name="chevron" />
             </span>
           </SituateButton>
         </div>
-        <template v-if="availableViews">
-          <ul class="nav-list">
-            <li
-              v-for="view in directViews"
-              :key="view.id"
-              class="pinnable-view"
+        <ul v-if="availableViews" :id="viewListId" class="nav-list">
+          <li v-for="view in visibleViews" :key="view.id" class="pinnable-view">
+            <SituateButton
+              variant="plain"
+              type="button"
+              class="nav-destination"
+              :aria-current="activeView === view.id ? 'page' : undefined"
+              :shortcut="viewShortcut(view.id)"
+              shortcut-placement="tooltip"
+              :title="viewShortcut(view.id) ? view.title : undefined"
+              @click="emit('view', view.id)"
+              @mousedown.middle.prevent="emit('viewInNewTab', view.id)"
             >
-              <SituateButton
-                variant="plain"
-                type="button"
-                class="nav-destination"
-                :aria-current="activeView === view.id ? 'page' : undefined"
-                :shortcut="viewShortcut(view.id)"
-                shortcut-placement="tooltip"
-                :title="viewShortcut(view.id) ? view.title : undefined"
-                @click="emit('view', view.id)"
-                @mousedown.middle.prevent="emit('viewInNewTab', view.id)"
+              <SituateIcon :name="view.icon" /><span
+                data-localization-content="user"
+                >{{ view.title }}</span
               >
-                <SituateIcon :name="view.icon" /><span
-                  data-localization-content="user"
-                  >{{ view.title }}</span
-                >
-              </SituateButton>
-              <SituateIconButton
-                icon="pin"
-                class="view-pin"
-                :label="
-                  t(
-                    pinnedChoices.length
-                      ? 'layoutHost.unpin'
-                      : 'layoutHost.pin',
-                    { title: view.title },
-                  )
-                "
-                :data-view-pin="view.id"
-                :aria-pressed="pinnedChoices.length > 0"
-                @click="pin(view.id)"
-              />
-            </li>
-          </ul>
-          <div
-            :id="moreId"
-            v-show="hasMore && moreOpen"
-            class="additional-views"
-            role="group"
-            :aria-label="t('navigation.moreViews')"
-          >
-            <p class="additional-views-label">
-              {{ t("navigation.moreViews") }}
-            </p>
-            <ul class="nav-list">
-              <li
-                v-for="view in hasMore ? additionalViews : []"
-                :key="view.id"
-                class="pinnable-view"
-              >
-                <SituateButton
-                  variant="plain"
-                  type="button"
-                  class="nav-destination"
-                  :aria-current="activeView === view.id ? 'page' : undefined"
-                  :shortcut="viewShortcut(view.id)"
-                  shortcut-placement="tooltip"
-                  :title="viewShortcut(view.id) ? view.title : undefined"
-                  @click="emit('view', view.id)"
-                  @mousedown.middle.prevent="emit('viewInNewTab', view.id)"
-                >
-                  <SituateIcon :name="view.icon" /><span
-                    data-localization-content="user"
-                    >{{ view.title }}</span
-                  >
-                </SituateButton>
-                <SituateIconButton
-                  icon="pin"
-                  class="view-pin"
-                  :label="t('layoutHost.pin', { title: view.title })"
-                  :data-view-pin="view.id"
-                  :aria-pressed="false"
-                  @click="pin(view.id)"
-                />
-              </li>
-            </ul>
-          </div>
-        </template>
+            </SituateButton>
+            <SituateIconButton
+              icon="pin"
+              class="view-pin"
+              :label="
+                t(isPinned(view.id) ? 'layoutHost.unpin' : 'layoutHost.pin', {
+                  title: view.title,
+                })
+              "
+              :data-view-pin="view.id"
+              :aria-pressed="isPinned(view.id)"
+              @click="pin(view.id)"
+            />
+          </li>
+        </ul>
         <template v-else>
           <ul class="nav-list">
             <li v-for="view in views" :key="view.icon">
@@ -483,15 +430,17 @@ const views = computed<{ label: string; icon: IconName }[]>(() => [
           <li
             v-for="item in activeConversations"
             :key="`${currentWorkspaceId}:${item.id}`"
+            :data-conversation-id="item.id"
           >
             <ConversationListItem
               :item="item"
+              :archive-retry="archiveRetries?.get(item.id)"
               :scope="currentWorkspaceId"
               :selected="selectedConversation === item.id"
               :running="!!conversationRunning?.(item.id)"
               @open="emit('conversation', item.id)"
               @open-in-new-tab="emit('conversationInNewTab', item.id)"
-              :announce-archive-change="archiveChanged"
+              @archive="emit('archive', item.id, $event)"
             />
           </li>
         </ul>
@@ -531,15 +480,20 @@ const views = computed<{ label: string; icon: IconName }[]>(() => [
             class="nav-list"
             :aria-busy="archive?.loading || undefined"
           >
-            <li v-for="item in archivedConversations" :key="item.id">
+            <li
+              v-for="item in archivedConversations"
+              :key="item.id"
+              :data-conversation-id="item.id"
+            >
               <ConversationListItem
                 :item="item"
+                :archive-retry="archiveRetries?.get(item.id)"
                 :scope="currentWorkspaceId"
                 :selected="selectedConversation === item.id"
                 :running="!!conversationRunning?.(item.id)"
                 @open="emit('conversation', item.id)"
                 @open-in-new-tab="emit('conversationInNewTab', item.id)"
-                :announce-archive-change="archiveChanged"
+                @archive="emit('archive', item.id, $event)"
               />
             </li>
           </ul>
@@ -858,34 +812,19 @@ const views = computed<{ label: string; icon: IconName }[]>(() => [
   height: 14px;
   transform: rotate(-90deg);
 }
-.more-views[aria-expanded="true"] {
-  color: var(--situate-accent-strong, var(--situate-violet-deep));
-}
-.more-views[aria-expanded="true"] .more-views-content,
-.more-views:active .more-views-content {
-  background: var(--situate-accent-soft, var(--situate-lilac));
-}
 .more-views[aria-expanded="true"] .situate-icon {
-  transform: rotate(0deg);
+  transform: rotate(180deg);
+}
+.more-views:active .more-views-content {
+  background: color-mix(in srgb, var(--situate-ink) 8%, transparent);
 }
 @media (hover: hover) {
-  .more-views:not([aria-expanded="true"]):hover {
+  .more-views:hover {
     color: var(--situate-ink);
   }
-  .more-views:hover .more-views-content {
-    background: var(--situate-accent-soft, var(--situate-lilac));
+  .more-views:hover:not(:active) .more-views-content {
+    background: color-mix(in srgb, var(--situate-ink) 5%, transparent);
   }
-}
-.additional-views {
-  margin-top: var(--situate-space-3);
-  padding-top: var(--situate-space-3);
-  border-top: var(--situate-stroke-divider) solid var(--situate-line);
-}
-.additional-views-label {
-  margin: 0 var(--situate-space-3) var(--situate-space-1);
-  color: var(--situate-muted);
-  font-size: var(--situate-text-caption);
-  font-weight: var(--situate-weight-emphasis);
 }
 .conversations {
   container: conversation-list / inline-size;

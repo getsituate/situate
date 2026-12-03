@@ -43,7 +43,15 @@ const producer = {
   "windows-qualification": "Qualify Windows on native ARM64",
 };
 
-function assertProducerCanUpload(gh, name) {
+function ghFailureReason(result) {
+  // gh can include signed download URLs in stderr.
+  const httpStatus = /\bHTTP ([45]\d{2})\b/u.exec(result.stderr ?? "")?.[1];
+  return httpStatus
+    ? `HTTP ${httpStatus}`
+    : (result.error?.code ?? result.signal ?? `gh exit ${result.status}`);
+}
+
+function checkArtifactProducer(gh, name) {
   const result = spawnSync(
     gh,
     [
@@ -52,7 +60,7 @@ function assertProducerCanUpload(gh, name) {
     ],
     { timeout: 30_000, encoding: "utf8" },
   );
-  if (result.status !== 0) throw new Error("Could not check release jobs.");
+  if (result.status !== 0) return ghFailureReason(result);
   const { jobs } = JSON.parse(result.stdout);
   const job = jobs.find(({ name: title }) => title === producer[name]);
   if (job?.status === "completed" && job.conclusion !== "success")
@@ -73,6 +81,7 @@ async function download(name) {
         ? "/opt/homebrew/bin/gh"
         : "/usr/bin/gh";
   let failedDownloads = 0;
+  let warnedAboutProducerLookup = false;
   do {
     const path = mkdtempSync(join(staging, `${name}-`));
     const result = spawnSync(
@@ -98,18 +107,20 @@ async function download(name) {
         stderr,
       )
     ) {
-      assertProducerCanUpload(gh, name);
+      const lookupFailure = checkArtifactProducer(gh, name);
+      if (lookupFailure && !warnedAboutProducerLookup) {
+        console.warn(
+          `Could not check the producer of ${artifact} (${lookupFailure}); still waiting for the artifact.`,
+        );
+        warnedAboutProducerLookup = true;
+      }
     } else {
       const retryable =
         result.status === 1 || result.error?.code === "ETIMEDOUT";
-      if (!retryable || ++failedDownloads >= 3) {
-        // gh can include signed download URLs in stderr.
-        const httpStatus = /\bHTTP ([45]\d{2})\b/u.exec(stderr)?.[1];
-        const reason = httpStatus
-          ? `HTTP ${httpStatus}`
-          : (result.error?.code ?? result.signal ?? `gh exit ${result.status}`);
-        throw new Error(`Could not download ${artifact} (${reason}).`);
-      }
+      if (!retryable || ++failedDownloads >= 3)
+        throw new Error(
+          `Could not download ${artifact} (${ghFailureReason(result)}).`,
+        );
     }
     await setTimeout(15_000);
   } while (Date.now() < end);

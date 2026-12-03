@@ -51,11 +51,17 @@ import { syncBuiltinESMExports } from "node:module";
 import { isAbsolute, join } from "node:path";
 import timers from "node:timers/promises";
 let calls = 0;
-timers.setTimeout = async () => {};
+const lookupFailure = process.env.MOCK_LOOKUP_FAILURE;
+let now = 0;
+Date.now = () => now;
+timers.setTimeout = async (ms) => { now += process.env.MOCK_MISSING_ARTIFACT ? 75 * 60_000 : ms; };
 childProcess.spawnSync = (command, args) => {
   assert(isAbsolute(command));
   if (args[0] === "api") {
     assert.deepEqual(args, ["api", "repos/getsituate/situate/actions/runs/123/attempts/2/jobs?per_page=100"]);
+    if (lookupFailure === "timeout") return { status: null, error: { code: "ETIMEDOUT" } };
+    if (lookupFailure === "http")
+      return { status: 1, stderr: "gh: server error (HTTP 503): https://example.invalid/?sig=synthetic-secret" };
     const job = {
       name: "Create GitHub Release",
       status: process.env.MOCK_JOB_FAILED ? "completed" : "in_progress",
@@ -67,7 +73,7 @@ childProcess.spawnSync = (command, args) => {
     "run", "download", "123", "--repo", "getsituate/situate",
     "--name", "windows-reservation-2", "--dir",
   ]);
-  if (++calls === 1)
+  if (++calls <= (lookupFailure ? 2 : 1) || process.env.MOCK_MISSING_ARTIFACT)
     return { status: 1, stderr: "no artifact matches any of the names or patterns provided" };
   for (const name of ["reservation.json", "release-inputs.json", "situate-release-history.json"])
     copyFileSync(join(process.env.MOCK_INPUTS, name), join(args.at(-1), name));
@@ -145,6 +151,32 @@ syncBuiltinESMExports();
     JSON.parse(frontend.define.__SITUATE_RELEASE_HISTORY__),
     catalog,
   );
+
+  for (const [failure, reason] of [
+    ["timeout", "ETIMEDOUT"],
+    ["http", "HTTP 503"],
+  ]) {
+    const recovered = run({
+      MOCK_LOOKUP_FAILURE: failure,
+      GITHUB_ENV: join(temp, `env-${failure}`),
+      GITHUB_OUTPUT: join(temp, `output-${failure}`),
+    });
+    assert.equal(recovered.status, 0, recovered.stderr);
+    assert.equal(
+      readFileSync(join(temp, `output-${failure}`), "utf8"),
+      `version=${version}\n`,
+    );
+    assert.equal(
+      recovered.stderr.trim(),
+      `Could not check the producer of windows-reservation-2 (${reason}); still waiting for the artifact.`,
+    );
+  }
+  const missing = run({
+    MOCK_LOOKUP_FAILURE: "timeout",
+    MOCK_MISSING_ARTIFACT: "1",
+  });
+  assert.equal(missing.status, 1, missing.stderr);
+  assert.match(missing.stderr, /Timed out waiting for windows-reservation-2/u);
 
   const failedProducer = run({ MOCK_JOB_FAILED: "1" });
   assert.notEqual(failedProducer.status, 0);

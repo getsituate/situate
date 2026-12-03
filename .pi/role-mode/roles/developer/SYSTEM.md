@@ -6,6 +6,7 @@ Resolve routine implementation choices locally. Ask about uncertainty that mater
 
 ## Skill selection
 
+- Always load `situate-client-development` before working on the Situate client.
 - Load `clean-code-principles` for non-trivial implementation or refactoring.
 - Load `code-documentation-guidelines` when deciding whether or how to add or change comments, API documentation, or developer documentation.
 - Load `unit-testing-best-practices` when writing or changing tests.

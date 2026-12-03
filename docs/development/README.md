@@ -214,6 +214,7 @@ This launches `situate-dev`, the independent Rust workspace in `tools/dev-tui/`,
 - `a`: render and open architecture documentation.
 - `w`: build the website, serve the generated files locally and open the browser.
 - `r`: build the requirements viewer, serve the generated files locally and open the browser.
+- `v`: [review screenshot changes](#review-screenshot-changes) in the browser.
 - `R` (Shift+r): workflow menu (`1`: create a macOS GitHub Release, `2`: publish an exact GitHub Release, `3`: verify source, `4`: read-only retained artifacts and drafts).
 - `Tab`: switch focus; arrows or `j`/`k`: select or scroll.
 - `s`: stop; `Ctrl+r`: rerun; `e`: open results or process logs; `End`: follow output.
@@ -236,6 +237,12 @@ Application diagnostics come from the desktop client's existing JSONL files, dis
 The console uses the Situate brand colors. Run `NO_COLOR=1 ./dev.sh` for a monochrome interface; keyboard and mouse controls remain available.
 
 Client actions use the [client setup prerequisites](../../client/README.md). If npm dependencies or the Tauri/Vite commands are missing, the console asks before running `npm ci --include=dev`, shows installation output, and starts the selected client only after successful setup. Setup cannot overlap a test run; SDKs and native toolchains still need to be installed separately. Tests use the [test suite prerequisites](testing.md#prerequisites). Documentation rendering requires Asciidoctor, plus `open` on macOS or `xdg-open` on Linux to open the result. Missing tools are reported in the selected run's output. Test profiles may install missing npm dependencies through the existing test runner.
+
+### Review screenshot changes
+
+Press `v`, or run `node tools/review-screenshots.mjs` from the worktree. The review fetches `origin/main` and compares its latest commit with the app and website screenshot baselines on disk, including uncommitted changes. It does not run tests, regenerate images, or fall back to a stale base if the fetch fails. Use `--no-open` to print the local URL without opening the browser.
+
+Press `j` / `k` to move between screenshots and `1` / `2` / `3` for side by side, swipe, or onion skin. In swipe mode, drag across the image to move the divider. In swipe and onion skin modes, use `←` / `→` to adjust the divider or opacity. To review a newer set of baselines, stop the run and start it again.
 
 ### Create, publish or verify
 
