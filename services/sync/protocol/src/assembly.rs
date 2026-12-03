@@ -7,7 +7,7 @@ use sha2::{Digest as _, Sha256};
 use zeroize::Zeroizing;
 
 use crate::client::open_bounded;
-use crate::manifest::{Manifest, ManifestError, ManifestPolicy, Payload};
+use crate::manifest::{Chunk, Manifest, ManifestError, ManifestPolicy, Payload};
 use crate::{
     AuthenticatedPack, Digest, Error, Id, MAX_UNIT_BYTES, Scope, UnitHeader, UnitPosition, UnitRef,
     VerifiedManifestHead,
@@ -67,51 +67,33 @@ impl<'a> AuthenticatedInventory<'a> {
         max_staged_bytes: u64,
         mut read_unit: impl FnMut(&UnitRef) -> io::Result<R>,
     ) -> Result<AssembledPayload, AssemblyError> {
-        let (binding, payload) = self.select(descriptor)?;
-        if payload.byte_length > max_staged_bytes {
-            return Err(AssemblyError::StagingLimit);
-        }
-
-        let mut output = private_file(private_staging).map_err(AssemblyError::Staging)?;
-        let mut hash = Sha256::new();
-        let mut remaining = payload.byte_length;
-        for (index, chunk) in payload.chunks.iter().enumerate() {
-            let reference = &chunk.unit;
-            let header = UnitHeader {
-                epoch: self.epoch,
-                origin: self.manifest.revision,
-                id: reference.id,
-                position: UnitPosition::Payload(index as u64),
-            };
+        let mut assembly = self
+            .plan(descriptor, max_staged_bytes)?
+            .begin(private_staging)?;
+        while let Some(reference) = assembly.next_unit() {
             let sealed = read_complete_unit(
                 read_unit(reference).map_err(AssemblyError::Input)?,
                 reference,
             )?;
-            let cap = remaining.min(MAX_UNIT_BYTES as u64) as usize;
-            let plaintext = Zeroizing::new(
-                open_bounded(self.scope, self.epoch_key, &header, reference, &sealed, cap)
-                    .map_err(|error| match error {
-                        Error::PlaintextTooLarge => AssemblyError::LengthMismatch,
-                        other => AssemblyError::Unit(other),
-                    })?,
-            );
-            output
-                .write_all(&plaintext)
-                .map_err(AssemblyError::Staging)?;
-            hash.update(&*plaintext);
-            remaining -= plaintext.len() as u64;
+            assembly = assembly.append(&sealed)?;
         }
-        if remaining != 0 {
-            return Err(AssemblyError::LengthMismatch);
+        assembly.finish()
+    }
+
+    /// Selects one authenticated descriptor for assembly within the caller's staging budget.
+    pub fn plan(
+        &self,
+        descriptor: Descriptor,
+        max_staged_bytes: u64,
+    ) -> Result<PayloadPlan, AssemblyError> {
+        let (binding, payload) = self.select(descriptor)?;
+        if payload.byte_length > max_staged_bytes {
+            return Err(AssemblyError::StagingLimit);
         }
-        let digest: Digest = hash.finalize().into();
-        if digest != payload.digest {
-            return Err(AssemblyError::DigestMismatch);
-        }
-        output.rewind().map_err(AssemblyError::Staging)?;
-        Ok(AssembledPayload {
-            file: output,
+        Ok(PayloadPlan {
             binding,
+            epoch_key: Zeroizing::new(*self.epoch_key),
+            chunks: payload.chunks.clone(),
         })
     }
 
@@ -122,9 +104,9 @@ impl<'a> AuthenticatedInventory<'a> {
         &self,
         descriptor: Descriptor,
         assembled: AssembledPayload,
-    ) -> Result<impl Read, AssemblyError> {
+    ) -> Result<PayloadReader, AssemblyError> {
         let (expected, _) = self.select(descriptor)?;
-        assembled.open(&expected)
+        assembled.open(&expected).map(PayloadReader)
     }
 
     /// Releases the same staged file for bounded pack preflight, without a write handle.
@@ -176,6 +158,102 @@ impl<'a> AuthenticatedInventory<'a> {
             },
             payload,
         ))
+    }
+}
+
+/// Owned input to begin an authenticated assembly on a blocking worker.
+pub struct PayloadPlan {
+    binding: PayloadBinding,
+    epoch_key: Zeroizing<[u8; 32]>,
+    chunks: Vec<Chunk>,
+}
+
+impl PayloadPlan {
+    /// The caller supplies an application-owned private directory outside workspaces.
+    pub fn begin(self, private_staging: &Path) -> Result<PayloadAssembly, AssemblyError> {
+        Ok(PayloadAssembly {
+            file: private_file(private_staging).map_err(AssemblyError::Staging)?,
+            remaining: self.binding.byte_length,
+            binding: self.binding,
+            epoch_key: self.epoch_key,
+            chunks: self.chunks,
+            next: 0,
+            hash: Sha256::new(),
+        })
+    }
+}
+
+/// An incomplete private payload. No read handle is available until it is complete.
+pub struct PayloadAssembly {
+    file: File,
+    binding: PayloadBinding,
+    epoch_key: Zeroizing<[u8; 32]>,
+    chunks: Vec<Chunk>,
+    remaining: u64,
+    next: usize,
+    hash: Sha256,
+}
+
+impl PayloadAssembly {
+    pub fn next_unit(&self) -> Option<&UnitRef> {
+        self.chunks.get(self.next).map(|chunk| &chunk.unit)
+    }
+
+    /// Consumes the staging handle on any failure, including a partial disk write.
+    pub fn append(mut self, sealed: &[u8]) -> Result<Self, AssemblyError> {
+        let reference = self.next_unit().ok_or(AssemblyError::LengthMismatch)?;
+        let header = UnitHeader {
+            epoch: self.binding.epoch,
+            origin: self.binding.revision,
+            id: reference.id,
+            position: UnitPosition::Payload(self.next as u64),
+        };
+        let cap = self.remaining.min(MAX_UNIT_BYTES as u64) as usize;
+        let plaintext = Zeroizing::new(
+            open_bounded(
+                &self.binding.scope,
+                &self.epoch_key,
+                &header,
+                reference,
+                sealed,
+                cap,
+            )
+            .map_err(|error| match error {
+                Error::PlaintextTooLarge => AssemblyError::LengthMismatch,
+                other => AssemblyError::Unit(other),
+            })?,
+        );
+        self.file
+            .write_all(&plaintext)
+            .map_err(AssemblyError::Staging)?;
+        self.hash.update(&*plaintext);
+        self.remaining -= plaintext.len() as u64;
+        self.next += 1;
+        Ok(self)
+    }
+
+    pub fn finish(mut self) -> Result<AssembledPayload, AssemblyError> {
+        if self.remaining != 0 || self.next != self.chunks.len() {
+            return Err(AssemblyError::LengthMismatch);
+        }
+        let digest: Digest = self.hash.finalize().into();
+        if digest != self.binding.digest {
+            return Err(AssemblyError::DigestMismatch);
+        }
+        self.file.rewind().map_err(AssemblyError::Staging)?;
+        Ok(AssembledPayload {
+            file: self.file,
+            binding: self.binding,
+        })
+    }
+}
+
+/// Read-only access to bytes authenticated for one manifest descriptor.
+pub struct PayloadReader(File);
+
+impl Read for PayloadReader {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.0.read(buf)
     }
 }
 

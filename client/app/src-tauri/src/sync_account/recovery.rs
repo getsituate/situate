@@ -15,7 +15,7 @@ use situate_sync_protocol::{
     Digest, EntryBody, EntryReceipt, GenesisAttachment, Id, LocalRecoveryRecipient, OpenedRecovery,
     ReceivedRecoveryChallenge, RecoveryAdmissionRequest, RecoveryKey, RecoveryLogRequest,
     RecoveryProofError, ReservationRejection, Scope, SignedEntry, Transition, UnitHeader,
-    UnitPosition, UuidV4, VerifiedLog, open, open_recovery,
+    UnitPosition, UuidV4, VerifiedLog, manifest::ManifestPolicy, open, open_recovery,
 };
 use uuid::Uuid;
 use zeroize::Zeroizing;
@@ -23,6 +23,7 @@ use zeroize::Zeroizing;
 use super::{
     Service,
     client::{RECORD_VAULT_TIMEOUT, VAULT, Vault},
+    download::{DownloadError, StagedRevision, stage_member_revision},
     records::{RecordError, Records},
 };
 
@@ -133,6 +134,24 @@ impl Service {
             Arc::new(key_handoff::KEY_VAULT),
             data,
             target,
+        )
+        .await
+    }
+
+    /// Stage one fully authenticated inventory without registering or opening a workspace.
+    pub(crate) async fn stage_recovered_copy(
+        &self,
+        data: &Path,
+        email: &str,
+        target: RecoveryTarget,
+        policy: &ManifestPolicy<'_>,
+    ) -> Result<StagedRevision, DownloadError> {
+        stage_member_revision(
+            self.recovery_records(data, email)?,
+            Arc::new(key_handoff::KEY_VAULT),
+            data,
+            target,
+            policy,
         )
         .await
     }
@@ -402,6 +421,19 @@ pub(super) async fn reopen_member(
     target: RecoveryTarget,
 ) -> Result<ConfirmedRecovery, RecoveryError> {
     let records = records.select_owner(target.scope, target.device).await?;
+    let (log, opened) = load_verified_member(&records, key_vault, data, target).await?;
+    confirm_content_key(&records, &log, &opened.content_key).await?;
+    Ok(ConfirmedRecovery { log, opened })
+}
+
+/// The selected session must belong to `target`. This only verifies the log;
+/// callers must authenticate the manifest with the returned key before using it.
+pub(super) async fn load_verified_member(
+    records: &Records<'_>,
+    key_vault: Arc<dyn Vault>,
+    data: &Path,
+    target: RecoveryTarget,
+) -> Result<(VerifiedLog, OpenedRecovery), RecoveryError> {
     let storage_path = data.to_owned();
     let (pins, saved) = records
         .prepare_selected(move || {
@@ -417,7 +449,7 @@ pub(super) async fn reopen_member(
         })
         .await??;
     let log = verify_log(
-        &records,
+        records,
         target.scope,
         saved.genesis_key,
         Some(&saved),
@@ -438,14 +470,13 @@ pub(super) async fn reopen_member(
     )
     .await
     .map_err(|_| RecoveryError::KeyStorageTimeout)???;
-    confirm_content_key(&records, &log, &content_key).await?;
-    Ok(ConfirmedRecovery {
+    Ok((
         log,
-        opened: OpenedRecovery {
+        OpenedRecovery {
             content_key,
             genesis_signing_key: saved.genesis_key,
         },
-    })
+    ))
 }
 
 fn pin_for_log(
