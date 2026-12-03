@@ -60,7 +60,6 @@ pub(super) fn integrate(
             session.quit_pending,
             |root, workspace_id, store| {
                 if cursor.load()? != old
-                    || PinStore::open(binding.data(), pin.scope)?.load()? != pin
                     || MutationJournal::open(binding.data(), binding.id())?
                         .pending()?
                         .is_some()
@@ -71,20 +70,26 @@ pub(super) fn integrate(
                 capture
                     .verify(root, workspace_id, store)
                     .map_err(capture_error)?;
-                recheck_binding(binding)?;
                 if (session.quit_pending)()
                     || session.authorization.check_sync_capture_open().is_err()
                 {
                     return Err(ExchangeError::Closed);
                 }
-                if let Some(plan) = plan {
-                    plan.apply(store).map_err(apply_error)?;
-                }
-                let mut next = old;
-                next.integrate(incoming);
-                next.offered = None;
-                cursor.save(next)?;
-                Ok(())
+                // Restore admission can hold the pin before opening the workspace. Do not wait here.
+                PinStore::open(binding.data(), pin.scope)?.try_with_stable_pin(|current| {
+                    if current != pin {
+                        return Err(ExchangeError::Apply(ApplyError::Stale));
+                    }
+                    recheck_binding(binding)?;
+                    if let Some(plan) = plan {
+                        plan.apply(store).map_err(apply_error)?;
+                    }
+                    let mut next = old;
+                    next.integrate(incoming);
+                    next.offered = None;
+                    cursor.save(next)?;
+                    Ok(())
+                })
             },
         )
         .map_err(capture_error)?
