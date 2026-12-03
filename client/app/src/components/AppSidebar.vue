@@ -420,7 +420,8 @@ const views = computed<{ label: string; icon: IconName }[]>(() => [
               conversationCreating ? undefined : shortcut?.('chat.new')
             "
             @click="emit('newConversation')"
-            @mousedown.middle.prevent="emit('newConversationInNewTab')"
+            @mousedown.middle.prevent
+            @auxclick.middle.prevent="emit('newConversationInNewTab')"
           />
         </div>
         <SituateLoading

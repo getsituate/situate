@@ -365,9 +365,11 @@ describe("workspace view host", () => {
   it("opens a fresh chat and its file reference in separate tabs", async () => {
     const wrapper = await mountHost();
     await openNavigation(wrapper);
-    await hostButton(wrapper, "⟦navigation.newChat⟧").trigger("mousedown", {
-      button: 1,
-    });
+    const newChat = hostButton(wrapper, "⟦navigation.newChat⟧");
+    await newChat.trigger("mousedown", { button: 1 });
+    await settleViews();
+    expect(wrapper.findAll('[role="tab"]')).toHaveLength(1);
+    await newChat.trigger("auxclick", { button: 1 });
     await settleViews();
     const composer = wrapper.get<HTMLTextAreaElement>("textarea");
     expect(composer.element.value).toBe("");

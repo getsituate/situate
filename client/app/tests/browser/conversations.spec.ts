@@ -576,11 +576,12 @@ for (const width of [1280, 1000]) {
     const message = page.getByRole("textbox", { name: "Message", exact: true });
     await expect(message).toHaveValue("Existing draft");
     await openNavigation(page);
-    await page
-      .getByRole("button", { name: "New chat", exact: true })
-      .click({ button: "middle" });
-
     const newTab = page.getByRole("tab", { name: "New chat", exact: true });
+    await page.getByRole("button", { name: "New chat", exact: true }).hover();
+    await page.mouse.down({ button: "middle" });
+    await expect(newTab).toHaveCount(0);
+    await page.mouse.up({ button: "middle" });
+
     await expect(newTab).toHaveAttribute("aria-selected", "true");
     await expect(message).toHaveValue("");
     await expect(message).toBeFocused();
