@@ -20,7 +20,16 @@ const path = "/Documents/Restored garden";
 const button = (page: Page, name: string | RegExp) =>
   page.getByRole("button", { name });
 
-async function start(page: Page, pilot = true, available = true) {
+const laptop = "c1c6bda8-965d-4c85-8113-f11f88ba8707";
+const desktop = "672f00b5-48a8-4578-9395-54964a50bfc1";
+const pairingAttempt = "5b45522c-0dd8-4951-9799-5401489c9525";
+
+async function start(
+  page: Page,
+  pilot = true,
+  available = true,
+  pairing = false,
+) {
   await workspaceFixture(
     page,
     {
@@ -35,12 +44,42 @@ async function start(page: Page, pilot = true, available = true) {
     { parent },
   );
   await page.addInitScript(
-    ({ owner, copy, other, pilot, available }) => {
+    ({
+      owner,
+      copy,
+      other,
+      pilot,
+      available,
+      pairing,
+      pairingAttempt,
+      desktop,
+      laptop,
+    }) => {
       Reflect.set(window, "__syncPilotPreference", () => pilot);
       Reflect.set(window, "__syncAccountInvoke", () => ({
         kind: "session",
         hasSavedSession: true,
       }));
+      let confirmed = false;
+      Reflect.set(
+        window,
+        "__syncPairingInvoke",
+        (request: { action: string }) => {
+          switch (request.action) {
+            case "start":
+              return { kind: "started", attempt: pairingAttempt };
+            case "poll":
+              return confirmed
+                ? { kind: "admitted" }
+                : { kind: "comparing", code: "731204" };
+            case "confirmMatch":
+              confirmed = true;
+              return { kind: "waitingForPeer" };
+            default:
+              throw new Error("Unexpected sync pairing request");
+          }
+        },
+      );
       let downloads = 0;
       Reflect.set(
         window,
@@ -55,6 +94,16 @@ async function start(page: Page, pilot = true, available = true) {
                 ...owner,
                 copies: [other, copy],
                 next: null,
+                ...(pairing
+                  ? {
+                      approvingDevices: {
+                        [copy]: [
+                          { id: desktop, label: "Studio desktop" },
+                          { id: laptop, label: "Field laptop" },
+                        ],
+                      },
+                    }
+                  : {}),
               };
             case "access":
               return { kind: "access", unlocked: false };
@@ -75,21 +124,33 @@ async function start(page: Page, pilot = true, available = true) {
         },
       );
     },
-    { owner, copy, other, pilot, available },
+    {
+      owner,
+      copy,
+      other,
+      pilot,
+      available,
+      pairing,
+      pairingAttempt,
+      desktop,
+      laptop,
+    },
   );
   await page.goto("/");
 }
 
-async function requests(page: Page) {
-  return page.evaluate(() =>
-    (
-      Reflect.get(window, "__ipcCalls") as {
-        command: string;
-        args: { request: { action: string } };
-      }[]
-    )
-      .filter(({ command }) => command === "sync_restore")
-      .map(({ args }) => args.request),
+async function requests(page: Page, ipc = "sync_restore") {
+  return page.evaluate(
+    (ipc) =>
+      (
+        Reflect.get(window, "__ipcCalls") as {
+          command: string;
+          args: { request: { action: string } };
+        }[]
+      )
+        .filter(({ command }) => command === ipc)
+        .map(({ args }) => args.request),
+    ipc,
   );
 }
 
@@ -125,6 +186,7 @@ test("restores the selected copy only after explicit download and resumes the sa
     page.getByRole("listitem").getByText(/^[0-9a-f]{8}-[0-9a-f]{4}$/u),
   ).toHaveText(["4fc216a3-c27b", "f73f286f-77ff"]);
   await button(page, "Select workspace f73f286f-77ff").click();
+  await expect(button(page, "Approve on another device")).toHaveCount(0);
   await page.getByText("Can’t unlock this workspace?", { exact: true }).click();
   await expect(
     page.getByText(/Signing in doesn’t unlock the workspace/),
@@ -184,4 +246,39 @@ test("restores the selected copy only after explicit download and resumes the sa
       destination: path,
     })),
   );
+});
+
+test("pairs only the explicitly selected copy and device before offering a download", async ({
+  page,
+}) => {
+  await start(page, true, true, true);
+  await button(page, /^Bring a workspace from sync/).click();
+  await page.getByLabel("Email address").fill(email);
+  await button(page, "Use saved sign-in").click();
+  await button(page, "Continue").click();
+  await button(page, "Select workspace 4fc216a3-c27b").click();
+  await expect(button(page, "Approve on another device")).toHaveCount(0);
+  await page.getByRole("button", { name: "Back", exact: true }).click();
+  await button(page, "Select workspace f73f286f-77ff").click();
+  await expect(button(page, "Approve on another device")).toBeDisabled();
+  await page.getByRole("combobox", { name: "Approving device" }).click();
+  await page.getByRole("option", { name: "Field laptop" }).click();
+  await button(page, "Approve on another device").click();
+  await expect(page.getByText("731204", { exact: true })).toBeVisible();
+  expect(await requests(page, "sync_pairing")).toEqual([
+    { action: "start", email, selected: { ...owner, copy }, approver: laptop },
+    { action: "poll", attempt: pairingAttempt },
+  ]);
+  await expect(button(page, "Download and open")).toHaveCount(0);
+  await button(page, "Codes match").click();
+  await expect(page.getByText("731204", { exact: true })).toHaveCount(0);
+  await expect(button(page, "Download and open")).toBeEnabled();
+  expect((await requests(page, "sync_pairing")).slice(2)).toEqual([
+    { action: "confirmMatch", attempt: pairingAttempt },
+    { action: "poll", attempt: pairingAttempt },
+  ]);
+  expect((await requests(page)).map(({ action }) => action)).toEqual([
+    "availability",
+    "catalog",
+  ]);
 });

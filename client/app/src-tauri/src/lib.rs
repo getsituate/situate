@@ -158,6 +158,7 @@ macro_rules! application_handler {
             crate::recovery_email::recovery_open_email,
             crate::sync_account::sync_account,
             crate::sync_account::restore_ipc::sync_restore,
+            crate::sync_account::pairing_ipc::sync_pairing,
             crate::sync_pilot::sync_pilot_preference,
             crate::sync_account::setup_ipc::workspace_sync_setup,
             crate::sync_account::management_ipc::workspace_sync_management,
@@ -241,7 +242,8 @@ pub fn run() {
     #[cfg(target_os = "macos")]
     let builder = builder
         .manage(sync_account::setup::product::Sessions::default())
-        .manage(sync_account::management_ipc::Sessions::default());
+        .manage(sync_account::management_ipc::Sessions::default())
+        .manage(sync_account::pairing_ipc::Sessions::default());
     let builder = builder
         .manage(recovery_mode)
         .manage(keyboard_shortcuts::ShortcutPlugins::default())
@@ -271,6 +273,11 @@ pub fn run() {
             #[cfg(any(target_os = "macos", windows))]
             window_placement::window_event(window, event);
             if matches!(event, tauri::WindowEvent::Destroyed) {
+                #[cfg(target_os = "macos")]
+                window
+                    .app_handle()
+                    .state::<sync_account::pairing_ipc::Sessions>()
+                    .close(window.label());
                 updates::window_changed(window.app_handle(), window.label());
                 recovery::window_changed(window.app_handle(), window.label());
                 window
@@ -296,6 +303,11 @@ pub fn run() {
         .manage(sync_account::Service::capture())
         .on_page_load(|webview, payload| {
             if payload.event() == tauri::webview::PageLoadEvent::Started {
+                #[cfg(target_os = "macos")]
+                webview
+                    .app_handle()
+                    .state::<sync_account::pairing_ipc::Sessions>()
+                    .close(webview.label());
                 updates::window_changed(webview.app_handle(), webview.label());
                 recovery::window_changed(webview.app_handle(), webview.label());
                 webview

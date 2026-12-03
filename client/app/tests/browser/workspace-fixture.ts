@@ -1826,6 +1826,11 @@ export async function workspaceFixture(
               if (restore) return restore(args.request);
               return { kind: "availability", available: false };
             }
+            if (command === "sync_pairing") {
+              const pairing = Reflect.get(window, "__syncPairingInvoke");
+              if (pairing) return pairing(args.request);
+              throw new Error("Unexpected sync pairing request");
+            }
             if (command === "recovery_register")
               return "fixture-recovery-registration";
             if (command === "recovery_open_email") return false;

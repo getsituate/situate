@@ -351,7 +351,7 @@ fn local_progress(data: &Path, target: RecoveryTarget) -> io::Result<RecoveryPro
     Ok(RecoveryProgress { pending, pin })
 }
 
-fn target(service: [u8; 32], ids: Selection) -> Result<RecoveryTarget, &'static str> {
+pub(super) fn target(service: [u8; 32], ids: Selection) -> Result<RecoveryTarget, &'static str> {
     let scope = Scope {
         service,
         account: protocol_id(ids.account)?,

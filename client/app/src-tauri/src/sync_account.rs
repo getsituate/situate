@@ -15,6 +15,7 @@ pub(crate) mod management_ipc;
 #[cfg(desktop)]
 #[expect(dead_code, reason = "Native pairing has no workspace IPC caller yet.")]
 pub(crate) mod pairing;
+pub(crate) mod pairing_ipc;
 #[cfg(desktop)]
 mod portable;
 #[cfg(target_os = "macos")]
