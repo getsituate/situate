@@ -1,0 +1,328 @@
+use std::{io, path::Path};
+
+use situate_core::{sync_mutation_journal::MutationJournal, sync_pin::PinScope};
+use tauri::{AppHandle, Emitter, Manager, Runtime};
+
+use super::{Phase, Reply, Status, current_task};
+use crate::{
+    sync_account::{
+        Service,
+        portable::staging_dir,
+        setup::{
+            exchange::{cursor::Store, fingerprint},
+            product,
+        },
+        setup_ipc::Transfer,
+        upload::OpenWorkspaceCapture,
+    },
+    workspaces::AuthorizationSession,
+};
+
+pub(crate) enum Blocked {
+    Exchange(Status),
+    FirstUpload(Transfer),
+}
+
+impl Blocked {
+    pub(crate) fn report<R: Runtime>(
+        self,
+        app: &AppHandle<R>,
+        window: &str,
+        scope: &str,
+    ) -> Result<(), String> {
+        match self {
+            Self::Exchange(status) => app.emit_to(
+                window,
+                "workspace-sync-runtime-close-requested",
+                Reply {
+                    scope: scope.to_owned(),
+                    status: Some(status),
+                },
+            ),
+            Self::FirstUpload(transfer) => app.emit_to(
+                window,
+                "workspace-sync-close-requested",
+                serde_json::json!({"scope": scope, "transfer": transfer}),
+            ),
+        }
+        .map_err(|_| "native.workspace.operation.failed".into())
+    }
+}
+
+/// The selected participant is close-ready and its operation lease is held.
+pub(crate) fn check<R: Runtime>(
+    app: &AppHandle<R>,
+    scope: &str,
+    window: &str,
+    authorization: &AuthorizationSession,
+) -> Result<Option<Blocked>, String> {
+    let (location, _) = authorization.file_context();
+    let Some(service) = app.try_state::<Service>() else {
+        return Ok(None);
+    };
+    let Some(http) = service.local_http().filter(|http| http.is_https()) else {
+        return Ok(None);
+    };
+    if location.kind != "path" {
+        return Ok(None);
+    }
+    let unavailable = || "native.workspace.operation.failed".to_owned();
+    let data = app.path().app_local_data_dir().map_err(|_| unavailable())?;
+    if !crate::sync_pilot::preference(&data, None).map_err(|_| unavailable())? {
+        return Ok(None);
+    }
+    let Some(task) = current_task(app, scope).filter(|task| {
+        task.window == window
+            && task.authorization.identity() == authorization.identity()
+            && !task.cancel.is_cancelled()
+    }) else {
+        return product::close_without_exchange(app, &data, &location, http.service_namespace())
+            .map(|transfer| transfer.map(Blocked::FirstUpload))
+            .map_err(|_| unavailable());
+    };
+    let probe = task.binding.sync_enabled().and_then(|enabled| {
+        if enabled {
+            let state = probe(task.binding.data(), task.binding.pin_scope(), authorization)?;
+            task.binding.recheck()?;
+            Ok(state)
+        } else {
+            Ok(LocalState::Clean)
+        }
+    });
+    match probe {
+        Ok(LocalState::Clean) => Ok(None),
+        pending => {
+            let status = task.status().ok_or_else(unavailable)?;
+            if status.phase == Phase::Paused {
+                // A stale task cannot accept a new close ticket for this binding.
+                return Err(unavailable());
+            }
+            Ok(Some(Blocked::Exchange(close_status(status, pending))))
+        }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum LocalState {
+    Clean,
+    Pending,
+}
+
+fn probe(
+    data: &Path,
+    scope: PinScope,
+    authorization: &AuthorizationSession,
+) -> io::Result<LocalState> {
+    // Exchange can hold the cursor while seeking this workspace lease. Cursor,
+    // journal, and content ownership must all fail rather than wait on contention.
+    let cursor = Store::acquire(data, scope)?;
+    if MutationJournal::open(data, scope.binding)?
+        .pending()?
+        .is_some()
+    {
+        return Ok(LocalState::Pending);
+    }
+    let integrated = cursor.load()?.integrated.ok_or(io::ErrorKind::NotFound)?;
+    let actual = capture_domains(data, authorization)?;
+    Ok(if actual == integrated.domains {
+        LocalState::Clean
+    } else {
+        LocalState::Pending
+    })
+}
+
+fn capture_domains(
+    data: &Path,
+    authorization: &AuthorizationSession,
+) -> io::Result<situate_sync_protocol::Digest> {
+    let staging = staging_dir(data, ".sync-capture-")?;
+    authorization
+        .capture_at_close(|root, workspace, store| {
+            let snapshot = OpenWorkspaceCapture::observe(root, workspace, store, staging.path())?;
+            snapshot.verify(root, workspace, store)?;
+            Ok(fingerprint::capture(&snapshot))
+        })
+        .map_err(|_| io::ErrorKind::InvalidData.into())
+}
+
+fn close_status(mut status: Status, probe: io::Result<LocalState>) -> Status {
+    status.phase = match (status.phase, probe) {
+        (phase @ (Phase::SignInRequired | Phase::ReconciliationRequired), _) => phase,
+        (_, Err(_)) => Phase::Unavailable,
+        (Phase::Quiet, _) => Phase::Pending,
+        (phase, _) => phase,
+    };
+    status.known_pending = true;
+    status.check_id = None;
+    status
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{fs, sync::atomic::Ordering};
+
+    use situate_core::{
+        content::Draft,
+        sync_mutation_journal::{MutationKey, PendingMutation},
+    };
+    use situate_sync_protocol::{Head, UnitRef};
+    use uuid::Uuid;
+
+    use super::*;
+    use crate::{
+        sync_account::{
+            setup::exchange::cursor::{Cursor, ExactHead, Integrated},
+            upload::capture_open_workspace,
+        },
+        workspaces::sync_capture_tests::{Source, WINDOW},
+    };
+
+    fn scope() -> PinScope {
+        PinScope {
+            binding: Uuid::new_v4(),
+            service: [1; 32],
+            account: Uuid::new_v4(),
+            device: Uuid::new_v4(),
+            copy: Uuid::new_v4(),
+        }
+    }
+
+    fn integrate(source: &Source, scope: PinScope) {
+        let data = source.data.path();
+        let capture =
+            capture_open_workspace(&source.state, WINDOW, &source.authorization, || false, data)
+                .unwrap();
+        let head = Head::new(
+            [2; 32],
+            UnitRef::new([3; 32], 256, [4; 32]).unwrap(),
+            vec![],
+        )
+        .unwrap();
+        let mut cursor = Cursor::default();
+        cursor.integrate(Integrated {
+            head: ExactHead::new(1, &head),
+            domains: fingerprint::capture(&capture.snapshot),
+        });
+        Store::acquire(data, scope).unwrap().save(cursor).unwrap();
+    }
+
+    #[test]
+    fn final_close_rechecks_after_flushed_draft_and_again_after_exchange() {
+        let source = Source::new();
+        let scope = scope();
+        let data = source.data.path();
+        let (_, files) = source.authorization.file_context();
+        let check = || probe(data, scope, &source.authorization).unwrap();
+        integrate(&source, scope);
+        files.close_ready.store(true, Ordering::Release);
+        assert_eq!(check(), LocalState::Clean);
+
+        crate::files::resume_close(&files);
+        source
+            .state
+            .with_sync_writer(
+                WINDOW,
+                &source.authorization,
+                || false,
+                |_, _, store| {
+                    store
+                        .stage_draft(&Draft {
+                            path: "Unsent.md".into(),
+                            base: None,
+                            text: "Flushed at close".into(),
+                        })
+                        .unwrap();
+                },
+            )
+            .unwrap();
+        files.close_ready.store(true, Ordering::Release);
+        assert_eq!(check(), LocalState::Pending);
+
+        crate::files::resume_close(&files);
+        integrate(&source, scope);
+        source
+            .state
+            .with_sync_writer(
+                WINDOW,
+                &source.authorization,
+                || false,
+                |_, _, store| {
+                    store
+                        .create_text("New.md", "Saved after the check")
+                        .unwrap();
+                },
+            )
+            .unwrap();
+        files.close_ready.store(true, Ordering::Release);
+        assert_eq!(check(), LocalState::Pending);
+    }
+
+    #[test]
+    fn missing_busy_or_stale_local_proof_is_not_clean() {
+        let source = Source::new();
+        let scope = scope();
+        let data = source.data.path();
+        let (_, files) = source.authorization.file_context();
+        let check = || probe(data, scope, &source.authorization);
+        assert!(check().is_err());
+        integrate(&source, scope);
+        assert!(check().is_err());
+        files.close_ready.store(true, Ordering::Release);
+        let cursor = Store::acquire(data, scope).unwrap();
+        assert!(check().is_err());
+        drop(cursor);
+
+        let note = source.root.path().join("Garden.md");
+        fs::write(&note, "Unobserved edit").unwrap();
+        assert!(check().is_err());
+        assert_eq!(fs::read_to_string(note).unwrap(), "Unobserved edit");
+    }
+
+    #[test]
+    fn a_durable_pending_request_blocks_even_with_unchanged_files() {
+        let source = Source::new();
+        let scope = scope();
+        let data = source.data.path();
+        integrate(&source, scope);
+        let intent = PendingMutation::new(
+            scope.binding,
+            MutationKey {
+                action: 4,
+                operation: [5; 32],
+                service: scope.service,
+                account: scope.account,
+                copy: Some(scope.copy),
+                device: scope.device,
+            },
+            vec![6],
+        )
+        .unwrap();
+        MutationJournal::open(data, scope.binding)
+            .unwrap()
+            .prepare(&intent)
+            .unwrap();
+        let (_, files) = source.authorization.file_context();
+        files.close_ready.store(true, Ordering::Release);
+        assert_eq!(
+            probe(data, scope, &source.authorization).unwrap(),
+            LocalState::Pending
+        );
+    }
+
+    #[test]
+    fn unconfirmed_close_notification_cannot_reuse_a_quiet_ticket() {
+        let old = Status {
+            binding_id: Uuid::new_v4(),
+            phase: Phase::Quiet,
+            check_id: Some(12),
+            last_integrated_at: Some(100),
+            known_pending: false,
+        };
+        let blocked = close_status(old, Err(io::ErrorKind::WouldBlock.into()));
+        assert_eq!(blocked.binding_id, old.binding_id);
+        assert!(blocked.phase == Phase::Unavailable);
+        assert!(blocked.known_pending);
+        assert_eq!(blocked.check_id, None);
+        assert_eq!(blocked.last_integrated_at, Some(100));
+    }
+}

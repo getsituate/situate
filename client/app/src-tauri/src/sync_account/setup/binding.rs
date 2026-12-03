@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use situate_core::{
     sync_mutation_journal::{MutationJournal, ReservationJournalState},
-    sync_pin::{PinScope, PinStore},
+    sync_pin::{Pin, PinScope, PinStore},
     sync_portable_inventory::InstalledAdmission,
     workspace_identity,
 };
@@ -405,6 +405,22 @@ impl Binding {
     }
 
     pub(super) fn phase(&self, data: &Path) -> io::Result<Phase> {
+        self.phase_with_pin(data, PinStore::load)
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(super) fn close_setup_phase(&self, data: &Path) -> io::Result<Phase> {
+        match self.origin {
+            Origin::Restored { .. } => Ok(Phase::Linked),
+            Origin::Creator { .. } => self.phase_with_pin(data, PinStore::try_load),
+        }
+    }
+
+    fn phase_with_pin(
+        &self,
+        data: &Path,
+        load: impl FnOnce(&PinStore) -> io::Result<Pin>,
+    ) -> io::Result<Phase> {
         if let Origin::Restored { copy, installed } = &self.origin {
             let scope = PinScope {
                 binding: self.id,
@@ -413,7 +429,7 @@ impl Binding {
                 copy: *copy,
                 device: self.device,
             };
-            let pin = PinStore::open(data, scope)?.load()?;
+            let pin = load(&PinStore::open(data, scope)?)?;
             if installed.as_ref().is_some_and(|checkpoint| {
                 pin.counter < checkpoint.counter
                     || (pin.counter == checkpoint.counter
@@ -476,7 +492,7 @@ impl Binding {
             device: owner.identity.device,
         };
         let scope = target.pin_scope();
-        let pin = match PinStore::open(data, scope)?.load() {
+        let pin = match load(&PinStore::open(data, scope)?) {
             Ok(pin) => Some(pin),
             Err(error) if error.kind() == io::ErrorKind::NotFound => None,
             Err(error) => return Err(error),

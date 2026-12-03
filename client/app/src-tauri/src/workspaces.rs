@@ -146,6 +146,37 @@ impl AuthorizationSession {
         (self.0.location.clone(), self.0.files.clone())
     }
 
+    #[cfg(target_os = "macos")]
+    pub(crate) fn capture_at_close<T>(
+        &self,
+        capture: impl FnOnce(
+            &Path,
+            &str,
+            &situate_core::content::ContentStore,
+        ) -> Result<T, PrepareError>,
+    ) -> Result<T, PrepareError> {
+        let session = &self.0;
+        let preparation = session
+            .preparation
+            .as_ref()
+            .filter(|_| session.location.kind == "path")
+            .ok_or_else(|| {
+                PrepareError::Session("native.workspace.migration.unavailable".into())
+            })?;
+        let root = Path::new(&session.location.handle).canonicalize()?;
+        super::files::with_close_capture(&session.files, &root, |store| {
+            preparation
+                .validate_for_capture()
+                .map_err(PrepareError::Migration)?;
+            let captured = capture(&root, &session.location.id, store)?;
+            preparation
+                .validate_for_capture()
+                .map_err(PrepareError::Migration)?;
+            Ok(captured)
+        })
+        .map_err(PrepareError::Session)?
+    }
+
     #[cfg(desktop)]
     pub(crate) fn check_sync_capture_open(&self) -> Result<(), String> {
         if self.0.files.close_ready.load(Ordering::Acquire) {
@@ -1128,44 +1159,33 @@ fn close_session_with_sync(
         );
         return Ok(false);
     }
+    use crate::lifecycle::CloseOutcome;
+    #[cfg(target_os = "macos")]
+    use crate::sync_account::setup::exchange::runtime::close as sync_close;
+    #[cfg(target_os = "macos")]
+    let mut blocked = None;
     let result = state.with_close_session(window, id, cfg!(mobile), |participant| {
         if close_with_pending_sync && !participant.is_some_and(|session| session.window == window) {
             return Err("native.workspace.close.other".into());
-        }
-        #[cfg(target_os = "macos")]
-        if !close_with_pending_sync
-            && !crate::lifecycle::quit_pending(app)
-            && !crate::recovery::admission_held(app, Some(id))
-            && let Some(session) = participant
-        {
-            let authorization = AuthorizationSession(session.clone());
-            if crate::sync_account::setup::exchange::runtime::report_blocked_close(
-                app,
-                id,
-                &session.window,
-                &authorization,
-            ) {
-                crate::ai::cancel_close(app, id);
-                return Ok(false);
-            }
-            if let Some(transfer) =
-                crate::sync_account::setup::product::close_transfer(app, &session.location)
-            {
-                crate::ai::cancel_close(app, id);
-                app.emit_to(
-                    &session.window,
-                    "workspace-sync-close-requested",
-                    serde_json::json!({"scope": id, "transfer": transfer}),
-                )
-                .map_err(|_| "native.workspace.operation.failed")?;
-                return Ok(false);
-            }
         }
         let outcome = crate::lifecycle::close_workspace(
             app,
             id,
             participant.map(|session| (session.window.as_str(), session.files.as_ref())),
             || {
+                #[cfg(target_os = "macos")]
+                if !close_with_pending_sync
+                    && let Some(session) = participant
+                    && let Some(reason) = sync_close::check(
+                        app,
+                        id,
+                        &session.window,
+                        &AuthorizationSession(session.clone()),
+                    )?
+                {
+                    blocked = Some((session.window.clone(), reason));
+                    return Ok(CloseOutcome::AwaitingSync);
+                }
                 let mut inner = state
                     .inner
                     .lock()
@@ -1174,14 +1194,21 @@ fn close_session_with_sync(
                     inner.sessions.iter().find(|s| s.location.id == id),
                     participant,
                 )?;
-                if crate::lifecycle::quit_pending(app) {
+                if crate::lifecycle::quit_pending(app)
+                    || crate::recovery::admission_held(app, Some(id))
+                {
                     return Err("native.workspace.close.quitting".into());
                 }
-                commit_close(&mut inner, app, id)
+                commit_close(&mut inner, app, id)?;
+                Ok(CloseOutcome::Closed)
             },
         )?;
-        Ok(outcome == crate::lifecycle::CloseOutcome::Closed && participant.is_some())
+        Ok(outcome == CloseOutcome::Closed && participant.is_some())
     });
+    #[cfg(target_os = "macos")]
+    if let Some((window, reason)) = blocked {
+        reason.report(app, &window, id)?;
+    }
     if result.is_err() {
         crate::ai::cancel_close(app, id);
     }

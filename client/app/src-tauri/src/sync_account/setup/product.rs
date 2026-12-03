@@ -247,23 +247,31 @@ fn binding_status(store: &BindingStore, data: &Path) -> (Status, Option<(Uuid, b
     }
 }
 
-pub(crate) fn close_transfer(
-    app: &tauri::AppHandle,
+pub(super) fn close_without_exchange<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    data: &Path,
     location: &situate_core::workspaces::Location,
-) -> Option<Transfer> {
-    let service = app.try_state::<Service>()?;
-    let http = service.local_http().filter(|http| http.is_https())?;
-    let data = app.path().app_local_data_dir().ok()?;
-    if !crate::sync_pilot::preference(&data, None).ok()? {
-        return None;
+    service: Id,
+) -> io::Result<Option<Transfer>> {
+    let data = private_data_root(data)?;
+    let source = Source::read(Path::new(&location.handle))?;
+    let store = BindingStore::new(&data, &location.id, source, service)?;
+    let Some(binding) = store.load()? else {
+        return Ok(None);
+    };
+    if !store.sync_enabled(binding.id())? {
+        return Ok(None);
     }
-    let data = private_data_root(&data).ok()?;
-    let source = Source::read(Path::new(&location.handle)).ok()?;
-    let store = BindingStore::new(&data, &location.id, source, http.service_namespace()).ok()?;
-    let (binding, pending) = binding_status(&store, &data).1?;
-    app.try_state::<Sessions>()?
-        .transfer(&location.id, binding)
-        .or_else(|| pending.then(interrupted))
+    let pending = match binding.close_setup_phase(&data)? {
+        Phase::Published | Phase::Linked => return Err(io::ErrorKind::WouldBlock.into()),
+        Phase::Genesis(..) | Phase::FirstUpload(_) | Phase::ResumeUpload(_) => true,
+        Phase::ShowKey(_) => false,
+        Phase::Reserve | Phase::ReservationRejected(_) => return Ok(None),
+    };
+    Ok(app
+        .try_state::<Sessions>()
+        .and_then(|sessions| sessions.transfer(&location.id, binding.id()))
+        .or_else(|| pending.then(interrupted)))
 }
 
 struct Reporter<'a, R: tauri::Runtime> {

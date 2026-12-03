@@ -1432,6 +1432,30 @@ pub(crate) fn with_capture_store<T>(
     Ok(capture(&store))
 }
 
+#[cfg(target_os = "macos")]
+pub(crate) fn with_close_capture<T>(
+    session: &Session,
+    root: &Path,
+    capture: impl FnOnce(&ContentStore) -> T,
+) -> Result<T, String> {
+    let content = session
+        .inner
+        .try_lock()
+        .map_err(|_| "native.content.store.busy")?;
+    if !session.close_ready.load(Ordering::Acquire)
+        || session.detached.load(Ordering::Acquire)
+        || content.paused.is_some()
+        || !content.pending_paths.is_empty()
+    {
+        return Err("native.content.store.busy".into());
+    }
+    if let Some(store) = &content.store {
+        return Ok(capture(store));
+    }
+    let store = ContentStore::open_existing_history(root, &root.join(".situate")).map_err(err)?;
+    Ok(capture(&store))
+}
+
 #[cfg(desktop)]
 fn sync_content_gate(
     session: &Session,

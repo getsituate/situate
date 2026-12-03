@@ -93,6 +93,17 @@ fn nonblocking_decision_defers_to_a_held_pin_and_excludes_writers_during_apply()
 }
 
 #[test]
+fn close_pin_read_does_not_wait_for_a_writer() {
+    let root = tempfile::tempdir().unwrap();
+    let pins = store(root.path());
+    pins.initialize_new(&genesis()).unwrap();
+    let lock = pins.acquire().unwrap();
+    assert!(matches!(pins.try_load(), Err(error) if error.kind() == io::ErrorKind::WouldBlock));
+    drop(lock);
+    assert!(pins.try_load().unwrap() == genesis());
+}
+
+#[test]
 fn a_missing_returning_pin_cannot_be_replaced() {
     let root = tempfile::tempdir().unwrap();
     let first = store(root.path());

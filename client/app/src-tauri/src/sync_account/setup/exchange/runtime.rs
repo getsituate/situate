@@ -28,6 +28,7 @@ use crate::{
 };
 
 mod account;
+pub(crate) mod close;
 pub(crate) mod conflict;
 pub(crate) use account::remember_account;
 use conflict::Offer;
@@ -240,39 +241,6 @@ fn current_task<R: Runtime>(app: &AppHandle<R>, scope: &str) -> Option<Arc<Task>
         .ok()?
         .get(scope)
         .cloned()
-}
-
-/// The caller already holds the selected participant's operation lease.
-pub(crate) fn report_blocked_close<R: Runtime>(
-    app: &AppHandle<R>,
-    scope: &str,
-    window: &str,
-    authorization: &AuthorizationSession,
-) -> bool {
-    let Some(task) = current_task(app, scope) else {
-        return false;
-    };
-    if task.window != window
-        || task.authorization.identity() != authorization.identity()
-        || task.cancel.is_cancelled()
-    {
-        return false;
-    }
-    let Some(status) = task
-        .status()
-        .filter(|status| status.known_pending && status.phase != Phase::Paused)
-    else {
-        return false;
-    };
-    let _ = app.emit_to(
-        task.window.as_str(),
-        "workspace-sync-runtime-close-requested",
-        Reply {
-            scope: scope.to_owned(),
-            status: Some(status),
-        },
-    );
-    true
 }
 
 pub(crate) fn start<R: Runtime>(app: &AppHandle<R>, window: &str, scope: &str) {
