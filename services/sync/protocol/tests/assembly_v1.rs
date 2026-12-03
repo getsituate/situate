@@ -251,6 +251,47 @@ fn refuses_to_read_matching_bytes_as_a_different_descriptor_or_signed_head() {
 }
 
 #[test]
+fn interrupted_incremental_assembly_never_returns_a_payload() {
+    let mut log = genesis();
+    let units = pack_units(log.scope());
+    let sealed = publish(&mut log, payload(&units, PACK_BYTES), None);
+    let context = log.manifest_head().unwrap();
+    let inventory = AuthenticatedInventory::open(&context, &KEY, &sealed.bytes, &POLICY).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let begin = || {
+        inventory
+            .plan(Descriptor::Pack(0), PACK_BYTES.len() as u64)
+            .unwrap()
+            .begin(dir.path())
+            .unwrap()
+    };
+    let [first, second] = units;
+    assert!(matches!(
+        begin().append(&second.bytes),
+        Err(AssemblyError::Unit(_))
+    ));
+    let partial = begin().append(&first.bytes).unwrap();
+    assert_eq!(partial.next_unit(), Some(&second.reference));
+    assert!(matches!(
+        partial.finish(),
+        Err(AssemblyError::LengthMismatch)
+    ));
+    assert_eq!(dir.path().read_dir().unwrap().count(), 0);
+    let complete = begin()
+        .append(&first.bytes)
+        .unwrap()
+        .append(&second.bytes)
+        .unwrap();
+    assert!(complete.next_unit().is_none());
+    let mut reader = inventory
+        .open_assembled_pack(0, complete.finish().unwrap())
+        .unwrap();
+    let mut bytes = Vec::new();
+    reader.read_to_end(&mut bytes).unwrap();
+    assert_eq!(bytes, PACK_BYTES);
+}
+
+#[test]
 fn refuses_incomplete_swapped_modified_or_overlong_sealed_units() {
     let mut log = genesis();
     let units = pack_units(log.scope());

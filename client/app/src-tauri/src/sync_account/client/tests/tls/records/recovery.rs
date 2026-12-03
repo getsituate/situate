@@ -1,6 +1,7 @@
 use std::num::NonZeroU64;
 
 use ring::signature::Ed25519KeyPair;
+use sha2::Sha256;
 use situate_core::{
     sync_mutation_journal::MutationJournal,
     sync_pin::{KeyRef, Pin, PinScope, PinStore},
@@ -9,14 +10,25 @@ use situate_sync_protocol::{
     EntryBody, Head, Id, LocalRecoveryRecipient, ReceivedRecoveryChallenge, RecoveryKey,
     RecoveryLogPage, RecoveryOpening, ReservationRejection, ReservationRequest,
     ReservationResponse, RetainedUnitRequest, SealedUnit, Transition, UnitPosition,
-    manifest::{Manifest, ManifestPolicy},
+    manifest::{Chunk, Export, Manifest, ManifestPolicy, Payload},
     seal,
 };
 use uuid::Uuid;
 
 use super::*;
+#[cfg(unix)]
+use crate::sync_account::download::{DownloadError, stage_member_revision};
 use crate::sync_account::recovery::{
     RecoveryAttempt, RecoveryError, RecoveryKeys, RecoveryTarget, coordinate, reopen_member,
+};
+
+const DOWNLOAD_POLICY: ManifestPolicy<'static> = ManifestPolicy {
+    max_manifest_bytes: 4096,
+    max_retained_refs: 0,
+    max_ref_name_bytes: 0,
+    max_payload_bytes: 128,
+    allows_retained_ref: &|_| false,
+    supported_exports: &[(260, 1)],
 };
 
 fn wire(name: &str) -> &'static str {
@@ -55,6 +67,8 @@ struct Scenario {
     before: RecoveryLogPage,
     opening: Vec<u8>,
     manifest: SealedUnit,
+    #[cfg(unix)]
+    units: Vec<SealedUnit>,
 }
 
 impl Scenario {
@@ -63,6 +77,10 @@ impl Scenario {
     }
 
     fn with_manifest_key(manifest_key: &[u8; 32]) -> Self {
+        Self::with_inventory(manifest_key, false)
+    }
+
+    fn with_inventory(manifest_key: &[u8; 32], with_payloads: bool) -> Self {
         let open = OpenRecoveryRequest::decode(&unhex(wire("open"))).unwrap();
         let opening_bytes = unhex(wire("opening"));
         let mut opening = RecoveryOpening::decode(open, &opening_bytes).unwrap();
@@ -81,23 +99,51 @@ impl Scenario {
         let mut before =
             RecoveryLogPage::decode(member_request, &unhex(wire("full_page")), None).unwrap();
         let revision = [0x62; 32];
-        let plaintext = Manifest {
+        let mut units = Vec::new();
+        let mut make_payload = |parts: &[&[u8]]| {
+            let start = units.len();
+            units.extend(parts.iter().enumerate().map(|(index, bytes)| {
+                seal(
+                    &target.scope,
+                    opening.challenge.epoch,
+                    manifest_key,
+                    revision,
+                    UnitPosition::Payload(index as u64),
+                    bytes,
+                )
+                .unwrap()
+            }));
+            let plaintext = parts.concat();
+            Payload {
+                byte_length: plaintext.len() as u64,
+                digest: Sha256::digest(plaintext).into(),
+                chunks: units[start..]
+                    .iter()
+                    .map(|unit| Chunk {
+                        origin: revision,
+                        unit: unit.reference,
+                    })
+                    .collect(),
+            }
+        };
+        let mut inventory = Manifest {
             revision,
             parent: None,
             active: [0x63; 20],
             retained: vec![],
             packs: vec![],
             exports: vec![],
+        };
+        if with_payloads {
+            inventory.packs.push(make_payload(&[b"pack ", b"chunks"]));
+            inventory.exports.push(Export {
+                format: 260,
+                version: 1,
+                id: [0x64; 32],
+                payload: make_payload(&[b"export"]),
+            });
         }
-        .encode(&ManifestPolicy {
-            max_manifest_bytes: 1024,
-            max_retained_refs: 0,
-            max_ref_name_bytes: 0,
-            max_payload_bytes: 0,
-            allows_retained_ref: &|_| false,
-            supported_exports: &[],
-        })
-        .unwrap();
+        let plaintext = inventory.encode(&DOWNLOAD_POLICY).unwrap();
         let manifest = seal(
             &target.scope,
             opening.challenge.epoch,
@@ -107,11 +153,13 @@ impl Scenario {
             &plaintext,
         )
         .unwrap();
+        let mut references: Vec<_> = units.iter().map(|unit| unit.reference).collect();
+        references.sort_unstable_by_key(|reference| reference.id);
         let mut publication = before.entries[1].0.body().clone();
         publication.transition = Transition::Publication {
             counter: NonZeroU64::MIN,
             previous: before.entries[0].0.hash(&target.scope),
-            head: Head::new(revision, manifest.reference, vec![]).unwrap(),
+            head: Head::new(revision, manifest.reference, references).unwrap(),
         };
         let creator = Ed25519KeyPair::from_seed_unchecked(&[b'G'; 32]).unwrap();
         let publication = publication.sign(&target.scope, &creator).unwrap();
@@ -167,6 +215,8 @@ impl Scenario {
             before,
             opening: opening.encode(open).unwrap(),
             manifest,
+            #[cfg(unix)]
+            units,
         }
     }
 
@@ -218,16 +268,28 @@ impl Scenario {
     }
 
     async fn send_manifest(&self, tls: &mut TlsFixture) {
+        self.send_unit(tls, &self.manifest).await;
+    }
+
+    async fn send_unit(&self, tls: &mut TlsFixture, unit: &SealedUnit) {
         let request = RetainedUnitRequest {
             scope: self.target.scope,
-            id: self.manifest.reference.id,
+            id: unit.reference.id,
         };
         reply(
             tls,
             &hex(&request.encode()),
-            &record_reply(&request.encode_unit(&self.manifest.bytes).unwrap()),
+            &record_reply(&request.encode_unit(&unit.bytes).unwrap()),
         )
         .await;
+    }
+
+    async fn send_committed_page(&self, tls: &mut TlsFixture) {
+        let mut page = self.before.clone();
+        page.tip = self.pin.entry_hash;
+        page.entries
+            .push((self.submit.entry().unwrap().clone(), None));
+        self.send_page(tls, "member_log", &page).await;
     }
 }
 
@@ -472,11 +534,7 @@ async fn lost_recovery_reply_resolves_only_the_original_packet_and_signed_chain(
         async {
             scenario.identify(&mut tls).await;
             reply(&mut tls, &lookup_hex, &committed).await;
-            let mut page = scenario.before.clone();
-            page.tip = scenario.pin.entry_hash;
-            page.entries
-                .push((scenario.submit.entry().unwrap().clone(), None));
-            scenario.send_page(&mut tls, "member_log", &page).await;
+            scenario.send_committed_page(&mut tls).await;
             scenario.send_manifest(&mut tls).await;
         },
     );
@@ -674,6 +732,158 @@ async fn a_valid_admission_does_not_pin_a_key_that_cannot_open_the_signed_manife
     assert!(matches!(result, Err(RecoveryError::PinMismatch)));
     assert!(pins.load().unwrap() == scenario.pin);
     assert_eq!(journal.pending().unwrap().unwrap().body(), exact);
+    tls.stop().await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+#[ignore = "requires Python 3 and OpenSSL CLI to generate ephemeral private TLS fixtures"]
+async fn downloaded_revision_exposes_only_complete_authenticated_payloads() {
+    use std::{fs, io::Read as _};
+
+    let pki = tempfile::tempdir().unwrap();
+    let data = tempfile::tempdir().unwrap();
+    let vault_dir = tempfile::tempdir().unwrap();
+    let vault = Arc::new(TestVault(vault_dir.path().to_owned()));
+    let mut tls = TlsFixture::start(pki.path());
+    let client = fixture_client(&tls.read().await, "a", NAMESPACE);
+    sign_in(&mut tls, "a", &client, data.path(), &vault).await;
+    let scenario = Scenario::with_inventory(&[b'W'; 32], true);
+    let records = || client.records(data.path(), vault.clone(), ADDRESS).unwrap();
+    let (result, ()) = tokio::join!(
+        coordinate(
+            records(),
+            vault.clone(),
+            data.path(),
+            scenario.target,
+            RecoveryAttempt::Begin(scenario.operation),
+            scenario.keys()
+        ),
+        async {
+            scenario.identify(&mut tls).await;
+            scenario.candidate(&mut tls).await;
+            let receipt = scenario
+                .submit
+                .encode_receipt(scenario.committed())
+                .unwrap();
+            reply(
+                &mut tls,
+                &hex(&scenario.submit.encode()),
+                &record_reply(&receipt),
+            )
+            .await;
+            scenario.send_committed_page(&mut tls).await;
+            scenario.send_manifest(&mut tls).await;
+        },
+    );
+    drop(result.unwrap());
+    let stage_count = || {
+        fs::read_dir(data.path())
+            .unwrap()
+            .filter(|entry| {
+                entry
+                    .as_ref()
+                    .unwrap()
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with(".sync-download-")
+            })
+            .count()
+    };
+    let limited = ManifestPolicy {
+        max_payload_bytes: 1,
+        ..DOWNLOAD_POLICY
+    };
+    let (result, ()) = tokio::join!(
+        stage_member_revision(
+            records(),
+            vault.clone(),
+            data.path(),
+            scenario.target,
+            &limited
+        ),
+        async {
+            scenario.identify(&mut tls).await;
+            scenario.send_committed_page(&mut tls).await;
+            scenario.send_manifest(&mut tls).await;
+        },
+    );
+    assert!(matches!(
+        result,
+        Err(DownloadError::Manifest(
+            situate_sync_protocol::manifest::ManifestError::LimitExceeded
+        ))
+    ));
+    assert_eq!(stage_count(), 0);
+
+    let (result, ()) = tokio::join!(
+        stage_member_revision(
+            records(),
+            vault.clone(),
+            data.path(),
+            scenario.target,
+            &DOWNLOAD_POLICY
+        ),
+        async {
+            scenario.identify(&mut tls).await;
+            scenario.send_committed_page(&mut tls).await;
+            scenario.send_manifest(&mut tls).await;
+            scenario.send_unit(&mut tls, &scenario.units[0]).await;
+            let request = RetainedUnitRequest {
+                scope: scenario.target.scope,
+                id: scenario.units[1].reference.id,
+            };
+            reply(
+                &mut tls,
+                &hex(&request.encode()),
+                b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            )
+            .await;
+        },
+    );
+    assert!(matches!(
+        result,
+        Err(DownloadError::Transport(RecordError::Rejected(
+            reqwest::StatusCode::NOT_FOUND
+        )))
+    ));
+    assert_eq!(stage_count(), 0);
+
+    let (result, ()) = tokio::join!(
+        stage_member_revision(
+            records(),
+            vault.clone(),
+            data.path(),
+            scenario.target,
+            &DOWNLOAD_POLICY
+        ),
+        async {
+            scenario.identify(&mut tls).await;
+            scenario.send_committed_page(&mut tls).await;
+            scenario.send_manifest(&mut tls).await;
+            for unit in &scenario.units {
+                scenario.send_unit(&mut tls, unit).await;
+            }
+        },
+    );
+    let mut staged = result.unwrap();
+    assert_eq!(staged.scope, scenario.target.scope);
+    assert_eq!(
+        (staged.checkpoint.counter, staged.checkpoint.hash),
+        (2, scenario.pin.entry_hash)
+    );
+    assert_eq!(Some(staged.manifest.revision), scenario.pin.head_revision);
+    assert_eq!(staged.packs.len(), 1);
+    assert_eq!(staged.exports.len(), 1);
+    let mut pack = Vec::new();
+    staged.packs[0].read_to_end(&mut pack).unwrap();
+    assert_eq!(pack, b"pack chunks");
+    let mut export = Vec::new();
+    staged.exports[0].read_to_end(&mut export).unwrap();
+    assert_eq!(export, b"export");
+    drop(staged);
+    assert_eq!(stage_count(), 0);
+    assert!(!data.path().join(".situate").exists());
     tls.stop().await;
 }
 

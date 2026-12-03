@@ -4,6 +4,12 @@ use uuid::Uuid;
 #[cfg(desktop)]
 mod client;
 #[cfg(desktop)]
+#[expect(
+    dead_code,
+    reason = "Authenticated download is not connected to workspace reconstruction yet."
+)]
+mod download;
+#[cfg(desktop)]
 pub(crate) mod local_http;
 #[cfg(desktop)]
 pub(crate) mod records;
