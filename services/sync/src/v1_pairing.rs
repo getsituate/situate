@@ -488,7 +488,6 @@ impl<'a> PairingCopy<'a> {
         {
             return Err(Error::Denied);
         }
-        self.require_peers(tx, context)?;
         let now = current_time(tx)?;
         let reason = if *previous != self.published.log.tip().1 {
             Some(ReservationRejection::StaleState)
@@ -501,6 +500,7 @@ impl<'a> PairingCopy<'a> {
             self.published.verify_at(entry, None, *previous, EVIDENCE)?;
             return self.reject_admission(tx, context.attempt, operation, digest, reason);
         }
+        self.require_peers(tx, context)?;
         let view = PairingView {
             scope: self.copy.scope,
             context: *context,
@@ -535,18 +535,42 @@ impl<'a> PairingCopy<'a> {
             );
         }
         let counter = i64::try_from(counter.get()).map_err(|_| Error::CorruptData)?;
-        tx.execute(
+        let deadline = i64::try_from(context.expires).map_err(|_| Error::CorruptData)?;
+        let mut admission = tx.transaction()?;
+        admission.execute(
             "INSERT INTO v1_pairing_admissions (copy_id, counter, device_id, attempt_id, operation, entry_hash, entry)
              VALUES ($1, $2, $3, $4, $5, $6, $7)",
             &[&self.copy.copy, &counter, &self.session.device, &&context.attempt[..], &&operation[..], &&digest[..], &entry.encode()],
         )?;
-        crate::v1_restart::invalidate_for_changed_tip(tx, &self.copy.copy)?;
-        invalidate_pairing(tx, Some(&self.copy.copy))?;
-        tx.execute(
+        crate::v1_restart::invalidate_for_changed_tip(&mut admission, &self.copy.copy)?;
+        invalidate_pairing(&mut admission, Some(&self.copy.copy))?;
+        admission.execute(
             "DELETE FROM v1_recovery_challenges WHERE copy_id = $1",
             &[&self.copy.copy],
         )?;
-        Ok(EntryReceipt::Committed { entry_hash: digest })
+        let observed = proof_time(&mut admission)?;
+        if observed.is_some_and(|now| now < deadline) {
+            admission.commit()?;
+            return Ok(EntryReceipt::Committed { entry_hash: digest });
+        }
+        admission.rollback()?;
+        // Keep the clock observation even when the admission writes are rolled back.
+        if let Some(now) = observed {
+            tx.execute(
+                "UPDATE v1_deployment SET clock_floor = $1 WHERE id = 1",
+                &[&now],
+            )?;
+        } else {
+            tx.execute("DELETE FROM v1_recovery_challenges", &[])?;
+            invalidate_pairing(tx, None)?;
+        }
+        self.reject_admission(
+            tx,
+            context.attempt,
+            operation,
+            digest,
+            ReservationRejection::UnusableProof,
+        )
     }
 
     fn reject_admission(
