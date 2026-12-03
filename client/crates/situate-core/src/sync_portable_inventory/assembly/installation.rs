@@ -55,13 +55,10 @@ impl NewWorkspaceFolder {
         })
     }
 
-    fn verify(&self, reservation: &WorkspaceReservation) -> io::Result<()> {
-        let app_data = open_root(&reservation.app_data)?;
-        let namespace = app_data.open_dir_nofollow(STAGING)?;
-        let current = verified_parent(&self.parent, Some(&identity(&app_data)?))?;
-        if identity(&namespace)? != identity(&reservation.parent)?
-            || identity(&self.directory)? != identity(&current)?
-        {
+    fn verify(&self, namespace: &NamespaceLease) -> io::Result<()> {
+        namespace.verify()?;
+        let current = verified_parent(&self.parent, Some(&identity(&namespace.app_root)?))?;
+        if identity(&self.directory)? != identity(&current)? {
             return Err(invalid("Workspace installation parent changed"));
         }
         host::check_directory_write(&self.directory)
@@ -116,50 +113,51 @@ impl CompleteWorkspace {
         require_install_pin(expected)?;
         let reservation = &mut self.reservation;
         let bundle = bundle_name(expected.scope);
-        target.verify(reservation)?;
+        reservation.verify()?;
+        target.verify(&reservation.namespace)?;
         require_absent(&target.directory, &target.name)?;
-        match require_absent(&reservation.parent, &bundle) {
+        match require_absent(&reservation.namespace.dir, &bundle) {
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
                 return Err(InstallError::Pending);
             }
             result => result?,
         }
-        let pending = reservation.parent.open_dir_nofollow(PENDING)?;
-        let root = pending.open_dir_nofollow(WORKSPACE)?;
-        let marker = root.open_dir_nofollow(UNPUBLISHED_MARKER)?;
+        let pending = &reservation.pending;
+        let root = reservation.workspace.as_ref().unwrap();
+        let marker = reservation.marker.as_ref().unwrap();
         let parent_id = DirectoryId::read(&target.directory)?;
-        let workspace_id = DirectoryId::read(&root)?;
+        let workspace_id = DirectoryId::read(root)?;
         if workspace_id.device != parent_id.device {
             return Err(io::Error::from(io::ErrorKind::CrossesDevices).into());
         }
-        let plugins = open_root(self.plugins.path())?;
+        let plugins = pending.open_dir_nofollow(reservation.child_name(self.plugins.path())?)?;
         let activation_id = match optional_directory(&plugins, "activation")? {
             Some(activation) => {
-                rename_noreplace(&plugins, "activation", &pending, ACTIVATION)?;
+                rename_noreplace(&plugins, "activation", pending, ACTIVATION)?;
                 Some(DirectoryId::read(&activation)?)
             }
             None => None,
         };
-        let drafts = self.drafts.recovery_root();
-        let draft_name = drafts
-            .file_name()
-            .and_then(|name| name.to_str())
-            .ok_or_else(|| invalid("Invalid draft recovery directory"))?;
-        rename_noreplace(&pending, draft_name, &pending, DRAFTS)?;
-        let drafts_id = DirectoryId::read(&pending.open_dir_nofollow(DRAFTS)?)?;
-        drop(self.plugins);
-        drop(self.drafts);
+        let draft_name = reservation.child_name(self.drafts.recovery_root())?;
+        let drafts = pending.open_dir_nofollow(draft_name)?;
+        rename_noreplace(pending, draft_name, pending, DRAFTS)?;
+        let drafts_id = DirectoryId::read(&drafts)?;
+        reservation.verify()?;
+        plugins.remove_open_dir_all()?;
         let receipt = Receipt {
             pin: expected.encode()?,
             parent: target.parent.clone(),
             name: target.name.clone(),
             parent_id,
             workspace_id,
-            marker_id: DirectoryId::read(&marker)?,
+            marker_id: DirectoryId::read(marker)?,
             drafts_id,
             activation_id,
         };
-        host::publish_workspace_marker(&root, UNPUBLISHED_MARKER, &marker)?;
+        reservation.verify()?;
+        host::publish_workspace_marker(root, UNPUBLISHED_MARKER, marker)?;
+        reservation.marker_name = MARKER;
+        reservation.verify()?;
         let mut options = OpenOptions::new();
         host::private_file_options(
             options
@@ -173,22 +171,29 @@ impl CompleteWorkspace {
         }
         pending.open_with(RECEIPT, &options)?.write_all(&bytes)?;
         let mut batch = SyncBatch::default();
-        content::sync_tree_in_batch(&pending, &mut batch).map_err(io::Error::other)?;
+        content::sync_tree_in_batch(pending, &mut batch).map_err(io::Error::other)?;
         batch.finish()?;
 
-        let pins = PinStore::open(&reservation.app_data, expected.scope)?;
+        reservation.verify()?;
+        let pins = PinStore::open_in(&reservation.namespace.app_root, expected.scope)?;
         pins.with_stable_pin(|current| {
             if current != *expected {
                 return Err(InstallError::PinChanged);
             }
-            target.verify(reservation)?;
+            target.verify(&reservation.namespace)?;
             require_absent(&target.directory, &target.name)?;
-            if identity(&pending)? != identity(&reservation.parent.open_dir_nofollow(PENDING)?)? {
-                return Err(invalid("Reconstruction slot changed").into());
-            }
-            rename_noreplace(&reservation.parent, PENDING, &reservation.parent, &bundle)?;
+            reservation.verify()?;
+            let namespace = &reservation.namespace;
+            rename_noreplace(&namespace.dir, &reservation.name, &namespace.dir, &bundle)?;
             reservation.cleanup_pending = false;
-            finish(reservation, &bundle, &pending, &receipt, target, true)
+            finish(
+                namespace,
+                &bundle,
+                &reservation.pending,
+                &receipt,
+                target,
+                true,
+            )
         })
     }
 }
@@ -202,10 +207,10 @@ pub fn recover_installation(
     scope: PinScope,
     target: &NewWorkspaceFolder,
 ) -> std::result::Result<InstalledWorkspace, InstallError> {
-    let reservation = WorkspaceReservation::reserve(app_data)?;
-    target.verify(&reservation)?;
+    let namespace = NamespaceLease::acquire(app_data, false)?;
+    target.verify(&namespace)?;
     let bundle = bundle_name(scope);
-    let pending = reservation.parent.open_dir_nofollow(&bundle)?;
+    let pending = namespace.dir.open_dir_nofollow(&bundle)?;
     require_private_directory(&pending.try_clone()?.into_std_file().metadata()?)?;
     let file = host::history_file_for_sync(&pending, RECEIPT.as_ref())?;
     let metadata = file.metadata()?;
@@ -228,7 +233,7 @@ pub fn recover_installation(
     {
         return Err(invalid("Installation destination does not match the receipt").into());
     }
-    PinStore::open(&reservation.app_data, scope)?.with_stable_pin(|current| {
+    PinStore::open_in(&namespace.app_root, scope)?.with_stable_pin(|current| {
         if current.genesis_key != original.genesis_key
             || current.counter < original.counter
             || (current.counter == original.counter && current != original)
@@ -236,7 +241,7 @@ pub fn recover_installation(
             return Err(InstallError::PinChanged);
         }
         finish(
-            &reservation,
+            &namespace,
             &bundle,
             &pending,
             &receipt,
@@ -247,7 +252,7 @@ pub fn recover_installation(
 }
 
 fn finish(
-    reservation: &WorkspaceReservation,
+    namespace: &NamespaceLease,
     bundle: &str,
     pending: &Dir,
     receipt: &Receipt,
@@ -255,11 +260,8 @@ fn finish(
     may_publish: bool,
 ) -> std::result::Result<InstalledWorkspace, InstallError> {
     let verify_parent_and_bundle = || {
-        target.verify(reservation)?;
-        if identity(pending)? != identity(&reservation.parent.open_dir_nofollow(bundle)?)? {
-            return Err(invalid("Installation bundle changed"));
-        }
-        Ok(())
+        target.verify(namespace)?;
+        verify_child(&namespace.dir, bundle, pending)
     };
     verify_parent_and_bundle()?;
     if DirectoryId::read(&pending.open_dir_nofollow(DRAFTS)?)? != receipt.drafts_id
@@ -278,7 +280,7 @@ fn finish(
             }
             verify_workspace(&root, receipt)?;
             // Commit the recovery bundle and evidence before the workspace can appear.
-            flush_directories(&[pending, &reservation.parent])?;
+            flush_directories(&[pending, &namespace.dir])?;
             verify_parent_and_bundle()?;
             rename_noreplace(pending, WORKSPACE, &target.directory, &target.name)
                 .map_err(InstallError::PublicationUnconfirmed)?;
@@ -288,14 +290,14 @@ fn finish(
     }
     let confirm = || {
         verify_workspace(&target.directory.open_dir_nofollow(&target.name)?, receipt)?;
-        flush_directories(&[&target.directory, pending, &reservation.parent])?;
+        flush_directories(&[&target.directory, pending, &namespace.dir])?;
         verify_parent_and_bundle()?;
         verify_workspace(&target.directory.open_dir_nofollow(&target.name)?, receipt)
     };
     confirm().map_err(InstallError::PublicationUnconfirmed)?;
     Ok(InstalledWorkspace {
         path: target.parent.join(&target.name),
-        recovery_root: reservation.app_data.join(STAGING).join(bundle),
+        recovery_root: namespace.app_data.join(STAGING).join(bundle),
     })
 }
 
@@ -338,7 +340,7 @@ fn optional_directory(dir: &Dir, name: &str) -> io::Result<Option<Dir>> {
     }
 }
 
-fn require_absent(dir: &Dir, name: &str) -> io::Result<()> {
+pub(super) fn require_absent(dir: &Dir, name: &str) -> io::Result<()> {
     match dir.symlink_metadata(name) {
         Ok(_) => Err(io::ErrorKind::AlreadyExists.into()),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
@@ -346,7 +348,10 @@ fn require_absent(dir: &Dir, name: &str) -> io::Result<()> {
     }
 }
 
-fn verified_parent(path: &Path, excluded: Option<&same_file::Handle>) -> io::Result<Dir> {
+pub(super) fn verified_parent(
+    path: &Path,
+    excluded: Option<&same_file::Handle>,
+) -> io::Result<Dir> {
     let mut components = path.components();
     if components.next() != Some(Component::RootDir) || path.to_str().is_none() {
         return Err(io::ErrorKind::InvalidInput.into());
@@ -392,7 +397,7 @@ fn verified_parent(path: &Path, excluded: Option<&same_file::Handle>) -> io::Res
     Ok(dir)
 }
 
-fn has_acl_grant(file: &File) -> io::Result<bool> {
+pub(super) fn has_acl_grant(file: &File) -> io::Result<bool> {
     use std::{ffi::c_void, ptr::null_mut};
 
     const ACL_TYPE_EXTENDED: libc::c_int = 0x100;

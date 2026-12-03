@@ -57,6 +57,11 @@ impl StagedDraftRecovery {
         self.tree.path()
     }
 
+    #[cfg(target_os = "macos")]
+    pub(crate) fn defer_cleanup(&mut self) {
+        self.tree.disable_cleanup(true);
+    }
+
     /// A v1 draft has only a path hint and optional base blob hash. Even an
     /// identical file at that path may be a replacement with a different identity.
     pub fn read(&self) -> Result<Vec<Draft>> {

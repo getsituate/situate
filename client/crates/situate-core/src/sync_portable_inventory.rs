@@ -122,11 +122,15 @@ pub fn capture_header(root: &Path) -> io::Result<Vec<u8>> {
 
 /// The private tree has an unpublished marker, and cannot be opened as a workspace.
 #[derive(Debug)]
-pub struct StagedWorkspaceHeader(tempfile::TempDir);
+pub struct StagedWorkspaceHeader {
+    tree: tempfile::TempDir,
+    #[cfg(target_os = "macos")]
+    marker: Dir,
+}
 
 impl StagedWorkspaceHeader {
     pub fn path(&self) -> &Path {
-        self.0.path()
+        self.tree.path()
     }
 }
 
@@ -161,7 +165,11 @@ pub fn stage_header(
     }
     durable_storage::sync_directory(&marker)?;
     durable_storage::sync_directory(&root)?;
-    Ok(StagedWorkspaceHeader(stage))
+    Ok(StagedWorkspaceHeader {
+        tree: stage,
+        #[cfg(target_os = "macos")]
+        marker,
+    })
 }
 
 impl WorkspaceHeader {

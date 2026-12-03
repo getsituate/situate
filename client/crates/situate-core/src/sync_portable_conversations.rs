@@ -46,6 +46,11 @@ impl StagedConversations {
     pub fn path(&self) -> &Path {
         self.0.path()
     }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn defer_cleanup(&mut self) {
+        self.0.disable_cleanup(true);
+    }
 }
 
 /// Reconstructs local bundle bytes in a fresh private directory without opening or
