@@ -26,7 +26,7 @@ impl Area {
         }
     }
 }
-fn workspace(path: &Path) -> Result<Dir, String> {
+pub(super) fn workspace(path: &Path) -> Result<Dir, String> {
     if !path.is_absolute() {
         return Err(INVALID.into());
     }

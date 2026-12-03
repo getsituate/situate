@@ -33,6 +33,7 @@ pub mod sync_pack;
 pub mod sync_pin;
 pub mod sync_portable_conversations;
 pub mod sync_portable_inventory;
+pub mod sync_portable_plugins;
 pub mod workspace_identity;
 pub mod workspace_registry;
 pub mod workspaces;
