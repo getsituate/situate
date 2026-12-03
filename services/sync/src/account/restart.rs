@@ -14,8 +14,7 @@ use crate::{
     Digest, Error, Result, Session, Store,
     genesis::OrdinaryReservation,
     read_digest,
-    reservations::observe_time,
-    v1_restart::{authorize_restart, copy_text, drop_verifier},
+    v1_restart::{authorize_restart, copy_text, drop_verifier, strict_restart_time},
 };
 use hmac::{KeyInit, Mac};
 
@@ -33,22 +32,19 @@ impl AccountAuth {
         if let Some(record) = record_for_target(&mut tx, &successor, target)? {
             return deadline(&record);
         }
-        let now = observe_time(&mut tx)?;
-        let reservation = OrdinaryReservation::load(
-            &mut tx,
-            session,
-            Scope {
-                copy: target.successor,
-                ..target.old_scope
-            },
-            namespace,
-        )?;
-        if !reservation.live(&mut tx, now)? || reservation.is_published(&mut tx)? {
+        let successor_scope = Scope {
+            copy: target.successor,
+            ..target.old_scope
+        };
+        let reservation = OrdinaryReservation::load(&mut tx, session, successor_scope, namespace)?;
+        if reservation.is_published(&mut tx)? {
             tx.commit()?;
             return Err(Error::Denied);
         }
         reservation.verified_genesis(&mut tx)?;
-        if tx.query_opt(
+        let mail_now = self.advance_clock(&mut tx)?;
+        let (live, now) = check_live_until(&mut tx, &reservation, reservation.expires_at)?;
+        if !live || tx.query_opt(
             "SELECT 1 FROM v1_staged_units WHERE copy_id = $1 AND NOT retained AND unit IS NOT NULL AND expires_at > $2 LIMIT 1",
             &[&successor, &now],
         )?.is_none() {
@@ -62,7 +58,6 @@ impl AccountAuth {
             )?
             .ok_or(Error::Denied)?
             .try_get(0)?;
-        let mail_now = self.advance_clock(&mut tx)?;
         prune(&mut tx, mail_now)?;
         if !spend_email_request(&mut tx, &email, mail_now)? {
             tx.commit()?;
@@ -86,12 +81,20 @@ impl AccountAuth {
 
         let delivered = mail.deliver_restart(&email, &code).is_ok();
         let mut tx = store.write()?;
-        let now = observe_time(&mut tx)?;
-        if delivered && now < expires_at {
+        let live = if delivered {
+            match OrdinaryReservation::load(&mut tx, session, successor_scope, namespace) {
+                Ok(reservation) => check_live_until(&mut tx, &reservation, expires_at)?.0,
+                Err(Error::Denied) => false,
+                Err(error) => return Err(error),
+            }
+        } else {
+            false
+        };
+        if live {
             tx.execute(
                 "UPDATE v1_restart_verifications SET delivered = TRUE
-                WHERE successor_id = $1 AND verifier IS NOT NULL",
-                &[&successor],
+                WHERE successor_id = $1 AND id = $2 AND verifier IS NOT NULL",
+                &[&successor, &&id[..]],
             )?;
         } else {
             drop_verifier(&mut tx, &successor)?;
@@ -121,16 +124,15 @@ impl AccountAuth {
         let copy = successor.parse().map_err(|_| Error::CorruptData)?;
         let reservation =
             OrdinaryReservation::load(&mut tx, session, Scope { copy, ..scope }, namespace)?;
-        let now = observe_time(&mut tx)?;
-        if row.try_get::<_, i64>(1)? <= now || !reservation.live(&mut tx, now)? {
-            drop_verifier(&mut tx, successor)?;
-            tx.commit()?;
-            return Err(Error::Denied);
-        }
         let Some(verifier) = row.try_get::<_, Option<&[u8]>>(2)? else {
             return Err(Error::Denied);
         };
         if !row.try_get::<_, bool>(4)? {
+            return Err(Error::Denied);
+        }
+        if !check_live_until(&mut tx, &reservation, row.try_get(1)?)?.0 {
+            drop_verifier(&mut tx, successor)?;
+            tx.commit()?;
             return Err(Error::Denied);
         }
         let verified: bool = row.try_get(5)?;
@@ -176,6 +178,18 @@ impl Store {
             return Ok(RestartVerificationReply::NotRecorded);
         };
         let deadline = deadline(&record)?;
+        if record.try_get::<_, bool>(5)? {
+            return Ok(RestartVerificationReply::Recorded {
+                deadline,
+                state: VerificationState::Consumed,
+            });
+        }
+        if !record.try_get::<_, bool>(3)? {
+            return Ok(RestartVerificationReply::Recorded {
+                deadline,
+                state: VerificationState::Unusable,
+            });
+        }
         let reservation = OrdinaryReservation::load(
             &mut tx,
             session,
@@ -185,12 +199,8 @@ impl Store {
             },
             namespace,
         )?;
-        // Persist only the clock watermark so observing an expiry cannot be undone by clock rollback.
-        let now = observe_time(&mut tx)?;
-        let state = if !record.try_get::<_, bool>(3)?
-            || record.try_get::<_, i64>(1)? <= now
-            || !reservation.live(&mut tx, now)?
-        {
+        // Persist the clock watermark so observing an expiry cannot be undone by clock rollback.
+        let state = if !check_live_until(&mut tx, &reservation, record.try_get(1)?)?.0 {
             VerificationState::Unusable
         } else if record.try_get::<_, bool>(4)? {
             VerificationState::Verified
@@ -200,6 +210,19 @@ impl Store {
         tx.commit()?;
         Ok(RestartVerificationReply::Recorded { deadline, state })
     }
+}
+
+fn check_live_until(
+    tx: &mut Transaction<'_>,
+    reservation: &OrdinaryReservation,
+    deadline: i64,
+) -> Result<(bool, i64)> {
+    let now = strict_restart_time(tx)?;
+    if deadline <= now || !reservation.live(tx, now)? {
+        return Ok((false, now));
+    }
+    let now = strict_restart_time(tx)?;
+    Ok((deadline > now && reservation.expires_at > now, now))
 }
 
 fn bound_successor(
@@ -226,8 +249,9 @@ fn record_for_target(
     target: RestartTarget,
 ) -> Result<Option<Row>> {
     let record = tx.query_opt(
-        "SELECT id, expires_at, first_entry_hash, verifier IS NOT NULL, verified
-         FROM v1_restart_verifications WHERE successor_id = $1",
+        "SELECT v.id, v.expires_at, v.first_entry_hash, v.delivered AND v.verifier IS NOT NULL, v.verified,
+                EXISTS (SELECT 1 FROM v1_restart_cutovers c WHERE c.successor_id = v.successor_id AND c.rejection IS NULL)
+         FROM v1_restart_verifications v WHERE v.successor_id = $1",
         &[&successor],
     )?;
     if let Some(row) = &record

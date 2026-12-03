@@ -27,6 +27,7 @@ const EMAIL: &str = "owner@example.test";
 struct Inbox {
     delivery: Option<(String, String)>,
     unavailable: bool,
+    after_restart_delivery: Option<Box<dyn FnOnce() + Send>>,
 }
 
 impl MailDelivery for Inbox {
@@ -39,7 +40,11 @@ impl MailDelivery for Inbox {
     }
 
     fn deliver_restart(&mut self, email: &str, code: &Secret) -> Result<(), DeliveryFailed> {
-        self.deliver(email, code)
+        self.deliver(email, code)?;
+        if let Some(after) = self.after_restart_delivery.take() {
+            after();
+        }
+        Ok(())
     }
 }
 

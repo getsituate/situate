@@ -31,6 +31,7 @@ mod recovery_challenge;
 mod recovery_wire;
 mod reservation_wire;
 mod restart_verification_wire;
+mod restart_wire;
 mod scope;
 mod staged_unit_wire;
 mod unit;
@@ -87,6 +88,7 @@ pub use restart_verification_wire::{
     ManagementCode, RestartTarget, RestartVerificationReply, RestartVerificationRequest,
     VerificationDeadline, VerificationState,
 };
+pub use restart_wire::{RestartAction, RestartReceipt, RestartRequest};
 pub use scope::{Scope, UuidV4};
 pub use staged_unit_wire::{
     MAX_RETAINED_UNIT_RESPONSE_BYTES, MAX_STAGED_UNIT_REQUEST_BYTES, RetainedUnitRequest,

@@ -1,9 +1,34 @@
 use situate_sync_protocol::{
-    ManagementCode, RestartBinding, RestartTarget, RestartVerificationReply as Reply,
-    RestartVerificationRequest as Request, VerificationState,
+    ManagementCode, RestartAction, RestartBinding, RestartReceipt, RestartRequest, RestartTarget,
+    RestartVerificationReply as Reply, RestartVerificationRequest as Request, VerificationState,
 };
 
 use super::*;
+
+mod cutover;
+
+async fn clock_fixture(
+    state: &AccountState<Inbox>,
+    url: &str,
+    table: &'static str,
+    column: &'static str,
+    seconds: i64,
+) {
+    let url = url.to_owned();
+    blocking(state.clone(), move |_| {
+        set_clock(&url, table, column, seconds);
+        Ok(())
+    })
+    .await
+    .unwrap();
+}
+
+fn set_clock(url: &str, table: &str, column: &str, seconds: i64) {
+    fixture_database::connect(url).execute(
+        &format!("UPDATE {table} SET {column} = floor(extract(epoch FROM clock_timestamp()))::bigint + $1"),
+        &[&seconds],
+    ).unwrap();
+}
 
 async fn verification(app: &Router, caller: &str, request: &Request) -> Reply {
     let response = call_records(app, Some(caller), CBOR, request.encode().unwrap()).await;
@@ -17,11 +42,11 @@ fn install_and_stage(
     scope: Scope,
     actor: situate_sync_protocol::UuidV4,
     restart: Option<RestartBinding>,
-) -> (SignedEntry, UnitRef) {
+) -> (SignedEntry, UnitRef, RecoveryKey) {
     let seed = if restart.is_some() { [3; 32] } else { [1; 32] };
     let key = Ed25519KeyPair::from_seed_unchecked(&seed).unwrap();
     let signing_key = key.public_key().as_ref().try_into().unwrap();
-    let (_, sealed) = create_recovery(
+    let (recovery_key, sealed) = create_recovery(
         &scope,
         NonZeroU64::MIN,
         NonZeroU64::MIN,
@@ -92,7 +117,7 @@ fn install_and_stage(
     }
     .sign(&scope, &key)
     .unwrap();
-    (publication, reference)
+    (publication, reference, recovery_key)
 }
 
 fn x25519_public() -> [u8; 32] {
@@ -144,7 +169,7 @@ fn restart_verification_is_exact_and_never_switches_the_current_copy() {
         let (target, old, binding) = blocking(state.clone(), move |account| {
             let store = &mut account.store;
             let session = store.authenticate(&bearer).unwrap();
-            let (entry, old) = install_and_stage(store, &session, scope, identity.device, None);
+            let (entry, old, _) = install_and_stage(store, &session, scope, identity.device, None);
             let old_tip = entry.hash(&scope);
             assert_eq!(
                 store.publish_v1(&session, scope, &entry).unwrap(),
@@ -168,7 +193,9 @@ fn restart_verification_is_exact_and_never_switches_the_current_copy() {
                 store.reserve_v1_restart(&session, scope, [6; 32], old_tip, [7; 32]),
                 Err(situate_sync::Error::Capacity(_))
             ));
-            let successor = reservation.0;
+            let RestartReceipt::Reserved { successor, .. } = reservation else {
+                panic!()
+            };
             let successor_scope = Scope {
                 copy: successor,
                 ..scope
@@ -178,7 +205,7 @@ fn restart_verification_is_exact_and_never_switches_the_current_copy() {
                 old_tip,
                 cutover_operation: cutover,
             };
-            let (first, _) = install_and_stage(
+            let (first, _, _) = install_and_stage(
                 store,
                 &session,
                 successor_scope,
@@ -288,6 +315,15 @@ fn restart_verification_is_exact_and_never_switches_the_current_copy() {
             StatusCode::FORBIDDEN,
         )
         .await;
+        for (table, column) in [("auth_clock", "floor"), ("v1_deployment", "clock_floor")] {
+            clock_fixture(&state, url, table, column, 30).await;
+            empty(
+                call_records(&app, Some(&owner), CBOR, correct.encode().unwrap()).await,
+                StatusCode::SERVICE_UNAVAILABLE,
+            )
+            .await;
+            clock_fixture(&state, url, table, column, 0).await;
+        }
         assert_eq!(verification(&app, &owner, &correct).await, Reply::Checked);
         assert_eq!(verification(&app, &owner, &correct).await, Reply::Checked);
         assert_eq!(
@@ -317,19 +353,22 @@ fn restart_verification_is_exact_and_never_switches_the_current_copy() {
                 Err(situate_sync::Error::Capacity(_))
             ));
             assert_eq!(store.expire_staged_batch().unwrap(), 1);
-            let new = store
+            let RestartReceipt::Reserved { successor, .. } = store
                 .reserve_v1_restart(&session, scope, [6; 32], binding.old_tip, [7; 32])
-                .unwrap();
-            assert_ne!(new.0, target.successor);
+                .unwrap()
+            else {
+                panic!()
+            };
+            assert_ne!(successor, target.successor);
             let next_scope = Scope {
-                copy: new.0,
+                copy: successor,
                 ..scope
             };
             let next_binding = RestartBinding {
                 cutover_operation: [7; 32],
                 ..binding
             };
-            let (entry, _) = install_and_stage(
+            let (entry, _, _) = install_and_stage(
                 store,
                 &session,
                 next_scope,
@@ -339,7 +378,7 @@ fn restart_verification_is_exact_and_never_switches_the_current_copy() {
             Ok(RestartTarget {
                 old_scope: scope,
                 cutover: [7; 32],
-                successor: new.0,
+                successor,
                 first_entry_hash: entry.hash(&next_scope),
             })
         })
@@ -373,22 +412,24 @@ fn restart_verification_is_exact_and_never_switches_the_current_copy() {
 
         end_email_cooldown(&state, url, EMAIL).await;
         let next_start = Request::Start(next);
-        let Reply::Issued(next_deadline) = verification(&app, &owner, &next_start).await else {
-            panic!()
-        };
+        let db_url = url.to_owned();
+        state.lock().await.mail.after_restart_delivery = Some(Box::new(move || {
+            set_clock(&db_url, "v1_deployment", "clock_floor", 30);
+        }));
+        empty(
+            call_records(&app, Some(&owner), CBOR, next_start.encode().unwrap()).await,
+            StatusCode::SERVICE_UNAVAILABLE,
+        )
+        .await;
         let (_, next_code) = state.lock().await.mail.delivery.take().unwrap();
-        let url = url.to_owned();
-        blocking(state.clone(), move |_| {
-            fixture_database::connect(&url)
-                .execute(
-                    "UPDATE v1_deployment SET clock_floor = $1",
-                    &[&(next_deadline.expires.get() as i64)],
-                )
-                .unwrap();
-            Ok(())
-        })
-        .await
-        .unwrap();
+        clock_fixture(&state, url, "v1_deployment", "clock_floor", 0).await;
+        let Reply::Recorded {
+            deadline: next_deadline,
+            state: VerificationState::Unusable,
+        } = verification(&app, &owner, &Request::Status(next)).await
+        else {
+            panic!("interrupted delivery must be unusable")
+        };
         let next_check = Request::Verify {
             scope,
             transaction: next_deadline.transaction,

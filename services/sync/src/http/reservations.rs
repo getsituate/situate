@@ -17,8 +17,8 @@ use situate_sync_protocol::{
     GenesisRequest, MAX_STAGED_UNIT_REQUEST_BYTES, OpenRecoveryRequest, PublicationRequest,
     RecoveryAdmissionRequest, RecoveryLogPage, RecoveryLogRequest, RecoveryOpening,
     ReservationReceipt, ReservationRejection, ReservationRequest, ReservationResponse,
-    RestartVerificationReply, RestartVerificationRequest, RetainedUnitRequest, SessionIdentity,
-    StagedUnitRequest, UuidV4,
+    RestartRequest, RestartVerificationReply, RestartVerificationRequest, RetainedUnitRequest,
+    SessionIdentity, StagedUnitRequest, UuidV4,
 };
 use tokio::sync::Semaphore;
 
@@ -151,6 +151,24 @@ fn dispatch(
             .list_v1_copies(session, request)
             .map_err(|error| record_error(store, bearer, error))?;
         return page.encode(request).map_err(encoding_error);
+    }
+    if let Ok(request) = RestartRequest::decode(bytes) {
+        let scope = request.scope();
+        require_deployment(store, scope.service)?;
+        let reply = match &request {
+            RestartRequest::Reserve {
+                operation,
+                old_tip,
+                cutover,
+                ..
+            } => store.reserve_v1_restart(session, scope, *operation, *old_tip, *cutover),
+            RestartRequest::Cutover { .. } => store.commit_v1_restart(session, &request),
+            RestartRequest::ReadReceipt {
+                action, operation, ..
+            } => store.v1_restart_receipt(session, scope, *action, *operation),
+        }
+        .map_err(|error| record_error(store, bearer, error))?;
+        return request.encode_receipt(reply).map_err(encoding_error);
     }
     if let Ok(input) = GenesisRequest::decode(bytes) {
         let scope = input.scope();
