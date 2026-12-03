@@ -26,6 +26,8 @@ import WorkspaceRow from "./WorkspaceRow.vue";
 import { analyticsPreference } from "../analytics/runtime";
 import ExperimentalFeatures from "../synchronization/ExperimentalFeatures.vue";
 import SyncSignIn from "../synchronization/SyncSignIn.vue";
+import SyncRestore from "../synchronization/SyncRestore.vue";
+import { syncRestore } from "../synchronization/restore";
 import { useSyncPilot } from "../synchronization/pilot";
 import {
   displayWorkspaceName,
@@ -114,6 +116,34 @@ const {
   available: syncAvailable,
   setEnabled: setPilotEnabled,
 } = useSyncPilot(() => !props.state.mobile);
+const restoreAvailable = ref(false);
+const restoring = ref(false);
+const restoreView =
+  useTemplateRef<InstanceType<typeof SyncRestore>>("restoreView");
+const restoreButton =
+  useTemplateRef<InstanceType<typeof SituateButton>>("restoreButton");
+watch(
+  pilotEnabled,
+  async (enabled, _, onCleanup) => {
+    restoreAvailable.value = false;
+    if (!enabled) return;
+    let current = true;
+    onCleanup(() => {
+      current = false;
+    });
+    const reply = await syncRestore({ action: "availability" }).catch(
+      () => null,
+    );
+    if (current && reply?.kind === "availability")
+      restoreAvailable.value = reply.available;
+  },
+  { immediate: true },
+);
+async function closeRestore() {
+  restoring.value = false;
+  await nextTick();
+  restoreButton.value?.focus();
+}
 const appDialog = ref<"experimental" | "sync" | null>(null);
 function openAppDialog(dialog: NonNullable<typeof appDialog.value>) {
   closeAppMenu();
@@ -231,6 +261,10 @@ function closeAppMenu(): void {
   appMenuOpen.value = false;
 }
 function back(): boolean {
+  if (restoring.value) {
+    void restoreView.value?.back();
+    return true;
+  }
   if (openingErrorOpen.value) {
     void dismissOpeningError();
     return true;
@@ -321,7 +355,10 @@ defineExpose({ back });
     :inert="inert || undefined"
     :class="{ 'mobile-entry': state.mobile }"
   >
-    <div class="workspace-window" :class="{ 'compact-entry': empty }">
+    <div
+      class="workspace-window"
+      :class="{ 'compact-entry': empty && !restoring }"
+    >
       <header class="entry-titlebar">
         <img
           :src="wordmark"
@@ -329,7 +366,7 @@ defineExpose({ back });
           width="110"
           height="34"
         />
-        <div class="entry-titlebar-actions">
+        <div v-if="!restoring" class="entry-titlebar-actions">
           <SituateButton
             variant="plain"
             v-if="state.current"
@@ -411,7 +448,16 @@ defineExpose({ back });
           </SituateMenu>
         </div>
       </header>
-      <div class="entry-layout" :class="{ 'without-list': empty }">
+      <SyncRestore
+        v-if="restoring"
+        ref="restoreView"
+        @close="closeRestore"
+        @opened="
+          restoring = false;
+          emit('opened');
+        "
+      />
+      <div v-else class="entry-layout" :class="{ 'without-list': empty }">
         <aside
           v-if="!empty"
           class="workspace-lists"
@@ -520,6 +566,22 @@ defineExpose({ back });
                 ><small>{{
                   t("workspace.chooseAnExistingSituateWorkspaceFolder")
                 }}</small></span
+              >
+              <span aria-hidden="true">→</span>
+            </SituateButton>
+            <SituateButton
+              v-if="restoreAvailable"
+              ref="restoreButton"
+              variant="plain"
+              type="button"
+              class="entry-action"
+              :disabled="busy"
+              @click="restoring = true"
+            >
+              <span class="action-icon" aria-hidden="true">⇄</span>
+              <span
+                ><strong>{{ t("syncRestore.bring") }}</strong
+                ><small>{{ t("syncRestore.bringHelp") }}</small></span
               >
               <span aria-hidden="true">→</span>
             </SituateButton>

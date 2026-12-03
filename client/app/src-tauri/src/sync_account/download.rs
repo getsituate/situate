@@ -77,9 +77,13 @@ pub(super) async fn stage_member_revision(
         .read_retained_unit(scope, epoch, head.manifest())
         .await?;
     let mut budget = max_staged_bytes.min(MAX_STAGED_BYTES);
-    let policy = manifest_policy(budget);
-    let inventory = AuthenticatedInventory::open(&context, &key.content_key, &manifest, &policy)
-        .map_err(DownloadError::Manifest)?;
+    let inventory = AuthenticatedInventory::open(
+        &context,
+        &key.content_key,
+        &manifest,
+        &manifest_policy(budget),
+    )
+    .map_err(DownloadError::Manifest)?;
     let manifest = inventory.manifest();
     if !lists_every_domain(manifest) {
         return Err(DownloadError::IncompleteInventory);

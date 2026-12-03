@@ -1784,6 +1784,11 @@ export async function workspaceFixture(
                   })
                 : { kind: "status", status: null };
             }
+            if (command === "sync_restore") {
+              const restore = Reflect.get(window, "__syncRestoreInvoke");
+              if (restore) return restore(args.request);
+              return { kind: "availability", available: false };
+            }
             if (command === "recovery_register")
               return "fixture-recovery-registration";
             if (command === "recovery_open_email") return false;

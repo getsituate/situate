@@ -4,10 +4,7 @@ use uuid::Uuid;
 #[cfg(desktop)]
 mod client;
 #[cfg(desktop)]
-#[expect(
-    dead_code,
-    reason = "Authenticated download is not connected to workspace reconstruction yet."
-)]
+#[cfg_attr(not(target_os = "macos"), expect(dead_code))]
 mod download;
 #[cfg(desktop)]
 pub(crate) mod local_http;
@@ -22,11 +19,10 @@ pub(crate) mod management;
 pub(crate) mod pairing;
 #[cfg(desktop)]
 mod portable;
+#[cfg(target_os = "macos")]
+mod recipient_keys;
 #[cfg(desktop)]
-#[expect(
-    dead_code,
-    reason = "Detached reconstruction has no workspace admission caller yet."
-)]
+#[cfg_attr(not(target_os = "macos"), expect(dead_code))]
 mod reconstruct;
 #[cfg(desktop)]
 pub(crate) mod records;
@@ -44,6 +40,7 @@ pub(crate) mod reservation;
     reason = "Native restart has no workspace replacement caller yet."
 )]
 pub(crate) mod restart;
+pub(crate) mod restore_ipc;
 #[cfg(desktop)]
 #[cfg_attr(not(any(test, target_os = "macos")), allow(dead_code))]
 pub(crate) mod setup;
