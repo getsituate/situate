@@ -153,6 +153,7 @@ export function createLayoutSession(
     intent: LayoutIntent | undefined,
     control: string,
     isCurrent: () => boolean = () => true,
+    present?: () => void,
   ): Promise<LayoutActionResult> {
     const previous = state.document?.layout;
     if (disposed || !previous || !isCurrent()) return { status: "unavailable" };
@@ -160,7 +161,10 @@ export function createLayoutSession(
     const limit = layoutLimit(previous, intent);
     if (limit) return { status: "limit", limit };
     const layout = reduceLayout(previous, intent, nextId);
-    if (layout === previous) return { status: "unchanged" };
+    if (layout === previous) {
+      present?.();
+      return { status: "unchanged" };
+    }
     if (removesDictationDraft(previous, layout)) {
       if (!(await confirmDiscardDictation(workspaceId)))
         return { status: "cancelled" };
@@ -177,6 +181,8 @@ export function createLayoutSession(
       "layout",
     );
     commitLayout(document, layout, intent, diagnostic);
+    // The new view reads its presentation when it mounts.
+    present?.();
     return {
       status: "applied",
       destination: capture({ tabId: target.id, paneId: target.activePaneId }),
@@ -352,6 +358,7 @@ export function createLayoutSession(
     target: ViewTarget,
     ticket?: NavigationTicket,
     isCurrent: () => boolean = () => true,
+    present?: () => void,
   ): Promise<boolean> {
     const result = await runIntent(
       {
@@ -361,6 +368,7 @@ export function createLayoutSession(
       },
       "ui",
       () => (!ticket || current(ticket)) && isCurrent(),
+      present,
     );
     return result.status === "applied";
   }

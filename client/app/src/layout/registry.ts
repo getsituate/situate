@@ -202,23 +202,29 @@ export function createUiCoordinator(
   titleFor = (target: ViewTarget) =>
     registry.definitions.get(viewType(target))?.title() ?? viewType(target),
 ) {
-  async function commit(
+  function commit(
     target: ViewTarget,
     ticket: NavigationTicket | undefined,
     presentation: PresentationValue | undefined,
     guard: NavigationGuard | undefined,
   ): Promise<boolean> {
-    const changed = await session.open(target, ticket, () => {
-      checkGuard(guard);
-      return true;
-    });
-    if (
-      presentation === undefined ||
-      guard?.signal?.aborted ||
-      guard?.isCurrent?.() === false ||
-      (ticket && !session.current(ticket))
-    )
-      return changed;
+    return session.open(
+      target,
+      ticket,
+      () => {
+        checkGuard(guard);
+        return true;
+      },
+      presentation === undefined
+        ? undefined
+        : () => retainPresentation(target, ticket, presentation),
+    );
+  }
+  function retainPresentation(
+    target: ViewTarget,
+    ticket: NavigationTicket | undefined,
+    presentation: PresentationValue,
+  ) {
     const destination = ticket?.address ?? session.capture().address;
     if (destination) {
       const tab = session.state.document?.layout.tabs.find(
@@ -242,7 +248,6 @@ export function createUiCoordinator(
           presentation,
         });
     }
-    return changed;
   }
   async function open(
     target: ViewTarget,
