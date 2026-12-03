@@ -7,6 +7,8 @@ use crate::{Error, GenesisAttachment, Id, RECOVERY_CIPHERTEXT_BYTES, RecoveryRec
 
 mod challenge;
 pub use challenge::{LocalRecoveryRecipient, ReceivedRecoveryChallenge, RecoveryProofError};
+mod replacement;
+pub use replacement::PendingRecoveryReplacement;
 
 const PREFIX: &str = "situate-r1-";
 const NONCE: [u8; 12] = [0; 12];

@@ -29,6 +29,7 @@ mod publication_wire;
 mod recovery;
 mod recovery_admission_wire;
 mod recovery_challenge;
+mod recovery_replacement_wire;
 mod recovery_wire;
 mod reservation_wire;
 mod restart_verification_wire;
@@ -57,7 +58,8 @@ pub use genesis_wire::{
 };
 pub use log::{
     DeviceRecord, EntryBody, GenesisAttachment, Head, MAX_LOG_ITEM_BYTES, MAX_PAYLOAD_REFS,
-    RECOVERY_CIPHERTEXT_BYTES, RecoveryRecord, RestartBinding, SignedEntry, Transition,
+    RECOVERY_CIPHERTEXT_BYTES, RecoveryAttachment, RecoveryRecord, RestartBinding, SignedEntry,
+    Transition,
 };
 pub use pairing::{
     PAIRING_LIFETIME_SECONDS, PairingComparison, PairingContext, PairingRole, PairingTranscript,
@@ -73,11 +75,14 @@ pub use pairing_wire::{
 pub use publication_wire::{MAX_PUBLICATION_REQUEST_BYTES, PublicationRequest};
 #[cfg(feature = "client")]
 pub use recovery::{
-    LocalRecoveryRecipient, OpenedRecovery, ReceivedRecoveryChallenge, RecoveryEnvelope,
-    RecoveryKey, RecoveryProofError, create_recovery, open_recovery,
+    LocalRecoveryRecipient, OpenedRecovery, PendingRecoveryReplacement, ReceivedRecoveryChallenge,
+    RecoveryEnvelope, RecoveryKey, RecoveryProofError, create_recovery, open_recovery,
 };
 pub use recovery_admission_wire::{MAX_RECOVERY_ADMISSION_REQUEST_BYTES, RecoveryAdmissionRequest};
 pub use recovery_challenge::RecoveryChallenge;
+pub use recovery_replacement_wire::{
+    MAX_RECOVERY_REPLACEMENT_REQUEST_BYTES, RecoveryReplacementRequest,
+};
 pub use recovery_wire::{
     MAX_RECOVERY_LOG_BYTES, MAX_RECOVERY_OPENING_BYTES, OpenRecoveryRequest, RecoveryLogPage,
     RecoveryLogRequest, RecoveryOpening,
@@ -101,8 +106,9 @@ pub use unit::{Digest, Id, MAX_UNIT_BYTES, ParsedUnit, UnitHeader, UnitPosition,
 pub use verify::VerifiedManifestHead;
 #[cfg(feature = "verify")]
 pub use verify::{
-    LogPin, MAX_LOG_PUBLICATIONS, MAX_LOG_ROSTER, OperationBinding, PairingAdmissionContext,
-    PublicationByteBudget, PublicationRoute, RecoveryAdmissionContext, ReturningLog, VerifiedLog,
+    LogPin, MAX_LOG_COUNTER, MAX_LOG_PUBLICATIONS, MAX_LOG_ROSTER, OperationBinding,
+    PairingAdmissionContext, PublicationByteBudget, PublicationRoute, RecoveryAdmissionContext,
+    RecoveryReplacementContext, ReturningLog, VerifiedLog,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -165,7 +171,7 @@ impl std::fmt::Display for Error {
             Self::Encryption => "encryption failed",
             Self::Authentication => "authentication failed",
             Self::LogItemTooLarge => "log item exceeds the size limit",
-            Self::LogCapacityExceeded => "log exceeds the publication or roster limit",
+            Self::LogCapacityExceeded => "log exceeds the entry, publication or roster limit",
             Self::TooManyPayloadRefs => "publication head exceeds the payload reference limit",
             Self::PublicationBudgetExceeded => "publication exceeds the ciphertext byte budget",
             Self::UnsupportedEntryKind => "unsupported log entry kind",

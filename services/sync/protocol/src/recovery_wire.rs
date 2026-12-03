@@ -272,16 +272,16 @@ impl RecoveryLogPage {
                     genesis,
                     descriptor,
                 )?;
-                for (entry, _) in following {
-                    log.replay(entry)?;
+                for (entry, descriptor) in following {
+                    log.replay_item(entry, *descriptor)?;
                 }
                 log.finish()?
             }
             None => {
                 let mut log =
                     crate::VerifiedLog::from_genesis(scope, genesis_key, genesis, descriptor)?;
-                for (entry, _) in following {
-                    log.replay(entry)?;
+                for (entry, descriptor) in following {
+                    log.replay_item(entry, *descriptor)?;
                 }
                 log
             }
@@ -316,9 +316,13 @@ impl RecoveryLogPage {
                 return Err(Error::InvalidPredecessor);
             }
             match (&body.transition, record) {
-                (Transition::Genesis { record_hash, .. }, Some(record))
-                    if *record_hash == record.hash(&request.scope) => {}
-                (Transition::Genesis { .. }, _) | (_, Some(_)) => return Err(Error::InvalidRecord),
+                (
+                    Transition::Genesis { record_hash, .. }
+                    | Transition::RecoveryReplacement { record_hash, .. },
+                    Some(record),
+                ) if *record_hash == record.hash(&request.scope) => {}
+                (Transition::Genesis { .. } | Transition::RecoveryReplacement { .. }, _)
+                | (_, Some(_)) => return Err(Error::InvalidRecord),
                 (_, None) => (),
             }
             previous = Some(hash);

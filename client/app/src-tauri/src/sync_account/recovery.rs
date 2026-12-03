@@ -559,7 +559,7 @@ pub(super) async fn verify_log(
         }
         for (entry, descriptor) in page.entries {
             match &mut log {
-                Some(log) => log.replay(&entry)?,
+                Some(log) => log.replay_item(&entry, descriptor)?,
                 None => {
                     log = Some(VerifiedLog::from_genesis(
                         scope,

@@ -187,12 +187,14 @@ impl RecoveryRecord {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct GenesisAttachment<'a> {
+pub struct RecoveryAttachment<'a> {
     pub record: RecoveryRecord,
     pub ciphertext: &'a [u8; RECOVERY_CIPHERTEXT_BYTES],
 }
 
-impl<'a> GenesisAttachment<'a> {
+pub type GenesisAttachment<'a> = RecoveryAttachment<'a>;
+
+impl<'a> RecoveryAttachment<'a> {
     /// Checks the attachment digest, not the AEAD tag or the signed record hash.
     pub fn verify_ciphertext(&self, scope: &Scope) -> Result<(), Error> {
         if RecoveryRecord::ciphertext_hash(scope, self.ciphertext) != self.record.ciphertext_hash {
@@ -247,6 +249,11 @@ pub enum Transition {
         proof: [u8; 64],
         recipient: DeviceRecord,
     },
+    RecoveryReplacement {
+        counter: NonZeroU64,
+        previous: Digest,
+        record_hash: Digest,
+    },
     Publication {
         counter: NonZeroU64,
         previous: Digest,
@@ -267,7 +274,8 @@ impl EntryBody {
             Transition::Genesis { .. } => 0,
             Transition::Publication { counter, .. }
             | Transition::PairingAdmission { counter, .. }
-            | Transition::RecoveryAdmission { counter, .. } => counter.get(),
+            | Transition::RecoveryAdmission { counter, .. }
+            | Transition::RecoveryReplacement { counter, .. } => counter.get(),
         }
     }
 
@@ -276,7 +284,8 @@ impl EntryBody {
             Transition::Genesis { .. } => None,
             Transition::Publication { previous, .. }
             | Transition::PairingAdmission { previous, .. }
-            | Transition::RecoveryAdmission { previous, .. } => Some(*previous),
+            | Transition::RecoveryAdmission { previous, .. }
+            | Transition::RecoveryReplacement { previous, .. } => Some(*previous),
         }
     }
 
@@ -345,6 +354,11 @@ impl EntryBody {
                 cbor::bytes(out, proof);
                 recipient.write(out);
             }
+            Transition::RecoveryReplacement { record_hash, .. } => {
+                cbor::uint(out, 3);
+                cbor::array(out, 1);
+                cbor::bytes(out, record_hash);
+            }
             Transition::Publication { head, .. } => {
                 cbor::uint(out, 4);
                 cbor::array(out, 1);
@@ -402,6 +416,14 @@ impl EntryBody {
                     recipient: DeviceRecord::read(input)?,
                 }
             }
+            (3, Some(counter), Some(previous)) => {
+                input.array(1)?;
+                Transition::RecoveryReplacement {
+                    counter,
+                    previous,
+                    record_hash: input.bytes_fixed()?,
+                }
+            }
             (4, Some(counter), Some(previous)) => {
                 input.array(1)?;
                 Transition::Publication {
@@ -410,7 +432,7 @@ impl EntryBody {
                     head: Head::read(input)?,
                 }
             }
-            (0 | 1 | 2 | 4, _, _) => return Err(Error::InvalidPredecessor),
+            (0..=4, _, _) => return Err(Error::InvalidPredecessor),
             _ => return Err(Error::UnsupportedEntryKind),
         };
         Ok(Self {
