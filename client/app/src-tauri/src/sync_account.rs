@@ -12,6 +12,12 @@ mod download;
 #[cfg(desktop)]
 pub(crate) mod local_http;
 #[cfg(desktop)]
+#[allow(
+    dead_code,
+    reason = "Copy management is not connected to the app interface yet."
+)]
+pub(crate) mod management;
+#[cfg(desktop)]
 #[expect(dead_code, reason = "Native pairing has no workspace IPC caller yet.")]
 pub(crate) mod pairing;
 #[cfg(desktop)]

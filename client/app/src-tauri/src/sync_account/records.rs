@@ -22,6 +22,8 @@ use situate_sync_protocol::{
 use super::{client::RecordSession, local_http::LocalHttp};
 
 mod catalog;
+#[allow(dead_code, reason = "Copy management has no app interface caller yet.")]
+mod management;
 mod pairing;
 mod restart;
 

@@ -41,6 +41,44 @@ fn reservation_request() -> PendingMutation {
 }
 
 #[test]
+fn management_acknowledgement_clears_only_the_exact_management_record() {
+    let root = tempfile::tempdir().unwrap();
+    let publication = request();
+    journal(root.path()).prepare(&publication).unwrap();
+    assert_eq!(
+        journal(root.path())
+            .resolve(&publication, Resolution::ConfirmedManagementReceipt)
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::InvalidInput,
+    );
+    journal(root.path())
+        .resolve(&publication, Resolution::VerifiedAndPinnedCommit)
+        .unwrap();
+
+    let key = MutationKey {
+        action: 35,
+        ..key()
+    };
+    let deletion = PendingMutation::new(BINDING, key, BODY.to_vec()).unwrap();
+    let conflicting = PendingMutation::new(BINDING, key, vec![1]).unwrap();
+    journal(root.path()).prepare(&deletion).unwrap();
+    assert_eq!(
+        journal(root.path())
+            .resolve(&conflicting, Resolution::ConfirmedManagementReceipt)
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::AlreadyExists,
+    );
+    assert!(journal(root.path()).pending().unwrap() == Some(deletion));
+    let reopened = journal(root.path()).pending().unwrap().unwrap();
+    journal(root.path())
+        .resolve(&reopened, Resolution::ConfirmedManagementReceipt)
+        .unwrap();
+    assert!(journal(root.path()).pending().unwrap().is_none());
+}
+
+#[test]
 fn incomplete_publication_spool_cannot_replace_or_reopen_an_intent() {
     let root = tempfile::tempdir().unwrap();
     let journal = journal(root.path());

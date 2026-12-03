@@ -1,0 +1,280 @@
+use situate_sync_protocol::{ManagementCode, ReservationRejection};
+
+use super::*;
+use crate::sync_account::management::{
+    ConfirmedManagement, ManagementAttempt, ManagementError, ManagementIntent, ManagementResult,
+    ManagementSelection, ManagementState, manage_copy, request_deletion_code, verify_deletion_code,
+};
+
+fn encode_hex(bytes: &[u8]) -> String {
+    bytes.iter().fold(String::new(), |mut output, byte| {
+        write!(output, "{byte:02x}").unwrap();
+        output
+    })
+}
+
+async fn script<T>(
+    tls: &mut TlsFixture,
+    exchanges: &[(&str, &[u8])],
+    operation: impl Future<Output = T>,
+) -> T {
+    let ((), result) = tokio::join!(
+        async {
+            for (request, response) in exchanges {
+                let encoded = encode_hex(response);
+                let reply = if encoded.is_empty() { "-" } else { &encoded };
+                tls.input
+                    .write_all(format!("a records {request} {reply}\n").as_bytes())
+                    .await
+                    .unwrap();
+                assert_eq!(tls.read().await, json!({"recordRequest": true}));
+            }
+        },
+        operation,
+    );
+    result
+}
+
+fn selection() -> ManagementSelection {
+    let uuid = |hex: &str| UuidV4::from_bytes(unhex(hex).try_into().unwrap()).unwrap();
+    ManagementSelection {
+        scope: Scope {
+            service: unhex(NAMESPACE).try_into().unwrap(),
+            account: uuid(ACCOUNT),
+            copy: uuid(COPY),
+        },
+        actor: uuid(DEVICE),
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires Python 3 and OpenSSL CLI to generate ephemeral private TLS fixtures"]
+async fn management_deletion_verifies_then_confirms_and_resolves_only_the_original_packet() {
+    let pki = tempfile::tempdir().unwrap();
+    let data = tempfile::tempdir().unwrap();
+    let credentials = tempfile::tempdir().unwrap();
+    let workspace = tempfile::tempdir().unwrap();
+    let local_note = workspace.path().join("note.md");
+    std::fs::write(&local_note, "local edit").unwrap();
+    let vault = Arc::new(TestVault(credentials.path().to_owned()));
+    let mut tls = TlsFixture::start(pki.path());
+    let launch = tls.read().await;
+    let client = fixture_client(&launch, "a", NAMESPACE);
+    sign_in(&mut tls, "a", &client, data.path(), &vault).await;
+    let records = || client.records(data.path(), vault.clone(), ADDRESS).unwrap();
+    let selected = selection();
+    let identity = format!("8401835820{NAMESPACE}f6f61834");
+    let identify = format!("{identity}80");
+    let identity_reply = canonical_reply(&format!("{identity}8250{ACCOUNT}50{DEVICE}"));
+    let identify_ok = (identify.as_str(), identity_reply.as_slice());
+    let prefix = format!("8401835820{NAMESPACE}50{ACCOUNT}50{COPY}");
+    let transaction = "56".repeat(32);
+    let wrong_owner = canonical_reply(&format!("{identity}8250{ACCOUNT}50{COPY}"));
+    assert!(matches!(
+        script(
+            &mut tls,
+            &[(&identify, &wrong_owner)],
+            request_deletion_code(records(), data.path(), selected)
+        )
+        .await,
+        Err(ManagementError::Transport(RecordError::InvalidInput)),
+    ));
+    let challenge = script(
+        &mut tls,
+        &[
+            identify_ok,
+            (
+                &format!("{prefix}183780"),
+                &canonical_reply(&format!(
+                    "{prefix}1837825820{transaction}1b0000000100000000"
+                )),
+            ),
+        ],
+        request_deletion_code(records(), data.path(), selected),
+    )
+    .await
+    .unwrap();
+    assert_eq!(challenge.deadline().transaction, [b'V'; 32]);
+    let verify = format!("{prefix}1836825820{transaction}46303031323334");
+    let approval = script(
+        &mut tls,
+        &[
+            identify_ok,
+            (&verify, &canonical_reply(&format!("{prefix}183680"))),
+        ],
+        verify_deletion_code(
+            records(),
+            data.path(),
+            &challenge,
+            ManagementCode::from_bytes(*b"001234").unwrap(),
+        ),
+    )
+    .await
+    .unwrap();
+    assert!(matches!(
+        script(
+            &mut tls,
+            &[identify_ok],
+            manage_copy(records(), data.path(), selected, ManagementAttempt::Lookup)
+        )
+        .await,
+        Ok(ManagementState::Idle)
+    ));
+
+    let confirmation = ConfirmedManagement::delete(selected, approval).unwrap();
+    let operation = confirmation.operation();
+    let op = encode_hex(&operation);
+    let submit = format!("{prefix}1823825820{op}815820{transaction}");
+    assert!(matches!(
+        script(
+            &mut tls,
+            &[identify_ok, (&submit, &[])],
+            manage_copy(
+                records(),
+                data.path(),
+                selected,
+                ManagementAttempt::Confirm(confirmation)
+            )
+        )
+        .await,
+        Err(ManagementError::Transport(RecordError::Indeterminate)),
+    ));
+
+    let reopened = fixture_client(&launch, "a", NAMESPACE);
+    let records = || {
+        reopened
+            .records(data.path(), vault.clone(), ADDRESS)
+            .unwrap()
+    };
+    let lookup = format!("{prefix}18338218235820{op}");
+    let absent = canonical_reply(&format!("{prefix}18338102"));
+    let state = script(
+        &mut tls,
+        &[identify_ok, (&lookup, &absent)],
+        manage_copy(records(), data.path(), selected, ManagementAttempt::Lookup),
+    )
+    .await
+    .unwrap();
+    assert!(
+        matches!(state, ManagementState::Pending(value) if value.operation == operation && value.intent == ManagementIntent::Delete)
+    );
+    let stale = ManagementAttempt::RetryOriginal { operation: [0; 32] };
+    assert!(matches!(
+        script(
+            &mut tls,
+            &[identify_ok],
+            manage_copy(records(), data.path(), selected, stale)
+        )
+        .await,
+        Err(ManagementError::InvalidIntent),
+    ));
+    let committed = canonical_reply(&format!("{prefix}18238200f6"));
+    let ManagementState::Resolved(receipt) = script(
+        &mut tls,
+        &[identify_ok, (&submit, &committed)],
+        manage_copy(
+            records(),
+            data.path(),
+            selected,
+            ManagementAttempt::RetryOriginal { operation },
+        ),
+    )
+    .await
+    .unwrap() else {
+        panic!("expected a terminal receipt")
+    };
+    assert_eq!(receipt.operation().operation, operation);
+    assert_eq!(receipt.result(), ManagementResult::Committed);
+
+    let lookup_receipt = canonical_reply(&format!("{prefix}18338200f6"));
+    assert!(matches!(
+        script(
+            &mut tls,
+            &[identify_ok, (&lookup, &lookup_receipt)],
+            manage_copy(records(), data.path(), selected, ManagementAttempt::Lookup)
+        )
+        .await,
+        Ok(ManagementState::Resolved(_)),
+    ));
+    receipt.acknowledge(data.path()).await.unwrap();
+    assert!(matches!(
+        script(
+            &mut tls,
+            &[identify_ok],
+            manage_copy(records(), data.path(), selected, ManagementAttempt::Lookup)
+        )
+        .await,
+        Ok(ManagementState::Idle)
+    ));
+    assert_eq!(std::fs::read_to_string(local_note).unwrap(), "local edit");
+    tls.stop().await;
+}
+
+#[tokio::test]
+#[ignore = "requires Python 3 and OpenSSL CLI to generate ephemeral private TLS fixtures"]
+async fn management_fence_checks_scope_and_does_not_read_another_action_receipt() {
+    let pki = tempfile::tempdir().unwrap();
+    let data = tempfile::tempdir().unwrap();
+    let credentials = tempfile::tempdir().unwrap();
+    let vault = Arc::new(TestVault(credentials.path().to_owned()));
+    let mut tls = TlsFixture::start(pki.path());
+    let launch = tls.read().await;
+    let client = fixture_client(&launch, "a", NAMESPACE);
+    sign_in(&mut tls, "a", &client, data.path(), &vault).await;
+    let records = || client.records(data.path(), vault.clone(), ADDRESS).unwrap();
+    let selected = selection();
+    let confirm = ConfirmedManagement::fence(selected, selected.actor).unwrap();
+    let op = encode_hex(&confirm.operation());
+    let identify = format!("8401835820{NAMESPACE}f6f61834");
+    let identify_request = format!("{identify}80");
+    let identity_reply = canonical_reply(&format!("{identify}8250{ACCOUNT}50{DEVICE}"));
+    let identify_ok = (identify_request.as_str(), identity_reply.as_slice());
+    let prefix = format!("8401835820{NAMESPACE}50{ACCOUNT}50{COPY}");
+    let wrong_scope = format!("8401835820{NAMESPACE}50{ACCOUNT}50{DEVICE}");
+    let fence = format!("{prefix}1821825820{op}8150{DEVICE}");
+    assert!(matches!(
+        script(
+            &mut tls,
+            &[
+                identify_ok,
+                (
+                    &fence,
+                    &canonical_reply(&format!("{wrong_scope}18218200f6"))
+                )
+            ],
+            manage_copy(
+                records(),
+                data.path(),
+                selected,
+                ManagementAttempt::Confirm(confirm)
+            ),
+        )
+        .await,
+        Err(ManagementError::Transport(RecordError::Indeterminate))
+    ));
+    let lookup = format!("{prefix}18338218215820{op}");
+    let receipt = script(
+        &mut tls,
+        &[
+            identify_ok,
+            (&lookup, &canonical_reply(&format!("{prefix}1833820104"))),
+        ],
+        manage_copy(records(), data.path(), selected, ManagementAttempt::Lookup),
+    )
+    .await
+    .unwrap();
+    let ManagementState::Resolved(receipt) = receipt else {
+        panic!("expected a terminal receipt")
+    };
+    assert_eq!(
+        receipt.operation().intent,
+        ManagementIntent::Fence {
+            device: selected.actor
+        }
+    );
+    assert_eq!(
+        receipt.result(),
+        ManagementResult::Rejected(ReservationRejection::InvalidTransition)
+    );
+    tls.stop().await;
+}
