@@ -31,25 +31,15 @@ impl WorkspaceLease {
     }
 
     fn validate_binding(&self, require_idle: bool) -> Result<()> {
-        let root = Dir::open_ambient_dir(&self.path, ambient_authority())?;
-        let managed = fs::child(&root, ".situate")?;
-        let same = |a: &Dir, b: &Dir| -> Result<bool> {
-            Ok(
-                same_file::Handle::from_file(a.try_clone()?.into_std_file())?
-                    == same_file::Handle::from_file(b.try_clone()?.into_std_file())?,
-            )
-        };
-        if !same(&self.root, &root)? || !same(&self.managed, &managed)? {
-            return Err(MigrationError::new(MigrationErrorKind::UnsafePath));
-        }
-        let control = fs::child(&managed, fs::CONTROL)?;
+        validate_opened(&self.path, &self.root, &self.managed)?;
+        let control = fs::child(&self.managed, fs::CONTROL)?;
         let lock = fs::open_read(&control, "workspace.lock")?.into_std();
         if same_file::Handle::from_file(self.lock.try_clone()?)?
             != same_file::Handle::from_file(lock)?
         {
             return Err(MigrationError::new(MigrationErrorKind::UnsafePath));
         }
-        if !current(&managed, &control, registry::MIGRATIONS)? {
+        if !current(&self.managed, &control, registry::MIGRATIONS)? {
             return Err(MigrationError::new(MigrationErrorKind::Busy));
         }
         if require_idle {
@@ -57,7 +47,30 @@ impl WorkspaceLease {
         }
         Ok(())
     }
+
+    pub fn matches_opened(&self, root: &Dir, managed: &Dir) -> Result<()> {
+        if !same_dir(&self.root, root)? || !same_dir(&self.managed, managed)? {
+            return Err(MigrationError::new(MigrationErrorKind::UnsafePath));
+        }
+        self.validate()
+    }
 }
+
+fn same_dir(a: &Dir, b: &Dir) -> Result<bool> {
+    Ok(
+        same_file::Handle::from_file(a.try_clone()?.into_std_file())?
+            == same_file::Handle::from_file(b.try_clone()?.into_std_file())?,
+    )
+}
+
+fn validate_opened(path: &Path, root: &Dir, managed: &Dir) -> Result<()> {
+    let named = Dir::open_ambient_dir(path, ambient_authority())?;
+    if !same_dir(root, &named)? || !same_dir(managed, &fs::child(&named, ".situate")?)? {
+        return Err(MigrationError::new(MigrationErrorKind::UnsafePath));
+    }
+    Ok(())
+}
+
 impl Drop for WorkspaceLease {
     fn drop(&mut self) {
         let _ = self.lock.unlock();
@@ -90,6 +103,27 @@ pub fn prepare_with_plugin_history(
     admit(root, registry::MIGRATIONS, false, Some(migrate))
 }
 
+/// Prepare the supplied workspace and marker rather than opening a new pair by name.
+pub fn prepare_opened_with_plugin_history(
+    path: &Path,
+    root: &Dir,
+    managed: &Dir,
+    migrate: PluginHistoryMigration,
+) -> Result<WorkspaceLease> {
+    let path = std::path::absolute(path)?;
+    validate_opened(&path, root, managed)?;
+    let lease = admit_opened(
+        path,
+        root,
+        managed,
+        registry::MIGRATIONS,
+        false,
+        Some(migrate),
+    )?;
+    lease.validate()?;
+    Ok(lease)
+}
+
 #[cfg(test)]
 pub(crate) fn prepare_with(
     root: &Path,
@@ -120,19 +154,37 @@ fn admit(
     exclusive: bool,
     plugin_history: Option<PluginHistoryMigration>,
 ) -> Result<WorkspaceLease> {
-    registry::validate(migrations)?;
     let path = std::path::absolute(root)?;
     let root = Dir::open_ambient_dir(&path, ambient_authority())?;
     let managed = fs::child(&root, ".situate")?;
-    if !fs::exists(&managed, fs::CONTROL)?
-        && let Some(value) = metadata::load(&managed)?
+    admit_opened(
+        path,
+        &root,
+        &managed,
+        migrations,
+        exclusive,
+        plugin_history,
+    )
+}
+
+fn admit_opened(
+    path: PathBuf,
+    root: &Dir,
+    managed: &Dir,
+    migrations: &[MigrationDescriptor],
+    exclusive: bool,
+    plugin_history: Option<PluginHistoryMigration>,
+) -> Result<WorkspaceLease> {
+    registry::validate(migrations)?;
+    if !fs::exists(managed, fs::CONTROL)?
+        && let Some(value) = metadata::load(managed)?
     {
         metadata::require_reader(&value, migrations)?;
     }
     let control = if exclusive {
-        fs::child(&managed, fs::CONTROL)?
+        fs::child(managed, fs::CONTROL)?
     } else {
-        fs::ensure_child(&managed, fs::CONTROL)?
+        fs::ensure_child(managed, fs::CONTROL)?
     };
     let lock = control
         .open_with(
@@ -161,7 +213,7 @@ fn admit(
     {
         metadata::require_reader(&value, migrations)?;
     }
-    if current(&managed, &control, migrations)? {
+    if current(managed, &control, migrations)? {
         if exclusive {
             validate_idle_control(&control)?;
         }
@@ -178,9 +230,9 @@ fn admit(
         .lock
         .try_lock()
         .map_err(|_| MigrationError::new(MigrationErrorKind::Busy))?;
-    if !current(&managed, &control, migrations)? {
+    if !current(managed, &control, migrations)? {
         let workspace = MigrationWorkspace {
-            managed: &managed,
+            managed,
             root: &lease.path,
             plugin_history,
         };
@@ -192,7 +244,7 @@ fn admit(
         .lock
         .try_lock_shared()
         .map_err(|_| MigrationError::new(MigrationErrorKind::Busy))?;
-    if !current(&managed, &control, migrations)? {
+    if !current(managed, &control, migrations)? {
         return Err(MigrationError::new(MigrationErrorKind::Busy));
     }
     Ok(lease)

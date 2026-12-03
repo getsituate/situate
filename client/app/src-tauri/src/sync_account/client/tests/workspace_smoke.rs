@@ -290,7 +290,7 @@ async fn two_native_sessions_publish_and_restore_a_workspace() {
         (latest.counter, latest.head_revision),
         (3, Some(next_revision))
     );
-    let root = &restored.path;
+    let root = restored.path();
     assert_eq!(
         fs::read_to_string(root.join("Notes/Gate.md")).unwrap(),
         NOTE
@@ -308,7 +308,7 @@ async fn two_native_sessions_publish_and_restore_a_workspace() {
     );
     assert_eq!(history.read_text("Notes/Friday.md").unwrap().text, UPDATE);
     assert!(history.drafts().unwrap().is_empty());
-    let detached = fs::read_dir(restored.recovery_root.join("file-drafts"))
+    let detached = fs::read_dir(restored.recovery_root().join("file-drafts"))
         .unwrap()
         .collect::<Result<Vec<_>, _>>()
         .unwrap();

@@ -217,7 +217,7 @@ pub(super) async fn restore(app: tauri::AppHandle, request: Action) -> Result<Re
                 .prepare_selected(move || {
                     match recover_new_folder_installation(&storage, target, &target_folder) {
                         Ok(installed) => {
-                            bind_and_open(&opening_app, &storage, target, &installed)?;
+                            bind_and_open(&opening_app, &installed)?;
                             Ok(None)
                         }
                         Err(InstallError::Storage(error))
@@ -271,7 +271,7 @@ pub(super) async fn restore(app: tauri::AppHandle, request: Action) -> Result<Re
                     let installed = assembled
                         .install_new_folder(target, &target_folder)
                         .map_err(install_failure)?;
-                    bind_and_open(&opening_app, &data, target, &installed)
+                    bind_and_open(&opening_app, &installed)
                 })
                 .await
                 .map_err(record_failure)??;
@@ -312,20 +312,16 @@ fn confirm_destination(
     NewWorkspaceFolder::select(parent, name).map_err(|_| changed)
 }
 
-fn bind_and_open(
-    app: &tauri::AppHandle,
-    data: &Path,
-    target: RecoveryTarget,
-    installed: &InstalledWorkspace,
-) -> Result<(), String> {
-    if installed.path.canonicalize().map_err(|_| INTERRUPTED)? != installed.path {
-        return Err("syncRestore.destinationChanged".into());
-    }
-    let pin = PinStore::open(data, target.pin_scope())
-        .and_then(|store| store.load())
-        .map_err(|_| INTERRUPTED)?;
-    attach_restored(data, &installed.path, &pin).map_err(|_| INTERRUPTED)?;
-    open_sync_restore(app, installed)
+fn bind_and_open(app: &tauri::AppHandle, installed: &InstalledWorkspace) -> Result<(), String> {
+    installed
+        .with_admission(|admission| {
+            attach_restored(admission).map_err(|_| INTERRUPTED)?;
+            open_sync_restore(app, admission)
+        })
+        .map_err(|error| match error {
+            InstallError::PinChanged => "syncRestore.installedRevisionChanged",
+            _ => "syncRestore.destinationChanged",
+        })?
 }
 
 fn local_progress(data: &Path, target: RecoveryTarget) -> io::Result<(bool, bool)> {

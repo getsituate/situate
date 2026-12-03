@@ -768,6 +768,43 @@ fn open_with_accent(
     creation_window: Option<&str>,
     accent: Option<situate_core::appearance::Accent>,
 ) -> Result<(), String> {
+    open_selected(
+        inner,
+        app,
+        location,
+        remember,
+        OpenMode::Local {
+            creation_window,
+            accent,
+        },
+    )
+}
+
+#[derive(Clone, Copy)]
+enum OpenMode<'a> {
+    Local {
+        creation_window: Option<&'a str>,
+        accent: Option<situate_core::appearance::Accent>,
+    },
+    #[cfg(target_os = "macos")]
+    Restored(&'a situate_core::sync_portable_inventory::InstalledAdmission<'a>),
+}
+
+fn open_selected(
+    inner: &mut Inner,
+    app: &tauri::AppHandle,
+    location: Location,
+    remember: bool,
+    mode: OpenMode<'_>,
+) -> Result<(), String> {
+    let (creation_window, accent) = match mode {
+        OpenMode::Local {
+            creation_window,
+            accent,
+        } => (creation_window, accent),
+        #[cfg(target_os = "macos")]
+        OpenMode::Restored(_) => (None, None),
+    };
     if crate::lifecycle::quit_pending(app)
         || crate::recovery::admission_held(app, Some(&location.id))
     {
@@ -777,9 +814,24 @@ fn open_with_accent(
         .sessions
         .iter()
         .position(|s| s.location.id == location.id);
-    let preparation = prepare_session(&inner.sessions, &location, || {
-        crate::workspace_preparation::prepare(app, &location).map(Arc::new)
+    let preparation = prepare_session(&inner.sessions, &location, || match mode {
+        OpenMode::Local { .. } => {
+            crate::workspace_preparation::prepare(app, &location).map(Arc::new)
+        }
+        #[cfg(target_os = "macos")]
+        OpenMode::Restored(installed) => {
+            crate::workspace_preparation::prepare_installation(installed).map(Arc::new)
+        }
     })?;
+    #[cfg(target_os = "macos")]
+    let restored_identity = match mode {
+        OpenMode::Restored(installed) => Some(
+            installed
+                .workspace_identity()
+                .map_err(|_| "syncRestore.destinationChanged")?,
+        ),
+        OpenMode::Local { .. } => None,
+    };
     if let Some(accent) = accent {
         let root = super::files::local_root(app, &location)?.ok_or("native.appearance.readOnly")?;
         situate_core::appearance::Storage::open(&root)?.update(accent, None)?;
@@ -823,7 +875,20 @@ fn open_with_accent(
     };
     let mut next = inner.registry.clone();
     next.opened(location.clone(), remember);
-    if let Err(e) = persist(inner, next) {
+    let register = || -> Result<(), String> {
+        #[cfg(target_os = "macos")]
+        if let OpenMode::Restored(installed) = mode {
+            preparation
+                .as_ref()
+                .ok_or("syncRestore.destinationChanged")?
+                .matches_installation(installed)?;
+            installed
+                .verify()
+                .map_err(|_| "syncRestore.destinationChanged")?;
+        }
+        persist(inner, next)
+    };
+    if let Err(e) = register() {
         #[cfg(desktop)]
         if existing.is_none() && creation_window.is_none() {
             let _ = window.destroy();
@@ -852,7 +917,11 @@ fn open_with_accent(
                 Arc::new(super::files::Session::default()),
                 Arc::new(Mutex::new(())),
                 Default::default(),
-                admit_diagnostic_identity(app, &location),
+                match mode {
+                    OpenMode::Local { .. } => admit_diagnostic_identity(app, &location),
+                    #[cfg(target_os = "macos")]
+                    OpenMode::Restored(_) => restored_identity,
+                },
                 crate::plugin_scheduling::now(),
             )
         };
@@ -1239,12 +1308,12 @@ pub(crate) fn sync_restore_parent(
 #[cfg(target_os = "macos")]
 pub(crate) fn open_sync_restore(
     app: &tauri::AppHandle,
-    installed: &situate_core::sync_portable_inventory::InstalledWorkspace,
+    installed: &situate_core::sync_portable_inventory::InstalledAdmission<'_>,
 ) -> Result<(), String> {
-    let location = situate_core::workspaces::inspect(&installed.path)?;
-    if Path::new(&location.handle) != installed.path {
-        return Err("syncRestore.destinationChanged".into());
-    }
+    installed
+        .verify()
+        .map_err(|_| "syncRestore.destinationChanged")?;
+    let location = installed.location()?;
     let state = app.state::<Workspaces>();
     let mut inner = state
         .inner
@@ -1253,7 +1322,13 @@ pub(crate) fn open_sync_restore(
     if let Some(error) = &inner.error {
         return Err(error.clone());
     }
-    open(&mut inner, app, location, true, None)?;
+    open_selected(
+        &mut inner,
+        app,
+        location,
+        true,
+        OpenMode::Restored(installed),
+    )?;
     drop(inner);
     emit(app);
     Ok(())

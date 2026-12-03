@@ -44,6 +44,10 @@ pub fn location(path: &Path) -> Result<Location, String> {
         return Err("native.workspace.folder.notWorkspace".into());
     }
     fs::read_dir(&path).map_err(|_| "native.workspace.folder.readFailed")?;
+    location_at(&path)
+}
+
+pub(crate) fn location_at(path: &Path) -> Result<Location, String> {
     let handle = path
         .to_str()
         .ok_or("native.workspace.folder.nameInvalid")?

@@ -32,14 +32,113 @@ impl From<io::Error> for InstallError {
     }
 }
 
-#[derive(Debug)]
 pub struct InstalledWorkspace {
-    pub path: PathBuf,
-    pub recovery_root: PathBuf,
+    path: PathBuf,
+    recovery_root: PathBuf,
+    app_data: PathBuf,
+    app_root: Dir,
+    target: NewWorkspaceFolder,
+    root: Dir,
+    marker: Dir,
+    pin: Pin,
+}
+
+pub struct InstalledAdmission<'a> {
+    installation: &'a InstalledWorkspace,
+    namespace: &'a NamespaceLease,
+}
+
+impl InstalledWorkspace {
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    pub fn recovery_root(&self) -> &Path {
+        &self.recovery_root
+    }
+
+    /// Admit only the original installed revision, under a stable pin and the
+    /// same private receipt. Recovering a published folder is not admission.
+    pub fn with_admission<T>(
+        &self,
+        admit: impl FnOnce(&InstalledAdmission<'_>) -> T,
+    ) -> std::result::Result<T, InstallError> {
+        let namespace = NamespaceLease::acquire(&self.app_data, false)?;
+        if identity(&namespace.app_root)? != identity(&self.app_root)? {
+            return Err(invalid("Application data directory changed").into());
+        }
+        let bundle = bundle_name(self.pin.scope);
+        let (pending, receipt, original) = read_bundle(&namespace, &bundle, self.pin.scope)?;
+        if original != self.pin {
+            return Err(InstallError::PinChanged);
+        }
+        PinStore::open_in(&namespace.app_root, self.pin.scope)?.with_stable_pin(|current| {
+            if current != original {
+                return Err(InstallError::PinChanged);
+            }
+            verify_child(&namespace.dir, &bundle, &pending)?;
+            verify_detached(&pending, &receipt)?;
+            if optional_directory(&pending, WORKSPACE)?.is_some()
+                || receipt.parent != self.target.parent
+                || receipt.name != self.target.name
+                || receipt.parent_id != DirectoryId::read(&self.target.directory)?
+            {
+                return Err(
+                    invalid("Installation receipt does not match the held destination").into(),
+                );
+            }
+            verify_workspace(&self.root, &receipt)?;
+            let admission = InstalledAdmission {
+                installation: self,
+                namespace: &namespace,
+            };
+            admission.verify()?;
+            Ok(admit(&admission))
+        })
+    }
+}
+
+impl InstalledAdmission<'_> {
+    pub fn app_data_root(&self) -> &Dir {
+        &self.namespace.app_root
+    }
+    pub fn pin(&self) -> &Pin {
+        &self.installation.pin
+    }
+    pub fn path(&self) -> &Path {
+        &self.installation.path
+    }
+
+    pub fn location(&self) -> std::result::Result<crate::workspaces::Location, String> {
+        crate::workspaces::location_at(self.path())
+    }
+    pub fn root(&self) -> &Dir {
+        &self.installation.root
+    }
+    pub fn marker(&self) -> &Dir {
+        &self.installation.marker
+    }
+
+    pub fn workspace_identity(&self) -> io::Result<String> {
+        crate::workspace_identity::read_marker(self.marker())?
+            .ok_or_else(|| invalid("Workspace identity is missing"))
+    }
+
+    pub fn verify(&self) -> io::Result<()> {
+        let installed = self.installation;
+        installed.target.verify(self.namespace)?;
+        verify_child(
+            &installed.target.directory,
+            &installed.target.name,
+            self.root(),
+        )?;
+        verify_child(self.root(), MARKER, self.marker())
+    }
 }
 
 /// The independently selected canonical parent and a single new folder name.
 /// Selection identifies the parent, but does not reserve anything in it.
+#[derive(Debug)]
 pub struct NewWorkspaceFolder {
     parent: PathBuf,
     name: String,
@@ -192,6 +291,7 @@ impl CompleteWorkspace {
                 pending,
                 &receipt,
                 target,
+                expected,
                 current == *expected,
             )
         })
@@ -229,6 +329,7 @@ pub fn recover_installation(
             &pending,
             &receipt,
             target,
+            &original,
             current == original,
         )
     })
@@ -300,6 +401,7 @@ fn finish(
     pending: &Dir,
     receipt: &Receipt,
     target: &NewWorkspaceFolder,
+    original: &Pin,
     may_publish: bool,
 ) -> std::result::Result<InstalledWorkspace, InstallError> {
     let verify_parent_and_bundle = || {
@@ -327,16 +429,32 @@ fn finish(
     let confirm = || {
         verify_parent_and_bundle()?;
         verify_detached(pending, receipt)?;
-        verify_workspace(&target.directory.open_dir_nofollow(&target.name)?, receipt)?;
+        let root = target.directory.open_dir_nofollow(&target.name)?;
+        verify_workspace(&root, receipt)?;
+        let marker = root.open_dir_nofollow(MARKER)?;
+        if DirectoryId::read(&marker)? != receipt.marker_id {
+            return Err(invalid("Installation marker identity does not match"));
+        }
         flush_directories(&[&target.directory, pending, &namespace.dir])?;
         verify_parent_and_bundle()?;
-        verify_workspace(&target.directory.open_dir_nofollow(&target.name)?, receipt)
+        verify_child(&target.directory, &target.name, &root)?;
+        verify_child(&root, MARKER, &marker)?;
+        Ok(InstalledWorkspace {
+            path: target.parent.join(&target.name),
+            recovery_root: namespace.app_data.join(STAGING).join(bundle),
+            app_data: namespace.app_data.clone(),
+            app_root: namespace.app_root.try_clone()?,
+            target: NewWorkspaceFolder {
+                parent: target.parent.clone(),
+                name: target.name.clone(),
+                directory: target.directory.try_clone()?,
+            },
+            root,
+            marker,
+            pin: *original,
+        })
     };
-    confirm().map_err(InstallError::PublicationUnconfirmed)?;
-    Ok(InstalledWorkspace {
-        path: target.parent.join(&target.name),
-        recovery_root: namespace.app_data.join(STAGING).join(bundle),
-    })
+    confirm().map_err(InstallError::PublicationUnconfirmed)
 }
 
 fn verify_detached(pending: &Dir, receipt: &Receipt) -> io::Result<()> {

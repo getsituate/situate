@@ -16,8 +16,9 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use situate_core::{
     sync_mutation_journal::{MutationJournal, ReservationJournalState},
-    sync_pin::{Pin, PinScope, PinStore},
-    workspace_identity, workspaces,
+    sync_pin::{PinScope, PinStore},
+    sync_portable_inventory::InstalledAdmission,
+    workspace_identity,
 };
 use situate_host_macos::fs::{directory_for_sync, rename_noreplace};
 use situate_sync_protocol::{
@@ -27,7 +28,7 @@ use situate_sync_protocol::{
 use uuid::Uuid;
 
 use super::creator::CreatorTarget;
-use crate::sync_account::{portable::private_data_root, reservation::ReservationOwner};
+use crate::sync_account::reservation::ReservationOwner;
 
 const MAX_RECORD_BYTES: u64 = 4096;
 const BINDINGS: &str = "sync-bindings-v1";
@@ -46,8 +47,22 @@ pub(super) struct Binding {
 #[derive(Debug, Deserialize, PartialEq, Serialize)]
 #[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
 enum Origin {
-    Creator { reservation: Id },
-    Restored { copy: Uuid },
+    Creator {
+        reservation: Id,
+    },
+    Restored {
+        copy: Uuid,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        installed: Option<InstalledRevision>,
+    },
+}
+
+#[derive(Debug, Deserialize, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+struct InstalledRevision {
+    counter: u64,
+    entry_hash: Id,
+    revision: Id,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -63,20 +78,36 @@ pub(super) struct DirectoryId {
 pub(super) struct Source {
     workspace: String,
     directory: DirectoryId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    marker: Option<DirectoryId>,
 }
 
 impl Source {
     pub(super) fn read(path: &Path) -> io::Result<Self> {
-        let dir = open_dir(path)?;
-        let directory = directory_id(&dir)?;
-        let workspace = workspace_identity::read(path).ok_or_else(invalid)?;
-        if directory != directory_id(&open_dir(path)?)? {
+        let root = open_dir(path)?;
+        let marker = root.open_dir_nofollow(".situate")?;
+        let source = Self::read_opened(&root, &marker)?;
+        let named = open_dir(path)?;
+        if source.directory != directory_id(&named)?
+            || source.marker.as_ref() != Some(&directory_id(&named.open_dir_nofollow(".situate")?)?)
+        {
             return Err(invalid());
         }
+        Ok(source)
+    }
+
+    fn read_opened(root: &Dir, marker: &Dir) -> io::Result<Self> {
         Ok(Self {
-            workspace,
-            directory,
+            workspace: workspace_identity::read_marker(marker)?.ok_or_else(invalid)?,
+            directory: directory_id(root)?,
+            marker: Some(directory_id(marker)?),
         })
+    }
+
+    fn matches(&self, current: &Self) -> bool {
+        self.workspace == current.workspace
+            && self.directory == current.directory
+            && (self.marker.is_none() || self.marker == current.marker)
     }
 }
 
@@ -106,13 +137,17 @@ impl BindingStore {
         source: Source,
         service: Id,
     ) -> io::Result<Self> {
+        Ok(Self::at_root(open_dir(data)?, location, source, service))
+    }
+
+    fn at_root(base: Dir, location: &str, source: Source, service: Id) -> Self {
         let local = Sha256::digest(location.as_bytes());
-        Ok(Self {
-            base: open_dir(data)?,
+        Self {
+            base,
             file: format!("{local:x}.json"),
             source,
             service,
-        })
+        }
     }
 
     pub(super) fn load(&self) -> io::Result<Option<Binding>> {
@@ -151,12 +186,18 @@ impl BindingStore {
             return Err(invalid());
         }
         let binding: Binding = serde_json::from_slice(&bytes)?;
-        if binding.source != self.source
+        if !binding.source.matches(&self.source)
             || binding.service != self.service
             || UuidV4::from_bytes(*binding.id.as_bytes()).is_err()
             || match binding.origin {
                 Origin::Creator { reservation } => reservation == [0; 32],
-                Origin::Restored { copy } => UuidV4::from_bytes(*copy.as_bytes()).is_err(),
+                Origin::Restored {
+                    copy,
+                    ref installed,
+                } => {
+                    UuidV4::from_bytes(*copy.as_bytes()).is_err()
+                        || (installed.is_some() && binding.source.marker.is_none())
+                }
             }
         {
             return Err(invalid());
@@ -291,35 +332,32 @@ fn validate_record(metadata: &Metadata) -> io::Result<()> {
     Ok(())
 }
 
-/// The path must come from the verified install of the revision named by `pin`.
-#[allow(
-    dead_code,
-    reason = "The restore coordinator owns the installation handoff."
-)]
 pub(in crate::sync_account) fn attach_restored(
-    app_data: &Path,
-    installed_path: &Path,
-    pin: &Pin,
+    installed: &InstalledAdmission<'_>,
 ) -> io::Result<()> {
-    let data = private_data_root(app_data)?;
-    if pin.head_revision.is_none()
-        || pin.key_ref.is_none()
-        || PinStore::open(&data, pin.scope)?.load()? != *pin
-    {
-        return Err(invalid());
-    }
-    let location = workspaces::inspect(installed_path).map_err(io::Error::other)?;
-    let path = Path::new(&location.handle);
-    let source = Source::read(path)?;
-    let store = BindingStore::new(&data, &location.id, source.clone(), pin.scope.service)?;
+    installed.verify()?;
+    let pin = installed.pin();
+    let location = installed.location().map_err(io::Error::other)?;
+    let source = Source::read_opened(installed.root(), installed.marker())?;
+    let store = BindingStore::at_root(
+        installed.app_data_root().try_clone()?,
+        &location.id,
+        source.clone(),
+        pin.scope.service,
+    );
     let record = Binding {
-        source: source.clone(),
+        source,
         id: pin.scope.binding,
         service: pin.scope.service,
         account: pin.scope.account,
         device: pin.scope.device,
         origin: Origin::Restored {
             copy: pin.scope.copy,
+            installed: Some(InstalledRevision {
+                counter: pin.counter,
+                entry_hash: pin.entry_hash,
+                revision: pin.head_revision.ok_or_else(invalid)?,
+            }),
         },
     };
     record.owner()?;
@@ -328,10 +366,7 @@ pub(in crate::sync_account) fn attach_restored(
         Some(_) => return Err(io::ErrorKind::AlreadyExists.into()),
         None => store.persist(&record)?,
     }
-    if Source::read(path)? != source || PinStore::open(&data, pin.scope)?.load()? != *pin {
-        return Err(invalid());
-    }
-    Ok(())
+    installed.verify()
 }
 
 impl Binding {
@@ -357,15 +392,23 @@ impl Binding {
     }
 
     pub(super) fn phase(&self, data: &Path) -> io::Result<Phase> {
-        if let Origin::Restored { copy } = self.origin {
+        if let Origin::Restored { copy, installed } = &self.origin {
             let scope = PinScope {
                 binding: self.id,
                 service: self.service,
                 account: self.account,
-                copy,
+                copy: *copy,
                 device: self.device,
             };
             let pin = PinStore::open(data, scope)?.load()?;
+            if installed.as_ref().is_some_and(|checkpoint| {
+                pin.counter < checkpoint.counter
+                    || (pin.counter == checkpoint.counter
+                        && (pin.entry_hash != checkpoint.entry_hash
+                            || pin.head_revision != Some(checkpoint.revision)))
+            }) {
+                return Err(invalid());
+            }
             if pin.head_revision.is_some() && pin.key_ref.is_some() {
                 return Ok(Phase::Linked);
             }
@@ -482,7 +525,8 @@ mod tests {
 
     use situate_core::{
         sync_mutation_journal::{MutationKey, PendingMutation, Resolution},
-        sync_pin::KeyRef,
+        sync_pin::{KeyRef, Pin},
+        workspaces,
     };
 
     use super::*;
@@ -575,69 +619,6 @@ mod tests {
         fs::remove_dir(&record).unwrap();
         fs::rename(&link, &record).unwrap();
         assert_eq!(store.load().unwrap(), Some(saved));
-    }
-
-    #[test]
-    fn attaching_an_installed_copy_keeps_its_pin_scope_and_cannot_replace_another_binding() {
-        let data = tempfile::tempdir().unwrap();
-        let installed = tempfile::tempdir().unwrap();
-        let installed_path = workspace(installed.path());
-        let owner = owner();
-        let location = workspaces::inspect(&installed_path).unwrap();
-        let store = BindingStore::new(
-            &data.path().canonicalize().unwrap(),
-            &location.id,
-            Source::read(&installed_path).unwrap(),
-            owner.service,
-        )
-        .unwrap();
-        let scope = PinScope {
-            binding: Uuid::new_v4(),
-            service: owner.service,
-            account: Uuid::from_bytes(*owner.identity.account.as_bytes()),
-            copy: Uuid::new_v4(),
-            device: Uuid::from_bytes(*owner.identity.device.as_bytes()),
-        };
-        let pin = Pin {
-            scope,
-            genesis_key: [5; 32],
-            counter: 1,
-            entry_hash: [6; 32],
-            epoch: NonZeroU64::MIN,
-            recovery_generation: NonZeroU64::MIN,
-            head_revision: Some([7; 32]),
-            key_ref: KeyRef::new(Uuid::new_v4()),
-        };
-        assert!(attach_restored(data.path(), installed.path(), &pin).is_err());
-        assert!(store.load().unwrap().is_none());
-        PinStore::open(data.path(), scope)
-            .unwrap()
-            .initialize_new(&pin)
-            .unwrap();
-        attach_restored(data.path(), installed.path(), &pin).unwrap();
-        attach_restored(data.path(), installed.path(), &pin).unwrap();
-        let linked = store.load().unwrap().unwrap();
-        assert_eq!(linked.id(), pin.scope.binding);
-        assert_eq!(linked.owner().unwrap().identity, owner.identity);
-        assert!(matches!(linked.phase(data.path()), Ok(Phase::Linked)));
-        let competitor = Pin {
-            scope: PinScope {
-                binding: Uuid::new_v4(),
-                ..scope
-            },
-            ..pin
-        };
-        PinStore::open(data.path(), competitor.scope)
-            .unwrap()
-            .initialize_new(&competitor)
-            .unwrap();
-        assert_eq!(
-            attach_restored(data.path(), installed.path(), &competitor)
-                .unwrap_err()
-                .kind(),
-            io::ErrorKind::AlreadyExists
-        );
-        assert_eq!(store.load().unwrap(), Some(linked));
     }
 
     #[test]
