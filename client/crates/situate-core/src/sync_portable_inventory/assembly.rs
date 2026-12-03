@@ -17,6 +17,7 @@ use std::{
 mod installation;
 pub use installation::{
     InstallError, InstalledWorkspace, NewWorkspaceFolder, recover_installation,
+    retire_unpublished_installation,
 };
 
 const STAGING: &str = ".sync-workspace-stage-v1";
@@ -152,6 +153,12 @@ impl WorkspaceReservation {
             verify_child(&self.pending, WORKSPACE, workspace)?;
             if let Some(marker) = &self.marker {
                 verify_child(workspace, self.marker_name, marker)?;
+                let other = if self.marker_name == MARKER {
+                    UNPUBLISHED_MARKER
+                } else {
+                    MARKER
+                };
+                installation::require_absent(workspace, other)?;
             } else {
                 installation::require_absent(workspace, UNPUBLISHED_MARKER)?;
                 installation::require_absent(workspace, MARKER)?;
