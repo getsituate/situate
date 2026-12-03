@@ -43,6 +43,28 @@ fn path(root: &Path, extension: &str) -> PathBuf {
 }
 
 #[test]
+fn stable_decision_excludes_pin_writers_until_it_returns() {
+    let root = tempfile::tempdir().unwrap();
+    let pins = store(root.path());
+    pins.initialize_new(&genesis()).unwrap();
+    let lock = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(path(root.path(), "lock"))
+        .unwrap();
+    pins.with_stable_pin(|current| -> io::Result<()> {
+        assert!(current == genesis());
+        assert!(matches!(
+            lock.try_lock(),
+            Err(std::fs::TryLockError::WouldBlock)
+        ));
+        Ok(())
+    })
+    .unwrap();
+    lock.try_lock().unwrap();
+}
+
+#[test]
 fn a_missing_returning_pin_cannot_be_replaced() {
     let root = tempfile::tempdir().unwrap();
     let first = store(root.path());

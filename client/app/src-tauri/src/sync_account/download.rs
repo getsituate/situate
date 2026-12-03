@@ -1,5 +1,7 @@
 use std::{io, path::Path, sync::Arc};
 
+#[cfg(target_os = "macos")]
+use situate_core::sync_pin::Pin;
 use situate_sync_protocol::{
     AuthenticatedPack, LogPin, Scope,
     assembly::{
@@ -50,6 +52,8 @@ impl From<AssemblyError> for DownloadError {
 pub(crate) struct StagedRevision {
     pub(super) scope: Scope,
     pub(super) checkpoint: LogPin,
+    #[cfg(target_os = "macos")]
+    pub(super) pin: Pin,
     pub(super) manifest: Manifest,
     pub(super) packs: Vec<AuthenticatedPack>,
     pub(super) exports: Vec<PayloadReader>,
@@ -64,7 +68,7 @@ pub(super) async fn stage_member_revision(
     max_staged_bytes: u64,
 ) -> Result<StagedRevision, DownloadError> {
     let records = records.select_owner(target.scope, target.device).await?;
-    let (log, key) = load_verified_member(&records, key_vault, data, target).await?;
+    let (log, key, _pin) = load_verified_member(&records, key_vault, data, target).await?;
     let context = log.manifest_head().ok_or(RecoveryError::Unconfirmed)?;
     let head = log.head().ok_or(RecoveryError::Unconfirmed)?;
     let scope = *log.scope();
@@ -109,6 +113,8 @@ pub(super) async fn stage_member_revision(
     Ok(StagedRevision {
         scope,
         checkpoint: LogPin { counter, hash },
+        #[cfg(target_os = "macos")]
+        pin: _pin,
         manifest: manifest.clone(),
         packs,
         exports,

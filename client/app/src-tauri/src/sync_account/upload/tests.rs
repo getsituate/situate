@@ -201,9 +201,17 @@ fn closed_workspace_preparation_collects_all_owned_domains_without_changing_the_
 
 #[cfg(target_os = "macos")]
 fn reconstruct_example(mut prepared: PreparedRevision, version: &str, identity: &[u8]) {
-    use crate::sync_account::download::StagedRevision;
+    use crate::sync_account::{
+        download::StagedRevision, reconstruct::recover_new_folder_installation,
+        recovery::RecoveryTarget,
+    };
+    use situate_core::{
+        sync_pin::{KeyRef, Pin, PinStore},
+        sync_portable_inventory::NewWorkspaceFolder,
+    };
     use situate_sync_protocol::LogPin;
     use std::sync::Arc;
+    use uuid::Uuid;
 
     let mut log = genesis();
     let entry = EntryBody {
@@ -253,9 +261,30 @@ fn reconstruct_example(mut prepared: PreparedRevision, version: &str, identity: 
         .collect();
     let manifest = inventory.manifest().clone();
     let (counter, hash) = log.tip();
+    let binding = RecoveryTarget {
+        binding: Uuid::new_v4(),
+        scope: *log.scope(),
+        device: log.creator().device,
+        returning: true,
+    };
+    let pin = Pin {
+        scope: binding.pin_scope(),
+        genesis_key: fixture("genesis_key").try_into().unwrap(),
+        counter,
+        entry_hash: hash,
+        epoch: log.record().epoch,
+        recovery_generation: log.record().generation,
+        head_revision: Some(manifest.revision),
+        key_ref: KeyRef::new(Uuid::new_v4()),
+    };
+    PinStore::open(receiver.path(), pin.scope)
+        .unwrap()
+        .initialize_new(&pin)
+        .unwrap();
     let received = StagedRevision {
         scope: *log.scope(),
         checkpoint: LogPin { counter, hash },
+        pin,
         manifest,
         packs: vec![pack],
         exports,
@@ -292,6 +321,42 @@ fn reconstruct_example(mut prepared: PreparedRevision, version: &str, identity: 
     );
     assert!(detached.drafts.is_empty());
     assert!(!receiver.path().join("Garden.md").exists());
+
+    let parent = tempfile::tempdir().unwrap();
+    let parent_path = parent.path().canonicalize().unwrap();
+    let destination = NewWorkspaceFolder::select(&parent_path, "Restored").unwrap();
+    let installed = detached
+        .assemble()
+        .unwrap()
+        .install_new_folder(binding, &destination)
+        .unwrap();
+    assert_eq!(installed.path, parent_path.join("Restored"));
+    assert_eq!(
+        fs::read(installed.path.join(".situate/workspace.json")).unwrap(),
+        identity
+    );
+    assert_eq!(
+        fs::read(installed.path.join("Garden.md")).unwrap(),
+        b"Read at the destination"
+    );
+    assert!(
+        ContentStore::open(&installed.path)
+            .unwrap()
+            .drafts()
+            .unwrap()
+            .is_empty()
+    );
+    let other_binding = RecoveryTarget {
+        binding: Uuid::new_v4(),
+        ..binding
+    };
+    assert!(recover_new_folder_installation(receiver.path(), other_binding, &destination).is_err());
+    assert_eq!(
+        recover_new_folder_installation(receiver.path(), binding, &destination)
+            .unwrap()
+            .path,
+        installed.path
+    );
 }
 
 #[test]

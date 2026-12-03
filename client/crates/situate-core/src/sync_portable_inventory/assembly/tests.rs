@@ -2,11 +2,13 @@ use super::*;
 use crate::{
     ai_storage::Storage,
     content::{Draft, portable_drafts},
+    durable_storage::testing,
     plugins::{runtime, sources},
     sync_git_snapshot::{
         CapturedGitHistory, allows_retained_ref, stage_authenticated_history, stage_local_history,
     },
     sync_pack::PackPreflightLimits,
+    sync_pin::{KeyRef, Pin, PinScope, PinStore},
     sync_portable_conversations as conversations, sync_portable_plugins as plugins,
 };
 use ring::signature::Ed25519KeyPair;
@@ -90,7 +92,19 @@ fn exact_revision_reopens_in_an_independent_workspace_without_activating_recover
     .unwrap();
 
     let receiver = tempfile::tempdir().unwrap();
-    let prior = receiver.path().join("prior");
+    let destination_tree = tempfile::tempdir().unwrap();
+    let destination = destination_tree
+        .path()
+        .canonicalize()
+        .unwrap()
+        .join("selected");
+    fs::create_dir(&destination).unwrap();
+    let target = NewWorkspaceFolder::select(&destination, "Restored").unwrap();
+    let restored = &destination.join("Restored");
+    let pin = published_pin();
+    let pins = PinStore::open(receiver.path(), pin.scope).unwrap();
+    pins.initialize_new(&pin).unwrap();
+    let prior = destination.join("prior");
     fs::create_dir_all(prior.join(MARKER)).unwrap();
     fs::write(prior.join("note.md"), b"Prior copy").unwrap();
     let reserved = WorkspaceReservation::reserve(receiver.path()).unwrap();
@@ -136,19 +150,22 @@ fn exact_revision_reopens_in_an_independent_workspace_without_activating_recover
         b"Keep notes\r\n"
     );
 
-    let reserved = WorkspaceReservation::reserve(receiver.path()).unwrap();
-    let (header, history, conversations, plugins, drafts) = staged_domains();
-    let ready = reserved
-        .assemble(header, history, conversations, plugins, drafts)
-        .unwrap();
-    let restored = ready.path();
+    let assemble = || {
+        let reserved = WorkspaceReservation::reserve(receiver.path()).unwrap();
+        let (header, history, conversations, plugins, drafts) = staged_domains();
+        reserved
+            .assemble(header, history, conversations, plugins, drafts)
+            .unwrap()
+    };
+    let ready = assemble();
+    let private = ready.path();
     assert_ne!(
-        same_file::Handle::from_path(restored).unwrap(),
+        same_file::Handle::from_path(private).unwrap(),
         same_file::Handle::from_path(&sender).unwrap()
     );
-    assert!(!restored.join(MARKER).exists());
-    assert!(!restored.join(".git").exists());
-    let nested = restored.join(UNPUBLISHED_MARKER).join("plugins/sample");
+    assert!(!private.join(MARKER).exists());
+    assert!(!private.join(".git").exists());
+    let nested = private.join(UNPUBLISHED_MARKER).join("plugins/sample");
     assert!(nested.join(MARKER).is_dir());
     assert!(crate::workspaces::inspect(&nested).is_err());
     assert_eq!(
@@ -160,9 +177,108 @@ fn exact_revision_reopens_in_an_independent_workspace_without_activating_recover
         .unwrap(),
         activation
     );
-    assert_eq!(ready.draft_recovery().read().unwrap(), [draft]);
-    ready.publish_for_test().unwrap();
-    assert!(ready.publish_for_test().is_err());
+    assert_eq!(
+        ready.draft_recovery().read().unwrap(),
+        std::slice::from_ref(&draft)
+    );
+
+    let later = Pin {
+        counter: 2,
+        entry_hash: [9; 32],
+        ..pin
+    };
+    pins.compare_and_replace(&pin, &later).unwrap();
+    assert!(matches!(
+        ready.install(&target, &pin),
+        Err(InstallError::PinChanged)
+    ));
+    assert!(!restored.exists());
+    assert!(!path.exists());
+
+    fs::create_dir(restored).unwrap();
+    fs::write(restored.join("existing"), b"Not ours").unwrap();
+    assert!(
+        matches!(assemble().install(&target, &later), Err(InstallError::Storage(error)) if error.kind() == io::ErrorKind::AlreadyExists)
+    );
+    assert_eq!(fs::read(restored.join("existing")).unwrap(), b"Not ours");
+    fs::remove_dir_all(restored).unwrap();
+
+    let ready = assemble();
+    let recording = testing::start();
+    recording.fail_after(2);
+    assert!(matches!(
+        ready.install(&target, &later),
+        Err(InstallError::Storage(_))
+    ));
+    drop(recording);
+    assert!(!restored.exists());
+    let unpublished = path
+        .with_file_name(format!("install-{}", pin.scope.binding))
+        .join(WORKSPACE);
+    assert!(unpublished.join(MARKER).is_dir());
+    assert!(crate::workspaces::inspect(&unpublished).is_err());
+
+    let original_parent = destination.with_file_name("original-parent");
+    fs::rename(&destination, &original_parent).unwrap();
+    fs::create_dir(&destination).unwrap();
+    let replacement_parent = NewWorkspaceFolder::select(&destination, "Restored").unwrap();
+    assert!(recover_installation(receiver.path(), pin.scope, &target).is_err());
+    assert!(recover_installation(receiver.path(), pin.scope, &replacement_parent).is_err());
+    assert!(!restored.exists());
+    assert!(!original_parent.join("Restored").exists());
+    fs::remove_dir(&destination).unwrap();
+    fs::rename(&original_parent, &destination).unwrap();
+
+    // Create a competing directory after the install was durably prepared.
+    fs::create_dir(restored).unwrap();
+    assert!(
+        matches!(recover_installation(receiver.path(), pin.scope, &target), Err(InstallError::PublicationUnconfirmed(error)) if error.kind() == io::ErrorKind::AlreadyExists)
+    );
+    assert_eq!(fs::read_dir(restored).unwrap().count(), 0);
+    fs::remove_dir(restored).unwrap();
+
+    let recording = testing::start();
+    recording.fail_after(2);
+    assert!(matches!(
+        recover_installation(receiver.path(), pin.scope, &target),
+        Err(InstallError::PublicationUnconfirmed(_))
+    ));
+    drop(recording);
+    assert!(restored.join(MARKER).is_dir());
+    let wrong = NewWorkspaceFolder::select(&destination, "Other").unwrap();
+    assert!(recover_installation(receiver.path(), pin.scope, &wrong).is_err());
+    let wrong_scope = PinScope {
+        device: uuid::Uuid::new_v4(),
+        ..pin.scope
+    };
+    assert!(recover_installation(receiver.path(), wrong_scope, &target).is_err());
+    let advanced = Pin {
+        counter: 3,
+        entry_hash: [10; 32],
+        ..later
+    };
+    pins.compare_and_replace(&later, &advanced).unwrap();
+    let receipt = recover_installation(receiver.path(), pin.scope, &target).unwrap();
+    assert_eq!(&receipt.path, restored);
+    assert_eq!(
+        fs::read(
+            receipt
+                .recovery_root
+                .join("plugin-activation/sample/runtime-state.json")
+        )
+        .unwrap(),
+        activation
+    );
+    let drafts = fs::read_dir(receipt.recovery_root.join("file-drafts"))
+        .unwrap()
+        .collect::<io::Result<Vec<_>>>()
+        .unwrap();
+    assert_eq!(drafts.len(), 1);
+    assert!(
+        fs::read_to_string(drafts[0].path())
+            .unwrap()
+            .contains(&draft.text)
+    );
 
     assert_eq!(
         fs::read(restored.join("assets/run")).unwrap(),
@@ -223,9 +339,49 @@ fn exact_revision_reopens_in_an_independent_workspace_without_activating_recover
         "native.plugins.disabled"
     );
     drop(reopened);
-    drop(ready);
     assert!(!path.exists());
+    let moved = destination.join("Moved");
+    fs::rename(restored, &moved).unwrap();
+    fs::create_dir_all(restored.join(MARKER)).unwrap();
+    fs::write(restored.join("existing"), b"Replacement").unwrap();
+    assert!(matches!(
+        recover_installation(receiver.path(), pin.scope, &target),
+        Err(InstallError::PublicationUnconfirmed(_))
+    ));
+    assert_eq!(fs::read(restored.join("existing")).unwrap(), b"Replacement");
+    assert!(moved.join(MARKER).is_dir());
     assert_eq!(fs::read(prior.join("note.md")).unwrap(), b"Prior copy");
+}
+
+#[test]
+fn destination_selection_rejects_live_and_redirected_parents() {
+    let temp = tempfile::tempdir().unwrap();
+    let parent = temp.path().canonicalize().unwrap();
+    let live = parent.join("live");
+    let nested = live.join("nested");
+    fs::create_dir_all(&nested).unwrap();
+    fs::create_dir(live.join(MARKER)).unwrap();
+    assert!(NewWorkspaceFolder::select(&nested, "New").is_err());
+    let redirected = parent.join("redirected");
+    std::os::unix::fs::symlink(&nested, &redirected).unwrap();
+    assert!(NewWorkspaceFolder::select(&redirected, "New").is_err());
+    assert!(NewWorkspaceFolder::select(&parent, "../escape").is_err());
+    let writable = parent.join("shared");
+    fs::create_dir(&writable).unwrap();
+    fs::set_permissions(&writable, fs::Permissions::from_mode(0o770)).unwrap();
+    assert!(NewWorkspaceFolder::select(&writable, "New").is_err());
+    let acl = parent.join("acl");
+    fs::create_dir(&acl).unwrap();
+    assert!(NewWorkspaceFolder::select(&acl, "New").is_ok());
+    assert!(
+        std::process::Command::new("/bin/chmod")
+            .args(["+a", "everyone allow add_file"])
+            .arg(&acl)
+            .status()
+            .unwrap()
+            .success()
+    );
+    assert!(NewWorkspaceFolder::select(&acl, "New").is_err());
 }
 
 #[test]
@@ -250,6 +406,26 @@ fn reservation_excludes_other_attempts_and_reaps_only_its_reserved_directory() {
     std::os::unix::fs::symlink(&unrelated, &path).unwrap();
     assert!(WorkspaceReservation::reserve(receiver.path()).is_err());
     assert_eq!(fs::read(unrelated.join("preserved")).unwrap(), b"unchanged");
+}
+
+fn published_pin() -> Pin {
+    use uuid::Uuid;
+    Pin {
+        scope: PinScope {
+            binding: Uuid::new_v4(),
+            service: [2; 32],
+            account: Uuid::new_v4(),
+            copy: Uuid::new_v4(),
+            device: Uuid::new_v4(),
+        },
+        genesis_key: [3; 32],
+        counter: 1,
+        entry_hash: [4; 32],
+        epoch: NonZeroU64::MIN,
+        recovery_generation: NonZeroU64::MIN,
+        head_revision: Some([5; 32]),
+        key_ref: KeyRef::new(Uuid::new_v4()),
+    }
 }
 
 fn private_temp(parent: &Path) -> tempfile::TempDir {
