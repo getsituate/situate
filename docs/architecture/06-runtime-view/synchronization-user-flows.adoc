@@ -314,3 +314,30 @@ image::{architecture-diagrams-root}/delete-situate-account.svg["The user opens D
 The user verifies the request with a fresh email code and explicitly confirms deletion. Cancelling before sending the request leaves the account and synchronization unchanged. If Situate cannot confirm the outcome, it does not report that deletion succeeded.
 
 Once the service confirms deletion, the account can no longer sign in, its sessions end on all devices, and its workspace copies are no longer available through the service. Local workspaces still open without a Situate account. This does not erase device files or data held by a custom sync provider. The <<strategy-sync-pilot,pilot does not back up server copies>>.
+
+===== Account deletion requests
+
+Account deletion uses authenticated account endpoints, not the workspace log. All three requests use a bearer and JSON with the canonical `accountId` from session identity. The authenticated account must match that ID; the service takes the email address from the account, not the request.
+
+[cols="2,2,3",options="header"]
+|===
+|POST route |Additional request fields |Success
+
+|`/v1/account/deletion/email-code`
+|None
+|`200` with `challengeId` (32 bytes in hex). Sends a fresh code under the account email limits. A new issuance for the same device replaces its previous challenge for this action.
+
+|`/v1/account/deletion/verify-code`
+|`challengeId`, `code` (a six-digit string)
+|`204`. Marks the challenge verified and discards the code verifier. Does not delete anything.
+
+|`/v1/account/deletion/confirm`
+|`challengeId`
+|`204` only after the deletion commits. Send this request only on explicit final confirmation.
+|===
+
+The ten-minute deadline runs from issuance. The challenge is specific to account deletion and the issuing session; login, restart and copy deletion codes do not serve as proof. Verification and confirmation both require the original live session. If the verification response is lost, the user can request a new code under the same send limits; the old code cannot be replayed after verification.
+
+The deletion transaction removes the account's sign-in state, sessions, copies, staging and old receipts, including incomplete restarts. It releases the discarded ciphertext's quota charge and retains only opaque account and copy IDs to prevent reuse, with no email address in the tombstones. An outstanding login challenge or creation ticket for the deleted account's address cannot complete after deletion. Stale sessions and queued mutations cannot recreate the account or a deleted copy.
+
+Only the successful confirmation response establishes success for the caller. A timeout, lost response or later authorization failure leaves the outcome unconfirmed; there is no lookup with the deleted bearer. Keep local workspaces and pending local changes regardless of the response.
