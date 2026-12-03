@@ -66,7 +66,13 @@
     await click("Continue");
   };
   const settings = async () => {
-    button("Open navigation")?.click();
+    checkpoint = "workspace navigation";
+    const navigation = await wait(
+      () => button("Settings") || button("Open navigation"),
+      "Workspace navigation did not become available",
+    );
+    if (navigation.getAttribute("aria-label") === "Open navigation")
+      navigation.click();
     await click("Settings");
     await click("Synchronization");
   };
