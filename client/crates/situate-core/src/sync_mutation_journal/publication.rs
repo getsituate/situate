@@ -46,8 +46,8 @@ impl MutationJournal {
         Ok(file.into_std())
     }
 
-    /// Retire the durable intent before deleting its only retry bytes. A crash
-    /// after retirement can leave an orphan spool; a later prepare reclaims it.
+    /// Retire the durable intent before deleting its only retry bytes. Reopening
+    /// the journal after interruption reclaims an unreferenced spool.
     pub fn resolve_publication(
         &self,
         original: &PendingMutation,
@@ -64,6 +64,25 @@ impl MutationJournal {
         self.flush()?;
         self.discard_stage(&self.publication_spool())?;
         self.flush()
+    }
+
+    // The caller holds the journal lock and has flushed the current intent state.
+    pub(super) fn discard_unreferenced_spool(
+        &self,
+        pending: Option<&PendingMutation>,
+    ) -> io::Result<()> {
+        if pending.is_some_and(|request| request.key.action == PUBLISH) {
+            return Ok(());
+        }
+        let spool = self.publication_spool();
+        match self.dir.symlink_metadata(&spool) {
+            Ok(_) => {
+                self.discard_stage(&spool)?;
+                self.flush()
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(error),
+        }
     }
 
     fn check_publication(&self, request: &PendingMutation) -> io::Result<()> {

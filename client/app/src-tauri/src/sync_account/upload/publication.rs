@@ -125,16 +125,6 @@ pub(crate) async fn coordinate(
     {
         return Err(PublicationError::PinMismatch);
     }
-    let (journal, pending, file) = records
-        .prepare_selected({
-            let head = head.clone();
-            move || {
-                let mut file = journal.open_publication_spool(&pending)?;
-                validate_spool(&mut file, &head, saved.epoch)?;
-                Ok::<_, PublicationError>((journal, pending, file))
-            }
-        })
-        .await??;
     let looked_up = if beginning {
         EntryReceipt::NotRecorded
     } else {
@@ -145,11 +135,23 @@ pub(crate) async fn coordinate(
     // A lookup rejection has no request digest. Confirm it with exact submit;
     // if the local pin already advanced, do not upload against its old tip.
     let submit = beginning || (retry && !matches!(looked_up, EntryReceipt::Committed { .. }));
-    if submit && looked_up == EntryReceipt::NotRecorded && saved.counter == predecessor {
-        stage_units(&records, file, scope, saved.epoch, head).await?;
-    } else {
-        drop(file);
-    }
+    let (journal, pending) =
+        if submit && looked_up == EntryReceipt::NotRecorded && saved.counter == predecessor {
+            let (journal, pending, file) = records
+                .prepare_selected({
+                    let head = head.clone();
+                    move || {
+                        let mut file = journal.open_publication_spool(&pending)?;
+                        validate_spool(&mut file, &head, saved.epoch)?;
+                        Ok::<_, PublicationError>((journal, pending, file))
+                    }
+                })
+                .await??;
+            stage_units(&records, file, scope, saved.epoch, head).await?;
+            (journal, pending)
+        } else {
+            (journal, pending)
+        };
     let receipt = if submit {
         records
             .post_publication_packet(&request, pending.body())

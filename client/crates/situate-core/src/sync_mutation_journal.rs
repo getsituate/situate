@@ -199,6 +199,7 @@ impl MutationJournal {
         let record = self.read_pending()?;
         // Both publish and removal may have stopped before their directory barrier.
         self.flush()?;
+        self.discard_unreferenced_spool(record.as_ref())?;
         Ok(record)
     }
 

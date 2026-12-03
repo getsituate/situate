@@ -53,7 +53,10 @@ fn incomplete_publication_spool_cannot_replace_or_reopen_an_intent() {
             })
             .is_err()
     );
+    let spool = path(root.path(), "publication");
+    assert!(spool.exists());
     assert!(journal.pending().unwrap().is_none());
+    assert!(!spool.exists());
     journal
         .prepare_publication(&original, |file| file.write_all(b"sealed units"))
         .unwrap();
