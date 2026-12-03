@@ -1052,18 +1052,31 @@ fn close_session_with_sync(
         #[cfg(target_os = "macos")]
         if !close_with_pending_sync
             && !crate::lifecycle::quit_pending(app)
+            && !crate::recovery::admission_held(app, Some(id))
             && let Some(session) = participant
-            && let Some(transfer) =
-                crate::sync_account::setup::product::close_transfer(app, &session.location)
         {
-            crate::ai::cancel_close(app, id);
-            app.emit_to(
+            let authorization = AuthorizationSession(session.clone());
+            if crate::sync_account::setup::exchange::runtime::report_blocked_close(
+                app,
+                id,
                 &session.window,
-                "workspace-sync-close-requested",
-                serde_json::json!({"scope": id, "transfer": transfer}),
-            )
-            .map_err(|_| "native.workspace.operation.failed")?;
-            return Ok(false);
+                &authorization,
+            ) {
+                crate::ai::cancel_close(app, id);
+                return Ok(false);
+            }
+            if let Some(transfer) =
+                crate::sync_account::setup::product::close_transfer(app, &session.location)
+            {
+                crate::ai::cancel_close(app, id);
+                app.emit_to(
+                    &session.window,
+                    "workspace-sync-close-requested",
+                    serde_json::json!({"scope": id, "transfer": transfer}),
+                )
+                .map_err(|_| "native.workspace.operation.failed")?;
+                return Ok(false);
+            }
         }
         let outcome = crate::lifecycle::close_workspace(
             app,
