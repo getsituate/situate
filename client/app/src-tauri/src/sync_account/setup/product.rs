@@ -545,6 +545,14 @@ async fn first_upload<R: tauri::Runtime>(
     let GenesisState::Ready(creator) = state else {
         return Err(FAILED.into());
     };
+    #[cfg(feature = "native-smoke")]
+    if crate::native_smoke::sync::active() {
+        crate::native_smoke::progress(
+            &native.window,
+            "sync-genesis-ready",
+            serde_json::Value::Null,
+        );
+    }
     let revision = random_id().map_err(|_| FAILED)?;
     let app = native.app.clone();
     let window = native.window.clone();
@@ -565,18 +573,41 @@ async fn first_upload<R: tauri::Runtime>(
             &data,
             MAX_STAGED_BYTES,
         )
-        .map_err(|error| match error {
-            PrepareError::Capacity => CAPACITY,
-            PrepareError::SourceChanged | PrepareError::Session(_) => BUSY,
-            PrepareError::Storage(error)
-                if matches!(
-                    error.kind(),
-                    io::ErrorKind::InvalidData | io::ErrorKind::Unsupported
-                ) =>
-            {
-                "syncSetup.unsupportedWorkspace"
+        .map_err(|error| {
+            #[cfg(feature = "native-smoke")]
+            if crate::native_smoke::sync::active() {
+                let details = match &error {
+                    PrepareError::Storage(error) => serde_json::json!({
+                        "kind": format!("{:?}", error.kind()),
+                        "unclassified": error.to_string() == "Unclassified workspace state",
+                    }),
+                    other => serde_json::json!({"kind": match other {
+                        PrepareError::Capacity => "capacity",
+                        PrepareError::SourceChanged => "source-changed",
+                        PrepareError::Session(_) => "session",
+                        PrepareError::Protocol(_) => "protocol",
+                        PrepareError::Manifest(_) => "manifest",
+                        PrepareError::Content(_) => "content",
+                        PrepareError::Migration(_) => "migration",
+                        PrepareError::EmptyPayload => "empty-payload",
+                        PrepareError::Storage(_) => unreachable!(),
+                    }}),
+                };
+                crate::native_smoke::progress(&window, "sync-capture-rejected", details);
             }
-            _ => FAILED,
+            match error {
+                PrepareError::Capacity => CAPACITY,
+                PrepareError::SourceChanged | PrepareError::Session(_) => BUSY,
+                PrepareError::Storage(error)
+                    if matches!(
+                        error.kind(),
+                        io::ErrorKind::InvalidData | io::ErrorKind::Unsupported
+                    ) =>
+                {
+                    "syncSetup.unsupportedWorkspace"
+                }
+                _ => FAILED,
+            }
         })?;
         Ok::<_, &str>((creator, prepared))
     })
