@@ -3,7 +3,7 @@ use std::{io, path::Path};
 use ring::rand::{SecureRandom, SystemRandom};
 use situate_core::{
     sync_mutation_journal::MutationJournal,
-    sync_pin::PinStore,
+    sync_pin::{Pin, PinStore},
     sync_portable_inventory::{
         InstallError, InstalledWorkspace, NewWorkspaceFolder, retire_unpublished_installation,
     },
@@ -98,8 +98,9 @@ pub(super) async fn restore(app: tauri::AppHandle, request: Action) -> Result<Re
         }
         Action::Access { email, selected } => {
             let target = target(service, selected)?;
-            let (pending, pinned) = progress(&state, &data, &email, target).await?;
-            let unlocked = !pending && pinned;
+            let unlocked = progress(&state, &data, &email, target)
+                .await?
+                .has_pinned_key();
             if unlocked {
                 state
                     .reopen_recovered_copy(&data, &email, target)
@@ -127,17 +128,17 @@ pub(super) async fn restore(app: tauri::AppHandle, request: Action) -> Result<Re
             let (pending, pinned, keys) = tokio::time::timeout(
                 RECORD_VAULT_TIMEOUT,
                 records.prepare_selected(move || {
-                    let (pending, pinned) = local_progress(&storage, target)?;
-                    if pinned && !pending {
+                    let progress = local_progress(&storage, target)?;
+                    if progress.has_pinned_key() {
                         return Err(io::Error::other("Recovery already complete"));
                     }
                     let keys = recipient_keys::RecipientKeys::load(
                         &recipient_keys::VAULT,
                         target.scope,
                         target.device,
-                        !pending && !pinned,
+                        !progress.pending && progress.pin.is_none(),
                     )?;
-                    Ok::<_, io::Error>((pending, pinned, keys))
+                    Ok::<_, io::Error>((progress.pending, progress.pin.is_some(), keys))
                 }),
             )
             .await
@@ -285,7 +286,7 @@ async fn progress(
     data: &Path,
     email: &str,
     target: RecoveryTarget,
-) -> Result<(bool, bool), String> {
+) -> Result<RecoveryProgress, String> {
     let records = state
         .records(data, email)
         .map_err(|_| FAILED)?
@@ -324,16 +325,30 @@ fn bind_and_open(app: &tauri::AppHandle, installed: &InstalledWorkspace) -> Resu
         })?
 }
 
-fn local_progress(data: &Path, target: RecoveryTarget) -> io::Result<(bool, bool)> {
+struct RecoveryProgress {
+    pending: bool,
+    pin: Option<Pin>,
+}
+
+impl RecoveryProgress {
+    fn has_pinned_key(&self) -> bool {
+        !self.pending
+            && self
+                .pin
+                .is_some_and(|pin| pin.key_ref.is_some() && pin.head_revision.is_some())
+    }
+}
+
+fn local_progress(data: &Path, target: RecoveryTarget) -> io::Result<RecoveryProgress> {
     let pending = MutationJournal::open(data, target.binding)?
         .pending()?
         .is_some();
-    let pinned = match PinStore::open(data, target.pin_scope())?.load() {
-        Ok(_) => true,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => false,
+    let pin = match PinStore::open(data, target.pin_scope())?.load() {
+        Ok(pin) => Some(pin),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
         Err(error) => return Err(error),
     };
-    Ok((pending, pinned))
+    Ok(RecoveryProgress { pending, pin })
 }
 
 fn target(service: [u8; 32], ids: Selection) -> Result<RecoveryTarget, &'static str> {
@@ -433,6 +448,46 @@ fn install_failure(error: InstallError) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_unlocked_workspace_requires_a_key_not_just_a_verified_predecessor() {
+        let data = tempfile::tempdir().unwrap();
+        let selected = target(
+            [1; 32],
+            Selection {
+                account: Uuid::new_v4(),
+                device: Uuid::new_v4(),
+                copy: Uuid::new_v4(),
+            },
+        )
+        .unwrap();
+        let scope = selected.pin_scope();
+        let pins = PinStore::open(data.path(), scope).unwrap();
+        let predecessor = Pin {
+            scope,
+            genesis_key: [2; 32],
+            counter: 1,
+            entry_hash: [3; 32],
+            epoch: std::num::NonZeroU64::MIN,
+            recovery_generation: std::num::NonZeroU64::MIN,
+            head_revision: Some([4; 32]),
+            key_ref: None,
+        };
+        pins.initialize_new(&predecessor).unwrap();
+        let progress = local_progress(data.path(), selected).unwrap();
+        assert!(!progress.has_pinned_key());
+        assert!(progress.pin == Some(predecessor));
+        let ready = Pin {
+            key_ref: situate_core::sync_pin::KeyRef::new(Uuid::new_v4()),
+            ..predecessor
+        };
+        pins.compare_and_replace(&predecessor, &ready).unwrap();
+        assert!(
+            local_progress(data.path(), selected)
+                .unwrap()
+                .has_pinned_key()
+        );
+    }
 
     #[test]
     fn destination_confirmation_matches_the_selected_parent_and_one_new_child_name() {
