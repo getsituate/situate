@@ -1260,6 +1260,47 @@ pub async fn workspace_parent(app: tauri::AppHandle, pick: bool) -> Result<Optio
     .map_err(|_| "native.workspace.picker.unavailable".to_owned())?
 }
 
+#[cfg(target_os = "macos")]
+pub(crate) fn sync_restore_parent(
+    app: &tauri::AppHandle,
+    id: &str,
+) -> Result<std::path::PathBuf, String> {
+    let state = app.state::<Workspaces>();
+    let inner = state
+        .inner
+        .lock()
+        .map_err(|_| "native.workspace.state.unavailable")?;
+    inner
+        .parents
+        .get(id)
+        .filter(|location| location.kind == "path")
+        .map(|location| std::path::PathBuf::from(&location.handle))
+        .ok_or_else(|| "native.workspace.parent.chooseAgain".into())
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn open_sync_restore(
+    app: &tauri::AppHandle,
+    installed: &situate_core::sync_portable_inventory::InstalledWorkspace,
+) -> Result<(), String> {
+    let location = situate_core::workspaces::inspect(&installed.path)?;
+    if Path::new(&location.handle) != installed.path {
+        return Err("syncRestore.destinationChanged".into());
+    }
+    let state = app.state::<Workspaces>();
+    let mut inner = state
+        .inner
+        .lock()
+        .map_err(|_| "native.workspace.state.unavailable")?;
+    if let Some(error) = &inner.error {
+        return Err(error.clone());
+    }
+    open(&mut inner, app, location, true, None)?;
+    drop(inner);
+    emit(app);
+    Ok(())
+}
+
 #[tauri::command]
 pub async fn workspace_preflight(
     app: tauri::AppHandle,

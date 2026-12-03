@@ -126,22 +126,25 @@ impl<'a> Records<'a> {
     }
 
     pub(super) async fn select_owner(
-        mut self,
+        self,
         scope: Scope,
         device: UuidV4,
     ) -> Result<Self, RecordError> {
-        let admission = self.admit(scope.service).await?;
-        let (admission, owner) = self.identify_admitted(admission).await?;
-        if owner
-            != (SessionIdentity {
-                account: scope.account,
-                device,
-            })
-        {
+        let (records, owner) = self.select_session(scope.service).await?;
+        if owner.account != scope.account || owner.device != device {
             return Err(RecordError::InvalidInput);
         }
+        Ok(records)
+    }
+
+    pub(super) async fn select_session(
+        mut self,
+        service: Id,
+    ) -> Result<(Self, SessionIdentity), RecordError> {
+        let admission = self.admit(service).await?;
+        let (admission, owner) = self.identify_admitted(admission).await?;
         self.selected = Some(tokio::sync::Mutex::new(Some(admission)));
-        Ok(self)
+        Ok((self, owner))
     }
 
     pub(super) async fn prepare_selected<T: Send + 'static>(

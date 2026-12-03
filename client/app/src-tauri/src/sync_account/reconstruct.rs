@@ -21,7 +21,9 @@ use situate_core::{
         WorkspaceReservation, recover_installation,
     },
 };
-use situate_sync_protocol::{LogPin, Scope, assembly::PayloadReader};
+use situate_sync_protocol::assembly::PayloadReader;
+#[cfg(test)]
+use situate_sync_protocol::{LogPin, Scope};
 use zeroize::Zeroizing;
 
 #[cfg(not(target_os = "macos"))]
@@ -55,7 +57,9 @@ impl From<ContentError> for ReconstructionError {
 /// Validated, detached domains for one signed revision. No `.situate` workspace
 /// marker is published in the destination and no retrieved plugin can execute.
 pub(crate) struct DetachedWorkspace {
+    #[cfg(test)]
     pub(crate) scope: Scope,
+    #[cfg(test)]
     pub(crate) checkpoint: LogPin,
     pub(crate) header: StagedWorkspaceHeader,
     pub(crate) history: ValidatedGitHistory,
@@ -175,7 +179,9 @@ impl StagedRevision {
         let history =
             stage_authenticated_history(pack, &roots, PACK_LIMITS, &history_staging(app_data)?)?;
         Ok(DetachedWorkspace {
+            #[cfg(test)]
             scope: self.scope,
+            #[cfg(test)]
             checkpoint: self.checkpoint,
             header,
             history,

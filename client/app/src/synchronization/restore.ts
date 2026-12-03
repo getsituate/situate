@@ -1,0 +1,40 @@
+import { invoke } from "@tauri-apps/api/core";
+
+interface Owner {
+  account: string;
+  device: string;
+}
+
+export interface CopySelection extends Owner {
+  copy: string;
+}
+
+type Request =
+  | { action: "availability" }
+  | ({ action: "catalog"; email: string; after?: string } & Partial<Owner>)
+  | { action: "access" | "retire"; email: string; selected: CopySelection }
+  | { action: "unlock"; email: string; selected: CopySelection; key: string }
+  | {
+      action: "download";
+      email: string;
+      selected: CopySelection;
+      parent: string;
+      name: string;
+      destination: string;
+    };
+
+export type Catalog = Owner & {
+  kind: "catalog";
+  copies: string[];
+  next: string | null;
+};
+
+type Reply =
+  | { kind: "availability"; available: boolean }
+  | Catalog
+  | { kind: "access"; unlocked: boolean }
+  | { kind: "opened" | "retired" };
+
+export function syncRestore(request: Request) {
+  return invoke<Reply>("sync_restore", { request });
+}
