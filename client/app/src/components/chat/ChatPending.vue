@@ -9,7 +9,10 @@ interface PendingMessage {
   text: string;
   attachments: { id: string; name: string }[];
 }
-const props = defineProps<{ messages: PendingMessage[] }>();
+const props = defineProps<{
+  messages: PendingMessage[];
+  recallDisabled?: boolean;
+}>();
 defineEmits<{ recall: [] }>();
 const expanded = ref(false);
 const detailsId = useId();
@@ -45,6 +48,7 @@ watch(
         variant="plain"
         type="button"
         class="edit-pending"
+        :disabled="recallDisabled"
         aria-keyshortcuts="Alt+ArrowUp"
         @click="$emit('recall')"
       >

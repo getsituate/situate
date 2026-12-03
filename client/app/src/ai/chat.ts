@@ -7,7 +7,7 @@ import {
   type WorkBlock,
   type ActiveWorkBlock,
 } from "./work-blocks";
-import type { AgentMessage } from "./contracts";
+import type { AgentMessage, UserMessage } from "./contracts";
 import {
   readQuestion,
   retainedQuestions,
@@ -72,6 +72,9 @@ export interface ChatState extends DictationDraft {
   draftReferences: ContentReference[];
   readonly runReferences: readonly ContentReference[];
   pending: PendingInput[];
+  recalling?: boolean;
+  startingInputId?: string;
+  outgoing?: { id: string; message: UserMessage };
   transcript: AgentMessage[];
   historyBefore?: string | null;
   messageOffset?: number;
@@ -125,6 +128,7 @@ interface Session {
   submissionId?: string;
   submissionInput?: ConversationInput;
   submissionVersion?: number;
+  optimisticSubmit?: boolean;
   preparation?: AbortController;
   disposed: boolean;
   deletion?: Promise<void>;
@@ -133,7 +137,7 @@ interface Session {
   draftModel?: string | null;
   draftThinking?: string | null;
   creationAttempted?: boolean;
-  initialInput?: PendingInput;
+  initialInput?: ConversationInput;
   preparedSubmitted?: boolean;
   preparedSubmission?: {
     id: string;
@@ -327,6 +331,11 @@ function recordInput(record?: ConversationRecord): ConversationInput {
     references: record?.runtime?.draftReferences ?? [],
   };
 }
+function nativeDraft(session: Session): ConversationInput {
+  return session.client.snapshot
+    ? recordInput(session.client.snapshot.record)
+    : session.draftBase;
+}
 export function workspaceChat(
   scope: string,
   conversation = "legacy",
@@ -517,10 +526,11 @@ export function workspaceChat(
     const previousQuestions = current.state.questions;
     const local = input();
     const replaceDraft =
-      sameInput(local, current.draftBase) ||
-      (current.submissionInput !== undefined &&
-        current.submissionVersion === current.draftVersion &&
-        sameInput(local, current.submissionInput));
+      !current.optimisticSubmit &&
+      (sameInput(local, current.draftBase) ||
+        (current.submissionInput !== undefined &&
+          current.submissionVersion === current.draftVersion &&
+          sameInput(local, current.submissionInput)));
     current.record = record;
     current.runtime = presentedRuntime;
     current.draftBase = recordInput(record);
@@ -538,6 +548,17 @@ export function workspaceChat(
     const error = snapshot.error ?? current.actionError ?? "";
     current.state.activityComment = snapshot.activityComment ?? "";
     current.state.pending = current.runtime.pending;
+    current.state.startingInputId =
+      snapshot.taskActive && snapshot.phase !== "persistenceFailed"
+        ? runtime.runs.find((run) => run.state === "running")?.id
+        : undefined;
+    const outgoing = current.state.outgoing;
+    if (
+      outgoing &&
+      (snapshot.messageEntryIds?.includes(`input-${outgoing.id}`) ||
+        runtime.runs.some((run) => run.id === outgoing.id))
+    )
+      current.state.outgoing = undefined;
     current.state.transcript = [
       ...record.messages,
       ...(snapshot.partialMessage ? [snapshot.partialMessage] : []),
@@ -810,26 +831,46 @@ export function workspaceChat(
   async function saveDraft(): Promise<void> {
     clearTimeout(current.draftTimer);
     const save = current.draftWrites.then(async () => {
-      if (!live() || current.state.ephemeral) return;
-      if (!sameInput(input(), current.draftBase)) await load();
+      if (!live() || current.state.ephemeral || current.optimisticSubmit)
+        return;
+      if (!sameInput(input(), nativeDraft(current))) await load();
       if (current.client.hasUncertainAction || current.state.unsaved)
         throw new Error("ai.saveTheConversationBeforeClosing");
       current.actionError = undefined;
-      while (live() && !sameInput(input(), current.draftBase)) {
+      while (live() && !current.optimisticSubmit) {
         const value = input();
+        const expected = nativeDraft(current);
+        if (sameInput(value, expected)) return;
         const version = current.draftVersion;
-        const expected = current.draftBase;
         await current.client.action({
           version: 1,
           type: "draft",
           expected,
           input: value,
         });
-        if (version === current.draftVersion) setInput(current.draftBase);
+        if (!current.optimisticSubmit && version === current.draftVersion)
+          setInput(nativeDraft(current));
       }
     });
     current.draftWrites = save.catch(() => {});
     return save;
+  }
+  function scheduleDraftSave() {
+    clearTimeout(current.draftTimer);
+    if (
+      current.state.ephemeral ||
+      current.state.unsaved ||
+      current.state.submitting
+    )
+      return;
+    current.draftTimer = setTimeout(() => {
+      void saveDraft().catch((error) => {
+        if (live()) {
+          current.state.unsaved = true;
+          current.state.error = error;
+        }
+      });
+    }, 300);
   }
   if (!current.stopWatching) {
     const effects = effectScope(true);
@@ -843,20 +884,7 @@ export function workspaceChat(
         () => {
           if (current.restoringDraft || !live()) return;
           current.draftVersion++;
-          clearTimeout(current.draftTimer);
-          if (
-            !current.state.ephemeral &&
-            !current.state.unsaved &&
-            !current.state.submitting
-          )
-            current.draftTimer = setTimeout(() => {
-              void saveDraft().catch((error) => {
-                if (live()) {
-                  current.state.unsaved = true;
-                  current.state.error = error;
-                }
-              });
-            }, 300);
+          scheduleDraftSave();
         },
         { flush: "sync" },
       ),
@@ -864,7 +892,7 @@ export function workspaceChat(
     current.stopWatching = () => effects.stop();
   }
   async function startConversation(
-    input?: PendingInput,
+    input?: ConversationInput,
     canStart = live,
   ): Promise<void> {
     if (!current.state.ephemeral && !current.initialConversation) return;
@@ -1065,50 +1093,63 @@ export function workspaceChat(
     const preparation = new AbortController();
     current.preparation = preparation;
     const captured = input();
+    const actionId = crypto.randomUUID();
+    const timestamp = Date.now();
+    if (!kind) {
+      current.optimisticSubmit = true;
+      current.state.outgoing = {
+        id: actionId,
+        message: {
+          role: "user",
+          content: [
+            captured.text,
+            ...captured.attachments.map(({ name }) => name),
+            ...captured.references.map(({ path }) => path),
+          ]
+            .filter(Boolean)
+            .join("\n"),
+          timestamp,
+        },
+      };
+      setInput(recordInput());
+    }
     let accepted = false;
     try {
       await waitForAccess(preparation.signal);
       await current.attachmentWrites;
       if (preparation.signal.aborted || !live()) return;
-      const pending: PendingInput = {
-        id: crypto.randomUUID(),
-        kind: kind ?? "steering",
-        state: "pending",
-        ...captured,
-        timestamp: Date.now(),
-      };
       if (current.state.ephemeral || current.initialConversation)
         await startConversation(
-          pending,
+          captured,
           () => live() && !preparation.signal.aborted,
         );
       if (preparation.signal.aborted || !live()) return;
       await load();
-      await saveDraft();
+      if (kind) await saveDraft();
+      else {
+        await current.draftWrites;
+        if (preparation.signal.aborted || !live()) return;
+        if (current.state.unsaved || current.client.hasUncertainAction)
+          throw new Error("ai.saveTheConversationBeforeClosing");
+        const expected = nativeDraft(current);
+        if (!sameInput(captured, expected))
+          await current.client.action({
+            version: 1,
+            type: "draft",
+            expected,
+            input: captured,
+          });
+      }
       if (preparation.signal.aborted || !live()) return;
-      current.submissionInput = {
-        text: pending.text,
-        attachments: pending.attachments,
-        references: pending.references ?? [],
-      };
-      current.submissionVersion = version;
-      const actionId = crypto.randomUUID();
+      if (kind) {
+        current.submissionInput = captured;
+        current.submissionVersion = version;
+      }
       current.submissionId = actionId;
       await current.client.action(
         kind
-          ? {
-              version: 1,
-              type: "enqueue",
-              kind,
-              input: current.submissionInput,
-              timestamp: pending.timestamp,
-            }
-          : {
-              version: 1,
-              type: "submit",
-              input: current.submissionInput,
-              timestamp: pending.timestamp,
-            },
+          ? { version: 1, type: "enqueue", kind, input: captured, timestamp }
+          : { version: 1, type: "submit", input: captured, timestamp },
         actionId,
       );
       accepted = true;
@@ -1120,12 +1161,45 @@ export function workspaceChat(
           current.state.unsaved || current.client.hasUncertainAction;
       }
     } finally {
+      if (
+        !kind &&
+        !accepted &&
+        live() &&
+        current.state.outgoing?.id === actionId &&
+        !(current.submissionId && current.client.hasUncertainAction)
+      ) {
+        const draft = input();
+        setInput({
+          text: [captured.text, draft.text].filter(Boolean).join("\n\n"),
+          attachments: [
+            ...new Map(
+              [...captured.attachments, ...draft.attachments].map((item) => [
+                item.id,
+                item,
+              ]),
+            ).values(),
+          ],
+          references: mergeReferences([
+            ...captured.references,
+            ...draft.references,
+          ]),
+        });
+        current.state.outgoing = undefined;
+      }
+      current.optimisticSubmit = undefined;
       current.preparation = undefined;
       current.state.submitting = false;
       current.submissionId = undefined;
       current.submissionInput = undefined;
       if (current.client.snapshot) project(current.client.snapshot);
       else current.state.running = false;
+      if (
+        accepted &&
+        !kind &&
+        live() &&
+        !sameInput(input(), nativeDraft(current))
+      )
+        scheduleDraftSave();
     }
     if (accepted && !kind) {
       try {
@@ -1502,8 +1576,14 @@ export function workspaceChat(
     selectThinking: (thinking: string | null) => select("thinking", thinking),
     inheritModel: () => select("model", null),
     async recallPending() {
-      await saveDraft();
-      await action({ version: 1, type: "recall" });
+      if (current.state.submitting || current.state.recalling) return;
+      current.state.recalling = true;
+      try {
+        await saveDraft();
+        await action({ version: 1, type: "recall" });
+      } finally {
+        current.state.recalling = false;
+      }
     },
     async addReference(reference: ContentReference) {
       if (
@@ -1575,6 +1655,7 @@ export function workspaceChat(
       if (
         blocked() ||
         current.state.switchingMode ||
+        current.state.recalling ||
         settings.saving ||
         settings.error ||
         (current.state.ephemeral && current.state.attachmentBusy) ||
@@ -1705,7 +1786,7 @@ export async function saveChatDrafts(scope?: string): Promise<void> {
           session.state.questionBusy ||
           session.state.selectingModel ||
           session.state.unsaved ||
-          (!session.state.ephemeral && !sameInput(local, session.draftBase))
+          (!session.state.ephemeral && !sameInput(local, nativeDraft(session)))
         )
           throw new Error("ai.saveTheConversationBeforeClosing");
       }

@@ -71,6 +71,105 @@ test("canonical conversation reads reject mutations and initial records accept o
   expect(observed.after).toEqual(observed.before);
   expect(observed.rejected).toEqual([true, true, true]);
 });
+test("sending in a new chat shows the message before native acceptance", async ({
+  page,
+}) => {
+  await workspaceFixture(page, shellState, {
+    aiConnection: connection,
+    aiModel: "gpt-4o-mini",
+    aiHoldResponse: true,
+  });
+  await page.goto("/");
+  await page.getByLabel("New chat", { exact: true }).click();
+  await page.evaluate(() => {
+    const ipc = Reflect.get(window, "__TAURI_INTERNALS__");
+    const invoke = ipc.invoke.bind(ipc);
+    ipc.invoke = async (
+      command: string,
+      args: { action?: { type: string } },
+    ) => {
+      const gate =
+        command === "ai_create_conversation"
+          ? "__createChat"
+          : command === "ai_conversation_action" &&
+              args.action?.type === "submit"
+            ? "__acceptSubmission"
+            : undefined;
+      if (gate)
+        await new Promise<void>((resolve) => {
+          Reflect.set(window, gate, resolve);
+        });
+      return invoke(command, args);
+    };
+  });
+  const draft = page.getByRole("textbox", { name: "Message", exact: true });
+  const sent = page
+    .locator(".message.user")
+    .filter({ hasText: "Review the garden notes" });
+  await draft.fill("Review the garden notes");
+  await draft.press("Enter");
+  await expect
+    .poll(() => page.evaluate(() => typeof Reflect.get(window, "__createChat")))
+    .toBe("function");
+  await expect(sent).toBeVisible();
+  await expect(draft).toHaveValue("");
+  await expect(page.locator(".chat-activity").getByRole("status")).toHaveText(
+    "Preparing your request",
+  );
+  await expect(page.locator(".pending-toggle")).toHaveCount(0);
+  expect(await nativeRequests(page)).toHaveLength(0);
+  await draft.fill("A different draft");
+  await page.evaluate(() => Reflect.get(window, "__createChat")());
+  await expect
+    .poll(() =>
+      page.evaluate(() => typeof Reflect.get(window, "__acceptSubmission")),
+    )
+    .toBe("function");
+  await expect(sent).toHaveCount(1);
+  await expect(draft).toHaveValue("A different draft");
+  await page.evaluate(() => Reflect.get(window, "__acceptSubmission")());
+  await expect(
+    page.getByText("A streamed test response.", { exact: true }),
+  ).toBeVisible();
+  await expect(sent).toHaveCount(1);
+  await expect(draft).toHaveValue("A different draft");
+  await expect(page.locator(".pending-toggle")).toHaveCount(0);
+  expect(await nativeRequests(page)).toHaveLength(1);
+});
+
+test("the starting message only appears in the queue if it remains waiting after Stop", async ({
+  page,
+}) => {
+  await page.clock.install();
+  await workspaceFixture(page, shellState, {
+    aiConnection: connection,
+    aiModel: "gpt-4o-mini",
+    aiHoldInitialInput: true,
+  });
+  await page.goto("/");
+  const draft = page.getByRole("textbox", { name: "Message", exact: true });
+  await draft.fill("Keep the original request");
+  await draft.press("Enter");
+  await expect(
+    page.locator(".work-history-heading").getByRole("timer"),
+  ).toBeVisible();
+  await page.clock.runFor(300);
+  await expect(page.locator(".pending-toggle")).toHaveCount(0);
+
+  await page
+    .getByRole("button", { name: "Stop response", exact: true })
+    .click();
+  await expect(page.locator(".work-history-heading")).toContainText("Stopped");
+  await page.clock.runFor(300);
+  await expect(page.locator(".pending-toggle")).toHaveAccessibleName(
+    "1 pending",
+  );
+  await page.locator(".pending-toggle").click();
+  await expect(page.locator(".pending-preview")).toHaveText(
+    "Keep the original request",
+  );
+});
+
 for (const width of [1280, 390]) {
   test(`Stop preserves the draft and pending follow-up until explicit recall at ${width}px`, async ({
     page,

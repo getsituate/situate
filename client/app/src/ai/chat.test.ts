@@ -994,6 +994,9 @@ test("an uncertain action is never automatically resent and explicit retry uses 
   await flushPromises();
   expect(chat.state.unsaved).toBe(true);
   expect(actionCalls("submit")).toHaveLength(1);
+  expect(chat.state.outgoing).toBeUndefined();
+  expect(chat.state.messages).toEqual([{ role: "user", text: "Run" }]);
+  expect(chat.state.draft).toBe("");
   finish();
   await chat.retrySave();
   const submits = actionCalls("submit");
@@ -1003,6 +1006,35 @@ test("an uncertain action is never automatically resent and explicit retry uses 
     ensure().record.messages.filter((message) => message.role === "user"),
   ).toHaveLength(1);
 });
+test("a submission of unknown outcome stays visible until explicit retry confirms it", async () => {
+  const chat = await ready();
+  chat.state.draft = "Keep this request";
+  mock.invoke.mockImplementation((command, args) =>
+    command === "ai_conversation_action" && args.action.type === "submit"
+      ? Promise.reject(new Error("delivery unknown"))
+      : native(command, args),
+  );
+  await chat.send();
+  expect(chat.state.unsaved).toBe(true);
+  expect(chat.state.outgoing?.message.content).toBe("Keep this request");
+  expect(chat.state.draft).toBe("");
+  const firstId = actionCalls("submit")[0][1].actionId;
+
+  mock.invoke.mockImplementation(native);
+  chat.state.draft = "Next request";
+  await chat.retrySave();
+
+  expect(actionCalls("submit").map(([, args]) => args.actionId)).toEqual([
+    firstId,
+    firstId,
+  ]);
+  expect(chat.state.outgoing).toBeUndefined();
+  expect(chat.state.messages).toEqual([
+    { role: "user", text: "Keep this request" },
+  ]);
+  expect(chat.state.draft).toBe("Next request");
+});
+
 test("independent conversations retain drafts and stopping one cannot stop another", async () => {
   const first = await ready(),
     second = await ready("scope", "other");
@@ -1804,19 +1836,65 @@ test("a title explicitly chosen before first send reaches the owner before autom
 });
 test("a deterministic admission rejection remains visible without dropping the captured draft or replaying", async () => {
   const chat = await ready();
+  await chat.pickAttachments();
   chat.state.draft = "Keep my input";
+  const acknowledgement = deferred<ConversationSnapshot>();
   mock.invoke.mockImplementation((command, args) =>
     command === "ai_conversation_action" && args.action.type === "submit"
-      ? Promise.reject("native.ai.conversation.conflict")
+      ? acknowledgement.promise
       : native(command, args),
   );
-  await chat.send();
+  const sending = chat.send();
   await flushPromises();
-  expect(chat.state.draft).toBe("Keep my input");
+  expect(chat.state.outgoing?.message.content).toBe(
+    "Keep my input\nreport.pdf\nfiles/report.xlsx",
+  );
+  expect(chat.state.draftAttachments).toEqual([]);
+  expect(chat.state.draftReferences).toEqual([]);
+  chat.state.draft = "New typing";
+  acknowledgement.reject("native.ai.conversation.conflict");
+  await sending;
+  expect(chat.state.outgoing).toBeUndefined();
+  expect(chat.state.draft).toBe("Keep my input\n\nNew typing");
+  expect(chat.state.draftAttachments).toMatchObject([
+    { id: "selected-attachment" },
+  ]);
+  expect(chat.state.draftReferences).toMatchObject([
+    { path: "files/report.xlsx" },
+  ]);
   expect(chat.state.error).toBe("native.ai.conversation.conflict");
   expect(chat.state.unsaved).toBe(false);
   expect(actionCalls("submit")).toHaveLength(1);
 });
+test("sending waits for a recall to finish merging the draft", async () => {
+  const chat = await ready();
+  ensure().record.runtime!.pending.push({
+    id: "queued",
+    kind: "followUp",
+    state: "pending",
+    text: "Waiting input",
+    timestamp: 1,
+    attachments: [],
+    references: [],
+  });
+  publish(ensure());
+  chat.state.draft = "Draft";
+  const release = deferred<void>();
+  mock.invoke.mockImplementation(async (command, args) => {
+    if (command === "ai_conversation_action" && args.action.type === "recall")
+      await release.promise;
+    return native(command, args);
+  });
+  const recalling = chat.recallPending();
+  await flushPromises();
+  await chat.send();
+  expect(actionCalls("submit")).toHaveLength(0);
+  expect(chat.state.draft).toBe("Draft");
+  release.resolve();
+  await recalling;
+  expect(chat.state.draft).toBe("Waiting input\n\nDraft");
+});
+
 test("prepared assignments keep the composer busy until native acceptance", async () => {
   const chat = await ready();
   chat.state.draft = "Prepared assignment";
