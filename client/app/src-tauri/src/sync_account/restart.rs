@@ -144,6 +144,27 @@ impl PreparedRestart {
         }
     }
 
+    #[cfg(target_os = "macos")]
+    pub(crate) fn matches_cutover(&self, pending: &PendingMutation) -> bool {
+        self.journaled_cutover(pending).is_ok()
+    }
+
+    fn journaled_cutover(
+        &self,
+        pending: &PendingMutation,
+    ) -> Result<(RestartRequest, Id), RestartError> {
+        let request = RestartRequest::decode(pending.body())?;
+        let RestartRequest::Cutover { verification, .. } = request else {
+            return Err(RestartError::InvalidIntent);
+        };
+        if pending.key() != self.mutation_key()
+            || pending.body() != self.cutover(verification).encode()
+        {
+            return Err(RestartError::InvalidIntent);
+        }
+        Ok((request, verification))
+    }
+
     fn mutation_key(&self) -> MutationKey {
         let scope = self.source.scope;
         MutationKey {
@@ -189,7 +210,7 @@ pub(crate) async fn verify_email(
     records: Records<'_>,
     data: &Path,
     prepared: &PreparedRestart,
-    deadline: VerificationDeadline,
+    expected: Option<VerificationDeadline>,
     code: ManagementCode,
 ) -> Result<VerifiedEmail, RestartError> {
     let records = records
@@ -203,12 +224,9 @@ pub(crate) async fn verify_email(
         return Err(RestartError::Pending);
     }
     let status = verification_status(&records, prepared).await?;
-    if !matches!(status, RestartVerificationReply::Recorded {
-        deadline: original, state: VerificationState::Pending | VerificationState::Verified,
-    } if original == deadline)
-    {
-        return Err(RestartError::VerificationUnavailable);
-    }
+    let deadline = usable_deadline(status)
+        .filter(|actual| expected.is_none_or(|expected| expected == *actual))
+        .ok_or(RestartError::VerificationUnavailable)?;
     let request = RestartVerificationRequest::Verify {
         scope: prepared.target.old_scope,
         transaction: deadline.transaction,
@@ -274,16 +292,7 @@ pub(crate) async fn cutover(
         }
         CutoverAttempt::Lookup | CutoverAttempt::RetryOriginal => {
             let pending = pending.ok_or(RestartError::NoPending)?;
-            let request = RestartRequest::decode(pending.body())?;
-            let RestartRequest::Cutover { verification, .. } = &request else {
-                return Err(RestartError::InvalidIntent);
-            };
-            if pending.key() != prepared.mutation_key()
-                || request != prepared.cutover(*verification)
-                || request.encode() != pending.body()
-            {
-                return Err(RestartError::InvalidIntent);
-            }
+            let (request, verification) = prepared.journaled_cutover(&pending)?;
             let receipt = records
                 .restart(&RestartRequest::ReadReceipt {
                     scope: target.old_scope,
@@ -293,7 +302,7 @@ pub(crate) async fn cutover(
                 .await?;
             match (attempt, receipt) {
                 (CutoverAttempt::RetryOriginal, RestartReceipt::NotRecorded) => {
-                    require_verified(&records, prepared, *verification, None).await?;
+                    require_verified(&records, prepared, verification, None).await?;
                     submit(&records, &request, pending).await?
                 }
                 (CutoverAttempt::RetryOriginal, RestartReceipt::Rejected(_)) => {
@@ -377,7 +386,17 @@ fn verify_successor(
     Ok(verified)
 }
 
-async fn verification_status(
+pub(crate) fn usable_deadline(status: RestartVerificationReply) -> Option<VerificationDeadline> {
+    match status {
+        RestartVerificationReply::Recorded {
+            deadline,
+            state: VerificationState::Pending | VerificationState::Verified,
+        } => Some(deadline),
+        _ => None,
+    }
+}
+
+pub(crate) async fn verification_status(
     records: &Records<'_>,
     prepared: &PreparedRestart,
 ) -> Result<RestartVerificationReply, RestartError> {

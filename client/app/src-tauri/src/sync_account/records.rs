@@ -270,6 +270,24 @@ impl<'a> Records<'a> {
             .await
     }
 
+    #[cfg(target_os = "macos")]
+    pub(in crate::sync_account) async fn submit_restart_genesis(
+        &self,
+        submission: GenesisSubmission<'_>,
+    ) -> Result<GenesisReceipt, RecordError> {
+        if !matches!(
+            submission.entry().body().transition,
+            Transition::Genesis {
+                restart: Some(_),
+                ..
+            }
+        ) {
+            return Err(RecordError::InvalidInput);
+        }
+        self.genesis(GenesisRequest::Submit(Box::new(submission)))
+            .await
+    }
+
     /// Compare a committed hash with the original journaled entry. Absence is not a rejection.
     pub(crate) async fn read_genesis_receipt(
         &self,

@@ -6,7 +6,8 @@ use ring::{
 };
 use situate_sync_protocol::{
     EntryBody, Error, GenesisAttachment, GenesisSubmission, Id, LocalRecoveryRecipient,
-    RecoveryEnvelope, RecoveryKey, Scope, SignedEntry, Transition, UuidV4, create_recovery,
+    RecoveryEnvelope, RecoveryKey, RestartBinding, Scope, SignedEntry, Transition, UuidV4,
+    create_recovery,
 };
 use uuid::Uuid;
 use zeroize::Zeroizing;
@@ -50,33 +51,10 @@ impl SetupDraft {
         let random = SystemRandom::new();
         let signing_seed = random_key(&random)?;
         let hpke_secret = random_key(&random)?;
-        let content_key = random_key(&random)?;
         let signing = Ed25519KeyPair::from_seed_unchecked(&*signing_seed)
             .map_err(|_| Error::InvalidPublicKey)?;
-        let creator =
-            LocalRecoveryRecipient::from_local_keys(device, &signing, &hpke_secret)?.record();
-        let genesis_key = signing
-            .public_key()
-            .as_ref()
-            .try_into()
-            .map_err(|_| Error::InvalidPublicKey)?;
-        let (recovery, envelope) = create_recovery(
-            &scope,
-            NonZeroU64::MIN,
-            NonZeroU64::MIN,
-            &content_key,
-            &genesis_key,
-        )?;
-        let genesis = EntryBody {
-            actor: device,
-            operation,
-            transition: Transition::Genesis {
-                creator,
-                record_hash: envelope.record.hash(&scope),
-                restart: None,
-            },
-        }
-        .sign(&scope, &signing)?;
+        let (recovery, material) =
+            create_genesis(scope, device, operation, &signing, &hpke_secret, None)?;
         Ok(Self {
             recovery,
             setup: ConfirmedSetup {
@@ -85,9 +63,9 @@ impl SetupDraft {
                 device,
                 signing_seed,
                 hpke_secret,
-                content_key,
-                genesis,
-                envelope,
+                content_key: material.content_key,
+                genesis: material.genesis,
+                envelope: material.envelope,
             },
         })
     }
@@ -121,6 +99,49 @@ impl ConfirmedSetup {
             },
         )
     }
+}
+
+struct GenesisMaterial {
+    content_key: Zeroizing<[u8; 32]>,
+    genesis: SignedEntry,
+    envelope: RecoveryEnvelope,
+}
+
+fn create_genesis(
+    scope: Scope,
+    device: UuidV4,
+    operation: Id,
+    signing: &Ed25519KeyPair,
+    hpke: &[u8; 32],
+    restart: Option<RestartBinding>,
+) -> Result<(RecoveryKey, GenesisMaterial), Error> {
+    let content_key = random_key(&SystemRandom::new())?;
+    let creator = LocalRecoveryRecipient::from_local_keys(device, signing, hpke)?.record();
+    let (recovery, envelope) = create_recovery(
+        &scope,
+        NonZeroU64::MIN,
+        NonZeroU64::MIN,
+        &content_key,
+        &creator.signing_key,
+    )?;
+    let genesis = EntryBody {
+        actor: device,
+        operation,
+        transition: Transition::Genesis {
+            creator,
+            record_hash: envelope.record.hash(&scope),
+            restart,
+        },
+    }
+    .sign(&scope, signing)?;
+    Ok((
+        recovery,
+        GenesisMaterial {
+            content_key,
+            genesis,
+            envelope,
+        },
+    ))
 }
 
 fn random_key(random: &SystemRandom) -> Result<Zeroizing<[u8; 32]>, Error> {

@@ -22,6 +22,8 @@ use crate::sync_account::{
     upload::{PrepareError, PreparedRevision, SealContext, capture_open_workspace},
 };
 
+pub(crate) mod product;
+
 #[derive(Debug)]
 pub(crate) enum RebindError {
     Closed,
@@ -76,14 +78,15 @@ impl<'a> RestartSource<'a> {
         successor_pin_scope(self.source.scope, cutover, successor)
     }
 
-    /// Save the baseline for this exact first head. The upload owner must retain
-    /// the original sealed revision and signed entries if it needs to resume.
-    pub(crate) fn capture(
+    /// Keep the exchange leases until the exact sealed capture is journaled.
+    fn capture_into(
         &self,
         cutover: Id,
         successor: UuidV4,
         revision: Id,
-    ) -> Result<PreparedRevision, RebindError> {
+        can_capture: impl FnOnce() -> io::Result<bool>,
+        save: impl FnOnce(PreparedRevision) -> io::Result<()>,
+    ) -> Result<(), RebindError> {
         let data = self.binding.data();
         let scope = self.successor_pin_scope(cutover, successor)?;
         let _source_lease = Store::acquire(data, self.source.scope)?;
@@ -93,7 +96,7 @@ impl<'a> RestartSource<'a> {
         let store = Store::acquire(data, scope)?;
         let pins = PinStore::open(data, scope)?;
         let pin = pins.load()?;
-        if pin.counter != 0 || store.load()? != Default::default() {
+        if pin.counter != 0 || store.load()?.integrated.is_some() || !can_capture()? {
             return Err(invalid().into());
         }
         let key = load_pinned(&KEY_VAULT, &pin)?;
@@ -143,7 +146,8 @@ impl<'a> RestartSource<'a> {
                 })
             })
         })?;
-        Ok(prepared)
+        save(prepared)?;
+        Ok(())
     }
 
     pub(crate) async fn cutover(

@@ -46,6 +46,7 @@ pub(crate) mod reservation;
     reason = "Native restart has no workspace replacement caller yet."
 )]
 pub(crate) mod restart;
+pub(crate) mod restart_ipc;
 pub(crate) mod restore_ipc;
 #[cfg(desktop)]
 #[cfg_attr(not(any(test, target_os = "macos")), allow(dead_code))]

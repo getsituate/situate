@@ -123,6 +123,29 @@ impl RestartStage {
         self.load().map(|(prepared, _, _)| prepared)
     }
 
+    pub(in crate::sync_account) async fn check_uploaded(
+        &self,
+        records: &Records<'_>,
+    ) -> Result<(), RestartError> {
+        let (_, pending, log) = self.load()?;
+        let request = PublicationRequest::decode(pending.body())?;
+        let Some(Transition::Publication { head, .. }) =
+            request.entry().map(|entry| &entry.body().transition)
+        else {
+            return Err(RestartError::InvalidIntent);
+        };
+        for reference in unit_refs(head) {
+            if records
+                .inspect_staged_unit(*log.scope(), reference.id)
+                .await?
+                != reference
+            {
+                return Err(RestartError::Unconfirmed);
+            }
+        }
+        Ok(())
+    }
+
     pub(in crate::sync_account) async fn upload(
         &self,
         records: &Records<'_>,

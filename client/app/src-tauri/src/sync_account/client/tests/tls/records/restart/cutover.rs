@@ -108,7 +108,7 @@ async fn restart_cutover_reopens_exact_intent_and_requires_matching_receipt_and_
             records(),
             data.path(),
             &prepared,
-            deadline,
+            Some(deadline),
             ManagementCode::from_bytes(*b"001234").unwrap(),
         )
     };
@@ -197,6 +197,16 @@ async fn restart_cutover_reopens_exact_intent_and_requires_matching_receipt_and_
         let result = script(&mut tls, &[identify_ok, (&lookup, reply)], lookup_only()).await;
         assert!(matches!(result, Err(RestartError::Unconfirmed)));
     }
+    let lookup_rejected = canonical_reply(&format!("{old}1833820100"));
+    let looked_up = script(
+        &mut tls,
+        &[identify_ok, (&lookup, &lookup_rejected)],
+        lookup_only(),
+    )
+    .await;
+    assert!(matches!(looked_up, Err(RestartError::Unconfirmed)));
+    assert_eq!(journal.pending().unwrap().unwrap().body(), unhex(&submit));
+
     let result = script(
         &mut tls,
         &[identify_ok, (&lookup, forbidden)],
@@ -225,6 +235,25 @@ async fn restart_cutover_reopens_exact_intent_and_requires_matching_receipt_and_
     )
     .await;
     assert!(matches!(result, Err(RestartError::VerificationUnavailable)));
+
+    let exact_rejected = canonical_reply(&format!("{old}1825820100"));
+    let terminal = script(
+        &mut tls,
+        &[
+            identify_ok,
+            (&lookup, &lookup_rejected),
+            (&submit, &exact_rejected),
+        ],
+        retry(),
+    )
+    .await;
+    assert!(matches!(
+        terminal,
+        Err(RestartError::Rejected(
+            situate_sync_protocol::ReservationRejection::StaleState
+        ))
+    ));
+    assert_eq!(journal.pending().unwrap().unwrap().body(), unhex(&submit));
 
     let log_request = format!("{new}182982f602");
     let genesis = vector("restart_genesis");
