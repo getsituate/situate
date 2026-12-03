@@ -62,6 +62,9 @@ const AiSettings = defineAsyncComponent(() => import("./AiSettings.vue"));
 const SyncPairingApprover = defineAsyncComponent(
   () => import("../synchronization/SyncPairingApprover.vue"),
 );
+const SyncManagementSettings = defineAsyncComponent(
+  () => import("../synchronization/SyncManagementSettings.vue"),
+);
 const SyncSetupSettings = defineAsyncComponent(
   () => import("../synchronization/SyncSetupSettings.vue"),
 );
@@ -604,6 +607,17 @@ function change(field: "language" | keyof Formats, event: Event): void {
             "
             :key="`recovery-${workspaceScope}`"
             :scope="workspaceScope"
+          />
+          <SyncManagementSettings
+            v-if="
+              page === 'sync' &&
+              !mobile &&
+              workspaceScope &&
+              (replacementAvailable || sync?.status === 'linked' || sync?.status === 'published')
+            "
+            :key="`management:${workspaceScope}`"
+            :scope="workspaceScope"
+            :workspace-name="workspaceName || t('syncManagement.thisWorkspace')"
           />
           <UpdateSettings v-if="page === 'updates' && updates.supported" />
           <AboutSituate v-if="page === 'about'" />

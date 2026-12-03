@@ -1815,6 +1815,11 @@ export async function workspaceFixture(
               if (pairing) return pairing(args.request);
               throw new Error("Unexpected sync pairing request");
             }
+            if (command === "workspace_sync_management") {
+              const management = Reflect.get(window, "__syncManagementInvoke");
+              if (management) return management(args);
+              throw new Error("Unexpected sync management request");
+            }
             if (command === "recovery_register")
               return "fixture-recovery-registration";
             if (command === "recovery_open_email") return false;
