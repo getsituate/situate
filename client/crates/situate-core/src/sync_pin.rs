@@ -77,6 +77,10 @@ impl PinStore {
     /// Keep the directory, its ancestors and the lock file stable while in use.
     /// On Windows the directory must provide a private inherited ACL and not resolve to UNC storage.
     pub fn open(app_data: &Path, scope: PinScope) -> io::Result<Self> {
+        Self::open_in(&open_sync_storage_parent(app_data)?, scope)
+    }
+
+    pub(crate) fn open_in(parent: &Dir, scope: PinScope) -> io::Result<Self> {
         if scope.binding.is_nil()
             || ![scope.account, scope.copy, scope.device]
                 .into_iter()
@@ -84,7 +88,6 @@ impl PinStore {
         {
             return Err(io::ErrorKind::InvalidInput.into());
         }
-        let parent = open_sync_storage_parent(app_data)?;
         let mut builder = DirBuilder::new();
         situate_host::fs::private_dir_builder(&mut builder);
         match parent.create_dir_with(DIRECTORY, &builder) {
@@ -108,7 +111,7 @@ impl PinStore {
                 return Err(io::ErrorKind::InvalidData.into());
             }
         }
-        sync_directory(&parent)?;
+        sync_directory(parent)?;
         let binding = scope.binding;
         Ok(Self {
             dir,

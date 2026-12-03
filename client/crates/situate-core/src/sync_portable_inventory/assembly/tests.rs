@@ -120,20 +120,20 @@ fn exact_revision_reopens_in_an_independent_workspace_without_activating_recover
     let reserved = WorkspaceReservation::reserve(receiver.path()).unwrap();
     let path = reserved.path().to_owned();
     let history_stage = private_temp(receiver.path());
-    let staged_domains = || {
+    let staged_domains = |path: &Path| {
         (
-            stage_header(&capture_header(&sender).unwrap(), &path, APP).unwrap(),
+            stage_header(&capture_header(&sender).unwrap(), path, APP).unwrap(),
             history(
-                store.capture_git_history(&sender, &path, LIMIT).unwrap(),
+                store.capture_git_history(&sender, path, LIMIT).unwrap(),
                 history_stage.path(),
             ),
-            conversations::reconstruct(&conversations::capture(&ai).unwrap(), &path).unwrap(),
-            plugins::reconstruct(&plugins::capture(&sender).unwrap(), &path).unwrap(),
-            portable_drafts::stage_recovery(&portable_drafts::capture(&sender).unwrap(), &path)
+            conversations::reconstruct(&conversations::capture(&ai).unwrap(), path).unwrap(),
+            plugins::reconstruct(&plugins::capture(&sender).unwrap(), path).unwrap(),
+            portable_drafts::stage_recovery(&portable_drafts::capture(&sender).unwrap(), path)
                 .unwrap(),
         )
     };
-    let (header, history, conversations, plugins, drafts) = staged_domains();
+    let (header, history, conversations, plugins, drafts) = staged_domains(&path);
     for path in [
         conversations.path(),
         drafts.recovery_root(),
@@ -160,13 +160,59 @@ fn exact_revision_reopens_in_an_independent_workspace_without_activating_recover
         b"Keep notes\r\n"
     );
 
+    let reserved = WorkspaceReservation::reserve(receiver.path()).unwrap();
+    let (header, history, conversations, plugins, drafts) = staged_domains(reserved.path());
+    let replaced = reserved.path().to_owned();
+    let displaced = replaced.with_file_name("displaced");
+    fs::rename(&replaced, &displaced).unwrap();
+    let header_replacement = header.path().join("replacement");
+    fs::create_dir_all(header.path()).unwrap();
+    fs::write(&header_replacement, b"unowned").unwrap();
+    assert!(
+        reserved
+            .assemble(header, history, conversations, plugins, drafts)
+            .is_err()
+    );
+    assert_eq!(fs::read(header_replacement).unwrap(), b"unowned");
+    assert!(!replaced.join(WORKSPACE).exists());
+
+    let reserved = WorkspaceReservation::reserve(receiver.path()).unwrap();
+    let (header, history, conversations, plugins, drafts) = staged_domains(reserved.path());
+    let marker = header.path().join(STAGED_MARKER);
+    fs::rename(&marker, marker.with_file_name("original-marker")).unwrap();
+    fs::create_dir(&marker).unwrap();
+    fs::write(marker.join("replacement"), b"unowned").unwrap();
+    assert!(
+        reserved
+            .assemble(header, history, conversations, plugins, drafts)
+            .is_err()
+    );
+    assert_eq!(fs::read(marker.join("replacement")).unwrap(), b"unowned");
+
     let assemble = || {
         let reserved = WorkspaceReservation::reserve(receiver.path()).unwrap();
-        let (header, history, conversations, plugins, drafts) = staged_domains();
+        let (header, history, conversations, plugins, drafts) = staged_domains(reserved.path());
         reserved
             .assemble(header, history, conversations, plugins, drafts)
             .unwrap()
     };
+    for entry in [WORKSPACE, UNPUBLISHED_MARKER] {
+        let ready = assemble();
+        let replaced = if entry == WORKSPACE {
+            ready.path().to_owned()
+        } else {
+            ready.path().join(entry)
+        };
+        let displaced = replaced.with_file_name("displaced");
+        fs::rename(&replaced, &displaced).unwrap();
+        fs::create_dir(&replaced).unwrap();
+        fs::write(replaced.join("replacement"), b"unowned").unwrap();
+        assert!(ready.install(&target, &pin).is_err());
+        assert!(!restored.exists());
+        assert_eq!(fs::read(replaced.join("replacement")).unwrap(), b"unowned");
+        assert!(displaced.exists());
+    }
+
     let ready = assemble();
     let private = ready.path();
     assert_ne!(
@@ -192,6 +238,7 @@ fn exact_revision_reopens_in_an_independent_workspace_without_activating_recover
         std::slice::from_ref(&draft)
     );
 
+    let attempt = private.parent().unwrap().to_owned();
     let later = Pin {
         counter: 2,
         entry_hash: [9; 32],
@@ -203,7 +250,7 @@ fn exact_revision_reopens_in_an_independent_workspace_without_activating_recover
         Err(InstallError::PinChanged)
     ));
     assert!(!restored.exists());
-    assert!(!path.exists());
+    assert!(!attempt.exists());
 
     fs::create_dir(restored).unwrap();
     fs::write(restored.join("existing"), b"Not ours").unwrap();
@@ -214,6 +261,7 @@ fn exact_revision_reopens_in_an_independent_workspace_without_activating_recover
     fs::remove_dir_all(restored).unwrap();
 
     let ready = assemble();
+    let path = ready.path().parent().unwrap().to_owned();
     let recording = testing::start();
     recording.fail_after(2);
     assert!(matches!(
@@ -395,27 +443,48 @@ fn destination_selection_rejects_live_and_redirected_parents() {
 }
 
 #[test]
-fn reservation_excludes_other_attempts_and_reaps_only_its_reserved_directory() {
+fn reservation_excludes_other_attempts_and_leaves_a_replaced_slot_alone() {
     let receiver = tempfile::tempdir().unwrap();
     let first = WorkspaceReservation::reserve(receiver.path()).unwrap();
     let path = first.path().to_owned();
     fs::write(path.join("unfinished"), b"partial").unwrap();
     assert!(WorkspaceReservation::reserve(receiver.path()).is_err());
-    assert!(path.join("unfinished").exists());
+    let displaced = path.with_file_name("displaced");
+    fs::rename(&path, &displaced).unwrap();
+    fs::create_dir(&path).unwrap();
+    fs::write(path.join("replacement"), b"unowned").unwrap();
     drop(first);
-    DirBuilder::new().mode(0o700).create(&path).unwrap();
-    let interrupted = path.join("unfinished");
-    fs::create_dir_all(interrupted.join(MARKER)).unwrap();
-    assert!(crate::workspaces::inspect(&interrupted).is_err());
-    let unrelated = path.with_file_name("prior");
-    fs::create_dir(&unrelated).unwrap();
-    fs::write(unrelated.join("preserved"), b"unchanged").unwrap();
+
     let next = WorkspaceReservation::reserve(receiver.path()).unwrap();
-    assert!(!interrupted.exists());
+    let next_path = next.path().to_owned();
+    assert_ne!(next_path, path);
     drop(next);
-    std::os::unix::fs::symlink(&unrelated, &path).unwrap();
-    assert!(WorkspaceReservation::reserve(receiver.path()).is_err());
-    assert_eq!(fs::read(unrelated.join("preserved")).unwrap(), b"unchanged");
+    assert!(!next_path.exists());
+    assert_eq!(fs::read(path.join("replacement")).unwrap(), b"unowned");
+    assert_eq!(fs::read(displaced.join("unfinished")).unwrap(), b"partial");
+}
+
+#[test]
+fn cleanup_does_not_follow_a_replaced_application_data_directory() {
+    let temp = tempfile::tempdir().unwrap();
+    let app_data = temp.path().canonicalize().unwrap().join("app-data");
+    fs::create_dir(&app_data).unwrap();
+    let reservation = WorkspaceReservation::reserve(&app_data).unwrap();
+    let slot = reservation
+        .path()
+        .strip_prefix(&app_data)
+        .unwrap()
+        .to_owned();
+    let moved = app_data.with_file_name("original-app-data");
+    fs::rename(&app_data, &moved).unwrap();
+    fs::create_dir_all(app_data.join(&slot)).unwrap();
+    fs::write(app_data.join(&slot).join("replacement"), b"unowned").unwrap();
+    drop(reservation);
+    assert!(moved.join(&slot).is_dir());
+    assert_eq!(
+        fs::read(app_data.join(slot).join("replacement")).unwrap(),
+        b"unowned"
+    );
 }
 
 fn published_pin() -> Pin {

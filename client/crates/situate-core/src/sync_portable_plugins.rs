@@ -46,6 +46,11 @@ impl StagedPlugins {
     pub fn path(&self) -> &Path {
         self.0.path()
     }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn defer_cleanup(&mut self) {
+        self.0.disable_cleanup(true);
+    }
 }
 
 /// Reconstruct bytes into a fresh private directory without opening or activating
