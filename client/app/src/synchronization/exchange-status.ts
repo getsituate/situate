@@ -1,0 +1,65 @@
+import { invoke } from "@tauri-apps/api/core";
+import { t } from "@situate/localization";
+
+export type ExchangePhase =
+  | "checking"
+  | "quiet"
+  | "paused"
+  | "signInRequired"
+  | "reconciliationRequired"
+  | "pending"
+  | "unavailable";
+
+export type ExchangeStatus = {
+  bindingId: string;
+  phase: ExchangePhase;
+  checkId: number | null;
+  lastIntegratedAt: number | null;
+  knownPending: boolean;
+};
+
+export type ExchangeReply = { scope: string; status: ExchangeStatus | null };
+export const exchangeChanged = "workspace-sync-runtime-changed";
+
+type Request =
+  { action: "status" | "syncNow" } | { action: "resume"; email?: string };
+
+export function workspaceExchange(scope: string, request: Request) {
+  return invoke<ExchangeReply>("workspace_sync_runtime", { scope, request });
+}
+
+export function integratedTime(status: ExchangeStatus): Date | null {
+  const time = status.lastIntegratedAt;
+  if (time === null || !Number.isSafeInteger(time) || time <= 0) return null;
+  const date = new Date(time);
+  return Number.isNaN(date.getTime()) ? null : date;
+}
+
+export function exchangeLabel(status: ExchangeStatus) {
+  switch (status.phase) {
+    case "checking":
+      return t("syncExchange.checking");
+    case "quiet":
+      if (status.knownPending) return t("syncExchange.pending");
+      return integratedTime(status)
+        ? t("syncExchange.current")
+        : t("syncSetup.linked");
+    case "pending":
+      return t("syncExchange.pending");
+    case "paused":
+      return t("syncExchange.paused");
+    case "unavailable":
+      return t("syncExchange.unavailable");
+    case "signInRequired":
+      return t("syncExchange.signInRequired");
+    case "reconciliationRequired":
+      return t("syncExchange.reconciliationRequired");
+  }
+}
+
+export function exchangeNeedsAttention(status: ExchangeStatus) {
+  return (
+    status.phase === "signInRequired" ||
+    status.phase === "reconciliationRequired"
+  );
+}

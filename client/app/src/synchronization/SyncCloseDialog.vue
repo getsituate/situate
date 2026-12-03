@@ -3,10 +3,13 @@ import { useId } from "vue";
 import { SituateButton, SituateDialog, SituateProgress } from "@situate/ui";
 import { t } from "@situate/localization";
 import type { Transfer } from "./setup";
+import type { ExchangeStatus } from "./exchange-status";
 
 defineProps<{
   phase: "checking" | "choice" | "waiting";
-  transfer: Transfer | null;
+  transfer?: Transfer | null;
+  exchange?: ExchangeStatus;
+  ready: boolean;
 }>();
 const emit = defineEmits<{ choose: [choice: "wait" | "keep" | "close"] }>();
 const id = useId();
@@ -25,11 +28,17 @@ const id = useId();
           t(
             phase === "checking"
               ? "syncClose.checking"
-              : phase === "waiting"
-                ? "syncClose.waiting"
-                : transfer
-                  ? "syncClose.pending"
-                  : "syncSetup.published",
+              : exchange
+                ? ready
+                  ? "syncClose.ready"
+                  : phase === "waiting"
+                    ? "syncClose.exchangeWaiting"
+                    : "syncClose.exchangePending"
+                : phase === "waiting"
+                  ? "syncClose.waiting"
+                  : transfer
+                    ? "syncClose.pending"
+                    : "syncSetup.published",
           )
         }}
       </h2>
@@ -37,13 +46,25 @@ const id = useId();
     <p :id="`${id}-reason`" role="status">
       {{
         t(
-          !transfer
-            ? "syncSetup.publishedHelp"
-            : transfer.state === "working"
-              ? "syncClose.uploading"
-              : transfer.capacity
-                ? "syncClose.capacity"
-                : "syncClose.interrupted",
+          exchange
+            ? ready
+              ? "syncClose.readyHelp"
+              : exchange.phase === "signInRequired"
+                ? "syncClose.exchangeSignIn"
+                : exchange.phase === "reconciliationRequired"
+                  ? "syncClose.exchangeReview"
+                  : exchange.phase === "paused"
+                    ? "syncClose.exchangePaused"
+                    : exchange.phase === "unavailable"
+                      ? "syncClose.exchangeUnavailable"
+                      : "syncClose.exchangeChecking"
+            : !transfer
+              ? "syncSetup.publishedHelp"
+              : transfer.state === "working"
+                ? "syncClose.uploading"
+                : transfer.capacity
+                  ? "syncClose.capacity"
+                  : "syncClose.interrupted",
         )
       }}
     </p>
@@ -53,8 +74,8 @@ const id = useId();
       :value="transfer.progress?.uploaded"
       :max="transfer.progress?.total"
     />
-    <p v-if="phase !== 'checking' && transfer">
-      {{ t("syncClose.keepLocal") }}
+    <p v-if="phase !== 'checking' && !ready">
+      {{ t(exchange ? "syncClose.exchangeKeepLocal" : "syncClose.keepLocal") }}
     </p>
     <template #actions>
       <SituateButton
@@ -70,7 +91,7 @@ const id = useId();
         >{{ t("syncClose.closeNow") }}</SituateButton
       >
       <SituateButton
-        v-if="phase === 'choice' && transfer"
+        v-if="phase === 'choice' && !ready"
         @click="emit('choose', 'wait')"
         >{{ t("syncClose.keepWaiting") }}</SituateButton
       >

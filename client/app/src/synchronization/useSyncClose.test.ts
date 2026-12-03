@@ -1,6 +1,7 @@
 import { afterEach, expect, test, vi } from "vitest";
 import { effectScope } from "vue";
 import { useSyncClose } from "./useSyncClose";
+import type { ExchangeStatus } from "./exchange-status";
 
 const working = {
   state: "working",
@@ -11,6 +12,14 @@ const interrupted = {
   progress: working.progress,
   capacity: false,
 } as const;
+
+const exchange: ExchangeStatus = {
+  bindingId: "bound-copy",
+  phase: "pending",
+  knownPending: true,
+  checkId: null,
+  lastIntegratedAt: null,
+};
 
 afterEach(() => vi.useRealTimers());
 
@@ -32,6 +41,66 @@ test("only publication for the selected workspace closes it within the grace per
     attempt.published("garden");
     vi.advanceTimersByTime(3100);
     expect(close).toHaveBeenCalledExactlyOnceWith("garden", false);
+    expect(attempt.pending.value).toBeUndefined();
+  } finally {
+    scope.stop();
+  }
+});
+
+test("a terminal check received before its acknowledgement closes only the bound workspace", async () => {
+  const { scope, close, attempt } = start();
+  try {
+    let acknowledge!: (value: ExchangeStatus) => void;
+    attempt.requestExchange(
+      "garden",
+      exchange,
+      () =>
+        new Promise((resolve) => {
+          acknowledge = resolve;
+        }),
+    );
+    const quiet = {
+      ...exchange,
+      phase: "quiet",
+      checkId: 7,
+      knownPending: false,
+    } as const;
+    attempt.exchangeChanged("garden", { ...quiet, bindingId: "other-copy" });
+    attempt.exchangeChanged("other", quiet);
+    expect(close).not.toHaveBeenCalled();
+    attempt.exchangeChanged("garden", quiet);
+    expect(close).not.toHaveBeenCalled();
+    acknowledge({ ...exchange, phase: "checking", checkId: 7 });
+    await Promise.resolve();
+    expect(close).not.toHaveBeenCalled();
+    attempt.exchangeChanged("garden", { ...quiet, lastIntegratedAt: 1234 });
+    expect(close).toHaveBeenCalledExactlyOnceWith("garden", false);
+  } finally {
+    scope.stop();
+  }
+});
+
+test("keep open ignores a native check that finishes later", async () => {
+  const { scope, close, attempt } = start();
+  try {
+    let acknowledge!: (value: ExchangeStatus) => void;
+    attempt.requestExchange(
+      "garden",
+      exchange,
+      () =>
+        new Promise((resolve) => {
+          acknowledge = resolve;
+        }),
+    );
+    attempt.choose("keep");
+    acknowledge({
+      ...exchange,
+      phase: "quiet",
+      checkId: 8,
+      knownPending: false,
+    });
+    await Promise.resolve();
+    expect(close).not.toHaveBeenCalled();
     expect(attempt.pending.value).toBeUndefined();
   } finally {
     scope.stop();

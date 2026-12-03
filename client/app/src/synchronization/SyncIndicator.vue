@@ -8,6 +8,8 @@ import {
   SituateMenu,
 } from "@situate/ui";
 import SyncUploadProgress from "./SyncUploadProgress.vue";
+import SyncLastIntegrated from "./SyncLastIntegrated.vue";
+import { exchangeNeedsAttention } from "./exchange-status";
 import type { SetupSnapshot } from "./setup";
 import { syncStatusLabel } from "./status-label";
 
@@ -16,7 +18,11 @@ const emit = defineEmits<{ settings: [] }>();
 const anchor = useTemplateRef<InstanceType<typeof SituateIconButton>>("anchor");
 const id = useId();
 const open = ref(false);
-const attention = computed(() => props.sync.transfer?.state === "attention");
+const attention = computed(
+  () =>
+    props.sync.transfer?.state === "attention" ||
+    (!!props.sync.exchange && exchangeNeedsAttention(props.sync.exchange)),
+);
 const label = computed(() => syncStatusLabel(props.sync));
 watch(attention, (needsAttention) => {
   if (needsAttention) open.value = false;
@@ -49,7 +55,8 @@ function activate() {
       :name="
         attention
           ? 'sync-attention'
-          : sync.transfer?.state === 'working'
+          : sync.transfer?.state === 'working' ||
+              sync.exchange?.phase === 'checking'
             ? 'sync-transfer'
             : 'sync-cloud'
       "
@@ -70,6 +77,7 @@ function activate() {
         v-if="sync.transfer?.state === 'working'"
         :progress="sync.transfer.progress"
       />
+      <SyncLastIntegrated :exchange="sync.exchange" />
     </div>
     <SituateButton
       variant="plain"

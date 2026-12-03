@@ -1,7 +1,9 @@
 import { t } from "@situate/localization";
 import type { SetupSnapshot } from "./setup";
+import { exchangeLabel } from "./exchange-status";
 
-export function syncStatusLabel({ status, transfer }: SetupSnapshot) {
+export function syncStatusLabel({ status, transfer, exchange }: SetupSnapshot) {
+  if (!transfer && exchange) return exchangeLabel(exchange);
   return t(
     transfer?.state === "working"
       ? "syncSetup.uploading"
