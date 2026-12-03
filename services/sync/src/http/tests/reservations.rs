@@ -20,6 +20,7 @@ use super::{
 
 #[path = "catalog.rs"]
 mod catalog;
+mod restart;
 
 const RECORDS: &str = "/v1/sync/records";
 const CBOR: &str = "application/vnd.situate.sync+cbor";

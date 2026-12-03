@@ -281,6 +281,7 @@ impl Store {
              VALUES ($1, $2, $3, $4, $5, $6, $7)",
             &[&copy.copy, &counter, &session.device, &challenge.id.as_slice(), &operation.as_slice(), &hash.as_slice(), &entry.encode()],
         )?;
+        crate::v1_restart::invalidate_for_changed_tip(&mut tx, &copy.copy)?;
         // Every pending challenge on this copy is bound to the predecessor just replaced.
         tx.execute(
             "DELETE FROM v1_recovery_challenges WHERE copy_id = $1",
