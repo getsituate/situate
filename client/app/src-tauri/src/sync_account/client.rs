@@ -258,10 +258,19 @@ impl Client {
         vault: Arc<dyn Vault>,
         email: &str,
     ) -> Result<Records<'_>, Reason> {
+        self.records_by_locator(data, vault, self.account_locator(&canonical_email(email)?))
+    }
+
+    pub(super) fn records_by_locator(
+        &self,
+        data: &Path,
+        vault: Arc<dyn Vault>,
+        locator: [u8; 32],
+    ) -> Result<Records<'_>, Reason> {
         if !self.http.is_https() {
             return Err(Reason::Unavailable);
         }
-        let scope = self.account_scope(&canonical_email(email)?);
+        let scope = Self::locator_scope(locator);
         Ok(Records::new(
             &self.http,
             RecordSession {
@@ -274,13 +283,26 @@ impl Client {
         ))
     }
 
-    fn account_scope(&self, email: &str) -> String {
-        let digest = Sha256::new()
+    #[cfg(target_os = "macos")]
+    pub(super) fn linked_locator(&self, email: &str) -> Result<[u8; 32], Reason> {
+        Ok(self.account_locator(&canonical_email(email)?))
+    }
+
+    fn account_locator(&self, email: &str) -> [u8; 32] {
+        Sha256::new()
             .chain_update(self.worktree.as_bytes())
             .chain_update(self.http.service_namespace())
             .chain_update(email.as_bytes())
-            .finalize();
-        format!("store:{digest:x}")
+            .finalize()
+            .into()
+    }
+
+    fn locator_scope(locator: [u8; 32]) -> String {
+        format!("store:{:x}", sha2::digest::Output::<Sha256>::from(locator))
+    }
+
+    fn account_scope(&self, email: &str) -> String {
+        Self::locator_scope(self.account_locator(email))
     }
 
     async fn request_code(

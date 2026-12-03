@@ -28,6 +28,20 @@ const MAX_RECORD: u64 = 4096;
 pub(super) struct Cursor {
     pub(super) integrated: Option<Integrated>,
     pub(super) offered: Option<Offer>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) integrated_at: Option<u64>,
+}
+
+impl Cursor {
+    pub(super) fn integrate(&mut self, snapshot: Integrated) {
+        if self.integrated != Some(snapshot) {
+            self.integrated = Some(snapshot);
+            self.integrated_at = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .ok()
+                .and_then(|duration| u64::try_from(duration.as_millis()).ok());
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
@@ -169,7 +183,7 @@ impl Store {
         if let Some(offer) = cursor.offered.filter(|offer| {
             offer.operation == exact.body().operation && offer.captured.head == head
         }) {
-            cursor.integrated = Some(offer.captured);
+            cursor.integrate(offer.captured);
             self.save(cursor)
         } else if cursor.integrated.is_none() && cursor.offered.is_none() {
             // An exact journal from before this device had a cursor supplies no capture proof.
@@ -275,8 +289,8 @@ mod tests {
         let store = Store::acquire(data.path(), target).unwrap();
         store
             .save(Cursor {
-                integrated: None,
                 offered: Some(offer),
+                ..Cursor::default()
             })
             .unwrap();
         assert!(Store::acquire(data.path(), target).is_err());
@@ -291,10 +305,13 @@ mod tests {
         assert!(store.confirm(2, &entry(offer.operation, 7)).is_err());
         assert!(store.load().unwrap().integrated.is_none());
         store.confirm(1, &entry(offer.operation, 7)).unwrap();
+        let applied = store.load().unwrap();
+        assert!(applied.integrated_at.is_some());
         store.confirm(1, &entry(offer.operation, 7)).unwrap();
         drop(store);
         let store = Store::acquire(data.path(), target).unwrap();
-        assert_eq!(store.load().unwrap().integrated, Some(offer.captured));
+        assert_eq!(store.load().unwrap(), applied);
+        assert_eq!(applied.integrated, Some(offer.captured));
         drop(store);
         let foreign = PinScope {
             copy: Uuid::new_v4(),
