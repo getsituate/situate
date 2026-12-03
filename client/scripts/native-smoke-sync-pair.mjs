@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
-import { lstat, readFile, realpath } from "node:fs/promises";
+import { lstat, readdir, readFile, realpath } from "node:fs/promises";
 import { createServer } from "node:net";
 import { dirname, join, relative } from "node:path";
 import { runSmokePhase } from "./native-smoke-runtime.mjs";
@@ -15,8 +15,19 @@ import {
   loopbackRelay,
 } from "./native-smoke-sync.mjs";
 
-const receiverEdit = "The garden gate opens at dawn.\n";
-const publisherEdit = "The garden gate opens at noon.\n";
+const oneSidedGate =
+  "The garden gate opens at noon.\nBeds need mulch.\nSeedlings need shade.\nThe gate closes at six.\n";
+const mergedGate =
+  "The garden gate opens at nine.\nBeds need mulch.\nSeedlings need shade.\nThe gate closes at eight.\n";
+const primaryPath = "garden-plan.md";
+const copyPath = "garden-plan (Conflict copy).md";
+const originalId = "83901d28-121a-4f08-a0c5-406aad7c7c17";
+const taskId =
+  "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[89ab][0-9a-f]{3}-[0-9a-f]{12}";
+const taskBytes = (title, id) =>
+  Buffer.from(
+    `---\nsituate-id: 'cd906f2c-d76e-4927-bb88-8ad0fa2b6101'\nowner: garden\n---\n\n- [ ] ${title} <!-- situate-task-id: ${id} -->\n[Task](situate:${id})\n`,
+  );
 const afterResolution = "A new note after the conflict.\n";
 const frostSha256 =
   "c6b153c4a9fac040f6475ae13f4812c7e030c2fadf5049a6e510a64b5b74aacc";
@@ -30,17 +41,55 @@ async function verifyNewDirectory(workspace) {
   assert.deepEqual(await readFile(path), Buffer.from("Seedlings · 水\n"));
 }
 
+export async function verifyPairResolution(source, installed) {
+  const expectedPaths = [copyPath, primaryPath, "gate.md"];
+  let receivedCopy;
+  for (const workspace of [source, installed]) {
+    const names = await readdir(workspace);
+    assert.deepEqual(
+      names
+        .filter((name) =>
+          /^(gate|schedule|garden-plan|review-plan)/u.test(name),
+        )
+        .sort(),
+      expectedPaths,
+    );
+    assert.deepEqual(
+      await readFile(join(workspace, "gate.md")),
+      Buffer.from(mergedGate),
+    );
+    assert.deepEqual(
+      await readFile(join(workspace, primaryPath)),
+      taskBytes("Plan winter beds", originalId),
+    );
+    const copy = await readFile(join(workspace, copyPath));
+    const id = copy
+      .toString("utf8")
+      .match(new RegExp(`<!-- situate-task-id: (${taskId}) -->`, "u"))?.[1];
+    assert.ok(id && id !== originalId);
+    assert.deepEqual(copy, taskBytes("Plan spring beds", id));
+    if (receivedCopy) assert.deepEqual(copy, receivedCopy);
+    receivedCopy = copy;
+  }
+}
+
 // Use the guest's private owner directory and keep comparison codes in memory.
 export async function pairBridge(
   path,
-  receiverRelay,
-  { verifyOffline, verifyDirectoryAbsent, verifyDirectoryReceived },
+  { publisher, receiver },
+  {
+    verifyOffline,
+    verifyDirectoryAbsent,
+    verifyDirectoryReceived,
+    verifyWriteReceived,
+  },
 ) {
   const messages = new Map();
   const codes = new Map();
   const sockets = new Set();
   let matched = "";
   const reference = "[0-9a-f]{32}";
+  const anchors = /^[0-9a-f]{40}:[0-9a-f]{40}$/u;
   const fields = {
     references: ["publisher", new RegExp(`^${reference}:${reference}$`)],
     offer: ["receiver", new RegExp(`^${reference}:[0-9a-f]{64}$`)],
@@ -52,11 +101,13 @@ export async function pairBridge(
     directoryReady: ["receiver", /^1$/],
     directory: ["publisher", /^[0-9a-f]{40}$/],
     directoryApplied: ["receiver", /^1$/],
+    writePublished: ["publisher", /^1$/],
     conflictOffline: ["receiver", /^1$/],
-    receiverEdited: ["receiver", /^1$/],
-    publisherEdited: ["publisher", /^1$/],
+    receiverEdited: ["receiver", anchors],
+    publisherOnline: ["publisher", /^1$/],
+    publisherEdited: ["publisher", anchors],
     conflictOnline: ["receiver", /^1$/],
-    resolutionSent: ["receiver", /^1$/],
+    resolutionSent: ["receiver", new RegExp(`^${taskId}$`, "u")],
     continued: ["publisher", /^1$/],
     stopped: ["receiver", /^1$/],
     last: ["publisher", /^1$/],
@@ -81,15 +132,15 @@ export async function pairBridge(
     const [writer, pattern] = fields[key];
     if (role !== writer || !pattern.test(value) || messages.has(key))
       return "!";
-    if (key === "offline") receiverRelay.setOnline(false);
+    if (key === "offline") receiver.setOnline(false);
     if (key === "transfer") {
       if (!messages.has("offline") || !messages.has("following")) return "!";
-      receiverRelay.truncateAfter(64 * 1024);
+      receiver.truncateAfter(64 * 1024);
     }
     if (key === "online") {
-      if (!messages.has("transfer") || !receiverRelay.truncated) return "!";
+      if (!messages.has("transfer") || !receiver.truncated) return "!";
       await verifyOffline();
-      receiverRelay.setOnline(true);
+      receiver.setOnline(true);
     }
     if (key === "directoryReady") {
       if (!messages.has("online")) return "!";
@@ -101,18 +152,27 @@ export async function pairBridge(
       await verifyDirectoryReceived();
     }
     const requires = {
-      conflictOffline: "directoryApplied",
+      writePublished: "directoryApplied",
+      conflictOffline: "writePublished",
       receiverEdited: "conflictOffline",
-      publisherEdited: "receiverEdited",
+      publisherOnline: "receiverEdited",
+      publisherEdited: "publisherOnline",
       conflictOnline: "publisherEdited",
       resolutionSent: "conflictOnline",
       continued: "resolutionSent",
       stopped: "continued",
+      last: "stopped",
+      reopenPaused: "last",
     };
     if (Object.hasOwn(requires, key) && !messages.has(requires[key]))
       return "!";
-    if (key === "conflictOffline") receiverRelay.setOnline(false);
-    if (key === "conflictOnline") receiverRelay.setOnline(true);
+    if (key === "conflictOffline") {
+      await verifyWriteReceived();
+      receiver.setOnline(false);
+      publisher.setOnline(false);
+    }
+    if (key === "publisherOnline") publisher.setOnline(true);
+    if (key === "conflictOnline") receiver.setOnline(true);
     messages.set(key, value);
     return "";
   }
@@ -184,7 +244,7 @@ export async function runSyncPairSmoke(executable, { syncPair, signal }) {
     const mail = await relay(paths.mail);
     const bridge = await pairBridge(
       join(dirname(paths.api), "pair.sock"),
-      receiver,
+      { publisher, receiver },
       {
         verifyOffline: async () => {
           const installed = await receiverWorkspace(root);
@@ -200,6 +260,13 @@ export async function runSyncPairSmoke(executable, { syncPair, signal }) {
         },
         verifyDirectoryReceived: async () => {
           await verifyNewDirectory(await receiverWorkspace(root));
+        },
+        verifyWriteReceived: async () => {
+          const installed = await receiverWorkspace(root);
+          assert.deepEqual(
+            await readFile(join(installed, "gate.md")),
+            Buffer.from(oneSidedGate),
+          );
         },
       },
     );
@@ -231,19 +298,8 @@ export async function runSyncPairSmoke(executable, { syncPair, signal }) {
     }
     const source = join(root, "publisher", "Garden");
     const installed = await receiverWorkspace(root);
+    await verifyPairResolution(source, installed);
     for (const workspace of [source, installed]) {
-      assert.deepEqual(
-        await readFile(join(workspace, "gate.md")),
-        Buffer.from(receiverEdit),
-      );
-      assert.deepEqual(
-        await readFile(join(workspace, "gate (Conflict copy).md")),
-        Buffer.from(publisherEdit),
-      );
-      await assert.rejects(
-        lstat(join(workspace, "gate (Conflict copy 2).md")),
-        { code: "ENOENT" },
-      );
       assert.deepEqual(
         await readFile(join(workspace, "continued.md")),
         Buffer.from(afterResolution),

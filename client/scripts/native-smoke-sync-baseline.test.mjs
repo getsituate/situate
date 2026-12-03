@@ -14,16 +14,11 @@ const window = {
     },
   },
 };
-runInNewContext(
-  await readFile(
-    new URL(
-      "../app/src-tauri/tests/support/sync-smoke-pair.js",
-      import.meta.url,
-    ),
-    "utf8",
-  ),
-  { window },
+const source = await readFile(
+  new URL("../app/src-tauri/tests/support/sync-smoke-pair.js", import.meta.url),
+  "utf8",
 );
+runInNewContext(source, { window });
 const { reopenBaseline, checkStoppedReopen } = window.syncSmokePair;
 const observe = (sync, readTime) => {
   const stages = [];
@@ -150,6 +145,80 @@ test("the stopped reopen check reports a heading that appears after the initial 
     "settings-true-section-other-footer-paused",
     "settings-true-section-paused-footer-paused",
   ]);
+});
+
+test("each device checks both branch anchors against the merged file and their respective renamed versions", async () => {
+  const primary = "garden-plan.md";
+  const copy = "garden-plan (Conflict copy).md";
+  const freshId = "82901d28-121a-8f08-a0c5-406aad7c7c17";
+  const task = (title, id) =>
+    `---\nsituate-id: 'cd906f2c-d76e-4927-bb88-8ad0fa2b6101'\nowner: garden\n---\n\n- [ ] ${title} <!-- situate-task-id: ${id} -->\n[Task](situate:${id})\n`;
+  const files = {
+    "gate.md":
+      "The garden gate opens at nine.\nBeds need mulch.\nSeedlings need shade.\nThe gate closes at eight.\n",
+    [primary]: task("Plan winter beds", "83901d28-121a-4f08-a0c5-406aad7c7c17"),
+    [copy]: task("Plan spring beds", freshId),
+  };
+  const [receiverGate, receiverTask, publisherGate, publisherTask] = [
+    "a",
+    "b",
+    "c",
+    "d",
+  ].map((value) => value.repeat(40));
+  const channel = {
+    async request(field) {
+      if (field === "receiverEdited") return `${receiverGate}:${receiverTask}`;
+      assert.equal(field, "publisherEdited");
+      return `${publisherGate}:${publisherTask}`;
+    },
+  };
+  for (const scope of ["publishing-workspace", "restored-workspace"]) {
+    const expected = new Map([
+      [receiverGate, ["gate.md", "gate.md"]],
+      [receiverTask, [primary, primary]],
+      [publisherGate, ["gate.md", "gate.md"]],
+      [publisherTask, ["review-plan.md", copy]],
+    ]);
+    const profile = {
+      nativeSmokeWait: {
+        async invoke(command, args) {
+          if (command === "workspace_sync_runtime")
+            return { scope, preservedFiles: [{ primary, copy }] };
+          assert.equal(command, "files_request");
+          const { workspaceId, operation, path, reference } = args.request;
+          assert.equal(workspaceId, scope);
+          let destination = path;
+          if (operation === "resolveReference") {
+            assert.equal(reference.kind, "live");
+            assert.equal(reference.workspaceId, scope);
+            const [sourcePath, target] = expected.get(reference.anchorRevision);
+            assert.equal(reference.path, sourcePath);
+            expected.delete(reference.anchorRevision);
+            destination = target;
+          } else {
+            assert.equal(operation, "read");
+          }
+          assert.ok(Object.hasOwn(files, destination));
+          return {
+            status: "ok",
+            document: {
+              path: destination,
+              version: { text: files[destination] },
+            },
+          };
+        },
+      },
+    };
+    runInNewContext(source, { window: profile });
+    assert.equal(
+      await profile.syncSmokePair.checkResolution(scope, channel, {
+        notice: true,
+        expectedId: freshId,
+      }),
+      freshId,
+    );
+    assert.equal(expected.size, 0);
+  }
 });
 
 test("the probe does not report unknown phases or raw native errors", async () => {
