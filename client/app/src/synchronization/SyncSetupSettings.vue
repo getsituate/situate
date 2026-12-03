@@ -17,17 +17,18 @@ import {
   SituateButton,
   SituateCheckbox,
   SituateDialog,
+  SituateInfoButton,
   SituateProgress,
 } from "@situate/ui";
 import ErrorDialog from "../errors/ErrorDialog.vue";
 import SyncSignIn from "./SyncSignIn.vue";
-import {
-  workspaceSyncSetup,
-  type SetupStatus,
-  type UploadProgress,
-} from "./setup";
+import { workspaceSyncSetup, type SetupStatus, type Transfer } from "./setup";
 
-const props = defineProps<{ scope: string; status: SetupStatus }>();
+const props = defineProps<{
+  scope: string;
+  status: SetupStatus;
+  transfer: Transfer | null;
+}>();
 const emit = defineEmits<{ status: [status: SetupStatus] }>();
 const id = useId();
 const action = useTemplateRef<InstanceType<typeof SituateButton>>("action");
@@ -36,14 +37,18 @@ const step = ref<"signIn" | "prepare" | "key" | "resume" | "upload">();
 const error = ref<MessageKey>();
 const key = ref("");
 const saved = ref(false);
-const progress = ref<UploadProgress>();
+const uploadProgress = computed(() => props.transfer?.progress);
+const working = computed(() => props.transfer?.state === "working");
+const interrupted = computed(
+  () => !working.value && props.transfer?.state === "attention",
+);
 const volume = computed(() => {
-  if (!progress.value) return undefined;
+  if (!uploadProgress.value) return undefined;
   const megabytes = (bytes: number) =>
     formatNumber(bytes / 1_000_000, undefined, { maximumFractionDigits: 2 });
   return t("syncSetup.uploadVolume", {
-    uploaded: megabytes(progress.value.uploaded),
-    total: megabytes(progress.value.total),
+    uploaded: megabytes(uploadProgress.value.uploaded),
+    total: megabytes(uploadProgress.value.total),
   });
 });
 let email = "";
@@ -142,16 +147,12 @@ async function upload() {
       : { action: "resumeUpload" as const, email, attemptId: id };
   confirmationId = "";
   step.value = "upload";
-  progress.value = undefined;
   key.value = "";
   saved.value = false;
   await nextTick();
   heading.value?.focus();
   try {
-    const reply = await workspaceSyncSetup(props.scope, request, (value) => {
-      if (active && attemptId === id && step.value === "upload")
-        progress.value = value;
-    });
+    const reply = await workspaceSyncSetup(props.scope, request);
     if (!active) return;
     if (reply.kind !== "published") throw new Error();
     emit("status", "published");
@@ -173,29 +174,41 @@ async function dismissError() {
 
 <template>
   <section class="settings-group sync-setup" :aria-labelledby="`${id}-status`">
-    <h3 :id="`${id}-status`" ref="heading" tabindex="-1">
-      {{
-        t(
-          step === "upload"
-            ? "syncSetup.uploading"
-            : status === "published"
-              ? "syncSetup.published"
-              : status === "linked"
-                ? "syncSetup.linked"
-                : status === "pending"
-                  ? "syncSetup.pending"
-                  : "syncSetup.localStatus",
-        )
-      }}
-    </h3>
-    <p v-if="step === 'prepare'" role="status">
+    <div class="sync-setup-heading">
+      <h3 :id="`${id}-status`" ref="heading" tabindex="-1">
+        {{
+          t(
+            working
+              ? "syncSetup.uploading"
+              : interrupted
+                ? "syncSetup.interrupted"
+                : status === "published"
+                  ? "syncSetup.published"
+                  : status === "linked"
+                    ? "syncSetup.linked"
+                    : status === "pending"
+                      ? "syncSetup.pending"
+                      : "syncSetup.localStatus",
+          )
+        }}
+      </h3>
+      <SituateInfoButton
+        v-if="interrupted"
+        :label="t('syncSetup.interruptedInfo')"
+        :text="t('syncSetup.interruptedHelp')"
+      />
+    </div>
+    <p
+      v-if="step === 'prepare' || (step === 'upload' && !transfer)"
+      role="status"
+    >
       {{ t("syncSetup.preparing") }}
     </p>
-    <template v-else-if="step === 'upload'">
+    <template v-else-if="working">
       <SituateProgress
         :label="t('syncSetup.uploadProgress')"
-        :value="progress?.uploaded"
-        :max="progress?.total"
+        :value="uploadProgress?.uploaded"
+        :max="uploadProgress?.total"
         :aria-valuetext="volume"
       />
       <p v-if="volume" class="sync-setup-volume">{{ volume }}</p>
@@ -204,12 +217,28 @@ async function dismissError() {
     <p v-else-if="status === 'published'">{{ t("syncSetup.publishedHelp") }}</p>
     <p v-else-if="status === 'linked'">{{ t("syncSetup.linkedHelp") }}</p>
     <template v-else>
-      <p>
+      <template v-if="interrupted && uploadProgress">
+        <SituateProgress
+          class="paused-upload"
+          :label="t('syncSetup.uploadProgress')"
+          :value="uploadProgress.uploaded"
+          :max="uploadProgress.total"
+          :aria-valuetext="volume"
+        />
+        <p v-if="volume" class="sync-setup-volume">{{ volume }}</p>
+      </template>
+      <p
+        v-if="
+          !interrupted || (transfer?.state === 'attention' && transfer.capacity)
+        "
+      >
         {{
           t(
-            status === "local"
-              ? "syncSetup.localDescription"
-              : "syncSetup.pendingHelp",
+            interrupted
+              ? "syncClose.capacity"
+              : status === "local"
+                ? "syncSetup.localDescription"
+                : "syncSetup.pendingHelp",
           )
         }}
       </p>
@@ -271,6 +300,14 @@ async function dismissError() {
 </template>
 
 <style scoped>
+.sync-setup-heading {
+  display: flex;
+  align-items: center;
+  gap: var(--situate-space-2);
+}
+.paused-upload {
+  --situate-accent-strong: var(--situate-muted);
+}
 .sync-setup-volume {
   color: var(--situate-muted);
   font-variant-numeric: tabular-nums;

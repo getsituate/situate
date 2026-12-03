@@ -20,6 +20,12 @@ async function settings(
     ({ available, optedIn, key, confirmationId, initialStatus }) => {
       let status = initialStatus;
       let failedUpload = false;
+      const progressValue = { uploaded: 12_000_000, total: 12_000_000 };
+      let transfer: {
+        state: string;
+        progress: typeof progressValue;
+        capacity?: boolean;
+      } | null = null;
       Reflect.set(window, "__syncPilotPreference", () => optedIn);
       Reflect.set(
         window,
@@ -34,20 +40,17 @@ async function settings(
         window,
         "__syncSetupInvoke",
         (
-          {
-            request,
-            progress,
-          }: {
-            request: { action: string; confirmationId?: string };
-            progress?: {
-              onmessage: (value: { uploaded: number; total: number }) => void;
-            };
-          },
+          { request }: { request: { action: string; confirmationId?: string } },
           published: () => void,
+          update: (value: typeof transfer) => void,
         ) => {
           switch (request.action) {
             case "status":
-              return { kind: "status", status: available ? status : null };
+              return {
+                kind: "status",
+                status: available ? status : null,
+                transfer,
+              };
             case "prepare":
               status = "pending";
               return failedUpload
@@ -62,7 +65,8 @@ async function settings(
                 request.confirmationId !== confirmationId
               )
                 throw new Error("Missing confirmation for the displayed key");
-              progress?.onmessage({ uploaded: 12_000_000, total: 12_000_000 });
+              transfer = { state: "working", progress: progressValue };
+              update(transfer);
               return new Promise((resolve, reject) => {
                 Reflect.set(
                   window,
@@ -70,10 +74,18 @@ async function settings(
                   (success: boolean) => {
                     if (success) {
                       status = "published";
+                      transfer = null;
+                      update(transfer);
                       published();
                       resolve({ kind: "published" });
                     } else {
                       failedUpload = true;
+                      transfer = {
+                        state: "attention",
+                        progress: progressValue,
+                        capacity: false,
+                      };
+                      update(transfer);
                       reject("syncSetup.uploadUnconfirmed");
                     }
                   },
@@ -124,6 +136,82 @@ async function finish(page: Page, success: boolean) {
 }
 
 test.use({ localizationMode: "real" });
+
+async function startUpload(page: Page) {
+  await settings(page, true, true);
+  await button(page, "Synchronization").click();
+  await useAccount(page, "Set up synchronization");
+  await page
+    .getByRole("checkbox", { name: "I saved this recovery key" })
+    .check();
+  await button(page, "Start upload").click();
+  await expect(
+    page.getByRole("progressbar", { name: "Upload progress" }),
+  ).toHaveAttribute("aria-valuenow", "12000000");
+}
+
+async function requestClose(page: Page) {
+  await button(page, "Workspace menu").click();
+  await page.getByRole("menuitem", { name: "Close workspace" }).click();
+  await expect(
+    page.getByRole("dialog", {
+      name: "Getting your workspace ready to close…",
+    }),
+  ).toBeVisible();
+}
+
+async function closes(page: Page) {
+  return page.evaluate(() =>
+    (
+      Reflect.get(window, "__ipcCalls") as {
+        command: string;
+        args: { action?: string; closeWithPendingSync?: boolean };
+      }[]
+    )
+      .filter(
+        ({ command, args }) =>
+          command === "workspace_action" && args.action === "close",
+      )
+      .map(({ args }) => args.closeWithPendingSync ?? false),
+  );
+}
+
+test("waiting closes only after the native publication signal", async ({
+  page,
+}) => {
+  await startUpload(page);
+  await page.clock.install();
+  await requestClose(page);
+  await page.clock.fastForward(3100);
+  await button(page, "Keep waiting").click();
+  await expect(
+    page.getByRole("dialog", { name: "Closing when the upload finishes" }),
+  ).toBeVisible();
+  expect(await closes(page)).toEqual([]);
+  await finish(page, true);
+  await expect.poll(() => closes(page)).toEqual([false]);
+});
+
+test("keep open cancels the close, and close now explicitly retains the pending upload", async ({
+  page,
+}) => {
+  await startUpload(page);
+  await page.clock.install();
+  await requestClose(page);
+  await page.clock.fastForward(3100);
+  await button(page, "Keep open").click();
+  await expect(page.getByRole("heading", { name: "Uploading" })).toBeVisible();
+  expect(await closes(page)).toEqual([]);
+  await finish(page, false);
+  await button(page, "Dismiss").click();
+  await requestClose(page);
+  await page.clock.fastForward(3100);
+  await expect(
+    page.getByRole("dialog", { name: "First upload is still pending" }),
+  ).toContainText("Your changes stay on this device", { ignoreCase: true });
+  await button(page, "Close now").click();
+  await expect.poll(() => closes(page)).toEqual([true]);
+});
 
 for (const [label, optedIn, available] of [
   ["opted out", false, true],
@@ -191,6 +279,16 @@ test("first upload requires the displayed key, resumes without redisplaying it, 
   });
   await expect(error).toContainText("Could not confirm the upload.");
   await button(page, "Dismiss").click();
+  await expect(
+    page.getByRole("heading", { name: "Upload interrupted" }),
+  ).toBeVisible();
+  await button(page, "About the interrupted upload").click();
+  await expect(
+    page.getByText(
+      "Your files stay on this device. Continue setup to resume the first upload.",
+    ),
+  ).toBeVisible();
+  await page.keyboard.press("Escape");
   await useAccount(page, "Continue setup");
   await expect(
     page.getByRole("dialog", { name: "Resume upload" }),

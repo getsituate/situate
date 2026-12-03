@@ -974,6 +974,15 @@ fn open_selected(
     Ok(())
 }
 fn close_session(app: &tauri::AppHandle, window: &str, id: &str) -> Result<bool, String> {
+    close_session_with_sync(app, window, id, false)
+}
+
+fn close_session_with_sync(
+    app: &tauri::AppHandle,
+    window: &str,
+    id: &str,
+    close_with_pending_sync: bool,
+) -> Result<bool, String> {
     let state = app.state::<Workspaces>();
     let process_window = {
         let inner = state
@@ -1018,6 +1027,25 @@ fn close_session(app: &tauri::AppHandle, window: &str, id: &str) -> Result<bool,
         return Ok(false);
     }
     let result = state.with_close_session(window, id, cfg!(mobile), |participant| {
+        if close_with_pending_sync && !participant.is_some_and(|session| session.window == window) {
+            return Err("native.workspace.close.other".into());
+        }
+        #[cfg(target_os = "macos")]
+        if !close_with_pending_sync
+            && !crate::lifecycle::quit_pending(app)
+            && let Some(session) = participant
+            && let Some(transfer) =
+                crate::sync_account::setup::product::close_transfer(app, &session.location)
+        {
+            crate::ai::cancel_close(app, id);
+            app.emit_to(
+                &session.window,
+                "workspace-sync-close-requested",
+                serde_json::json!({"scope": id, "transfer": transfer}),
+            )
+            .map_err(|_| "native.workspace.operation.failed")?;
+            return Ok(false);
+        }
         let outcome = crate::lifecycle::close_workspace(
             app,
             id,
@@ -1392,6 +1420,7 @@ pub async fn workspace_action(
     id: Option<String>,
     name: Option<String>,
     accent: Option<situate_core::appearance::Accent>,
+    close_with_pending_sync: Option<bool>,
 ) -> Result<bool, String> {
     tauri::async_runtime::spawn_blocking(move || {
         if action == "quit" {
@@ -1411,10 +1440,11 @@ pub async fn workspace_action(
             return Ok(true);
         }
         if action == "close" {
-            let result = close_session(
+            let result = close_session_with_sync(
                 &app,
                 window.label(),
                 id.as_deref().ok_or("native.workspace.choose")?,
+                close_with_pending_sync.unwrap_or(false),
             );
             emit(&app);
             return result;

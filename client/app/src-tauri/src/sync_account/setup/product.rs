@@ -7,7 +7,7 @@ use std::{
 
 use ring::rand::{SecureRandom, SystemRandom};
 use situate_sync_protocol::{Id, ReservationRejection};
-use tauri::{Emitter, Manager, ipc::Channel};
+use tauri::{Emitter, Manager};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
@@ -27,7 +27,7 @@ use crate::{
     workspaces::{self, AuthorizationSession},
 };
 
-use crate::sync_account::setup_ipc::{Progress, Reply, Request, Status};
+use crate::sync_account::setup_ipc::{Progress, Reply, Request, Status, Transfer};
 
 use super::{
     ConfirmedSetup, ShownSetup,
@@ -47,6 +47,7 @@ pub(crate) struct Sessions(Mutex<HashMap<String, Arc<SetupSession>>>);
 struct SetupSession {
     stopped: CancellationToken,
     draft: tokio::sync::Mutex<Option<Draft>>,
+    transfer: Mutex<Option<(Uuid, Transfer)>>,
 }
 
 struct Draft {
@@ -62,6 +63,17 @@ impl Sessions {
         Ok(sessions.entry(scope.to_owned()).or_default().clone())
     }
 
+    fn transfer(&self, scope: &str, binding: Uuid) -> Option<Transfer> {
+        let session = self.0.lock().ok()?.get(scope)?.clone();
+        session
+            .transfer
+            .lock()
+            .ok()?
+            .as_ref()
+            .filter(|(selected, _)| *selected == binding)
+            .map(|(_, transfer)| *transfer)
+    }
+
     pub(crate) fn close(&self, scope: &str) {
         if let Ok(mut sessions) = self.0.lock()
             && let Some(session) = sessions.remove(scope)
@@ -74,6 +86,7 @@ impl Sessions {
 struct Workspace<R: tauri::Runtime> {
     app: tauri::AppHandle<R>,
     window: String,
+    scope: String,
     session: Arc<AuthorizationSession>,
     data: PathBuf,
     source: Source,
@@ -129,13 +142,15 @@ pub(in crate::sync_account) async fn dispatch<R: tauri::Runtime>(
     window: &str,
     scope: &str,
     request: Request,
-    progress: Option<Channel<Progress>>,
 ) -> Result<Reply, String> {
     let status = matches!(request, Request::Status);
     let service = app.state::<Service>();
     let Some(http) = service.local_http().filter(|http| http.is_https()) else {
         return if status {
-            Ok(Reply::Status { status: None })
+            Ok(Reply::Status {
+                status: None,
+                transfer: None,
+            })
         } else {
             Err(FAILED.into())
         };
@@ -146,7 +161,10 @@ pub(in crate::sync_account) async fn dispatch<R: tauri::Runtime>(
         && !local_io(move || crate::sync_pilot::preference(&dir, None)).await?
     {
         return if status {
-            Ok(Reply::Status { status: None })
+            Ok(Reply::Status {
+                status: None,
+                transfer: None,
+            })
         } else {
             Err(FAILED.into())
         };
@@ -164,31 +182,29 @@ pub(in crate::sync_account) async fn dispatch<R: tauri::Runtime>(
     let native = Workspace {
         app: app.clone(),
         window: window.to_owned(),
+        scope: scope.to_owned(),
         session: authorization,
         data,
         source,
     };
     if status {
         let data = native.data.clone();
-        let status = local_io(move || {
-            match store.load() {
-                Ok(None) => Ok(Status::Local),
-                Ok(Some(binding)) => Ok(match binding.phase(&data) {
-                    Ok(Phase::Published) => Status::Published,
-                    Ok(Phase::Linked) => Status::Linked,
-                    _ => Status::Pending,
-                }),
-                // An unreadable binding must not be presented as a fresh setup.
-                Err(_) => Ok(Status::Pending),
-            }
-        })
-        .await?;
+        let (status, binding) = local_io(move || Ok(binding_status(&store, &data))).await?;
         if matches!(status, Status::Local) && native.check_portable_header().await.is_err() {
-            return Ok(Reply::Status { status: None });
+            return Ok(Reply::Status {
+                status: None,
+                transfer: None,
+            });
         }
         native.recheck_source().await?;
+        let transfer = binding.and_then(|(id, pending)| {
+            app.state::<Sessions>()
+                .transfer(scope, id)
+                .or_else(|| pending.then(interrupted))
+        });
         return Ok(Reply::Status {
             status: Some(status),
+            transfer,
         });
     }
     let session = workspaces::with_authorized_control(&app, window, &native.session, || {
@@ -197,12 +213,103 @@ pub(in crate::sync_account) async fn dispatch<R: tauri::Runtime>(
     let result = tokio::select! {
         biased;
         _ = session.stopped.cancelled() => Err(FAILED.into()),
-        outcome = change(&service, &native, store, http.service_namespace(), &session, request, progress) => outcome,
+        outcome = change(&service, &native, store, http.service_namespace(), &session, request) => outcome,
     };
     if matches!(result, Ok(Reply::Published)) {
         let _ = app.emit_to(window, "workspace-sync-published", scope);
     }
     result
+}
+
+fn interrupted() -> Transfer {
+    Transfer::Attention {
+        progress: None,
+        capacity: false,
+    }
+}
+
+fn binding_status(store: &BindingStore, data: &Path) -> (Status, Option<(Uuid, bool)>) {
+    match store.load() {
+        Ok(None) => (Status::Local, None),
+        Ok(Some(binding)) => match binding.phase(data) {
+            Ok(Phase::Published) => (Status::Published, None),
+            Ok(Phase::Linked) => (Status::Linked, None),
+            Ok(Phase::Genesis(..) | Phase::FirstUpload(_) | Phase::ResumeUpload(_)) => {
+                (Status::Pending, Some((binding.id(), true)))
+            }
+            Ok(Phase::ShowKey(_)) => (Status::Pending, Some((binding.id(), false))),
+            _ => (Status::Pending, None),
+        },
+        Err(_) => (Status::Pending, None),
+    }
+}
+
+pub(crate) fn close_transfer(
+    app: &tauri::AppHandle,
+    location: &situate_core::workspaces::Location,
+) -> Option<Transfer> {
+    let service = app.try_state::<Service>()?;
+    let http = service.local_http().filter(|http| http.is_https())?;
+    let data = app.path().app_local_data_dir().ok()?;
+    if !crate::sync_pilot::preference(&data, None).ok()? {
+        return None;
+    }
+    let data = private_data_root(&data).ok()?;
+    let source = Source::read(Path::new(&location.handle)).ok()?;
+    let store = BindingStore::new(&data, &location.id, source, http.service_namespace()).ok()?;
+    let (binding, pending) = binding_status(&store, &data).1?;
+    app.try_state::<Sessions>()?
+        .transfer(&location.id, binding)
+        .or_else(|| pending.then(interrupted))
+}
+
+struct Reporter<'a, R: tauri::Runtime> {
+    native: &'a Workspace<R>,
+    session: &'a SetupSession,
+    binding: Uuid,
+}
+
+impl<R: tauri::Runtime> Reporter<'_, R> {
+    fn set(&self, value: Option<Transfer>) {
+        if self.session.stopped.is_cancelled() {
+            return;
+        }
+        if let Ok(mut transfer) = self.session.transfer.lock() {
+            *transfer = value.map(|status| (self.binding, status));
+        }
+        let _ = self.native.app.emit_to(
+            &self.native.window,
+            "workspace-sync-transfer",
+            serde_json::json!({"scope": self.native.scope, "transfer": value}),
+        );
+    }
+
+    fn progress(&self, uploaded: u64, total: u64) {
+        let progress = Progress { uploaded, total };
+        self.set(Some(Transfer::Working {
+            progress: Some(progress),
+        }));
+    }
+
+    fn finish(&self, result: &Result<Reply, String>) {
+        let attention = result.as_ref().err().map(|error| {
+            let progress = match self
+                .session
+                .transfer
+                .lock()
+                .ok()
+                .and_then(|state| state.as_ref().map(|(_, transfer)| *transfer))
+            {
+                Some(Transfer::Working { progress }) => progress,
+                _ => None,
+            };
+            Transfer::Attention {
+                progress,
+                capacity: error == CAPACITY,
+            }
+        });
+        self.set(attention);
+    }
 }
 
 async fn change<R: tauri::Runtime>(
@@ -212,7 +319,6 @@ async fn change<R: tauri::Runtime>(
     namespace: Id,
     session: &SetupSession,
     request: Request,
-    progress: Option<Channel<Progress>>,
 ) -> Result<Reply, String> {
     if let Request::Cancel { attempt_id } = request {
         let mut draft = session.draft.lock().await;
@@ -268,6 +374,7 @@ async fn change<R: tauri::Runtime>(
         return Err(OTHER_ACCOUNT.into());
     }
     let (binding, mut phase) = inspect(data, binding).await?;
+    let binding_id = binding.id();
     if preparing && matches!(phase, Phase::Reserve) {
         native.recheck_source().await?;
         let state = service
@@ -297,7 +404,12 @@ async fn change<R: tauri::Runtime>(
         phase = inspect(data, binding).await?.1;
     }
     native.reauthorize()?;
-    match (&request, phase) {
+    let reporter = Reporter {
+        native,
+        session,
+        binding: binding_id,
+    };
+    let result = match (&request, phase) {
         (_, Phase::Published) => Ok(Reply::Published),
         (_, Phase::ReservationRejected(reason)) => Err(rejected(reason)),
         (Request::Prepare { .. }, Phase::ShowKey(target)) if slot.is_none() => {
@@ -344,7 +456,7 @@ async fn change<R: tauri::Runtime>(
                 email,
                 target,
                 GenesisIntent::Confirmed(Arc::new(draft.shown.confirm_saved())),
-                progress,
+                &reporter,
             )
             .await
         }
@@ -355,7 +467,7 @@ async fn change<R: tauri::Runtime>(
                 email,
                 target,
                 GenesisIntent::Resume(Some(operation)),
-                progress,
+                &reporter,
             )
             .await
         }
@@ -366,23 +478,35 @@ async fn change<R: tauri::Runtime>(
                 email,
                 target,
                 GenesisIntent::Resume(None),
-                progress,
+                &reporter,
             )
             .await
         }
         (Request::ResumeUpload { .. }, Phase::ResumeUpload(target)) => {
+            reporter.set(Some(Transfer::Working { progress: None }));
             publish(
                 service,
                 native,
                 email,
                 target,
                 PublicationAttempt::Retry,
-                progress,
+                &reporter,
             )
             .await
         }
         _ => Err(FAILED.into()),
+    };
+    if matches!(
+        session
+            .transfer
+            .lock()
+            .ok()
+            .and_then(|state| state.as_ref().map(|(_, transfer)| *transfer)),
+        Some(Transfer::Working { .. })
+    ) {
+        reporter.finish(&result);
     }
+    result
 }
 
 enum GenesisIntent {
@@ -396,9 +520,10 @@ async fn first_upload<R: tauri::Runtime>(
     email: &str,
     target: CreatorTarget,
     intent: GenesisIntent,
-    progress: Option<Channel<Progress>>,
+    reporter: &Reporter<'_, R>,
 ) -> Result<Reply, String> {
     native.recheck_source().await?;
+    reporter.set(Some(Transfer::Working { progress: None }));
     let (attempt, expected) = match intent {
         GenesisIntent::Confirmed(confirmed) => (GenesisAttempt::Start(confirmed), None),
         GenesisIntent::Resume(operation) => (GenesisAttempt::Lookup, operation),
@@ -468,7 +593,7 @@ async fn first_upload<R: tauri::Runtime>(
             prepared,
             signing: &creator.signing,
         })),
-        progress,
+        reporter,
     )
     .await
 }
@@ -479,7 +604,7 @@ async fn publish<R: tauri::Runtime>(
     email: &str,
     target: CreatorTarget,
     attempt: PublicationAttempt<'_>,
-    progress: Option<Channel<Progress>>,
+    reporter: &Reporter<'_, R>,
 ) -> Result<Reply, String> {
     native.recheck_source().await?;
     coordinate_with_progress(
@@ -488,11 +613,7 @@ async fn publish<R: tauri::Runtime>(
         target.pin_scope(),
         attempt,
         || native.reauthorize().is_ok(),
-        |uploaded, total| {
-            if let Some(channel) = &progress {
-                let _ = channel.send(Progress { uploaded, total });
-            }
-        },
+        |uploaded, total| reporter.progress(uploaded, total),
     )
     .await
     .map_err(|error| match error {
@@ -548,5 +669,28 @@ fn genesis_error(error: GenesisError) -> String {
     match error {
         GenesisError::Rejected(reason) => rejected(reason),
         _ => FAILED.into(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn live_transfer_is_read_only_for_the_selected_binding_and_discarded_on_close() {
+        let sessions = Sessions::default();
+        let session = sessions.select("first").unwrap();
+        let binding = Uuid::new_v4();
+        *session.transfer.lock().unwrap() = Some((binding, Transfer::Working { progress: None }));
+        assert!(sessions.transfer("other", binding).is_none());
+        assert!(sessions.transfer("first", Uuid::new_v4()).is_none());
+        assert!(matches!(
+            sessions.transfer("first", binding),
+            Some(Transfer::Working { .. })
+        ));
+        sessions.close("first");
+        assert!(session.stopped.is_cancelled());
+        assert!(sessions.transfer("first", binding).is_none());
+        assert!(!sessions.select("first").unwrap().stopped.is_cancelled());
     }
 }

@@ -1,5 +1,4 @@
 use serde::{Deserialize, Serialize};
-use tauri::ipc::JavaScriptChannelId;
 use uuid::Uuid;
 #[cfg(target_os = "macos")]
 use zeroize::Zeroizing;
@@ -36,6 +35,9 @@ pub(crate) enum Request {
 pub(crate) enum Reply {
     Status {
         status: Option<Status>,
+        #[cfg(target_os = "macos")]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        transfer: Option<Transfer>,
     },
     #[cfg(target_os = "macos")]
     Key {
@@ -71,7 +73,20 @@ pub(crate) enum Status {
 }
 
 #[cfg(target_os = "macos")]
-#[derive(Serialize)]
+#[derive(Clone, Copy, Serialize)]
+#[serde(tag = "state", rename_all = "camelCase")]
+pub(crate) enum Transfer {
+    Working {
+        progress: Option<Progress>,
+    },
+    Attention {
+        progress: Option<Progress>,
+        capacity: bool,
+    },
+}
+
+#[cfg(target_os = "macos")]
+#[derive(Clone, Copy, Serialize)]
 pub(crate) struct Progress {
     pub uploaded: u64,
     pub total: u64,
@@ -82,24 +97,21 @@ pub(crate) async fn workspace_sync_setup<R: tauri::Runtime>(
     webview: tauri::Webview<R>,
     scope: String,
     request: Request,
-    progress: Option<JavaScriptChannelId>,
 ) -> Result<Reply, String> {
     #[cfg(target_os = "macos")]
     {
         use tauri::Manager;
-        let channel = progress.map(|id| id.channel_on(webview.clone()));
         super::setup::product::dispatch(
             webview.app_handle().clone(),
             webview.window().label(),
             &scope,
             request,
-            channel,
         )
         .await
     }
     #[cfg(not(target_os = "macos"))]
     {
-        let _ = (webview, scope, progress);
+        let _ = (webview, scope);
         match request {
             Request::Status => Ok(Reply::Status { status: None }),
             Request::Prepare { email, attempt_id }
