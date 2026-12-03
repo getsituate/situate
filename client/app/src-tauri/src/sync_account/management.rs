@@ -74,7 +74,11 @@ impl ManagementSelection {
             JournalKind::Workspace => b"situate/native/copy-management/v1\0",
             JournalKind::ChooserFence => b"situate/native/chooser-fence/v1\0",
             JournalKind::ChooserDeletion => {
-                return chooser_deletion_binding(self.scope.service, self.scope.account, self.actor);
+                return chooser_deletion_binding(
+                    self.scope.service,
+                    self.scope.account,
+                    self.actor,
+                );
             }
         };
         let hash = Sha256::new()
