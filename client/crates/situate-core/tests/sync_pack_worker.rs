@@ -19,9 +19,9 @@ fn main() -> ExitCode {
 mod macos {
     use std::{
         fs,
-        io::{self, Write},
+        io::{self, Read, Write},
         num::NonZeroU64,
-        os::fd::AsRawFd,
+        os::{fd::AsRawFd, unix::fs::PermissionsExt},
         path::Path,
     };
 
@@ -30,7 +30,8 @@ mod macos {
     use sha1collisiondetection::Sha1CD;
     use sha2::{Digest, Sha256};
     use situate_core::sync_pack::{
-        PackPreflight, PackPreflightLimits, preflight_authenticated_pack_isolated,
+        PackObjectKind, PackPreflight, PackPreflightLimits, decode_authenticated_pack,
+        export_commits, preflight_authenticated_pack_isolated,
     };
     use situate_sync_protocol::{
         AuthenticatedPack, EntryBody, Head, RecoveryRecord, Scope, SignedEntry, Transition,
@@ -63,7 +64,10 @@ mod macos {
 
     pub(super) fn verify() {
         let installed = std::env::current_exe().unwrap().canonicalize().unwrap();
-        let stage = tempfile::tempdir().unwrap();
+        let stage = tempfile::Builder::new()
+            .permissions(fs::Permissions::from_mode(0o700))
+            .tempdir()
+            .unwrap();
         let secret = tempfile::tempfile_in(stage.path()).unwrap();
         let fd = unsafe { libc::fcntl(secret.as_raw_fd(), libc::F_DUPFD, SENTINEL_FD) };
         assert_eq!(fd, SENTINEL_FD);
@@ -125,6 +129,12 @@ mod macos {
             ),
         ] {
             assert_eq!(run(&installed, &bytes, lower).unwrap_err().kind(), kind);
+            assert_eq!(
+                decode_authenticated_pack(authenticate(&bytes, stage.path()), lower, stage.path())
+                    .unwrap_err()
+                    .kind(),
+                kind
+            );
         }
         assert_eq!(
             run(Path::new("/usr/bin/true"), &bytes, limits)
@@ -158,9 +168,90 @@ mod macos {
             run(&installed, &delta, limits).unwrap_err().kind(),
             io::ErrorKind::InvalidData
         );
+        let mut corrupt = bytes.clone();
+        *corrupt.last_mut().unwrap() ^= 1;
+        for invalid in [&unsupported, &delta, &corrupt] {
+            assert_eq!(
+                decode_authenticated_pack(
+                    authenticate(invalid, stage.path()),
+                    limits,
+                    stage.path()
+                )
+                .unwrap_err()
+                .kind(),
+                io::ErrorKind::InvalidData
+            );
+            assert!(fs::read_dir(stage.path()).unwrap().next().is_none());
+        }
         assert_eq!(unsafe { libc::close(fd) }, 0);
         assert!(fs::read_dir(stage.path()).unwrap().next().is_none());
-        println!("Isolated authenticated pack preflight passed");
+        verify_export_round_trip(stage.path());
+        println!("Authenticated pack worker and decoded object transport passed");
+    }
+
+    fn verify_export_round_trip(stage: &Path) {
+        let source = tempfile::tempdir().unwrap();
+        let repository = git2::Repository::init_bare(source.path()).unwrap();
+        let blob = repository.blob(b"notes").unwrap();
+        let mut tree = repository.treebuilder(None).unwrap();
+        tree.insert("note.md", blob, 0o100644).unwrap();
+        let tree = repository.find_tree(tree.write().unwrap()).unwrap();
+        let signature =
+            git2::Signature::new("Test", "test@example.invalid", &git2::Time::new(1, 0)).unwrap();
+        let commit = repository
+            .commit(None, &signature, &signature, "Fixture", &tree, &[])
+            .unwrap();
+        let odb = repository.odb().unwrap();
+        let mut expected = [
+            (commit, PackObjectKind::Commit),
+            (tree.id(), PackObjectKind::Tree),
+            (blob, PackObjectKind::Blob),
+        ]
+        .into_iter()
+        .map(|(id, kind)| {
+            (
+                id.as_bytes().try_into().unwrap(),
+                (kind, odb.read(id).unwrap().data().to_vec()),
+            )
+        })
+        .collect::<std::collections::BTreeMap<[u8; 20], _>>();
+        let object_bytes = expected
+            .values()
+            .map(|(_, data)| data.len() as u64)
+            .max()
+            .unwrap();
+        let inflated_bytes = expected.values().map(|(_, data)| data.len() as u64).sum();
+        let mut bytes = Vec::new();
+        export_commits(&repository, source.path(), &[commit], stage, 4096)
+            .unwrap()
+            .read_to_end(&mut bytes)
+            .unwrap();
+        let limits = PackPreflightLimits {
+            pack_bytes: bytes.len() as u64,
+            objects: 3,
+            object_bytes,
+            inflated_bytes,
+        };
+        let decode = || decode_authenticated_pack(authenticate(&bytes, stage), limits, stage);
+        let mut decoded = decode().unwrap();
+        assert_eq!(decoded.object_count(), 3);
+        assert_eq!(decoded.inflated_bytes(), inflated_bytes);
+        assert_eq!(decode().unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        assert!(fs::read_dir(stage).unwrap().next().is_none());
+        for ordinal in (0..3).rev() {
+            let mut object = decoded.object(ordinal).unwrap().unwrap();
+            let (kind, body) = expected.remove(&object.id()).unwrap();
+            assert_eq!(object.kind(), kind);
+            assert_eq!(object.byte_length(), body.len() as u64);
+            let mut actual = Vec::new();
+            object.read_to_end(&mut actual).unwrap();
+            assert_eq!(actual, body);
+        }
+        assert!(expected.is_empty());
+        assert!(decoded.object(3).unwrap().is_none());
+        drop(decoded);
+        assert!(decode().is_ok());
+        assert!(fs::read_dir(stage).unwrap().next().is_none());
     }
 
     fn authenticate(bytes: &[u8], stage: &Path) -> AuthenticatedPack {

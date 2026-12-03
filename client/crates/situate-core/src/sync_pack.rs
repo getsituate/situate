@@ -8,14 +8,35 @@ use std::{
     path::Path,
 };
 
+mod decode;
 mod preflight;
 mod worker;
 
-pub use preflight::{PackPreflight, PackPreflightLimits, preflight_ordinary_pack};
+pub use decode::{DecodedPack, DecodedPackObject, decode_authenticated_pack};
+pub use preflight::{PackObjectKind, PackPreflight, PackPreflightLimits, preflight_ordinary_pack};
 pub use worker::{preflight_authenticated_pack_isolated, run_pack_preflight_worker};
 
 const MAX_PACK_OBJECTS: usize = 1_000_000;
 const PACK_V2: &[u8; 8] = b"PACK\0\0\0\x02";
+#[cfg(target_os = "macos")]
+const NETWORK_PREFLIGHT_CAPS: PackPreflightLimits = PackPreflightLimits {
+    pack_bytes: 64 * 1024 * 1024,
+    objects: 100_000,
+    object_bytes: 64 * 1024 * 1024,
+    inflated_bytes: 256 * 1024 * 1024,
+};
+
+#[cfg(target_os = "macos")]
+fn clamp_network_limits(limits: PackPreflightLimits) -> PackPreflightLimits {
+    PackPreflightLimits {
+        pack_bytes: limits.pack_bytes.min(NETWORK_PREFLIGHT_CAPS.pack_bytes),
+        objects: limits.objects.min(NETWORK_PREFLIGHT_CAPS.objects),
+        object_bytes: limits.object_bytes.min(NETWORK_PREFLIGHT_CAPS.object_bytes),
+        inflated_bytes: limits
+            .inflated_bytes
+            .min(NETWORK_PREFLIGHT_CAPS.inflated_bytes),
+    }
+}
 
 /// Packs the Git ancestry and trees of a valid set of commit IDs without external
 /// delta bases. The caller must keep the commits retained throughout export. This
@@ -169,10 +190,21 @@ pub fn preflight_authenticated_pack(
 }
 
 fn prepare_ordinary_pack<R: Read + Seek>(
+    pack: R,
+    byte_length: u64,
+    limits: PackPreflightLimits,
+) -> io::Result<(R, PackPreflight)> {
+    let (mut pack, limits) = bind_ordinary_pack(pack, byte_length, limits)?;
+    let summary = preflight_ordinary_pack(&mut pack, limits)?;
+    pack.rewind()?;
+    Ok((pack, summary))
+}
+
+fn bind_ordinary_pack<R: Read + Seek>(
     mut pack: R,
     byte_length: u64,
     mut limits: PackPreflightLimits,
-) -> io::Result<(R, PackPreflight)> {
+) -> io::Result<(R, PackPreflightLimits)> {
     if byte_length > limits.pack_bytes {
         return Err(pack_size_limit());
     }
@@ -184,9 +216,7 @@ fn prepare_ordinary_pack<R: Read + Seek>(
     // libgit2 decodes entry lengths through unsigned long, which is 32-bit on Windows.
     limits.object_bytes = limits.object_bytes.min(u64::from(u32::MAX));
     pack.rewind()?;
-    let summary = preflight_ordinary_pack(&mut pack, limits)?;
-    pack.rewind()?;
-    Ok((pack, summary))
+    Ok((pack, limits))
 }
 
 /// Indexes one locally generated standalone version 2 SHA-1 Git pack in a fresh

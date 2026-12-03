@@ -21,6 +21,14 @@ pub struct PackPreflight {
     pub inflated_bytes: u64,
 }
 
+/// Type encoded in an ordinary Git pack entry.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PackObjectKind {
+    Commit,
+    Tree,
+    Blob,
+}
+
 /// Scans one Git v2 SHA-1 pack containing only non-delta commits, trees and blobs.
 /// Checks framing, the checksum and actual inflation against the byte and object
 /// budgets. Does not verify object contents or dependencies, resolve deltas,
@@ -28,6 +36,34 @@ pub struct PackPreflight {
 pub fn preflight_ordinary_pack(
     pack: impl Read,
     limits: PackPreflightLimits,
+) -> io::Result<PackPreflight> {
+    scan_ordinary_pack(pack, limits, &mut ())
+}
+
+pub(super) trait PackSink {
+    fn begin_pack(&mut self, _objects: u32) -> io::Result<()> {
+        Ok(())
+    }
+
+    fn begin_object(&mut self, _kind: PackObjectKind, _bytes: u64) -> io::Result<()> {
+        Ok(())
+    }
+
+    fn write_chunk(&mut self, _bytes: &[u8]) -> io::Result<()> {
+        Ok(())
+    }
+
+    fn end_object(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+impl PackSink for () {}
+
+pub(super) fn scan_ordinary_pack(
+    pack: impl Read,
+    limits: PackPreflightLimits,
+    sink: &mut impl PackSink,
 ) -> io::Result<PackPreflight> {
     let mut input = PackInput::new(pack, limits.pack_bytes);
     let header = input.read_array::<12>(true)?;
@@ -39,11 +75,12 @@ pub fn preflight_ordinary_pack(
         return Err(pack_object_limit());
     }
 
+    sink.begin_pack(declared_objects)?;
     let mut scratch = [0; SCRATCH_BYTES];
     let mut decoder = Decompress::new(true);
     let mut inflated_bytes = 0;
     for _ in 0..declared_objects {
-        let declared_size = read_entry_size(&mut input)?;
+        let (kind, declared_size) = read_entry_header(&mut input)?;
         if declared_size > limits.object_bytes
             || declared_size > limits.inflated_bytes - inflated_bytes
         {
@@ -52,7 +89,10 @@ pub fn preflight_ordinary_pack(
                 "Git pack exceeds the inflation budget",
             ));
         }
-        inflated_bytes += inflate_entry(&mut input, &mut decoder, &mut scratch, declared_size)?;
+        sink.begin_object(kind, declared_size)?;
+        inflated_bytes +=
+            inflate_entry(&mut input, &mut decoder, &mut scratch, declared_size, sink)?;
+        sink.end_object()?;
     }
 
     let checksum = std::mem::take(&mut input.hash)
@@ -69,11 +109,14 @@ pub fn preflight_ordinary_pack(
     })
 }
 
-fn read_entry_size(input: &mut PackInput<impl Read>) -> io::Result<u64> {
+fn read_entry_header(input: &mut PackInput<impl Read>) -> io::Result<(PackObjectKind, u64)> {
     let [mut byte] = input.read_array::<1>(true)?;
-    if !matches!((byte >> 4) & 7, 1..=3) {
-        return Err(invalid_pack("Unsupported Git pack entry type"));
-    }
+    let kind = match (byte >> 4) & 7 {
+        1 => PackObjectKind::Commit,
+        2 => PackObjectKind::Tree,
+        3 => PackObjectKind::Blob,
+        _ => return Err(invalid_pack("Unsupported Git pack entry type")),
+    };
     let mut size = u64::from(byte & 0x0f);
     let mut shift = 4;
     while byte & 0x80 != 0 {
@@ -88,7 +131,7 @@ fn read_entry_size(input: &mut PackInput<impl Read>) -> io::Result<u64> {
         size |= group << shift;
         shift += 7;
     }
-    Ok(size)
+    Ok((kind, size))
 }
 
 fn inflate_entry(
@@ -96,6 +139,7 @@ fn inflate_entry(
     decoder: &mut Decompress,
     scratch: &mut [u8; SCRATCH_BYTES],
     declared_size: u64,
+    sink: &mut impl PackSink,
 ) -> io::Result<u64> {
     decoder.reset(true);
     loop {
@@ -118,6 +162,7 @@ fn inflate_entry(
         if inflated > declared_size {
             return Err(invalid_pack("Git pack entry exceeds its declared size"));
         }
+        sink.write_chunk(&scratch[..(inflated - before_out) as usize])?;
         if status == Status::StreamEnd {
             return if inflated == declared_size {
                 Ok(inflated)
@@ -203,6 +248,7 @@ mod tests {
                 &mut Decompress::new(true),
                 &mut [0; SCRATCH_BYTES],
                 declared_size,
+                &mut (),
             )
         };
         assert_eq!(scan(&compressed, expected).unwrap(), expected);
