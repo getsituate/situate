@@ -22,6 +22,7 @@ use situate_sync_protocol::{
 use super::{client::RecordSession, local_http::LocalHttp};
 
 mod catalog;
+mod restart;
 
 const PATH: &str = "/v1/sync/records";
 const MEDIA_TYPE: &str = "application/vnd.situate.sync+cbor";
