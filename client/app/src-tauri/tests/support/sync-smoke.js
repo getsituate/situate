@@ -155,7 +155,18 @@
         await click("Unlock");
         await heading("Choose where to save this workspace");
         await fill(".restore input", "Restored garden");
+        await mark("download");
         await click("Download and open");
+        checkpoint = "opening downloaded workspace";
+        await wait(
+          () => {
+            if (document.querySelector("dialog.error-dialog[open]"))
+              throw new Error("Download reported an error");
+            return !document.querySelector(".restore");
+          },
+          "The restore chooser did not close",
+          { timeout: 60000 },
+        );
         // The newly opened workspace verifies its own binding.
         return;
       }

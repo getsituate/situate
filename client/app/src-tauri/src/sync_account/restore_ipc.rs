@@ -69,7 +69,33 @@ pub(crate) enum Reply {
 #[tauri::command]
 pub(crate) async fn sync_restore(app: tauri::AppHandle, request: Action) -> Result<Reply, String> {
     #[cfg(target_os = "macos")]
-    return macos::restore(app, request).await;
+    {
+        #[cfg(feature = "native-smoke")]
+        let observe =
+            crate::native_smoke::sync::active() && matches!(&request, Action::Download { .. });
+        let result = macos::restore(app, request).await;
+        #[cfg(feature = "native-smoke")]
+        if observe {
+            let outcome = match &result {
+                Ok(_) => "opened",
+                Err(error)
+                    if error.len() < 80
+                        && error.strip_prefix("syncRestore.").is_some_and(|code| {
+                            code.bytes().all(|byte| byte.is_ascii_alphabetic())
+                        }) =>
+                {
+                    error
+                }
+                Err(_) => "failed",
+            };
+            crate::native_smoke::progress(
+                "main",
+                "sync-download-result",
+                serde_json::json!({"outcome": outcome}),
+            );
+        }
+        result
+    }
     #[cfg(not(target_os = "macos"))]
     {
         let _ = app;
