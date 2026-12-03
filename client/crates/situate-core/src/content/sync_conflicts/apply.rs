@@ -62,6 +62,7 @@ pub struct StagedConflictTree {
     _directory: tempfile::TempDir,
     tree: Oid,
     revisions: ConflictRevisions,
+    selects_incoming: bool,
 }
 
 impl StagedConflictTree {
@@ -167,7 +168,10 @@ pub fn prepare_conflict_tree(
             layout.add(copy, Some(incoming))?;
         }
     }
-    layout.stage(revisions, private_staging)
+    let selects_incoming = choices
+        .values()
+        .all(|choice| matches!(choice, Choice::Incoming));
+    layout.stage(revisions, selects_incoming, private_staging)
 }
 
 struct Inputs<'a> {
@@ -306,6 +310,7 @@ impl<'a> Layout<'a> {
     fn stage(
         self,
         revisions: ConflictRevisions,
+        selects_incoming: bool,
         parent: &Path,
     ) -> Result<StagedConflictTree, PreparationError> {
         let directory = tempfile::tempdir_in(staging_parent(parent)?)?;
@@ -333,6 +338,7 @@ impl<'a> Layout<'a> {
             _directory: directory,
             tree,
             revisions,
+            selects_incoming,
         })
     }
 }

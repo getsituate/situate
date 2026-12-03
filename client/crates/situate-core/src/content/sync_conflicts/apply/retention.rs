@@ -11,6 +11,8 @@ use std::{
     path::Path,
 };
 
+pub mod linear;
+
 const MERGE_REF_PREFIX: &str = "refs/situate/sync/merges/";
 const MAX_HISTORY_BYTES: usize = 512 << 20;
 
