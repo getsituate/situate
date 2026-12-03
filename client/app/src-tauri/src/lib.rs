@@ -20,9 +20,9 @@ mod theme_selection;
 
 mod conversation_projection;
 mod device_locale;
-mod diagnostic_incidents;
 #[cfg(desktop)]
 mod device_secret;
+mod diagnostic_incidents;
 mod diagnostics;
 mod dictation;
 #[cfg(target_os = "ios")]

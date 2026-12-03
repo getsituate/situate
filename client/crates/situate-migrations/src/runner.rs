@@ -172,14 +172,7 @@ fn admit(
     let path = std::path::absolute(root)?;
     let root = Dir::open_ambient_dir(&path, ambient_authority())?;
     let managed = fs::child(&root, ".situate")?;
-    admit_opened(
-        path,
-        &root,
-        &managed,
-        migrations,
-        exclusive,
-        plugin_history,
-    )
+    admit_opened(path, &root, &managed, migrations, exclusive, plugin_history)
 }
 
 fn admit_opened(

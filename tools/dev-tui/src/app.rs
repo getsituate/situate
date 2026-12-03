@@ -830,7 +830,7 @@ pub(crate) mod tests {
     async fn action_shortcuts_and_menu_entries_select_the_same_tasks() {
         for (index, shortcut, task) in [
             (0, 'c', Task::Desktop),
-            (9, 'C', Task::DesktopPeer),
+            (10, 'C', Task::DesktopPeer),
             (2, 'a', Task::Docs),
             (3, 'd', Task::Design),
             (4, 'w', Task::Website),

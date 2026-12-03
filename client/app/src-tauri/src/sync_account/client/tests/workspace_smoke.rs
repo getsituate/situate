@@ -160,7 +160,6 @@ async fn two_native_sessions_publish_and_restore_a_workspace() {
         },
         source,
         workspace_id,
-        APP_VERSION,
         a,
         BUDGET,
     )
@@ -240,7 +239,6 @@ async fn two_native_sessions_publish_and_restore_a_workspace() {
         },
         source,
         workspace_id,
-        APP_VERSION,
         a,
         BUDGET,
     )
@@ -296,7 +294,7 @@ async fn two_native_sessions_publish_and_restore_a_workspace() {
         NOTE
     );
     let location = situate_core::workspaces::inspect(root).unwrap();
-    let _lease = situate_migrations::prepare(root, APP_VERSION).unwrap();
+    let _lease = situate_migrations::prepare(root).unwrap();
     let marker = root.join(".situate");
     let history = ContentStore::open_existing_history(root, &marker).unwrap();
     let (_, path, note) = history.resolve_reference(&moved).unwrap().unwrap();
@@ -367,7 +365,7 @@ fn random_id() -> [u8; 32] {
 fn make_workspace(parent: &Path) -> (Location, ContentReference, ContentReference) {
     let location = create_for_onboarding(parent, "Garden").unwrap();
     let root = Path::new(&location.handle);
-    let lease = situate_migrations::prepare(root, APP_VERSION).unwrap();
+    let lease = situate_migrations::prepare(root).unwrap();
     fs::create_dir(root.join("Notes")).unwrap();
     fs::write(root.join("Notes/Entrance.md"), "Check the gate.").unwrap();
     fs::write(root.join("Notes/Notice.md"), "Old notice").unwrap();

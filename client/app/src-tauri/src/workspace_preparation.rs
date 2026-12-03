@@ -123,9 +123,9 @@ pub(crate) fn prepare_installation(
 }
 
 #[cfg(all(test, unix, desktop))]
-pub(crate) fn prepare_capture_fixture(root: &std::path::Path, version: &str) -> PreparedWorkspace {
+pub(crate) fn prepare_capture_fixture(root: &std::path::Path) -> PreparedWorkspace {
     PreparedWorkspace {
-        _lease: situate_migrations::prepare(root, version).unwrap(),
+        _lease: situate_migrations::prepare(root).unwrap(),
     }
 }
 

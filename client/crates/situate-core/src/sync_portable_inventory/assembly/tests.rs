@@ -82,6 +82,7 @@ fn exact_revision_reopens_in_an_independent_workspace_without_activating_recover
             ..Default::default()
         },
         None,
+        false,
     )
     .unwrap();
     ai.set_conversation_archived("retained", true).unwrap();
