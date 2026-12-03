@@ -16,6 +16,10 @@ const dialog = (page: Page, name: string) =>
   page.getByRole("dialog", { name, exact: true });
 
 type Answer = { reply: object } | { error: object } | { defer: object };
+const deletionAccount = "00112233-4455-4677-8899-aabbccddeeff";
+const deletionDevice = "12345678-9abc-4def-8012-3456789abcde";
+const deletionCopy = "12223242-4252-4272-8292-a2b2c2d2e2f2";
+const deletionFlow = "c1c2c3c4-c5c6-4c7c-8c8c-c9c0c1c2c3c4";
 async function start(
   page: Page,
   available: boolean,
@@ -78,6 +82,146 @@ async function requests(page: Page) {
       .map(({ args }) => args.request),
   );
 }
+
+async function openDeletion(
+  page: Page,
+  outcome: "deleted" | "sessionExpired" = "deleted",
+) {
+  await page.addInitScript(
+    ({ account, device, copy, flow, outcome }) => {
+      Reflect.set(
+        window,
+        "__syncAccountDeletionInvoke",
+        (request: { action: string }) => {
+          switch (request.action) {
+            case "review":
+              return { kind: "review", account, device, copies: [copy], flow };
+            case "sendCode":
+              return { kind: "codeSent" };
+            case "verifyCode":
+              return { kind: "verified" };
+            case "confirm":
+              if (outcome === "sessionExpired")
+                throw { reason: "sessionExpired" };
+              return { kind: "deleted", credentialCleanupPending: false };
+            case "cancel":
+              return { kind: "cancelled" };
+            default:
+              throw new Error("Unexpected deletion action");
+          }
+        },
+      );
+      Reflect.set(
+        window,
+        "__syncRestoreInvoke",
+        (request: { action: string }) => {
+          if (request.action === "availability")
+            return { kind: "availability", available: true };
+          if (request.action === "catalog")
+            return { kind: "catalog", account, device, copies: [copy] };
+          throw new Error("Unexpected restore action");
+        },
+      );
+    },
+    {
+      account: deletionAccount,
+      device: deletionDevice,
+      copy: deletionCopy,
+      flow: deletionFlow,
+      outcome,
+    },
+  );
+  await start(page, true, {
+    session: [{ reply: { kind: "session", hasSavedSession: true } }],
+  });
+  await enable(page);
+  await signIn(page);
+  await button(page, "Use saved sign-in").click();
+  await button(page, "Delete account").click();
+}
+
+async function deletionRequests(page: Page, command = "sync_account_deletion") {
+  return page.evaluate(
+    (command) =>
+      (
+        Reflect.get(window, "__ipcCalls") as {
+          command: string;
+          args: { request: { action: string } };
+        }[]
+      )
+        .filter((call) => call.command === command)
+        .map(({ args }) => args.request),
+    command,
+  );
+}
+
+for (const outcome of ["deleted", "sessionExpired"] as const) {
+  test(`confirms account deletion separately and handles ${outcome} without retrying`, async ({
+    page,
+  }) => {
+    await openDeletion(page, outcome);
+    const review = dialog(page, "Delete Situate account?");
+    await expect(review).toContainText(email);
+    await expect(
+      review.getByRole("list", { name: "Affected synced workspaces" }),
+    ).toContainText("c2d2 e2f2");
+    await expect(review).toContainText(
+      "Local workspace folders and changes stay",
+    );
+    expect(await deletionRequests(page)).toEqual([{ action: "review", email }]);
+    await button(page, "Continue to verification").click();
+    const verification = dialog(page, "Verify account deletion");
+    await expect(verification).toContainText(email);
+    await verification.getByLabel("Email code").fill("012345");
+    await button(page, "Verify code").click();
+    await expect(review).toBeVisible();
+    await expect(button(page, "Delete account")).toBeEnabled();
+    expect(await deletionRequests(page)).toEqual([
+      { action: "review", email },
+      { action: "sendCode", flow: deletionFlow },
+      { action: "verifyCode", flow: deletionFlow, code: "012345" },
+    ]);
+    await button(page, "Delete account").click();
+    if (outcome === "sessionExpired") {
+      await expect(page.getByRole("alert")).toContainText(
+        `couldn’t confirm whether ${email} was deleted`,
+      );
+      await expect(button(page, "Delete account")).not.toBeVisible();
+      await page.keyboard.press("Escape");
+      await expect(dialog(page, "Situate account")).toBeVisible();
+    } else await expect(menu(page)).toBeFocused();
+    expect(
+      (await deletionRequests(page)).filter(
+        ({ action }) => action === "confirm",
+      ),
+    ).toEqual([{ action: "confirm", flow: deletionFlow }]);
+    expect(
+      (await deletionRequests(page, "sync_restore")).map(
+        ({ action }) => action,
+      ),
+    ).toEqual(["availability"]);
+  });
+}
+
+test("lets the user review and download a copy without sending a deletion code", async ({
+  page,
+}) => {
+  await openDeletion(page);
+  await button(page, "Download a copy first").click();
+  await expect(
+    page.getByRole("heading", { name: "Synced workspaces" }),
+  ).toBeVisible();
+  expect(await deletionRequests(page)).toEqual([
+    { action: "review", email },
+    { action: "cancel", flow: deletionFlow },
+  ]);
+  expect(await deletionRequests(page, "sync_restore")).toContainEqual({
+    action: "catalog",
+    email,
+    account: deletionAccount,
+    device: deletionDevice,
+  });
+});
 
 async function experimental(page: Page) {
   await menu(page).click();

@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 2,
+  "id": "sync-account-deletion",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": []
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": []
+    }
+  },
+  "emptyReason": "Synchronization account deletion is available only in the local development pilot."
+}

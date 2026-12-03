@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, ref, useId, useTemplateRef } from "vue";
+import { computed, nextTick, onMounted, ref, useId, useTemplateRef } from "vue";
 import { localizeError, t } from "@situate/localization";
 import {
   SituateButton,
@@ -14,9 +14,15 @@ import { chooseParent, nameError, type Workspace } from "../workspaces/api";
 import SyncPairingChooser from "./SyncPairingChooser.vue";
 import SyncSignIn from "./SyncSignIn.vue";
 import { fullReference, shortReference } from "./pairing-references";
-import { syncRestore, type Catalog, type CopySelection } from "./restore";
+import {
+  syncRestore,
+  type Catalog,
+  type CopySelection,
+  type RestoreAccount,
+} from "./restore";
 
 type Step = "catalog" | "access" | "key" | "destination" | "paused";
+const props = defineProps<{ initialAccount?: RestoreAccount }>();
 const emit = defineEmits<{ close: []; opened: [] }>();
 const id = useId();
 const heading = useTemplateRef<HTMLElement>("heading");
@@ -25,7 +31,11 @@ const folderButton =
   useTemplateRef<InstanceType<typeof SituateButton>>("folderButton");
 const resumeButton =
   useTemplateRef<InstanceType<typeof SituateButton>>("resumeButton");
-const signIn = ref(true);
+const signIn = ref(!props.initialAccount);
+let initialAccount = props.initialAccount;
+onMounted(() => {
+  if (initialAccount) void loadCatalog(initialAccount.email);
+});
 const step = ref<Step>("catalog");
 const busy = ref(false);
 const downloading = ref(false);
@@ -86,9 +96,12 @@ async function loadCatalog(address: string, more = false) {
             account: previous.account,
             device: previous.device,
           }
-        : {}),
+        : initialAccount
+          ? { account: initialAccount.account, device: initialAccount.device }
+          : {}),
     });
     if (reply.kind !== "catalog") throw new Error();
+    initialAccount = undefined;
     catalog.value = {
       ...reply,
       copies: [...(previous?.copies ?? []), ...reply.copies],
@@ -291,7 +304,10 @@ defineExpose({ back });
         <SituateButton
           variant="ghost"
           :disabled="busy"
-          @click="signIn = true"
+          @click="
+            initialAccount = undefined;
+            signIn = true;
+          "
           >{{ t("syncRestore.changeAccount") }}</SituateButton
         >
       </div>
@@ -439,6 +455,7 @@ defineExpose({ back });
       <SituateButton
         @click="
           error = '';
+          initialAccount = undefined;
           signIn = true;
         "
         >{{ t("syncPilot.signIn") }}</SituateButton

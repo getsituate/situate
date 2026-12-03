@@ -1772,6 +1772,14 @@ export async function workspaceFixture(
               if (sync) return sync(args.request);
               throw new Error("Unexpected sync account request");
             }
+            if (command === "sync_account_deletion") {
+              const deletion = Reflect.get(
+                window,
+                "__syncAccountDeletionInvoke",
+              );
+              if (deletion) return deletion(args.request);
+              throw new Error("Unexpected sync account deletion request");
+            }
             if (command === "workspace_sync_setup") {
               const setup = Reflect.get(window, "__syncSetupInvoke");
               return setup
