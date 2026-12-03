@@ -12,13 +12,15 @@ use situate_core::{
     sync_pin::{Pin, PinScope, PinStore},
 };
 use situate_sync_protocol::{
-    EntryBody, EntryReceipt, Head, Id, ParsedUnit, PublicationRequest, RecoveryLogRequest,
-    ReservationRejection, Scope, SignedEntry, Transition, UnitPosition, UnitRef, UuidV4,
-    VerifiedLog,
+    EntryBody, EntryReceipt, Head, Id, ParsedUnit, PublicationRequest, ReservationRejection, Scope,
+    SignedEntry, Transition, UnitPosition, UnitRef, UuidV4, VerifiedLog,
 };
 
 use super::{MAX_STAGED_BYTES, PreparedRevision};
-use crate::sync_account::records::{RecordError, Records};
+use crate::sync_account::{
+    records::{RecordError, Records},
+    recovery::{RecoveryError, verify_log},
+};
 
 #[derive(Debug)]
 pub(crate) enum PublicationError {
@@ -367,54 +369,24 @@ async fn verify_commit(
     saved: Pin,
     exact: &SignedEntry,
 ) -> Result<Pin, PublicationError> {
-    let mut log: Option<VerifiedLog> = None;
-    let mut anchor = None;
-    let mut tip = None;
-    let mut pin_matched = false;
-    let mut entry_matched = false;
-    loop {
-        let page = records
-            .read_recovery_log(RecoveryLogRequest::new(scope, anchor, 128, None)?, None)
-            .await?;
-        if *tip.get_or_insert(page.tip) != page.tip {
-            return Err(PublicationError::Unconfirmed);
-        }
-        for (entry, descriptor) in page.entries {
-            let verified = match &mut log {
-                Some(log) => {
-                    log.replay(&entry)?;
-                    log
-                }
-                None => log.insert(VerifiedLog::from_genesis(
-                    scope,
-                    saved.genesis_key,
-                    &entry,
-                    descriptor.ok_or(PublicationError::Unconfirmed)?,
-                )?),
-            };
-            if saved.counter == verified.tip().0 {
-                if saved != checkpoint(saved, verified) {
-                    return Err(PublicationError::PinMismatch);
-                }
-                pin_matched = true;
-            }
-            entry_matched |= &entry == exact;
-        }
-        let verified = log.as_ref().ok_or(PublicationError::Unconfirmed)?;
-        let next = checkpoint(saved, verified);
-        if next.entry_hash == page.tip {
-            if !pin_matched || next.epoch != saved.epoch {
-                return Err(PublicationError::PinMismatch);
-            }
-            return if entry_matched {
-                Ok(next)
-            } else {
-                Err(PublicationError::Unconfirmed)
-            };
-        }
-        if anchor == Some(next.entry_hash) {
-            return Err(PublicationError::Unconfirmed);
-        }
-        anchor = Some(next.entry_hash);
+    let log = verify_log(
+        records,
+        scope,
+        saved.genesis_key,
+        Some(&saved),
+        None,
+        Some(exact),
+    )
+    .await
+    .map_err(|error| match error {
+        RecoveryError::Protocol(error) => PublicationError::Protocol(error),
+        RecoveryError::Transport(error) => PublicationError::Transport(error),
+        RecoveryError::PinMismatch => PublicationError::PinMismatch,
+        _ => PublicationError::Unconfirmed,
+    })?;
+    let next = checkpoint(saved, &log);
+    if next.epoch != saved.epoch {
+        return Err(PublicationError::PinMismatch);
     }
+    Ok(next)
 }
