@@ -36,6 +36,24 @@ impl Fixture {
 }
 
 #[test]
+fn deleting_the_last_conversation_keeps_its_retained_attachment_portable() {
+    let source = Fixture::new();
+    let storage = source.storage();
+    storage.delete_conversation("retained").unwrap();
+    assert!(storage.read_conversation("retained").unwrap().is_none());
+    assert_eq!(storage.read_attachment(ID).unwrap().1, IMAGE);
+
+    let parent = tempfile::tempdir().unwrap();
+    let staged = reconstruct(&capture(&storage).unwrap(), parent.path()).unwrap();
+    let reopened = Storage::open(staged.path(), "recipient").unwrap();
+    assert!(reopened.read_conversation("retained").unwrap().is_none());
+    assert_eq!(
+        reopened.read_attachment(ID).unwrap(),
+        storage.read_attachment(ID).unwrap()
+    );
+}
+
+#[test]
 fn exact_stage_reopens_retained_inputs_archive_and_attachment() {
     let source = Fixture::new();
     let storage = source.storage();

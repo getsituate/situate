@@ -202,7 +202,7 @@ impl Records {
         for record in &self.attachments {
             charge(&mut remaining, record.metadata.len() + record.bytes.len())?;
             let reference = record.reference()?;
-            attachments.insert(record.id.as_str(), (reference, false));
+            attachments.insert(record.id.as_str(), reference);
         }
         for record in conversations {
             charge(
@@ -213,10 +213,7 @@ impl Records {
                         .archive
                         .map_or(0, |archived| if archived { 4 } else { 5 }),
             )?;
-            record.validate(&mut attachments)?;
-        }
-        if attachments.values().any(|(_, used)| !used) {
-            return Err(invalid());
+            record.validate(&attachments)?;
         }
         Ok(())
     }
@@ -259,7 +256,7 @@ impl Attachment {
     }
 }
 
-type Attachments<'a> = BTreeMap<&'a str, (AttachmentRef, bool)>;
+type Attachments<'a> = BTreeMap<&'a str, AttachmentRef>;
 
 impl Conversation {
     fn read(id: &str, dir: &Dir, remaining: &mut usize) -> io::Result<Self> {
@@ -285,7 +282,7 @@ impl Conversation {
         })
     }
 
-    fn validate(&self, attachments: &mut Attachments<'_>) -> io::Result<()> {
+    fn validate(&self, attachments: &Attachments<'_>) -> io::Result<()> {
         validate_portable_id(&self.id)?;
         if self.metadata.len() > MAX_METADATA
             || self.history.len() > MAX_HISTORY
@@ -384,7 +381,7 @@ impl Conversation {
 fn validate_entry(
     entry: &mut HistoryEntry,
     entries: &HashMap<String, (HistoryEntry, usize)>,
-    attachments: &mut Attachments<'_>,
+    attachments: &Attachments<'_>,
 ) -> io::Result<()> {
     let data = &entry.data;
     match entry.kind.as_str() {
@@ -418,11 +415,10 @@ fn validate_entry(
                                 .as_str()
                                 .and_then(|value| value.strip_prefix("attachment:"))
                                 .ok_or_else(invalid)?;
-                            let (reference, used) = attachments.get_mut(id).ok_or_else(invalid)?;
+                            let reference = attachments.get(id).ok_or_else(invalid)?;
                             if block["mimeType"] != reference.mime_type {
                                 return Err(invalid());
                             }
-                            *used = true;
                         }
                         _ => return Err(invalid()),
                     }
@@ -534,18 +530,14 @@ fn check_input_receipt(
     Ok(())
 }
 
-fn check_attachments(value: &Value, attachments: &mut Attachments<'_>) -> io::Result<()> {
+fn check_attachments(value: &Value, attachments: &Attachments<'_>) -> io::Result<()> {
     if let Some(values) = value.get("attachments") {
         for value in values.as_array().ok_or_else(invalid)? {
             let expected: AttachmentRef =
                 serde_json::from_value(value.clone()).map_err(|_| invalid())?;
-            let (reference, used) = attachments
-                .get_mut(expected.id.as_str())
-                .ok_or_else(invalid)?;
-            if *reference != expected {
+            if attachments.get(expected.id.as_str()) != Some(&expected) {
                 return Err(invalid());
             }
-            *used = true;
         }
     }
     Ok(())
