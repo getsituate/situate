@@ -4,7 +4,7 @@ use ring::signature::{Ed25519KeyPair, KeyPair};
 use sha2::{Digest as _, Sha256};
 use situate_core::{
     sync_mutation_journal::{
-        MutationJournal, MutationKey, PendingMutation, ReservationJournalState, Resolution,
+        MutationJournal, MutationKey, PendingMutation, ReservationJournalState,
     },
     sync_pin::{KeyRef, Pin, PinScope, PinStore},
 };
@@ -139,7 +139,7 @@ impl From<situate_sync_protocol::Error> for GenesisError {
     )
 )]
 impl Service {
-    /// Refuses to generate keys while this binding has a pending mutation or a pin.
+    /// Generates keys only for a reserved binding without a pending mutation or completed genesis.
     pub(crate) async fn prepare_creator_setup(
         &self,
         data: &Path,
@@ -187,19 +187,34 @@ pub(in crate::sync_account) async fn prepare_draft(
     records
         .prepare_selected(move || {
             let journal = MutationJournal::open(&path, target.binding)?;
-            require_reservation(&journal, target)?;
             let pins = PinStore::open(&path, target.pin_scope())?;
-            if journal.pending()?.is_some() || load_pin(&pins)?.is_some() {
-                return Err(GenesisError::Conflict);
-            }
-            Ok(SetupDraft::new(
-                target.binding,
-                target.scope,
-                target.device,
-                operation,
-            )?)
+            new_draft(&journal, &pins, target, operation)
         })
         .await?
+}
+
+fn new_draft(
+    journal: &MutationJournal,
+    pins: &PinStore,
+    target: CreatorTarget,
+    operation: Id,
+) -> Result<SetupDraft, GenesisError> {
+    require_reservation(journal, target)?;
+    if journal.creator_completion()?.is_some()
+        || journal.pending()?.is_some()
+        || load_pin(pins)?.is_some()
+    {
+        return Err(GenesisError::Conflict);
+    }
+    if let Some(marker) = journal.creator_provisioning()? {
+        provisioning_pin(target, &marker)?;
+    }
+    Ok(SetupDraft::new(
+        target.binding,
+        target.scope,
+        target.device,
+        operation,
+    )?)
 }
 
 struct Candidate {
@@ -268,7 +283,7 @@ pub(in crate::sync_account) async fn coordinate(
                     Some(saved) if saved == pin => (),
                     Some(_) => return Err(GenesisError::Conflict),
                 }
-                journal.resolve(&pending, Resolution::VerifiedAndPinnedCommit)?;
+                journal.record_creator_completion(&pending, pin.entry_hash)?;
                 Ok::<_, GenesisError>(())
             })
             .await??;
@@ -292,25 +307,48 @@ fn prepare(
     require_reservation(journal, target)?;
     let pending = journal.pending()?;
     let saved = load_pin(pins)?;
-    let (pending, confirmed) = match (attempt, pending, saved) {
-        (GenesisAttempt::Start(_), Some(_), _) | (GenesisAttempt::Start(_), None, Some(_)) => {
+    let completion = journal.creator_completion()?;
+    if let Some((key, hash)) = completion
+        && (key != target.mutation_key(key.operation)
+            || saved.is_none_or(|pin| pin.entry_hash != hash)
+            || pending.as_ref().is_some_and(|packet| packet.key() != key))
+    {
+        return Err(GenesisError::Conflict);
+    }
+    let start = if let GenesisAttempt::Start(confirmed) = attempt {
+        if pending.is_some() || saved.is_some() {
             return Err(GenesisError::Conflict);
         }
-        (GenesisAttempt::Start(confirmed), None, None) => {
-            if confirmed.binding != target.binding
-                || confirmed.scope != target.scope
-                || confirmed.device != target.device
-            {
-                return Err(GenesisError::ScopeMismatch);
-            }
-            let request = GenesisRequest::Submit(Box::new(confirmed.genesis_submission()?));
-            let pending = PendingMutation::new(
-                target.binding,
-                target.mutation_key(request.operation()),
-                request.encode(),
-            )?;
-            (pending, Some(confirmed))
+        if confirmed.binding != target.binding
+            || confirmed.scope != target.scope
+            || confirmed.device != target.device
+        {
+            return Err(GenesisError::ScopeMismatch);
         }
+        let request = GenesisRequest::Submit(Box::new(confirmed.genesis_submission()?));
+        let packet = PendingMutation::new(
+            target.binding,
+            target.mutation_key(request.operation()),
+            request.encode(),
+        )?;
+        Some((packet, confirmed))
+    } else {
+        None
+    };
+    if let Some(marker) = journal.creator_provisioning()?
+        && !start.as_ref().is_some_and(|(packet, _)| *packet == marker)
+    {
+        let pin = provisioning_pin(target, &marker)?;
+        // A crash after arming can leave both records. Only the marker is disposable then.
+        match (&pending, saved, completion) {
+            (None, None, None) => remove_keys(device_vault, content_vault, &pin)?,
+            (Some(packet), None, None) if *packet == marker => (),
+            _ => return Err(GenesisError::Conflict),
+        }
+        journal.clear_creator_provisioning(&marker)?;
+    }
+    let (pending, confirmed) = match (start, pending, saved) {
+        (Some((packet, confirmed)), _, _) => (packet, Some(confirmed)),
         (_, Some(pending), _) => (pending, None),
         (_, None, Some(pin)) => {
             let keys = load_keys(device_vault, content_vault, &pin, None)?;
@@ -327,6 +365,9 @@ fn prepare(
     if saved.is_some_and(|saved| saved != pin) {
         return Err(GenesisError::Conflict);
     }
+    if confirmed.is_some() {
+        journal.record_creator_provisioning(&pending)?;
+    }
     let keys = load_keys(device_vault, content_vault, &pin, confirmed.as_deref())?;
     let genesis_key = verify_local_keys(target, &pin, &keys)?;
     let log = VerifiedLog::from_genesis(
@@ -337,14 +378,40 @@ fn prepare(
     )?;
     verify_checkpoint(&pin, &keys, target, &log)?;
     if confirmed.is_some() {
-        // A crash before this barrier may leave unreachable vault slots, but cannot leave a sent request.
         journal.prepare(&pending)?;
+        journal.clear_creator_provisioning(&pending)?;
     }
     Ok(Some(Candidate {
         pin,
         keys,
         pending: Some(pending),
     }))
+}
+
+fn provisioning_pin(target: CreatorTarget, marker: &PendingMutation) -> Result<Pin, GenesisError> {
+    let submission = submission(target, marker)?;
+    let pin = genesis_pin(target, &submission, marker.body());
+    VerifiedLog::from_genesis(
+        target.scope,
+        pin.genesis_key,
+        submission.entry(),
+        submission.attachment().record,
+    )?;
+    Ok(pin)
+}
+
+fn remove_keys(
+    device_vault: &dyn Vault,
+    content_vault: &dyn Vault,
+    pin: &Pin,
+) -> Result<(), GenesisError> {
+    let reference = pin.key_ref.ok_or(GenesisError::KeyStorage)?;
+    let name = key_handoff::address(pin, reference);
+    device_vault
+        .remove(&format!("signing-{name}"))
+        .and_then(|()| device_vault.remove(&format!("hpke-{name}")))
+        .and_then(|()| content_vault.remove(&name))
+        .map_err(|_| GenesisError::KeyStorage)
 }
 
 fn load_pin(pins: &PinStore) -> io::Result<Option<Pin>> {
@@ -414,7 +481,7 @@ fn genesis_pin(target: CreatorTarget, submission: &GenesisSubmission<'_>, body: 
     let Transition::Genesis { creator, .. } = submission.entry().body().transition else {
         unreachable!("checked ordinary genesis");
     };
-    // The exact journal body recovers the slot after restart, without a second file to reconcile.
+    // The journal body recovers the same slot whether provisioning or pending.
     let digest = Sha256::new()
         .chain_update(b"situate-creator-key-reference-v1")
         .chain_update(target.binding.as_bytes())

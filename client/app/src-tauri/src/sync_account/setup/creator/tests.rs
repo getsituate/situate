@@ -10,6 +10,7 @@ struct TestVault {
     values: Mutex<HashMap<String, [u8; 32]>>,
     fail_writes: bool,
     wrong_readback: bool,
+    fail_removes: bool,
 }
 
 impl Vault for TestVault {
@@ -36,8 +37,12 @@ impl Vault for TestVault {
         Ok(())
     }
 
-    fn remove(&self, _: &str) -> Result<(), Reason> {
-        panic!("setup must not delete existing keys");
+    fn remove(&self, key: &str) -> Result<(), Reason> {
+        if self.fail_removes {
+            return Err(Reason::Storage);
+        }
+        self.values.lock().unwrap().remove(key);
+        Ok(())
     }
 }
 
@@ -111,11 +116,22 @@ fn partial_vault_write_does_not_arm_dispatch_and_exact_confirmation_resumes() {
     assert!(device.values.lock().unwrap().is_empty());
     reserve(&journal, target);
     assert!(matches!(
+        prepare(&journal, &pins, target, start(), &failed, &failed),
+        Err(GenesisError::KeyStorage)
+    ));
+    assert!(journal.pending().unwrap().is_none());
+    assert_eq!(
+        journal.creator_provisioning().unwrap().unwrap().body(),
+        confirmation.test_packet()
+    );
+    assert!(matches!(
         prepare(&journal, &pins, target, start(), &device, &failed),
         Err(GenesisError::KeyStorage)
     ));
     assert_eq!(device.values.lock().unwrap().len(), 2);
     assert!(journal.pending().unwrap().is_none());
+    let marker = journal.creator_provisioning().unwrap().unwrap();
+    assert_eq!(marker.body(), confirmation.test_packet());
     assert!(load_pin(&pins).unwrap().is_none());
 
     drop(journal);
@@ -133,6 +149,8 @@ fn partial_vault_write_does_not_arm_dispatch_and_exact_confirmation_resumes() {
         .unwrap()
         .is_none()
     );
+    assert!(device.values.lock().unwrap().is_empty());
+    assert!(journal.creator_provisioning().unwrap().is_none());
     let prepared = prepare(&journal, &pins, target, start(), &device, &content)
         .unwrap()
         .unwrap();
@@ -206,4 +224,207 @@ fn incorrect_vault_readback_never_arms_genesis_and_cannot_overwrite_slot() {
     assert_eq!(content.values.lock().unwrap().len(), 1);
     assert!(journal.pending().unwrap().is_none());
     assert!(load_pin(&pins).unwrap().is_none());
+}
+
+#[test]
+fn completed_reservation_cannot_start_again_even_after_pin_loss() {
+    let data = tempfile::tempdir().unwrap();
+    let target = target();
+    let journal = MutationJournal::open(data.path(), target.binding).unwrap();
+    let pins = PinStore::open(data.path(), target.pin_scope()).unwrap();
+    let device = TestVault::default();
+    let content = TestVault::default();
+    reserve(&journal, target);
+    let original = confirmed(target, [4; 32]);
+    let candidate = prepare(
+        &journal,
+        &pins,
+        target,
+        GenesisAttempt::Start(original),
+        &device,
+        &content,
+    )
+    .unwrap()
+    .unwrap();
+    let pending = candidate.pending.unwrap();
+    pins.initialize_new(&candidate.pin).unwrap();
+    journal
+        .record_creator_completion(&pending, candidate.pin.entry_hash)
+        .unwrap();
+    assert!(journal.pending().unwrap().is_none());
+
+    std::fs::remove_file(
+        data.path()
+            .join("sync-pins")
+            .join(format!("{}.pin", target.binding)),
+    )
+    .unwrap();
+    let journal = MutationJournal::open(data.path(), target.binding).unwrap();
+    let pins = PinStore::open(data.path(), target.pin_scope()).unwrap();
+    assert!(matches!(
+        new_draft(&journal, &pins, target, [5; 32]),
+        Err(GenesisError::Conflict)
+    ));
+    for attempt in [
+        GenesisAttempt::Lookup,
+        GenesisAttempt::Retry,
+        GenesisAttempt::Start(confirmed(target, [5; 32])),
+    ] {
+        assert!(matches!(
+            prepare(&journal, &pins, target, attempt, &device, &content),
+            Err(GenesisError::Conflict)
+        ));
+    }
+    let (key, entry_hash) = journal.creator_completion().unwrap().unwrap();
+    assert_eq!(key.operation, [4; 32]);
+    assert_eq!(entry_hash, candidate.pin.entry_hash);
+    assert!(journal.pending().unwrap().is_none());
+    assert_eq!(device.values.lock().unwrap().len(), 2);
+    assert_eq!(content.values.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn cleanup_marker_survives_partial_cleanup_without_touching_other_slots() {
+    let data = tempfile::tempdir().unwrap();
+    let target = target();
+    let journal = MutationJournal::open(data.path(), target.binding).unwrap();
+    let pins = PinStore::open(data.path(), target.pin_scope()).unwrap();
+    let device = TestVault::default();
+    let mut content = TestVault {
+        fail_removes: true,
+        ..Default::default()
+    };
+    reserve(&journal, target);
+    let confirmation = confirmed(target, [4; 32]);
+    let marker = PendingMutation::new(
+        target.binding,
+        target.mutation_key([4; 32]),
+        confirmation.test_packet(),
+    )
+    .unwrap();
+    journal.record_creator_provisioning(&marker).unwrap();
+    let pin = provisioning_pin(target, &marker).unwrap();
+    load_keys(&device, &content, &pin, Some(&confirmation)).unwrap();
+    device.write("other-attempt", &[11; 32]).unwrap();
+    content.write("other-attempt", &[12; 32]).unwrap();
+
+    assert!(matches!(
+        prepare(
+            &journal,
+            &pins,
+            target,
+            GenesisAttempt::Lookup,
+            &device,
+            &content
+        ),
+        Err(GenesisError::KeyStorage)
+    ));
+    assert!(journal.pending().unwrap().is_none());
+    assert!(journal.creator_provisioning().unwrap().is_some());
+    assert_eq!(device.values.lock().unwrap().len(), 1);
+    assert_eq!(content.values.lock().unwrap().len(), 2);
+
+    content.fail_removes = false;
+    let journal = MutationJournal::open(data.path(), target.binding).unwrap();
+    assert!(
+        prepare(
+            &journal,
+            &pins,
+            target,
+            GenesisAttempt::Lookup,
+            &device,
+            &content
+        )
+        .unwrap()
+        .is_none()
+    );
+    assert!(journal.creator_provisioning().unwrap().is_none());
+    assert_eq!(
+        *device.values.lock().unwrap(),
+        HashMap::from([("other-attempt".into(), [11; 32])])
+    );
+    assert_eq!(
+        *content.values.lock().unwrap(),
+        HashMap::from([("other-attempt".into(), [12; 32])])
+    );
+}
+
+#[test]
+fn cleanup_preserves_slots_referenced_by_pending_or_pin_and_fails_closed_on_damage() {
+    for boundary in [
+        "pending",
+        "pin",
+        "other pending",
+        "damaged pending",
+        "damaged pin",
+        "damaged marker",
+        "damaged completion",
+    ] {
+        let data = tempfile::tempdir().unwrap();
+        let target = target();
+        let journal = MutationJournal::open(data.path(), target.binding).unwrap();
+        let pins = PinStore::open(data.path(), target.pin_scope()).unwrap();
+        let device = TestVault::default();
+        let content = TestVault::default();
+        reserve(&journal, target);
+        let confirmation = confirmed(target, [4; 32]);
+        let packet = PendingMutation::new(
+            target.binding,
+            target.mutation_key([4; 32]),
+            confirmation.test_packet(),
+        )
+        .unwrap();
+        journal.record_creator_provisioning(&packet).unwrap();
+        let pin = provisioning_pin(target, &packet).unwrap();
+        load_keys(&device, &content, &pin, Some(&confirmation)).unwrap();
+        let journal_path = data.path().join("sync-mutation-journal");
+        let file = |suffix| format!("{}.{suffix}", target.binding);
+        let damage = match boundary {
+            "pending" => {
+                journal.prepare(&packet).unwrap();
+                None
+            }
+            "pin" => {
+                pins.initialize_new(&pin).unwrap();
+                None
+            }
+            "other pending" => {
+                let other = confirmed(target, [5; 32]);
+                let other = PendingMutation::new(
+                    target.binding,
+                    target.mutation_key([5; 32]),
+                    other.test_packet(),
+                )
+                .unwrap();
+                journal.prepare(&other).unwrap();
+                None
+            }
+            "damaged pending" => Some(journal_path.join(file("pending"))),
+            "damaged pin" => Some(data.path().join("sync-pins").join(file("pin"))),
+            "damaged marker" => Some(journal_path.join(file("creator-provisioning"))),
+            "damaged completion" => Some(journal_path.join(file("creator-completed"))),
+            _ => unreachable!(),
+        };
+        if let Some(path) = damage {
+            std::fs::write(path, b"damaged record").unwrap();
+        }
+        let result = prepare(
+            &journal,
+            &pins,
+            target,
+            GenesisAttempt::Retry,
+            &device,
+            &content,
+        );
+        if boundary == "pending" {
+            let resumed = result.unwrap().unwrap().pending.unwrap();
+            assert_eq!(resumed.body(), packet.body());
+            assert_eq!(resumed.key().operation, [4; 32]);
+            assert!(journal.creator_provisioning().unwrap().is_none());
+        } else {
+            assert!(result.is_err(), "{boundary}");
+        }
+        assert_eq!(device.values.lock().unwrap().len(), 2, "{boundary}");
+        assert_eq!(content.values.lock().unwrap().len(), 1, "{boundary}");
+    }
 }

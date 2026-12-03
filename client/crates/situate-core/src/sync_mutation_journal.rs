@@ -11,6 +11,7 @@ use std::{
 };
 use uuid::Uuid;
 
+mod creator;
 mod publication;
 
 const DIRECTORY: &str = "sync-mutation-journal";
