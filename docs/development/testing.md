@@ -291,6 +291,14 @@ bash services/sync/native-vm-workspace-smoke.sh --ongoing "$LOCAL_SYNC_IMAGE_ID"
 
 This journey runs two app processes with separate app data and test Keychains. It matches the device and request references, compares the codes displayed by both processes, and opens the authorized copy. It checks that an interrupted receive does not advance the last-sync time, that retry installs the exact bytes of a new file, and that stopping synchronization keeps the files on that device. Reopening the workspace in this journey does not restart the app process.
 
+To check restarting synchronization from an existing workspace, run:
+
+```sh
+bash services/sync/native-vm-workspace-smoke.sh --restart "$LOCAL_SYNC_IMAGE_ID"
+```
+
+This journey checks that the original copy stays selected through email verification, and that the same local workspace switches to the successor only after a separate confirmation. A second isolated profile opens the successor with the newly saved recovery key and compares its files and workspace metadata with the original folder.
+
 The service uses a fresh database, local CA, and Mailpit inbox. The pinned SSH connection carries traffic from guest loopback through private Unix sockets to host loopback. The run does not change the guest trust store, forward an SSH agent, or use a hosted account. The dedicated guest must allow SSH Unix-socket forwarding; if it does not, the journey fails without running on the host.
 
 ### Windows installer preview
