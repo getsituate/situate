@@ -12,6 +12,7 @@ import { createConnection, createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { runInNewContext } from "node:vm";
 import { syncForwardArguments } from "../../tools/native-vm.mjs";
 import { validateSyncHandoff } from "./native-smoke-sync-handoff.mjs";
 import { loopbackRelay } from "./native-smoke-sync.mjs";
@@ -134,6 +135,37 @@ test("the guest package carries only bounded public trust inputs for the selecte
     assert.deepEqual(manifest.args, [flag]);
     assert.deepEqual(manifest.sync, sync);
   }
+});
+
+test("restart mail waits for the shared cooldown measured from the first observed sign-in email", async () => {
+  const observed = 5000;
+  let now = observed + 60000;
+  let entered = false;
+  const window = {
+    nativeSmokeWait: {
+      wait: async (ready, _message, { timeout }) => {
+        entered = true;
+        assert.ok(timeout >= 61000 && timeout <= 62000);
+        assert.equal(ready(), false);
+        now = observed + 60999;
+        assert.equal(ready(), false);
+        now = observed + 61000;
+        assert.equal(ready(), true);
+      },
+    },
+  };
+  const source = await readFile(
+    new URL(
+      "../app/src-tauri/tests/support/sync-smoke-restart.js",
+      import.meta.url,
+    ),
+    "utf8",
+  );
+  runInNewContext(source, { window, performance: { now: () => now } });
+  assert.throws(() => window.waitForSyncRestartMail(undefined), /not observed/);
+  assert.equal(entered, false);
+  await window.waitForSyncRestartMail(observed);
+  assert.equal(entered, true);
 });
 
 test("SSH forwards only fixed reverse Unix sockets to IPv4 loopback on the host", () => {
