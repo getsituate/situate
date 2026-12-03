@@ -40,20 +40,16 @@ The desktop client hides the official synchronization interface by default. User
 The pilot does not back up server copies. A recovery key unlocks a published copy that is still available; it cannot restore a lost server copy. A user with a usable local copy can set up synchronization again. The pilot has a configurable limit of 1 GB per account across all its synchronized workspaces. A <<sync-v1-restart,restart>> may temporarily stage a successor using up to the old copy's charged size in additional space, capped at 1 GB. Commercial capacity and backup policy are separate decisions.
 
 [[strategy-sync-conflicts]]
-=== User-resolved merge conflicts
+=== Reconciling synchronized changes
 
 Non-conflicting Git changes merge automatically, except when plugin source revisions genuinely diverge under the same declared version.
 That case requires the user to select one revision even if a textual merge would be clean; the unselected revision remains in history.
 A later return to the retained revision is a new checked change, not a reset of newer plugin data. Source selection is not automatic activation.
 See link:{strategy-requirements-root}/data/requirements/REQ-0033-stage-and-activate-plugin-changes.md#data-formats-and-synchronized-changes[plugin source divergence].
 
-A merge conflict in an intact repository requires the user to choose either version or work with the agent in chat on a combined result, which the user approves before application.
-Manual resolution remains possible without AI. The experimental pilot offers manual resolution only; the regular release also requires the chat-assisted path.
-For conflicting binary files, users can keep either version or retain both as separate files; automatic binary merging is not assumed.
+When ordinary file versions cannot merge safely, the core keeps the local file at its current path and gives the incoming version a free, recognizable name. The copy has its own identity. The core retains both histories and continues synchronization once both versions are durable. Users can inspect and reconcile the files later without AI; any edit proposed in chat requires approval before application.
 
-An unresolved merge conflict pauses synchronization for the entire affected workspace.
-Other local edits remain possible, and other open workspaces continue independently.
-Synchronization resumes after the blocking conflicts are resolved; partial synchronization around unresolved conflicts is not part of the initial approach.
+The core rechecks intervening edits before applying a result. If it cannot preserve the versions or establish the identity needed to apply an operation, the affected exchange remains pending and reports the reason. Local editing and synchronization in other workspaces remain available. File copies do not resolve divergent plugin sources or conversation state.
 
 No additional domain-semantic conflict pass is required during synchronization.
 Practically negligible UUID-generation collisions may be reported as errors without special recovery.
@@ -63,8 +59,8 @@ See link:{strategy-requirements-root}/data/requirements/REQ-0013-synchronization
 .History reconciliation in the core, independent of the chosen transport. Plugin source selection does not activate code; a later return to the retained revision requires a new checked change.
 image::{strategy-diagrams-root}/sync-conflict-resolution.svg["The core separates damaged history, divergent plugin source revisions and Git merge conflicts. Divergent plugin sources require explicit selection before synchronization can resume."]
 
-.Git merge-conflict resolution for usable history. Other workspaces continue independently.
-image::{strategy-diagrams-root}/sync-merge-conflicts.svg["Non-conflicting changes synchronize automatically. A conflict pauses this workspace's synchronization while the user resolves text or binary versions. Local editing remains available."]
+.Ordinary file reconciliation in a usable workspace. Other workspaces continue independently.
+image::{strategy-diagrams-root}/sync-merge-conflicts.svg["Merge compatible edits or preserve both conflicting versions. Continue after durable integration; if preservation fails, report the reason and retain local work."]
 
 === Closing with pending synchronization
 
