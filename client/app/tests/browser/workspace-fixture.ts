@@ -1806,6 +1806,11 @@ export async function workspaceFixture(
               if (replacement) return replacement(args);
               throw new Error("Workspace recovery replacement unavailable");
             }
+            if (command === "workspace_sync_reconnect") {
+              const reconnect = Reflect.get(window, "__syncReconnectInvoke");
+              if (reconnect) return reconnect(args);
+              throw new Error("Unexpected sync reconnect request");
+            }
             if (command === "workspace_sync_runtime") {
               const runtime = Reflect.get(window, "__syncRuntimeInvoke");
               return runtime

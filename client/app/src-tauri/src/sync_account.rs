@@ -20,6 +20,8 @@ pub(crate) mod pairing_ipc;
 mod portable;
 #[cfg(target_os = "macos")]
 mod recipient_keys;
+#[cfg(target_os = "macos")]
+pub(crate) mod reconnect_ipc;
 #[cfg(desktop)]
 #[cfg_attr(not(target_os = "macos"), expect(dead_code))]
 mod reconstruct;

@@ -402,7 +402,6 @@ pub(crate) async fn workspace_sync_runtime(
     .map_err(|_| "native.unavailable")?
 }
 
-#[allow(dead_code)]
 pub(crate) fn resume_confirmed<R: Runtime>(
     app: &AppHandle<R>,
     window: &str,
