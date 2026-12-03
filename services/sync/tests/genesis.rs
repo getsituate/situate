@@ -539,7 +539,7 @@ fn both_v4_layouts_preserve_committed_genesis_and_convert_stale_receipts() {
             (true, true) => "6209ca9bddbe1a6b0c72921889cd0d1937697b1fe319cb556afde4293f1471a8",
         };
         pg.batch_execute(
-            "DROP TABLE v1_management_receipts;
+            "DROP TABLE v1_deleted_copies, v1_deletion_verifications, v1_management_receipts;
              DROP TABLE v1_pairing_phases, v1_pairing_admissions, v1_pairing_receipts, v1_pairing_attempts;
              DROP TABLE v1_restart_supersession_members, v1_restart_cutovers, v1_restart_reservation_rejections;
             ALTER TABLE v1_genesis ALTER COLUMN attachment SET NOT NULL;
@@ -610,6 +610,7 @@ fn both_v4_layouts_preserve_committed_genesis_and_convert_stale_receipts() {
         Store::migrate_v9_to_v10(db.url(), target.parse().unwrap()).unwrap();
         Store::migrate_v10_to_v11(db.url(), target.parse().unwrap()).unwrap();
         Store::migrate_v11_to_v12(db.url(), target.parse().unwrap()).unwrap();
+        Store::migrate_v12_to_v13(db.url(), target.parse().unwrap()).unwrap();
 
         let mut store = Store::open(db.url(), false).unwrap();
         let actual = store

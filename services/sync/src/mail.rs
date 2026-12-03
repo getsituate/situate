@@ -38,6 +38,11 @@ impl MailDelivery for Mailpit {
         self.0.send(&message).map_err(|_| DeliveryFailed)?;
         Ok(())
     }
+    fn deliver_deletion(&mut self, email: &str, code: &Secret) -> Result<(), DeliveryFailed> {
+        let message = code_message(email, code.expose(), "Situate synced copy deletion code")?;
+        self.0.send(&message).map_err(|_| DeliveryFailed)?;
+        Ok(())
+    }
 }
 
 fn code_message(email: &str, code: &str, subject: &str) -> Result<Message, DeliveryFailed> {

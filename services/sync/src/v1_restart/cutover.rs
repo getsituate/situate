@@ -177,6 +177,10 @@ impl Store {
                 &[&successor_copy, &old_copy, &&input_digest[..], &&first_hash[..], &old.log.record().encode()],
             )?;
             retire_old(&mut tx, &session.account, &old_copy, &successor_copy, &old)?;
+            tx.execute(
+                "DELETE FROM v1_deletion_verifications WHERE copy_id = $1",
+                &[&old_copy],
+            )?;
             drop_verifier(&mut tx, &successor_copy)?;
             RestartReceipt::Committed {
                 successor: *successor,
@@ -239,7 +243,8 @@ pub(super) fn cutover_receipt(
         "SELECT c.input_digest, c.rejection, c.successor_id, c.entry_hash, p.input_digest
            FROM v1_restart_cutovers c JOIN v1_restarts s USING (successor_id)
            LEFT JOIN v1_first_publications p ON p.copy_id = c.successor_id AND p.rejection IS NULL
-          WHERE c.old_copy_id = $1 AND s.account_id = $2 AND s.caller_id = $3 AND s.cutover = $4",
+          WHERE c.old_copy_id = $1 AND s.account_id = $2 AND s.caller_id = $3 AND s.cutover = $4
+            AND NOT EXISTS (SELECT 1 FROM v1_deleted_copies WHERE copy_id = c.successor_id)",
         &[
             &copy_text(scope.copy),
             &session.account,

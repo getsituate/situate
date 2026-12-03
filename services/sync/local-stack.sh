@@ -6,12 +6,12 @@ source "$(dirname "${BASH_SOURCE[0]}")/stack-common.sh"
 
 main() {
   local usage="Usage: ${0##*/} --project <worktree-unique slug> --ready-file <new path>
-       ${0##*/} --project <existing slug> <--migrate-v1-to-v2|--migrate-v2-to-v3|--migrate-v3-to-v4|--migrate-v4-to-v5|--migrate-v5-to-v6|--migrate-v6-to-v7|--migrate-v7-to-v8|--migrate-v8-to-v9|--migrate-v9-to-v10|--migrate-v10-to-v11|--migrate-v11-to-v12>"
+       ${0##*/} --project <existing slug> <--migrate-v1-to-v2|--migrate-v2-to-v3|--migrate-v3-to-v4|--migrate-v4-to-v5|--migrate-v5-to-v6|--migrate-v6-to-v7|--migrate-v7-to-v8|--migrate-v8-to-v9|--migrate-v9-to-v10|--migrate-v10-to-v11|--migrate-v11-to-v12|--migrate-v12-to-v13>"
   local ready_file='' ready_dir ca_der namespace migrate=''
   if [[ $# == 1 && "$1" == --help ]]; then printf '%s\n' "$usage"; return; fi
   while (( $# )); do
     case "$1" in
-      --migrate-v1-to-v2|--migrate-v2-to-v3|--migrate-v3-to-v4|--migrate-v4-to-v5|--migrate-v5-to-v6|--migrate-v6-to-v7|--migrate-v7-to-v8|--migrate-v8-to-v9|--migrate-v9-to-v10|--migrate-v10-to-v11|--migrate-v11-to-v12)
+      --migrate-v1-to-v2|--migrate-v2-to-v3|--migrate-v3-to-v4|--migrate-v4-to-v5|--migrate-v5-to-v6|--migrate-v6-to-v7|--migrate-v7-to-v8|--migrate-v8-to-v9|--migrate-v9-to-v10|--migrate-v10-to-v11|--migrate-v11-to-v12|--migrate-v12-to-v13)
         [[ -z "$migrate" ]] || die "$usage"
         migrate="$1"
         shift

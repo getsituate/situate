@@ -13,12 +13,13 @@ use situate_sync::{
     V1PublicationRejection, account::MailDelivery,
 };
 use situate_sync_protocol::{
-    AccountScope, CopyCatalogRequest, CopyManagementRequest, EntryReceipt, GenesisAttachment,
-    GenesisReceipt, GenesisRequest, MAX_STAGED_UNIT_REQUEST_BYTES, OpenRecoveryRequest,
-    PairingLogRequest, PairingRequest, PublicationRequest, RecoveryAdmissionRequest,
-    RecoveryLogPage, RecoveryLogRequest, RecoveryOpening, ReservationReceipt, ReservationRejection,
-    ReservationRequest, ReservationResponse, RestartRequest, RestartVerificationReply,
-    RestartVerificationRequest, RetainedUnitRequest, SessionIdentity, StagedUnitRequest, UuidV4,
+    AccountScope, CopyCatalogRequest, CopyManagementReply, CopyManagementRequest, EntryReceipt,
+    GenesisAttachment, GenesisReceipt, GenesisRequest, MAX_STAGED_UNIT_REQUEST_BYTES,
+    OpenRecoveryRequest, PairingLogRequest, PairingRequest, PublicationRequest,
+    RecoveryAdmissionRequest, RecoveryLogPage, RecoveryLogRequest, RecoveryOpening,
+    ReservationReceipt, ReservationRejection, ReservationRequest, ReservationResponse,
+    RestartRequest, RestartVerificationReply, RestartVerificationRequest, RetainedUnitRequest,
+    SessionIdentity, StagedUnitRequest, UuidV4,
 };
 use tokio::sync::Semaphore;
 
@@ -102,6 +103,19 @@ async fn records<M: MailDelivery + Send + 'static>(
                 permit,
             ));
         }
+        if let Ok(request @ CopyManagementRequest::StartDeletion { scope }) =
+            CopyManagementRequest::decode(&bytes)
+        {
+            require_deployment(store, scope.service)?;
+            let deadline = account
+                .auth
+                .start_deletion_verification(store, &mut account.mail, &session, scope)
+                .map_err(|error| record_error(store, &bearer, error))?;
+            return request
+                .encode_reply(CopyManagementReply::VerificationIssued(deadline))
+                .map(Into::into)
+                .map_err(encoding_error);
+        }
         if let Ok(request) = RestartVerificationRequest::decode(&bytes) {
             require_deployment(store, request.scope().service)?;
             let reply = match &request {
@@ -115,7 +129,7 @@ async fn records<M: MailDelivery + Send + 'static>(
                     code,
                 } => account
                     .auth
-                    .verify_restart_code(store, &session, *scope, *transaction, code)
+                    .verify_management_code(store, &session, *scope, *transaction, code)
                     .map(|()| RestartVerificationReply::Checked),
                 RestartVerificationRequest::Status(target) => {
                     store.v1_restart_verification_status(&session, *target)
@@ -157,6 +171,7 @@ fn dispatch(
         require_deployment(store, scope.service)?;
         let reply = match request {
             CopyManagementRequest::Fence { .. } => store.fence_v1_device(session, request),
+            CopyManagementRequest::Delete { .. } => store.delete_v1_copy(session, request),
             CopyManagementRequest::ReadReceipt {
                 action, operation, ..
             } => store.v1_management_receipt(session, scope, action, operation),

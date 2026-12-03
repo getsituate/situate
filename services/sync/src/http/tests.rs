@@ -39,6 +39,10 @@ impl MailDelivery for Inbox {
         Ok(())
     }
 
+    fn deliver_deletion(&mut self, email: &str, code: &Secret) -> Result<(), DeliveryFailed> {
+        self.deliver(email, code)
+    }
+
     fn deliver_restart(&mut self, email: &str, code: &Secret) -> Result<(), DeliveryFailed> {
         self.deliver(email, code)?;
         if let Some(after) = self.after_restart_delivery.take() {

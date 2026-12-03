@@ -38,11 +38,13 @@ impl Store {
              FROM v1_reservations r JOIN v1_first_publications p USING (copy_id)
              LEFT JOIN v1_restart_cutovers cut ON cut.old_copy_id = r.copy_id AND cut.rejection IS NULL
              WHERE r.account_id = $1 AND r.copy_id > $2 AND p.rejection IS NULL
+               AND NOT EXISTS (SELECT 1 FROM v1_deleted_copies WHERE copy_id = r.copy_id)
                AND (cut.successor_id IS NULL OR EXISTS (
                    SELECT 1 FROM v1_restart_supersession_members member
                    JOIN v1_reservations successor ON successor.copy_id = member.successor_id
                    WHERE member.successor_id = cut.successor_id AND member.device_id = $3
-                     AND successor.account_id = r.account_id))
+                     AND successor.account_id = r.account_id
+                     AND NOT EXISTS (SELECT 1 FROM v1_deleted_copies WHERE copy_id = successor.copy_id)))
              ORDER BY r.copy_id LIMIT $4",
             &[&session.account, &after, &session.device, &i64::from(request.limit())],
         )?;

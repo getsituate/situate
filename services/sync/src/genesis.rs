@@ -10,7 +10,7 @@ use crate::{
     Digest, Error, Result, Session, Store, read_digest,
     reservations::{V1AccountScope, authorize, observe_time},
     v1_publication::committed_entry,
-    v1_restart::{current_tip, require_not_superseded},
+    v1_restart::{current_tip, require_active_copy},
 };
 
 const MAX_STALE_GENESIS_RECEIPTS_PER_COPY: i64 = 8;
@@ -235,7 +235,7 @@ impl OrdinaryReservation {
             namespace,
         )?;
         let copy = Uuid::from_bytes(*scope.copy.as_bytes()).to_string();
-        require_not_superseded(tx, &copy)?;
+        require_active_copy(tx, &copy)?;
         let row = tx
             .query_opt(
                 "SELECT r.creator_id, r.expires_at, s.old_copy_id, s.old_tip, s.cutover, s.cancelled
@@ -296,7 +296,7 @@ impl OrdinaryReservation {
         namespace: Digest,
         copy: &str,
     ) -> Result<crate::v1_recovery::PublishedCopy> {
-        require_not_superseded(tx, copy)?;
+        require_active_copy(tx, copy)?;
         let row = tx.query_opt(
             "SELECT r.creator_id, r.expires_at, s.old_copy_id, s.old_tip, s.cutover, s.cancelled, r.account_id
               FROM v1_reservations r LEFT JOIN v1_restarts s ON s.successor_id = r.copy_id

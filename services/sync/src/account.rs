@@ -2,6 +2,7 @@
 //! Use the peer or a trusted proxy for source identity, never a request-body field. The store's
 //! address and mail budgets do not replace this gate.
 
+mod deletion;
 mod restart;
 #[cfg(all(test, feature = "postgres-tests"))]
 mod tests;
@@ -53,6 +54,13 @@ pub trait MailDelivery {
     fn deliver(&mut self, email: &str, code: &Secret) -> std::result::Result<(), DeliveryFailed>;
 
     fn deliver_restart(
+        &mut self,
+        _email: &str,
+        _code: &Secret,
+    ) -> std::result::Result<(), DeliveryFailed> {
+        Err(DeliveryFailed)
+    }
+    fn deliver_deletion(
         &mut self,
         _email: &str,
         _code: &Secret,
