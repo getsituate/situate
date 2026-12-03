@@ -6,7 +6,7 @@ use crate::{
     reference_storage::LocalReference,
 };
 use serde::de::{DeserializeSeed, Error as _, MapAccess, SeqAccess, Visitor};
-use std::{collections::BTreeSet, fmt, io};
+use std::{collections::btree_map::Entry, fmt, io};
 
 const MAX_RECORDS: usize = 64;
 const MAX_ENTRIES: usize = 1024;
@@ -198,8 +198,6 @@ fn text(bytes: Vec<u8>) -> io::Result<String> {
 impl Records {
     pub(crate) fn capture(storage: &Storage) -> io::Result<Self> {
         let mut remaining = MAX_TOTAL;
-        let mut json = BTreeSet::new();
-        let mut binaries = BTreeSet::new();
         let mut has_conversations = false;
         for entry in storage.dir.entries()? {
             let name = entry?.file_name();
@@ -217,16 +215,7 @@ impl Records {
                         .strip_prefix("attachment-")
                         .and_then(|name| name.split_once('.'))
                         .ok_or_else(invalid)?;
-                    if id.len() != 48 || !id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-                    {
-                        return Err(invalid());
-                    }
-                    let set = match extension {
-                        "json" => &mut json,
-                        "bin" => &mut binaries,
-                        _ => return Err(invalid()),
-                    };
-                    if set.len() == MAX_RECORDS || !set.insert(id.to_owned()) {
+                    if !valid_attachment_id(id) || !matches!(extension, "json" | "bin") {
                         return Err(invalid());
                     }
                 }
@@ -237,9 +226,6 @@ impl Records {
                 }
                 _ => {}
             }
-        }
-        if json != binaries {
-            return Err(invalid());
         }
         let root = storage
             .conversations_directory(false)
@@ -266,9 +252,13 @@ impl Records {
                 Ok(records)
             })
             .transpose()?;
-        let attachments = json
+        let mut references = Attachments::new();
+        for conversation in conversations.as_deref().unwrap_or_default() {
+            conversation.validate(&mut references)?;
+        }
+        let attachments = references
             .into_iter()
-            .map(|id| {
+            .map(|(id, expected)| {
                 let metadata = text(read(
                     &storage.dir,
                     &format!("attachment-{id}.json"),
@@ -281,19 +271,21 @@ impl Records {
                     attachment::MAX_ATTACHMENT_BYTES,
                     &mut remaining,
                 )?;
-                Ok(Attachment {
+                let attachment = Attachment {
                     id,
                     metadata,
                     bytes,
-                })
+                };
+                if !expected.matches(&attachment.reference()?) {
+                    return Err(invalid());
+                }
+                Ok(attachment)
             })
             .collect::<io::Result<_>>()?;
-        let records = Self {
+        Ok(Self {
             conversations,
             attachments,
-        };
-        records.validate()?;
-        Ok(records)
+        })
     }
 
     pub(crate) fn validate(&self) -> io::Result<()> {
@@ -312,6 +304,7 @@ impl Records {
             let reference = record.reference()?;
             attachments.insert(record.id.as_str(), reference);
         }
+        let mut references = Attachments::new();
         for record in conversations {
             charge(
                 &mut remaining,
@@ -321,7 +314,16 @@ impl Records {
                         .archive
                         .map_or(0, |archived| if archived { 4 } else { 5 }),
             )?;
-            record.validate(&attachments)?;
+            record.validate(&mut references)?;
+        }
+        if references.len() != attachments.len()
+            || references.iter().any(|(id, expected)| {
+                !attachments
+                    .get(id.as_str())
+                    .is_some_and(|actual| expected.matches(actual))
+            })
+        {
+            return Err(invalid());
         }
         Ok(())
     }
@@ -364,7 +366,23 @@ impl Attachment {
     }
 }
 
-type Attachments<'a> = BTreeMap<&'a str, AttachmentRef>;
+type Attachments = BTreeMap<String, AttachmentUse>;
+
+struct AttachmentUse {
+    mime: String,
+    metadata: Option<AttachmentRef>,
+}
+
+impl AttachmentUse {
+    fn matches(&self, actual: &AttachmentRef) -> bool {
+        self.mime == actual.mime_type
+            && self
+                .metadata
+                .as_ref()
+                .is_none_or(|expected| actual == expected)
+    }
+}
+
 type Entries = HashMap<String, (HistoryEntry, Counts)>;
 
 #[derive(Clone, Copy, Default)]
@@ -397,7 +415,7 @@ impl Conversation {
         })
     }
 
-    fn validate(&self, attachments: &Attachments<'_>) -> io::Result<()> {
+    fn validate(&self, attachments: &mut Attachments) -> io::Result<()> {
         validate_portable_id(&self.id)?;
         if self.metadata.len() > MAX_METADATA
             || self.history.len() > MAX_HISTORY
@@ -497,7 +515,7 @@ impl Conversation {
 fn validate_entry(
     entry: &mut HistoryEntry,
     entries: &Entries,
-    attachments: &Attachments<'_>,
+    attachments: &mut Attachments,
 ) -> io::Result<()> {
     let data = &entry.data;
     match entry.kind.as_str() {
@@ -531,10 +549,12 @@ fn validate_entry(
                                 .as_str()
                                 .and_then(|value| value.strip_prefix("attachment:"))
                                 .ok_or_else(invalid)?;
-                            let reference = attachments.get(id).ok_or_else(invalid)?;
-                            if block["mimeType"] != reference.mime_type {
-                                return Err(invalid());
-                            }
+                            require_attachment(
+                                attachments,
+                                id,
+                                block["mimeType"].as_str().ok_or_else(invalid)?,
+                                None,
+                            )?;
                         }
                         _ => return Err(invalid()),
                     }
@@ -779,15 +799,58 @@ fn local_request_id(value: &Value) -> bool {
     }) && parts.next().is_none()
 }
 
-fn check_attachments(value: &Value, attachments: &Attachments<'_>) -> io::Result<()> {
+fn valid_attachment_id(id: &str) -> bool {
+    id.len() == 48 && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+fn check_attachments(value: &Value, attachments: &mut Attachments) -> io::Result<()> {
     if let Some(values) = value.get("attachments") {
         for value in values.as_array().ok_or_else(invalid)? {
             let expected: AttachmentRef =
                 serde_json::from_value(value.clone()).map_err(|_| invalid())?;
-            if attachments.get(expected.id.as_str()) != Some(&expected) {
-                return Err(invalid());
+            expected.validate().map_err(|_| invalid())?;
+            require_attachment(
+                attachments,
+                &expected.id,
+                &expected.mime_type,
+                Some(&expected),
+            )?;
+        }
+    }
+    Ok(())
+}
+
+fn require_attachment(
+    attachments: &mut Attachments,
+    id: &str,
+    mime: &str,
+    metadata: Option<&AttachmentRef>,
+) -> io::Result<()> {
+    if !valid_attachment_id(id) {
+        return Err(invalid());
+    }
+    let at_capacity = attachments.len() >= MAX_RECORDS;
+    match attachments.entry(id.to_owned()) {
+        Entry::Vacant(slot) if !at_capacity => {
+            slot.insert(AttachmentUse {
+                mime: mime.into(),
+                metadata: metadata.cloned(),
+            });
+        }
+        Entry::Occupied(slot) if slot.get().mime == mime => {
+            let seen = slot.into_mut();
+            if let Some(metadata) = metadata {
+                if seen
+                    .metadata
+                    .as_ref()
+                    .is_some_and(|previous| previous != metadata)
+                {
+                    return Err(invalid());
+                }
+                seen.metadata = Some(metadata.clone());
             }
         }
+        _ => return Err(invalid()),
     }
     Ok(())
 }
