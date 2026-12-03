@@ -14,6 +14,7 @@ use tauri::{Emitter, Manager};
 pub(crate) enum CloseOutcome {
     AwaitingAi,
     AwaitingFiles,
+    AwaitingSync,
     Closed,
 }
 
@@ -21,7 +22,7 @@ pub(crate) fn close_workspace(
     app: &tauri::AppHandle,
     id: &str,
     participant: Option<(&str, &Session)>,
-    commit: impl FnOnce() -> Result<(), String>,
+    commit: impl FnOnce() -> Result<CloseOutcome, String>,
 ) -> Result<CloseOutcome, String> {
     let result = (|| {
         if quit_pending(app) || crate::recovery::admission_held(app, Some(id)) {
@@ -45,13 +46,11 @@ pub(crate) fn close_workspace(
             }
             return Ok(CloseOutcome::AwaitingFiles);
         }
-        commit()?;
-        Ok(CloseOutcome::Closed)
+        commit()
     })();
-    if result.is_err() || result == Ok(CloseOutcome::Closed) {
-        if result.is_err()
-            && let Some((_, files)) = participant
-        {
+    let resume = result.is_err() || result == Ok(CloseOutcome::AwaitingSync);
+    if resume || result == Ok(CloseOutcome::Closed) {
+        if resume && let Some((_, files)) = participant {
             files::resume_close(files);
         }
         crate::ai::cancel_close(app, id);

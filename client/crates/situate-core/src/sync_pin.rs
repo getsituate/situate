@@ -139,6 +139,11 @@ impl PinStore {
         decide(self.load_locked()?)
     }
 
+    /// Check a pin without waiting for its lease while holding another owner lock.
+    pub fn try_load(&self) -> io::Result<Pin> {
+        self.try_with_stable_pin(Ok)
+    }
+
     /// Like the blocking pin decision, but returns `WouldBlock` without calling
     /// `decide` if the pin is busy. Use when already holding a workspace lease.
     /// The callback is local and synchronous and must not reenter pin storage.

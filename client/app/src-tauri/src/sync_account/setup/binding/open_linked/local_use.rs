@@ -3,8 +3,7 @@ use super::*;
 impl OpenLinkedBinding {
     pub(in crate::sync_account) fn sync_enabled(&self) -> io::Result<bool> {
         self.recheck()?;
-        let dir = self.store.directory(false)?;
-        let enabled = !paused(&dir, &self.pause_record())?;
+        let enabled = self.store.sync_enabled(self.id())?;
         self.recheck()?;
         Ok(enabled)
     }
@@ -35,6 +34,15 @@ impl OpenLinkedBinding {
 
     fn pause_record(&self) -> String {
         format!("{}.paused", self.id())
+    }
+}
+
+impl BindingStore {
+    pub(in crate::sync_account::setup) fn sync_enabled(&self, binding: Uuid) -> io::Result<bool> {
+        Ok(!paused(
+            &self.directory(false)?,
+            &format!("{binding}.paused"),
+        )?)
     }
 }
 

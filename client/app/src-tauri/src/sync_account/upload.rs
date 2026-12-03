@@ -191,7 +191,7 @@ impl WorkspaceCapture {
 }
 
 impl OpenWorkspaceCapture {
-    fn observe(
+    pub(in crate::sync_account) fn observe(
         source: &Path,
         workspace_id: &str,
         store: &ContentStore,
