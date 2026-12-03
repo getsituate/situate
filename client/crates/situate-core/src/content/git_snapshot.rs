@@ -393,7 +393,11 @@ fn match_working_tree(
             continue;
         }
         if is_ignored(&name) {
-            continue;
+            let kind = entry.file_type()?;
+            if kind.is_file() || kind.is_symlink() {
+                continue;
+            }
+            return Err(invalid());
         }
         let expected = tree.and_then(|tree| tree.get_name(&name));
         if matches!(location, TreeLocation::Root) && name == ".situate" {

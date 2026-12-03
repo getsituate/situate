@@ -1,4 +1,4 @@
-use situate_migrations::{MigrationErrorKind, prepare};
+use situate_migrations::{MigrationErrorKind, lock_current_exclusively, prepare};
 use std::fs;
 fn workspace(metadata: Option<&str>) -> tempfile::TempDir {
     let root = tempfile::tempdir().unwrap();
@@ -144,6 +144,29 @@ fn retained_lease_prevents_or_rejects_marker_replacement() {
             .join(".situate-original/.migrations/workspace.lock")
             .exists()
     );
+}
+#[test]
+fn exclusive_snapshot_admission_refuses_unknown_migration_state_without_removing_it() {
+    let root = workspace(Some(
+        r#"{"minimumAppVersion":"2026.11.27","lastAppliedMigration":3}"#,
+    ));
+    let open = || prepare(root.path());
+    let capture = || lock_current_exclusively(root.path());
+    drop(open().unwrap());
+    let lease = capture().unwrap();
+    let unknown = root.path().join(".situate/.migrations/future-state");
+    fs::write(&unknown, b"retained").unwrap();
+    assert_eq!(
+        lease.validate().unwrap_err().kind(),
+        MigrationErrorKind::UnsafePath
+    );
+    drop(lease);
+    assert_eq!(
+        capture().unwrap_err().kind(),
+        MigrationErrorKind::UnsafePath
+    );
+    drop(open().unwrap());
+    assert_eq!(fs::read(&unknown).unwrap(), b"retained");
 }
 #[cfg(unix)]
 #[test]

@@ -180,6 +180,32 @@ fn interrupted_operation_keeps_the_gap_without_replaying_or_packing_its_intent()
 }
 
 #[test]
+fn an_ignored_editor_filename_cannot_hide_a_directory_from_the_snapshot() {
+    let (root, store) = fixture(&[("Note.md", "visible")]);
+    let staging = tempfile::tempdir().unwrap();
+    let ignored = root.path().join(".Note.md.swp");
+    fs::write(&ignored, "editor state").unwrap();
+    assert!(
+        store
+            .capture_git_history(root.path(), staging.path(), LIMIT)
+            .is_ok()
+    );
+    fs::remove_file(&ignored).unwrap();
+    fs::create_dir(&ignored).unwrap();
+    fs::write(ignored.join("Retained.md"), "not editor state").unwrap();
+    assert!(
+        store
+            .capture_git_history(root.path(), staging.path(), LIMIT)
+            .is_err()
+    );
+    assert_eq!(
+        fs::read_to_string(ignored.join("Retained.md")).unwrap(),
+        "not editor state"
+    );
+    assert_eq!(staging.path().read_dir().unwrap().count(), 0);
+}
+
+#[test]
 fn working_file_hardlink_cannot_alias_a_path_outside_the_workspace() {
     let (source, store) = fixture(&[("note.md", "linked")]);
     let staging = tempfile::tempdir().unwrap();
