@@ -7,6 +7,8 @@ use situate_sync_protocol::{
 use super::*;
 use crate::sync_account::records::RecordError;
 
+#[cfg(target_os = "macos")]
+mod account_deletion;
 mod catalog;
 mod creator;
 mod management;

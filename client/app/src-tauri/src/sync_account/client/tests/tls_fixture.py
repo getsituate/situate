@@ -94,6 +94,15 @@ def serve(raw, context, action, args, original):
             if response and response != "-":
                 connection.sendall(bytes.fromhex(response))
             return {"recordRequest": True}, original
+        if action == "account-deletion":
+            target, expected, response = args
+            assert route == b"/v1/account/deletion/" + target.encode("ascii")
+            assert headers[b"authorization"] == b"Bearer " + b"ab" * 32
+            assert headers[b"content-type"] == b"application/json"
+            assert json.loads(body) == json.loads(bytes.fromhex(expected))
+            if response != "-":
+                connection.sendall(bytes.fromhex(response))
+            return {"deletionRequest": True}, original
         body = json.loads(body)
         assert body["email"] == ADDRESS
         result = {"accountRequest": True}

@@ -22,6 +22,8 @@ use situate_sync_protocol::{
 
 use super::{client::RecordSession, local_http::LocalHttp};
 
+#[cfg(target_os = "macos")]
+pub(super) mod account_deletion;
 mod catalog;
 #[allow(dead_code, reason = "Copy management has no app interface caller yet.")]
 mod management;
