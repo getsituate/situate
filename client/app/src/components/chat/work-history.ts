@@ -98,7 +98,11 @@ export function toolCaption(call: ToolView): string {
   return call.name;
 }
 export function isHistoryDetail(entry: HistoryEntry): boolean {
-  return entry.kind === "reasoning" || entry.kind === "tools";
+  return (
+    entry.kind === "reasoning" ||
+    entry.kind === "tools" ||
+    entry.kind === "skills"
+  );
 }
 export function historySections(entries: HistoryEntry[]) {
   const initial = entries[0];

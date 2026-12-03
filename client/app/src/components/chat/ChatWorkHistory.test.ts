@@ -94,7 +94,7 @@ test("folds reasoning and failed calls but never assistant text", async () => {
   expect(view.get(".tool-content").text()).toContain("Access denied");
 });
 
-test("keeps loaded skills visible in order while ordinary tool activity is collapsed", async () => {
+test("keeps loaded skills in their own groups inside the folded work history", async () => {
   const skill = (id: string, skillId: string) => ({
     type: "toolCall" as const,
     id,
@@ -165,17 +165,18 @@ test("keeps loaded skills visible in order while ordinary tool activity is colla
       ],
     },
   });
-  expect(view.get(".work-history-toggle").attributes("aria-expanded")).toBe(
-    "false",
-  );
+  const toggle = view.get(".work-history-toggle");
+  expect(toggle.attributes("aria-expanded")).toBe("false");
   const groups = view.findAll(".history-skills, .history-tools");
   expect(
     groups.map((group) => group.classes().includes("history-skills")),
   ).toEqual([true, false, true]);
   const [first, tools, later] = groups;
-  expect(first.element.closest("[hidden]")).toBeNull();
-  expect(tools.element.closest("[hidden]")).not.toBeNull();
-  expect(later.element.closest("[hidden]")).toBeNull();
+  expect(groups.every((group) => group.element.closest("[hidden]"))).toBe(true);
+  await toggle.trigger("click");
+  expect(groups.every((group) => !group.element.closest("[hidden]"))).toBe(
+    true,
+  );
   expect(first.attributes("open")).toBeUndefined();
   expect(first.get("summary").text()).toContain(
     '⟦chat.historySkillsLoaded:{"count":2}⟧',
@@ -194,7 +195,9 @@ test("keeps loaded skills visible in order while ordinary tool activity is colla
   expect(calls[0].text()).toContain("Tasks");
   expect(calls[2].text()).toContain("tasks/missing.md");
   expect(calls[2].text()).toContain("⟦chat.failed⟧");
-  expect(tools.element.closest("[hidden]")).not.toBeNull();
+  expect(tools.attributes("open")).toBeUndefined();
+  await toggle.trigger("click");
+  expect(groups.every((group) => group.element.closest("[hidden]"))).toBe(true);
 });
 
 test("retains deliberate inspection and timer across updates, then freezes at recorded completion", async () => {

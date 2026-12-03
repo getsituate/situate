@@ -503,6 +503,25 @@ for (const width of [1280, 390]) {
       const skillSummary = skillsGroup.locator(":scope > summary");
       const groups = page.locator("details.history-tools");
       await expect(groups.first()).toBeHidden();
+      await expect(skillSummary).toBeHidden();
+      await visual.capture("chat.work-history.closed");
+
+      await toggle.scrollIntoViewIfNeeded();
+      const historyTop = (await toggle.boundingBox())!.y;
+      await toggle.focus();
+      await toggle.press("Enter");
+      await expect
+        .poll(async () => (await toggle.boundingBox())!.y)
+        .toBeCloseTo(historyTop, 0);
+      await expect(toggle).toHaveAttribute("aria-expanded", "true");
+      await expect(page.locator(".history-reasoning h3")).toHaveText(
+        "Keep the evening open",
+      );
+      await expect(groups).toHaveCount(2);
+      await expect(groups.first().locator(":scope > summary")).toHaveText(
+        t("chat.historyReadFile"),
+      );
+      await expect(skillSummary).toBeInViewport();
       await expect(skillSummary).toContainText(
         t("chat.historySkillsLoaded", { count: 2 }),
       );
@@ -510,9 +529,7 @@ for (const width of [1280, 390]) {
         "Reading plan · Discussion prompts",
       );
       await expect(skillsGroup).not.toHaveAttribute("open");
-      await skillSummary.scrollIntoViewIfNeeded();
-      await expect(skillSummary).toBeInViewport();
-      await visual.capture("chat.work-history.closed");
+      await visual.capture("chat.work-history.open");
 
       await skillSummary.click();
       const skillCalls = skillsGroup.locator(".call-details");
@@ -530,22 +547,6 @@ for (const width of [1280, 390]) {
       await visual.capture("chat.work-history.skill-details");
       await skillSummary.click();
 
-      await toggle.scrollIntoViewIfNeeded();
-      const historyTop = (await toggle.boundingBox())!.y;
-      await toggle.focus();
-      await toggle.press("Enter");
-      await expect
-        .poll(async () => (await toggle.boundingBox())!.y)
-        .toBeCloseTo(historyTop, 0);
-      await expect(toggle).toHaveAttribute("aria-expanded", "true");
-      await expect(page.locator(".history-reasoning h3")).toHaveText(
-        "Keep the evening open",
-      );
-      await expect(groups).toHaveCount(2);
-      await expect(groups.first().locator(":scope > summary")).toHaveText(
-        t("chat.historyReadFile"),
-      );
-      await visual.capture("chat.work-history.open");
       await groups.first().locator(":scope > summary").click();
       await expect(
         groups.first().locator(".call-details > summary").first(),
@@ -569,6 +570,7 @@ for (const width of [1280, 390]) {
       await visual.capture("chat.work-history.call-details");
       await toggle.click();
       await expect(groups.last().locator(".plugin-name")).toBeHidden();
+      await expect(skillSummary).toBeHidden();
       await expect(
         page.getByRole("textbox", {
           name: t("navigation.message"),

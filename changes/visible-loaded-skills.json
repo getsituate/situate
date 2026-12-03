@@ -11,7 +11,7 @@
           "platforms": ["macos"],
           "title": "See which skills were loaded",
           "paragraphs": [
-            "The chat shows loaded plugin skills even when tool activity is collapsed. Expand a skill group to see the individual calls and which plugins supplied the skills."
+            "Expand the work history in chat to see which plugin skills were loaded. Skills have their own group, separate from other tool calls. Expand the group to see which plugin supplied each skill."
           ]
         }
       ]
@@ -25,7 +25,7 @@
           "platforms": ["macos"],
           "title": "Geladene Skills im Chat sehen",
           "paragraphs": [
-            "Der Chat zeigt geladene Plugin-Skills auch bei eingeklappten Werkzeugaktivitäten. Klapp die Skill-Gruppe auf, um die einzelnen Aufrufe und die zugehörigen Plugins zu sehen."
+            "Klapp den Arbeitsverlauf im Chat auf, um die geladenen Plugin-Skills zu sehen. Sie stehen in einer eigenen Gruppe, getrennt von anderen Werkzeugaufrufen. Öffne die Gruppe, um das zugehörige Plugin für jeden Skill zu sehen."
           ]
         }
       ]
