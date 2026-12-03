@@ -1,5 +1,9 @@
 use super::*;
-use crate::attachment::{self, AttachmentRef};
+use crate::{
+    attachment::{self, AttachmentRef},
+    conversation_runtime::{Event, Run},
+    reference_storage::LocalReference,
+};
 use serde::de::{Error as _, MapAccess, SeqAccess, Visitor};
 use std::{collections::BTreeSet, fmt, io};
 
@@ -257,6 +261,13 @@ impl Attachment {
 }
 
 type Attachments<'a> = BTreeMap<&'a str, AttachmentRef>;
+type Entries = HashMap<String, (HistoryEntry, Counts)>;
+
+#[derive(Clone, Copy, Default)]
+struct Counts {
+    messages: usize,
+    events: usize,
+}
 
 impl Conversation {
     fn read(id: &str, dir: &Dir, remaining: &mut usize) -> io::Result<Self> {
@@ -316,7 +327,6 @@ impl Conversation {
             serde_json::from_value(value).map_err(|_| invalid())?;
         if metadata.version != 3
             || metadata.id != self.id
-            || metadata.event_count != 0
             || metadata
                 .last_user_message_at
                 .is_some_and(|at| !at.is_finite() || at < 0.0)
@@ -332,7 +342,7 @@ impl Conversation {
         }
         metadata_references(&mut metadata, "portable-validation", false).map_err(|_| invalid())?;
 
-        let mut entries = HashMap::<String, (HistoryEntry, usize)>::new();
+        let mut entries = Entries::new();
         for line in self.history.split_terminator('\n') {
             if entries.len() == MAX_ENTRIES {
                 return Err(invalid());
@@ -346,19 +356,20 @@ impl Conversation {
             if entry.version != 1 || !entry_identity(&entry.id) || entries.contains_key(&entry.id) {
                 return Err(invalid());
             }
-            let parent_messages = match &entry.parent_id {
+            let mut counts = match &entry.parent_id {
                 Some(parent) => entries.get(parent).ok_or_else(invalid)?.1,
-                None => 0,
+                None => Counts::default(),
             };
             validate_entry(&mut entry, &entries, attachments)?;
-            let count = parent_messages + usize::from(entry.kind == "message");
-            entries.insert(entry.id.clone(), (entry, count));
+            counts.messages += usize::from(entry.kind == "message");
+            counts.events += usize::from(entry.kind == "event");
+            entries.insert(entry.id.clone(), (entry, counts));
         }
-        let messages = match &metadata.selected_entry_id {
+        let counts = match &metadata.selected_entry_id {
             Some(tip) => entries.get(tip).ok_or_else(invalid)?.1,
-            None => 0,
+            None => Counts::default(),
         };
-        if messages != metadata.message_count {
+        if counts.messages != metadata.message_count || counts.events != metadata.event_count {
             return Err(invalid());
         }
         Ok(())
@@ -380,7 +391,7 @@ impl Conversation {
 
 fn validate_entry(
     entry: &mut HistoryEntry,
-    entries: &HashMap<String, (HistoryEntry, usize)>,
+    entries: &Entries,
     attachments: &Attachments<'_>,
 ) -> io::Result<()> {
     let data = &entry.data;
@@ -461,18 +472,16 @@ fn validate_entry(
                 return Err(invalid());
             }
         }
-        "action" => check_input_receipt(entry, entries)?,
+        "action" => check_action_receipt(entry, entries)?,
+        "run" => check_run(data)?,
+        "event" => check_event(entry, entries)?,
         "legacy" if *data == serde_json::json!({"scope":"record","field":"version","value":2}) => {}
         _ => return Err(invalid()),
     }
     entry_references(entry, "portable-validation", false).map_err(|_| invalid())
 }
 
-fn input_ancestor(
-    entry: &HistoryEntry,
-    id: &Value,
-    entries: &HashMap<String, (HistoryEntry, usize)>,
-) -> bool {
+fn input_ancestor(entry: &HistoryEntry, id: &Value, entries: &Entries) -> bool {
     let mut parent = entry.parent_id.as_ref();
     while let Some(node) = parent {
         let entry = &entries[node].0;
@@ -484,10 +493,7 @@ fn input_ancestor(
     false
 }
 
-fn check_input_receipt(
-    entry: &HistoryEntry,
-    entries: &HashMap<String, (HistoryEntry, usize)>,
-) -> io::Result<()> {
+fn check_action_receipt(entry: &HistoryEntry, entries: &Entries) -> io::Result<()> {
     let data = &entry.data;
     keys(data, &["actionId", "action", "inputEntryId"])?;
     let id = data["actionId"]
@@ -514,11 +520,17 @@ fn check_input_receipt(
         parent = earlier.parent_id.as_ref();
     }
     match action["type"].as_str() {
-        Some("enqueue") => {
-            keys(action, &["version", "type", "kind", "timestamp"])?;
+        Some(kind @ ("enqueue" | "submit")) => {
+            let input_kind = if kind == "enqueue" {
+                keys(action, &["version", "type", "kind", "timestamp"])?;
+                action["kind"].as_str().ok_or_else(invalid)?
+            } else {
+                keys(action, &["version", "type", "timestamp"])?;
+                "steering"
+            };
             let input = original.ok_or_else(invalid)?;
             if input["id"] != id
-                || input["kind"] != action["kind"]
+                || input["kind"] != input_kind
                 || input["timestamp"] != action["timestamp"]
             {
                 return Err(invalid());
@@ -528,6 +540,138 @@ fn check_input_receipt(
         _ => return Err(invalid()),
     }
     Ok(())
+}
+
+fn check_run(data: &Value) -> io::Result<()> {
+    keys(
+        data,
+        &["id", "state", "startedAt", "endedAt", "usage", "references"],
+    )?;
+    let run: Run<LocalReference> = serde_json::from_value(data.clone()).map_err(|_| invalid())?;
+    if !entry_identity(&run.id)
+        || !run_state(&run.state)
+        || run.ended_at.is_some_and(|ended| ended < run.started_at)
+        || run.references.len() > 32
+    {
+        return Err(invalid());
+    }
+    for usage in run.usage.iter().flatten() {
+        keys(usage, &["kind", "usage", "requestId"])?;
+        if !request_kind(&usage["kind"])
+            || !local_request_id(&usage["requestId"])
+            || !usage.get("usage").is_some_and(crate::conversation::usage)
+        {
+            return Err(invalid());
+        }
+    }
+    Ok(())
+}
+
+fn check_event(entry: &HistoryEntry, entries: &Entries) -> io::Result<()> {
+    keys(&entry.data, &["id", "runId", "sequence", "type", "data"])?;
+    let event: Event = serde_json::from_value(entry.data.clone()).map_err(|_| invalid())?;
+    if !entry_identity(&event.id) || !entry_identity(&event.run_id) || event.sequence == 0 {
+        return Err(invalid());
+    }
+    let data = &event.data;
+    let valid = match event.kind.as_str() {
+        "input_accepted" => {
+            keys(data, &["inputId"])?;
+            data["inputId"] == event.run_id && input_ancestor(entry, &data["inputId"], entries)
+        }
+        "work_block_start" => {
+            keys(data, &["workId", "startMessageCount", "startedAt"])?;
+            data["workId"] == event.run_id
+                && data["startMessageCount"].is_u64()
+                && data.get("startedAt").is_none_or(Value::is_u64)
+        }
+        "work_block_end" => {
+            keys(
+                data,
+                &[
+                    "workId",
+                    "startMessageCount",
+                    "messageCount",
+                    "durationMs",
+                    "outcome",
+                ],
+            )?;
+            let messages = data["messageCount"].as_u64();
+            let range = match (data.get("workId"), data.get("startMessageCount")) {
+                (None, None) => true,
+                (Some(id), Some(start)) => {
+                    id == &event.run_id
+                        && start
+                            .as_u64()
+                            .zip(messages)
+                            .is_some_and(|(start, end)| start <= end)
+                }
+                _ => false,
+            };
+            range
+                && messages.is_some()
+                && data["durationMs"].is_u64()
+                && matches!(
+                    data["outcome"].as_str(),
+                    Some("complete" | "cancelled" | "error")
+                )
+        }
+        "model_intent" | "model_completed" => {
+            let done = event.kind == "model_completed";
+            if done {
+                keys(data, &["requestId", "kind", "stopReason"])?;
+            } else {
+                keys(data, &["requestId", "kind"])?;
+            }
+            local_request_id(&data["requestId"])
+                && request_kind(&data["kind"])
+                && (!done
+                    || matches!(
+                        data["stopReason"].as_str(),
+                        Some("stop" | "length" | "toolUse" | "error" | "aborted")
+                    ))
+        }
+        "execution_finished" => {
+            keys(data, &["state", "error"])?;
+            data["state"]
+                .as_str()
+                .is_some_and(|state| state != "running" && run_state(state))
+                && data.get("error").is_some_and(Value::is_null)
+        }
+        _ => false,
+    };
+    if !valid {
+        return Err(invalid());
+    }
+    Ok(())
+}
+
+fn run_state(state: &str) -> bool {
+    matches!(state, "running" | "completed" | "interrupted" | "error")
+}
+
+fn request_kind(value: &Value) -> bool {
+    matches!(
+        value.as_str(),
+        Some("main" | "compaction" | "comment" | "title")
+    )
+}
+
+fn local_request_id(value: &Value) -> bool {
+    // The agent assigns these before calling a provider; provider response IDs are not portable.
+    let Some(id) = value.as_str().and_then(|id| id.strip_prefix("entry-")) else {
+        return false;
+    };
+    let mut parts = id.split('-');
+    [32, 8, 16].into_iter().all(|max| {
+        parts.next().is_some_and(|part| {
+            !part.is_empty()
+                && part.len() <= max
+                && part
+                    .bytes()
+                    .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+        })
+    }) && parts.next().is_none()
 }
 
 fn check_attachments(value: &Value, attachments: &Attachments<'_>) -> io::Result<()> {
