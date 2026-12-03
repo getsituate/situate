@@ -1,6 +1,6 @@
 use std::{
     env, fs,
-    io::{self, Read, Seek, SeekFrom, Write},
+    io::{self, Read, Write},
     net::Shutdown,
     os::unix::{fs::MetadataExt, net::UnixStream},
     path::Path,
@@ -13,16 +13,12 @@ use std::{
 use situate_sync_protocol::AuthenticatedPack;
 
 use super::{MODE, PackPreflight, PackPreflightLimits};
-use crate::sync_pack::{invalid_pack, pack_size_limit, preflight_ordinary_pack};
+use crate::sync_pack::{
+    NETWORK_PREFLIGHT_CAPS as MAXIMUM, bind_ordinary_pack, clamp_network_limits, invalid_pack,
+    pack_size_limit, preflight_ordinary_pack,
+};
 
 mod process;
-
-const MAXIMUM: PackPreflightLimits = PackPreflightLimits {
-    pack_bytes: 64 * 1024 * 1024,
-    objects: 100_000,
-    object_bytes: 64 * 1024 * 1024,
-    inflated_bytes: 256 * 1024 * 1024,
-};
 const WALL_SECONDS: u32 = 15;
 const POLL: Duration = Duration::from_millis(2);
 const ACCEPTED: u8 = 0;
@@ -32,7 +28,7 @@ const UNAVAILABLE: u8 = 3;
 static ACTIVE: Mutex<()> = Mutex::new(());
 
 pub(super) fn preflight(
-    mut pack: AuthenticatedPack,
+    pack: AuthenticatedPack,
     limits: PackPreflightLimits,
     installed: &Path,
 ) -> io::Result<PackPreflight> {
@@ -41,23 +37,8 @@ pub(super) fn preflight(
         .map_err(|_| io::Error::new(io::ErrorKind::WouldBlock, "Pack worker slot is busy"))?;
     check_installation(installed)?;
     let length = pack.byte_length();
-    if length > limits.pack_bytes.min(MAXIMUM.pack_bytes) {
-        return Err(pack_size_limit());
-    }
-    if pack.seek(SeekFrom::End(0))? != length {
-        return Err(invalid_pack("Git pack length does not match the manifest"));
-    }
-    pack.rewind()?;
-    supervise(
-        installed,
-        PackPreflightLimits {
-            pack_bytes: length,
-            objects: limits.objects.min(MAXIMUM.objects),
-            object_bytes: limits.object_bytes.min(MAXIMUM.object_bytes),
-            inflated_bytes: limits.inflated_bytes.min(MAXIMUM.inflated_bytes),
-        },
-        pack,
-    )
+    let (pack, limits) = bind_ordinary_pack(pack, length, clamp_network_limits(limits))?;
+    supervise(installed, limits, pack)
 }
 
 fn check_installation(installed: &Path) -> io::Result<()> {
