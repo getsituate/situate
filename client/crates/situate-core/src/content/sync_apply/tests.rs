@@ -122,6 +122,7 @@ impl Copies {
             fs::write(root.path().join("original.md"), b"same bytes").unwrap();
             fs::create_dir(root.path().join("existing")).unwrap();
             fs::write(root.path().join("existing/local.md"), b"existing bytes").unwrap();
+            fs::write(root.path().join("existing/data.bin"), [0, 1]).unwrap();
         }
         let writer = ContentStore::open(local.path()).unwrap();
         copy_directory(
@@ -380,6 +381,11 @@ fn resolved_pair() -> (Copies, ValidatedGitHistory) {
         let base = store.read_text(path).unwrap();
         store.save(path, &base, text).unwrap();
     }
+    let resolution = stage_pair(&copies);
+    (copies, resolution)
+}
+
+fn stage_pair(copies: &Copies) -> ValidatedGitHistory {
     let parent = copies.private.path();
     let local = stage_local_history(
         copies.local_selection().export(LIMIT).unwrap(),
@@ -396,8 +402,7 @@ fn resolved_pair() -> (Copies, ValidatedGitHistory) {
         LIMIT,
     )
     .unwrap();
-    let resolution = stage_file_resolution(&local, &remote, "Conflict copy", parent).unwrap();
-    (copies, resolution)
+    stage_file_resolution(&local, &remote, "Conflict copy", parent).unwrap()
 }
 
 #[test]
@@ -480,6 +485,35 @@ fn both_devices_adopt_one_conflict_copy_and_keep_their_own_reference_lineage() {
         fs::read(copies.incoming.path().join(path)).unwrap(),
         b"Local edit"
     );
+}
+
+#[test]
+fn a_binary_conflict_in_an_existing_directory_preserves_both_raw_files() {
+    let mut copies = Copies::new();
+    let original = "existing/data.bin";
+    let sibling = "existing/data (Conflict copy).bin";
+    for (root, store, bytes) in [
+        (copies.local.path(), &mut copies.writer, [0, 0xf1]),
+        (copies.incoming.path(), &mut copies.other, [0, 0x7f]),
+    ] {
+        fs::write(root.join(original), bytes).unwrap();
+        store.record_external_changes().unwrap();
+    }
+    let resolution = stage_pair(&copies);
+    prepare_fast_forward(&copies.local_selection(), &resolution)
+        .unwrap()
+        .apply(&mut copies.writer)
+        .unwrap();
+    let peer = copies
+        .other
+        .select_git_history(copies.incoming.path(), copies.private.path())
+        .unwrap();
+    let (plan, _) = prepare_resolved_addition(&peer, &resolution).unwrap();
+    plan.apply(&mut copies.other).unwrap();
+    for root in [copies.local.path(), copies.incoming.path()] {
+        assert_eq!(fs::read(root.join(original)).unwrap(), [0, 0xf1]);
+        assert_eq!(fs::read(root.join(sibling)).unwrap(), [0, 0x7f]);
+    }
 }
 
 #[test]
