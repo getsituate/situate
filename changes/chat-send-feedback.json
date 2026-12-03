@@ -1,0 +1,34 @@
+{
+  "schemaVersion": 2,
+  "id": "chat-send-feedback",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": [
+        {
+          "id": "chat-send-feedback",
+          "type": "fixed",
+          "platforms": ["macos"],
+          "title": "Messages appear as soon as you send them",
+          "paragraphs": [
+            "When you send a message to start a new response, it appears in the conversation right away. You can start typing your next message immediately."
+          ]
+        }
+      ]
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": [
+        {
+          "id": "chat-send-feedback",
+          "type": "fixed",
+          "platforms": ["macos"],
+          "title": "Nachrichten erscheinen direkt nach dem Senden",
+          "paragraphs": [
+            "Wenn du mit einer Nachricht eine neue Antwort anstößt, erscheint sie sofort im Verlauf. Du kannst direkt weiterschreiben."
+          ]
+        }
+      ]
+    }
+  }
+}

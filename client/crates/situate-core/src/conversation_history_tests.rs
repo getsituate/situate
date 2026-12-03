@@ -833,6 +833,105 @@ fn interrupted_cache_update_is_not_proof_that_an_entry_or_action_is_absent() {
     );
 }
 #[test]
+fn warming_is_read_only_and_foreground_reads_reuse_the_index_until_history_is_replaced() {
+    let (temp, writer) = workspace();
+    let entries = [message("a", None), message("b", Some("a"))];
+    writer
+        .append_conversation_entries("one", 0, &entries, Some("b"))
+        .unwrap();
+    let path = temp.path().canonicalize().unwrap();
+    let cache = crate::ai_storage::ConversationCache::default();
+    let warmup = Storage::open(&path, "test")
+        .unwrap()
+        .with_conversation_cache(cache.clone());
+    let history = path.join(".situate/conversations/one/history.jsonl");
+    let before = fs::read(&history).unwrap();
+    let exclusive = writer.lock_conversation(true).unwrap();
+    assert!(warmup.warm_conversation_index("one", || true).unwrap());
+    assert!(warmup.conversation_lock_wait().is_none());
+    assert_eq!(fs::read(&history).unwrap(), before);
+    drop(exclusive);
+
+    let foreground = Storage::open(&path, "test")
+        .unwrap()
+        .with_conversation_cache(cache);
+    for cursor in [None, Some("b")] {
+        let page = foreground
+            .read_conversation_history("one", cursor, 1)
+            .unwrap();
+        assert_eq!(page.entries[0].id, if cursor.is_none() { "b" } else { "a" });
+        assert_eq!(
+            foreground.conversation_indexes.lock().unwrap()["one"].scanned_entries,
+            2
+        );
+    }
+    let mut replacement = entries;
+    replacement[1].data["message"]["content"] = json!("c");
+    let bytes = replacement
+        .iter()
+        .map(|entry| serde_json::to_string(entry).unwrap() + "\n")
+        .collect::<String>();
+    let staged = history.with_file_name("replacement.jsonl");
+    fs::write(&staged, bytes).unwrap();
+    fs::rename(staged, history).unwrap();
+    let page = foreground
+        .read_conversation_history("one", None, 1)
+        .unwrap();
+    assert_eq!(page.entries, replacement[1..]);
+}
+
+#[test]
+fn cancelled_or_outdated_warmup_does_not_publish_partial_hints() {
+    let (temp, writer) = workspace();
+    writer
+        .append_conversation_entries(
+            "one",
+            0,
+            &[message("a", None), message("b", Some("a"))],
+            Some("b"),
+        )
+        .unwrap();
+    let warmup = Storage::open(&temp.path().canonicalize().unwrap(), "test").unwrap();
+    let checks = std::cell::Cell::new(0);
+    assert!(
+        !warmup
+            .warm_conversation_index("one", || {
+                checks.set(checks.get() + 1);
+                checks.get() < 3
+            })
+            .unwrap()
+    );
+    assert!(warmup.conversation_indexes.lock().unwrap().is_empty());
+    checks.set(0);
+    assert!(
+        !warmup
+            .warm_conversation_index("one", || {
+                checks.set(checks.get() + 1);
+                if checks.get() == 3 {
+                    writer
+                        .append_conversation_entries(
+                            "one",
+                            1,
+                            &[message("c", Some("b"))],
+                            Some("c"),
+                        )
+                        .unwrap();
+                }
+                true
+            })
+            .unwrap()
+    );
+    assert!(warmup.conversation_indexes.lock().unwrap().is_empty());
+    assert_eq!(
+        warmup
+            .read_conversation_history("one", None, 1)
+            .unwrap()
+            .entries,
+        [message("c", Some("b"))]
+    );
+}
+
+#[test]
 fn shared_cache_survives_authorized_handle_reopen_but_not_workspace_identity_changes() {
     use crate::ai_storage::ConversationCache;
     let (temp, storage) = workspace();

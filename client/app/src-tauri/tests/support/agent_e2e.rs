@@ -632,7 +632,15 @@ fn seed_plugin_capabilities(root: &Path, scope: &str) -> Result<(), String> {
                     parameters:{type:"object",properties:{endpoint:{type:"string"}},additionalProperties:false},
                     execute:async(args,context)=>{
                         const details = {version:"v2"};
-                        if (args.endpoint) details.http = await context.network.request({url:args.endpoint,method:"POST",body:'{"fixture":"plugins"}'});
+                        if (args.endpoint) {
+                            try {
+                                await context.data.read("missing.json");
+                                throw new Error("fixture-expected-missing-data");
+                            } catch (error) {
+                                if (error.message !== "native.plugins.hostFailed") throw error;
+                            }
+                            details.http = await context.network.request({url:args.endpoint,method:"POST",body:'{"fixture":"plugins"}'});
+                        }
                         return {content:[{type:"text",text:JSON.stringify(details)}],details};
                     }}],
                 exports:{documentSourceDescribe:async()=>descriptor,documentSourceList:async()=>list(),documentSourceContent:async(args)=>content(args),remove:async(args,context)=>context.network.request({url:args.endpoint,method:"DELETE",body:'{"fixture":"plugins"}'})}

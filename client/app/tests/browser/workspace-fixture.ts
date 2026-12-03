@@ -191,6 +191,8 @@ interface FixtureOptions {
     "id" | "title" | "draft" | "development"
   > &
     Partial<Pick<ConversationRecord, "messages" | "runtime">>)[];
+  aiArchivedConversations?: string[];
+  aiArchiveReadFailures?: number;
   installedPlugins?: InstalledPlugin[];
   pluginSources?: Record<string, PluginSource>;
   pluginExportResults?: Record<string, Record<string, unknown>>;
@@ -233,6 +235,7 @@ interface FixtureOptions {
   aiDeferSelection?: boolean;
   aiHoldResponse?: boolean;
   aiHoldPartialResponse?: boolean;
+  aiHoldInitialInput?: boolean;
   aiRequestError?: string;
   aiFailResponseSave?: boolean;
   failOpenWebLink?: boolean;
@@ -535,6 +538,7 @@ export async function workspaceFixture(
       let selectionFailures = options.aiSelectionFailures ?? 0;
       let deleteFailures = options.aiDeleteFailures ?? 0;
       let archiveFailures = options.aiArchiveFailures ?? 0;
+      let archiveReadFailures = options.aiArchiveReadFailures ?? 0;
       const conversationListGate = options.aiHoldConversationList
         ? new Promise<void>((resolve) => {
             Reflect.set(window, "__releaseConversationList", resolve);
@@ -756,7 +760,13 @@ export async function workspaceFixture(
       for (const [key, record] of retainedNative?.records ?? [])
         conversations.set(key, record);
       const deletedConversations = new Set(retainedNative?.deleted ?? []);
-      const archivedConversations = new Set(retainedNative?.archived ?? []);
+      const archivedConversations = new Set(
+        retainedNative?.archived ??
+          options.aiArchivedConversations?.map(
+            (id) => `${initial.current?.id}:${id}`,
+          ) ??
+          [],
+      );
       for (const key of deletedConversations) conversations.delete(key);
       const nativeOwners = new Map<
         string,
@@ -1172,7 +1182,7 @@ export async function workspaceFixture(
             retained.pending.push({
               id: actionId,
               kind: "steering",
-              state: "consumed",
+              state: options.aiHoldInitialInput ? "pending" : "consumed",
               ...structuredClone(action.input),
               timestamp: action.timestamp,
             });
@@ -2802,6 +2812,13 @@ export async function workspaceFixture(
               }
               return;
             }
+            if (command === "ai_conversation_prefetch") return true;
+            if (command === "ai_conversation_title")
+              return (
+                conversations.get(
+                  nativeKey(String(args.scope), String(args.conversation)),
+                )?.title ?? null
+              );
             if (command === "ai_conversations_activity") {
               const prefix = `${args.scope}:`;
               return [...nativeOwners].flatMap(([key, owner]) =>
@@ -2812,6 +2829,10 @@ export async function workspaceFixture(
               );
             }
             if (command === "ai_conversations") {
+              if (args.archived === true && archiveReadFailures > 0) {
+                archiveReadFailures--;
+                throw "native.ai.conversation.storageUnavailable";
+              }
               await conversationListGate;
               if (
                 !initial.onboarding &&
@@ -2820,7 +2841,8 @@ export async function workspaceFixture(
                 )
               )
                 conversation(String(args.scope));
-              return [...conversations.entries()]
+              const after = args.after as { id: string } | undefined;
+              const rows = [...conversations.entries()]
                 .filter(([key]) => key.startsWith(`${args.scope}:`))
                 .map(([key, record]) => ({
                   id: record.id,
@@ -2831,6 +2853,15 @@ export async function workspaceFixture(
                     ? { development: record.development }
                     : {}),
                 }));
+              if (typeof args.archived !== "boolean") return rows;
+              return rows
+                .filter(
+                  (item) =>
+                    !!item.archived === args.archived &&
+                    (!after || item.id > after.id),
+                )
+                .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
+                .slice(0, 31);
             }
             if (command === "change_list") {
               const changes =
@@ -3050,7 +3081,8 @@ export async function workspaceFixture(
                 ["submit", "answerQuestion", "resumeResponse"].includes(
                   action.type,
                 ) &&
-                snapshot.taskActive
+                snapshot.taskActive &&
+                !(action.type === "submit" && options.aiHoldInitialInput)
               )
                 setTimeout(() => respondNative(scope, id), 0);
               return snapshot;
