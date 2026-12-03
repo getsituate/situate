@@ -41,9 +41,9 @@ mod setup;
 #[cfg(desktop)]
 #[expect(
     dead_code,
-    reason = "Prepared ciphertext is not connected to the publication coordinator yet."
+    reason = "Ordinary publication is not connected to workspace activation yet."
 )]
-mod upload;
+pub(crate) mod upload;
 
 #[derive(Deserialize)]
 #[serde(

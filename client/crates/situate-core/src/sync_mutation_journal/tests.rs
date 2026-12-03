@@ -41,6 +41,94 @@ fn reservation_request() -> PendingMutation {
 }
 
 #[test]
+fn incomplete_publication_spool_cannot_replace_or_reopen_an_intent() {
+    let root = tempfile::tempdir().unwrap();
+    let journal = journal(root.path());
+    let original = request();
+    assert!(
+        journal
+            .prepare_publication(&original, |file| {
+                file.write_all(b"partial")?;
+                Err(io::Error::other("injected write failure"))
+            })
+            .is_err()
+    );
+    assert!(journal.pending().unwrap().is_none());
+    journal
+        .prepare_publication(&original, |file| file.write_all(b"sealed units"))
+        .unwrap();
+    assert_eq!(
+        journal
+            .prepare_publication(&original, |_| panic!("pending spool must not be rewritten"))
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::AlreadyExists
+    );
+    assert!(journal.pending().unwrap().unwrap() == original);
+    let mut bytes = Vec::new();
+    journal
+        .open_publication_spool(&original)
+        .unwrap()
+        .read_to_end(&mut bytes)
+        .unwrap();
+    assert_eq!(bytes, b"sealed units");
+    journal
+        .resolve_publication(&original, Resolution::VerifiedAndPinnedCommit)
+        .unwrap();
+    assert!(journal.pending().unwrap().is_none());
+    assert!(!path(root.path(), "publication").exists());
+}
+
+#[cfg(target_vendor = "apple")]
+#[test]
+fn publication_spool_survives_uncertain_intent_and_removal_barriers() {
+    use crate::durable_storage::testing;
+
+    let root = tempfile::tempdir().unwrap();
+    let original = request();
+    let journal = journal(root.path());
+    let recording = testing::start();
+    recording.fail_after(0);
+    assert!(
+        journal
+            .prepare_publication(&original, |file| file.write_all(b"sealed units"))
+            .is_err()
+    );
+    assert!(journal.pending().unwrap().is_none());
+    // Spool and packet barriers succeeded; the published intent directory barrier did not.
+    recording.fail_after(2);
+    assert!(
+        journal
+            .prepare_publication(&original, |file| file.write_all(b"sealed units"))
+            .is_err()
+    );
+    assert!(journal.pending().unwrap().unwrap() == original);
+    let mut bytes = Vec::new();
+    journal
+        .open_publication_spool(&original)
+        .unwrap()
+        .read_to_end(&mut bytes)
+        .unwrap();
+    assert_eq!(bytes, b"sealed units");
+
+    recording.fail_after(0);
+    assert!(
+        journal
+            .resolve_publication(&original, Resolution::VerifiedAndPinnedCommit)
+            .is_err()
+    );
+    assert_eq!(
+        fs::read(path(root.path(), "publication")).unwrap(),
+        b"sealed units"
+    );
+    journal
+        .resolve_publication(&original, Resolution::VerifiedAndPinnedCommit)
+        .unwrap();
+    assert!(journal.pending().unwrap().is_none());
+    assert!(!path(root.path(), "publication").exists());
+}
+
+#[test]
 fn sealed_recovery_is_separate_from_the_exact_packet_and_cannot_be_replaced() {
     let root = tempfile::tempdir().unwrap();
     let key = MutationKey { action: 2, ..key() };

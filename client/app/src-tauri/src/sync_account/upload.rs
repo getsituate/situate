@@ -24,6 +24,8 @@ use super::portable::{
     manifest_policy, staging_dir,
 };
 
+pub(crate) mod publication;
+
 const CHUNK_BYTES: u64 = 4 * 1024 * 1024;
 
 #[derive(Debug)]
@@ -70,6 +72,9 @@ pub(crate) struct SealContext<'a> {
 pub(crate) struct PreparedRevision {
     pub(crate) head: Head,
     pub(crate) units: Vec<PreparedUnit>,
+    scope: Scope,
+    epoch: NonZeroU64,
+    parent: Option<Id>,
     _staging: tempfile::TempDir,
 }
 
@@ -202,6 +207,9 @@ pub(crate) fn seal_revision(
     Ok(PreparedRevision {
         head: Head::new(output.ctx.revision, manifest_ref, references)?,
         units: output.units,
+        scope: output.ctx.scope,
+        epoch: output.ctx.epoch,
+        parent: output.ctx.parent,
         _staging: output.dir,
     })
 }
