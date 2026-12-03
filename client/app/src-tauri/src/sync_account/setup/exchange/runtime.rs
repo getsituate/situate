@@ -502,6 +502,24 @@ impl Outcome {
             },
         }
     }
+
+    fn observe_durable_state(
+        &mut self,
+        pending: std::io::Result<bool>,
+        cursor: std::io::Result<Option<u64>>,
+    ) {
+        if matches!(pending, Ok(true)) {
+            self.pending = true;
+            if self.phase == Phase::Quiet {
+                self.phase = Phase::Pending;
+                self.interval = RETRY_INTERVAL;
+            }
+        } else if self.phase == Phase::Quiet && (pending.is_err() || cursor.is_err()) {
+            self.phase = Phase::Unavailable;
+            self.interval = RETRY_INTERVAL;
+        }
+        self.at = cursor.ok().flatten();
+    }
 }
 
 async fn cycle<R: Runtime>(app: &AppHandle<R>, task: &Task) -> Outcome {
@@ -558,13 +576,13 @@ async fn cycle<R: Runtime>(app: &AppHandle<R>, task: &Task) -> Outcome {
         Err(phase) => Outcome::new(phase),
     };
     let target = target(&task.binding);
-    outcome.pending |= MutationJournal::open(data, target.binding)
+    let pending = MutationJournal::open(data, target.binding)
         .and_then(|journal| journal.pending())
-        .is_ok_and(|pending| pending.is_some());
-    outcome.at = Store::acquire(data, target.pin_scope())
+        .map(|pending| pending.is_some());
+    let cursor = Store::acquire(data, target.pin_scope())
         .and_then(|store| store.load())
-        .ok()
-        .and_then(|state| state.integrated_at);
+        .map(|state| state.integrated_at);
+    outcome.observe_durable_state(pending, cursor);
     outcome
 }
 
@@ -664,6 +682,27 @@ mod tests {
         let resumed = state.request(false, true).unwrap();
         assert_ne!(resumed.check_id, old_ticket);
         assert!(resumed.known_pending);
+    }
+
+    #[test]
+    fn a_new_pending_intent_or_unreadable_proof_prevents_a_quiet_close() {
+        let mut state = State::new(Uuid::new_v4());
+        let ticket = state.request(false, false).unwrap().check_id;
+        let check = state.begin().unwrap();
+        let mut outcome = Outcome::new(Phase::Quiet);
+        outcome.observe_durable_state(Ok(true), Ok(Some(111)));
+        let status = state.finish(check, outcome).unwrap();
+        assert!(status.phase == Phase::Pending);
+        assert_eq!(status.check_id, ticket);
+        assert!(status.known_pending);
+
+        let mut outcome = Outcome::new(Phase::Quiet);
+        outcome.observe_durable_state(Ok(false), Err(std::io::ErrorKind::InvalidData.into()));
+        let check = state.begin().unwrap();
+        let status = state.finish(check, outcome).unwrap();
+        assert!(status.phase == Phase::Unavailable);
+        assert_eq!(status.check_id, ticket);
+        assert!(status.known_pending);
     }
 
     #[test]
