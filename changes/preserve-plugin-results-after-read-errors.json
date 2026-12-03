@@ -1,0 +1,34 @@
+{
+  "schemaVersion": 2,
+  "id": "preserve-plugin-results-after-read-errors",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": [
+        {
+          "id": "preserve-plugin-results-after-read-errors",
+          "type": "fixed",
+          "platforms": ["macos"],
+          "title": "Show completed plugin actions after recovered read errors",
+          "paragraphs": [
+            "If a plugin handles a read error and completes its action, such as creating a Gmail draft, Situate shows the result instead of reporting that the plugin is unavailable."
+          ]
+        }
+      ]
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": [
+        {
+          "id": "preserve-plugin-results-after-read-errors",
+          "type": "fixed",
+          "platforms": ["macos"],
+          "title": "Ergebnis nach abgefangenen Lesefehlern anzeigen",
+          "paragraphs": [
+            "Wenn ein Plugin einen Lesefehler abfängt und seine Aktion abschließt, etwa einen Gmail-Entwurf erstellt, zeigt Situate das Ergebnis an, statt das Plugin als nicht verfügbar zu melden."
+          ]
+        }
+      ]
+    }
+  }
+}
