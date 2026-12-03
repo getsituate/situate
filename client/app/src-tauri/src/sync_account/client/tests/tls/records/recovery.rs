@@ -681,6 +681,93 @@ async fn lost_recovery_reply_resolves_only_the_original_packet_and_signed_chain(
     tls.stop().await;
 }
 
+#[cfg(target_os = "macos")]
+#[tokio::test]
+#[ignore = "requires Python 3 and OpenSSL CLI to generate ephemeral private TLS fixtures"]
+async fn reconnect_authenticates_the_current_manifest_without_advancing_the_saved_pin() {
+    use crate::sync_account::recovery::{key_handoff, verify_returning_member};
+
+    let pki = tempfile::tempdir().unwrap();
+    let data = tempfile::tempdir().unwrap();
+    let vault_dir = tempfile::tempdir().unwrap();
+    let vault = Arc::new(TestVault(vault_dir.path().to_owned()));
+    let mut tls = TlsFixture::start(pki.path());
+    let client = fixture_client(&tls.read().await, "a", NAMESPACE);
+    sign_in(&mut tls, "a", &client, data.path(), &vault).await;
+    let records = || client.records(data.path(), vault.clone(), ADDRESS).unwrap();
+    let scenario = Scenario::new();
+    let target = RecoveryTarget {
+        returning: true,
+        ..scenario.target
+    };
+    let key_ref = KeyRef::new(Uuid::new_v4()).unwrap();
+    let saved = Pin {
+        key_ref: Some(key_ref),
+        ..scenario.pin
+    };
+    let pins = PinStore::open(data.path(), saved.scope).unwrap();
+    pins.initialize_new(&saved).unwrap();
+    let address = key_handoff::address(&saved, key_ref);
+    let revision = [0x73; 32];
+    let manifest = seal(
+        &target.scope,
+        saved.epoch,
+        &[b'W'; 32],
+        revision,
+        UnitPosition::Manifest,
+        b"new manifest",
+    )
+    .unwrap();
+    let following = EntryBody {
+        actor: target.device,
+        operation: [0x74; 32],
+        transition: Transition::Publication {
+            counter: NonZeroU64::new(3).unwrap(),
+            previous: saved.entry_hash,
+            head: Head::new(revision, manifest.reference, vec![]).unwrap(),
+        },
+    }
+    .sign(&target.scope, &scenario.signing)
+    .unwrap();
+    let mut advanced = scenario.before.clone();
+    advanced.tip = following.hash(&target.scope);
+    advanced.entries.extend([
+        (scenario.submit.entry().unwrap().clone(), None),
+        (following, None),
+    ]);
+    for (key, valid) in [([b'W'; 32], true), ([b'X'; 32], false)] {
+        vault.write(&address, &key).unwrap();
+        let (proof, ()) = tokio::join!(
+            verify_returning_member(records(), vault.clone(), data.path(), target),
+            async {
+                scenario.identify(&mut tls).await;
+                scenario.send_page(&mut tls, "member_log", &advanced).await;
+                scenario.send_unit(&mut tls, &manifest).await;
+            },
+        );
+        if valid {
+            assert!(proof.unwrap() == saved);
+        } else {
+            assert!(matches!(proof, Err(RecoveryError::Protocol(_))));
+        }
+        assert!(pins.load().unwrap() == saved);
+    }
+    let wrong = RecoveryTarget {
+        device: UuidV4::from_bytes(*Uuid::new_v4().as_bytes()).unwrap(),
+        ..target
+    };
+    let (proof, ()) = tokio::join!(
+        verify_returning_member(records(), vault.clone(), data.path(), wrong),
+        scenario.identify(&mut tls),
+    );
+    assert!(matches!(
+        proof,
+        Err(RecoveryError::Transport(RecordError::InvalidInput))
+    ));
+    assert!(pins.load().unwrap() == saved);
+    tls.stop().await;
+}
+
 #[tokio::test]
 #[ignore = "requires Python 3 and OpenSSL CLI to generate ephemeral private TLS fixtures"]
 async fn a_valid_admission_does_not_pin_a_key_that_cannot_open_the_signed_manifest() {

@@ -263,6 +263,22 @@ mod tests {
         assert!(PinStore::open(&data, scope).unwrap().load().unwrap() == saved);
         open().unwrap().set_sync_enabled(true).unwrap();
         assert!(held.sync_enabled().unwrap());
+
+        let clone = root.join("clone");
+        fs::create_dir_all(clone.join(".situate")).unwrap();
+        fs::copy(
+            workspace.join(".situate/workspace.json"),
+            clone.join(".situate/workspace.json"),
+        )
+        .unwrap();
+        assert_eq!(
+            workspace_identity::read(&workspace),
+            workspace_identity::read(&clone)
+        );
+        assert!(OpenLinkedBinding::load(&data, "path:clone", &clone, scope.service).is_err());
+        assert!(OpenLinkedBinding::load(&data, location, &clone, scope.service).is_err());
+        assert!(held.recheck().is_ok());
+
         fs::rename(&data, root.join("old-data")).unwrap();
         fs::create_dir(&data).unwrap();
         assert!(held.recheck().is_err());
