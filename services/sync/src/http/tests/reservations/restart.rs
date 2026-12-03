@@ -36,7 +36,7 @@ async fn verification(app: &Router, caller: &str, request: &Request) -> Reply {
     Reply::decode(request, &to_bytes(response.into_body(), 256).await.unwrap()).unwrap()
 }
 
-fn install_and_stage(
+pub(super) fn install_and_stage(
     store: &mut Store,
     session: &situate_sync::Session,
     scope: Scope,

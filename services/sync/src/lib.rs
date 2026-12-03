@@ -6,6 +6,7 @@ mod restart_capacity;
 mod schema;
 mod units;
 mod v1_catalog;
+mod v1_management;
 mod v1_pairing;
 mod v1_publication;
 mod v1_recovery;
@@ -201,6 +202,10 @@ impl Store {
     /// Installs pairing storage without rewriting signed history.
     pub fn migrate_v10_to_v11(database_url: &str, expected: DatabaseIdentity) -> Result<()> {
         schema::migrate(database_url, expected, 10)
+    }
+
+    pub fn migrate_v11_to_v12(database_url: &str, expected: DatabaseIdentity) -> Result<()> {
+        schema::migrate(database_url, expected, 11)
     }
 
     fn connect(

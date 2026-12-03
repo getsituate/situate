@@ -15,7 +15,7 @@ use std::{
 use situate_sync::{Limits, Store};
 use tempfile::NamedTempFile;
 
-const USAGE: &str = "Usage: situate-sync --listen <IPv4:PORT> [--initialize] [--ready-file <NEW_PATH>] [--allow-local-http]\n       situate-sync --migrate-v1-to-v2 <system-identifier>:<database-oid>\n       situate-sync --migrate-v2-to-v3 <system-identifier>:<database-oid>\n       situate-sync --migrate-v3-to-v4 <system-identifier>:<database-oid>\n       situate-sync --migrate-v4-to-v5 <system-identifier>:<database-oid>\n       situate-sync --migrate-v5-to-v6 <system-identifier>:<database-oid>\n       situate-sync --migrate-v6-to-v7 <system-identifier>:<database-oid>\n       situate-sync --migrate-v7-to-v8 <system-identifier>:<database-oid>\n       situate-sync --migrate-v8-to-v9 <system-identifier>:<database-oid>\n       situate-sync --migrate-v9-to-v10 <system-identifier>:<database-oid>\n       situate-sync --migrate-v10-to-v11 <system-identifier>:<database-oid>";
+const USAGE: &str = "Usage: situate-sync --listen <IPv4:PORT> [--initialize] [--ready-file <NEW_PATH>] [--allow-local-http]\n       situate-sync --migrate-v1-to-v2 <system-identifier>:<database-oid>\n       situate-sync --migrate-v2-to-v3 <system-identifier>:<database-oid>\n       situate-sync --migrate-v3-to-v4 <system-identifier>:<database-oid>\n       situate-sync --migrate-v4-to-v5 <system-identifier>:<database-oid>\n       situate-sync --migrate-v5-to-v6 <system-identifier>:<database-oid>\n       situate-sync --migrate-v6-to-v7 <system-identifier>:<database-oid>\n       situate-sync --migrate-v7-to-v8 <system-identifier>:<database-oid>\n       situate-sync --migrate-v8-to-v9 <system-identifier>:<database-oid>\n       situate-sync --migrate-v9-to-v10 <system-identifier>:<database-oid>\n       situate-sync --migrate-v10-to-v11 <system-identifier>:<database-oid>\n       situate-sync --migrate-v11-to-v12 <system-identifier>:<database-oid>";
 
 struct Options {
     listen: SocketAddrV4,
@@ -118,6 +118,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         Some("--migrate-v8-to-v9") => Some((Store::migrate_v8_to_v9 as _, "v8 to v9")),
         Some("--migrate-v9-to-v10") => Some((Store::migrate_v9_to_v10 as _, "v9 to v10")),
         Some("--migrate-v10-to-v11") => Some((Store::migrate_v10_to_v11 as _, "v10 to v11")),
+        Some("--migrate-v11-to-v12") => Some((Store::migrate_v11_to_v12 as _, "v11 to v12")),
         _ => None,
     };
     if let Some((migrate, step)) = migration {
