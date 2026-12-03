@@ -177,6 +177,22 @@ export type LayoutIntent =
   | ({ readonly type: "maximize" } & PaneAddress)
   | ({ readonly type: "close-pane" } & PaneAddress);
 
+export function hasTemporaryChat(
+  layout: LayoutState,
+  conversationId: string,
+): boolean {
+  const tabs = [...layout.tabs, ...layout.closedTabs.map(({ tab }) => tab)];
+  return tabs.some((tab) =>
+    tab.panes.some((pane) =>
+      pane.navigation.entries.some(
+        ({ target }) =>
+          target.kind === "new-conversation" &&
+          target.conversationId === conversationId,
+      ),
+    ),
+  );
+}
+
 export function removeConversations(
   state: LayoutState,
   deleted: ReadonlySet<string>,

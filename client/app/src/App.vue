@@ -35,7 +35,7 @@ const DictationConfirmation = defineAsyncComponent(
 import {
   confirmation,
   dictation,
-  guardDictation,
+  confirmDiscardDictation,
   initializeDictation,
   stopDictationListeners,
 } from "./dictation/runtime";
@@ -568,7 +568,7 @@ const lifecycle = new LifecycleCoordinator(
       await flushLayouts();
     }
   },
-  (scope) => guardDictation(scope, true),
+  confirmDiscardDictation,
 );
 const lifecycleListeners: UnlistenFn[] = [];
 let stopRecoveryLifecycle: (() => void) | undefined;
@@ -664,11 +664,6 @@ async function readWorkspaceSnapshot(request: number): Promise<void> {
 }
 const run: RunAction = async (command, id, name, accent) => {
   if (busy.value) return false;
-  if (
-    ["entry", "open", "pick", "create", "background"].includes(command) &&
-    !(await guardDictation())
-  )
-    return false;
   if (command === "close" && id && !state.value?.ready) {
     await refresh();
     if (!state.value?.ready) return false;

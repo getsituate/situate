@@ -1,5 +1,5 @@
 import { shallowReactive } from "vue";
-import { dictation, guardDictation } from "../dictation/runtime";
+import { confirmDiscardDictation, dictation } from "../dictation/runtime";
 import { diagnosticsFor, type Context } from "../diagnostics";
 import { layoutAction } from "../diagnostics/actions";
 import {
@@ -9,6 +9,7 @@ import {
 } from "./actions";
 import {
   emptyLayout,
+  hasTemporaryChat,
   layoutLimit,
   reduceLayout,
   removeConversations,
@@ -110,35 +111,26 @@ export function createLayoutSession(
     })();
     return loading;
   }
-  function requiresDictationGuard(
-    intent: LayoutIntent,
-    layout: LayoutDocument["layout"],
+  function removesDictationDraft(
+    previous: LayoutDocument["layout"],
+    next: LayoutDocument["layout"],
   ) {
     const owner = dictation.owner;
-    if (owner?.scope !== workspaceId || owner.phase === "transcribing")
-      return false;
-    const tab = selectedTab(layout);
-    const pane = tab?.panes.find((pane) => pane.id === tab.activePaneId);
-    const target = pane?.navigation.entries[pane.navigation.cursor]?.target;
-    const stays =
-      (target?.kind === "conversation" ||
-        target?.kind === "new-conversation") &&
-      target.conversationId === owner.conversation;
     return (
-      !stays &&
-      !["retain-presentation", "resize", "rename-tab", "reorder-tab"].includes(
-        intent.type,
-      )
+      owner?.scope === workspaceId &&
+      hasTemporaryChat(previous, owner.conversation) &&
+      !hasTemporaryChat(next, owner.conversation)
     );
   }
   function dispatch(intent: LayoutIntent, diagnostic?: Context): boolean {
     if (disposed || !state.document) return false;
     const layout = reduceLayout(state.document.layout, intent, nextId);
     if (layout === state.document.layout) return false;
-    if (requiresDictationGuard(intent, layout)) {
-      const ticket = capture();
-      void guardDictation(workspaceId).then((allowed) => {
-        if (allowed && current(ticket)) dispatch(intent, diagnostic);
+    const previous = state.document.layout;
+    if (removesDictationDraft(previous, layout)) {
+      void confirmDiscardDictation(workspaceId).then((allowed) => {
+        if (allowed && state.document?.layout === previous)
+          dispatch(intent, diagnostic);
       });
       return false;
     }
@@ -169,10 +161,10 @@ export function createLayoutSession(
     if (limit) return { status: "limit", limit };
     const layout = reduceLayout(previous, intent, nextId);
     if (layout === previous) return { status: "unchanged" };
-    if (requiresDictationGuard(intent, layout)) {
-      const ticket = capture();
-      if (!(await guardDictation(workspaceId))) return { status: "cancelled" };
-      if (!current(ticket) || !isCurrent()) return { status: "unavailable" };
+    if (removesDictationDraft(previous, layout)) {
+      if (!(await confirmDiscardDictation(workspaceId)))
+        return { status: "cancelled" };
+      if (!isCurrent()) return { status: "unavailable" };
     }
     const document = state.document;
     if (!document || document.layout !== previous)
@@ -356,13 +348,21 @@ export function createLayoutSession(
       )
     );
   }
-  function open(target: ViewTarget, ticket?: NavigationTicket): boolean {
-    if (ticket && !current(ticket)) return false;
-    return dispatch({
-      type: "open",
-      target,
-      ...(ticket?.address ? { destination: ticket.address } : {}),
-    });
+  async function open(
+    target: ViewTarget,
+    ticket?: NavigationTicket,
+    isCurrent: () => boolean = () => true,
+  ): Promise<boolean> {
+    const result = await runIntent(
+      {
+        type: "open",
+        target,
+        ...(ticket?.address ? { destination: ticket.address } : {}),
+      },
+      "ui",
+      () => (!ticket || current(ticket)) && isCurrent(),
+    );
+    return result.status === "applied";
   }
   function mapTargets(map: (target: ViewTarget) => ViewTarget): void {
     if (disposed || !state.document) return;

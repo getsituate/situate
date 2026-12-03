@@ -68,7 +68,7 @@ acceptanceCriteria:
     milestone: Dictation MVP
     status: open
   - id: AC-16
-    text: "Navigating away from a recording warns that proceeding discards the dictation. Cancelling the navigation preserves the recording; proceeding discards it."
+    text: "Switching tabs, panes, views, chats or workspaces leaves the recording active without prompting. Users can return to the originating chat and stop the recording there."
     milestone: Dictation MVP
     status: open
   - id: AC-17
@@ -76,11 +76,11 @@ acceptanceCriteria:
     milestone: Dictation MVP
     status: open
   - id: AC-18
-    text: "Closing the originating workspace or quitting the application warns when it would interrupt transcription and discard the dictation, and lets the user stay and wait."
+    text: "Closing the originating workspace, quitting the application or removing the last way back to an unpublished draft warns if it would discard an active dictation and lets the user cancel."
     milestone: Dictation MVP
     status: open
   - id: AC-19
-    text: "Switching focus to another application leaves recording active until the user stops it. Device locking stops and discards an active recording when prior confirmation is unavailable. An already-running transcription continues where platform execution permits; on return, a detected interruption that lost the dictation is explained where possible."
+    text: "Switching focus to another application leaves recording active until the user stops it. Device locking stops and discards an active recording. An already-running transcription continues where platform execution permits; on return, a detected interruption that lost the dictation is explained where possible."
     milestone: Dictation MVP
     status: open
   - id: AC-20
@@ -107,9 +107,9 @@ Pressing the microphone button starts recording. The primary composer button the
 
 The originating chat draft remains editable during recording and transcription, but cannot be submitted until dictation finishes. The recognized text is inserted at that draft's current cursor position when transcription completes, replacing its current text selection if present and preserving surrounding text. After a chat switch, the originating draft's last valid cursor position or selection applies; returning and changing it before completion changes the insertion target. A result never goes into another chat merely because that chat is now active.
 
-Navigation away from a running recording, including a chat or workspace switch, warns that proceeding discards the dictation and lets the user cancel the navigation. During transcription, switching chats does not warn or abort the work; the result still belongs to the originating draft. Closing the originating workspace or quitting the application warns if doing so would abort transcription and discard the dictation, allowing the user to stay and wait.
+Recording continues while users switch tabs, panes, views, chats or workspaces. Users return to the originating chat to stop the recording. Transcription also continues across these switches and inserts the result only into the originating draft. If an action would discard the dictation by closing the workspace, quitting the app or removing the last way back to an unpublished draft, users can cancel the action and keep the dictation.
 
-Switching focus to another application does not stop or discard an active recording. Locking the device stops and discards an active recording when a prior navigation confirmation is not available. An already-running transcription should complete if platform execution permits. If operating-system interruption prevents completion, the application explains the lost dictation on return where possible; graceful handling after forced termination is not guaranteed.
+Switching focus to another application does not stop or discard an active recording. Locking the device stops and discards an active recording. An already-running transcription should complete if platform execution permits. If operating-system interruption prevents completion, the application explains the lost dictation on return where possible; graceful handling after forced termination is not guaranteed.
 
 Denied microphone access is explained with guidance to system settings; typed input remains available. Starting dictation does not open an application permission dialog; macOS requests microphone access when needed. If no speech is recognized, dictation finishes silently without inserting or replacing text. On transcription failure, the application leaves the draft and selection unchanged, discards the audio and explains that the user must dictate again.
 
@@ -127,7 +127,7 @@ Private chat interaction requirements conversation; date not recorded, transcrip
 
 Private dictation scope clarification; date not recorded, transcript not publicly available. Offline-only processing, audio disposal including failures and interruptions, microphone-button start/stop, insertion at the cursor and automatic language recognition were confirmed. A fixed Parakeet v3 model for the macOS and iOS MVP was selected; model choice and specialized variants were deferred. This is a product decision, not evidence of device performance or recognition quality.
 
-Private dictation interaction and lifecycle clarification; date not recorded, transcript not publicly available. Editable drafts with submission blocked, current-position insertion and selection replacement, application-wide single dictation, recording-navigation warnings, continued transcription across chat switches, closure warnings and platform interruption behavior were confirmed. Permission, no-speech and failure handling were agreed. Multi-minute dictation remains in scope without a fixed duration limit or latency threshold.
+Private dictation interaction and lifecycle clarification; date not recorded, transcript not publicly available. Editable drafts with submission blocked, current-position insertion and selection replacement, application-wide single dictation, closure warnings and platform interruption behavior were confirmed. Permission, no-speech and failure handling were agreed. Multi-minute dictation remains in scope without a fixed duration limit or latency threshold.
 
 ## Open questions
 

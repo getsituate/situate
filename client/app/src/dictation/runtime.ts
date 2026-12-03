@@ -206,17 +206,11 @@ export async function discardDictation(id: string): Promise<void> {
   }
 }
 
-export async function guardDictation(
+export async function confirmDiscardDictation(
   scope?: string,
-  closing = false,
 ): Promise<boolean> {
   const owner = dictation.owner;
-  if (
-    !owner ||
-    (scope && owner.scope !== scope) ||
-    (!closing && owner.phase === "transcribing")
-  )
-    return true;
+  if (!owner || (scope && owner.scope !== scope)) return true;
   if (confirmation.value) return false;
   const discard = await new Promise<boolean>((resolve) => {
     confirmation.value = { id: owner.id, decide: resolve };

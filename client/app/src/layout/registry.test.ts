@@ -200,29 +200,37 @@ describe("agent chat placement", () => {
     },
   );
 
-  it("does not leave an empty split if the user keeps their current dictation", async () => {
+  it("places a new chat in another pane without interrupting dictation", async () => {
     const { coordinator, session } = await setup();
     await coordinator.open({ kind: "conversation", conversationId: "origin" });
     dictation.owner = {
       id: "recording",
       scope: session.workspaceId,
       conversation: "origin",
-      phase: "permission",
+      phase: "recording",
     };
     cleanup.push(() => {
+      confirmation.value?.decide(false);
       dictation.owner = null;
     });
-    const before = session.state.document!.layout;
-    const pending = coordinator.placeChat(
-      "new-chat",
-      { kind: "new_pane", edge: "right" },
-      {},
-    );
-    await flushPromises();
-    confirmation.value!.decide(false);
-    await expect(pending).resolves.toEqual({ status: "cancelled" });
-    expect(session.state.document!.layout).toBe(before);
-    expect(coordinator.placementError).toBeUndefined();
+    const before = dictation.owner;
+    await expect(
+      coordinator.placeChat(
+        "new-chat",
+        { kind: "new_pane", edge: "right" },
+        {},
+      ),
+    ).resolves.toMatchObject({ status: "opened" });
+    expect(
+      session.state.document!.layout.tabs[0]!.panes.map(
+        ({ navigation }) => currentEntry(navigation).target,
+      ),
+    ).toEqual([
+      { kind: "conversation", conversationId: "origin" },
+      { kind: "conversation", conversationId: "new-chat" },
+    ]);
+    expect(confirmation.value).toBeNull();
+    expect(dictation.owner).toBe(before);
   });
 });
 

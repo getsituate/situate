@@ -54,7 +54,7 @@ describe("workspace layout actions", () => {
     await session.load();
     const original = session.capture();
     const chat = { kind: "conversation", conversationId: "chat" } as const;
-    session.open(chat);
+    await session.open(chat);
     const result = await session.runAction(
       { type: "split-pane", edge: "right" },
       "menu",
@@ -80,7 +80,7 @@ describe("workspace layout actions", () => {
       viewId: "files",
       contentId: "note.md",
     } as const;
-    expect(session.open(note, result.destination)).toBe(true);
+    expect(await session.open(note, result.destination)).toBe(true);
     const after = session.state.document!.layout.tabs[0]!;
     expect(
       after.panes.map((pane) => currentEntry(pane.navigation).target),
@@ -143,24 +143,26 @@ describe("workspace layout actions", () => {
   });
 
   it.each([false, true])(
-    "waits for dictation confirmation and does not apply a stale action: %s",
+    "does not close the last pane for a dictating temporary draft if declined or stale: %s",
     async (invalidate) => {
       const session = create(storage());
       await session.load();
-      session.open({ kind: "conversation", conversationId: "chat" });
+      await session.open({ kind: "new-conversation", conversationId: "chat" });
+      const address = session.capture().address!;
       dictation.owner = {
         id: "recording",
         scope: session.workspaceId,
         conversation: "chat",
-        phase: "permission",
+        phase: "recording",
       };
+      const before = session.state.document!.layout;
       let active = true;
-      const pending = session.runAction(
-        { type: "split-pane", edge: "right" },
+      const pending = session.runIntent(
+        { type: "close-pane", ...address },
         "keyboard",
         () => active,
       );
-      expect(session.state.document!.layout.tabs[0]!.panes).toHaveLength(1);
+      expect(session.state.document!.layout).toBe(before);
       if (invalidate) {
         active = false;
         dictation.owner = null;
@@ -169,7 +171,7 @@ describe("workspace layout actions", () => {
       await expect(pending).resolves.toEqual({
         status: invalidate ? "unavailable" : "cancelled",
       });
-      expect(session.state.document!.layout.tabs[0]!.panes).toHaveLength(1);
+      expect(session.state.document!.layout).toBe(before);
     },
   );
 });
@@ -198,7 +200,7 @@ describe("workspace layout session", () => {
     const writer = create(native);
     await writer.load();
     writer.synchronizePluginIncarnations({ demo: "original" });
-    writer.open({ kind: "view", viewId: "demo:board" });
+    await writer.open({ kind: "view", viewId: "demo:board" });
     writer.pin("demo:board");
     const flushing = writer.flush();
     await vi.waitFor(() => expect(save).toHaveBeenCalledTimes(1));
@@ -231,7 +233,7 @@ describe("workspace layout session", () => {
       const store = storage();
       const original = create(store);
       await original.load();
-      original.open({ kind: "view", viewId: "demo:board" });
+      await original.open({ kind: "view", viewId: "demo:board" });
       original.pin("demo:board");
       await original.flush();
       const load = deferred<LayoutRecord>();
@@ -261,7 +263,7 @@ describe("workspace layout session", () => {
       const store = storage();
       const original = create(store);
       await original.load();
-      original.open({ kind: "view", viewId: "demo:board" });
+      await original.open({ kind: "view", viewId: "demo:board" });
       original.pin("demo:board");
       await original.flush();
       const restored = create({
@@ -290,7 +292,7 @@ describe("workspace layout session", () => {
     const store = storage();
     const owner = create(store);
     await owner.load();
-    owner.open({ kind: "view", viewId: "gone:settings" });
+    await owner.open({ kind: "view", viewId: "gone:settings" });
     const address = owner.capture().address!;
     const pane = owner.state.document!.layout.tabs[0]!.panes[0]!;
     owner.dispatch({
@@ -299,12 +301,12 @@ describe("workspace layout session", () => {
       entryId: pane.navigation.entries.at(-1)!.id,
       presentation: { draft: "plugin state" },
     });
-    owner.open({ kind: "conversation", conversationId: "retained-chat" });
-    owner.open({ kind: "view", viewId: "kept:main" });
+    await owner.open({ kind: "conversation", conversationId: "retained-chat" });
+    await owner.open({ kind: "view", viewId: "kept:main" });
     owner.pin("gone:settings");
     owner.pin("kept:main");
     owner.dispatch({ type: "close-tab", tabId: address.tabId });
-    owner.open({ kind: "view", viewId: "gone:main" });
+    await owner.open({ kind: "view", viewId: "gone:main" });
     owner.retainPluginViews(["kept"]);
     expect(owner.state.document!.pinnedViews).toEqual(["kept:main"]);
     const open =
@@ -595,7 +597,9 @@ describe("workspace layout session", () => {
     owner.dispatch({ type: "close-tab", tabId: ticket.address!.tabId });
     owner.dispatch({ type: "reopen-tab" });
     expect(owner.capture().address).toEqual(ticket.address);
-    expect(owner.open({ kind: "view", viewId: "files" }, ticket)).toBe(false);
+    expect(await owner.open({ kind: "view", viewId: "files" }, ticket)).toBe(
+      false,
+    );
   });
   it("rejects stale loads and captured effects after workspace disposal", async () => {
     const pending = deferred<LayoutRecord>();
@@ -608,13 +612,16 @@ describe("workspace layout session", () => {
     await loading;
     expect(owner.state.document).toBeNull();
     expect(store.save).not.toHaveBeenCalled();
-    expect(owner.open({ kind: "empty" }, owner.capture())).toBe(false);
+    expect(await owner.open({ kind: "empty" }, owner.capture())).toBe(false);
   });
   it("saves temporary targets as empty in every history without changing live state", async () => {
     const store = storage();
     const owner = create(store);
     await owner.load();
-    owner.open({ kind: "new-conversation", conversationId: "temporary-open" });
+    await owner.open({
+      kind: "new-conversation",
+      conversationId: "temporary-open",
+    });
     const address = owner.capture().address!;
     const entry =
       owner.state.document!.layout.tabs[0]!.panes[0]!.navigation.entries.at(
@@ -626,9 +633,9 @@ describe("workspace layout session", () => {
       entryId: entry.id,
       presentation: { draft: "private draft" },
     });
-    owner.open({ kind: "empty" });
+    await owner.open({ kind: "empty" });
     owner.dispatch({ type: "new-tab" });
-    owner.open({
+    await owner.open({
       kind: "new-conversation",
       conversationId: "temporary-closed",
     });
@@ -636,7 +643,7 @@ describe("workspace layout session", () => {
       type: "close-tab",
       tabId: owner.capture().address!.tabId,
     });
-    owner.open({
+    await owner.open({
       kind: "new-conversation",
       conversationId: "temporary-current",
     });
@@ -666,7 +673,7 @@ describe("workspace layout session", () => {
     const store = storage();
     const owner = create(store);
     await owner.load();
-    owner.open({ kind: "new-conversation", conversationId: "temporary" });
+    await owner.open({ kind: "new-conversation", conversationId: "temporary" });
     const save = store.save.getMockImplementation()!;
     store.save.mockImplementationOnce(async (...args) => {
       await save(...args);
@@ -683,15 +690,22 @@ describe("workspace layout session", () => {
   it("rewrites a remembered file after its original history entry was trimmed", async () => {
     const owner = create(storage());
     await owner.load();
-    owner.open({ kind: "view", viewId: "files", contentId: "folder/plan.md" });
+    await owner.open({
+      kind: "view",
+      viewId: "files",
+      contentId: "folder/plan.md",
+    });
     for (let index = 0; index < 55; index++)
-      owner.open({ kind: "conversation", conversationId: `chat-${index}` });
+      await owner.open({
+        kind: "conversation",
+        conversationId: `chat-${index}`,
+      });
     owner.mapTargets((target) =>
       target.kind === "view" && target.viewId === "files"
         ? { ...target, contentId: "renamed/plan.md" }
         : target,
     );
-    owner.open({ kind: "view", viewId: "files" });
+    await owner.open({ kind: "view", viewId: "files" });
     const pane = owner.state.document!.layout.tabs[0]!.panes[0]!;
     expect(pane.navigation.entries[pane.navigation.cursor]!.target).toEqual({
       kind: "view",
@@ -702,8 +716,12 @@ describe("workspace layout session", () => {
   it("rewrites live file paths across open and closed histories but not historical targets", async () => {
     const owner = create(storage());
     await owner.load();
-    owner.open({ kind: "view", viewId: "files", contentId: "folder/plan.md" });
-    owner.open({
+    await owner.open({
+      kind: "view",
+      viewId: "files",
+      contentId: "folder/plan.md",
+    });
+    await owner.open({
       kind: "view",
       viewId: "files",
       contentId: "folder/plan.md",

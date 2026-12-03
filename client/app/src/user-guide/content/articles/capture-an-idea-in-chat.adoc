@@ -17,7 +17,7 @@ Start in a workspace you’ve already xref:create-a-workspace.adoc[set up]. Your
 My balcony gets direct sun most of the afternoon. I have a deep planter and want to grow two herbs for cooking. Save this in a note called Plan the balcony.
 ....
 +
-TIP: To speak your request, select the microphone button (*Dictate text*), then *Stop recording and transcribe* when you’re done. Check the draft before sending. If the microphone isn’t ready, you can type the request. *Settings* → *Dictation* shows whether speech recognition is ready.
+TIP: To speak your request, select the microphone button (*Dictate text*), then *Stop recording and transcribe* when you’re done. Check the draft before sending. If the microphone isn’t ready, you can type the request. *Settings* → *Dictation* shows whether speech recognition is ready. You can look up information in another tab, pane or view while recording. Return to the chat where you started to stop the recording.
 . Select *Send message*. Situate saves the balcony details in a note.
 
 [[research-planters]]

@@ -92,7 +92,7 @@ it("retains temporary chats across hidden panes and inactive tabs, then clears a
   ui.session.dispatch({ type: "new-tab" });
   await nextTick();
   expect(chats.discard).not.toHaveBeenCalled();
-  ui.session.open({ kind: "empty" }, ui.session.capture(first));
+  await ui.session.open({ kind: "empty" }, ui.session.capture(first));
   await nextTick();
   expect(chats.discard).not.toHaveBeenCalled();
   ui.session.dispatch({ type: "close-tab", tabId: second.tabId });
@@ -198,7 +198,7 @@ it("promotes current, historical and closed targets without changing entry ident
     type: "close-tab",
     tabId: ui.session.capture().address!.tabId,
   });
-  ui.session.open({ kind: "empty" }, ui.session.capture(address));
+  await ui.session.open({ kind: "empty" }, ui.session.capture(address));
   await nextTick();
   chats.summaries.conversations.push({ id: "sent", title: "Saved chat" });
   await nextTick();

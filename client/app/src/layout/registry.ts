@@ -18,7 +18,6 @@ import {
   type ChatPlacementError,
   type ChatPlacementResult,
 } from "./agent-layout";
-import { dictation, guardDictation } from "../dictation/runtime";
 
 export type ViewAvailability =
   | { readonly status: "ready" | "loading" | "missing" | "unavailable" }
@@ -203,15 +202,25 @@ export function createUiCoordinator(
   titleFor = (target: ViewTarget) =>
     registry.definitions.get(viewType(target))?.title() ?? viewType(target),
 ) {
-  function commit(
+  async function commit(
     target: ViewTarget,
-    ticket?: NavigationTicket,
-    presentation?: PresentationValue,
-  ): boolean {
-    if (ticket && !session.current(ticket)) return false;
-    const changed = session.open(target, ticket);
+    ticket: NavigationTicket | undefined,
+    presentation: PresentationValue | undefined,
+    guard: NavigationGuard | undefined,
+  ): Promise<boolean> {
+    const changed = await session.open(target, ticket, () => {
+      checkGuard(guard);
+      return true;
+    });
+    if (
+      presentation === undefined ||
+      guard?.signal?.aborted ||
+      guard?.isCurrent?.() === false ||
+      (ticket && !session.current(ticket))
+    )
+      return changed;
     const destination = ticket?.address ?? session.capture().address;
-    if (presentation !== undefined && destination) {
+    if (destination) {
       const tab = session.state.document?.layout.tabs.find(
         (tab) => tab.id === destination.tabId,
       );
@@ -253,14 +262,7 @@ export function createUiCoordinator(
       registry.definitions.get(viewType(target)) !== definition
     )
       return false;
-    if (
-      ((target.kind !== "conversation" && target.kind !== "new-conversation") ||
-        target.conversationId !== dictation.owner?.conversation) &&
-      !(await guardDictation(session.workspaceId))
-    )
-      return false;
-    checkGuard(guard);
-    return commit(target, ticket, presentation);
+    return commit(target, ticket, presentation, guard);
   }
   async function reveal(
     viewId: string,
@@ -287,9 +289,7 @@ export function createUiCoordinator(
       !session.current(ticket)
     )
       return false;
-    if (!(await guardDictation(session.workspaceId))) return false;
-    checkGuard(guard);
-    return commit(target, ticket, presentation);
+    return commit(target, ticket, presentation, guard);
   }
   function dispatch(intent: LayoutIntent, diagnostic?: Context): boolean {
     if (intent.type === "open")
