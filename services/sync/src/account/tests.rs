@@ -28,6 +28,14 @@ impl MailDelivery for Inbox {
         self.0.push((email.to_owned(), code.expose().to_owned()));
         Ok(())
     }
+
+    fn deliver_account_deletion(
+        &mut self,
+        email: &str,
+        code: &Secret,
+    ) -> std::result::Result<(), DeliveryFailed> {
+        self.deliver(email, code)
+    }
 }
 
 fn send(auth: &AccountAuth, store: &mut Store, email: &str) -> (String, String) {
@@ -75,6 +83,75 @@ fn sign_in(auth: &AccountAuth, store: &mut Store, email: &str, device: &str) -> 
         VerifiedCode::SignedIn(issued) => issued,
         VerifiedCode::CreationRequired(_) => panic!("existing address asked to create an account"),
     }
+}
+
+#[test]
+fn account_deletion_proof_expires_and_cannot_cross_session_renewal() {
+    let db = TestDatabase::new();
+    let mut store = Store::open(db.url(), true).unwrap();
+    let bearer = register(&at(START), &mut store, ALICE, DEVICE_A);
+    let session = store.authenticate(bearer.expose()).unwrap();
+    let mut inbox = Inbox::default();
+    let issue = |store: &mut Store, inbox: &mut Inbox, now| {
+        let CodeRequest::Sent(id) = at(now)
+            .request_account_deletion_code(store, inbox, &session, &session.account)
+            .unwrap()
+        else {
+            panic!("expected a deletion code")
+        };
+        let (_, code) = inbox.0.pop().unwrap();
+        (id, code)
+    };
+    let (id, code) = issue(&mut store, &mut inbox, START + 60);
+    let wrong = if code == "000000" { "000001" } else { "000000" };
+    for _ in 0..5 {
+        assert!(matches!(
+            at(START + 60).verify_account_deletion_code(
+                &mut store,
+                &session,
+                &session.account,
+                &id,
+                wrong
+            ),
+            Err(Error::Denied)
+        ));
+    }
+    assert!(matches!(
+        at(START + 60).verify_account_deletion_code(
+            &mut store,
+            &session,
+            &session.account,
+            &id,
+            &code
+        ),
+        Err(Error::Denied)
+    ));
+
+    let (id, code) = issue(&mut store, &mut inbox, START + 120);
+    at(START + 719)
+        .verify_account_deletion_code(&mut store, &session, &session.account, &id, &code)
+        .unwrap();
+    assert!(matches!(
+        at(START + 720).confirm_account_deletion(&mut store, &session, &session.account, &id),
+        Err(Error::Denied)
+    ));
+
+    let (id, code) = issue(&mut store, &mut inbox, START + 721);
+    at(START + 721)
+        .verify_account_deletion_code(&mut store, &session, &session.account, &id, &code)
+        .unwrap();
+    let fresh_bearer = sign_in(&at(START + 781), &mut store, ALICE, DEVICE_A);
+    let fresh = store.authenticate(fresh_bearer.expose()).unwrap();
+    assert_eq!(session.device, fresh.device);
+    assert!(matches!(
+        at(START + 781).confirm_account_deletion(&mut store, &fresh, &fresh.account, &id),
+        Err(Error::Denied)
+    ));
+    assert!(matches!(
+        at(START + 781).confirm_account_deletion(&mut store, &session, &session.account, &id),
+        Err(Error::Denied)
+    ));
+    assert!(store.published_copies(&fresh).unwrap().is_empty());
 }
 
 #[test]

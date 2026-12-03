@@ -1065,6 +1065,7 @@ fn v5_upgrade_preserves_live_and_cleared_staging_and_keeps_its_identity() {
         .batch_execute(
             "CREATE TEMP TABLE staged_fixture ON COMMIT DROP AS
              SELECT copy_id, id, byte_length, digest, expires_at, unit FROM v1_staged_units;
+         DROP TABLE account_deletion_challenges, deleted_accounts, account_deleted_copies;
          DROP TABLE v1_recovery_replacements, v1_genesis_recovery_records;
          DROP TABLE v1_deleted_copies, v1_deletion_verifications, v1_management_receipts;
          DROP TABLE v1_pairing_phases, v1_pairing_admissions, v1_pairing_receipts, v1_pairing_attempts;
@@ -1143,6 +1144,7 @@ fn v5_upgrade_preserves_live_and_cleared_staging_and_keeps_its_identity() {
     Store::migrate_v11_to_v12(db.url(), format!("{system}:{oid}").parse().unwrap()).unwrap();
     Store::migrate_v12_to_v13(db.url(), format!("{system}:{oid}").parse().unwrap()).unwrap();
     Store::migrate_v13_to_v14(db.url(), format!("{system}:{oid}").parse().unwrap()).unwrap();
+    Store::migrate_v14_to_v15(db.url(), format!("{system}:{oid}").parse().unwrap()).unwrap();
     let mut store = Store::open(db.url(), false).unwrap();
     assert_eq!(store.v1_service_namespace(), copy.scope.service);
     assert_eq!(

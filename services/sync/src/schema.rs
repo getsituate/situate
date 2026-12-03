@@ -5,7 +5,11 @@ use sha2::{Digest as _, Sha256};
 
 use crate::{Digest, Error, Limits, Result, read_digest, units::STAGING_GRACE_SECONDS};
 
-const VERSION: i32 = 14;
+const VERSION: i32 = 15;
+const V15_FINGERPRINTS: &[&str] = &[
+    "694356186a94fbc256363b707b5f9f13fb8ae80ddf8573cabdd371c686c2c4db",
+    "84ff77a209baf40627235905e032e08018d5e7ad7bc6fca3354f6c16132c9e18",
+];
 const V14_FINGERPRINTS: &[&str] = &[
     "3485ddcd30ffbc02accd945a6c94b194053bb8936e5437076ac4f3f64aed706a",
     "26a47a774f0077e326750b8443ee90de53e679c2963404d883b3bfb06feaf3b9",
@@ -142,7 +146,8 @@ pub(crate) fn open(
             return Err(Error::NonEmptyDatabase);
         }
         initialize_v13(&mut tx, new_limits)?;
-        let fingerprint = add_v14(&mut tx)?;
+        add_v14(&mut tx)?;
+        let fingerprint = add_v15(&mut tx)?;
         tx.execute(
             "INSERT INTO store_format VALUES (1, $1, $2)",
             &[&VERSION, &fingerprint.as_slice()],
@@ -194,6 +199,7 @@ pub(crate) fn migrate(database_url: &str, expected: DatabaseIdentity, from: i32)
         11 => add_v12(&mut tx)?,
         12 => add_v13(&mut tx)?,
         13 => add_v14(&mut tx)?,
+        14 => add_v15(&mut tx)?,
         _ => return Err(Error::IncompatibleStore),
     };
     if tx.execute(
@@ -311,6 +317,15 @@ fn initialize_v13(tx: &mut Transaction<'_>, limits: Limits) -> Result<Digest> {
     install_v11(tx)?;
     add_v12(tx)?;
     add_v13(tx)
+}
+
+fn add_v15(tx: &mut Transaction<'_>) -> Result<Digest> {
+    tx.batch_execute(include_str!("schema/v15.sql"))?;
+    let fingerprint = schema_fingerprint(tx)?;
+    if !V15_FINGERPRINTS.contains(&hex::encode(fingerprint).as_str()) {
+        return Err(Error::IncompatibleStore);
+    }
+    Ok(fingerprint)
 }
 
 fn add_v14(tx: &mut Transaction<'_>) -> Result<Digest> {
@@ -514,7 +529,8 @@ fn check_schema(tx: &mut Transaction<'_>, version: i32) -> Result<[u8; 32]> {
         11 => V11_FINGERPRINTS.contains(&encoded.as_str()),
         12 => V12_FINGERPRINTS.contains(&encoded.as_str()),
         13 => V13_FINGERPRINTS.contains(&encoded.as_str()),
-        VERSION => V14_FINGERPRINTS.contains(&encoded.as_str()),
+        14 => V14_FINGERPRINTS.contains(&encoded.as_str()),
+        VERSION => V15_FINGERPRINTS.contains(&encoded.as_str()),
         _ => false,
     };
     if !known
@@ -645,7 +661,8 @@ mod tests {
         };
         let earlier = set_marker(
             &mut pg,
-            "DROP TABLE v1_recovery_replacements, v1_genesis_recovery_records;
+            "DROP TABLE account_deletion_challenges, deleted_accounts, account_deleted_copies;
+             DROP TABLE v1_recovery_replacements, v1_genesis_recovery_records;
              DROP TABLE v1_deleted_copies, v1_deletion_verifications, v1_management_receipts;
              DROP TABLE v1_pairing_phases, v1_pairing_admissions, v1_pairing_receipts, v1_pairing_attempts;
              DROP TABLE v1_restart_supersession_members, v1_restart_cutovers, v1_restart_reservation_rejections;
@@ -722,6 +739,7 @@ mod tests {
         Store::migrate_v11_to_v12(db.url(), identity()).unwrap();
         Store::migrate_v12_to_v13(db.url(), identity()).unwrap();
         Store::migrate_v13_to_v14(db.url(), identity()).unwrap();
+        Store::migrate_v14_to_v15(db.url(), identity()).unwrap();
         assert_eq!(
             Store::open_with_limits(db.url(), false, limits)
                 .unwrap()

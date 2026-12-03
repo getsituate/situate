@@ -2,6 +2,7 @@
 //! Use the peer or a trusted proxy for source identity, never a request-body field. The store's
 //! address and mail budgets do not replace this gate.
 
+mod account_deletion;
 mod deletion;
 mod restart;
 #[cfg(all(test, feature = "postgres-tests"))]
@@ -61,6 +62,14 @@ pub trait MailDelivery {
         Err(DeliveryFailed)
     }
     fn deliver_deletion(
+        &mut self,
+        _email: &str,
+        _code: &Secret,
+    ) -> std::result::Result<(), DeliveryFailed> {
+        Err(DeliveryFailed)
+    }
+
+    fn deliver_account_deletion(
         &mut self,
         _email: &str,
         _code: &Secret,
@@ -242,6 +251,9 @@ impl AccountAuth {
                 return Err(Error::Capacity("accounts"));
             }
             let account = new_id();
+            if tx.query_opt("SELECT 1 FROM deleted_accounts WHERE id = $1", &[&account])?.is_some() {
+                return Err(Error::Conflict);
+            }
             tx.execute("INSERT INTO accounts VALUES ($1)", &[&account])?;
             tx.execute("INSERT INTO account_emails VALUES ($1, $2)", &[&email, &account])?;
             let device = enroll_device(tx, &account, &device_digest)?;
@@ -416,6 +428,12 @@ fn prune(tx: &mut Transaction<'_>, now: i64) -> Result<()> {
     )?;
     tx.execute(
         "DELETE FROM creation_tickets WHERE expires_at <= $1",
+        &[&now],
+    )?;
+    tx.execute(
+        "DELETE FROM account_deletion_challenges c WHERE expires_at <= $1 OR NOT EXISTS (
+            SELECT 1 FROM sessions s WHERE s.digest = c.session_digest
+                AND s.account_id = c.account_id AND s.device_id = c.device_id)",
         &[&now],
     )?;
     Ok(())

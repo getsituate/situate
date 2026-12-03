@@ -18,6 +18,7 @@ use super::{
     *,
 };
 
+mod account_deletion;
 #[path = "catalog.rs"]
 mod catalog;
 mod management;
