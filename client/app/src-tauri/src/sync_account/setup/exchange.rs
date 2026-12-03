@@ -398,6 +398,28 @@ fn download_error(error: DownloadError) -> ExchangeError {
     }
 }
 
+#[cfg(test)]
+pub(in crate::sync_account) fn create_fixture_binding(
+    data: &Path,
+    location: &situate_core::workspaces::Location,
+    target: RecoveryTarget,
+) -> io::Result<uuid::Uuid> {
+    use crate::sync_account::reservation::ReservationOwner;
+    use situate_sync_protocol::SessionIdentity;
+
+    let source = Source::read(Path::new(&location.handle))?;
+    let data = private_data_root(data)?;
+    let store = BindingStore::new(&data, &location.id, source, target.scope.service)?;
+    let owner = ReservationOwner {
+        service: target.scope.service,
+        identity: SessionIdentity {
+            account: target.scope.account,
+            device: target.device,
+        },
+    };
+    Ok(store.create(owner, [0x64; 32])?.id())
+}
+
 fn random_id() -> io::Result<Id> {
     let mut id = [0; 32];
     SystemRandom::new()

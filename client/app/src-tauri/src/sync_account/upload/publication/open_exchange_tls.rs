@@ -8,10 +8,7 @@ use super::*;
 use crate::{
     sync_account::{
         recovery::{RecoveryTarget, key_handoff},
-        setup::{
-            binding::attach_restored,
-            exchange::{Exchange, ExchangeError, OpenSession, exchange},
-        },
+        setup::exchange::{Exchange, ExchangeError, OpenSession, create_fixture_binding, exchange},
         upload::prepare_open_workspace,
     },
     workspaces::sync_capture_tests::{Source, VERSION, WINDOW},
@@ -146,17 +143,9 @@ async fn open_exchange_resumes_the_exact_capture_and_keeps_later_heads_detached(
     };
     s.prefix = Some(first);
     let data = source.data.path();
-    let pins = PinStore::open(data, pin.scope).unwrap();
-    pins.initialize_new(&pin).unwrap();
     let pki = tempfile::tempdir().unwrap();
     let vault_dir = tempfile::tempdir().unwrap();
     let vault = Arc::new(TestVault(vault_dir.path().to_owned()));
-    vault
-        .write(
-            &key_handoff::address(&pin, pin.key_ref.unwrap()),
-            &CONTENT_KEY,
-        )
-        .unwrap();
     let mut tls = TlsFixture::start(pki.path());
     let launch = tls.read().await;
     let client = fixture_client(&launch, "a", NAMESPACE);
@@ -167,7 +156,7 @@ async fn open_exchange_resumes_the_exact_capture_and_keeps_later_heads_detached(
         device: s.genesis.body().actor,
         returning: true,
     };
-    let run = |may_sign: bool| {
+    let run = |target, may_sign: bool| {
         exchange(
             client.records(data, vault.clone(), ADDRESS).unwrap(),
             data,
@@ -186,13 +175,28 @@ async fn open_exchange_resumes_the_exact_capture_and_keeps_later_heads_detached(
             },
         )
     };
-    let unlinked = run(false).await;
+    let unlinked = run(target, false).await;
     assert!(
         matches!(unlinked, Err(ExchangeError::NotLinked)),
         "unexpected error: {:?}",
         unlinked.err()
     );
-    attach_restored(data, source.root.path(), &pin).unwrap();
+    let location = source.authorization.file_context().0;
+    let binding = create_fixture_binding(data, &location, target).unwrap();
+    let target = RecoveryTarget { binding, ..target };
+    let pin = Pin {
+        scope: target.pin_scope(),
+        ..pin
+    };
+    let pins = PinStore::open(data, pin.scope).unwrap();
+    pins.initialize_new(&pin).unwrap();
+    vault
+        .write(
+            &key_handoff::address(&pin, pin.key_ref.unwrap()),
+            &CONTENT_KEY,
+        )
+        .unwrap();
+    let run = |may_sign| run(target, may_sign);
     let (result, ()) = tokio::join!(run(false), async {
         s.identify(&mut tls).await;
         s.send_log(&mut tls, None).await;
@@ -205,7 +209,6 @@ async fn open_exchange_resumes_the_exact_capture_and_keeps_later_heads_detached(
         retained(&mut tls, s.scope, &original, false).await;
     });
     assert!(matches!(result.unwrap(), Exchange::Unchanged));
-    let location = source.authorization.file_context().0;
     let storage = Storage::open(Path::new(&location.handle), &location.id).unwrap();
     storage
         .create_conversation("local", "Local conversation")
