@@ -7,6 +7,8 @@ use situate_sync_protocol::{
 
 use super::*;
 
+mod cutover;
+
 const SUCCESSOR: &str = "fedcba9876544210b123456789abcdef";
 const LOST: &[u8] = b"";
 
