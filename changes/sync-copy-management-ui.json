@@ -1,0 +1,9 @@
+{
+  "schemaVersion": 2,
+  "id": "sync-copy-management-ui",
+  "locales": {
+    "en": { "title": "Changes", "entries": [] },
+    "de": { "title": "Änderungen", "entries": [] }
+  },
+  "emptyReason": "Synced-copy management is available only in the local synchronization pilot."
+}
