@@ -124,10 +124,20 @@ impl StagedRevision {
     /// Call on the reconstruction worker. Validation does not admit a workspace,
     /// link it to a local folder, resume actions or reattach detached drafts.
     pub(crate) fn reconstruct(
-        mut self,
+        self,
         app_data: &Path,
         recipient_app: &str,
     ) -> Result<DetachedWorkspace, ReconstructionError> {
+        self.reconstruct_against(app_data, recipient_app, None)
+            .map(|(detached, _)| detached)
+    }
+
+    pub(super) fn reconstruct_against(
+        mut self,
+        app_data: &Path,
+        recipient_app: &str,
+        expected: Option<[&[u8]; 4]>,
+    ) -> Result<(DetachedWorkspace, bool), ReconstructionError> {
         if !lists_every_domain(&self.manifest)
             || !fits_domain_limits(&self.manifest)
             || self.packs.len() != 1
@@ -154,20 +164,17 @@ impl StagedRevision {
             <[PayloadReader; 4]>::try_from(std::mem::take(&mut self.exports))
                 .map_err(|_| ReconstructionError::Inventory)?;
         let exports = &self.manifest.exports;
-        let header = stage_header(
-            &read_owner(header, exports[0].payload.byte_length)?,
-            root,
-            recipient_app,
-        )?;
-        let conversations = sync_portable_conversations::reconstruct(
-            &read_owner(conversations, exports[1].payload.byte_length)?,
-            root,
-        )?;
-        let plugins = sync_portable_plugins::reconstruct(
-            &read_owner(plugins, exports[2].payload.byte_length)?,
-            root,
-        )?;
-        let drafts = stage_recovery(&read_owner(drafts, exports[3].payload.byte_length)?, root)?;
+        let mut identical = expected.is_some();
+        let mut read_export = |reader, index: usize| {
+            let bytes = read_owner(reader, exports[index].payload.byte_length)?;
+            identical &= expected.is_some_and(|expected| bytes.as_slice() == expected[index]);
+            Ok::<_, ReconstructionError>(bytes)
+        };
+        let header = stage_header(&read_export(header, 0)?, root, recipient_app)?;
+        let conversations =
+            sync_portable_conversations::reconstruct(&read_export(conversations, 1)?, root)?;
+        let plugins = sync_portable_plugins::reconstruct(&read_export(plugins, 2)?, root)?;
+        let drafts = stage_recovery(&read_export(drafts, 3)?, root)?;
         let roots = GitHistoryRoots::from_manifest(
             self.manifest.active,
             self.manifest
@@ -178,23 +185,26 @@ impl StagedRevision {
         let pack = self.packs.pop().ok_or(ReconstructionError::Inventory)?;
         let history =
             stage_authenticated_history(pack, &roots, PACK_LIMITS, &history_staging(app_data)?)?;
-        Ok(DetachedWorkspace {
-            #[cfg(test)]
-            scope: self.scope,
-            #[cfg(test)]
-            checkpoint: self.checkpoint,
-            header,
-            history,
-            conversations,
-            plugins,
-            drafts,
-            #[cfg(target_os = "macos")]
-            reservation: owner_stage,
-            #[cfg(target_os = "macos")]
-            pin: self.pin,
-            #[cfg(not(target_os = "macos"))]
-            _stage: owner_stage,
-        })
+        Ok((
+            DetachedWorkspace {
+                #[cfg(test)]
+                scope: self.scope,
+                #[cfg(test)]
+                checkpoint: self.checkpoint,
+                header,
+                history,
+                conversations,
+                plugins,
+                drafts,
+                #[cfg(target_os = "macos")]
+                reservation: owner_stage,
+                #[cfg(target_os = "macos")]
+                pin: self.pin,
+                #[cfg(not(target_os = "macos"))]
+                _stage: owner_stage,
+            },
+            identical,
+        ))
     }
 }
 

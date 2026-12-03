@@ -196,11 +196,16 @@ fn closed_workspace_preparation_collects_all_owned_domains_without_changing_the_
         b"Read at the destination"
     );
     #[cfg(target_os = "macos")]
-    reconstruct_example(prepared, version, identity);
+    reconstruct_example(prepared, version, identity, source.path());
 }
 
 #[cfg(target_os = "macos")]
-fn reconstruct_example(mut prepared: PreparedRevision, version: &str, identity: &[u8]) {
+fn reconstruct_example(
+    mut prepared: PreparedRevision,
+    version: &str,
+    identity: &[u8],
+    source: &Path,
+) {
     use crate::sync_account::{
         download::StagedRevision, reconstruct::recover_new_folder_installation,
         recovery::RecoveryTarget, setup::binding::attach_restored,
@@ -290,7 +295,12 @@ fn reconstruct_example(mut prepared: PreparedRevision, version: &str, identity: 
         exports,
         _staging: staging,
     };
-    let detached = received.reconstruct(receiver.path(), version).unwrap();
+    let expected =
+        WorkspaceRecords::capture(&source.canonicalize().unwrap(), "test-workspace").unwrap();
+    let (detached, identical) = received
+        .reconstruct_against(receiver.path(), version, Some(expected.exports()))
+        .unwrap();
+    assert!(identical);
     assert_eq!(
         (detached.checkpoint.counter, detached.checkpoint.hash),
         log.tip()

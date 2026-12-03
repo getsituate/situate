@@ -6,21 +6,17 @@ use crate::sync_account::upload::OpenWorkspaceCapture;
 // Pack encoding and chunk boundaries are not portable domain changes.
 pub(super) fn capture(capture: &OpenWorkspaceCapture) -> Digest {
     let roots = capture.git.roots();
-    let records = &capture.records;
     fingerprint(
         roots.active.as_bytes(),
         roots
             .retained
             .iter()
             .map(|(name, oid)| (name.as_slice(), oid.as_bytes())),
-        [
-            &records.header,
-            &records.conversations,
-            &records.plugins,
-            &records.file_drafts,
-        ]
-        .into_iter()
-        .map(|bytes| Sha256::digest(bytes).into()),
+        capture
+            .records
+            .exports()
+            .into_iter()
+            .map(|bytes| Sha256::digest(bytes).into()),
     )
 }
 

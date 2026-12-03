@@ -21,7 +21,7 @@ use crate::{
         records::{RecordError, Records},
         recovery::{RecoveryError, RecoveryTarget, key_handoff::KEY_VAULT, load_verified_member},
         upload::{
-            PrepareError, SealContext, WorkspaceCapture, WorkspaceRecords, capture_open_workspace,
+            PrepareError, SealContext, WorkspaceCapture, capture_open_workspace,
             publication::{
                 NewPublication, PublicationAttempt, PublicationError, coordinate_selected,
             },
@@ -144,8 +144,8 @@ pub(crate) struct Reconciliation {
     pub(crate) incoming: DetachedWorkspace,
     pub(crate) local_domains: situate_sync_protocol::Digest,
     pub(crate) local_history: StagedPack,
-    pub(crate) local_records: WorkspaceRecords,
-    _local_stage: tempfile::TempDir,
+    pub(in crate::sync_account) local_capture: WorkspaceCapture,
+    pub(in crate::sync_account) identical_owner_exports: bool,
 }
 
 /// Run on a blocking workspace worker that can await native Records I/O. The
@@ -303,15 +303,19 @@ async fn exchange_bound(
         let base = state.integrated;
         let inputs = records
             .prepare_selected(move || {
-                let incoming_workspace = staged
-                    .reconstruct(&data, &recipient_app)
+                let (incoming_workspace, identical_owner_exports) = staged
+                    .reconstruct_against(
+                        &data,
+                        &recipient_app,
+                        Some(capture.snapshot.records.exports()),
+                    )
                     .map_err(ExchangeError::Reconstruction)?;
                 if incoming_workspace.header.workspace_identity()? != identity {
                     return Err(ExchangeError::WorkspaceMismatch);
                 }
                 // A pre-existing link can acquire a baseline only when all its
                 // local domains already match the fully validated remote copy.
-                if base.is_none() && local == incoming.domains {
+                if base.is_none() && local == incoming.domains && identical_owner_exports {
                     return Ok(None);
                 }
                 let pack = capture
@@ -330,8 +334,8 @@ async fn exchange_bound(
                     incoming: incoming_workspace,
                     local_domains: local,
                     local_history,
-                    local_records: capture.snapshot.records,
-                    _local_stage: capture.staging,
+                    local_capture: capture,
+                    identical_owner_exports,
                 })))
             })
             .await??;

@@ -331,6 +331,18 @@ async fn open_exchange_resumes_the_exact_capture_and_keeps_later_heads_detached(
         assert_eq!(base.head.revision, head.revision());
         assert_eq!(inputs.incoming_head.head.revision, [20; 32]);
         assert_ne!(inputs.local_domains, base.domains);
+        assert!(!inputs.identical_owner_exports);
+        assert_eq!(
+            inputs
+                .local_capture
+                .snapshot
+                .git
+                .roots()
+                .active
+                .to_string()
+                .as_bytes(),
+            local_tip.strip_suffix(b"\n").unwrap_or(&local_tip)
+        );
         assert!(
             inputs
                 .incoming

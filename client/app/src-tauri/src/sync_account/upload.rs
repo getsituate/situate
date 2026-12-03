@@ -135,6 +135,16 @@ pub(crate) fn prepare_closed_workspace(
 }
 
 impl WorkspaceRecords {
+    #[cfg(target_os = "macos")]
+    pub(in crate::sync_account) fn exports(&self) -> [&[u8]; 4] {
+        [
+            &self.header,
+            &self.conversations,
+            &self.plugins,
+            &self.file_drafts,
+        ]
+    }
+
     fn capture(source: &Path, workspace_id: &str) -> Result<Self, PrepareError> {
         let storage = Storage::open(source, workspace_id).map_err(io::Error::other)?;
         Ok(Self {
