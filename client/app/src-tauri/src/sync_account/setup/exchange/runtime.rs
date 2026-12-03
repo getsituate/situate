@@ -14,7 +14,10 @@ use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-use super::{Exchange, ExchangeError, OpenLinkedBinding, OpenSession, Store, run, target};
+use super::{
+    Exchange, ExchangeError, OpenLinkedBinding, OpenSession, Poll, Store, run, target,
+    verified::Cache,
+};
 use crate::{
     sync_account::{
         Service,
@@ -472,6 +475,7 @@ fn emit<R: Runtime>(app: &AppHandle<R>, task: &Task, status: Status) {
 }
 
 async fn drive<R: Runtime>(app: AppHandle<R>, task: Arc<Task>) {
+    let mut cache = None;
     loop {
         if task.cancel.is_cancelled()
             || app
@@ -489,19 +493,21 @@ async fn drive<R: Runtime>(app: AppHandle<R>, task: Arc<Task>) {
         let interval = if let Some(check) = check {
             let (worker_app, worker_task) = (app.clone(), Arc::clone(&task));
             let runtime = tauri::async_runtime::handle();
+            let mut checked_out = cache.take();
             let outcome = tauri::async_runtime::spawn_blocking(move || {
                 runtime.block_on(async {
-                    tokio::select! { biased;
+                    let result = tokio::select! { biased;
                         _ = worker_task.cancel.cancelled() => None,
-                        value = cycle(&worker_app, &worker_task) => Some(value),
-                    }
+                        value = cycle(&worker_app, &worker_task, &mut checked_out) => Some(value),
+                    };
+                    result.map(|value| (value, checked_out))
                 })
             })
             .await;
-            let mut outcome = match outcome {
+            let (mut outcome, candidate) = match outcome {
                 Ok(Some(outcome)) => outcome,
                 Ok(None) => break,
-                Err(_) => Outcome::new(Phase::Unavailable),
+                Err(_) => (Outcome::new(Phase::Unavailable), None),
             };
             if task.cancel.is_cancelled() {
                 if let Some(offer) = outcome.offer.take() {
@@ -514,14 +520,25 @@ async fn drive<R: Runtime>(app: AppHandle<R>, task: Arc<Task>) {
             } else {
                 outcome.interval
             };
-            let (snapshot, offer_changed, retired_offer, unused_offer) = {
+            let (snapshot, offer_changed, retired_offer, unused_offer, keep_cache) = {
                 let Ok(mut state) = task.state.lock() else {
                     break;
                 };
                 let (changed, retired) = state.update_offer(&check, &mut outcome);
                 let unused = outcome.offer.take();
-                (state.finish(check, outcome), changed, retired, unused)
+                let keep_cache = outcome.phase == Phase::Quiet
+                    && state.generation == check.generation
+                    && !state.paused
+                    && !state.interrupted;
+                (
+                    state.finish(check, outcome),
+                    changed,
+                    retired,
+                    unused,
+                    keep_cache,
+                )
             };
+            cache = candidate.filter(|_| keep_cache);
             if let Some(status) = snapshot {
                 emit(&app, &task, status);
             }
@@ -533,6 +550,7 @@ async fn drive<R: Runtime>(app: AppHandle<R>, task: Arc<Task>) {
             }
             interval
         } else {
+            cache = None;
             RETRY_INTERVAL
         };
         tokio::select! { biased;
@@ -606,14 +624,15 @@ impl Outcome {
     }
 }
 
-async fn cycle<R: Runtime>(app: &AppHandle<R>, task: &Task) -> Outcome {
+async fn cycle<R: Runtime>(app: &AppHandle<R>, task: &Task, cache: &mut Option<Cache>) -> Outcome {
     let data = task.binding.data();
     if !crate::sync_pilot::preference(data, None).unwrap_or(false) || !admits(app, task, true) {
+        *cache = None;
         return Outcome::new(Phase::Unavailable);
     }
     let contact = contact(app, task);
     let result = match contact {
-        Ok(records) => {
+        Ok((records, account_locator)) => {
             let workspaces = app.state::<Workspaces>();
             let quit = || {
                 task.cancel.is_cancelled()
@@ -631,17 +650,21 @@ async fn cycle<R: Runtime>(app: &AppHandle<R>, task: &Task) -> Outcome {
                     quit_pending: &quit,
                 },
                 situate_core::application_version(),
-                || {
-                    let snapshot = task.state.lock().ok().and_then(|mut state| {
-                        if state.status.known_pending {
-                            return None;
+                Poll {
+                    cache,
+                    account_locator,
+                    pending_work: &|| {
+                        let snapshot = task.state.lock().ok().and_then(|mut state| {
+                            if state.status.known_pending {
+                                return None;
+                            }
+                            state.status.known_pending = true;
+                            Some(state.status)
+                        });
+                        if let Some(status) = snapshot {
+                            emit(app, task, status);
                         }
-                        state.status.known_pending = true;
-                        Some(state.status)
-                    });
-                    if let Some(status) = snapshot {
-                        emit(app, task, status);
-                    }
+                    },
                 },
             )
             .await
@@ -674,14 +697,25 @@ async fn cycle<R: Runtime>(app: &AppHandle<R>, task: &Task) -> Outcome {
     let pending = MutationJournal::open(data, target.binding)
         .and_then(|journal| journal.pending())
         .map(|pending| pending.is_some());
-    let cursor = Store::acquire(data, target.pin_scope())
-        .and_then(|store| store.load())
-        .map(|state| state.integrated_at);
-    outcome.observe_durable_state(pending, cursor);
+    let cursor = Store::acquire(data, target.pin_scope()).and_then(|store| store.load());
+    if cache.as_ref().is_some_and(|cache| {
+        cursor
+            .as_ref()
+            .is_ok_and(|state| !cache.matches_cursor(*state))
+    }) {
+        outcome = Outcome::new(Phase::Unavailable);
+    }
+    outcome.observe_durable_state(pending, cursor.map(|state| state.integrated_at));
+    if outcome.phase != Phase::Quiet {
+        *cache = None;
+    }
     outcome
 }
 
-fn contact<'a, R: Runtime>(app: &'a AppHandle<R>, task: &Task) -> Result<Records<'a>, Phase> {
+fn contact<'a, R: Runtime>(
+    app: &'a AppHandle<R>,
+    task: &Task,
+) -> Result<(Records<'a>, [u8; 32]), Phase> {
     let client = app
         .state::<Service>()
         .inner()
@@ -694,6 +728,7 @@ fn contact<'a, R: Runtime>(app: &'a AppHandle<R>, task: &Task) -> Result<Records
         .ok_or(Phase::SignInRequired)?;
     client
         .records_by_locator(binding.data(), Arc::new(VAULT), locator)
+        .map(|records| (records, locator))
         .map_err(|_| Phase::Unavailable)
 }
 

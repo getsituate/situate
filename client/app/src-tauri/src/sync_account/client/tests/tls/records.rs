@@ -19,6 +19,8 @@ mod publication;
 mod recovery;
 mod replacement;
 mod restart;
+#[cfg(target_os = "macos")]
+mod verified_cache;
 
 const NAMESPACE: &str = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f";
 const ACCOUNT: &str = "00112233445546778899aabbccddeeff";
