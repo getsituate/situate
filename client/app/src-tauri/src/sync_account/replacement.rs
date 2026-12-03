@@ -59,6 +59,13 @@ pub(super) async fn prepare(
     let ciphertext = records
         .read_retained_unit(target.scope, pin.epoch, manifest)
         .await?;
+    let (current, pending) = Journal::load(&records, data, target).await?;
+    if pending.is_some() {
+        return Err(RecoveryError::Pending);
+    }
+    if current.saved != pin {
+        return Err(RecoveryError::PinMismatch);
+    }
     let preview =
         PendingRecoveryReplacement::prepare(&log, target.device, &opened.content_key, &ciphertext)?;
     Ok(ReplacementConsent {
