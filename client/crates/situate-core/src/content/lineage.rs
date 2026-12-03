@@ -289,6 +289,7 @@ fn supported_mode(mode: i32, directory: bool) -> bool {
 
 impl ContentStore {
     pub(super) fn admit_lineage(&self) -> Result<()> {
+        super::sync_apply::require_no_interrupted_apply(&self.history_dir)?;
         if self.repo.is_shallow()
             || self.history_dir.try_exists("shallow")?
             || self.history_dir.try_exists("info/grafts")?

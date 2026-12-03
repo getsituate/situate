@@ -12,7 +12,7 @@ use sha1collisiondetection::Sha1CD;
 use std::collections::{BTreeMap, HashSet};
 
 const MAX_TREE_ENTRIES: usize = 1_000_000;
-const MAX_EXPANDED_BYTES: usize = 256 << 20;
+pub(super) const MAX_EXPANDED_BYTES: usize = 256 << 20;
 pub(super) const MAX_BLOB_BYTES: usize = 64 << 20;
 
 type DeletedPreimages = HashSet<(Oid, i32)>;
@@ -68,6 +68,7 @@ impl ContentStore {
         workspace: &Path,
         private_staging: &Path,
     ) -> Result<GitHistorySelection> {
+        super::sync_apply::require_no_interrupted_apply(&self.history_dir)?;
         let repo = Repository::open_bare(self.repo.path())?;
         let staging = export_staging(&repo, workspace, private_staging)?;
         let root_id = dir_identity(&self.root)?;
@@ -106,6 +107,7 @@ impl ContentStore {
     }
 
     fn matches_capture(&self, selection: &GitHistorySelection) -> Result<bool> {
+        super::sync_apply::require_no_interrupted_apply(&self.history_dir)?;
         if selection.root_id != dir_identity(&self.root)?
             || selection.history_id != dir_identity(&self.history_dir)?
             || selection.roots != read_roots(&self.repo, &self.history_dir)?
@@ -123,7 +125,7 @@ impl ContentStore {
         Ok(selection.roots == read_roots(&self.repo, &self.history_dir)?)
     }
 
-    fn check_capture_binding(&self, workspace: &Path) -> Result<()> {
+    pub(super) fn check_capture_binding(&self, workspace: &Path) -> Result<()> {
         let root = Dir::open_ambient_dir(workspace, ambient_authority())?;
         let marker = child_dir(&root, ".situate")?;
         let history = child_dir(&marker, "history.git")?;
@@ -149,7 +151,7 @@ impl ContentStore {
 /// A read-only selection from an owning ContentStore. The caller must revalidate
 /// the source and reject a stale selection; observing the tree is not a filesystem snapshot.
 pub struct GitHistorySelection {
-    workspace: PathBuf,
+    pub(super) workspace: PathBuf,
     root_id: same_file::Handle,
     history_id: same_file::Handle,
     repo: Repository,
@@ -217,7 +219,7 @@ pub(super) fn retention_input(
     Ok((roots, objects))
 }
 
-fn read_roots(repo: &Repository, dir: &Dir) -> Result<GitHistoryRoots> {
+pub(super) fn read_roots(repo: &Repository, dir: &Dir) -> Result<GitHistoryRoots> {
     if !repo.is_bare() || repo.is_shallow() || repo.is_worktree() {
         return Err(invalid());
     }
@@ -546,7 +548,7 @@ fn charge_checkout_blob(size: usize, kind: ObjectType, remaining: &mut usize) ->
     Ok(())
 }
 
-fn validate_active_tree_size(
+pub(super) fn validate_active_tree_size(
     repo: &Repository,
     tree: &Tree<'_>,
     remaining: &mut usize,
@@ -616,13 +618,13 @@ fn retained_entry_id(
 }
 
 #[derive(Clone, Copy)]
-enum TreeLocation<'a> {
+pub(super) enum TreeLocation<'a> {
     Root(&'a str),
     Marker,
     Content,
 }
 
-fn match_working_tree(
+pub(super) fn match_working_tree(
     dir: &Dir,
     tree: Option<&Tree<'_>>,
     repo: &Repository,
@@ -676,7 +678,7 @@ fn match_working_tree(
     Ok(())
 }
 
-fn match_working_blob(dir: &Dir, name: &str, expected: Oid, mode: i32) -> Result<()> {
+pub(super) fn match_working_blob(dir: &Dir, name: &str, expected: Oid, mode: i32) -> Result<()> {
     if working_blob_id(dir, name, &mut { MAX_BLOB_BYTES })? != (expected, mode) {
         return Err(invalid());
     }
