@@ -215,7 +215,59 @@ pub fn open_pairing_candidate(
     if route.confirmation != *sent_confirmation {
         return Err(Error::InvalidSignature);
     }
-    envelope.verify(scope)?;
+    open_verified_envelope(*scope, recipient_hpke_secret, envelope)
+}
+
+/// Open the journaled grant for an exact, previously signed admission. This
+/// does not resume a comparison or authorize key use. Verify the signed entry
+/// at its predecessor (and enforce any saved checkpoint) before retrying or
+/// accepting an admission outcome. Only the original packet may be retried.
+pub fn reopen_pairing_grant(
+    scope: Scope,
+    entry: &SignedEntry,
+    recipient_signing_key: &signature::Ed25519KeyPair,
+    recipient_hpke_secret: &[u8; 32],
+    envelope: &PairingEnvelope,
+) -> Result<OpenedPairingCandidate, Error> {
+    let Transition::PairingAdmission {
+        previous,
+        approval,
+        proof,
+        ..
+    } = &entry.body().transition
+    else {
+        return Err(Error::UnsupportedEntryKind);
+    };
+    let context = approval.context();
+    if approval.as_ref() != envelope.approval() || *previous != context.pin {
+        return Err(Error::PairingViewMismatch);
+    }
+    if entry.body().actor != context.recipient.device
+        || recipient_signing_key.public_key().as_ref() != context.recipient.signing_key
+    {
+        return Err(Error::PairingRoleMismatch);
+    }
+    verify_signature(
+        &context.recipient.signing_key,
+        &entry.body().signing_bytes(&scope),
+        entry.signature(),
+    )?;
+    proof.verify(&scope, approval, &entry.body().operation)?;
+    let opened = open_verified_envelope(scope, recipient_hpke_secret, envelope)?;
+    if *opened.delivery_token != proof.token {
+        return Err(Error::Authentication);
+    }
+    Ok(opened)
+}
+
+fn open_verified_envelope(
+    scope: Scope,
+    recipient_hpke_secret: &[u8; 32],
+    envelope: &PairingEnvelope,
+) -> Result<OpenedPairingCandidate, Error> {
+    let route = &envelope.approval.route;
+    let context = route.context;
+    envelope.verify(&scope)?;
     let sender = public_hpke_key(context.approver.hpke_key)?;
     let (recipient, _) = local_hpke_key(recipient_hpke_secret, &context.recipient.hpke_key)?;
     let enc =
@@ -227,9 +279,9 @@ pub fn open_pairing_candidate(
         &OpModeR::Auth(sender),
         &recipient,
         &enc,
-        &route.binding(7, scope),
+        &route.binding(7, &scope),
         ciphertext.into(),
-        &route.binding(8, scope),
+        &route.binding(8, &scope),
         &tag,
     )
     .map_err(|_| Error::Authentication)?;
@@ -241,11 +293,11 @@ pub fn open_pairing_candidate(
     let delivery_token = Zeroizing::new(input.bytes_fixed()?);
     input.finish()?;
     check_ed25519_key(genesis_signing_key)?;
-    if token_hash(scope, route, &delivery_token) != route.token_hash {
+    if token_hash(&scope, route, &delivery_token) != route.token_hash {
         return Err(Error::Authentication);
     }
     Ok(OpenedPairingCandidate {
-        view: *view,
+        view: PairingView { scope, context },
         content_key,
         genesis_signing_key,
         delivery_token,
