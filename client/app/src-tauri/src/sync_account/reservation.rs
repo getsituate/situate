@@ -62,13 +62,7 @@ impl ReservationOwner {
 }
 
 #[derive(Clone, Copy)]
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "Workspace setup supplies the reservation attempt."
-    )
-)]
+#[cfg_attr(not(any(test, target_os = "macos")), allow(dead_code))]
 pub(crate) enum ReservationAttempt {
     Start(Id),
     Lookup,
@@ -140,10 +134,7 @@ trait ReservationTransport {
 
 impl Service {
     /// `data` is device-local application storage, and `binding` is the independently selected local binding.
-    #[expect(
-        dead_code,
-        reason = "Ordinary reservation is not wired to workspace setup yet."
-    )]
+    #[cfg_attr(not(target_os = "macos"), expect(dead_code))]
     pub(crate) async fn reserve_copy(
         &self,
         data: &Path,

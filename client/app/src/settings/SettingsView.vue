@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { listen } from "@tauri-apps/api/event";
 import {
   computed,
   defineAsyncComponent,
@@ -50,6 +51,8 @@ import {
 } from "../diagnostics/incidents";
 import { analyticsPreference } from "../analytics/runtime";
 import UpdateSymbol from "../updates/UpdateSymbol.vue";
+import { useSyncPilot } from "../synchronization/pilot";
+import { workspaceSyncSetup, type SetupStatus } from "../synchronization/setup";
 import type { Accent, AppearanceSnapshot } from "./accents";
 import type { WorkspaceTheme } from "./theme-tokens";
 import type { WorkspaceAiSettings } from "../ai/settings";
@@ -58,6 +61,9 @@ import { guideTarget } from "../user-guide/guide";
 import type { ViewTarget } from "../layout/navigation";
 import "./settings.css";
 const AiSettings = defineAsyncComponent(() => import("./AiSettings.vue"));
+const SyncSetupSettings = defineAsyncComponent(
+  () => import("../synchronization/SyncSetupSettings.vue"),
+);
 const props = defineProps<{
   mobile?: boolean;
   workspaceScope?: string;
@@ -122,6 +128,7 @@ const headings = computed(() => ({
   sounds: t("sounds.title"),
   context: t("firstSteps.contextTitle"),
   shortcuts: t("shortcuts.title"),
+  sync: t("syncSetup.title"),
   ai: t("settings.ai.title"),
   dictation: t("dictation.title"),
   updates: t("updates.title"),
@@ -145,6 +152,7 @@ const selectedPage = computed(() => {
     !value ||
     (value === "context" && !hasWorkspaceContext.value) ||
     (value === "ai" && providerWorkspace.value) ||
+    (value === "sync" && !syncAvailable.value) ||
     (value === "shortcuts" && (props.mobile || !props.shortcuts?.platform)) ||
     (value === "updates" && !updates.supported) ||
     (value === "dictation" && !dictation.supported) ||
@@ -183,6 +191,46 @@ function updateShortcutSearch(search: string) {
   });
 }
 const aiVisited = ref(false);
+const { enabled: syncEnabled } = useSyncPilot(
+  () => !props.mobile && !!props.workspaceScope,
+);
+const syncStatus = ref<SetupStatus | null>(null);
+const syncAvailable = computed(() => syncStatus.value !== null);
+watch(
+  [() => props.workspaceScope, syncEnabled],
+  async ([scope, enabled], _, onCleanup) => {
+    syncStatus.value = null;
+    if (!scope || !enabled) {
+      if (page.value === "sync") void openPage("formats");
+      return;
+    }
+    let current = true;
+    let published = false;
+    const listening = listen<string>(
+      "workspace-sync-published",
+      ({ payload }) => {
+        if (current && payload === scope) {
+          published = true;
+          syncStatus.value = "published";
+        }
+      },
+    ).catch(() => undefined);
+    onCleanup(() => {
+      current = false;
+      void listening.then((stop) => stop?.());
+    });
+    await listening;
+    if (!current) return;
+    const reply = await workspaceSyncSetup(scope, { action: "status" }).catch(
+      () => null,
+    );
+    if (current && !published && reply?.kind === "status")
+      syncStatus.value = reply.status;
+    if (current && !syncAvailable.value && page.value === "sync")
+      void openPage("formats");
+  },
+  { immediate: true },
+);
 watch(
   [page, () => props.workspaceScope],
   ([value, scope], previous) => {
@@ -242,6 +290,10 @@ const aboutCategoryControl = useTemplateRef<InstanceType<typeof SituateButton>>(
   "aboutCategoryControl",
 );
 const aboutCategory = computed(() => aboutCategoryControl.value?.element);
+const syncCategoryControl = useTemplateRef<InstanceType<typeof SituateButton>>(
+  "syncCategoryControl",
+);
+const syncCategory = computed(() => syncCategoryControl.value?.element);
 const contextCategoryControl = useTemplateRef<
   InstanceType<typeof SituateButton>
 >("contextCategoryControl");
@@ -267,6 +319,7 @@ watch(
       appearance: appearanceCategory,
       sounds: soundCategory,
       context: contextCategory,
+      sync: syncCategory,
       shortcuts: shortcutCategory,
       ai: aiCategory,
       dictation: dictationCategory,
@@ -401,6 +454,18 @@ function change(field: "language" | keyof Formats, event: Event): void {
         >
           <SituateIcon name="keyboard" class="category-symbol" />
           <span>{{ t("shortcuts.title") }}</span>
+          <span class="category-arrow" aria-hidden="true">›</span>
+        </SituateButton>
+        <SituateButton
+          v-if="syncAvailable"
+          variant="plain"
+          ref="syncCategoryControl"
+          type="button"
+          :aria-current="page === 'sync' ? 'page' : undefined"
+          @click="openPage('sync')"
+        >
+          <span class="category-symbol" aria-hidden="true">⇄</span>
+          <span>{{ t("syncSetup.title") }}</span>
           <span class="category-arrow" aria-hidden="true">›</span>
         </SituateButton>
         <SituateButton
@@ -558,6 +623,13 @@ function change(field: "language" | keyof Formats, event: Event): void {
             :requested="incidentRequest"
             :mobile="mobile"
             @reviewed="emit('incidentReviewed')"
+          />
+          <SyncSetupSettings
+            v-if="page === 'sync' && workspaceScope && syncStatus"
+            :key="workspaceScope"
+            :scope="workspaceScope"
+            :status="syncStatus"
+            @status="syncStatus = $event"
           />
           <UpdateSettings v-if="page === 'updates' && updates.supported" />
           <AboutSituate v-if="page === 'about'" />

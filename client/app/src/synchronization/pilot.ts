@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { computed, ref, watch } from "vue";
 
 export function useSyncPilot(desktop: () => boolean) {
@@ -9,13 +10,26 @@ export function useSyncPilot(desktop: () => boolean) {
       preference.value = null;
       if (!isDesktop) return;
       let current = true;
+      let changed = false;
+      const listening = listen<boolean>(
+        "sync-pilot-preference-changed",
+        ({ payload }) => {
+          if (!current) return;
+          changed = true;
+          preference.value = payload;
+        },
+      ).catch(() => undefined);
       onCleanup(() => {
         current = false;
+        void listening.then((stop) => stop?.());
       });
+      await listening;
+      if (!current) return;
       const value = await invoke<boolean | null>("sync_pilot_preference").catch(
         () => null,
       );
-      if (current && typeof value === "boolean") preference.value = value;
+      if (current && !changed && typeof value === "boolean")
+        preference.value = value;
     },
     { immediate: true },
   );

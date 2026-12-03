@@ -5,7 +5,7 @@ use std::{fs, io, io::Write, path::Path};
 const RECORD: &str = "sync-pilot-v1.json";
 
 #[cfg(any(desktop, test))]
-fn preference(dir: &Path, update: Option<bool>) -> io::Result<bool> {
+pub(crate) fn preference(dir: &Path, update: Option<bool>) -> io::Result<bool> {
     let path = dir.join(RECORD);
     let saved = match fs::read(&path) {
         Ok(bytes) => serde_json::from_slice::<bool>(&bytes)?,
@@ -39,7 +39,7 @@ pub(crate) async fn sync_pilot_preference(
 ) -> Result<Option<bool>, &'static str> {
     #[cfg(desktop)]
     {
-        use tauri::Manager;
+        use tauri::{Emitter, Manager};
         if app
             .state::<crate::sync_account::Service>()
             .local_http()
@@ -49,11 +49,14 @@ pub(crate) async fn sync_pilot_preference(
         }
         let error = "syncPilot.saveFailed";
         let dir = app.path().app_local_data_dir().map_err(|_| error)?;
-        tauri::async_runtime::spawn_blocking(move || {
-            preference(&dir, enabled).map(Some).map_err(|_| error)
-        })
-        .await
-        .map_err(|_| error)?
+        let saved = tauri::async_runtime::spawn_blocking(move || preference(&dir, enabled))
+            .await
+            .map_err(|_| error)?
+            .map_err(|_| error)?;
+        if enabled.is_some() {
+            let _ = app.emit("sync-pilot-preference-changed", saved);
+        }
+        Ok(Some(saved))
     }
     #[cfg(not(desktop))]
     {

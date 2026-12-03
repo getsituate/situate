@@ -15,7 +15,9 @@ use uuid::Uuid;
 use super::*;
 use crate::sync_account::upload::{
     SealContext, WorkspaceRecords,
-    publication::{NewPublication, PublicationAttempt, PublicationError, coordinate},
+    publication::{
+        NewPublication, PublicationAttempt, PublicationError, coordinate, coordinate_with_progress,
+    },
     seal_revision,
 };
 
@@ -238,7 +240,24 @@ async fn first_publication_reopens_exact_spool_and_confirms_lost_commit() {
     let committed = EntryReceipt::Committed {
         entry_hash: entry.hash(&s.scope),
     };
-    let run = |attempt| coordinate(records(), data.path(), s.pin.scope, attempt);
+    let progress = std::cell::RefCell::new(Vec::new());
+    let authorized = std::cell::Cell::new(true);
+    let run = |attempt| {
+        coordinate_with_progress(
+            records(),
+            data.path(),
+            s.pin.scope,
+            attempt,
+            || authorized.get(),
+            |uploaded, total| {
+                progress.borrow_mut().push((uploaded, total));
+            },
+        )
+    };
+    let total = units
+        .iter()
+        .map(|(_, bytes)| bytes.len() as u64)
+        .sum::<u64>();
 
     let (result, ()) = tokio::join!(run(begin), async {
         s.identify(&mut tls).await;
@@ -272,12 +291,25 @@ async fn first_publication_reopens_exact_spool_and_confirms_lost_commit() {
         Err(PublicationError::Transport(RecordError::Indeterminate))
     ));
 
+    assert_eq!(progress.borrow().as_slice(), &[(0, total)]);
+    progress.borrow_mut().clear();
     let (result, ()) = tokio::join!(run(PublicationAttempt::Lookup), async {
         s.identify(&mut tls).await;
         send_receipt(&mut tls, &lookup, EntryReceipt::NotRecorded).await;
     });
     assert!(matches!(result, Err(PublicationError::Unconfirmed)));
     assert!(journal.pending().unwrap().is_some());
+    assert!(progress.borrow().is_empty());
+
+    authorized.set(false);
+    let (result, ()) = tokio::join!(run(PublicationAttempt::Retry), async {
+        s.identify(&mut tls).await;
+        send_receipt(&mut tls, &lookup, EntryReceipt::NotRecorded).await;
+    });
+    assert!(matches!(result, Err(PublicationError::AdmissionClosed)));
+    assert_eq!(journal.pending().unwrap().unwrap().body(), submit.encode());
+    assert!(progress.borrow().is_empty());
+    authorized.set(true);
 
     let (result, ()) = tokio::join!(run(PublicationAttempt::Retry), async {
         s.identify(&mut tls).await;
@@ -298,6 +330,13 @@ async fn first_publication_reopens_exact_spool_and_confirms_lost_commit() {
         Err(PublicationError::Transport(RecordError::Indeterminate))
     ));
     assert!(pins.load().unwrap() == s.pin);
+    let acknowledged = std::iter::once((0, total))
+        .chain(units.iter().scan(0, |uploaded, (_, bytes)| {
+            *uploaded += bytes.len() as u64;
+            Some((*uploaded, total))
+        }))
+        .collect::<Vec<_>>();
+    assert_eq!(*progress.borrow(), acknowledged);
 
     let (result, ()) = tokio::join!(run(PublicationAttempt::Lookup), async {
         s.identify(&mut tls).await;

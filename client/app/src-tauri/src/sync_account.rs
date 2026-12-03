@@ -39,14 +39,9 @@ pub(crate) mod reservation;
 )]
 pub(crate) mod restart;
 #[cfg(desktop)]
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "Workspace setup does not yet request a recovery key."
-    )
-)]
+#[cfg_attr(not(any(test, target_os = "macos")), allow(dead_code))]
 pub(crate) mod setup;
+pub(crate) mod setup_ipc;
 #[cfg(desktop)]
 #[expect(
     dead_code,
@@ -173,10 +168,7 @@ impl Service {
 
     /// Each exchange checks the current saved session and holds the account lock through its reply.
     #[cfg(desktop)]
-    #[expect(
-        dead_code,
-        reason = "Only the native sync coordinator may dispatch records."
-    )]
+    #[cfg(target_os = "macos")]
     pub(crate) fn records(
         &self,
         data: &std::path::Path,

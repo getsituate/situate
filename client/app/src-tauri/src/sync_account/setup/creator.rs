@@ -1,4 +1,4 @@
-use std::{fmt, io, path::Path, sync::Arc};
+use std::{fmt, io, num::NonZeroU64, path::Path, sync::Arc};
 
 use ring::signature::{Ed25519KeyPair, KeyPair};
 use sha2::{Digest as _, Sha256};
@@ -16,19 +16,22 @@ use situate_sync_protocol::{
 use uuid::{Builder, Uuid};
 use zeroize::Zeroizing;
 
+use crate::sync_account::{
+    client::{RECORD_VAULT_TIMEOUT, Vault},
+    records::{RecordError, Records},
+    recovery::key_handoff,
+    reservation::ReservationOwner,
+};
+
+#[cfg(target_os = "macos")]
 use crate::{
     device_secret::Store,
-    sync_account::{
-        Service,
-        client::{RECORD_VAULT_TIMEOUT, VAULT, Vault},
-        records::{RecordError, Records},
-        recovery::key_handoff,
-        reservation::ReservationOwner,
-    },
+    sync_account::{Service, client::VAULT},
 };
 
 use super::{ConfirmedSetup, SetupDraft};
 
+#[cfg(target_os = "macos")]
 const DEVICE_VAULT: Store = Store::new(
     "dev.situate.sync-creator-device.local.v1",
     "Situate synchronization device key",
@@ -131,13 +134,7 @@ impl From<situate_sync_protocol::Error> for GenesisError {
     }
 }
 
-#[cfg_attr(
-    test,
-    expect(
-        dead_code,
-        reason = "Workspace setup does not yet call these entry points."
-    )
-)]
+#[cfg(target_os = "macos")]
 impl Service {
     /// Generates keys only for a reserved binding without a pending mutation or completed genesis.
     pub(crate) async fn prepare_creator_setup(
@@ -291,7 +288,7 @@ pub(in crate::sync_account) async fn coordinate(
     Ok(GenesisState::Ready(Box::new(VerifiedCreator {
         pin,
         log,
-        signing: keys.signing,
+        signing: keys.device.signing,
         content_key: keys.content,
     })))
 }
@@ -504,17 +501,36 @@ fn genesis_pin(target: CreatorTarget, submission: &GenesisSubmission<'_>, body: 
 }
 
 struct Keys {
-    signing: Ed25519KeyPair,
-    hpke: Zeroizing<[u8; 32]>,
+    device: CreatorDeviceKeys,
     content: Zeroizing<[u8; 32]>,
 }
 
-fn load_keys(
+pub(in crate::sync_account) struct CreatorDeviceKeys {
+    pub scope: PinScope,
+    pub epoch: NonZeroU64,
+    pub key_ref: KeyRef,
+    pub signing: Ed25519KeyPair,
+    pub hpke: Zeroizing<[u8; 32]>,
+}
+
+/// The verified creator pin identifies the initial device slots. A later content
+/// epoch does not identify those slots. The caller must check the verified roster.
+#[cfg(target_os = "macos")]
+#[allow(dead_code, reason = "Pairing is not connected to workspace setup.")]
+pub(in crate::sync_account) fn lookup_creator_device_keys(
+    pin: &Pin,
+) -> Result<CreatorDeviceKeys, GenesisError> {
+    if pin.epoch.get() != 1 {
+        return Err(GenesisError::ScopeMismatch);
+    }
+    load_device_keys(&DEVICE_VAULT, pin, None)
+}
+
+fn load_device_keys(
     device_vault: &dyn Vault,
-    content_vault: &dyn Vault,
     pin: &Pin,
     confirmed: Option<&ConfirmedSetup>,
-) -> Result<Keys, GenesisError> {
+) -> Result<CreatorDeviceKeys, GenesisError> {
     let reference = pin.key_ref.ok_or(GenesisError::KeyStorage)?;
     let name = key_handoff::address(pin, reference);
     let signing = read_key(
@@ -527,18 +543,34 @@ fn load_keys(
         &format!("hpke-{name}"),
         confirmed.map(|value| &*value.hpke_secret),
     )?;
+    let signing =
+        Ed25519KeyPair::from_seed_unchecked(&*signing).map_err(|_| GenesisError::KeyStorage)?;
+    if signing.public_key().as_ref() != pin.genesis_key {
+        return Err(GenesisError::Unconfirmed);
+    }
+    Ok(CreatorDeviceKeys {
+        scope: pin.scope,
+        epoch: pin.epoch,
+        key_ref: reference,
+        signing,
+        hpke,
+    })
+}
+
+fn load_keys(
+    device_vault: &dyn Vault,
+    content_vault: &dyn Vault,
+    pin: &Pin,
+    confirmed: Option<&ConfirmedSetup>,
+) -> Result<Keys, GenesisError> {
+    let device = load_device_keys(device_vault, pin, confirmed)?;
+    let name = key_handoff::address(pin, device.key_ref);
     let content = read_key(
         content_vault,
         &name,
         confirmed.map(|value| &*value.content_key),
     )?;
-    let signing =
-        Ed25519KeyPair::from_seed_unchecked(&*signing).map_err(|_| GenesisError::KeyStorage)?;
-    Ok(Keys {
-        signing,
-        hpke,
-        content,
-    })
+    Ok(Keys { device, content })
 }
 
 fn read_key(
@@ -574,12 +606,17 @@ fn verify_local_keys(
     keys: &Keys,
 ) -> Result<[u8; 32], GenesisError> {
     let public: [u8; 32] = keys
+        .device
         .signing
         .public_key()
         .as_ref()
         .try_into()
         .map_err(|_| GenesisError::KeyStorage)?;
-    if public != pin.genesis_key || pin.scope != target.pin_scope() {
+    if public != pin.genesis_key
+        || pin.scope != target.pin_scope()
+        || keys.device.scope != pin.scope
+        || keys.device.epoch != pin.epoch
+    {
         return Err(GenesisError::Unconfirmed);
     }
     Ok(public)
@@ -591,8 +628,11 @@ fn verify_checkpoint(
     target: CreatorTarget,
     log: &VerifiedLog,
 ) -> Result<(), GenesisError> {
-    let recipient =
-        LocalRecoveryRecipient::from_local_keys(target.device, &keys.signing, &keys.hpke)?;
+    let recipient = LocalRecoveryRecipient::from_local_keys(
+        target.device,
+        &keys.device.signing,
+        &keys.device.hpke,
+    )?;
     if *log.creator() != recipient.record()
         || log.tip() != (0, pin.entry_hash)
         || pin.counter != 0

@@ -30,6 +30,7 @@ pub(crate) enum PublicationError {
     Pending,
     NoPending,
     InvalidIntent,
+    AdmissionClosed,
     PinMismatch,
     Unconfirmed,
     Rejected(ReservationRejection),
@@ -66,14 +67,26 @@ pub(crate) enum PublicationAttempt<'a> {
     Retry,
 }
 
-/// The caller supplies an independently trusted, already durable pin for this binding,
-/// including at genesis for first publication. Begin requires an unused operation ID
-/// and prior authorization to publish. Lookup and Retry never sign or replace an intent.
+#[cfg(test)]
 pub(crate) async fn coordinate(
     records: Records<'_>,
     data: &Path,
     target: PinScope,
     attempt: PublicationAttempt<'_>,
+) -> Result<SignedEntry, PublicationError> {
+    coordinate_with_progress(records, data, target, attempt, || true, |_, _| {}).await
+}
+
+/// The caller supplies an independently trusted, already durable pin for this binding,
+/// including at genesis for first publication. Begin requires an unused operation ID
+/// and prior authorization to publish. Lookup and Retry never sign or replace an intent.
+pub(crate) async fn coordinate_with_progress(
+    records: Records<'_>,
+    data: &Path,
+    target: PinScope,
+    attempt: PublicationAttempt<'_>,
+    still_authorized: impl Fn() -> bool,
+    progress: impl Fn(u64, u64),
 ) -> Result<SignedEntry, PublicationError> {
     let (scope, device) = scope_for(target)?;
     let records = records.select_owner(scope, device).await?;
@@ -137,6 +150,9 @@ pub(crate) async fn coordinate(
     // A lookup rejection has no request digest. Confirm it with exact submit;
     // if the local pin already advanced, do not upload against its old tip.
     let submit = beginning || (retry && !matches!(looked_up, EntryReceipt::Committed { .. }));
+    if submit && !still_authorized() {
+        return Err(PublicationError::AdmissionClosed);
+    }
     let (journal, pending) =
         if submit && looked_up == EntryReceipt::NotRecorded && saved.counter == predecessor {
             let (journal, pending, file) = records
@@ -149,12 +165,24 @@ pub(crate) async fn coordinate(
                     }
                 })
                 .await??;
-            stage_units(&records, file, scope, saved.epoch, head).await?;
+            stage_units(
+                &records,
+                file,
+                scope,
+                saved.epoch,
+                head,
+                &still_authorized,
+                progress,
+            )
+            .await?;
             (journal, pending)
         } else {
             (journal, pending)
         };
     let receipt = if submit {
+        if !still_authorized() {
+            return Err(PublicationError::AdmissionClosed);
+        }
         records
             .post_publication_packet(&request, pending.body())
             .await?
@@ -331,8 +359,18 @@ async fn stage_units(
     scope: Scope,
     epoch: NonZeroU64,
     head: &Head,
+    still_authorized: &impl Fn() -> bool,
+    progress: impl Fn(u64, u64),
 ) -> Result<(), PublicationError> {
+    let total = unit_refs(head)
+        .map(|reference| reference.byte_length() as u64)
+        .sum();
+    let mut uploaded = 0;
+    progress(uploaded, total);
     for reference in unit_refs(head) {
+        if !still_authorized() {
+            return Err(PublicationError::AdmissionClosed);
+        }
         let (next, bytes) = records
             .prepare_selected({
                 let head = head.clone();
@@ -343,10 +381,15 @@ async fn stage_units(
             })
             .await??;
         file = next;
+        if !still_authorized() {
+            return Err(PublicationError::AdmissionClosed);
+        }
         // PUT is idempotent for these bytes and can refill expired staging.
         if records.put_staged_unit(scope, reference.id, &bytes).await? != reference {
             return Err(PublicationError::Unconfirmed);
         }
+        uploaded += reference.byte_length() as u64;
+        progress(uploaded, total);
     }
     Ok(())
 }

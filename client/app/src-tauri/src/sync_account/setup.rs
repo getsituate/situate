@@ -14,6 +14,8 @@ use zeroize::Zeroizing;
 #[cfg(target_os = "macos")]
 pub(in crate::sync_account) mod binding;
 pub(crate) mod creator;
+#[cfg(target_os = "macos")]
+pub(crate) mod product;
 
 pub(crate) struct SetupDraft {
     recovery: RecoveryKey,

@@ -158,6 +158,7 @@ macro_rules! application_handler {
             crate::recovery_email::recovery_open_email,
             crate::sync_account::sync_account,
             crate::sync_pilot::sync_pilot_preference,
+            crate::sync_account::setup_ipc::workspace_sync_setup,
             crate::workspaces::workspace_snapshot,
             crate::workspaces::workspace_parent,
             crate::workspaces::workspace_preflight,
@@ -235,6 +236,8 @@ pub fn run() {
     let builder = builder.plugin(display_division::init());
     #[cfg(any(target_os = "macos", windows))]
     let builder = builder.manage(window_placement::LastFocused::default());
+    #[cfg(target_os = "macos")]
+    let builder = builder.manage(sync_account::setup::product::Sessions::default());
     let builder = builder
         .manage(recovery_mode)
         .manage(keyboard_shortcuts::ShortcutPlugins::default())
