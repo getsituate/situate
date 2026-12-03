@@ -1832,6 +1832,14 @@ export async function workspaceFixture(
               if (pairing) return pairing(args.request);
               throw new Error("Unexpected sync pairing request");
             }
+            if (command === "sync_chooser_management") {
+              const management = Reflect.get(
+                window,
+                "__syncChooserManagementInvoke",
+              );
+              if (management) return management(args.request);
+              throw new Error("Unexpected chooser sync management request");
+            }
             if (command === "workspace_sync_management") {
               const management = Reflect.get(window, "__syncManagementInvoke");
               if (management) return management(args);

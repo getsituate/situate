@@ -3,6 +3,7 @@ import {
   computed,
   nextTick,
   onBeforeUnmount,
+  onMounted,
   ref,
   useId,
   useTemplateRef,
@@ -12,15 +13,25 @@ import { SituateButton } from "@situate/ui";
 import ErrorDialog from "../errors/ErrorDialog.vue";
 import SyncManagementConfirmation from "./SyncManagementConfirmation.vue";
 import SyncSignIn from "./SyncSignIn.vue";
+import { manageChooserCopy, type ChooserSelection } from "./chooserManagement";
 import {
   workspaceSyncManagement,
   type DevicesReply,
   type ManagementDraft,
   type ManagementReply,
+  type ManagementRequest,
   type ManagementResult,
 } from "./management";
 
-const props = defineProps<{ scope: string; workspaceName: string }>();
+const props = defineProps<
+  | { scope: string; workspaceName: string; chooser?: never }
+  | {
+      scope?: never;
+      workspaceName: string;
+      chooser: ChooserSelection & { email: string };
+    }
+>();
+const emit = defineEmits<{ deleted: [] }>();
 const id = useId();
 const heading = useTemplateRef<HTMLElement>("heading");
 const entry = useTemplateRef<InstanceType<typeof SituateButton>>("entry");
@@ -42,9 +53,21 @@ const canChange = computed(
 let active = true;
 let returnTo: HTMLElement | null = null;
 
-function cancelToken(id: string) {
-  return workspaceSyncManagement(props.scope, { action: "cancel", id });
+function requestManagement(request: ManagementRequest) {
+  if (props.chooser) {
+    const { owner, copyId } = props.chooser;
+    return manageChooserCopy({ owner, copyId }, request);
+  }
+  return workspaceSyncManagement(props.scope, request);
 }
+
+function cancelToken(id: string) {
+  return requestManagement({ action: "cancel", id });
+}
+
+onMounted(() => {
+  if (props.chooser) void selectAccount(props.chooser.email);
+});
 
 onBeforeUnmount(() => {
   active = false;
@@ -87,12 +110,16 @@ async function run(task: () => Promise<void>, fallback: MessageKey) {
 }
 
 async function readDevices() {
-  const reply = await workspaceSyncManagement(props.scope, {
+  const reply = await requestManagement({
     action: "list",
     email: email.value,
   });
   if (!active) return;
-  if (reply.kind !== "devices") throw new Error();
+  if (
+    reply.kind !== "devices" ||
+    (props.chooser && reply.copyId !== props.chooser.copyId)
+  )
+    throw new Error();
   devices.value = reply;
 }
 
@@ -114,6 +141,7 @@ function showOutcome(reply: ManagementReply) {
   } else if (reply.operation.intent.kind === "delete") {
     devices.value = undefined;
     deleted.value = true;
+    emit("deleted");
   } else {
     const removed = reply.operation.intent.deviceId;
     if (devices.value) {
@@ -129,7 +157,7 @@ function showOutcome(reply: ManagementReply) {
 async function checkOutcome() {
   await run(async () => {
     needsOutcome.value = true;
-    const reply = await workspaceSyncManagement(props.scope, {
+    const reply = await requestManagement({
       action: "lookup",
       email: email.value,
     });
@@ -168,7 +196,7 @@ async function prepareFence(deviceId: string, event: MouseEvent) {
   returnTo = event.currentTarget as HTMLElement;
   announcement.value = "";
   await run(async () => {
-    const reply = await workspaceSyncManagement(props.scope, {
+    const reply = await requestManagement({
       action: "prepareFence",
       email: email.value,
       deviceId,
@@ -210,7 +238,7 @@ async function submit(code?: string) {
   switch (current.kind) {
     case "startDeletion":
       await run(async () => {
-        const reply = await workspaceSyncManagement(props.scope, {
+        const reply = await requestManagement({
           action: "startDeletion",
           email: bindingEmail,
         });
@@ -223,7 +251,7 @@ async function submit(code?: string) {
       codeRejected.value = false;
       await run(async () => {
         try {
-          const reply = await workspaceSyncManagement(props.scope, {
+          const reply = await requestManagement({
             action: "verifyDeletionCode",
             email: bindingEmail,
             challengeId: current.id,
@@ -242,7 +270,7 @@ async function submit(code?: string) {
       await run(async () => {
         needsOutcome.value = true;
         draft.value = undefined;
-        const reply = await workspaceSyncManagement(props.scope, {
+        const reply = await requestManagement({
           action: current.kind === "fence" ? "confirmFence" : "confirmDeletion",
           email: bindingEmail,
           confirmationId: current.id,
@@ -256,11 +284,15 @@ async function submit(code?: string) {
 
 async function retry() {
   const current = outcome.value;
-  if (current?.kind !== "pending") return;
+  if (
+    current?.kind !== "pending" ||
+    (props.chooser && current.operation.intent.kind === "delete")
+  )
+    return;
   await run(async () => {
     needsOutcome.value = true;
     outcome.value = undefined;
-    const reply = await workspaceSyncManagement(props.scope, {
+    const reply = await requestManagement({
       action: "retryOriginal",
       email: email.value,
       operationId: current.operation.id,
@@ -274,7 +306,7 @@ async function acknowledge() {
   const current = outcome.value;
   if (current?.kind !== "resolved") return;
   await run(async () => {
-    const reply = await workspaceSyncManagement(props.scope, {
+    const reply = await requestManagement({
       action: "acknowledge",
       email: email.value,
       operationId: current.operation.id,
@@ -380,7 +412,10 @@ function dismissError() {
           >{{ t("syncManagement.checkOutcome") }}</SituateButton
         >
         <SituateButton
-          v-if="outcome?.kind === 'pending'"
+          v-if="
+            outcome?.kind === 'pending' &&
+            (!chooser || outcome.operation.intent.kind !== 'delete')
+          "
           variant="secondary"
           size="small"
           :disabled="busy"
@@ -396,7 +431,7 @@ function dismissError() {
           >{{ t("syncManagement.acknowledge") }}</SituateButton
         >
         <SituateButton
-          v-if="!deleted"
+          v-if="!deleted && !chooser"
           variant="ghost"
           size="small"
           :disabled="busy"

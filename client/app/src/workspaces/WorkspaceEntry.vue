@@ -39,6 +39,9 @@ import "./workspace-entry.css";
 import { accentStyle, type Accent } from "../settings/accents";
 const loadSetupFrame = () => import("../onboarding/SetupFrame.vue");
 const SetupFrame = defineAsyncComponent(loadSetupFrame);
+const SyncChooserManagement = defineAsyncComponent(
+  () => import("../synchronization/SyncChooserManagement.vue"),
+);
 const OnboardingWelcome = defineAsyncComponent(
   () => import("../onboarding/OnboardingWelcome.vue"),
 );
@@ -118,6 +121,7 @@ const {
 } = useSyncPilot(() => !props.state.mobile);
 const restoreAvailable = ref(false);
 const restoring = ref(false);
+const managingCopy = ref(false);
 const restoreView =
   useTemplateRef<InstanceType<typeof SyncRestore>>("restoreView");
 const restoreButton =
@@ -126,7 +130,10 @@ watch(
   pilotEnabled,
   async (enabled, _, onCleanup) => {
     restoreAvailable.value = false;
-    if (!enabled) return;
+    if (!enabled) {
+      managingCopy.value = false;
+      return;
+    }
     let current = true;
     onCleanup(() => {
       current = false;
@@ -143,6 +150,15 @@ async function closeRestore() {
   restoring.value = false;
   await nextTick();
   restoreButton.value?.focus();
+}
+function openCopyManagement() {
+  closeAppMenu();
+  managingCopy.value = true;
+}
+async function closeCopyManagement() {
+  managingCopy.value = false;
+  await nextTick();
+  appMenuTrigger.value?.focus();
 }
 const appDialog = ref<"experimental" | "sync" | null>(null);
 function openAppDialog(dialog: NonNullable<typeof appDialog.value>) {
@@ -436,6 +452,15 @@ defineExpose({ back });
               {{ t("syncPilot.signIn") }}
             </SituateButton>
             <SituateButton
+              v-if="restoreAvailable && !restoring"
+              variant="plain"
+              type="button"
+              role="menuitem"
+              tabindex="-1"
+              @click="openCopyManagement"
+              >{{ t("syncSetup.title") }}</SituateButton
+            >
+            <SituateButton
               variant="plain"
               type="button"
               :disabled="busy"
@@ -456,6 +481,10 @@ defineExpose({ back });
           restoring = false;
           emit('opened');
         "
+      />
+      <SyncChooserManagement
+        v-else-if="managingCopy && restoreAvailable"
+        @close="closeCopyManagement"
       />
       <div v-else class="entry-layout" :class="{ 'without-list': empty }">
         <aside
