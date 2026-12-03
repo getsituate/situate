@@ -130,6 +130,7 @@ export async function runSyncWorkspaceSmoke(
   isolated,
   sync,
   phase,
+  { restart = false } = {},
 ) {
   validateSyncHandoff(sync);
   const paths = syncSocketPaths(join(isolated.root, ".."));
@@ -139,7 +140,10 @@ export async function runSyncWorkspaceSmoke(
       relays.push(await loopbackRelay(path));
     const [api, mail] = relays;
     await checkTls(api.port, sync.ca);
-    for (const step of ["setup", "restore"]) {
+    const [creator, restorer] = restart
+      ? ["restart", "restart-restore"]
+      : ["setup", "restore"];
+    for (const step of [creator, restorer]) {
       const directory = await createSyncProfile(
         isolated,
         step,
@@ -147,7 +151,7 @@ export async function runSyncWorkspaceSmoke(
         mail,
         sync,
       );
-      if (step === "restore") {
+      if (step === restorer) {
         // Requesting another code for the same address has a 60-second cooldown.
         await delay(61000, undefined, { signal: options.signal });
       }
@@ -159,7 +163,7 @@ export async function runSyncWorkspaceSmoke(
         timeout: 170000,
       });
     }
-    const restoredRoot = join(isolated.root, "restore");
+    const restoredRoot = join(isolated.root, restorer);
     const { known, restore } = JSON.parse(
       await readFile(join(restoredRoot, "workspaces-v1.json"), "utf8"),
     );
@@ -176,11 +180,11 @@ export async function runSyncWorkspaceSmoke(
       "Install did not use an isolated workspace folder outside app data",
     );
     assert.equal(known[0].name, "Restored garden");
-    const source = join(isolated.root, "setup", "Garden");
+    const source = join(isolated.root, creator, "Garden");
     for (const workspace of [source, installed]) {
-      assert.equal(
-        await readFile(join(workspace, "gate.md"), "utf8"),
-        "The garden gate opens at ten.\n",
+      assert.deepEqual(
+        await readFile(join(workspace, "gate.md")),
+        Buffer.from("The garden gate opens at ten.\n"),
       );
     }
     for (const record of ["workspace.json", "localization.json"]) {

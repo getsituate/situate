@@ -139,7 +139,8 @@
   };
   try {
     const step = window.syncSmokeStep;
-    const chooser = step === "restore" || step === "pair";
+    const chooser =
+      step === "restore" || step === "pair" || step === "restart-restore";
     const state = await wait(async () => {
       const snapshot = await invoke("workspace_snapshot");
       return (
@@ -172,7 +173,7 @@
         (await invoke("sync_pilot_preference", { enabled: true })) !== true
       )
         throw new Error("Pilot was not explicitly enabled");
-      if (step === "setup" || step === "publisher") {
+      if (step === "setup" || step === "publisher" || step === "restart") {
         await mark("setup-status");
         const status = await setupStatus(state.current.id);
         if (status.kind !== "status" || status.status !== "local")
@@ -231,7 +232,19 @@
           report: (category) =>
             invoke("smoke_progress", { stage: `sync-publication-${category}` }),
         });
-        if (step === "publisher") {
+        if (step === "restart") {
+          await window.syncSmokeRestart({
+            state,
+            mark,
+            heading,
+            click,
+            button,
+            fill,
+            fixture,
+            signIn,
+            setupStatus,
+          });
+        } else if (step === "publisher") {
           await window.syncSmokePair.publisher({
             state,
             mark,
@@ -263,6 +276,15 @@
           throw new Error("Expected exactly one published copy");
         copies[0].click();
         await heading("Unlock this workspace");
+        if (step === "restart-restore") {
+          await mark("restart-restore-successor");
+          const expected = (await fixture("restartCopy")).replaceAll("-", "");
+          const displayed = document
+            .querySelector(".restore > p > code")
+            ?.textContent.replace(/\s/gu, "");
+          if (displayed !== expected)
+            throw new Error("Catalog did not identify the successor copy");
+        }
         await click("Use recovery key");
         await mark("unlock-and-download");
         await fill('.restore input[type="password"]', await fixture("readKey"));
