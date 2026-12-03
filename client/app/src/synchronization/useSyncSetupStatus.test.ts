@@ -1,6 +1,7 @@
 import { flushPromises } from "@vue/test-utils";
 import { effectScope, ref } from "vue";
 import { expect, test, vi } from "vitest";
+import { exchangeChanged, type ExchangeStatus } from "./exchange-status";
 import { useSyncSetupStatus } from "./useSyncSetupStatus";
 
 const native = vi.hoisted(() => ({
@@ -17,7 +18,7 @@ vi.mock("./pilot", () => ({
 function start() {
   const enabled = ref(true);
   native.enabled.mockReturnValue(enabled);
-  native.invoke.mockReset();
+  native.invoke.mockReset().mockResolvedValue(null);
   native.listen.mockReset();
   const events = new Map<string, (event: { payload: unknown }) => void>();
   native.listen.mockImplementation(
@@ -45,7 +46,7 @@ test("uses current native progress if the initial read completes later", async (
   const { event, scope, sync } = start();
   try {
     let reply!: (value: unknown) => void;
-    native.invoke.mockImplementation(
+    native.invoke.mockImplementationOnce(
       () =>
         new Promise((resolve) => {
           reply = resolve;
@@ -66,6 +67,116 @@ test("uses current native progress if the initial read completes later", async (
   }
 });
 
+const paused: ExchangeStatus = {
+  bindingId: "paused-binding",
+  phase: "paused",
+  checkId: null,
+  lastIntegratedAt: 123,
+  knownPending: false,
+};
+
+function deferred() {
+  let resolve!: (value: unknown) => void;
+  const promise = new Promise((complete) => {
+    resolve = complete;
+  });
+  return { promise, resolve };
+}
+
+function runtimeReads() {
+  return native.invoke.mock.calls.filter(
+    ([command]) => command === "workspace_sync_runtime",
+  );
+}
+
+test.each(["absent", "rejected"])(
+  "uses the paused native task when setup status is %s without polling",
+  async (setup) => {
+    const { scope, sync } = start();
+    vi.useFakeTimers({ toFake: ["setTimeout", "setInterval"] });
+    try {
+      if (setup === "rejected")
+        native.invoke.mockRejectedValueOnce("unavailable");
+      else
+        native.invoke.mockResolvedValueOnce({ kind: "status", status: null });
+      native.invoke.mockResolvedValueOnce({ scope: "first", status: paused });
+      await flushPromises();
+      expect(sync.value).toEqual({
+        status: "linked",
+        transfer: null,
+        exchange: paused,
+      });
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(runtimeReads()).toEqual([
+        [
+          "workspace_sync_runtime",
+          { scope: "first", request: { action: "status" } },
+        ],
+      ]);
+    } finally {
+      scope.stop();
+      vi.useRealTimers();
+    }
+  },
+);
+
+test("retains a paused event over late setup and earlier runtime reads", async () => {
+  const { event, scope, sync } = start();
+  const setup = deferred();
+  const runtime = deferred();
+  try {
+    native.invoke
+      .mockReturnValueOnce(setup.promise)
+      .mockReturnValueOnce(runtime.promise);
+    await flushPromises();
+    event(exchangeChanged, { scope: "first", status: paused });
+    setup.resolve({
+      kind: "status",
+      status: "pending",
+      transfer: { state: "working" },
+    });
+    runtime.resolve({
+      scope: "first",
+      status: { ...paused, phase: "checking" },
+    });
+    await flushPromises();
+    expect(sync.value).toEqual({
+      status: "linked",
+      transfer: null,
+      exchange: paused,
+    });
+    expect(runtimeReads()).toHaveLength(1);
+  } finally {
+    scope.stop();
+  }
+});
+
+test("a runtime observation cannot stand in for the first-upload publication event", async () => {
+  const { event, scope, sync } = start();
+  const transfer = { state: "working", progress: { uploaded: 12, total: 14 } };
+  try {
+    native.invoke
+      .mockResolvedValueOnce({ kind: "status", status: "pending", transfer })
+      .mockResolvedValueOnce({ scope: "first", status: null });
+    await flushPromises();
+    event(exchangeChanged, { scope: "another", status: paused });
+    expect(sync.value).toEqual({ status: "pending", transfer });
+    expect(runtimeReads()).toHaveLength(1);
+
+    native.invoke.mockResolvedValueOnce({ scope: "first", status: paused });
+    event("workspace-sync-published", "first");
+    await flushPromises();
+    expect(sync.value).toEqual({
+      status: "published",
+      transfer: null,
+      exchange: paused,
+    });
+    expect(runtimeReads()).toHaveLength(2);
+  } finally {
+    scope.stop();
+  }
+});
+
 test("a workspace switch and opt-out discard prior status", async () => {
   const { enabled, event, scope, sync, workspace } = start();
   try {
@@ -76,7 +187,12 @@ test("a workspace switch and opt-out discard prior status", async () => {
           reply = resolve;
         }),
     );
-    native.invoke.mockResolvedValue({ kind: "status", status: "local" });
+    const firstRuntime = deferred();
+    const secondRuntime = deferred();
+    native.invoke
+      .mockReturnValueOnce(firstRuntime.promise)
+      .mockResolvedValueOnce({ kind: "status", status: "local" })
+      .mockReturnValueOnce(secondRuntime.promise);
     await flushPromises();
     workspace.value = "second";
     await flushPromises();
@@ -85,9 +201,14 @@ test("a workspace switch and opt-out discard prior status", async () => {
       status: "pending",
       transfer: { state: "working" },
     });
+    firstRuntime.resolve({ scope: "first", status: paused });
     event("workspace-sync-published", "first");
+    event(exchangeChanged, { scope: "first", status: paused });
     await flushPromises();
     expect(sync.value).toEqual({ status: "local", transfer: null });
+    secondRuntime.resolve({ scope: "second", status: paused });
+    await flushPromises();
+    expect(sync.value?.exchange).toEqual(paused);
     enabled.value = false;
     await flushPromises();
     event("workspace-sync-published", "second");

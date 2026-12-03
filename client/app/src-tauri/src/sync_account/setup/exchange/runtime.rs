@@ -330,6 +330,12 @@ fn ensure<R: Runtime>(
         Ok((task, true))
     })?;
     if created {
+        // A paused task does not run an exchange that could announce its initial state.
+        if let Some(status) = task.status().filter(|status| status.phase == Phase::Paused)
+            && admits(app, &task, false)
+        {
+            emit(app, &task, status);
+        }
         tauri::async_runtime::spawn(drive(app.clone(), Arc::clone(&task)));
     }
     Ok(Some(task))
