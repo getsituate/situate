@@ -5,8 +5,8 @@ use crate::{
         sync_conflicts::{
             ConflictPlan, Proposal,
             apply::{
-                Choice, ConfirmedResolutions, Resolution, prepare_conflict_tree,
-                retention::retain_reviewed_merge,
+                Choice, ConfirmedResolutions, Resolution, prepare_automatic_file_resolution,
+                prepare_conflict_tree, retention::retain_reviewed_merge,
             },
             tests::{Fixture, diverged, moved, plan, repo_bytes},
         },
@@ -240,6 +240,86 @@ fn existing_reader_does_not_reattach_equal_byte_replacement_and_follows_exact_mo
         reader.resolve_reference_path(&old).unwrap().as_deref(),
         Some("note")
     );
+}
+
+#[test]
+fn automatic_copies_project_to_new_paths_on_the_local_line_without_installing_a_ref() {
+    let (mut local, mut incoming, _) = diverged(&[("notes/plan.md", b"base")]);
+    let local_tip = local.observe(&[("notes/plan.md", b"local plan")]);
+    let incoming_tip = incoming.observe(&[
+        ("notes/plan.md", b"incoming plan"),
+        ("new/extra.txt", b"incoming addition"),
+    ]);
+    let review = plan(&local, &incoming);
+    let parent = tempfile::tempdir().unwrap();
+    let stage = prepare_automatic_file_resolution(
+        &local.repo,
+        &incoming.repo,
+        &review,
+        "Conflict copy",
+        parent.path(),
+    )
+    .unwrap();
+    let retained = retain_reviewed_merge(stage, &local.repo, &incoming.repo).unwrap();
+    let projection = prove_additive_resolution(retained).unwrap();
+    let tip = projection.tip().unwrap();
+    let repo = &projection.retained.stage.repository;
+    assert!(repo.find_reference(ACTIVE_REF).is_err());
+    let created_directory = tip.parent(0).unwrap().parent(0).unwrap();
+    assert_eq!(
+        created_directory.parent(0).unwrap().parent_id(0).unwrap(),
+        local_tip
+    );
+    assert_eq!(
+        completed_with_budget(repo, &created_directory, &mut 100_000).unwrap(),
+        Some(Operation::Create {
+            destination: "new".into()
+        })
+    );
+    assert_eq!(
+        completed_with_budget(repo, &tip, &mut 100_000).unwrap(),
+        Some(Operation::CreateBatch {
+            destinations: vec!["notes/plan (Conflict copy).md".into()]
+        })
+    );
+    let tree = tip.tree().unwrap();
+    for (path, expected) in [
+        ("notes/plan.md", b"local plan".as_slice()),
+        ("notes/plan (Conflict copy).md", b"incoming plan"),
+        ("new/extra.txt", b"incoming addition"),
+    ] {
+        let entry = tree.get_path(Path::new(path)).unwrap();
+        assert_eq!(repo.find_blob(entry.id()).unwrap().content(), expected);
+    }
+    assert_eq!(projection.retained.merge().unwrap().tree_id(), tree.id());
+    assert_eq!(
+        projection
+            .retained()
+            .historical_blob(incoming_tip, "notes/plan.md")
+            .unwrap()
+            .unwrap()
+            .content(),
+        b"incoming plan"
+    );
+}
+
+#[test]
+fn additive_projection_rejects_rebinding_an_equal_byte_file_to_a_different_identity() {
+    let (mut local, mut incoming, _) = diverged(&[("base", b"base")]);
+    local.observe(&[("base", b"base"), ("same.txt", b"same")]);
+    incoming.observe(&[
+        ("base", b"base"),
+        ("same.txt", b"same"),
+        ("extra.txt", b"incoming addition"),
+    ]);
+    let review = plan(&local, &incoming);
+    let parent = tempfile::tempdir().unwrap();
+    let retained = retain(&local, &incoming, &review, true, parent.path());
+    assert!(matches!(
+        prove_additive_resolution(retained),
+        Err(LinearProofError::UnsupportedHistory)
+    ));
+    assert_eq!(parent.path().read_dir().unwrap().count(), 0);
 }
 
 #[test]

@@ -12,7 +12,10 @@ use std::{
     path::Path,
 };
 
+mod automatic;
 pub mod retention;
+
+pub use automatic::prepare_automatic_file_resolution;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Choice {
@@ -63,6 +66,7 @@ pub struct StagedConflictTree {
     tree: Oid,
     revisions: ConflictRevisions,
     selects_incoming: bool,
+    preserves_local_entries: bool,
 }
 
 impl StagedConflictTree {
@@ -87,16 +91,44 @@ pub fn prepare_conflict_tree(
     confirmed: &ConfirmedResolutions,
     private_staging: &Path,
 ) -> Result<StagedConflictTree, PreparationError> {
+    if confirmed.revisions != reviewed.revisions {
+        return Err(PreparationError::StaleReview);
+    }
+    verify_review(local, incoming, reviewed)?;
+    prepare_verified_tree(
+        local,
+        incoming,
+        reviewed,
+        &confirmed.entries,
+        private_staging,
+    )
+}
+
+fn verify_review(
+    local: &Repository,
+    incoming: &Repository,
+    reviewed: &ConflictPlan,
+) -> Result<(), PreparationError> {
     let revisions = reviewed.revisions;
-    if confirmed.revisions != revisions
-        || local.find_reference(ACTIVE_REF)?.target() != Some(revisions.local)
+    if local.find_reference(ACTIVE_REF)?.target() != Some(revisions.local)
         || incoming.find_reference(ACTIVE_REF)?.target() != Some(revisions.incoming)
         || plan_conflicts(local, revisions.local, incoming, revisions.incoming)? != *reviewed
     {
         return Err(PreparationError::StaleReview);
     }
+    Ok(())
+}
+
+fn prepare_verified_tree(
+    local: &Repository,
+    incoming: &Repository,
+    reviewed: &ConflictPlan,
+    resolutions: &[Resolution],
+    private_staging: &Path,
+) -> Result<StagedConflictTree, PreparationError> {
+    let revisions = reviewed.revisions;
     let mut choices = BTreeMap::new();
-    for resolution in &confirmed.entries {
+    for resolution in resolutions {
         let entry = resolution.entry;
         if !reviewed
             .entries
@@ -142,7 +174,7 @@ pub fn prepare_conflict_tree(
                 Choice::Local => layout.choose(entry, &row.local, local)?,
                 Choice::Incoming => layout.choose(entry, &row.incoming, incoming)?,
                 Choice::KeepBoth { incoming_name } => {
-                    let (left, copy) = binary_pair(entry, row, reason, incoming_name)?;
+                    let (left, copy) = named_copy(entry, row, reason, incoming_name)?;
                     layout.add(left.clone(), Some(local))?;
                     copies.push(copy);
                 }
@@ -151,16 +183,7 @@ pub fn prepare_conflict_tree(
     }
     if !copies.is_empty() {
         // A copy must not take over even a staged entry rejected by another choice.
-        let occupied = [
-            tree_image(local, local.find_commit(revisions.local)?.tree_id())?,
-            tree_image(
-                incoming,
-                incoming.find_commit(revisions.incoming)?.tree_id(),
-            )?,
-        ]
-        .into_iter()
-        .flat_map(|tree| tree.into_keys().map(|path| path.to_ascii_lowercase()))
-        .collect::<BTreeSet<_>>();
+        let occupied = occupied_paths(local, incoming, revisions)?;
         for copy in copies {
             if occupied.contains(&copy.path.to_ascii_lowercase()) {
                 return Err(PreparationError::PathCollision { path: copy.path });
@@ -171,7 +194,30 @@ pub fn prepare_conflict_tree(
     let selects_incoming = choices
         .values()
         .all(|choice| matches!(choice, Choice::Incoming));
-    layout.stage(revisions, selects_incoming, private_staging)
+    let preserves_local_entries =
+        reviewed
+            .entries
+            .iter()
+            .enumerate()
+            .all(|(entry, row)| match &row.proposal {
+                Proposal::Remove => matches!(row.local, ComparedEntry::Absent),
+                Proposal::Reuse(selected) => match &row.local {
+                    ComparedEntry::Present(local) => selected == local,
+                    ComparedEntry::Absent => true,
+                    ComparedEntry::Unproven => false,
+                },
+                Proposal::MergedText { .. } => false,
+                Proposal::Review(_) => match choices[&entry] {
+                    Choice::Local | Choice::KeepBoth { .. } => true,
+                    Choice::Incoming => matches!(row.local, ComparedEntry::Absent),
+                },
+            });
+    layout.stage(
+        revisions,
+        selects_incoming,
+        preserves_local_entries,
+        private_staging,
+    )
 }
 
 struct Inputs<'a> {
@@ -201,22 +247,50 @@ impl<'a> Inputs<'a> {
     }
 }
 
-fn binary_pair<'a>(
+fn occupied_paths(
+    local: &Repository,
+    incoming: &Repository,
+    revisions: ConflictRevisions,
+) -> Result<BTreeSet<String>, PreparationError> {
+    Ok([
+        tree_image(local, local.find_commit(revisions.local)?.tree_id())?,
+        tree_image(
+            incoming,
+            incoming.find_commit(revisions.incoming)?.tree_id(),
+        )?,
+    ]
+    .into_iter()
+    .flat_map(|tree| tree.into_keys().map(|path| path.to_ascii_lowercase()))
+    .collect())
+}
+
+fn ordinary_file(version: &EntryVersion) -> bool {
+    matches!(version.kind, EntryKind::File { .. })
+        && paths::validate_portable_path(&version.path).is_ok()
+}
+
+fn file_pair<'a>(
+    row: &'a EntryComparison,
+    reason: &ReviewReason,
+) -> Option<(&'a EntryVersion, &'a EntryVersion)> {
+    let allowed = match reason {
+        ReviewReason::Text | ReviewReason::Binary | ReviewReason::ContentLimit => true,
+        ReviewReason::Structural => row.base.as_ref().is_some_and(ordinary_file),
+        ReviewReason::UnprovenIdentity => row.base.is_none(),
+        ReviewReason::PathCollision => false,
+    };
+    let pair = (row.local.version()?, row.incoming.version()?);
+    (allowed && ordinary_file(pair.0) && ordinary_file(pair.1)).then_some(pair)
+}
+
+fn named_copy<'a>(
     entry: usize,
     row: &'a EntryComparison,
     reason: &ReviewReason,
     name: &str,
 ) -> Result<(&'a EntryVersion, EntryVersion), PreparationError> {
-    let (Some(left), Some(right)) = (row.local.version(), row.incoming.version()) else {
-        return Err(PreparationError::UnsupportedChoice { entry });
-    };
-    if *reason != ReviewReason::Binary
-        || ![left, right]
-            .iter()
-            .all(|version| matches!(version.kind, EntryKind::File { .. }))
-    {
-        return Err(PreparationError::UnsupportedChoice { entry });
-    }
+    let (left, right) =
+        file_pair(row, reason).ok_or(PreparationError::UnsupportedChoice { entry })?;
     if portable_name(name).is_err()
         || !matches!(paths::validate_portable_path(name), Ok(parts) if parts.len() == 1)
     {
@@ -226,6 +300,9 @@ fn binary_pair<'a>(
         .path
         .rsplit_once('/')
         .map_or_else(|| name.to_owned(), |(parent, _)| format!("{parent}/{name}"));
+    if path.len() > 4096 {
+        return Err(PreparationError::InvalidCopyName { entry });
+    }
     Ok((
         left,
         EntryVersion {
@@ -311,6 +388,7 @@ impl<'a> Layout<'a> {
         self,
         revisions: ConflictRevisions,
         selects_incoming: bool,
+        preserves_local_entries: bool,
         parent: &Path,
     ) -> Result<StagedConflictTree, PreparationError> {
         let directory = tempfile::tempdir_in(staging_parent(parent)?)?;
@@ -339,6 +417,7 @@ impl<'a> Layout<'a> {
             tree,
             revisions,
             selects_incoming,
+            preserves_local_entries,
         })
     }
 }

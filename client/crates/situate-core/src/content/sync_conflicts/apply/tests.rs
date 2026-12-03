@@ -119,6 +119,122 @@ fn mixed_choices_stage_one_complete_tree_without_changing_either_input() {
     assert_eq!(fs::read_dir(stage.path()).unwrap().count(), 0);
 }
 
+fn automatic(
+    local: &Fixture,
+    incoming: &Fixture,
+    plan: &ConflictPlan,
+    parent: &Path,
+) -> Result<StagedConflictTree, PreparationError> {
+    prepare_automatic_file_resolution(&local.repo, &incoming.repo, plan, "Conflict copy", parent)
+}
+
+#[test]
+fn automatic_resolution_keeps_both_files_and_clean_changes_without_touching_inputs() {
+    let (mut local, mut incoming, _) = diverged(&[
+        ("Notes/plan.md", b"base\n"),
+        ("photo.bin", b"\x00base"),
+        ("clean.txt", b"first\ncommon\ncommon\nlast\n"),
+    ]);
+    local.observe(&[
+        ("Notes/plan.md", b"local\n"),
+        ("photo.bin", b"\x00local"),
+        ("clean.txt", b"left\ncommon\ncommon\nlast\n"),
+    ]);
+    incoming.observe(&[
+        ("Notes/plan.md", b"incoming\n"),
+        ("Notes/PLAN (CONFLICT COPY).MD", b"existing copy"),
+        ("photo.bin", b"\x00incoming"),
+        ("clean.txt", b"first\ncommon\ncommon\nright\n"),
+    ]);
+    let reviewed = plan(&local, &incoming);
+    let saved = (
+        repo_bytes(local.repo.path()),
+        repo_bytes(incoming.repo.path()),
+    );
+    let parent = tempfile::tempdir().unwrap();
+    let staged = automatic(&local, &incoming, &reviewed, parent.path()).unwrap();
+    assert_eq!(staged.revisions(), reviewed.revisions);
+    assert_eq!(
+        files(&staged),
+        expected(&[
+            ("Notes/plan.md", b"local\n"),
+            ("Notes/PLAN (CONFLICT COPY).MD", b"existing copy"),
+            ("Notes/plan (Conflict copy 2).md", b"incoming\n"),
+            ("photo.bin", b"\x00local"),
+            ("photo (Conflict copy).bin", b"\x00incoming"),
+            ("clean.txt", b"left\ncommon\ncommon\nright\n"),
+        ])
+    );
+    assert_eq!(staged.repository.references().unwrap().count(), 0);
+    assert_eq!(repo_bytes(local.repo.path()), saved.0);
+    assert_eq!(repo_bytes(incoming.repo.path()), saved.1);
+}
+
+#[test]
+fn automatic_resolution_preserves_independent_same_name_creations_and_edits_against_deletion() {
+    let (mut local, mut incoming, _) = diverged(&[("note.md", b"base")]);
+    local.complete(
+        Operation::Delete {
+            source: "note.md".into(),
+        },
+        &[],
+    );
+    local.observe(&[("new.md", b"local creation")]);
+    incoming.observe(&[("new.md", b"incoming creation"), ("note.md", b"edited")]);
+    let reviewed = plan(&local, &incoming);
+    let parent = tempfile::tempdir().unwrap();
+    let staged = automatic(&local, &incoming, &reviewed, parent.path()).unwrap();
+    assert_eq!(
+        files(&staged),
+        expected(&[
+            ("new.md", b"local creation"),
+            ("new (Conflict copy).md", b"incoming creation"),
+            ("note.md", b"edited"),
+        ])
+    );
+}
+
+#[test]
+fn automatic_resolution_preserves_a_file_extension_at_the_portable_name_limit() {
+    let path = format!("{}.md", "a".repeat(252));
+    let (mut local, mut incoming, _) = diverged(&[(&path, b"base")]);
+    local.observe(&[(&path, b"local")]);
+    incoming.observe(&[(&path, b"incoming")]);
+    let reviewed = plan(&local, &incoming);
+    let parent = tempfile::tempdir().unwrap();
+    let staged = automatic(&local, &incoming, &reviewed, parent.path()).unwrap();
+    assert_eq!(
+        files(&staged),
+        expected(&[
+            (&path, b"local"),
+            (
+                &format!("{} (Conflict copy).md", "a".repeat(236)),
+                b"incoming"
+            ),
+        ])
+    );
+}
+
+#[test]
+fn automatic_resolution_rejects_stale_revisions_and_does_not_infer_lost_identity() {
+    let (mut local, mut incoming, _) = diverged(&[("note", b"base")]);
+    local.observe(&[("replacement", b"new independent file")]);
+    incoming.observe(&[("note", b"incoming edit")]);
+    let reviewed = plan(&local, &incoming);
+    let parent = tempfile::tempdir().unwrap();
+    assert!(matches!(
+        automatic(&local, &incoming, &reviewed, parent.path()),
+        Err(PreparationError::UnsupportedChoice { .. })
+    ));
+    let newer = local.observe(&[("replacement", b"newer local edit")]);
+    local.repo.reference(ACTIVE_REF, newer, true, "").unwrap();
+    assert!(matches!(
+        automatic(&local, &incoming, &reviewed, parent.path()),
+        Err(PreparationError::StaleReview)
+    ));
+    assert_eq!(fs::read_dir(parent.path()).unwrap().count(), 0);
+}
+
 #[test]
 fn clean_move_carries_incoming_bytes_and_confirmed_removal_stays_removed() {
     let (mut local, mut incoming, _) = diverged(&[("a", b"base"), ("delete", b"old")]);
