@@ -22,6 +22,13 @@ use crate::sync_account::{
     recovery::{RecoveryError, verify_log},
 };
 
+#[cfg(target_os = "macos")]
+#[allow(
+    dead_code,
+    reason = "Native restart preparation owns staged first publications."
+)]
+pub(in crate::sync_account) mod restart;
+
 #[derive(Debug)]
 pub(crate) enum PublicationError {
     Storage(io::Error),
@@ -250,15 +257,33 @@ fn build_intent(
     scope: Scope,
     device: UuidV4,
 ) -> Result<(PendingMutation, PreparedRevision), PublicationError> {
+    if proposal.predecessor.head().is_none() && proposal.predecessor.restart().is_some() {
+        return Err(PublicationError::InvalidIntent);
+    }
+    let (entry, prepared) = sign_publication(proposal, saved, scope, device)?;
+    let operation = entry.body().operation;
+    let packet = PublicationRequest::publish(scope, entry)?.encode();
+    let pending = PendingMutation::new(
+        saved.scope.binding,
+        mutation_key(saved.scope, operation),
+        packet,
+    )?;
+    Ok((pending, prepared))
+}
+
+fn sign_publication(
+    proposal: NewPublication<'_>,
+    saved: Pin,
+    scope: Scope,
+    device: UuidV4,
+) -> Result<(SignedEntry, PreparedRevision), PublicationError> {
     let NewPublication {
         operation,
         mut predecessor,
         prepared,
         signing,
     } = proposal;
-    if *predecessor.scope() != scope
-        || (predecessor.head().is_none() && predecessor.restart().is_some())
-    {
+    if *predecessor.scope() != scope {
         return Err(PublicationError::InvalidIntent);
     }
     if saved != checkpoint(saved, &predecessor)
@@ -288,13 +313,7 @@ fn build_intent(
     }
     .sign(&scope, signing)?;
     predecessor.replay_publication(&entry)?;
-    let packet = PublicationRequest::publish(scope, entry)?.encode();
-    let pending = PendingMutation::new(
-        saved.scope.binding,
-        mutation_key(saved.scope, operation),
-        packet,
-    )?;
-    Ok((pending, prepared))
+    Ok((entry, prepared))
 }
 
 fn scope_for(target: PinScope) -> Result<(Scope, UuidV4), PublicationError> {
