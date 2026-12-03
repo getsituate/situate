@@ -204,6 +204,94 @@ test("the guarded smoke session serves bundled assets rather than proxying a dev
   });
 });
 
+test("the simulator project embeds the shell only when given a local kit", (t) => {
+  const root = directory(t);
+  const kit = join(root, "kit");
+  mkdirSync(kit);
+  for (const name of ["ios_system", "dash", "files", "shell", "text"]) {
+    const framework = join(kit, `${name}.framework`);
+    mkdirSync(framework);
+    writeFileSync(join(framework, name), "synthetic framework");
+  }
+  for (const name of [
+    "commandDictionary.plist",
+    "extraCommandsDictionary.plist",
+    "ShellNotices.txt",
+  ])
+    writeFileSync(join(kit, name), "synthetic resource");
+  const source = `name: situate-client
+options:
+  bundleIdPrefix: dev.situate.client
+  deploymentTarget:
+    iOS: 17.0
+settingGroups:
+  app:
+    base:
+      PRODUCT_NAME: Situate
+      PRODUCT_BUNDLE_IDENTIFIER: dev.situate.client
+targets:
+  situate-client_iOS:
+    sources:
+      - path: Externals
+      - path: ../../PrivacyInfo.xcprivacy
+    info:
+      properties:
+        CFBundleShortVersionString: 1.2.3
+        CFBundleVersion: "1.2.8"
+    settings:
+      base:
+        ENABLE_BITCODE: false
+    dependencies:
+      - framework: libapp.a
+      - sdk: CoreGraphics.framework
+    preBuildScripts:
+      - script: |
+          npm run -- tauri ios xcode-script -v
+        name: Build Rust Code
+`;
+  const paths = {
+    root,
+    native: join(root, "src-tauri"),
+    cli: join(root, "tauri.js"),
+  };
+  assert.doesNotMatch(smokeProjectSpec(source, paths), /dash\.framework/);
+  assert.doesNotMatch(smokeSessionArgs(paths).join(" "), /ios-shell-preview/);
+  const spec = smokeProjectSpec(source, paths, kit);
+  assert.match(
+    spec,
+    /dash\.framework"\n        embed: true\n        link: false/,
+  );
+  assert.match(
+    spec,
+    /extraCommandsDictionary\.plist"\n        buildPhase: resources/,
+  );
+  assert.match(
+    smokeSessionArgs(paths, true).join(" "),
+    /native-smoke,custom-protocol,ios-shell-preview/,
+  );
+  const workerSpec = smokeProjectSpec(source, paths, kit, true);
+  assert.match(workerSpec, /deploymentTarget:\n    iOS: 26\.0/);
+  const [host, extension] = workerSpec.split("\n  SituateShellWorker:\n");
+  assert.match(host, /target: SituateShellWorker\n        embed: true/);
+  assert.match(host, /WorkerHost\.swift/);
+  assert.match(host, /dash\.framework/);
+  assert.doesNotMatch(host, /bridge\.m/);
+  assert.match(extension, /type: extensionkit-extension/);
+  assert.doesNotMatch(extension, /dash\.framework/);
+  assert.ok(extension.includes("@executable_path/../../Frameworks"));
+  assert.match(extension, /bridge\.m/);
+  const args = smokeSessionArgs(paths, true, true);
+  assert.equal(
+    args.at(-3),
+    "native-smoke,custom-protocol,ios-shell-worker-preview",
+  );
+  assert.equal(JSON.parse(args.at(-1)).bundle.iOS.minimumSystemVersion, "26.0");
+  assert.match(spec, /iOS: 17\.0/);
+  assert.doesNotMatch(spec, /SituateShellWorker/);
+  rmSync(join(kit, "dash.framework", "dash"));
+  assert.throws(() => smokeProjectSpec(source, paths, kit), /ENOENT/);
+});
+
 test("the smoke deadline defaults to 15 minutes and allows a bounded cold build", () => {
   assert.equal(smokeTimeoutMs(), 900000);
   assert.equal(smokeTimeoutMs("1500"), 1500000);
@@ -599,10 +687,10 @@ test("Apple defaults and artifact queries must resolve the exact explicit sessio
   assert.deepEqual(toolData(output), output.structuredContent.data);
 });
 
-async function provider(t) {
+async function provider(t, shellPreview = false) {
   const runId = randomUUID();
   const supervisor = "a".repeat(64);
-  const broker = await startProvider(runId, supervisor);
+  const broker = await startProvider(runId, supervisor, shellPreview);
   t.after(() => broker.close());
   const post = (path, body, token = broker.token) =>
     fetch(new URL(path, broker.url), {
@@ -711,6 +799,75 @@ test("local provider drives file and captured native plugin descriptors without 
     400,
   );
   assert.equal((await post("/v1/responses?token=private", {})).status, 400);
+});
+
+test("the shell fixture verifies history and continues after a timeout", async (t) => {
+  const { post } = await provider(t, true);
+  const worker = `plugin_${createHash("sha256").update("native-ios-worker").digest("hex").slice(0, 16)}_record`;
+  const tools = ["write", "read", worker, "shell"].map((name) => ({
+    type: "function",
+    name,
+  }));
+  const input = [
+    {
+      role: "user",
+      content: [
+        {
+          type: "input_text",
+          text: '[{"kind":"live","path":"ios-reference.txt"}]',
+        },
+        {
+          type: "input_text",
+          text: "Synthetic iOS attachment: retained Unicode",
+        },
+        {
+          type: "input_image",
+          image_url: "data:image/png;base64,c3ludGhldGlj",
+        },
+      ],
+    },
+  ];
+  const response = async () => {
+    const reply = await post("/v1/responses", {
+      model: "gpt-4.1-mini",
+      stream: true,
+      input,
+      tools,
+    });
+    assert.equal(reply.status, 200);
+    return decode(await reply.text()).output[0];
+  };
+  const result = (command, beforeHistoryRevision, afterHistoryRevision) =>
+    JSON.stringify({
+      commandResult: { Ok: command },
+      beforeHistoryRevision,
+      afterHistoryRevision,
+      reconciliationError: null,
+    });
+  for (const [name, output] of [
+    ["write", "saved"],
+    ["read", "Synthetic native iOS note\n"],
+    [worker, "Synthetic iOS Worker effect recorded."],
+    ["shell", result({ exitCode: 0, stdout: { text: "keep\n" } }, "a", "b")],
+    ["shell", result({ outcome: "timedOut" }, "b", "c")],
+    [
+      "shell",
+      result(
+        { exitCode: 0, stdout: { text: "keep\nother\nentered\n" } },
+        "c",
+        "c",
+      ),
+    ],
+  ]) {
+    const call = await response();
+    assert.equal(call.name, name);
+    input.push(call, {
+      type: "function_call_output",
+      call_id: call.call_id,
+      output,
+    });
+  }
+  assert.equal((await response()).type, "message");
 });
 
 test("the local iOS provider requires attachments and a path-only workspace reference", async (t) => {

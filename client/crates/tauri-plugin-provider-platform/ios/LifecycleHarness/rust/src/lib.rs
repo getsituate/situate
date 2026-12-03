@@ -30,6 +30,8 @@ pub extern "C" fn synthetic_start_server() -> u16 {
             let body = if request.starts_with("GET /callback?state=synthetic HTTP/") {
                 CALLBACKS.fetch_add(1, Ordering::SeqCst);
                 "<html><body>Loopback complete</body></html>".to_owned()
+            } else if request.starts_with("GET /native HTTP/") {
+                "<html><body><a href=\"dev.situate.tests.auth-callback:/oauth2redirect?code=fixture&amp;state=synthetic\">Return synthetic callback</a></body></html>".to_owned()
             } else if request.starts_with("GET /start HTTP/") {
                 STARTS.fetch_add(1, Ordering::SeqCst);
                 format!(

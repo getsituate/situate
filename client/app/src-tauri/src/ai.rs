@@ -589,7 +589,7 @@ pub(crate) fn authorize_tool(
     arguments: &Value,
 ) -> Result<ToolAuthorization, String> {
     #[cfg(feature = "native-smoke")]
-    if crate::agent_e2e::enabled() && tool_name == "shell" {
+    if crate::agent_e2e::shell_disabled() && tool_name == "shell" {
         return Err("native.shell.unavailable".into());
     }
     let state = app.state::<Ai>();
@@ -1099,6 +1099,28 @@ pub fn ensure_idle(app: &tauri::AppHandle, scope: &str) -> Result<(), String> {
     }
     app.state::<Ai>().ensure_idle(scope)
 }
+#[cfg(ios_shell_worker)]
+pub(crate) fn hold_active_conversation_close(
+    app: &tauri::AppHandle,
+    scope: &str,
+) -> Result<bool, String> {
+    if !app
+        .state::<conversations::Conversations>()
+        .has_active(scope)?
+    {
+        return Ok(false);
+    }
+    if crate::lifecycle::quit_pending(app) || crate::recovery::admission_held(app, Some(scope)) {
+        return Err("native.workspace.close.quitting".into());
+    }
+    app.state::<Ai>()
+        .closing
+        .lock()
+        .map_err(|_| NETWORK_ERROR)?
+        .insert(scope.into());
+    Ok(true)
+}
+
 pub fn prepare_close(app: &tauri::AppHandle, scope: &str, window: &str) -> Result<bool, String> {
     crate::ai_executor::prepare_close(app, scope)?;
     app.state::<Ai>()

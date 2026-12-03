@@ -27,6 +27,12 @@ If an installed Google connection needs a newer settings view, choose **Update G
 
 When you enable Google under **Settings → Experimental features**, Situate offers to switch if Gmail is installed in the workspace. Install Google and connect your account. If any plugins depend on `situate-gmail`, choose **Switch plugins to Google in chat** in Experimental features. The chat is asked to move those plugins to `situate-google` without changing either connection. If you disconnect the account from the old Gmail connection afterward, Google can revoke the new connection too; reconnect it if needed. Use only synthetic calendars and mailboxes in testing.
 
+## iPhone test access
+
+In the separate Google test project, create an **iOS** OAuth client whose bundle identifier matches the app you install. The checkout-specific development build has a different identifier from the distribution app; use the identifier printed by the iOS launcher. Set `SITUATE_GOOGLE_IOS_TEST_CLIENT_ID` in the environment of the Xcode build. The build registers the corresponding callback scheme in the app. Do not supply a client secret or reuse the desktop client. Without the iOS client ID, the Google connection cannot be installed on iOS.
+
+Use a disposable workspace and an approved synthetic Google test account. Install **Google** from **Settings → Experimental features**, then connect the account under **Plugins → Connections**. Check cancellation, successful return from the system sign-in sheet, and a read from the synthetic mailbox and calendar after relaunch. The standalone Gmail package is not supported on iOS.
+
 ## Verify the Windows installer
 
 On a native Windows desktop, install the release candidate with a fresh Situate profile and open a disposable workspace. Enable and install **Google**, then connect an allowed test account with mail-reading permission. Confirm that the default browser opens, the sign-in returns to Situate, and the account appears in Google settings. Use the `gmail-inbox` example below with its `situate-gmail` dependency and calls changed to `situate-google` to read subjects from the synthetic mailbox. Reopen Situate and repeat the read to check that the connection survives a restart. Record the installer version, architecture, and Windows version. The automated installer launch check does not exercise Google sign-in.

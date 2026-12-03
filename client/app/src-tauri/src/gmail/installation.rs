@@ -120,12 +120,14 @@ fn active_bundle_for(
     bundled_for(connection, &package(root, &revision).ok()?).then_some(revision)
 }
 
-pub(crate) fn windows_bundle(
+pub(crate) fn bundled_platform_override(
     connection: Connection,
     root: &Path,
     listing: &situate_core::plugins::runtime::Listing,
 ) -> bool {
-    cfg!(target_os = "windows") && active_bundle_for(root, listing, connection).is_some()
+    (cfg!(target_os = "windows")
+        || (connection == Connection::Google && super::oauth::ios_configured()))
+        && active_bundle_for(root, listing, connection).is_some()
 }
 
 fn install_new_connection(
@@ -300,7 +302,9 @@ async fn install_connection(
     install: bool,
     update: bool,
 ) -> Result<bool, String> {
-    if !cfg!(any(target_os = "macos", target_os = "windows")) {
+    if !(cfg!(any(target_os = "macos", target_os = "windows"))
+        || (connection == Connection::Google && super::oauth::ios_configured()))
+    {
         return Err(UNAVAILABLE.into());
     }
     let owner = Owner::new(connection, app, &window, scope)?;

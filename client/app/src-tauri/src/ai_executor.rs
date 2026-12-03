@@ -1831,8 +1831,8 @@ fn supports_current_platform(
     manifest: &situate_core::plugins::PluginManifest,
     verified_connection: bool,
 ) -> bool {
-    // The versioned manifest platform list does not have a Windows value.
-    if cfg!(target_os = "windows") && verified_connection {
+    // The host can qualify a bundled connection without rewriting its versioned manifest.
+    if verified_connection {
         return true;
     }
     use situate_core::plugins::PluginPlatform;
@@ -2016,7 +2016,7 @@ pub async fn capture(
             let root=crate::files::local_root(&context_clone.app,location)?.ok_or(UNAVAILABLE)?;
             let listing=situate_core::plugins::runtime::prepare(&root)?;
             let verified = |id: &str| crate::gmail::Connection::for_plugin(id)
-                .is_some_and(|connection| crate::gmail::installation::windows_bundle(connection, &root, &listing));
+                .is_some_and(|connection| crate::gmail::installation::bundled_platform_override(connection, &root, &listing));
             let supported=supported_plugins(&listing, verified);
             let mut sources=Vec::new();
             let mut unavailable=Vec::new();

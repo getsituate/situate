@@ -64,6 +64,9 @@ mod workspaces;
 #[cfg(feature = "native-smoke")]
 #[path = "../tests/support/agent_e2e.rs"]
 mod agent_e2e;
+#[cfg(ios_shell_device_smoke)]
+#[path = "../tests/support/ios_shell_device.rs"]
+mod ios_shell_device;
 #[cfg(feature = "native-smoke")]
 #[path = "../tests/support/native_smoke.rs"]
 mod native_smoke;
@@ -277,17 +280,27 @@ pub fn run() {
             }
         })
         .setup(|app| {
-            analytics::setup(app.handle());
-            diagnostics::setup(app.handle());
-            document_thumbnails::setup(app.handle());
-            dictation::setup(app.handle());
-            ai::setup_model_metadata(app.handle());
-            workspaces::setup(app.handle())?;
-            plugin_scheduling::start(app.handle().clone());
-            updates::setup(app.handle());
+            #[cfg(ios_shell_device_smoke)]
+            {
+                let test = ios_shell_device::Test::claim(app.handle())?;
+                workspaces::setup(app.handle())?;
+                test.start(app.handle().clone());
+            }
+            #[cfg(not(ios_shell_device_smoke))]
+            {
+                analytics::setup(app.handle());
+                diagnostics::setup(app.handle());
+                document_thumbnails::setup(app.handle());
+                dictation::setup(app.handle());
+                ai::setup_model_metadata(app.handle());
+                workspaces::setup(app.handle())?;
+                plugin_scheduling::start(app.handle().clone());
+                updates::setup(app.handle());
+            }
             Ok(())
-        })
-        .invoke_handler(application_handler![]);
+        });
+    #[cfg(not(any(feature = "native-smoke", ios_shell_device_smoke)))]
+    let builder = builder.invoke_handler(application_handler![]);
 
     #[cfg(feature = "native-smoke")]
     let builder = native_smoke::configure(builder);

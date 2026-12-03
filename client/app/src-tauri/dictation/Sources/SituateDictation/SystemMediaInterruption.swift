@@ -45,34 +45,36 @@ final class SystemMediaInterruption {
     }
 }
 
-struct MacSystemMedia: Sendable {
-    let library: String
-    let loader: String
+#if os(macOS)
+    struct MacSystemMedia: Sendable {
+        let library: String
+        let loader: String
 
-    func command(_ action: String, pid: Int32) async -> Int32? {
-        await Task.detached {
-            let process = Process()
-            process.executableURL = URL(fileURLWithPath: "/usr/bin/perl")
-            process.arguments = [loader, library, action, String(pid)]
-            process.environment = ["PATH": "/usr/bin:/bin", "LC_ALL": "C"]
-            let output = Pipe()
-            process.standardOutput = output
-            process.standardError = FileHandle.nullDevice
-            do {
-                try process.run()
-            } catch {
-                return nil
-            }
-            let timeout = DispatchSource.makeTimerSource()
-            timeout.schedule(deadline: .now() + 3)
-            timeout.setEventHandler { if process.isRunning { process.terminate() } }
-            timeout.resume()
-            process.waitUntilExit()
-            timeout.cancel()
-            guard process.terminationStatus == 0 else { return nil }
-            let data = output.fileHandleForReading.readDataToEndOfFile()
-            guard let text = String(data: data, encoding: .utf8) else { return nil }
-            return Int32(text.trimmingCharacters(in: .whitespacesAndNewlines))
-        }.value
+        func command(_ action: String, pid: Int32) async -> Int32? {
+            await Task.detached {
+                let process = Process()
+                process.executableURL = URL(fileURLWithPath: "/usr/bin/perl")
+                process.arguments = [loader, library, action, String(pid)]
+                process.environment = ["PATH": "/usr/bin:/bin", "LC_ALL": "C"]
+                let output = Pipe()
+                process.standardOutput = output
+                process.standardError = FileHandle.nullDevice
+                do {
+                    try process.run()
+                } catch {
+                    return nil
+                }
+                let timeout = DispatchSource.makeTimerSource()
+                timeout.schedule(deadline: .now() + 3)
+                timeout.setEventHandler { if process.isRunning { process.terminate() } }
+                timeout.resume()
+                process.waitUntilExit()
+                timeout.cancel()
+                guard process.terminationStatus == 0 else { return nil }
+                let data = output.fileHandleForReading.readDataToEndOfFile()
+                guard let text = String(data: data, encoding: .utf8) else { return nil }
+                return Int32(text.trimmingCharacters(in: .whitespacesAndNewlines))
+            }.value
+        }
     }
-}
+#endif

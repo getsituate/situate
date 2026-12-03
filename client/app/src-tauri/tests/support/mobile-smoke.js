@@ -151,10 +151,15 @@
         terminal.record.runtime.runs.at(-1).state === "completed",
       "native-result",
     );
+    const results = terminal.record.messages.filter(
+      (message) => message.role === "toolResult",
+    );
+    const shellResults = results.filter(
+      (message) => message.toolName === "shell",
+    );
     assert(
-      terminal.record.messages.filter(
-        (message) => message.role === "toolResult",
-      ).length === 3,
+      (shellResults.length === 0 || shellResults.length === 3) &&
+        results.length === 3 + shellResults.length,
       "native-tools",
     );
     const executor = (request) => invoke("plugin_executor", { scope, request });
@@ -260,11 +265,41 @@
         );
       }, "migration-conversation-presentation");
       stage = "workspace-close";
-      const closing = await startWorker(
-        "hangClose",
-        "ios-worker-closing.txt",
-        "Synthetic closing Worker entered\n",
-      );
+      const closeArgs = { scope, conversation: `${conversation}-close` };
+      let closing;
+      if (info.shellWorker) {
+        await invoke("ai_create_conversation", {
+          scope,
+          id: closeArgs.conversation,
+          title: "Shell close",
+        });
+        const initial = await invoke("ai_conversation_snapshot", closeArgs);
+        await invoke("ai_conversation_action", {
+          ...closeArgs,
+          generation: initial.generation,
+          actionId: crypto.randomUUID(),
+          action: {
+            version: 1,
+            type: "submit",
+            input: {
+              text: "Synthetic shell workspace close",
+              attachments: [],
+              references: [],
+            },
+            timestamp: Date.now(),
+          },
+        });
+        await wait(
+          () => invoke("mobile_smoke_shell_close_ready"),
+          "close-shell-writing",
+        );
+      } else {
+        closing = await startWorker(
+          "hangClose",
+          "ios-worker-closing.txt",
+          "Synthetic closing Worker entered\n",
+        );
+      }
       const closeDialog = async () => {
         assert(
           !(await invoke("workspace_action", { action: "close", id: scope })),
@@ -278,6 +313,8 @@
           "close-dialog",
         );
       };
+      assert(window.nativeIOSCloseTrace, "close-trace-installed");
+      window.nativeIOSCloseTrace.start();
       stage = "workspace-close-dialog";
       const cancelling = await closeDialog();
       stage = "workspace-close-cancel";
@@ -289,15 +326,15 @@
           ),
         "cancel-close",
       );
-      assert(
-        (await executor({ operation: "activity" })).runningActions > 0,
-        "cancel-kept-worker",
-      );
+      if (!info.shellWorker) {
+        assert(
+          (await executor({ operation: "activity" })).runningActions > 0,
+          "cancel-kept-worker",
+        );
+      }
       stage = "workspace-close-dialog";
       const aborting = await closeDialog();
       stage = "workspace-close-drain";
-      assert(window.nativeIOSCloseTrace, "close-trace-installed");
-      window.nativeIOSCloseTrace.start();
       aborting.querySelectorAll("button")[1].click();
       await wait(
         async () =>
@@ -306,11 +343,13 @@
           ),
         "workspace-closed",
       );
-      const closedWorker = await closing.outcome;
-      assert(
-        closedWorker.rejected || closedWorker.value.outcome !== "completed",
-        "close-drained-worker",
-      );
+      if (closing) {
+        const closedWorker = await closing.outcome;
+        assert(
+          closedWorker.rejected || closedWorker.value.outcome !== "completed",
+          "close-drained-worker",
+        );
+      }
       let refused = false;
       try {
         await invoke("ai_conversation_snapshot", args);
@@ -321,6 +360,14 @@
       stage = "workspace-reopen";
       await invoke("workspace_action", { action: "open", id: scope });
       assert((await opened()).id === scope, "reopened-identity");
+      if (info.shellWorker) {
+        const closed = await invoke("ai_conversation_snapshot", closeArgs);
+        assert(
+          !closed.taskActive &&
+            closed.record.runtime?.runs.at(-1)?.state !== "completed",
+          "close-drained-shell",
+        );
+      }
       const reopened = await invoke("ai_conversation_snapshot", args);
       assert(
         reopened.generation !== terminal.generation &&

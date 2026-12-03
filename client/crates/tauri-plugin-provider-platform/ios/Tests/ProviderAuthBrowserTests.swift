@@ -8,12 +8,13 @@ private final class FakeAuthenticationSession: ProviderAuthenticationSession {
     var presentationContextProvider: (any ASWebAuthenticationPresentationContextProviding)?
     var starts = true
     var cancellations = 0
-    let completion: (Error?) -> Void
-    init(completion: @escaping (Error?) -> Void) { self.completion = completion }
+    let completion: (URL?, Error?) -> Void
+    init(completion: @escaping (URL?, Error?) -> Void) { self.completion = completion }
     func start() -> Bool { starts }
     func cancel() {
         cancellations += 1
         completion(
+            nil,
             NSError(
                 domain: ASWebAuthenticationSessionErrorDomain,
                 code: ASWebAuthenticationSessionError.Code.canceledLogin.rawValue))
@@ -33,7 +34,7 @@ final class ProviderAuthBrowserTests: XCTestCase {
         var sessions: [FakeAuthenticationSession] = []
         var events: [ProviderAuthExit] = []
         let browser = ProviderAuthBrowser(
-            makeSession: { _, completion in
+            makeSession: { _, _, completion in
                 let session = FakeAuthenticationSession(completion: completion)
                 sessions.append(session)
                 return session
@@ -57,6 +58,7 @@ final class ProviderAuthBrowserTests: XCTestCase {
         browser.finish(attemptID: "first")
         XCTAssertEqual(sessions[1].cancellations, 0)
         sessions[1].completion(
+            nil,
             NSError(
                 domain: ASWebAuthenticationSessionErrorDomain,
                 code: ASWebAuthenticationSessionError.Code.canceledLogin.rawValue))
@@ -65,25 +67,48 @@ final class ProviderAuthBrowserTests: XCTestCase {
     }
 
     func testNativeCompletionNeverSignalsProviderSuccess() async throws {
-        var completion: ((Error?) -> Void)?
+        var completion: ((URL?, Error?) -> Void)?
         var events: [ProviderAuthExit] = []
         let browser = ProviderAuthBrowser(
-            makeSession: { _, callback in
+            makeSession: { _, _, callback in
                 completion = callback
                 return FakeAuthenticationSession(completion: callback)
             }, isForeground: { _ in true })
         try browser.start(url: url, attemptID: "synthetic", window: UIWindow()) {
             events.append($0)
         }
-        completion?(nil)
+        completion?(URL(string: "example:/callback?code=not-a-loopback"), nil)
         await drainCallbacks()
         XCTAssertEqual(events, [.failed])
+    }
+
+    func testOnlyMatchingSchemeIsReturnedToCallbackAttempt() async throws {
+        let scheme = "com.googleusercontent.apps.synthetic"
+        let callback = URL(string: "\(scheme):/oauth2redirect?code=fixture")!
+        var completion: ((URL?, Error?) -> Void)?
+        var outcomes: [ProviderAuthExit] = []
+        let browser = ProviderAuthBrowser(
+            makeSession: { _, provided, returned in
+                XCTAssertEqual(provided, scheme)
+                completion = returned
+                return FakeAuthenticationSession(completion: returned)
+            }, isForeground: { _ in true })
+        for (id, result) in [
+            ("wrong", URL(string: "example:/oauth2redirect")!), ("right", callback),
+        ] {
+            try browser.start(url: url, attemptID: id, window: UIWindow(), callbackScheme: scheme) {
+                outcomes.append($0)
+            }
+            completion?(result, nil)
+            await drainCallbacks()
+        }
+        XCTAssertEqual(outcomes, [.failed, .callback(callback)])
     }
 
     func testFailedStartAndMissingForegroundSceneDoNotLeaveBusyOwnership() throws {
         var starts = false
         let browser = ProviderAuthBrowser(
-            makeSession: { _, callback in
+            makeSession: { _, _, callback in
                 let session = FakeAuthenticationSession(completion: callback)
                 session.starts = starts
                 return session
@@ -94,7 +119,7 @@ final class ProviderAuthBrowserTests: XCTestCase {
         try browser.start(url: url, attemptID: "next", window: UIWindow()) { _ in }
         browser.finish(attemptID: "next")
         let unavailable = ProviderAuthBrowser(
-            makeSession: { _, callback in
+            makeSession: { _, _, callback in
                 XCTFail("Background scene must not start a session")
                 return FakeAuthenticationSession(completion: callback)
             }, isForeground: { _ in false })

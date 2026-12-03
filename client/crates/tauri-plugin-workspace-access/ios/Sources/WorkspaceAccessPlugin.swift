@@ -37,7 +37,11 @@ private struct AccessError: LocalizedError {
 }
 
 class WorkspaceAccessPlugin: Plugin, UIDocumentPickerDelegate {
-    private var pending: Invoke?
+    private static let creationOperations: Set<String> = [
+        "preflight", "create", "createForOnboarding",
+    ]
+    private static let localCreationParentRequired = "native.workspace.create.useLocalDocuments"
+    private var pending: (invoke: Invoke, localParent: Bool)?
     private let queue = DispatchQueue(label: "dev.situate.workspace-access")
     private let contentQueue = DispatchQueue(
         label: "dev.situate.workspace-content", attributes: .concurrent)
@@ -219,7 +223,8 @@ class WorkspaceAccessPlugin: Plugin, UIDocumentPickerDelegate {
 
     @objc public func access(_ invoke: Invoke) throws {
         let args = try invoke.parseArgs(AccessArgs.self)
-        if args.operation == "pick" {
+        if args.operation == "pick" || args.operation == "pickLocalParent" {
+            let localParent = args.operation == "pickLocalParent"
             DispatchQueue.main.async {
                 guard self.pending == nil else {
                     invoke.reject("native.provider.picker.alreadyOpen")
@@ -229,9 +234,15 @@ class WorkspaceAccessPlugin: Plugin, UIDocumentPickerDelegate {
                     invoke.reject("native.workspace.picker.unavailable")
                     return
                 }
-                self.pending = invoke
                 let picker = UIDocumentPickerViewController(
                     forOpeningContentTypes: [.folder], asCopy: false)
+                if localParent {
+                    do { picker.directoryURL = try self.documents() } catch {
+                        invoke.reject(error.localizedDescription)
+                        return
+                    }
+                }
+                self.pending = (invoke, localParent)
                 picker.allowsMultipleSelection = false
                 picker.delegate = self
                 controller.present(picker, animated: true)
@@ -282,6 +293,9 @@ class WorkspaceAccessPlugin: Plugin, UIDocumentPickerDelegate {
                 guard let loc = args.location else {
                     throw AccessError(message: "native.workspace.folder.choose")
                 }
+                if Self.creationOperations.contains(args.operation), loc.kind != "ios-documents" {
+                    throw AccessError(message: Self.localCreationParentRequired)
+                }
                 let url = try self.resolve(loc)
                 let scoped = loc.kind == "ios-bookmark"
                 if scoped && !url.startAccessingSecurityScopedResource() {
@@ -306,13 +320,13 @@ class WorkspaceAccessPlugin: Plugin, UIDocumentPickerDelegate {
     }
 
     public func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
-        pending?.resolve([:])
+        pending?.invoke.resolve([:])
         pending = nil
     }
     public func documentPicker(
         _ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]
     ) {
-        guard let invoke = pending else { return }
+        guard let (invoke, localParent) = pending else { return }
         pending = nil
         guard let url = urls.first else {
             invoke.resolve([:])
@@ -322,6 +336,7 @@ class WorkspaceAccessPlugin: Plugin, UIDocumentPickerDelegate {
             let granted = url.startAccessingSecurityScopedResource()
             defer { if granted { url.stopAccessingSecurityScopedResource() } }
             do {
+                if localParent { try self.requireLocalCreationParent(url) }
                 try self.requireDirectory(url)
                 invoke.resolve(["location": try self.location(url).json])
             } catch { invoke.reject(error.localizedDescription) }
@@ -337,8 +352,7 @@ class WorkspaceAccessPlugin: Plugin, UIDocumentPickerDelegate {
     private func location(_ input: URL) throws -> Location {
         let url = input.resolvingSymlinksInPath().standardizedFileURL
         let root = try documents()
-        if url == root || url.path.hasPrefix(root.path + "/") {
-            let relative = url == root ? "" : String(url.path.dropFirst(root.path.count + 1))
+        if let relative = relativeWorkspaceDocumentsPath(url, root: root) {
             return Location(
                 id: "ios-documents:" + relative,
                 name: relative.isEmpty ? "native.provider.documents.name" : url.lastPathComponent,
@@ -359,7 +373,7 @@ class WorkspaceAccessPlugin: Plugin, UIDocumentPickerDelegate {
             let root = try documents()
             let url = root.appendingPathComponent(loc.handle).resolvingSymlinksInPath()
                 .standardizedFileURL
-            guard url == root || url.path.hasPrefix(root.path + "/") else {
+            guard relativeWorkspaceDocumentsPath(url, root: root) != nil else {
                 throw AccessError(message: "native.provider.documents.outside")
             }
             return url
@@ -390,6 +404,11 @@ class WorkspaceAccessPlugin: Plugin, UIDocumentPickerDelegate {
         }
         _ = try FileManager.default.contentsOfDirectory(at: url, includingPropertiesForKeys: nil)
     }
+    private func requireLocalCreationParent(_ url: URL) throws {
+        guard relativeWorkspaceDocumentsPath(url, root: try documents()) != nil else {
+            throw AccessError(message: Self.localCreationParentRequired)
+        }
+    }
     private func operate(_ args: AccessArgs, _ url: URL) throws -> Location {
         var coordinationError: NSError?
         var outcome: Result<Location, Error>?
@@ -397,6 +416,9 @@ class WorkspaceAccessPlugin: Plugin, UIDocumentPickerDelegate {
         coordinator.coordinate(writingItemAt: url, options: [], error: &coordinationError) {
             parent in
             outcome = Result {
+                if Self.creationOperations.contains(args.operation) {
+                    try self.requireLocalCreationParent(parent)
+                }
                 try self.requireDirectory(parent)
                 if args.operation == "inspect" {
                     let marker = parent.appendingPathComponent(".situate", isDirectory: true)
@@ -409,7 +431,7 @@ class WorkspaceAccessPlugin: Plugin, UIDocumentPickerDelegate {
                         at: marker, includingPropertiesForKeys: nil)
                     return try self.location(parent)
                 }
-                guard ["preflight", "create", "createForOnboarding"].contains(args.operation),
+                guard Self.creationOperations.contains(args.operation),
                     let name = args.name,
                     !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
                     name != ".", name != "..", !name.contains("/"), !name.contains("\\"),
@@ -426,8 +448,7 @@ class WorkspaceAccessPlugin: Plugin, UIDocumentPickerDelegate {
                 if args.operation == "preflight" { return try self.location(parent) }
                 let onboarding: Data?
                 if args.operation == "createForOnboarding" {
-                    guard args.location?.kind == "ios-documents",
-                        let initial = args.initialOnboarding,
+                    guard let initial = args.initialOnboarding,
                         !initial.isEmpty, initial.utf8.count <= 4096
                     else { throw AccessError(message: "native.onboarding.storage.invalid") }
                     onboarding = Data(initial.utf8)

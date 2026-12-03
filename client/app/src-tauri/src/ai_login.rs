@@ -296,7 +296,9 @@ async fn browser_closed(
     match exit {
         Some(exit) => match exit.await {
             Ok(AuthBrowserExit::Cancelled) => oauth::CANCELLED.into(),
-            Ok(AuthBrowserExit::Failed) | Err(_) => "native.ai.browser.openFailed".into(),
+            Ok(AuthBrowserExit::Failed | AuthBrowserExit::Callback(_)) | Err(_) => {
+                "native.ai.browser.openFailed".into()
+            }
         },
         None => std::future::pending().await,
     }

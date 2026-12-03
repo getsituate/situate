@@ -79,8 +79,7 @@ const canAttempt = computed(
     (!!validation.value || canCreate.value),
 );
 const operationError = ref(props.operationError);
-const pathTooLong = "native.workspace.create.pathTooLong";
-const showPathError = ref(false);
+const actionFailure = ref("");
 watch(
   () => props.operationError,
   (value) => (operationError.value = value),
@@ -91,11 +90,6 @@ function isDestinationError(value: unknown): boolean {
     /^native\.workspace\.(folder|parent|name)\./u.test(value)
   );
 }
-const message = computed(() =>
-  operationError.value === pathTooLong
-    ? error.value
-    : operationError.value || error.value,
-);
 const destinationError = computed(() =>
   isDestinationError(operationError.value) ? operationError.value : error.value,
 );
@@ -132,7 +126,7 @@ watch(
   },
   { flush: "sync" },
 );
-watch(message, async (value) => {
+watch(destinationError, async (value) => {
   if (!value) return;
   await nextTick();
   requestAnimationFrame(() =>
@@ -145,7 +139,8 @@ async function choose(pick: boolean): Promise<void> {
     const selected = await chooseParent(pick);
     if (alive && selected) parent.value = selected;
   } catch (e) {
-    if (alive) error.value = e;
+    if (alive && pick) actionFailure.value = localizeError(e);
+    else if (alive) error.value = e;
   } finally {
     choosing.value = false;
     await nextTick();
@@ -161,12 +156,14 @@ async function create(): Promise<void> {
     return;
   }
   if (!canCreate.value || !parent.value) return;
+  operationError.value = "";
   if (await props.run("create", parent.value.id, name.value, accent.value)) {
     emit("opened");
-  } else {
-    await nextTick();
-    if (operationError.value === pathTooLong) showPathError.value = true;
-    else await check();
+    return;
+  }
+  await nextTick();
+  if (operationError.value && !isDestinationError(operationError.value)) {
+    actionFailure.value = localizeError(operationError.value);
   }
 }
 onMounted(() => {
@@ -306,13 +303,6 @@ onBeforeUnmount(() => {
           error=""
           @select="accent = $event"
         />
-        <div
-          v-if="message && !destinationError"
-          class="creation-error"
-          role="alert"
-        >
-          <p>{{ localizeError(message) }}</p>
-        </div>
       </form>
     </section>
   </div>
@@ -337,8 +327,8 @@ onBeforeUnmount(() => {
     >
   </footer>
   <ErrorDialog
-    :open="showPathError"
-    :message="localizeError(pathTooLong)"
-    @dismiss="showPathError = false"
+    :open="!!actionFailure"
+    :message="actionFailure"
+    @dismiss="actionFailure = ''"
   />
 </template>

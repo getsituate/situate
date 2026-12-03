@@ -359,7 +359,8 @@ pub(crate) fn finish_smoke_test(app: tauri::AppHandle, error: Option<String>) {
 macro_rules! smoke_handler {
     ($($extra:path),* $(,)?) => {
         crate::application_handler![$($extra,)* crate::agent_e2e::mobile::mobile_smoke_info,
-            crate::agent_e2e::mobile::mobile_smoke_prepare, crate::agent_e2e::mobile::mobile_smoke_finish]
+            crate::agent_e2e::mobile::mobile_smoke_prepare, crate::agent_e2e::mobile::mobile_smoke_finish,
+            crate::agent_e2e::mobile::mobile_smoke_shell_close_ready]
     };
 }
 #[cfg(not(target_os = "ios"))]

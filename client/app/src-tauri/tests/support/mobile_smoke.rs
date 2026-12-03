@@ -55,6 +55,36 @@ struct Run {
 }
 static RUN: OnceLock<Run> = OnceLock::new();
 static DELETED_KEYS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+#[cfg(ios_shell_worker)]
+static SHELL_FIFO: OnceLock<fs::File> = OnceLock::new();
+#[cfg(ios_shell_worker)]
+const SHELL_FIFO_PATH: &str = ".situate/native-smoke-shell-fifo";
+
+#[cfg(ios_shell_worker)]
+fn hold_shell_fifo(root: &std::path::Path) -> Result<(), String> {
+    use std::{
+        ffi::CString,
+        os::unix::{ffi::OsStrExt, fs::OpenOptionsExt},
+    };
+    let path = root.join(SHELL_FIFO_PATH);
+    let native = CString::new(path.as_os_str().as_bytes()).map_err(|_| INVALID)?;
+    if unsafe { libc::mkfifo(native.as_ptr(), 0o600) } != 0 {
+        return Err(INVALID.into());
+    }
+    let flags = libc::O_NONBLOCK | libc::O_NOFOLLOW;
+    let _reader = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(flags)
+        .open(&path)
+        .map_err(|_| INVALID)?;
+    let writer = fs::OpenOptions::new()
+        .write(true)
+        .custom_flags(flags)
+        .open(&path)
+        .map_err(|_| INVALID)?;
+    SHELL_FIFO.set(writer).map_err(|_| INVALID.into())
+}
+
 fn run() -> Result<&'static Run, String> {
     RUN.get().ok_or_else(|| INVALID.into())
 }
@@ -313,6 +343,71 @@ pub(crate) fn seed_workspace(app: &tauri::AppHandle, location: &Location) -> Res
     Ok(())
 }
 
+fn verify_tool_results(
+    messages: &Value,
+    content: &situate_core::content::ContentStore,
+) -> Result<(), String> {
+    let mut results = messages
+        .as_array()
+        .ok_or(INVALID)?
+        .iter()
+        .filter(|message| message["role"] == "toolResult");
+    for _ in 0..3 {
+        if results
+            .next()
+            .is_none_or(|message| message["isError"] != false)
+        {
+            return Err(INVALID.into());
+        }
+    }
+    if cfg!(ios_shell_preview) {
+        for (outcome, output, changed) in [
+            ("exited", "keep\n", Some(("ios-shell.txt", "keep\nother\n"))),
+            (
+                if cfg!(ios_shell_worker) {
+                    "cancelled"
+                } else {
+                    "timedOut"
+                },
+                "",
+                Some(("ios-shell-timeout.txt", "entered\n")),
+            ),
+            ("exited", "keep\nother\nentered\n", None),
+        ] {
+            let message = results.next().ok_or(INVALID)?;
+            let reply: Value =
+                serde_json::from_str(message["content"][0]["text"].as_str().ok_or(INVALID)?)
+                    .map_err(|_| INVALID)?;
+            if message["toolName"] != "shell"
+                || message["isError"] != (outcome != "exited")
+                || reply["reconciliationError"] != Value::Null
+                || reply["commandResult"]["Ok"]["outcome"] != outcome
+                || reply["commandResult"]["Ok"]["stdout"]["text"] != output
+                || reply["commandResult"]["Ok"]["stdout"]["incomplete"] != false
+                || reply["commandResult"]["Ok"]["stderr"]["incomplete"] != false
+            {
+                return Err(INVALID.into());
+            }
+            let before = reply["beforeHistoryRevision"].as_str().ok_or(INVALID)?;
+            let after = reply["afterHistoryRevision"].as_str().ok_or(INVALID)?;
+            if let Some((path, expected)) = changed {
+                if before == after
+                    || content.read_revision(path, after).map_err(|_| INVALID)?
+                        != expected.as_bytes()
+                {
+                    return Err(INVALID.into());
+                }
+            } else if before != after {
+                return Err(INVALID.into());
+            }
+        }
+    }
+    if results.next().is_some() {
+        return Err(INVALID.into());
+    }
+    Ok(())
+}
+
 fn verify_migration(root: &std::path::Path, storage: &Storage) -> Result<(), String> {
     let source: Value = serde_json::from_slice(RELEASE_CONVERSATION).map_err(|_| INVALID)?;
     let context = storage
@@ -356,8 +451,21 @@ fn verify_migration(root: &std::path::Path, storage: &Storage) -> Result<(), Str
 pub(crate) fn mobile_smoke_info() -> Result<Value, String> {
     let run = run()?;
     Ok(
-        json!({"runId":run.id,"phase":run.phase,"workspaceName":workspace_name(run),"onboardingWorkspace":onboarding_workspace(run),"onboardingToken":(run.phase == "onboarding").then_some(&run.token),"conversation":conversation(run),"textAttachment":ATTACHED_TEXT,"referenceText":REFERENCE_TEXT,"imageBase64":IMAGE}),
+        json!({"runId":run.id,"phase":run.phase,"workspaceName":workspace_name(run),"onboardingWorkspace":onboarding_workspace(run),"onboardingToken":(run.phase == "onboarding").then_some(&run.token),"conversation":conversation(run),"shellWorker":cfg!(ios_shell_worker),"textAttachment":ATTACHED_TEXT,"referenceText":REFERENCE_TEXT,"imageBase64":IMAGE}),
     )
+}
+
+#[tauri::command]
+pub(crate) fn mobile_smoke_shell_close_ready() -> Result<bool, String> {
+    let run = run()?;
+    if !cfg!(ios_shell_worker) || run.phase != "exercise" {
+        return Err(INVALID.into());
+    }
+    let file = run
+        .documents
+        .join(workspace_name(run))
+        .join("ios-shell-close.txt");
+    Ok(regular(&file, 64).is_ok_and(|bytes| bytes == b"closing\n"))
 }
 
 #[tauri::command]
@@ -375,6 +483,8 @@ pub(crate) async fn mobile_smoke_prepare(
             if run.phase == "exercise" {
                 use situate_core::plugins::{publication, runtime, sources};
                 let _access = crate::files::CoordinatedAccess::begin(&app, location)?;
+                #[cfg(ios_shell_worker)]
+                hold_shell_fifo(&root)?;
                 sources::create(&root, PLUGIN)?;
                 for (path, text) in [("plugin.json", json!({"schemaVersion":3,"id":PLUGIN,"name":"Native iOS Worker","description":"Synthetic native invocation fixture.","serviceEntry":"service.js","exports":["readEffect","hang","hangClose"]}).to_string()), ("service.js", SERVICE.to_string())] {
                     match sources::write(&root, PLUGIN, path, &text, None)? {
@@ -592,12 +702,29 @@ pub(crate) async fn mobile_smoke_finish(
                     if path != "ios-reference-moved.txt" || version.text != REFERENCE_TEXT || record.runtime.as_ref().and_then(|runtime| runtime.runs.first()).is_none_or(|run| run.references != references) {
                         return Err("Native iOS retained reference changed identity or contents".into());
                     }
+                    verify_tool_results(&record.messages, content)?;
+                    #[cfg(ios_shell_worker)]
+                    {
+                        let head = content.history().map_err(|_| INVALID)?.into_iter().next().ok_or(INVALID)?;
+                        if content.read_revision("ios-shell-close.txt", &head.revision).map_err(|_| INVALID)? != b"closing\n"
+                            || root.join("ios-shell-close-late.txt").try_exists().map_err(|_| INVALID)? {
+                            return Err("Native iOS closed shell changes are invalid".into());
+                        }
+                        if run.phase == "exercise" {
+                            fs::remove_file(root.join(SHELL_FIFO_PATH)).map_err(|_| INVALID)?;
+                        }
+                    }
+                    if cfg!(ios_shell_preview)
+                        && (content.read_text("ios-shell.txt").map_err(|e| e.to_string())?.text != "keep\nother\n"
+                            || content.read_text("ios-shell-timeout.txt").map_err(|e| e.to_string())?.text != "entered\n"
+                            || root.join("ios-shell-late.txt").try_exists().map_err(|_| INVALID)?) {
+                        return Err("Native iOS shell changes are invalid".into());
+                    }
                     if record.version != 2 || record.runtime.as_ref().is_none_or(|runtime| runtime.runs.len() != 1 || runtime.runs[0].state != "completed")
-                        || record.messages.as_array().is_none_or(|messages| messages.iter().filter(|message| message["role"] == "toolResult").count() != 3 || messages.iter().any(|message| message["role"] == "toolResult" && message["isError"] != false))
                         || content.read_text("ios-smoke-note.txt").map_err(|e| e.to_string())?.text != NOTE
                         || content.read_text("ios-worker-effect.txt").map_err(|e| e.to_string())?.text != EFFECT
                         || content.read_text("ios-worker-running.txt").map_err(|e| e.to_string())?.text != "Synthetic Worker entered\n"
-                        || content.read_text("ios-worker-closing.txt").map_err(|e| e.to_string())?.text != "Synthetic closing Worker entered\n" { return Err("Native iOS durable results are invalid".into()); }
+                        || (!cfg!(ios_shell_worker) && content.read_text("ios-worker-closing.txt").map_err(|e| e.to_string())?.text != "Synthetic closing Worker entered\n") { return Err("Native iOS durable results are invalid".into()); }
                     let checkpoint = json!({"version":1,"runId":run.id,"recordDigest":digest(&serde_json::to_vec(&record).map_err(|_| INVALID)?),"historyCount":content.history().map_err(|e| e.to_string())?.len(),"migrationHistoryDigest":digest(&regular(&root.join(".situate/conversations/compatibility/history.jsonl"), 65536)?)});
                     if run.phase == "exercise" {
                         crate::agent_e2e::write_private(&run.root.join("mobile-smoke-checkpoint.json"), &serde_json::to_vec(&checkpoint).map_err(|_| INVALID)?)?;

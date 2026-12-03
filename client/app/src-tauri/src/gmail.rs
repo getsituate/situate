@@ -731,12 +731,19 @@ async fn authorize(
         #[allow(unreachable_code)]
         Ok::<(), String>(())
     };
+    let attempt_id = id.to_string();
     let grant = tokio::select! {
         biased;
-        _ = cancel.cancelled() => return Err(CANCELLED.into()),
-        result = monitor => { result?; return Err(CANCELLED.into()); },
-        result = tokio::time::timeout(Duration::from_secs(300), oauth::authorize(&owner.app, (language, owner.connection), &config, &permissions, previous.as_ref().map(|(_, _, email)| email.as_str()), &mut response)) => result.map_err(|_| "native.gmail.timeout")??,
+        _ = cancel.cancelled() => Err(CANCELLED.into()),
+        result = monitor => result.and(Err(CANCELLED.into())),
+        result = tokio::time::timeout(Duration::from_secs(300), oauth::authorize(&owner.app, (language, owner.connection), &config, &permissions, previous.as_ref().map(|(_, _, email)| email.as_str()), &mut response, &attempt_id)) => match result {
+            Ok(grant) => grant,
+            Err(_) => Err("native.gmail.timeout".into()),
+        },
     };
+    #[cfg(target_os = "ios")]
+    let _ = crate::provider_platform::finish_auth_browser(&owner.app, &attempt_id).await;
+    let grant = grant?;
     let committing = owner.clone();
     let snapshot = owner
         .store(move |device, scope| {

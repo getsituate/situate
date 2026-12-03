@@ -1242,7 +1242,7 @@ fn execute(
 pub(crate) fn process_capability(path_backed: bool) -> crate::shell_host::ShellCapability {
     let mut capability = crate::shell_host::capability();
     #[cfg(feature = "native-smoke")]
-    if crate::agent_e2e::enabled() {
+    if crate::agent_e2e::shell_disabled() {
         return crate::agent_e2e::disabled_shell_capability();
     }
     if !path_backed {
@@ -1339,7 +1339,20 @@ fn execute_process(
     if !store.drafts().map_err(err)?.is_empty() {
         return Err("native.content.store.busy".into());
     }
+    // The iOS background assertion belongs to the whole mutation, including history reconciliation.
+    #[cfg(ios_shell_worker)]
+    let activity = crate::shell_host::WorkerActivity::new().map(Arc::new);
     let before_revision = store.record_external_changes().map_err(err)?;
+    #[cfg(ios_shell_worker)]
+    let outcome = match &activity {
+        Ok(activity) => tauri::async_runtime::block_on(crate::shell_host::execute(
+            request,
+            token,
+            Arc::clone(activity),
+        )),
+        Err(error) => Err(*error),
+    };
+    #[cfg(not(ios_shell_worker))]
     let outcome = tauri::async_runtime::block_on(crate::shell_host::execute(request, token));
     let reconciliation = store.record_external_changes();
     process_reply(
@@ -1411,7 +1424,7 @@ pub(crate) fn agent_request(
     if request.operation == "capabilities" {
         let shell = crate::shell_host::capability();
         #[cfg(feature = "native-smoke")]
-        let shell = if crate::agent_e2e::enabled() {
+        let shell = if crate::agent_e2e::shell_disabled() {
             crate::agent_e2e::disabled_shell_capability()
         } else {
             shell

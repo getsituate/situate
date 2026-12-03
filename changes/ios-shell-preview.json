@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 2,
+  "id": "ios-shell-preview",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": []
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": []
+    }
+  },
+  "emptyReason": "The bundled shell is available only in explicitly configured iOS Simulator debug builds."
+}
