@@ -264,6 +264,7 @@ for (const matches of [true, false]) {
   test(`pair bridge ${matches ? "accepts identical" : "rejects different"} independent code displays`, async (t) => {
     const path = join(await temporary(t, "/tmp"), "pair.sock");
     const gate = [];
+    let directoryBytesVerified = false;
     const bridge = await pairBridge(
       path,
       {
@@ -271,7 +272,14 @@ for (const matches of [true, false]) {
         truncateAfter: (bytes) => gate.push(bytes),
         truncated: true,
       },
-      async () => gate.push("checked"),
+      {
+        verifyOffline: async () => gate.push("checked"),
+        verifyDirectoryAbsent: async () => gate.push("directory absent"),
+        verifyDirectoryReceived: async () => {
+          assert.ok(directoryBytesVerified);
+          gate.push("directory verified");
+        },
+      },
     );
     const send = async (message) => {
       const client = createConnection(path);
@@ -299,6 +307,22 @@ for (const matches of [true, false]) {
       assert.equal(await send("receiver transfer 1"), "");
       assert.equal(await send("receiver online 1"), "");
       assert.deepEqual(gate, [false, 65536, "checked", true]);
+      const revision = "ae".repeat(20);
+      assert.equal(await send(`publisher directory ${revision}`), "!");
+      assert.equal(await send("receiver directoryReady 1"), "");
+      assert.equal(await send("receiver directoryApplied 1"), "!");
+      assert.equal(await send("publisher directory 1"), "!");
+      assert.equal(await send(`publisher directory ${revision}`), "");
+      assert.equal(await send("receiver directory"), revision);
+      assert.equal(await send("receiver directoryApplied 1"), "!");
+      assert.equal(await send("receiver stopped 1"), "!");
+      directoryBytesVerified = true;
+      assert.equal(await send("receiver directoryApplied 1"), "");
+      assert.equal(await send("receiver stopped 1"), "");
+      assert.deepEqual(gate.slice(4), [
+        "directory absent",
+        "directory verified",
+      ]);
     } finally {
       await bridge.close();
     }
