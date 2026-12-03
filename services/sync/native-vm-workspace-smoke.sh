@@ -6,12 +6,12 @@ source "$(dirname "${BASH_SOURCE[0]}")/stack-common.sh"
 
 main() {
   local journey=--sync-workspace
-  if [[ ${1:-} == --ongoing ]]; then
-    journey=--sync-workspace-ongoing
-    shift
-  fi
+  case ${1:-} in
+    --ongoing) journey=--sync-workspace-ongoing; shift ;;
+    --restart) journey=--sync-workspace-restart; shift ;;
+  esac
   [[ $# == 1 && "$1" =~ ^sha256:[0-9a-f]{64}$ ]] ||
-    die "Usage: ${0##*/} [--ongoing] sha256:<local-sync-image-id>"
+    die "Usage: ${0##*/} [--ongoing | --restart] sha256:<local-sync-image-id>"
   [[ "$(uname -s)" == Darwin ]] || die 'Native synchronization smoke requires macOS.'
   require openssl
   require node

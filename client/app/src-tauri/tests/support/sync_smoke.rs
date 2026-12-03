@@ -17,6 +17,8 @@ use crate::sync_account::{Service, local_http::LocalHttp};
 
 const INVALID: &str = "Invalid synchronization smoke isolation";
 const MAIL: &str = "Could not read the synchronization smoke email";
+const SIGN_IN_SUBJECT: &str = "Situate sign-in code";
+const RESTART_SUBJECT: &str = "Situate sync restart code";
 static STEP: OnceLock<&str> = OnceLock::new();
 static VAULT: OnceLock<Mutex<SecKeychain>> = OnceLock::new();
 static NO_DIALOGS: OnceLock<KeychainUserInteractionLock> = OnceLock::new();
@@ -40,7 +42,7 @@ pub(crate) fn publisher() -> bool {
 }
 
 pub(crate) fn publication_trace(stage: &'static str) {
-    if matches!(STEP.get().copied(), Some("setup" | "publisher")) {
+    if matches!(STEP.get().copied(), Some("setup" | "publisher" | "restart")) {
         super::progress("", stage, serde_json::Value::Null);
     }
 }
@@ -70,6 +72,8 @@ pub(crate) fn prepare_context(
     let step = match step {
         "setup" => "setup",
         "restore" => "restore",
+        "restart" => "restart",
+        "restart-restore" => "restart-restore",
         "publisher" => "publisher",
         "receiver" => "receiver",
         _ => return Err(INVALID),
@@ -159,7 +163,7 @@ pub(super) fn service(
     vault.unlock(Some(&password))?;
     VAULT.set(Mutex::new(vault)).map_err(|_| INVALID)?;
     app.manage(handoff);
-    if matches!(STEP.get().copied(), Some("setup" | "publisher")) {
+    if matches!(STEP.get().copied(), Some("setup" | "publisher" | "restart")) {
         let location = situate_core::workspaces::create(root, "Garden")?;
         let path = Path::new(&location.handle);
         let _lease = crate::workspace_preparation::prepare_local(path)?;
@@ -186,7 +190,11 @@ pub(crate) fn with_vault<T>(
     })
 }
 
-async fn code(handoff: &Handoff, expected: usize) -> Result<String, &'static str> {
+async fn code(
+    handoff: &Handoff,
+    expected: usize,
+    subject: Option<&str>,
+) -> Result<String, &'static str> {
     let origin = format!("http://127.0.0.1:{}", handoff.mail_port);
     let http = reqwest::Client::builder()
         .no_proxy()
@@ -220,6 +228,7 @@ async fn code(handoff: &Handoff, expected: usize) -> Result<String, &'static str
                     .into_iter()
                     .flatten()
                     .any(|address| address["Address"] == handoff.email)
+                    && subject.is_none_or(|subject| message["Subject"] == subject)
             })
             .collect();
         if messages.len() == expected {
@@ -234,7 +243,9 @@ async fn code(handoff: &Handoff, expected: usize) -> Result<String, &'static str
                 })
                 .ok_or(MAIL)?;
             let message = get(&http, format!("{origin}/api/v1/message/{id}")).await?;
-            if message["From"]["Address"] != "sync@example.test" {
+            if message["From"]["Address"] != "sync@example.test"
+                || subject.is_some_and(|subject| message["Subject"] != subject)
+            {
                 return Err(MAIL);
             }
             let mut candidates = message["Text"]
@@ -299,6 +310,17 @@ async fn pair_message(
     .map_err(|_| INVALID)
 }
 
+fn write_private(path: &Path, contents: &str) -> Result<String, &'static str> {
+    OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)
+        .and_then(|mut file| file.write_all(contents.as_bytes()))
+        .map_err(|_| INVALID)?;
+    Ok(String::new())
+}
+
 pub(super) async fn invoke(
     window: tauri::WebviewWindow,
     action: &str,
@@ -306,36 +328,40 @@ pub(super) async fn invoke(
 ) -> Result<String, &'static str> {
     let app = window.app_handle();
     let root = app.path().app_data_dir().map_err(|_| INVALID)?;
-    let recovery = root.parent().ok_or(INVALID)?.join("recovery-key");
+    let exchange = root.parent().ok_or(INVALID)?;
+    let recovery = exchange.join("recovery-key");
     let handoff = app.try_state::<Handoff>().ok_or(INVALID)?;
     match (STEP.get().copied(), window.label(), action) {
-        (Some("setup"), label, "email" | "code" | "saveKey") if label.starts_with("workspace-") => {
+        (Some("setup" | "restart"), label, "saveKey") if label.starts_with("workspace-") => {
+            let key = key.ok_or(INVALID)?;
+            situate_sync_protocol::RecoveryKey::parse(&key).map_err(|_| INVALID)?;
+            write_private(&recovery, &key)
+        }
+        (Some("restart"), label, "email" | "code" | "restartCode" | "saveRestartCopy")
+            if label.starts_with("workspace-") =>
+        {
             match action {
                 "email" => Ok(handoff.email.clone()),
-                "code" => code(&handoff, 1).await,
+                "code" => code(&handoff, 1, Some(SIGN_IN_SUBJECT)).await,
+                "restartCode" => code(&handoff, 1, Some(RESTART_SUBJECT)).await,
                 _ => {
-                    let key = key.ok_or(INVALID)?;
-                    situate_sync_protocol::RecoveryKey::parse(&key).map_err(|_| INVALID)?;
-                    OpenOptions::new()
-                        .write(true)
-                        .create_new(true)
-                        .mode(0o600)
-                        .open(recovery)
-                        .and_then(|mut file| file.write_all(key.as_bytes()))
+                    let reference = uuid::Uuid::parse_str(key.as_deref().ok_or(INVALID)?)
                         .map_err(|_| INVALID)?;
-                    Ok(String::new())
+                    write_private(&exchange.join("restart-copy"), &reference.to_string())
                 }
             }
         }
-        (Some("publisher"), label, "email" | "code") if label.starts_with("workspace-") => {
+        (Some("setup" | "publisher"), label, "email" | "code")
+            if label.starts_with("workspace-") =>
+        {
             if action == "email" {
                 Ok(handoff.email.clone())
             } else {
-                code(&handoff, 1).await
+                code(&handoff, 1, None).await
             }
         }
         (Some("receiver"), "main", "email") => Ok(handoff.email.clone()),
-        (Some("receiver"), "main", "code") => code(&handoff, 2).await,
+        (Some("receiver"), "main", "code") => code(&handoff, 2, None).await,
         (Some(role @ ("publisher" | "receiver")), label, action)
             if label == "main" || label.starts_with("workspace-") =>
         {
@@ -347,9 +373,13 @@ pub(super) async fn invoke(
             )
             .await
         }
-        (Some("restore"), "main", "email") => Ok(handoff.email.clone()),
-        (Some("restore"), "main", "code") => code(&handoff, 2).await,
-        (Some("restore"), "main", "readKey") => {
+        (Some("restore" | "restart-restore"), "main", "email") => Ok(handoff.email.clone()),
+        (Some("restore"), "main", "code") => code(&handoff, 2, None).await,
+        (Some("restart-restore"), "main", "code") => code(&handoff, 2, Some(SIGN_IN_SUBJECT)).await,
+        (Some("restart-restore"), "main", "restartCopy") => {
+            read_private(&exchange.join("restart-copy"), 36)
+        }
+        (Some("restore" | "restart-restore"), "main", "readKey") => {
             let key = read_private(&recovery, 128)?;
             fs::remove_file(recovery).map_err(|_| INVALID)?;
             Ok(key)
@@ -362,7 +392,11 @@ pub(super) fn inject(webview: &tauri::Webview<tauri::Wry>) -> tauri::Result<()> 
     let view = match (STEP.get().copied(), webview.label()) {
         (Some("setup"), label) if label.starts_with("workspace-") => "setup",
         (Some("restore"), "main") => "restore",
-        (Some("restore"), label) if label.starts_with("workspace-") => "restored",
+        (Some("restart-restore"), "main") => "restart-restore",
+        (Some("restore" | "restart-restore"), label) if label.starts_with("workspace-") => {
+            "restored"
+        }
+        (Some("restart"), label) if label.starts_with("workspace-") => "restart",
         (Some("publisher"), label) if label.starts_with("workspace-") => "publisher",
         (Some("receiver"), "main") => "pair",
         (Some("receiver"), label) if label.starts_with("workspace-") => "receiver",
@@ -373,8 +407,13 @@ pub(super) fn inject(webview: &tauri::Webview<tauri::Wry>) -> tauri::Result<()> 
     } else {
         ""
     };
+    let restart = if view == "restart" {
+        include_str!("sync-smoke-restart.js")
+    } else {
+        ""
+    };
     webview.eval(format!(
-        "window.syncSmokeStep = '{view}';\n{pair}\n{}\n{}",
+        "window.syncSmokeStep = '{view}';\n{pair}\n{restart}\n{}\n{}",
         include_str!("sync-smoke-publication.js"),
         include_str!("sync-smoke.js")
     ))

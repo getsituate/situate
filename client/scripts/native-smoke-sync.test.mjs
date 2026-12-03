@@ -45,7 +45,13 @@ async function temporary(t, path = tmpdir()) {
   return directory;
 }
 
-for (const flag of ["--sync-workspace", "--sync-workspace-ongoing"]) {
+const syncFlags = [
+  "--sync-workspace",
+  "--sync-workspace-ongoing",
+  "--sync-workspace-restart",
+];
+
+for (const flag of syncFlags) {
   test(`${flag} is explicit and cannot fall back to the host`, async (t) => {
     const directory = await temporary(t);
     const file = join(directory, "handoff.json");
@@ -121,7 +127,7 @@ test("the guest package carries only bounded public trust inputs for the selecte
     }),
     /Invalid synchronization/,
   );
-  for (const flag of ["--sync-workspace", "--sync-workspace-ongoing"]) {
+  for (const flag of syncFlags) {
     const target = join(directory, flag);
     await stagePackage(target, { ...options, args: [flag] });
     const manifest = await readPackage(target);

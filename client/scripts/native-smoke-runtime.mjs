@@ -13,11 +13,15 @@ import { join } from "node:path";
 import { requireNativeDesktop } from "./native-desktop-session.mjs";
 
 export const isSyncSmokeFlag = (arg) =>
-  arg === "--sync-workspace" || arg === "--sync-workspace-ongoing";
+  [
+    "--sync-workspace",
+    "--sync-workspace-ongoing",
+    "--sync-workspace-restart",
+  ].includes(arg);
 
 export function parseSmokeOptions(input) {
   const usage =
-    "Usage: test-native.mjs [--release] [--sync-workspace <handoff> | --sync-workspace-ongoing <handoff> | --legacy-workspace | --document-sources | --diagnostics | --diagnostics-profile disabled|healthy|slow|blocked]";
+    "Usage: test-native.mjs [--release] [--sync-workspace <handoff> | --sync-workspace-ongoing <handoff> | --sync-workspace-restart <handoff> | --legacy-workspace | --document-sources | --diagnostics | --diagnostics-profile disabled|healthy|slow|blocked]";
   if (input.filter((arg) => arg === "--release").length > 1)
     throw new Error(usage);
   const release = input.includes("--release");
@@ -28,6 +32,7 @@ export function parseSmokeOptions(input) {
     return {
       syncWorkspaceOnly: true,
       syncOngoing: args[0] === "--sync-workspace-ongoing",
+      syncRestart: args[0] === "--sync-workspace-restart",
       release,
     };
   if (args.length === 1 && args[0] === "--legacy-workspace")
