@@ -45,7 +45,7 @@ fn deleting_the_last_conversation_keeps_its_retained_attachment_portable() {
 
     let parent = tempfile::tempdir().unwrap();
     let staged = reconstruct(&capture(&storage).unwrap(), parent.path()).unwrap();
-    let reopened = Storage::open(staged.path(), "recipient").unwrap();
+    let reopened = open_records(&staged, "recipient").unwrap();
     assert!(reopened.read_conversation("retained").unwrap().is_none());
     assert_eq!(
         reopened.read_attachment(ID).unwrap(),
@@ -82,7 +82,8 @@ fn exact_stage_reopens_retained_inputs_archive_and_attachment() {
             0
         );
     }
-    let marker = staged_path.join(".situate");
+    assert!(crate::workspaces::inspect(&staged_path).is_err());
+    let marker = staged.path();
     let chat = marker.join("conversations/retained");
     assert_eq!(
         fs::read(chat.join("metadata.json")).unwrap(),
@@ -101,8 +102,8 @@ fn exact_stage_reopens_retained_inputs_archive_and_attachment() {
         fs::read(marker.join(format!("attachment-{ID}.bin"))).unwrap(),
         IMAGE
     );
-    assert_eq!(fs::read_dir(&marker).unwrap().count(), 3);
-    let reopened = Storage::open(&staged_path, "recipient").unwrap();
+    assert_eq!(fs::read_dir(marker).unwrap().count(), 3);
+    let reopened = open_records(&staged, "recipient").unwrap();
     assert_eq!(capture(&reopened).unwrap(), bytes);
     let record = reopened.read_conversation("retained").unwrap().unwrap();
     assert_eq!(record.revision, 17);
@@ -186,7 +187,7 @@ fn captures_owner_written_draft_attachment_and_unselected_branch() {
 
     let parent = tempfile::tempdir().unwrap();
     let stage = reconstruct(&capture(&storage).unwrap(), parent.path()).unwrap();
-    let reopened = Storage::open(stage.path(), "recipient").unwrap();
+    let reopened = open_records(&stage, "recipient").unwrap();
     let record = reopened.read_conversation("chat").unwrap().unwrap();
     assert_eq!(record.draft, "Draft");
     assert_eq!(
@@ -227,7 +228,7 @@ fn reopens_migration_two_sample_without_rewriting_originals() {
     assert!(!source.path().join(".situate/conversations.lock").exists());
     let parent = tempfile::tempdir().unwrap();
     let stage = reconstruct(&bytes, parent.path()).unwrap();
-    let chat = stage.path().join(".situate/conversations/one");
+    let chat = stage.path().join("conversations/one");
     assert_eq!(
         fs::read(chat.join("metadata.json")).unwrap(),
         OLD_METADATA.as_bytes()
@@ -237,7 +238,7 @@ fn reopens_migration_two_sample_without_rewriting_originals() {
         OLD_HISTORY.as_bytes()
     );
     assert!(!chat.join("archive.json").exists());
-    let record = Storage::open(stage.path(), "recipient")
+    let record = open_records(&stage, "recipient")
         .unwrap()
         .read_conversation("one")
         .unwrap()
@@ -302,7 +303,7 @@ fn published_run_shape_reopens_with_exact_history_and_local_reference_binding() 
     let bytes = capture(&storage).unwrap();
     let parent = tempfile::tempdir().unwrap();
     let stage = reconstruct(&bytes, parent.path()).unwrap();
-    let destination = stage.path().join(".situate/conversations/completed-run");
+    let destination = stage.path().join("conversations/completed-run");
     for (name, original) in [
         ("metadata.json", RUN_METADATA),
         ("history.jsonl", RUN_HISTORY),
@@ -313,7 +314,7 @@ fn published_run_shape_reopens_with_exact_history_and_local_reference_binding() 
             original
         );
     }
-    let reopened = Storage::open(stage.path(), "recipient").unwrap();
+    let reopened = open_records(&stage, "recipient").unwrap();
     let record = reopened
         .read_conversation("completed-run")
         .unwrap()
@@ -394,12 +395,12 @@ fn captures_run_snapshots_from_the_history_writer() {
     assert_eq!(metadata.event_count, 0);
     let parent = tempfile::tempdir().unwrap();
     let stage = reconstruct(&capture(&storage).unwrap(), parent.path()).unwrap();
-    let relative = ".situate/conversations/chat/history.jsonl";
+    let relative = "conversations/chat/history.jsonl";
     assert_eq!(
-        fs::read(root.join(relative)).unwrap(),
+        fs::read(root.join(".situate").join(relative)).unwrap(),
         fs::read(stage.path().join(relative)).unwrap()
     );
-    let reopened = Storage::open(stage.path(), "recipient").unwrap();
+    let reopened = open_records(&stage, "recipient").unwrap();
     let runs = reopened
         .read_conversation("chat")
         .unwrap()

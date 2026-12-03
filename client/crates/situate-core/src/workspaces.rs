@@ -39,6 +39,10 @@ pub fn location(path: &Path) -> Result<Location, String> {
     let path = path
         .canonicalize()
         .map_err(|_| "native.workspace.folder.accessFailed")?;
+    #[cfg(target_os = "macos")]
+    if crate::sync_portable_inventory::is_private_stage(&path) {
+        return Err("native.workspace.folder.notWorkspace".into());
+    }
     fs::read_dir(&path).map_err(|_| "native.workspace.folder.readFailed")?;
     let handle = path
         .to_str()

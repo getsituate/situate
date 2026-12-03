@@ -40,7 +40,12 @@ impl ContentStore {
         let mut objects: Vec<_> = validate_closure(&self.repo, &roots)?.into_keys().collect();
         objects.sort_unstable();
         let tree = self.repo.find_commit(roots.active)?.tree()?;
-        match_working_tree(&self.root, Some(&tree), &self.repo, TreeLocation::Root)?;
+        match_working_tree(
+            &self.root,
+            Some(&tree),
+            &self.repo,
+            TreeLocation::Root(".situate"),
+        )?;
         let ids = roots
             .commit_ids()
             .map(|id| id.as_bytes().try_into().map_err(|_| invalid()))
@@ -53,7 +58,12 @@ impl ContentStore {
             &parent,
             max_pack_bytes,
         )?;
-        match_working_tree(&self.root, Some(&tree), &self.repo, TreeLocation::Root)?;
+        match_working_tree(
+            &self.root,
+            Some(&tree),
+            &self.repo,
+            TreeLocation::Root(".situate"),
+        )?;
         if roots != read_roots(&self.repo, &self.history_dir)? {
             return Err(invalid());
         }
@@ -378,8 +388,8 @@ fn validate_tree(
 }
 
 #[derive(Clone, Copy)]
-enum TreeLocation {
-    Root,
+enum TreeLocation<'a> {
+    Root(&'a str),
     Marker,
     Content,
 }
@@ -388,7 +398,7 @@ fn match_working_tree(
     dir: &Dir,
     tree: Option<&Tree<'_>>,
     repo: &Repository,
-    location: TreeLocation,
+    location: TreeLocation<'_>,
 ) -> Result<()> {
     let mut matched = 0;
     for entry in dir.entries()? {
@@ -404,8 +414,8 @@ fn match_working_tree(
             }
             return Err(invalid());
         }
-        let expected = tree.and_then(|tree| tree.get_name(&name));
-        if matches!(location, TreeLocation::Root) && name == ".situate" {
+        if matches!(location, TreeLocation::Root(marker) if name == marker) {
+            let expected = tree.and_then(|tree| tree.get_name(".situate"));
             let marker = child_dir(dir, &name)?;
             let marker_tree = expected
                 .as_ref()
@@ -415,7 +425,9 @@ fn match_working_tree(
             matched += usize::from(expected.is_some());
             continue;
         }
-        let expected = expected.ok_or_else(invalid)?;
+        let expected = tree
+            .and_then(|tree| tree.get_name(&name))
+            .ok_or_else(invalid)?;
         if expected.name_bytes() != name.as_bytes() {
             return Err(invalid());
         }
@@ -474,6 +486,11 @@ fn match_working_blob(dir: &Dir, name: &str, expected: Oid, mode: i32) -> Result
     }
     Ok(())
 }
+
+#[cfg(target_os = "macos")]
+mod checkout;
+#[cfg(target_os = "macos")]
+pub(crate) use checkout::restore_history;
 
 #[cfg(test)]
 mod tests;

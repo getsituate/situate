@@ -3,6 +3,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
+#[cfg(target_os = "macos")]
+use situate_core::sync_portable_inventory::{CompleteWorkspace, WorkspaceReservation};
 use situate_core::{
     content::{
         ContentError,
@@ -16,9 +18,11 @@ use situate_core::{
 use situate_sync_protocol::{LogPin, Scope, assembly::PayloadReader};
 use zeroize::Zeroizing;
 
+#[cfg(not(target_os = "macos"))]
+use super::portable::staging_dir;
 use super::{
     download::StagedRevision,
-    portable::{PACK_LIMITS, fits_domain_limits, lists_every_domain, staging_dir},
+    portable::{PACK_LIMITS, fits_domain_limits, lists_every_domain},
 };
 
 #[derive(Debug)]
@@ -50,7 +54,43 @@ pub(crate) struct DetachedWorkspace {
     pub(crate) conversations: StagedConversations,
     pub(crate) plugins: StagedPlugins,
     pub(crate) drafts: StagedDraftRecovery,
+    #[cfg(target_os = "macos")]
+    reservation: WorkspaceReservation,
+    #[cfg(not(target_os = "macos"))]
     _stage: tempfile::TempDir,
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) struct AssembledRevision {
+    scope: Scope,
+    checkpoint: LogPin,
+    pub(crate) workspace: CompleteWorkspace,
+}
+
+#[cfg(target_os = "macos")]
+impl AssembledRevision {
+    /// Admission must hold the pin writer's lock from the persisted read through publication.
+    pub(crate) fn matches_pin(&self, scope: &Scope, latest: &LogPin) -> bool {
+        &self.scope == scope && &self.checkpoint == latest
+    }
+}
+
+#[cfg(target_os = "macos")]
+impl DetachedWorkspace {
+    pub(crate) fn assemble(self) -> Result<AssembledRevision, ReconstructionError> {
+        let workspace = self.reservation.assemble(
+            self.header,
+            self.history,
+            self.conversations,
+            self.plugins,
+            self.drafts,
+        )?;
+        Ok(AssembledRevision {
+            scope: self.scope,
+            checkpoint: self.checkpoint,
+            workspace,
+        })
+    }
 }
 
 impl StagedRevision {
@@ -68,6 +108,9 @@ impl StagedRevision {
         {
             return Err(ReconstructionError::Inventory);
         }
+        #[cfg(target_os = "macos")]
+        let owner_stage = WorkspaceReservation::reserve(app_data)?;
+        #[cfg(not(target_os = "macos"))]
         let owner_stage = staging_dir(app_data, ".sync-reconstruction-")?;
         let root = owner_stage.path();
         let [header, conversations, plugins, drafts] =
@@ -106,6 +149,9 @@ impl StagedRevision {
             conversations,
             plugins,
             drafts,
+            #[cfg(target_os = "macos")]
+            reservation: owner_stage,
+            #[cfg(not(target_os = "macos"))]
             _stage: owner_stage,
         })
     }

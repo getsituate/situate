@@ -84,11 +84,20 @@ pub fn stage_local_history(
 }
 
 /// Private bare history verified by both the bounded Git reader and the content writer.
-pub struct ValidatedGitHistory(MaterializedPack);
+pub struct ValidatedGitHistory {
+    pack: MaterializedPack,
+    #[cfg(target_os = "macos")]
+    roots: GitHistoryRoots,
+}
 
 impl ValidatedGitHistory {
     pub fn path(&self) -> &Path {
-        self.0.path()
+        self.pack.path()
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn roots(&self) -> &GitHistoryRoots {
+        &self.roots
     }
 }
 
@@ -110,7 +119,11 @@ pub fn stage_authenticated_history(
     let staged = materialize_decoded_pack(decoded, &ids, &parent)?;
     let repo = Repository::open_bare(staged.path())?;
     git_snapshot::install_staged_refs(&repo, roots)?;
-    Ok(ValidatedGitHistory(staged))
+    Ok(ValidatedGitHistory {
+        pack: staged,
+        #[cfg(target_os = "macos")]
+        roots: roots.clone(),
+    })
 }
 
 fn staging_parent(private_staging: &Path) -> Result<std::path::PathBuf> {
