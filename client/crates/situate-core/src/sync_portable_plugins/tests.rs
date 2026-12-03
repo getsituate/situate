@@ -30,6 +30,110 @@ fn activation_record(package: &sources::PackageRevision) -> Vec<u8> {
     format!("{{\n \"publication\":\"{ATTEMPT}\", \"generation\":\"{DRAFT}\",\n \"version\":1, \"plugins\":[{{\"id\":\"{ID}\",\"incarnation\":\"{}\",\"enabled\":true,\"revision\":\"{}\"}}]\n}}\n", package.incarnation.as_ref().unwrap(), package.revision).into_bytes()
 }
 
+fn fork_sources() -> (
+    tempfile::TempDir,
+    tempfile::TempDir,
+    sources::PackageRevision,
+) {
+    let local = workspace();
+    let incoming = workspace();
+    let base = source(local.path());
+    let stage = temp();
+    let copy = reconstruct(&capture(local.path()).unwrap(), stage.path()).unwrap();
+    fs::rename(
+        copy.path().join("plugins"),
+        incoming.path().join(".situate/plugins"),
+    )
+    .unwrap();
+    (local, incoming, base)
+}
+
+fn edit_source(root: &Path, text: &str) -> sources::PackageRevision {
+    let old = sources::read(root, ID, "SKILL.md").unwrap();
+    sources::write(root, ID, "SKILL.md", text, Some(&old.revision)).unwrap();
+    sources::snapshot(root, ID).unwrap()
+}
+
+#[test]
+fn fork_proof_exposes_only_exact_source_commits_and_trees() {
+    use git2::{Oid, Repository};
+
+    let (local, incoming, base) = fork_sources();
+    let left = edit_source(local.path(), "Left change\n");
+    let right = edit_source(incoming.path(), "Right change\n");
+    let left_export = capture(local.path()).unwrap();
+    let right_export = capture(incoming.path()).unwrap();
+    let revision = |root: &Path, revision: &str| {
+        let repo = Repository::open_bare(root.join(".situate/plugins/sample/.situate/history.git"))
+            .unwrap();
+        let commit = Oid::from_str(revision).unwrap();
+        let tree = repo.find_commit(commit).unwrap().tree_id();
+        DetachedSourceRevision { commit, tree }
+    };
+    assert_eq!(
+        detached_source_ancestry(&left_export, &right_export).unwrap(),
+        vec![DetachedSourceAncestry {
+            plugin_id: ID.into(),
+            common: Oid::from_str(&base.revision).unwrap(),
+            local: revision(local.path(), &left.revision),
+            incoming: revision(incoming.path(), &right.revision),
+        }]
+    );
+    assert_eq!(capture(local.path()).unwrap(), left_export);
+    assert_eq!(capture(incoming.path()).unwrap(), right_export);
+}
+
+#[test]
+fn source_metadata_does_not_infer_forks_from_updates_or_reused_package_ids() {
+    let (local, incoming, _) = fork_sources();
+    let base = capture(local.path()).unwrap();
+    edit_source(incoming.path(), "Next\n");
+    let next = capture(incoming.path()).unwrap();
+    assert!(detached_source_ancestry(&base, &next).unwrap().is_empty());
+    assert!(detached_source_ancestry(&next, &base).unwrap().is_empty());
+    edit_source(local.path(), "Another edit\n");
+    let local = capture(local.path()).unwrap();
+    assert_eq!(detached_source_ancestry(&local, &next).unwrap().len(), 1);
+    fs::write(
+        incoming
+            .path()
+            .join(".situate/plugins/sample/.runtime/identity"),
+        DRAFT,
+    )
+    .unwrap();
+    let replacement = capture(incoming.path()).unwrap();
+    assert!(
+        detached_source_ancestry(&local, &replacement)
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn requires_distinct_source_trees_and_two_valid_exports() {
+    let (local, incoming, _) = fork_sources();
+    edit_source(local.path(), "Left\n");
+    edit_source(incoming.path(), "Right\n");
+    let left = edit_source(local.path(), "Same result\n");
+    let right = edit_source(incoming.path(), "Same result\n");
+    assert_ne!(left.revision, right.revision);
+    let local = capture(local.path()).unwrap();
+    let incoming = capture(incoming.path()).unwrap();
+    assert!(
+        detached_source_ancestry(&local, &incoming)
+            .unwrap()
+            .is_empty()
+    );
+    let mut invalid: Value = serde_json::from_slice(&incoming).unwrap();
+    invalid["records"].as_array_mut().unwrap().retain(|record| {
+        !record["path"]
+            .as_str()
+            .unwrap()
+            .ends_with("/refs/heads/main")
+    });
+    assert!(detached_source_ancestry(&local, &serde_json::to_vec(&invalid).unwrap()).is_err());
+}
+
 #[test]
 fn release_shaped_storage_reopens_without_applying_activation() {
     let root = workspace();

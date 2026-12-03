@@ -188,6 +188,13 @@ impl Records {
     }
 
     pub(crate) fn validate(&self) -> io::Result<()> {
+        self.validate_with_source_history(|_, _, _, _| Ok(()))
+    }
+
+    pub(crate) fn validate_with_source_history(
+        &self,
+        mut inspect: impl FnMut(&str, &str, &git2::Repository, git2::Oid) -> io::Result<()>,
+    ) -> io::Result<()> {
         let mut files = BTreeMap::new();
         let mut folded = HashSet::new();
         let mut bytes = 0usize;
@@ -213,7 +220,7 @@ impl Records {
             files.insert(path.as_str(), data.as_deref());
             previous = path;
         }
-        validate_records(&files)
+        validate_records(&files, &mut inspect)
     }
 
     pub(crate) fn write_to_fresh_stage(&self, stage: &Dir) -> io::Result<()> {
@@ -247,7 +254,10 @@ impl Records {
     }
 }
 
-fn validate_records(files: &Entries<'_>) -> io::Result<()> {
+fn validate_records(
+    files: &Entries<'_>,
+    inspect: &mut impl FnMut(&str, &str, &git2::Repository, git2::Oid) -> io::Result<()>,
+) -> io::Result<()> {
     let mut inflated = MAX_INFLATED;
     let mut draft_ids = HashSet::new();
     let mut packages = 0;
@@ -382,7 +392,15 @@ fn validate_records(files: &Entries<'_>) -> io::Result<()> {
             let manifest = pinned
                 .get(path)
                 .map(|(id, revision)| (*id, revision.as_str()));
-            history::validate(files, path, scope, manifest, &mut inflated)?;
+            let (repo, head) = history::validate(files, path, scope, manifest, &mut inflated)?;
+            if let Some(id) = path
+                .strip_prefix("plugins/")
+                .and_then(|path| path.strip_suffix("/.situate/history.git"))
+                .filter(|id| valid_id(id))
+                && let Ok(incarnation) = identity(files, &format!("plugins/{id}/.runtime"))
+            {
+                inspect(id, incarnation, &repo, head)?;
+            }
         }
     }
     Ok(())
