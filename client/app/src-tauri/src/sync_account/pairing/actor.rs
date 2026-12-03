@@ -61,6 +61,7 @@ pub(crate) struct AttemptActor {
     outbound: mpsc::Sender<Command>,
     stopped: CancellationToken,
     deadline: Deadline,
+    request: situate_sync_protocol::Id,
 }
 
 impl AttemptActor {
@@ -80,6 +81,7 @@ impl AttemptActor {
             return Err(PairingError::ScopeMismatch);
         }
         let deadline = live.deadline;
+        let request = attempt.view.context.attempt;
         let remaining = deadline.check()?;
         let (outbound, mut commands) = mpsc::channel::<Command>(1);
         let stopped = CancellationToken::new();
@@ -124,7 +126,12 @@ impl AttemptActor {
             outbound,
             stopped,
             deadline,
+            request,
         })
+    }
+
+    pub(crate) fn request_id(&self) -> situate_sync_protocol::Id {
+        self.request
     }
 
     pub(crate) async fn call(&self, owner: &Owner, action: Action) -> Result<Status, PairingError> {

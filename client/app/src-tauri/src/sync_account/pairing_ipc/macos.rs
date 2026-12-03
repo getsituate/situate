@@ -158,6 +158,11 @@ pub(super) async fn dispatch(
             )
             .await;
         }
+        Request::References { scope } => {
+            return Ok(approver::open(app, window, &scope, &data, namespace)
+                .await?
+                .references());
+        }
         Request::Inbox {
             email,
             scope,
@@ -245,8 +250,9 @@ async fn run_start(
     if !slot.valid() {
         return Err(CLOSED.into());
     }
+    let request = actor.request_id();
     slot.actor.set(actor).map_err(|_| FAILED)?;
-    Ok(Reply::Started { attempt })
+    Ok(Reply::Started { attempt, request })
 }
 
 async fn start(

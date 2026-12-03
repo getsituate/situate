@@ -54,6 +54,8 @@ pub(crate) enum Reply {
         account: Uuid,
         device: Uuid,
         copies: Vec<Uuid>,
+        #[serde(rename = "approvingDevices")]
+        approving_devices: std::collections::BTreeMap<Uuid, Vec<Uuid>>,
         next: Option<Uuid>,
     },
     #[cfg(target_os = "macos")]

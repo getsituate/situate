@@ -72,6 +72,12 @@ pub(super) async fn open(
 }
 
 impl Approver {
+    pub(super) fn references(&self) -> Reply {
+        Reply::References {
+            copy: Uuid::from_bytes(*self.held.linked.scope().copy.as_bytes()),
+            device: Uuid::from_bytes(*self.held.linked.actor().as_bytes()),
+        }
+    }
     fn context(
         &self,
         service: &Service,

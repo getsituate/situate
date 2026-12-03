@@ -10,15 +10,15 @@ const second = Array<number>(32).fill(12);
 const attempt = "74db5da0-f083-4484-ae57-d68584c7659d";
 const requesters = [
   "e37c6399-70fe-4232-8b12-e00e668c673a",
-  "a5e425ac-3e93-4564-8aa6-5510e533b609",
+  "a5e425ac-3e93-4564-8aa6-5510668c673a",
 ];
 const button = (page: Page, name: string) =>
   page.getByRole("button", { name, exact: true });
 
-async function review(page: Page, labels: boolean) {
+async function review(page: Page, hasOffers: boolean) {
   await workspaceFixture(page, shellState);
   await page.addInitScript(
-    ({ labels, first, second, attempt, requesters }) => {
+    ({ hasOffers, first, second, attempt, requesters }) => {
       Reflect.set(window, "__syncPilotPreference", () => true);
       Reflect.set(window, "__syncSetupInvoke", () => ({
         kind: "status",
@@ -35,25 +35,25 @@ async function review(page: Page, labels: boolean) {
         "__syncPairingInvoke",
         (request: { action: string }) => {
           switch (request.action) {
+            case "references":
+              return {
+                kind: "references",
+                copy: "f73f286f-a4c5-4470-9c94-4aae1c3d77ff",
+                device: "c1c6bda8-965d-4c85-8113-f11f88ba8707",
+              };
             case "inbox":
               return {
                 kind: "offers",
-                offers: [
-                  { attempt: first, requester: requesters[0] },
-                  { attempt: second, requester: requesters[1] },
-                ],
+                offers: hasOffers
+                  ? [
+                      { attempt: first, requester: requesters[0] },
+                      { attempt: second, requester: requesters[1] },
+                    ]
+                  : [],
                 next: null,
-                ...(labels
-                  ? {
-                      requesterLabels: {
-                        [requesters[0]!]: "Studio desktop",
-                        [requesters[1]!]: "Field laptop",
-                      },
-                    }
-                  : {}),
               };
             case "join":
-              return { kind: "started", attempt };
+              return { kind: "started", attempt, request: second };
             case "poll":
               return confirmed
                 ? { kind: "grantSent" }
@@ -69,11 +69,17 @@ async function review(page: Page, labels: boolean) {
         },
       );
     },
-    { labels, first, second, attempt, requesters },
+    { hasOffers, first, second, attempt, requesters },
   );
   await page.goto("/");
   await button(page, "Settings").click();
   await button(page, "Synchronization").click();
+  await expect(
+    page.getByText("f73f 286f a4c5 4470 9c94 4aae 1c3d 77ff", { exact: true }),
+  ).toBeVisible();
+  await expect(
+    page.getByText("c1c6 bda8 965d 4c85 8113 f11f 88ba 8707", { exact: true }),
+  ).toBeVisible();
   await button(page, "Review device requests").click();
   await page
     .getByRole("textbox", { name: "Email address", exact: true })
@@ -98,13 +104,14 @@ function requests(page: Page) {
   );
 }
 
-test("does not offer approval for unidentified devices", async ({ page }) => {
+test("shows enrolled references before any device has requested access", async ({
+  page,
+}) => {
   await review(page, false);
-  await expect(
-    page.getByText(/Some devices couldn’t be identified/),
-  ).toBeVisible();
+  await expect(page.getByText("No device requests.")).toBeVisible();
   await expect(button(page, "Review request")).toHaveCount(0);
   expect(await requests(page)).toEqual([
+    { action: "references", scope: garden.id },
     { action: "inbox", email, scope: garden.id, after: null },
   ]);
 });
@@ -114,13 +121,20 @@ for (const matches of [true, false]) {
     page,
   }) => {
     await review(page, true);
-    await button(page, "Review request from Field laptop").click();
+    await expect(
+      button(page, "Review device e00e 668c 673a, request 0b0b 0b0b"),
+    ).toBeVisible();
+    await button(
+      page,
+      "Review device 5510 668c 673a, request 0c0c 0c0c",
+    ).click();
     const dialog = page.getByRole("dialog", { name: "Approve device access" });
     await expect(
-      dialog.getByText(`Field laptop wants to open ${garden.name}.`),
+      dialog.getByText(`A device is requesting access to ${garden.name}.`),
     ).toBeVisible();
     await expect(dialog.getByText("731204", { exact: true })).toBeVisible();
     expect(await requests(page)).toEqual([
+      { action: "references", scope: garden.id },
       { action: "inbox", email, scope: garden.id, after: null },
       { action: "join", email, scope: garden.id, offer: second, after: null },
       { action: "poll", attempt },
@@ -130,7 +144,7 @@ for (const matches of [true, false]) {
     await expect(dialog.getByRole("status")).toContainText(
       matches ? "Approval sent" : "The request was declined",
     );
-    expect((await requests(page)).slice(3)).toEqual(
+    expect((await requests(page)).slice(4)).toEqual(
       matches
         ? [
             { action: "confirmMatch", attempt },

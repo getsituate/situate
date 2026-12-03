@@ -12,6 +12,9 @@ pub(crate) enum Request {
         selected: Selection,
         approver: Uuid,
     },
+    References {
+        scope: String,
+    },
     Inbox {
         email: String,
         scope: String,
@@ -55,7 +58,9 @@ pub(crate) enum Reply {
     #[cfg(target_os = "macos")]
     GrantSent,
     #[cfg(target_os = "macos")]
-    Started { attempt: Uuid },
+    Started { attempt: Uuid, request: [u8; 32] },
+    #[cfg(target_os = "macos")]
+    References { copy: Uuid, device: Uuid },
     #[cfg(target_os = "macos")]
     Comparing { code: String },
     #[cfg(target_os = "macos")]
