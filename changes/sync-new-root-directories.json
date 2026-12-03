@@ -1,0 +1,9 @@
+{
+  "schemaVersion": 2,
+  "id": "sync-new-root-directories",
+  "locales": {
+    "en": { "title": "Changes", "entries": [] },
+    "de": { "title": "Änderungen", "entries": [] }
+  },
+  "emptyReason": "Automatic integration of incoming directories is limited to the local synchronization pilot."
+}

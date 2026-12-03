@@ -9,6 +9,18 @@ use std::{
 thread_local! {
     static COLLISION: RefCell<Option<&'static str>> = const { RefCell::new(None) };
     static INTERRUPT_AFTER_REF: Cell<bool> = const { Cell::new(false) };
+    static DIRECTORY_RACE: Cell<Option<DirectoryRace>> = const { Cell::new(None) };
+}
+
+#[derive(Clone, Copy)]
+enum DirectoryRace {
+    OccupyAlias,
+    OccupyAtRename,
+    StagedIdentity,
+    PublishedIdentity,
+    PublishedChildIdentity,
+    ExtraStageFile,
+    Draft,
 }
 
 pub(super) fn after_ref() -> Result<()> {
@@ -18,13 +30,62 @@ pub(super) fn after_ref() -> Result<()> {
     Ok(())
 }
 
-pub(super) fn before_addition(root: &Dir, name: &str) {
+pub(super) fn before_rename(root: &Dir, name: &str) {
     COLLISION.with(|target| {
         if *target.borrow() == Some(name) {
             target.take();
             root.write(name, b"external work").unwrap();
         }
     });
+    if matches!(DIRECTORY_RACE.get(), Some(DirectoryRace::OccupyAtRename)) {
+        DIRECTORY_RACE.take();
+        root.create_dir(name).unwrap();
+    }
+}
+
+pub(super) fn before_addition(store: &mut ContentStore, stage: &str) {
+    match DIRECTORY_RACE.take() {
+        Some(DirectoryRace::OccupyAlias) => {
+            store.root.create_dir("PROJECT").unwrap();
+            store
+                .root
+                .write("PROJECT/unrelated.txt", b"local work")
+                .unwrap();
+        }
+        Some(DirectoryRace::StagedIdentity) => replace_directory(&store.history_dir, stage),
+        Some(DirectoryRace::ExtraStageFile) => {
+            store
+                .history_dir
+                .write(format!("{stage}/.DS_Store"), b"untracked")
+                .unwrap();
+        }
+        Some(DirectoryRace::Draft) => store.stage_draft(&descendant_draft()).unwrap(),
+        race => DIRECTORY_RACE.set(race),
+    }
+}
+
+pub(super) fn after_addition(store: &ContentStore, name: &str) {
+    match DIRECTORY_RACE.take() {
+        Some(DirectoryRace::PublishedIdentity) => replace_directory(&store.root, name),
+        Some(DirectoryRace::PublishedChildIdentity) => {
+            let path = format!("{name}/nested/entry.md");
+            store
+                .root
+                .rename(&path, &store.root, ".situate-write-detached")
+                .unwrap();
+            store.root.write(path, b"incoming text").unwrap();
+        }
+        _ => {}
+    }
+}
+
+fn replace_directory(parent: &Dir, name: &str) {
+    parent.rename(name, parent, "detached").unwrap();
+    parent.create_dir_all(format!("{name}/nested")).unwrap();
+    parent
+        .write(format!("{name}/nested/entry.md"), b"incoming text")
+        .unwrap();
+    parent.write(format!("{name}/data.bin"), [0, 0xff]).unwrap();
 }
 
 const LIMIT: u64 = 1024 * 1024;
@@ -45,6 +106,8 @@ impl Copies {
         for root in [&local, &incoming] {
             fs::create_dir(root.path().join(".situate")).unwrap();
             fs::write(root.path().join("original.md"), b"same bytes").unwrap();
+            fs::create_dir(root.path().join("existing")).unwrap();
+            fs::write(root.path().join("existing/local.md"), b"existing bytes").unwrap();
         }
         let writer = ContentStore::open(local.path()).unwrap();
         copy_directory(
@@ -66,6 +129,14 @@ impl Copies {
         self.writer
             .select_git_history(self.local.path(), self.private.path())
             .unwrap()
+    }
+
+    fn add_incoming_directory(&mut self) {
+        let root = self.incoming.path().join("project");
+        fs::create_dir_all(root.join("nested")).unwrap();
+        fs::write(root.join("nested/entry.md"), b"incoming text").unwrap();
+        fs::write(root.join("data.bin"), [0, 0xff]).unwrap();
+        self.other.record_external_changes().unwrap();
     }
 
     fn stage_incoming(&self) -> (StagedPack, GitHistoryRoots) {
@@ -167,8 +238,215 @@ fn adds_incoming_files_with_original_anchors_without_touching_local_files_or_dra
 }
 
 #[test]
+fn publishes_a_complete_new_directory_with_the_original_nested_anchor() {
+    let mut copies = Copies::new();
+    copies.add_incoming_directory();
+    let anchor = copies
+        .other
+        .capture_reference("synthetic", "project/nested/entry.md", None)
+        .unwrap();
+    let local = copies.local_selection();
+    let (incoming, roots) = copies.stage_incoming();
+    prepare_copy(&local, &incoming, &roots)
+        .unwrap()
+        .apply(&mut copies.writer)
+        .unwrap();
+
+    drop(copies.writer);
+    let root = copies.local.path();
+    let reopened = ContentStore::open(root).unwrap();
+    assert_eq!(tip(&reopened), roots.active);
+    assert_eq!(fs::read(root.join("original.md")).unwrap(), b"same bytes");
+    assert_eq!(fs::read(root.join("project/data.bin")).unwrap(), [0, 0xff]);
+    assert_eq!(
+        reopened.resolve_reference(&anchor).unwrap().unwrap().2.text,
+        "incoming text"
+    );
+    assert!(!is_interrupted(&reopened.history_dir).unwrap());
+}
+
+#[test]
+fn rejects_a_directory_that_changes_on_the_suffix() {
+    let mut copies = Copies::new();
+    copies.add_incoming_directory();
+    copies
+        .other
+        .create_text("project/later.md", "another entry")
+        .unwrap();
+    let local = copies.local_selection();
+    let (incoming, roots) = copies.stage_incoming();
+    assert!(matches!(
+        prepare_copy(&local, &incoming, &roots),
+        Err(ApplyError::Unsupported)
+    ));
+    assert!(!copies.local.path().join("project").exists());
+}
+
+#[test]
+fn rejects_adding_to_a_directory_already_in_the_common_history() {
+    let mut copies = Copies::new();
+    copies
+        .other
+        .create_text("existing/next.md", "another entry")
+        .unwrap();
+    let local = copies.local_selection();
+    let (incoming, roots) = copies.stage_incoming();
+    assert!(matches!(
+        prepare_copy(&local, &incoming, &roots),
+        Err(ApplyError::Unsupported)
+    ));
+    assert_eq!(
+        fs::read(copies.local.path().join("existing/local.md")).unwrap(),
+        b"existing bytes"
+    );
+    assert!(!copies.local.path().join("existing/next.md").exists());
+}
+
+#[test]
+fn bounds_total_pinned_entries_across_all_new_subtrees_before_writing() {
+    // Two roots and two nested directories plus 124 files exactly fit 128 pins.
+    for (second_file_count, fits) in [(62, true), (63, false)] {
+        let mut copies = Copies::new();
+        for (name, count) in [("first", 62), ("second", second_file_count)] {
+            let folder = copies.incoming.path().join(name).join("nested");
+            fs::create_dir_all(&folder).unwrap();
+            for index in 0..count {
+                fs::write(folder.join(format!("entry-{index}.md")), b"shared bytes").unwrap();
+            }
+        }
+        copies.other.record_external_changes().unwrap();
+        let local = copies.local_selection();
+        let (incoming, roots) = copies.stage_incoming();
+        let prepared = prepare_copy(&local, &incoming, &roots);
+        if fits {
+            prepared.unwrap().apply(&mut copies.writer).unwrap();
+            assert_eq!(tip(&copies.writer), roots.active);
+            for name in ["first", "second"] {
+                assert_eq!(
+                    fs::read(copies.local.path().join(name).join("nested/entry-61.md")).unwrap(),
+                    b"shared bytes"
+                );
+            }
+        } else {
+            assert!(matches!(prepared, Err(ApplyError::Unsupported)));
+            assert_eq!(tip(&copies.writer), local.roots().active);
+            assert!(!copies.local.path().join("first").exists());
+            assert!(!is_interrupted(&copies.writer.history_dir).unwrap());
+            assert!(!copies.writer.history_dir.entries().unwrap().any(|entry| {
+                entry
+                    .unwrap()
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with(".situate-write-")
+            }));
+        }
+    }
+}
+
+fn descendant_draft() -> Draft {
+    Draft {
+        path: "PROJECT/new/location.md".into(),
+        base: None,
+        text: "local draft".into(),
+    }
+}
+
+#[test]
+fn descendant_draft_blocks_a_new_directory_even_if_not_present_in_the_incoming_tree() {
+    let mut copies = Copies::new();
+    copies.add_incoming_directory();
+    let draft = descendant_draft();
+    copies.writer.stage_draft(&draft).unwrap();
+    let local = copies.local_selection();
+    let (incoming, roots) = copies.stage_incoming();
+    assert!(matches!(
+        prepare_copy(&local, &incoming, &roots)
+            .unwrap()
+            .apply(&mut copies.writer),
+        Err(ApplyError::Stale)
+    ));
+    assert_eq!(copies.writer.drafts().unwrap(), vec![draft]);
+    assert!(!copies.local.path().join("project").exists());
+    assert!(!is_interrupted(&copies.writer.history_dir).unwrap());
+}
+
+fn interrupted_directory_apply(race: DirectoryRace) -> Copies {
+    let mut copies = Copies::new();
+    copies.add_incoming_directory();
+    let local = copies.local_selection();
+    let (incoming, roots) = copies.stage_incoming();
+    DIRECTORY_RACE.set(Some(race));
+    assert!(matches!(
+        prepare_copy(&local, &incoming, &roots)
+            .unwrap()
+            .apply(&mut copies.writer),
+        Err(ApplyError::Interrupted)
+    ));
+    assert_eq!(tip(&copies.writer), local.roots().active);
+    assert!(is_interrupted(&copies.writer.history_dir).unwrap());
+    assert!(copies.writer.repo.find_commit(roots.active).is_ok());
+    copies
+}
+
+#[test]
+fn late_directory_occupants_are_not_published_over_or_written_into() {
+    let occupied = interrupted_directory_apply(DirectoryRace::OccupyAtRename);
+    let root = occupied.local.path();
+    assert!(fs::read_dir(root.join("project")).unwrap().next().is_none());
+    drop(occupied.writer);
+    assert!(ContentStore::open(root).is_err());
+
+    let alias = interrupted_directory_apply(DirectoryRace::OccupyAlias);
+    let root = alias.local.path();
+    assert_eq!(
+        fs::read(root.join("PROJECT/unrelated.txt")).unwrap(),
+        b"local work"
+    );
+    assert!(!root.join("project/nested").exists());
+}
+
+#[test]
+fn a_late_descendant_draft_survives_without_publishing_the_directory() {
+    let copies = interrupted_directory_apply(DirectoryRace::Draft);
+    assert_eq!(copies.writer.drafts().unwrap(), vec![descendant_draft()]);
+    assert!(!copies.local.path().join("project").exists());
+}
+
+#[test]
+fn detects_identical_directory_replacements_on_both_sides_of_publication() {
+    let staged = interrupted_directory_apply(DirectoryRace::StagedIdentity);
+    assert!(!staged.local.path().join("project").exists());
+    assert!(staged.writer.history_dir.is_dir("detached/nested"));
+
+    let published = interrupted_directory_apply(DirectoryRace::PublishedIdentity);
+    let root = published.local.path();
+    for directory in ["project", "detached"] {
+        assert_eq!(
+            fs::read(root.join(directory).join("nested/entry.md")).unwrap(),
+            b"incoming text"
+        );
+    }
+}
+
+#[test]
+fn detects_an_identical_nested_file_replacement_before_advancing_history() {
+    let copies = interrupted_directory_apply(DirectoryRace::PublishedChildIdentity);
+    let root = copies.local.path();
+    for path in ["project/nested/entry.md", ".situate-write-detached"] {
+        assert_eq!(fs::read(root.join(path)).unwrap(), b"incoming text");
+    }
+}
+
+#[test]
+fn does_not_publish_untracked_files_from_the_private_stage() {
+    let copies = interrupted_directory_apply(DirectoryRace::ExtraStageFile);
+    assert!(!copies.local.path().join("project").exists());
+}
+
+#[test]
 fn a_written_ref_does_not_make_an_interrupted_apply_successful() {
     let mut copies = Copies::new();
+    copies.add_incoming_directory();
     copies
         .other
         .create_text("incoming.md", "from another device")
@@ -193,6 +471,10 @@ fn a_written_ref_does_not_make_an_interrupted_apply_successful() {
     assert_eq!(
         fs::read(root.join("incoming.md")).unwrap(),
         b"from another device"
+    );
+    assert_eq!(
+        fs::read(root.join("project/nested/entry.md")).unwrap(),
+        b"incoming text"
     );
     assert_eq!(
         fs::read_to_string(root.join(".situate/history.git").join(INTENT)).unwrap(),
