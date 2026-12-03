@@ -34,6 +34,7 @@ use super::{
 #[cfg(any(target_os = "macos", test))]
 pub(crate) mod actor;
 mod admission;
+mod cancellation;
 #[cfg(test)]
 pub(super) mod tests;
 
@@ -246,6 +247,15 @@ impl Service {
     ) -> Result<PairingAdmission, PairingError> {
         admission::resume(self.pairing_selection(data, email, target)?, resume, keys).await
     }
+
+    pub(crate) async fn resume_pairing_cancellation(
+        &self,
+        data: &Path,
+        email: &str,
+        target: PairingTarget,
+    ) -> Result<(), PairingError> {
+        cancellation::resume(self.pairing_selection(data, email, target)?).await
+    }
 }
 
 async fn request(
@@ -301,6 +311,13 @@ async fn join(
     let claim = Claim::take(target)?;
     let joined = Instant::now();
     let records = selection.records().await?;
+    let data = selection.data.clone();
+    if records
+        .prepare_selected(move || cancellation::has_pending(&data, target))
+        .await??
+    {
+        return Err(PairingError::Pending);
+    }
     let (log, key, _) = load_verified_member(
         &records,
         selection.key_vault.clone(),
@@ -520,16 +537,16 @@ impl PairingAttempt {
     /// Stops locally before sending cancellation. Never cancels an already
     /// journaled admission; its outcome needs exact receipt resolution.
     pub(crate) async fn cancel(&mut self) -> Result<(), PairingError> {
-        self.live.take().ok_or(PairingError::Closed)?;
+        let Live { _claim, .. } = self.live.take().ok_or(PairingError::Closed)?;
         let records = self.selection.records().await?;
-        let action = PairingAction::Cancel {
-            operation: random()?,
-            attempt: self.view.context.attempt,
-        };
-        let PairingResponse::Cancellation(_) = exchange(&records, self.view.scope, action).await?
-        else {
-            return Err(PairingError::InvalidReply);
-        };
+        let record =
+            cancellation::confirm(&self.selection, &records, Some(self.view.context.attempt))
+                .await?;
+        let target = self.selection.target;
+        let data = self.selection.data.clone();
+        records
+            .prepare_selected(move || cancellation::resolve(&data, target, &record))
+            .await??;
         Ok(())
     }
 }

@@ -19,6 +19,7 @@ pub(crate) struct DeviceKeys {
 pub(crate) enum Action {
     Poll,
     ConfirmMatch,
+    Decline,
 }
 
 pub(crate) enum Status {
@@ -28,11 +29,12 @@ pub(crate) enum Status {
     WaitingForPeer,
     GrantSent,
     Admitted,
+    Declined,
 }
 
 impl Status {
     fn finished(&self) -> bool {
-        matches!(self, Self::GrantSent | Self::Admitted)
+        matches!(self, Self::GrantSent | Self::Admitted | Self::Declined)
     }
 }
 
@@ -144,6 +146,11 @@ impl AttemptActor {
         self.stopped.cancel();
     }
 
+    #[cfg(test)]
+    pub(crate) async fn wait_closed(&self) {
+        self.outbound.closed().await;
+    }
+
     fn closed(&self) -> PairingError {
         self.deadline.check().err().unwrap_or(PairingError::Closed)
     }
@@ -179,6 +186,10 @@ impl Session {
             hpke: &self.keys.hpke,
         };
         match (action, self.phase) {
+            (Action::Decline, _) => {
+                self.attempt.cancel().await?;
+                Ok(Status::Declined)
+            }
             (Action::Poll, Phase::WaitingForCode) => {
                 let Some(code) = self.attempt.poll_comparison().await? else {
                     return Ok(Status::WaitingForCode);

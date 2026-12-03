@@ -24,6 +24,24 @@ pub(in crate::sync_account) async fn resume_with_vaults(
     .await
 }
 
+pub(in crate::sync_account) async fn resume_cancellation_with_vault(
+    client: Arc<Client>,
+    data: &Path,
+    email: &str,
+    target: PairingTarget,
+    account_vault: Arc<dyn Vault>,
+) -> Result<(), PairingError> {
+    cancellation::resume(Selection {
+        client,
+        data: data.to_owned(),
+        email: email.to_owned(),
+        target,
+        key_vault: account_vault.clone(),
+        account_vault,
+    })
+    .await
+}
+
 pub(in crate::sync_account) fn recipient_actor_after_opening(
     session: (Arc<Client>, Arc<dyn Vault>, &Path, &str),
     owner: actor::Owner,
