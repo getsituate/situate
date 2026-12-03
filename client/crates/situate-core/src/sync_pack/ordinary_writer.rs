@@ -2,6 +2,7 @@ use std::{
     fs::File,
     io::{self, BufWriter, Seek, Write},
     path::Path,
+    time::{Duration, Instant},
 };
 
 use flate2::{Compression, write::ZlibEncoder};
@@ -10,7 +11,7 @@ use sha1collisiondetection::Sha1CD;
 
 use super::{
     LocalPack, NETWORK_PREFLIGHT_CAPS, PACK_V2, PackObjectKind, PackPreflightLimits,
-    export_staging, invalid_pack, pack_object_limit, pack_size_limit, staging_file,
+    export_staging, graph::Graph, invalid_pack, pack_object_limit, pack_size_limit, staging_file,
     write_loose_header,
 };
 
@@ -25,6 +26,7 @@ pub(crate) fn export_verified_ordinary_objects(
     source: &Repository,
     workspace_root: &Path,
     objects: &[Oid],
+    roots: &[[u8; 20]],
     private_staging: &Path,
     max_pack_bytes: u64,
 ) -> io::Result<LocalPack> {
@@ -40,6 +42,22 @@ pub(crate) fn export_verified_ordinary_objects(
     };
     let staging = export_staging(source, workspace_root, private_staging)?;
     let database = source.odb().map_err(io::Error::other)?;
+    if objects.len() > limits.objects as usize {
+        return Err(pack_object_limit());
+    }
+    let mut graph = Graph::new(objects.len(), Instant::now() + Duration::from_secs(30));
+    for &id in objects {
+        let (size, object_type) = database.read_header(id).map_err(io::Error::other)?;
+        let id_bytes = id.as_bytes().try_into().map_err(invalid_pack)?;
+        graph.add(id_bytes, object_kind(object_type)?, size as u64, || {
+            let object = database.read(id).map_err(io::Error::other)?;
+            if object.kind() != object_type || object.data().len() != size {
+                return Err(invalid_pack("Git object does not match its header"));
+            }
+            Ok(object.data().to_vec())
+        })?;
+    }
+    graph.verify(roots)?;
     write_pack(&database, objects, &staging, limits)
 }
 
@@ -78,12 +96,7 @@ fn write_pack(
     output.write_all(&(objects.len() as u32).to_be_bytes())?;
     for &id in objects {
         let (size, object_type) = database.read_header(id).map_err(io::Error::other)?;
-        let kind = match object_type {
-            ObjectType::Commit => PackObjectKind::Commit,
-            ObjectType::Tree => PackObjectKind::Tree,
-            ObjectType::Blob => PackObjectKind::Blob,
-            _ => return Err(invalid_pack("Unsupported ordinary Git object type")),
-        };
+        let kind = object_kind(object_type)?;
         if size as u64 > limits.object_bytes || size as u64 > remaining {
             return Err(io::Error::new(
                 io::ErrorKind::FileTooLarge,
@@ -108,6 +121,15 @@ fn write_pack(
         .map_err(|error| error.into_error())?;
     file.rewind()?;
     Ok(LocalPack(file))
+}
+
+fn object_kind(object_type: ObjectType) -> io::Result<PackObjectKind> {
+    match object_type {
+        ObjectType::Commit => Ok(PackObjectKind::Commit),
+        ObjectType::Tree => Ok(PackObjectKind::Tree),
+        ObjectType::Blob => Ok(PackObjectKind::Blob),
+        _ => Err(invalid_pack("Unsupported ordinary Git object type")),
+    }
 }
 
 fn write_entry(

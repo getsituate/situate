@@ -16,6 +16,8 @@ mod worker;
 
 pub use decode::{DecodedPack, DecodedPackObject, decode_authenticated_pack};
 pub use materialize::{MaterializedPack, materialize_decoded_pack};
+mod graph;
+
 pub(crate) use ordinary_writer::export_verified_ordinary_objects;
 pub use preflight::{PackObjectKind, PackPreflight, PackPreflightLimits, preflight_ordinary_pack};
 pub use worker::{preflight_authenticated_pack_isolated, run_pack_preflight_worker};

@@ -12,9 +12,10 @@ use std::{
 use flate2::{Compression, write::ZlibEncoder};
 
 use super::{DecodedPack, MaterializedPack};
-use crate::sync_pack::write_loose_header;
-
-mod graph;
+use crate::sync_pack::{
+    graph::{Graph, check_deadline},
+    write_loose_header,
+};
 
 const STAGE_NAME: &str = "sync-pack-objects-v1";
 const MAX_LOOSE_BYTES: u64 = 272 * 1024 * 1024;
@@ -28,7 +29,17 @@ pub(super) fn materialize(
     private_staging: &Path,
 ) -> io::Result<MaterializedPack> {
     let deadline = Instant::now() + DEADLINE;
-    graph::validate(&mut pack, roots, deadline)?;
+    let mut graph = Graph::new(pack.object_count(), deadline);
+    for ordinal in 0..pack.object_count() {
+        let object = pack.object(ordinal)?.ok_or(io::ErrorKind::InvalidData)?;
+        let size = object.byte_length();
+        graph.add(object.id(), object.kind(), size, || {
+            let mut body = Vec::with_capacity(size as usize);
+            object.take(size + 1).read_to_end(&mut body)?;
+            Ok(body)
+        })?;
+    }
+    graph.verify(roots)?;
     let stage = Stage::create(private_staging)?;
     let path = &stage.path;
     let objects = path.join("objects");
@@ -196,14 +207,4 @@ fn disk_budget_is_shared_across_files_and_refuses_excess_before_writing() {
         io::ErrorKind::FileTooLarge
     );
     assert_eq!(writer.file.metadata().unwrap().len(), 0);
-}
-
-fn check_deadline(deadline: Instant) -> io::Result<()> {
-    if Instant::now() >= deadline {
-        return Err(io::Error::new(
-            io::ErrorKind::TimedOut,
-            "Git object materialization timed out",
-        ));
-    }
-    Ok(())
 }

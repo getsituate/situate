@@ -97,6 +97,43 @@ fn ordinary_writer_refuses_duplicates_and_noncanonical_order() {
 }
 
 #[test]
+fn export_rejects_commit_metadata_over_the_receive_budget_before_staging_a_pack() {
+    let source = tempfile::tempdir().unwrap();
+    let stage = tempfile::tempdir().unwrap();
+    let repository = Repository::init_bare(source.path()).unwrap();
+    let tree = repository.treebuilder(None).unwrap().write().unwrap();
+    let signature =
+        git2::Signature::new("Test Writer", "writer@example.test", &git2::Time::new(0, 0)).unwrap();
+    let commit = repository
+        .commit(
+            None,
+            &signature,
+            &signature,
+            &"x".repeat(128 * 1024),
+            &repository.find_tree(tree).unwrap(),
+            &[],
+        )
+        .unwrap();
+    let mut objects = [commit, tree];
+    objects.sort_unstable();
+    let roots = [commit.as_bytes().try_into().unwrap()];
+    assert_eq!(
+        export_verified_ordinary_objects(
+            &repository,
+            source.path(),
+            &objects,
+            &roots,
+            stage.path(),
+            1024 * 1024
+        )
+        .unwrap_err()
+        .kind(),
+        io::ErrorKind::FileTooLarge
+    );
+    assert!(stage.path().read_dir().unwrap().next().is_none());
+}
+
+#[test]
 fn ordinary_writer_checks_identity_before_emitting_the_entry() {
     let claimed = Oid::hash_object(ObjectType::Blob, b"other object").unwrap();
     let mut output = Vec::new();

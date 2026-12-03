@@ -1,16 +1,14 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
-    io::{self, Read},
+    io,
     time::Instant,
 };
 
 use crate::{
     content::validate_portable_path,
     ignored_files::is_ignored,
-    sync_pack::{DecodedPack, PackObjectKind as Kind, invalid_pack},
+    sync_pack::{PackObjectKind as Kind, invalid_pack},
 };
-
-use super::check_deadline;
 
 #[cfg(test)]
 mod tests;
@@ -53,54 +51,90 @@ enum Visit {
     Finished(TreeExtent),
 }
 
-pub(super) fn validate(pack: &mut DecodedPack, roots: &[Id], deadline: Instant) -> io::Result<()> {
-    if roots.is_empty() || roots.len() > MAX_COMMITS {
-        return Err(invalid_pack("Invalid Git commit root count"));
+/// The same object-graph rules apply before encryption and after bounded decoding.
+pub(super) struct Graph {
+    ids: BTreeMap<Id, usize>,
+    nodes: Vec<Node>,
+    remaining_metadata: u64,
+    remaining_edges: usize,
+    remaining_commits: usize,
+    deadline: Instant,
+}
+
+impl Graph {
+    pub(super) fn new(count: usize, deadline: Instant) -> Self {
+        Self {
+            ids: BTreeMap::new(),
+            nodes: Vec::with_capacity(count),
+            remaining_metadata: MAX_METADATA,
+            remaining_edges: MAX_EDGES,
+            remaining_commits: MAX_COMMITS,
+            deadline,
+        }
     }
-    let mut ids = BTreeMap::new();
-    let mut nodes = Vec::with_capacity(pack.object_count());
-    let mut remaining_metadata = MAX_METADATA;
-    let mut remaining_edges = MAX_EDGES;
-    let mut remaining_commits = MAX_COMMITS;
-    let mut body = Vec::new();
-    for ordinal in 0..pack.object_count() {
-        check_deadline(deadline)?;
-        let mut object = pack.object(ordinal)?.ok_or_else(malformed)?;
-        let kind = object.kind();
-        let id = object.id();
-        if id == [0; 20] || ids.insert(id, ordinal).is_some() {
+
+    pub(super) fn add<T: AsRef<[u8]>>(
+        &mut self,
+        id: Id,
+        kind: Kind,
+        bytes: u64,
+        read: impl FnOnce() -> io::Result<T>,
+    ) -> io::Result<()> {
+        check_deadline(self.deadline)?;
+        if id == [0; 20] || self.ids.insert(id, self.nodes.len()).is_some() {
             return Err(invalid_pack("Invalid or duplicate Git object ID"));
         }
-        if kind == Kind::Blob {
-            nodes.push(Node {
+        let node = if kind == Kind::Blob {
+            Node {
                 kind,
                 edges: Vec::new(),
                 marker_shape: false,
-            });
-            continue;
-        }
-        let limit = if kind == Kind::Commit {
-            MAX_COMMIT_BYTES
+            }
         } else {
-            MAX_TREE_BYTES
+            let limit = if kind == Kind::Commit {
+                MAX_COMMIT_BYTES
+            } else {
+                MAX_TREE_BYTES
+            };
+            if bytes > limit || bytes > self.remaining_metadata {
+                return Err(metadata_limit());
+            }
+            self.remaining_metadata -= bytes;
+            let body = read()?;
+            let body = body.as_ref();
+            if body.len() as u64 != bytes {
+                return Err(malformed());
+            }
+            if kind == Kind::Commit {
+                self.remaining_commits = self
+                    .remaining_commits
+                    .checked_sub(1)
+                    .ok_or_else(metadata_limit)?;
+                commit(body, &mut self.remaining_edges)?
+            } else {
+                tree(body, &mut self.remaining_edges)?
+            }
         };
-        let bytes = object.byte_length();
-        if bytes > limit || bytes > remaining_metadata {
-            return Err(metadata_limit());
-        }
-        remaining_metadata -= bytes;
-        body.clear();
-        object.read_to_end(&mut body)?;
-        if kind == Kind::Commit {
-            remaining_commits = remaining_commits
-                .checked_sub(1)
-                .ok_or_else(metadata_limit)?;
-            nodes.push(commit(&body, &mut remaining_edges)?);
-        } else {
-            nodes.push(tree(&body, &mut remaining_edges)?);
-        }
+        self.nodes.push(node);
+        Ok(())
     }
-    closure(&nodes, &ids, roots, deadline)
+
+    pub(super) fn verify(self, roots: &[Id]) -> io::Result<()> {
+        if roots.is_empty() || roots.len() > MAX_COMMITS {
+            return Err(invalid_pack("Invalid Git commit root count"));
+        }
+        closure(&self.nodes, &self.ids, roots, self.deadline)
+    }
+}
+
+pub(super) fn check_deadline(deadline: Instant) -> io::Result<()> {
+    if Instant::now() >= deadline {
+        return Err(io::Error::new(
+            io::ErrorKind::TimedOut,
+            "Git object graph validation timed out",
+        ));
+    }
+    Ok(())
 }
 
 fn closure(
