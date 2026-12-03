@@ -548,13 +548,12 @@ fn validate_active_tree_size(
 
 fn validate_retained_deletes(marker: &Dir, deleted: &DeletedPreimages) -> Result<()> {
     let mut entries = MAX_TREE_ENTRIES;
+    let mut bytes = MAX_EXPANDED_BYTES;
     for entry in marker.entries()? {
         let name = entry?.file_name();
         let name = name.to_str().ok_or_else(invalid)?;
         if is_retained_delete_name(name) {
-            let retained = retained_entry_id(marker, name, 0, &mut entries, &mut {
-                operations::MAX_OPERATION_BYTES as usize
-            })?;
+            let retained = retained_entry_id(marker, name, 0, &mut entries, &mut bytes)?;
             // The UUID is not recorded in Git. Prove the whole entry is already
             // represented in history, without assigning it to a current path.
             if !deleted.contains(&retained) {

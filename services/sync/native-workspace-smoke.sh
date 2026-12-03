@@ -29,7 +29,7 @@ main() {
     SITUATE_RELEASE_VERSION=2026.12.4 \
     SITUATE_MIGRATION_MINIMUM_VERSIONS='{"3":"2026.11.27"}' \
     stack_run node "$root/tools/run-coordinated.mjs" -- cargo test --locked -p situate-client --lib \
-    sync_account::client::tests::workspace_smoke::two_devices_exchange_a_complete_private_workspace -- --ignored --exact
+    sync_account::client::tests::workspace_smoke::two_native_sessions_publish_and_restore_a_workspace -- --ignored --exact
 }
 
 main "$@"
