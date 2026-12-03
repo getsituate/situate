@@ -160,6 +160,7 @@ macro_rules! application_handler {
             crate::sync_account::restore_ipc::sync_restore,
             crate::sync_pilot::sync_pilot_preference,
             crate::sync_account::setup_ipc::workspace_sync_setup,
+            crate::sync_account::management_ipc::workspace_sync_management,
             crate::workspaces::workspace_snapshot,
             crate::workspaces::workspace_parent,
             crate::workspaces::workspace_preflight,
@@ -238,7 +239,9 @@ pub fn run() {
     #[cfg(any(target_os = "macos", windows))]
     let builder = builder.manage(window_placement::LastFocused::default());
     #[cfg(target_os = "macos")]
-    let builder = builder.manage(sync_account::setup::product::Sessions::default());
+    let builder = builder
+        .manage(sync_account::setup::product::Sessions::default())
+        .manage(sync_account::management_ipc::Sessions::default());
     let builder = builder
         .manage(recovery_mode)
         .manage(keyboard_shortcuts::ShortcutPlugins::default())
