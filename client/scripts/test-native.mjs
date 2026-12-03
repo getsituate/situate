@@ -130,6 +130,7 @@ export async function runNative(
     syncWorkspaceOnly,
     syncOngoing,
     syncRestart,
+    syncDeletion,
     profile,
     release,
   } = parseSmokeOptions(args);
@@ -190,6 +191,7 @@ export async function runNative(
       const { runSyncWorkspaceSmoke } = await import("./native-smoke-sync.mjs");
       return runSyncWorkspaceSmoke(executable, options, isolated, sync, phase, {
         restart: syncRestart,
+        deletion: syncDeletion,
       });
     }
     const upgradePhase = () =>

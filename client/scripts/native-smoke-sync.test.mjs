@@ -14,8 +14,9 @@ import { join } from "node:path";
 import test from "node:test";
 import { runInNewContext } from "node:vm";
 import { syncForwardArguments } from "../../tools/native-vm.mjs";
+import { parseSmokeOptions } from "./native-smoke-runtime.mjs";
 import { validateSyncHandoff } from "./native-smoke-sync-handoff.mjs";
-import { loopbackRelay } from "./native-smoke-sync.mjs";
+import { loopbackRelay, syncWorkspaceSteps } from "./native-smoke-sync.mjs";
 import { pairBridge } from "./native-smoke-sync-pair.mjs";
 import { readPackage, stagePackage } from "./native-vm-package.mjs";
 import { main as nativeMain } from "./test-native.mjs";
@@ -50,7 +51,36 @@ const syncFlags = [
   "--sync-workspace",
   "--sync-workspace-ongoing",
   "--sync-workspace-restart",
+  "--sync-workspace-copy-deletion",
+  "--sync-workspace-account-deletion",
 ];
+
+test("deletion journeys have independent setup profiles and do not replace restore or restart", () => {
+  assert.deepEqual(syncWorkspaceSteps(), ["setup", "restore"]);
+  assert.deepEqual(syncWorkspaceSteps({ restart: true }), [
+    "restart",
+    "restart-restore",
+  ]);
+  for (const deletion of ["copy-deletion", "account-deletion"]) {
+    const options = parseSmokeOptions([`--sync-workspace-${deletion}`]);
+    assert.deepEqual(
+      syncWorkspaceSteps({
+        restart: options.syncRestart,
+        deletion: options.syncDeletion,
+      }),
+      ["setup", deletion],
+    );
+    assert.equal(options.syncOngoing, false);
+    assert.throws(
+      () => syncWorkspaceSteps({ restart: true, deletion }),
+      /Invalid synchronization/,
+    );
+  }
+  assert.throws(
+    () => syncWorkspaceSteps({ deletion: "unsupported" }),
+    /Invalid synchronization/,
+  );
+});
 
 for (const flag of syncFlags) {
   test(`${flag} is explicit and cannot fall back to the host`, async (t) => {

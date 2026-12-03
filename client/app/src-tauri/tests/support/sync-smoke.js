@@ -52,7 +52,7 @@
     return field;
   };
   const fixture = (action, key) => invoke("smoke_sync", { action, key });
-  const signIn = async (creator, saved = false) => {
+  const signIn = async (creator, saved = false, { advance = true } = {}) => {
     await mark("sign-in-address");
     const email = await fill(
       "dialog[open] input[type=email]",
@@ -61,7 +61,7 @@
     if (saved) {
       if (window.syncSmokeStep !== "restart") {
         await click("Use saved sign-in");
-        await click("Continue");
+        if (advance) await click("Continue");
         return;
       }
       const dialog = email.closest("dialog");
@@ -97,7 +97,7 @@
         return dialog.open && next && !next.disabled;
       }, "Saved sign-in did not become ready");
       await mark("restart-saved-sign-in-ready");
-      await click("Continue", dialog);
+      if (advance) await click("Continue", dialog);
       return;
     }
     await click("Send code");
@@ -114,7 +114,8 @@
       await click("Create account");
     }
     await mark("sign-in-continue");
-    await click("Continue");
+    if (advance) await click("Continue");
+    else await heading("Situate account");
   };
   const settings = async () => {
     checkpoint = "workspace navigation";
@@ -181,8 +182,12 @@
   };
   try {
     const step = window.syncSmokeStep;
+    const deletion = step === "copy-deletion" || step === "account-deletion";
     const chooser =
-      step === "restore" || step === "pair" || step === "restart-restore";
+      deletion ||
+      step === "restore" ||
+      step === "pair" ||
+      step === "restart-restore";
     const state = await wait(async () => {
       const snapshot = await invoke("workspace_snapshot");
       return (
@@ -297,6 +302,17 @@
             signIn,
           });
         }
+      } else if (deletion) {
+        await window.syncSmokeDeletion({
+          step,
+          mark,
+          heading,
+          button,
+          click,
+          fill,
+          fixture,
+          signIn,
+        });
       } else if (step === "pair") {
         await window.syncSmokePair.chooser({
           mark,

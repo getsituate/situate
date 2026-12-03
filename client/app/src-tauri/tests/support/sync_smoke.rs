@@ -19,6 +19,8 @@ const INVALID: &str = "Invalid synchronization smoke isolation";
 const MAIL: &str = "Could not read the synchronization smoke email";
 const SIGN_IN_SUBJECT: &str = "Situate sign-in code";
 const RESTART_SUBJECT: &str = "Situate sync restart code";
+const COPY_DELETION_SUBJECT: &str = "Situate synced copy deletion code";
+const ACCOUNT_DELETION_SUBJECT: &str = "Situate account deletion code";
 static STEP: OnceLock<&str> = OnceLock::new();
 static VAULT: OnceLock<Mutex<SecKeychain>> = OnceLock::new();
 static NO_DIALOGS: OnceLock<KeychainUserInteractionLock> = OnceLock::new();
@@ -74,6 +76,8 @@ pub(crate) fn prepare_context(
         "restore" => "restore",
         "restart" => "restart",
         "restart-restore" => "restart-restore",
+        "copy-deletion" => "copy-deletion",
+        "account-deletion" => "account-deletion",
         "publisher" => "publisher",
         "receiver" => "receiver",
         _ => return Err(INVALID),
@@ -373,6 +377,16 @@ pub(super) async fn invoke(
             )
             .await
         }
+        (Some("copy-deletion" | "account-deletion"), "main", "email") => Ok(handoff.email.clone()),
+        (Some("copy-deletion" | "account-deletion"), "main", "code") => {
+            code(&handoff, 2, Some(SIGN_IN_SUBJECT)).await
+        }
+        (Some("copy-deletion"), "main", "deletionCode") => {
+            code(&handoff, 1, Some(COPY_DELETION_SUBJECT)).await
+        }
+        (Some("account-deletion"), "main", "deletionCode") => {
+            code(&handoff, 1, Some(ACCOUNT_DELETION_SUBJECT)).await
+        }
         (Some("restore" | "restart-restore"), "main", "email") => Ok(handoff.email.clone()),
         (Some("restore"), "main", "code") => code(&handoff, 2, None).await,
         (Some("restart-restore"), "main", "code") => code(&handoff, 2, Some(SIGN_IN_SUBJECT)).await,
@@ -393,6 +407,8 @@ pub(super) fn inject(webview: &tauri::Webview<tauri::Wry>) -> tauri::Result<()> 
         (Some("setup"), label) if label.starts_with("workspace-") => "setup",
         (Some("restore"), "main") => "restore",
         (Some("restart-restore"), "main") => "restart-restore",
+        (Some("copy-deletion"), "main") => "copy-deletion",
+        (Some("account-deletion"), "main") => "account-deletion",
         (Some("restore" | "restart-restore"), label) if label.starts_with("workspace-") => {
             "restored"
         }
@@ -412,8 +428,13 @@ pub(super) fn inject(webview: &tauri::Webview<tauri::Wry>) -> tauri::Result<()> 
     } else {
         ""
     };
+    let deletion = if matches!(view, "copy-deletion" | "account-deletion") {
+        include_str!("sync-smoke-deletion.js")
+    } else {
+        ""
+    };
     webview.eval(format!(
-        "window.syncSmokeStep = '{view}';\n{pair}\n{restart}\n{}\n{}",
+        "window.syncSmokeStep = '{view}';\n{pair}\n{restart}\n{deletion}\n{}\n{}",
         include_str!("sync-smoke-publication.js"),
         include_str!("sync-smoke.js")
     ))

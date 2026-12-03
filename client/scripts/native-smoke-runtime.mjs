@@ -17,11 +17,13 @@ export const isSyncSmokeFlag = (arg) =>
     "--sync-workspace",
     "--sync-workspace-ongoing",
     "--sync-workspace-restart",
+    "--sync-workspace-copy-deletion",
+    "--sync-workspace-account-deletion",
   ].includes(arg);
 
 export function parseSmokeOptions(input) {
   const usage =
-    "Usage: test-native.mjs [--release] [--sync-workspace <handoff> | --sync-workspace-ongoing <handoff> | --sync-workspace-restart <handoff> | --legacy-workspace | --document-sources | --diagnostics | --diagnostics-profile disabled|healthy|slow|blocked]";
+    "Usage: test-native.mjs [--release] [--sync-workspace <handoff> | --sync-workspace-ongoing <handoff> | --sync-workspace-restart <handoff> | --sync-workspace-copy-deletion <handoff> | --sync-workspace-account-deletion <handoff> | --legacy-workspace | --document-sources | --diagnostics | --diagnostics-profile disabled|healthy|slow|blocked]";
   if (input.filter((arg) => arg === "--release").length > 1)
     throw new Error(usage);
   const release = input.includes("--release");
@@ -33,6 +35,12 @@ export function parseSmokeOptions(input) {
       syncWorkspaceOnly: true,
       syncOngoing: args[0] === "--sync-workspace-ongoing",
       syncRestart: args[0] === "--sync-workspace-restart",
+      syncDeletion:
+        args[0] === "--sync-workspace-copy-deletion"
+          ? "copy-deletion"
+          : args[0] === "--sync-workspace-account-deletion"
+            ? "account-deletion"
+            : undefined,
       release,
     };
   if (args.length === 1 && args[0] === "--legacy-workspace")
