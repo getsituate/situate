@@ -61,10 +61,12 @@ before_deadline() { python3 "$stack_dir/docker-command.py" "$@"; }
 cleanup_docker() { before_deadline "$cleanup_deadline" docker --host "$endpoint" "$@"; }
 
 stack_cleanup() {
-  local status=$? ids id volume_owner attempt child_status=0 cleanup_deadline
+  local status=$? ids id volume_owner attempt child_status=0 cleanup_deadline cleanup_seconds=3
   trap '' INT TERM HUP
-  # Reserve time for an in-flight readiness probe within the caller's five-second grace period.
-  cleanup_deadline="$(python3 -c 'import time; print(time.monotonic() + 3.0)')"
+  # DevTui shutdown and cancellation must fit the caller's grace period. A
+  # finished smoke test also removes its disposable volume and image tag.
+  if (( disposable && status == 0 )); then cleanup_seconds=15; fi
+  cleanup_deadline="$(python3 -c 'import sys, time; print(time.monotonic() + int(sys.argv[1]))' "$cleanup_seconds")"
   if [[ -n "$child" ]]; then
     kill -TERM "$child" 2>/dev/null || true
     for (( attempt=0; attempt<5; attempt++ )); do
