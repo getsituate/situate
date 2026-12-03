@@ -16,6 +16,9 @@ use crate::{
 };
 use std::{fs, path::Path};
 
+#[cfg(target_os = "macos")]
+mod publication;
+
 fn choose_all(plan: &ConflictPlan, incoming: bool) -> ConfirmedResolutions {
     ConfirmedResolutions {
         revisions: plan.revisions,
@@ -291,7 +294,12 @@ fn automatic_copies_project_to_new_paths_on_the_local_line_without_installing_a_
         let entry = tree.get_path(Path::new(path)).unwrap();
         assert_eq!(repo.find_blob(entry.id()).unwrap().content(), expected);
     }
-    assert_eq!(projection.retained.merge().unwrap().tree_id(), tree.id());
+    let projected_tip = tip.id();
+    let projected_tree = tree.id();
+    assert_eq!(
+        projection.retained.merge().unwrap().tree_id(),
+        projected_tree
+    );
     assert_eq!(
         projection
             .retained()
@@ -301,6 +309,34 @@ fn automatic_copies_project_to_new_paths_on_the_local_line_without_installing_a_
             .content(),
         b"incoming plan"
     );
+    drop((tree, created_directory, tip));
+    let staged = projection.into_validated_addition("Conflict copy").unwrap();
+    assert_eq!(staged.roots().active, projected_tip);
+    assert_eq!(staged.roots().retained.len(), 1);
+    let (name, witness) = &staged.roots().retained[0];
+    assert_eq!(
+        name,
+        format!("refs/situate/sync/resolved-additions/{projected_tip}").as_bytes()
+    );
+    let repo = Repository::open_bare(staged.path()).unwrap();
+    let witness = repo.find_commit(*witness).unwrap();
+    assert_eq!(
+        witness.parent_ids().collect::<Vec<_>>(),
+        [local_tip, incoming_tip]
+    );
+    assert_eq!(witness.tree_id(), projected_tree);
+    let evidence = staged.resolved_addition(projected_tip).unwrap();
+    assert_eq!(evidence.local_predecessor, local_tip);
+    assert_eq!(evidence.incoming_source, incoming_tip);
+    assert_eq!(
+        evidence.copies,
+        [crate::sync_git_snapshot::ResolvedCopy {
+            incoming_source_path: "notes/plan.md".into(),
+            primary_path: "notes/plan.md".into(),
+            copy_path: "notes/plan (Conflict copy).md".into(),
+        }]
+    );
+    assert!(staged.resolved_addition(incoming_tip).is_none());
 }
 
 #[test]

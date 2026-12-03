@@ -11,15 +11,27 @@ use std::{io, path::Path};
 
 pub const ACTIVE_REF: &str = "refs/heads/main";
 const MANIFEST_MIGRATION: &str = "refs/situate/migrations/plugin-manifests/";
+pub(crate) const RESOLVED_ADDITIONS: &str = "refs/situate/sync/resolved-additions";
+pub(crate) const ADDITION_MESSAGE: &str = "Situate resolved additions v1\n\n";
 
 /// Name policy for the manifest codec. The target and its ancestry still need
 /// validation against the contents of the pack.
 pub fn allows_retained_ref(name: &[u8]) -> bool {
-    retained_source(name).is_some()
+    retained_source(name).is_some() || resolved_projection(name).is_some()
 }
 
 pub(crate) fn retained_source(name: &[u8]) -> Option<Oid> {
-    let hex = name.strip_prefix(MANIFEST_MIGRATION.as_bytes())?;
+    ref_oid(name.strip_prefix(MANIFEST_MIGRATION.as_bytes())?)
+}
+
+pub(crate) fn resolved_projection(name: &[u8]) -> Option<Oid> {
+    ref_oid(
+        name.strip_prefix(RESOLVED_ADDITIONS.as_bytes())?
+            .strip_prefix(b"/")?,
+    )
+}
+
+fn ref_oid(hex: &[u8]) -> Option<Oid> {
     if hex.len() != 40 || !hex.iter().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
         return None;
     }
@@ -71,6 +83,14 @@ pub fn stage_local_history(
     private_staging: &Path,
     max_pack_bytes: u64,
 ) -> Result<StagedPack> {
+    Ok(stage_local(capture, private_staging, max_pack_bytes)?.0)
+}
+
+fn stage_local(
+    capture: CapturedGitHistory,
+    private_staging: &Path,
+    max_pack_bytes: u64,
+) -> Result<(StagedPack, git_snapshot::ResolvedAdditions)> {
     let parent = staging_parent(private_staging)?;
     git_snapshot::validate_ref_names(&capture.roots)?;
     let staged = import_commits(
@@ -79,24 +99,69 @@ pub fn stage_local_history(
         &parent,
         max_pack_bytes,
     )?;
-    git_snapshot::install_staged_refs(staged.repository(), &capture.roots)?;
-    Ok(staged)
+    let additions = git_snapshot::install_staged_refs(staged.repository(), &capture.roots)?;
+    Ok((staged, additions))
 }
 
 /// Private bare history verified by both the bounded Git reader and the content writer.
 pub struct ValidatedGitHistory {
-    pack: MaterializedPack,
+    stage: HistoryStage,
     roots: GitHistoryRoots,
+    additions: std::collections::BTreeMap<Oid, ResolvedAddition>,
+}
+
+enum HistoryStage {
+    Authenticated(MaterializedPack),
+    Local(StagedPack),
+}
+
+/// Exact commits and copy paths for a retained resolution. A copy path is not a
+/// translation of a live reference from the incoming history.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ResolvedAddition {
+    pub projection: Oid,
+    pub local_predecessor: Oid,
+    pub incoming_source: Oid,
+    pub copies: Vec<ResolvedCopy>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ResolvedCopy {
+    pub incoming_source_path: String,
+    pub primary_path: String,
+    pub copy_path: String,
 }
 
 impl ValidatedGitHistory {
     pub fn path(&self) -> &Path {
-        self.pack.path()
+        match &self.stage {
+            HistoryStage::Authenticated(pack) => pack.path(),
+            HistoryStage::Local(pack) => pack.repository().path(),
+        }
     }
 
-    pub(crate) fn roots(&self) -> &GitHistoryRoots {
+    pub fn roots(&self) -> &GitHistoryRoots {
         &self.roots
     }
+
+    pub fn resolved_addition(&self, projection: Oid) -> Option<&ResolvedAddition> {
+        self.additions.get(&projection)
+    }
+}
+
+pub(crate) fn stage_projected_addition(
+    capture: CapturedGitHistory,
+    private_staging: &Path,
+    max_pack_bytes: u64,
+) -> Result<ValidatedGitHistory> {
+    let roots = capture.roots.clone();
+    let (staged, additions) = stage_local(capture, private_staging, max_pack_bytes)?;
+    Ok(ValidatedGitHistory {
+        stage: HistoryStage::Local(staged),
+        roots,
+        additions,
+    })
 }
 
 /// Accepts one authenticated ordinary pack. Startup recovery and workspace activation
@@ -116,10 +181,11 @@ pub fn stage_authenticated_history(
     let decoded = decode_authenticated_pack(pack, limits, &parent)?;
     let staged = materialize_decoded_pack(decoded, &ids, &parent)?;
     let repo = Repository::open_bare(staged.path())?;
-    git_snapshot::install_staged_refs(&repo, roots)?;
+    let additions = git_snapshot::install_staged_refs(&repo, roots)?;
     Ok(ValidatedGitHistory {
-        pack: staged,
+        stage: HistoryStage::Authenticated(staged),
         roots: roots.clone(),
+        additions,
     })
 }
 

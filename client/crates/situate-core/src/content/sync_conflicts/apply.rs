@@ -126,6 +126,22 @@ fn prepare_verified_tree(
     resolutions: &[Resolution],
     private_staging: &Path,
 ) -> Result<StagedConflictTree, PreparationError> {
+    let (layout, selects_incoming, preserves_local_entries) =
+        reviewed_layout(local, incoming, reviewed, resolutions)?;
+    layout.stage(
+        reviewed.revisions,
+        selects_incoming,
+        preserves_local_entries,
+        private_staging,
+    )
+}
+
+fn reviewed_layout<'a>(
+    local: &'a Repository,
+    incoming: &'a Repository,
+    reviewed: &'a ConflictPlan,
+    resolutions: &[Resolution],
+) -> Result<(Layout<'a>, bool, bool), PreparationError> {
     let revisions = reviewed.revisions;
     let mut choices = BTreeMap::new();
     for resolution in resolutions {
@@ -212,12 +228,7 @@ fn prepare_verified_tree(
                     Choice::Incoming => matches!(row.local, ComparedEntry::Absent),
                 },
             });
-    layout.stage(
-        revisions,
-        selects_incoming,
-        preserves_local_entries,
-        private_staging,
-    )
+    Ok((layout, selects_incoming, preserves_local_entries))
 }
 
 struct Inputs<'a> {

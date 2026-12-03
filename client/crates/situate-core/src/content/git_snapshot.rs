@@ -4,12 +4,18 @@ use super::{
 };
 use crate::{
     ignored_files::is_ignored,
-    sync_git_snapshot::{ACTIVE_REF, CapturedGitHistory, GitHistoryRoots, retained_source},
+    sync_git_snapshot::{
+        ACTIVE_REF, CapturedGitHistory, GitHistoryRoots, RESOLVED_ADDITIONS, allows_retained_ref,
+        resolved_projection, retained_source,
+    },
     sync_pack::{export_staging, export_verified_ordinary_objects},
 };
 use git2::{ObjectType, Odb, Tree};
 use sha1collisiondetection::Sha1CD;
 use std::collections::{BTreeMap, HashSet};
+
+mod additions;
+pub(crate) use additions::ResolvedAdditions;
 
 const MAX_TREE_ENTRIES: usize = 1_000_000;
 pub(super) const MAX_EXPANDED_BYTES: usize = 256 << 20;
@@ -30,6 +36,23 @@ pub(crate) fn is_retained_delete_name(name: &str) -> bool {
 pub(crate) use super::history_records::invalid;
 
 impl ContentStore {
+    pub(crate) fn resolved_additions_for_references(&self) -> Result<ResolvedAdditions> {
+        super::sync_apply::require_no_interrupted_apply(&self.history_dir)?;
+        let roots = read_roots(&self.repo, &self.history_dir)?;
+        if !roots
+            .retained
+            .iter()
+            .any(|(name, _)| resolved_projection(name).is_some())
+        {
+            return Ok(ResolvedAdditions::new());
+        }
+        let (_, additions) = validate_closure(&self.repo, &roots, None)?;
+        if roots != read_roots(&self.repo, &self.history_dir)? {
+            return Err(invalid());
+        }
+        Ok(additions)
+    }
+
     /// Captures only the writer's Git history under its ownership lock. The caller
     /// must keep external editors and Git writers quiescent and supply the enclosing
     /// workspace root (also for separate stores). Rechecks are not atomic snapshots.
@@ -80,6 +103,7 @@ impl ContentStore {
         let roots = read_roots(&self.repo, &self.history_dir)?;
         let mut deleted = DeletedPreimages::new();
         let mut objects: Vec<_> = validate_closure(&self.repo, &roots, Some(&mut deleted))?
+            .0
             .into_keys()
             .collect();
         objects.sort_unstable();
@@ -198,8 +222,14 @@ pub(crate) fn validate_ref_names(roots: &GitHistoryRoots) -> Result<()> {
         || roots
             .retained
             .iter()
-            .any(|(name, _)| retained_source(name).is_none())
+            .any(|(name, _)| !allows_retained_ref(name))
         || roots.retained.windows(2).any(|pair| pair[0].0 >= pair[1].0)
+        || roots
+            .retained
+            .iter()
+            .filter(|(name, _)| resolved_projection(name).is_some())
+            .count()
+            > additions::MAX_RESOLUTIONS
     {
         return Err(invalid());
     }
@@ -215,7 +245,7 @@ pub(super) fn retention_input(
     if roots.active != expected_tip {
         return Err(invalid());
     }
-    let objects = validate_closure(repo, &roots, None)?;
+    let (objects, _) = validate_closure(repo, &roots, None)?;
     Ok((roots, objects))
 }
 
@@ -271,12 +301,12 @@ fn read_loose_refs(
                     | "refs/situate"
                     | "refs/situate/migrations"
                     | "refs/situate/migrations/plugin-manifests"
+                    | "refs/situate/sync"
+                    | RESOLVED_ADDITIONS
             )
         {
             read_loose_refs(repo, &child_dir(dir, &name)?, &path, refs)?;
-        } else if kind.is_file()
-            && (path == ACTIVE_REF || retained_source(path.as_bytes()).is_some())
-        {
+        } else if kind.is_file() && (path == ACTIVE_REF || allows_retained_ref(path.as_bytes())) {
             let id = repo.find_reference(&path)?.target().ok_or_else(invalid)?;
             if read_file_bounded(dir, &name, 41)?.0 != format!("{id}\n").as_bytes()
                 || refs.len() > MAX_COMMITS
@@ -291,8 +321,11 @@ fn read_loose_refs(
     Ok(())
 }
 
-pub(crate) fn install_staged_refs(repo: &Repository, roots: &GitHistoryRoots) -> Result<()> {
-    let mut objects = validate_closure(repo, roots, None)?;
+pub(crate) fn install_staged_refs(
+    repo: &Repository,
+    roots: &GitHistoryRoots,
+) -> Result<ResolvedAdditions> {
+    let (mut objects, additions) = validate_closure(repo, roots, None)?;
     let mut extra = false;
     repo.odb()?.foreach(|id| {
         extra = objects.remove(id).is_none();
@@ -315,14 +348,31 @@ pub(crate) fn install_staged_refs(repo: &Repository, roots: &GitHistoryRoots) ->
     if read_roots(repo, &dir)? != *roots {
         return Err(invalid());
     }
-    Ok(())
+    Ok(additions)
+}
+
+pub(super) fn export_projected_history(
+    repo: &Repository,
+    roots: GitHistoryRoots,
+    staging: &Path,
+    max_pack_bytes: u64,
+) -> Result<CapturedGitHistory> {
+    let (closure, _) = validate_closure(repo, &roots, None)?;
+    let mut objects: Vec<_> = closure.into_keys().collect();
+    objects.sort_unstable();
+    let ids = roots
+        .commit_ids()
+        .map(|id| id.as_bytes().try_into().map_err(|_| invalid()))
+        .collect::<Result<Vec<[u8; 20]>>>()?;
+    let pack = export_verified_ordinary_objects(repo, &objects, &ids, staging, max_pack_bytes)?;
+    Ok(CapturedGitHistory { roots, pack })
 }
 
 fn validate_closure(
     repo: &Repository,
     roots: &GitHistoryRoots,
     mut deleted: Option<&mut DeletedPreimages>,
-) -> Result<HashMap<Oid, ObjectType>> {
+) -> Result<(HashMap<Oid, ObjectType>, ResolvedAdditions)> {
     validate_ref_names(roots)?;
     let database = repo.odb()?;
     let mut facts = HashMap::new();
@@ -331,10 +381,29 @@ fn validate_closure(
     let mut entries = MAX_TREE_ENTRIES;
     let mut metadata = 16 * 1024 * 1024usize;
     let mut operation_budget = 100_000;
-    for root in roots.commit_ids() {
+    let mut sides = Vec::new();
+    let mut linear_roots = vec![roots.active];
+    for (name, target) in &roots.retained {
+        if retained_source(name).is_some() {
+            linear_roots.push(*target);
+        } else {
+            let (len, kind) = database.read_header(*target)?;
+            if kind != ObjectType::Commit
+                || len > MAX_RECORD_BYTES * 2
+                || objects.insert(*target, kind).is_some()
+            {
+                return Err(invalid());
+            }
+            metadata = metadata.checked_sub(len).ok_or_else(invalid)?;
+            let side = additions::Side::read(repo, name, *target)?;
+            linear_roots.extend([side.local, side.incoming]);
+            sides.push(side);
+        }
+    }
+    for root in linear_roots {
         let mut id = root;
         while !facts.contains_key(&id) {
-            if facts.len() >= MAX_COMMITS {
+            if facts.len() + sides.len() >= MAX_COMMITS || objects.contains_key(&id) {
                 return Err(invalid());
             }
             let (len, kind) = database.read_header(id)?;
@@ -405,7 +474,9 @@ fn validate_closure(
         }
     }
     for (name, target) in &roots.retained {
-        let source = retained_source(name).ok_or_else(invalid)?;
+        let Some(source) = retained_source(name) else {
+            continue;
+        };
         if facts[target] != (Fact::Change, Some(source)) {
             return Err(invalid());
         }
@@ -426,7 +497,12 @@ fn validate_closure(
             &mut operation_budget,
         )?;
     }
-    Ok(objects)
+    let additions = if sides.is_empty() {
+        ResolvedAdditions::new()
+    } else {
+        additions::verify(repo, roots.active, &facts, sides)?
+    };
+    Ok((objects, additions))
 }
 
 fn validate_operation_paths(operation: &Operation, patches: &[String]) -> Result<()> {
