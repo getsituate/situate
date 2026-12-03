@@ -74,6 +74,9 @@ const SyncSetupSettings = defineAsyncComponent(
 const SyncRecoveryKeySettings = defineAsyncComponent(
   () => import("../synchronization/SyncRecoveryKeySettings.vue"),
 );
+const SyncRestartSettings = defineAsyncComponent(
+  () => import("../synchronization/SyncRestartSettings.vue"),
+);
 const props = defineProps<{
   mobile?: boolean;
   workspaceScope?: string;
@@ -641,6 +644,16 @@ function change(field: "language" | keyof Formats, event: Event): void {
             :key="`management:${workspaceScope}`"
             :scope="workspaceScope"
             :workspace-name="workspaceName || t('syncManagement.thisWorkspace')"
+          />
+          <SyncRestartSettings
+            v-if="
+              page === 'sync' &&
+              !mobile &&
+              workspaceScope &&
+              (sync?.status === 'published' || sync?.status === 'linked')
+            "
+            :key="`restart:${workspaceScope}`"
+            :scope="workspaceScope"
           />
           <UpdateSettings v-if="page === 'updates' && updates.supported" />
           <AboutSituate v-if="page === 'about'" />

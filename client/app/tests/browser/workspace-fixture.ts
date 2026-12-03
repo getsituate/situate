@@ -1814,6 +1814,11 @@ export async function workspaceFixture(
               if (replacement) return replacement(args);
               throw new Error("Workspace recovery replacement unavailable");
             }
+            if (command === "workspace_sync_restart") {
+              const restart = Reflect.get(window, "__syncRestartInvoke");
+              if (restart) return restart(args);
+              throw new Error("Unexpected sync restart request");
+            }
             if (command === "workspace_sync_reconnect") {
               const reconnect = Reflect.get(window, "__syncReconnectInvoke");
               if (reconnect) return reconnect(args);
