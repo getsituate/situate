@@ -22,7 +22,8 @@ export type ExchangeReply = { scope: string; status: ExchangeStatus | null };
 export const exchangeChanged = "workspace-sync-runtime-changed";
 
 type Request =
-  { action: "status" | "syncNow" } | { action: "resume"; email?: string };
+  | { action: "status" | "syncNow" | "pause" }
+  | { action: "resume"; email?: string };
 
 export function workspaceExchange(scope: string, request: Request) {
   return invoke<ExchangeReply>("workspace_sync_runtime", { scope, request });

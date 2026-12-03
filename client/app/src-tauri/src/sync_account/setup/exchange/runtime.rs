@@ -87,11 +87,15 @@ struct State {
 }
 
 impl State {
-    fn new(binding_id: Uuid) -> Self {
+    fn new(binding_id: Uuid, paused: bool) -> Self {
         Self {
             status: Status {
                 binding_id,
-                phase: Phase::Checking,
+                phase: if paused {
+                    Phase::Paused
+                } else {
+                    Phase::Checking
+                },
                 check_id: None,
                 last_integrated_at: None,
                 known_pending: false,
@@ -99,7 +103,7 @@ impl State {
             generation: 0,
             requested: None,
             follow_up: false,
-            paused: false,
+            paused,
         }
     }
 
@@ -226,7 +230,10 @@ pub(crate) fn report_blocked_close<R: Runtime>(
     {
         return false;
     }
-    let Some(status) = task.status().filter(|status| status.known_pending) else {
+    let Some(status) = task
+        .status()
+        .filter(|status| status.known_pending && status.phase != Phase::Paused)
+    else {
         return false;
     };
     let _ = app.emit_to(
@@ -308,6 +315,7 @@ fn ensure<R: Runtime>(
         {
             return Ok((Arc::clone(current), false));
         }
+        let binding_enabled = binding.sync_enabled().map_err(|_| "native.unavailable")?;
         let task = Arc::new(Task {
             binding,
             authorization: authorization.clone(),
@@ -315,7 +323,7 @@ fn ensure<R: Runtime>(
             scope: scope.into(),
             cancel: CancellationToken::new(),
             wake: Notify::new(),
-            state: Mutex::new(State::new(binding_id)),
+            state: Mutex::new(State::new(binding_id, !binding_enabled)),
         });
         if let Some(old) = tasks.insert(scope.into(), Arc::clone(&task)) {
             old.cancel.cancel();
@@ -360,11 +368,16 @@ pub(crate) async fn workspace_sync_runtime(
                     return Err("native.unavailable".into());
                 }
                 let mut state = task.state.lock().map_err(|_| "native.unavailable")?;
+                let pause = matches!(request, Request::Pause);
+                if pause {
+                    task.binding
+                        .set_sync_enabled(false)
+                        .map_err(|_| "native.unavailable")?;
+                } else if state.paused && matches!(request, Request::Resume { .. }) {
+                    return Err("native.unavailable".into());
+                }
                 state
-                    .request(
-                        matches!(request, Request::Pause),
-                        matches!(request, Request::Resume { .. }),
-                    )
+                    .request(pause, false)
                     .ok_or_else(|| "native.unavailable".into())
             })?;
         emit(&app, &task, status);
@@ -378,12 +391,46 @@ pub(crate) async fn workspace_sync_runtime(
     .map_err(|_| "native.unavailable")?
 }
 
+#[allow(dead_code)]
+pub(crate) fn resume_confirmed<R: Runtime>(
+    app: &AppHandle<R>,
+    window: &str,
+    scope: &str,
+    authorization: &AuthorizationSession,
+    binding_id: Uuid,
+) -> Result<(), String> {
+    let task = current_task(app, scope).ok_or("native.unavailable")?;
+    if task.window != window
+        || task.authorization.identity() != authorization.identity()
+        || task.binding.id() != binding_id
+    {
+        return Err("native.unavailable".into());
+    }
+    let status = workspaces::with_authorized_control(app, window, authorization, || {
+        authorization.check_sync_capture_open()?;
+        if task.cancel.is_cancelled() {
+            return Err("native.unavailable".into());
+        }
+        let mut state = task.state.lock().map_err(|_| "native.unavailable")?;
+        task.binding
+            .set_sync_enabled(true)
+            .map_err(|_| "native.unavailable")?;
+        state
+            .request(false, true)
+            .ok_or_else(|| "native.unavailable".into())
+    })?;
+    emit(app, &task, status);
+    task.wake.notify_one();
+    Ok(())
+}
+
 async fn select_sign_in<R: Runtime>(
     app: &AppHandle<R>,
     task: &Task,
     email: &str,
 ) -> Result<(), String> {
-    let check = || task.binding.recheck().is_ok() && admits(app, task, false);
+    let check =
+        || task.binding.sync_enabled().is_ok_and(|enabled| enabled) && admits(app, task, false);
     let service = app.state::<Service>();
     let binding = &task.binding;
     let data = binding.data();
@@ -635,7 +682,7 @@ mod tests {
 
     #[test]
     fn wait_ignores_checks_started_before_its_ticket_and_retries_with_the_same_ticket() {
-        let mut state = State::new(Uuid::new_v4());
+        let mut state = State::new(Uuid::new_v4(), false);
         let before = state.begin().unwrap();
         let requested = state.request(false, false).unwrap();
         let ticket = requested.check_id.unwrap();
@@ -677,7 +724,7 @@ mod tests {
 
     #[test]
     fn pause_revokes_the_wait_ticket_without_discarding_known_work() {
-        let mut state = State::new(Uuid::new_v4());
+        let mut state = State::new(Uuid::new_v4(), false);
         let old_ticket = state.request(false, false).unwrap().check_id;
         let inflight = state.begin().unwrap();
         let paused = state.request(true, false).unwrap();
@@ -698,7 +745,7 @@ mod tests {
 
     #[test]
     fn a_new_pending_intent_or_unreadable_proof_prevents_a_quiet_close() {
-        let mut state = State::new(Uuid::new_v4());
+        let mut state = State::new(Uuid::new_v4(), false);
         let ticket = state.request(false, false).unwrap().check_id;
         let check = state.begin().unwrap();
         let mut outcome = Outcome::new(Phase::Quiet);
@@ -720,7 +767,7 @@ mod tests {
     #[test]
     fn event_status_keeps_the_workspace_and_cursor_observation_separate() {
         let id = Uuid::new_v4();
-        let mut state = State::new(id);
+        let mut state = State::new(id, false);
         let ticket = state.request(false, false).unwrap().check_id;
         let check = state.begin().unwrap();
         let status = state

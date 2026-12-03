@@ -233,7 +233,10 @@ async fn exchange_bound(
 ) -> Result<Exchange, ExchangeError> {
     let data = binding.data();
     let target = target(binding);
-    let check = || binding.recheck().is_ok() && session.admits();
+    let check = || binding.sync_enabled().is_ok_and(|enabled| enabled) && session.admits();
+    if !check() {
+        return Err(ExchangeError::Closed);
+    }
     let cursor = Arc::new(Store::acquire(data, target.pin_scope())?);
     let state = cursor.load()?;
     let pending = MutationJournal::open(data, target.binding)?.pending()?;

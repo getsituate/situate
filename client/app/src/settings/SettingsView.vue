@@ -595,6 +595,7 @@ function change(field: "language" | keyof Formats, event: Event): void {
             "
             :key="workspaceScope"
             :scope="workspaceScope"
+            :workspace-name="workspaceName || t('syncManagement.thisWorkspace')"
             :exchange="sync.exchange"
           />
           <SyncSetupSettings
@@ -633,7 +634,9 @@ function change(field: "language" | keyof Formats, event: Event): void {
               page === 'sync' &&
               !mobile &&
               workspaceScope &&
-              (replacementAvailable || sync?.status === 'linked' || sync?.status === 'published')
+              (replacementAvailable ||
+                sync?.status === 'linked' ||
+                sync?.status === 'published')
             "
             :key="`management:${workspaceScope}`"
             :scope="workspaceScope"

@@ -330,7 +330,12 @@ const syncClose = useSyncClose((scope, pending) => {
 const pendingSyncClose = syncClose.pending;
 function requestExchangeClose(reply: ExchangeReply) {
   const { scope, status } = reply;
-  if (!ownsCloseRequest(scope) || !status?.knownPending) return false;
+  if (
+    !ownsCloseRequest(scope) ||
+    !status?.knownPending ||
+    status.phase === "paused"
+  )
+    return false;
   syncClose.requestExchange(scope, status, async () => {
     const check = await workspaceExchange(scope, { action: "syncNow" });
     return ownsCloseRequest(scope) && check.scope === scope

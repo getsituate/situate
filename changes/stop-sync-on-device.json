@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 2,
+  "id": "stop-sync-on-device",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": []
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": []
+    }
+  },
+  "emptyReason": "Stopping synchronization is available only in the local development pilot."
+}
