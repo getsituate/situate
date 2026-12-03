@@ -14,6 +14,7 @@ pub enum Task {
     Design,
     Website,
     Requirements,
+    ScreenshotReview,
 }
 
 #[derive(Clone, Debug)]
@@ -65,6 +66,7 @@ impl Task {
             Self::Design => text::TASK_NAMES[5],
             Self::Website => text::TASK_NAMES[6],
             Self::Requirements => text::REQUIREMENTS,
+            Self::ScreenshotReview => text::SCREENSHOT_REVIEW,
         }
     }
     pub fn is_test(self) -> bool {
@@ -97,6 +99,12 @@ impl Task {
             }
             Self::Requirements => {
                 let mut spec = CommandSpec::new("node", &["requirements/scripts/preview.js"], root);
+                spec.open_browser = true;
+                spec
+            }
+            Self::ScreenshotReview => {
+                let mut spec =
+                    CommandSpec::new("node", &["tools/review-screenshots.mjs", "--no-open"], root);
                 spec.open_browser = true;
                 spec
             }

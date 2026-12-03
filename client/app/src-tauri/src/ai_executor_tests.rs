@@ -193,6 +193,26 @@ fn a_native_gmail_dependency_failure_surfaces_its_localized_code() {
 }
 
 #[test]
+fn a_caught_host_read_error_does_not_override_a_production_result() {
+    let state = InvocationState {
+        observations: vec![
+            observation(
+                "lookup",
+                &json!({"operation":"read"}),
+                &Err("native.plugins.hostFailed".into()),
+            ),
+            observation(
+                "draft",
+                &json!({"operation":"dependenciesInvoke","pluginId":"situate-google"}),
+                &Ok(json!({"id":"fixture-draft"})),
+            ),
+        ],
+        ..Default::default()
+    };
+    assert_eq!(state.host_error_preventing_result(None), None);
+}
+
+#[test]
 fn caught_fixture_host_denials_do_not_override_assertions_but_production_errors_do() {
     let mut state = InvocationState::default();
     assert_eq!(state.host_error_preventing_result(None), None);
@@ -605,7 +625,15 @@ fn concurrent_manual_finalizers_commit_one_terminal_revision() {
             (Terminal::Disconnected, ActionStatus::Disconnected),
         ] {
             let (_directory, invocation) = manual_invocation();
-            invocation.state.lock().unwrap().terminal = Some(terminal);
+            {
+                let mut state = invocation.state.lock().unwrap();
+                state.observations.push(observation(
+                    "lookup",
+                    &json!({"operation":"read"}),
+                    &Err("native.plugins.hostFailed".into()),
+                ));
+                state.terminal = Some(terminal);
+            }
             let ledger = invocation.ledger.lock().await;
             let revision = ledger.as_ref().unwrap().record.revision();
             let mut execute = Box::pin(finalize_manual(&invocation));

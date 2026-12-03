@@ -784,12 +784,10 @@ defineExpose({
               @keydown="tabKey($event, index)"
             >
               <span data-localization-content="user">{{ tabName(item) }}</span>
-              <span class="tab-activity">
-                <WorkingIndicator
-                  v-if="tabHasActivity(item.id)"
-                  :label="t('layoutUi.working')"
-                />
-              </span>
+              <WorkingIndicator
+                v-if="tabHasActivity(item.id)"
+                :label="t('layoutUi.working')"
+              />
             </SituateButton>
             <SituateButton
               variant="plain"
@@ -849,12 +847,10 @@ defineExpose({
             ><small>{{ tabCount }}</small
             ><SituateIcon name="chevron"
           /></template>
-          <span class="tab-activity">
-            <WorkingIndicator
-              v-if="tabHasActivity(tab.id)"
-              :label="t('layoutUi.working')"
-            />
-          </span>
+          <WorkingIndicator
+            v-if="tabHasActivity(tab.id)"
+            :label="t('layoutUi.working')"
+          />
         </SituateButton>
       </div>
       <div v-else class="empty-tab-space" />
@@ -1461,7 +1457,7 @@ defineExpose({
       var(--situate-ease-settle);
   }
 }
-.topic-tab-select > span {
+.topic-tab-select > span:first-child {
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
@@ -1488,12 +1484,6 @@ defineExpose({
     width: 44px;
     height: 44px;
   }
-}
-.tab-activity {
-  display: inline-flex;
-  flex: 0 0 16px;
-  width: 16px;
-  height: 16px;
 }
 .topic-panel {
   display: flex;

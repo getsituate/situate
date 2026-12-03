@@ -1,0 +1,34 @@
+{
+  "schemaVersion": 2,
+  "id": "faster-conversation-opening",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": [
+        {
+          "id": "faster-conversation-opening",
+          "type": "changed",
+          "platforms": ["macos"],
+          "title": "Open conversations faster",
+          "paragraphs": [
+            "The sidebar shows recent conversations first and loads the archive when you expand it. Use Load more conversations to see more in either list. Recently used chats are prepared in the background so you can open them sooner."
+          ]
+        }
+      ]
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": [
+        {
+          "id": "faster-conversation-opening",
+          "type": "changed",
+          "platforms": ["macos"],
+          "title": "Gespräche schneller öffnen",
+          "paragraphs": [
+            "Die Seitenleiste zeigt zuerst die neuesten aktiven Gespräche und lädt das Archiv erst beim Aufklappen. In beiden Listen kannst du über Weitere Gespräche laden ältere Einträge abrufen. Zuletzt genutzte Gespräche werden im Hintergrund vorbereitet, damit sie sich schneller öffnen."
+          ]
+        }
+      ]
+    }
+  }
+}

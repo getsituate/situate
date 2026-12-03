@@ -195,13 +195,13 @@ impl InvocationState {
                 _ => None,
             })
     }
+    fn has_failed_host_effect(&self) -> bool {
+        self.observations
+            .iter()
+            .any(|receipt| !receipt["error"].is_null() && effectful(receipt["operation"].as_str()))
+    }
     fn host_error_preventing_result(&self, test_id: Option<&str>) -> Option<String> {
-        if test_id.is_some()
-            || !self
-                .observations
-                .iter()
-                .any(|receipt| !receipt["error"].is_null())
-        {
+        if test_id.is_some() || !self.has_failed_host_effect() {
             return None;
         }
         Some(
@@ -1174,8 +1174,7 @@ async fn finalize_manual(invocation: &Invocation) -> Result<(), String> {
         let state = lock(&invocation.state)?;
         let status = match state.terminal.as_ref().ok_or(INVALID)? {
             Terminal::Result(value)
-                if value["isError"] != true
-                    && state.observations.iter().all(|r| r["error"].is_null()) =>
+                if value["isError"] != true && !state.has_failed_host_effect() =>
             {
                 ActionStatus::Completed
             }
@@ -1284,12 +1283,12 @@ fn uncertain(request: &Value, outcome: &Result<Value, String>) -> bool {
         return matches!(outcome, Err(error) if matches!(error.as_str(), "native.gmail.outcomeUnknown" | "native.google.outcomeUnknown")
             || Failure::decode(error).is_some_and(|failure| matches!(failure.key, Kind::ApiOutcomeUnknown | Kind::GoogleApiOutcomeUnknown)));
     }
-    outcome.is_err() && effectful(request)
+    outcome.is_err() && effectful(request["operation"].as_str())
 }
 
-fn effectful(request: &Value) -> bool {
+fn effectful(operation: Option<&str>) -> bool {
     !matches!(
-        request["operation"].as_str(),
+        operation,
         Some(
             "read"
                 | "filesList"

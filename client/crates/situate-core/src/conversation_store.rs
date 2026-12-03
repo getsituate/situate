@@ -41,6 +41,33 @@ pub struct ConversationSummary {
     pub archived: bool,
 }
 
+const CONVERSATION_PAGE_SIZE: usize = 30;
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ConversationCursor {
+    pub id: String,
+    pub last_user_message_at: Option<f64>,
+}
+
+fn navigation_order(
+    a_time: Option<f64>,
+    a_id: &str,
+    b_time: Option<f64>,
+    b_id: &str,
+) -> std::cmp::Ordering {
+    b_time
+        .partial_cmp(&a_time)
+        .unwrap_or(std::cmp::Ordering::Equal)
+        .then_with(|| a_id.cmp(b_id))
+}
+
+#[derive(Clone, Copy)]
+enum SummarySource {
+    History,
+    Navigation(Option<bool>),
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Development {
@@ -261,16 +288,45 @@ impl Storage {
         Ok(record)
     }
     pub fn list_conversations(&self) -> Result<Vec<ConversationSummary>, String> {
-        self.list_conversation_summaries(false)
+        self.list_conversation_summaries(SummarySource::History)
     }
 
     pub fn list_conversations_for_navigation(&self) -> Result<Vec<ConversationSummary>, String> {
-        self.list_conversation_summaries(true)
+        self.list_conversation_summaries(SummarySource::Navigation(None))
+    }
+
+    pub fn list_conversation_navigation_page(
+        &self,
+        archived: bool,
+        after: Option<ConversationCursor>,
+    ) -> Result<Vec<ConversationSummary>, String> {
+        if let Some(cursor) = &after {
+            validate_id(&cursor.id)?;
+        }
+        let mut summaries =
+            self.list_conversation_summaries(SummarySource::Navigation(Some(archived)))?;
+        if let Some(cursor) = after {
+            summaries.retain(|row| {
+                navigation_order(
+                    row.last_user_message_at,
+                    &row.id,
+                    cursor.last_user_message_at,
+                    &cursor.id,
+                )
+                .is_gt()
+            });
+        }
+        summaries.sort_by(|a, b| {
+            navigation_order(a.last_user_message_at, &a.id, b.last_user_message_at, &b.id)
+        });
+        // The extra row indicates another page without counting the remaining entries.
+        summaries.truncate(CONVERSATION_PAGE_SIZE + 1);
+        Ok(summaries)
     }
 
     fn list_conversation_summaries(
         &self,
-        include_archive: bool,
+        source: SummarySource,
     ) -> Result<Vec<ConversationSummary>, String> {
         let Some(root) = self.conversations_directory(false)? else {
             return Ok(Vec::new());
@@ -288,24 +344,34 @@ impl Storage {
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
                 Err(_) => return Err(STORAGE.into()),
             }
-            // Capture the selected history and archive flag together, but don't
-            // hold the workspace lock during projection or the rest of the scan.
-            let (context, archived) = {
-                let _lock = self.lock_conversation(false)?;
-                let Ok(Some(context)) = self.read_conversation_context_unlocked(id) else {
-                    continue;
-                };
-                let archived = if include_archive {
-                    self.conversation_archived_unlocked(id)
-                } else {
-                    Ok(false)
-                };
-                (context, archived)
+            let (metadata, archived) = match source {
+                SummarySource::Navigation(filter) => {
+                    let _lock = self.lock_conversation(false)?;
+                    let archived = self.conversation_archived_unlocked(id);
+                    if let (Some(filter), Ok(archived)) = (filter, &archived)
+                        && filter != *archived
+                    {
+                        continue;
+                    }
+                    let Ok(Some(metadata)) = self.read_conversation_metadata_unlocked(id) else {
+                        continue;
+                    };
+                    (metadata, archived?)
+                }
+                SummarySource::History => {
+                    let context = {
+                        let _lock = self.lock_conversation(false)?;
+                        let Ok(Some(context)) = self.read_conversation_context_unlocked(id) else {
+                            continue;
+                        };
+                        context
+                    };
+                    if context.project_record().is_err() {
+                        continue;
+                    }
+                    (context.metadata, false)
+                }
             };
-            if context.project_record().is_err() {
-                continue;
-            }
-            let metadata = context.metadata;
             if metadata.development.as_ref().is_some_and(|d| {
                 d.origin_conversation_id.is_none()
                     && metadata.title_input.as_deref() == Some("")
@@ -320,7 +386,7 @@ impl Storage {
                 id: metadata.id,
                 title: metadata.title,
                 revision: metadata.revision,
-                archived: archived?,
+                archived,
             });
         }
         summaries.sort_by(|a, b| a.id.cmp(&b.id));
@@ -629,6 +695,61 @@ mod tests {
             .create_conversation("new", "New conversation")
             .unwrap();
         assert_eq!(storage.list_conversations().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn navigation_pages_use_metadata_and_keep_archive_separate() {
+        let (temp, storage) = workspace();
+        for number in 0..32 {
+            let id = format!("chat-{number:02}");
+            storage.create_conversation(&id, &id).unwrap();
+        }
+        storage
+            .create_conversation("archived", "Saved chat")
+            .unwrap();
+        storage.set_conversation_archived("archived", true).unwrap();
+        let mut recent = storage
+            .read_conversation_metadata("chat-31")
+            .unwrap()
+            .unwrap();
+        recent.last_user_message_at = Some(42.0);
+        storage.update_conversation_metadata(&recent, 0).unwrap();
+        for id in ["chat-31", "archived"] {
+            fs::write(
+                temp.path()
+                    .join(format!(".situate/conversations/{id}/history.jsonl")),
+                b"broken\n",
+            )
+            .unwrap();
+        }
+
+        let first = storage
+            .list_conversation_navigation_page(false, None)
+            .unwrap();
+        assert_eq!(first.len(), 31);
+        assert_eq!(first[0].id, "chat-31");
+        assert_eq!(first[29].id, "chat-28");
+        assert_eq!(first[30].id, "chat-29");
+        storage.delete_conversation("chat-28").unwrap();
+        let second = storage
+            .list_conversation_navigation_page(
+                false,
+                Some(ConversationCursor {
+                    id: "chat-28".into(),
+                    last_user_message_at: None,
+                }),
+            )
+            .unwrap();
+        assert_eq!(
+            second.iter().map(|row| row.id.as_str()).collect::<Vec<_>>(),
+            ["chat-29", "chat-30"]
+        );
+        let archived = storage
+            .list_conversation_navigation_page(true, None)
+            .unwrap();
+        assert_eq!(archived.len(), 1);
+        assert_eq!(archived[0].title, "Saved chat");
+        assert!(storage.read_conversation("archived").is_err());
     }
 
     #[cfg(unix)]

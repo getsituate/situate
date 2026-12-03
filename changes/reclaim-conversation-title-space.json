@@ -1,0 +1,34 @@
+{
+  "schemaVersion": 2,
+  "id": "reclaim-conversation-title-space",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": [
+        {
+          "id": "reclaim-conversation-title-space",
+          "type": "fixed",
+          "platforms": ["macos"],
+          "title": "More room for conversation titles in the sidebar and tabs",
+          "paragraphs": [
+            "Hidden conversation options no longer take up space in the sidebar. Tabs use the space for the title when there is no activity indicator."
+          ]
+        }
+      ]
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": [
+        {
+          "id": "reclaim-conversation-title-space",
+          "type": "fixed",
+          "platforms": ["macos"],
+          "title": "Mehr Platz für Gesprächstitel in Seitenleiste und Tabs",
+          "paragraphs": [
+            "Ausgeblendete Gesprächsoptionen belegen keinen Platz mehr in der Seitenleiste. In Tabs steht der Platz für den Titel zur Verfügung, solange keine Aktivitätsanzeige sichtbar ist."
+          ]
+        }
+      ]
+    }
+  }
+}

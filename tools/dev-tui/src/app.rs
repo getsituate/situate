@@ -586,6 +586,7 @@ impl App {
             KeyCode::Char('c') => self.launch(Task::Desktop),
             KeyCode::Char('d') => self.launch(Task::Design),
             KeyCode::Char('w') => self.launch(Task::Website),
+            KeyCode::Char('v') => self.launch(Task::ScreenshotReview),
             KeyCode::Char('r') if !key.modifiers.contains(KeyModifiers::CONTROL) => {
                 self.launch(Task::Requirements);
             }
@@ -607,6 +608,7 @@ impl App {
                     4 => self.launch(Task::Website),
                     5 => self.launch(Task::Requirements),
                     7 => self.open_fixtures(),
+                    8 => self.launch(Task::ScreenshotReview),
                     _ => {
                         self.notice.clear();
                         self.dialog = Some(Dialog::Releases);
@@ -730,6 +732,7 @@ pub(crate) mod tests {
             (3, 'd', Task::Design),
             (4, 'w', Task::Website),
             (5, 'r', Task::Requirements),
+            (8, 'v', Task::ScreenshotReview),
         ] {
             let mut app = app();
             app.runs.push(fake_run(task));
@@ -745,9 +748,9 @@ pub(crate) mod tests {
         }
     }
     #[test]
-    fn release_shortcut_uses_shift_and_old_bindings_do_not_start_tasks() {
+    fn release_shortcut_uses_shift_and_retired_bindings_do_not_start_tasks() {
         let mut app = app();
-        for shortcut in ['b', 'm', 'v'] {
+        for shortcut in ['b', 'm'] {
             app.key(key(shortcut));
             assert!(app.dialog.is_none());
             assert!(app.runs.is_empty());

@@ -71,6 +71,12 @@ test("plugin broker holds admission, streams both response calls, and consumes f
   );
   const service = defineService();
   const context = {
+    data: {
+      read: async (path) => {
+        assert.equal(path, "missing.json");
+        throw new Error("native.plugins.hostFailed");
+      },
+    },
     network: {
       request: async ({ url, method, body }) => {
         assert.equal(url, broker.pluginEffectsUrl);

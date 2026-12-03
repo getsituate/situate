@@ -94,14 +94,17 @@ async function journey({
       case "smoke_window_state":
         if (args?.focus) {
           assert.ok(!leavingFullscreen, "refocused during fullscreen exit");
-          assert.notEqual(handoff, "reopen", "reopen forced workspace focus");
+          assert.ok(
+            handoff !== "reopen" || current,
+            "reopened entry stole workspace foreground",
+          );
           assert.equal(
             waitingForChild,
             false,
             "primary stole the child's foreground",
           );
           activations.push(screen);
-          focused = true;
+          if (!reopened) focused = true;
         }
         if (reopened && args?.fullscreen === false) {
           leavingFullscreen = true;
@@ -188,12 +191,10 @@ async function journey({
       documentElement: {
         dataset: { workspaceAccent: accent },
         style: {
-          getPropertyValue: (name) =>
-            name === "--situate-content-accent"
-              ? secondary
-                ? "var(--situate-peach)"
-                : "var(--situate-sky)"
-              : "",
+          getPropertyValue: (name) => {
+            if (name !== "--situate-content-accent") return "";
+            return secondary ? "var(--situate-peach)" : "var(--situate-sky)";
+          },
         },
       },
       querySelectorAll: () =>
@@ -250,10 +251,10 @@ test("the reopened entry waits for registry readiness without taking workspace f
   assert.deepEqual(result.activations, []);
 });
 
-test("the reopened workspace verifies setup and appearance without forcing focus", async () => {
+test("the reopened workspace restores AI setup without regaining native focus", async () => {
   const result = await journey({ handoff: "reopen", initialCurrent: true });
-  assert.equal(result.providerSelections, 1);
   assert.equal(result.report, null);
+  assert.equal(result.providerSelections, 1);
   assert.deepEqual(result.activations, []);
 });
 
