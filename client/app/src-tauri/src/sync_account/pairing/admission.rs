@@ -330,8 +330,10 @@ pub(super) async fn finish(
     records
         .prepare_selected(move || {
             let journal = MutationJournal::open(&data, target.binding)?;
+            // Keep the admission receipt recoverable if cancellation cleanup fails.
+            cancellation::resolve_committed_admission(&data, target, attempt)?;
             secured.commit(&journal, &pending, &pins)?;
-            cancellation::resolve_committed_admission(&data, target, attempt)
+            Ok::<_, PairingError>(())
         })
         .await??;
     Ok(PairingAdmission)
