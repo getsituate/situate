@@ -369,6 +369,13 @@ describe("workspace view host", () => {
     await newChat.trigger("mousedown", { button: 1 });
     await settleViews();
     expect(wrapper.findAll('[role="tab"]')).toHaveLength(1);
+    const release = new MouseEvent("mouseup", {
+      button: 1,
+      bubbles: true,
+      cancelable: true,
+    });
+    newChat.element.dispatchEvent(release);
+    expect(release.defaultPrevented).toBe(true);
     await newChat.trigger("auxclick", { button: 1 });
     await settleViews();
     const composer = wrapper.get<HTMLTextAreaElement>("textarea");
