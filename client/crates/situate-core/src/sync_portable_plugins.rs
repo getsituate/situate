@@ -5,6 +5,11 @@ use cap_std::{ambient_authority, fs::Dir};
 use serde::{Deserialize, Serialize};
 use std::{io, path::Path};
 
+mod source_ancestry;
+pub use source_ancestry::{
+    DetachedSourceAncestry, DetachedSourceRevision, detached_source_ancestry,
+};
+
 const MAX_WIRE_BYTES: usize = 64 * 1024 * 1024;
 
 #[derive(Deserialize, Serialize)]
@@ -57,11 +62,7 @@ impl StagedPlugins {
 /// a workspace. The staging parent must be stable, application-owned, private and
 /// outside all workspaces. This checks local record shape, not network provenance.
 pub fn reconstruct(bytes: &[u8], private_staging: &Path) -> io::Result<StagedPlugins> {
-    check_size(bytes)?;
-    let bundle: Bundle = serde_json::from_slice(bytes).map_err(|_| invalid_bundle())?;
-    if bundle.version != 1 {
-        return Err(invalid_bundle());
-    }
+    let bundle = decode(bytes)?;
     bundle.records.validate()?;
     let parent = private_staging.canonicalize()?;
     for ancestor in parent.ancestors() {
@@ -87,6 +88,15 @@ pub fn reconstruct(bytes: &[u8], private_staging: &Path) -> io::Result<StagedPlu
     let dir = Dir::open_ambient_dir(stage.path(), ambient_authority())?;
     bundle.records.write_to_fresh_stage(&dir)?;
     Ok(StagedPlugins(stage))
+}
+
+fn decode(bytes: &[u8]) -> io::Result<Bundle> {
+    check_size(bytes)?;
+    let bundle: Bundle = serde_json::from_slice(bytes).map_err(|_| invalid_bundle())?;
+    if bundle.version != 1 {
+        return Err(invalid_bundle());
+    }
+    Ok(bundle)
 }
 
 fn invalid_bundle() -> io::Error {

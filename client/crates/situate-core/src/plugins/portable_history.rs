@@ -41,7 +41,7 @@ pub(super) fn validate(
     scope: Scope,
     manifest: Option<(&str, &str)>,
     remaining: &mut usize,
-) -> io::Result<()> {
+) -> io::Result<(Repository, Oid)> {
     let prefix = format!("{history}/");
     let invalid = || invalid("Unsupported plugin history");
     let read = |name| {
@@ -147,7 +147,7 @@ pub(super) fn validate(
         })
         .map_err(io::Error::other)?;
     }
-    Ok(())
+    Ok((repo, head))
 }
 
 fn validate_graph(repo: &Repository, head: Oid, scope: Scope, objects: usize) -> io::Result<()> {
