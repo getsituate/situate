@@ -12,6 +12,17 @@ pub(crate) enum Request {
         selected: Selection,
         approver: Uuid,
     },
+    Inbox {
+        email: String,
+        scope: String,
+        after: Option<[u8; 32]>,
+    },
+    Join {
+        email: String,
+        scope: String,
+        after: Option<[u8; 32]>,
+        offer: [u8; 32],
+    },
     Poll {
         attempt: Uuid,
     },
@@ -26,9 +37,23 @@ pub(crate) enum Request {
     },
 }
 
+#[cfg(target_os = "macos")]
+#[derive(Serialize)]
+pub(crate) struct Offer {
+    attempt: [u8; 32],
+    requester: Uuid,
+}
+
 #[derive(Serialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub(crate) enum Reply {
+    #[cfg(target_os = "macos")]
+    Offers {
+        offers: Vec<Offer>,
+        next: Option<[u8; 32]>,
+    },
+    #[cfg(target_os = "macos")]
+    GrantSent,
     #[cfg(target_os = "macos")]
     Started { attempt: Uuid },
     #[cfg(target_os = "macos")]
@@ -54,7 +79,7 @@ pub(crate) async fn sync_pairing(
     request: Request,
 ) -> Result<Reply, String> {
     #[cfg(target_os = "macos")]
-    return macos::chooser(&app, window.label(), request).await;
+    return macos::dispatch(&app, window.label(), request).await;
     #[cfg(not(target_os = "macos"))]
     {
         let _ = (app, window, request);

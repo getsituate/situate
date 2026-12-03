@@ -17,11 +17,33 @@ pub(in crate::sync_account) async fn resume_with_vaults(
             target,
             account_vault: vaults.0,
             key_vault: vaults.1,
+            #[cfg(target_os = "macos")]
+            dispatch: None,
         },
         resume,
         keys,
     )
     .await
+}
+
+#[cfg(target_os = "macos")]
+pub(in crate::sync_account) fn workspace_pairing_with_vault(
+    client: Arc<Client>,
+    data: &Path,
+    email: &str,
+    target: PairingTarget,
+    account_vault: Arc<dyn Vault>,
+    dispatch: Arc<dyn Fn() -> bool + Send + Sync>,
+) -> WorkspacePairing {
+    WorkspacePairing(Selection {
+        client,
+        data: data.to_owned(),
+        email: email.to_owned(),
+        target,
+        key_vault: account_vault.clone(),
+        account_vault,
+        dispatch: Some(dispatch),
+    })
 }
 
 pub(in crate::sync_account) async fn resume_cancellation_with_vault(
@@ -37,6 +59,8 @@ pub(in crate::sync_account) async fn resume_cancellation_with_vault(
         email: email.to_owned(),
         target,
         key_vault: account_vault.clone(),
+        #[cfg(target_os = "macos")]
+        dispatch: None,
         account_vault,
     })
     .await
@@ -81,6 +105,8 @@ pub(in crate::sync_account) fn recipient_actor_after_opening(
                 email: email.to_owned(),
                 target,
                 key_vault: account_vault,
+                #[cfg(target_os = "macos")]
+                dispatch: None,
             },
             view,
             live: Some(Live {
@@ -243,6 +269,8 @@ async fn neither_role_confirms_without_both_openings() {
             email: "pairing@example.test".to_owned(),
             target,
             key_vault: Arc::new(UnavailableVault),
+            #[cfg(target_os = "macos")]
+            dispatch: None,
         };
         let mut attempt = PairingAttempt {
             selection,
