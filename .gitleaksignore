@@ -16,3 +16,6 @@ client/app/src-tauri/src/openai_identity_fixtures.json:jwt:28
 client/app/src-tauri/src/openai_identity_fixtures.json:jwt:29
 client/app/src-tauri/src/openai_identity_fixtures.json:jwt:30
 client/app/src-tauri/src/openai_identity_fixtures.json:jwt:31
+
+# Browser fixture UUID for recovery-key confirmation.
+b7c44c513aaaff490785a77e4754e0c9f0dfa416:client/app/tests/browser/sync-restart.spec.ts:generic-api-key:13
