@@ -359,14 +359,32 @@ impl Workspaces {
         quit_pending: impl FnOnce() -> bool,
         operation: impl FnOnce(&Location) -> Result<T, String>,
     ) -> Result<T, String> {
+        self.with_authorization_lease(window, authorization, quit_pending, true, operation)
+    }
+
+    fn with_authorization_lease<T>(
+        &self,
+        window: &str,
+        authorization: &AuthorizationSession,
+        quit_pending: impl FnOnce() -> bool,
+        wait: bool,
+        operation: impl FnOnce(&Location) -> Result<T, String>,
+    ) -> Result<T, String> {
         let candidate = &authorization.0;
         if candidate.window != window {
             return Err("native.workspace.session.inactive".into());
         }
-        let _lease = candidate
-            .operations
-            .lock()
-            .map_err(|_| "native.workspace.operations.unavailable")?;
+        let _lease = if wait {
+            candidate
+                .operations
+                .lock()
+                .map_err(|_| "native.workspace.operations.unavailable")?
+        } else {
+            candidate
+                .operations
+                .try_lock()
+                .map_err(|_| "native.workspace.operations.unavailable")?
+        };
         let location = {
             let inner = self
                 .inner
@@ -424,6 +442,35 @@ impl Workspaces {
                     .validate_for_capture()
                     .map_err(PrepareError::Migration)?;
                 Ok(captured)
+            })
+        })
+        .map_err(PrepareError::Session)?
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn with_sync_writer<T>(
+        &self,
+        window: &str,
+        authorization: &AuthorizationSession,
+        quit_pending: impl FnOnce() -> bool,
+        apply: impl FnOnce(&Path, &str, &mut situate_core::content::ContentStore) -> T,
+    ) -> Result<T, PrepareError> {
+        let session = &authorization.0;
+        self.with_authorization_lease(window, authorization, quit_pending, false, |location| {
+            authorization.check_sync_capture_open()?;
+            let preparation = session
+                .preparation
+                .as_ref()
+                .filter(|_| location.kind == "path")
+                .ok_or("native.workspace.migration.unavailable")?;
+            let root = Path::new(&location.handle)
+                .canonicalize()
+                .map_err(|_| "native.files.workspace.folderUnavailable")?;
+            super::files::with_sync_writer(&session.files, &root, |store| {
+                preparation
+                    .validate_for_capture()
+                    .map_err(PrepareError::Migration)?;
+                Ok(apply(&root, &location.id, store))
             })
         })
         .map_err(PrepareError::Session)?

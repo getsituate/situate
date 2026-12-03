@@ -84,6 +84,7 @@ struct State {
     requested: Option<u64>,
     follow_up: bool,
     paused: bool,
+    interrupted: bool,
 }
 
 impl State {
@@ -104,6 +105,7 @@ impl State {
             requested: None,
             follow_up: false,
             paused,
+            interrupted: false,
         }
     }
 
@@ -120,6 +122,8 @@ impl State {
         self.status.check_id = self.requested;
         self.status.phase = if pause {
             Phase::Paused
+        } else if self.interrupted {
+            Phase::ReconciliationRequired
         } else {
             Phase::Checking
         };
@@ -127,7 +131,7 @@ impl State {
     }
 
     fn begin(&mut self) -> Option<Check> {
-        (!self.paused).then(|| Check {
+        (!self.paused && !self.interrupted).then(|| Check {
             generation: self.generation,
             ticket: self.requested.take(),
             follow_up: std::mem::take(&mut self.follow_up),
@@ -136,11 +140,18 @@ impl State {
 
     fn finish(&mut self, check: Check, outcome: Outcome) -> Option<Status> {
         let old = self.status;
-        if let Some(time) = outcome.at {
-            self.status.last_integrated_at = Some(time);
+        if outcome.cursor_checked || outcome.at.is_some() {
+            self.status.last_integrated_at = outcome.at;
         }
         if outcome.pending {
             self.status.known_pending = true;
+        }
+        if outcome.interrupted {
+            self.interrupted = true;
+            if !self.paused {
+                self.status.phase = Phase::ReconciliationRequired;
+            }
+            return (old != self.status).then_some(self.status);
         }
         if self.generation != check.generation {
             return None;
@@ -544,7 +555,9 @@ async fn drive<R: Runtime>(app: AppHandle<R>, task: Arc<Task>) {
 struct Outcome {
     phase: Phase,
     at: Option<u64>,
+    cursor_checked: bool,
     pending: bool,
+    interrupted: bool,
     interval: Duration,
 }
 
@@ -553,7 +566,9 @@ impl Outcome {
         Self {
             phase,
             at: None,
+            cursor_checked: false,
             pending: matches!(phase, Phase::Pending | Phase::ReconciliationRequired),
+            interrupted: false,
             interval: if phase == Phase::Quiet {
                 QUIET_INTERVAL
             } else {
@@ -577,6 +592,7 @@ impl Outcome {
             self.phase = Phase::Unavailable;
             self.interval = RETRY_INTERVAL;
         }
+        self.cursor_checked = true;
         self.at = cursor.ok().flatten();
     }
 }
@@ -620,19 +636,27 @@ async fn cycle<R: Runtime>(app: &AppHandle<R>, task: &Task) -> Outcome {
                 },
             )
             .await
-            .map_err(classify)
+            .map_err(|error| {
+                (
+                    classify(&error),
+                    matches!(error, ExchangeError::ApplyInterrupted),
+                )
+            })
         }
-        Err(phase) => Err(phase),
+        Err(phase) => Err((phase, false)),
     };
     let mut outcome = match result {
         Ok(Exchange::Unchanged) => Outcome::new(Phase::Quiet),
         Ok(Exchange::Reconcile(_inputs)) => Outcome::new(Phase::ReconciliationRequired),
         Ok(Exchange::PendingMutation) => Outcome::new(Phase::Pending),
-        Ok(Exchange::Published | Exchange::RemoteAdvanced) => Outcome {
+        Ok(Exchange::Published | Exchange::Integrated | Exchange::RemoteAdvanced) => Outcome {
             interval: Duration::ZERO,
             ..Outcome::new(Phase::Pending)
         },
-        Err(phase) => Outcome::new(phase),
+        Err((phase, interrupted)) => Outcome {
+            interrupted,
+            ..Outcome::new(phase)
+        },
     };
     let target = target(&task.binding);
     let pending = MutationJournal::open(data, target.binding)
@@ -661,7 +685,7 @@ fn contact<'a, R: Runtime>(app: &'a AppHandle<R>, task: &Task) -> Result<Records
         .map_err(|_| Phase::Unavailable)
 }
 
-fn classify(error: ExchangeError) -> Phase {
+fn classify(error: &ExchangeError) -> Phase {
     match error {
         ExchangeError::Records(error)
         | ExchangeError::Recovery(RecoveryError::Transport(error))
@@ -672,6 +696,7 @@ fn classify(error: ExchangeError) -> Phase {
             _ => Phase::Unavailable,
         },
         ExchangeError::Recovery(RecoveryError::Pending) => Phase::Pending,
+        ExchangeError::ApplyInterrupted => Phase::ReconciliationRequired,
         _ => Phase::Unavailable,
     }
 }
@@ -762,6 +787,24 @@ mod tests {
         assert!(status.phase == Phase::Unavailable);
         assert_eq!(status.check_id, ticket);
         assert!(status.known_pending);
+        assert!(status.last_integrated_at.is_none());
+    }
+
+    #[test]
+    fn interrupted_apply_halts_the_worker_and_cannot_complete_a_wait() {
+        let mut state = State::new(Uuid::new_v4(), false);
+        let first = state.begin().unwrap();
+        let ticket = state.request(false, false).unwrap().check_id;
+        let interrupted = Outcome {
+            interrupted: true,
+            ..Outcome::new(Phase::ReconciliationRequired)
+        };
+        let status = state.finish(first, interrupted).unwrap();
+        assert_eq!(status.check_id, ticket);
+        assert!(status.phase == Phase::ReconciliationRequired && status.known_pending);
+        assert!(state.begin().is_none());
+        assert!(state.request(false, true).unwrap().phase == Phase::ReconciliationRequired);
+        assert!(state.begin().is_none());
     }
 
     #[test]

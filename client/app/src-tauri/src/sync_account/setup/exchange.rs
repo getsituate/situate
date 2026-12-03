@@ -5,8 +5,11 @@ use ring::{
     signature::Ed25519KeyPair,
 };
 use situate_core::{
-    sync_git_snapshot::stage_local_history, sync_mutation_journal::MutationJournal,
-    sync_pack::StagedPack, sync_pin::Pin,
+    content::sync_apply::{ApplyError, prepare_fast_forward},
+    sync_git_snapshot::stage_local_history,
+    sync_mutation_journal::MutationJournal,
+    sync_pack::StagedPack,
+    sync_pin::Pin,
 };
 use situate_sync_protocol::{Id, ReservationRejection};
 
@@ -30,6 +33,7 @@ use crate::{
     workspaces::{AuthorizationSession, Workspaces},
 };
 
+mod apply;
 mod cursor;
 mod fingerprint;
 pub(crate) mod runtime;
@@ -104,6 +108,8 @@ pub(crate) enum ExchangeError {
     WorkspaceMismatch,
     Storage(io::Error),
     Capture(PrepareError),
+    Apply(ApplyError),
+    ApplyInterrupted,
     Records(RecordError),
     Recovery(RecoveryError),
     Download(DownloadError),
@@ -131,6 +137,7 @@ pub(crate) enum Exchange {
     Unchanged,
     /// Acknowledges exactly one capture, not edits made after that capture.
     Published,
+    Integrated,
     PendingMutation,
     RemoteAdvanced,
     Reconcile(Box<Reconciliation>),
@@ -167,6 +174,13 @@ async fn run(
         pending_work,
     )
     .await
+}
+
+fn recheck_binding(binding: &OpenLinkedBinding) -> Result<(), ExchangeError> {
+    if !binding.sync_enabled()? {
+        return Err(ExchangeError::Closed);
+    }
+    Ok(())
 }
 
 fn target(binding: &OpenLinkedBinding) -> RecoveryTarget {
@@ -233,10 +247,8 @@ async fn exchange_bound(
 ) -> Result<Exchange, ExchangeError> {
     let data = binding.data();
     let target = target(binding);
-    let check = || binding.sync_enabled().is_ok_and(|enabled| enabled) && session.admits();
-    if !check() {
-        return Err(ExchangeError::Closed);
-    }
+    let check = || recheck_binding(binding).is_ok() && session.admits();
+    recheck_binding(binding)?;
     let cursor = Arc::new(Store::acquire(data, target.pin_scope())?);
     let state = cursor.load()?;
     let pending = MutationJournal::open(data, target.binding)?.pending()?;
@@ -285,7 +297,7 @@ async fn exchange_bound(
         head: remote,
         domains: fingerprint::manifest(inventory.manifest()),
     };
-    let capture = session.capture(data).map_err(ExchangeError::Capture)?;
+    let capture = session.capture(data).map_err(apply::capture_error)?;
     let local = fingerprint::capture(&capture.snapshot);
     if !check() {
         return Err(ExchangeError::Closed);
@@ -294,61 +306,91 @@ async fn exchange_bound(
         pending_work();
     }
     if state.integrated != Some(incoming) {
+        let same_history = fingerprint::same_history(&capture.snapshot, inventory.manifest());
         let staged = stage_inventory(&records, data, &log, pin, &inventory, MAX_STAGED_BYTES)
             .await
             .map_err(download_error)?;
-        let data = data.to_owned();
+        let stage_data = data.to_owned();
         let recipient_app = recipient_app.to_owned();
-        let identity = binding.workspace_identity().to_owned();
-        let base = state.integrated;
-        let inputs = records
+        let (incoming_workspace, identical_owner_exports, capture) = records
             .prepare_selected(move || {
-                let (incoming_workspace, identical_owner_exports) = staged
+                let (incoming_workspace, identical) = staged
                     .reconstruct_against(
-                        &data,
+                        &stage_data,
                         &recipient_app,
                         Some(capture.snapshot.records.exports()),
                     )
                     .map_err(ExchangeError::Reconstruction)?;
-                if incoming_workspace.header.workspace_identity()? != identity {
-                    return Err(ExchangeError::WorkspaceMismatch);
+                Ok::<_, ExchangeError>((incoming_workspace, identical, capture))
+            })
+            .await??;
+        if incoming_workspace.header.workspace_identity()? != binding.workspace_identity() {
+            return Err(ExchangeError::WorkspaceMismatch);
+        }
+        if !check() {
+            return Err(ExchangeError::Closed);
+        }
+        if identical_owner_exports {
+            let checkpoint = || apply::Checkpoint {
+                cursor: &cursor,
+                old: state,
+                pin,
+            };
+            if same_history {
+                apply::integrate(
+                    &session,
+                    binding,
+                    checkpoint(),
+                    incoming,
+                    &capture.snapshot,
+                    None,
+                )?;
+                return Ok(Exchange::Unchanged);
+            }
+            if state.integrated.is_some_and(|base| base.domains == local) {
+                match prepare_fast_forward(&capture.snapshot.git, &incoming_workspace.history) {
+                    Ok(plan) => {
+                        apply::integrate(
+                            &session,
+                            binding,
+                            checkpoint(),
+                            incoming,
+                            &capture.snapshot,
+                            Some(plan),
+                        )?;
+                        return Ok(Exchange::Integrated);
+                    }
+                    Err(ApplyError::Unsupported | ApplyError::Stale) => (),
+                    Err(error) => return Err(apply::apply_error(error)),
                 }
-                // A pre-existing link can acquire a baseline only when all its
-                // local domains already match the fully validated remote copy.
-                if base.is_none() && local == incoming.domains && identical_owner_exports {
-                    return Ok(None);
-                }
+            }
+        }
+        let inputs = records
+            .prepare_selected(move || {
                 let pack = capture
                     .snapshot
                     .git
                     .export(PACK_LIMITS.pack_bytes)
-                    .map_err(PrepareError::Content)
-                    .map_err(ExchangeError::Capture)?;
+                    .map_err(PrepareError::Content)?;
                 let local_history =
                     stage_local_history(pack, capture.staging.path(), PACK_LIMITS.pack_bytes)
-                        .map_err(PrepareError::Content)
-                        .map_err(ExchangeError::Capture)?;
-                Ok(Some(Box::new(Reconciliation {
-                    base,
+                        .map_err(PrepareError::Content)?;
+                Ok::<_, PrepareError>(Box::new(Reconciliation {
+                    base: state.integrated,
                     incoming_head: incoming,
                     incoming: incoming_workspace,
                     local_domains: local,
                     local_history,
                     local_capture: capture,
                     identical_owner_exports,
-                })))
+                }))
             })
-            .await??;
+            .await?
+            .map_err(apply::capture_error)?;
         if !check() {
             return Err(ExchangeError::Closed);
         }
-        if let Some(inputs) = inputs {
-            return Ok(Exchange::Reconcile(inputs));
-        }
-        let mut baseline = cursor::Cursor::default();
-        baseline.integrate(incoming);
-        cursor.save(baseline)?;
-        return Ok(Exchange::Unchanged);
+        return Ok(Exchange::Reconcile(inputs));
     }
     if local == incoming.domains {
         return Ok(Exchange::Unchanged);

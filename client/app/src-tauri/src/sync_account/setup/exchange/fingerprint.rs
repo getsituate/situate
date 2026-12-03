@@ -20,6 +20,17 @@ pub(super) fn capture(capture: &OpenWorkspaceCapture) -> Digest {
     )
 }
 
+pub(super) fn same_history(capture: &OpenWorkspaceCapture, manifest: &Manifest) -> bool {
+    let roots = capture.git.roots();
+    roots.active.as_bytes() == manifest.active
+        && roots.retained.len() == manifest.retained.len()
+        && roots
+            .retained
+            .iter()
+            .zip(&manifest.retained)
+            .all(|((name, oid), root)| *name == root.name && oid.as_bytes() == root.commit)
+}
+
 pub(super) fn manifest(manifest: &Manifest) -> Digest {
     fingerprint(
         &manifest.active,

@@ -57,6 +57,40 @@ impl Source {
             .unwrap()
             .create_conversation("planning", "Garden planning")
             .unwrap();
+        Self::admit(root, location, preparation, store)
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn copy_with_edits(&self, edit: impl FnOnce(&mut ContentStore)) -> Self {
+        fn copy_tree(from: &Path, to: &Path) {
+            for entry in fs::read_dir(from).unwrap() {
+                let entry = entry.unwrap();
+                let target = to.join(entry.file_name());
+                if entry.file_type().unwrap().is_dir() {
+                    fs::create_dir(&target).unwrap();
+                    copy_tree(&entry.path(), &target);
+                } else {
+                    assert!(entry.file_type().unwrap().is_file());
+                    fs::copy(entry.path(), target).unwrap();
+                }
+            }
+        }
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().canonicalize().unwrap();
+        copy_tree(self.root.path(), &path);
+        let preparation = crate::workspace_preparation::prepare_capture_fixture(&path, VERSION);
+        let mut store = ContentStore::open(&path).unwrap();
+        edit(&mut store);
+        let location = situate_core::workspaces::inspect(&path).unwrap();
+        Self::admit(root, location, preparation, store)
+    }
+
+    fn admit(
+        root: tempfile::TempDir,
+        location: Location,
+        preparation: crate::workspace_preparation::PreparedWorkspace,
+        store: ContentStore,
+    ) -> Self {
         let id = location.id.clone();
         let state = test_workspaces(&[(WINDOW, location)]);
         {
