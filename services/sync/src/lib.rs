@@ -193,6 +193,10 @@ impl Store {
         schema::migrate(database_url, expected, 8)
     }
 
+    pub fn migrate_v9_to_v10(database_url: &str, expected: DatabaseIdentity) -> Result<()> {
+        schema::migrate(database_url, expected, 9)
+    }
+
     fn connect(
         database_url: &str,
         initialize: bool,

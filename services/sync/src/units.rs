@@ -167,13 +167,11 @@ fn expire_legacy(tx: &mut Transaction<'_>, batch: i64) -> Result<(i64, i64)> {
     Ok((row.try_get(0)?, row.try_get(1)?))
 }
 
-pub(crate) fn charge_staging(
+pub(crate) fn account_usage(
     tx: &mut Transaction<'_>,
-    limits: crate::Limits,
     account: &str,
-    target: Option<&str>,
-    length: i32,
-) -> Result<()> {
+    exclude_v1_copy: Option<&str>,
+) -> Result<(i64, i64, i64)> {
     let usage = tx.query_one(
         "SELECT count(*), coalesce(sum(byte_length), 0),
                 coalesce(sum(byte_length) FILTER (WHERE NOT retained), 0)
@@ -183,18 +181,31 @@ pub(crate) fn charge_staging(
             UNION ALL
             SELECT u.byte_length, u.retained
             FROM v1_reservations r JOIN v1_staged_units u ON u.copy_id = r.copy_id
-            WHERE r.account_id = $1 AND u.unit IS NOT NULL
+            WHERE r.account_id = $1 AND u.unit IS NOT NULL AND r.copy_id IS DISTINCT FROM $2
          ) AS usage",
-        &[&account],
+        &[&account, &exclude_v1_copy],
     )?;
-    if usage.try_get::<_, i64>(0)? >= MAX_UNITS_PER_ACCOUNT {
+    Ok((usage.try_get(0)?, usage.try_get(1)?, usage.try_get(2)?))
+}
+
+pub(crate) fn charge_staging(
+    tx: &mut Transaction<'_>,
+    limits: crate::Limits,
+    account: &str,
+    target: Option<&str>,
+    length: i32,
+) -> Result<()> {
+    let (count, total, staged) = account_usage(tx, account, None)?;
+    if count >= MAX_UNITS_PER_ACCOUNT {
         return Err(Error::Capacity("account ciphertext"));
     }
     let restart = tx.query_opt(
         "SELECT s.allowance, coalesce(sum(u.byte_length),0), coalesce(s.successor_id = $2, FALSE)
            FROM v1_restarts s LEFT JOIN v1_staged_units u ON u.copy_id = s.successor_id
                 AND NOT u.retained AND u.unit IS NOT NULL
-          WHERE s.account_id = $1 GROUP BY s.successor_id
+          WHERE s.account_id = $1 AND NOT EXISTS (SELECT 1 FROM v1_restart_cutovers c
+              WHERE c.successor_id = s.successor_id AND c.rejection IS NULL)
+          GROUP BY s.successor_id
          HAVING count(u.id) > 0 OR s.successor_id = $2 LIMIT 2",
         &[&account, &target],
     )?;
@@ -210,14 +221,7 @@ pub(crate) fn charge_staging(
         (RestartUsage::default(), false)
     };
     let size = i64::from(length);
-    check_staging(
-        limits,
-        usage.try_get(1)?,
-        usage.try_get(2)?,
-        size,
-        restart,
-        target_is_successor,
-    )?;
+    check_staging(limits, total, staged, size, restart, target_is_successor)?;
     if tx.execute(
         "UPDATE limits SET ciphertext_bytes = ciphertext_bytes + $1
          WHERE id = 1 AND ciphertext_bytes <= $2",

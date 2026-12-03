@@ -1,11 +1,19 @@
+mod cutover;
+
+use std::num::NonZeroU64;
+
 use postgres::Transaction;
-use situate_sync_protocol::{RestartBinding, Scope, UuidV4};
+use situate_sync_protocol::{
+    ReservationRejection, RestartAction, RestartBinding, RestartReceipt, RestartRequest, Scope,
+    UuidV4,
+};
 
 use crate::{
     Digest, Error, Result, Session, Store, allocate_copy_id,
     genesis::OrdinaryReservation,
     read_digest,
-    reservations::{V1AccountScope, authorize, observe_time},
+    reservations::{V1AccountScope, authorize},
+    v1_recovery::PublishedCopy,
 };
 
 const LIFETIME_SECONDS: i64 = 24 * 60 * 60;
@@ -28,22 +36,27 @@ impl Store {
         operation: Digest,
         old_tip: Digest,
         cutover: Digest,
-    ) -> Result<(UuidV4, i64)> {
+    ) -> Result<RestartReceipt> {
         let namespace = self.namespace;
         let mut tx = self.write()?;
         authorize_restart(&mut tx, session, scope, namespace)?;
+        let actor = copy_uuid(&session.device)?;
+        let input = RestartRequest::Reserve {
+            scope,
+            operation,
+            old_tip,
+            cutover,
+        };
+        let input_digest = input.input_digest(actor).ok_or(Error::CorruptData)?;
         let old_copy = copy_text(scope.copy);
-        if let Some(row) = tx.query_opt(
-            "SELECT s.successor_id, r.expires_at, s.old_tip, s.cutover
-               FROM v1_restarts s JOIN v1_reservations r ON r.copy_id = s.successor_id
-              WHERE s.old_copy_id = $1 AND s.caller_id = $2 AND s.reservation_operation = $3",
-            &[&old_copy, &session.device, &&operation[..]],
-        )? {
-            if read_digest(&row, 2)? != old_tip || read_digest(&row, 3)? != cutover {
-                return Err(Error::Conflict);
-            }
-            return Ok((copy_uuid(row.try_get(0)?)?, row.try_get(1)?));
+        if let Some((digest, receipt)) = reservation_receipt(&mut tx, session, scope, operation)? {
+            return if digest == input_digest {
+                Ok(receipt)
+            } else {
+                Err(Error::Conflict)
+            };
         }
+        let tip = published_old(&mut tx, scope)?.log.tip().1;
         if tx
             .query_opt(
                 "SELECT 1 FROM v1_restarts WHERE account_id = $1 AND cutover = $2",
@@ -53,16 +66,38 @@ impl Store {
         {
             return Err(Error::Conflict);
         }
-        let now = observe_time(&mut tx)?;
-        if !current_tip(&mut tx, scope, old_tip)? {
+        let now = strict_restart_time(&mut tx)?;
+        let bindings: i64 = tx
+            .query_one(
+                "SELECT
+            (SELECT count(*) FROM v1_reservations WHERE account_id = $1) +
+            (SELECT count(*) FROM v1_restart_reservation_rejections x JOIN v1_reservations r
+                 ON r.copy_id = x.old_copy_id WHERE r.account_id = $1)",
+                &[&session.account],
+            )?
+            .try_get(0)?;
+        if bindings >= MAX_BINDINGS {
             tx.commit()?;
-            return Err(Error::Denied);
+            return Err(Error::Capacity("restart bindings"));
         }
-        if tx.query_one("SELECT count(*) FROM v1_reservations WHERE account_id = $1", &[&session.account])?.try_get::<_, i64>(0)? >= MAX_BINDINGS
-            || tx.query_opt(
+        if tip != old_tip {
+            tx.execute(
+                "INSERT INTO v1_restart_reservation_rejections VALUES ($1, $2, $3, $4)",
+                &[
+                    &old_copy,
+                    &session.device,
+                    &&operation[..],
+                    &&input_digest[..],
+                ],
+            )?;
+            tx.commit()?;
+            return Ok(RestartReceipt::Rejected(ReservationRejection::StaleState));
+        }
+        if tx.query_opt(
                 "SELECT 1 FROM v1_restarts s JOIN v1_reservations r ON r.copy_id = s.successor_id
                  WHERE s.account_id = $1 AND ((NOT s.cancelled AND r.expires_at > $2)
-                    OR EXISTS (SELECT 1 FROM v1_staged_units u WHERE u.copy_id = r.copy_id AND u.unit IS NOT NULL))",
+                    OR EXISTS (SELECT 1 FROM v1_staged_units u WHERE u.copy_id = r.copy_id AND u.unit IS NOT NULL))
+                    AND NOT EXISTS (SELECT 1 FROM v1_restart_cutovers c WHERE c.successor_id = r.copy_id AND c.rejection IS NULL)",
                 &[&session.account, &now],
             )?.is_some()
         {
@@ -99,7 +134,28 @@ impl Store {
             &[&successor, &old_copy, &session.account, &session.device, &&operation[..], &&old_tip[..], &&cutover[..], &allowance],
         )?;
         tx.commit()?;
-        Ok((copy_uuid(&successor)?, expires))
+        reserved(copy_uuid(&successor)?, expires)
+    }
+
+    pub fn v1_restart_receipt(
+        &mut self,
+        session: &Session,
+        scope: Scope,
+        action: RestartAction,
+        operation: Digest,
+    ) -> Result<RestartReceipt> {
+        let namespace = self.namespace;
+        let mut tx = self.read()?;
+        authorize_restart(&mut tx, session, scope, namespace)?;
+        let receipt = match action {
+            RestartAction::Reserve => reservation_receipt(&mut tx, session, scope, operation)?,
+            RestartAction::Cutover => cutover::cutover_receipt(&mut tx, session, scope, operation)?,
+        };
+        if let Some((_, receipt)) = receipt {
+            return Ok(receipt);
+        }
+        published_old(&mut tx, scope)?;
+        Ok(RestartReceipt::NotRecorded)
     }
 
     pub fn cancel_v1_restart(
@@ -116,7 +172,8 @@ impl Store {
             || tx.execute(
                 "UPDATE v1_restarts SET cancelled = TRUE
              WHERE old_copy_id = $1 AND old_tip = $2 AND cutover = $3 AND successor_id = $4
-               AND account_id = $5 AND caller_id = $6",
+               AND account_id = $5 AND caller_id = $6
+               AND NOT EXISTS (SELECT 1 FROM v1_restart_cutovers c WHERE c.successor_id = $4 AND c.rejection IS NULL)",
                 &[
                     &copy_text(scope.copy),
                     &&binding.old_tip[..],
@@ -163,24 +220,111 @@ pub(crate) fn authorize_restart(
 }
 
 pub(crate) fn current_tip(tx: &mut Transaction<'_>, scope: Scope, tip: Digest) -> Result<bool> {
+    match published_old(tx, scope) {
+        Ok(published) => Ok(published.log.tip().1 == tip),
+        Err(Error::Denied) => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
+fn published_old(tx: &mut Transaction<'_>, scope: Scope) -> Result<PublishedCopy> {
     let published =
-        match OrdinaryReservation::published_for_cleanup(tx, scope.service, &copy_text(scope.copy))
-        {
-            Ok(published) => published,
-            Err(Error::Denied) => return Ok(false),
-            Err(error) => return Err(error),
-        };
+        OrdinaryReservation::published_for_cleanup(tx, scope.service, &copy_text(scope.copy))?;
     if published.log.scope() != &scope {
         return Err(Error::CorruptData);
     }
-    Ok(published.log.tip().1 == tip)
+    Ok(published)
+}
+
+pub(crate) fn strict_restart_time(tx: &mut Transaction<'_>) -> Result<i64> {
+    let floors = tx.query_one(
+        "SELECT d.clock_floor, a.floor FROM v1_deployment d CROSS JOIN auth_clock a
+         WHERE d.id = 1 AND a.id = 1 FOR UPDATE OF d",
+        &[],
+    )?;
+    let now: i64 = tx
+        .query_one(
+            "SELECT floor(extract(epoch FROM clock_timestamp()))::bigint",
+            &[],
+        )?
+        .try_get(0)?;
+    if now < floors.try_get::<_, i64>(0)? || now < floors.try_get::<_, i64>(1)? {
+        return Err(Error::InvalidClock);
+    }
+    tx.execute(
+        "UPDATE v1_deployment SET clock_floor = $1 WHERE id = 1",
+        &[&now],
+    )?;
+    Ok(now)
+}
+
+pub(crate) fn require_not_superseded(tx: &mut Transaction<'_>, copy: &str) -> Result<()> {
+    if tx
+        .query_opt(
+            "SELECT 1 FROM v1_restart_cutovers WHERE old_copy_id = $1 AND rejection IS NULL",
+            &[&copy],
+        )?
+        .is_some()
+    {
+        return Err(Error::Denied);
+    }
+    Ok(())
+}
+
+fn reserved(successor: UuidV4, expires: i64) -> Result<RestartReceipt> {
+    let expires = u64::try_from(expires)
+        .ok()
+        .and_then(NonZeroU64::new)
+        .ok_or(Error::CorruptData)?;
+    Ok(RestartReceipt::Reserved { successor, expires })
+}
+
+fn reservation_receipt(
+    tx: &mut Transaction<'_>,
+    session: &Session,
+    scope: Scope,
+    operation: Digest,
+) -> Result<Option<(Digest, RestartReceipt)>> {
+    let copy = copy_text(scope.copy);
+    let actor = copy_uuid(&session.device)?;
+    if let Some(row) = tx.query_opt(
+        "SELECT s.successor_id, r.expires_at, s.old_tip, s.cutover FROM v1_restarts s
+         JOIN v1_reservations r ON r.copy_id = s.successor_id
+         WHERE s.old_copy_id = $1 AND s.caller_id = $2 AND s.reservation_operation = $3",
+        &[&copy, &session.device, &&operation[..]],
+    )? {
+        let input = RestartRequest::Reserve {
+            scope,
+            operation,
+            old_tip: read_digest(&row, 2)?,
+            cutover: read_digest(&row, 3)?,
+        };
+        return Ok(Some((
+            input.input_digest(actor).ok_or(Error::CorruptData)?,
+            reserved(copy_uuid(row.try_get(0)?)?, row.try_get(1)?)?,
+        )));
+    }
+    tx.query_opt(
+        "SELECT input_digest FROM v1_restart_reservation_rejections
+        WHERE old_copy_id = $1 AND caller_id = $2 AND operation = $3",
+        &[&copy, &session.device, &&operation[..]],
+    )?
+    .map(|row| {
+        Ok((
+            read_digest(&row, 0)?,
+            RestartReceipt::Rejected(ReservationRejection::StaleState),
+        ))
+    })
+    .transpose()
 }
 
 pub(crate) fn invalidate_for_changed_tip(tx: &mut Transaction<'_>, old_copy: &str) -> Result<()> {
     if let Some(row) = tx.query_opt(
         "UPDATE v1_restarts SET cancelled = TRUE WHERE old_copy_id = $1 AND NOT cancelled
            AND successor_id IN (SELECT copy_id FROM v1_reservations WHERE expires_at >
-               (SELECT clock_floor FROM v1_deployment WHERE id = 1)) RETURNING successor_id",
+               (SELECT clock_floor FROM v1_deployment WHERE id = 1))
+           AND NOT EXISTS (SELECT 1 FROM v1_restart_cutovers c WHERE c.successor_id = v1_restarts.successor_id AND c.rejection IS NULL)
+           RETURNING successor_id",
         &[&old_copy],
     )? {
         drop_verifier(tx, row.try_get(0)?)?;

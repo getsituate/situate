@@ -1065,6 +1065,8 @@ fn v5_upgrade_preserves_live_and_cleared_staging_and_keeps_its_identity() {
         .batch_execute(
             "CREATE TEMP TABLE staged_fixture ON COMMIT DROP AS
              SELECT copy_id, id, byte_length, digest, expires_at, unit FROM v1_staged_units;
+         DROP TABLE v1_restart_supersession_members, v1_restart_cutovers, v1_restart_reservation_rejections;
+         ALTER TABLE v1_genesis ALTER COLUMN attachment SET NOT NULL;
          DROP TABLE v1_restart_verifications, v1_restarts;
          DROP TABLE v1_following_publications, v1_recovery_admissions, v1_recovery_challenges, v1_device_fences;
          DROP TABLE v1_first_publications, v1_staged_units;
@@ -1133,6 +1135,7 @@ fn v5_upgrade_preserves_live_and_cleared_staging_and_keeps_its_identity() {
     Store::migrate_v6_to_v7(db.url(), format!("{system}:{oid}").parse().unwrap()).unwrap();
     Store::migrate_v7_to_v8(db.url(), format!("{system}:{oid}").parse().unwrap()).unwrap();
     Store::migrate_v8_to_v9(db.url(), format!("{system}:{oid}").parse().unwrap()).unwrap();
+    Store::migrate_v9_to_v10(db.url(), format!("{system}:{oid}").parse().unwrap()).unwrap();
     let mut store = Store::open(db.url(), false).unwrap();
     assert_eq!(store.v1_service_namespace(), copy.scope.service);
     assert_eq!(

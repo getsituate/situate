@@ -5,7 +5,11 @@ use sha2::{Digest as _, Sha256};
 
 use crate::{Digest, Error, Limits, Result, read_digest, units::STAGING_GRACE_SECONDS};
 
-const VERSION: i32 = 9;
+const VERSION: i32 = 10;
+const V10_FINGERPRINTS: &[&str] = &[
+    "0cf9cd32232e6377ecf574aff36c490b5d0633c331e6983cd45e17704530a416",
+    "6b7e647f57d7e7fa46201aa74396b35fef66e9426a153f63e461b759556c4642",
+];
 const V9_FINGERPRINTS: &[&str] = &[
     "3b9ed19e7b63f706d47e0f98c4f65028f7176a875d612105c11590836818b6a6",
     "9025c6948851846b962553663be1e85f41548fc5edf82b655fab28bbd041fcc4",
@@ -134,7 +138,8 @@ pub(crate) fn open(
         install_v6(&mut tx)?;
         install_v7(&mut tx)?;
         install_v8(&mut tx)?;
-        let fingerprint = install_v9(&mut tx)?;
+        install_v9(&mut tx)?;
+        let fingerprint = install_v10(&mut tx)?;
         tx.execute(
             "INSERT INTO store_format VALUES (1, $1, $2)",
             &[&VERSION, &fingerprint.as_slice()],
@@ -181,6 +186,7 @@ pub(crate) fn migrate(database_url: &str, expected: DatabaseIdentity, from: i32)
         6 => install_v7(&mut tx)?,
         7 => install_v8(&mut tx)?,
         8 => install_v9(&mut tx)?,
+        9 => install_v10(&mut tx)?,
         _ => return Err(Error::IncompatibleStore),
     };
     if tx.execute(
@@ -274,6 +280,16 @@ fn install_v7(tx: &mut Transaction<'_>) -> Result<Digest> {
     tx.batch_execute(include_str!("schema/v7.sql"))?;
     let fingerprint = schema_fingerprint(tx)?;
     if !V7_FINGERPRINTS.contains(&hex::encode(fingerprint).as_str()) {
+        return Err(Error::IncompatibleStore);
+    }
+    Ok(fingerprint)
+}
+
+fn install_v10(tx: &mut Transaction<'_>) -> Result<Digest> {
+    read_namespace(tx)?;
+    tx.batch_execute(include_str!("schema/v10.sql"))?;
+    let fingerprint = schema_fingerprint(tx)?;
+    if !V10_FINGERPRINTS.contains(&hex::encode(fingerprint).as_str()) {
         return Err(Error::IncompatibleStore);
     }
     Ok(fingerprint)
@@ -426,7 +442,8 @@ fn check_schema(tx: &mut Transaction<'_>, version: i32) -> Result<[u8; 32]> {
         6 => V6_FINGERPRINTS.contains(&encoded.as_str()),
         7 => V7_FINGERPRINTS.contains(&encoded.as_str()),
         8 => V8_FINGERPRINTS.contains(&encoded.as_str()),
-        VERSION => V9_FINGERPRINTS.contains(&encoded.as_str()),
+        9 => V9_FINGERPRINTS.contains(&encoded.as_str()),
+        VERSION => V10_FINGERPRINTS.contains(&encoded.as_str()),
         _ => false,
     };
     if !known
@@ -553,7 +570,8 @@ mod tests {
         };
         let earlier = set_marker(
             &mut pg,
-            "DROP TABLE v1_restart_verifications, v1_restarts;
+            "DROP TABLE v1_restart_supersession_members, v1_restart_cutovers, v1_restart_reservation_rejections;
+             DROP TABLE v1_restart_verifications, v1_restarts;
              DROP TABLE v1_following_publications, v1_recovery_admissions, v1_recovery_challenges, v1_device_fences;
              DROP TABLE v1_first_publications, v1_staged_units, v1_genesis_rejections, v1_genesis, v1_reservations, v1_deployment;
              DROP INDEX revision_units_reference;
@@ -621,6 +639,7 @@ mod tests {
         Store::migrate_v6_to_v7(db.url(), identity()).unwrap();
         Store::migrate_v7_to_v8(db.url(), identity()).unwrap();
         Store::migrate_v8_to_v9(db.url(), identity()).unwrap();
+        Store::migrate_v9_to_v10(db.url(), identity()).unwrap();
         assert_eq!(
             Store::open_with_limits(db.url(), false, limits)
                 .unwrap()

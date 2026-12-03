@@ -10,7 +10,7 @@ use crate::{
     Digest, Error, Result, Session, Store, read_digest,
     reservations::{V1AccountScope, authorize, observe_time},
     v1_publication::committed_entry,
-    v1_restart::current_tip,
+    v1_restart::{current_tip, require_not_superseded},
 };
 
 const MAX_STALE_GENESIS_RECEIPTS_PER_COPY: i64 = 8;
@@ -235,6 +235,7 @@ impl OrdinaryReservation {
             namespace,
         )?;
         let copy = Uuid::from_bytes(*scope.copy.as_bytes()).to_string();
+        require_not_superseded(tx, &copy)?;
         let row = tx
             .query_opt(
                 "SELECT r.creator_id, r.expires_at, s.old_copy_id, s.old_tip, s.cutover, s.cancelled
@@ -246,13 +247,17 @@ impl OrdinaryReservation {
                 &[&copy, &session.account, &scope.service.as_slice(), &session.device],
             )?
             .ok_or(Error::Denied)?;
+        Self::from_row(scope, copy, &row)
+    }
+
+    fn from_row(scope: Scope, copy: String, row: &Row) -> Result<Self> {
         let restart = row
             .try_get::<_, Option<&str>>(2)?
             .map(|old_copy| {
                 Ok::<_, Error>(RestartBinding {
                     old_copy: old_copy.parse().map_err(|_| Error::CorruptData)?,
-                    old_tip: read_digest(&row, 3)?,
-                    cutover_operation: read_digest(&row, 4)?,
+                    old_tip: read_digest(row, 3)?,
+                    cutover_operation: read_digest(row, 4)?,
                 })
             })
             .transpose()?;
@@ -291,30 +296,21 @@ impl OrdinaryReservation {
         namespace: Digest,
         copy: &str,
     ) -> Result<crate::v1_recovery::PublishedCopy> {
-        let row = tx
-            .query_opt(
-                "SELECT account_id, creator_id, expires_at FROM v1_reservations WHERE copy_id = $1",
-                &[&copy],
-            )?
-            .ok_or(Error::CorruptData)?;
-        let reservation = Self {
-            scope: Scope {
-                service: namespace,
-                account: row
-                    .try_get::<_, &str>(0)?
-                    .parse()
-                    .map_err(|_| Error::CorruptData)?,
-                copy: copy.parse().map_err(|_| Error::CorruptData)?,
-            },
-            copy: copy.to_owned(),
-            creator: row
-                .try_get::<_, &str>(1)?
+        require_not_superseded(tx, copy)?;
+        let row = tx.query_opt(
+            "SELECT r.creator_id, r.expires_at, s.old_copy_id, s.old_tip, s.cutover, s.cancelled, r.account_id
+              FROM v1_reservations r LEFT JOIN v1_restarts s ON s.successor_id = r.copy_id
+             WHERE r.copy_id = $1", &[&copy],
+        )?.ok_or(Error::CorruptData)?;
+        let scope = Scope {
+            service: namespace,
+            account: row
+                .try_get::<_, &str>(6)?
                 .parse()
                 .map_err(|_| Error::CorruptData)?,
-            expires_at: row.try_get(2)?,
-            restart: None,
-            cancelled: false,
+            copy: copy.parse().map_err(|_| Error::CorruptData)?,
         };
+        let reservation = Self::from_row(scope, copy.to_owned(), &row)?;
         crate::v1_recovery::PublishedCopy::load(tx, &reservation)
     }
 

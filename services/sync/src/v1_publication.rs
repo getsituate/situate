@@ -98,6 +98,9 @@ impl Store {
                 Err(Error::Conflict)
             };
         }
+        if reservation.restart.is_some() && counter.get() == 1 {
+            return Err(Error::Denied);
+        }
         let now = observe_time(&mut tx)?;
         let first = published.is_none();
         let (mut log, following_bytes) = if let Some(published) = published {
@@ -139,7 +142,7 @@ impl Store {
                 &reservation,
                 &mut log,
                 entry,
-                budget,
+                (PublicationRoute::Ordinary, budget),
                 now,
                 &mut units_expire_at,
             )?
@@ -238,12 +241,12 @@ fn publication_context(
     }
 }
 
-fn admit(
+pub(crate) fn admit(
     tx: &mut Transaction<'_>,
     reservation: &OrdinaryReservation,
     log: &mut VerifiedLog,
     entry: &SignedEntry,
-    budget: PublicationByteBudget,
+    (route, budget): (PublicationRoute, PublicationByteBudget),
     now: i64,
     units_expire_at: &mut i64,
 ) -> Result<Option<V1PublicationRejection>> {
@@ -253,7 +256,7 @@ fn admit(
         entry,
         entry.body().actor,
         OperationBinding::Unused,
-        PublicationRoute::Ordinary,
+        route,
         budget,
         |_, _, reference: &UnitRef| {
             let mut load = || -> Result<Option<Vec<u8>>> {
@@ -300,7 +303,7 @@ fn admit(
     Ok(Some(reason))
 }
 
-fn retain(tx: &mut Transaction<'_>, copy: &str, head: &Head, now: i64) -> Result<()> {
+pub(crate) fn retain(tx: &mut Transaction<'_>, copy: &str, head: &Head, now: i64) -> Result<()> {
     let ids: Vec<_> = head_references(head)
         .map(|unit| unit.id.as_slice())
         .collect();
