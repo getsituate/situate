@@ -1846,6 +1846,14 @@ export async function workspaceFixture(
                   })
                 : { scope: args.scope, status: null };
             }
+            if (
+              command === "workspace_sync_conflict_offer" ||
+              command === "workspace_sync_conflict_compare"
+            ) {
+              const conflicts = Reflect.get(window, "__syncConflictInvoke");
+              if (conflicts) return conflicts(command, args);
+              return null;
+            }
             if (command === "sync_restore") {
               const restore = Reflect.get(window, "__syncRestoreInvoke");
               if (restore) return restore(args.request);

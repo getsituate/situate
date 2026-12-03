@@ -1,0 +1,34 @@
+{
+  "schemaVersion": 2,
+  "id": "sync-conflict-review",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": [
+        {
+          "id": "sync-conflict-review",
+          "type": "new",
+          "platforms": ["macos"],
+          "title": "Compare synchronization conflicts",
+          "paragraphs": [
+            "Review the version on this device and the incoming version side by side without changing either file."
+          ]
+        }
+      ]
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": [
+        {
+          "id": "sync-conflict-review",
+          "type": "new",
+          "platforms": ["macos"],
+          "title": "Versionen bei Synchronisierungskonflikten vergleichen",
+          "paragraphs": [
+            "Vergleiche die Version auf diesem Gerät mit der eingehenden Version, ohne eine der beiden Dateien zu ändern."
+          ]
+        }
+      ]
+    }
+  }
+}
