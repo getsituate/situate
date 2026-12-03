@@ -37,6 +37,61 @@ fn assert_files(root: &Path, compatibility: &str) {
 }
 
 #[test]
+fn header_of_a_versioned_workspace_stages_without_publishing_a_marker() {
+    let source = fixture(V3);
+    let store = content::ContentStore::open(source.path()).unwrap();
+    assert_eq!(store.read_text("Garden.md").unwrap().text, NOTE);
+    drop(store);
+    let marker = source.path().join(MARKER);
+    assert!(marker.join("history.git").exists());
+    fs::write(marker.join("layout.json"), "only on this device").unwrap();
+    let bytes = capture_header(source.path()).unwrap();
+    let staging = tempfile::tempdir().unwrap();
+    let staged = stage_header(&bytes, staging.path(), NEWER).unwrap();
+    let unpublished = staged.path().join(STAGED_MARKER);
+    assert_eq!(
+        fs::read(unpublished.join("workspace.json")).unwrap(),
+        IDENTITY.as_bytes()
+    );
+    assert_eq!(
+        fs::read(unpublished.join("migrations.json")).unwrap(),
+        V3.as_bytes()
+    );
+    assert_eq!(fs::read_dir(unpublished).unwrap().count(), 2);
+    assert!(!staged.path().join(MARKER).exists());
+    assert!(!staged.path().join("Garden.md").exists());
+    assert_eq!(
+        fs::read_to_string(marker.join("layout.json")).unwrap(),
+        "only on this device"
+    );
+    drop(staged);
+    assert_eq!(fs::read_dir(staging.path()).unwrap().count(), 0);
+}
+
+#[test]
+fn incompatible_or_unclassified_header_leaves_no_staging_tree() {
+    let source = fixture(V3);
+    let mut bytes = capture_header(source.path()).unwrap();
+    let staging = tempfile::tempdir().unwrap();
+    let refusal = stage_header(&bytes, staging.path(), OLDER).unwrap_err();
+    assert_eq!(
+        refusal
+            .get_ref()
+            .unwrap()
+            .downcast_ref::<situate_migrations::MigrationError>()
+            .unwrap()
+            .kind(),
+        MigrationErrorKind::UpdateRequired
+    );
+    let mut header: Value = serde_json::from_slice(&bytes).unwrap();
+    header["unclassified"] = json!(true);
+    bytes = serde_json::to_vec(&header).unwrap();
+    assert!(stage_header(&bytes, staging.path(), NEWER).is_err());
+    assert_eq!(fs::read_dir(staging.path()).unwrap().count(), 0);
+    assert_files(source.path(), V3);
+}
+
+#[test]
 fn older_and_newer_markers_round_trip_with_original_notes_and_no_new_history() {
     for (compatibility, recipient) in [(V2, OLDER), (V2, NEWER), (V3, NEWER)] {
         let source = fixture(compatibility);
