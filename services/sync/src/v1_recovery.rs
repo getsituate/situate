@@ -312,13 +312,12 @@ pub(crate) struct PublishedCopy {
     pub(crate) log: VerifiedLog,
     pub(crate) entries: Vec<(SignedEntry, Option<RecoveryRecord>)>,
     pub(crate) following_bytes: i64,
-    following_rows: i64,
     ciphertext: [u8; RECOVERY_CIPHERTEXT_BYTES],
 }
 
 impl PublishedCopy {
     pub(crate) fn require_following_slot(&self) -> Result<()> {
-        if self.following_rows >= MAX_FOLLOWING_ROWS {
+        if self.log.tip().0 >= MAX_LOG_COUNTER {
             return Err(Error::Capacity("v1 following log"));
         }
         Ok(())
@@ -394,14 +393,13 @@ impl PublishedCopy {
         let mut genesis = copy.committed(tx)?.ok_or(Error::CorruptData)?;
         let first = committed_entry(tx, copy, &mut genesis.verified)?;
         let mut entries = vec![(genesis.log.entry, Some(genesis.log.record)), (first, None)];
-        let rejections_and_bytes = tx.query_one(
-            "SELECT count(*) FILTER (WHERE counter IS NULL),
-                    coalesce(sum(octet_length(entry) + octet_length(record)), 0)
-               FROM v1_recovery_replacements WHERE copy_id = $1",
-            &[&copy.copy],
-        )?;
-        let rejected: i64 = rejections_and_bytes.try_get(0)?;
-        let replacement_bytes: i64 = rejections_and_bytes.try_get(1)?;
+        let replacement_bytes: i64 = tx
+            .query_one(
+                "SELECT coalesce(sum(octet_length(entry) + octet_length(record)), 0)
+               FROM v1_recovery_replacements WHERE copy_id = $1 AND counter IS NOT NULL",
+                &[&copy.copy],
+            )?
+            .try_get(0)?;
         let publication_bytes: i64 = tx
             .query_one(
                 "SELECT coalesce(sum(octet_length(entry)), 0) FROM v1_following_publications
@@ -412,7 +410,7 @@ impl PublishedCopy {
         let following_bytes = publication_bytes
             .checked_add(replacement_bytes)
             .ok_or(Error::CorruptData)?;
-        if following_bytes > MAX_FOLLOWING_LOG_BYTES || rejected > MAX_FOLLOWING_ROWS {
+        if following_bytes > MAX_FOLLOWING_LOG_BYTES {
             return Err(Error::CorruptData);
         }
         let rows = tx.query(
@@ -428,10 +426,9 @@ impl PublishedCopy {
              SELECT counter, device_id, NULL, operation, input_digest, entry, 3, record
                FROM v1_recovery_replacements WHERE copy_id = $1 AND counter IS NOT NULL
              ORDER BY counter LIMIT $2",
-            &[&copy.copy, &(MAX_FOLLOWING_ROWS - rejected + 1)],
+            &[&copy.copy, &(MAX_FOLLOWING_ROWS + 1)],
         )?;
-        let following_rows = rejected + rows.len() as i64;
-        if following_rows > MAX_FOLLOWING_ROWS {
+        if rows.len() as i64 > MAX_FOLLOWING_ROWS {
             return Err(Error::CorruptData);
         }
         for row in rows {
@@ -483,7 +480,6 @@ impl PublishedCopy {
             log: genesis.verified,
             entries,
             following_bytes,
-            following_rows,
             ciphertext: genesis.ciphertext,
         })
     }

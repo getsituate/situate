@@ -14,6 +14,7 @@ use crate::{
 };
 
 const INVALID: &str = "v1 recovery replacement";
+const MAX_STALE_RECEIPTS_PER_COPY: i64 = 8_254;
 
 impl Store {
     pub fn replace_v1_recovery(
@@ -46,12 +47,19 @@ impl Store {
         else {
             return Err(Error::Invalid(INVALID));
         };
-        published.require_following_slot()?;
         let stale = published.log.tip().1 != previous;
         let (counter, entry, record) = if stale {
+            let count: i64 = tx.query_one(
+                "SELECT count(*) FROM v1_recovery_replacements WHERE copy_id = $1 AND counter IS NULL",
+                &[&copy.copy],
+            )?.try_get(0)?;
+            if count >= MAX_STALE_RECEIPTS_PER_COPY {
+                return Err(Error::Capacity("v1 replacement receipts"));
+            }
             published.verify_at(entry, Some(attachment.record), previous, INVALID)?;
             (None, None, None)
         } else {
+            published.require_following_slot()?;
             let encoded = entry.encode();
             let descriptor = attachment.record.encode();
             if published.following_bytes + (encoded.len() + descriptor.len()) as i64
