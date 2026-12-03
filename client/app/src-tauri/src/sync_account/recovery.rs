@@ -531,7 +531,7 @@ fn check_genesis(saved: Option<&Pin>, genesis: [u8; 32]) -> Result<(), RecoveryE
     Ok(())
 }
 
-async fn verify_log(
+pub(super) async fn verify_log(
     records: &Records<'_>,
     scope: Scope,
     genesis: [u8; 32],
