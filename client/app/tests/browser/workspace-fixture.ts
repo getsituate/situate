@@ -1573,6 +1573,7 @@ export async function workspaceFixture(
       const appearanceListeners = new Set<number>();
       const syncPublicationListeners = new Set<number>();
       const syncTransferListeners = new Set<number>();
+      const syncExchangeListeners = new Map<number, string>();
       const dictationListeners = new Map<number, string>();
       const dictation = {
         supported: true,
@@ -1829,6 +1830,17 @@ export async function workspaceFixture(
               if (replacement) return replacement(args);
               throw new Error("Workspace recovery replacement unavailable");
             }
+            if (command === "workspace_sync_runtime") {
+              const runtime = Reflect.get(window, "__syncRuntimeInvoke");
+              return runtime
+                ? runtime(args, (name: string, payload: unknown) => {
+                    for (const [id, event] of syncExchangeListeners) {
+                      if (event === name)
+                        callbacks.get(id)?.({ event, id, payload });
+                    }
+                  })
+                : { scope: args.scope, status: null };
+            }
             if (command === "sync_restore") {
               const restore = Reflect.get(window, "__syncRestoreInvoke");
               if (restore) return restore(args.request);
@@ -2020,6 +2032,11 @@ export async function workspaceFixture(
                 syncPublicationListeners.add(Number(args.handler));
               if (args.event === "workspace-sync-transfer")
                 syncTransferListeners.add(Number(args.handler));
+              if (String(args.event).startsWith("workspace-sync-runtime-"))
+                syncExchangeListeners.set(
+                  Number(args.handler),
+                  String(args.event),
+                );
               return Number(args.handler);
             }
             if (command === "plugin:event|unlisten") {
@@ -2029,6 +2046,7 @@ export async function workspaceFixture(
               appearanceListeners.delete(Number(args.eventId));
               syncPublicationListeners.delete(Number(args.eventId));
               syncTransferListeners.delete(Number(args.eventId));
+              syncExchangeListeners.delete(Number(args.eventId));
               recoveryListeners.delete(Number(args.eventId));
               dictationListeners.delete(Number(args.eventId));
               pluginUpdates.delete(Number(args.eventId));

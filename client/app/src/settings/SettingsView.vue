@@ -67,6 +67,9 @@ const SyncPairingApprover = defineAsyncComponent(
 const SyncManagementSettings = defineAsyncComponent(
   () => import("../synchronization/SyncManagementSettings.vue"),
 );
+const SyncExchangeSettings = defineAsyncComponent(
+  () => import("../synchronization/SyncExchangeSettings.vue"),
+);
 const SyncSetupSettings = defineAsyncComponent(
   () => import("../synchronization/SyncSetupSettings.vue"),
 );
@@ -215,9 +218,15 @@ watch(
     replacementAvailable.value = false;
     if (!scope || !enabled) return;
     let current = true;
-    onCleanup(() => { current = false; });
-    const reply = await workspaceSyncReplacement(scope, { action: "status" }).catch(() => null);
-    if (current) replacementAvailable.value = reply?.kind === "ready" || reply?.kind === "pending";
+    onCleanup(() => {
+      current = false;
+    });
+    const reply = await workspaceSyncReplacement(scope, {
+      action: "status",
+    }).catch(() => null);
+    if (current)
+      replacementAvailable.value =
+        reply?.kind === "ready" || reply?.kind === "pending";
   },
   { immediate: true },
 );
@@ -617,8 +626,19 @@ function change(field: "language" | keyof Formats, event: Event): void {
             :mobile="mobile"
             @reviewed="emit('incidentReviewed')"
           />
+          <SyncExchangeSettings
+            v-if="
+              page === 'sync' &&
+              workspaceScope &&
+              sync?.exchange &&
+              !sync.transfer
+            "
+            :key="workspaceScope"
+            :scope="workspaceScope"
+            :exchange="sync.exchange"
+          />
           <SyncSetupSettings
-            v-if="page === 'sync' && workspaceScope && sync"
+            v-else-if="page === 'sync' && workspaceScope && sync"
             :key="workspaceScope"
             :scope="workspaceScope"
             :status="sync.status"

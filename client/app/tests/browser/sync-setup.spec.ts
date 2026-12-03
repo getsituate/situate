@@ -1,4 +1,5 @@
 import type { Page } from "@playwright/test";
+import type { ExchangeStatus } from "../../src/synchronization/exchange-status";
 import { expect, test } from "./test";
 import { shellState, workspaceFixture } from "./workspace-fixture";
 
@@ -249,6 +250,76 @@ test("the narrow workspace drawer keeps the cloud beside Settings", async ({
   await expect(
     page.getByRole("heading", { name: "Only on this device" }),
   ).toBeVisible();
+});
+
+test("ongoing close waits for its own native check and shows only a durable sync time", async ({
+  page,
+}) => {
+  const initial: ExchangeStatus = {
+    bindingId: "429debbc-9aba-4f82-84c6-775f8abec96a",
+    phase: "unavailable",
+    checkId: null,
+    lastIntegratedAt: null,
+    knownPending: true,
+  };
+  await page.addInitScript((initial) => {
+    let status = initial;
+    Reflect.set(
+      window,
+      "__syncRuntimeInvoke",
+      (
+        { scope, request }: { scope: string; request: { action: string } },
+        emit: (name: string, payload: unknown) => void,
+      ) => {
+        Reflect.set(
+          window,
+          "__setExchangeState",
+          (update: Partial<ExchangeStatus>) => {
+            status = { ...status, ...update };
+            emit("workspace-sync-runtime-changed", { scope, status });
+          },
+        );
+        if (request.action === "syncNow") {
+          status = { ...status, phase: "checking", checkId: 7 };
+          emit("workspace-sync-runtime-changed", { scope, status });
+        }
+        return { scope, status };
+      },
+    );
+  }, initial);
+  const update = (patch: Partial<ExchangeStatus>) =>
+    page.evaluate(
+      (patch) => Reflect.get(window, "__setExchangeState")(patch),
+      patch,
+    );
+  await settings(page, true, true, "linked");
+  const unavailable = button(
+    page,
+    "Synchronization: Synchronization unavailable",
+  );
+  await expect(unavailable).toHaveAttribute("aria-haspopup", "menu");
+  await unavailable.click();
+  const details = page.getByRole("menu", { name: "Synchronization details" });
+  await expect(details.locator("time")).toHaveCount(0);
+  await expect(details).not.toContainText("Last synced");
+  const time = Date.UTC(2026, 9, 15, 10, 12);
+  await update({ lastIntegratedAt: time });
+  await expect(details.locator("time")).toHaveAttribute(
+    "datetime",
+    "2026-10-15T10:12:00.000Z",
+  );
+  await page.keyboard.press("Escape");
+  await page.clock.install();
+  await requestClose(page);
+  await page.clock.fastForward(3100);
+  await button(page, "Keep waiting").click();
+  await update({ phase: "quiet", checkId: 6, knownPending: false });
+  await expect(
+    page.getByRole("dialog", { name: "Closing when synchronization finishes" }),
+  ).toBeVisible();
+  expect(await closes(page)).toEqual([]);
+  await update({ phase: "quiet", checkId: 7, knownPending: false });
+  await expect.poll(() => closes(page)).toEqual([false]);
 });
 
 test("waiting closes only after the native publication signal", async ({

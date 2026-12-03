@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import type { ExchangeStatus } from "./exchange-status";
 
 export type SetupStatus = "local" | "pending" | "published" | "linked";
 
@@ -27,7 +28,11 @@ export type Transfer =
   | { state: "working"; progress: UploadProgress | null }
   | { state: "attention"; progress: UploadProgress | null; capacity: boolean };
 export type TransferEvent = { scope: string; transfer: Transfer | null };
-export type SetupSnapshot = { status: SetupStatus; transfer: Transfer | null };
+export type SetupSnapshot = {
+  status: SetupStatus;
+  transfer: Transfer | null;
+  exchange?: ExchangeStatus | null;
+};
 
 export function workspaceSyncSetup(scope: string, request: SetupRequest) {
   return invoke<SetupReply>("workspace_sync_setup", { scope, request });

@@ -38,6 +38,11 @@ import {
   type TransferEvent,
 } from "./synchronization/setup";
 import { useSyncClose } from "./synchronization/useSyncClose";
+import {
+  exchangeChanged,
+  workspaceExchange,
+  type ExchangeReply,
+} from "./synchronization/exchange-status";
 import SyncCloseDialog from "./synchronization/SyncCloseDialog.vue";
 import { onBackButtonPress } from "@tauri-apps/api/app";
 const DictationConfirmation = defineAsyncComponent(
@@ -327,6 +332,17 @@ const syncClose = useSyncClose((scope, pending) => {
   })();
 });
 const pendingSyncClose = syncClose.pending;
+function requestExchangeClose(reply: ExchangeReply) {
+  const { scope, status } = reply;
+  if (!ownsCloseRequest(scope) || !status?.knownPending) return false;
+  syncClose.requestExchange(scope, status, async () => {
+    const check = await workspaceExchange(scope, { action: "syncNow" });
+    return ownsCloseRequest(scope) && check.scope === scope
+      ? check.status
+      : null;
+  });
+  return true;
+}
 watch(workspaceScope, () => {
   syncClose.cancel();
   skipPendingSyncFor = undefined;
@@ -836,7 +852,18 @@ const run: RunAction = async (command, id, name, accent) => {
       const sync = await workspaceSyncSetup(id!, { action: "status" }).catch(
         () => null,
       );
-      if (
+      const linked =
+        sync?.kind === "status" &&
+        (sync.status === "published" || sync.status === "linked");
+      if (linked) {
+        const exchange = await workspaceExchange(id!, {
+          action: "status",
+        }).catch(() => null);
+        if (exchange?.scope === id && requestExchangeClose(exchange)) {
+          operation.finish("rejected", "unavailable");
+          return false;
+        }
+      } else if (
         sync?.kind === "status" &&
         sync.transfer &&
         ownsCloseRequest(id!) &&
@@ -1068,6 +1095,24 @@ onMounted(async () => {
       return;
     }
     lifecycleListeners.push(stopFileDrop);
+    for (const [name, callback] of [
+      ["workspace-sync-runtime-close-requested", requestExchangeClose],
+      [
+        exchangeChanged,
+        ({ scope, status }: ExchangeReply) => {
+          if (ownsCloseRequest(scope)) syncClose.exchangeChanged(scope, status);
+        },
+      ],
+    ] as const) {
+      const stop = await listenInWindow<ExchangeReply>(name, ({ payload }) =>
+        callback(payload),
+      );
+      if (!alive) {
+        stop();
+        return;
+      }
+      lifecycleListeners.push(stop);
+    }
     for (const [name, callback] of [
       [
         "workspace-sync-close-requested",
@@ -1523,7 +1568,17 @@ onBeforeUnmount(() => {
     <SyncCloseDialog
       v-if="pendingSyncClose"
       :phase="pendingSyncClose.phase"
-      :transfer="pendingSyncClose.transfer"
+      :transfer="
+        pendingSyncClose.kind === 'setup'
+          ? pendingSyncClose.transfer
+          : undefined
+      "
+      :exchange="
+        pendingSyncClose.kind === 'exchange'
+          ? pendingSyncClose.exchange
+          : undefined
+      "
+      :ready="pendingSyncClose.ready"
       @choose="syncClose.choose"
     />
     <WorkspaceCloseDialog
