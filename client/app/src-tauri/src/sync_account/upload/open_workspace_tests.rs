@@ -11,6 +11,32 @@ fn write_workspace_metadata(marker: &Path) {
 }
 
 #[test]
+fn rechecks_working_files_before_packing_only_the_selected_git_objects() {
+    let source = tempfile::tempdir().unwrap();
+    let source = source.path().canonicalize().unwrap();
+    let data = tempfile::tempdir().unwrap();
+    fs::create_dir(source.join(".situate")).unwrap();
+    write_workspace_metadata(&source.join(".situate"));
+    let mut store = ContentStore::open(&source).unwrap();
+    store.create_text("Note.md", "Committed").unwrap();
+    let note = source.join("Note.md");
+    let scope = "test-workspace";
+    let capture = OpenWorkspaceCapture::observe(&source, scope, &store, data.path()).unwrap();
+    fs::write(&note, "An unobserved edit").unwrap();
+    assert!(matches!(
+        capture.verify(&source, scope, &store),
+        Err(PrepareError::Content(_))
+    ));
+    fs::write(&note, "Committed").unwrap();
+    capture.verify(&source, scope, &store).unwrap();
+    drop(store);
+
+    fs::write(&note, "An edit after close").unwrap();
+    capture.git.export(1024 * 1024).unwrap();
+    assert_eq!(fs::read(note).unwrap(), b"An edit after close");
+}
+
+#[test]
 fn live_owner_writes_invalidate_an_earlier_capture() {
     use situate_core::content::Draft;
 
@@ -21,10 +47,10 @@ fn live_owner_writes_invalidate_an_earlier_capture() {
     write_workspace_metadata(&source.join(".situate"));
     let mut store = ContentStore::open(&source).unwrap();
     let scope = "test-workspace";
-    let observe =
-        |store: &ContentStore| OpenWorkspaceCapture::observe(&source, scope, store).unwrap();
+    let observe = |store: &ContentStore| {
+        OpenWorkspaceCapture::observe(&source, scope, store, data.path()).unwrap()
+    };
     let capture = observe(&store);
-    let pack = capture.git.export(data.path(), 1024 * 1024).unwrap();
     capture.verify(&source, scope, &store).unwrap();
 
     let draft = Draft {
@@ -37,7 +63,6 @@ fn live_owner_writes_invalidate_an_earlier_capture() {
         capture.verify(&source, scope, &store),
         Err(PrepareError::SourceChanged)
     ));
-    drop(pack);
 
     let capture = observe(&store);
     let recovery =

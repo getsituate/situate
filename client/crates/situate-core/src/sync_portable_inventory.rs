@@ -88,6 +88,10 @@ pub fn validate_workspace_inventory(root: &Path) -> io::Result<()> {
             | "ai-settings.lock"
             | "ai-connection.lock" => kind.is_file(),
             name if name.starts_with("attachment-") => kind.is_file(),
+            // The content owner checks these against committed deletion preimages.
+            name if content::git_snapshot::is_retained_delete_name(name) => {
+                kind.is_file() || kind.is_dir()
+            }
             _ => false,
         };
         if !expected {

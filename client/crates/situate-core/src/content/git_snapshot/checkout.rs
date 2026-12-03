@@ -5,9 +5,6 @@ use crate::{
 };
 use std::os::unix::fs::PermissionsExt;
 
-const MAX_EXPANDED_BYTES: usize = 256 << 20;
-const MAX_BLOB_BYTES: usize = 64 << 20;
-
 pub(crate) fn restore_history(
     history: ValidatedGitHistory,
     root: &Dir,
@@ -70,10 +67,7 @@ fn check_out(
             mode @ (0o100644 | 0o100755) => {
                 let database = repo.odb()?;
                 let (size, kind) = database.read_header(entry.id())?;
-                if kind != ObjectType::Blob || size > MAX_BLOB_BYTES {
-                    return Err(invalid());
-                }
-                *remaining = remaining.checked_sub(size).ok_or_else(expanded_limit)?;
+                charge_checkout_blob(size, kind, remaining)?;
                 let blob = database.read(entry.id())?;
                 if blob.kind() != kind || blob.data().len() != size {
                     return Err(invalid());
@@ -98,13 +92,6 @@ fn check_out(
     }
     batch.sync_directory(destination)?;
     Ok(())
-}
-
-fn expanded_limit() -> io::Error {
-    io::Error::new(
-        io::ErrorKind::FileTooLarge,
-        "Working files exceed their staging budget",
-    )
 }
 
 #[cfg(test)]

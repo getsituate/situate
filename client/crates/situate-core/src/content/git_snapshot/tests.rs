@@ -65,7 +65,11 @@ fn delete_and_reuse_does_not_rebind_the_original_anchor() {
     let first = store
         .capture_reference("synthetic", "note.md", None)
         .unwrap();
-    store.delete_entry("note.md").unwrap();
+    let original = store.repo.head().unwrap().target().unwrap().to_string();
+    assert!(matches!(
+        store.delete_entry("note.md").unwrap(),
+        OperationOutcome::Complete { .. }
+    ));
     store.create_text("note.md", "replacement").unwrap();
     let replacement = store
         .capture_reference("synthetic", "note.md", None)
@@ -73,6 +77,11 @@ fn delete_and_reuse_does_not_rebind_the_original_anchor() {
     let staging = tempfile::tempdir().unwrap();
     let staged = stage(source.path(), &store, staging.path());
     let (_replica, reader) = reader(&staged, &[("note.md", "replacement")]);
+    assert_eq!(
+        reader.read_revision("note.md", &original).unwrap(),
+        b"first"
+    );
+    assert_eq!(fs::read(retained_delete(source.path())).unwrap(), b"first");
     assert!(reader.resolve_reference(&first).unwrap().is_none());
     assert_eq!(
         reader
@@ -83,6 +92,84 @@ fn delete_and_reuse_does_not_rebind_the_original_anchor() {
             .text,
         "replacement"
     );
+}
+
+fn retained_delete(root: &Path) -> PathBuf {
+    root.join(".situate")
+        .read_dir()
+        .unwrap()
+        .map(|entry| entry.unwrap())
+        .find(|entry| is_retained_delete_name(entry.file_name().to_str().unwrap()))
+        .unwrap()
+        .path()
+}
+
+#[test]
+fn retained_delete_directory_requires_exact_original_contents() {
+    let (source, mut store) = fixture(&[]);
+    let work = source.path().join("work");
+    fs::create_dir(&work).unwrap();
+    fs::write(work.join("note.md"), b"original bytes").unwrap();
+    fs::create_dir(work.join("empty")).unwrap();
+    assert!(matches!(
+        store.delete_entry("work").unwrap(),
+        OperationOutcome::Complete { .. }
+    ));
+    let staging = tempfile::tempdir().unwrap();
+    stage(source.path(), &store, staging.path());
+
+    let retained = retained_delete(source.path()).join("note.md");
+    fs::write(&retained, b"retained bytes").unwrap();
+    let tip = store.repo.head().unwrap().target();
+    assert!(
+        store
+            .capture_git_history(source.path(), staging.path(), LIMIT)
+            .is_err()
+    );
+    assert_eq!(store.repo.head().unwrap().target(), tip);
+    assert_eq!(fs::read(retained).unwrap(), b"retained bytes");
+    assert!(!work.exists());
+}
+
+#[test]
+fn an_interrupted_delete_is_not_a_completed_preimage_proof() {
+    let (source, mut store) = fixture(&[("note.md", "retained")]);
+    live_references::INTERRUPT.set(2);
+    assert!(matches!(
+        store.delete_entry("note.md").unwrap(),
+        OperationOutcome::PartialFailure { .. }
+    ));
+    store.record_external_changes().unwrap();
+    let staging = tempfile::tempdir().unwrap();
+    assert!(
+        store
+            .capture_git_history(source.path(), staging.path(), LIMIT)
+            .is_err()
+    );
+    assert_eq!(
+        fs::read(retained_delete(source.path())).unwrap(),
+        b"retained"
+    );
+    assert!(!source.path().join("note.md").exists());
+}
+
+#[test]
+fn expanded_active_tree_charges_each_path_to_a_shared_blob() {
+    let source = tempfile::tempdir().unwrap();
+    let repo = Repository::init_bare(source.path()).unwrap();
+    let blob = repo.blob(&vec![0; 1024 * 1024]).unwrap();
+    let mut builder = repo.treebuilder(None).unwrap();
+    for i in 0..256 {
+        builder.insert(format!("note-{i}"), blob, 0o100644).unwrap();
+    }
+    let tree = repo.find_tree(builder.write().unwrap()).unwrap();
+    validate_active_tree_size(&repo, &tree, &mut { MAX_EXPANDED_BYTES }).unwrap();
+    builder.insert("one-more", blob, 0o100644).unwrap();
+    let tree = repo.find_tree(builder.write().unwrap()).unwrap();
+    assert!(matches!(
+        validate_active_tree_size(&repo, &tree, &mut { MAX_EXPANDED_BYTES }),
+        Err(ContentError::Io(error)) if error.kind() == io::ErrorKind::FileTooLarge
+    ));
 }
 
 #[test]

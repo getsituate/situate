@@ -5,13 +5,27 @@ use super::{
 use crate::{
     ignored_files::is_ignored,
     sync_git_snapshot::{ACTIVE_REF, CapturedGitHistory, GitHistoryRoots, retained_source},
-    sync_pack::export_verified_ordinary_objects,
+    sync_pack::{export_staging, export_verified_ordinary_objects},
 };
 use git2::{ObjectType, Odb, Tree};
 use sha1collisiondetection::Sha1CD;
 use std::collections::{BTreeMap, HashSet};
 
 const MAX_TREE_ENTRIES: usize = 1_000_000;
+const MAX_EXPANDED_BYTES: usize = 256 << 20;
+const MAX_BLOB_BYTES: usize = 64 << 20;
+
+type DeletedPreimages = HashSet<(Oid, i32)>;
+
+pub(crate) fn is_retained_delete_name(name: &str) -> bool {
+    name.strip_prefix("deleted-").is_some_and(|id| {
+        uuid::Uuid::parse_str(id).is_ok_and(|uuid| {
+            uuid.get_variant() == uuid::Variant::RFC4122
+                && uuid.get_version_num() == 4
+                && uuid.to_string() == id
+        })
+    })
+}
 
 pub(crate) use super::history_records::invalid;
 
@@ -29,37 +43,84 @@ impl ContentStore {
         private_staging: &Path,
         max_pack_bytes: u64,
     ) -> Result<CapturedGitHistory> {
-        export_history(
-            &self.root,
-            &self.history_dir,
-            &self.repo,
-            read_roots(&self.repo, &self.history_dir)?,
-            workspace_root,
-            private_staging,
-            max_pack_bytes,
-        )
+        let selection = self.select_history(workspace_root, private_staging)?;
+        let pack = selection.export(max_pack_bytes)?;
+        if !self.matches_capture(&selection)? {
+            return Err(invalid());
+        }
+        Ok(pack)
     }
 
-    /// Selects roots from the active writer, without opening another ContentStore
-    /// or recording external changes. Verify the selection again with the same
-    /// owner after exporting the pack without holding the writer's mutex.
-    pub fn select_git_history(&self, workspace: &Path) -> Result<GitHistorySelection> {
+    /// Selects committed Git objects from the active writer without recording changes.
+    /// Recheck working files with the same owner after capturing the other stores
+    /// and before releasing the selection for packing.
+    pub fn select_git_history(
+        &self,
+        workspace: &Path,
+        private_staging: &Path,
+    ) -> Result<GitHistorySelection> {
         self.check_capture_binding(workspace)?;
+        self.select_history(workspace, private_staging)
+    }
+
+    fn select_history(
+        &self,
+        workspace: &Path,
+        private_staging: &Path,
+    ) -> Result<GitHistorySelection> {
+        let repo = Repository::open_bare(self.repo.path())?;
+        let staging = export_staging(&repo, workspace, private_staging)?;
+        let root_id = dir_identity(&self.root)?;
+        for ancestor in staging.ancestors() {
+            if same_file::Handle::from_path(ancestor)? == root_id {
+                return Err(invalid());
+            }
+        }
         let roots = read_roots(&self.repo, &self.history_dir)?;
-        Ok(GitHistorySelection {
+        let mut deleted = DeletedPreimages::new();
+        let mut objects: Vec<_> = validate_closure(&self.repo, &roots, Some(&mut deleted))?
+            .into_keys()
+            .collect();
+        objects.sort_unstable();
+        let selection = GitHistorySelection {
             workspace: workspace.to_path_buf(),
-            root: self.root.try_clone()?,
-            history_dir: self.history_dir.try_clone()?,
-            repo: Repository::open_bare(workspace.join(".situate/history.git"))?,
+            root_id,
+            history_id: dir_identity(&self.history_dir)?,
+            repo,
             roots,
-        })
+            deleted,
+            objects,
+            staging,
+        };
+        let tree = self.repo.find_commit(selection.roots.active)?.tree()?;
+        validate_active_tree_size(&self.repo, &tree, &mut { MAX_EXPANDED_BYTES })?;
+        if !self.matches_capture(&selection)? {
+            return Err(invalid());
+        }
+        Ok(selection)
     }
 
     pub fn git_selection_is_current(&self, selection: &GitHistorySelection) -> Result<bool> {
         self.check_capture_binding(&selection.workspace)?;
-        Ok(dir_identity(&selection.root)? == dir_identity(&self.root)?
-            && dir_identity(&selection.history_dir)? == dir_identity(&self.history_dir)?
-            && selection.roots == read_roots(&self.repo, &self.history_dir)?)
+        self.matches_capture(selection)
+    }
+
+    fn matches_capture(&self, selection: &GitHistorySelection) -> Result<bool> {
+        if selection.root_id != dir_identity(&self.root)?
+            || selection.history_id != dir_identity(&self.history_dir)?
+            || selection.roots != read_roots(&self.repo, &self.history_dir)?
+        {
+            return Ok(false);
+        }
+        let tree = self.repo.find_commit(selection.roots.active)?.tree()?;
+        match_working_tree(
+            &self.root,
+            Some(&tree),
+            &self.repo,
+            TreeLocation::Root(".situate"),
+        )?;
+        validate_retained_deletes(&self.marker, &selection.deleted)?;
+        Ok(selection.roots == read_roots(&self.repo, &self.history_dir)?)
     }
 
     fn check_capture_binding(&self, workspace: &Path) -> Result<()> {
@@ -89,27 +150,34 @@ impl ContentStore {
 /// the source and reject a stale selection; observing the tree is not a filesystem snapshot.
 pub struct GitHistorySelection {
     workspace: PathBuf,
-    root: Dir,
-    history_dir: Dir,
+    root_id: same_file::Handle,
+    history_id: same_file::Handle,
     repo: Repository,
     roots: GitHistoryRoots,
+    deleted: DeletedPreimages,
+    objects: Vec<Oid>,
+    staging: PathBuf,
 }
 
 impl GitHistorySelection {
-    pub fn export(
-        &self,
-        private_staging: &Path,
-        max_pack_bytes: u64,
-    ) -> Result<CapturedGitHistory> {
-        export_history(
-            &self.root,
-            &self.history_dir,
+    /// Packs the selected objects without re-reading working files or selecting new refs.
+    pub fn export(&self, max_pack_bytes: u64) -> Result<CapturedGitHistory> {
+        let ids = self
+            .roots
+            .commit_ids()
+            .map(|id| id.as_bytes().try_into().map_err(|_| invalid()))
+            .collect::<Result<Vec<[u8; 20]>>>()?;
+        let pack = export_verified_ordinary_objects(
             &self.repo,
-            self.roots.clone(),
-            &self.workspace,
-            private_staging,
+            &self.objects,
+            &ids,
+            &self.staging,
             max_pack_bytes,
-        )
+        )?;
+        Ok(CapturedGitHistory {
+            roots: self.roots.clone(),
+            pack,
+        })
     }
 }
 
@@ -117,48 +185,6 @@ fn dir_identity(dir: &Dir) -> Result<same_file::Handle> {
     Ok(same_file::Handle::from_file(
         dir.try_clone()?.into_std_file(),
     )?)
-}
-
-fn export_history(
-    root: &Dir,
-    history_dir: &Dir,
-    repo: &Repository,
-    roots: GitHistoryRoots,
-    workspace_root: &Path,
-    private_staging: &Path,
-    max_pack_bytes: u64,
-) -> Result<CapturedGitHistory> {
-    let parent = private_staging.canonicalize()?;
-    let identity = dir_identity(root)?;
-    for ancestor in parent.ancestors() {
-        if same_file::Handle::from_path(ancestor)? == identity {
-            return Err(invalid());
-        }
-    }
-    if roots != read_roots(repo, history_dir)? {
-        return Err(invalid());
-    }
-    let mut objects: Vec<_> = validate_closure(repo, &roots)?.into_keys().collect();
-    objects.sort_unstable();
-    let tree = repo.find_commit(roots.active)?.tree()?;
-    match_working_tree(root, Some(&tree), repo, TreeLocation::Root(".situate"))?;
-    let ids = roots
-        .commit_ids()
-        .map(|id| id.as_bytes().try_into().map_err(|_| invalid()))
-        .collect::<Result<Vec<[u8; 20]>>>()?;
-    let pack = export_verified_ordinary_objects(
-        repo,
-        workspace_root,
-        &objects,
-        &ids,
-        &parent,
-        max_pack_bytes,
-    )?;
-    match_working_tree(root, Some(&tree), repo, TreeLocation::Root(".situate"))?;
-    if roots != read_roots(repo, history_dir)? {
-        return Err(invalid());
-    }
-    Ok(CapturedGitHistory { roots, pack })
 }
 
 pub(crate) fn validate_ref_names(roots: &GitHistoryRoots) -> Result<()> {
@@ -247,7 +273,7 @@ fn read_loose_refs(
 }
 
 pub(crate) fn install_staged_refs(repo: &Repository, roots: &GitHistoryRoots) -> Result<()> {
-    let mut objects = validate_closure(repo, roots)?;
+    let mut objects = validate_closure(repo, roots, None)?;
     let mut extra = false;
     repo.odb()?.foreach(|id| {
         extra = objects.remove(id).is_none();
@@ -276,6 +302,7 @@ pub(crate) fn install_staged_refs(repo: &Repository, roots: &GitHistoryRoots) ->
 fn validate_closure(
     repo: &Repository,
     roots: &GitHistoryRoots,
+    mut deleted: Option<&mut DeletedPreimages>,
 ) -> Result<HashMap<Oid, ObjectType>> {
     validate_ref_names(roots)?;
     let database = repo.odb()?;
@@ -323,7 +350,19 @@ fn validate_closure(
                 validate_operation_paths(operation, patches)?;
             }
             if matches!(record.fact, Fact::Completed { .. }) {
-                lineage::completed_with_budget(repo, &commit, &mut operation_budget)?;
+                let operation =
+                    lineage::completed_with_budget(repo, &commit, &mut operation_budget)?;
+                if root == roots.active
+                    && let Some(deleted) = deleted.as_deref_mut()
+                    && let Some(Operation::Delete { source }) = operation
+                {
+                    let boundary = commit.parent(0)?;
+                    let original = boundary.parent(0)?;
+                    if boundary.tree_id() == original.tree_id() {
+                        let entry = original.tree()?.get_path(Path::new(&source))?;
+                        deleted.insert((entry.id(), entry.filemode_raw()));
+                    }
+                }
             }
             facts.insert(id, (record.fact, parent));
             objects.insert(id, ObjectType::Commit);
@@ -477,6 +516,89 @@ fn validate_tree(
     Ok(())
 }
 
+fn charge_checkout_blob(size: usize, kind: ObjectType, remaining: &mut usize) -> Result<()> {
+    if kind != ObjectType::Blob || size > MAX_BLOB_BYTES {
+        return Err(invalid());
+    }
+    *remaining = remaining.checked_sub(size).ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::FileTooLarge,
+            "Working files exceed their staging budget",
+        )
+    })?;
+    Ok(())
+}
+
+fn validate_active_tree_size(
+    repo: &Repository,
+    tree: &Tree<'_>,
+    remaining: &mut usize,
+) -> Result<()> {
+    let database = repo.odb()?;
+    for entry in tree.iter() {
+        if entry.filemode_raw() == 0o040000 {
+            validate_active_tree_size(repo, &repo.find_tree(entry.id())?, remaining)?;
+        } else {
+            let (size, kind) = database.read_header(entry.id())?;
+            charge_checkout_blob(size, kind, remaining)?;
+        }
+    }
+    Ok(())
+}
+
+fn validate_retained_deletes(marker: &Dir, deleted: &DeletedPreimages) -> Result<()> {
+    let mut entries = MAX_TREE_ENTRIES;
+    for entry in marker.entries()? {
+        let name = entry?.file_name();
+        let name = name.to_str().ok_or_else(invalid)?;
+        if is_retained_delete_name(name) {
+            let retained = retained_entry_id(marker, name, 0, &mut entries, &mut {
+                operations::MAX_OPERATION_BYTES as usize
+            })?;
+            // The UUID is not recorded in Git. Prove the whole entry is already
+            // represented in history, without assigning it to a current path.
+            if !deleted.contains(&retained) {
+                return Err(invalid());
+            }
+        }
+    }
+    Ok(())
+}
+
+fn retained_entry_id(
+    parent: &Dir,
+    name: &str,
+    depth: usize,
+    entries: &mut usize,
+    remaining: &mut usize,
+) -> Result<(Oid, i32)> {
+    *entries = entries.checked_sub(1).ok_or_else(invalid)?;
+    if depth > 64 {
+        return Err(invalid());
+    }
+    let file_type = parent.symlink_metadata(name)?.file_type();
+    if file_type.is_file() {
+        return working_blob_id(parent, name, remaining);
+    }
+    if !file_type.is_dir() {
+        return Err(invalid());
+    }
+    let dir = child_dir(parent, name)?;
+    let mut children = BTreeMap::new();
+    for entry in dir.entries()? {
+        let name = entry?.file_name().into_string().map_err(|_| invalid())?;
+        portable_name(&name)?;
+        let id = retained_entry_id(&dir, &name, depth + 1, entries, remaining)?;
+        if children.insert(name, id).is_some() {
+            return Err(invalid());
+        }
+    }
+    if dir_identity(&dir)? != dir_identity(&child_dir(parent, name)?)? {
+        return Err(invalid());
+    }
+    Ok((tree_facts::hash_tree_entries(children)?, 0o040000))
+}
+
 #[derive(Clone, Copy)]
 enum TreeLocation<'a> {
     Root(&'a str),
@@ -539,6 +661,13 @@ fn match_working_tree(
 }
 
 fn match_working_blob(dir: &Dir, name: &str, expected: Oid, mode: i32) -> Result<()> {
+    if working_blob_id(dir, name, &mut { MAX_BLOB_BYTES })? != (expected, mode) {
+        return Err(invalid());
+    }
+    Ok(())
+}
+
+fn working_blob_id(dir: &Dir, name: &str, remaining: &mut usize) -> Result<(Oid, i32)> {
     let mut options = OpenOptions::new();
     options.read(true).follow(FollowSymlinks::No).nonblock(true);
     let mut file = dir.open_with(name, &options)?;
@@ -549,9 +678,16 @@ fn match_working_blob(dir: &Dir, name: &str, expected: Oid, mode: i32) -> Result
         return Err(invalid());
     }
     let size = metadata.len();
-    if situate_host::fs::executable(&metadata) != (mode == 0o100755) {
-        return Err(invalid());
-    }
+    charge_checkout_blob(
+        usize::try_from(size).map_err(|_| invalid())?,
+        ObjectType::Blob,
+        remaining,
+    )?;
+    let mode = if situate_host::fs::executable(&metadata) {
+        0o100755
+    } else {
+        0o100644
+    };
     let mut hash = Sha1CD::default();
     hash.update(format!("blob {size}\0"));
     let mut buffer = [0; 16 * 1024];
@@ -570,11 +706,14 @@ fn match_working_blob(dir: &Dir, name: &str, expected: Oid, mode: i32) -> Result
     let after = observation::FileStamp::read(&file.metadata()?)?;
     if read != size
         || before != after
-        || Oid::from_bytes(&hash.finalize_cd().map_err(|_| invalid())?)? != expected
+        || before != observation::FileStamp::read(&dir.symlink_metadata(name)?)?
     {
         return Err(invalid());
     }
-    Ok(())
+    Ok((
+        Oid::from_bytes(&hash.finalize_cd().map_err(|_| invalid())?)?,
+        mode,
+    ))
 }
 
 #[cfg(target_os = "macos")]

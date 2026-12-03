@@ -24,6 +24,10 @@ struct Source {
 
 impl Source {
     fn new() -> Self {
+        Self::with_edits(|_| {})
+    }
+
+    fn with_edits(edit: impl FnOnce(&mut ContentStore)) -> Self {
         let root = tempfile::tempdir().unwrap();
         let path = root.path().canonicalize().unwrap();
         let marker = path.join(".situate");
@@ -41,6 +45,7 @@ impl Source {
         let preparation = crate::workspace_preparation::prepare_capture_fixture(&path, VERSION);
         let mut store = ContentStore::open(&path).unwrap();
         store.create_text("Garden.md", "Keep this note").unwrap();
+        edit(&mut store);
         store
             .stage_draft(&Draft {
                 path: "Unsent.md".into(),
@@ -81,6 +86,15 @@ impl Source {
         window: &str,
         authorization: &AuthorizationSession,
     ) -> Result<PreparedRevision, PrepareError> {
+        self.prepare_with(window, authorization, || false)
+    }
+
+    fn prepare_with(
+        &self,
+        window: &str,
+        authorization: &AuthorizationSession,
+        quit_pending: impl Fn() -> bool,
+    ) -> Result<PreparedRevision, PrepareError> {
         let account = UuidV4::from_bytes(
             *uuid::Uuid::from_u128(0x0123456789ab4def8123456789abcdef).as_bytes(),
         )
@@ -93,7 +107,7 @@ impl Source {
             &self.state,
             window,
             authorization,
-            || false,
+            quit_pending,
             SealContext {
                 scope: Scope {
                     service: [3; 32],
@@ -140,6 +154,57 @@ fn prepares_under_the_shared_lease_and_preserves_unobserved_edits() {
     );
     assert_eq!(fs::read(tip).unwrap(), original_tip);
     assert_eq!(source.data.path().read_dir().unwrap().count(), 0);
+}
+
+#[test]
+fn prepares_after_a_real_delete_and_rejects_nonduplicate_retained_state() {
+    let source = Source::with_edits(|store| {
+        assert!(matches!(
+            store.delete_entry("Garden.md").unwrap(),
+            situate_core::content::OperationOutcome::Complete { .. }
+        ));
+        store.create_text("Garden.md", "A replacement").unwrap();
+    });
+    drop(source.prepare(WINDOW, &source.authorization).unwrap());
+
+    let retained = fs::read_dir(source.root.path().join(".situate"))
+        .unwrap()
+        .map(|entry| entry.unwrap())
+        .find(|entry| entry.file_name().to_str().unwrap().starts_with("deleted-"))
+        .unwrap()
+        .path();
+    assert_eq!(fs::read(&retained).unwrap(), b"Keep this note");
+    fs::write(&retained, "Unique retained bytes").unwrap();
+    assert!(matches!(
+        source.prepare(WINDOW, &source.authorization),
+        Err(PrepareError::Content(_))
+    ));
+    assert_eq!(fs::read(&retained).unwrap(), b"Unique retained bytes");
+    assert_eq!(
+        fs::read(source.root.path().join("Garden.md")).unwrap(),
+        b"A replacement"
+    );
+    assert_eq!(source.data.path().read_dir().unwrap().count(), 0);
+}
+
+#[test]
+fn post_seal_check_rejects_close_ready_sessions_without_detaching() {
+    let source = Source::new();
+    let (_, files) = source.authorization.file_context();
+    assert!(matches!(
+        source.prepare_with(WINDOW, &source.authorization, || {
+            if fs::read_dir(source.data.path()).unwrap().any(|entry| {
+                entry.unwrap().file_name().to_str().unwrap().starts_with(".sync-upload-")
+            }) {
+                files.close_ready.store(true, Ordering::Release);
+            }
+            false
+        }),
+        Err(PrepareError::Session(message)) if message == "native.files.workspace.closing"
+    ));
+    assert_eq!(source.data.path().read_dir().unwrap().count(), 0);
+    crate::files::resume_close(&files);
+    assert!(source.prepare(WINDOW, &source.authorization).is_ok());
 }
 
 #[test]

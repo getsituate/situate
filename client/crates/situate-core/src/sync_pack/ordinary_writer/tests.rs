@@ -118,16 +118,9 @@ fn export_rejects_commit_metadata_over_the_receive_budget_before_staging_a_pack(
     objects.sort_unstable();
     let roots = [commit.as_bytes().try_into().unwrap()];
     assert_eq!(
-        export_verified_ordinary_objects(
-            &repository,
-            source.path(),
-            &objects,
-            &roots,
-            stage.path(),
-            1024 * 1024
-        )
-        .unwrap_err()
-        .kind(),
+        export_verified_ordinary_objects(&repository, &objects, &roots, stage.path(), 1024 * 1024)
+            .unwrap_err()
+            .kind(),
         io::ErrorKind::FileTooLarge
     );
     assert!(stage.path().read_dir().unwrap().next().is_none());
