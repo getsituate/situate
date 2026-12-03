@@ -233,6 +233,7 @@ interface FixtureOptions {
   aiDeferSelection?: boolean;
   aiHoldResponse?: boolean;
   aiHoldPartialResponse?: boolean;
+  aiHoldInitialInput?: boolean;
   aiRequestError?: string;
   aiFailResponseSave?: boolean;
   failOpenWebLink?: boolean;
@@ -1172,7 +1173,7 @@ export async function workspaceFixture(
             retained.pending.push({
               id: actionId,
               kind: "steering",
-              state: "consumed",
+              state: options.aiHoldInitialInput ? "pending" : "consumed",
               ...structuredClone(action.input),
               timestamp: action.timestamp,
             });
@@ -3050,7 +3051,8 @@ export async function workspaceFixture(
                 ["submit", "answerQuestion", "resumeResponse"].includes(
                   action.type,
                 ) &&
-                snapshot.taskActive
+                snapshot.taskActive &&
+                !(action.type === "submit" && options.aiHoldInitialInput)
               )
                 setTimeout(() => respondNative(scope, id), 0);
               return snapshot;
