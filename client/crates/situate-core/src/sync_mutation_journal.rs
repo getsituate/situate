@@ -134,6 +134,7 @@ fn checksum(header: &[u8], body: &[u8]) -> io::Result<[u8; CHECKSUM_BYTES]> {
 pub enum Resolution {
     AuthorizedTerminalRejection,
     VerifiedAndPinnedCommit,
+    ConfirmedManagementReceipt,
 }
 
 /// One pending v1 mutation per stable device-local binding. The same binding must
@@ -372,9 +373,13 @@ impl MutationJournal {
     /// if applicable). The journal cannot verify authorization, receipts or pins.
     /// Retry this with the original after a barrier failure. An empty slot only
     /// confirms durable absence; it does not prove which request was there before.
-    /// An ordinary reservation also requires the dedicated durable receipt.
-    pub fn resolve(&self, original: &PendingMutation, _resolution: Resolution) -> io::Result<()> {
-        if original.binding != self.binding {
+    /// Management commits have no signed checkpoint to pin; acknowledge their authenticated
+    /// receipt after handling the outcome. Ordinary reservations require a durable receipt.
+    pub fn resolve(&self, original: &PendingMutation, resolution: Resolution) -> io::Result<()> {
+        if original.binding != self.binding
+            || (matches!(resolution, Resolution::ConfirmedManagementReceipt)
+                && !matches!(original.key.action, 33 | 35))
+        {
             return Err(io::ErrorKind::InvalidInput.into());
         }
         let _lock = self.acquire()?;
