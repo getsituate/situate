@@ -269,6 +269,15 @@ impl App {
                 return Some(text::INSTALL_TEST_CONFLICT);
             }
         }
+        if task == Task::DesktopPeer
+            && !self.runs.iter().any(|run| {
+                run.task == Task::SyncService
+                    && run.status == Status::Ready
+                    && run.sync_endpoints.is_some()
+            })
+        {
+            return Some(text::SYNC_PEER_REQUIRES_SERVICE);
+        }
         None
     }
     pub fn launch(&mut self, task: Task) {
@@ -311,14 +320,19 @@ impl App {
         } else {
             (task == Task::Docs).then(|| browser(&self.root))
         };
-        let application_logs = if task == Task::Desktop {
+        let application_logs = if matches!(task, Task::Desktop | Task::DesktopPeer) {
+            let profile = if task == Task::DesktopPeer {
+                "secondary"
+            } else {
+                "primary"
+            };
             let desktop = after_success.as_mut().unwrap_or(&mut spec);
             desktop.desktop_sync = self.runs.iter().find_map(|run| {
                 if run.task != Task::SyncService || run.status != Status::Ready {
                     return None;
                 }
                 let endpoints = run.sync_endpoints.as_ref()?;
-                Some((endpoints.api.clone(), run.stop.subscribe()))
+                Some((endpoints.api.clone(), run.stop.subscribe(), profile))
             });
             match ApplicationLogs::new() {
                 Ok(logs) => {
@@ -660,6 +674,7 @@ impl App {
             KeyCode::Char('i') => self.request_inspection(self.viewed_run().map(|run| run.id)),
             KeyCode::Char('q') => self.request_quit(),
             KeyCode::Char('c') => self.launch(Task::Desktop),
+            KeyCode::Char('C') => self.launch(Task::DesktopPeer),
             KeyCode::Char('d') => self.launch(Task::Design),
             KeyCode::Char('w') => self.launch(Task::Website),
             KeyCode::Char('v') => self.launch(Task::ScreenshotReview),
@@ -687,6 +702,7 @@ impl App {
                     7 => self.open_fixtures(),
                     8 => self.launch(Task::ScreenshotReview),
                     9 => self.launch(Task::SyncService),
+                    10 => self.launch(Task::DesktopPeer),
                     _ => {
                         self.notice.clear();
                         self.dialog = Some(Dialog::Releases);
@@ -814,6 +830,7 @@ pub(crate) mod tests {
     async fn action_shortcuts_and_menu_entries_select_the_same_tasks() {
         for (index, shortcut, task) in [
             (0, 'c', Task::Desktop),
+            (9, 'C', Task::DesktopPeer),
             (2, 'a', Task::Docs),
             (3, 'd', Task::Design),
             (4, 'w', Task::Website),

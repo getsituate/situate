@@ -32,6 +32,22 @@ const BEARER: &str = "b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1
 const ADDRESS: &str = "  Person+sync@EXAMPLE.TEST  ";
 const OTHER_ADDRESS: &str = "person+sync@example.test";
 
+#[test]
+fn sync_test_profiles_use_distinct_credentials_without_moving_existing_ones() {
+    let worktree = b"/worktrees/situate/client/app/src-tauri";
+    let ordinary = format!("{:x}", Sha256::digest(worktree));
+    let primary = worktree_scope(worktree, Some("primary"));
+    let secondary = worktree_scope(worktree, Some("secondary"));
+    assert_eq!(worktree_scope(worktree, None), ordinary);
+    assert_ne!(primary, secondary);
+    assert_ne!(primary, ordinary);
+    assert_ne!(secondary, ordinary);
+    assert_ne!(
+        primary,
+        worktree_scope(b"another checkout", Some("primary"))
+    );
+}
+
 struct TestVault(PathBuf);
 
 impl Vault for TestVault {

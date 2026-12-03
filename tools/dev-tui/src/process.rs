@@ -195,19 +195,26 @@ pub async fn execute(
             name.eq_ignore_ascii_case(sync_service::API_URL_ENV)
                 || name.eq_ignore_ascii_case(sync_service::API_CA_ENV)
                 || name.eq_ignore_ascii_case(sync_service::SERVICE_NAMESPACE_ENV)
+                || name.eq_ignore_ascii_case("SITUATE_DEV_SYNC_PROFILE")
         }) {
             command.env_remove(name);
         }
     }
-    if let Some((api, stopped)) = &spec.desktop_sync
-        && !*stopped.borrow()
-    {
-        command.args([
-            "--",
-            &format!("--dev-sync-api-url={}", api.url),
-            &format!("--dev-sync-api-ca={}", api.ca),
-            &format!("--dev-sync-api-namespace={}", api.namespace),
-        ]);
+    if let Some((api, stopped, profile)) = &spec.desktop_sync {
+        if !*stopped.borrow() {
+            command.args([
+                "--",
+                &format!("--dev-sync-api-url={}", api.url),
+                &format!("--dev-sync-api-ca={}", api.ca),
+                &format!("--dev-sync-api-namespace={}", api.namespace),
+                &format!("--dev-sync-profile={profile}"),
+            ]);
+        } else if *profile == "secondary" {
+            return Outcome {
+                error: Some(text::SYNC_PEER_REQUIRES_SERVICE.into()),
+                ..Outcome::default()
+            };
+        }
     }
     if let Some(path) = &spec.diagnostics_manifest {
         command.env(crate::application_logs::MANIFEST_ENV, path);
