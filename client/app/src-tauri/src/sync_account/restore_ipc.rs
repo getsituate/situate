@@ -110,6 +110,8 @@ pub(crate) async fn sync_restore(app: tauri::AppHandle, request: Action) -> Resu
 
 #[cfg(target_os = "macos")]
 mod macos;
+#[cfg(all(test, target_os = "macos"))]
+pub(super) use macos::finish_install;
 
 #[cfg(target_os = "macos")]
 impl Selection {
