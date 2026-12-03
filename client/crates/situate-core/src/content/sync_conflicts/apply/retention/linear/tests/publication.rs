@@ -175,8 +175,17 @@ fn reopen(history: ValidatedGitHistory) -> (tempfile::TempDir, ContentStore) {
 #[test]
 fn authenticated_manifest_and_release_style_write_preserve_both_source_histories() {
     let (mut local, mut incoming, _) = diverged(&[("notes.md", b"base")]);
-    local.observe(&[("notes.md", b"local")]);
-    let origin = incoming.observe(&[("notes.md", b"incoming")]);
+    let task = "83901d28-121a-4f08-a0c5-406aad7c7c17";
+    let other = "4c966a4e-3d23-4d5e-b96b-7b9a90911948";
+    let markdown = |text| {
+        format!(
+            "---\nsituate-id: {task}\n---\n- [ ] {text} <!-- situate-task-id: {task} -->\n- [ ] Other <!-- situate-task-id: {other} -->\n[Self](situate:{task}) [Other](situate:{other})\n"
+        )
+    };
+    let local_text = markdown("Local");
+    let incoming_text = markdown("Incoming");
+    let local_tip = local.observe(&[("notes.md", local_text.as_bytes())]);
+    let origin = incoming.observe(&[("notes.md", incoming_text.as_bytes())]);
     plan(&local, &incoming);
     let staging = tempfile::Builder::new()
         .permissions(fs::Permissions::from_mode(0o700))
@@ -185,11 +194,47 @@ fn authenticated_manifest_and_release_style_write_preserve_both_source_histories
     let staged = resolve(&local.repo, &incoming.repo, staging.path());
     let roots = staged.roots().clone();
     let evidence = staged.resolved_addition(roots.active).unwrap().clone();
+    assert_eq!(
+        roots,
+        *resolve(&local.repo, &incoming.repo, staging.path()).roots()
+    );
+    let copy = &evidence.copies[0];
+    let repo = Repository::open_bare(staged.path()).unwrap();
+    let blobs = evidence.copy_blobs(&repo, copy).unwrap();
+    let side = repo.find_commit(roots.retained[0].1).unwrap();
+    let legacy = side
+        .message()
+        .unwrap()
+        .replace(",\"identity_projection\":\"task-ids-v1\"", "");
+    let unsupported = Witness::read(&legacy, roots.active).unwrap();
+    assert!(
+        unsupported
+            .verify(&repo, local_tip, origin, side.tree_id(), roots.active)
+            .is_err()
+    );
+    assert_ne!(blobs.source_blob, blobs.copy_blob);
+    assert_eq!(blobs.identities.len(), 2);
+    let first = &blobs.identities[task];
+    let second = &blobs.identities[other];
+    assert_ne!(first, second);
+    for id in [first, second] {
+        assert_ne!(id, task);
+        assert_ne!(id, other);
+        assert_eq!(uuid::Uuid::parse_str(id).unwrap().get_version_num(), 8);
+    }
+    let expected_copy = incoming_text
+        .replace(&format!("id: {task} -->"), &format!("id: {first} -->"))
+        .replace(&format!("(situate:{task})"), &format!("(situate:{first})"))
+        .replace(other, second);
+    assert_eq!(
+        repo.find_blob(blobs.source_blob).unwrap().content(),
+        incoming_text.as_bytes()
+    );
     let (workspace, mut writer) = reopen(staged);
     let text = writer.read_text("notes.md").unwrap();
-    writer
-        .save("notes.md", &text, "written by an ordinary writer")
-        .unwrap();
+    assert_eq!(text.text, local_text);
+    let edited = local_text.replace("Local", "Written by an ordinary writer");
+    writer.save("notes.md", &text, &edited).unwrap();
     drop(writer);
     let writer = ContentStore::open(workspace.path()).unwrap();
     assert_eq!(
@@ -199,20 +244,22 @@ fn authenticated_manifest_and_release_style_write_preserve_both_source_histories
             .get(&roots.active),
         Some(&evidence)
     );
-    assert_eq!(
-        writer.read_text("notes.md").unwrap().text,
-        "written by an ordinary writer"
-    );
+    assert_eq!(writer.read_text("notes.md").unwrap().text, edited);
     assert_eq!(
         writer.read_text("notes (Conflict copy).md").unwrap().text,
-        "incoming"
+        expected_copy
     );
-    assert_eq!(
-        writer
-            .read_revision("notes.md", &origin.to_string())
-            .unwrap(),
-        b"incoming"
-    );
+    for (revision, bytes) in [
+        (local_tip, local_text.as_bytes()),
+        (origin, incoming_text.as_bytes()),
+    ] {
+        assert_eq!(
+            writer
+                .read_revision("notes.md", &revision.to_string())
+                .unwrap(),
+            bytes
+        );
+    }
     let capture = writer
         .capture_git_history(workspace.path(), staging.path(), LIMIT)
         .unwrap();
@@ -224,6 +271,18 @@ fn authenticated_manifest_and_release_style_write_preserve_both_source_histories
         Some(&evidence)
     );
     let repo = Repository::open_bare(authenticated.path()).unwrap();
+    let received = authenticated
+        .resolved_addition(roots.active)
+        .unwrap()
+        .copy_blobs(&repo, copy)
+        .unwrap();
+    assert_eq!(received.identities, blobs.identities);
+    assert_eq!(received.source_blob, blobs.source_blob);
+    assert_eq!(received.copy_blob, blobs.copy_blob);
+    assert_eq!(
+        repo.find_blob(received.copy_blob).unwrap().content(),
+        expected_copy.as_bytes()
+    );
     let mut tip = repo.head().unwrap().peel_to_commit().unwrap();
     while tip.id() != roots.active {
         assert_eq!(tip.parent_count(), 1);

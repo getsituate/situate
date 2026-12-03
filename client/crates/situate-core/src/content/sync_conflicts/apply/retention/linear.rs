@@ -68,6 +68,7 @@ impl LinearConflictProof {
             tree,
             self.tip,
             copy_label,
+            retained.stage.rewrote_identities,
         )?;
         let body = witness.commit_body(tree, revisions.local, revisions.incoming)?;
         let side = write_object(repo, ObjectType::Commit, body.as_bytes())?;

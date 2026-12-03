@@ -56,6 +56,75 @@ fn expected(entries: &[(&str, &[u8])]) -> BTreeMap<String, Vec<u8>> {
 }
 
 #[test]
+fn automatic_task_ids_depend_on_the_ordered_resolution_and_sibling_path() {
+    let local = Oid::from_bytes(&[1; 20]).unwrap();
+    let incoming = Oid::from_bytes(&[2; 20]).unwrap();
+    let task = "83901d28-121a-4f08-a0c5-406aad7c7c17";
+    let source = format!(
+        "- [ ] Existing <!-- situate-task-id: {task} -->\n- [ ] First <!-- situate-task-id: null -->\n- [ ] Second <!-- situate-task-id: null -->\n"
+    );
+    let project = |local, incoming, destination| {
+        automatic::project_copy(local, incoming, "work.md", destination, source.as_bytes())
+            .unwrap()
+            .unwrap()
+    };
+    let copy = project(local, incoming, "work (copy).md");
+    assert_eq!(
+        copy.source,
+        project(local, incoming, "work (copy).md").source
+    );
+    let ids = crate::metadata::inspect_tasks(&copy.source).unwrap();
+    assert_eq!(ids.len(), 3);
+    assert_eq!(copy.identities, [(task.into(), ids[0].id.clone())]);
+    assert_eq!(
+        ids.iter()
+            .map(|task| &task.id)
+            .collect::<BTreeSet<_>>()
+            .len(),
+        3
+    );
+    assert_ne!(
+        ids[0].id,
+        project(local, incoming, "work (copy 2).md").identities[0].1
+    );
+    assert_ne!(
+        ids[0].id,
+        project(incoming, local, "work (copy).md").identities[0].1
+    );
+}
+
+#[test]
+fn malformed_task_metadata_prevents_automatic_staging_without_changing_either_input() {
+    let (mut local, mut incoming, _) = diverged(&[("notes.md", b"base")]);
+    local.observe(&[("notes.md", b"local")]);
+    incoming.observe(&[("notes.md", b"- [ ] Work <!-- situate-task-id: broken -->")]);
+    let reviewed = plan(&local, &incoming);
+    let before = [
+        repo_bytes(local.repo.path()),
+        repo_bytes(incoming.repo.path()),
+    ];
+    let stage = tempfile::tempdir().unwrap();
+    assert!(matches!(
+        prepare_automatic_file_resolution(
+            &local.repo,
+            &incoming.repo,
+            &reviewed,
+            "Conflict copy",
+            stage.path()
+        ),
+        Err(PreparationError::UnsafeCopyIdentity { entry: 0 })
+    ));
+    assert_eq!(fs::read_dir(stage.path()).unwrap().count(), 0);
+    assert_eq!(
+        [
+            repo_bytes(local.repo.path()),
+            repo_bytes(incoming.repo.path())
+        ],
+        before
+    );
+}
+
+#[test]
 fn mixed_choices_stage_one_complete_tree_without_changing_either_input() {
     let (mut local, mut incoming, _) = diverged(&[
         ("a.txt", b"base a"),
