@@ -13,6 +13,11 @@ use uuid::Uuid;
 
 use super::records::{RecordError, Records};
 
+#[cfg(any(test, target_os = "macos"))]
+mod catalog;
+#[cfg(any(test, target_os = "macos"))]
+pub(in crate::sync_account) use catalog::eligible_devices;
+
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub(crate) struct ManagementSelection {
     pub(crate) scope: Scope,

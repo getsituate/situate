@@ -30,6 +30,9 @@ use uuid::Uuid;
 use super::creator::CreatorTarget;
 use crate::sync_account::reservation::ReservationOwner;
 
+mod open_linked;
+pub(in crate::sync_account) use open_linked::OpenLinkedBinding;
+
 const MAX_RECORD_BYTES: u64 = 4096;
 const BINDINGS: &str = "sync-bindings-v1";
 
