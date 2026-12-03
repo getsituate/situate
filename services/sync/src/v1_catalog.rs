@@ -34,16 +34,31 @@ impl Store {
             .map(|id| Uuid::from_bytes(*id.as_bytes()).to_string())
             .unwrap_or_default();
         let published = tx.query(
-            "SELECT r.copy_id
+            "SELECT r.copy_id, cut.successor_id
              FROM v1_reservations r JOIN v1_first_publications p USING (copy_id)
+             LEFT JOIN v1_restart_cutovers cut ON cut.old_copy_id = r.copy_id AND cut.rejection IS NULL
              WHERE r.account_id = $1 AND r.copy_id > $2 AND p.rejection IS NULL
-             ORDER BY r.copy_id LIMIT $3",
-            &[&session.account, &after, &i64::from(request.limit())],
+               AND (cut.successor_id IS NULL OR EXISTS (
+                   SELECT 1 FROM v1_restart_supersession_members member
+                   JOIN v1_reservations successor ON successor.copy_id = member.successor_id
+                   WHERE member.successor_id = cut.successor_id AND member.device_id = $3
+                     AND successor.account_id = r.account_id))
+             ORDER BY r.copy_id LIMIT $4",
+            &[&session.account, &after, &session.device, &i64::from(request.limit())],
         )?;
         let mut rows = Vec::with_capacity(published.len());
         for row in published {
             let copy: String = row.try_get(0)?;
             let id = uuid(&copy)?;
+            if let Some(successor) = row.try_get::<_, Option<&str>>(1)? {
+                rows.push(CopyCatalogRow {
+                    copy: id,
+                    state: CopyCatalogState::Superseded {
+                        successor: uuid(successor)?,
+                    },
+                });
+                continue;
+            }
             // A copy fence limits workspace access, not authenticated account metadata.
             let published = OrdinaryReservation::published_for_cleanup(&mut tx, namespace, &copy)?;
             if published.log.scope().account != account.account {
