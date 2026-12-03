@@ -17,7 +17,7 @@ pub(crate) mod creator;
 #[cfg(target_os = "macos")]
 #[allow(
     dead_code,
-    reason = "The open workspace lifecycle does not schedule exchanges yet."
+    reason = "Some reconciliation details are not yet exposed by the workspace interface."
 )]
 pub(crate) mod exchange;
 #[cfg(target_os = "macos")]

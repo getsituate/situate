@@ -486,7 +486,7 @@ impl Workspaces {
         operation(candidate.as_ref())
     }
 
-    fn authorization_expired(
+    pub(crate) fn authorization_expired(
         &self,
         window: &str,
         authorization: &AuthorizationSession,
@@ -1018,6 +1018,14 @@ fn open_selected(
             true,
         );
     }
+    #[cfg(target_os = "macos")]
+    if let Some(session) = inner.sessions.last() {
+        crate::sync_account::setup::exchange::runtime::start(
+            app,
+            &session.window,
+            &session.location.id,
+        );
+    }
     Ok(())
 }
 fn close_session(app: &tauri::AppHandle, window: &str, id: &str) -> Result<bool, String> {
@@ -1133,6 +1141,12 @@ fn commit_close(inner: &mut Inner, app: &tauri::AppHandle, id: &str) -> Result<(
         #[cfg(target_os = "macos")]
         if let Some(setup) = app.try_state::<crate::sync_account::setup::product::Sessions>() {
             setup.close(id);
+        }
+        #[cfg(target_os = "macos")]
+        if let Some(sync) =
+            app.try_state::<crate::sync_account::setup::exchange::runtime::Sessions>()
+        {
+            sync.close(id);
         }
         app.state::<crate::ai_conversations::Conversations>()
             .invalidate_scope(id);

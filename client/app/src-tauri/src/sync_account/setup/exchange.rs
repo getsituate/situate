@@ -32,6 +32,7 @@ use crate::{
 
 mod cursor;
 mod fingerprint;
+pub(crate) mod runtime;
 pub(crate) use cursor::{ExactHead, Integrated};
 use cursor::{Offer, Store};
 
@@ -143,23 +144,32 @@ pub(crate) struct Reconciliation {
 
 /// Run on a blocking workspace worker that can await native Records I/O. The
 /// copy is resolved from the open workspace; this never links a folder.
-pub(crate) async fn run(
+async fn run(
     records: Records<'_>,
-    data: &Path,
-    service: Id,
+    binding: &OpenLinkedBinding,
     session: OpenSession<'_>,
     recipient_app: &str,
+    pending_work: impl Fn(),
 ) -> Result<Exchange, ExchangeError> {
-    exchange(
+    exchange_bound(
         records,
-        data,
-        service,
+        binding,
         session,
         recipient_app,
         Arc::new(KEY_VAULT),
         load_signing,
+        pending_work,
     )
     .await
+}
+
+fn target(binding: &OpenLinkedBinding) -> RecoveryTarget {
+    RecoveryTarget {
+        binding: binding.id(),
+        scope: binding.scope(),
+        device: binding.actor(),
+        returning: true,
+    }
 }
 
 fn load_signing(
@@ -183,6 +193,7 @@ fn load_signing(
     }
 }
 
+#[cfg(test)]
 pub(in crate::sync_account) async fn exchange(
     records: Records<'_>,
     data: &Path,
@@ -193,17 +204,36 @@ pub(in crate::sync_account) async fn exchange(
     signing: impl FnOnce(Pin, RecoveryTarget, bool) -> Result<Ed25519KeyPair, ExchangeError>,
 ) -> Result<Exchange, ExchangeError> {
     let binding = session.resolve(data, service)?;
+    exchange_bound(
+        records,
+        &binding,
+        session,
+        recipient_app,
+        vault,
+        signing,
+        || {},
+    )
+    .await
+}
+
+async fn exchange_bound(
+    records: Records<'_>,
+    binding: &OpenLinkedBinding,
+    session: OpenSession<'_>,
+    recipient_app: &str,
+    vault: Arc<dyn Vault>,
+    signing: impl FnOnce(Pin, RecoveryTarget, bool) -> Result<Ed25519KeyPair, ExchangeError>,
+    pending_work: impl Fn(),
+) -> Result<Exchange, ExchangeError> {
     let data = binding.data();
-    let target = RecoveryTarget {
-        binding: binding.id(),
-        scope: binding.scope(),
-        device: binding.actor(),
-        returning: true,
-    };
+    let target = target(binding);
     let check = || binding.recheck().is_ok() && session.admits();
     let cursor = Arc::new(Store::acquire(data, target.pin_scope())?);
     let state = cursor.load()?;
     let pending = MutationJournal::open(data, target.binding)?.pending()?;
+    if pending.is_some() {
+        pending_work();
+    }
     if pending
         .as_ref()
         .is_some_and(|mutation| mutation.key().action != 4)
@@ -250,6 +280,9 @@ pub(in crate::sync_account) async fn exchange(
     let local = fingerprint::capture(&capture.snapshot);
     if !check() {
         return Err(ExchangeError::Closed);
+    }
+    if local != incoming.domains || state.integrated.is_some_and(|base| base != incoming) {
+        pending_work();
     }
     if state.integrated != Some(incoming) {
         let staged = stage_inventory(&records, data, &log, pin, &inventory, MAX_STAGED_BYTES)
@@ -299,10 +332,9 @@ pub(in crate::sync_account) async fn exchange(
         if let Some(inputs) = inputs {
             return Ok(Exchange::Reconcile(inputs));
         }
-        cursor.save(cursor::Cursor {
-            integrated: Some(incoming),
-            offered: None,
-        })?;
+        let mut baseline = cursor::Cursor::default();
+        baseline.integrate(incoming);
+        cursor.save(baseline)?;
         return Ok(Exchange::Unchanged);
     }
     if local == incoming.domains {
