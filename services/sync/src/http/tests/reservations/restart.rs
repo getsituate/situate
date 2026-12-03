@@ -304,6 +304,14 @@ fn restart_verification_is_exact_and_never_switches_the_current_copy() {
             store
                 .cancel_v1_restart(&session, scope, binding, target.successor)
                 .unwrap();
+            let cancelled_scope = Scope {
+                copy: target.successor,
+                ..scope
+            };
+            assert!(matches!(
+                store.read_v1_member_log(&session, cancelled_scope, None, 1),
+                Err(situate_sync::Error::Denied)
+            ));
             assert!(matches!(
                 store.reserve_v1_restart(&session, scope, [6; 32], binding.old_tip, [7; 32]),
                 Err(situate_sync::Error::Capacity(_))

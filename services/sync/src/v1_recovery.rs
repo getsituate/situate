@@ -151,7 +151,8 @@ impl Store {
         page(scope, &published.log, published.entries, anchor, limit)
     }
 
-    /// Before publication only the live reservation's creator can read genesis metadata.
+    /// Before publication only the reservation's creator can read genesis metadata.
+    /// A committed ordinary genesis remains readable for receipt reconciliation.
     pub fn read_v1_member_log(
         &mut self,
         session: &Session,
@@ -172,17 +173,14 @@ impl Store {
             return Err(Error::Denied);
         }
         let now = observe_time(&mut tx)?;
-        let genesis = if copy.expires_at > now {
+        let live = copy.live(&mut tx, now)?;
+        let genesis = if live || copy.restart.is_none() {
             copy.committed(&mut tx)?
         } else {
             None
         };
         tx.commit()?;
-        let genesis = genesis.ok_or(if copy.expires_at <= now {
-            Error::Denied
-        } else {
-            Error::NotFound
-        })?;
+        let genesis = genesis.ok_or(if live { Error::NotFound } else { Error::Denied })?;
         page(
             scope,
             &genesis.verified,
