@@ -40,7 +40,11 @@ import {
   type LayoutIntent,
   type Pane,
 } from "../model";
-import { currentEntry, type ViewTarget } from "../navigation";
+import {
+  currentEntry,
+  type PresentationValue,
+  type ViewTarget,
+} from "../navigation";
 import { MAX_OPEN_TABS, MAX_PANES_PER_TAB } from "../limits";
 import { paneOrder, type PaneEdge } from "../tree";
 import { dimensions } from "./geometry";
@@ -712,8 +716,16 @@ defineExpose({
     renameTab(tab.value.id, "surface", anchor);
     return true;
   },
-  openInNewTab: (target: ViewTarget) =>
-    runLayoutAction({ type: "create-tab", target }, "sidebar"),
+  openInNewTab: (
+    target: ViewTarget,
+    presentation?: PresentationValue,
+    isCurrent?: () => boolean,
+  ) =>
+    runLayoutAction(
+      { type: "create-tab", target, presentation },
+      isCurrent ? "pane" : "sidebar",
+      isCurrent,
+    ),
   runShortcut: (action: LayoutAction, isCurrent?: () => boolean) =>
     runLayoutAction(action, "keyboard", isCurrent),
   runPluginAction: (action: LayoutAction, isCurrent: () => boolean) =>

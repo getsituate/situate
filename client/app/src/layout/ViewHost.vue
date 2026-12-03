@@ -3,6 +3,7 @@ import {
   computed,
   nextTick,
   onErrorCaptured,
+  provide,
   ref,
   shallowRef,
   useTemplateRef,
@@ -22,6 +23,8 @@ import {
   type ViewTarget,
 } from "./navigation";
 import type { Pane, TopicTab } from "./model";
+import { openInNewTabKey } from "./tab-navigation";
+import { decodeTarget } from "./storage";
 import type { WorkspaceUi } from "./runtime";
 import { resolveViewTarget, viewType } from "./registry";
 import { reportFailure } from "../diagnostics/failures";
@@ -46,6 +49,11 @@ const emit = defineEmits<{
     ticket: typeof ticket,
     conversationId: string,
   ];
+  openInNewTab: [
+    target: ViewTarget,
+    presentation: PresentationValue | undefined,
+    isCurrent: () => boolean,
+  ];
   composerFocused: [id: string];
   reference: [value: unknown];
   identity: [value: unknown];
@@ -56,6 +64,19 @@ const ticket = props.ui.session.capture({
   paneId: props.pane.id,
 });
 const entry = computed(() => currentEntry(props.pane.navigation));
+provide(openInNewTabKey, (target, presentation) => {
+  const entryId = entry.value.id;
+  try {
+    emit(
+      "openInNewTab",
+      decodeTarget(target),
+      presentation,
+      () => props.ui.session.current(ticket) && entry.value.id === entryId,
+    );
+  } catch (error) {
+    emit("error", error);
+  }
+});
 const plugins = shallowRef<Awaited<WorkspaceUi["plugins"]>>();
 const availability = computed(() =>
   resolveViewTarget(

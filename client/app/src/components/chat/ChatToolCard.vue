@@ -1,12 +1,14 @@
 <script setup lang="ts">
 import { SituateButton, SituateDisclosure, SituateIcon } from "@situate/ui";
-import { computed, ref, watch } from "vue";
+import { computed, inject, ref, watch } from "vue";
 import { t } from "@situate/localization";
 import ChatToolDetails from "./ChatToolDetails.vue";
 import ChatFileChanges from "./ChatFileChanges.vue";
 import ChatBatchChanges from "./ChatBatchChanges.vue";
 import { toolCaption, toolCategory, toolCategoryIcon } from "./work-history";
 import { workspaceCoordinator } from "../../layout/registry";
+import type { ViewTarget } from "../../layout/navigation";
+import { openInNewTabKey } from "../../layout/tab-navigation";
 import type { DocumentReference } from "../../ai/document-sources/contract.js";
 
 import {
@@ -43,13 +45,18 @@ const plugin = computed(() => props.call.pluginName);
 const links = computed(() =>
   batchOpen.value ? documentLinks(props.call) : [],
 );
-function openDocument(document: DocumentReference) {
-  void workspaceCoordinator(props.scope)?.open(
-    { kind: "view", viewId: "documents" },
-    undefined,
-    undefined,
-    { document: { ...document } },
-  );
+const openInNewTab = inject(openInNewTabKey, undefined);
+function openDocument(document: DocumentReference, inNewTab = false) {
+  const target: ViewTarget = { kind: "view", viewId: "documents" };
+  const presentation = { document: { ...document } };
+  if (inNewTab) openInNewTab?.(target, presentation);
+  else
+    void workspaceCoordinator(props.scope)?.open(
+      target,
+      undefined,
+      undefined,
+      presentation,
+    );
 }
 </script>
 
@@ -137,6 +144,7 @@ function openDocument(document: DocumentReference) {
             type="button"
             variant="ghost"
             @click="openDocument(ref)"
+            @mousedown.middle.prevent="openDocument(ref, true)"
           >
             <span v-if="title" data-localization-content="external">{{
               title

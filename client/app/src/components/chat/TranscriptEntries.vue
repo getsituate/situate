@@ -18,7 +18,7 @@ import ChatSystemMessage from "./ChatSystemMessage.vue";
 defineProps<{
   entries: HistoryEntry[];
   scope: string;
-  openReference?: (reference: ContentReference) => void;
+  openReference?: (reference: ContentReference, inNewTab?: boolean) => void;
 }>();
 const emit = defineEmits<{
   preview: [preview: NonNullable<RetainedQuestion["preview"]>];

@@ -75,6 +75,7 @@ const emit = defineEmits<{
   conversation: [id: string];
   conversationInNewTab: [id: string];
   newConversation: [];
+  newConversationInNewTab: [];
   archiveOpen: [open: boolean];
   moreConversations: [archived: boolean];
   view: [id: string];
@@ -419,6 +420,7 @@ const views = computed<{ label: string; icon: IconName }[]>(() => [
               conversationCreating ? undefined : shortcut?.('chat.new')
             "
             @click="emit('newConversation')"
+            @mousedown.middle.prevent="emit('newConversationInNewTab')"
           />
         </div>
         <SituateLoading

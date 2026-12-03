@@ -7,7 +7,9 @@ import approvedExternalLinks from "./content/external-links.json";
 import type { GuideArticle, GuideTarget } from "./guide";
 
 const props = defineProps<{ article: GuideArticle }>();
-const emit = defineEmits<{ open: [target: GuideTarget] }>();
+const emit = defineEmits<{
+  open: [target: GuideTarget, inNewTab?: boolean];
+}>();
 
 const linkError = ref("");
 
@@ -28,11 +30,13 @@ async function followLink(event: MouseEvent) {
   const target = /^(?:([a-z][a-z\d-]*)\.html)?(?:#([a-z][a-z\d-]*))?$/.exec(
     href,
   );
-  if (target)
-    emit("open", {
-      article: target[1] ?? props.article.id,
-      section: target[2],
-    });
+  if (!target) return;
+  const destination = {
+    article: target[1] ?? props.article.id,
+    section: target[2],
+  };
+  if (event.button === 1) emit("open", destination, true);
+  else emit("open", destination);
 }
 </script>
 

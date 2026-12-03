@@ -491,11 +491,17 @@ async function open(
     return false;
   }
 }
-async function newConversation(
-  address?: PaneAddress,
-  reference?: FilePaneReference,
+async function newConversation({
+  address,
+  reference,
   allowed = () => true,
-): Promise<boolean> {
+  inNewTab = false,
+}: {
+  address?: PaneAddress;
+  reference?: FilePaneReference;
+  allowed?: () => boolean;
+  inNewTab?: boolean;
+} = {}): Promise<boolean> {
   const owner = ui.value,
     chats = conversations.value;
   const current = () => ui.value === owner && allowed();
@@ -508,7 +514,7 @@ async function newConversation(
   await owner.session.load();
   const ticket = destination ?? owner.session.capture(address);
   if (!current() || !owner.session.current(ticket)) return false;
-  closeNavigation();
+  if (!inNewTab) closeNavigation();
   operationError.value = "";
   let draftId: string | undefined;
   let opened = false;
@@ -528,11 +534,10 @@ async function newConversation(
     if (captured)
       await workspaceChat(owner.session.workspaceId, id).addReference(captured);
     if (!current() || !owner.session.current(ticket)) return false;
-    opened = await owner.coordinator.open(
-      { kind: "new-conversation", conversationId: id },
-      ticket,
-      { isCurrent: current },
-    );
+    const draft = { kind: "new-conversation", conversationId: id } as const;
+    opened = inNewTab
+      ? await openInNewTab(draft)
+      : await owner.coordinator.open(draft, ticket, { isCurrent: current });
     const target = activeTarget.value;
     if (
       opened &&
@@ -561,7 +566,7 @@ function reference(value: unknown, address: PaneAddress) {
     (item.kind === "historical" && !item.revision)
   )
     return;
-  void newConversation(address, item);
+  void newConversation({ address, reference: item });
 }
 function identity(value: unknown) {
   const change = value as FilePaneIdentityChange;
@@ -778,7 +783,7 @@ async function runBuiltinAction(
   )
     return false;
   if (action.type === "new-chat")
-    return newConversation(undefined, undefined, isCurrent);
+    return newConversation({ allowed: isCurrent });
   if (action.type === "start-dictation")
     return source === "keyboard"
       ? (activeView.value?.dictate() ?? false)
@@ -884,17 +889,19 @@ const sidebar = computed(() => ({
   activeView:
     activeTarget.value?.kind === "view" ? activeTarget.value.viewId : undefined,
 }));
-async function openInNewTab(target: ViewTarget) {
+async function openInNewTab(
+  target: ViewTarget,
+  presentation?: PresentationValue,
+  isCurrent?: () => boolean,
+): Promise<boolean> {
   const surface = layout.value;
-  const result = await surface?.openInNewTab(target);
-  if (
-    surface === layout.value &&
-    result?.status === "applied" &&
-    navigationOpen.value
-  ) {
+  const result = await surface?.openInNewTab(target, presentation, isCurrent);
+  if (result?.status !== "applied") return false;
+  if (surface === layout.value && navigationOpen.value) {
     closeNavigation();
     await focusView();
   }
+  return true;
 }
 type ChatList = NonNullable<typeof conversations.value>;
 const listFailure = shallowRef<{
@@ -938,6 +945,7 @@ const sidebarActions = {
     openInNewTab({ kind: "conversation", conversationId: id }),
   viewInNewTab: (id: string) => openInNewTab({ kind: "view", viewId: id }),
   newConversation: () => runClick("chat.new"),
+  newConversationInNewTab: () => newConversation({ inNewTab: true }),
   files: () => runClick("navigation.files"),
   view: (id: string) => {
     const action = viewActionId(id);
@@ -1084,9 +1092,10 @@ const sidebarActions = {
             "
             @composer-focused="clearComposerFocus"
             @new-conversation="
-              newConversation({ tabId: tab.id, paneId: pane.id })
+              newConversation({ address: { tabId: tab.id, paneId: pane.id } })
             "
             @reference="reference($event, { tabId: tab.id, paneId: pane.id })"
+            @open-in-new-tab="openInNewTab"
             @investigate="investigateAction"
             @identity="identity"
             @error="operationError = $event"

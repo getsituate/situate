@@ -1,3 +1,4 @@
+import { t } from "@situate/localization";
 import { expect, test, type Locator, type Page } from "./test";
 import {
   shellState,
@@ -561,7 +562,81 @@ for (const width of [1280, 1000]) {
     await expect(tabs.last()).toBeFocused();
     await expect(message).toHaveValue("Existing draft");
   });
+
+  test(`middle-click opens a fresh chat from the sidebar plus at ${width}px`, async ({
+    page,
+  }) => {
+    await workspaceFixture(page, shellState, {
+      aiConversations: [
+        { id: "legacy", title: "Garden plans", draft: "Existing draft" },
+      ],
+    });
+    await page.setViewportSize({ width, height: 800 });
+    await page.goto("/");
+    const message = page.getByRole("textbox", { name: "Message", exact: true });
+    await expect(message).toHaveValue("Existing draft");
+    await openNavigation(page);
+    await page
+      .getByRole("button", { name: "New chat", exact: true })
+      .click({ button: "middle" });
+
+    const newTab = page.getByRole("tab", { name: "New chat", exact: true });
+    await expect(newTab).toHaveAttribute("aria-selected", "true");
+    await expect(message).toHaveValue("");
+    await expect(message).toBeFocused();
+    await page.getByRole("tab", { name: "Garden plans", exact: true }).click();
+    await expect(message).toHaveValue("Existing draft");
+  });
 }
+
+test("middle-clicking the sidebar plus at the tab limit leaves the current chat in place", async ({
+  page,
+}) => {
+  const count = 20;
+  let layout = emptyLayout();
+  let sequence = 0;
+  for (let index = 0; index < count; index++) {
+    layout = reduceLayout(
+      layout,
+      {
+        type: "new-tab",
+        target:
+          index === count - 1
+            ? { kind: "conversation", conversationId: "legacy" }
+            : { kind: "empty" },
+      },
+      () => `retained-${++sequence}`,
+    );
+  }
+  await workspaceFixture(page, shellState, {
+    aiConversations: [
+      { id: "legacy", title: "Garden plans", draft: "Existing draft" },
+    ],
+    layout: {
+      records: {
+        garden: {
+          revision: "full",
+          data: { version: 1, pinnedViews: [], layout },
+        },
+      },
+    },
+  });
+  await page.setViewportSize({ width: 1440, height: 800 });
+  await page.goto("/");
+  const message = page.getByRole("textbox", { name: "Message", exact: true });
+  await expect(message).toHaveValue("Existing draft");
+  await page
+    .getByRole("button", { name: "New chat", exact: true })
+    .click({ button: "middle" });
+  const error = page.getByRole("dialog");
+  await expect(error).toContainText(t("layoutUi.tabLimit", { count }));
+  await error.getByRole("button", { name: "Dismiss", exact: true }).click();
+  await expect(page.getByRole("tab")).toHaveCount(count);
+  await expect(
+    page.getByRole("tab", { name: "Garden plans", selected: true }),
+  ).toBeVisible();
+  await expect(message).toHaveValue("Existing draft");
+});
 
 async function clickConversationOptions(options: Locator) {
   await options.locator("..").hover();

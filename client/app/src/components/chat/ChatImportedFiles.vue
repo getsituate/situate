@@ -12,7 +12,9 @@ const props = defineProps<{
   scope: string;
   linked?: boolean;
 }>();
-const emit = defineEmits<{ open: [reference: ContentReference] }>();
+const emit = defineEmits<{
+  open: [reference: ContentReference, inNewTab?: boolean];
+}>();
 const visibleCount = ref(10);
 const files = computed(() =>
   props.references.filter((file) => file.workspaceId === props.scope),
@@ -31,6 +33,7 @@ const files = computed(() =>
           class="imported-file"
           :aria-label="t('references.open', { path: file.path })"
           @click="emit('open', file)"
+          @mousedown.middle.prevent="emit('open', file, true)"
         >
           <SituateIcon name="notes" />
           <span data-localization-content="user">{{ file.path }}</span>
