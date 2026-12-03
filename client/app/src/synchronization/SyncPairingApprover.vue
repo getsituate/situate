@@ -36,20 +36,27 @@ let alive = true;
 onBeforeUnmount(() => {
   alive = false;
 });
-onMounted(async () => {
-  const reply = await syncPairing({
-    action: "references",
-    scope: props.scope,
-  }).catch(() => null);
-  if (alive && reply?.kind === "references") enrolled.value = reply;
-});
-
 const { phase, code, busy, error, active, begin, advance } = usePairingAttempt(
   "grantSent",
   (result) => {
     if (result !== "admitted") outcome.value = result;
   },
 );
+onMounted(async () => {
+  try {
+    const reply = await syncPairing({
+      action: "references",
+      scope: props.scope,
+    });
+    if (alive && reply.kind === "references") enrolled.value = reply;
+  } catch (cause) {
+    if (
+      alive &&
+      (cause === "syncPairing.referencesBusy" || cause === "syncPairing.failed")
+    )
+      error.value = cause;
+  }
+});
 const working = computed(() => loading.value || busy.value);
 watch(
   phase,

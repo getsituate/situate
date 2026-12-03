@@ -1,8 +1,8 @@
-use std::{io, path::Path, sync::Arc};
+use std::{io, path::Path, sync::Arc, time::Duration};
 
 use situate_core::sync_pin::PinStore;
-use situate_sync_protocol::Id;
-use tauri::AppHandle;
+use situate_sync_protocol::{Id, Scope, UuidV4};
+use tauri::{AppHandle, Manager};
 use uuid::Uuid;
 
 use super::{CLOSED, Check, FAILED, Reply, Sessions, pairing_failure, run_start};
@@ -16,10 +16,16 @@ use crate::{
         },
         pairing_ipc::Offer,
         recipient_keys,
-        setup::{binding::OpenLinkedBinding, creator::lookup_creator_device_keys},
+        setup::{
+            binding::{OpenBindingCandidate, OpenLinkedBinding},
+            creator::lookup_creator_device_keys,
+        },
     },
-    workspaces::{self, AuthorizationSession},
+    workspaces::{self, AuthorizationSession, Workspaces},
 };
+
+#[cfg(test)]
+mod tests;
 
 const PAGE: u8 = 32;
 
@@ -71,13 +77,95 @@ pub(super) async fn open(
     .map_err(|_| FAILED)?
 }
 
-impl Approver {
-    pub(super) fn references(&self) -> Reply {
-        Reply::References {
-            copy: Uuid::from_bytes(*self.held.linked.scope().copy.as_bytes()),
-            device: Uuid::from_bytes(*self.held.linked.actor().as_bytes()),
+pub(super) async fn references(
+    app: &AppHandle,
+    window: &str,
+    scope: &str,
+    data: &Path,
+    service: Id,
+) -> Result<Reply, String> {
+    let (app, window, scope, data) = (
+        app.clone(),
+        window.to_owned(),
+        scope.to_owned(),
+        data.to_owned(),
+    );
+    tauri::async_runtime::spawn_blocking(move || {
+        let authorization =
+            workspaces::authorization_session(&app, &window, &scope).map_err(|_| CLOSED)?;
+        let (scope, actor) = read_references(
+            &app.state::<Workspaces>(),
+            &window,
+            &authorization,
+            (&data, service),
+            || {
+                crate::lifecycle::quit_pending(&app)
+                    || crate::recovery::admission_held(&app, Some(&scope))
+            },
+            std::thread::sleep,
+        )?;
+        Ok(Reply::References {
+            copy: Uuid::from_bytes(*scope.copy.as_bytes()),
+            device: Uuid::from_bytes(*actor.as_bytes()),
+        })
+    })
+    .await
+    .map_err(|_| FAILED)?
+}
+
+const REFERENCE_RETRIES: usize = 5;
+const REFERENCE_RETRY_DELAY: Duration = Duration::from_millis(20);
+const REFERENCES_BUSY: &str = "syncPairing.referencesBusy";
+
+fn read_references(
+    workspace: &Workspaces,
+    window: &str,
+    authorization: &AuthorizationSession,
+    (data, service): (&Path, Id),
+    quit_pending: impl Fn() -> bool,
+    mut wait: impl FnMut(Duration),
+) -> Result<(Scope, UuidV4), &'static str> {
+    let mut candidate = None;
+    let mut remaining = REFERENCE_RETRIES;
+    loop {
+        let read = workspace
+            .with_authorization_session(window, authorization, &quit_pending, |location| {
+                authorization.check_sync_capture_open()?;
+                if location.kind != "path" {
+                    return Err(CLOSED.into());
+                }
+                // Keep the original source and binding even if the workspace's link changes while waiting.
+                let selected = match &candidate {
+                    Some(selected) => selected,
+                    None => match OpenBindingCandidate::load(
+                        data,
+                        &location.id,
+                        Path::new(&location.handle),
+                        service,
+                    ) {
+                        Ok(selected) => candidate.insert(selected),
+                        Err(error) => return Ok(Err(error)),
+                    },
+                };
+                Ok(selected.published_references())
+            })
+            .map_err(|_| CLOSED)?;
+        match read {
+            Ok(references) => return Ok(references),
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock && candidate.is_some() => {
+                if remaining == 0 {
+                    return Err(REFERENCES_BUSY);
+                }
+                remaining -= 1;
+                wait(REFERENCE_RETRY_DELAY);
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Err(CLOSED),
+            Err(_) => return Err(FAILED),
         }
     }
+}
+
+impl Approver {
     fn context(
         &self,
         service: &Service,

@@ -258,6 +258,7 @@
   "syncPairing.unavailable": "Device approval isn’t available.",
   "syncPairing.failed": "Couldn’t continue device approval. Try again or use the workspace recovery key.",
   "syncPairing.closed": "This device approval request is no longer open.",
+  "syncPairing.referencesBusy": "Synchronization is busy. Reopen Synchronization settings to see the pairing references.",
   "syncPairing.busy": "A device approval request is already in progress.",
   "syncPairing.expired": "This request expired. Start a new request or use the recovery key.",
   "syncPairing.unconfirmed": "Couldn’t confirm the outcome of an earlier request. The workspace hasn’t been opened.",

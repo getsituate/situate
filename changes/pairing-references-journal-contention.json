@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 2,
+  "id": "pairing-references-journal-contention",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": []
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": []
+    }
+  },
+  "emptyReason": "Pairing references are available only in the local development synchronization pilot."
+}

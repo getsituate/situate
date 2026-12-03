@@ -3,14 +3,15 @@ use super::*;
 impl OpenLinkedBinding {
     pub(in crate::sync_account) fn sync_enabled(&self) -> io::Result<bool> {
         self.recheck()?;
-        let enabled = self.store.sync_enabled(self.id())?;
+        let enabled = self.candidate.store.sync_enabled(self.id())?;
         self.recheck()?;
         Ok(enabled)
     }
 
     pub(in crate::sync_account) fn set_sync_enabled(&self, enabled: bool) -> io::Result<()> {
         self.recheck()?;
-        let dir = self.store.directory(false)?;
+        let store = &self.candidate.store;
+        let dir = store.directory(false)?;
         let record = self.pause_record();
         match (enabled, paused(&dir, &record)?) {
             (true, true) => dir.remove_file(&record)?,
@@ -24,7 +25,7 @@ impl OpenLinkedBinding {
             }
             _ => (),
         }
-        self.store.flush_current(&dir)?;
+        store.flush_current(&dir)?;
         self.recheck()?;
         if paused(&dir, &record)? == enabled {
             return Err(invalid());

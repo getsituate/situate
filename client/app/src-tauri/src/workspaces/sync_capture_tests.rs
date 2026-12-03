@@ -109,6 +109,32 @@ impl Source {
         }
     }
 
+    #[cfg(target_os = "macos")]
+    pub(crate) fn with_available_lease(&self, action: impl FnOnce()) {
+        self.state
+            .with_authorization_lease(
+                WINDOW,
+                &self.authorization,
+                || false,
+                false,
+                |_| {
+                    action();
+                    Ok(())
+                },
+            )
+            .unwrap();
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn reopen_session(&self) {
+        self.with_available_lease(|| {
+            let mut inner = self.state.inner.lock().unwrap();
+            let mut reopened = inner.sessions.remove(0);
+            reopened.operations = Arc::new(Mutex::new(()));
+            inner.sessions.push(reopened);
+        });
+    }
+
     fn prepare(
         &self,
         window: &str,

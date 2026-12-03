@@ -7,12 +7,55 @@ use situate_core::sync_pin::Pin;
 
 mod local_use;
 
-pub(in crate::sync_account) struct OpenLinkedBinding {
+pub(in crate::sync_account) struct OpenBindingCandidate {
     data: PathBuf,
     workspace: PathBuf,
     store: BindingStore,
     source: Source,
     binding: Binding,
+}
+
+impl OpenBindingCandidate {
+    pub(in crate::sync_account) fn load(
+        app_data: &Path,
+        location: &str,
+        workspace: &Path,
+        service: Id,
+    ) -> io::Result<Self> {
+        let data = private_data_root(app_data)?;
+        let source = Source::read(workspace)?;
+        let store = BindingStore::new(&data, location, source.clone(), service)?;
+        let binding = store.load()?.ok_or(io::ErrorKind::NotFound)?;
+        Ok(Self {
+            data,
+            workspace: workspace.to_owned(),
+            store,
+            source,
+            binding,
+        })
+    }
+
+    pub(in crate::sync_account) fn published_references(&self) -> io::Result<(Scope, UuidV4)> {
+        self.recheck()?;
+        let references = self.binding.published_scope(&self.data)?;
+        self.recheck()?;
+        Ok(references)
+    }
+
+    fn recheck(&self) -> io::Result<()> {
+        if Source::read(&self.workspace)? != self.source
+            || self.store.load()?.as_ref() != Some(&self.binding)
+            || directory_id(&open_dir(&self.data)?)? != directory_id(&self.store.base)?
+            || Source::read(&self.workspace)? != self.source
+        {
+            return Err(invalid());
+        }
+        Ok(())
+    }
+}
+
+pub(in crate::sync_account) struct OpenLinkedBinding {
+    candidate: OpenBindingCandidate,
     scope: Scope,
     actor: UuidV4,
 }
@@ -28,26 +71,17 @@ impl OpenLinkedBinding {
         workspace: &Path,
         service: Id,
     ) -> io::Result<Self> {
-        let data = private_data_root(app_data)?;
-        let source = Source::read(workspace)?;
-        let store = BindingStore::new(&data, location, source.clone(), service)?;
-        let binding = store.load()?.ok_or(io::ErrorKind::NotFound)?;
-        let (scope, actor) = binding.published_scope(&data)?;
-        let linked = Self {
-            data,
-            workspace: workspace.to_owned(),
-            store,
-            source,
-            binding,
+        let candidate = OpenBindingCandidate::load(app_data, location, workspace, service)?;
+        let (scope, actor) = candidate.published_references()?;
+        Ok(Self {
+            candidate,
             scope,
             actor,
-        };
-        linked.recheck()?;
-        Ok(linked)
+        })
     }
 
     pub(in crate::sync_account) fn id(&self) -> Uuid {
-        self.binding.id()
+        self.candidate.binding.id()
     }
 
     pub(in crate::sync_account) fn scope(&self) -> Scope {
@@ -59,20 +93,20 @@ impl OpenLinkedBinding {
     }
 
     pub(in crate::sync_account) fn data(&self) -> &Path {
-        &self.data
+        &self.candidate.data
     }
 
     pub(in crate::sync_account) fn workspace_identity(&self) -> &str {
-        &self.source.workspace
+        &self.candidate.source.workspace
     }
 
     pub(in crate::sync_account) fn is_creator(&self) -> bool {
-        matches!(self.binding.origin, Origin::Creator { .. })
+        matches!(self.candidate.binding.origin, Origin::Creator { .. })
     }
 
     #[cfg(target_os = "macos")]
     pub(in crate::sync_account::setup) fn workspace_path(&self) -> &Path {
-        &self.workspace
+        &self.candidate.workspace
     }
 
     #[cfg(target_os = "macos")]
@@ -80,9 +114,9 @@ impl OpenLinkedBinding {
         PinScope {
             binding: self.id(),
             service: self.scope.service,
-            account: self.binding.account,
+            account: self.candidate.binding.account,
             copy: Uuid::from_bytes(*self.scope.copy.as_bytes()),
-            device: self.binding.device,
+            device: self.candidate.binding.device,
         }
     }
 
@@ -103,7 +137,7 @@ impl OpenLinkedBinding {
             return Err(invalid());
         }
         let record = Binding {
-            source: self.source.clone(),
+            source: self.candidate.source.clone(),
             id: pin.scope.binding,
             service: pin.scope.service,
             account: pin.scope.account,
@@ -117,22 +151,16 @@ impl OpenLinkedBinding {
                 }),
             },
         };
-        self.store.persist_with(&record, |dir, stage| {
-            self.store.flush_current(dir)?;
+        let store = &self.candidate.store;
+        store.persist_with(&record, |dir, stage| {
+            store.flush_current(dir)?;
             self.recheck()?;
-            dir.rename(stage, dir, &self.store.file)
+            dir.rename(stage, dir, &store.file)
         })
     }
 
     pub(in crate::sync_account) fn recheck(&self) -> io::Result<()> {
-        if Source::read(&self.workspace)? != self.source
-            || self.store.load()?.as_ref() != Some(&self.binding)
-            || directory_id(&open_dir(&self.data)?)? != directory_id(&self.store.base)?
-            || Source::read(&self.workspace)? != self.source
-        {
-            return Err(invalid());
-        }
-        Ok(())
+        self.candidate.recheck()
     }
 }
 
@@ -372,6 +400,17 @@ mod tests {
             ..first
         };
         pins.compare_and_replace(&first, &published).unwrap();
+        assert_eq!(open().unwrap().scope().copy, copy);
+        let journal_lock = File::open(
+            data.join("sync-mutation-journal")
+                .join(format!("{}.lock", binding.id())),
+        )
+        .unwrap();
+        journal_lock.lock().unwrap();
+        assert_eq!(open().err().unwrap().kind(), io::ErrorKind::WouldBlock);
+        drop(journal_lock);
+        assert_eq!(open().unwrap().scope().copy, copy);
+
         let advanced = Pin {
             counter: 2,
             entry_hash: [8; 32],

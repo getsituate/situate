@@ -258,6 +258,7 @@
   "syncPairing.unavailable": "Die Gerätebestätigung ist nicht verfügbar.",
   "syncPairing.failed": "Die Gerätebestätigung konnte nicht fortgesetzt werden. Versuche es erneut oder verwende den Wiederherstellungsschlüssel des Arbeitsbereichs.",
   "syncPairing.closed": "Diese Anfrage zur Gerätebestätigung ist nicht mehr offen.",
+  "syncPairing.referencesBusy": "Die Synchronisierung ist gerade beschäftigt. Öffne die Synchronisierungseinstellungen erneut, um die Kennungen für die Gerätebestätigung zu sehen.",
   "syncPairing.busy": "Eine Anfrage zur Gerätebestätigung läuft bereits.",
   "syncPairing.expired": "Diese Anfrage ist abgelaufen. Starte eine neue Anfrage oder verwende den Wiederherstellungsschlüssel.",
   "syncPairing.unconfirmed": "Das Ergebnis einer früheren Anfrage konnte nicht bestätigt werden. Der Arbeitsbereich wurde nicht geöffnet.",
