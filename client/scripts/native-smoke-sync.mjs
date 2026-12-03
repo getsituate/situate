@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { lstat, mkdir, readFile, realpath, writeFile } from "node:fs/promises";
 import { createServer, createConnection } from "node:net";
 import { once } from "node:events";
-import { join, relative, isAbsolute } from "node:path";
+import { join, relative } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { X509Certificate } from "node:crypto";
 import { request as httpsRequest } from "node:https";
@@ -121,10 +121,10 @@ export async function runSyncWorkspaceSmoke(
     );
     assert.deepEqual(restore, known, "The restored workspace was not opened");
     const installed = await realpath(known[0].handle);
-    const child = relative(restoredRoot, installed);
-    assert.ok(
-      child && !isAbsolute(child) && !child.startsWith(".."),
-      "Install escaped the disposable restore directory",
+    assert.match(
+      relative(isolated.root, installed),
+      /^workspace-smoke-[0-9]+\/Restored garden$/,
+      "Install did not use an isolated workspace folder outside app data",
     );
     assert.equal(known[0].name, "Restored garden");
     const source = join(isolated.root, "setup", "Garden");
