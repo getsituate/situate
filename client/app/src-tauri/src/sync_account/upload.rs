@@ -146,9 +146,38 @@ impl WorkspaceRecords {
     }
 }
 
-struct OpenWorkspaceCapture {
-    git: GitHistorySelection,
-    records: WorkspaceRecords,
+pub(in crate::sync_account) struct OpenWorkspaceCapture {
+    pub(in crate::sync_account) git: GitHistorySelection,
+    pub(in crate::sync_account) records: WorkspaceRecords,
+}
+
+pub(in crate::sync_account) struct WorkspaceCapture {
+    pub(in crate::sync_account) snapshot: OpenWorkspaceCapture,
+    pub(in crate::sync_account) staging: tempfile::TempDir,
+}
+
+impl WorkspaceCapture {
+    pub(in crate::sync_account) fn seal(
+        self,
+        ctx: SealContext<'_>,
+        data: &Path,
+        available_ciphertext_bytes: u64,
+    ) -> Result<PreparedRevision, PrepareError> {
+        let pack = self
+            .snapshot
+            .git
+            .export(available_ciphertext_bytes.min(PACK_LIMITS.pack_bytes))
+            .map_err(PrepareError::Content)?;
+        let prepared = seal_revision(
+            ctx,
+            pack,
+            self.snapshot.records,
+            data,
+            available_ciphertext_bytes,
+        )?;
+        drop(self.staging);
+        Ok(prepared)
+    }
 }
 
 impl OpenWorkspaceCapture {
@@ -197,32 +226,39 @@ pub(crate) fn prepare_open_workspace(
     data: &Path,
     available_ciphertext_bytes: u64,
 ) -> Result<PreparedRevision, PrepareError> {
-    let capture_dir = staging_dir(data, ".sync-capture-")?;
-    let capture = workspaces.with_sync_capture(
-        window,
-        authorization,
-        &quit_pending,
-        |source, workspace_id, store| {
-            OpenWorkspaceCapture::observe(source, workspace_id, store, capture_dir.path())
-        },
-    )?;
-    workspaces.with_sync_capture(
-        window,
-        authorization,
-        &quit_pending,
-        |source, workspace_id, store| capture.verify(source, workspace_id, store),
-    )?;
-    let pack = capture
-        .git
-        .export(available_ciphertext_bytes.min(PACK_LIMITS.pack_bytes))
-        .map_err(PrepareError::Content)?;
-    let prepared = seal_revision(ctx, pack, capture.records, data, available_ciphertext_bytes)?;
+    let capture = capture_open_workspace(workspaces, window, authorization, &quit_pending, data)?;
+    let prepared = capture.seal(ctx, data, available_ciphertext_bytes)?;
     workspaces
         .with_authorized_control(window, authorization, quit_pending, || {
             authorization.check_sync_capture_open()?;
             Ok(prepared)
         })
         .map_err(PrepareError::Session)
+}
+
+pub(in crate::sync_account) fn capture_open_workspace(
+    workspaces: &crate::workspaces::Workspaces,
+    window: &str,
+    authorization: &crate::workspaces::AuthorizationSession,
+    quit_pending: impl Fn() -> bool,
+    data: &Path,
+) -> Result<WorkspaceCapture, PrepareError> {
+    let staging = staging_dir(data, ".sync-capture-")?;
+    let snapshot = workspaces.with_sync_capture(
+        window,
+        authorization,
+        &quit_pending,
+        |source, workspace_id, store| {
+            OpenWorkspaceCapture::observe(source, workspace_id, store, staging.path())
+        },
+    )?;
+    workspaces.with_sync_capture(
+        window,
+        authorization,
+        quit_pending,
+        |source, workspace_id, store| snapshot.verify(source, workspace_id, store),
+    )?;
+    Ok(WorkspaceCapture { snapshot, staging })
 }
 
 pub(crate) fn seal_revision(

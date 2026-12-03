@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 2,
+  "id": "sync-open-exchange",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": []
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": []
+    }
+  },
+  "emptyReason": "The app does not yet invoke the steady-state synchronization exchange."
+}

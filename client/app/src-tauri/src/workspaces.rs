@@ -2292,7 +2292,7 @@ pub(crate) fn with_test_authorized_root<T>(
 }
 
 #[cfg(all(test, unix, desktop))]
-mod sync_capture_tests;
+pub(crate) mod sync_capture_tests;
 
 #[cfg(test)]
 mod scope_tests {

@@ -11,23 +11,22 @@ use crate::sync_account::upload::{
     PrepareError, PreparedRevision, SealContext, prepare_open_workspace,
 };
 
-const WINDOW: &str = "workspace-1";
-const WORKSPACE: &str = "test-workspace";
-const VERSION: &str = "2026.12.4";
+pub(crate) const WINDOW: &str = "workspace-1";
+pub(crate) const VERSION: &str = "2026.12.4";
 
-struct Source {
-    root: tempfile::TempDir,
-    data: tempfile::TempDir,
-    state: Workspaces,
-    authorization: AuthorizationSession,
+pub(crate) struct Source {
+    pub(crate) root: tempfile::TempDir,
+    pub(crate) data: tempfile::TempDir,
+    pub(crate) state: Workspaces,
+    pub(crate) authorization: AuthorizationSession,
 }
 
 impl Source {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self::with_edits(|_| {})
     }
 
-    fn with_edits(edit: impl FnOnce(&mut ContentStore)) -> Self {
+    pub(crate) fn with_edits(edit: impl FnOnce(&mut ContentStore)) -> Self {
         let root = tempfile::tempdir().unwrap();
         let path = root.path().canonicalize().unwrap();
         let marker = path.join(".situate");
@@ -53,17 +52,12 @@ impl Source {
                 text: "Retain this draft".into(),
             })
             .unwrap();
-        Storage::open(&path, WORKSPACE)
+        let location = situate_core::workspaces::inspect(&path).unwrap();
+        Storage::open(&path, &location.id)
             .unwrap()
             .create_conversation("planning", "Garden planning")
             .unwrap();
-        let location = Location {
-            id: WORKSPACE.into(),
-            name: "Garden".into(),
-            display: "Garden".into(),
-            kind: "path".into(),
-            handle: path.to_str().unwrap().into(),
-        };
+        let id = location.id.clone();
         let state = test_workspaces(&[(WINDOW, location)]);
         {
             let mut inner = state.inner.lock().unwrap();
@@ -71,7 +65,7 @@ impl Source {
             inner.sessions[0].files = Arc::new(crate::files::test_content_session(store));
         }
         let authorization = state
-            .authorization_session(WINDOW, WORKSPACE, false, || false)
+            .authorization_session(WINDOW, &id, false, || false)
             .unwrap();
         Self {
             root,
@@ -234,9 +228,10 @@ fn capture_requires_the_selected_window_and_live_session_generation() {
         source.prepare("workspace-other", &source.authorization),
         Err(PrepareError::Session(message)) if message == "native.workspace.session.inactive"
     ));
+    let workspace = source.authorization.file_context().0.id;
     let mut closed = source
         .state
-        .with_close_session(WINDOW, WORKSPACE, false, |session| {
+        .with_close_session(WINDOW, &workspace, false, |session| {
             let mut inner = source.state.inner.lock().unwrap();
             crate::files::complete_close(&session.unwrap().files);
             Ok(inner.sessions.pop().unwrap())
@@ -261,7 +256,7 @@ fn capture_requires_the_selected_window_and_live_session_generation() {
     ));
     let reopened = source
         .state
-        .authorization_session(WINDOW, WORKSPACE, false, || false)
+        .authorization_session(WINDOW, &workspace, false, || false)
         .unwrap();
     assert!(source.prepare(WINDOW, &reopened).is_ok());
 }

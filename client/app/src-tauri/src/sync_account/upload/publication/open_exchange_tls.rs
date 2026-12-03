@@ -1,0 +1,347 @@
+use std::sync::atomic::Ordering;
+
+use sha2::{Digest, Sha256};
+use situate_core::ai_storage::Storage;
+use situate_sync_protocol::RetainedUnitRequest;
+
+use super::*;
+use crate::{
+    sync_account::{
+        recovery::{RecoveryTarget, key_handoff},
+        setup::{
+            binding::attach_restored,
+            exchange::{Exchange, ExchangeError, OpenSession, exchange},
+        },
+        upload::prepare_open_workspace,
+    },
+    workspaces::sync_capture_tests::{Source, VERSION, WINDOW},
+};
+
+const CONTENT_KEY: [u8; 32] = [0x35; 32];
+
+fn capture(
+    s: &Scenario,
+    source: &Source,
+    parent: Option<&SignedEntry>,
+    nonce: u8,
+) -> (SignedEntry, Units) {
+    let (parent_revision, previous, counter) = match parent {
+        None => (None, s.pin.entry_hash, 1),
+        Some(entry) => {
+            let Transition::Publication { head, counter, .. } = &entry.body().transition else {
+                panic!("expected publication");
+            };
+            (
+                Some(head.revision()),
+                entry.hash(&s.scope),
+                counter.get() + 1,
+            )
+        }
+    };
+    let mut revision = prepare_open_workspace(
+        &source.state,
+        WINDOW,
+        &source.authorization,
+        || false,
+        SealContext {
+            scope: s.scope,
+            epoch: s.pin.epoch,
+            content_key: &CONTENT_KEY,
+            revision: [nonce; 32],
+            parent: parent_revision,
+        },
+        source.data.path(),
+        1 << 20,
+    )
+    .unwrap();
+    let units = revision
+        .units
+        .iter_mut()
+        .map(|unit| (unit.reference, unit.read().unwrap()))
+        .collect();
+    let entry = EntryBody {
+        actor: s.genesis.body().actor,
+        operation: [nonce + 1; 32],
+        transition: Transition::Publication {
+            counter: NonZeroU64::new(counter).unwrap(),
+            previous,
+            head: revision.head,
+        },
+    }
+    .sign(&s.scope, &s.signing)
+    .unwrap();
+    (entry, units)
+}
+
+async fn retained(tls: &mut TlsFixture, scope: Scope, units: &Units, all: bool) {
+    let ordered =
+        units
+            .last()
+            .into_iter()
+            .chain(units.iter().take(if all { units.len() - 1 } else { 0 }));
+    for (unit, bytes) in ordered {
+        let request = RetainedUnitRequest { scope, id: unit.id };
+        reply(
+            tls,
+            &request.encode(),
+            &record_reply(&request.encode_unit(bytes).unwrap()),
+        )
+        .await;
+    }
+}
+
+async fn receive_packet(tls: &mut TlsFixture) -> Vec<u8> {
+    tls.input.write_all(b"a records ? hold\n").await.unwrap();
+    unhex(tls.read().await["body"].as_str().unwrap())
+}
+
+async fn release_packet(tls: &mut TlsFixture, response: Option<&[u8]>) {
+    let body = response.map_or_else(|| "-".into(), |body| hex(&record_reply(body)));
+    tls.input
+        .write_all(format!("release {body}\n").as_bytes())
+        .await
+        .unwrap();
+    assert_eq!(tls.read().await, json!({"recordRequest": true}));
+}
+
+async fn send_extended_log(
+    tls: &mut TlsFixture,
+    s: &Scenario,
+    committed: &SignedEntry,
+    later: Option<&SignedEntry>,
+) {
+    let mut entries = vec![
+        (s.genesis.clone(), Some(s.record)),
+        (s.prefix.clone().unwrap(), None),
+        (committed.clone(), None),
+    ];
+    entries.extend(later.map(|entry| (entry.clone(), None)));
+    let log = RecoveryLogPage {
+        tip: entries.last().unwrap().0.hash(&s.scope),
+        entries,
+    };
+    let request = RecoveryLogRequest::new(s.scope, None, 128, None).unwrap();
+    reply(
+        tls,
+        &request.encode(),
+        &record_reply(&log.encode(request).unwrap()),
+    )
+    .await;
+}
+
+#[tokio::test]
+#[ignore = "requires Python 3 and OpenSSL CLI to generate ephemeral private TLS fixtures"]
+async fn open_exchange_resumes_the_exact_capture_and_keeps_later_heads_detached() {
+    let mut s = Scenario::new(false);
+    let source = Source::new();
+    let remote = Source::with_edits(|store| {
+        store.create_text("Remote.md", "Remote only").unwrap();
+    });
+    let (first, original) = capture(&s, &source, None, 10);
+    let pin = Pin {
+        counter: 1,
+        entry_hash: first.hash(&s.scope),
+        head_revision: Some([10; 32]),
+        ..s.pin
+    };
+    s.prefix = Some(first);
+    let data = source.data.path();
+    let pins = PinStore::open(data, pin.scope).unwrap();
+    pins.initialize_new(&pin).unwrap();
+    let pki = tempfile::tempdir().unwrap();
+    let vault_dir = tempfile::tempdir().unwrap();
+    let vault = Arc::new(TestVault(vault_dir.path().to_owned()));
+    vault
+        .write(
+            &key_handoff::address(&pin, pin.key_ref.unwrap()),
+            &CONTENT_KEY,
+        )
+        .unwrap();
+    let mut tls = TlsFixture::start(pki.path());
+    let launch = tls.read().await;
+    let client = fixture_client(&launch, "a", NAMESPACE);
+    sign_in(&mut tls, "a", &client, data, &vault).await;
+    let target = RecoveryTarget {
+        binding: pin.scope.binding,
+        scope: s.scope,
+        device: s.genesis.body().actor,
+        returning: true,
+    };
+    let run = |may_sign: bool| {
+        exchange(
+            client.records(data, vault.clone(), ADDRESS).unwrap(),
+            data,
+            target,
+            OpenSession {
+                workspaces: &source.state,
+                window: WINDOW,
+                authorization: &source.authorization,
+                quit_pending: &|| false,
+            },
+            VERSION,
+            vault.clone(),
+            move |_, _, _| {
+                assert!(may_sign, "only a new publication may load signing material");
+                Ok(Ed25519KeyPair::from_seed_unchecked(&unhex(vector("rfc8032_seed"))).unwrap())
+            },
+        )
+    };
+    let unlinked = run(false).await;
+    assert!(
+        matches!(unlinked, Err(ExchangeError::NotLinked)),
+        "unexpected error: {:?}",
+        unlinked.err()
+    );
+    attach_restored(data, source.root.path(), &pin).unwrap();
+    let (result, ()) = tokio::join!(run(false), async {
+        s.identify(&mut tls).await;
+        s.send_log(&mut tls, None).await;
+        retained(&mut tls, s.scope, &original, true).await;
+    });
+    assert!(matches!(result.unwrap(), Exchange::Unchanged));
+    let (result, ()) = tokio::join!(run(false), async {
+        s.identify(&mut tls).await;
+        s.send_log(&mut tls, None).await;
+        retained(&mut tls, s.scope, &original, false).await;
+    });
+    assert!(matches!(result.unwrap(), Exchange::Unchanged));
+    let location = source.authorization.file_context().0;
+    let storage = Storage::open(Path::new(&location.handle), &location.id).unwrap();
+    storage
+        .create_conversation("local", "Local conversation")
+        .unwrap();
+    let journal = MutationJournal::open(data, target.binding).unwrap();
+    let (result, (submitted, manifest)) = tokio::join!(run(true), async {
+        s.identify(&mut tls).await;
+        s.send_log(&mut tls, None).await;
+        retained(&mut tls, s.scope, &original, false).await;
+        let mut uploaded = Vec::new();
+        for _ in &original {
+            let packet = receive_packet(&mut tls).await;
+            let put = StagedUnitRequest::decode(&packet).unwrap();
+            let StagedUnitRequest::Put { scope, id, bytes } = put else {
+                panic!("expected upload");
+            };
+            assert_eq!(scope, s.scope);
+            let unit = UnitRef::new(id, bytes.len(), Sha256::digest(bytes).into()).unwrap();
+            release_packet(&mut tls, Some(&put.encode_reference(unit).unwrap())).await;
+            uploaded.push((unit, bytes.to_vec()));
+        }
+        let submitted = receive_packet(&mut tls).await;
+        assert_eq!(journal.pending().unwrap().unwrap().body(), submitted);
+        release_packet(&mut tls, None).await;
+        (
+            PublicationRequest::decode(&submitted).unwrap(),
+            vec![uploaded.remove(0)],
+        )
+    });
+    assert!(matches!(
+        result,
+        Err(ExchangeError::Publication(PublicationError::Transport(
+            RecordError::Indeterminate
+        )))
+    ));
+    assert_eq!(pins.load().unwrap().head_revision, Some([10; 32]));
+    let committed = submitted.entry().unwrap();
+    let Transition::Publication { head, previous, .. } = &committed.body().transition else {
+        panic!("expected publication");
+    };
+    assert_eq!(previous.as_slice(), pin.entry_hash);
+    assert_eq!(head.manifest(), &manifest[0].0);
+    let lookup = PublicationRequest::read_receipt(s.scope, submitted.operation());
+    let (result, ()) = tokio::join!(run(false), async {
+        s.identify(&mut tls).await;
+        send_receipt(
+            &mut tls,
+            &lookup,
+            EntryReceipt::Committed {
+                entry_hash: committed.hash(&s.scope),
+            },
+        )
+        .await;
+        send_extended_log(&mut tls, &s, committed, None).await;
+    });
+    assert!(matches!(result.unwrap(), Exchange::Published));
+    assert!(journal.pending().unwrap().is_none());
+    let (result, ()) = tokio::join!(run(false), async {
+        s.identify(&mut tls).await;
+        send_extended_log(&mut tls, &s, committed, None).await;
+        retained(&mut tls, s.scope, &manifest, false).await;
+    });
+    assert!(matches!(result.unwrap(), Exchange::Unchanged));
+    storage
+        .create_conversation("later", "Keep this local edit")
+        .unwrap();
+    let (second, changed) = capture(&s, &remote, Some(committed), 20);
+    let note = source.root.path().join("Garden.md");
+    let tip = source
+        .root
+        .path()
+        .join(".situate/history.git/refs/heads/main");
+    let local_tip = fs::read(&tip).unwrap();
+    for _ in 0..2 {
+        let (result, ()) = tokio::join!(run(false), async {
+            s.identify(&mut tls).await;
+            send_extended_log(&mut tls, &s, committed, Some(&second)).await;
+            retained(&mut tls, s.scope, &changed, true).await;
+        });
+        let Exchange::Reconcile(inputs) = result.unwrap() else {
+            panic!("expected detached inputs");
+        };
+        let base = inputs.base.unwrap();
+        assert_eq!(base.head.revision, head.revision());
+        assert_eq!(inputs.incoming_head.head.revision, [20; 32]);
+        assert_ne!(inputs.local_domains, base.domains);
+        assert!(
+            inputs
+                .incoming
+                .history
+                .path()
+                .starts_with(data.canonicalize().unwrap())
+        );
+        assert!(!inputs.incoming.header.path().join(".situate").exists());
+        assert_eq!(pins.load().unwrap().head_revision, Some([20; 32]));
+        assert_eq!(fs::read(&tip).unwrap(), local_tip);
+        assert_eq!(fs::read(&note).unwrap(), b"Keep this note");
+        assert!(!source.root.path().join("Remote.md").exists());
+        assert!(
+            MutationJournal::open(data, target.binding)
+                .unwrap()
+                .pending()
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    let identify = ReservationRequest::Identify {
+        service: s.scope.service,
+    };
+    let response = ReservationResponse::Identity(SessionIdentity {
+        account: s.scope.account,
+        device: target.device,
+    });
+    let (result, ()) = tokio::join!(run(false), async {
+        tls.input
+            .write_all(
+                format!(
+                    "a records {} hold:{}\n",
+                    hex(&identify.encode()),
+                    hex(&record_reply(&response.encode(identify).unwrap()))
+                )
+                .as_bytes(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(tls.read().await, json!({"held": true}));
+        source
+            .authorization
+            .file_context()
+            .1
+            .close_ready
+            .store(true, Ordering::Release);
+        tls.input.write_all(b"release\n").await.unwrap();
+        assert_eq!(tls.read().await, json!({"recordRequest": true}));
+    });
+    assert!(matches!(result, Err(ExchangeError::Closed)));
+    tls.stop().await;
+}

@@ -74,11 +74,18 @@ def serve(raw, context, action, args, original):
             assert headers[b"accept"] == b"application/vnd.situate.sync+cbor"
             assert headers[b"accept-encoding"] == b"identity"
             assert b"content-encoding" not in headers
-            assert body == bytes.fromhex(expected)
-            if response == "hold":
-                print(json.dumps({"held": True}))
-                assert sys.stdin.readline().strip() == "release"
-            elif response != "-":
+            if expected == "?":
+                assert response == "hold"
+                print(json.dumps({"body": body.hex()}))
+                release, response = sys.stdin.readline().split()
+                assert release == "release"
+            else:
+                assert body == bytes.fromhex(expected)
+                if response == "hold" or response.startswith("hold:"):
+                    print(json.dumps({"held": True}))
+                    assert sys.stdin.readline().strip() == "release"
+                    response = response.partition(":")[2]
+            if response and response != "-":
                 connection.sendall(bytes.fromhex(response))
             return {"recordRequest": True}, original
         body = json.loads(body)
