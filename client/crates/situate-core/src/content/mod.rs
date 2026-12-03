@@ -177,6 +177,7 @@ mod publication_tests;
 mod references;
 #[cfg(test)]
 mod reversal_lineage_tests;
+pub mod sync_conflicts;
 #[cfg(test)]
 mod text_write_tests;
 mod text_writes;

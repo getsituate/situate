@@ -197,6 +197,96 @@ pub(super) fn completed_with_budget(
     Ok(Some(operation))
 }
 
+pub(super) fn validated_history_from<'repo>(
+    repo: &'repo Repository,
+    mut commit: git2::Commit<'repo>,
+    remaining: &mut usize,
+) -> Result<Vec<HistoryCommit<'repo>>> {
+    let mut commits = Vec::new();
+    let mut metadata = 0usize;
+    loop {
+        if commits.len() >= MAX_COMMITS {
+            return Err(invalid());
+        }
+        metadata = metadata
+            .checked_add(commit.message_bytes().len())
+            .ok_or_else(invalid)?;
+        if metadata > MAX_METADATA {
+            return Err(invalid());
+        }
+        let operation = completed_with_budget(repo, &commit, remaining)?;
+        let fact = Envelope::read(&commit)?.fact;
+        let parent = if commit.parent_count() == 1 {
+            Some(commit.parent(0)?)
+        } else {
+            None
+        };
+        commits.push(HistoryCommit {
+            commit,
+            fact,
+            operation,
+        });
+        let Some(parent) = parent else {
+            return Ok(commits);
+        };
+        commit = parent;
+    }
+}
+
+pub(super) enum Continuity {
+    Present,
+    Deleted,
+    Missing,
+    Uncertain,
+}
+
+pub(super) fn trace_step(
+    current: &mut String,
+    directory: bool,
+    commit: &git2::Commit<'_>,
+    fact: &Fact,
+    next: Option<&Fact>,
+    completed: Option<&Operation>,
+) -> Result<Continuity> {
+    match fact {
+        Fact::Boundary { operation, .. } => {
+            let paired = matches!(next, Some(Fact::Completed { boundary }) if boundary == &commit.id().to_string());
+            return Ok(if !paired && operation.affects(current) {
+                Continuity::Uncertain
+            } else {
+                Continuity::Present
+            });
+        }
+        Fact::Completed { .. } => match completed.ok_or_else(invalid)? {
+            Operation::Move {
+                source,
+                destination,
+            } if below(current, source) => {
+                *current = format!("{destination}{}", &current[source.len()..]);
+            }
+            Operation::Delete { source } if below(current, source) => {
+                return Ok(Continuity::Deleted);
+            }
+            _ => {}
+        },
+        _ => {}
+    }
+    match commit.tree()?.get_path(Path::new(current)) {
+        Ok(entry) if supported_mode(entry.filemode(), directory) => Ok(Continuity::Present),
+        Ok(_) => Ok(Continuity::Missing),
+        Err(error) if error.code() == git2::ErrorCode::NotFound => Ok(Continuity::Missing),
+        Err(error) => Err(error.into()),
+    }
+}
+
+fn supported_mode(mode: i32, directory: bool) -> bool {
+    if directory {
+        mode == 0o040000
+    } else {
+        matches!(mode, 0o100644 | 0o100755)
+    }
+}
+
 impl ContentStore {
     pub(super) fn admit_lineage(&self) -> Result<()> {
         if self.repo.is_shallow()
@@ -229,37 +319,7 @@ impl ContentStore {
         remaining: &mut usize,
     ) -> Result<Vec<HistoryCommit<'_>>> {
         self.admit_lineage()?;
-        let mut commits = Vec::new();
-        let mut commit = self.repo.head()?.peel_to_commit()?;
-        let mut metadata = 0usize;
-        loop {
-            if commits.len() >= MAX_COMMITS {
-                return Err(invalid());
-            }
-            metadata = metadata
-                .checked_add(commit.message_bytes().len())
-                .ok_or_else(invalid)?;
-            if metadata > MAX_METADATA {
-                return Err(invalid());
-            }
-            let operation = completed_with_budget(&self.repo, &commit, remaining)?;
-            let fact = Envelope::read(&commit)?.fact;
-            let parent = if commit.parent_count() == 1 {
-                Some(commit.parent(0)?)
-            } else {
-                None
-            };
-            commits.push(HistoryCommit {
-                commit,
-                fact,
-                operation,
-            });
-            let Some(parent) = parent else {
-                break;
-            };
-            commit = parent;
-        }
-        Ok(commits)
+        validated_history_from(&self.repo, self.repo.head()?.peel_to_commit()?, remaining)
     }
 
     /// Resolves a live Git-anchored path without decoding its bytes or writing history.
@@ -310,13 +370,6 @@ impl ContentStore {
     ) -> Result<Option<String>> {
         self.admit_lineage()?;
         validate_path(path)?;
-        let supported_mode = |mode| {
-            if directory {
-                mode == 0o040000
-            } else {
-                matches!(mode, 0o100644 | 0o100755)
-            }
-        };
         let anchor = Oid::from_str(anchor)?;
         let mut commit = self.repo.head()?.peel_to_commit()?;
         let mut lineage = Vec::new();
@@ -334,7 +387,7 @@ impl ContentStore {
                     return Err(invalid());
                 }
                 let entry = commit.tree()?.get_path(Path::new(path))?;
-                if !supported_mode(entry.filemode()) {
+                if !supported_mode(entry.filemode(), directory) {
                     return Err(invalid());
                 }
                 // Completed anchors must themselves carry valid completion evidence.
@@ -351,41 +404,26 @@ impl ContentStore {
         lineage.reverse();
         let mut current = path.to_owned();
         for (index, (commit, record)) in lineage.iter().enumerate() {
-            match &record.fact {
-                Fact::Boundary { operation, .. } => {
-                    let paired = lineage.get(index + 1).is_some_and(|(next, next_record)| {
-                        matches!(&next_record.fact, Fact::Completed { boundary } if boundary == &commit.id().to_string()) && next.parent_id(0).ok() == Some(commit.id())
-                    });
-                    if !paired && operation.affects(&current) {
-                        return Err(ContentError::History(
-                            "native.content.reference.moveUncertain".into(),
-                        ));
-                    }
-                }
-                Fact::Completed { .. } => {
-                    match completed_with_budget(&self.repo, commit, remaining)?
-                        .ok_or_else(invalid)?
-                    {
-                        Operation::Move {
-                            source,
-                            destination,
-                        } if below(&current, &source) => {
-                            current = format!("{destination}{}", &current[source.len()..])
-                        }
-                        Operation::Delete { source } if below(&current, &source) => {
-                            return Ok(None);
-                        }
-                        _ => {}
-                    }
-                }
-                _ => {}
-            }
-            if !matches!(record.fact, Fact::Boundary { .. }) {
-                match commit.tree()?.get_path(Path::new(&current)) {
-                    Ok(entry) if supported_mode(entry.filemode()) => {}
-                    Ok(_) => return Ok(None),
-                    Err(error) if error.code() == git2::ErrorCode::NotFound => return Ok(None),
-                    Err(error) => return Err(error.into()),
+            let next = lineage.get(index + 1).map(|(_, record)| &record.fact);
+            let completed = if matches!(record.fact, Fact::Completed { .. }) {
+                completed_with_budget(&self.repo, commit, remaining)?
+            } else {
+                None
+            };
+            match trace_step(
+                &mut current,
+                directory,
+                commit,
+                &record.fact,
+                next,
+                completed.as_ref(),
+            )? {
+                Continuity::Present => {}
+                Continuity::Deleted | Continuity::Missing => return Ok(None),
+                Continuity::Uncertain => {
+                    return Err(ContentError::History(
+                        "native.content.reference.moveUncertain".into(),
+                    ));
                 }
             }
         }
