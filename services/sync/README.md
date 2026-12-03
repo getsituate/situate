@@ -37,6 +37,8 @@ Pass `--image sha256:<local-image-id>` to run the same smoke test without rebuil
 
 To check the smoke script against loopback HTTPS fixtures without Docker, run `python3 services/sync/tests/workspace_smoke_test.py`. This does not exercise the service or PostgreSQL.
 
+On macOS, run `bash services/sync/native-workspace-smoke.sh` with the local stack prerequisites and the client Rust and Volta toolchains. It uses two native client sessions with separate application data and test vaults. One publishes an encrypted workspace; the other signs in to the same account, uses the recovery key, and verifies the workspace in private staging. It waits for the email resend interval. No app window opens or workspace registers, and no real credentials or PostgreSQL volume are used.
+
 ## Running the image with PostgreSQL
 
 The image runs as UID and GID `65532`. Set `SITUATE_SYNC_DATABASE_URL` to the PostgreSQL connection URL. Use `--listen 0.0.0.0:8080 --initialize` when initializing a new database; omit `--initialize` for regular starts. Do not enable local mail in a deployment. For local mail, set `SITUATE_SYNC_LOCAL_TLS_CERT_FILE` and `SITUATE_SYNC_LOCAL_TLS_KEY_FILE` to absolute paths to PEM files, or use `--allow-local-http` with a loopback listener for standalone tests. Compose always uses TLS.

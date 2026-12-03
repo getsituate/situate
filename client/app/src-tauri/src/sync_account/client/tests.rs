@@ -9,6 +9,8 @@ use tokio::{
 use super::*;
 
 mod tls;
+#[cfg(target_os = "macos")]
+mod workspace_smoke;
 
 impl Client {
     async fn execute(
