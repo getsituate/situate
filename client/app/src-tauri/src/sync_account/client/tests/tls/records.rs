@@ -9,6 +9,7 @@ use crate::sync_account::records::RecordError;
 
 mod catalog;
 mod creator;
+mod pairing;
 #[cfg(unix)]
 #[path = "../../../upload/publication/tls_tests.rs"]
 mod publication;
