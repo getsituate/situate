@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 2,
+  "id": "harden-sync-binding-storage",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": []
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": []
+    }
+  },
+  "emptyReason": "Keep development-pilot bindings tied to the same local workspace directory."
+}
