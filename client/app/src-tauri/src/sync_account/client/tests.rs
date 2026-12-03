@@ -623,6 +623,41 @@ async fn fails_closed_on_storage_error_and_contending_credential_writer() {
 }
 
 #[tokio::test]
+async fn saved_session_check_waits_for_the_exchange_lease_then_reads_current_state() {
+    let data = tempfile::tempdir().unwrap();
+    let vault = TestVault(data.path().to_owned());
+    let (client, listener) = setup(b"worktree-a").await;
+    let scope = client.account_scope("Person+sync@example.test");
+    vault.write(&format!("{scope}:bearer"), &[7; 32]).unwrap();
+
+    for expected in [true, false] {
+        let writer = client.lock(data.path()).unwrap();
+        let check = client.execute(
+            data.path(),
+            &vault,
+            Action::Session {
+                email: ADDRESS.into(),
+            },
+        );
+        tokio::pin!(check);
+        assert!(futures_util::poll!(&mut check).is_pending());
+        if !expected {
+            SessionMarkers::new(data.path(), &scope)
+                .begin_sign_out()
+                .unwrap();
+        }
+        drop(writer);
+        assert_eq!(
+            check.await,
+            Ok(Reply::Session {
+                has_saved_session: expected
+            })
+        );
+    }
+    assert!(futures_util::FutureExt::now_or_never(listener.accept()).is_none());
+}
+
+#[tokio::test]
 async fn verifies_only_the_exact_active_address_and_challenge_without_touching_the_vault() {
     let dir = tempfile::tempdir().unwrap();
     let vault = TestVault(dir.path().to_owned());
