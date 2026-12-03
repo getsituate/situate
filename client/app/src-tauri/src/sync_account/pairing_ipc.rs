@@ -84,7 +84,37 @@ pub(crate) async fn sync_pairing(
     request: Request,
 ) -> Result<Reply, String> {
     #[cfg(target_os = "macos")]
-    return macos::dispatch(&app, window.label(), request).await;
+    {
+        #[cfg(feature = "native-smoke")]
+        let trace =
+            matches!(request, Request::References { .. }) && crate::native_smoke::sync::publisher();
+        #[cfg(feature = "native-smoke")]
+        if trace {
+            crate::native_smoke::progress(
+                window.label(),
+                "sync-approver-references-requested",
+                serde_json::Value::Null,
+            );
+        }
+        let result = macos::dispatch(&app, window.label(), request).await;
+        #[cfg(feature = "native-smoke")]
+        if trace {
+            let stage = match &result {
+                Ok(Reply::References { .. }) => "sync-approver-references-ready",
+                Ok(_) => "sync-approver-references-unexpected-reply",
+                Err(error) if error == "syncPairing.referencesBusy" => {
+                    "sync-approver-references-busy"
+                }
+                Err(error) if error == "syncPairing.closed" => "sync-approver-references-closed",
+                Err(error) if error == "syncPairing.unavailable" => {
+                    "sync-approver-references-unavailable"
+                }
+                Err(_) => "sync-approver-references-failed",
+            };
+            crate::native_smoke::progress(window.label(), stage, serde_json::Value::Null);
+        }
+        result
+    }
     #[cfg(not(target_os = "macos"))]
     {
         let _ = (app, window, request);
