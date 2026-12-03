@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 2,
+  "id": "sync-restart-settings",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": []
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": []
+    }
+  },
+  "emptyReason": "Restarting synchronization from a local workspace is available only in the opt-in local synchronization pilot."
+}
