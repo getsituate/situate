@@ -128,6 +128,11 @@ const rules = {
   "quick-source": () => true,
   "runner-unit": (file) =>
     runner(file) && !delivery.test(file) && !migrationContracts.test(file),
+  "runner-screenshot-review-browser": (file) =>
+    file.startsWith("tools/screenshot-review/") ||
+    file === "tools/review-screenshots.mjs" ||
+    file === "client/package.json" ||
+    file === "client/package-lock.json",
   "delivery-migrations": (file) =>
     migrationContracts.test(file) ||
     migrationConsumers.test(file) ||
@@ -381,7 +386,11 @@ export function suiteAffectedFiles(suite, files) {
         id === "root-rust" ||
         id === "root-swift" ||
         id === "runner-unit" ||
-        ((id === "design-website-browser" || id === "design-website-unit") &&
+        ([
+          "design-website-browser",
+          "design-website-unit",
+          "runner-screenshot-review-browser",
+        ].includes(id) &&
           rule(file)) ||
         (id === "delivery-migrations" &&
           /^client\/(?:Cargo\.(?:toml|lock)|rust-toolchain(?:\.toml)?)$/.test(

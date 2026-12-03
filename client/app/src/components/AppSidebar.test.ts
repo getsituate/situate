@@ -76,11 +76,16 @@ it("keeps pinning separate from navigation and retains focus across list changes
       });
     },
   });
-  expect(wrapper.get(".more-views").attributes("aria-expanded")).toBe("false");
-  expect(wrapper.get(".additional-views").isVisible()).toBe(false);
-  expect(wrapper.get(".additional-views").attributes("id")).toBe(
-    wrapper.get(".more-views").attributes("aria-controls"),
+  const section = wrapper.get('section[aria-label="⟦navigation.views⟧"]');
+  const destinations = () =>
+    section.findAll(".nav-destination").map((item) => item.text());
+  const toggle = wrapper.get(".more-views");
+  expect(toggle.attributes("aria-expanded")).toBe("false");
+  expect(toggle.text()).toBe("⟦navigation.more⟧");
+  expect(section.get("ul").attributes("id")).toBe(
+    toggle.attributes("aria-controls"),
   );
+  expect(destinations()).toEqual(["Files"]);
   await wrapper.get('[data-view-pin="files"]').trigger("click");
   await flushPromises();
   expect(wrapper.emitted("pin")).toEqual([["files"]]);
@@ -96,17 +101,15 @@ it("keeps pinning separate from navigation and retains focus across list changes
   await wrapper.get('[data-view-pin="garden:notes"]').trigger("click");
   await flushPromises();
   expect(wrapper.get(".more-views").attributes("aria-expanded")).toBe("true");
-  expect(wrapper.get(".additional-views").isVisible()).toBe(true);
+  expect(wrapper.get(".more-views").text()).toBe("⟦navigation.less⟧");
+  expect(section.findAll("ul")).toHaveLength(1);
+  expect(destinations()).toEqual(["Garden notes", "Files"]);
   expect(document.activeElement).toBe(
     wrapper.get('[data-view-pin="garden:notes"]').element,
   );
   expect(
     wrapper.get('[data-view-pin="garden:notes"]').attributes("aria-pressed"),
   ).toBe("true");
-  expect(wrapper.findAll(".nav-list").at(0)!.text()).toContain("Garden notes");
-  expect(wrapper.get(".additional-views .nav-destination").text()).toBe(
-    "Files",
-  );
 
   await wrapper.get('[data-view-pin="files"]').trigger("click");
   await flushPromises();
@@ -123,7 +126,9 @@ it("opens an additional plugin view in a new tab on middle-click", async () => {
     props: { availableViews, pinnedViews: ["files"] },
   });
   await wrapper.get(".more-views").trigger("click");
-  const view = wrapper.get(".additional-views .nav-destination");
+  const view = wrapper
+    .findAll(".nav-destination")
+    .find((item) => item.text() === "Garden notes")!;
   await view.trigger("mousedown", { button: 1 });
   expect(wrapper.emitted("viewInNewTab")).toEqual([["garden:notes"]]);
   expect(wrapper.emitted("view")).toBeUndefined();
