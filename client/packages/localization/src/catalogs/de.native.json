@@ -388,6 +388,8 @@
   "native.content.history.unavailable": "Der Arbeitsbereichsverlauf ist nicht verfügbar.",
   "native.content.history.syncApplyInterrupted": "Die Synchronisierung wurde beim Übernehmen von Änderungen unterbrochen. Beide Versionen sind erhalten geblieben. Repariere den Arbeitsbereichsverlauf, um fortzufahren.",
   "native.content.conflictCopyName": "Konfliktkopie",
+  "native.content.history.syncRetainedFileChanged": "Eine frühere Dateiversion wurde nach der Synchronisierung geändert. Die Änderungen sind weiterhin auf diesem Gerät vorhanden.",
+  "native.content.history.syncRetainedFileLimit": "Die Synchronisierung kann auf diesem Gerät keine weitere frühere Dateiversion aufbewahren.",
   "native.content.history.pathTooLong": "Der Ordnerpfad ist zu lang, um den Arbeitsbereichsverlauf unter Windows zu öffnen. Verschiebe den gesamten Arbeitsbereichsordner näher an den Stamm des Laufwerks und öffne ihn am neuen Speicherort.",
   "native.content.path.unsafe": "Der Inhaltspfad ist unsicher oder wird nicht unterstützt.",
   "native.content.base.mismatch": "Der Ausgangstext passt nicht zu seiner Version.",

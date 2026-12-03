@@ -132,6 +132,7 @@ impl ContentStore {
 
     fn matches_capture(&self, selection: &GitHistorySelection) -> Result<bool> {
         super::sync_apply::require_no_interrupted_apply(&self.history_dir)?;
+        super::sync_apply::verify_retained_files(&self.history_dir, &self.repo)?;
         if selection.root_id != dir_identity(&self.root)?
             || selection.history_id != dir_identity(&self.history_dir)?
             || selection.roots != read_roots(&self.repo, &self.history_dir)?

@@ -453,18 +453,22 @@ impl ContentStore {
             else {
                 continue;
             };
-            let Some(copy) = proof
+            let projected = if let Some(copy) = proof
                 .copies
                 .iter()
                 .find(|copy| copy.incoming_source_path == path)
-            else {
+            {
+                &copy.copy_path
+            } else if proof.writes.binary_search(&path).is_ok() {
+                &path
+            } else {
                 continue;
             };
             let landed = match trace_to(
                 &self.repo,
                 active.clone(),
                 proof.projection,
-                &copy.copy_path,
+                projected,
                 false,
                 remaining,
                 metadata_remaining,

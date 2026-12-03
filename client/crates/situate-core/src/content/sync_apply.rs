@@ -6,9 +6,9 @@ use super::{
     },
     git_storage,
     history_records::{Envelope, Fact, Operation, below, invalid},
-    lineage::tree_image,
+    lineage::{completed_with_budget, tree_image},
     paths::technical,
-    read_file_bounded, sync_dir, sync_tree, temporary_file,
+    read_file_bounded, sync_dir, sync_tree, temporary_file_with_permissions,
 };
 use crate::{
     durable_storage::{SyncBatch, rename_noreplace},
@@ -32,8 +32,10 @@ const MAX_DESTINATION_PARENTS: usize = 32;
 type ApplyResult<T> = std::result::Result<T, ApplyError>;
 
 mod adoption;
+mod retained;
 use adoption::MoveToCopy;
 pub use adoption::{prepare_resolved_addition, stage_file_resolution};
+pub(super) use retained::verify_unchanged as verify_retained_files;
 
 #[derive(Debug)]
 pub enum ApplyError {
@@ -75,6 +77,7 @@ pub struct FileIntegration<'stage> {
     objects: Vec<Oid>,
     additions: BTreeMap<String, Addition>,
     moves: Vec<MoveToCopy>,
+    retirements: BTreeMap<String, Oid>,
 }
 
 #[derive(Clone, Copy)]
@@ -83,8 +86,8 @@ enum Addition {
     Directory(Oid),
 }
 
-/// Only accepts a linear suffix that adds ordinary files or complete subtrees.
-/// A matching final tree does not prove continuity across a deletion.
+/// Accepts additions and proven writes on a linear suffix. A matching final
+/// tree does not prove continuity across a deletion or an unrecorded edit.
 pub fn prepare_fast_forward<'stage>(
     local: &'stage GitHistorySelection,
     incoming: &'stage ValidatedGitHistory,
@@ -106,14 +109,15 @@ fn prepare<'stage>(
         return Err(ApplyError::Stale);
     }
     require_retained(local, &roots)?;
-    let additions = prove_additions(&repo, local.roots().active, roots.active)?;
+    let changes = prove_changes(&repo, local.roots().active, roots.active, true)?;
     Ok(FileIntegration {
         local,
         incoming: roots,
         repo,
         objects: objects.into_keys().collect(),
-        additions,
-        moves: vec![],
+        additions: changes.additions,
+        moves: changes.moves,
+        retirements: changes.previous,
     })
 }
 
@@ -135,7 +139,42 @@ fn prove_additions(
     base: Oid,
     tip: Oid,
 ) -> ApplyResult<BTreeMap<String, Addition>> {
-    let mut additions = BTreeMap::new();
+    Ok(prove_changes(repo, base, tip, false)?.additions)
+}
+
+#[derive(Default)]
+struct Changes {
+    additions: BTreeMap<String, Addition>,
+    previous: BTreeMap<String, Oid>,
+    moves: Vec<MoveToCopy>,
+}
+
+struct Retirement<'a> {
+    path: &'a str,
+    blob: Oid,
+    id: uuid::Uuid,
+}
+
+struct RetainedFile {
+    dir: Dir,
+    identity: PinnedEntry,
+    blob: Oid,
+}
+
+impl RetainedFile {
+    fn recheck(&self, repo: &Repository) -> Result<()> {
+        check_addition(
+            &self.dir,
+            retained::PREVIOUS,
+            &self.identity,
+            Addition::File(self.blob),
+            repo,
+        )
+    }
+}
+
+fn prove_changes(repo: &Repository, base: Oid, tip: Oid, writes: bool) -> ApplyResult<Changes> {
+    let mut changes = Changes::default();
     let mut budget = 100_000;
     let mut commit = repo.find_commit(tip)?;
     validate_active_tree_size(repo, &commit.tree()?, &mut { MAX_EXPANDED_BYTES })?;
@@ -155,25 +194,70 @@ fn prove_additions(
             } if patches.is_empty() && parent.tree_id() == commit.tree_id() => {}
             _ => return Err(ApplyError::Unsupported),
         }
-        if commit.tree_id() != parent.tree_id() {
-            collect_additions(
-                repo,
-                &parent.tree()?,
-                &commit.tree()?,
-                "",
-                &mut additions,
-                &mut budget,
-            )?;
+        let before = parent.tree()?;
+        let after = commit.tree()?;
+        if before.id() != after.id() {
+            let write = if writes && matches!(fact, Fact::Completed { .. }) {
+                completed_with_budget(repo, &commit, &mut budget)?
+            } else {
+                None
+            };
+            if let Some(Operation::Write { path }) = write
+                && let Ok(entry) = before.get_path(std::path::Path::new(&path))
+            {
+                let next = after.get_path(std::path::Path::new(&path))?;
+                if path.split('/').any(technical)
+                    || entry.filemode_raw() != 0o100644
+                    || next.filemode_raw() != 0o100644
+                {
+                    return Err(ApplyError::Unsupported);
+                }
+                if let Some(previous) = changes.previous.get_mut(&path) {
+                    if *previous != next.id() {
+                        return Err(ApplyError::Unsupported);
+                    }
+                    *previous = entry.id();
+                } else {
+                    if changes
+                        .additions
+                        .keys()
+                        .any(|other| below(other, &path) || below(&path, other))
+                    {
+                        return Err(ApplyError::Unsupported);
+                    }
+                    changes
+                        .additions
+                        .insert(path.clone(), Addition::File(next.id()));
+                    changes.previous.insert(path, entry.id());
+                }
+            } else {
+                collect_additions(
+                    repo,
+                    &before,
+                    &after,
+                    "",
+                    &mut changes.additions,
+                    &mut budget,
+                )?;
+            }
         }
         if parent.id() == base {
             // A completed record cannot start after a boundary in a captured tip.
-            if additions.is_empty()
+            if changes.additions.is_empty()
                 || matches!(Envelope::read(&parent)?.fact, Fact::Boundary { .. })
             {
                 return Err(ApplyError::Unsupported);
             }
-            validate_additions(repo, &additions, &[])?;
-            return Ok(additions);
+            changes.previous.retain(|path, before| {
+                if matches!(changes.additions.get(path), Some(Addition::File(after)) if after == before) {
+                    changes.additions.remove(path);
+                    false
+                } else {
+                    true
+                }
+            });
+            validate_additions(repo, &changes.additions, &[], &changes.previous)?;
+            return Ok(changes);
         }
         commit = parent;
     }
@@ -184,9 +268,17 @@ fn validate_additions(
     repo: &Repository,
     additions: &BTreeMap<String, Addition>,
     moves: &[MoveToCopy],
+    previous: &BTreeMap<String, Oid>,
 ) -> ApplyResult<()> {
+    if previous
+        .keys()
+        .any(|path| path.len() > retained::MAX_PATH_BYTES)
+    {
+        return Err(ApplyError::Unsupported);
+    }
     let parents = additions
         .keys()
+        .chain(previous.keys())
         .map(String::as_str)
         .chain(
             moves
@@ -203,7 +295,7 @@ fn validate_additions(
         Addition::File(_) => None,
     });
     let mut remaining = MAX_PINNED_TREE_ENTRIES
-        .checked_sub(additions.len() + moves.len())
+        .checked_sub(additions.len() + moves.len() + previous.len())
         .ok_or(ApplyError::Unsupported)?;
     for oid in directories {
         let image = tree_image(repo, oid)?;
@@ -286,6 +378,14 @@ impl FileIntegration<'_> {
             return Err(ApplyError::Interrupted);
         }
         self.recheck(store)?;
+        if !self.retirements.is_empty()
+            && !retained::has_capacity(&store.history_dir, self.retirements.len())?
+        {
+            return Err(ContentError::History(
+                "native.content.history.syncRetainedFileLimit".into(),
+            )
+            .into());
+        }
         self.import_objects(store)?;
         self.recheck(store)?;
         let before = self.local.roots().active;
@@ -293,6 +393,19 @@ impl FileIntegration<'_> {
         for movement in &self.moves {
             intent.push_str(&format!("{}\n{}\n", movement.source, movement.copy));
         }
+        let retirements: Vec<_> = self
+            .retirements
+            .iter()
+            .map(|(path, blob)| {
+                let id = uuid::Uuid::new_v4();
+                intent.push_str(&format!("retain {id} {blob}\n{path}\n"));
+                Retirement {
+                    path,
+                    blob: *blob,
+                    id,
+                }
+            })
+            .collect();
         let mut options = OpenOptions::new();
         options
             .write(true)
@@ -300,7 +413,7 @@ impl FileIntegration<'_> {
             .follow(FollowSymlinks::No);
         situate_host::fs::private_file_options(&mut options);
         let file = store.history_dir.open_with(INTENT, &options)?;
-        self.publish(store, file.into_std(), &intent)
+        self.publish(store, file.into_std(), &intent, &retirements)
             .map_err(|_| ApplyError::Interrupted)
     }
 
@@ -316,6 +429,7 @@ impl FileIntegration<'_> {
             let path = draft.path.to_ascii_lowercase();
             self.additions
                 .keys()
+                .chain(self.retirements.keys())
                 .map(String::as_str)
                 .chain(
                     self.moves
@@ -351,6 +465,7 @@ impl FileIntegration<'_> {
         store: &mut ContentStore,
         mut file: std::fs::File,
         intent: &str,
+        retirements: &[Retirement<'_>],
     ) -> Result<()> {
         file.write_all(intent.as_bytes())?;
         file.sync_all()?;
@@ -358,16 +473,28 @@ impl FileIntegration<'_> {
         let intent_id = same_file::Handle::from_file(file)?;
         let mut installed = Vec::new();
         let mut parents = BTreeMap::new();
-        for movement in &self.moves {
-            let (destination, pin) = self.move_source(store, movement, &mut parents)?;
-            installed.push((destination, pin, Addition::File(movement.blob)));
-        }
+        let mut staged = Vec::new();
         for (path, addition) in &self.additions {
             let destination = Destination::bind(&store.root, path, &mut parents)?;
             let (stage, identity) = match *addition {
                 Addition::File(oid) => {
+                    let permissions = if self.retirements.contains_key(path) {
+                        Some(
+                            destination
+                                .parent
+                                .dir
+                                .symlink_metadata(destination.name)?
+                                .permissions(),
+                        )
+                    } else {
+                        None
+                    };
                     let blob = store.repo.find_blob(oid)?;
-                    let stage = temporary_file(&store.history_dir, blob.content())?;
+                    let stage = temporary_file_with_permissions(
+                        &store.history_dir,
+                        blob.content(),
+                        permissions,
+                    )?;
                     let identity = file_identity(&store.history_dir, &stage)?;
                     (stage, PinnedEntry::File(identity))
                 }
@@ -382,14 +509,26 @@ impl FileIntegration<'_> {
                 *addition,
                 &store.repo,
             )?;
+            staged.push((path, *addition, destination, stage, identity));
+        }
+        for movement in &self.moves {
+            let (destination, pin) = self.move_source(store, movement, &mut parents)?;
+            installed.push((destination, pin, Addition::File(movement.blob)));
+        }
+        let mut preserved = Vec::new();
+        for retirement in retirements {
+            let source = Destination::bind(&store.root, retirement.path, &mut parents)?;
+            preserved.push(self.retain_previous(store, &source, retirement)?);
+        }
+        for (_path, addition, destination, stage, identity) in staged {
             require_unoccupied(&destination.parent.dir, destination.name)?;
             if self.has_target_draft(store)? {
                 return Err(invalid());
             }
             store.check_capture_binding(&self.local.workspace)?;
-            require_identity(&store.history_dir, &stage, &identity)?;
+            check_addition(&store.history_dir, &stage, &identity, addition, &store.repo)?;
             #[cfg(test)]
-            tests::before_rename(&store.root, path);
+            tests::before_rename(&store.root, _path);
             destination.recheck(&store.root)?;
             rename_noreplace(
                 &store.history_dir,
@@ -399,9 +538,9 @@ impl FileIntegration<'_> {
             )?;
             sync_dir(&destination.parent.dir)?;
             #[cfg(test)]
-            tests::after_addition(store, path);
+            tests::after_addition(store, _path);
             require_identity(&destination.parent.dir, destination.name, &identity)?;
-            installed.push((destination, identity, *addition));
+            installed.push((destination, identity, addition));
         }
         sync_dir(&store.root)?;
         sync_dir(&store.history_dir)?;
@@ -415,6 +554,9 @@ impl FileIntegration<'_> {
         )?;
         for (destination, identity, addition) in &installed {
             destination.check_installed(store, identity, *addition)?;
+        }
+        for file in &preserved {
+            file.recheck(&store.repo)?;
         }
         if self.has_target_draft(store)?
             || &read_roots(&store.repo, &store.history_dir)? != self.local.roots()
@@ -450,6 +592,9 @@ impl FileIntegration<'_> {
         for (destination, identity, addition) in &installed {
             destination.check_installed(store, identity, *addition)?;
         }
+        for file in &preserved {
+            file.recheck(&store.repo)?;
+        }
         store.check_capture_binding(&self.local.workspace)?;
         if self.has_target_draft(store)?
             || read_roots(&store.repo, &store.history_dir)? != self.incoming
@@ -461,6 +606,39 @@ impl FileIntegration<'_> {
         store.history_dir.remove_file(INTENT)?;
         sync_dir(&store.history_dir)?;
         Ok(())
+    }
+
+    fn retain_previous(
+        &self,
+        store: &ContentStore,
+        source: &Destination<'_>,
+        retirement: &Retirement<'_>,
+    ) -> Result<RetainedFile> {
+        let blob = retirement.blob;
+        let pin = PinnedEntry::File(file_identity(&source.parent.dir, source.name)?);
+        let backup = retained::reserve(&store.history_dir, retirement)?;
+        store.check_capture_binding(&self.local.workspace)?;
+        if self.has_target_draft(store)? {
+            return Err(invalid());
+        }
+        source.check_installed(store, &pin, Addition::File(blob))?;
+        #[cfg(test)]
+        tests::before_retirement(&source.parent.dir, source.name);
+        rename_noreplace(&source.parent.dir, source.name, &backup, retained::PREVIOUS)?;
+        sync_dir(&backup)?;
+        sync_dir(&source.parent.dir)?;
+        let saved = situate_host::fs::history_file_for_sync(&backup, retained::PREVIOUS.as_ref())?;
+        if !saved.metadata()?.is_file() {
+            return Err(invalid());
+        }
+        saved.sync_all()?;
+        let file = RetainedFile {
+            dir: backup,
+            identity: pin,
+            blob,
+        };
+        file.recheck(&store.repo)?;
+        Ok(file)
     }
 
     fn move_source<'a>(
@@ -484,6 +662,9 @@ impl FileIntegration<'_> {
         copy.recheck(&store.root)?;
         rename_noreplace(&source.parent.dir, source.name, &copy.parent.dir, copy.name)?;
         sync_dir(&copy.parent.dir)?;
+        if source.path != copy.path {
+            sync_dir(&source.parent.dir)?;
+        }
         // Moving the actual file keeps writes through an already-open handle
         // on the preserved version. A failed check must never publish history.
         copy.check_installed(store, &pin, addition)?;

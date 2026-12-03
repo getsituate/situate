@@ -1,5 +1,5 @@
 use super::{
-    Addition, ApplyError, ApplyResult, FileIntegration, GitHistorySelection, Repository,
+    Addition, ApplyError, ApplyResult, Changes, FileIntegration, GitHistorySelection, Repository,
     ValidatedGitHistory, prove_additions, require_retained, retention_input, technical, tree_image,
     validate_active_tree_size, validate_additions,
 };
@@ -8,7 +8,7 @@ use crate::{
         apply::{
             PreparationError, prepare_automatic_file_resolution,
             retention::{
-                linear::{LinearProofError, prove_additive_resolution},
+                linear::{LinearProofError, prove_automatic_resolution},
                 retain_reviewed_merge,
             },
         },
@@ -18,7 +18,7 @@ use crate::{
     sync_pack::StagedPack,
 };
 use git2::Oid;
-use std::{collections::BTreeMap, path::Path};
+use std::path::Path;
 
 pub(super) struct MoveToCopy {
     pub(super) source: String,
@@ -26,8 +26,8 @@ pub(super) struct MoveToCopy {
     pub(super) blob: Oid,
 }
 
-/// Stages only outcomes that preserve the resolving device's existing files
-/// and can be installed without replacing files on the device that published.
+/// Stages an automatic resolution with an exact active projection and both
+/// input histories, and checks that the other device can adopt it.
 pub fn stage_file_resolution(
     local: &StagedPack,
     incoming: &ValidatedGitHistory,
@@ -51,7 +51,7 @@ pub fn stage_file_resolution(
             }
         })?;
     let retained = retain_reviewed_merge(stage, left, &right)?;
-    let stage = prove_additive_resolution(retained)
+    let stage = prove_automatic_resolution(retained)
         .and_then(|proof| proof.into_validated_addition(label))
         .map_err(|error| match error {
             LinearProofError::History(error) => ApplyError::Content(error),
@@ -101,15 +101,16 @@ pub fn prepare_resolved_addition<'stage>(
         return Err(ApplyError::Stale);
     }
     require_retained(local, &roots)?;
-    let (additions, moves) = prove_adoption(&repo, proof, expected.active)?;
+    let changes = prove_adoption(&repo, proof, expected.active)?;
     Ok((
         FileIntegration {
             local,
             incoming: roots,
             repo,
             objects: objects.into_keys().collect(),
-            additions,
-            moves,
+            additions: changes.additions,
+            moves: changes.moves,
+            retirements: changes.previous,
         },
         proof,
     ))
@@ -119,47 +120,69 @@ fn prove_adoption(
     repo: &Repository,
     proof: &ResolvedAddition,
     target: Oid,
-) -> ApplyResult<(BTreeMap<String, Addition>, Vec<MoveToCopy>)> {
+) -> ApplyResult<Changes> {
     let mut before = tree_image(repo, repo.find_commit(proof.incoming_source)?.tree_id())?;
     let tree = repo.find_commit(target)?.tree()?;
     validate_active_tree_size(repo, &tree, &mut { super::MAX_EXPANDED_BYTES })?;
     let after = tree_image(repo, tree.id())?;
-    let mut moves = Vec::new();
+    let mut changes = Changes::default();
     for variant in &proof.copies {
-        if variant.primary_path != variant.incoming_source_path {
-            return Err(ApplyError::Unsupported);
-        }
         let source = &variant.incoming_source_path;
         let copy = &variant.copy_path;
+        if super::super::is_markdown(source)
+            && source.rsplit_once('/').map(|(dir, _)| dir)
+                != copy.rsplit_once('/').map(|(dir, _)| dir)
+        {
+            // A Markdown copy in another folder can change the meaning of its relative links.
+            return Err(ApplyError::Unsupported);
+        }
         let Some(Some((blob, 0o100644))) = before.remove(source) else {
             return Err(ApplyError::Unsupported);
         };
-        if before.contains_key(copy) || after.get(copy) != Some(&Some((blob, 0o100644))) {
+        let blobs = proof.copy_blobs(repo, variant)?;
+        if blobs.source_blob != blob
+            || before.contains_key(copy)
+            || after.get(copy) != Some(&Some((blobs.copy_blob, 0o100644)))
+        {
             return Err(ApplyError::Unsupported);
         }
-        if super::super::is_markdown(source) {
-            let object = repo.find_blob(blob)?;
-            if let Ok(text) = std::str::from_utf8(object.content())
-                && crate::metadata::requires_identity_confirmation("", text)
-            {
-                return Err(ApplyError::Unsupported);
-            }
+        if blobs.source_blob == blobs.copy_blob {
+            before.insert(copy.clone(), Some((blob, 0o100644)));
+            changes.moves.push(MoveToCopy {
+                source: source.clone(),
+                copy: copy.clone(),
+                blob,
+            });
+        } else {
+            // Install the verified rewrite as a new file, leaving any open
+            // editor of the original inode attached to the retained version.
+            changes.previous.insert(source.clone(), blob);
         }
-        before.insert(copy.clone(), Some((blob, 0o100644)));
-        moves.push(MoveToCopy {
-            source: source.clone(),
-            copy: copy.clone(),
-            blob,
-        });
     }
-    if moves.is_empty()
+    let projection = repo.find_commit(proof.projection)?.tree()?;
+    for path in &proof.writes {
+        let Some(Some((old, 0o100644))) = before.get(path).copied() else {
+            return Err(ApplyError::Unsupported);
+        };
+        let projected = projection.get_path(Path::new(path))?;
+        if projected.filemode_raw() != 0o100644
+            || path.split('/').any(technical)
+            || after.get(path) != Some(&Some((projected.id(), 0o100644)))
+        {
+            return Err(ApplyError::Unsupported);
+        }
+        if old != projected.id() {
+            before.remove(path);
+            changes.previous.insert(path.clone(), old);
+        }
+    }
+    if (proof.copies.is_empty() && proof.writes.is_empty())
         || before
             .iter()
             .any(|(path, entry)| after.get(path) != Some(entry))
     {
         return Err(ApplyError::Unsupported);
     }
-    let mut additions = BTreeMap::new();
     for (path, entry) in after.iter().filter(|(path, _)| !before.contains_key(*path)) {
         if path
             .rsplit_once('/')
@@ -175,8 +198,8 @@ fn prove_adoption(
         if path.split('/').any(technical) {
             return Err(ApplyError::Unsupported);
         }
-        additions.insert(path.clone(), addition);
+        changes.additions.insert(path.clone(), addition);
     }
-    validate_additions(repo, &additions, &moves)?;
-    Ok((additions, moves))
+    validate_additions(repo, &changes.additions, &changes.moves, &changes.previous)?;
+    Ok(changes)
 }
