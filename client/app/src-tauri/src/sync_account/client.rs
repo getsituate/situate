@@ -146,7 +146,11 @@ impl Client {
             | Action::Session { email }
             | Action::SignOutAll { email } => canonical_email(email)?,
         };
-        let _lock = self.lock(data)?;
+        let _lock = if matches!(request, Action::Session { .. }) {
+            self.lock_for_session_status(data).await?
+        } else {
+            self.lock(data)?
+        };
         let scope = self.account_scope(&email);
         let continuity = format!("{scope}:continuity");
         let session = format!("{scope}:bearer");
@@ -350,6 +354,17 @@ impl Client {
 
     fn lock(&self, data: &Path) -> Result<File, Reason> {
         lock_account(&self.lock_path(data))
+    }
+
+    async fn lock_for_session_status(&self, data: &Path) -> Result<File, Reason> {
+        // A background exchange can briefly own the account while Settings checks the sign-in.
+        for _ in 0..5 {
+            match self.lock(data) {
+                Err(Reason::Busy) => tokio::time::sleep(Duration::from_millis(20)).await,
+                result => return result,
+            }
+        }
+        self.lock(data)
     }
 
     fn lock_path(&self, data: &Path) -> PathBuf {
