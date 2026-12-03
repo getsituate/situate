@@ -11,6 +11,7 @@ import {
 } from "@situate/ui";
 import ErrorDialog from "../errors/ErrorDialog.vue";
 import { chooseParent, nameError, type Workspace } from "../workspaces/api";
+import SyncPairingChooser from "./SyncPairingChooser.vue";
 import SyncSignIn from "./SyncSignIn.vue";
 import { syncRestore, type Catalog, type CopySelection } from "./restore";
 
@@ -37,6 +38,10 @@ const parent = ref<Workspace | null>(null);
 const email = ref("");
 const catalog = ref<Catalog | null>(null);
 const selected = ref<CopySelection | null>(null);
+const approvingDevices = computed(
+  () =>
+    selected.value && catalog.value?.approvingDevices?.[selected.value.copy],
+);
 let selectionTrigger: HTMLElement | null = null;
 
 function copyReference(copy: string) {
@@ -86,6 +91,10 @@ async function loadCatalog(address: string, more = false) {
     catalog.value = {
       ...reply,
       copies: [...(previous?.copies ?? []), ...reply.copies],
+      approvingDevices: {
+        ...previous?.approvingDevices,
+        ...reply.approvingDevices,
+      },
     };
   } catch (cause) {
     report(cause);
@@ -144,6 +153,11 @@ async function access(useKey: boolean) {
   }
   if (step.value === "destination" && !parent.value) await chooseFolder(false);
   if (invalidKey.value) keyField.value?.focus();
+}
+
+async function admitted() {
+  await show("destination");
+  if (!parent.value) await chooseFolder(false);
 }
 
 async function download() {
@@ -286,6 +300,14 @@ defineExpose({ back });
       <p v-if="selected" data-localization-content="user">
         {{ copyReference(selected.copy) }}
       </p>
+      <SyncPairingChooser
+        v-if="selected && approvingDevices?.length"
+        :key="selected.copy"
+        :email="email"
+        :selected="selected"
+        :devices="approvingDevices"
+        @admitted="admitted"
+      />
       <SituateButton :disabled="busy" @click="access(false)">{{
         t("syncRestore.useKey")
       }}</SituateButton>

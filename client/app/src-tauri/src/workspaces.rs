@@ -727,6 +727,14 @@ fn is_entry_window(inner: &Inner, window: &str) -> bool {
             .iter()
             .any(|session| session.window == window)
 }
+#[cfg(target_os = "macos")]
+pub(crate) fn is_sync_chooser(app: &tauri::AppHandle, window: &str) -> bool {
+    app.state::<Workspaces>()
+        .inner
+        .lock()
+        .is_ok_and(|inner| inner.error.is_none() && is_entry_window(&inner, window))
+}
+
 #[cfg(mobile)]
 fn entry_window(_inner: &mut Inner, app: &tauri::AppHandle) -> Result<(), String> {
     let main = app

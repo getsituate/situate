@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import type { PairingDeviceChoice } from "./pairing";
 
 interface Owner {
   account: string;
@@ -27,6 +28,7 @@ export type Catalog = Owner & {
   kind: "catalog";
   copies: string[];
   next: string | null;
+  approvingDevices?: Record<string, PairingDeviceChoice[]>;
 };
 
 type Reply =

@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-#[derive(Deserialize)]
+#[derive(Clone, Copy, Deserialize)]
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Selection {
@@ -82,3 +82,13 @@ pub(crate) async fn sync_restore(app: tauri::AppHandle, request: Action) -> Resu
 
 #[cfg(target_os = "macos")]
 mod macos;
+
+#[cfg(target_os = "macos")]
+impl Selection {
+    pub(super) fn target(
+        self,
+        service: [u8; 32],
+    ) -> Result<super::recovery::RecoveryTarget, &'static str> {
+        macos::target(service, self)
+    }
+}
