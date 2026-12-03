@@ -448,28 +448,12 @@ pub(super) async fn load_verified_member(
             Ok::<_, RecoveryError>((pins, saved))
         })
         .await??;
-    let log = verify_log(
-        records,
-        target.scope,
-        saved.genesis_key,
-        Some(&saved),
-        None,
-        None,
-    )
-    .await?;
-    if log.device(target.device).is_none() || log.record().epoch != saved.epoch {
-        return Err(RecoveryError::Unconfirmed);
-    }
+    let log = verify_pinned_member_log(records, target, &saved).await?;
     let next = pin_for_log(saved.scope, saved.genesis_key, &log, saved.key_ref);
     records
         .prepare_selected(move || pins.compare_and_replace(&saved, &next))
         .await??;
-    let content_key = tokio::time::timeout(
-        RECORD_VAULT_TIMEOUT,
-        records.prepare_selected(move || key_handoff::load_pinned(&*key_vault, &next)),
-    )
-    .await
-    .map_err(|_| RecoveryError::KeyStorageTimeout)???;
+    let content_key = load_member_key(records, key_vault, next).await?;
     Ok((
         log,
         OpenedRecovery {
@@ -478,6 +462,65 @@ pub(super) async fn load_verified_member(
         },
         next,
     ))
+}
+
+async fn verify_pinned_member_log(
+    records: &Records<'_>,
+    target: RecoveryTarget,
+    saved: &Pin,
+) -> Result<VerifiedLog, RecoveryError> {
+    let log = verify_log(
+        records,
+        target.scope,
+        saved.genesis_key,
+        Some(saved),
+        None,
+        None,
+    )
+    .await?;
+    if log.device(target.device).is_none() || log.record().epoch != saved.epoch {
+        return Err(RecoveryError::Unconfirmed);
+    }
+    Ok(log)
+}
+
+async fn load_member_key(
+    records: &Records<'_>,
+    vault: Arc<dyn Vault>,
+    pin: Pin,
+) -> Result<Zeroizing<[u8; 32]>, RecoveryError> {
+    Ok(tokio::time::timeout(
+        RECORD_VAULT_TIMEOUT,
+        records.prepare_selected(move || key_handoff::load_pinned(&*vault, &pin)),
+    )
+    .await
+    .map_err(|_| RecoveryError::KeyStorageTimeout)???)
+}
+
+/// Verify continuity without advancing the checkpoint or replaying a mutation.
+#[cfg(target_os = "macos")]
+pub(super) async fn verify_returning_member(
+    records: Records<'_>,
+    vault: Arc<dyn Vault>,
+    data: &Path,
+    target: RecoveryTarget,
+) -> Result<Pin, RecoveryError> {
+    if !target.returning {
+        return Err(RecoveryError::Unconfirmed);
+    }
+    let records = records.select_owner(target.scope, target.device).await?;
+    let storage = data.to_owned();
+    let pins = records
+        .prepare_selected(move || PinStore::open(&storage, target.pin_scope()))
+        .await??;
+    let saved = records.prepare_selected(move || pins.load()).await??;
+    if saved.counter == 0 || saved.head_revision.is_none() || saved.key_ref.is_none() {
+        return Err(RecoveryError::Unconfirmed);
+    }
+    let log = verify_pinned_member_log(&records, target, &saved).await?;
+    let key = load_member_key(&records, vault, saved).await?;
+    confirm_content_key(&records, &log, &key).await?;
+    Ok(saved)
 }
 
 pub(super) fn pin_for_log(
