@@ -3,8 +3,10 @@ use super::{
     history_records::{Fact, Operation, invalid},
     lineage::{Continuity, HistoryCommit, trace_step, tree_image, validated_history_from},
 };
-use git2::{Oid, Repository};
+use git2::{Blob, ObjectType, Oid, Repository};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+
+pub mod apply;
 
 const MAX_TRACE_STEPS: usize = 1_000_000;
 const MAX_TEXT_BYTES: usize = 1024 * 1024;
@@ -373,9 +375,9 @@ fn compare(
         return Ok(Proposal::Review(ReviewReason::ContentLimit));
     };
     *budget = remaining;
-    let ancestor = left_repo.find_blob(ancestor)?;
-    let ours = left_repo.find_blob(ours)?;
-    let theirs = right_repo.find_blob(theirs)?;
+    let ancestor = verified_blob(left_repo, ancestor)?;
+    let ours = verified_blob(left_repo, ours)?;
+    let theirs = verified_blob(right_repo, theirs)?;
     let [base, left, right] = [ancestor.content(), ours.content(), theirs.content()];
     if [base, left, right]
         .into_iter()
@@ -401,6 +403,14 @@ fn compare(
     } else {
         Proposal::Review(ReviewReason::Text)
     })
+}
+
+fn verified_blob(repo: &Repository, id: Oid) -> Result<Blob<'_>> {
+    let blob = repo.find_blob(id)?;
+    if Oid::hash_object(ObjectType::Blob, blob.content())? != id {
+        return Err(invalid());
+    }
+    Ok(blob)
 }
 
 fn select<T: Eq>(base: T, local: T, incoming: T) -> Option<T> {

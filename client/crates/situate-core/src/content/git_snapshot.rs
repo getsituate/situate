@@ -433,7 +433,7 @@ fn validate_operation_paths(operation: &Operation, patches: &[String]) -> Result
     }
 }
 
-fn portable_name(name: &str) -> Result<()> {
+pub(super) fn portable_name(name: &str) -> Result<()> {
     // This profile does not infer a cross-filesystem Unicode or short-name alias.
     if !name.is_ascii()
         || name.len() > 255
