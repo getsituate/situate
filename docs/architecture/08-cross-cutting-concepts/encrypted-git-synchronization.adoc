@@ -57,7 +57,7 @@ The Application Core selects portable state by its owning format, not by walking
 |Run the existing compatibility and opening gate before installing records. Do not copy repair archives, reset local settings, or infer portability from a file being under `.situate`.
 
 |Plugins
-|Code, portable configuration and data with their separate histories, retained versions and drafts. Exclude OS credentials, runtime processes and device-local resolution of plugin dependencies.
+|Code, portable configuration and data with their separate histories, retained versions and drafts. Exclude OS credentials, runtime processes and device-local resolution of plugin dependencies. Names registered for activity scheduling stay in the local folder. Saved schedules and run records block export until synchronization can preserve device assignments and execution history.
 |Preserve unselected versions and their ancestry. Receiving code does not perform checked activation or run migrations for an active plugin.
 |===
 

@@ -1,7 +1,10 @@
 //! Portable v1 bootstrap for workspaces that have not initialized history or other stores.
 //! This is not a workspace revision: it neither carries Git history nor admits a workspace.
 
-use crate::{content, durable_storage, localization, onboarding, workspace_identity};
+use crate::{
+    content, durable_storage, localization, onboarding, plugins::scheduling::store::DEVICES_DIR,
+    workspace_identity,
+};
 use cap_fs_ext::{DirExt, FollowSymlinks, OpenOptionsFollowExt};
 use cap_std::fs::{Dir, OpenOptions};
 use serde::{Deserialize, Serialize};
@@ -75,7 +78,8 @@ pub fn validate_workspace_inventory(root: &Path) -> io::Result<()> {
         let kind = entry.file_type()?;
         let expected = match name {
             // Subtrees validated by their owning stores, or protected by the migration lease.
-            "history.git" | "drafts" | "plugins" | "conversations" | ".migrations" => kind.is_dir(),
+            "history.git" | "drafts" | "plugins" | "conversations" | ".migrations"
+            | DEVICES_DIR => kind.is_dir(),
             // Workspace records, device-local state, and owner locks.
             workspace_identity::FILE
             | WORKSPACE_METADATA_FILE

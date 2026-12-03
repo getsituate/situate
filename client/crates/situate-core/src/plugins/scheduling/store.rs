@@ -12,6 +12,7 @@ use std::{
 };
 use uuid::Uuid;
 
+pub(crate) const DEVICES_DIR: &str = "schedule-devices";
 const ERROR: &str = "native.scheduling.storageUnavailable";
 const LIMIT: u64 = 8 * 1024 * 1024;
 const RUNS_PER_ARCHIVE: usize = 256;
@@ -185,7 +186,7 @@ fn write<T: Serialize>(dir: &Dir, name: &str, data: T) -> Result<()> {
 }
 
 pub fn register_device(path: &Path, device: &Device) -> Result<()> {
-    let dir = sub(&marker(path)?, "schedule-devices", true)?.ok_or(ERROR)?;
+    let dir = sub(&marker(path)?, DEVICES_DIR, true)?.ok_or(ERROR)?;
     let name = format!("{}.json", device.id);
     let mut device = device.clone();
     if let Some(existing) = read::<Device>(&dir, &name)? {
@@ -201,7 +202,7 @@ pub fn register_device(path: &Path, device: &Device) -> Result<()> {
 }
 
 pub fn devices(path: &Path) -> Result<Vec<Device>> {
-    let Some(dir) = sub(&marker(path)?, "schedule-devices", false)? else {
+    let Some(dir) = sub(&marker(path)?, DEVICES_DIR, false)? else {
         return Ok(vec![]);
     };
     let mut result = vec![];

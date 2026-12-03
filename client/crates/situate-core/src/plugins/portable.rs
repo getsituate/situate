@@ -7,7 +7,7 @@ use cap_fs_ext::DirExt;
 use serde::de::{DeserializeSeed, Error as _, MapAccess};
 use std::{collections::BTreeMap, io::Write};
 
-use super::portable_history as history;
+use super::{portable_history as history, scheduling::store::DEVICES_DIR};
 
 const MAX_ENTRIES: usize = 8192;
 const MAX_BYTES: usize = 12 * 1024 * 1024;
@@ -158,7 +158,11 @@ impl Records {
         let marker = root.open_dir_nofollow(".situate")?;
         let mut plugins = false;
         for entry in marker.entries()? {
-            if let Some(name) = entry?.file_name().to_str() {
+            let entry = entry?;
+            if let Some(name) = entry.file_name().to_str() {
+                if name == DEVICES_DIR && entry.file_type()?.is_dir() {
+                    continue;
+                }
                 let folded = name.to_ascii_lowercase();
                 if folded == "plugins" {
                     if name != "plugins" {
@@ -166,7 +170,7 @@ impl Records {
                     }
                     plugins = true;
                 }
-                if (folded.starts_with("plugin-") || folded == "schedule-devices")
+                if (folded.starts_with("plugin-") || folded == DEVICES_DIR)
                     && !matches!(name, "plugin-state.lock" | "plugin-migration.lock")
                 {
                     return Err(invalid("Unclassified workspace plugin state"));

@@ -303,6 +303,45 @@ fn release_shaped_storage_reopens_without_applying_activation() {
 }
 
 #[test]
+fn registered_scheduling_devices_stay_local_but_saved_runs_and_schedules_block_capture() {
+    use crate::plugins::scheduling::store::{Device, register_device};
+
+    let root = workspace();
+    let original = capture(root.path()).unwrap();
+    let device = Device {
+        id: uuid::Uuid::new_v4(),
+        name: "Synthetic workstation".into(),
+        fields: Default::default(),
+    };
+    register_device(root.path(), &device).unwrap();
+    let roster = root.path().join(".situate/schedule-devices");
+    let registered = roster.join(format!("{}.json", device.id));
+    let before = fs::read(&registered).unwrap();
+
+    crate::sync_portable_inventory::validate_workspace_inventory(root.path()).unwrap();
+    let with_device = capture(root.path()).unwrap();
+    assert_eq!(with_device, original);
+    let staging = temp();
+    let restored = reconstruct(&with_device, staging.path()).unwrap();
+    assert!(restored.path().is_dir());
+    assert!(!restored.path().join("schedule-devices").exists());
+
+    source(root.path());
+    let runtime = root.path().join(".situate/plugins/sample/.runtime");
+    let schedules = runtime.join("schedules.json");
+    fs::write(&schedules, b"preserve").unwrap();
+    assert!(capture(root.path()).is_err());
+    assert_eq!(fs::read(&schedules).unwrap(), b"preserve");
+    fs::remove_file(schedules).unwrap();
+
+    let runs = runtime.join("schedule-runs");
+    fs::create_dir(&runs).unwrap();
+    assert!(capture(root.path()).is_err());
+    assert!(runs.is_dir());
+    assert_eq!(fs::read(registered).unwrap(), before);
+}
+
+#[test]
 fn unknown_or_interrupted_plugin_state_is_not_rewritten() {
     let root = workspace();
     let original = source(root.path());
