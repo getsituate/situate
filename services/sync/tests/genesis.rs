@@ -96,7 +96,7 @@ fn attach(envelope: &RecoveryEnvelope) -> GenesisAttachment<'_> {
 }
 
 #[test]
-fn genesis_survives_reopen_but_only_its_receipt_outlives_the_reservation() {
+fn ordinary_genesis_reconciliation_survives_reopen_and_reservation_expiry() {
     let db = TestDatabase::new();
     let mut store = Store::open(db.url(), true).unwrap();
     let credential = support::fresh_device();
@@ -179,6 +179,16 @@ fn genesis_survives_reopen_but_only_its_receipt_outlives_the_reservation() {
     );
     assert!(matches!(
         store.read_v1_provisional_genesis(&renewed, scope),
+        Err(Error::Denied)
+    ));
+    let evidence = store.read_v1_member_log(&renewed, scope, None, 1).unwrap();
+    assert_eq!(evidence.tip.hash, expected);
+    assert_eq!(
+        evidence.entries,
+        vec![(entry.clone(), Some(envelope.record))]
+    );
+    assert!(matches!(
+        store.read_v1_member_log(&owner, scope, None, 1),
         Err(Error::Denied)
     ));
     assert!(matches!(
