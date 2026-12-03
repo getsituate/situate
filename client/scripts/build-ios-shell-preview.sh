@@ -111,5 +111,7 @@ cp "$client/app/src-tauri/ios-shell/extraCommandsDictionary.plist" "$kit/extraCo
     awk '1' "$work/ios_system/LICENSE"
     printf '\nDash and its contributors\n\n'
     awk '1' "$work/dash/COPYING"
+    printf '\n'
+    awk '1' "$client/app/src-tauri/ios-shell/UTILITY-NOTICES.txt"
 } > "$kit/ShellNotices.txt"
 printf '%s\n' "$kit"
