@@ -1,7 +1,7 @@
 //! Portable v1 bootstrap for workspaces that have not initialized history or other stores.
 //! This is not a workspace revision: it neither carries Git history nor admits a workspace.
 
-use crate::{content, durable_storage, workspace_identity};
+use crate::{content, durable_storage, onboarding, workspace_identity};
 use cap_fs_ext::{DirExt, FollowSymlinks, OpenOptionsFollowExt};
 use cap_std::fs::{Dir, OpenOptions};
 use serde::{Deserialize, Serialize};
@@ -18,7 +18,7 @@ const WORKING_METHOD: &str = "working-method.md";
 const MAX_NOTES: usize = 64;
 const MAX_NOTE_BYTES: u64 = 64 * 1024;
 const MAX_INVENTORY_BYTES: usize = 8 * 1024 * 1024;
-const MAX_HEADER_BYTES: usize = 512 * 1024;
+const MAX_HEADER_BYTES: usize = 24 * 1024 * 1024;
 
 #[derive(Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -26,6 +26,7 @@ struct WorkspaceHeader {
     version: u8,
     identity: String,
     compatibility: String,
+    onboarding: Option<String>,
 }
 
 #[derive(Deserialize, Serialize, PartialEq, Eq)]
@@ -44,7 +45,7 @@ struct Note {
     text: String,
 }
 
-/// Captures only workspace identity and compatibility records, even for a workspace
+/// Captures workspace identity, compatibility and onboarding records, even for a workspace
 /// with history. The caller must capture all other domains separately from the same
 /// closed, quiescent workspace; this record is not a complete inventory.
 pub fn capture_header(root: &Path) -> io::Result<Vec<u8>> {
@@ -77,7 +78,7 @@ impl StagedWorkspaceHeader {
     }
 }
 
-/// Restores only the identity and compatibility records. The remaining domains
+/// Restores only the identity, compatibility and onboarding records. The remaining domains
 /// must be validated and installed before publishing the workspace marker.
 pub fn stage_header(
     bytes: &[u8],
@@ -89,7 +90,7 @@ pub fn stage_header(
     }
     let header: WorkspaceHeader =
         serde_json::from_slice(bytes).map_err(|_| invalid("Invalid workspace header"))?;
-    header.validate(Some(recipient_app))?;
+    let scope = header.validate(Some(recipient_app))?;
     let stage = create_stage(private_staging)?;
     let root = open_root(stage.path())?;
     root.create_dir(STAGED_MARKER)?;
@@ -100,6 +101,9 @@ pub fn stage_header(
         &header.compatibility,
         recipient_app,
     )?;
+    if let Some(record) = &header.onboarding {
+        onboarding::restore_portable_marker(&marker, record.as_bytes(), &scope)?;
+    }
     if WorkspaceHeader::read(&marker)? != header {
         return Err(invalid("Workspace header staging verification failed"));
     }
@@ -118,16 +122,29 @@ impl WorkspaceHeader {
                 workspace_identity::MAX_BYTES,
             )?,
             compatibility: read_record(marker, WORKSPACE_METADATA_FILE, WORKSPACE_METADATA_LIMIT)?,
+            onboarding: match marker.symlink_metadata(onboarding::FILE) {
+                Ok(_) => Some(read_record(
+                    marker,
+                    onboarding::FILE,
+                    onboarding::MAX_BYTES,
+                )?),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+                Err(error) => return Err(error),
+            },
         };
         header.validate(None)?;
         Ok(header)
     }
 
-    fn validate(&self, recipient: Option<&str>) -> io::Result<()> {
+    fn validate(&self, recipient: Option<&str>) -> io::Result<String> {
         if self.version != 1 {
             return Err(invalid("Unsupported workspace header version"));
         }
-        validate_markers(&self.identity, &self.compatibility, recipient)
+        let scope = validate_markers(&self.identity, &self.compatibility, recipient)?;
+        if let Some(record) = &self.onboarding {
+            onboarding::validate_portable_record(record.as_bytes(), &scope)?;
+        }
+        Ok(scope)
     }
 }
 
@@ -275,11 +292,12 @@ fn validate_markers(
     identity: &str,
     compatibility: &str,
     recipient: Option<&str>,
-) -> io::Result<()> {
-    workspace_identity::validate(identity.as_bytes())
+) -> io::Result<String> {
+    let id = workspace_identity::validate(identity.as_bytes())
         .ok_or_else(|| invalid("Unsupported workspace identity record"))?;
     validate_portable_bootstrap(compatibility.as_bytes(), recipient)
-        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+    Ok(id)
 }
 
 fn write_markers(
