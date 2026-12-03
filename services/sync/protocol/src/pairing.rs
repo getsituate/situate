@@ -5,6 +5,8 @@ use sha2::{Digest as _, Sha256};
 use crate::cbor::{self, Decoder};
 use crate::{DeviceRecord, Digest, Error, Id, Scope, UuidV4};
 
+pub const PAIRING_LIFETIME_SECONDS: u64 = 600;
+
 /// The v1 pairing context `I`. Scope is bound separately by each hash domain.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct PairingContext {

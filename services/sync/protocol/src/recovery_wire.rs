@@ -204,11 +204,19 @@ impl RecoveryLogPage {
         bytes: &[u8],
         challenge_tip: Option<Digest>,
     ) -> Result<Self, Error> {
-        if bytes.len() > MAX_RECOVERY_LOG_BYTES {
-            return Err(Error::InvalidLength);
-        }
         if request.challenge.is_some() != challenge_tip.is_some() {
             return Err(Error::InvalidRecord);
+        }
+        Self::decode_at_tip(request, bytes, challenge_tip)
+    }
+
+    pub(crate) fn decode_at_tip(
+        request: RecoveryLogRequest,
+        bytes: &[u8],
+        expected_tip: Option<Digest>,
+    ) -> Result<Self, Error> {
+        if bytes.len() > MAX_RECOVERY_LOG_BYTES {
+            return Err(Error::InvalidLength);
         }
         let mut input = Decoder(bytes);
         if cbor::read_record_envelope(&mut input)? != (request.scope, READ_LOG_PAGE) {
@@ -216,7 +224,7 @@ impl RecoveryLogPage {
         }
         input.array(2)?;
         let tip = input.bytes_fixed()?;
-        if challenge_tip.is_some_and(|expected| expected != tip) {
+        if expected_tip.is_some_and(|expected| expected != tip) {
             return Err(Error::PinMismatch);
         }
         let count = input.array_len()?;

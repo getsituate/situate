@@ -19,6 +19,10 @@ pub mod manifest;
 mod pairing;
 #[cfg(feature = "client")]
 pub mod pairing_envelope;
+mod pairing_evidence;
+#[cfg(feature = "verify")]
+mod pairing_mailbox;
+mod pairing_wire;
 mod publication_wire;
 #[cfg(feature = "client")]
 mod recovery;
@@ -52,7 +56,17 @@ pub use log::{
     DeviceRecord, EntryBody, GenesisAttachment, Head, MAX_LOG_ITEM_BYTES, MAX_PAYLOAD_REFS,
     RECOVERY_CIPHERTEXT_BYTES, RecoveryRecord, RestartBinding, SignedEntry, Transition,
 };
-pub use pairing::{PairingComparison, PairingContext, PairingRole, PairingTranscript, PairingView};
+pub use pairing::{
+    PAIRING_LIFETIME_SECONDS, PairingComparison, PairingContext, PairingRole, PairingTranscript,
+    PairingView,
+};
+pub use pairing_evidence::{PairingApproval, PairingEnvelope, PairingProof};
+#[cfg(feature = "verify")]
+pub use pairing_mailbox::PairingMailbox;
+pub use pairing_wire::{
+    MAX_PAIRING_REQUEST_BYTES, PairingAction, PairingCancellationReceipt, PairingLogRequest,
+    PairingPhase, PairingRequest, PairingResponse, PairingValue,
+};
 pub use publication_wire::{MAX_PUBLICATION_REQUEST_BYTES, PublicationRequest};
 #[cfg(feature = "client")]
 pub use recovery::{
@@ -83,8 +97,8 @@ pub use unit::{Digest, Id, MAX_UNIT_BYTES, ParsedUnit, UnitHeader, UnitPosition,
 pub use verify::VerifiedManifestHead;
 #[cfg(feature = "verify")]
 pub use verify::{
-    LogPin, MAX_LOG_PUBLICATIONS, MAX_LOG_ROSTER, OperationBinding, PublicationByteBudget,
-    PublicationRoute, RecoveryAdmissionContext, ReturningLog, VerifiedLog,
+    LogPin, MAX_LOG_PUBLICATIONS, MAX_LOG_ROSTER, OperationBinding, PairingAdmissionContext,
+    PublicationByteBudget, PublicationRoute, RecoveryAdmissionContext, ReturningLog, VerifiedLog,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -128,6 +142,7 @@ pub enum Error {
     PairingPhaseConflict,
     PairingOpeningMismatch,
     PairingStopped,
+    DuplicatePairingAttempt,
 }
 
 impl std::fmt::Display for Error {
@@ -172,10 +187,11 @@ impl std::fmt::Display for Error {
             Self::MissingUnit => "publication unit is missing",
             Self::PairingViewMismatch => "pairing scope or context changed",
             Self::PairingRoleMismatch => "unexpected device for pairing role",
-            Self::PairingPhaseOutOfOrder => "pairing opening arrived before both commitments",
+            Self::PairingPhaseOutOfOrder => "a required earlier pairing phase is missing",
             Self::PairingPhaseConflict => "pairing phase value changed",
             Self::PairingOpeningMismatch => "pairing salt does not match its commitment",
             Self::PairingStopped => "pairing transcript is no longer active",
+            Self::DuplicatePairingAttempt => "another admission used this pairing attempt",
         })
     }
 }

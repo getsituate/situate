@@ -195,7 +195,7 @@ An active row names a verified published v1 copy: `tip` is the 32-byte hash of i
 
 |41 Read log page
 |`[anchor,limit]` → `[tip,[[entry,recordOrNull],...]]`
-|Member or bound candidate. Use `anchor=null` for genesis or a hash on the allowed chain; return contiguous successors after it, up to 128 entries and the response byte cap (`limit` is 1–128). `recordOrNull` carries only the public descriptor for kinds 0, 3 and 5. For pairing use the selected attempt's fixed tip, and for recovery the issued challenge's fixed tip: for those pre-admission reads the request payload is instead `[anchor,limit,purpose,id]` (purpose 0 pairing, 1 recovery, ID is attempt or challenge). Check caller and lifetime again; never include ciphertext or other mailboxes. The creator may read the provisional log of its live reservation; a committed ordinary genesis remains readable by that creator after expiry to verify an exact receipt. This does not restore staging, publication or recovery access.
+|Member or bound candidate. Use `anchor=null` for genesis or a hash on the allowed chain; return contiguous successors after it, up to 128 entries and the response byte cap (`limit` is 1–128). `recordOrNull` carries only the public descriptor for kinds 0, 3 and 5. For pairing use the selected attempt's fixed tip, and for recovery the issued challenge's fixed tip: for those pre-admission reads the request payload is instead `[anchor,limit,purpose,id]` (purpose 0 pairing, 1 recovery, ID is attempt or challenge). Each candidate page reports that exact tip and stops at it. Recheck the live attempt or challenge and the candidate's session; never include ciphertext or mailbox phases. The creator may read the provisional log of a live reservation. After expiry the creator may still read committed ordinary genesis to verify an exact receipt; this does not restore staging, publication or recovery access.
 
 |42 Put unit
 |`[cutIdOrNull,unitId,unitBytes]` → `[unitRef]`
@@ -210,12 +210,12 @@ An active row names a verified published v1 copy: `tip` is the 32-byte hash of i
 |Candidate requester owns `R.deviceId`. Check the selected approver is a member and fill `A,pin,e,r` from current state. Allocate an attempt bound to both sessions' registered devices, not to their current bearer bytes.
 
 |46 Read pairing inbox
-|`[after,limit]` → sequence of `I` ordered by attempt ID
-|Only a member reads inbox addressed to itself; return live attempts with IDs greater than `after` (`null` starts the list); `limit` is 1–128. No implicit selection of a local workspace or automatic response.
+|`[after,limit]` → `[I,...]` ordered by attempt ID
+|Only a member reads the inbox addressed to itself. Return an empty array if no live attempts have IDs greater than `after` (`null` starts the list); `limit` is 1–128. No implicit selection of a local workspace or automatic response.
 
 |47 Write pairing phase; 48 read pairing phase
 |`[attempt,phase,value]` → `[]`; `[attempt,phase]` → `[value]` or `[]` if not yet sent
-|Both participants may read only their live attempt. Only the exact sender may write. Phases 0/1 are the approver/recipient commitment (32 bytes), 2/3 are respective salts (32 bytes), 4 is recipient confirmation, 5 is approver's `[approval,sealed]`. Require both commitments before openings and both openings before confirmation; require the exact verified phase 4 confirmation before accepting phase 5. The service derives `T` from that attempt's stored commitments and verified openings and rejects any different route, transcript or confirmation in the proposed grant. Recheck current tip, roster, session roles and expiry. Reject a changed phase value; it cannot lead to admission.
+|Both participants may read phases 0–4 of their live attempt; only the recipient may read phase 5. Only the exact sender may write. Phases 0/1 are the approver/recipient commitment (32 bytes), 2/3 are respective salts (32 bytes), 4 is the recipient's 64-byte confirmation signature, and 5 is the approver's `[approval,sealed]`, with `sealed=[enc,ct]` (32 and 119 bytes respectively). Require both commitments before openings and both openings before confirmation; require the exact verified phase 4 confirmation before accepting phase 5. The service derives `T` from that attempt's stored commitments and verified openings and rejects any different route, transcript or confirmation in the proposed grant. Recheck current tip, roster, session roles and expiry. Reject a changed phase value; it cannot lead to admission.
 
 |49 Open recovery
 |`[newP]` → `[challenge,record,ct]`

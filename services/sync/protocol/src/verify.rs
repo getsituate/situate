@@ -5,9 +5,9 @@ use curve25519_dalek::edwards::CompressedEdwardsY;
 use ring::signature::{ED25519, UnparsedPublicKey};
 
 use crate::{
-    DeviceRecord, Digest, EntryBody, Error, GenesisAttachment, Head, Id, ParsedUnit,
-    RecoveryChallenge, RecoveryRecord, RestartBinding, Scope, SessionIdentity, SignedEntry,
-    Transition, UnitPosition, UnitRef, UuidV4,
+    DeviceRecord, Digest, EntryBody, Error, GenesisAttachment, Head, Id, PairingMailbox,
+    PairingView, ParsedUnit, RecoveryChallenge, RecoveryRecord, RestartBinding, Scope,
+    SessionIdentity, SignedEntry, Transition, UnitPosition, UnitRef, UuidV4,
 };
 
 const INITIAL_GENERATION: NonZeroU64 = NonZeroU64::MIN;
@@ -77,6 +77,19 @@ pub struct RecoveryAdmissionContext {
     pub candidate_eligible: bool,
 }
 
+/// Pending mailbox and authorization facts loaded under the same copy in the
+/// commit transaction. Cancelled or consumed attempts must not be supplied.
+pub struct PairingAdmissionContext<'a> {
+    pub caller: SessionIdentity,
+    pub operation: OperationBinding,
+    pub pending_mailbox: &'a PairingMailbox,
+    pub now: u64,
+    pub copy_current: bool,
+    pub cut_open: bool,
+    pub candidate_eligible: bool,
+    pub approver_unfenced: bool,
+}
+
 /// Exact checkpoint loaded from trusted local state for this scope and genesis key.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct LogPin {
@@ -113,6 +126,10 @@ impl ReturningLog {
         match &entry.body().transition {
             Transition::Publication { .. } => self.replay_publication(entry),
             Transition::RecoveryAdmission { .. } => self.replay_recovery_admission(entry),
+            Transition::PairingAdmission { counter, .. } => {
+                self.check_pin(entry, *counter)?;
+                self.log.replay_pairing_admission(entry)
+            }
             _ => Err(Error::UnsupportedEntryKind),
         }
     }
@@ -192,6 +209,7 @@ pub struct VerifiedLog {
     parent_revision: Option<Id>,
     roster: Vec<DeviceRecord>,
     recovery_challenges: HashSet<Id>,
+    pairing_attempts: HashSet<Id>,
     publication_operations: HashSet<(UuidV4, Id)>,
     revisions: HashSet<Id>,
     payload_history: HashMap<Id, (UnitRef, Id)>,
@@ -252,6 +270,7 @@ impl VerifiedLog {
             parent_revision: None,
             roster: vec![*creator],
             recovery_challenges: HashSet::new(),
+            pairing_attempts: HashSet::new(),
             publication_operations: HashSet::new(),
             revisions: HashSet::new(),
             payload_history: HashMap::new(),
@@ -334,8 +353,107 @@ impl VerifiedLog {
         match &entry.body().transition {
             Transition::Publication { .. } => self.replay_publication(entry),
             Transition::RecoveryAdmission { .. } => self.replay_recovery_admission(entry),
+            Transition::PairingAdmission { .. } => self.replay_pairing_admission(entry),
             _ => Err(Error::UnsupportedEntryKind),
         }
+    }
+
+    /// Validate signed-state bindings before using an attempt. The service must
+    /// separately check session ownership, lifetime, fence and cut state.
+    pub fn check_pairing_view(&self, view: &PairingView) -> Result<(), Error> {
+        let context = &view.context;
+        if view.scope != self.scope
+            || context.pin != self.tip
+            || context.recovery_generation != self.record.generation
+            || self.head.is_none()
+        {
+            return Err(Error::PairingViewMismatch);
+        }
+        if context.epoch != self.record.epoch {
+            return Err(Error::EpochMismatch);
+        }
+        if self.device(context.approver.device) != Some(&context.approver) {
+            return Err(Error::PairingRoleMismatch);
+        }
+        if self.pairing_attempts.contains(&context.attempt) {
+            return Err(Error::DuplicatePairingAttempt);
+        }
+        self.check_admission_candidate(&context.recipient)
+    }
+
+    /// Resolve authorized exact retries first. On success only the in-memory
+    /// projection advances; consume the attempt, append the entry and issue the
+    /// grant and receipt together in the service's commit transaction.
+    pub fn admit_pairing(
+        &mut self,
+        entry: &SignedEntry,
+        context: PairingAdmissionContext<'_>,
+    ) -> Result<(), Error> {
+        context.operation.require_unused()?;
+        if context.caller.account != self.scope.account
+            || context.caller.device != entry.body().actor
+        {
+            return Err(Error::InvalidSigner);
+        }
+        if !context.copy_current
+            || context.cut_open
+            || !context.candidate_eligible
+            || !context.approver_unfenced
+        {
+            return Err(Error::PairingStopped);
+        }
+        let Transition::PairingAdmission { approval, .. } = &entry.body().transition else {
+            return Err(Error::UnsupportedEntryKind);
+        };
+        let mailbox = context.pending_mailbox;
+        let view = mailbox.view();
+        if context.now >= view.context.expires {
+            return Err(Error::PairingStopped);
+        }
+        if view.scope != self.scope || mailbox.approval() != Some(approval.as_ref()) {
+            return Err(Error::PairingViewMismatch);
+        }
+        self.replay_pairing_admission(entry)
+    }
+
+    /// Verify the signed admission at its predecessor without imposing today's
+    /// expiry or needing any mailbox data. On error the roster is unchanged.
+    pub fn replay_pairing_admission(&mut self, entry: &SignedEntry) -> Result<(), Error> {
+        let EntryBody {
+            actor,
+            operation,
+            transition,
+        } = entry.body();
+        let Transition::PairingAdmission {
+            counter,
+            previous,
+            approval,
+            proof,
+        } = transition
+        else {
+            return Err(Error::UnsupportedEntryKind);
+        };
+        if self.counter.checked_add(1) != Some(counter.get()) || *previous != self.tip {
+            return Err(Error::InvalidPredecessor);
+        }
+        let context = *approval.context();
+        if *actor != context.recipient.device {
+            return Err(Error::InvalidSigner);
+        }
+        self.check_pairing_view(&PairingView {
+            scope: self.scope,
+            context,
+        })?;
+        approval.verify(&self.scope)?;
+        proof.verify(&self.scope, approval, operation)?;
+        verify_signature(
+            &context.recipient.signing_key,
+            &entry.body().signing_bytes(&self.scope),
+            entry.signature(),
+        )?;
+        self.pairing_attempts.insert(context.attempt);
+        self.apply_admission(entry, *counter, context.recipient);
+        Ok(())
     }
 
     /// Check a new admission against transactional service facts, then advance
@@ -400,20 +518,32 @@ impl VerifiedLog {
             &entry.body().signing_bytes(&self.scope),
             entry.signature(),
         )?;
-        // A kind 2 actor cannot be reused: admitting it again would duplicate its device ID.
+        self.recovery_challenges.insert(challenge.id);
+        self.apply_admission(entry, *counter, *recipient);
+        Ok(())
+    }
+
+    fn apply_admission(
+        &mut self,
+        entry: &SignedEntry,
+        counter: NonZeroU64,
+        recipient: DeviceRecord,
+    ) {
         let insertion = self
             .roster
-            .partition_point(|record| record.device.as_bytes() < actor.as_bytes());
-        self.roster.insert(insertion, *recipient);
-        self.recovery_challenges.insert(challenge.id);
+            .partition_point(|record| record.device.as_bytes() < recipient.device.as_bytes());
+        self.roster.insert(insertion, recipient);
         self.counter = counter.get();
         self.tip = entry.hash(&self.scope);
-        Ok(())
     }
 
     /// Check signed-state eligibility only. The caller must enforce service fences,
     /// the authenticated session, and the current copy and cut status separately.
     pub fn check_recovery_candidate(&self, recipient: &DeviceRecord) -> Result<(), Error> {
+        self.check_admission_candidate(recipient)
+    }
+
+    fn check_admission_candidate(&self, recipient: &DeviceRecord) -> Result<(), Error> {
         if self.head.is_none() {
             return Err(Error::InvalidPredecessor);
         }
