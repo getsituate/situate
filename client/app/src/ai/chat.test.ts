@@ -551,6 +551,140 @@ test("archiving survives an in-flight listing and later conversation updates", a
   });
 });
 
+test.each([
+  { targets: [true, false], writes: [true, false], final: false },
+  { targets: [true, false, true], writes: [true], final: true },
+])(
+  "shows each target immediately and serializes only the necessary writes: $targets",
+  async ({ targets, writes, final }) => {
+    ensure();
+    const inventory = workspaceConversations("scope");
+    const firstWrite = deferred<void>();
+    const lastWrite = deferred<void>();
+    let stored = false;
+    const started: boolean[] = [];
+    mock.invoke.mockImplementation(async (command, args) => {
+      if (command === "ai_conversation_archive") {
+        started.push(args.archived);
+        await (started.length === 1 ? firstWrite.promise : lastWrite.promise);
+        stored = args.archived;
+        return;
+      }
+      if (command === "ai_conversations")
+        return args.archived === stored
+          ? [{ id: "chat", title: "Chat", revision: 0, archived: stored }]
+          : [];
+      return native(command, args);
+    });
+    await inventory.refresh();
+    const changes = targets.map((target) => {
+      const change = inventory.setArchived("chat", target);
+      expect(inventory.visibleConversations[0]?.archived).toBe(target);
+      return change;
+    });
+    await inventory.refresh();
+    expect(inventory.visibleConversations[0]?.archived).toBe(final);
+    expect(stored).toBe(false);
+    expect(started).toEqual([true]);
+
+    stored = true;
+    await inventory.refresh();
+    expect(inventory.visibleConversations[0]?.archived).toBe(final);
+    await inventory.setArchiveOpen(true);
+    expect(inventory.visibleConversations).toEqual([
+      expect.objectContaining({ id: "chat", archived: final }),
+    ]);
+
+    const closing = vi.fn();
+    const flush = saveChatDrafts("scope").then(closing);
+    firstWrite.resolve();
+    await flushPromises();
+    expect(started).toEqual(writes);
+    expect(inventory.visibleConversations[0]?.archived).toBe(final);
+    if (!final) {
+      expect(stored).toBe(true);
+      expect(closing).not.toHaveBeenCalled();
+    }
+    lastWrite.resolve();
+    expect(await Promise.all(changes)).toEqual(
+      targets.map((_, i) => i === targets.length - 1),
+    );
+    await flush;
+    await inventory.refresh();
+    expect(stored).toBe(final);
+    expect(inventory.visibleConversations[0]?.archived).toBe(final);
+  },
+);
+
+test.each([false, true])(
+  "reconciles an unconfirmed archive before deciding whether to restore (on disk: %s)",
+  async (stored) => {
+    ensure();
+    const inventory = workspaceConversations("scope");
+    await inventory.refresh();
+    const firstWrite = deferred<void>();
+    const calls = vi.fn();
+    mock.invoke.mockImplementation(async (command, args) => {
+      if (command === "ai_conversation_archive") {
+        calls(args.archived);
+        if (args.archived) return firstWrite.promise;
+        stored = false;
+        return;
+      }
+      if (command === "ai_conversations")
+        return [{ id: "chat", title: "Chat", revision: 0, archived: stored }];
+      return native(command, args);
+    });
+    const didCommit = stored;
+    const archive = inventory.setArchived("chat", true);
+    const restore = inventory.setArchived("chat", false);
+    firstWrite.reject("Archive write not confirmed");
+    expect(await archive).toBe(false);
+    expect(await restore).toBe(didCommit);
+    expect(calls.mock.calls.flat()).toEqual(didCommit ? [true, false] : [true]);
+    expect(stored).toBe(false);
+    expect(inventory.visibleConversations[0]?.archived).toBe(false);
+    expect(inventory.archiveRetries.size).toBe(0);
+  },
+);
+
+test("retains the archive target when readback fails and retries it on request", async () => {
+  ensure();
+  const inventory = workspaceConversations("scope");
+  await inventory.refresh();
+  mock.invoke
+    .mockRejectedValueOnce("Write not confirmed")
+    .mockRejectedValueOnce("Read failed");
+  await expect(inventory.setArchived("chat", true)).rejects.toBe(
+    "Write not confirmed",
+  );
+  expect(inventory.visibleConversations[0]?.archived).not.toBe(true);
+  expect(inventory.archiveRetries.get("chat")).toBe(true);
+  mock.invoke.mockResolvedValueOnce(undefined);
+  await expect(inventory.setArchived("chat", true)).resolves.toBe(true);
+  expect(inventory.visibleConversations[0]?.archived).toBe(true);
+  expect(inventory.archiveRetries.size).toBe(0);
+});
+
+test("matching readback does not announce a failed write as durable", async () => {
+  ensure();
+  const inventory = workspaceConversations("scope");
+  await inventory.refresh();
+  mock.invoke
+    .mockRejectedValueOnce("Directory sync failed")
+    .mockResolvedValueOnce([
+      { id: "chat", title: "Chat", revision: 0, archived: true },
+    ]);
+  await expect(inventory.setArchived("chat", true)).rejects.toBe(
+    "Directory sync failed",
+  );
+  expect(inventory.visibleConversations[0]?.archived).toBe(true);
+  expect(inventory.archiveRetries.get("chat")).toBe(true);
+  mock.invoke.mockResolvedValueOnce(undefined);
+  await expect(inventory.setArchived("chat", true)).resolves.toBe(true);
+  expect(inventory.archiveRetries.size).toBe(0);
+});
+
 test("refresh keeps the number of open pages even if a conversation was removed", async () => {
   const inventory = workspaceConversations("scope");
   const rows = Array.from({ length: 31 }, (_, index) => ({

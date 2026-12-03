@@ -120,9 +120,13 @@ describe("workspace view host", () => {
     "scrollIntoView",
   );
   let conversationRunning = false;
+  let archived = false;
+  const saveArchive = vi.fn<(target: boolean) => Promise<void>>();
   let chatAccess: "unconfigured" | "connected" | undefined;
   beforeEach(() => {
     conversationRunning = false;
+    archived = false;
+    saveArchive.mockReset().mockResolvedValue(undefined);
     chatAccess = undefined;
     retainWorkspaceUi([]);
     vi.stubGlobal(
@@ -199,7 +203,15 @@ describe("workspace view host", () => {
             modelError: null,
           };
         if (command === "ai_conversations")
-          return [{ id: "legacy", title: "Garden chat", revision: 0 }];
+          return [
+            { id: "legacy", title: "Garden chat", revision: 0, archived },
+          ];
+        if (command === "ai_conversation_archive") {
+          const target = (args as { archived: boolean }).archived;
+          await saveArchive(target);
+          archived = target;
+          return;
+        }
         if (command === "ai_conversations_activity")
           return conversationRunning ? ["legacy"] : [];
         if (command === "ai_conversation_subscribe")
@@ -1373,6 +1385,65 @@ describe("workspace view host", () => {
       vi.mocked(invoke).mock.calls.some(([command]) => command === "ai_begin"),
     ).toBe(false);
   });
+  it("returns focus to the conversation after an archive failure and retains the retry", async () => {
+    saveArchive.mockRejectedValueOnce(new Error("Storage unavailable"));
+    const wrapper = await mountHost();
+    await openNavigation(wrapper);
+    await wrapper.get(".quick-archive").trigger("click");
+    await settleViews();
+
+    const error = wrapper.get("dialog.error-dialog[open]");
+    expect(error.text()).toContain("⟦chat.archiveChangeFailed⟧");
+    await error.trigger("cancel");
+    await settleViews();
+    expect(wrapper.get(".conversation-actions").element).toBe(
+      document.activeElement,
+    );
+    await wrapper.get(".archive-retry").trigger("click");
+    await settleViews();
+
+    expect(saveArchive.mock.calls).toEqual([[true], [true]]);
+    expect(wrapper.find(".archive-retry").exists()).toBe(false);
+    const archive = wrapper.get<HTMLDetailsElement>(".conversation-archive");
+    archive.element.open = true;
+    await archive.trigger("toggle");
+    await settleViews();
+    expect(archive.get(".conversation-destination").text()).toBe("Garden chat");
+    expect(wrapper.get('.conversations .sr-only[role="status"]').text()).toBe(
+      "⟦chat.conversationArchived⟧",
+    );
+  });
+
+  it("keeps archive recovery available when navigation closes during the write", async () => {
+    let reject!: (error: Error) => void;
+    saveArchive.mockImplementationOnce(
+      () =>
+        new Promise((_resolve, fail) => {
+          reject = fail;
+        }),
+    );
+    const wrapper = await mountHost();
+    await openNavigation(wrapper);
+    await wrapper.get(".quick-archive").trigger("click");
+    expect(wrapper.get('.conversations .sr-only[role="status"]').text()).toBe(
+      "",
+    );
+    await wrapper.get("dialog.navigation-drawer").trigger("cancel");
+    reject(new Error("Storage unavailable"));
+    await settleViews();
+
+    expect(wrapper.get("dialog.error-dialog[open]").text()).toContain(
+      "⟦chat.archiveChangeFailed⟧",
+    );
+    await hostButton(wrapper, "⟦navigation.retry⟧").trigger("click");
+    await settleViews();
+    expect(wrapper.find("dialog.error-dialog[open]").exists()).toBe(false);
+    expect(wrapper.get(".open-navigation").element).toBe(
+      document.activeElement,
+    );
+    expect(archived).toBe(true);
+  });
+
   it("routes sidebar conversation navigation into the focused pane and restores file state with Back", async () => {
     const wrapper = await mountHost();
     const ui = workspaceUi("garden");

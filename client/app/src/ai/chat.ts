@@ -153,10 +153,15 @@ interface Session {
     developmentPaused?: true;
   };
 }
+interface ArchiveChange {
+  request: { archived: boolean };
+  writing?: Promise<boolean>;
+  failed: boolean;
+}
 type ListCursor = Pick<ConversationSummary, "id" | "lastUserMessageAt">;
 const conversationPageSize = 30;
-
 interface WorkspaceChats {
+  archiveChanges: Map<string, ArchiveChange>;
   state: {
     conversations: ConversationSummary[];
     activeConversationIds: Set<string>;
@@ -199,6 +204,7 @@ function workspace(scope: string): WorkspaceChats {
         error: null,
       }),
       sessions: shallowReactive(new Map()),
+      archiveChanges: shallowReactive(new Map()),
       listVersion: 0,
       archiveVersion: 0,
       cursors: {},
@@ -255,6 +261,62 @@ function updateSummary(
 }
 export function workspaceConversations(scope: string) {
   const owner = workspace(scope);
+  function readList() {
+    return invoke("ai_conversations", { scope }).then(readConversationList);
+  }
+  function confirmedArchive(conversation: string, archived: boolean) {
+    const item = owner.state.conversations.find(
+      (item) => item.id === conversation,
+    );
+    if (item) item.archived = archived;
+    // A listing already in flight can still carry the previous archive status.
+    if (owner.state.loading || owner.state.archive.loading)
+      void inventory.refresh();
+  }
+  async function writeArchive(conversation: string, change: ArchiveChange) {
+    const current = () =>
+      workspaces.get(scope) === owner &&
+      owner.archiveChanges.get(conversation) === change;
+    try {
+      while (current()) {
+        const archived = change.request.archived;
+        let saved = true;
+        let confirmed = archived;
+        try {
+          await invoke("ai_conversation_archive", {
+            scope,
+            conversation,
+            archived,
+          });
+        } catch (error) {
+          const item = await readList()
+            .then((list) => list.find((item) => item.id === conversation))
+            .catch(() => undefined);
+          if (!current()) return false;
+          if (!item) throw error;
+          confirmed = !!item.archived;
+          saved = false;
+          if (change.request.archived === archived) {
+            // Reading the value back does not confirm that the write was durable.
+            confirmedArchive(conversation, confirmed);
+            throw error;
+          }
+        }
+        if (!current()) return false;
+        confirmedArchive(conversation, confirmed);
+        if (change.request.archived === confirmed) {
+          owner.archiveChanges.delete(conversation);
+          return saved;
+        }
+      }
+      return false;
+    } catch (error) {
+      change.failed = true;
+      throw error;
+    } finally {
+      change.writing = undefined;
+    }
+  }
   async function loadPage(
     archived: boolean,
     mode: "refresh" | "open" | "more",
@@ -294,11 +356,18 @@ export function workspaceConversations(scope: string) {
         (append ? owner.loadedPages[partition] : 0) + loaded;
       const next = new Map(
         owner.state.conversations
-          .filter((item) => append || !!item.archived !== archived)
+          .filter(
+            (item) =>
+              append ||
+              !!item.archived !== archived ||
+              owner.archiveChanges.has(item.id),
+          )
           .map((item) => [item.id, item]),
       );
       for (const item of rows) {
         if (owner.state.deletedConversationIds.has(item.id)) continue;
+        const previous = next.get(item.id);
+        if (previous && owner.archiveChanges.has(item.id)) continue;
         const record = owner.sessions.get(item.id)?.record;
         const newer =
           record && record.revision > item.revision
@@ -334,8 +403,23 @@ export function workspaceConversations(scope: string) {
       if (current()) state.loading = false;
     }
   }
-  return {
+  const inventory = {
     state: owner.state,
+    get visibleConversations(): ConversationSummary[] {
+      return owner.state.conversations.map((item) => {
+        const change = owner.archiveChanges.get(item.id);
+        return change && !change.failed
+          ? { ...item, archived: change.request.archived }
+          : item;
+      });
+    },
+    get archiveRetries(): ReadonlyMap<string, boolean> {
+      return new Map(
+        [...owner.archiveChanges].flatMap(([id, change]) =>
+          change.failed ? [[id, change.request.archived] as const] : [],
+        ),
+      );
+    },
     async refresh(): Promise<void> {
       if (owner.state.creating) return;
       await Promise.allSettled([
@@ -362,20 +446,34 @@ export function workspaceConversations(scope: string) {
       if (archived && !owner.state.archive.open) return Promise.resolve();
       return loadPage(archived, "more");
     },
-    async setArchived(conversation: string, archived: boolean): Promise<void> {
-      await invoke("ai_conversation_archive", {
-        scope,
-        conversation,
-        archived,
-      });
-      if (workspaces.get(scope) !== owner) return;
+    async setArchived(
+      conversation: string,
+      archived: boolean,
+    ): Promise<boolean> {
       const item = owner.state.conversations.find(
         (item) => item.id === conversation,
       );
-      if (item) item.archived = archived;
-      // A listing started before the save may still carry the old archive status.
-      if (owner.state.loading || owner.state.archive.loading)
-        await this.refresh();
+      if (!item || owner.sessions.get(conversation)?.deletion) return false;
+      const request = { archived };
+      let change = owner.archiveChanges.get(conversation);
+      if (change) change.request = request;
+      else {
+        if (!!item.archived === archived) return false;
+        change = shallowReactive<ArchiveChange>({ request, failed: false });
+        owner.archiveChanges.set(conversation, change);
+      }
+      if (!change.writing) {
+        change.failed = false;
+        change.writing = writeArchive(conversation, change);
+      }
+      const latest = () =>
+        change.request === request && workspaces.get(scope) === owner;
+      try {
+        return (await change.writing) && latest();
+      } catch (error) {
+        if (latest()) throw error;
+        return false;
+      }
     },
     openedTitle(id: string): string | undefined {
       const state = owner.sessions.get(id)?.state;
@@ -426,6 +524,7 @@ export function workspaceConversations(scope: string) {
       return owner.state.activeConversationIds.has(id);
     },
   };
+  return inventory;
 }
 
 function sameInput(left: ConversationInput, right: ConversationInput): boolean {
@@ -1442,8 +1541,10 @@ export function workspaceChat(
           current.draftWrites,
           current.attachmentWrites,
           current.selectionCompletion,
+          owner.archiveChanges.get(conversation)?.writing,
         ]);
         await invoke("ai_conversation_delete", { scope, conversation });
+        owner.archiveChanges.delete(conversation);
         current.disposed = true;
         current.client.dispose();
         current.stopWatching?.();
@@ -1868,6 +1969,9 @@ export function workspaceChatActivity(scope: string): {
 export async function saveChatDrafts(scope?: string): Promise<void> {
   for (const [id, owner] of workspaces)
     if (!scope || scope === id) {
+      await Promise.allSettled(
+        [...owner.archiveChanges.values()].map((change) => change.writing),
+      );
       for (const [conversation, session] of owner.sessions) {
         if (session.state.questionBusy && session.completion)
           await session.completion;
