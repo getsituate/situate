@@ -171,8 +171,20 @@ pub(super) fn service(
         let location = situate_core::workspaces::create(root, "Garden")?;
         let path = Path::new(&location.handle);
         let _lease = crate::workspace_preparation::prepare_local(path)?;
-        situate_core::content::ContentStore::open(path)?
-            .create_text("gate.md", "The garden gate opens at ten.\n")?;
+        let mut files = situate_core::content::ContentStore::open(path)?;
+        files.create_text("gate.md", "The garden gate opens at ten.\n")?;
+        if publisher() {
+            use situate_core::content::{OperationOutcome, SaveOutcome};
+            if !matches!(
+                files.create_folder("seed-bed")?,
+                OperationOutcome::Complete { .. }
+            ) || !matches!(
+                files.create_text("seed-bed/soil.txt", "Seedlings · 水\n")?,
+                SaveOutcome::Saved { .. }
+            ) {
+                return Err(INVALID.into());
+            }
+        }
         let mut registry = situate_core::workspace_registry::Registry::default();
         registry.opened(location, true);
         registry.save(&root.join("workspaces-v1.json"))?;

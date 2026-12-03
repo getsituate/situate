@@ -17,6 +17,8 @@ window.syncSmokePair = (() => {
       }).join("")
     );
   })();
+  const newPath = "greenhouse/soil.txt";
+  const nested = "Seedlings · 水\n";
   const afterStop =
     "This note stays on the publishing device and synced copy.\n";
   const require = (condition) => {
@@ -90,6 +92,16 @@ window.syncSmokePair = (() => {
   const read = async (scope, path, expected) => {
     const reply = await file(scope, "read", path);
     require(reply.status === "ok" && reply.document.version.text === expected);
+  };
+  const directoryRevision = async (scope) => {
+    const result = await file(scope, "captureReference", newPath);
+    require(
+      result.status === "ok" &&
+        result.reference.kind === "live" &&
+        result.reference.path === newPath &&
+        /^[0-9a-f]{40}$/u.test(result.reference.anchorRevision),
+    );
+    return result.reference.anchorRevision;
   };
   const publishFile = async (scope, path, contents) => {
     const sync = runtime(scope);
@@ -286,6 +298,28 @@ window.syncSmokePair = (() => {
     await channel.take("offline");
     await publishFile(scope, "frost.md", addition);
     await channel.publish("following");
+
+    await mark("publish-new-directory");
+    await channel.take("directoryReady");
+    const sync = runtime(scope);
+    const before = await quiet(sync);
+    const copied = await invoke("files_request", {
+      request: {
+        workspaceId: scope,
+        operation: "copy",
+        path: "seed-bed",
+        destination: "greenhouse",
+      },
+    });
+    require(copied.status === "ok");
+    const revision = await directoryRevision(scope);
+    await sync("syncNow");
+    await quiet(
+      sync,
+      (status) => status.lastIntegratedAt > (before.lastIntegratedAt ?? 0),
+    );
+    await channel.publish("directory", revision);
+
     await mark("publish-after-peer-stops");
     await channel.take("stopped");
     await publishFile(scope, "pruning.md", afterStop);
@@ -415,6 +449,11 @@ window.syncSmokePair = (() => {
       require(stopped.phase === "paused" && stopped.checkId === null);
       await read(scope, "gate.md", seed);
       await read(scope, "frost.md", addition);
+      await read(scope, newPath, nested);
+      require(
+        (await directoryRevision(scope)) ===
+          (await channel.request("directory")),
+      );
       await invoke("finish_smoke_test", { error: null });
       return;
     }
@@ -469,6 +508,20 @@ window.syncSmokePair = (() => {
       () => time() === expectedTime(integrated.lastIntegratedAt),
       "Verified integration time not shown",
     );
+
+    await mark("verified-new-directory-receive");
+    await channel.publish("directoryReady");
+    const revision = await channel.take("directory");
+    await sync("syncNow");
+    await quiet(
+      sync,
+      (status) =>
+        status.bindingId === binding &&
+        status.lastIntegratedAt > integrated.lastIntegratedAt,
+    );
+    await read(scope, newPath, nested);
+    require((await directoryRevision(scope)) === revision);
+    await channel.publish("directoryApplied");
 
     await mark("stop-on-receiver");
     await click("Stop syncing on this device");

@@ -20,8 +20,20 @@ const frostSha256 =
   "c6b153c4a9fac040f6475ae13f4812c7e030c2fadf5049a6e510a64b5b74aacc";
 const afterStop = "This note stays on the publishing device and synced copy.\n";
 
+async function verifyNewDirectory(workspace) {
+  const root = join(workspace, "greenhouse");
+  assert.ok((await lstat(root)).isDirectory());
+  const path = join(root, "soil.txt");
+  assert.ok((await lstat(path)).isFile());
+  assert.deepEqual(await readFile(path), Buffer.from("Seedlings · 水\n"));
+}
+
 // Use the guest's private owner directory and keep comparison codes in memory.
-export async function pairBridge(path, receiverRelay, verifyOffline) {
+export async function pairBridge(
+  path,
+  receiverRelay,
+  { verifyOffline, verifyDirectoryAbsent, verifyDirectoryReceived },
+) {
   const messages = new Map();
   const codes = new Map();
   const sockets = new Set();
@@ -35,6 +47,9 @@ export async function pairBridge(path, receiverRelay, verifyOffline) {
     following: ["publisher", /^1$/],
     transfer: ["receiver", /^1$/],
     online: ["receiver", /^1$/],
+    directoryReady: ["receiver", /^1$/],
+    directory: ["publisher", /^[0-9a-f]{40}$/],
+    directoryApplied: ["receiver", /^1$/],
     stopped: ["receiver", /^1$/],
     last: ["publisher", /^1$/],
     reopenPaused: ["receiver", /^1$/],
@@ -68,6 +83,16 @@ export async function pairBridge(path, receiverRelay, verifyOffline) {
       await verifyOffline();
       receiverRelay.setOnline(true);
     }
+    if (key === "directoryReady") {
+      if (!messages.has("online")) return "!";
+      await verifyDirectoryAbsent();
+    }
+    if (key === "directory" && !messages.has("directoryReady")) return "!";
+    if (key === "directoryApplied") {
+      if (!messages.has("directory")) return "!";
+      await verifyDirectoryReceived();
+    }
+    if (key === "stopped" && !messages.has("directoryApplied")) return "!";
     messages.set(key, value);
     return "";
   }
@@ -140,11 +165,22 @@ export async function runSyncPairSmoke(executable, { syncPair, signal }) {
     const bridge = await pairBridge(
       join(dirname(paths.api), "pair.sock"),
       receiver,
-      async () => {
-        const installed = await receiverWorkspace(root);
-        await assert.rejects(lstat(join(installed, "frost.md")), {
-          code: "ENOENT",
-        });
+      {
+        verifyOffline: async () => {
+          const installed = await receiverWorkspace(root);
+          await assert.rejects(lstat(join(installed, "frost.md")), {
+            code: "ENOENT",
+          });
+        },
+        verifyDirectoryAbsent: async () => {
+          const installed = await receiverWorkspace(root);
+          await assert.rejects(lstat(join(installed, "greenhouse")), {
+            code: "ENOENT",
+          });
+        },
+        verifyDirectoryReceived: async () => {
+          await verifyNewDirectory(await receiverWorkspace(root));
+        },
       },
     );
     resources.push(bridge);
@@ -180,6 +216,7 @@ export async function runSyncPairSmoke(executable, { syncPair, signal }) {
         await readFile(join(workspace, "gate.md")),
         Buffer.from(seed),
       );
+      await verifyNewDirectory(workspace);
       const frost = await readFile(join(workspace, "frost.md"));
       assert.equal(
         createHash("sha256").update(frost).digest("hex"),
