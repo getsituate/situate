@@ -42,7 +42,7 @@ pub(crate) struct CreatorTarget {
 }
 
 impl CreatorTarget {
-    fn pin_scope(self) -> PinScope {
+    pub(in crate::sync_account) fn pin_scope(self) -> PinScope {
         PinScope {
             binding: self.binding,
             service: self.scope.service,
