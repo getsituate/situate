@@ -567,7 +567,10 @@ const views = computed<{ label: string; icon: IconName }[]>(() => [
       </section>
     </div>
 
-    <div class="sidebar-footer">
+    <div
+      class="sidebar-footer"
+      :class="{ 'has-sync-status': $slots['sync-status'] }"
+    >
       <SituateButton
         variant="plain"
         type="button"
@@ -589,7 +592,7 @@ const views = computed<{ label: string; icon: IconName }[]>(() => [
         @click="emit('plugins')"
         @mousedown.middle.prevent="emit('viewInNewTab', 'plugins')"
       >
-        <SituateIcon name="plugins" />{{ t("navigation.plugins") }}
+        <SituateIcon name="plugins" /><span>{{ t("navigation.plugins") }}</span>
       </SituateButton>
       <SituateButton
         variant="plain"
@@ -614,8 +617,11 @@ const views = computed<{ label: string; icon: IconName }[]>(() => [
         @click="emit('connect')"
         @mousedown.middle.prevent="emit('viewInNewTab', 'settings')"
       >
-        <SituateIcon name="settings" />{{ t("navigation.settings") }}
+        <SituateIcon name="settings" /><span>{{
+          t("navigation.settings")
+        }}</span>
       </SituateButton>
+      <slot name="sync-status" />
     </div>
   </nav>
 </template>
@@ -957,6 +963,20 @@ const views = computed<{ label: string; icon: IconName }[]>(() => [
   margin-top: var(--situate-space-5);
   padding-top: var(--situate-space-3);
   border-top: 1px solid var(--situate-line);
+}
+.sidebar-footer.has-sync-status {
+  flex-wrap: nowrap;
+  align-items: center;
+}
+.has-sync-status .footer-action {
+  min-inline-size: 0;
+  padding-inline: var(--situate-space-1);
+  gap: var(--situate-space-1);
+}
+.has-sync-status .footer-action span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .footer-action {
   display: inline-flex;

@@ -7,21 +7,17 @@ import {
   useId,
   useTemplateRef,
 } from "vue";
-import {
-  formatNumber,
-  localizeError,
-  t,
-  type MessageKey,
-} from "@situate/localization";
+import { localizeError, t, type MessageKey } from "@situate/localization";
 import {
   SituateButton,
   SituateCheckbox,
   SituateDialog,
   SituateInfoButton,
-  SituateProgress,
 } from "@situate/ui";
 import ErrorDialog from "../errors/ErrorDialog.vue";
 import SyncSignIn from "./SyncSignIn.vue";
+import SyncUploadProgress from "./SyncUploadProgress.vue";
+import { syncStatusLabel } from "./status-label";
 import { workspaceSyncSetup, type SetupStatus, type Transfer } from "./setup";
 
 const props = defineProps<{
@@ -37,20 +33,8 @@ const step = ref<"signIn" | "prepare" | "key" | "resume" | "upload">();
 const error = ref<MessageKey>();
 const key = ref("");
 const saved = ref(false);
-const uploadProgress = computed(() => props.transfer?.progress);
 const working = computed(() => props.transfer?.state === "working");
-const interrupted = computed(
-  () => !working.value && props.transfer?.state === "attention",
-);
-const volume = computed(() => {
-  if (!uploadProgress.value) return undefined;
-  const megabytes = (bytes: number) =>
-    formatNumber(bytes / 1_000_000, undefined, { maximumFractionDigits: 2 });
-  return t("syncSetup.uploadVolume", {
-    uploaded: megabytes(uploadProgress.value.uploaded),
-    total: megabytes(uploadProgress.value.total),
-  });
-});
+const interrupted = computed(() => props.transfer?.state === "attention");
 let email = "";
 let attemptId = "";
 let confirmationId = "";
@@ -176,21 +160,7 @@ async function dismissError() {
   <section class="settings-group sync-setup" :aria-labelledby="`${id}-status`">
     <div class="sync-setup-heading">
       <h3 :id="`${id}-status`" ref="heading" tabindex="-1">
-        {{
-          t(
-            working
-              ? "syncSetup.uploading"
-              : interrupted
-                ? "syncSetup.interrupted"
-                : status === "published"
-                  ? "syncSetup.published"
-                  : status === "linked"
-                    ? "syncSetup.linked"
-                    : status === "pending"
-                      ? "syncSetup.pending"
-                      : "syncSetup.localStatus",
-          )
-        }}
+        {{ syncStatusLabel({ status, transfer }) }}
       </h3>
       <SituateInfoButton
         v-if="interrupted"
@@ -205,28 +175,17 @@ async function dismissError() {
       {{ t("syncSetup.preparing") }}
     </p>
     <template v-else-if="working">
-      <SituateProgress
-        :label="t('syncSetup.uploadProgress')"
-        :value="uploadProgress?.uploaded"
-        :max="uploadProgress?.total"
-        :aria-valuetext="volume"
-      />
-      <p v-if="volume" class="sync-setup-volume">{{ volume }}</p>
+      <SyncUploadProgress :progress="transfer?.progress" />
       <p>{{ t("syncSetup.uploadingHelp") }}</p>
     </template>
     <p v-else-if="status === 'published'">{{ t("syncSetup.publishedHelp") }}</p>
     <p v-else-if="status === 'linked'">{{ t("syncSetup.linkedHelp") }}</p>
     <template v-else>
-      <template v-if="interrupted && uploadProgress">
-        <SituateProgress
-          class="paused-upload"
-          :label="t('syncSetup.uploadProgress')"
-          :value="uploadProgress.uploaded"
-          :max="uploadProgress.total"
-          :aria-valuetext="volume"
-        />
-        <p v-if="volume" class="sync-setup-volume">{{ volume }}</p>
-      </template>
+      <SyncUploadProgress
+        v-if="interrupted && transfer?.progress"
+        :progress="transfer.progress"
+        paused
+      />
       <p
         v-if="
           !interrupted || (transfer?.state === 'attention' && transfer.capacity)
@@ -304,13 +263,6 @@ async function dismissError() {
   display: flex;
   align-items: center;
   gap: var(--situate-space-2);
-}
-.paused-upload {
-  --situate-accent-strong: var(--situate-muted);
-}
-.sync-setup-volume {
-  color: var(--situate-muted);
-  font-variant-numeric: tabular-nums;
 }
 .sync-setup-key {
   display: grid;

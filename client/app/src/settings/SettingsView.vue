@@ -1,5 +1,4 @@
 <script setup lang="ts">
-import { listen } from "@tauri-apps/api/event";
 import {
   computed,
   defineAsyncComponent,
@@ -51,13 +50,7 @@ import {
 } from "../diagnostics/incidents";
 import { analyticsPreference } from "../analytics/runtime";
 import UpdateSymbol from "../updates/UpdateSymbol.vue";
-import { useSyncPilot } from "../synchronization/pilot";
-import {
-  workspaceSyncSetup,
-  type SetupStatus,
-  type Transfer,
-  type TransferEvent,
-} from "../synchronization/setup";
+import type { SetupSnapshot, SetupStatus } from "../synchronization/setup";
 import type { Accent, AppearanceSnapshot } from "./accents";
 import type { WorkspaceTheme } from "./theme-tokens";
 import type { WorkspaceAiSettings } from "../ai/settings";
@@ -93,6 +86,7 @@ const props = defineProps<{
   presentation?: PresentationValue;
   incidentHistory?: IncidentHistory;
   incidentRequest?: DiagnosticIncident;
+  sync?: SetupSnapshot | null;
 }>();
 const incidentHistory = props.incidentHistory ?? createIncidentHistory();
 const emit = defineEmits<{
@@ -108,6 +102,7 @@ const emit = defineEmits<{
   overview: [];
   presentation: [value: PresentationValue];
   incidentReviewed: [];
+  syncStatus: [scope: string, status: SetupStatus];
 }>();
 const id = useId();
 const providerWorkspace = computed(() =>
@@ -196,62 +191,10 @@ function updateShortcutSearch(search: string) {
   });
 }
 const aiVisited = ref(false);
-const { enabled: syncEnabled } = useSyncPilot(
-  () => !props.mobile && !!props.workspaceScope,
-);
-const syncStatus = ref<SetupStatus | null>(null);
-const transfer = ref<Transfer | null>(null);
-const syncAvailable = computed(() => syncStatus.value !== null);
-watch(
-  [() => props.workspaceScope, syncEnabled],
-  async ([scope, enabled], _, onCleanup) => {
-    syncStatus.value = null;
-    transfer.value = null;
-    if (!scope || !enabled) {
-      if (page.value === "sync") void openPage("formats");
-      return;
-    }
-    let current = true;
-    let published = false;
-    const listening = listen<string>(
-      "workspace-sync-published",
-      ({ payload }) => {
-        if (current && payload === scope) {
-          published = true;
-          syncStatus.value = "published";
-        }
-      },
-    ).catch(() => undefined);
-    let changed = false;
-    const transferListening = listen<TransferEvent>(
-      "workspace-sync-transfer",
-      ({ payload }) => {
-        if (current && payload.scope === scope) {
-          changed = true;
-          transfer.value = payload.transfer;
-        }
-      },
-    ).catch(() => undefined);
-    onCleanup(() => {
-      current = false;
-      void listening.then((stop) => stop?.());
-      void transferListening.then((stop) => stop?.());
-    });
-    await listening;
-    await transferListening;
-    if (!current) return;
-    const reply = await workspaceSyncSetup(scope, { action: "status" }).catch(
-      () => null,
-    );
-    if (current && !published && reply?.kind === "status") {
-      syncStatus.value = reply.status;
-      if (!changed) transfer.value = reply.transfer ?? null;
-    }
-    if (current && !syncAvailable.value && page.value === "sync")
-      void openPage("formats");
-  },
-  { immediate: true },
-);
+const syncAvailable = computed(() => !!props.sync && !!props.workspaceScope);
+watch(syncAvailable, (available) => {
+  if (!available && page.value === "sync") void openPage("formats");
+});
 watch(
   [page, () => props.workspaceScope],
   ([value, scope], previous) => {
@@ -646,12 +589,12 @@ function change(field: "language" | keyof Formats, event: Event): void {
             @reviewed="emit('incidentReviewed')"
           />
           <SyncSetupSettings
-            v-if="page === 'sync' && workspaceScope && syncStatus"
+            v-if="page === 'sync' && workspaceScope && sync"
             :key="workspaceScope"
             :scope="workspaceScope"
-            :status="syncStatus"
-            :transfer="transfer"
-            @status="syncStatus = $event"
+            :status="sync.status"
+            :transfer="sync.transfer"
+            @status="emit('syncStatus', workspaceScope, $event)"
           />
           <UpdateSettings v-if="page === 'updates' && updates.supported" />
           <AboutSituate v-if="page === 'about'" />

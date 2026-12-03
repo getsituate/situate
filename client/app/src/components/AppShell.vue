@@ -30,6 +30,8 @@ import { scheduleConversationPrefetch } from "../ai/conversation-prefetch";
 import { investigationContext, type ActionIssue } from "../ai/chat-recovery";
 import { captureReference } from "../files/reference-operations";
 import AppSidebar from "./AppSidebar.vue";
+import SyncIndicator from "../synchronization/SyncIndicator.vue";
+import { useSyncSetupStatus } from "../synchronization/useSyncSetupStatus";
 import SituateErrorScreen from "./SituateErrorScreen.vue";
 import ErrorActions from "../errors/ErrorActions.vue";
 import ErrorDialog from "../errors/ErrorDialog.vue";
@@ -235,7 +237,11 @@ const sidebarCollapsed = ref(false);
 const sidebarWidth = ref(300);
 const sidebarId = useId();
 const navigationOpen = ref(false);
-function showSettings(page?: "updates" | "dictation") {
+const { sync, updateStatus: updateSyncStatus } = useSyncSetupStatus(
+  () => props.currentWorkspaceId,
+  () => !!props.mobile,
+);
+function showSettings(page?: "updates" | "dictation" | "sync") {
   return open({ kind: "view", viewId: "settings", contentId: page });
 }
 function showSettingsOverview(pane: Pane, ticket: NavigationTicket) {
@@ -257,6 +263,10 @@ function showSettingsOverview(pane: Pane, ticket: NavigationTicket) {
     return;
   }
   return open({ kind: "view", viewId: "settings" }, ticket, null);
+}
+function showSyncSettings() {
+  closeNavigation();
+  void showSettings("sync");
 }
 async function showUpdates(): Promise<boolean> {
   const owner = ui.value;
@@ -1314,7 +1324,11 @@ const sidebarActions = {
       class="desktop-sidebar"
       :style="{ flexBasis: `${sidebarWidth}px` }"
     >
-      <AppSidebar v-bind="sidebar" v-on="sidebarActions" />
+      <AppSidebar v-bind="sidebar" v-on="sidebarActions">
+        <template v-if="sync" #sync-status
+          ><SyncIndicator :sync="sync" @settings="showSyncSettings"
+        /></template>
+      </AppSidebar>
       <SituateResizeHandle
         v-model="sidebarWidth"
         :min="224"
@@ -1480,6 +1494,8 @@ const sidebarActions = {
                     : undefined
                 "
                 @incident-reviewed="incidentRequest = undefined"
+                :sync="sync"
+                @sync-status="updateSyncStatus"
                 @presentation="retain"
                 @accent="chooseAccent"
                 @theme="theme.select($event)"
@@ -1610,7 +1626,11 @@ const sidebarActions = {
       @close="navigationOpen = drawer?.open ?? false"
       @click="$event.target === drawer && closeNavigation()"
     >
-      <AppSidebar v-if="!wide" v-bind="sidebar" drawer v-on="sidebarActions" />
+      <AppSidebar v-if="!wide" v-bind="sidebar" drawer v-on="sidebarActions">
+        <template v-if="sync" #sync-status
+          ><SyncIndicator :sync="sync" @settings="showSyncSettings"
+        /></template>
+      </AppSidebar>
     </SituateDialog>
     <GuideOverlay
       v-if="workingGuide && shell"
