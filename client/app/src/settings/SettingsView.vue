@@ -52,7 +52,12 @@ import {
 import { analyticsPreference } from "../analytics/runtime";
 import UpdateSymbol from "../updates/UpdateSymbol.vue";
 import { useSyncPilot } from "../synchronization/pilot";
-import { workspaceSyncSetup, type SetupStatus } from "../synchronization/setup";
+import {
+  workspaceSyncSetup,
+  type SetupStatus,
+  type Transfer,
+  type TransferEvent,
+} from "../synchronization/setup";
 import type { Accent, AppearanceSnapshot } from "./accents";
 import type { WorkspaceTheme } from "./theme-tokens";
 import type { WorkspaceAiSettings } from "../ai/settings";
@@ -195,11 +200,13 @@ const { enabled: syncEnabled } = useSyncPilot(
   () => !props.mobile && !!props.workspaceScope,
 );
 const syncStatus = ref<SetupStatus | null>(null);
+const transfer = ref<Transfer | null>(null);
 const syncAvailable = computed(() => syncStatus.value !== null);
 watch(
   [() => props.workspaceScope, syncEnabled],
   async ([scope, enabled], _, onCleanup) => {
     syncStatus.value = null;
+    transfer.value = null;
     if (!scope || !enabled) {
       if (page.value === "sync") void openPage("formats");
       return;
@@ -215,17 +222,31 @@ watch(
         }
       },
     ).catch(() => undefined);
+    let changed = false;
+    const transferListening = listen<TransferEvent>(
+      "workspace-sync-transfer",
+      ({ payload }) => {
+        if (current && payload.scope === scope) {
+          changed = true;
+          transfer.value = payload.transfer;
+        }
+      },
+    ).catch(() => undefined);
     onCleanup(() => {
       current = false;
       void listening.then((stop) => stop?.());
+      void transferListening.then((stop) => stop?.());
     });
     await listening;
+    await transferListening;
     if (!current) return;
     const reply = await workspaceSyncSetup(scope, { action: "status" }).catch(
       () => null,
     );
-    if (current && !published && reply?.kind === "status")
+    if (current && !published && reply?.kind === "status") {
       syncStatus.value = reply.status;
+      if (!changed) transfer.value = reply.transfer ?? null;
+    }
     if (current && !syncAvailable.value && page.value === "sync")
       void openPage("formats");
   },
@@ -629,6 +650,7 @@ function change(field: "language" | keyof Formats, event: Event): void {
             :key="workspaceScope"
             :scope="workspaceScope"
             :status="syncStatus"
+            :transfer="transfer"
             @status="syncStatus = $event"
           />
           <UpdateSettings v-if="page === 'updates' && updates.supported" />

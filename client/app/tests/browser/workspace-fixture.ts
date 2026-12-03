@@ -1572,6 +1572,7 @@ export async function workspaceFixture(
       });
       const appearanceListeners = new Set<number>();
       const syncPublicationListeners = new Set<number>();
+      const syncTransferListeners = new Set<number>();
       const dictationListeners = new Map<number, string>();
       const dictation = {
         supported: true,
@@ -1797,15 +1798,27 @@ export async function workspaceFixture(
             if (command === "workspace_sync_setup") {
               const setup = Reflect.get(window, "__syncSetupInvoke");
               return setup
-                ? setup(args, () => {
-                    for (const id of syncPublicationListeners) {
-                      callbacks.get(id)?.({
-                        event: "workspace-sync-published",
-                        id,
-                        payload: args.scope,
-                      });
-                    }
-                  })
+                ? setup(
+                    args,
+                    () => {
+                      for (const id of syncPublicationListeners) {
+                        callbacks.get(id)?.({
+                          event: "workspace-sync-published",
+                          id,
+                          payload: args.scope,
+                        });
+                      }
+                    },
+                    (transfer: unknown) => {
+                      for (const id of syncTransferListeners) {
+                        callbacks.get(id)?.({
+                          event: "workspace-sync-transfer",
+                          id,
+                          payload: { scope: args.scope, transfer },
+                        });
+                      }
+                    },
+                  )
                 : { kind: "status", status: null };
             }
             if (command === "sync_restore") {
@@ -1987,6 +2000,8 @@ export async function workspaceFixture(
                 pluginUpdates.add(Number(args.handler));
               if (args.event === "workspace-sync-published")
                 syncPublicationListeners.add(Number(args.handler));
+              if (args.event === "workspace-sync-transfer")
+                syncTransferListeners.add(Number(args.handler));
               return Number(args.handler);
             }
             if (command === "plugin:event|unlisten") {
@@ -1995,6 +2010,7 @@ export async function workspaceFixture(
               conversationListeners.delete(Number(args.eventId));
               appearanceListeners.delete(Number(args.eventId));
               syncPublicationListeners.delete(Number(args.eventId));
+              syncTransferListeners.delete(Number(args.eventId));
               recoveryListeners.delete(Number(args.eventId));
               dictationListeners.delete(Number(args.eventId));
               pluginUpdates.delete(Number(args.eventId));

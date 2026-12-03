@@ -1,4 +1,4 @@
-import { Channel, invoke } from "@tauri-apps/api/core";
+import { invoke } from "@tauri-apps/api/core";
 
 export type SetupStatus = "local" | "pending" | "published" | "linked";
 
@@ -18,21 +18,16 @@ type SetupRequest =
     };
 
 type SetupReply =
-  | { kind: "status"; status: SetupStatus | null }
+  | { kind: "status"; status: SetupStatus | null; transfer?: Transfer }
   | { kind: "key"; key: string; confirmationId: string }
   | { kind: "resume" | "published" | "cancelled" };
 
 export type UploadProgress = { uploaded: number; total: number };
+export type Transfer =
+  | { state: "working"; progress: UploadProgress | null }
+  | { state: "attention"; progress: UploadProgress | null; capacity: boolean };
+export type TransferEvent = { scope: string; transfer: Transfer | null };
 
-export function workspaceSyncSetup(
-  scope: string,
-  request: SetupRequest,
-  onProgress?: (progress: UploadProgress) => void,
-) {
-  const progress = onProgress ? new Channel(onProgress) : undefined;
-  return invoke<SetupReply>("workspace_sync_setup", {
-    scope,
-    request,
-    progress,
-  });
+export function workspaceSyncSetup(scope: string, request: SetupRequest) {
+  return invoke<SetupReply>("workspace_sync_setup", { scope, request });
 }
