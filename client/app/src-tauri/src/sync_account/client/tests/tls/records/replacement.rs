@@ -115,6 +115,10 @@ impl Scenario {
     async fn preview(&self, tls: &mut TlsFixture) {
         self.identify(tls).await;
         self.send_page(tls, &self.page).await;
+        self.send_manifest(tls).await;
+    }
+
+    async fn send_manifest(&self, tls: &mut TlsFixture) {
         let request = RetainedUnitRequest {
             scope: self.target.scope,
             id: self.manifest.reference.id,
@@ -215,7 +219,14 @@ async fn lost_replacement_reply_keeps_exact_ciphertext_until_replayed_and_pinned
         ),
         fixture.identify(&mut tls)
     );
+    let mut displayed = false;
+    let outcome = outcome.map(|consent| consent.with_key_for_display(|_| displayed = true));
+    assert!(
+        !displayed,
+        "an unresolved request must not produce a new preview"
+    );
     assert!(matches!(outcome, Err(RecoveryError::Pending)));
+    assert_eq!(journal.pending().unwrap().unwrap().body(), exact);
 
     let original = RecoveryReplacementRequest::decode(&exact).unwrap();
     let lookup = RecoveryReplacementRequest::read_receipt(scope, original.operation());
@@ -319,9 +330,24 @@ async fn stale_lookup_is_not_terminal_for_the_sealed_request_until_exact_retry()
         copy: Some(scope.copy),
         device: scope.device,
     };
-    journal
-        .prepare(&PendingMutation::new(scope.binding, key, exact.clone()).unwrap())
-        .unwrap();
+    let pending = PendingMutation::new(scope.binding, key, exact.clone()).unwrap();
+    let (outcome, ()) = tokio::join!(
+        prepare(
+            records(),
+            vault.clone(),
+            data.path(),
+            fixture.target,
+            &fixture.signing
+        ),
+        async {
+            fixture.identify(&mut tls).await;
+            fixture.send_page(&mut tls, &fixture.page).await;
+            journal.prepare(&pending).unwrap();
+            fixture.send_manifest(&mut tls).await;
+        }
+    );
+    assert!(matches!(outcome, Err(RecoveryError::Pending)));
+    assert_eq!(journal.pending().unwrap().unwrap().body(), exact);
     let lookup =
         RecoveryReplacementRequest::read_receipt(fixture.target.scope, request.operation());
     let stale = EntryReceipt::Rejected(ReservationRejection::StaleState);
