@@ -16,11 +16,11 @@ if [[ ${1:-} == --device ]]; then
     slice=ios-arm64
     info=basic_Info.plist
 fi
-if [[ $# != 1 || ! $1 =~ ^[0-9A-Fa-f-]{36}$ || $(uname -m) != arm64 ]]; then
-    printf '%s\n' 'Usage: bash client/scripts/build-ios-shell-preview.sh [--device] DESTINATION_UUID (Apple Silicon)' >&2
+if [[ $(uname -m) != arm64 || $# -gt 1 || ( $platform == simulator && $# != 1 ) || ( $# == 1 && ! ${1:-} =~ ^[0-9A-Fa-f-]{36}$ ) ]]; then
+    printf '%s\n' 'Usage: bash client/scripts/build-ios-shell-preview.sh DESTINATION_UUID | --device (Apple Silicon)' >&2
     exit 2
 fi
-destination=$1
+destination=${1:-}
 client=$(cd "$(dirname "$0")/.." && pwd -P)
 mkdir -p "$client/target"
 work=$(mktemp -d "$client/target/ios-shell-preview.XXXXXX")

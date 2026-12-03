@@ -35,13 +35,41 @@ export function shellKitInputs(root, directory) {
   return { resources, frameworks };
 }
 
-export function workerProjectSpec(source, paths, kit, { bundleId, team } = {}) {
+export function workerProjectSpec(
+  source,
+  paths,
+  kit,
+  { bundleId, team, signing, internalBetaEncryptionExempt = false } = {},
+) {
   const beta = bundleId === SHELL_BETA_BUNDLE;
   if (
-    (beta && !/^[A-Z0-9]{10}$/.test(team ?? "")) ||
+    (beta && team !== undefined && !/^[A-Z0-9]{10}$/.test(team)) ||
     (!beta && bundleId !== SHELL_SMOKE_BUNDLE)
   )
     throw new Error("Unexpected iOS shell worker identity.");
+  if (internalBetaEncryptionExempt && !beta)
+    throw new Error(
+      "The encryption exemption only applies to the internal iOS beta.",
+    );
+  if (
+    signing &&
+    (!beta ||
+      !/^[A-Z0-9]{10}$/.test(signing.team) ||
+      !/^[A-F0-9]{40}$/.test(signing.identity))
+  )
+    throw new Error("Unexpected iOS distribution signing settings.");
+  const signingSettings = (identifier) => {
+    if (!signing) return [];
+    const profile = signing.profiles[identifier];
+    if (!/^[\da-f-]{36}$/i.test(profile ?? ""))
+      throw new Error("Missing iOS distribution profile for an app target.");
+    return [
+      "        CODE_SIGN_STYLE: Manual",
+      `        CODE_SIGN_IDENTITY: "${signing.identity}"`,
+      `        DEVELOPMENT_TEAM: "${signing.team}"`,
+      `        PROVISIONING_PROFILE_SPECIFIER: "${profile}"`,
+    ];
+  };
   const host = source.match(
     /^      PRODUCT_BUNDLE_IDENTIFIER: "?([\w.-]+)"?$/m,
   )?.[1];
@@ -59,6 +87,10 @@ export function workerProjectSpec(source, paths, kit, { bundleId, team } = {}) {
       throw new Error("Unexpected iOS shell worker target settings.");
     source = source.replace(anchor, `${entries.join("\n")}\n${anchor}`);
   };
+  if (internalBetaEncryptionExempt)
+    inject(`        CFBundleVersion: "${build}"`, [
+      "        ITSAppUsesNonExemptEncryption: false",
+    ]);
   const workerSource = (name) =>
     JSON.stringify(join(paths.native, "ios-shell", name));
   inject("      - path: ../../PrivacyInfo.xcprivacy", [
@@ -68,6 +100,7 @@ export function workerProjectSpec(source, paths, kit, { bundleId, team } = {}) {
   inject("        ENABLE_BITCODE: false", [
     '        SWIFT_VERSION: "5.0"',
     "        EX_ENABLE_EXTENSION_POINT_GENERATION: YES",
+    ...signingSettings(bundleId),
   ]);
   inject("      - sdk: CoreGraphics.framework", [
     "      - target: SituateShellWorker",
@@ -93,10 +126,15 @@ export function workerProjectSpec(source, paths, kit, { bundleId, team } = {}) {
     "    settings:",
     "      base:",
     `        PRODUCT_BUNDLE_IDENTIFIER: ${bundleId}.shell-worker`,
-    ...(beta
+    ...signingSettings(`${bundleId}.shell-worker`),
+    ...(beta && team && !signing
       ? [
           `        DEVELOPMENT_TEAM: "${team}"`,
           "        CODE_SIGN_STYLE: Automatic",
+        ]
+      : []),
+    ...(beta
+      ? [
           "        SWIFT_ACTIVE_COMPILATION_CONDITIONS: $(inherited) SITUATE_TESTFLIGHT",
         ]
       : []),

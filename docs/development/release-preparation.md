@@ -70,6 +70,25 @@ After successful macOS publication, the Slack release notification includes reas
 
 A migration can take its minimum app version from the first completed release that contains it. The migration declares that choice in Rust and lists its numeric ID in `client/crates/situate-migrations/release-minimum-versions.json`. Release preparation seals the candidate's assignment in `release-inputs.json` and embeds it in the app. Later candidates reuse assignments from verified completed releases; drafts and failed candidates do not set the minimum for future releases. Once a migration succeeds, the workspace records its minimum in `.situate/migrations.json`.
 
+## iOS beta archive
+
+Every [release creation run](../../.github/workflows/release-macos.yml) that creates a GitHub Release also builds and uploads the internal iOS beta. The job uses Xcode 26.5 on the same ARM64 runner and reuses the reserved source, version and build number. Configure these secrets in the protected `macos-release` environment before merging changes to the release workflow:
+
+| Secret                                                                        | Value                                                                                                                                                           |
+| ----------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `APPLE_TEAM_ID`                                                               | Apple developer team for the app and shell worker.                                                                                                              |
+| `APPLE_IOS_DISTRIBUTION_P12_BASE64` and `APPLE_IOS_DISTRIBUTION_P12_PASSWORD` | An Apple Distribution certificate with its private key, as a Base64-encoded password-protected `.p12`. A Developer ID certificate for macOS does not work here. |
+| `APPLE_IOS_APP_PROFILE_BASE64` and `APPLE_IOS_WORKER_PROFILE_BASE64`          | Base64-encoded App Store provisioning profiles for `com.getsituate.app` and `com.getsituate.app.shell-worker`. Both must include the distribution certificate.  |
+| `APPLE_API_KEY`, `APPLE_API_ISSUER`, `APPLE_API_PRIVATE_KEY`                  | An App Store Connect API key with upload access to Situate.                                                                                                     |
+
+The release job signs and checks the IPA before uploading it to App Store Connect. It does not publish the IPA as a GitHub Release asset or workflow artifact. An iOS failure fails the release job, but the desktop publication can still proceed if the job already created the GitHub Release. If delivery is uncertain, check the exact build in App Store Connect before running another upload. A successful upload is not yet a processed TestFlight build.
+
+### Configure internal TestFlight distribution
+
+1. Complete [Apple's export compliance determination](https://developer.apple.com/help/app-store-connect/manage-app-information/determine-and-upload-app-encryption-documentation/) for the signed app and intended distribution. Include the app's linked cryptographic libraries, including `rustls` for HTTPS and `ring` for local AES-256-GCM storage. Neither the use of AES nor the absence of a proprietary cipher establishes an exemption.
+2. The internal iOS beta archive sets `ITSAppUsesNonExemptEncryption` to `NO`: App Store Connect does not require documentation for this encryption configuration and internal-only distribution. Preserve that value in the signed beta. Recheck the determination before changing the app's cryptography or extending its distribution. If Apple requires documentation for a later build, set the value to `YES` and include the approved `ITSEncryptionExportComplianceCode`.
+3. Enable [automatic distribution](https://developer.apple.com/help/app-store-connect/test-a-beta-version/add-internal-testers/) for the intended internal TestFlight group. Apple distributes eligible builds after processing. External testing has a separate review process.
+
 ## Published migration checkpoint
 
 Content assignment, compatibility and host availability have different baselines. Completed public GitHub Releases count as published app versions for compatibility, even without host promotion. The host inventory remains authoritative for website/update availability and the installed predecessor used in updater qualification.

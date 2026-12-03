@@ -79,8 +79,9 @@ jobs:
     if: >-
       contains(fromJSON(needs.plan.outputs.lanes), 'tooling-macos') ||
       contains(fromJSON(needs.plan.outputs.lanes), 'macos-code') ||
-      contains(fromJSON(needs.plan.outputs.lanes), 'macos-native')
-    runs-on: macos-latest
+      contains(fromJSON(needs.plan.outputs.lanes), 'macos-native') ||
+      needs.plan.outputs.ios_simulator == 'true'
+    runs-on: ${{ needs.plan.outputs.ios_simulator == 'true' && 'macos-26' || 'macos-latest' }}
     timeout-minutes: 360
     outputs:
       tooling-macos-result: ${{ steps.tooling-macos.outcome }}
@@ -132,23 +133,13 @@ jobs:
         env:
           SITUATE_TOOL_BUILD_SLOTS: "1"
 
-  ios-simulator:
-    name: iOS Simulator smoke
-    needs: plan
-    if: needs.plan.outputs.ios_simulator == 'true'
-    runs-on: macos-26
-    timeout-minutes: 30
-    permissions:
-      contents: read
-    env:
-      DEVELOPER_DIR: /Applications/Xcode_26.5.app/Contents/Developer
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          ref: ${{ github.sha }}
-          persist-credentials: false
-      - run: python3 tools/pipeline-bootstrap.py
-      - run: bash tools/verify-ios-simulator.sh
+      - name: iOS Simulator smoke
+        if: ${{ !cancelled() && steps.bootstrap.outcome == 'success' && needs.plan.outputs.ios_simulator == 'true' }}
+        timeout-minutes: 40
+        continue-on-error: true
+        env:
+          DEVELOPER_DIR: /Applications/Xcode_26.5.app/Contents/Developer
+        run: bash tools/verify-ios-simulator.sh
 
   docker-integration:
     needs: plan

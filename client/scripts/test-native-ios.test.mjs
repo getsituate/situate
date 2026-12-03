@@ -41,6 +41,11 @@ import {
   toolData,
   validateSimulator,
 } from "./test-native-ios.mjs";
+import {
+  SHELL_BETA_BUNDLE,
+  SHELL_SMOKE_BUNDLE,
+  workerProjectSpec,
+} from "./ios-shell-worker-project.mjs";
 
 test("the native frontend build enables only the smoke IPC trace configuration", (t) => {
   const root = directory(t);
@@ -281,6 +286,56 @@ targets:
   assert.doesNotMatch(extension, /dash\.framework/);
   assert.ok(extension.includes("@executable_path/../../Frameworks"));
   assert.match(extension, /bridge\.m/);
+  assert.doesNotMatch(workerSpec, /ITSAppUsesNonExemptEncryption/);
+  const betaSource = source.replace(
+    "PRODUCT_BUNDLE_IDENTIFIER: dev.situate.client",
+    `PRODUCT_BUNDLE_IDENTIFIER: ${SHELL_BETA_BUNDLE}`,
+  );
+  const beta = workerProjectSpec(betaSource, paths, kit, {
+    bundleId: SHELL_BETA_BUNDLE,
+  });
+  assert.doesNotMatch(beta, /ITSAppUsesNonExemptEncryption/);
+  const declared = workerProjectSpec(betaSource, paths, kit, {
+    bundleId: SHELL_BETA_BUNDLE,
+    internalBetaEncryptionExempt: true,
+  }).split("\n  SituateShellWorker:\n");
+  assert.match(declared[0], /^        ITSAppUsesNonExemptEncryption: false$/m);
+  assert.doesNotMatch(declared[1], /ITSAppUsesNonExemptEncryption/);
+  const signed = workerProjectSpec(betaSource, paths, kit, {
+    bundleId: SHELL_BETA_BUNDLE,
+    signing: {
+      team: "AAAAAAAAAA",
+      identity: "F".repeat(40),
+      profiles: {
+        [SHELL_BETA_BUNDLE]: "00000000-0000-4000-8000-000000000001",
+        [`${SHELL_BETA_BUNDLE}.shell-worker`]:
+          "00000000-0000-4000-8000-000000000002",
+      },
+    },
+  }).split("\n  SituateShellWorker:\n");
+  assert.match(signed[0], /CODE_SIGN_STYLE: Manual/);
+  assert.match(
+    signed[0],
+    /PROVISIONING_PROFILE_SPECIFIER: "00000000-0000-4000-8000-000000000001"/,
+  );
+  assert.match(signed[1], /CODE_SIGN_STYLE: Manual/);
+  assert.match(
+    signed[1],
+    /PROVISIONING_PROFILE_SPECIFIER: "00000000-0000-4000-8000-000000000002"/,
+  );
+  assert.throws(
+    () =>
+      workerProjectSpec(
+        betaSource.replace(SHELL_BETA_BUNDLE, SHELL_SMOKE_BUNDLE),
+        paths,
+        kit,
+        {
+          bundleId: SHELL_SMOKE_BUNDLE,
+          internalBetaEncryptionExempt: true,
+        },
+      ),
+    /only applies to the internal iOS beta/,
+  );
   const args = smokeSessionArgs(paths, true, true);
   assert.equal(
     args.at(-3),

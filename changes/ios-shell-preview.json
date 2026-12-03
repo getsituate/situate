@@ -11,5 +11,5 @@
       "entries": []
     }
   },
-  "emptyReason": "The bundled shell is available only in explicitly configured iOS Simulator debug builds."
+  "emptyReason": "The bundled shell affects only iOS preview builds and the internal TestFlight beta."
 }

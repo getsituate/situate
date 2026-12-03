@@ -98,13 +98,14 @@ const windowsNative = (file) =>
     ));
 const nonIosInputs = [
   /^client\/app\/tests\//,
-  /^client\/app\/src-tauri\/(?:dictation\/|windows\/|tauri\.(?:android|macos|windows)\.conf\.json$)/,
-  /^client\/crates\/(?:situate-host-(?:macos|windows|posix)\/|tauri-plugin-[^/]+\/android\/)/,
+  /^client\/app\/src-tauri\/(?:windows\/|tauri\.(?:android|macos|windows)\.conf\.json$)/,
+  /^client\/crates\/(?:situate-host-windows\/|situate-host-macos\/src\/external(?:\/|\.rs$)|tauri-plugin-[^/]+\/android\/)/,
 ];
 const iosBuildInputs = [
   /^(?:package(?:-lock)?\.json|\.github\/workflows\/verify\.yml)$/,
-  /^client\/scripts\/(?:agent-e2e-(?:fixture|runtime)|ai-catalog|bundle-report|localization-check|plugin-api|release-history|ui-boundary)\.mjs$/,
-  /^tools\/(?:verify-ios-simulator|pipeline(?:-bootstrap|-container|-plan)?|actions-adapter|compiler-cache|test(?:-inputs)?|npm-ci|run-coordinated|worktree-supervisor)\.(?:mjs|py|sh)$/,
+  /^client\/scripts\/(?:agent-e2e-(?:fixture|runtime)|ai-catalog|bundle-report|ios-[^/]+|localization-check|plugin-api|release-history|ui-boundary)\.mjs$/,
+  /^client\/scripts\/(?:build-ios-shell-preview\.sh|ios-shell-catalog\.py)$/,
+  /^tools\/(?:ios-build-tools|verify-ios-simulator|pipeline(?:-bootstrap|-container|-plan)?|actions-adapter|compiler-cache|test(?:-inputs)?|npm-ci|run-coordinated|worktree-supervisor)\.(?:mjs|py|sh)$/,
 ];
 export function iosSimulatorAffected(file) {
   if (

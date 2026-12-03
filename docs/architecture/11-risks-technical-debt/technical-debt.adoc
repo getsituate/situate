@@ -24,3 +24,10 @@ This register records known implementation and verification gaps that affect mai
 *Status:* Open. macOS and Windows still ship a read-only XChaCha20-Poly1305 path so upgrades can recover local secrets written by older releases, even when users skip versions. New writes use AES-256-GCM. The legacy reader adds a cryptographic dependency and migration paths to maintain and test. iOS does not ship this reader (<<adr-0026,ADR-0026>>).
 
 *Owner and follow-up:* The client maintainers should review the remaining upgrade paths when revising desktop release compatibility. Remove the reader and its dependency only after verifying that no supported upgrade needs it, including direct upgrades that skip intermediate releases. The time since the AES-256-GCM rollout alone does not establish that old records have been migrated.
+
+[[debt-ios-bundled-cryptography]]
+==== Bundled cryptography on iOS
+
+*Status:* Open. The iOS beta uses `rustls` for HTTPS and `ring` for AES-256-GCM local secret storage. Both supply cryptography outside the Apple operating system. The iOS release owner must account for the complete signed app, including its linked libraries, when determining export compliance.
+
+*Owner and follow-up:* Evaluate using `URLSession` for HTTPS and CryptoKit for local secret encryption before changing the iOS cryptographic dependencies. Verify that provider login, streaming, cancellation, and certificate checks still work and that upgraded builds can read credentials written by earlier betas. Recheck the export compliance determination against the resulting signed package and intended distribution.
