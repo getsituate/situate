@@ -30,6 +30,12 @@ pub(crate) mod recovery;
 #[cfg(desktop)]
 pub(crate) mod reservation;
 #[cfg(desktop)]
+#[allow(
+    dead_code,
+    reason = "Native restart has no workspace replacement caller yet."
+)]
+pub(crate) mod restart;
+#[cfg(desktop)]
 #[cfg_attr(
     not(test),
     expect(

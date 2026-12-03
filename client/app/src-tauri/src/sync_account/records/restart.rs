@@ -7,14 +7,18 @@ use super::{RecordError, Records, unconfirmed};
 
 const MAX_RESTART_REPLY_BYTES: usize = 256;
 
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "Native restart is not exposed through IPC.")
-)]
 impl Records<'_> {
     pub(in crate::sync_account) async fn restart(
         &self,
         request: &RestartRequest,
+    ) -> Result<RestartReceipt, RecordError> {
+        self.post_restart_packet(request, request.encode()).await
+    }
+
+    pub(in crate::sync_account) async fn post_restart_packet(
+        &self,
+        request: &RestartRequest,
+        bytes: Vec<u8>,
     ) -> Result<RestartReceipt, RecordError> {
         let mutation = !matches!(request, RestartRequest::ReadReceipt { .. });
         if let RestartRequest::Cutover {
@@ -31,8 +35,7 @@ impl Records<'_> {
         {
             return Err(RecordError::InvalidInput);
         }
-        let bytes = request.encode();
-        if bytes.len() > MAX_PUBLICATION_REQUEST_BYTES {
+        if bytes.len() > MAX_PUBLICATION_REQUEST_BYTES || bytes != request.encode() {
             return Err(RecordError::InvalidInput);
         }
         let reply = self
