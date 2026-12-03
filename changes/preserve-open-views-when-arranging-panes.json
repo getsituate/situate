@@ -1,0 +1,34 @@
+{
+  "schemaVersion": 2,
+  "id": "preserve-open-views-when-arranging-panes",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": [
+        {
+          "id": "preserve-open-views-when-arranging-panes",
+          "type": "fixed",
+          "platforms": ["macos"],
+          "title": "Keep your place when arranging panes",
+          "paragraphs": [
+            "Open views keep their state when you split, move or maximize panes. Plugins no longer have to reload their views just because the layout changes."
+          ]
+        }
+      ]
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": [
+        {
+          "id": "preserve-open-views-when-arranging-panes",
+          "type": "fixed",
+          "platforms": ["macos"],
+          "title": "Ansichten bleiben beim Anordnen geöffnet",
+          "paragraphs": [
+            "Offene Ansichten behalten ihren Zustand, wenn du Bereiche teilst, verschiebst oder maximierst. Plugin-Ansichten werden bei solchen Layoutänderungen nicht mehr neu geladen."
+          ]
+        }
+      ]
+    }
+  }
+}
