@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 2,
+  "id": "ios-offline-dictation",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": []
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": []
+    }
+  },
+  "emptyReason": "Offline dictation and the minimum system version change affect only the iOS beta."
+}

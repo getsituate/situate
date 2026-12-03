@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 2,
+  "id": "ios-google-connection",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": []
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": []
+    }
+  },
+  "emptyReason": "Google sign-in with a native OAuth test client affects only iOS beta builds."
+}

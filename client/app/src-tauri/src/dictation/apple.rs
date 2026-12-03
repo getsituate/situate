@@ -21,6 +21,7 @@ pub(super) fn setup(app: &tauri::AppHandle) {
     let Ok(directory) = app.path().app_data_dir() else {
         return;
     };
+    #[cfg(target_os = "macos")]
     let (library, loader) = if cfg!(debug_assertions) {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("dictation");
         (
@@ -36,6 +37,8 @@ pub(super) fn setup(app: &tauri::AppHandle) {
             resources.join("dictation/loader.pl"),
         )
     };
+    #[cfg(target_os = "ios")]
+    let (library, loader) = (std::path::PathBuf::new(), std::path::PathBuf::new());
     situate_host_macos::dictation::setup(
         &directory.join("dictation"),
         &library,

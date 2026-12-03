@@ -1,15 +1,12 @@
 use crate::ai_storage::StorageLock;
 use cap_fs_ext::{FollowSymlinks, OpenOptionsFollowExt};
-use cap_std::{
-    ambient_authority,
-    fs::{Dir, OpenOptions},
-};
+use cap_std::fs::{Dir, OpenOptions};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha1collisiondetection::Sha1CD;
 use std::{
     io::{Read, Write},
-    path::{Component, Path},
+    path::Path,
 };
 
 #[cfg(test)]
@@ -52,28 +49,7 @@ pub struct Storage {
 }
 impl Storage {
     pub fn open(root: &Path) -> Result<Self, String> {
-        if !root.is_absolute() {
-            return Err(STORAGE.into());
-        }
-        let mut components = root.components();
-        let mut anchor = std::path::PathBuf::new();
-        if let Some(Component::Prefix(prefix)) = components.clone().next() {
-            anchor.push(prefix.as_os_str());
-            components.next();
-        }
-        if components.next() != Some(Component::RootDir) {
-            return Err(STORAGE.into());
-        }
-        anchor.push(std::path::MAIN_SEPARATOR.to_string());
-        let mut dir = Dir::open_ambient_dir(anchor, ambient_authority()).map_err(|_| STORAGE)?;
-        for component in components.chain([Component::Normal(std::ffi::OsStr::new(".situate"))]) {
-            let Component::Normal(name) = component else {
-                return Err(STORAGE.into());
-            };
-            dir = cap_primitives::fs::open_dir_nofollow(&dir.into_std_file(), Path::new(name))
-                .map(Dir::from_std_file)
-                .map_err(|_| STORAGE)?;
-        }
+        let dir = crate::durable_storage::open_workspace_marker(root).map_err(|_| STORAGE)?;
         Ok(Self { dir })
     }
     pub fn bytes(&self) -> Result<Option<Vec<u8>>, String> {

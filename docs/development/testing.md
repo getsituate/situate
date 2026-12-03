@@ -443,6 +443,20 @@ The second launch also exercises native files and Workers in a separate workspac
 
 The test drives WebView controls, not system dialogs or the software keyboard. A passing run qualifies that debug application/runtime only. Physical-device background expiration, surviving-process suspension, locked/protected storage, minimum supported OS versions and production signing/distribution still require separate evidence. Browser and macOS VM passes cannot supply it.
 
+### iOS shell preview
+
+On Apple Silicon, build a shell kit for the same unused simulator, then pass the kit directory to the journey:
+
+```sh
+simulator=<simulator-uuid>
+kit=$(node tools/run-coordinated.mjs --resource build -- bash client/scripts/build-ios-shell-preview.sh "$simulator")
+node client/scripts/test-native-ios.mjs --simulator-id "$simulator" --shell-kit "$kit"
+```
+
+This adds three agent shell calls to the workspace exercise: write and pipe output, time out a running command, then read the retained changes from a fresh command. Use synthetic workspaces only. By default, the shell shares the app process and changes its working directory during execution.
+
+To test the separate shell worker, add `--shell-worker` and use an iOS 26 or newer simulator. The controller presses Home while a pipeline is blocked and checks that the partial write is in history before reactivating the same app process. The journey also dismisses and then confirms the close dialog with another shell command running. It verifies the retained changes after reopening the workspace and relaunching the app. Neither variant enables direct plugin process execution or ships in device or release builds.
+
 ## Frontend bundles
 
 Production frontend builds report initial and lazy JavaScript sizes using [`bundle-report.mjs`](../../client/scripts/bundle-report.mjs). Initial JavaScript above 1,000,000 uncompressed bytes fails the build as a coarse code-growth safeguard; above 140,000 gzip bytes it produces a warning without failing. The initial graph includes shared static dependencies but excludes dynamic imports, even if they are triggered during startup. Missing or invalid build output still fails the check. These sizes do not measure native startup or first-use latency.

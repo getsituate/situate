@@ -19,6 +19,15 @@ func nativeText(_ key: String, params: [String: Any]) -> String {
     return text
 }
 
+func relativeWorkspaceDocumentsPath(_ input: URL, root: URL) -> String? {
+    guard input.isFileURL, root.isFileURL else { return nil }
+    let path = input.resolvingSymlinksInPath().standardizedFileURL.path
+    let base = root.resolvingSymlinksInPath().standardizedFileURL.path
+    if path == base { return "" }
+    let prefix = base + "/"
+    return path.hasPrefix(prefix) ? String(path.dropFirst(prefix.count)) : nil
+}
+
 struct DirectoryCreationError: LocalizedError {
     let message: String
     var errorDescription: String? { message }

@@ -5,6 +5,7 @@ const SECRET: &str = "SITUATE_GOOGLE_TEST_CLIENT_SECRET";
 const LEGACY_ID: &str = "SITUATE_GMAIL_TEST_CLIENT_ID";
 const LEGACY_SECRET: &str = "SITUATE_GMAIL_TEST_CLIENT_SECRET";
 const INPUT: &str = "SITUATE_GOOGLE_BUILD_INPUT";
+const IOS_ID: &str = "SITUATE_GOOGLE_IOS_TEST_CLIENT_ID";
 
 pub fn write_config() {
     for key in [
@@ -15,6 +16,7 @@ pub fn write_config() {
         LEGACY_ID,
         LEGACY_SECRET,
         INPUT,
+        IOS_ID,
     ] {
         println!("cargo:rerun-if-env-changed={key}");
     }

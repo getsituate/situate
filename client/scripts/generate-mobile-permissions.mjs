@@ -1,4 +1,6 @@
+import { execFile } from "node:child_process";
 import { readFile, writeFile, mkdir } from "node:fs/promises";
+import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
 import { dirname, resolve } from "node:path";
 
@@ -6,7 +8,10 @@ const native = resolve(
   dirname(fileURLToPath(import.meta.url)),
   "../app/src-tauri",
 );
-const key = "native.ai.permission.localNetwork";
+const iosPermissions = {
+  NSLocalNetworkUsageDescription: "native.ai.permission.localNetwork",
+  NSMicrophoneUsageDescription: "native.dictation.permission.microphoneIOS",
+};
 const xml = (text) =>
   text
     .replaceAll("&", "&amp;")
@@ -39,20 +44,18 @@ export async function generateMobilePermissions(
   catalogs = resolve(native, "../../packages/localization/src/catalogs"),
   generatedPlist,
 ) {
-  const translations = {};
   for (const locale of ["en", "de"]) {
     const catalog = JSON.parse(
       await readFile(resolve(catalogs, `${locale}.native.json`), "utf8"),
     );
-    const value = catalog[key];
-    if (typeof value !== "string" || !value.trim()) {
-      throw new Error(
-        `Missing native permission translation: ${locale}:${key}`,
-      );
-    }
-    translations[locale] = value;
-  }
-  for (const [locale, value] of Object.entries(translations)) {
+    const entries = Object.entries(iosPermissions).map(([property, key]) => {
+      const value = catalog[key];
+      if (typeof value !== "string" || !value.trim())
+        throw new Error(
+          `Missing native permission translation: ${locale}:${key}`,
+        );
+      return [property, value];
+    });
     const directory = resolve(
       destination,
       "ios-permissions",
@@ -61,11 +64,72 @@ export async function generateMobilePermissions(
     await mkdir(directory, { recursive: true });
     await writeFile(
       resolve(directory, "InfoPlist.strings"),
-      `"NSLocalNetworkUsageDescription" = ${JSON.stringify(value)};\n`,
+      entries
+        .map(
+          ([property, value]) => `"${property}" = ${JSON.stringify(value)};\n`,
+        )
+        .join(""),
     );
+    if (locale === "en") {
+      for (const [property, value] of entries) {
+        await updatePlist(resolve(destination, "Info.plist"), value, property);
+        if (generatedPlist) await updatePlist(generatedPlist, value, property);
+      }
+    }
   }
-  await updatePlist(resolve(destination, "Info.plist"), translations.en);
-  if (generatedPlist) await updatePlist(generatedPlist, translations.en);
+}
+
+const googleCallbackName = "com.getsituate.google-ios-test";
+
+export function googleCallbackTypes(existing, clientId = "") {
+  const match = /^([a-z0-9-]{1,128})\.apps\.googleusercontent\.com$/iu.exec(
+    clientId,
+  );
+  if (clientId && !match)
+    throw new Error(
+      "Set SITUATE_GOOGLE_IOS_TEST_CLIENT_ID to a valid Google iOS client ID.",
+    );
+  if (!Array.isArray(existing))
+    throw new Error("Invalid CFBundleURLTypes in Info.plist");
+  const types = existing.filter(
+    (type) => type?.CFBundleURLName !== googleCallbackName,
+  );
+  if (match) {
+    const scheme = `com.googleusercontent.apps.${match[1]}`;
+    if (types.some((type) => type?.CFBundleURLSchemes?.includes(scheme)))
+      throw new Error("Google OAuth callback scheme is already registered");
+    types.push({
+      CFBundleURLName: googleCallbackName,
+      CFBundleURLSchemes: [scheme],
+    });
+  }
+  return types;
+}
+
+async function registerGoogleCallback(plist, clientId) {
+  const execute = promisify(execFile);
+  const { stdout } = await execute("plutil", [
+    "-convert",
+    "json",
+    "-o",
+    "-",
+    plist,
+  ]);
+  const info = JSON.parse(stdout);
+  const previous = info.CFBundleURLTypes ?? [];
+  const types = googleCallbackTypes(previous, clientId);
+  if (JSON.stringify(previous) === JSON.stringify(types)) return;
+  if (types.length === 0) {
+    await execute("plutil", ["-remove", "CFBundleURLTypes", plist]);
+  } else {
+    await execute("plutil", [
+      info.CFBundleURLTypes ? "-replace" : "-insert",
+      "CFBundleURLTypes",
+      "-json",
+      JSON.stringify(types),
+      plist,
+    ]);
+  }
 }
 
 export async function generateMacPermissions(
@@ -156,5 +220,10 @@ if (
       );
     }
     await generateMobilePermissions(undefined, undefined, args[1]);
+    if (args[1])
+      await registerGoogleCallback(
+        args[1],
+        process.env.SITUATE_GOOGLE_IOS_TEST_CLIENT_ID,
+      );
   }
 }

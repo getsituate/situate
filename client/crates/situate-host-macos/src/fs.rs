@@ -2,6 +2,39 @@ use cap_std::fs::Dir;
 pub use situate_host_posix::fs::*;
 use std::{collections::BTreeMap, fs::File, io, os::unix::fs::MetadataExt};
 
+#[cfg(target_os = "ios")]
+pub fn storage_root(
+    path: &std::path::Path,
+) -> io::Result<(std::path::PathBuf, std::path::Components<'_>)> {
+    let home = std::path::PathBuf::from(objc2_foundation::NSHomeDirectory().to_string());
+    let tail = ios_storage_tail(&home, path)?.components();
+    Ok((home, tail))
+}
+
+#[cfg(any(test, target_os = "ios"))]
+fn ios_storage_tail<'a>(
+    home: &std::path::Path,
+    path: &'a std::path::Path,
+) -> io::Result<&'a std::path::Path> {
+    use std::path::Path;
+
+    fn normalize(path: &Path) -> &Path {
+        // Foundation and POSIX can spell the same container with or without /private.
+        if path.starts_with("/private/var") {
+            path.strip_prefix("/private").expect("checked prefix")
+        } else {
+            path.strip_prefix("/").expect("absolute path")
+        }
+    }
+
+    if !path.is_absolute() || !home.is_absolute() || home == Path::new("/") {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    normalize(path)
+        .strip_prefix(normalize(home))
+        .map_err(|_| io::ErrorKind::PermissionDenied.into())
+}
+
 /// The batch must finish before publishing references to its files or acknowledging persistence.
 #[derive(Default)]
 #[must_use]
@@ -117,6 +150,45 @@ mod tests {
     use super::*;
     use cap_std::ambient_authority;
     use testing::Event;
+
+    #[test]
+    fn ios_storage_accepts_system_aliases_but_not_other_containers() {
+        use std::path::Path;
+
+        for home in ["/var/mobile/app", "/private/var/mobile/app"] {
+            for path in [
+                "/var/mobile/app/Documents/Workspace",
+                "/private/var/mobile/app/Documents/Workspace",
+            ] {
+                assert_eq!(
+                    ios_storage_tail(Path::new(home), Path::new(path)).unwrap(),
+                    Path::new("Documents/Workspace")
+                );
+            }
+            for path in [
+                "/var/mobile/app-other/Documents",
+                "/private/var/mobile/Elsewhere",
+            ] {
+                assert_eq!(
+                    ios_storage_tail(Path::new(home), Path::new(path))
+                        .unwrap_err()
+                        .kind(),
+                    io::ErrorKind::PermissionDenied
+                );
+            }
+        }
+        let simulator_home = Path::new("/Users/developer/simulator/app");
+        assert_eq!(
+            ios_storage_tail(
+                simulator_home,
+                &simulator_home.join("Library/Application Support")
+            )
+            .unwrap(),
+            Path::new("Library/Application Support")
+        );
+        assert!(ios_storage_tail(simulator_home, Path::new("Documents/Workspace")).is_err());
+        assert!(ios_storage_tail(Path::new("/"), simulator_home).is_err());
+    }
 
     #[test]
     fn files_and_directories_share_one_final_device_barrier() {

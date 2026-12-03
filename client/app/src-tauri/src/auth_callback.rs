@@ -147,6 +147,7 @@ pub(super) async fn listen<T>(
     }
 }
 
+#[cfg(any(not(target_os = "ios"), test))]
 pub(super) fn gmail_response(language: Language, accepted: bool) -> &'static str {
     static ACCEPTED: OnceLock<[String; 2]> = OnceLock::new();
     connection_response(
@@ -157,6 +158,7 @@ pub(super) fn gmail_response(language: Language, accepted: bool) -> &'static str
     )
 }
 
+#[cfg(any(not(target_os = "ios"), test))]
 pub(super) fn google_response(language: Language, accepted: bool) -> &'static str {
     static ACCEPTED: OnceLock<[String; 2]> = OnceLock::new();
     connection_response(
@@ -167,6 +169,7 @@ pub(super) fn google_response(language: Language, accepted: bool) -> &'static st
     )
 }
 
+#[cfg(any(not(target_os = "ios"), test))]
 fn connection_response(
     language: Language,
     accepted: bool,

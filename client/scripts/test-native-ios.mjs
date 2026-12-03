@@ -37,6 +37,10 @@ import {
   syncAppIcons,
 } from "./ios-xcode.mjs";
 import { fixtureTurn, responseEvents } from "./agent-e2e-fixture.mjs";
+import {
+  shellKitInputs,
+  workerProjectSpec,
+} from "./ios-shell-worker-project.mjs";
 import { runChild } from "./agent-e2e-runtime.mjs";
 
 export const BUNDLE = "dev.situate.client.smoke";
@@ -406,7 +410,12 @@ export function checkDefaults(result, expected) {
     fail("Apple build defaults do not match the smoke session.");
 }
 
-export async function startProvider(runId, supervisor) {
+export async function startProvider(
+  runId,
+  supervisor,
+  shellPreview = false,
+  shellWorker = false,
+) {
   const token = randomBytes(32).toString("hex");
   const reports = new Map();
   const listeners = new Map();
@@ -415,6 +424,7 @@ export async function startProvider(runId, supervisor) {
   let requests = 0;
   let onboardingRequests = 0;
   let modelLists = 0;
+  const foreground = Promise.withResolvers();
   const onboardingModel = "gpt-4o-mini";
   const dispatchCounts = { main: 0, title: 0, comment: 0, compaction: 0 };
   const server = createServer(async (request, response) => {
@@ -514,8 +524,9 @@ export async function startProvider(runId, supervisor) {
       dispatchCounts[kind]++;
       if (
         kind !== "main" ||
-        dispatchCounts.main > 4 ||
-        !tools.some((tool) => tool.name === "write")
+        dispatchCounts.main > (shellWorker ? 8 : shellPreview ? 7 : 4) ||
+        !tools.some((tool) => tool.name === "write") ||
+        (shellPreview && !tools.some((tool) => tool.name === "shell"))
       )
         fail("Unexpected native auxiliary or repeated dispatch.");
       let item;
@@ -534,7 +545,23 @@ export async function startProvider(runId, supervisor) {
         arguments: JSON.stringify(args),
         status: "completed",
       });
-      {
+      if (shellWorker && requests === 8) {
+        if (
+          !input.some(
+            ({ role, content }) =>
+              role === "user" &&
+              JSON.stringify(content).includes(
+                "Synthetic shell workspace close",
+              ),
+          )
+        )
+          fail("Unexpected workspace close test request.");
+        item = call("shell", {
+          command:
+            "printf 'closing\\n' > ios-shell-close.txt; cat .situate/native-smoke-shell-fifo | grep never; printf late > ios-shell-close-late.txt",
+          timeoutMs: 120000,
+        });
+      } else {
         if (!tools.some((tool) => tool.name === recordName))
           fail("Native plugin descriptor was not captured.");
         const calls = input.filter((item) => item.type === "function_call");
@@ -587,7 +614,58 @@ export async function startProvider(runId, supervisor) {
             )
           )
             fail("Native Worker result is invalid.");
-          item = message("Native iOS file and Worker checks completed.");
+          item = shellPreview
+            ? call("shell", {
+                command: [
+                  "{ printf 'keep\\n'; printf 'other\\n'; } > ios-shell.txt",
+                  "cat ios-shell.txt | grep keep || exit $?",
+                  ...(shellWorker
+                    ? ["curl --version", 'test "$?" -eq 127']
+                    : []),
+                ].join("\n"),
+              })
+            : message("Native iOS file and Worker checks completed.");
+        } else if (shellPreview && previous.name === "shell") {
+          const parts = output.output;
+          const shell = JSON.parse(
+            typeof parts === "string" ? parts : (parts?.[0]?.text ?? "{}"),
+          );
+          const command = shell.commandResult?.Ok;
+          if (!command || shell.reconciliationError !== null)
+            fail(
+              "Native iOS shell result is missing or could not be reconciled.",
+            );
+          if (
+            requests === 5 &&
+            command.exitCode === 0 &&
+            command.stdout.text === "keep\n" &&
+            shell.afterHistoryRevision !== shell.beforeHistoryRevision &&
+            shell.afterHistoryRevision
+          ) {
+            item = call("shell", {
+              command: shellWorker
+                ? "printf 'entered\\n' > ios-shell-timeout.txt; cat .situate/native-smoke-shell-fifo | grep never; printf late > ios-shell-late.txt"
+                : "printf 'entered\\n' > ios-shell-timeout.txt; i=0; while [ \"$i\" -lt 4000000 ]; do i=$((i+1)); done; printf late > ios-shell-late.txt",
+              timeoutMs: shellWorker ? 120000 : 600,
+            });
+          } else if (
+            requests === 6 &&
+            command.outcome === (shellWorker ? "cancelled" : "timedOut") &&
+            shell.afterHistoryRevision !== shell.beforeHistoryRevision &&
+            shell.afterHistoryRevision
+          ) {
+            if (shellWorker) await foreground.promise;
+            item = call("shell", {
+              command:
+                "test ! -e ios-shell-late.txt && cat ios-shell.txt ios-shell-timeout.txt",
+            });
+          } else if (
+            requests === 7 &&
+            command.exitCode === 0 &&
+            command.stdout.text === "keep\nother\nentered\n"
+          ) {
+            item = message("Native iOS shell checks completed.");
+          } else fail("Native iOS shell result differs from the fixture.");
         } else fail("Unexpected native tool dispatch.");
       }
       const stream = responseEvents(item, MODEL, requests)
@@ -606,9 +684,14 @@ export async function startProvider(runId, supervisor) {
           return "data: " + JSON.stringify(event);
         })
         .join("\n");
-      const expectedStage = ["write", "read", recordName, null][
-        dispatchCounts.main - 1
-      ];
+      const expectedStage = [
+        "write",
+        "read",
+        recordName,
+        ...(shellPreview ? ["shell", "shell", "shell"] : []),
+        null,
+        ...(shellWorker ? ["shell"] : []),
+      ][dispatchCounts.main - 1];
       if ((item.type === "function_call" ? item.name : null) !== expectedStage)
         fail("Native dispatch order changed.");
       response.writeHead(200, { "content-type": "text/event-stream" });
@@ -628,6 +711,7 @@ export async function startProvider(runId, supervisor) {
     startPhase(value) {
       phase = value;
     },
+    resumeForeground: foreground.resolve,
     report(launchId, signal) {
       if (reports.has(launchId)) return Promise.resolve(reports.get(launchId));
       return new Promise((done, reject) => {
@@ -753,15 +837,78 @@ export function nativeCleanupError(code) {
     : "native.smoke.cleanupFailed";
 }
 
+async function backgroundShell(
+  provider,
+  { container, runId, simulatorId, pid, execute },
+  signal,
+) {
+  const root = join(container, "Documents", `Native iOS ${runId}`);
+  const checkpoint = join(root, "ios-shell-timeout.txt");
+  const waitSignal = AbortSignal.any([signal, AbortSignal.timeout(60000)]);
+  while (
+    !existsSync(checkpoint) ||
+    regularBytes(checkpoint, 256).toString() !== "entered\n"
+  )
+    await delay(50, undefined, { signal: waitSignal });
+  await execute(
+    "xcodebuildmcp",
+    [
+      "ui-automation",
+      "button",
+      "--simulator-id",
+      simulatorId,
+      "--button-type",
+      "home",
+    ],
+    { capture: true, signal: waitSignal },
+  );
+  for (;;) {
+    waitSignal.throwIfAborted();
+    try {
+      const saved = await execute(
+        "git",
+        [
+          "--git-dir",
+          join(root, ".situate", "history.git"),
+          "show",
+          "HEAD:ios-shell-timeout.txt",
+        ],
+        { capture: true, signal: waitSignal },
+      );
+      if (saved.trim() === "entered") break;
+    } catch (error) {
+      if (waitSignal.aborted) throw error;
+    }
+    await delay(100, undefined, { signal: waitSignal });
+  }
+  // The combined launch tool terminates running apps; this must activate the same process.
+  const resumed = await execute(
+    "xcrun",
+    ["simctl", "launch", simulatorId, BUNDLE],
+    { capture: true, signal: waitSignal },
+  );
+  if (resumed.trim() !== `${BUNDLE}: ${pid}`)
+    fail("The shell test app did not resume in the same process.");
+  provider.resumeForeground();
+}
+
 export async function launchPhase(
   apple,
   provider,
-  { container, runId, simulatorId, supervisor, phase },
+  {
+    container,
+    runId,
+    simulatorId,
+    supervisor,
+    phase,
+    shellWorker = false,
+    execute = run,
+  },
   signal,
 ) {
   assertOwned(container, runId);
   const launchId = randomUUID();
-  await apple.call("launch_app_sim", {
+  const launch = await apple.call("launch_app_sim", {
     bundleId: BUNDLE,
     simulatorId,
     env: {
@@ -775,6 +922,16 @@ export async function launchPhase(
     },
   });
   try {
+    if (shellWorker && phase === "exercise") {
+      const pid = toolData(launch).processId;
+      if (!Number.isSafeInteger(pid) || pid < 2)
+        fail("The shell exercise has no process identity.");
+      await backgroundShell(
+        provider,
+        { container, runId, simulatorId, pid, execute },
+        signal,
+      );
+    }
     const report = await provider.report(
       launchId,
       AbortSignal.any([signal, AbortSignal.timeout(150000)]),
@@ -831,7 +988,16 @@ export function smokeFrontendBuildArgs(paths) {
   ];
 }
 
-export function smokeSessionArgs(paths) {
+export function smokeSessionArgs(
+  paths,
+  shellPreview = false,
+  shellWorker = false,
+) {
+  const shell = shellWorker
+    ? ",ios-shell-worker-preview"
+    : shellPreview
+      ? ",ios-shell-preview"
+      : "";
   return [
     paths.cli,
     "ios",
@@ -841,16 +1007,43 @@ export function smokeSessionArgs(paths) {
     "--no-dev-server",
     "--no-dev-server-wait",
     "--features",
-    "native-smoke,custom-protocol",
+    `native-smoke,custom-protocol${shell}`,
     "--config",
     JSON.stringify({
       ...SMOKE_IDENTITY,
+      ...(shellWorker && { bundle: { iOS: { minimumSystemVersion: "26.0" } } }),
       build: { beforeDevCommand: "", devUrl: null, beforeBuildCommand: "" },
     }),
   ];
 }
 
-export function smokeProjectSpec(source, paths) {
+export function shellProjectSpec(source, paths, kit, worker = false) {
+  if (worker)
+    return workerProjectSpec(source, paths, kit, { bundleId: BUNDLE });
+  const { resources, frameworks } = shellKitInputs(paths.root, kit);
+  const inject = (anchor, entries) => {
+    if (source.split(anchor).length !== 2)
+      fail("Unexpected iOS shell bundle settings.");
+    source = source.replace(anchor, `${entries.join("\n")}\n${anchor}`);
+  };
+  inject(
+    "      - path: ../../PrivacyInfo.xcprivacy",
+    resources.map(
+      (path) =>
+        `      - path: ${JSON.stringify(path)}\n        buildPhase: resources`,
+    ),
+  );
+  inject(
+    "      - sdk: CoreGraphics.framework",
+    frameworks.map(
+      (path) =>
+        `      - framework: ${JSON.stringify(path)}\n        embed: true\n        link: false`,
+    ),
+  );
+  return source;
+}
+
+export function smokeProjectSpec(source, paths, shellKit, shellWorker = false) {
   for (const key of ["bundleIdPrefix", "PRODUCT_BUNDLE_IDENTIFIER"]) {
     const pattern = new RegExp("^( +)" + key + ":[^\\r\\n]*$", "gm");
     if ([...source.matchAll(pattern)].length !== 1)
@@ -858,6 +1051,7 @@ export function smokeProjectSpec(source, paths) {
     source = source.replace(pattern, "$1" + key + ': "' + BUNDLE + '"');
   }
   source = prepareProjectSpec(source, paths);
+  if (shellKit) source = shellProjectSpec(source, paths, shellKit, shellWorker);
   const signing =
     /^([ \t]+)"?CODE_SIGNING_ALLOWED\[sdk=iphonesimulator\*\]"?:[^\r\n]*$/gm;
   if ([...source.matchAll(signing)].length !== 1)
@@ -953,12 +1147,15 @@ export async function nativeIos(
   {
     simulatorId,
     signal,
+    shellKit,
+    shellWorker = false,
     timeoutMs = smokeTimeoutMs(),
     execute = run,
     appleFactory = (environment, signal) => new AppleTools(environment, signal),
   },
 ) {
   simulatorId = validateSimulator(simulatorId);
+  if (shellWorker && !shellKit) fail("The shell worker requires --shell-kit.");
   const environment = isolatedEnvironment(process.env);
   const { env } = await checkPrerequisites(paths, {
     environment,
@@ -1032,6 +1229,8 @@ export async function nativeIos(
       smokeProjectSpec(
         regularBytes(join(paths.apple, "project.yml")).toString(),
         paths,
+        shellKit,
+        shellWorker,
       ),
     );
     await execute("xcodegen", ["generate", "--spec", spec], appOptions);
@@ -1040,12 +1239,16 @@ export async function nativeIos(
     const before = existsSync(optionsFile)
       ? regularBytes(optionsFile, 4096).toString()
       : "";
-    session = runChild(process.execPath, smokeSessionArgs(paths), {
-      cwd: paths.app,
-      env,
-      signal: sessionController.signal,
-      timeoutMs,
-    })
+    session = runChild(
+      process.execPath,
+      smokeSessionArgs(paths, !!shellKit, shellWorker),
+      {
+        cwd: paths.app,
+        env,
+        signal: sessionController.signal,
+        timeoutMs,
+      },
+    )
       .catch((error) => {
         sessionFailure = error;
       })
@@ -1090,7 +1293,7 @@ export async function nativeIos(
       fail("The installed smoke data container is unavailable before launch.");
     container = containers.data[0];
     claimContainer(container, runId);
-    provider = await startProvider(runId, supervisor);
+    provider = await startProvider(runId, supervisor, !!shellKit, shellWorker);
     provider.startPhase("onboarding");
     const onboarding = await launchPhase(
       apple,
@@ -1110,16 +1313,28 @@ export async function nativeIos(
       const report = await launchPhase(
         apple,
         provider,
-        { container, runId, simulatorId, supervisor, phase },
+        {
+          container,
+          runId,
+          simulatorId,
+          supervisor,
+          phase,
+          shellWorker,
+          execute,
+        },
         signal,
       );
+      const requests = shellWorker ? 8 : shellKit ? 7 : 4;
       if (
         report.modelLists !== onboarding.modelLists ||
         report.onboardingRequests !== onboarding.onboardingRequests ||
-        report.providerRequests !== 4 ||
-        Object.entries({ main: 4, title: 0, comment: 0, compaction: 0 }).some(
-          ([kind, count]) => report.dispatchCounts?.[kind] !== count,
-        ) ||
+        report.providerRequests !== requests ||
+        Object.entries({
+          main: requests,
+          title: 0,
+          comment: 0,
+          compaction: 0,
+        }).some(([kind, count]) => report.dispatchCounts?.[kind] !== count) ||
         (phase === "reopen" &&
           (!report.keysDeleted ||
             report.deletedKeys < 2 ||
@@ -1231,13 +1446,15 @@ if (
     const { values } = parseArgs({
       options: {
         "simulator-id": { type: "string" },
+        "shell-kit": { type: "string" },
+        "shell-worker": { type: "boolean" },
         timeout: { type: "string" },
         help: { type: "boolean" },
       },
     });
     if (values.help)
       console.log(
-        "Usage: node client/scripts/test-native-ios.mjs --simulator-id UUID [--timeout SECONDS]\nRuns onboarding and workspace checks in an isolated debug app on a simulator without an existing smoke container.",
+        "Usage: node client/scripts/test-native-ios.mjs --simulator-id UUID [--timeout SECONDS] [--shell-kit DIRECTORY [--shell-worker]]\nRuns onboarding and workspace checks in an isolated debug app on a simulator without an existing smoke container. A shell kit adds the agent shell checks; --shell-worker runs those checks in a separate process on iOS 26 or newer.",
       );
     else {
       validateSimulator(values["simulator-id"]);
@@ -1263,6 +1480,8 @@ if (
           JSON.stringify(
             await nativeIos(paths, {
               simulatorId: values["simulator-id"],
+              shellKit: values["shell-kit"],
+              shellWorker: values["shell-worker"],
               timeoutMs,
               signal: AbortSignal.any([
                 controller.signal,

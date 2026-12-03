@@ -46,20 +46,20 @@ impl State {
 }
 #[derive(Default)]
 pub(crate) struct Dictation(Mutex<State>);
-#[cfg(target_os = "macos")]
-mod macos;
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+mod apple;
 #[cfg(windows)]
 mod windows;
 
 #[cfg(not(windows))]
 fn command(action: &str, id: &str) {
-    #[cfg(target_os = "macos")]
-    macos::command(action, id);
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    apple::command(action, id);
+    #[cfg(not(any(target_os = "macos", target_os = "ios")))]
     let _ = (action, id);
 }
 
-#[cfg(any(target_os = "macos", windows))]
+#[cfg(any(target_os = "macos", target_os = "ios", windows))]
 fn receive(app: &tauri::AppHandle, event: Value) {
     let capability = app.state::<Dictation>();
     let Ok(mut state) = capability.0.lock() else {
@@ -121,11 +121,13 @@ fn receive(app: &tauri::AppHandle, event: Value) {
 }
 
 pub(crate) fn setup(app: &tauri::AppHandle) {
-    #[cfg(target_os = "macos")]
-    macos::setup(app);
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    if apple_dictation_enabled() {
+        apple::setup(app);
+    }
     #[cfg(windows)]
     windows::setup(app);
-    #[cfg(not(any(target_os = "macos", windows)))]
+    #[cfg(not(any(target_os = "macos", target_os = "ios", windows)))]
     let _ = app;
 }
 
@@ -264,7 +266,7 @@ pub(crate) fn dictation_snapshot(
     let state = capability.0.lock().map_err(|_| "dictation.failed")?;
     Ok(json!({
         "supported": supported(&app),
-        "mobileDownload": cfg!(windows),
+        "mobileDownload": cfg!(any(windows, target_os = "ios")),
         "model": state.model, "progress": state.progress, "busy": state.owner.is_some(),
         "owner": state.owner.as_ref().filter(|o| o.window == window.label()),
     }))
@@ -278,8 +280,13 @@ fn supported(app: &tauri::AppHandle) -> bool {
     #[cfg(not(windows))]
     {
         let _ = app;
-        cfg!(target_os = "macos")
+        apple_dictation_enabled()
     }
+}
+
+#[cfg(not(windows))]
+fn apple_dictation_enabled() -> bool {
+    cfg!(target_os = "macos") || cfg!(all(target_os = "ios", not(feature = "native-smoke")))
 }
 
 #[tauri::command]
@@ -330,7 +337,9 @@ pub(crate) fn dictation_control(
     if action == "retry" || action == "download" {
         #[cfg(windows)]
         windows::retry(&app, &action);
-        #[cfg(not(windows))]
+        #[cfg(target_os = "ios")]
+        command(&action, "");
+        #[cfg(not(any(windows, target_os = "ios")))]
         if action == "retry" {
             command("retry", "");
         }

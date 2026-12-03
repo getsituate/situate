@@ -1,0 +1,203 @@
+--- a/src/eval.c
++++ b/src/eval.c
+@@ -317,6 +317,36 @@
+ 		ios_execv(argv[0], argv);
+ 	ios_waitpid(pid);
+ 	socket_foreground_pid(previous);
++}
++
++static void
++unwind_compound_redirect(void *stop)
++{
++	unwindredir(stop);
++}
++
++static int
++eval_compound_redirect(union node *n, int flags)
++{
++	struct redirtab *stop = pushredir(n->nredir.redirect);
++	struct jmploc frame;
++	struct jmploc *saved_handler = handler;
++	int raised;
++	int status = 0;
++
++	pthread_cleanup_push(unwind_compound_redirect, stop);
++	raised = setjmp(frame.loc);
++	if (!raised) {
++		handler = &frame;
++		status = redirectsafe(n->nredir.redirect, REDIR_PUSH | REDIR_COMPOUND);
++		if (!status)
++			status = evaltree(n->nredir.n, flags & EV_TESTED);
++	}
++	handler = saved_handler;
++	pthread_cleanup_pop(1);
++	if (raised)
++		longjmp(saved_handler->loc, raised);
++	return status;
+ }
+ #endif
+ 
+@@ -373,11 +403,15 @@
+ 		if (funcline)
+ 			lineno -= funcline - 1;
+ 		expredir(n->nredir.redirect);
++#if TARGET_OS_IPHONE
++		status = eval_compound_redirect(n, flags);
++#else
+ 		pushredir(n->nredir.redirect);
+ 		status = redirectsafe(n->nredir.redirect, REDIR_PUSH) ?:
+ 			 evaltree(n->nredir.n, flags & EV_TESTED);
+ 		if (n->nredir.redirect)
+ 			popredir(0);
++#endif
+ 		goto setstatus;
+ 	case NCMD:
+ 		evalfn = evalcommand;
+@@ -410,9 +444,6 @@
+ #if NOR + 1 != NSEMI
+ #error NOR + 1 != NSEMI
+ #endif
+-		// TODO for iOS: when multiple commands are grouped together, only the first one is redirected
+-		// This is where we should act to change that. It's not easy, though.
+-		// Activating child_stream is not enough because something closes child_streams.
+ 		isor = n->type - NAND;
+ 		status = evaltree(n->nbinary.ch1,
+ 				  (flags | ((isor >> 1) - 1)) & EV_TESTED);
+@@ -634,17 +665,18 @@
+ 
+ 	SAVEINT(saveint);
+ 	setstackmark(&smark);
++	pthread_cleanup_push(unwind_compound_redirect, redir_stop);
+ 	if ((e = setjmp(jmploc.loc))) {
+ 		status = exception == EXEXIT && savestatus >= 0 ? savestatus : exitstatus;
+ 	} else {
+ 		handler = &jmploc;
+ 		loopnest = 0;
+-		status = redirectsafe(n->nredir.redirect, REDIR_PUSH);
++		status = redirectsafe(n->nredir.redirect, REDIR_PUSH | REDIR_COMPOUND);
+ 		if (!status)
+ 			status = evaltree(n->nredir.n, flags & EV_TESTED);
+ 	}
+ 	INTOFF;
+-	unwindredir(redir_stop);
++	pthread_cleanup_pop(1);
+ 	unwindfiles(file_stop);
+ 	unwindlocalvars(localvar_stop);
+ 	popstackmark(&smark);
+--- a/src/redir.c
++++ b/src/redir.c
+@@ -74,6 +74,10 @@
+ struct redirtab {
+ 	struct redirtab *next;
+ 	int renamed[10];
++#if TARGET_OS_IPHONE
++	FILE *parent_streams[3];
++	int compound;
++#endif
+ };
+ 
+ 
+@@ -94,7 +98,30 @@
+ #endif
+ STATIC int openhere(union node *);
+ 
++#if TARGET_OS_IPHONE
++static int
++contains_stream(FILE *const streams[3], FILE *stream)
++{
++	return streams[0] == stream || streams[1] == stream || streams[2] == stream;
++}
+ 
++static void
++close_displaced_streams(const struct redirtab *scope, FILE *previous[3])
++{
++	FILE *active[] = { thread_stdin, thread_stdout, thread_stderr };
++	for (int i = 0; i < 3; i++) {
++		FILE *stream = previous[i];
++		if (stream && !contains_stream(scope->parent_streams, stream) &&
++		    !contains_stream(active, stream)) {
++			for (int j = i + 1; j < 3; j++)
++				if (previous[j] == stream)
++					previous[j] = NULL;
++			fclose(stream);
++		}
++	}
++}
++#endif
++
+ static unsigned update_closed_redirs(int fd, int nfd)
+ {
+ 	unsigned val = closed_redirs;
+@@ -139,6 +166,14 @@
+ 	INTOFF;
+ 	if (likely(flags & REDIR_PUSH))
+ 		sv = redirlist;
++#if TARGET_OS_IPHONE
++	if (flags & REDIR_COMPOUND) {
++		sv->compound = 1;
++		sv->parent_streams[0] = thread_stdin;
++		sv->parent_streams[1] = thread_stdout;
++		sv->parent_streams[2] = thread_stderr;
++	}
++#endif
+ 	n = redir;
+ 	do {
+ 		newfd = openredirect(n);
+@@ -146,7 +181,19 @@
+ 			continue;
+ 
+ 		fd = n->nfile.fd;
+-		
++#if TARGET_OS_IPHONE
++		if ((flags & REDIR_COMPOUND) && (unsigned)fd < 3) {
++			FILE *previous[] = { thread_stdin, thread_stdout, thread_stderr };
++			if (newfd < 0)
++				sh_error("Cannot close a standard stream in a compound command");
++			// Bind each redirect before resolving the next one (for example, 2>&1).
++			dupredirect(n, newfd);
++			ios_activateChildStreams(&previous[0], &previous[1], &previous[2]);
++			close_displaced_streams(sv, previous);
++			continue;
++		}
++#endif
++
+ 		// This block could cause the program to close stdout (fd = 1). 
+ 		if (sv) {
+ 			int closed;
+@@ -414,7 +461,16 @@
+ 			close(rp->renamed[i]);
+ 			break;
+ 		}
++	}
++#if TARGET_OS_IPHONE
++	if (rp->compound) {
++		FILE *previous[] = { thread_stdin, thread_stdout, thread_stderr };
++		thread_stdin = rp->parent_streams[0];
++		thread_stdout = rp->parent_streams[1];
++		thread_stderr = rp->parent_streams[2];
++		close_displaced_streams(rp, previous);
+ 	}
++#endif
+ 	redirlist = rp->next;
+ 	ckfree(rp);
+ 	INTON;
+@@ -541,6 +597,9 @@
+ 
+ 	sv = ckmalloc(sizeof (struct redirtab));
+ 	sv->next = q;
++#if TARGET_OS_IPHONE
++	sv->compound = 0;
++#endif
+ 	redirlist = sv;
+ 	for (i = 0; i < 10; i++)
+ 		sv->renamed[i] = EMPTY;
+--- a/src/redir.h
++++ b/src/redir.h
+@@ -40,6 +40,7 @@
+ #define REDIR_BACKQ 02		/* save the command output in memory */
+ #endif
+ #define REDIR_SAVEFD2 03	/* set preverrout */
++#define REDIR_COMPOUND 04	/* keep iOS streams until the enclosing popredir */
+ 
+ struct redirtab;
+ union node;

@@ -13,6 +13,20 @@ let root = files.temporaryDirectory.appendingPathComponent(
 try files.createDirectory(at: root, withIntermediateDirectories: false)
 defer { try? files.removeItem(at: root) }
 
+let documents = root.appendingPathComponent("Documents", isDirectory: true)
+let child = documents.appendingPathComponent("Subfolder", isDirectory: true)
+let sibling = root.appendingPathComponent("Documents elsewhere", isDirectory: true)
+for folder in [child, sibling] {
+    try files.createDirectory(at: folder, withIntermediateDirectories: true)
+}
+let escape = documents.appendingPathComponent("Escape")
+try files.createSymbolicLink(at: escape, withDestinationURL: sibling)
+precondition(relativeWorkspaceDocumentsPath(documents, root: documents) == "")
+precondition(relativeWorkspaceDocumentsPath(child, root: documents) == "Subfolder")
+for rejected in [root, sibling, escape] {
+    precondition(relativeWorkspaceDocumentsPath(rejected, root: documents) == nil)
+}
+
 let garden = try NewWorkspaceDirectory(parentURL: root, name: "Garden")
 try garden.initialize()
 try garden.requireCurrent()

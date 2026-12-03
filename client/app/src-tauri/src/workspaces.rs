@@ -834,19 +834,30 @@ fn close_session(app: &tauri::AppHandle, window: &str, id: &str) -> Result<bool,
         {
             return Err("native.workspace.close.other".into());
         }
-        if let Some(session) = session
-            && crate::plugin_host::prepare_process_close(app, id)?
-        {
-            Some(session.window.clone())
+        if let Some(session) = session {
+            let processes = crate::plugin_host::prepare_process_close(app, id)?;
+            // File operations can be waiting on the shell's mutation lock. Ask before taking their lease.
+            #[cfg(ios_shell_worker)]
+            let waiting = processes || crate::ai::hold_active_conversation_close(app, id)?;
+            #[cfg(not(ios_shell_worker))]
+            let waiting = processes;
+            if waiting {
+                if !processes {
+                    super::files::resume_close(&session.files);
+                }
+                Some((session.window.clone(), processes))
+            } else {
+                None
+            }
         } else {
             None
         }
     };
-    if let Some(window) = process_window {
+    if let Some((window, processes)) = process_window {
         let _ = app.emit_to(
             &window,
             "ai-close-requested",
-            serde_json::json!({"scope":id,"processes":true}),
+            serde_json::json!({"scope":id,"processes":processes}),
         );
         return Ok(false);
     }
@@ -1049,7 +1060,12 @@ pub async fn workspace_parent(app: tauri::AppHandle, pick: bool) -> Result<Optio
         return smoke::smoke_parent(app).await.map(Some);
     }
     tauri::async_runtime::spawn_blocking(move || {
-        let location = native(&app, if pick { "pick" } else { "default" }, None, None)?;
+        let operation = match (pick, cfg!(target_os = "ios")) {
+            (false, _) => "default",
+            (true, true) => "pickLocalParent",
+            (true, false) => "pick",
+        };
+        let location = native(&app, operation, None, None)?;
         let state = app.state::<Workspaces>();
         let mut inner = state
             .inner

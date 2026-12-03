@@ -1,4 +1,5 @@
 /derived/
 /AuthLifecycle.xcodeproj/
+/App/AuthLifecycle.Info.plist
 /rust/target/
 /rust/Cargo.lock

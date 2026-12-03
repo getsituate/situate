@@ -2,6 +2,9 @@
 
 LICENSES/CC-BY-4.0.txt whitespace=-blank-at-eof
 
+# Preserve the whitespace in unified patches against upstream sources.
+client/app/src-tauri/ios-shell/*.patch -whitespace
+
 # Catalog verification hashes these files' exact bytes.
 client/app/public/licenses/ai-catalog.txt -text
 client/packages/localization/src/catalogs/releases/**/*.json -text

@@ -418,10 +418,11 @@ export function createPluginRuntime(options: PluginRuntimeOptions) {
             (allowed) => allowed === currentPlatform,
           ) ||
           (currentPlatform === "windows" &&
-            ((plugin.id === "situate-gmail" &&
-              result.bundledGmailAvailable === true) ||
-              (plugin.id === "situate-google" &&
-                result.bundledGoogleAvailable === true)));
+            plugin.id === "situate-gmail" &&
+            result.bundledGmailAvailable === true) ||
+          ((currentPlatform === "windows" || currentPlatform === "ios") &&
+            plugin.id === "situate-google" &&
+            result.bundledGoogleAvailable === true);
         if (!platform)
           plugin.blockedBy = { reason: "platform", pluginId: plugin.id };
         const usable =

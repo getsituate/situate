@@ -11,6 +11,7 @@ private struct BrowserArgs: Decodable { let url: String }
 private struct AuthBrowserArgs: Decodable {
     let url: String
     let attemptId: String
+    let callbackScheme: String?
     let events: Channel
 }
 private struct FinishAuthBrowserArgs: Decodable { let attemptId: String }
@@ -50,9 +51,25 @@ class ProviderPlatformPlugin: Plugin {
 
     @objc public func openAuthBrowser(_ invoke: Invoke) throws {
         let args = try invoke.parseArgs(AuthBrowserArgs.self)
-        guard let url = permittedProviderURL(args.url) else {
+        guard let url = permittedProviderURL(args.url),
+            (url.host == "accounts.google.com") == (args.callbackScheme != nil)
+        else {
             invoke.reject("native.ai.browser.invalidUrl")
             return
+        }
+        if let scheme = args.callbackScheme {
+            let registered =
+                (Bundle.main.infoDictionary?["CFBundleURLTypes"] as? [[String: Any]])?
+                .compactMap { $0["CFBundleURLSchemes"] as? [String] }.flatMap { $0 } ?? []
+            let redirects =
+                URLComponents(url: url, resolvingAgainstBaseURL: false)?
+                .queryItems?.filter { $0.name == "redirect_uri" }.map(\.value) ?? []
+            guard scheme.hasPrefix("com.googleusercontent.apps."), registered.contains(scheme),
+                redirects == ["\(scheme):/oauth2redirect"]
+            else {
+                invoke.reject("native.ai.browser.invalidUrl")
+                return
+            }
         }
         DispatchQueue.main.async {
             guard let window = self.manager.viewController?.view.window else {
@@ -62,11 +79,19 @@ class ProviderPlatformPlugin: Plugin {
             let browser = self.authBrowser ?? ProviderAuthBrowser()
             self.authBrowser = browser
             do {
-                try browser.start(url: url, attemptID: args.attemptId, window: window) { outcome in
-                    args.events.send(
-                        JsonValue.dictionary([
-                            "attemptId": args.attemptId, "kind": outcome.rawValue,
-                        ]))
+                try browser.start(
+                    url: url, attemptID: args.attemptId, window: window,
+                    callbackScheme: args.callbackScheme
+                ) { outcome in
+                    var event: [String: String] = ["attemptId": args.attemptId]
+                    switch outcome {
+                    case .cancelled: event["kind"] = "cancelled"
+                    case .failed: event["kind"] = "failed"
+                    case .callback(let url):
+                        event["kind"] = "callback"
+                        event["url"] = url.absoluteString
+                    }
+                    args.events.send(JsonValue.dictionary(event))
                 }
                 invoke.resolve([:])
             } catch let error as ProviderBrowserError { invoke.reject(error.rawValue) } catch {
