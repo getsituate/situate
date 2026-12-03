@@ -1,8 +1,8 @@
 use postgres::Transaction;
 use situate_sync_protocol::{
-    DeviceRecord, Error as ProtocolError, LogPin, MAX_LOG_ROSTER, OperationBinding,
-    RECOVERY_CIPHERTEXT_BYTES, RecoveryAdmissionContext, RecoveryChallenge, RecoveryRecord, Scope,
-    SessionIdentity, SignedEntry, Transition, UuidV4, VerifiedLog,
+    DeviceRecord, EntryReceipt, Error as ProtocolError, LogPin, MAX_LOG_ROSTER, OperationBinding,
+    RECOVERY_CIPHERTEXT_BYTES, RecoveryAdmissionContext, RecoveryChallenge, RecoveryRecord,
+    ReservationRejection, Scope, SessionIdentity, SignedEntry, Transition, UuidV4, VerifiedLog,
 };
 
 use crate::{
@@ -191,7 +191,7 @@ impl Store {
         session: &Session,
         scope: Scope,
         entry: &SignedEntry,
-    ) -> Result<Digest> {
+    ) -> Result<EntryReceipt> {
         let namespace = self.namespace;
         let mut tx = self.write()?;
         let copy = OrdinaryReservation::load_scoped(&mut tx, session, scope, namespace)?;
@@ -200,6 +200,7 @@ impl Store {
             challenge,
             recipient,
             counter,
+            previous,
             ..
         } = &entry.body().transition
         else {
@@ -212,22 +213,33 @@ impl Store {
         let operation = entry.body().operation;
         if let Some(saved) = admission_receipt(&published, actor, operation) {
             return if saved == entry {
-                Ok(saved.hash(&scope))
+                Ok(EntryReceipt::Committed {
+                    entry_hash: saved.hash(&scope),
+                })
             } else {
                 Err(Error::Conflict)
             };
         }
-        require_candidate(&published.log, recipient)?;
         let stored = pending(&mut tx, &copy, session, challenge.id)?;
-        let now = recovery_time(&mut tx)?;
-        let (Some(stored_challenge), Some(now)) = (stored, now) else {
+        let Some(now) = recovery_time(&mut tx)? else {
             tx.commit()?;
             return Err(Error::Denied);
         };
-        if stored_challenge != *challenge || now as u64 >= challenge.expires {
+        if stored.is_some_and(|stored| stored != *challenge) {
             tx.commit()?;
             return Err(Error::Denied);
         }
+        if now as u64 >= challenge.expires || published.log.tip().1 != *previous {
+            // Commit the clock floor before replying: the deadline cannot become live again.
+            published.verify_recovery_at(entry, *previous)?;
+            tx.commit()?;
+            return Ok(EntryReceipt::Rejected(ReservationRejection::UnusableProof));
+        }
+        require_candidate(&published.log, recipient)?;
+        let Some(stored_challenge) = stored else {
+            tx.commit()?;
+            return Err(Error::Denied);
+        };
         let admitted = published.log.admit_recovery(
             entry,
             RecoveryAdmissionContext {
@@ -248,9 +260,13 @@ impl Store {
             tx.commit()?;
             return Err(Error::Invalid("v1 recovery proof or entry"));
         }
-        if recovery_time(&mut tx)?.is_none_or(|now| now as u64 >= challenge.expires) {
+        let Some(now) = recovery_time(&mut tx)? else {
             tx.commit()?;
             return Err(Error::Denied);
+        };
+        if now as u64 >= challenge.expires {
+            tx.commit()?;
+            return Ok(EntryReceipt::Rejected(ReservationRejection::UnusableProof));
         }
         let hash = published.log.tip().1;
         let counter = i64::try_from(counter.get()).map_err(|_| Error::CorruptData)?;
@@ -265,7 +281,7 @@ impl Store {
             &[&copy.copy],
         )?;
         tx.commit()?;
-        Ok(hash)
+        Ok(EntryReceipt::Committed { entry_hash: hash })
     }
 
     pub fn v1_recovery_receipt(
@@ -300,6 +316,29 @@ struct PublishedCopy {
 }
 
 impl PublishedCopy {
+    fn verify_recovery_at(&mut self, entry: &SignedEntry, predecessor: Digest) -> Result<()> {
+        let invalid = |_| Error::Invalid("v1 recovery proof or entry");
+        if self.log.tip().1 == predecessor {
+            return self.log.replay_recovery_admission(entry).map_err(invalid);
+        }
+        let Some(((genesis, Some(record)), following)) = self.entries.split_first() else {
+            return Err(Error::CorruptData);
+        };
+        let Transition::Genesis { creator, .. } = &genesis.body().transition else {
+            return Err(Error::CorruptData);
+        };
+        let mut prefix =
+            VerifiedLog::from_genesis(*self.log.scope(), creator.signing_key, genesis, *record)
+                .map_err(|_| Error::CorruptData)?;
+        for (next, _) in following {
+            if prefix.tip().1 == predecessor {
+                break;
+            }
+            prefix.replay(next).map_err(|_| Error::CorruptData)?;
+        }
+        prefix.replay_recovery_admission(entry).map_err(invalid)
+    }
+
     fn load(tx: &mut Transaction<'_>, copy: &OrdinaryReservation) -> Result<Self> {
         if !copy.is_published(tx)? {
             return Err(Error::Denied);

@@ -1,6 +1,7 @@
 use situate_sync::V1RecoveryOpening;
 use situate_sync_protocol::{
-    LocalRecoveryRecipient, ReceivedRecoveryChallenge, RecoveryChallenge, VerifiedLog,
+    EntryReceipt, LocalRecoveryRecipient, ReceivedRecoveryChallenge, RecoveryChallenge,
+    ReservationRejection, VerifiedLog,
 };
 
 use super::*;
@@ -49,10 +50,6 @@ fn admission(
     local: &LocalRecoveryRecipient,
     operation: [u8; 32],
 ) -> SignedEntry {
-    let attachment = GenesisAttachment {
-        record: opening.record,
-        ciphertext: &opening.ciphertext,
-    };
     let Transition::Genesis { creator, .. } = copy.genesis.body().transition else {
         unreachable!()
     };
@@ -64,22 +61,38 @@ fn admission(
     )
     .unwrap();
     log.replay_publication(first).unwrap();
+    admission_at(&log, opening, key, signer, local, operation)
+}
+
+fn admission_at(
+    log: &VerifiedLog,
+    opening: &V1RecoveryOpening,
+    key: &RecoveryKey,
+    signer: &Ed25519KeyPair,
+    local: &LocalRecoveryRecipient,
+    operation: [u8; 32],
+) -> SignedEntry {
+    let attachment = GenesisAttachment {
+        record: opening.record,
+        ciphertext: &opening.ciphertext,
+    };
+    let scope = log.scope();
     let now = Instant::now();
-    let proof = ReceivedRecoveryChallenge::new(copy.scope, opening.challenge, now)
-        .sign_proof(&log, local, key, attachment, &operation, now)
+    let proof = ReceivedRecoveryChallenge::new(*scope, opening.challenge, now)
+        .sign_proof(log, local, key, attachment, &operation, now)
         .unwrap();
     EntryBody {
         actor: local.record().device,
         operation,
         transition: Transition::RecoveryAdmission {
-            counter: NonZeroU64::new(2).unwrap(),
-            previous: first.hash(&copy.scope),
+            counter: NonZeroU64::new(log.tip().0 + 1).unwrap(),
+            previous: log.tip().1,
             challenge: opening.challenge,
             proof,
             recipient: local.record(),
         },
     }
-    .sign(&copy.scope, signer)
+    .sign(scope, signer)
     .unwrap()
 }
 
@@ -279,7 +292,9 @@ fn admission_consumes_challenge_and_enables_only_scoped_member_reads_and_exact_r
     let expected = entry.hash(&scope);
     assert_eq!(
         store.admit_v1_recovery(&candidate, scope, &entry).unwrap(),
-        expected
+        EntryReceipt::Committed {
+            entry_hash: expected
+        }
     );
     assert!(matches!(
         store.read_v1_recovery_log(&candidate, scope, opening.challenge.id, None, 1),
@@ -330,7 +345,9 @@ fn admission_consumes_challenge_and_enables_only_scoped_member_reads_and_exact_r
     );
     assert_eq!(
         store.admit_v1_recovery(&renewed, scope, &entry).unwrap(),
-        expected
+        EntryReceipt::Committed {
+            entry_hash: expected
+        }
     );
     assert!(matches!(
         store.admit_v1_recovery(&renewed, scope, &forged),
@@ -433,9 +450,18 @@ fn expired_or_rollback_invalidated_challenges_never_admit() {
         store.read_v1_recovery_log(&candidate, scope, opening.challenge.id, None, 2),
         Err(Error::Denied)
     ));
+    for _ in 0..2 {
+        assert_eq!(
+            store
+                .admit_v1_recovery(&candidate, scope, &expired_entry)
+                .unwrap(),
+            EntryReceipt::Rejected(ReservationRejection::UnusableProof)
+        );
+    }
+    let bad_signature = SignedEntry::from_parts(expired_entry.body().clone(), [0; 64]).unwrap();
     assert!(matches!(
-        store.admit_v1_recovery(&candidate, scope, &expired_entry),
-        Err(Error::Denied)
+        store.admit_v1_recovery(&candidate, scope, &bad_signature),
+        Err(Error::Invalid(_))
     ));
     assert_eq!(
         store
@@ -447,6 +473,12 @@ fn expired_or_rollback_invalidated_challenges_never_admit() {
     let opening = store
         .open_v1_recovery(&candidate, scope, local.record())
         .unwrap();
+    assert_eq!(
+        store
+            .admit_v1_recovery(&candidate, scope, &expired_entry)
+            .unwrap(),
+        EntryReceipt::Rejected(ReservationRejection::UnusableProof)
+    );
     let entry = admission(&copy, &first, &opening, &key, &signer, &local, [2; 32]);
     pg.batch_execute("UPDATE v1_deployment SET clock_floor = clock_floor + 60")
         .unwrap();
@@ -534,7 +566,13 @@ fn v6_to_v7_preserves_existing_published_recovery_material_and_receipts() {
     );
     let operation = [36; 32];
     let entry = admission(&copy, &first, &opening, &key, &signer, &local, operation);
-    let committed = store.admit_v1_recovery(&candidate, scope, &entry).unwrap();
+    let committed = entry.hash(&scope);
+    assert_eq!(
+        store.admit_v1_recovery(&candidate, scope, &entry).unwrap(),
+        EntryReceipt::Committed {
+            entry_hash: committed
+        }
+    );
     drop(store);
     let mut reopened = Store::open(db.url(), false).unwrap();
     assert_eq!(
@@ -574,11 +612,20 @@ fn competing_valid_recoveries_at_one_tip_commit_only_one() {
         let right = threads.spawn(|| run(&attempts[1]));
         [left.join().unwrap(), right.join().unwrap()]
     });
+    let rejected = EntryReceipt::Rejected(ReservationRejection::UnusableProof);
     let (winner, loser, hash) = match results {
-        [Ok(hash), Err(Error::Denied)] => (&attempts[0], &attempts[1], hash),
-        [Err(Error::Denied), Ok(hash)] => (&attempts[1], &attempts[0], hash),
-        result => panic!("expected one winner and one denial, got {result:?}"),
+        [Ok(EntryReceipt::Committed { entry_hash }), Ok(other)] if other == rejected => {
+            (&attempts[0], &attempts[1], entry_hash)
+        }
+        [Ok(other), Ok(EntryReceipt::Committed { entry_hash })] if other == rejected => {
+            (&attempts[1], &attempts[0], entry_hash)
+        }
+        result => panic!("expected one winner and one unusable proof, got {result:?}"),
     };
+    assert_eq!(
+        store.admit_v1_recovery(&loser.0, scope, &loser.2).unwrap(),
+        rejected
+    );
     assert_eq!(hash, winner.2.hash(&scope));
     assert_eq!(
         store
@@ -598,4 +645,24 @@ fn competing_valid_recoveries_at_one_tip_commit_only_one() {
         .open_v1_recovery(&loser.0, scope, loser.1.challenge.recipient)
         .unwrap();
     assert_eq!(fresh.challenge.pin, hash);
+    assert_ne!(fresh.challenge.id, loser.1.challenge.id);
+    let Transition::Genesis { creator, .. } = copy.genesis.body().transition else {
+        unreachable!()
+    };
+    let mut log =
+        VerifiedLog::from_genesis(scope, creator.signing_key, &copy.genesis, fresh.record).unwrap();
+    log.replay_publication(&first).unwrap();
+    log.replay_recovery_admission(&winner.2).unwrap();
+    let (signer, local) = recipient(&loser.0, loser.2.body().operation[0]);
+    let next = admission_at(&log, &fresh, &key, &signer, &local, [0x73; 32]);
+    assert_eq!(
+        store.admit_v1_recovery(&loser.0, scope, &next).unwrap(),
+        EntryReceipt::Committed {
+            entry_hash: next.hash(&scope)
+        }
+    );
+    assert_eq!(
+        store.admit_v1_recovery(&loser.0, scope, &loser.2).unwrap(),
+        rejected
+    );
 }

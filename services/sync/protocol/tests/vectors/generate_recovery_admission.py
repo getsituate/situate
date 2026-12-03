@@ -61,6 +61,8 @@ def main():
     emit("submit_attachment", encode([1, scope, 2, [entry, [None]]]))
     emit("submit_wrong_kind", encode([1, scope, 2, [first, []]]))
     emit("committed", encode([1, scope, 2, [0, entry_hash]]))
+    emit("unusable", encode([1, scope, 2, [1, 1]]))
+    emit("lookup_unusable", encode([1, scope, 51, [1, 1]]))
     emit("lookup", encode([1, scope, 51, [2, operation]]))
     emit("lookup_pending", encode([1, scope, 51, [2]]))
     emit("nonminimal_counter", wire[:2] + b"\x18\x02" + wire[3:])
