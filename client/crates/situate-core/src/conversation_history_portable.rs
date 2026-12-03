@@ -2,43 +2,147 @@ use super::*;
 use crate::{
     attachment::{self, AttachmentRef},
     conversation_runtime::{Event, Run},
+    portable_json::{Budget, Limits, Record, field},
     reference_storage::LocalReference,
 };
-use serde::de::{Error as _, MapAccess, SeqAccess, Visitor};
+use serde::de::{DeserializeSeed, Error as _, MapAccess, SeqAccess, Visitor};
 use std::{collections::BTreeSet, fmt, io};
 
 const MAX_RECORDS: usize = 64;
 const MAX_ENTRIES: usize = 1024;
+const MAX_JSON_VALUES: usize = 128 * 1024;
 const MAX_METADATA: usize = 64 * 1024;
 const MAX_HISTORY: usize = 4 * 1024 * 1024;
 const MAX_ATTACHMENT_METADATA: usize = 4096;
 const MAX_TOTAL: usize = 12 * 1024 * 1024;
 
-#[derive(Deserialize, Serialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
+#[derive(Serialize, PartialEq, Eq)]
 pub(crate) struct Records {
     // Distinguish an empty store from an uninitialized store.
-    #[serde(deserialize_with = "Deserialize::deserialize")]
     conversations: Option<Vec<Conversation>>,
     attachments: Vec<Attachment>,
 }
 
-#[derive(Deserialize, Serialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
+#[derive(Serialize, PartialEq, Eq)]
 struct Conversation {
     id: String,
     metadata: String,
     history: String,
-    #[serde(deserialize_with = "Deserialize::deserialize")]
     archive: Option<bool>,
 }
 
-#[derive(Deserialize, Serialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
+#[derive(Serialize, PartialEq, Eq)]
 struct Attachment {
     id: String,
     metadata: String,
     bytes: Vec<u8>,
+}
+
+impl<'de> Deserialize<'de> for Records {
+    fn deserialize<D: serde::Deserializer<'de>>(decoder: D) -> Result<Self, D::Error> {
+        Budget::new(Limits {
+            records: MAX_RECORDS,
+            bytes: MAX_TOTAL,
+        })
+        .object(decoder)
+    }
+}
+
+impl Record for Records {
+    fn read<'de, A: MapAccess<'de>>(mut map: A, budget: &mut Budget) -> Result<Self, A::Error> {
+        #[derive(Deserialize)]
+        #[serde(field_identifier, rename_all = "snake_case")]
+        enum Key {
+            Conversations,
+            Attachments,
+        }
+        let (mut conversations, mut attachments) = (None, None);
+        while let Some(key) = map.next_key()? {
+            match key {
+                Key::Conversations => {
+                    field(&mut conversations, &mut map, "conversations", |map| {
+                        map.next_value_seed(budget.optional_list())
+                    })?
+                }
+                Key::Attachments => field(&mut attachments, &mut map, "attachments", |map| {
+                    map.next_value_seed(budget.list())
+                })?,
+            }
+        }
+        Ok(Self {
+            conversations: conversations.ok_or_else(|| A::Error::missing_field("conversations"))?,
+            attachments: attachments.ok_or_else(|| A::Error::missing_field("attachments"))?,
+        })
+    }
+}
+
+impl Record for Conversation {
+    fn read<'de, A: MapAccess<'de>>(mut map: A, budget: &mut Budget) -> Result<Self, A::Error> {
+        #[derive(Deserialize)]
+        #[serde(field_identifier, rename_all = "snake_case")]
+        enum Key {
+            Id,
+            Metadata,
+            History,
+            Archive,
+        }
+        let (mut id, mut metadata, mut history, mut archive) = (None, None, None, None);
+        while let Some(key) = map.next_key()? {
+            match key {
+                Key::Id => field(&mut id, &mut map, "id", |map| {
+                    map.next_value_seed(budget.name(64))
+                })?,
+                Key::Metadata => field(&mut metadata, &mut map, "metadata", |map| {
+                    map.next_value_seed(budget.text(MAX_METADATA))
+                })?,
+                Key::History => field(&mut history, &mut map, "history", |map| {
+                    map.next_value_seed(budget.text(MAX_HISTORY))
+                })?,
+                Key::Archive => field(&mut archive, &mut map, "archive", |map| {
+                    let value: Option<bool> = map.next_value()?;
+                    budget.charge(value.map_or(0, |archived| if archived { 4 } else { 5 }))?;
+                    Ok(value)
+                })?,
+            }
+        }
+        Ok(Self {
+            id: id.ok_or_else(|| A::Error::missing_field("id"))?,
+            metadata: metadata.ok_or_else(|| A::Error::missing_field("metadata"))?,
+            history: history.ok_or_else(|| A::Error::missing_field("history"))?,
+            archive: archive.ok_or_else(|| A::Error::missing_field("archive"))?,
+        })
+    }
+}
+
+impl Record for Attachment {
+    fn read<'de, A: MapAccess<'de>>(mut map: A, budget: &mut Budget) -> Result<Self, A::Error> {
+        #[derive(Deserialize)]
+        #[serde(field_identifier, rename_all = "snake_case")]
+        enum Key {
+            Id,
+            Metadata,
+            Bytes,
+        }
+        let (mut id, mut metadata, mut bytes) = (None, None, None);
+        while let Some(key) = map.next_key()? {
+            match key {
+                Key::Id => field(&mut id, &mut map, "id", |map| {
+                    map.next_value_seed(budget.name(48))
+                })?,
+                Key::Metadata => field(&mut metadata, &mut map, "metadata", |map| {
+                    map.next_value_seed(budget.text(MAX_ATTACHMENT_METADATA))
+                })?,
+                Key::Bytes => field(&mut bytes, &mut map, "bytes", |map| {
+                    map.next_value_seed(budget.bytes(attachment::MAX_ATTACHMENT_BYTES))
+                })?,
+            }
+        }
+        Ok(Self {
+            id: id.ok_or_else(|| A::Error::missing_field("id"))?,
+            metadata: metadata.ok_or_else(|| A::Error::missing_field("metadata"))?,
+            bytes: bytes.ok_or_else(|| A::Error::missing_field("bytes"))?,
+        })
+    }
 }
 
 fn invalid() -> io::Error {
@@ -301,7 +405,8 @@ impl Conversation {
         {
             return Err(invalid());
         }
-        let value = parse(&self.metadata)?;
+        let mut values = MAX_JSON_VALUES;
+        let value = parse(&self.metadata, &mut values)?;
         keys(
             &value,
             &[
@@ -347,7 +452,7 @@ impl Conversation {
             if entries.len() == MAX_ENTRIES {
                 return Err(invalid());
             }
-            let value = parse(line)?;
+            let value = parse(line, &mut values)?;
             keys(&value, &["version", "id", "parentId", "type", "data"])?;
             if value.get("parentId").is_none() {
                 return Err(invalid());
@@ -696,22 +801,29 @@ fn keys(value: &Value, allowed: &[&str]) -> io::Result<()> {
         .ok_or_else(invalid)
 }
 
-fn parse(text: &str) -> io::Result<Value> {
+fn parse(text: &str, remaining: &mut usize) -> io::Result<Value> {
     let mut decoder = serde_json::Deserializer::from_str(text);
-    let Strict(value) = Strict::deserialize(&mut decoder).map_err(|_| invalid())?;
+    let value = Strict(remaining)
+        .deserialize(&mut decoder)
+        .map_err(|_| invalid())?;
     decoder.end().map_err(|_| invalid())?;
     Ok(value)
 }
 
-struct Strict(Value);
-impl<'de> Deserialize<'de> for Strict {
-    fn deserialize<D: serde::Deserializer<'de>>(decoder: D) -> Result<Self, D::Error> {
-        decoder.deserialize_any(StrictVisitor).map(Self)
+struct Strict<'a>(&'a mut usize);
+impl<'de> DeserializeSeed<'de> for Strict<'_> {
+    type Value = Value;
+
+    fn deserialize<D: serde::Deserializer<'de>>(self, decoder: D) -> Result<Value, D::Error> {
+        *self.0 = self
+            .0
+            .checked_sub(1)
+            .ok_or_else(|| D::Error::custom("conversation JSON exceeds value limit"))?;
+        decoder.deserialize_any(self)
     }
 }
 
-struct StrictVisitor;
-impl<'de> Visitor<'de> for StrictVisitor {
+impl<'de> Visitor<'de> for Strict<'_> {
     type Value = Value;
 
     fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -719,16 +831,17 @@ impl<'de> Visitor<'de> for StrictVisitor {
     }
     fn visit_map<A: MapAccess<'de>>(self, mut source: A) -> Result<Value, A::Error> {
         let mut map = serde_json::Map::new();
-        while let Some((key, Strict(value))) = source.next_entry::<String, Strict>()? {
-            if map.insert(key, value).is_some() {
+        while let Some(key) = source.next_key::<String>()? {
+            if map.contains_key(&key) {
                 return Err(A::Error::custom("duplicate JSON key"));
             }
+            map.insert(key, source.next_value_seed(Strict(self.0))?);
         }
         Ok(Value::Object(map))
     }
     fn visit_seq<A: SeqAccess<'de>>(self, mut source: A) -> Result<Value, A::Error> {
         let mut values = Vec::new();
-        while let Some(Strict(value)) = source.next_element()? {
+        while let Some(value) = source.next_element_seed(Strict(self.0))? {
             values.push(value);
         }
         Ok(Value::Array(values))
@@ -750,5 +863,52 @@ impl<'de> Visitor<'de> for StrictVisitor {
     }
     fn visit_str<E: serde::de::Error>(self, value: &str) -> Result<Value, E> {
         Ok(value.into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn decode(json: &str, records: usize, bytes: usize) -> serde_json::Result<Records> {
+        let mut decoder = serde_json::Deserializer::from_str(json);
+        let result = Budget::new(Limits { records, bytes }).object(&mut decoder)?;
+        decoder.end()?;
+        Ok(result)
+    }
+
+    #[test]
+    fn bounds_both_conversation_lists_and_their_shared_decoded_bytes() {
+        let json = r#"{"attachments":[{"id":"a","metadata":"{}","bytes":[10]}],"conversations":[{"id":"b","metadata":"\u03bb","history":"\n","archive":true}]}"#;
+        let records = decode(json, 1, 10).unwrap();
+        let conversation = &records.conversations.unwrap()[0];
+        assert_eq!(conversation.metadata, "λ");
+        assert_eq!(conversation.history, "\n");
+        assert_eq!(records.attachments[0].bytes, [10]);
+        assert!(decode(json, 1, 9).is_err());
+
+        for json in [
+            r#"{"conversations":[false],"attachments":[]}"#,
+            r#"{"conversations":null,"attachments":[false]}"#,
+        ] {
+            let error = decode(json, 0, 0).err().unwrap();
+            assert!(error.to_string().contains("exceeds record or byte limits"));
+        }
+        assert!(decode(r#"{"conversations":null,"attachments":[]}"#, 0, 0).is_ok());
+    }
+
+    #[test]
+    fn nested_metadata_and_history_use_one_value_budget() {
+        let mut remaining = 5;
+        assert_eq!(
+            parse(r#"{"version":3}"#, &mut remaining).unwrap(),
+            serde_json::json!({"version":3})
+        );
+        assert_eq!(
+            parse(r#"[true,false]"#, &mut remaining).unwrap(),
+            serde_json::json!([true, false])
+        );
+        assert!(parse("null", &mut remaining).is_err());
+        assert!(parse(r#"{"version":3,"version":1}"#, &mut 5).is_err());
     }
 }
