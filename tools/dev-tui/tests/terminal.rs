@@ -309,7 +309,7 @@ impl Console {
         script(
             &root.path().join("bin/node"),
             &format!(
-                "if [ \"$1\" = tools/run-coordinated.mjs ]; then\nif [ \"$3\" != node ]; then shift 2; exec \"$@\"; fi\nshift 3\nfi\nif [ \"$1\" = website/site.mjs ] || [ \"$1\" = requirements/scripts/preview.js ]; then\nprintf '%s\\n' \"$@\" > website.args\necho $$ > website.pid\nif [ -f fail-website ]; then echo website-build-failed >&2; exit 1; fi\nif [ -f hold-website ]; then while :; do sleep 1; done; fi\nif [ \"$1\" = requirements/scripts/preview.js ]; then\necho 'Requirements preview: http://127.0.0.1:43127/'\nelse\necho 'Website preview: http://127.0.0.1:43127/'\nfi\necho 'Website preview: http://127.0.0.1:43127/'\nwhile :; do sleep 1; done\nfi\nif [ \"$1\" = tools/prepare-client.mjs ]; then\necho setup > setup.started\nif [ -f fail-setup ]; then echo installation-failed; exit 1; fi\nif [ -f hold-setup ]; then while :; do sleep 1; done; fi\n{install}\nexit 0\nfi\necho invoked > tests.started\nprintf '%s\\n' \"$@\" > tests.args\necho $$ > tests.pid\nwhile [ -f hold-tests ]; do sleep 1; done\nprintf 'progress\\n' >&2\nif [ -f test-report ]; then /bin/cat test-report; exit 0; fi\nprintf '%s' '{{\"status\":\"no-tests\",\"results\":[]}}'"
+                "if [ \"$1\" = tools/run-coordinated.mjs ]; then\nif [ \"$3\" != node ]; then shift 2; exec \"$@\"; fi\nshift 3\nfi\nif [ \"$1\" = website/site.mjs ] || [ \"$1\" = requirements/scripts/preview.js ] || [ \"$1\" = tools/review-screenshots.mjs ]; then\nprintf '%s\\n' \"$@\" > website.args\necho $$ > website.pid\nif [ -f fail-website ]; then echo website-build-failed >&2; exit 1; fi\nif [ -f hold-website ]; then while :; do sleep 1; done; fi\nif [ \"$1\" = requirements/scripts/preview.js ]; then\necho 'Requirements preview: http://127.0.0.1:43127/'\nelif [ \"$1\" = tools/review-screenshots.mjs ]; then\necho 'Screenshot review: http://127.0.0.1:43127/'\nelse\necho 'Website preview: http://127.0.0.1:43127/'\nfi\necho 'Website preview: http://127.0.0.1:43127/'\nwhile :; do sleep 1; done\nfi\nif [ \"$1\" = tools/prepare-client.mjs ]; then\necho setup > setup.started\nif [ -f fail-setup ]; then echo installation-failed; exit 1; fi\nif [ -f hold-setup ]; then while :; do sleep 1; done; fi\n{install}\nexit 0\nfi\necho invoked > tests.started\nprintf '%s\\n' \"$@\" > tests.args\necho $$ > tests.pid\nwhile [ -f hold-tests ]; do sleep 1; done\nprintf 'progress\\n' >&2\nif [ -f test-report ]; then /bin/cat test-report; exit 0; fi\nprintf '%s' '{{\"status\":\"no-tests\",\"results\":[]}}'"
             ),
         );
         let node = root.path().join("bin/node");
@@ -918,6 +918,12 @@ fn preview_actions_open_once_and_support_stop_rerun_and_quit() {
             "[r] Requirements preview",
             b"r",
             "requirements/scripts/preview.js\n",
+            false,
+        ),
+        (
+            "[v] Screenshot review",
+            b"v",
+            "tools/review-screenshots.mjs\n--no-open\n",
             false,
         ),
     ] {

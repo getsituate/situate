@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Screenshot review</title>
+    <link rel="stylesheet" href="/review.css" />
+    <script type="module" src="/review.mjs"></script>
+  </head>
+  <body>
+    <header>
+      <h1>Screenshot review</h1>
+      <p id="baseline"></p>
+    </header>
+    <p id="message" role="status">Loading screenshots…</p>
+    <main id="review" hidden>
+      <aside aria-labelledby="list-heading">
+        <h2 id="list-heading">Changed screenshots</h2>
+        <ul id="files"></ul>
+      </aside>
+      <section aria-label="Screenshot comparison">
+        <h2 id="selection" aria-live="polite"></h2>
+        <div class="controls">
+          <div class="modes" role="group" aria-label="Comparison mode">
+            <button type="button" data-mode="split" aria-keyshortcuts="1">
+              Side by side <kbd>1</kbd>
+            </button>
+            <button type="button" data-mode="swipe" aria-keyshortcuts="2">
+              Swipe <kbd>2</kbd>
+            </button>
+            <button type="button" data-mode="onion" aria-keyshortcuts="3">
+              Onion skin <kbd>3</kbd>
+            </button>
+          </div>
+          <label id="adjustment" hidden>
+            <span id="amount-label">Divider</span>
+            <input id="amount" type="range" min="0" max="100" value="50" />
+            <output id="percentage"></output>
+          </label>
+        </div>
+        <p class="shortcuts">
+          <kbd>j</kbd> / <kbd>k</kbd> Next / previous
+          <span id="adjust-keys" hidden>
+            · <kbd>←</kbd> / <kbd>→</kbd> Adjust</span
+          >
+        </p>
+        <div class="legend"><span>origin/main</span><span>Worktree</span></div>
+        <div id="viewport">
+          <div id="stage" data-mode="split">
+            <div class="pane before">
+              <img alt="Baseline screenshot" hidden />
+              <p></p>
+            </div>
+            <div class="pane after">
+              <img alt="Worktree screenshot" hidden />
+              <p></p>
+            </div>
+            <div class="divider" aria-hidden="true"></div>
+          </div>
+        </div>
+      </section>
+    </main>
+  </body>
+</html>
