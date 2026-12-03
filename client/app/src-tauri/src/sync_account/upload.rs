@@ -104,7 +104,7 @@ pub(crate) fn prepare_closed_workspace(
     available_ciphertext_bytes: u64,
 ) -> Result<PreparedRevision, PrepareError> {
     let source = workspace.canonicalize()?;
-    let lease = situate_migrations::lock_current_exclusively(&source, app_version)
+    let lease = situate_migrations::lock_current_exclusively(&source)
         .map_err(PrepareError::Migration)?;
     sync_portable_inventory::validate_workspace_inventory(&source)?;
     let marker = source.join(".situate");

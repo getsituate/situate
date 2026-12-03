@@ -16,6 +16,7 @@ pub struct WorkspaceLease {
     root: Dir,
     managed: Dir,
     path: PathBuf,
+    exclusive: bool,
 }
 impl WorkspaceLease {
     /// Recheck pathname binding before reusing an admitted session.
@@ -40,6 +41,9 @@ impl WorkspaceLease {
         }
         if !current(&managed, &control, registry::MIGRATIONS)? {
             return Err(MigrationError::new(MigrationErrorKind::Busy));
+        }
+        if self.exclusive {
+            validate_idle_control(&control)?;
         }
         Ok(())
     }
@@ -100,8 +104,19 @@ pub(crate) fn prepare_with(
 }
 
 /// Admit a closed, already-current workspace without migrating it.
+/// Any unclassified migration state prevents admission.
 pub fn lock_current_exclusively(root: &Path) -> Result<WorkspaceLease> {
     admit(root, registry::MIGRATIONS, true, None)
+}
+
+fn validate_idle_control(control: &Dir) -> Result<()> {
+    for entry in control.entries()? {
+        let entry = entry?;
+        if entry.file_name() != "workspace.lock" || !entry.file_type()?.is_file() {
+            return Err(MigrationError::new(MigrationErrorKind::UnsafePath));
+        }
+    }
+    Ok(())
 }
 
 fn admit(
@@ -144,6 +159,7 @@ fn admit(
         root: root.try_clone()?,
         managed: managed.try_clone()?,
         path,
+        exclusive,
     };
     if fs::exists(&control, backup::RECOVERABLE)?
         && let Some(value) = backup::verify(&control)?.metadata
@@ -151,6 +167,9 @@ fn admit(
         metadata::require_reader(&value, migrations)?;
     }
     if current(&managed, &control, migrations)? {
+        if exclusive {
+            validate_idle_control(&control)?;
+        }
         return Ok(lease);
     }
     if exclusive {
