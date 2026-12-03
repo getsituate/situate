@@ -299,6 +299,15 @@ bash services/sync/native-vm-workspace-smoke.sh --restart "$LOCAL_SYNC_IMAGE_ID"
 
 This journey checks that the original copy stays selected through email verification, and that the same local workspace switches to the successor only after a separate confirmation. A second isolated profile opens the successor with the newly saved recovery key and compares its files and workspace metadata with the original folder.
 
+To check deletion from the workspace chooser, run one of these journeys:
+
+```sh
+bash services/sync/native-vm-workspace-smoke.sh --copy-deletion "$LOCAL_SYNC_IMAGE_ID"
+bash services/sync/native-vm-workspace-smoke.sh --account-deletion "$LOCAL_SYNC_IMAGE_ID"
+```
+
+Each journey publishes a synthetic workspace, then signs in from a separate profile without opening the workspace. It checks that email verification alone does not delete anything, confirms the deletion in a separate step, and checks that the original files remain intact. The runner also checks that the disposable database no longer retains the deleted copy’s ciphertext. The copy-deletion journey requires the account to remain; the account-deletion journey requires its sessions to be gone.
+
 The service uses a fresh database, local CA, and Mailpit inbox. The pinned SSH connection carries traffic from guest loopback through private Unix sockets to host loopback. The run does not change the guest trust store, forward an SSH agent, or use a hosted account. The dedicated guest must allow SSH Unix-socket forwarding; if it does not, the journey fails without running on the host.
 
 ### Windows installer preview
