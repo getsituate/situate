@@ -9,10 +9,10 @@ use crate::{
 };
 use std::{fs, path::Path};
 
-struct Fixture {
-    repo: Repository,
+pub(super) struct Fixture {
+    pub(super) repo: Repository,
     _dir: tempfile::TempDir,
-    tip: Option<Oid>,
+    pub(super) tip: Option<Oid>,
 }
 
 impl Fixture {
@@ -41,7 +41,7 @@ impl Fixture {
         write_image(&self.repo, &image).unwrap()
     }
 
-    fn record(&mut self, tree: Oid, fact: Fact) -> Oid {
+    pub(super) fn record(&mut self, tree: Oid, fact: Fact) -> Oid {
         let parent = self.tip.map(|id| self.repo.find_commit(id).unwrap());
         let message = Envelope {
             version: 1,
@@ -69,7 +69,7 @@ impl Fixture {
         id
     }
 
-    fn observe(&mut self, files: &[(&str, &[u8])]) -> Oid {
+    pub(super) fn observe(&mut self, files: &[(&str, &[u8])]) -> Oid {
         self.record(
             self.tree(files),
             if self.tip.is_some() {
@@ -92,7 +92,7 @@ impl Fixture {
         )
     }
 
-    fn complete(&mut self, operation: Operation, files: &[(&str, &[u8])]) -> Oid {
+    pub(super) fn complete(&mut self, operation: Operation, files: &[(&str, &[u8])]) -> Oid {
         let tree = self.tree(files);
         let boundary = self.boundary(operation, tree);
         self.record(
@@ -115,14 +115,14 @@ impl Fixture {
     }
 }
 
-fn diverged(base: &[(&str, &[u8])]) -> (Fixture, Fixture, Oid) {
+pub(super) fn diverged(base: &[(&str, &[u8])]) -> (Fixture, Fixture, Oid) {
     let (mut local, mut incoming) = (Fixture::new(), Fixture::new());
     let id = local.observe(base);
     assert_eq!(id, incoming.observe(base));
     (local, incoming, id)
 }
 
-fn plan(local: &Fixture, incoming: &Fixture) -> ConflictPlan {
+pub(super) fn plan(local: &Fixture, incoming: &Fixture) -> ConflictPlan {
     local.validate();
     incoming.validate();
     let left_before = repo_bytes(local.repo.path());
@@ -139,7 +139,7 @@ fn plan(local: &Fixture, incoming: &Fixture) -> ConflictPlan {
     planned
 }
 
-fn repo_bytes(root: &Path) -> BTreeMap<std::path::PathBuf, Vec<u8>> {
+pub(super) fn repo_bytes(root: &Path) -> BTreeMap<std::path::PathBuf, Vec<u8>> {
     fn visit(root: &Path, path: &Path, files: &mut BTreeMap<std::path::PathBuf, Vec<u8>>) {
         for entry in fs::read_dir(path).unwrap() {
             let entry = entry.unwrap();
@@ -168,7 +168,7 @@ fn file(path: &str, bytes: &[u8]) -> EntryVersion {
     }
 }
 
-fn moved(source: &str, destination: &str) -> Operation {
+pub(super) fn moved(source: &str, destination: &str) -> Operation {
     Operation::Move {
         source: source.into(),
         destination: destination.into(),

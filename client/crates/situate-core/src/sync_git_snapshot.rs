@@ -126,7 +126,7 @@ pub fn stage_authenticated_history(
     })
 }
 
-fn staging_parent(private_staging: &Path) -> Result<std::path::PathBuf> {
+pub(crate) fn staging_parent(private_staging: &Path) -> Result<std::path::PathBuf> {
     let parent = private_staging.canonicalize()?;
     for ancestor in parent.ancestors() {
         for name in [".situate", ".git", "HEAD"] {
