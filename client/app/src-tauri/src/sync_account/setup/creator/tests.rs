@@ -97,6 +97,36 @@ fn confirmed(target: CreatorTarget, operation: Id) -> Arc<ConfirmedSetup> {
 }
 
 #[test]
+fn creator_device_lookup_uses_only_the_selected_existing_slots() {
+    let target = target();
+    let confirmation = confirmed(target, [4; 32]);
+    let submission = confirmation.genesis_submission().unwrap();
+    let body =
+        GenesisRequest::Submit(Box::new(confirmation.genesis_submission().unwrap())).encode();
+    let pin = genesis_pin(target, &submission, &body);
+    let mut vault = TestVault::default();
+    load_device_keys(&vault, &pin, Some(&confirmation)).unwrap();
+    vault.fail_writes = true;
+    let keys = load_device_keys(&vault, &pin, None).unwrap();
+    assert!(keys.scope == target.pin_scope());
+    assert!(Some(keys.key_ref) == pin.key_ref);
+    assert_eq!(keys.signing.public_key().as_ref(), pin.genesis_key);
+    assert_eq!(*keys.hpke, *confirmation.hpke_secret);
+    let other = Pin {
+        scope: PinScope {
+            binding: Uuid::new_v4(),
+            ..pin.scope
+        },
+        ..pin
+    };
+    assert!(matches!(
+        load_device_keys(&vault, &other, None),
+        Err(GenesisError::KeyStorage)
+    ));
+    assert_eq!(vault.values.lock().unwrap().len(), 2);
+}
+
+#[test]
 fn partial_vault_write_does_not_arm_dispatch_and_exact_confirmation_resumes() {
     let data = tempfile::tempdir().unwrap();
     let target = target();

@@ -15,11 +15,8 @@ impl PreparedWorkspace {
 
     #[cfg(desktop)]
     #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "Open-workspace synchronization has no production caller yet."
-        )
+        all(not(test), not(target_os = "macos")),
+        expect(dead_code, reason = "Open-workspace setup is currently macOS-only.")
     )]
     pub(crate) fn validate_for_capture(&self) -> Result<(), MigrationError> {
         self._lease.validate_for_capture()

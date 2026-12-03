@@ -1547,6 +1547,7 @@ export async function workspaceFixture(
         },
       });
       const appearanceListeners = new Set<number>();
+      const syncPublicationListeners = new Set<number>();
       const dictationListeners = new Map<number, string>();
       const dictation = {
         supported: true,
@@ -1769,6 +1770,20 @@ export async function workspaceFixture(
               if (sync) return sync(args.request);
               throw new Error("Unexpected sync account request");
             }
+            if (command === "workspace_sync_setup") {
+              const setup = Reflect.get(window, "__syncSetupInvoke");
+              return setup
+                ? setup(args, () => {
+                    for (const id of syncPublicationListeners) {
+                      callbacks.get(id)?.({
+                        event: "workspace-sync-published",
+                        id,
+                        payload: args.scope,
+                      });
+                    }
+                  })
+                : { kind: "status", status: null };
+            }
             if (command === "recovery_register")
               return "fixture-recovery-registration";
             if (command === "recovery_open_email") return false;
@@ -1941,6 +1956,8 @@ export async function workspaceFixture(
                 appearanceListeners.add(Number(args.handler));
               if (args.event === "plugin-executor-updated")
                 pluginUpdates.add(Number(args.handler));
+              if (args.event === "workspace-sync-published")
+                syncPublicationListeners.add(Number(args.handler));
               return Number(args.handler);
             }
             if (command === "plugin:event|unlisten") {
@@ -1948,6 +1965,7 @@ export async function workspaceFixture(
               scheduleListeners.delete(Number(args.eventId));
               conversationListeners.delete(Number(args.eventId));
               appearanceListeners.delete(Number(args.eventId));
+              syncPublicationListeners.delete(Number(args.eventId));
               recoveryListeners.delete(Number(args.eventId));
               dictationListeners.delete(Number(args.eventId));
               pluginUpdates.delete(Number(args.eventId));

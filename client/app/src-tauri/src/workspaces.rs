@@ -8,7 +8,9 @@ pub mod failure_smoke;
 pub mod smoke;
 
 #[cfg(desktop)]
-use crate::sync_account::upload::{self, PrepareError, PreparedRevision, SealContext};
+use crate::sync_account::upload::PrepareError;
+#[cfg(target_os = "macos")]
+use crate::sync_account::upload::{self, PreparedRevision, SealContext};
 use serde::Serialize;
 use situate_core::{workspace_registry::Registry, workspaces::Location};
 use std::path::Path;
@@ -373,11 +375,8 @@ impl Workspaces {
 
     #[cfg(desktop)]
     #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "Open-workspace synchronization has no production caller yet."
-        )
+        all(not(test), not(target_os = "macos")),
+        expect(dead_code, reason = "Open-workspace setup is currently macOS-only.")
     )]
     pub(crate) fn with_sync_capture<T>(
         &self,
@@ -987,6 +986,10 @@ fn commit_close(inner: &mut Inner, app: &tauri::AppHandle, id: &str) -> Result<(
         entry_window(inner, app)?;
     }
     if let Some(session) = close_record(inner, id)? {
+        #[cfg(target_os = "macos")]
+        if let Some(setup) = app.try_state::<crate::sync_account::setup::product::Sessions>() {
+            setup.close(id);
+        }
         app.state::<crate::ai_conversations::Conversations>()
             .invalidate_scope(id);
         crate::plugin_changes::invalidate_scope(app, id);
@@ -1510,8 +1513,8 @@ pub(crate) fn authorization_expired(
 }
 
 // Control callbacks must not acquire operation leases or perform file I/O.
-pub(crate) fn with_authorized_control<T>(
-    app: &tauri::AppHandle,
+pub(crate) fn with_authorized_control<R: tauri::Runtime, T>(
+    app: &tauri::AppHandle<R>,
     window: &str,
     authorization: &AuthorizationSession,
     control: impl FnOnce() -> Result<T, String>,
@@ -1521,6 +1524,29 @@ pub(crate) fn with_authorized_control<T>(
         authorization,
         || crate::lifecycle::quit_pending(app),
         control,
+    )
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn authorize_sync_setup<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    window: &str,
+    authorization: &AuthorizationSession,
+) -> Result<(), String> {
+    let session = &authorization.0;
+    app.state::<Workspaces>().with_authorized_control(
+        window,
+        authorization,
+        || {
+            crate::lifecycle::quit_pending(app)
+                || crate::recovery::admission_held(app, Some(&session.location.id))
+        },
+        || {
+            if session.files.close_ready.load(Ordering::Acquire) {
+                return Err("syncSetup.workspaceBusy".into());
+            }
+            Ok(())
+        },
     )
 }
 
@@ -1864,12 +1890,9 @@ pub(crate) async fn authorization_session_async<R: tauri::Runtime>(
 /// Blocking preparation only. Call off the UI thread with an already authorized
 /// session and a private application-data directory outside all workspaces.
 #[cfg(desktop)]
-#[expect(
-    dead_code,
-    reason = "Open-workspace synchronization has no production caller yet."
-)]
-pub(crate) fn prepare_sync_revision(
-    app: &tauri::AppHandle,
+#[cfg(target_os = "macos")]
+pub(crate) fn prepare_sync_revision<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
     window: &str,
     authorization: &AuthorizationSession,
     context: SealContext<'_>,
@@ -1892,8 +1915,8 @@ pub(crate) fn prepare_sync_revision(
 
 /// Continues native-held authorization after a workspace switch, but never after its session closes.
 /// The callback holds the originating operation lease and must not acquire another session lease.
-pub(crate) fn with_authorization_session<T>(
-    app: &tauri::AppHandle,
+pub(crate) fn with_authorization_session<R: tauri::Runtime, T>(
+    app: &tauri::AppHandle<R>,
     window: &str,
     session: &AuthorizationSession,
     f: impl FnOnce(&Location) -> Result<T, String>,

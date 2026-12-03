@@ -1,0 +1,185 @@
+use serde::{Deserialize, Serialize};
+use tauri::ipc::JavaScriptChannelId;
+use uuid::Uuid;
+#[cfg(target_os = "macos")]
+use zeroize::Zeroizing;
+
+#[derive(Deserialize)]
+#[serde(
+    tag = "action",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+pub(crate) enum Request {
+    Status,
+    Prepare {
+        email: String,
+        attempt_id: Uuid,
+    },
+    StartUpload {
+        email: String,
+        attempt_id: Uuid,
+        confirmation_id: Uuid,
+    },
+    ResumeUpload {
+        email: String,
+        attempt_id: Uuid,
+    },
+    Cancel {
+        attempt_id: Uuid,
+    },
+}
+
+#[derive(Serialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub(crate) enum Reply {
+    Status {
+        status: Option<Status>,
+    },
+    #[cfg(target_os = "macos")]
+    Key {
+        #[serde(serialize_with = "serialize_key")]
+        key: Zeroizing<String>,
+        #[serde(rename = "confirmationId")]
+        confirmation_id: Uuid,
+    },
+    #[cfg(target_os = "macos")]
+    Resume,
+    #[cfg(target_os = "macos")]
+    Published,
+    #[cfg(target_os = "macos")]
+    Cancelled,
+}
+
+#[cfg(target_os = "macos")]
+fn serialize_key<S: serde::Serializer>(key: &str, serializer: S) -> Result<S::Ok, S::Error> {
+    serializer.serialize_str(key)
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum Status {
+    #[cfg(target_os = "macos")]
+    Local,
+    #[cfg(target_os = "macos")]
+    Pending,
+    #[cfg(target_os = "macos")]
+    Published,
+    #[cfg(target_os = "macos")]
+    Linked,
+}
+
+#[cfg(target_os = "macos")]
+#[derive(Serialize)]
+pub(crate) struct Progress {
+    pub uploaded: u64,
+    pub total: u64,
+}
+
+#[tauri::command]
+pub(crate) async fn workspace_sync_setup<R: tauri::Runtime>(
+    webview: tauri::Webview<R>,
+    scope: String,
+    request: Request,
+    progress: Option<JavaScriptChannelId>,
+) -> Result<Reply, String> {
+    #[cfg(target_os = "macos")]
+    {
+        use tauri::Manager;
+        let channel = progress.map(|id| id.channel_on(webview.clone()));
+        super::setup::product::dispatch(
+            webview.app_handle().clone(),
+            webview.window().label(),
+            &scope,
+            request,
+            channel,
+        )
+        .await
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (webview, scope, progress);
+        match request {
+            Request::Status => Ok(Reply::Status { status: None }),
+            Request::Prepare { email, attempt_id }
+            | Request::ResumeUpload { email, attempt_id } => {
+                let _ = (email, attempt_id);
+                Err("syncSetup.prepareFailed".into())
+            }
+            Request::StartUpload {
+                email,
+                attempt_id,
+                confirmation_id,
+            } => {
+                let _ = (email, attempt_id, confirmation_id);
+                Err("syncSetup.prepareFailed".into())
+            }
+            Request::Cancel { attempt_id } => {
+                let _ = attempt_id;
+                Err("syncSetup.prepareFailed".into())
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::{Value, json};
+
+    use super::*;
+
+    #[test]
+    fn setup_ipc_fails_closed_without_a_native_service_or_key_confirmation() {
+        #[allow(unused_mut)]
+        let mut builder = tauri::test::mock_builder();
+        #[cfg(target_os = "macos")]
+        {
+            builder = builder.manage(crate::sync_account::Service { client: None });
+        }
+        let app = builder
+            .invoke_handler(tauri::generate_handler![workspace_sync_setup])
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .unwrap();
+        let window = tauri::WebviewWindowBuilder::new(&app, "setup-test", Default::default())
+            .build()
+            .unwrap();
+        let invoke = |request| {
+            tauri::test::get_ipc_response(
+                &window,
+                tauri::webview::InvokeRequest {
+                    cmd: "workspace_sync_setup".into(),
+                    callback: tauri::ipc::CallbackFn(0),
+                    error: tauri::ipc::CallbackFn(1),
+                    url: window.url().unwrap(),
+                    body: tauri::ipc::InvokeBody::Json(
+                        json!({ "scope": "synthetic", "request": request }),
+                    ),
+                    headers: Default::default(),
+                    invoke_key: tauri::test::INVOKE_KEY.into(),
+                },
+            )
+        };
+        let status: Value = invoke(json!({ "action": "status" }))
+            .unwrap()
+            .deserialize()
+            .unwrap();
+        assert_eq!(status, json!({ "kind": "status", "status": null }));
+        let attempt = Uuid::new_v4();
+        let prepared = invoke(
+            json!({ "action": "prepare", "email": "tester@example.test", "attemptId": attempt }),
+        );
+        assert_eq!(prepared.err().unwrap(), json!("syncSetup.prepareFailed"));
+        let unconfirmed = invoke(
+            json!({ "action": "startUpload", "email": "tester@example.test", "attemptId": attempt }),
+        );
+        assert!(
+            unconfirmed
+                .err()
+                .unwrap()
+                .as_str()
+                .unwrap()
+                .contains("confirmationId")
+        );
+    }
+}

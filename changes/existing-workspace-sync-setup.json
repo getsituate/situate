@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 2,
+  "id": "existing-workspace-sync-setup",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": []
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": []
+    }
+  },
+  "emptyReason": "First upload is available only in the opt-in local development pilot; distributed builds have no setup service."
+}
