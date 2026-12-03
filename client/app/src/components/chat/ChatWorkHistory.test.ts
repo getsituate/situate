@@ -94,6 +94,112 @@ test("folds reasoning and failed calls but never assistant text", async () => {
   expect(view.get(".tool-content").text()).toContain("Access denied");
 });
 
+test("keeps loaded skills in their own groups inside the folded work history", async () => {
+  const skill = (id: string, skillId: string) => ({
+    type: "toolCall" as const,
+    id,
+    name: "load_plugin_skill",
+    arguments: { id: skillId },
+  });
+  const result = (
+    id: string,
+    details?: { skillId: string; skillName?: string; pluginName?: string },
+  ): AgentMessage => ({
+    role: "toolResult",
+    toolCallId: id,
+    toolName: "load_plugin_skill",
+    isError: !details,
+    timestamp: 2,
+    details,
+    content: [],
+  });
+  const messages: AgentMessage[] = [
+    response([
+      skill("first", "tasks/plan.md"),
+      skill("second", "tasks/review.md"),
+      skill("failed", "tasks/missing.md"),
+      {
+        type: "toolCall",
+        id: "read",
+        name: "read",
+        arguments: { path: "Notes.md" },
+      },
+      skill("later", "notes/SKILL.md"),
+    ]),
+    result("first", {
+      skillId: "tasks/plan.md",
+      skillName: "Weekly planning",
+      pluginName: "Tasks",
+    }),
+    result("second", {
+      skillId: "tasks/review.md",
+      skillName: "Review tasks",
+      pluginName: "Tasks",
+    }),
+    result("failed"),
+    {
+      role: "toolResult",
+      toolCallId: "read",
+      toolName: "read",
+      timestamp: 2,
+      isError: false,
+      content: [],
+    },
+    result("later", { skillId: "notes/SKILL.md" }),
+    response([{ type: "text", text: "The plan is ready." }]),
+  ];
+  const view = mount(ChatTranscript, {
+    props: {
+      messages: JSON.parse(JSON.stringify(messages)),
+      activity: [],
+      running: false,
+      scope: "test",
+      workBlocks: [
+        {
+          id: "work",
+          startMessageCount: 0,
+          messageCount: messages.length,
+          durationMs: 12000,
+          outcome: "complete",
+        },
+      ],
+    },
+  });
+  const toggle = view.get(".work-history-toggle");
+  expect(toggle.attributes("aria-expanded")).toBe("false");
+  const groups = view.findAll(".history-skills, .history-tools");
+  expect(
+    groups.map((group) => group.classes().includes("history-skills")),
+  ).toEqual([true, false, true]);
+  const [first, tools, later] = groups;
+  expect(groups.every((group) => group.element.closest("[hidden]"))).toBe(true);
+  await toggle.trigger("click");
+  expect(groups.every((group) => !group.element.closest("[hidden]"))).toBe(
+    true,
+  );
+  expect(first.attributes("open")).toBeUndefined();
+  expect(first.get("summary").text()).toContain(
+    '⟦chat.historySkillsLoaded:{"count":2}⟧',
+  );
+  expect(first.get("summary").text()).toContain(
+    "Weekly planning · Review tasks",
+  );
+  expect(first.get("summary").text()).toContain("⟦chat.failed⟧");
+  expect(later.get("summary").text()).toContain("⟦chat.historySkillLoaded⟧");
+  expect(later.get("summary").text()).toContain("notes/SKILL.md");
+
+  await first.get("summary").trigger("click");
+  expect(first.attributes("open")).toBeDefined();
+  const calls = first.findAll(".call-details > summary");
+  expect(calls[0].text()).toContain("Weekly planning");
+  expect(calls[0].text()).toContain("Tasks");
+  expect(calls[2].text()).toContain("tasks/missing.md");
+  expect(calls[2].text()).toContain("⟦chat.failed⟧");
+  expect(tools.attributes("open")).toBeUndefined();
+  await toggle.trigger("click");
+  expect(groups.every((group) => group.element.closest("[hidden]"))).toBe(true);
+});
+
 test("retains deliberate inspection and timer across updates, then freezes at recorded completion", async () => {
   vi.useFakeTimers();
   const messages = [

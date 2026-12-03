@@ -9,11 +9,12 @@ import {
 import type { PluginNotice } from "../../ai/plugin-notices";
 import type { RetainedQuestion } from "../../ai/question";
 
-export type ToolCategory = "read" | "web" | "search" | "other";
+export type ToolCategory = "read" | "web" | "search" | "skill" | "other";
 export const toolCategoryIcon = {
   read: "notes",
   web: "globe",
   search: "search",
+  skill: "book-open",
   other: "folder",
 } as const satisfies Record<ToolCategory, string>;
 export type HistoryEntry =
@@ -26,13 +27,12 @@ export type HistoryEntry =
       streaming?: boolean;
       messageIndex?: number;
     }
-  | {
+  | (({ kind: "tools" } | { kind: "skills" }) & {
       key: string;
-      kind: "tools";
       calls: ToolView[];
       category: ToolCategory;
       messageIndex?: number;
-    };
+    });
 export interface HistoryPeriod {
   key: string;
   kind: "history";
@@ -45,6 +45,7 @@ export interface HistoryPeriod {
 export type ConversationEntry = HistoryEntry | HistoryPeriod;
 
 export function toolCategory(call: ToolView): ToolCategory {
+  if (call.name === "load_plugin_skill") return "skill";
   if (call.name === "web_fetch") return "web";
   return ["read", "read_revision", "read_image"].includes(call.name)
     ? "read"
@@ -52,15 +53,27 @@ export function toolCategory(call: ToolView): ToolCategory {
       ? "search"
       : "other";
 }
+function fields(value: unknown): Record<string, unknown> {
+  return value && typeof value === "object"
+    ? (value as Record<string, unknown>)
+    : {};
+}
+function text(value: unknown) {
+  return typeof value === "string" && value.trim()
+    ? value.trim().replace(/[\r\n\t]+/g, " ")
+    : undefined;
+}
+export function skillIdentity(call: ToolView) {
+  const details = fields(call.result?.details);
+  const id = text(details.skillId) ?? text(fields(call.args).id);
+  return {
+    id,
+    name: text(details.skillName) ?? id,
+    plugin: text(details.pluginName),
+  };
+}
 export function toolCaption(call: ToolView): string {
-  const args =
-    call.args && typeof call.args === "object"
-      ? (call.args as Record<string, unknown>)
-      : {};
-  const text = (value: unknown) =>
-    typeof value === "string" && value.trim()
-      ? value.trim().replace(/[\r\n\t]+/g, " ")
-      : undefined;
+  const args = fields(call.args);
   if (call.name === "web_fetch") {
     try {
       const url = new URL(String(args.url));
@@ -85,7 +98,11 @@ export function toolCaption(call: ToolView): string {
   return call.name;
 }
 export function isHistoryDetail(entry: HistoryEntry): boolean {
-  return entry.kind === "reasoning" || entry.kind === "tools";
+  return (
+    entry.kind === "reasoning" ||
+    entry.kind === "tools" ||
+    entry.kind === "skills"
+  );
 }
 export function historySections(entries: HistoryEntry[]) {
   const initial = entries[0];
@@ -106,13 +123,14 @@ function normalize(
   )[] = [];
   const addCall = (call: ToolView) => {
     const category = toolCategory(call);
+    const kind = category === "skill" ? "skills" : "tools";
     const previous = entries.at(-1);
-    if (previous?.kind === "tools" && previous.category === category)
+    if (previous?.kind === kind && previous.category === category)
       previous.calls.push(call);
     else
       entries.push({
         key: call.key,
-        kind: "tools",
+        kind,
         category,
         calls: [call],
         messageIndex: call.messageIndex,

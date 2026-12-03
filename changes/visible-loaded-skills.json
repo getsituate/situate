@@ -1,0 +1,34 @@
+{
+  "schemaVersion": 2,
+  "id": "visible-loaded-skills",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": [
+        {
+          "id": "visible-loaded-skills",
+          "type": "changed",
+          "platforms": ["macos"],
+          "title": "See which skills were loaded",
+          "paragraphs": [
+            "Expand the work history in chat to see which plugin skills were loaded. Skills have their own group, separate from other tool calls. Expand the group to see which plugin supplied each skill."
+          ]
+        }
+      ]
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": [
+        {
+          "id": "visible-loaded-skills",
+          "type": "changed",
+          "platforms": ["macos"],
+          "title": "Geladene Skills im Chat sehen",
+          "paragraphs": [
+            "Klapp den Arbeitsverlauf im Chat auf, um die geladenen Plugin-Skills zu sehen. Sie stehen in einer eigenen Gruppe, getrennt von anderen Werkzeugaufrufen. Öffne die Gruppe, um das zugehörige Plugin für jeden Skill zu sehen."
+          ]
+        }
+      ]
+    }
+  }
+}

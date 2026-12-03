@@ -3,16 +3,33 @@ import { computed } from "vue";
 import { SituateDisclosure, SituateIcon } from "@situate/ui";
 import { t } from "@situate/localization";
 import type { ToolView } from "./transcript";
-import { toolCategoryIcon, type ToolCategory } from "./work-history";
+import {
+  skillIdentity,
+  toolCategoryIcon,
+  type ToolCategory,
+} from "./work-history";
 import ChatToolCard from "./ChatToolCard.vue";
 const props = defineProps<{
   calls: ToolView[];
   category: ToolCategory;
   scope: string;
 }>();
-const complete = computed(() =>
-  props.calls.every((call) => ["completed", "succeeded"].includes(call.state)),
-);
+const isComplete = (call: ToolView) =>
+  ["completed", "succeeded"].includes(call.state);
+const complete = computed(() => props.calls.every(isComplete));
+const loadedSkills = computed(() => props.calls.filter(isComplete));
+const skillNames = computed(() => {
+  if (props.category !== "skill") return [];
+  const calls = loadedSkills.value.length ? loadedSkills.value : props.calls;
+  return [
+    ...new Map(
+      calls.map((call) => {
+        const { id, name } = skillIdentity(call);
+        return [id ?? call.key, name ?? t("chat.skill")] as const;
+      }),
+    ).values(),
+  ];
+});
 const paths = computed(() =>
   props.calls.map((call) =>
     call.args &&
@@ -25,6 +42,12 @@ const paths = computed(() =>
   ),
 );
 const label = computed(() => {
+  if (props.category === "skill") {
+    if (!loadedSkills.value.length) return t("chat.historySkills");
+    return skillNames.value.length === 1
+      ? t("chat.historySkillLoaded")
+      : t("chat.historySkillsLoaded", { count: skillNames.value.length });
+  }
   if (props.category === "web")
     return t("chat.historyWebFetches", { count: props.calls.length });
   if (
@@ -70,11 +93,21 @@ const state = computed(() =>
 );
 </script>
 <template>
-  <SituateDisclosure class="history-tools" custom-indicator>
+  <SituateDisclosure
+    class="history-group"
+    :class="category === 'skill' ? 'history-skills' : 'history-tools'"
+    custom-indicator
+  >
     <template #label>
       <SituateIcon :name="toolCategoryIcon[category]" />
-      <span>{{ label }}</span
-      ><span v-if="state" class="group-state">{{ state }}</span>
+      <span v-if="category === 'skill'" class="skill-summary">
+        <strong>{{ label }}</strong>
+        <span class="skill-names" data-localization-content="identity">{{
+          skillNames.join(" · ")
+        }}</span>
+      </span>
+      <span v-else>{{ label }}</span>
+      <span v-if="state" class="group-state">{{ state }}</span>
       <span class="history-chevron" aria-hidden="true" />
     </template>
     <div class="history-calls">
@@ -88,12 +121,12 @@ const state = computed(() =>
   </SituateDisclosure>
 </template>
 <style scoped>
-.history-tools {
+.history-group {
   margin: var(--situate-space-1) 0;
   min-width: 0;
   color: var(--situate-muted);
 }
-.history-tools > :deep(summary) {
+.history-group > :deep(summary) {
   display: flex;
   align-items: center;
   gap: var(--situate-space-2);
@@ -105,7 +138,14 @@ const state = computed(() =>
   font-size: var(--situate-text-caption);
   overflow-wrap: anywhere;
 }
-.history-tools > :deep(summary::-webkit-details-marker) {
+.skill-summary {
+  display: grid;
+  min-width: 0;
+}
+.skill-names {
+  font-size: var(--situate-text-fine);
+}
+.history-group > :deep(summary::-webkit-details-marker) {
   display: none;
 }
 .history-chevron::before {
@@ -123,10 +163,10 @@ const state = computed(() =>
       var(--situate-ease-settle);
   }
 }
-.history-tools[open] > :deep(summary) > .history-chevron {
+.history-group[open] > :deep(summary) > .history-chevron {
   transform: rotate(90deg);
 }
-.history-tools > :deep(summary svg) {
+.history-group > :deep(summary svg) {
   width: 16px;
   height: 16px;
   flex-shrink: 0;
@@ -157,11 +197,11 @@ const state = computed(() =>
   font-size: var(--situate-text-fine);
 }
 @media (hover: hover) {
-  .history-tools > :deep(summary:hover) {
+  .history-group > :deep(summary:hover) {
     background: var(--situate-paper);
   }
 }
-.history-tools > :deep(summary):focus-visible {
+.history-group > :deep(summary):focus-visible {
   outline: var(--situate-stroke-focus) solid var(--situate-cobalt);
   outline-offset: var(--situate-focus-offset);
   border-radius: var(--situate-radius-tight);

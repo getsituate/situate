@@ -1652,9 +1652,13 @@ impl CapturedTools {
             return Err("native.ai.tool.unavailable".into());
         }
         let skill = self.skill(id).ok_or("native.ai.tool.unavailable")?;
-        Ok(ToolResult::json(
-            json!({"skillId":id,"runId":run_id,"digest":skill_digest(skill)}),
-        ))
+        Ok(ToolResult::json(json!({
+            "skillId": id,
+            "runId": run_id,
+            "digest": skill_digest(skill),
+            "skillName": skill["name"],
+            "pluginName": skill["pluginName"],
+        })))
     }
     pub fn resolve_skill_result(&self, run_id: &str, message: &mut Value) {
         if message["role"] != "toolResult"
