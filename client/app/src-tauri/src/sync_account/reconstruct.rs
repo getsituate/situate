@@ -1,0 +1,148 @@
+use std::{
+    io::{self, Read},
+    path::{Path, PathBuf},
+};
+
+use situate_core::{
+    content::{
+        ContentError,
+        portable_drafts::{StagedDraftRecovery, stage_recovery},
+    },
+    sync_git_snapshot::{GitHistoryRoots, ValidatedGitHistory, stage_authenticated_history},
+    sync_portable_conversations::{self, StagedConversations},
+    sync_portable_inventory::{StagedWorkspaceHeader, stage_header},
+    sync_portable_plugins::{self, StagedPlugins},
+};
+use situate_sync_protocol::{LogPin, Scope, assembly::PayloadReader};
+use zeroize::Zeroizing;
+
+use super::{
+    download::StagedRevision,
+    portable::{PACK_LIMITS, fits_domain_limits, lists_every_domain, staging_dir},
+};
+
+#[derive(Debug)]
+pub(crate) enum ReconstructionError {
+    Inventory,
+    Storage(io::Error),
+    Content(ContentError),
+}
+
+impl From<io::Error> for ReconstructionError {
+    fn from(error: io::Error) -> Self {
+        Self::Storage(error)
+    }
+}
+
+impl From<ContentError> for ReconstructionError {
+    fn from(error: ContentError) -> Self {
+        Self::Content(error)
+    }
+}
+
+/// Validated, detached domains for one signed revision. No `.situate` workspace
+/// marker is published in the destination and no retrieved plugin can execute.
+pub(crate) struct DetachedWorkspace {
+    pub(crate) scope: Scope,
+    pub(crate) checkpoint: LogPin,
+    pub(crate) header: StagedWorkspaceHeader,
+    pub(crate) history: ValidatedGitHistory,
+    pub(crate) conversations: StagedConversations,
+    pub(crate) plugins: StagedPlugins,
+    pub(crate) drafts: StagedDraftRecovery,
+    _stage: tempfile::TempDir,
+}
+
+impl StagedRevision {
+    /// Call on the reconstruction worker. Validation does not admit a workspace,
+    /// link it to a local folder, resume actions or reattach detached drafts.
+    pub(crate) fn reconstruct(
+        mut self,
+        app_data: &Path,
+        recipient_app: &str,
+    ) -> Result<DetachedWorkspace, ReconstructionError> {
+        if !lists_every_domain(&self.manifest)
+            || !fits_domain_limits(&self.manifest)
+            || self.packs.len() != 1
+            || self.exports.len() != 4
+        {
+            return Err(ReconstructionError::Inventory);
+        }
+        let owner_stage = staging_dir(app_data, ".sync-reconstruction-")?;
+        let root = owner_stage.path();
+        let [header, conversations, plugins, drafts] =
+            <[PayloadReader; 4]>::try_from(std::mem::take(&mut self.exports))
+                .map_err(|_| ReconstructionError::Inventory)?;
+        let exports = &self.manifest.exports;
+        let header = stage_header(
+            &read_owner(header, exports[0].payload.byte_length)?,
+            root,
+            recipient_app,
+        )?;
+        let conversations = sync_portable_conversations::reconstruct(
+            &read_owner(conversations, exports[1].payload.byte_length)?,
+            root,
+        )?;
+        let plugins = sync_portable_plugins::reconstruct(
+            &read_owner(plugins, exports[2].payload.byte_length)?,
+            root,
+        )?;
+        let drafts = stage_recovery(&read_owner(drafts, exports[3].payload.byte_length)?, root)?;
+        let roots = GitHistoryRoots::from_manifest(
+            self.manifest.active,
+            self.manifest
+                .retained
+                .iter()
+                .map(|root| (root.name.clone(), root.commit)),
+        )?;
+        let pack = self.packs.pop().ok_or(ReconstructionError::Inventory)?;
+        let history =
+            stage_authenticated_history(pack, &roots, PACK_LIMITS, &history_staging(app_data)?)?;
+        Ok(DetachedWorkspace {
+            scope: self.scope,
+            checkpoint: self.checkpoint,
+            header,
+            history,
+            conversations,
+            plugins,
+            drafts,
+            _stage: owner_stage,
+        })
+    }
+}
+
+fn read_owner(
+    mut reader: PayloadReader,
+    length: u64,
+) -> Result<Zeroizing<Vec<u8>>, ReconstructionError> {
+    let mut bytes = Zeroizing::new(Vec::new());
+    reader.by_ref().take(length + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 != length {
+        return Err(ReconstructionError::Inventory);
+    }
+    Ok(bytes)
+}
+
+#[cfg(unix)]
+fn history_staging(app_data: &Path) -> io::Result<PathBuf> {
+    use std::{fs, os::unix::fs::DirBuilderExt};
+
+    let parent = app_data.canonicalize()?;
+    // The materializer owns the recovery lock and reaps interrupted repository
+    // output under this stable directory before reusing its reserved path.
+    let path = parent.join(".sync-history-stage-v1");
+    match fs::DirBuilder::new().mode(0o700).create(&path) {
+        Ok(()) => {}
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+        Err(error) => return Err(error),
+    }
+    if !path.symlink_metadata()?.is_dir() {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    Ok(path)
+}
+
+#[cfg(not(unix))]
+fn history_staging(_app_data: &Path) -> io::Result<PathBuf> {
+    Err(io::ErrorKind::Unsupported.into())
+}

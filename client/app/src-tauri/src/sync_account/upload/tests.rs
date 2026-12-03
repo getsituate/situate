@@ -1,0 +1,317 @@
+use std::fs;
+
+use ring::signature::Ed25519KeyPair;
+use situate_core::content::ContentStore;
+use situate_sync_protocol::{
+    EntryBody, RecoveryRecord, SignedEntry, Transition, UnitPosition, VerifiedLog,
+    assembly::{AuthenticatedInventory, Descriptor},
+};
+
+use super::*;
+
+const KEY: [u8; 32] = [9; 32];
+const REVISION: Id = [10; 32];
+
+fn fixture(name: &str) -> Vec<u8> {
+    let hex =
+        include_str!("../../../../../../services/sync/protocol/tests/vectors/manifest_v1.txt")
+            .lines()
+            .find_map(|line| {
+                let (field, hex) = line.split_once(' ')?;
+                (field == name).then_some(hex)
+            })
+            .unwrap();
+    let (pairs, remainder) = hex.as_bytes().as_chunks::<2>();
+    assert!(remainder.is_empty());
+    pairs
+        .iter()
+        .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap())
+        .collect()
+}
+
+fn genesis() -> VerifiedLog {
+    VerifiedLog::from_genesis(
+        Scope::decode(&fixture("scope")).unwrap(),
+        fixture("genesis_key").try_into().unwrap(),
+        &SignedEntry::decode(&fixture("genesis")).unwrap(),
+        RecoveryRecord::decode(&fixture("record")).unwrap(),
+    )
+    .unwrap()
+}
+
+fn records() -> WorkspaceRecords {
+    WorkspaceRecords {
+        header: b"workspace header".to_vec(),
+        conversations: b"conversations".to_vec(),
+        plugins: b"plugin records".to_vec(),
+        file_drafts: b"draft records".to_vec(),
+    }
+}
+
+fn history(source: &Path, staging: &Path) -> CapturedGitHistory {
+    fs::create_dir(source.join(".situate")).unwrap();
+    fs::write(source.join("Garden.md"), "Read at the destination").unwrap();
+    let store = ContentStore::open(source).unwrap();
+    store
+        .capture_git_history(source, staging, 1024 * 1024)
+        .unwrap()
+}
+
+fn context(scope: Scope) -> SealContext<'static> {
+    SealContext {
+        scope,
+        epoch: NonZeroU64::MIN,
+        content_key: &KEY,
+        revision: REVISION,
+        parent: None,
+    }
+}
+
+#[test]
+fn prepares_stable_ciphertext_bound_to_real_git_roots_and_every_domain() {
+    let source = tempfile::tempdir().unwrap();
+    let data = tempfile::tempdir().unwrap();
+    let mut git = history(source.path(), data.path());
+    let expected_root = git.roots.active.as_bytes().to_vec();
+    let mut expected_pack = Vec::new();
+    git.pack.read_to_end(&mut expected_pack).unwrap();
+    git.pack.rewind().unwrap();
+    let mut log = genesis();
+    let mut prepared = seal_revision(
+        context(*log.scope()),
+        git,
+        records(),
+        data.path(),
+        1024 * 1024,
+    )
+    .unwrap();
+    let entry = EntryBody {
+        actor: log.creator().device,
+        operation: [7; 32],
+        transition: Transition::Publication {
+            counter: NonZeroU64::MIN,
+            previous: log.tip().1,
+            head: prepared.head.clone(),
+        },
+    }
+    .sign(
+        log.scope(),
+        &Ed25519KeyPair::from_seed_unchecked(&[b'G'; 32]).unwrap(),
+    )
+    .unwrap();
+    log.replay_publication(&entry).unwrap();
+    let unit = prepared.units.last_mut().unwrap();
+    assert_eq!(unit.reference, *prepared.head.manifest());
+    let encrypted_manifest = unit.read().unwrap();
+    assert_eq!(encrypted_manifest, unit.read().unwrap());
+    let head = log.manifest_head().unwrap();
+    let inventory = AuthenticatedInventory::open(
+        &head,
+        &KEY,
+        &encrypted_manifest,
+        &manifest_policy(1024 * 1024),
+    )
+    .unwrap();
+    assert_eq!(inventory.manifest().active.as_slice(), expected_root);
+    for (selector, expected) in [
+        (Descriptor::Pack(0), expected_pack.as_slice()),
+        (Descriptor::Export(0), b"workspace header"),
+        (Descriptor::Export(1), b"conversations"),
+        (Descriptor::Export(2), b"plugin records"),
+        (Descriptor::Export(3), b"draft records"),
+    ] {
+        let payload = inventory
+            .assemble(selector, data.path(), 1024 * 1024, |reference| {
+                let unit = prepared
+                    .units
+                    .iter_mut()
+                    .find(|unit| unit.reference == *reference)
+                    .unwrap();
+                let bytes = unit
+                    .read()
+                    .map_err(|error| io::Error::other(format!("{error:?}")))?;
+                assert!(matches!(
+                    ParsedUnit::parse(&bytes, NonZeroU64::MIN, reference.id)
+                        .unwrap()
+                        .header()
+                        .position,
+                    UnitPosition::Payload(_)
+                ));
+                Ok(io::Cursor::new(bytes))
+            })
+            .unwrap();
+        let mut bytes = Vec::new();
+        inventory
+            .open_assembled(selector, payload)
+            .unwrap()
+            .read_to_end(&mut bytes)
+            .unwrap();
+        assert_eq!(bytes, expected);
+    }
+    drop(prepared);
+    assert_eq!(data.path().read_dir().unwrap().count(), 0);
+}
+
+#[test]
+fn closed_workspace_preparation_collects_all_owned_domains_without_changing_the_source() {
+    let source = tempfile::tempdir().unwrap();
+    let data = tempfile::tempdir().unwrap();
+    let git = history(source.path(), data.path());
+    let marker = source.path().join(".situate");
+    let identity = br#"{"version":1,"id":"1d44dd21-3194-42cc-bb00-a2a8e77456ca"}"#;
+    let compatibility = br#"{"minimumAppVersion":"2026.11.27","lastAppliedMigration":3}"#;
+    fs::write(marker.join("workspace.json"), identity).unwrap();
+    fs::write(marker.join("migrations.json"), compatibility).unwrap();
+    drop(git);
+    let version = "2026.12.4";
+    drop(situate_migrations::prepare(source.path(), version).unwrap());
+    let prepare = || {
+        prepare_closed_workspace(
+            context(*genesis().scope()),
+            source.path(),
+            "test-workspace",
+            version,
+            data.path(),
+            1024 * 1024,
+        )
+    };
+    fs::write(marker.join("unknown.json"), b"not classified").unwrap();
+    assert!(matches!(prepare(), Err(PrepareError::Storage(_))));
+    assert_eq!(
+        fs::read(marker.join("unknown.json")).unwrap(),
+        b"not classified"
+    );
+    assert_eq!(data.path().read_dir().unwrap().count(), 0);
+    fs::remove_file(marker.join("unknown.json")).unwrap();
+    let prepared = prepare().unwrap();
+    assert_eq!(prepared.head.payload().len(), 5);
+    assert_eq!(prepared.units.len(), 6);
+    assert_eq!(fs::read(marker.join("workspace.json")).unwrap(), identity);
+    assert_eq!(
+        fs::read(marker.join("migrations.json")).unwrap(),
+        compatibility
+    );
+    assert_eq!(
+        fs::read(source.path().join("Garden.md")).unwrap(),
+        b"Read at the destination"
+    );
+    #[cfg(target_os = "macos")]
+    reconstruct_example(prepared, version, identity);
+}
+
+#[cfg(target_os = "macos")]
+fn reconstruct_example(mut prepared: PreparedRevision, version: &str, identity: &[u8]) {
+    use crate::sync_account::download::StagedRevision;
+    use situate_sync_protocol::LogPin;
+    use std::sync::Arc;
+
+    let mut log = genesis();
+    let entry = EntryBody {
+        actor: log.creator().device,
+        operation: [7; 32],
+        transition: Transition::Publication {
+            counter: NonZeroU64::MIN,
+            previous: log.tip().1,
+            head: prepared.head.clone(),
+        },
+    }
+    .sign(
+        log.scope(),
+        &Ed25519KeyPair::from_seed_unchecked(&[b'G'; 32]).unwrap(),
+    )
+    .unwrap();
+    log.replay_publication(&entry).unwrap();
+    let manifest = prepared.units.last_mut().unwrap().read().unwrap();
+    let head = log.manifest_head().unwrap();
+    let inventory =
+        AuthenticatedInventory::open(&head, &KEY, &manifest, &manifest_policy(1024 * 1024))
+            .unwrap();
+    let receiver = tempfile::tempdir().unwrap();
+    let staging = Arc::new(staging_dir(receiver.path(), ".sync-test-ciphertext-").unwrap());
+    let mut assemble = |descriptor| {
+        inventory
+            .assemble(descriptor, staging.path(), 1024 * 1024, |reference| {
+                let unit = prepared
+                    .units
+                    .iter_mut()
+                    .find(|unit| unit.reference == *reference)
+                    .unwrap();
+                Ok(io::Cursor::new(unit.read().unwrap()))
+            })
+            .unwrap()
+    };
+    let pack = inventory
+        .open_assembled_pack(0, assemble(Descriptor::Pack(0)))
+        .unwrap();
+    let exports = (0..EXPORTS.len())
+        .map(|index| {
+            let descriptor = Descriptor::Export(index);
+            inventory
+                .open_assembled(descriptor, assemble(descriptor))
+                .unwrap()
+        })
+        .collect();
+    let manifest = inventory.manifest().clone();
+    let (counter, hash) = log.tip();
+    let received = StagedRevision {
+        scope: *log.scope(),
+        checkpoint: LogPin { counter, hash },
+        manifest,
+        packs: vec![pack],
+        exports,
+        _staging: staging,
+    };
+    let detached = received.reconstruct(receiver.path(), version).unwrap();
+    assert_eq!(
+        (detached.checkpoint.counter, detached.checkpoint.hash),
+        log.tip()
+    );
+    assert_eq!(detached.scope, *log.scope());
+    assert_eq!(
+        fs::read(
+            detached
+                .header
+                .path()
+                .join(".portable-marker/workspace.json")
+        )
+        .unwrap(),
+        identity
+    );
+    assert_eq!(
+        fs::read_to_string(detached.history.path().join("HEAD")).unwrap(),
+        "ref: refs/heads/main\n"
+    );
+    assert!(!detached.header.path().join(".situate").exists());
+    assert!(!detached.plugins.path().join("plugins").exists());
+    assert!(
+        !detached
+            .conversations
+            .path()
+            .join(".situate/conversations")
+            .exists()
+    );
+    assert!(detached.drafts.is_empty());
+    assert!(!receiver.path().join("Garden.md").exists());
+}
+
+#[test]
+fn preparation_drops_partial_ciphertext_when_records_are_missing_or_over_budget() {
+    let data = tempfile::tempdir().unwrap();
+    let scope = *genesis().scope();
+    let source = tempfile::tempdir().unwrap();
+    let git = history(source.path(), data.path());
+    let mut input = records();
+    input.file_drafts.clear();
+    assert!(matches!(
+        seal_revision(context(scope), git, input, data.path(), 1024 * 1024),
+        Err(PrepareError::EmptyPayload)
+    ));
+    assert_eq!(data.path().read_dir().unwrap().count(), 0);
+    let source = tempfile::tempdir().unwrap();
+    let git = history(source.path(), data.path());
+    assert!(matches!(
+        seal_revision(context(scope), git, records(), data.path(), 1),
+        Err(PrepareError::Capacity)
+    ));
+    assert_eq!(data.path().read_dir().unwrap().count(), 0);
+}

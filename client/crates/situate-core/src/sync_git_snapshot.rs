@@ -1,8 +1,12 @@
 use crate::{
     content::{Result, git_snapshot},
-    sync_pack::{LocalPack, StagedPack, import_commits},
+    sync_pack::{
+        LocalPack, MaterializedPack, PackPreflightLimits, StagedPack, decode_authenticated_pack,
+        import_commits, materialize_decoded_pack,
+    },
 };
-use git2::Oid;
+use git2::{Oid, Repository};
+use situate_sync_protocol::AuthenticatedPack;
 use std::{io, path::Path};
 
 pub const ACTIVE_REF: &str = "refs/heads/main";
@@ -30,6 +34,23 @@ pub struct GitHistoryRoots {
 }
 
 impl GitHistoryRoots {
+    /// Interprets authenticated manifest roots using the content writer's ref names.
+    pub fn from_manifest(
+        active: [u8; 20],
+        retained: impl IntoIterator<Item = (Vec<u8>, [u8; 20])>,
+    ) -> Result<Self> {
+        let retained = retained
+            .into_iter()
+            .map(|(name, id)| Ok((name, Oid::from_bytes(&id)?)))
+            .collect::<Result<Vec<_>>>()?;
+        let roots = Self {
+            active: Oid::from_bytes(&active)?,
+            retained,
+        };
+        git_snapshot::validate_ref_names(&roots)?;
+        Ok(roots)
+    }
+
     pub(crate) fn commit_ids(&self) -> impl Iterator<Item = Oid> + '_ {
         std::iter::once(self.active).chain(self.retained.iter().map(|(_, oid)| *oid))
     }
@@ -50,6 +71,49 @@ pub fn stage_local_history(
     private_staging: &Path,
     max_pack_bytes: u64,
 ) -> Result<StagedPack> {
+    let parent = staging_parent(private_staging)?;
+    git_snapshot::validate_ref_names(&capture.roots)?;
+    let staged = import_commits(
+        capture.pack,
+        &capture.roots.commit_ids().collect::<Vec<_>>(),
+        &parent,
+        max_pack_bytes,
+    )?;
+    git_snapshot::install_staged_refs(staged.repository(), &capture.roots)?;
+    Ok(staged)
+}
+
+/// Private bare history verified by both the bounded Git reader and the content writer.
+pub struct ValidatedGitHistory(MaterializedPack);
+
+impl ValidatedGitHistory {
+    pub fn path(&self) -> &Path {
+        self.0.path()
+    }
+}
+
+/// Accepts one authenticated ordinary pack. Startup recovery and workspace activation
+/// are separate: only a private bare history with its exact verified refs is returned.
+pub fn stage_authenticated_history(
+    pack: AuthenticatedPack,
+    roots: &GitHistoryRoots,
+    limits: PackPreflightLimits,
+    private_staging: &Path,
+) -> Result<ValidatedGitHistory> {
+    let parent = staging_parent(private_staging)?;
+    git_snapshot::validate_ref_names(roots)?;
+    let ids = roots
+        .commit_ids()
+        .map(|id| id.as_bytes().try_into().expect("Git SHA-1 object ID"))
+        .collect::<Vec<_>>();
+    let decoded = decode_authenticated_pack(pack, limits, &parent)?;
+    let staged = materialize_decoded_pack(decoded, &ids, &parent)?;
+    let repo = Repository::open_bare(staged.path())?;
+    git_snapshot::install_staged_refs(&repo, roots)?;
+    Ok(ValidatedGitHistory(staged))
+}
+
+fn staging_parent(private_staging: &Path) -> Result<std::path::PathBuf> {
     let parent = private_staging.canonicalize()?;
     for ancestor in parent.ancestors() {
         for name in [".situate", ".git", "HEAD"] {
@@ -60,13 +124,5 @@ pub fn stage_local_history(
             }
         }
     }
-    git_snapshot::validate_ref_names(&capture.roots)?;
-    let staged = import_commits(
-        capture.pack,
-        &capture.roots.commit_ids().collect::<Vec<_>>(),
-        &parent,
-        max_pack_bytes,
-    )?;
-    git_snapshot::install_staged_refs(&staged, &capture.roots)?;
-    Ok(staged)
+    Ok(parent)
 }

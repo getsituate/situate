@@ -273,7 +273,8 @@ fn tree(mut body: &[u8], budget: &mut usize) -> io::Result<Node> {
     let mut edges = Vec::new();
     let mut names = BTreeSet::new();
     let mut previous = None;
-    let mut marker_shape = false;
+    // The content writer can retain an empty marker tree before the first working method.
+    let mut marker_shape = body.is_empty();
     while !body.is_empty() {
         let (mode, rest) = split_field(body, b' ')?;
         let (name, rest) = split_field(rest, 0)?;

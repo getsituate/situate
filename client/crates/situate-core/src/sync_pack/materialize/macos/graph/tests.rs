@@ -140,6 +140,12 @@ fn closure_checks_aggregate_depth_and_root_only_marker_shape() {
         node(Kind::Blob, &[]),
     ];
     verify(&marker, &[[1; 20]]).unwrap();
+    let empty_marker = [
+        node(Kind::Commit, &[(Kind::Tree, 2)]),
+        parse_tree(&entry(b"40000", b".situate", 3)).unwrap(),
+        parse_tree(b"").unwrap(),
+    ];
+    verify(&empty_marker, &[[1; 20]]).unwrap();
     marker[2] = parse_tree(&entry(b"100644", b"layout.json", 4)).unwrap();
     assert!(verify(&marker, &[[1; 20]]).is_err());
 }

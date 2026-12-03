@@ -10,26 +10,20 @@ use situate_sync_protocol::{
     EntryBody, Head, Id, LocalRecoveryRecipient, ReceivedRecoveryChallenge, RecoveryKey,
     RecoveryLogPage, RecoveryOpening, ReservationRejection, ReservationRequest,
     ReservationResponse, RetainedUnitRequest, SealedUnit, Transition, UnitPosition,
-    manifest::{Chunk, Export, Manifest, ManifestPolicy, Payload},
+    manifest::{Chunk, Export, Manifest, Payload},
     seal,
 };
 use uuid::Uuid;
 
 use super::*;
-#[cfg(unix)]
 use crate::sync_account::download::{DownloadError, stage_member_revision};
 use crate::sync_account::recovery::{
     RecoveryAttempt, RecoveryError, RecoveryKeys, RecoveryTarget, coordinate, reopen_member,
 };
 
-const DOWNLOAD_POLICY: ManifestPolicy<'static> = ManifestPolicy {
-    max_manifest_bytes: 4096,
-    max_retained_refs: 0,
-    max_ref_name_bytes: 0,
-    max_payload_bytes: 128,
-    allows_retained_ref: &|_| false,
-    supported_exports: &[(260, 1)],
-};
+use crate::sync_account::portable::{EXPORTS, SINGLETON_EXPORT_ID, manifest_policy};
+
+const STAGING_LIMIT: u64 = 128;
 
 fn wire(name: &str) -> &'static str {
     fixture(
@@ -136,14 +130,21 @@ impl Scenario {
         };
         if with_payloads {
             inventory.packs.push(make_payload(&[b"pack ", b"chunks"]));
-            inventory.exports.push(Export {
-                format: 260,
-                version: 1,
-                id: [0x64; 32],
-                payload: make_payload(&[b"export"]),
-            });
+            for ((format, version), label) in EXPORTS.into_iter().zip([
+                b"header".as_slice(),
+                b"conversations",
+                b"plugins",
+                b"drafts",
+            ]) {
+                inventory.exports.push(Export {
+                    format,
+                    version,
+                    id: SINGLETON_EXPORT_ID,
+                    payload: make_payload(&[label]),
+                });
+            }
         }
-        let plaintext = inventory.encode(&DOWNLOAD_POLICY).unwrap();
+        let plaintext = inventory.encode(&manifest_policy(STAGING_LIMIT)).unwrap();
         let manifest = seal(
             &target.scope,
             opening.challenge.epoch,
@@ -644,6 +645,15 @@ async fn lost_recovery_reply_resolves_only_the_original_packet_and_signed_chain(
     assert_eq!(reopened.log.tip(), (2, pinned.entry_hash));
     assert_eq!(reopened.content_key(), &[b'W'; 32]);
     assert!(journal.pending().unwrap().is_none());
+    let (result, ()) = tokio::join!(
+        stage_member_revision(records(), vault.clone(), data.path(), target, STAGING_LIMIT),
+        async {
+            scenario.identify(&mut tls).await;
+            scenario.send_committed_page(&mut tls).await;
+            scenario.send_manifest(&mut tls).await;
+        },
+    );
+    assert!(matches!(result, Err(DownloadError::IncompleteInventory)));
     tls.stop().await;
 }
 
@@ -790,18 +800,8 @@ async fn downloaded_revision_exposes_only_complete_authenticated_payloads() {
             })
             .count()
     };
-    let limited = ManifestPolicy {
-        max_payload_bytes: 1,
-        ..DOWNLOAD_POLICY
-    };
     let (result, ()) = tokio::join!(
-        stage_member_revision(
-            records(),
-            vault.clone(),
-            data.path(),
-            scenario.target,
-            &limited
-        ),
+        stage_member_revision(records(), vault.clone(), data.path(), scenario.target, 1),
         async {
             scenario.identify(&mut tls).await;
             scenario.send_committed_page(&mut tls).await;
@@ -822,7 +822,7 @@ async fn downloaded_revision_exposes_only_complete_authenticated_payloads() {
             vault.clone(),
             data.path(),
             scenario.target,
-            &DOWNLOAD_POLICY
+            STAGING_LIMIT
         ),
         async {
             scenario.identify(&mut tls).await;
@@ -855,7 +855,7 @@ async fn downloaded_revision_exposes_only_complete_authenticated_payloads() {
             vault.clone(),
             data.path(),
             scenario.target,
-            &DOWNLOAD_POLICY
+            STAGING_LIMIT
         ),
         async {
             scenario.identify(&mut tls).await;
@@ -874,13 +874,20 @@ async fn downloaded_revision_exposes_only_complete_authenticated_payloads() {
     );
     assert_eq!(Some(staged.manifest.revision), scenario.pin.head_revision);
     assert_eq!(staged.packs.len(), 1);
-    assert_eq!(staged.exports.len(), 1);
+    assert_eq!(staged.exports.len(), 4);
     let mut pack = Vec::new();
     staged.packs[0].read_to_end(&mut pack).unwrap();
     assert_eq!(pack, b"pack chunks");
-    let mut export = Vec::new();
-    staged.exports[0].read_to_end(&mut export).unwrap();
-    assert_eq!(export, b"export");
+    for (reader, expected) in staged.exports.iter_mut().zip([
+        b"header".as_slice(),
+        b"conversations",
+        b"plugins",
+        b"drafts",
+    ]) {
+        let mut export = Vec::new();
+        reader.read_to_end(&mut export).unwrap();
+        assert_eq!(export, expected);
+    }
     drop(staged);
     assert_eq!(stage_count(), 0);
     assert!(!data.path().join(".situate").exists());

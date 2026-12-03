@@ -1,0 +1,289 @@
+use std::{
+    io::{self, Read, Seek, Write},
+    num::NonZeroU64,
+    path::Path,
+};
+
+use sha2::{Digest as _, Sha256};
+use situate_core::{
+    ai_storage::Storage,
+    content::{ContentError, ContentStore, portable_drafts},
+    sync_git_snapshot::CapturedGitHistory,
+    sync_portable_conversations, sync_portable_inventory, sync_portable_plugins,
+};
+use situate_sync_protocol::{
+    Error as ProtocolError, Head, Id, MAX_PAYLOAD_REFS, ParsedUnit, Scope, SealedUnit,
+    UnitPosition, UnitRef,
+    manifest::{Chunk, Export, Manifest, ManifestError, Payload, RetainedRoot},
+    seal,
+};
+use zeroize::Zeroizing;
+
+use super::portable::{
+    EXPORT_BYTE_LIMITS, EXPORTS, MAX_STAGED_BYTES, PACK_LIMITS, SINGLETON_EXPORT_ID,
+    manifest_policy, staging_dir,
+};
+
+const CHUNK_BYTES: u64 = 4 * 1024 * 1024;
+
+#[derive(Debug)]
+pub(crate) enum PrepareError {
+    Storage(io::Error),
+    Protocol(ProtocolError),
+    Manifest(ManifestError),
+    Content(ContentError),
+    Migration(situate_migrations::MigrationError),
+    SourceChanged,
+    Capacity,
+    EmptyPayload,
+}
+
+impl From<io::Error> for PrepareError {
+    fn from(error: io::Error) -> Self {
+        Self::Storage(error)
+    }
+}
+
+impl From<ProtocolError> for PrepareError {
+    fn from(error: ProtocolError) -> Self {
+        Self::Protocol(error)
+    }
+}
+
+pub(crate) struct WorkspaceRecords {
+    pub(crate) header: Vec<u8>,
+    pub(crate) conversations: Vec<u8>,
+    pub(crate) plugins: Vec<u8>,
+    pub(crate) file_drafts: Vec<u8>,
+}
+
+pub(crate) struct SealContext<'a> {
+    pub(crate) scope: Scope,
+    pub(crate) epoch: NonZeroU64,
+    pub(crate) content_key: &'a [u8; 32],
+    pub(crate) revision: Id,
+    pub(crate) parent: Option<Id>,
+}
+
+/// Private ciphertext prepared for a single proposed head. The caller must
+/// durably journal the proposal and its exact bytes before submitting any mutation.
+pub(crate) struct PreparedRevision {
+    pub(crate) head: Head,
+    pub(crate) units: Vec<PreparedUnit>,
+    _staging: tempfile::TempDir,
+}
+
+pub(crate) struct PreparedUnit {
+    pub(crate) reference: UnitRef,
+    epoch: NonZeroU64,
+    file: tempfile::NamedTempFile,
+}
+
+impl PreparedUnit {
+    pub(crate) fn read(&mut self) -> Result<Vec<u8>, PrepareError> {
+        let file = self.file.as_file_mut();
+        file.rewind()?;
+        let length = self.reference.byte_length();
+        let mut bytes = Vec::with_capacity(length);
+        file.take(length as u64 + 1).read_to_end(&mut bytes)?;
+        ParsedUnit::parse(&bytes, self.epoch, self.reference.id)?
+            .verify_reference(&self.reference)?;
+        Ok(bytes)
+    }
+}
+
+/// Capture from the same closed workspace under the content writer's ownership.
+/// The caller must keep other workspace owners and external editors quiescent.
+/// A changed or unsupported domain prevents preparing the entire revision.
+pub(crate) fn prepare_closed_workspace(
+    ctx: SealContext<'_>,
+    workspace: &Path,
+    workspace_id: &str,
+    app_version: &str,
+    data: &Path,
+    available_ciphertext_bytes: u64,
+) -> Result<PreparedRevision, PrepareError> {
+    let source = workspace.canonicalize()?;
+    let lease = situate_migrations::lock_current_exclusively(&source, app_version)
+        .map_err(PrepareError::Migration)?;
+    sync_portable_inventory::validate_workspace_inventory(&source)?;
+    let marker = source.join(".situate");
+    let capture_dir = staging_dir(data, ".sync-capture-")?;
+    let history =
+        ContentStore::open_existing_history(&source, &marker).map_err(PrepareError::Content)?;
+    let storage = Storage::open(&source, workspace_id).map_err(io::Error::other)?;
+    let records = WorkspaceRecords {
+        header: sync_portable_inventory::capture_header(&source)?,
+        conversations: sync_portable_conversations::capture(&storage)?,
+        plugins: sync_portable_plugins::capture(&source)?,
+        file_drafts: portable_drafts::capture(&source).map_err(PrepareError::Content)?,
+    };
+    let pack = history
+        .capture_git_history(
+            &source,
+            capture_dir.path(),
+            available_ciphertext_bytes.min(PACK_LIMITS.pack_bytes),
+        )
+        .map_err(PrepareError::Content)?;
+    if records.header != sync_portable_inventory::capture_header(&source)?
+        || records.conversations != sync_portable_conversations::capture(&storage)?
+        || records.plugins != sync_portable_plugins::capture(&source)?
+        || records.file_drafts
+            != portable_drafts::capture(&source).map_err(PrepareError::Content)?
+    {
+        return Err(PrepareError::SourceChanged);
+    }
+    sync_portable_inventory::validate_workspace_inventory(&source)?;
+    lease.validate().map_err(PrepareError::Migration)?;
+    seal_revision(ctx, pack, records, data, available_ciphertext_bytes)
+}
+
+pub(crate) fn seal_revision(
+    ctx: SealContext<'_>,
+    mut git: CapturedGitHistory,
+    records: WorkspaceRecords,
+    data: &Path,
+    available_ciphertext_bytes: u64,
+) -> Result<PreparedRevision, PrepareError> {
+    let mut output = Output {
+        ctx,
+        remaining: available_ciphertext_bytes.min(MAX_STAGED_BYTES),
+        dir: staging_dir(data, ".sync-upload-")?,
+        units: Vec::new(),
+    };
+    let pack = output.seal_payload(&mut git.pack, PACK_LIMITS.pack_bytes)?;
+    let WorkspaceRecords {
+        header,
+        conversations,
+        plugins,
+        file_drafts,
+    } = records;
+    let exports = EXPORTS
+        .into_iter()
+        .zip([header, conversations, plugins, file_drafts])
+        .zip(EXPORT_BYTE_LIMITS)
+        .map(|(((format, version), bytes), limit)| {
+            let bytes = Zeroizing::new(bytes);
+            let payload = output.seal_payload(&mut bytes.as_slice(), limit)?;
+            Ok(Export {
+                format,
+                version,
+                id: SINGLETON_EXPORT_ID,
+                payload,
+            })
+        })
+        .collect::<Result<Vec<_>, PrepareError>>()?;
+    let manifest = Manifest {
+        revision: output.ctx.revision,
+        parent: output.ctx.parent,
+        active: git
+            .roots
+            .active
+            .as_bytes()
+            .try_into()
+            .expect("Git SHA-1 object ID"),
+        retained: git
+            .roots
+            .retained
+            .into_iter()
+            .map(|(name, oid)| RetainedRoot {
+                name,
+                commit: oid.as_bytes().try_into().expect("Git SHA-1 object ID"),
+            })
+            .collect(),
+        packs: vec![pack],
+        exports,
+    };
+    let policy = manifest_policy(available_ciphertext_bytes.min(MAX_STAGED_BYTES));
+    let plaintext = Zeroizing::new(manifest.encode(&policy).map_err(PrepareError::Manifest)?);
+    let mut references: Vec<_> = output.units.iter().map(|unit| unit.reference).collect();
+    references.sort_unstable_by_key(|reference| reference.id);
+    let manifest_ref = output.seal_unit(UnitPosition::Manifest, &plaintext)?;
+    Ok(PreparedRevision {
+        head: Head::new(output.ctx.revision, manifest_ref, references)?,
+        units: output.units,
+        _staging: output.dir,
+    })
+}
+
+struct Output<'a> {
+    ctx: SealContext<'a>,
+    remaining: u64,
+    dir: tempfile::TempDir,
+    units: Vec<PreparedUnit>,
+}
+
+impl Output<'_> {
+    fn seal_payload(
+        &mut self,
+        source: &mut impl Read,
+        max_payload_bytes: u64,
+    ) -> Result<Payload, PrepareError> {
+        let mut chunks = Vec::new();
+        let mut byte_length = 0;
+        let mut digest = Sha256::new();
+        loop {
+            let mut plaintext = Zeroizing::new(Vec::new());
+            // A one-byte probe at the budget boundary distinguishes EOF from more content.
+            let remaining = self.remaining.min(max_payload_bytes - byte_length);
+            let read_limit = remaining.saturating_add(1).min(CHUNK_BYTES);
+            (&mut *source)
+                .take(read_limit)
+                .read_to_end(&mut plaintext)?;
+            if plaintext.is_empty() {
+                break;
+            }
+            if plaintext.len() as u64 > remaining || self.units.len() == MAX_PAYLOAD_REFS {
+                return Err(PrepareError::Capacity);
+            }
+            let unit = self.seal_unit(UnitPosition::Payload(chunks.len() as u64), &plaintext)?;
+            byte_length += plaintext.len() as u64;
+            digest.update(&*plaintext);
+            chunks.push(Chunk {
+                origin: self.ctx.revision,
+                unit,
+            });
+        }
+        if chunks.is_empty() {
+            return Err(PrepareError::EmptyPayload);
+        }
+        Ok(Payload {
+            byte_length,
+            digest: digest.finalize().into(),
+            chunks,
+        })
+    }
+
+    fn seal_unit(
+        &mut self,
+        position: UnitPosition,
+        plaintext: &[u8],
+    ) -> Result<UnitRef, PrepareError> {
+        let SealedUnit {
+            reference, bytes, ..
+        } = seal(
+            &self.ctx.scope,
+            self.ctx.epoch,
+            self.ctx.content_key,
+            self.ctx.revision,
+            position,
+            plaintext,
+        )?;
+        let remaining = self
+            .remaining
+            .checked_sub(bytes.len() as u64)
+            .ok_or(PrepareError::Capacity)?;
+        let mut file = tempfile::NamedTempFile::new_in(self.dir.path())?;
+        file.write_all(&bytes)?;
+        self.units.push(PreparedUnit {
+            reference,
+            epoch: self.ctx.epoch,
+            file,
+        });
+        self.remaining = remaining;
+        Ok(reference)
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests;

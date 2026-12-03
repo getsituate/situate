@@ -5,7 +5,7 @@ use super::{
 use crate::{
     ignored_files::is_ignored,
     sync_git_snapshot::{ACTIVE_REF, CapturedGitHistory, GitHistoryRoots, retained_source},
-    sync_pack::{StagedPack, export_commits},
+    sync_pack::export_commits,
 };
 use git2::{ObjectType, Odb, Tree};
 use sha1collisiondetection::Sha1CD;
@@ -140,8 +140,7 @@ fn read_loose_refs(
     Ok(())
 }
 
-pub(crate) fn install_staged_refs(staged: &StagedPack, roots: &GitHistoryRoots) -> Result<()> {
-    let repo = staged.repository();
+pub(crate) fn install_staged_refs(repo: &Repository, roots: &GitHistoryRoots) -> Result<()> {
     let mut objects = validate_closure(repo, roots)?;
     let mut extra = false;
     repo.odb()?.foreach(|id| {
