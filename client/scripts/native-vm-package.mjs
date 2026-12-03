@@ -10,6 +10,7 @@ import {
 } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { isSyncSmokeFlag } from "./native-smoke-runtime.mjs";
 import { validateSyncHandoff } from "./native-smoke-sync-handoff.mjs";
 
 export const repository = fileURLToPath(new URL("../../", import.meta.url));
@@ -21,6 +22,7 @@ const scripts = [
   "native-vm-host.mjs",
   "native-smoke-sync-handoff.mjs",
   "native-smoke-sync.mjs",
+  "native-smoke-sync-pair.mjs",
   "test-native.mjs",
   "document-source-fixtures.mjs",
   "test-agent-e2e.mjs",
@@ -115,7 +117,7 @@ export async function stagePackage(
 }
 
 function checkSyncJourney(kind, args, modes, sync) {
-  const selected = kind === "native" && args.includes("--sync-workspace");
+  const selected = kind === "native" && args.some(isSyncSmokeFlag);
   if (selected) {
     if (args.length !== 1 || modes.handoff || modes.process)
       throw new Error("Invalid synchronization VM journey.");

@@ -35,6 +35,14 @@ pub(crate) fn active() -> bool {
     STEP.get().is_some()
 }
 
+pub(crate) fn watchdog_seconds() -> u64 {
+    if matches!(STEP.get().copied(), Some("publisher" | "receiver")) {
+        300
+    } else {
+        150
+    }
+}
+
 pub(crate) fn prepare_context(
     context: &mut tauri::Context<tauri::Wry>,
 ) -> Result<(), &'static str> {
@@ -52,6 +60,8 @@ pub(crate) fn prepare_context(
     let step = match step {
         "setup" => "setup",
         "restore" => "restore",
+        "publisher" => "publisher",
+        "receiver" => "receiver",
         _ => return Err(INVALID),
     };
     let Some(AppDirectoriesOverride::Root(parent)) = &context.config().app.app_directories_override
@@ -139,7 +149,7 @@ pub(super) fn service(
     vault.unlock(Some(&password))?;
     VAULT.set(Mutex::new(vault)).map_err(|_| INVALID)?;
     app.manage(handoff);
-    if STEP.get() == Some(&"setup") {
+    if matches!(STEP.get().copied(), Some("setup" | "publisher")) {
         let location = situate_core::workspaces::create(root, "Garden")?;
         let path = Path::new(&location.handle);
         let _lease = crate::workspace_preparation::prepare_local(path)?;
@@ -237,6 +247,48 @@ async fn code(handoff: &Handoff, expected: usize) -> Result<String, &'static str
     Err(MAIL)
 }
 
+async fn pair_message(
+    root: &Path,
+    role: &str,
+    action: &str,
+    value: Option<String>,
+) -> Result<String, &'static str> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let run = root.ancestors().nth(2).ok_or(INVALID)?;
+    let socket = run
+        .parent()
+        .ok_or(INVALID)?
+        .join(".native-vm-owners")
+        .join(run.file_name().ok_or(INVALID)?)
+        .join("pair.sock");
+    let value = value.as_deref().unwrap_or_default();
+    if action.len() > 16
+        || !action.bytes().all(|b| b.is_ascii_alphabetic())
+        || value.len() > 97
+        || !value
+            .bytes()
+            .all(|b| b.is_ascii_hexdigit() || matches!(b, b':' | b'-'))
+    {
+        return Err(INVALID);
+    }
+    let request = if value.is_empty() {
+        format!("{role} {action}")
+    } else {
+        format!("{role} {action} {value}")
+    };
+    tokio::time::timeout(Duration::from_secs(3), async {
+        let mut connection = tokio::net::UnixStream::connect(socket).await?;
+        connection.write_all(request.as_bytes()).await?;
+        connection.shutdown().await?;
+        let mut reply = String::new();
+        connection.take(100).read_to_string(&mut reply).await?;
+        Ok::<_, std::io::Error>(reply)
+    })
+    .await
+    .map_err(|_| INVALID)?
+    .map_err(|_| INVALID)
+}
+
 pub(super) async fn invoke(
     window: tauri::WebviewWindow,
     action: &str,
@@ -265,6 +317,26 @@ pub(super) async fn invoke(
                 }
             }
         }
+        (Some("publisher"), label, "email" | "code") if label.starts_with("workspace-") => {
+            if action == "email" {
+                Ok(handoff.email.clone())
+            } else {
+                code(&handoff, 1).await
+            }
+        }
+        (Some("receiver"), "main", "email") => Ok(handoff.email.clone()),
+        (Some("receiver"), "main", "code") => code(&handoff, 2).await,
+        (Some(role @ ("publisher" | "receiver")), label, action)
+            if label == "main" || label.starts_with("workspace-") =>
+        {
+            pair_message(
+                &root,
+                role,
+                action.strip_prefix("pair-").ok_or(INVALID)?,
+                key,
+            )
+            .await
+        }
         (Some("restore"), "main", "email") => Ok(handoff.email.clone()),
         (Some("restore"), "main", "code") => code(&handoff, 2).await,
         (Some("restore"), "main", "readKey") => {
@@ -281,10 +353,18 @@ pub(super) fn inject(webview: &tauri::Webview<tauri::Wry>) -> tauri::Result<()> 
         (Some("setup"), label) if label.starts_with("workspace-") => "setup",
         (Some("restore"), "main") => "restore",
         (Some("restore"), label) if label.starts_with("workspace-") => "restored",
+        (Some("publisher"), label) if label.starts_with("workspace-") => "publisher",
+        (Some("receiver"), "main") => "pair",
+        (Some("receiver"), label) if label.starts_with("workspace-") => "receiver",
         _ => return Ok(()),
     };
+    let pair = if matches!(view, "publisher" | "pair" | "receiver") {
+        include_str!("sync-smoke-pair.js")
+    } else {
+        ""
+    };
     webview.eval(format!(
-        "window.syncSmokeStep = '{view}';\n{}",
+        "window.syncSmokeStep = '{view}';\n{pair}\n{}",
         include_str!("sync-smoke.js")
     ))
 }

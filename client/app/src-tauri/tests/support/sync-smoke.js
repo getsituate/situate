@@ -22,10 +22,10 @@
         (element.getAttribute("aria-label") === label ||
           text(element) === label),
     );
-  const click = async (label) => {
+  const click = async (label, root = document) => {
     checkpoint = `action: ${label}`;
     const control = await wait(() => {
-      const buttonForLabel = button(label);
+      const buttonForLabel = button(label, root);
       return buttonForLabel && !buttonForLabel.disabled && buttonForLabel;
     }, `Action not ready: ${label}`);
     control.click();
@@ -50,9 +50,14 @@
     field.dispatchEvent(new Event("input", { bubbles: true }));
   };
   const fixture = (action, key) => invoke("smoke_sync", { action, key });
-  const signIn = async (creator) => {
+  const signIn = async (creator, saved = false) => {
     await mark("sign-in-address");
     await fill("dialog[open] input[type=email]", await fixture("email"));
+    if (saved) {
+      await click("Use saved sign-in");
+      await click("Continue");
+      return;
+    }
     await click("Send code");
     await mark("sign-in-mail");
     await heading("Check your email");
@@ -80,13 +85,43 @@
     await click("Settings");
     await click("Synchronization");
   };
+  const setupStatus = (scope) =>
+    invoke("workspace_sync_setup", { scope, request: { action: "status" } });
+  const openCatalog = async () => {
+    await mark("restore-account");
+    await wait(() => {
+      document.querySelector(".unfolding-place button.skip")?.click();
+      return document.querySelector(".workspace-entry");
+    }, "Workspace chooser did not open");
+    await click("Bring a workspace from sync");
+    await signIn(false);
+    await mark("restore-catalog");
+    await heading("Synced workspaces");
+  };
+  const download = async (name) => {
+    await heading("Choose where to save this workspace");
+    await fill(".restore input", name);
+    await mark("download");
+    await click("Download and open");
+    checkpoint = "opening downloaded workspace";
+    await wait(
+      () => {
+        if (document.querySelector("dialog.error-dialog[open]"))
+          throw new Error("Download reported an error");
+        return !document.querySelector(".restore");
+      },
+      "The restore chooser did not close",
+      { timeout: 60000 },
+    );
+  };
   try {
     const step = window.syncSmokeStep;
+    const chooser = step === "restore" || step === "pair";
     const state = await wait(async () => {
       const snapshot = await invoke("workspace_snapshot");
       return (
         snapshot.ready &&
-        (step === "restore" ? !snapshot.current : snapshot.current) &&
+        (chooser ? !snapshot.current : snapshot.current) &&
         snapshot
       );
     }, "Native workspace window not ready");
@@ -94,7 +129,19 @@
     if (step === "restored") {
       await mark("restored-workspace");
       await settings();
-      await heading("Linked to a synced copy");
+      const status = await setupStatus(state.current.id);
+      if (status.kind !== "status" || status.status !== "linked")
+        throw new Error("Restored workspace is not linked");
+    } else if (step === "receiver") {
+      await syncSmokePair.receiver({
+        state,
+        mark,
+        settings,
+        heading,
+        click,
+        fixture,
+      });
+      return;
     } else {
       await mark("pilot");
       if (
@@ -102,12 +149,9 @@
         (await invoke("sync_pilot_preference", { enabled: true })) !== true
       )
         throw new Error("Pilot was not explicitly enabled");
-      if (step === "setup") {
+      if (step === "setup" || step === "publisher") {
         await mark("setup-status");
-        const status = await invoke("workspace_sync_setup", {
-          scope: state.current.id,
-          request: { action: "status" },
-        });
+        const status = await setupStatus(state.current.id);
         if (status.kind !== "status" || status.status !== "local")
           throw new Error("Synthetic workspace is not available for setup");
         await mark("setup-settings");
@@ -121,24 +165,48 @@
         const start = button("Start upload", dialog);
         if (!start?.disabled)
           throw new Error("Upload was enabled before key confirmation");
-        await fixture(
-          "saveKey",
-          dialog.querySelector("code")?.textContent.trim(),
-        );
+        if (step === "setup") {
+          await fixture(
+            "saveKey",
+            dialog.querySelector("code")?.textContent.trim(),
+          );
+        }
         dialog.querySelector('[role="checkbox"], input[type=checkbox]').click();
         await click("Start upload");
         await mark("publication");
-        await heading("First upload complete", 60000);
+        await wait(
+          async () => {
+            const result = await setupStatus(state.current.id);
+            return (
+              result.kind === "status" &&
+              result.status === "published" &&
+              !document.querySelector("dialog[open]")
+            );
+          },
+          "First upload did not complete",
+          { timeout: 60000 },
+        );
+        if (step === "publisher") {
+          await syncSmokePair.publisher({
+            state,
+            mark,
+            heading,
+            click,
+            fixture,
+            signIn,
+          });
+        }
+      } else if (step === "pair") {
+        await syncSmokePair.chooser({
+          mark,
+          heading,
+          click,
+          fixture,
+          openCatalog,
+          download,
+        });
+        return;
       } else {
-        await mark("restore-account");
-        await wait(() => {
-          document.querySelector(".unfolding-place button.skip")?.click();
-          return document.querySelector(".workspace-entry");
-        }, "Workspace chooser did not open");
-        await click("Bring a workspace from sync");
-        await signIn(false);
-        await mark("restore-catalog");
-        await heading("Synced workspaces");
         const copies = await wait(() => {
           const entries = [
             ...document.querySelectorAll(".restore-catalog button"),
@@ -153,20 +221,7 @@
         await mark("unlock-and-download");
         await fill('.restore input[type="password"]', await fixture("readKey"));
         await click("Unlock");
-        await heading("Choose where to save this workspace");
-        await fill(".restore input", "Restored garden");
-        await mark("download");
-        await click("Download and open");
-        checkpoint = "opening downloaded workspace";
-        await wait(
-          () => {
-            if (document.querySelector("dialog.error-dialog[open]"))
-              throw new Error("Download reported an error");
-            return !document.querySelector(".restore");
-          },
-          "The restore chooser did not close",
-          { timeout: 60000 },
-        );
+        await download("Restored garden");
         // The newly opened workspace verifies its own binding.
         return;
       }
