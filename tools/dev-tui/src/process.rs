@@ -305,10 +305,11 @@ pub async fn execute(
     outcome
 }
 
-fn website_url(line: &str) -> Option<&str> {
+fn preview_url(line: &str) -> Option<&str> {
     let url = line
         .strip_prefix(text::WEBSITE_READY)
-        .or_else(|| line.strip_prefix(text::REQUIREMENTS_READY))?;
+        .or_else(|| line.strip_prefix(text::REQUIREMENTS_READY))
+        .or_else(|| line.strip_prefix(text::SCREENSHOT_REVIEW_READY))?;
     let port = url.strip_prefix("http://127.0.0.1:")?.strip_suffix('/')?;
     if port.is_empty()
         || !port.bytes().all(|c| c.is_ascii_digit())
@@ -359,7 +360,7 @@ async fn execute_with_browser(
             Some(event) = received.recv() => {
                 if let Event::Output(_, ref line) = event
                     && !attempted && !*stopped.borrow() && !*stop.borrow()
-                    && let Some(url) = website_url(line)
+                    && let Some(url) = preview_url(line)
                 {
                     attempted = true;
                     opener.args = vec![url.into()];
@@ -747,9 +748,13 @@ done"#,
         assert!(dir.path().join("cleanup.done").exists());
     }
     #[test]
-    fn website_readiness_accepts_only_a_loopback_origin_with_a_valid_port() {
+    fn preview_readiness_accepts_only_a_loopback_origin_with_a_valid_port() {
         assert_eq!(
-            website_url("Website preview: http://127.0.0.1:43127/"),
+            preview_url("Website preview: http://127.0.0.1:43127/"),
+            Some("http://127.0.0.1:43127/")
+        );
+        assert_eq!(
+            preview_url("Screenshot review: http://127.0.0.1:43127/"),
             Some("http://127.0.0.1:43127/")
         );
         for line in [
@@ -763,7 +768,7 @@ done"#,
             "Website preview: http://127.0.0.1:+43127/",
             "Website preview: http://127.0.0.1:43127@evil/",
         ] {
-            assert_eq!(website_url(line), None, "{line}");
+            assert_eq!(preview_url(line), None, "{line}");
         }
     }
     #[test]

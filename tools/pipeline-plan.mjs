@@ -41,6 +41,7 @@ const families = [
     [
       "runner-unit",
       "runner-integration",
+      "runner-screenshot-review-browser",
       "delivery-unit",
       "delivery-migrations",
       "client-scripts-unit",
