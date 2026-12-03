@@ -5,6 +5,10 @@ interface Owner {
   device: string;
 }
 
+export interface RestoreAccount extends Owner {
+  email: string;
+}
+
 export interface CopySelection extends Owner {
   copy: string;
 }

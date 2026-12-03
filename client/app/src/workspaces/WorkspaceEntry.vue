@@ -28,7 +28,7 @@ import { analyticsPreference } from "../analytics/runtime";
 import ExperimentalFeatures from "../synchronization/ExperimentalFeatures.vue";
 import SyncSignIn from "../synchronization/SyncSignIn.vue";
 import SyncRestore from "../synchronization/SyncRestore.vue";
-import { syncRestore } from "../synchronization/restore";
+import { syncRestore, type RestoreAccount } from "../synchronization/restore";
 import { useSyncPilot } from "../synchronization/pilot";
 import {
   displayWorkspaceName,
@@ -111,6 +111,12 @@ const {
 const restoreAvailable = ref(false);
 const restoring = ref(false);
 const managingCopy = ref(false);
+const restoreAccount = shallowRef<RestoreAccount>();
+function downloadBeforeDeletion(account: RestoreAccount) {
+  appDialog.value = null;
+  restoreAccount.value = account;
+  restoring.value = true;
+}
 const restoreView =
   useTemplateRef<InstanceType<typeof SyncRestore>>("restoreView");
 const restoreButton =
@@ -137,6 +143,7 @@ watch(
 );
 async function closeRestore() {
   restoring.value = false;
+  restoreAccount.value = undefined;
   await nextTick();
   restoreButton.value?.focus();
 }
@@ -445,9 +452,11 @@ defineExpose({ back });
       <SyncRestore
         v-if="restoring"
         ref="restoreView"
+        :initial-account="restoreAccount"
         @close="closeRestore"
         @opened="
           restoring = false;
+          restoreAccount = undefined;
           emit('opened');
         "
       />
@@ -651,7 +660,9 @@ defineExpose({ back });
     />
     <SyncSignIn
       v-else-if="appDialog === 'sync' && pilotEnabled"
+      :account-deletion="restoreAvailable"
       @close="closeAppDialog"
+      @download="downloadBeforeDeletion"
     />
     <SituateDialog
       ref="confirmationControl"

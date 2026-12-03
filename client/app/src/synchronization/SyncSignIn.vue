@@ -15,16 +15,30 @@ import {
   SituateInput,
 } from "@situate/ui";
 import ErrorDialog from "../errors/ErrorDialog.vue";
+import SyncAccountDeletion from "./SyncAccountDeletion.vue";
+import type { RestoreAccount } from "./restore";
 import { syncAccount } from "./pilot";
 
 type Step = "email" | "verify" | "create" | "account" | "signOut";
-const props = defineProps<{ setup?: boolean }>();
-const emit = defineEmits<{ close: []; continue: [email: string] }>();
+const props = defineProps<{ setup?: boolean; accountDeletion?: boolean }>();
+const emit = defineEmits<{
+  close: [];
+  continue: [email: string];
+  download: [account: RestoreAccount];
+}>();
 const id = useId();
 const heading = useTemplateRef<HTMLElement>("heading");
 const field = useTemplateRef<InstanceType<typeof SituateInput>>("field");
 const attemptId = crypto.randomUUID();
 const step = ref<Step>("email");
+const deleting = ref(false);
+const deleteButton =
+  useTemplateRef<InstanceType<typeof SituateButton>>("deleteButton");
+async function closeDeletion() {
+  deleting.value = false;
+  await nextTick();
+  deleteButton.value?.focus();
+}
 const email = ref("");
 const code = ref("");
 const busy = ref(false);
@@ -216,7 +230,16 @@ async function submit(event: SubmitEvent) {
 </script>
 
 <template>
+  <SyncAccountDeletion
+    v-if="deleting"
+    :email="email"
+    :can-download="!!accountDeletion"
+    @close="closeDeletion"
+    @deleted="emit('close')"
+    @download="emit('download', $event)"
+  />
   <SituateDialog
+    v-else
     :open="true"
     :aria-labelledby="`${id}-title`"
     @cancel.prevent="leave('close')"
@@ -281,6 +304,15 @@ async function submit(event: SubmitEvent) {
           >
             {{ t("syncPilot.signOut") }}
           </SituateButton>
+          <SituateButton
+            v-if="accountDeletion"
+            ref="deleteButton"
+            type="button"
+            variant="secondary"
+            :disabled="busy || leaving"
+            @click="deleting = true"
+            >{{ t("syncDeletion.action") }}</SituateButton
+          >
         </template>
       </template>
       <p v-else>{{ t("syncPilot.signOutHelp", { email }) }}</p>
