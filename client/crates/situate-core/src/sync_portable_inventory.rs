@@ -88,6 +88,7 @@ pub fn validate_workspace_inventory(root: &Path) -> io::Result<()> {
             | "ai-settings.json"
             | "ai-connection.json"
             | "content.lock"
+            | "layout.lock"
             | "conversations.lock"
             | "attachments.lock"
             | "native-onboarding.lock"

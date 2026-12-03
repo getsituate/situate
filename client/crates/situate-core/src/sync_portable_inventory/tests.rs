@@ -45,6 +45,8 @@ fn header_of_a_versioned_workspace_stages_without_publishing_a_marker() {
     let marker = source.path().join(MARKER);
     assert!(marker.join("history.git").exists());
     fs::write(marker.join("layout.json"), "only on this device").unwrap();
+    fs::write(marker.join("layout.lock"), []).unwrap();
+    validate_workspace_inventory(source.path()).unwrap();
     let bytes = capture_header(source.path()).unwrap();
     let staging = tempfile::tempdir().unwrap();
     let staged = stage_header(&bytes, staging.path(), NEWER).unwrap();
