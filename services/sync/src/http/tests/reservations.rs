@@ -274,6 +274,87 @@ async fn recover_device(
         .await
         .unwrap();
     assert!(download.decode_unit(&bytes, NonZeroU64::MIN, &unit).is_ok());
+
+    let revision = [0x73; 32];
+    let manifest = seal(
+        &scope,
+        NonZeroU64::MIN,
+        &[3; 32],
+        revision,
+        UnitPosition::Manifest,
+        b"next inventory",
+    )
+    .unwrap();
+    let put = StagedUnitRequest::Put {
+        scope,
+        id: manifest.reference.id,
+        bytes: &manifest.bytes,
+    };
+    assert_eq!(
+        call_records(app, Some(candidate), CBOR, put.encode().unwrap())
+            .await
+            .status(),
+        StatusCode::OK
+    );
+    let download_manifest = RetainedUnitRequest {
+        scope,
+        id: manifest.reference.id,
+    };
+    empty(
+        call_records(app, Some(candidate), CBOR, download_manifest.encode()).await,
+        StatusCode::NOT_FOUND,
+    )
+    .await;
+    let next = EntryBody {
+        actor: identity.device,
+        operation: [0x53; 32],
+        transition: Transition::Publication {
+            counter: NonZeroU64::new(3).unwrap(),
+            previous: expected_tip,
+            head: Head::new(revision, manifest.reference, vec![unit]).unwrap(),
+        },
+    }
+    .sign(&scope, &signing)
+    .unwrap();
+    let next_tip = next.hash(&scope);
+    let submit = PublicationRequest::publish(scope, next.clone()).unwrap();
+    let lookup = PublicationRequest::read_receipt(scope, submit.operation());
+    for input in [&submit, &lookup, &submit] {
+        assert_eq!(
+            publication_reply(app, candidate, input).await,
+            EntryReceipt::Committed {
+                entry_hash: next_tip
+            }
+        );
+        empty(
+            call_records(app, Some(outsider), CBOR, input.encode()).await,
+            StatusCode::FORBIDDEN,
+        )
+        .await;
+    }
+    let page_request = RecoveryLogRequest::new(scope, Some(expected_tip), 128, None).unwrap();
+    let reply = call_records(app, Some(candidate), CBOR, page_request.encode()).await;
+    assert_eq!(reply.status(), StatusCode::OK);
+    let bytes = to_bytes(reply.into_body(), MAX_RECOVERY_LOG_BYTES)
+        .await
+        .unwrap();
+    assert_eq!(
+        RecoveryLogPage::decode(page_request, &bytes, None).unwrap(),
+        RecoveryLogPage {
+            tip: next_tip,
+            entries: vec![(next, None)]
+        }
+    );
+    for (request, reference) in [(download, unit), (download_manifest, manifest.reference)] {
+        let response = call_records(app, Some(candidate), CBOR, request.encode()).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let bytes = to_bytes(response.into_body(), MAX_RETAINED_UNIT_RESPONSE_BYTES)
+            .await
+            .unwrap();
+        request
+            .decode_unit(&bytes, NonZeroU64::MIN, &reference)
+            .unwrap();
+    }
 }
 
 #[test]

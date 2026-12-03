@@ -1,19 +1,16 @@
-use std::num::NonZeroU64;
-
 use postgres::Transaction;
 use situate_sync_protocol::{ParsedUnit, Scope, UnitRef};
 
 use crate::{
     Digest, Error, Result, Session, Store, genesis::OrdinaryReservation, read_digest,
-    reservations::observe_time, units::charge_staging, v1_publication::head_references,
-    v1_recovery::published_member_log,
+    reservations::observe_time, units::charge_staging, v1_recovery::PublishedCopy,
 };
 
 const LIFETIME_SECONDS: i64 = 24 * 60 * 60;
 const MAX_BINDINGS_PER_ACCOUNT: i64 = 65_536;
 
 impl Store {
-    /// Accepts complete epoch-one bytes for a live ordinary provisional copy.
+    /// Accepts complete bytes for a live ordinary reservation or an unfenced member.
     /// Returns the reference derived from the full encoding, without authenticating the AEAD tag.
     pub fn put_v1_unit(
         &mut self,
@@ -26,18 +23,35 @@ impl Store {
         if cut.is_some() {
             return Err(Error::Denied);
         }
-        let reference = ParsedUnit::parse(bytes, NonZeroU64::MIN, id)
+        let limits = self.limits;
+        let namespace = self.namespace;
+        let mut tx = self.write()?;
+        let reservation = OrdinaryReservation::load_scoped(&mut tx, session, scope, namespace)?;
+        let now = observe_time(&mut tx)?;
+        let (epoch, deadline) = if reservation.is_published(&mut tx)? {
+            let published = PublishedCopy::load_member(&mut tx, &reservation, session)?;
+            (published.log.record().epoch, i64::MAX)
+        } else {
+            if reservation.creator != session.device.parse().map_err(|_| Error::CorruptData)?
+                || reservation.expires_at <= now
+            {
+                tx.commit()?;
+                return Err(Error::Denied);
+            }
+            (
+                reservation.verified_genesis(&mut tx)?.record().epoch,
+                reservation.expires_at,
+            )
+        };
+        let reference = ParsedUnit::parse(bytes, epoch, id)
             .map_err(|_| Error::Invalid("v1 unit"))?
             .reference();
-
-        let limits = self.limits;
-        let (mut tx, reservation, now) = self.provisional_staging(session, scope)?;
         let copy = reservation.copy;
         let id = reference.id.as_slice();
         let length = reference.byte_length() as i32;
         let digest = reference.digest.as_slice();
         let existing = tx.query_opt(
-            "SELECT byte_length = $3 AND digest = $4, expires_at, unit = $5
+            "SELECT byte_length = $3 AND digest = $4, expires_at, unit = $5, retained
              FROM v1_staged_units WHERE copy_id = $1 AND id = $2",
             &[&copy, &id, &length, &digest, &bytes],
         )?;
@@ -48,7 +62,7 @@ impl Store {
                 return Err(Error::Conflict);
             }
             charged = matches_bytes.is_some();
-            if charged && row.try_get::<_, i64>(1)? > now {
+            if charged && (row.try_get::<_, bool>(3)? || row.try_get::<_, i64>(1)? > now) {
                 tx.commit()?;
                 return Ok(reference);
             }
@@ -67,22 +81,21 @@ impl Store {
         if !charged {
             charge_staging(&mut tx, limits, &session.account, length)?;
         }
-        let expires_at = reservation.expires_at.min(
+        let expires_at = deadline.min(
             now.checked_add(LIFETIME_SECONDS)
                 .ok_or(Error::InvalidClock)?,
         );
         tx.execute(
-            "INSERT INTO v1_staged_units (copy_id, id, byte_length, digest, expires_at, unit)
-             VALUES ($1, $2, $3, $4, $5, $6)
+            "INSERT INTO v1_staged_units (copy_id, id, byte_length, digest, expires_at, unit, uploader_id)
+             VALUES ($1, $2, $3, $4, $5, $6, $7)
              ON CONFLICT (copy_id, id) DO UPDATE SET expires_at = $5, unit = $6",
-            &[&copy, &id, &length, &digest, &expires_at, &bytes],
+            &[&copy, &id, &length, &digest, &expires_at, &bytes, &session.device],
         )?;
         tx.commit()?;
         Ok(reference)
     }
 
-    /// Members can inspect references in the published head. Before publication,
-    /// only the creator can inspect live staging.
+    /// Members can inspect retained references; only the original uploader can inspect live staging.
     pub fn inspect_v1_unit(
         &mut self,
         session: &Session,
@@ -92,26 +105,43 @@ impl Store {
         let namespace = self.namespace;
         let mut tx = self.write()?;
         let reservation = OrdinaryReservation::load_scoped(&mut tx, session, scope, namespace)?;
-        if reservation.is_published(&mut tx)? {
-            let log = published_member_log(&mut tx, &reservation, session)?;
-            let head = log.head().ok_or(Error::CorruptData)?;
-            return Ok(head_references(head)
-                .find(|reference| reference.id == unit_id)
-                .copied());
-        }
-        if reservation.creator != session.device.parse().map_err(|_| Error::CorruptData)? {
-            return Err(Error::Denied);
-        }
+        let creator =
+            reservation.creator == session.device.parse().map_err(|_| Error::CorruptData)?;
         let now = observe_time(&mut tx)?;
-        if reservation.expires_at <= now {
-            tx.commit()?;
-            return Err(Error::Denied);
-        }
-        reservation.verified_genesis(&mut tx)?;
+        let epoch = if reservation.is_published(&mut tx)? {
+            let published = PublishedCopy::load_member(&mut tx, &reservation, session)?;
+            if let Some((reference, ..)) = published.retained_reference(unit_id) {
+                let length = reference.byte_length() as i32;
+                if tx
+                    .query_opt(
+                        "SELECT 1 FROM v1_staged_units WHERE copy_id = $1 AND id = $2 AND retained
+                       AND unit IS NOT NULL AND byte_length = $3 AND digest = $4",
+                        &[
+                            &reservation.copy,
+                            &unit_id.as_slice(),
+                            &length,
+                            &reference.digest.as_slice(),
+                        ],
+                    )?
+                    .is_none()
+                {
+                    return Err(Error::CorruptData);
+                }
+                return Ok(Some(reference));
+            }
+            published.log.record().epoch
+        } else {
+            if !creator || reservation.expires_at <= now {
+                tx.commit()?;
+                return Err(Error::Denied);
+            }
+            reservation.verified_genesis(&mut tx)?.record().epoch
+        };
         let row = tx.query_opt(
             "SELECT byte_length, digest, unit FROM v1_staged_units
-             WHERE copy_id = $1 AND id = $2 AND expires_at > $3 AND NOT retained AND unit IS NOT NULL",
-            &[&reservation.copy, &unit_id.as_slice(), &now],
+             WHERE copy_id = $1 AND id = $2 AND expires_at > $3 AND NOT retained AND unit IS NOT NULL
+               AND (uploader_id = $4 OR (uploader_id IS NULL AND $5))",
+            &[&reservation.copy, &unit_id.as_slice(), &now, &session.device, &creator],
         )?;
         let reference = row
             .map(|row| {
@@ -121,7 +151,7 @@ impl Store {
                     read_digest(&row, 1)?,
                 )
                 .map_err(|_| Error::CorruptData)?;
-                ParsedUnit::parse(row.try_get(2)?, NonZeroU64::MIN, unit_id)
+                ParsedUnit::parse(row.try_get(2)?, epoch, unit_id)
                     .and_then(|unit| unit.verify_reference(&reference))
                     .map_err(|_| Error::CorruptData)?;
                 Ok::<_, Error>(reference)
@@ -129,23 +159,6 @@ impl Store {
             .transpose()?;
         tx.commit()?;
         Ok(reference)
-    }
-
-    fn provisional_staging(
-        &mut self,
-        session: &Session,
-        scope: Scope,
-    ) -> Result<(Transaction<'_>, OrdinaryReservation, i64)> {
-        let namespace = self.namespace;
-        let mut tx = self.write()?;
-        let reservation = OrdinaryReservation::load(&mut tx, session, scope, namespace)?;
-        let now = observe_time(&mut tx)?;
-        if reservation.expires_at <= now || reservation.is_published(&mut tx)? {
-            tx.commit()?;
-            return Err(Error::Denied);
-        }
-        reservation.verified_genesis(&mut tx)?;
-        Ok((tx, reservation, now))
     }
 }
 
@@ -200,7 +213,7 @@ fn expire_published(
     let candidates: Vec<(_, _)> = tx.query(
         "SELECT u.copy_id, u.id FROM v1_first_publications p JOIN v1_staged_units u USING (copy_id)
          WHERE p.rejection IS NULL AND p.copy_id > $1 AND NOT u.retained
-           AND (u.unit IS NULL OR u.expires_at <= $2)
+           AND u.unit IS NOT NULL AND u.expires_at <= $2
          ORDER BY p.copy_id, u.id LIMIT $3 FOR UPDATE OF u",
         &[after, &now, &batch],
     )?.into_iter().map(|row| Ok::<_, Error>((row.try_get::<_, String>(0)?, row.try_get::<_, Vec<u8>>(1)?)))
@@ -218,19 +231,27 @@ fn expire_published(
         if group.iter().any(|(_, id)| id.len() != size_of::<Digest>()) {
             continue;
         }
-        match OrdinaryReservation::verify_published_for_cleanup(tx, namespace, copy) {
-            Ok(()) => {}
+        let published = match OrdinaryReservation::published_for_cleanup(tx, namespace, copy) {
+            Ok(published) => published,
             Err(Error::CorruptData) => continue,
             Err(error) => return Err(error),
-        }
-        // The verified first head requires every signed reference to be retained. Staging is
-        // permanently closed, so the remaining expired bindings cannot be used or rebound.
-        let ids: Vec<_> = group.iter().map(|(_, id)| id.as_slice()).collect();
+        };
+        let ids: Vec<_> = group
+            .iter()
+            .filter_map(|(_, id)| {
+                let digest: Digest = id.as_slice().try_into().ok()?;
+                published
+                    .retained_reference(digest)
+                    .is_none()
+                    .then_some(id.as_slice())
+            })
+            .collect();
+        // Keep the length, digest and uploader even after releasing expired bytes.
         let row = tx.query_one(
-            "WITH discarded AS (
-                DELETE FROM v1_staged_units WHERE copy_id = $1 AND id = ANY($2) AND NOT retained
-                RETURNING CASE WHEN unit IS NULL THEN 0 ELSE byte_length END AS released
-             ) SELECT count(*), coalesce(sum(released), 0) FROM discarded",
+            "WITH cleared AS (
+                UPDATE v1_staged_units SET unit = NULL WHERE copy_id = $1 AND id = ANY($2) AND NOT retained
+                RETURNING byte_length
+             ) SELECT count(*), coalesce(sum(byte_length), 0) FROM cleared",
             &[copy, &ids],
         )?;
         count += row.try_get::<_, i64>(0)?;

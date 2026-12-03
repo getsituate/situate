@@ -5,7 +5,7 @@ use sha2::{Digest as _, Sha256};
 
 use crate::{Digest, Error, Limits, Result, read_digest, units::STAGING_GRACE_SECONDS};
 
-const VERSION: i32 = 7;
+const VERSION: i32 = 8;
 // pg_get_constraintdef reports named NOT NULL constraints starting in PostgreSQL 18.
 const V1_FINGERPRINTS: &[&str] = &[
     "aeb12692e9c51487c9269cb5e9611c21a652284ab5071e7d8c68b0dcb4551c3e",
@@ -42,6 +42,10 @@ const V6_FINGERPRINTS: &[&str] = &[
 const V7_FINGERPRINTS: &[&str] = &[
     "bf0729dfd7db6719e58316ac564d092f42efc33f8e7bf4103eacb65d14438048",
     "8a2bc16665c8dc7fe7112bb4e892108609955eb5cb184ba620b49e70a282411b",
+];
+const V8_FINGERPRINTS: &[&str] = &[
+    "ac359062f159b8b8781e16f8af69a06cb3957859bd6f9612d5b1c65be4527e87",
+    "838f634ea8d82ac91bec65c8542c83b7b0768d2eed3b162d90bdb540b571158a",
 ];
 const STARTUP_LOCK: i64 = 0x5359_4e43_0000_0001;
 const SERVICE_LOCK: i64 = 0x5359_4e43_0000_0002;
@@ -124,7 +128,8 @@ pub(crate) fn open(
         install_v4(&mut tx)?;
         install_v5(&mut tx, true)?;
         install_v6(&mut tx)?;
-        let fingerprint = install_v7(&mut tx)?;
+        install_v7(&mut tx)?;
+        let fingerprint = install_v8(&mut tx)?;
         tx.execute(
             "INSERT INTO store_format VALUES (1, $1, $2)",
             &[&VERSION, &fingerprint.as_slice()],
@@ -169,6 +174,7 @@ pub(crate) fn migrate(database_url: &str, expected: DatabaseIdentity, from: i32)
         )?,
         5 => install_v6(&mut tx)?,
         6 => install_v7(&mut tx)?,
+        7 => install_v8(&mut tx)?,
         _ => return Err(Error::IncompatibleStore),
     };
     if tx.execute(
@@ -262,6 +268,16 @@ fn install_v7(tx: &mut Transaction<'_>) -> Result<Digest> {
     tx.batch_execute(include_str!("schema/v7.sql"))?;
     let fingerprint = schema_fingerprint(tx)?;
     if !V7_FINGERPRINTS.contains(&hex::encode(fingerprint).as_str()) {
+        return Err(Error::IncompatibleStore);
+    }
+    Ok(fingerprint)
+}
+
+fn install_v8(tx: &mut Transaction<'_>) -> Result<Digest> {
+    read_namespace(tx)?;
+    tx.batch_execute(include_str!("schema/v8.sql"))?;
+    let fingerprint = schema_fingerprint(tx)?;
+    if !V8_FINGERPRINTS.contains(&hex::encode(fingerprint).as_str()) {
         return Err(Error::IncompatibleStore);
     }
     Ok(fingerprint)
@@ -392,7 +408,8 @@ fn check_schema(tx: &mut Transaction<'_>, version: i32) -> Result<[u8; 32]> {
         }
         5 => V5_FINGERPRINTS.contains(&encoded.as_str()),
         6 => V6_FINGERPRINTS.contains(&encoded.as_str()),
-        VERSION => V7_FINGERPRINTS.contains(&encoded.as_str()),
+        7 => V7_FINGERPRINTS.contains(&encoded.as_str()),
+        VERSION => V8_FINGERPRINTS.contains(&encoded.as_str()),
         _ => false,
     };
     if !known
@@ -519,7 +536,7 @@ mod tests {
         };
         let earlier = set_marker(
             &mut pg,
-            "DROP TABLE v1_recovery_admissions, v1_recovery_challenges, v1_device_fences;
+            "DROP TABLE v1_following_publications, v1_recovery_admissions, v1_recovery_challenges, v1_device_fences;
              DROP TABLE v1_first_publications, v1_staged_units, v1_genesis_rejections, v1_genesis, v1_reservations, v1_deployment;
              DROP INDEX revision_units_reference;
              UPDATE store_format SET version = 2;
@@ -584,6 +601,7 @@ mod tests {
             Err(Error::IncompatibleStore)
         ));
         Store::migrate_v6_to_v7(db.url(), identity()).unwrap();
+        Store::migrate_v7_to_v8(db.url(), identity()).unwrap();
         assert_eq!(
             Store::open_with_limits(db.url(), false, limits)
                 .unwrap()

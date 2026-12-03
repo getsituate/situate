@@ -1,17 +1,23 @@
 use postgres::Transaction;
 use situate_sync_protocol::{
-    DeviceRecord, EntryReceipt, Error as ProtocolError, LogPin, MAX_LOG_ROSTER, OperationBinding,
-    RECOVERY_CIPHERTEXT_BYTES, RecoveryAdmissionContext, RecoveryChallenge, RecoveryRecord,
-    ReservationRejection, Scope, SessionIdentity, SignedEntry, Transition, UuidV4, VerifiedLog,
+    DeviceRecord, EntryReceipt, Error as ProtocolError, LogPin, MAX_LOG_PUBLICATIONS,
+    MAX_LOG_ROSTER, MAX_RECOVERY_LOG_BYTES, OperationBinding, RECOVERY_CIPHERTEXT_BYTES,
+    RecoveryAdmissionContext, RecoveryChallenge, RecoveryRecord, ReservationRejection, Scope,
+    SessionIdentity, SignedEntry, Transition, UnitRef, UuidV4, VerifiedLog,
 };
 
 use crate::{
-    Digest, Error, Result, Session, Store, genesis::OrdinaryReservation, read_digest,
-    reservations::observe_time, v1_publication::committed_entry,
+    Digest, Error, Result, Session, Store,
+    genesis::OrdinaryReservation,
+    read_digest,
+    reservations::observe_time,
+    v1_publication::{committed_entry, verify_retained_metadata},
 };
 
 const CHALLENGE_SECONDS: i64 = 300;
 const MAX_PENDING_PER_COPY: i64 = 64;
+// The store replays the complete signed history to authorize requests.
+pub(crate) const MAX_FOLLOWING_LOG_BYTES: i64 = 16 * 1024 * 1024;
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct V1RecoveryOpening {
@@ -299,23 +305,42 @@ impl Store {
     }
 }
 
-pub(crate) fn published_member_log(
-    tx: &mut Transaction<'_>,
-    copy: &OrdinaryReservation,
-    session: &Session,
-) -> Result<VerifiedLog> {
-    let published = PublishedCopy::load(tx, copy)?;
-    require_member(&published.log, session)?;
-    Ok(published.log)
-}
-
-struct PublishedCopy {
-    log: VerifiedLog,
-    entries: Vec<(SignedEntry, Option<RecoveryRecord>)>,
+pub(crate) struct PublishedCopy {
+    pub(crate) log: VerifiedLog,
+    pub(crate) entries: Vec<(SignedEntry, Option<RecoveryRecord>)>,
+    pub(crate) following_bytes: i64,
     ciphertext: [u8; RECOVERY_CIPHERTEXT_BYTES],
 }
 
 impl PublishedCopy {
+    pub(crate) fn load_member(
+        tx: &mut Transaction<'_>,
+        copy: &OrdinaryReservation,
+        session: &Session,
+    ) -> Result<Self> {
+        let published = Self::load(tx, copy)?;
+        require_member(&published.log, session)?;
+        Ok(published)
+    }
+
+    pub(crate) fn retained_reference(&self, id: Digest) -> Option<(UnitRef, Digest, bool)> {
+        // Reused payloads keep the origin of their first signed reference.
+        self.entries.iter().find_map(|(entry, _)| {
+            let Transition::Publication { head, .. } = &entry.body().transition else {
+                return None;
+            };
+            if head.manifest().id == id {
+                Some((*head.manifest(), head.revision(), true))
+            } else {
+                let index = head
+                    .payload()
+                    .binary_search_by_key(&id, |unit| unit.id)
+                    .ok()?;
+                Some((head.payload()[index], head.revision(), false))
+            }
+        })
+    }
+
     fn verify_recovery_at(&mut self, entry: &SignedEntry, predecessor: Digest) -> Result<()> {
         let invalid = |_| Error::Invalid("v1 recovery proof or entry");
         if self.log.tip().1 == predecessor {
@@ -339,36 +364,50 @@ impl PublishedCopy {
         prefix.replay_recovery_admission(entry).map_err(invalid)
     }
 
-    fn load(tx: &mut Transaction<'_>, copy: &OrdinaryReservation) -> Result<Self> {
+    pub(crate) fn load(tx: &mut Transaction<'_>, copy: &OrdinaryReservation) -> Result<Self> {
         if !copy.is_published(tx)? {
             return Err(Error::Denied);
         }
         let mut genesis = copy.committed(tx)?.ok_or(Error::CorruptData)?;
         let first = committed_entry(tx, copy, &mut genesis.verified)?;
         let mut entries = vec![(genesis.log.entry, Some(genesis.log.record)), (first, None)];
+        let following_bytes: i64 = tx
+            .query_one(
+                "SELECT coalesce(sum(octet_length(entry)), 0) FROM v1_following_publications
+             WHERE copy_id = $1 AND counter IS NOT NULL",
+                &[&copy.copy],
+            )?
+            .try_get(0)?;
+        if following_bytes > MAX_FOLLOWING_LOG_BYTES {
+            return Err(Error::CorruptData);
+        }
         let rows = tx.query(
             "SELECT counter, device_id, challenge_id, operation, entry_hash, entry
-             FROM v1_recovery_admissions WHERE copy_id = $1 ORDER BY counter",
+               FROM v1_recovery_admissions WHERE copy_id = $1
+             UNION ALL
+             SELECT counter, device_id, NULL, operation, input_digest, entry
+               FROM v1_following_publications WHERE copy_id = $1 AND counter IS NOT NULL
+             ORDER BY counter",
             &[&copy.copy],
         )?;
-        if rows.len() >= MAX_LOG_ROSTER {
+        if rows.len() > MAX_LOG_PUBLICATIONS as usize + MAX_LOG_ROSTER - 2 {
             return Err(Error::CorruptData);
         }
         for row in rows {
             let entry = SignedEntry::decode(row.try_get(5)?).map_err(|_| Error::CorruptData)?;
-            let Transition::RecoveryAdmission {
-                counter, challenge, ..
-            } = &entry.body().transition
-            else {
-                return Err(Error::CorruptData);
-            };
+            let challenge_id: Option<&[u8]> = row.try_get(2)?;
+            match &entry.body().transition {
+                Transition::RecoveryAdmission { challenge, .. }
+                    if challenge_id == Some(challenge.id.as_slice()) => {}
+                Transition::Publication { .. } if challenge_id.is_none() => {}
+                _ => return Err(Error::CorruptData),
+            }
             let actor: UuidV4 = row
                 .try_get::<_, &str>(1)?
                 .parse()
                 .map_err(|_| Error::CorruptData)?;
-            if counter.get() != row.try_get::<_, i64>(0)? as u64
+            if entry.body().counter() != row.try_get::<_, i64>(0)? as u64
                 || entry.body().actor != actor
-                || challenge.id != read_digest(&row, 2)?
                 || entry.body().operation != read_digest(&row, 3)?
                 || entry.hash(genesis.verified.scope()) != read_digest(&row, 4)?
             {
@@ -376,13 +415,21 @@ impl PublishedCopy {
             }
             genesis
                 .verified
-                .replay_recovery_admission(&entry)
+                .replay(&entry)
                 .map_err(|_| Error::CorruptData)?;
             entries.push((entry, None));
+        }
+        if following_bytes != 0 {
+            verify_retained_metadata(
+                tx,
+                &copy.copy,
+                genesis.verified.head().ok_or(Error::CorruptData)?,
+            )?;
         }
         Ok(Self {
             log: genesis.verified,
             entries,
+            following_bytes,
             ciphertext: genesis.ciphertext,
         })
     }
@@ -420,7 +467,13 @@ fn admission_receipt(
         .iter()
         .skip(2)
         .map(|(entry, _)| entry)
-        .find(|entry| entry.body().actor == actor && entry.body().operation == operation)
+        .find(|entry| {
+            matches!(
+                entry.body().transition,
+                Transition::RecoveryAdmission { .. }
+            ) && entry.body().actor == actor
+                && entry.body().operation == operation
+        })
 }
 
 fn pending(
@@ -495,8 +548,18 @@ fn page(
         }
     };
     let (counter, hash) = log.tip();
-    // One first publication (at most 8 MiB), one genesis and at most 63 small admissions fit in 9 MiB.
-    entries.truncate(start + limit);
+    // Allow room for the envelope, tip and array header before counting complete items.
+    let mut bytes = 128;
+    let count = entries
+        .iter()
+        .skip(start)
+        .take(limit)
+        .take_while(|(entry, record)| {
+            bytes += 1 + entry.encode().len() + record.map_or(1, |record| record.encode().len());
+            bytes <= MAX_RECOVERY_LOG_BYTES
+        })
+        .count();
+    entries.truncate(start + count);
     Ok(V1RecoveryLogPage {
         tip: LogPin { counter, hash },
         entries: entries.split_off(start),

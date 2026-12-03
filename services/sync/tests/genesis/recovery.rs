@@ -35,7 +35,7 @@ fn publish(copy: &CopyFixture, store: &mut Store, owner: &Session) -> SignedEntr
     copy.stage(store, owner, &copy.payload);
     let entry = copy.entry(1, copy.head());
     assert_eq!(
-        store.publish_v1_first(owner, copy.scope, &entry).unwrap(),
+        store.publish_v1(owner, copy.scope, &entry).unwrap(),
         Committed(entry.hash(&copy.scope))
     );
     entry
@@ -308,16 +308,7 @@ fn admission_consumes_challenge_and_enables_only_scoped_member_reads_and_exact_r
         store.read_v1_retained_unit(&outsider, scope, copy.manifest.reference.id),
         Err(Error::Denied)
     ));
-    assert!(matches!(
-        store.put_v1_unit(
-            &candidate,
-            scope,
-            None,
-            copy.payload.reference.id,
-            &copy.payload.bytes
-        ),
-        Err(Error::Denied)
-    ));
+    copy.stage(&mut store, &candidate, &copy.payload);
     drop(store);
     connect(db.url())
         .execute(
@@ -513,7 +504,7 @@ fn expired_or_rollback_invalidated_challenges_never_admit() {
 }
 
 #[test]
-fn v6_to_v7_preserves_existing_published_recovery_material_and_receipts() {
+fn v7_to_v8_preserves_existing_published_recovery_material_and_receipts() {
     let db = TestDatabase::new();
     let mut store = Store::open(db.url(), true).unwrap();
     let owner = support::register(&mut store, OWNER);
@@ -522,48 +513,9 @@ fn v6_to_v7_preserves_existing_published_recovery_material_and_receipts() {
     let (copy, key, envelope) = CopyFixture::with_recovery(&mut store, &owner, 1);
     let first = publish(&copy, &mut store, &owner);
     let scope = copy.scope;
-    drop(store);
-    let mut pg = connect(db.url());
-    pg.batch_execute(
-        "BEGIN;
-         DROP TABLE v1_recovery_admissions, v1_recovery_challenges, v1_device_fences;
-         UPDATE store_format SET version = 6, fingerprint = decode(CASE
-             WHEN current_setting('server_version_num')::int >= 180000
-               THEN '4e66618f31257848ef36f309d5017390a4944b24d3fb8d8987da6ce96e2ee8c5'
-             ELSE 'd551e0134a7d76df4949401e6648f8fe2381014498d7d660199964f3e6ab2ac2' END, 'hex');
-         COMMIT;",
-    )
-    .unwrap();
-    assert!(matches!(
-        Store::open(db.url(), false),
-        Err(Error::IncompatibleStore)
-    ));
-    let target: String = pg.query_one(
-        "SELECT system_identifier::text || ':' || oid::text FROM pg_control_system(), pg_database
-         WHERE datname = current_database()", &[],
-    ).unwrap().get(0);
-    Store::migrate_v6_to_v7(db.url(), target.parse().unwrap()).unwrap();
-    let mut store = Store::open(db.url(), false).unwrap();
     let opening = store
         .open_v1_recovery(&candidate, scope, local.record())
         .unwrap();
-    assert_eq!(opening.challenge.pin, first.hash(&scope));
-    assert_eq!(
-        (opening.record, opening.ciphertext),
-        (envelope.record, envelope.ciphertext)
-    );
-    assert_eq!(
-        store
-            .v1_first_publication_receipt(&owner, scope, first.body().operation)
-            .unwrap(),
-        Some(Committed(first.hash(&scope)))
-    );
-    assert_eq!(
-        store
-            .read_v1_retained_unit(&owner, scope, copy.manifest.reference.id)
-            .unwrap(),
-        Some(copy.manifest.bytes.clone())
-    );
     let operation = [36; 32];
     let entry = admission(&copy, &first, &opening, &key, &signer, &local, operation);
     let committed = entry.hash(&scope);
@@ -574,12 +526,358 @@ fn v6_to_v7_preserves_existing_published_recovery_material_and_receipts() {
         }
     );
     drop(store);
-    let mut reopened = Store::open(db.url(), false).unwrap();
+    let mut pg = connect(db.url());
+    let mut fixture = pg.transaction().unwrap();
+    fixture.batch_execute(
+        "CREATE TEMP TABLE staged_fixture ON COMMIT DROP AS
+             SELECT copy_id, id, byte_length, digest, expires_at, unit, retained FROM v1_staged_units;
+         CREATE TEMP TABLE first_fixture ON COMMIT DROP AS SELECT * FROM v1_first_publications;
+         DROP TABLE v1_following_publications, v1_first_publications, v1_staged_units;
+         DROP INDEX v1_reservation_expiry;
+         ALTER TABLE v1_recovery_admissions DROP CONSTRAINT v1_recovery_admissions_counter_check;
+         ALTER TABLE v1_recovery_admissions ADD CONSTRAINT v1_recovery_admissions_counter_check
+             CHECK (counter BETWEEN 2 AND 64);",
+    ).unwrap();
+    let (_, staging_ddl) = include_str!("../../src/schema/v5.sql")
+        .split_once("CREATE TABLE public.v1_staged_units")
+        .unwrap();
+    fixture
+        .batch_execute(&format!("CREATE TABLE public.v1_staged_units{staging_ddl}"))
+        .unwrap();
+    fixture
+        .batch_execute(include_str!("../../src/schema/v6.sql"))
+        .unwrap();
+    fixture
+        .batch_execute(
+            "INSERT INTO v1_staged_units SELECT * FROM staged_fixture;
+         INSERT INTO v1_first_publications SELECT * FROM first_fixture;
+         UPDATE store_format SET version = 7, fingerprint = decode(CASE
+             WHEN current_setting('server_version_num')::int >= 180000
+               THEN '8a2bc16665c8dc7fe7112bb4e892108609955eb5cb184ba620b49e70a282411b'
+             ELSE 'bf0729dfd7db6719e58316ac564d092f42efc33f8e7bf4103eacb65d14438048' END, 'hex');",
+        )
+        .unwrap();
+    fixture.commit().unwrap();
+    assert!(matches!(
+        Store::open(db.url(), false),
+        Err(Error::IncompatibleStore)
+    ));
+    let target: String = pg.query_one(
+        "SELECT system_identifier::text || ':' || oid::text FROM pg_control_system(), pg_database
+         WHERE datname = current_database()", &[],
+    ).unwrap().get(0);
+    Store::migrate_v7_to_v8(db.url(), target.parse().unwrap()).unwrap();
+    let mut store = Store::open(db.url(), false).unwrap();
+    let next_candidate = sign_in(&db, &mut store, &support::fresh_device());
+    let (_, next_recipient) = recipient(&next_candidate, 9);
+    let opening = store
+        .open_v1_recovery(&next_candidate, scope, next_recipient.record())
+        .unwrap();
+    assert_eq!(opening.challenge.pin, committed);
     assert_eq!(
-        reopened
+        (opening.record, opening.ciphertext),
+        (envelope.record, envelope.ciphertext)
+    );
+    assert_eq!(
+        store
+            .v1_publication_receipt(&owner, scope, first.body().operation)
+            .unwrap(),
+        Some(Committed(first.hash(&scope)))
+    );
+    assert_eq!(
+        store
+            .read_v1_retained_unit(&owner, scope, copy.manifest.reference.id)
+            .unwrap(),
+        Some(copy.manifest.bytes.clone())
+    );
+    assert_eq!(
+        store
             .v1_recovery_receipt(&candidate, scope, operation)
             .unwrap(),
         Some(committed)
+    );
+    assert_eq!(
+        store.admit_v1_recovery(&candidate, scope, &entry).unwrap(),
+        EntryReceipt::Committed {
+            entry_hash: committed
+        }
+    );
+}
+
+#[test]
+fn competing_member_publications_preserve_receipts_and_signed_material() {
+    let db = TestDatabase::new();
+    let mut store = Store::open(db.url(), true).unwrap();
+    let owner = support::register(&mut store, OWNER);
+    let member = sign_in(&db, &mut store, &support::fresh_device());
+    let (signer, local) = recipient(&member, 8);
+    let (copy, key, envelope) = CopyFixture::with_recovery(&mut store, &owner, 1);
+    let scope = copy.scope;
+    let first = publish(&copy, &mut store, &owner);
+    assert!(matches!(
+        store.put_v1_unit(
+            &member,
+            scope,
+            None,
+            copy.payload.reference.id,
+            &copy.payload.bytes
+        ),
+        Err(Error::Denied)
+    ));
+    let opening = store
+        .open_v1_recovery(&member, scope, local.record())
+        .unwrap();
+    let admitted = admission(&copy, &first, &opening, &key, &signer, &local, [0x51; 32]);
+    store.admit_v1_recovery(&member, scope, &admitted).unwrap();
+    let pin = admitted.hash(&scope);
+    let candidate = sign_in(&db, &mut store, &support::fresh_device());
+    let (candidate_signer, candidate_keys) = recipient(&candidate, 9);
+    let challenge = store
+        .open_v1_recovery(&candidate, scope, candidate_keys.record())
+        .unwrap();
+    let Transition::Genesis { creator, .. } = copy.genesis.body().transition else {
+        unreachable!()
+    };
+    let mut verified =
+        VerifiedLog::from_genesis(scope, creator.signing_key, &copy.genesis, envelope.record)
+            .unwrap();
+    verified.replay(&first).unwrap();
+    verified.replay(&admitted).unwrap();
+    let stale_admission = admission_at(
+        &verified,
+        &challenge,
+        &key,
+        &candidate_signer,
+        &candidate_keys,
+        [0x52; 32],
+    );
+
+    let make = |seed, counter| {
+        let revision = [seed; 32];
+        let manifest = seal(
+            &scope,
+            NonZeroU64::MIN,
+            &[3; 32],
+            revision,
+            UnitPosition::Manifest,
+            b"next inventory",
+        )
+        .unwrap();
+        let entry = EntryBody {
+            actor: local.record().device,
+            operation: [seed; 32],
+            transition: Transition::Publication {
+                counter: NonZeroU64::new(counter).unwrap(),
+                previous: pin,
+                head: Head::new(revision, manifest.reference, vec![copy.payload.reference])
+                    .unwrap(),
+            },
+        }
+        .sign(&scope, &signer)
+        .unwrap();
+        (entry, manifest)
+    };
+    let attempts = [make(0x51, 3), make(0x72, 3)];
+    for (entry, manifest) in &attempts {
+        copy.stage(&mut store, &member, manifest);
+        assert_eq!(
+            store
+                .inspect_v1_unit(&member, scope, manifest.reference.id)
+                .unwrap(),
+            Some(manifest.reference)
+        );
+        assert_eq!(
+            store
+                .inspect_v1_unit(&owner, scope, manifest.reference.id)
+                .unwrap(),
+            None
+        );
+        assert_eq!(
+            store
+                .read_v1_retained_unit(&member, scope, manifest.reference.id)
+                .unwrap(),
+            None
+        );
+        assert!(matches!(
+            store.publish_v1(&owner, scope, entry),
+            Err(Error::Denied)
+        ));
+    }
+    let bad_counter = make(0x73, 4).0;
+    assert_eq!(
+        store.publish_v1(&member, scope, &bad_counter).unwrap(),
+        Rejected(StaleState)
+    );
+    let forged = SignedEntry::from_parts(attempts[0].0.body().clone(), [0; 64]).unwrap();
+    assert!(matches!(
+        store.publish_v1(&member, scope, &forged),
+        Err(Error::Invalid(_))
+    ));
+
+    let mut pg = connect(db.url());
+    pg.batch_execute("ALTER TABLE v1_following_publications ADD CONSTRAINT refuse_commit CHECK (counter IS NULL) NOT VALID").unwrap();
+    assert!(matches!(
+        store.publish_v1(&member, scope, &attempts[0].0),
+        Err(Error::Database(_))
+    ));
+    assert_eq!(
+        store
+            .v1_publication_receipt(&member, scope, [0x51; 32])
+            .unwrap(),
+        None
+    );
+    assert_eq!(
+        store
+            .read_v1_retained_unit(&member, scope, attempts[0].1.reference.id)
+            .unwrap(),
+        None
+    );
+    assert_eq!(
+        store
+            .open_v1_recovery(&candidate, scope, candidate_keys.record())
+            .unwrap(),
+        challenge
+    );
+    pg.batch_execute("ALTER TABLE v1_following_publications DROP CONSTRAINT refuse_commit")
+        .unwrap();
+
+    let barrier = Barrier::new(2);
+    let url = db.url();
+    let run = |entry| {
+        let mut store = Store::open(url, false).unwrap();
+        barrier.wait();
+        store.publish_v1(&member, scope, entry).unwrap()
+    };
+    let outcomes = thread::scope(|threads| {
+        let left = threads.spawn(|| run(&attempts[0].0));
+        let right = threads.spawn(|| run(&attempts[1].0));
+        [left.join().unwrap(), right.join().unwrap()]
+    });
+    let (winner, loser, tip) = match outcomes {
+        [Committed(hash), Rejected(StaleState)] => (&attempts[0], &attempts[1], hash),
+        [Rejected(StaleState), Committed(hash)] => (&attempts[1], &attempts[0], hash),
+        _ => panic!("expected one winner and one stale request, got {outcomes:?}"),
+    };
+    assert_eq!(winner.0.hash(&scope), tip);
+    drop(store);
+    let mut store = Store::open(db.url(), false).unwrap();
+    assert_eq!(
+        store
+            .admit_v1_recovery(&candidate, scope, &stale_admission)
+            .unwrap(),
+        EntryReceipt::Rejected(ReservationRejection::UnusableProof)
+    );
+    let fresh = store
+        .open_v1_recovery(&candidate, scope, candidate_keys.record())
+        .unwrap();
+    assert_eq!(fresh.challenge.pin, tip);
+    for (entry, expected) in [
+        (&winner.0, Committed(tip)),
+        (&loser.0, Rejected(StaleState)),
+    ] {
+        let operation = entry.body().operation;
+        assert_eq!(store.publish_v1(&member, scope, entry).unwrap(), expected);
+        assert_eq!(
+            store
+                .v1_publication_receipt(&member, scope, operation)
+                .unwrap(),
+            Some(expected)
+        );
+        assert_eq!(
+            store
+                .v1_publication_receipt(&owner, scope, operation)
+                .unwrap(),
+            None
+        );
+        let changed = SignedEntry::from_parts(entry.body().clone(), [0; 64]).unwrap();
+        assert!(matches!(
+            store.publish_v1(&member, scope, &changed),
+            Err(Error::Conflict)
+        ));
+    }
+    assert_eq!(
+        store
+            .v1_recovery_receipt(&member, scope, [0x51; 32])
+            .unwrap(),
+        Some(pin)
+    );
+    let page = store
+        .read_v1_member_log(&member, scope, Some(pin), 128)
+        .unwrap();
+    assert_eq!((page.tip.counter, page.tip.hash), (3, tip));
+    assert_eq!(page.entries, [(winner.0.clone(), None)]);
+    for unit in [&copy.manifest, &copy.payload, &winner.1] {
+        assert_eq!(
+            store
+                .read_v1_retained_unit(&owner, scope, unit.reference.id)
+                .unwrap(),
+            Some(unit.bytes.clone())
+        );
+    }
+    assert_eq!(
+        store
+            .read_v1_retained_unit(&owner, scope, loser.1.reference.id)
+            .unwrap(),
+        None
+    );
+    let (pending, staging) = make(0x74, 4);
+    let mut body = pending.body().clone();
+    let Transition::Publication { previous, .. } = &mut body.transition else {
+        unreachable!()
+    };
+    *previous = tip;
+    let pending = body.sign(&scope, &signer).unwrap();
+    copy.stage(&mut store, &member, &staging);
+    fence(db.url(), scope, &member);
+    assert!(matches!(
+        store.publish_v1(&member, scope, &pending),
+        Err(Error::Denied)
+    ));
+    assert!(matches!(
+        store.publish_v1(&member, scope, &winner.0),
+        Err(Error::Denied)
+    ));
+    assert!(matches!(
+        store.v1_publication_receipt(&member, scope, winner.0.body().operation),
+        Err(Error::Denied)
+    ));
+    assert!(matches!(
+        store.inspect_v1_unit(&member, scope, staging.reference.id),
+        Err(Error::Denied)
+    ));
+    assert!(matches!(
+        store.read_v1_retained_unit(&member, scope, winner.1.reference.id),
+        Err(Error::Denied)
+    ));
+    assert_eq!(
+        store
+            .read_v1_member_log(&owner, scope, Some(tip), 1)
+            .unwrap()
+            .tip
+            .hash,
+        tip
+    );
+    verified.replay(&winner.0).unwrap();
+    let next = admission_at(
+        &verified,
+        &fresh,
+        &key,
+        &candidate_signer,
+        &candidate_keys,
+        [0x52; 32],
+    );
+    assert_eq!(
+        store.admit_v1_recovery(&candidate, scope, &next).unwrap(),
+        EntryReceipt::Committed {
+            entry_hash: next.hash(&scope)
+        }
+    );
+    assert_eq!(
+        store
+            .read_v1_member_log(&owner, scope, Some(pin), 128)
+            .unwrap()
+            .entries,
+        [(winner.0.clone(), None), (next, None)]
     );
 }
 
