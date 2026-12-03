@@ -101,13 +101,12 @@ window.syncSmokePair = (() => {
       (status) => status.lastIntegratedAt > (before.lastIntegratedAt ?? 0),
     );
   };
+  const visible = (element) =>
+    element.getClientRects().length && !element.closest("[inert]");
   const settingsTime = () => {
     const element = [
       ...document.querySelectorAll(".settings-view .sync-time time"),
-    ].find(
-      (element) =>
-        element.getClientRects().length && !element.closest("[inert]"),
-    );
+    ].find(visible);
     return {
       rendered: !!element,
       datetime: element?.getAttribute("datetime") ?? null,
@@ -116,7 +115,7 @@ window.syncSmokePair = (() => {
   const time = () => settingsTime().datetime;
   const expectedTime = (at) =>
     at === null ? null : new Date(at).toISOString();
-  const baselinePhases = [
+  const exchangePhases = [
     "checking",
     "quiet",
     "paused",
@@ -125,6 +124,83 @@ window.syncSmokePair = (() => {
     "pending",
     "unavailable",
   ];
+  const phaseOf = (status) =>
+    exchangePhases.includes(status?.phase) ? status.phase : "no-observed-phase";
+  const pausedLabel = "Sync stopped on this device";
+  const linkedLabel = "Linked to a synced copy";
+  const pendingSetupLabel = "Setup incomplete";
+
+  function stoppedSurface() {
+    const texts = (selector) =>
+      [...document.querySelectorAll(selector)]
+        .filter(visible)
+        .map((element) => element.textContent.trim());
+    const headings = texts(".settings-view .settings-group h3");
+    const footer = [
+      ...document.querySelectorAll('button[aria-label^="Synchronization: "]'),
+    ]
+      .find(visible)
+      ?.getAttribute("aria-label")
+      ?.slice("Synchronization: ".length);
+    return {
+      settings: texts(".settings-view .settings-page-heading h2").includes(
+        "Synchronization",
+      ),
+      pausedHeading: headings.includes(pausedLabel),
+      linkedHeading: headings.includes(linkedLabel),
+      pendingSetupHeading: headings.includes(pendingSetupLabel),
+      footer: footer !== undefined,
+      pausedFooter: footer === pausedLabel,
+      linkedFooter: footer === linkedLabel,
+      pendingSetupFooter: footer === pendingSetupLabel,
+    };
+  }
+
+  async function checkStoppedReopen({
+    status,
+    binding,
+    readSurface,
+    heading,
+    report,
+  }) {
+    const trace = (category) => report(category).catch(() => {});
+    let lastSurface;
+    const observeSurface = async () => {
+      const surface = readSurface();
+      const section = surface.pausedHeading
+        ? "paused"
+        : surface.linkedHeading
+          ? "linked"
+          : surface.pendingSetupHeading
+            ? "setup-pending"
+            : "other";
+      const footer = surface.pausedFooter
+        ? "paused"
+        : surface.linkedFooter
+          ? "linked"
+          : surface.pendingSetupFooter
+            ? "setup-pending"
+            : surface.footer
+              ? "other"
+              : "absent";
+      const category = `settings-${surface.settings === true}-section-${section}-footer-${footer}`;
+      if (category !== lastSurface) {
+        lastSurface = category;
+        await trace(category);
+      }
+    };
+    const bindingMatches = status.bindingId === binding;
+    await trace(
+      `native-${phaseOf(status)}-binding-matches-${bindingMatches}-has-check-${Number.isSafeInteger(status.checkId)}`,
+    );
+    require(bindingMatches);
+    await observeSurface();
+    try {
+      await heading(pausedLabel);
+    } finally {
+      await observeSurface();
+    }
+  }
 
   async function reopenBaseline({ sync, mark, readTime, report }) {
     await mark("linked-baseline-native");
@@ -136,9 +212,7 @@ window.syncSmokePair = (() => {
         return lastStatus;
       });
     } finally {
-      const phase = baselinePhases.includes(lastStatus?.phase)
-        ? lastStatus.phase
-        : "no-observed-phase";
+      const phase = phaseOf(lastStatus);
       const pending = lastStatus?.knownPending === true;
       const hasTime =
         Number.isSafeInteger(lastStatus?.lastIntegratedAt) &&
@@ -322,10 +396,21 @@ window.syncSmokePair = (() => {
       close();
       return;
     }
-    require((await sync()).bindingId === binding);
+    const reopened = await sync();
     if (await channel.request("reopenPaused")) {
       await mark("stopped-workspace-reopened");
-      await heading("Sync stopped on this device");
+      await checkStoppedReopen({
+        status: reopened,
+        binding,
+        readSurface: stoppedSurface,
+        heading,
+        report: (category) =>
+          invoke(
+            "smoke_progress",
+            { stage: `sync-stopped-reopen-${category}` },
+            { timeout: 1000 },
+          ),
+      });
       const stopped = await sync("syncNow");
       require(stopped.phase === "paused" && stopped.checkId === null);
       await read(scope, "gate.md", seed);
@@ -334,6 +419,7 @@ window.syncSmokePair = (() => {
       return;
     }
 
+    require(reopened.bindingId === binding);
     await mark("linked-workspace-reopened");
     const baseline = await reopenBaseline({
       sync,
@@ -396,5 +482,5 @@ window.syncSmokePair = (() => {
     await channel.publish("reopenPaused");
     close();
   }
-  return { publisher, chooser, receiver, reopenBaseline };
+  return { publisher, chooser, receiver, reopenBaseline, checkStoppedReopen };
 })();
