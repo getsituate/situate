@@ -1,0 +1,9 @@
+{
+  "schemaVersion": 2,
+  "id": "sync-chooser-copy-management",
+  "locales": {
+    "en": { "title": "Changes", "entries": [] },
+    "de": { "title": "Änderungen", "entries": [] }
+  },
+  "emptyReason": "Chooser copy management is available only in the local synchronization pilot."
+}
