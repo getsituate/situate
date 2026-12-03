@@ -156,6 +156,98 @@ async fn transports_exact_pairing_admission_and_refuses_misbound_replies() {
     tls.stop().await;
 }
 
+#[cfg(target_os = "macos")]
+#[tokio::test]
+#[ignore = "requires Python 3 and OpenSSL CLI to generate ephemeral private TLS fixtures"]
+async fn workspace_approver_selects_an_exact_offer_and_stops_dispatch_after_close() {
+    use crate::sync_account::pairing::{
+        PairingError, PairingTarget, tests::workspace_pairing_with_vault,
+    };
+    use situate_sync_protocol::{PairingAction, ReservationRequest, ReservationResponse};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let pki = tempfile::tempdir().unwrap();
+    let data = tempfile::tempdir().unwrap();
+    let vault_dir = tempfile::tempdir().unwrap();
+    let vault = Arc::new(TestVault(vault_dir.path().to_owned()));
+    let mut tls = TlsFixture::start(pki.path());
+    let launch = tls.read().await;
+    let client = Arc::new(fixture_client(&launch, "a", NAMESPACE));
+    sign_in(&mut tls, "a", &client, data.path(), &vault).await;
+    let original = PairingRequest::decode(&unhex(wire("open"))).unwrap();
+    let PairingResponse::Opened(first) = original.decode_response(&unhex(wire("opened"))).unwrap()
+    else {
+        panic!()
+    };
+    let scope = original.scope;
+    let target = PairingTarget {
+        binding: uuid::Uuid::new_v4(),
+        scope,
+        device: first.approver.device,
+        returning: true,
+    };
+    let second = situate_sync_protocol::PairingContext {
+        attempt: [b'B'; 32],
+        ..first
+    };
+    let inbox = PairingRequest {
+        scope,
+        action: PairingAction::Inbox {
+            after: None,
+            limit: 32,
+        },
+    };
+    let page = inbox
+        .encode_response(&PairingResponse::Inbox(vec![first, second]))
+        .unwrap();
+    let identify = ReservationRequest::Identify {
+        service: scope.service,
+    };
+    let identity = ReservationResponse::Identity(SessionIdentity {
+        account: scope.account,
+        device: target.device,
+    })
+    .encode(identify)
+    .unwrap();
+    let selected = workspace_pairing_with_vault(
+        client.clone(),
+        data.path(),
+        ADDRESS,
+        target,
+        vault.clone(),
+        Arc::new(|| true),
+    );
+    for id in [[b'B'; 32], [b'X'; 32]] {
+        let (offer, ()) = tokio::join!(selected.select_offer(None, 32, id), async {
+            respond(&mut tls, &identify.encode(), &record_reply(&identity)).await;
+            respond(&mut tls, &inbox.encode().unwrap(), &record_reply(&page)).await;
+        });
+        if id == second.attempt {
+            assert_eq!(offer.unwrap().attempt(), second.attempt);
+        } else {
+            assert!(matches!(offer, Err(PairingError::Closed)));
+        }
+    }
+
+    let checks = AtomicUsize::new(0);
+    let closed = workspace_pairing_with_vault(
+        client,
+        data.path(),
+        ADDRESS,
+        target,
+        vault,
+        Arc::new(move || checks.fetch_add(1, Ordering::SeqCst) == 0),
+    );
+    let (result, ()) = tokio::join!(closed.inbox(None, 32), async {
+        respond(&mut tls, &identify.encode(), &record_reply(&identity)).await;
+    });
+    assert!(matches!(
+        result,
+        Err(PairingError::Transport(RecordError::AdmissionClosed))
+    ));
+    tls.stop().await;
+}
+
 #[tokio::test]
 #[ignore = "requires Python 3 and OpenSSL CLI to generate ephemeral private TLS fixtures"]
 async fn pairing_actor_sends_comparison_only_after_confirmation_by_its_exact_owner() {

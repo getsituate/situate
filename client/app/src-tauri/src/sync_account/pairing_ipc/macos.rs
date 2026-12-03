@@ -22,6 +22,10 @@ use crate::sync_account::{
     recipient_keys,
 };
 
+mod approver;
+
+type Check = Arc<dyn Fn() -> bool + Send + Sync>;
+
 const UNAVAILABLE: &str = "syncPairing.unavailable";
 const FAILED: &str = "syncPairing.failed";
 const CLOSED: &str = "syncPairing.closed";
@@ -33,10 +37,15 @@ struct Slot {
     attempt: Uuid,
     owner: Owner,
     stopped: CancellationToken,
+    check: Check,
     actor: OnceLock<AttemptActor>,
 }
 
 impl Slot {
+    fn valid(&self) -> bool {
+        !self.stopped.is_cancelled() && (self.check)()
+    }
+
     fn stop(&self) {
         self.stopped.cancel();
         if let Some(actor) = self.actor.get() {
@@ -91,7 +100,7 @@ impl Drop for Starting<'_> {
     }
 }
 
-pub(super) async fn chooser(
+pub(super) async fn dispatch(
     app: &tauri::AppHandle,
     window: &str,
     request: Request,
@@ -100,9 +109,6 @@ pub(super) async fn chooser(
     if let Request::Close { attempt } = request {
         sessions.remove(window, Some(attempt));
         return Ok(Reply::Closed);
-    }
-    if !crate::workspaces::is_sync_chooser(app, window) {
-        return Err(CLOSED.into());
     }
     let service = app.state::<Service>();
     let namespace = service
@@ -126,6 +132,9 @@ pub(super) async fn chooser(
             selected,
             approver,
         } => {
+            if !crate::workspaces::is_sync_chooser(app, window) {
+                return Err(CLOSED.into());
+            }
             let target = selected.target(namespace)?;
             let approver = UuidV4::from_bytes(*approver.as_bytes()).map_err(|_| FAILED)?;
             if approver == target.device {
@@ -137,23 +146,38 @@ pub(super) async fn chooser(
                 view: View::Chooser(attempt),
                 binding: target.pin_scope(),
             };
-            let slot = sessions.reserve(Slot {
+            let app = app.clone();
+            let window = window.to_owned();
+            let check = Arc::new(move || crate::workspaces::is_sync_chooser(&app, &window));
+            return run_start(
+                &sessions,
+                owner.clone(),
                 attempt,
-                owner,
-                stopped: CancellationToken::new(),
-                actor: OnceLock::new(),
-            })?;
-            let _starting = Starting(&sessions, &slot);
-            let actor = tokio::select! {
-                biased;
-                _ = slot.stopped.cancelled() => return Err(CLOSED.into()),
-                actor = start(&service, &data, &email, target, approver, &slot.owner) => actor?,
-            };
-            if slot.stopped.is_cancelled() || !crate::workspaces::is_sync_chooser(app, window) {
-                return Err(CLOSED.into());
-            }
-            slot.actor.set(actor).map_err(|_| FAILED)?;
-            return Ok(Reply::Started { attempt });
+                check,
+                start(&service, &data, &email, target, approver, &owner),
+            )
+            .await;
+        }
+        Request::Inbox {
+            email,
+            scope,
+            after,
+        } => {
+            return approver::open(app, window, &scope, &data, namespace)
+                .await?
+                .inbox(&service, &email, after)
+                .await;
+        }
+        Request::Join {
+            email,
+            scope,
+            after,
+            offer,
+        } => {
+            return approver::open(app, window, &scope, &data, namespace)
+                .await?
+                .join(&service, &sessions, &email, after, offer)
+                .await;
         }
         Request::Poll { attempt } => (attempt, Action::Poll),
         Request::ConfirmMatch { attempt } => (attempt, Action::ConfirmMatch),
@@ -161,13 +185,17 @@ pub(super) async fn chooser(
         Request::Close { .. } => unreachable!(),
     };
     let slot = sessions.get(window, attempt)?;
+    if !slot.valid() {
+        sessions.remove(window, Some(attempt));
+        return Err(CLOSED.into());
+    }
     let result = slot
         .actor
         .get()
         .ok_or(CLOSED)?
         .call(&slot.owner, action)
         .await;
-    if !crate::workspaces::is_sync_chooser(app, window) || slot.stopped.is_cancelled() {
+    if !slot.valid() {
         sessions.remove(window, Some(attempt));
         return Err(CLOSED.into());
     }
@@ -180,7 +208,7 @@ pub(super) async fn chooser(
         Ok(Status::WaitingForPeer) => Reply::WaitingForPeer,
         Ok(Status::Admitted) => Reply::Admitted,
         Ok(Status::Declined) => Reply::Declined,
-        Ok(Status::GrantSent) => return Err(FAILED.into()),
+        Ok(Status::GrantSent) => Reply::GrantSent,
         Err(error) => {
             if !matches!(error, PairingError::Busy | PairingError::NotCompared) {
                 sessions.remove(window, Some(attempt));
@@ -188,10 +216,37 @@ pub(super) async fn chooser(
             return Err(pairing_failure(error).into());
         }
     };
-    if matches!(reply, Reply::Admitted | Reply::Declined) {
+    if matches!(reply, Reply::Admitted | Reply::Declined | Reply::GrantSent) {
         sessions.remove(window, Some(attempt));
     }
     Ok(reply)
+}
+
+async fn run_start(
+    sessions: &Sessions,
+    owner: Owner,
+    attempt: Uuid,
+    check: Check,
+    start: impl Future<Output = Result<AttemptActor, &'static str>>,
+) -> Result<Reply, String> {
+    let slot = sessions.reserve(Slot {
+        attempt,
+        owner,
+        stopped: CancellationToken::new(),
+        check,
+        actor: OnceLock::new(),
+    })?;
+    let _starting = Starting(sessions, &slot);
+    let actor = tokio::select! {
+        biased;
+        _ = slot.stopped.cancelled() => return Err(CLOSED.into()),
+        actor = start => actor?,
+    };
+    if !slot.valid() {
+        return Err(CLOSED.into());
+    }
+    slot.actor.set(actor).map_err(|_| FAILED)?;
+    Ok(Reply::Started { attempt })
 }
 
 async fn start(
@@ -291,6 +346,7 @@ mod tests {
                 },
             },
             stopped: CancellationToken::new(),
+            check: Arc::new(|| true),
             actor: OnceLock::new(),
         };
         let first = sessions.reserve(slot(Uuid::new_v4())).unwrap();

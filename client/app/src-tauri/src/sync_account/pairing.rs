@@ -123,6 +123,7 @@ pub(crate) enum ComparisonDecision {
     DoesNotMatch,
 }
 
+#[derive(Clone)]
 struct Selection {
     client: Arc<Client>,
     account_vault: Arc<dyn Vault>,
@@ -130,14 +131,22 @@ struct Selection {
     email: String,
     target: PairingTarget,
     key_vault: Arc<dyn Vault>,
+    #[cfg(target_os = "macos")]
+    dispatch: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
 }
 
 impl Selection {
     async fn records(&self) -> Result<Records<'_>, PairingError> {
-        Ok(self
+        let records = self
             .client
             .records(&self.data, self.account_vault.clone(), &self.email)
-            .map_err(|_| PairingError::Unavailable)?
+            .map_err(|_| PairingError::Unavailable)?;
+        #[cfg(target_os = "macos")]
+        let records = match &self.dispatch {
+            Some(check) => records.with_dispatch_check(check.as_ref())?,
+            None => records,
+        };
+        Ok(records
             .select_owner(self.target.scope, self.target.device)
             .await?)
     }
@@ -179,19 +188,72 @@ impl Service {
             email: email.to_owned(),
             target,
             key_vault: Arc::new(key_handoff::KEY_VAULT),
+            #[cfg(target_os = "macos")]
+            dispatch: None,
         })
     }
 
-    pub(crate) async fn pairing_inbox(
+    #[cfg(target_os = "macos")]
+    pub(super) fn workspace_pairing(
         &self,
         data: &Path,
         email: &str,
         target: PairingTarget,
+        dispatch: Arc<dyn Fn() -> bool + Send + Sync>,
+    ) -> Result<WorkspacePairing, PairingError> {
+        let mut selection = self.pairing_selection(data, email, target)?;
+        selection.dispatch = Some(dispatch);
+        Ok(WorkspacePairing(selection))
+    }
+
+    pub(crate) async fn request_pairing(
+        &self,
+        data: &Path,
+        email: &str,
+        target: PairingTarget,
+        approver: UuidV4,
+        keys: &PairingKeys<'_>,
+    ) -> Result<PairingAttempt, PairingError> {
+        request(self.pairing_selection(data, email, target)?, approver, keys).await
+    }
+
+    pub(crate) async fn resume_pairing(
+        &self,
+        data: &Path,
+        email: &str,
+        target: PairingTarget,
+        resume: PairingResume,
+        keys: &PairingKeys<'_>,
+    ) -> Result<PairingAdmission, PairingError> {
+        admission::resume(self.pairing_selection(data, email, target)?, resume, keys).await
+    }
+
+    pub(crate) async fn resume_pairing_cancellation(
+        &self,
+        data: &Path,
+        email: &str,
+        target: PairingTarget,
+    ) -> Result<(), PairingError> {
+        cancellation::resume(self.pairing_selection(data, email, target)?).await
+    }
+}
+
+#[cfg(target_os = "macos")]
+pub(super) struct WorkspacePairing(Selection);
+
+#[cfg(target_os = "macos")]
+impl WorkspacePairing {
+    pub(super) async fn records(&self) -> Result<Records<'_>, PairingError> {
+        self.0.records().await
+    }
+
+    pub(super) async fn inbox(
+        &self,
         after: Option<Id>,
         limit: u8,
     ) -> Result<Vec<PairingOffer>, PairingError> {
-        let selection = self.pairing_selection(data, email, target)?;
-        let records = selection.records().await?;
+        let target = self.0.target;
+        let records = self.records().await?;
         let PairingResponse::Inbox(contexts) = exchange(
             &records,
             target.scope,
@@ -215,46 +277,25 @@ impl Service {
             .collect()
     }
 
-    pub(crate) async fn request_pairing(
+    pub(super) async fn select_offer(
         &self,
-        data: &Path,
-        email: &str,
-        target: PairingTarget,
-        approver: UuidV4,
-        keys: &PairingKeys<'_>,
-    ) -> Result<PairingAttempt, PairingError> {
-        request(self.pairing_selection(data, email, target)?, approver, keys).await
+        after: Option<Id>,
+        limit: u8,
+        selected: Id,
+    ) -> Result<PairingOffer, PairingError> {
+        self.inbox(after, limit)
+            .await?
+            .into_iter()
+            .find(|offer| offer.attempt() == selected)
+            .ok_or(PairingError::Closed)
     }
 
-    pub(crate) async fn join_pairing(
+    pub(super) async fn join(
         &self,
-        data: &Path,
-        email: &str,
-        target: PairingTarget,
         offer: PairingOffer,
         keys: &PairingKeys<'_>,
     ) -> Result<PairingAttempt, PairingError> {
-        join(self.pairing_selection(data, email, target)?, offer, keys).await
-    }
-
-    pub(crate) async fn resume_pairing(
-        &self,
-        data: &Path,
-        email: &str,
-        target: PairingTarget,
-        resume: PairingResume,
-        keys: &PairingKeys<'_>,
-    ) -> Result<PairingAdmission, PairingError> {
-        admission::resume(self.pairing_selection(data, email, target)?, resume, keys).await
-    }
-
-    pub(crate) async fn resume_pairing_cancellation(
-        &self,
-        data: &Path,
-        email: &str,
-        target: PairingTarget,
-    ) -> Result<(), PairingError> {
-        cancellation::resume(self.pairing_selection(data, email, target)?).await
+        join(self.0.clone(), offer, keys).await
     }
 }
 
