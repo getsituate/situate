@@ -8,6 +8,8 @@ use tempfile::TempDir;
 // Synthetic subset of the v2026.11.22 and v2026.11.27 fresh-marker writer formats.
 const V2: &str = include_str!("fixtures/migrations-2026.11.22.fixture");
 const V3: &str = include_str!("fixtures/migrations-2026.11.27.fixture");
+const V3_EPOCH: &str =
+    r#"{"minimumAppVersion":"2026.11.27","minimumReaderEpoch":3,"lastAppliedMigration":3}"#;
 const IDENTITY: &str = include_str!("fixtures/identity.fixture");
 const NOTE: &str = include_str!("fixtures/note.fixture");
 const METHOD: &str = include_str!("fixtures/working-method.fixture");
@@ -149,6 +151,10 @@ fn incompatible_or_unclassified_header_leaves_no_staging_tree() {
         MigrationErrorKind::UpdateRequired
     );
     let mut header: Value = serde_json::from_slice(&bytes).unwrap();
+    header["compatibility"] =
+        json!(V3_EPOCH.replace("\"minimumReaderEpoch\":3", "\"minimumReaderEpoch\":2"));
+    assert!(stage_header(&serde_json::to_vec(&header).unwrap(), staging.path(), NEWER).is_err());
+    header["compatibility"] = json!(V3);
     header["unclassified"] = json!(true);
     bytes = serde_json::to_vec(&header).unwrap();
     assert!(stage_header(&bytes, staging.path(), NEWER).is_err());
@@ -158,7 +164,7 @@ fn incompatible_or_unclassified_header_leaves_no_staging_tree() {
 
 #[test]
 fn older_and_newer_markers_round_trip_with_original_notes_and_no_new_history() {
-    for (compatibility, recipient) in [(V2, OLDER), (V2, NEWER), (V3, NEWER)] {
+    for (compatibility, recipient) in [(V2, OLDER), (V2, NEWER), (V3, NEWER), (V3_EPOCH, NEWER)] {
         let source = fixture(compatibility);
         let staging = tempfile::tempdir().unwrap();
         let bytes = capture(source.path()).unwrap();
@@ -204,14 +210,13 @@ fn reopened_copy_upgrades_and_older_recipient_refuses_new_marker() {
     let staging = tempfile::tempdir().unwrap();
     let original = capture(source.path()).unwrap();
     let stage = reconstruct(&original, staging.path(), NEWER).unwrap();
-    drop(prepare(stage.path(), NEWER).unwrap());
-    let lease = prepare(stage.path(), NEWER).unwrap();
+    drop(prepare(stage.path()).unwrap());
+    let lease = prepare(stage.path()).unwrap();
     lease.validate().unwrap();
     let upgraded = fs::read_to_string(stage.path().join(".situate/migrations.json")).unwrap();
-    assert_eq!(
-        serde_json::from_str::<Value>(&upgraded).unwrap()["lastAppliedMigration"],
-        3
-    );
+    let compatibility: Value = serde_json::from_str(&upgraded).unwrap();
+    assert_eq!(compatibility["lastAppliedMigration"], 3);
+    assert_eq!(compatibility["minimumReaderEpoch"], 3);
     assert_files(stage.path(), &upgraded);
     let store = content::ContentStore::open(stage.path()).unwrap();
     assert_eq!(store.read_text("Garden.md").unwrap().text, NOTE);
@@ -240,10 +245,6 @@ fn reopened_copy_upgrades_and_older_recipient_refuses_new_marker() {
     assert_eq!(fs::read_dir(other_staging.path()).unwrap().count(), 0);
 
     let staged_newer = reconstruct(&current, staging.path(), NEWER).unwrap();
-    assert_eq!(
-        prepare(staged_newer.path(), OLDER).unwrap_err().kind(),
-        MigrationErrorKind::UpdateRequired
-    );
     assert_files(staged_newer.path(), V3);
     assert_eq!(capture(staged_newer.path()).unwrap(), current);
 }

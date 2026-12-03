@@ -295,8 +295,7 @@ const paneSettingsActive = computed(() => {
   );
 });
 const topicsNavigation = computed(
-  () =>
-    synchronizationAvailable.value || tabScenario.value,
+  () => synchronizationAvailable.value || tabScenario.value,
 );
 function openWorkspaceSettings() {
   if (synchronizationAvailable.value)
@@ -1408,6 +1407,8 @@ function openImport() {
                     :active="active"
                     @command="dispatch"
                     @plugins="openPlugins"
+                    @gmail-toggle="setGmailEnabled"
+                    @open-guide="openGuide"
                   />
                 </template>
               </TabsView>

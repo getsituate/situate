@@ -41,7 +41,7 @@ impl Source {
             br#"{"minimumAppVersion":"2026.11.27","lastAppliedMigration":3}"#,
         )
         .unwrap();
-        let preparation = crate::workspace_preparation::prepare_capture_fixture(&path, VERSION);
+        let preparation = crate::workspace_preparation::prepare_capture_fixture(&path);
         let mut store = ContentStore::open(&path).unwrap();
         store.create_text("Garden.md", "Keep this note").unwrap();
         edit(&mut store);
@@ -78,7 +78,7 @@ impl Source {
         let root = tempfile::tempdir().unwrap();
         let path = root.path().canonicalize().unwrap();
         copy_tree(self.root.path(), &path);
-        let preparation = crate::workspace_preparation::prepare_capture_fixture(&path, VERSION);
+        let preparation = crate::workspace_preparation::prepare_capture_fixture(&path);
         let mut store = ContentStore::open(&path).unwrap();
         edit(&mut store);
         let location = situate_core::workspaces::inspect(&path).unwrap();
@@ -213,7 +213,7 @@ fn captures_before_the_first_file_view_opens_without_observing_edits() {
 fn prepares_under_the_shared_lease_and_preserves_unobserved_edits() {
     let source = Source::new();
     assert!(matches!(
-        situate_migrations::lock_current_exclusively(source.root.path(), VERSION),
+        situate_migrations::lock_current_exclusively(source.root.path()),
         Err(error) if error.kind() == situate_migrations::MigrationErrorKind::Busy
     ));
     let note = source.root.path().join("Garden.md");
@@ -334,7 +334,7 @@ fn capture_requires_the_selected_window_and_live_session_generation() {
     closed.operations = Arc::new(Mutex::new(()));
     let path = Path::new(&closed.location.handle);
     closed.preparation = Some(Arc::new(
-        crate::workspace_preparation::prepare_capture_fixture(path, VERSION),
+        crate::workspace_preparation::prepare_capture_fixture(path),
     ));
     closed.files = Arc::new(crate::files::test_content_session(
         ContentStore::open(path).unwrap(),

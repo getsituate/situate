@@ -9,10 +9,16 @@ import {
   syncPageForTarget,
 } from "../synchronization/pane-navigation";
 import { currentTarget, type Pane } from "../tabs/model";
+import type { GuideTarget } from "../user-guide/manual";
 import type { Command, Simulation } from "./simulation";
 
 const props = defineProps<{ state: Simulation; pane: Pane; active: boolean }>();
-const emit = defineEmits<{ command: [command: Command]; plugins: [] }>();
+const emit = defineEmits<{
+  command: [command: Command];
+  plugins: [];
+  gmailToggle: [enabled: boolean];
+  openGuide: [target: GuideTarget, event: MouseEvent];
+}>();
 const target = computed(() => currentTarget(props.pane));
 const destination = computed(() => settingsDestination(target.value));
 const workspace = computed(() => props.state.snapshot.current);
@@ -49,6 +55,7 @@ function navigate(page: SettingsPage | null) {
     :diagnostics="state.diagnostics"
     :gmail-enabled="state.plugins.gmailExperiment?.enabled"
     :mobile="state.snapshot.mobile"
+    :platform="state.environment.profile"
     :workspace-name="workspace.name"
     :mac="
       state.environment.profile === 'mac' || state.environment.profile === 'ios'
@@ -60,8 +67,12 @@ function navigate(page: SettingsPage | null) {
     @update:state="emit('command', { type: 'settings', state: $event })"
     @update-action="emit('command', { type: 'updates', action: $event })"
     @dictation-action="emit('command', { type: 'dictation', action: $event })"
-    @diagnostics-action="emit('command', { type: 'diagnostics', action: $event })"
+    @diagnostics-action="
+      emit('command', { type: 'diagnostics', action: $event })
+    "
     @plugins="emit('plugins')"
+    @gmail-toggle="emit('gmailToggle', $event)"
+    @open-guide="(target, event) => emit('openGuide', target, event)"
   >
     <template #synchronization>
       <SynchronizationView

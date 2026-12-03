@@ -18,7 +18,9 @@ pub fn validate_portable_bootstrap(bytes: &[u8], recipient: Option<&str>) -> Res
         _ => return Err(MigrationError::new(MigrationErrorKind::InvalidMetadata)),
     };
     let expected_fields = 2 + usize::from(metadata.reader_epoch.is_some());
-    if value.as_object().is_none_or(|fields| fields.len() != expected_fields)
+    if value
+        .as_object()
+        .is_none_or(|fields| fields.len() != expected_fields)
         || metadata.legacy_floor != release_floor
     {
         return Err(MigrationError::new(MigrationErrorKind::InvalidMetadata));

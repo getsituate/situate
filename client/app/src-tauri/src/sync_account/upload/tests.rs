@@ -164,13 +164,12 @@ fn closed_workspace_preparation_collects_all_owned_domains_without_changing_the_
     fs::write(marker.join("migrations.json"), compatibility).unwrap();
     drop(git);
     let version = "2026.12.4";
-    drop(situate_migrations::prepare(source.path(), version).unwrap());
+    drop(situate_migrations::prepare(source.path()).unwrap());
     let prepare = || {
         prepare_closed_workspace(
             context(*genesis().scope()),
             source.path(),
             "test-workspace",
-            version,
             data.path(),
             1024 * 1024,
         )
@@ -422,7 +421,6 @@ fn reconstruct_example(
                 admission.path(),
                 admission.root(),
                 admission.marker(),
-                version,
                 situate_core::plugins::sources::migrate_manifest_revision,
             )
             .unwrap();
