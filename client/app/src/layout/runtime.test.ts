@@ -94,7 +94,7 @@ it("detects an externally deleted plugin and removes its pinned and open views w
   await runtime.ready;
   await ui.session.load();
   ui.session.pin("demo:settings");
-  ui.session.open({ kind: "view", viewId: "demo:settings" });
+  await ui.session.open({ kind: "view", viewId: "demo:settings" });
   await nextTick();
   expect(ui.session.state.document!.pinnedViews).toContain("demo:settings");
   expect(
@@ -149,7 +149,7 @@ it("discards old presentation and pins when an installation is replaced between 
   const runtime = (await ui.plugins)!;
   await runtime.ready;
   await ui.session.load();
-  ui.session.open({ kind: "view", viewId: "demo:settings" });
+  await ui.session.open({ kind: "view", viewId: "demo:settings" });
   ui.session.pin("demo:settings");
   const address = ui.session.capture().address!;
   const entryId =

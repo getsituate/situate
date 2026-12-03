@@ -1,8 +1,5 @@
 <script setup lang="ts">
-import {
-  dictationSettingsRequested,
-  guardDictation,
-} from "../dictation/runtime";
+import { dictationSettingsRequested } from "../dictation/runtime";
 import {
   t,
   localizeError,
@@ -507,8 +504,6 @@ async function newConversation(
   const destination = owner.session.state.document
     ? owner.session.capture(address)
     : undefined;
-  if (!(await guardDictation(owner.session.workspaceId)) || !current())
-    return false;
   await owner.session.load();
   const ticket = destination ?? owner.session.capture(address);
   if (!current() || !owner.session.current(ticket)) return false;

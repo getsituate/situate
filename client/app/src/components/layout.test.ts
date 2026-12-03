@@ -546,6 +546,26 @@ describe("workspace view host", () => {
         dictation.owner = { ...owner, phase: "recording" };
         await settleViews();
         expect(
+          session.dispatch({
+            type: "select-pane",
+            tabId: tab.id,
+            paneId: tab.activePaneId,
+          }),
+        ).toBe(true);
+        await settleViews();
+        expect(session.capture().address?.paneId).toBe(tab.activePaneId);
+        expect(
+          await press(wrapper.get(`[data-pane="${tab.activePaneId}"]`).element),
+        ).toBe(false);
+        expect(
+          session.dispatch({
+            type: "select-pane",
+            tabId: tab.id,
+            paneId: chatPane,
+          }),
+        ).toBe(true);
+        await settleViews();
+        expect(
           chat
             .get('button[aria-label="⟦dictation.stop⟧"]')
             .attributes("aria-keyshortcuts"),
@@ -630,10 +650,10 @@ describe("workspace view host", () => {
     const files = currentEntry(
       session.state.document!.layout.tabs[0]!.panes[0]!.navigation,
     );
-    session.open(target);
-    session.open({ kind: "empty" });
+    await session.open(target);
+    await session.open({ kind: "empty" });
     session.dispatch({ type: "new-tab" });
-    session.open(target);
+    await session.open(target);
     session.dispatch({
       type: "close-tab",
       tabId: session.capture().address!.tabId,

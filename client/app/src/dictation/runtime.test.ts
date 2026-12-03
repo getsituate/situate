@@ -8,7 +8,7 @@ import {
   dictation,
   dictationLevel,
   refreshDictation,
-  guardDictation,
+  confirmDiscardDictation,
   initializeDictation,
   startDictation,
   stopDictationListeners,
@@ -227,13 +227,14 @@ test("a disposed workspace cannot receive a late transcript", async () => {
   expect(save).not.toHaveBeenCalled();
 });
 
-test("navigation cancellation retains admission and confirmation discards before proceeding", async () => {
+test("cancelling closure keeps recording and confirming discards before closure", async () => {
   await startDictation("garden", "first", vi.fn());
-  const stay = guardDictation("garden");
+  dictation.owner = { ...dictation.owner!, phase: "recording" };
+  const stay = confirmDiscardDictation("garden");
   confirmation.value!.decide(false);
   expect(await stay).toBe(false);
   expect(dictation.busy).toBe(true);
-  const leave = guardDictation("garden");
+  const leave = confirmDiscardDictation("garden");
   confirmation.value!.decide(true);
   expect(await leave).toBe(true);
   expect(dictation.busy).toBe(false);
@@ -243,12 +244,12 @@ test("navigation cancellation retains admission and confirmation discards before
   });
 });
 
-test("transcription permits chat switches but closing asks, and completion does not auto-close", async () => {
+test("closing the owning workspace asks during transcription and completion does not auto-close", async () => {
   await startDictation("garden", "first", vi.fn());
   dictation.owner = { ...dictation.owner!, phase: "transcribing" };
-  expect(await guardDictation("garden")).toBe(true);
+  expect(await confirmDiscardDictation("other")).toBe(true);
   expect(confirmation.value).toBeNull();
-  const close = guardDictation("garden", true);
+  const close = confirmDiscardDictation("garden");
   result("finished");
   expect(confirmation.value).not.toBeNull();
   confirmation.value!.decide(false);

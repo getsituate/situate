@@ -1,0 +1,34 @@
+{
+  "schemaVersion": 2,
+  "id": "keep-dictation-recording-during-navigation",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": [
+        {
+          "id": "keep-dictation-recording-during-navigation",
+          "type": "changed",
+          "platforms": ["macos"],
+          "title": "Keep dictating while you navigate",
+          "paragraphs": [
+            "Switch tabs, panes or views without interrupting your recording. Return to the chat where you started to stop the recording and transcribe it into your draft."
+          ]
+        }
+      ]
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": [
+        {
+          "id": "keep-dictation-recording-during-navigation",
+          "type": "changed",
+          "platforms": ["macos"],
+          "title": "Beim Navigieren weiterdiktieren",
+          "paragraphs": [
+            "Du kannst zwischen Tabs, Bereichen und Ansichten wechseln, ohne die Aufnahme zu unterbrechen. Kehre zum ursprünglichen Chat zurück, um die Aufnahme zu beenden und den erkannten Text in deinen Entwurf einzufügen."
+          ]
+        }
+      ]
+    }
+  }
+}

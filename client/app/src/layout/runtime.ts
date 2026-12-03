@@ -6,6 +6,7 @@ import {
   shallowRef,
   watchEffect,
 } from "vue";
+import { ownsDictation } from "../dictation/runtime";
 import type { PluginRuntime } from "../plugins/runtime";
 import { guideViewId } from "../user-guide/guide";
 
@@ -42,6 +43,7 @@ import {
   resolveViewTarget,
   type ViewAvailability,
 } from "./registry";
+import { hasTemporaryChat } from "./model";
 import { retainLayouts, workspaceLayout } from "./session";
 import { currentEntry, type ViewTarget } from "./navigation";
 import { createWorkspaceShortcuts } from "./workspace-shortcuts";
@@ -136,6 +138,7 @@ function createWorkspaceUi(workspaceId: string) {
   const unbind = bindCoordinator(coordinator);
   let previous = new Set<string>();
   const abandoned = new Set<string>();
+  const dictationDetours = new Set<string>();
   const stopChats = watchEffect(() => {
     const { conversations, deletedConversationIds } = inventory.state;
     session.forgetConversations(deletedConversationIds);
@@ -193,8 +196,17 @@ function createWorkspaceUi(workspaceId: string) {
         deletedConversationIds.has(id)
       ) {
         abandoned.delete(id);
+        dictationDetours.delete(id);
         continue;
       }
+      if (ownsDictation(workspaceId, id)) {
+        dictationDetours.add(id);
+        continue;
+      }
+      // Transcription can finish before the user returns to the draft.
+      if (dictationDetours.has(id) && layout && hasTemporaryChat(layout, id))
+        continue;
+      dictationDetours.delete(id);
       const chat = workspaceChat(workspaceId, id).state;
       if (!chat.ephemeral) {
         abandoned.delete(id);

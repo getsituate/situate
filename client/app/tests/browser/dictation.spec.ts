@@ -141,7 +141,7 @@ for (const focus of ["draft", "transcript"] as const) {
   });
 }
 
-test("recording bars react to microphone levels without moving the composer and stop behind a dialog", async ({
+test("recording bars react to microphone levels without moving the composer", async ({
   page,
 }, info) => {
   await workspaceFixture(page, shellState, { dictationModel: "ready" });
@@ -181,15 +181,6 @@ test("recording bars react to microphone levels without moving the composer and 
   await expect.poll(peak).toBeGreaterThan(0.125);
   await page.evaluate(() => Reflect.get(window, "__dictationTest").level(0.9));
   await expect.poll(peak).toBeGreaterThan(0.7);
-  await page.locator(".conversations .section-heading button").click();
-  await expect(
-    page.getByRole("dialog", { name: "Discard this dictation?" }),
-  ).toBeVisible();
-  await expect.poll(peak).toBe(0.125);
-  await page
-    .getByRole("button", { name: "Keep recording", exact: true })
-    .click();
-  await expect.poll(peak).toBeGreaterThan(0.7);
   await page.emulateMedia({ reducedMotion: "reduce" });
   await expect.poll(peak).toBe(0.125);
   await expect(field).toBeEditable();
@@ -207,32 +198,65 @@ test("recording bars react to microphone levels without moving the composer and 
   await expect(page.locator(".dictation-activity.transcribing")).toBeVisible();
 });
 
-test("recording navigation offers stay or discard before changing tabs", async ({
+test("recording continues through view and tab switches and inserts into the originating draft", async ({
   page,
 }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
   await workspaceFixture(page, shellState, { dictationModel: "ready" });
   await page.goto("/");
   const field = page.getByRole("textbox", { name: "Message", exact: true });
-  await field.fill("Keep this draft");
-  await page.getByRole("button", { name: "Dictate text", exact: true }).click();
+  const microphone = page.getByRole("button", {
+    name: "Dictate text",
+    exact: true,
+  });
+  const stop = page.getByRole("button", {
+    name: "Stop recording and transcribe",
+  });
+  const files = page
+    .getByRole("navigation", { name: "Workspace navigation" })
+    .getByRole("button", { name: "Files", exact: true });
+  const back = page.getByRole("button", {
+    name: "Back in this pane",
+    exact: true,
+  });
+  await field.fill("Bring a book tomorrow.");
+  await select(page, 6, 12);
+  await microphone.click();
+  await expect(stop).toBeVisible();
+
+  await files.click();
+  await expect(page.locator(".file-browser")).toBeVisible({ timeout: 5000 });
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await back.click();
+  await expect(stop).toBeEnabled();
+
+  const origin = page.getByRole("tab", { name: "New chat", exact: true });
+  await files.click({ button: "middle" });
   await expect(
-    page.getByRole("button", { name: "Stop recording and transcribe" }),
+    page.getByRole("tab", { name: "Files", selected: true }),
   ).toBeVisible();
+  await expect(page.locator(".file-browser")).toBeVisible();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await origin.click();
+  await expect(stop).toBeEnabled();
+
   await page.locator(".conversations .section-heading button").click();
-  await expect(
-    page.getByRole("dialog", { name: "Discard this dictation?" }),
-  ).toBeVisible();
-  await page
-    .getByRole("button", { name: "Keep recording", exact: true })
-    .click();
-  await expect(field).toHaveValue("Keep this draft");
-  await expect(
-    page.getByRole("button", { name: "Stop recording and transcribe" }),
-  ).toBeVisible();
-  await page.locator(".conversations .section-heading button").click();
-  await page.getByRole("button", { name: "Discard and continue" }).click();
   await expect(field).toHaveValue("");
-  await expect(page.locator(".conversation-destination")).toHaveCount(1);
+  await field.fill("Other draft");
+  await expect(microphone).toBeDisabled();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await page.locator(".conversation-destination").first().click();
+  await expect(field).toHaveValue("Bring a book tomorrow.");
+  await stop.click();
+  await expect(page.locator(".dictation-activity.transcribing")).toBeVisible();
+
+  await files.click();
+  await expect(page.locator(".file-browser")).toBeVisible();
+  await complete(page, "a notebook");
+  await back.click();
+  await expect(field).toHaveValue("Bring a notebook tomorrow.");
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  expect(await nativeRequests(page)).toHaveLength(0);
 });
 
 test("empty hidden transcription leaves both drafts unchanged without a notice", async ({

@@ -197,7 +197,7 @@ test("explicit activation persists a separate development assignment before navi
   original.state.draftReferences = [
     { workspaceId: "scope", path: "notes.md" } as never,
   ];
-  workspaceLayout("scope").open({
+  await workspaceLayout("scope").open({
     kind: "conversation",
     conversationId: "original",
   });
