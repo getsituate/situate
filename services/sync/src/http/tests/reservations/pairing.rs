@@ -848,3 +848,114 @@ fn pairing_attempts_do_not_survive_publication_conflict_cancellation_or_clock_ro
         assert_ne!(copy.open().await.context.attempt, expired.attempt);
     });
 }
+
+#[test]
+fn fencing_the_approver_allows_terminal_admission_resolution_without_payload_access() {
+    use situate_sync_protocol::{CopyManagementReply, CopyManagementRequest};
+
+    fixture_with_limits(Limits::default(), async |state, url| {
+        let copy = CopyFixture::publish(&state, url).await;
+        let (entry, _) = copy.prepare_admission(copy.open().await).await;
+        let fence = CopyManagementRequest::Fence {
+            scope: copy.scope,
+            operation: [0x81; 32],
+            target: copy.owner_identity.device,
+        };
+        let response = call_records(&copy.app, Some(&copy.owner), CBOR, fence.encode()).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let receipt = to_bytes(response.into_body(), 128).await.unwrap();
+        assert_eq!(
+            fence.decode_reply(&receipt).unwrap(),
+            CopyManagementReply::Committed
+        );
+
+        let expected =
+            Reply::Admission(EntryReceipt::Rejected(ReservationRejection::UnusableProof));
+        let lookup = Action::AdmissionReceipt {
+            operation: entry.body().operation,
+        };
+        assert_eq!(
+            pairing_reply(&copy.app, &copy.candidate, copy.scope, lookup.clone()).await,
+            Reply::Admission(EntryReceipt::NotRecorded)
+        );
+        let admit = Action::Admit(Box::new(entry));
+        assert_eq!(
+            pairing_reply(&copy.app, &copy.candidate, copy.scope, admit).await,
+            expected
+        );
+        assert_eq!(
+            pairing_reply(&copy.app, &copy.candidate, copy.scope, lookup).await,
+            expected
+        );
+        copy.refuse_unit().await;
+    });
+}
+
+#[test]
+fn expiry_at_admission_write_rolls_back_membership_and_keeps_the_clock_floor() {
+    fixture_with_limits(Limits::default(), async |state, url| {
+        let copy = CopyFixture::publish(&state, url).await;
+        let view = copy.open().await;
+        let (entry, _) = copy.prepare_admission(view).await;
+        let database = url.to_owned();
+        blocking(state.clone(), move |_| {
+            fixture_database::connect(&database)
+                .batch_execute(
+                    "CREATE SCHEMA admission_clock;
+                 CREATE FUNCTION admission_clock.clock_timestamp() RETURNS timestamptz LANGUAGE sql
+                   AS $$ SELECT to_timestamp(4102444800) $$;
+                 CREATE FUNCTION advance_admission_clock() RETURNS trigger LANGUAGE plpgsql
+                   AS $$ BEGIN
+                     PERFORM set_config('search_path', 'admission_clock, pg_catalog, public', true);
+                     RETURN NEW;
+                   END $$;
+                 CREATE TRIGGER advance_admission_clock BEFORE INSERT ON v1_pairing_admissions
+                   FOR EACH ROW EXECUTE FUNCTION advance_admission_clock()",
+                )
+                .unwrap();
+            Ok(())
+        })
+        .await
+        .unwrap();
+
+        let expected =
+            Reply::Admission(EntryReceipt::Rejected(ReservationRejection::UnusableProof));
+        let lookup = Action::AdmissionReceipt {
+            operation: entry.body().operation,
+        };
+        assert_eq!(
+            pairing_reply(
+                &copy.app,
+                &copy.candidate,
+                copy.scope,
+                Action::Admit(Box::new(entry))
+            )
+            .await,
+            expected
+        );
+        assert_eq!(
+            pairing_reply(&copy.app, &copy.candidate, copy.scope, lookup).await,
+            expected
+        );
+        copy.refuse_unit().await;
+        let database = url.to_owned();
+        blocking(state.clone(), move |_| {
+            let row = fixture_database::connect(&database)
+                .query_one(
+                    "SELECT clock_floor, NOT EXISTS (SELECT 1 FROM v1_pairing_admissions),
+                        (SELECT context IS NULL FROM v1_pairing_attempts WHERE id = $1),
+                        NOT EXISTS (SELECT 1 FROM v1_pairing_phases WHERE attempt_id = $1)
+                 FROM v1_deployment WHERE id = 1",
+                    &[&view.context.attempt.as_slice()],
+                )
+                .unwrap();
+            assert_eq!(row.get::<_, i64>(0), 4_102_444_800);
+            assert!(row.get::<_, bool>(1));
+            assert!(row.get::<_, bool>(2));
+            assert!(row.get::<_, bool>(3));
+            Ok(())
+        })
+        .await
+        .unwrap();
+    });
+}
