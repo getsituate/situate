@@ -94,7 +94,7 @@ pub fn export_commits(
     stage_export(builder, &staging, max_pack_bytes, MAX_PACK_OBJECTS).map(LocalPack)
 }
 
-fn export_staging(
+pub(crate) fn export_staging(
     source: &Repository,
     workspace_root: &Path,
     private_staging: &Path,

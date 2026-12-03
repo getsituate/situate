@@ -128,6 +128,14 @@ impl AuthorizationSession {
     pub(crate) fn file_context(&self) -> (Location, Arc<super::files::Session>) {
         (self.0.location.clone(), self.0.files.clone())
     }
+
+    #[cfg(desktop)]
+    pub(crate) fn check_sync_capture_open(&self) -> Result<(), String> {
+        if self.0.files.close_ready.load(Ordering::Acquire) {
+            return Err("native.files.workspace.closing".into());
+        }
+        Ok(())
+    }
 }
 
 #[cfg(test)]

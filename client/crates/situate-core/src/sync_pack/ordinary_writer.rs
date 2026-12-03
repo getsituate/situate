@@ -10,9 +10,8 @@ use git2::{ObjectFormat, ObjectType, Odb, Oid, Repository};
 use sha1collisiondetection::Sha1CD;
 
 use super::{
-    LocalPack, NETWORK_PREFLIGHT_CAPS, PACK_V2, PackObjectKind, PackPreflightLimits,
-    export_staging, graph::Graph, invalid_pack, pack_object_limit, pack_size_limit, staging_file,
-    write_loose_header,
+    LocalPack, NETWORK_PREFLIGHT_CAPS, PACK_V2, PackObjectKind, PackPreflightLimits, graph::Graph,
+    invalid_pack, pack_object_limit, pack_size_limit, staging_file, write_loose_header,
 };
 
 #[cfg(test)]
@@ -20,11 +19,11 @@ mod tests;
 
 /// Encodes exactly the verified closure, in ascending, unique SHA-1 ID order.
 /// The content owner must keep the source stable and validate its dependencies
-/// before supplying IDs. This uses the trusted local ODB, not a received pack.
+/// and staging directory before supplying them. This uses the trusted local ODB,
+/// not a received pack.
 /// Keep the returned plaintext in private local staging until encryption.
 pub(crate) fn export_verified_ordinary_objects(
     source: &Repository,
-    workspace_root: &Path,
     objects: &[Oid],
     roots: &[[u8; 20]],
     private_staging: &Path,
@@ -40,7 +39,6 @@ pub(crate) fn export_verified_ordinary_objects(
         pack_bytes: max_pack_bytes.min(NETWORK_PREFLIGHT_CAPS.pack_bytes),
         ..NETWORK_PREFLIGHT_CAPS
     };
-    let staging = export_staging(source, workspace_root, private_staging)?;
     let database = source.odb().map_err(io::Error::other)?;
     if objects.len() > limits.objects as usize {
         return Err(pack_object_limit());
@@ -58,7 +56,7 @@ pub(crate) fn export_verified_ordinary_objects(
         })?;
     }
     graph.verify(roots)?;
-    write_pack(&database, objects, &staging, limits)
+    write_pack(&database, objects, private_staging, limits)
 }
 
 fn write_pack(

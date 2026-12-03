@@ -156,11 +156,12 @@ impl OpenWorkspaceCapture {
         source: &Path,
         workspace_id: &str,
         store: &ContentStore,
+        staging: &Path,
     ) -> Result<Self, PrepareError> {
         sync_portable_inventory::validate_workspace_inventory(source)?;
         Ok(Self {
             git: store
-                .select_git_history(source)
+                .select_git_history(source, staging)
                 .map_err(PrepareError::Content)?,
             records: WorkspaceRecords::capture(source, workspace_id)?,
         })
@@ -201,24 +202,26 @@ pub(crate) fn prepare_open_workspace(
         window,
         authorization,
         &quit_pending,
-        OpenWorkspaceCapture::observe,
+        |source, workspace_id, store| {
+            OpenWorkspaceCapture::observe(source, workspace_id, store, capture_dir.path())
+        },
     )?;
-    let pack = capture
-        .git
-        .export(
-            capture_dir.path(),
-            available_ciphertext_bytes.min(PACK_LIMITS.pack_bytes),
-        )
-        .map_err(PrepareError::Content)?;
     workspaces.with_sync_capture(
         window,
         authorization,
         &quit_pending,
         |source, workspace_id, store| capture.verify(source, workspace_id, store),
     )?;
+    let pack = capture
+        .git
+        .export(available_ciphertext_bytes.min(PACK_LIMITS.pack_bytes))
+        .map_err(PrepareError::Content)?;
     let prepared = seal_revision(ctx, pack, capture.records, data, available_ciphertext_bytes)?;
     workspaces
-        .with_authorized_control(window, authorization, quit_pending, || Ok(prepared))
+        .with_authorized_control(window, authorization, quit_pending, || {
+            authorization.check_sync_capture_open()?;
+            Ok(prepared)
+        })
         .map_err(PrepareError::Session)
 }
 
