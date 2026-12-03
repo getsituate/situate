@@ -1,7 +1,7 @@
 import type { Page } from "@playwright/test";
 import type { ExchangeStatus } from "../../src/synchronization/exchange-status";
 import { expect, test } from "./test";
-import { shellState, workspaceFixture } from "./workspace-fixture";
+import { garden, shellState, workspaceFixture } from "./workspace-fixture";
 
 const email = "tester@example.test";
 const key = "SYNTHETIC-RECOVERY-KEY";
@@ -175,6 +175,85 @@ async function closes(page: Page) {
       )
       .map(({ args }) => args.closeWithPendingSync ?? false),
   );
+}
+
+for (const outcome of ["available", "closed", "busy"] as const) {
+  test(`requests pairing references after first publication (${outcome})`, async ({
+    page,
+  }) => {
+    await startUpload(page);
+    await page.evaluate((outcome) => {
+      Reflect.set(window, "__syncPairingInvoke", () => {
+        if (outcome === "closed") throw "syncPairing.closed";
+        if (outcome === "busy") throw "syncPairing.referencesBusy";
+        return {
+          kind: "references",
+          copy: "f73f286f-a4c5-4470-9c94-4aae1c3d77ff",
+          device: "c1c6bda8-965d-4c85-8113-f11f88ba8707",
+        };
+      });
+      Reflect.set(
+        window,
+        "__syncRuntimeInvoke",
+        (
+          { scope }: { scope: string },
+          emit: (name: string, value: unknown) => void,
+        ) => {
+          const status = {
+            bindingId: "209b77ce-c741-441b-901a-403ae2144d1f",
+            phase: "checking",
+            checkId: null,
+            lastIntegratedAt: null,
+            knownPending: false,
+          };
+          Reflect.set(window, "__finishSyncCheck", () => {
+            emit("workspace-sync-runtime-changed", {
+              scope,
+              status: {
+                ...status,
+                phase: "quiet",
+                lastIntegratedAt: 1700000000000,
+              },
+            });
+          });
+          return { scope, status };
+        },
+      );
+    }, outcome);
+    const references = page.getByRole("heading", {
+      name: "Pairing references",
+    });
+    await expect(references).toHaveCount(0);
+    await finish(page, true);
+    await expect(
+      page.getByRole("heading", { name: "Checking for changes" }),
+    ).toBeVisible();
+    const requests = () =>
+      page.evaluate(() =>
+        Reflect.get(window, "__ipcCalls")
+          .filter(
+            ({ command }: { command: string }) => command === "sync_pairing",
+          )
+          .map(({ args }: { args: { request: unknown } }) => args.request),
+      );
+    await expect
+      .poll(requests)
+      .toEqual([{ action: "references", scope: garden.id }]);
+    if (outcome === "busy") {
+      await expect(
+        page.getByRole("alert").filter({ hasText: "Synchronization is busy." }),
+      ).toBeVisible();
+      await button(page, "Dismiss").click();
+    }
+    await page.evaluate(() => Reflect.get(window, "__finishSyncCheck")());
+    await expect(
+      page.getByRole("heading", { name: "Up to date" }),
+    ).toBeVisible();
+    await expect(references).toHaveCount(outcome === "available" ? 1 : 0);
+    expect(await requests()).toEqual([
+      { action: "references", scope: garden.id },
+    ]);
+  });
 }
 
 test("the cloud shares the upload state and opens the existing settings page", async ({

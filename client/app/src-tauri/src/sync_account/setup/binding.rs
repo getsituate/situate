@@ -31,6 +31,8 @@ use super::creator::CreatorTarget;
 use crate::sync_account::reservation::ReservationOwner;
 
 mod open_linked;
+#[cfg(target_os = "macos")]
+pub(in crate::sync_account) use open_linked::OpenBindingCandidate;
 pub(in crate::sync_account) use open_linked::OpenLinkedBinding;
 
 const MAX_RECORD_BYTES: u64 = 4096;

@@ -159,9 +159,7 @@ pub(super) async fn dispatch(
             .await;
         }
         Request::References { scope } => {
-            return Ok(approver::open(app, window, &scope, &data, namespace)
-                .await?
-                .references());
+            return approver::references(app, window, &scope, &data, namespace).await;
         }
         Request::Inbox {
             email,
