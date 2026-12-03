@@ -37,7 +37,7 @@ Pass `--image sha256:<local-image-id>` to run the same smoke test without rebuil
 
 To check the smoke script against loopback HTTPS fixtures without Docker, run `python3 services/sync/tests/workspace_smoke_test.py`. This does not exercise the service or PostgreSQL.
 
-On macOS, run `bash services/sync/native-workspace-smoke.sh` with the local stack prerequisites and the client Rust and Volta toolchains. It uses two native client sessions with separate application data and test vaults. One publishes an encrypted workspace; the other signs in to the same account, uses the recovery key, and verifies the workspace in private staging. It waits for the email resend interval. No app window opens or workspace registers, and no real credentials or PostgreSQL volume are used.
+On macOS, run `bash services/sync/native-workspace-smoke.sh` with the local stack prerequisites and the client Rust and Volta toolchains. It uses two native client sessions with separate application data and test vaults. One publishes an encrypted workspace; the other signs in to the same account, uses the recovery key, and restores the verified workspace to a separate new folder. The test reopens it through the storage APIs and checks file history, conversations, and detached drafts. It waits for the email resend interval. No app window opens or workspace registers, and no existing PostgreSQL volume or real credentials are used.
 
 ## Running the image with PostgreSQL
 

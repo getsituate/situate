@@ -3,14 +3,16 @@ use std::time::Duration;
 use ring::signature::Ed25519KeyPair;
 use situate_core::{
     ai_storage::Storage,
-    content::ContentStore,
+    content::{ContentStore, Draft},
+    conversation_runtime::ContentReference,
     sync_mutation_journal::{MutationJournal, PendingMutation},
     sync_pin::{PinScope, PinStore},
+    sync_portable_inventory::NewWorkspaceFolder,
     workspaces::{Location, create_for_onboarding},
 };
 use situate_sync_protocol::{
-    AccountScope, CopyCatalogRequest, LogPin, RecoveryKey, ReservationReceipt, ReservationResponse,
-    Scope, SessionIdentity,
+    AccountScope, CopyCatalogRequest, RecoveryKey, ReservationReceipt, ReservationResponse, Scope,
+    SessionIdentity,
 };
 use uuid::Uuid;
 
@@ -35,7 +37,7 @@ const DRAFT: &str = "Confirm the opening time before Friday.";
 
 #[tokio::test]
 #[ignore = "requires the isolated HTTPS/PostgreSQL/Mailpit instance from native-workspace-smoke.sh"]
-async fn two_devices_exchange_a_complete_private_workspace() {
+async fn two_native_sessions_publish_and_restore_a_workspace() {
     let handoff = |name| std::env::var(name).expect("run native-workspace-smoke.sh");
     let http = LocalHttp::from_handoff(
         Some(&handoff("SITUATE_DEV_SYNC_API_URL")),
@@ -141,7 +143,7 @@ async fn two_devices_exchange_a_complete_private_workspace() {
     let pins = PinStore::open(a, a_pin).unwrap();
 
     let parent = tempfile::tempdir().unwrap();
-    let location = make_workspace(parent.path());
+    let (location, moved, removed) = make_workspace(parent.path());
     let source = Path::new(&location.handle);
     let workspace_id = &location.id;
     let revision = random_id();
@@ -217,34 +219,54 @@ async fn two_devices_exchange_a_complete_private_workspace() {
     )
     .await
     .unwrap();
-    let restored = staged
+    let ready = staged
         .reconstruct(b, APP_VERSION)
         .unwrap()
         .assemble()
         .unwrap();
+    let receiver_parent = tempfile::tempdir().unwrap();
+    let destination = NewWorkspaceFolder::select(
+        &receiver_parent.path().canonicalize().unwrap(),
+        "Restored garden",
+    )
+    .unwrap();
+    let restored = ready.install_new_folder(target, &destination).unwrap();
     let latest = PinStore::open(b, b_pin).unwrap().load().unwrap();
-    assert!(restored.matches_pin(
-        &scope,
-        &LogPin {
-            counter: latest.counter,
-            hash: latest.entry_hash
-        }
-    ));
-    let root = restored.workspace.path();
+    assert_eq!((latest.counter, latest.head_revision), (2, Some(revision)));
+    let root = &restored.path;
     assert_eq!(
         fs::read_to_string(root.join("Notes/Gate.md")).unwrap(),
         NOTE
     );
-    let marker = root.join(".situate-write-sync-marker");
+    let location = situate_core::workspaces::inspect(root).unwrap();
+    let _lease = situate_migrations::prepare(root, APP_VERSION).unwrap();
+    let marker = root.join(".situate");
     let history = ContentStore::open_existing_history(root, &marker).unwrap();
-    assert_eq!(history.read_text("Notes/Gate.md").unwrap().text, NOTE);
+    let (_, path, note) = history.resolve_reference(&moved).unwrap().unwrap();
+    assert_eq!((path.as_str(), note.text.as_str()), ("Notes/Gate.md", NOTE));
+    assert!(history.resolve_reference(&removed).unwrap().is_none());
+    assert_eq!(
+        history.read_text("Notes/Notice.md").unwrap().text,
+        "New notice"
+    );
+    assert!(history.drafts().unwrap().is_empty());
+    let detached = fs::read_dir(restored.recovery_root.join("file-drafts"))
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    assert_eq!(detached.len(), 1);
+    let retained = fs::read(detached[0].path()).unwrap();
+    assert_eq!(
+        retained,
+        fs::read(source.join(".situate/drafts").join(detached[0].file_name())).unwrap()
+    );
     let chat = "conversations/opening/metadata.json";
     assert_eq!(
         fs::read(marker.join(chat)).unwrap(),
         fs::read(source.join(".situate").join(chat)).unwrap()
     );
     assert_eq!(
-        Storage::open(source, workspace_id)
+        Storage::open(root, &location.id)
             .unwrap()
             .read_conversation("opening")
             .unwrap()
@@ -252,8 +274,6 @@ async fn two_devices_exchange_a_complete_private_workspace() {
             .draft,
         DRAFT
     );
-    assert!(situate_core::workspaces::inspect(root).is_err());
-    assert!(!root.join(".situate").exists());
     assert_eq!(
         fs::read_to_string(source.join("Notes/Gate.md")).unwrap(),
         NOTE
@@ -286,17 +306,41 @@ fn random_id() -> [u8; 32] {
     id
 }
 
-fn make_workspace(parent: &Path) -> Location {
+fn make_workspace(parent: &Path) -> (Location, ContentReference, ContentReference) {
     let location = create_for_onboarding(parent, "Garden").unwrap();
     let root = Path::new(&location.handle);
     let lease = situate_migrations::prepare(root, APP_VERSION).unwrap();
     fs::create_dir(root.join("Notes")).unwrap();
-    fs::write(root.join("Notes/Gate.md"), NOTE).unwrap();
-    drop(ContentStore::open(root).unwrap());
+    fs::write(root.join("Notes/Entrance.md"), "Check the gate.").unwrap();
+    fs::write(root.join("Notes/Notice.md"), "Old notice").unwrap();
+    let mut history = ContentStore::open(root).unwrap();
+    let moved = history
+        .capture_reference(&location.id, "Notes/Entrance.md", None)
+        .unwrap();
+    let removed = history
+        .capture_reference(&location.id, "Notes/Notice.md", None)
+        .unwrap();
+    history
+        .move_entry("Notes/Entrance.md", "Notes/Gate.md")
+        .unwrap();
+    let prior = history.read_text("Notes/Gate.md").unwrap();
+    history.save("Notes/Gate.md", &prior, NOTE).unwrap();
+    history.delete_entry("Notes/Notice.md").unwrap();
+    history
+        .create_text("Notes/Notice.md", "New notice")
+        .unwrap();
+    history
+        .stage_draft(&Draft {
+            path: "Notes/Gate.md".into(),
+            base: Some(history.read_text("Notes/Gate.md").unwrap()),
+            text: "Ask about the spare key.".into(),
+        })
+        .unwrap();
+    drop(history);
     let storage = Storage::open(root, &location.id).unwrap();
     situate_fixtures::seed_conversation(&storage, "opening", "Opening time", DRAFT, "").unwrap();
     drop(lease);
-    location
+    (location, moved, removed)
 }
 
 async fn sign_in(
