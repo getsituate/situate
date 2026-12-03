@@ -18,6 +18,16 @@ pub fn prepare_automatic_file_resolution(
     private_staging: &Path,
 ) -> Result<StagedConflictTree, PreparationError> {
     verify_review(local, incoming, reviewed)?;
+    let resolutions = automatic_choices(local, incoming, reviewed, copy_label)?;
+    prepare_verified_tree(local, incoming, reviewed, &resolutions, private_staging)
+}
+
+pub(super) fn automatic_choices(
+    local: &Repository,
+    incoming: &Repository,
+    reviewed: &ConflictPlan,
+    copy_label: &str,
+) -> Result<Vec<Resolution>, PreparationError> {
     let mut occupied = occupied_paths(local, incoming, reviewed.revisions)?;
     let mut resolutions = Vec::new();
     for (entry, row) in reviewed.entries.iter().enumerate() {
@@ -45,7 +55,7 @@ pub fn prepare_automatic_file_resolution(
         };
         resolutions.push(Resolution { entry, choice });
     }
-    prepare_verified_tree(local, incoming, reviewed, &resolutions, private_staging)
+    Ok(resolutions)
 }
 
 fn copy_name(path: &str, label: &str, occupied: &mut BTreeSet<String>) -> Option<String> {

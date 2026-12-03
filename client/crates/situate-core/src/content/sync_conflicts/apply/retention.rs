@@ -11,6 +11,7 @@ use std::{
     path::Path,
 };
 
+pub(in crate::content) mod addition;
 pub mod linear;
 
 const MERGE_REF_PREFIX: &str = "refs/situate/sync/merges/";
@@ -21,6 +22,7 @@ pub struct StagedRetainedMerge {
     stage: StagedConflictTree,
     merge: Oid,
     history: HashMap<Oid, ObjectType>,
+    retained_refs: BTreeMap<Vec<u8>, Oid>,
 }
 
 impl StagedRetainedMerge {
@@ -108,10 +110,10 @@ pub fn retain_reviewed_merge(
         &stage.tree()?,
         &[&parents[0], &parents[1]],
     )?;
-    for (name, id) in retained {
+    for (name, id) in &retained {
         repo.reference(
-            std::str::from_utf8(&name).map_err(|_| invalid())?,
-            id,
+            std::str::from_utf8(name).map_err(|_| invalid())?,
+            *id,
             false,
             "",
         )?;
@@ -122,6 +124,7 @@ pub fn retain_reviewed_merge(
         stage,
         merge,
         history,
+        retained_refs: retained,
     })
 }
 

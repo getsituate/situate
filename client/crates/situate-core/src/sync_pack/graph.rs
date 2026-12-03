@@ -7,6 +7,7 @@ use std::{
 use crate::{
     content::validate_portable_path,
     ignored_files::is_ignored,
+    sync_git_snapshot::ADDITION_MESSAGE,
     sync_pack::{PackObjectKind as Kind, invalid_pack},
 };
 
@@ -208,7 +209,11 @@ fn closure(
                     state[index] = Visit::Descending;
                     work.push((index, true));
                     for edge in &node.edges {
-                        work.push((required(&edge.id, edge.kind)?, false));
+                        let child = required(&edge.id, edge.kind)?;
+                        if edge.kind == Kind::Commit && nodes[child].edges.len() == 3 {
+                            return Err(invalid_pack("Resolution witness used as a Git parent"));
+                        }
+                        work.push((child, false));
                     }
                 }
             }
@@ -245,7 +250,10 @@ fn commit(body: &[u8], budget: &mut usize) -> io::Result<Node> {
         },
     )?;
     let mut author = lines.next().ok_or_else(malformed)?;
-    if let Some(parent) = author.strip_prefix("parent ") {
+    while let Some(parent) = author.strip_prefix("parent ") {
+        if edges.len() == 3 || (edges.len() == 2 && !message.starts_with(ADDITION_MESSAGE)) {
+            return Err(malformed());
+        }
         add_edge(
             &mut edges,
             budget,

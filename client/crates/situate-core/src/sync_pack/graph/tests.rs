@@ -42,19 +42,25 @@ fn rejects_unsupported_paths_modes_and_tree_order() {
 }
 
 #[test]
-fn commit_headers_are_ordered_and_allow_only_one_parent() {
+fn only_resolution_commits_can_have_two_parents() {
     const TREE: &str = "tree 0101010101010101010101010101010101010101\n";
     const PARENT: &str = "parent 0202020202020202020202020202020202020202\n";
     const PERSON: &str =
         "author Test <test@example.invalid> 1 +0000\ncommitter Test <test@example.invalid> 1 +0000";
-    let parse = |text: String| commit(text.as_bytes(), &mut 2);
+    let parse = |text: String| commit(text.as_bytes(), &mut 4);
     let valid = parse(format!("{TREE}{PARENT}{PERSON}\n\nFixture\n")).unwrap();
     assert_eq!(valid.edges.len(), 2);
     assert_eq!(valid.edges[0].id, [1; 20]);
     assert_eq!(valid.edges[1].id, [2; 20]);
+    let side = parse(format!(
+        "{TREE}{PARENT}{PARENT}{PERSON}\n\n{ADDITION_MESSAGE}{{}}"
+    ))
+    .unwrap();
+    assert_eq!(side.edges.len(), 3);
     for invalid in [
         format!("{TREE}{TREE}{PERSON}\n\nFixture"),
         format!("{TREE}{PARENT}{PARENT}{PERSON}\n\nFixture"),
+        format!("{TREE}{PARENT}{PARENT}{PARENT}{PERSON}\n\n{ADDITION_MESSAGE}{{}}"),
         format!("{TREE}{PERSON}\nencoding UTF-8\n\nFixture"),
         format!("{TREE}{PERSON}\n\n\0"),
         format!("{TREE}{}\n\nFixture", PERSON.replace("+0000", "+0060")),
@@ -100,6 +106,22 @@ fn closure_requires_exact_typed_reachability_across_all_roots() {
     nodes[2] = node(Kind::Tree, &[(Kind::Tree, 4)]);
     nodes[3] = node(Kind::Tree, &[(Kind::Tree, 3)]);
     assert!(verify(&nodes, &[[1; 20], [2; 20]]).is_err());
+}
+
+#[test]
+fn a_resolution_witness_cannot_be_a_parent_even_if_selected_as_a_root() {
+    let nodes = [
+        node(
+            Kind::Commit,
+            &[(Kind::Tree, 4), (Kind::Commit, 2), (Kind::Commit, 3)],
+        ),
+        node(Kind::Commit, &[(Kind::Tree, 4)]),
+        node(Kind::Commit, &[(Kind::Tree, 4)]),
+        node(Kind::Tree, &[]),
+        node(Kind::Commit, &[(Kind::Tree, 4), (Kind::Commit, 1)]),
+    ];
+    verify(&nodes[..4], &[[1; 20]]).unwrap();
+    assert!(verify(&nodes, &[[1; 20], [5; 20]]).is_err());
 }
 
 #[test]

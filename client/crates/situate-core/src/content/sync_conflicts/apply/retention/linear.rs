@@ -1,13 +1,18 @@
-use super::StagedRetainedMerge;
+use super::{StagedRetainedMerge, addition::Witness};
 use crate::content::{
     ContentError,
     git_snapshot::portable_name,
-    git_storage::write_tree,
+    git_snapshot::{export_projected_history, invalid},
+    git_storage::{write_object, write_tree},
     history_records::{Envelope, Fact, MAX_COMMITS, Operation, summary},
     lineage::{completed_with_budget, tree_image, validated_history_from},
     tree_facts::validate_operation_tree,
 };
-use git2::{Commit, Oid, Repository, Signature, Time, Tree};
+use crate::sync_git_snapshot::{
+    GitHistoryRoots, RESOLVED_ADDITIONS, ValidatedGitHistory, stage_projected_addition,
+    staging_parent,
+};
+use git2::{Commit, ObjectType, Oid, Repository, Signature, Time, Tree};
 use std::collections::BTreeMap;
 
 const MAX_OPERATIONS: usize = 16;
@@ -34,6 +39,7 @@ impl<E: Into<ContentError>> From<E> for LinearProofError {
 pub struct LinearConflictProof {
     retained: StagedRetainedMerge,
     tip: Oid,
+    additive: bool,
 }
 
 impl LinearConflictProof {
@@ -43,6 +49,47 @@ impl LinearConflictProof {
 
     pub fn retained(&self) -> &StagedRetainedMerge {
         &self.retained
+    }
+
+    /// Stages the linear projection and its portable witness without writing to
+    /// either source repository. Use the same label as the automatic review.
+    pub fn into_validated_addition(self, copy_label: &str) -> Result<ValidatedGitHistory> {
+        if !self.additive {
+            return Err(LinearProofError::UnsupportedHistory);
+        }
+        let retained = self.retained;
+        let repo = &retained.stage.repository;
+        let revisions = retained.revisions();
+        let tree = retained.stage.tree()?.id();
+        let witness = Witness::replay(
+            repo,
+            revisions.local,
+            revisions.incoming,
+            tree,
+            self.tip,
+            copy_label,
+        )?;
+        let body = witness.commit_body(tree, revisions.local, revisions.incoming)?;
+        let side = write_object(repo, ObjectType::Commit, body.as_bytes())?;
+        let mut refs = retained.retained_refs;
+        let name = format!("{RESOLVED_ADDITIONS}/{}", self.tip).into_bytes();
+        if refs.insert(name, side).is_some_and(|prior| prior != side) {
+            return Err(invalid().into());
+        }
+        let roots = GitHistoryRoots {
+            active: self.tip,
+            retained: refs.into_iter().collect(),
+        };
+        let staging = staging_parent(
+            retained
+                .stage
+                ._directory
+                .path()
+                .parent()
+                .ok_or_else(invalid)?,
+        )?;
+        let capture = export_projected_history(repo, roots, &staging, u64::MAX)?;
+        Ok(stage_projected_addition(capture, &staging, u64::MAX)?)
     }
 }
 
@@ -55,7 +102,11 @@ pub fn prove_linear_history(retained: StagedRetainedMerge) -> Result<LinearConfl
         return Err(LinearProofError::ReviewDoesNotSelectIncoming);
     }
     let tip = project(&retained)?;
-    Ok(LinearConflictProof { retained, tip })
+    Ok(LinearConflictProof {
+        retained,
+        tip,
+        additive: false,
+    })
 }
 
 /// Keeps the local active lineage and records new paths in the same form as
@@ -135,7 +186,11 @@ pub fn prove_additive_resolution(retained: StagedRetainedMerge) -> Result<Linear
     let tip = parent.id();
     validated_history_from(repo, parent, &mut (100_000 - MAX_COMMITS))?;
     drop((result_tree, local_tree));
-    Ok(LinearConflictProof { retained, tip })
+    Ok(LinearConflictProof {
+        retained,
+        tip,
+        additive: true,
+    })
 }
 
 fn insert_directory(
