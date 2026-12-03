@@ -15,6 +15,8 @@ window.syncSmokeDeletion = async ({
     : "Delete synced copy?";
   const action = accountDeletion ? "Delete account" : "Delete synced copy";
   const openDialog = () => document.querySelector("dialog[open]");
+  const chooser = () => document.querySelector(".sync-chooser");
+  const management = () => document.querySelector(".sync-management");
   const shows = (selector, label) =>
     [...document.querySelectorAll(selector)].some(
       (element) =>
@@ -28,12 +30,27 @@ window.syncSmokeDeletion = async ({
       throw new Error("Deletion did not report success");
     return probe();
   };
+  const enabled = (label, root) => {
+    const control = root && button(label, root);
+    return control && !control.disabled && control;
+  };
+  const ready = async (stage, probe) => {
+    await mark(stage);
+    return wait(noActionError(probe), "Deletion surface did not settle");
+  };
   const uuid =
     /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u;
   const email = await fixture("email");
   const catalog = async (owner) => {
     const reply = await invoke("sync_chooser_management", {
       request: { action: "catalog", email, owner },
+    }).catch(async (failure) => {
+      await mark(
+        failure === "busy"
+          ? "deletion-catalog-busy"
+          : "deletion-catalog-read-failed",
+      );
+      throw new Error("Could not observe the deletion catalog");
     });
     check(
       reply.kind === "catalog" &&
@@ -64,6 +81,10 @@ window.syncSmokeDeletion = async ({
     await click("Sign in to Situate");
     await signIn(false);
     await heading("Synced workspaces");
+    // The chooser renders its list before the pending-deletion check completes.
+    await ready("deletion-sign-in-settled", () =>
+      enabled("Choose a sign-in", chooser()),
+    );
   }
   await mark("deletion-catalog-before");
   const { owner, copies } = await catalog();
@@ -93,13 +114,8 @@ window.syncSmokeDeletion = async ({
     );
   } else {
     check(!button(action));
-    const selected = await wait(
-      () =>
-        button(
-          `Copy ${copy}`,
-          document.querySelector(".sync-chooser-copies") ?? document,
-        ),
-      "The published copy was not offered by exact reference",
+    const selected = await ready("deletion-copy-selection-ready", () =>
+      enabled(`Copy ${copy}`, document.querySelector(".sync-chooser-copies")),
     );
     selected.click();
     await heading("Synced copy");
@@ -121,7 +137,11 @@ window.syncSmokeDeletion = async ({
     await fixture("deletionCode"),
   );
   await click("Verify code", openDialog());
-  await heading(title);
+  if (accountDeletion) await heading(title);
+  else
+    await ready("deletion-final-confirmation-ready", () =>
+      enabled(action, openDialog()),
+    );
 
   await mark("deletion-verified-not-confirmed");
   const before = await catalog(owner);
@@ -140,29 +160,31 @@ window.syncSmokeDeletion = async ({
     });
     check(session.kind === "session" && session.hasSavedSession === false);
   } else {
-    await wait(
-      noActionError(() =>
+    await ready(
+      "deletion-receipt-ready",
+      () =>
+        enabled("Done", management()) &&
         shows(
-          '.sync-chooser [role="status"]',
+          '.sync-management [role="status"]',
           "Synced copy deleted. Local files and changes stay on their devices.",
         ),
-      ),
-      "Scoped copy deletion was not confirmed",
     );
-    const after = await catalog(owner);
-    check(after.copies.length === 0);
-    await click("Done", document.querySelector(".sync-management"));
-    await wait(
-      noActionError(() => !button("Done")),
-      "Deletion receipt was not acknowledged",
+    await click("Done", management());
+    await ready(
+      "deletion-receipt-acknowledged",
+      () => management() && !button("Done", management()),
     );
     await click("Back to synced copies");
-    await wait(
-      noActionError(() =>
+    await ready(
+      "deletion-catalog-returned",
+      () =>
+        enabled("Choose a sign-in", chooser()) &&
         shows(".sync-chooser p", "No synced copies found for this account."),
-      ),
-      "Empty catalog was not displayed after deleting the selected copy",
     );
+    check(!shows(".sync-chooser h3", "Last deletion request"));
+    await mark("deletion-catalog-after");
+    const after = await catalog(owner);
+    check(after.copies.length === 0);
   }
   const workspace = await invoke("workspace_snapshot");
   check(workspace.ready && !workspace.current && workspace.open.length === 0);
