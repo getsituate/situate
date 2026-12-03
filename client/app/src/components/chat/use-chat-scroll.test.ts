@@ -129,17 +129,26 @@ async function view(
   };
 }
 
-test("approaching the top loads history only while scrolling upward", async () => {
-  const chat = await view();
-  expect(chat.loadOlder).not.toHaveBeenCalled();
-  chat.move(300);
-  expect(chat.loadOlder).not.toHaveBeenCalled();
-  chat.move(150);
-  expect(chat.loadOlder).toHaveBeenCalledTimes(1);
-  chat.move(155);
-  resize();
-  expect(chat.loadOlder).toHaveBeenCalledTimes(1);
-});
+test.each([
+  { height: 600, start: 200 },
+  { height: 300, start: 300 },
+  { height: 120, start: 160 },
+])(
+  "upward scrolling starts loading at $start px from the top in a $height px viewport",
+  async ({ height, start }) => {
+    const chat = await view();
+    chat.dimensions.height = height;
+    resize();
+    expect(chat.loadOlder).not.toHaveBeenCalled();
+    chat.move(start + 1);
+    expect(chat.loadOlder).not.toHaveBeenCalled();
+    chat.move(start);
+    expect(chat.loadOlder).toHaveBeenCalledTimes(1);
+    chat.move(start + 1);
+    resize();
+    expect(chat.loadOlder).toHaveBeenCalledTimes(1);
+  },
+);
 
 test("upward wheel input at the top loads history even when the page is short", async () => {
   const chat = await view(undefined, 200);

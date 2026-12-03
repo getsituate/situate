@@ -1,6 +1,17 @@
 import { nextTick, ref, watch, type Ref } from "vue";
 
 const endThreshold = 96;
+const minHistoryPrefetchDistance = 160;
+
+function withinHistoryPrefetchRange(element: HTMLElement): boolean {
+  const { scrollHeight, clientHeight, scrollTop } = element;
+  const halfway = (scrollHeight - clientHeight) / 2;
+  const distance = Math.max(
+    minHistoryPrefetchDistance,
+    Math.min(halfway, clientHeight),
+  );
+  return scrollTop <= distance;
+}
 
 export function useChatScroll(
   viewport: Readonly<Ref<HTMLElement | null>>,
@@ -100,7 +111,7 @@ export function useChatScroll(
         endThreshold;
     }
     remember();
-    if (movingUp && element.scrollTop <= 160) loadOlder?.();
+    if (movingUp && withinHistoryPrefetchRange(element)) loadOlder?.();
   }
   function follow() {
     restoreTop = undefined;
@@ -125,7 +136,7 @@ export function useChatScroll(
         initialized &&
         visible.value &&
         element?.clientHeight &&
-        element.scrollTop <= 160
+        withinHistoryPrefetchRange(element)
       )
         loadOlder?.();
     }
