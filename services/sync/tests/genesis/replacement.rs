@@ -42,7 +42,7 @@ fn request_as(
 }
 
 #[test]
-fn replacement_retention_capacity_refuses_new_bindings_without_evicting_receipts() {
+fn full_stale_replacement_receipts_do_not_block_committed_transitions() {
     let db = TestDatabase::new();
     let mut store = Store::open(db.url(), true).unwrap();
     let owner = support::register(&mut store, OWNER);
@@ -59,15 +59,28 @@ fn replacement_retention_capacity_refuses_new_bindings_without_evicting_receipts
     )
     .unwrap();
     log.replay(&first).unwrap();
+    let (earlier, _) = request(&log, 90);
+    let (stale, _) = request(&log, 91);
+    let (excess, _) = request(&log, 92);
+    store.replace_v1_recovery(&owner, &earlier).unwrap();
+    let (entry, attachment) = earlier.submission().unwrap();
+    log.replay_item(entry, Some(attachment.record)).unwrap();
+
     let mut pg = connect(db.url());
     pg.execute(
         "INSERT INTO v1_recovery_replacements (copy_id, device_id, operation, input_digest)
          SELECT copy_id, creator_id, decode(lpad(to_hex(n), 64, '0'), 'hex'), decode(repeat('00', 32), 'hex')
            FROM v1_reservations CROSS JOIN generate_series(1, 8253) n", &[],
     ).unwrap();
-    let (last, _) = request(&log, 91);
-    let (entry, attachment) = last.submission().unwrap();
-    let committed = store.replace_v1_recovery(&owner, &last).unwrap();
+    let stale_outcome = EntryReceipt::Rejected(ReservationRejection::StaleState);
+    assert_eq!(
+        store.replace_v1_recovery(&owner, &stale).unwrap(),
+        stale_outcome
+    );
+
+    let (fresh, _) = request(&log, 93);
+    let (entry, attachment) = fresh.submission().unwrap();
+    let committed = store.replace_v1_recovery(&owner, &fresh).unwrap();
     assert_eq!(
         committed,
         EntryReceipt::Committed {
@@ -75,7 +88,30 @@ fn replacement_retention_capacity_refuses_new_bindings_without_evicting_receipts
         }
     );
     log.replay_item(entry, Some(attachment.record)).unwrap();
-    let (excess, _) = request(&log, 92);
+    let revision = [94; 32];
+    let manifest = seal(
+        &copy.scope,
+        NonZeroU64::MIN,
+        &[3; 32],
+        revision,
+        UnitPosition::Manifest,
+        b"next inventory",
+    )
+    .unwrap();
+    copy.stage(&mut store, &owner, &manifest);
+    let following = copy.sign(EntryBody {
+        actor: creator.device,
+        operation: [95; 32],
+        transition: Transition::Publication {
+            counter: NonZeroU64::new(4).unwrap(),
+            previous: entry.hash(&copy.scope),
+            head: Head::new(revision, manifest.reference, vec![copy.payload.reference]).unwrap(),
+        },
+    });
+    assert_eq!(
+        store.publish_v1(&owner, copy.scope, &following).unwrap(),
+        Committed(following.hash(&copy.scope))
+    );
     assert!(matches!(
         store.replace_v1_recovery(&owner, &excess),
         Err(Error::Capacity(_))
@@ -87,7 +123,21 @@ fn replacement_retention_capacity_refuses_new_bindings_without_evicting_receipts
             .unwrap(),
         EntryReceipt::NotRecorded
     );
-    assert_eq!(store.replace_v1_recovery(&owner, &last).unwrap(), committed);
+    assert_eq!(
+        store.replace_v1_recovery(&owner, &fresh).unwrap(),
+        committed
+    );
+    assert_eq!(
+        store.replace_v1_recovery(&owner, &stale).unwrap(),
+        stale_outcome
+    );
+    let retained = pg
+        .query_one(
+            "SELECT count(*) FROM v1_recovery_replacements WHERE counter IS NULL",
+            &[],
+        )
+        .unwrap();
+    assert_eq!(retained.get::<_, i64>(0), 8_254);
 }
 
 #[test]
