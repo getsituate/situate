@@ -50,7 +50,7 @@ impl PairingTarget {
 
 pub(super) async fn check_new(
     records: &Records<'_>,
-    selection: &Selection<'_>,
+    selection: &Selection,
 ) -> Result<(), PairingError> {
     let data = selection.data.clone();
     let target = selection.target;
@@ -76,7 +76,7 @@ fn load_saved(pins: &PinStore, target: PairingTarget) -> Result<Option<Pin>, Pai
 }
 
 pub(super) async fn prepare(
-    selection: &Selection<'_>,
+    selection: &Selection,
     records: &Records<'_>,
     keys: &PairingKeys<'_>,
     candidate: OpenedPairingCandidate,
@@ -152,7 +152,7 @@ pub(super) async fn submit(
 }
 
 pub(super) async fn resume(
-    selection: Selection<'_>,
+    selection: Selection,
     resume: PairingResume,
     keys: &PairingKeys<'_>,
 ) -> Result<PairingAdmission, PairingError> {
@@ -219,7 +219,7 @@ pub(super) async fn resume(
 }
 
 pub(super) async fn finish(
-    selection: &Selection<'_>,
+    selection: &Selection,
     records: &Records<'_>,
     prepared: Prepared,
     receipt: EntryReceipt,

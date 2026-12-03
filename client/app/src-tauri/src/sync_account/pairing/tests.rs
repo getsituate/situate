@@ -1,7 +1,7 @@
 use super::*;
 
 pub(in crate::sync_account) async fn resume_with_vaults(
-    client: &Client,
+    client: &Arc<Client>,
     data: &Path,
     email: &str,
     target: PairingTarget,
@@ -11,7 +11,7 @@ pub(in crate::sync_account) async fn resume_with_vaults(
 ) -> Result<PairingAdmission, PairingError> {
     admission::resume(
         Selection {
-            client,
+            client: Arc::clone(client),
             data: data.to_owned(),
             email: email.to_owned(),
             target,
@@ -22,6 +22,64 @@ pub(in crate::sync_account) async fn resume_with_vaults(
         keys,
     )
     .await
+}
+
+pub(in crate::sync_account) fn recipient_actor_after_opening(
+    session: (Arc<Client>, Arc<dyn Vault>, &Path, &str),
+    owner: actor::Owner,
+    view: PairingView,
+    keys: actor::DeviceKeys,
+    salts: ([u8; 32], [u8; 32]),
+) -> actor::AttemptActor {
+    let (client, account_vault, data, email) = session;
+    let target = PairingTarget {
+        binding: owner.binding.binding,
+        scope: view.scope,
+        device: view.context.recipient.device,
+        returning: false,
+    };
+    let role = PairingRole::Recipient;
+    let mut transcript = PairingTranscript::new(view).unwrap();
+    for (role, salt) in [(PairingRole::Approver, salts.0), (role, salts.1)] {
+        transcript
+            .record_commitment(
+                &view,
+                role,
+                device(view.context, role),
+                view.salt_commitment(role, &salt),
+            )
+            .unwrap();
+    }
+    transcript
+        .record_opening(&view, role, target.device, salts.1)
+        .unwrap();
+    actor::AttemptActor::spawn(
+        owner,
+        PairingAttempt {
+            selection: Selection {
+                client,
+                account_vault: account_vault.clone(),
+                data: data.to_owned(),
+                email: email.to_owned(),
+                target,
+                key_vault: account_vault,
+            },
+            view,
+            live: Some(Live {
+                role,
+                deadline: Deadline {
+                    joined: Instant::now(),
+                    expires: view.context.expires,
+                },
+                transcript,
+                salt: None,
+                confirmed: Confirmation::None,
+                _claim: Claim::take(target).unwrap(),
+            }),
+        },
+        keys,
+    )
+    .unwrap()
 }
 
 #[test]
@@ -103,7 +161,7 @@ async fn neither_role_confirms_without_both_openings() {
         }
     }
     let dir = tempfile::tempdir().unwrap();
-    let client = Client::new(LocalHttp::test_plaintext(0), b"pairing-tests");
+    let client = Arc::new(Client::new(LocalHttp::test_plaintext(0), b"pairing-tests"));
     let scope = Scope {
         service: [14; 32],
         account: "00112233-4455-4677-8899-aabbccddeeff".parse().unwrap(),
@@ -161,7 +219,7 @@ async fn neither_role_confirms_without_both_openings() {
             .record_commitment(&view, role, device.device, commitment)
             .unwrap();
         let selection = Selection {
-            client: &client,
+            client: Arc::clone(&client),
             account_vault: Arc::new(UnavailableVault),
             data: dir.path().to_owned(),
             email: "pairing@example.test".to_owned(),

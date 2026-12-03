@@ -158,6 +158,210 @@ async fn transports_exact_pairing_admission_and_refuses_misbound_replies() {
 
 #[tokio::test]
 #[ignore = "requires Python 3 and OpenSSL CLI to generate ephemeral private TLS fixtures"]
+async fn pairing_actor_sends_comparison_only_after_confirmation_by_its_exact_owner() {
+    use crate::sync_account::pairing::{
+        PairingError, PairingTarget,
+        actor::{Action, DeviceKeys, Owner, Status, View},
+        tests::recipient_actor_after_opening,
+    };
+    use ring::signature::Ed25519KeyPair;
+    use situate_sync_protocol::{
+        PairingAction, PairingPhase, PairingRole, PairingTranscript, PairingValue,
+        ReservationRequest, ReservationResponse, pairing_envelope::sign_pairing_confirmation,
+    };
+    use std::time::{SystemTime, UNIX_EPOCH};
+    use zeroize::Zeroizing;
+
+    let pki = tempfile::tempdir().unwrap();
+    let data = tempfile::tempdir().unwrap();
+    let vault_dir = tempfile::tempdir().unwrap();
+    let vault = Arc::new(TestVault(vault_dir.path().to_owned()));
+    let mut tls = TlsFixture::start(pki.path());
+    let launch = tls.read().await;
+    let client = Arc::new(fixture_client(&launch, "a", NAMESPACE));
+    sign_in(&mut tls, "a", &client, data.path(), &vault).await;
+
+    let open = PairingRequest::decode(&unhex(wire("open"))).unwrap();
+    let PairingResponse::Opened(mut context) =
+        open.decode_response(&unhex(wire("opened"))).unwrap()
+    else {
+        panic!()
+    };
+    context.expires = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+        + 60;
+    let scope = open.scope;
+    let view = PairingView { scope, context };
+    let target = PairingTarget {
+        binding: uuid::Uuid::new_v4(),
+        scope,
+        device: context.recipient.device,
+        returning: false,
+    };
+    let owner = Owner {
+        window: "requester".into(),
+        view: View::Chooser(uuid::Uuid::new_v4()),
+        binding: target.pin_scope(),
+    };
+    let salts = ([3; 32], [4; 32]);
+    let make_signer = || Ed25519KeyPair::from_seed_unchecked(&[b'B'; 32]).unwrap();
+    let actor = recipient_actor_after_opening(
+        (client, vault, data.path(), ADDRESS),
+        owner.clone(),
+        view,
+        DeviceKeys {
+            signing: make_signer(),
+            hpke: Zeroizing::new([b'b'; 32]),
+        },
+        salts,
+    );
+    let matches = Action::ConfirmMatch;
+    assert!(matches!(
+        actor.call(&owner, matches).await,
+        Err(PairingError::NotCompared)
+    ));
+    for foreign in [
+        Owner {
+            window: "different-window".into(),
+            ..owner.clone()
+        },
+        Owner {
+            view: View::Chooser(uuid::Uuid::new_v4()),
+            ..owner.clone()
+        },
+        Owner {
+            view: View::Workspace {
+                location: "inactive".into(),
+                session: 1,
+            },
+            ..owner.clone()
+        },
+        Owner {
+            binding: situate_core::sync_pin::PinScope {
+                copy: uuid::Uuid::new_v4(),
+                ..owner.binding
+            },
+            ..owner.clone()
+        },
+    ] {
+        assert!(matches!(
+            actor.call(&foreign, Action::Poll).await,
+            Err(PairingError::ScopeMismatch)
+        ));
+    }
+
+    let identify = ReservationRequest::Identify {
+        service: scope.service,
+    };
+    let identity = ReservationResponse::Identity(SessionIdentity {
+        account: scope.account,
+        device: target.device,
+    })
+    .encode(identify)
+    .unwrap();
+    let approval_commitment = view.salt_commitment(PairingRole::Approver, &salts.0);
+    let (progress, ()) = tokio::join!(actor.call(&owner, Action::Poll), async {
+        respond(&mut tls, &identify.encode(), &record_reply(&identity)).await;
+        for (phase, value) in [
+            (
+                PairingPhase::ApproverCommitment,
+                PairingValue::Commitment(approval_commitment),
+            ),
+            (PairingPhase::ApproverSalt, PairingValue::Salt(salts.0)),
+        ] {
+            let read = PairingRequest {
+                scope,
+                action: PairingAction::Read {
+                    attempt: context.attempt,
+                    phase,
+                },
+            };
+            let reply = read
+                .encode_response(&PairingResponse::Phase(Some(value)))
+                .unwrap();
+            respond(&mut tls, &read.encode().unwrap(), &record_reply(&reply)).await;
+        }
+    });
+    let Status::Compare(code) = progress.unwrap() else {
+        panic!()
+    };
+
+    let mut expected = PairingTranscript::new(view).unwrap();
+    for (role, device, salt) in [
+        (PairingRole::Approver, context.approver.device, salts.0),
+        (PairingRole::Recipient, context.recipient.device, salts.1),
+    ] {
+        expected
+            .record_commitment(&view, role, device, view.salt_commitment(role, &salt))
+            .unwrap();
+    }
+    expected
+        .record_opening(
+            &view,
+            PairingRole::Approver,
+            context.approver.device,
+            salts.0,
+        )
+        .unwrap();
+    expected
+        .record_opening(
+            &view,
+            PairingRole::Recipient,
+            context.recipient.device,
+            salts.1,
+        )
+        .unwrap();
+    let compared = expected.comparison().unwrap();
+    assert_eq!(code.as_str(), compared.code());
+    assert!(matches!(
+        actor.call(&owner, Action::Poll).await,
+        Ok(Status::AwaitingDecision)
+    ));
+    let signed = sign_pairing_confirmation(&compared, &make_signer()).unwrap();
+    let write = PairingRequest {
+        scope,
+        action: PairingAction::Write {
+            attempt: context.attempt,
+            phase: PairingPhase::Confirmation,
+            value: PairingValue::Confirmation(signed),
+        },
+    };
+    let (progress, ()) = tokio::join!(actor.call(&owner, matches), async {
+        respond(&mut tls, &identify.encode(), &record_reply(&identity)).await;
+        let reply = write.encode_response(&PairingResponse::Written).unwrap();
+        respond(&mut tls, &write.encode().unwrap(), &record_reply(&reply)).await;
+    });
+    assert!(matches!(progress, Ok(Status::WaitingForPeer)));
+    assert!(matches!(
+        actor.call(&owner, matches).await,
+        Err(PairingError::NotCompared)
+    ));
+    assert!(
+        situate_core::sync_mutation_journal::MutationJournal::open(data.path(), target.binding)
+            .unwrap()
+            .pending()
+            .unwrap()
+            .is_none()
+    );
+    actor.stop();
+    tls.stop().await;
+}
+
+fn hex(input: &[u8]) -> String {
+    input.iter().fold(String::new(), |mut output, byte| {
+        write!(output, "{byte:02x}").unwrap();
+        output
+    })
+}
+
+async fn respond(tls: &mut TlsFixture, request: &[u8], reply: &[u8]) {
+    exchange_record(tls, &hex(request), reply, std::future::ready(())).await;
+}
+
+#[tokio::test]
+#[ignore = "requires Python 3 and OpenSSL CLI to generate ephemeral private TLS fixtures"]
 async fn pairing_resume_pins_a_key_only_after_authentication_of_the_current_signed_manifest() {
     use crate::sync_account::pairing::{
         PairingError, PairingKeys, PairingResume, PairingTarget, tests::resume_with_vaults,
@@ -185,7 +389,7 @@ async fn pairing_resume_pins_a_key_only_after_authentication_of_the_current_sign
     let key_vault = Arc::new(TestVault(key_dir.path().to_owned()));
     let mut tls = TlsFixture::start(pki.path());
     let launch = tls.read().await;
-    let client = fixture_client(&launch, "a", NAMESPACE);
+    let client = Arc::new(fixture_client(&launch, "a", NAMESPACE));
     sign_in(&mut tls, "a", &client, data.path(), &vault).await;
 
     let open = PairingRequest::decode(&unhex(wire("open"))).unwrap();
@@ -336,16 +540,6 @@ async fn pairing_resume_pins_a_key_only_after_authentication_of_the_current_sign
             .unwrap(),
         )
         .unwrap();
-
-    fn hex(input: &[u8]) -> String {
-        input.iter().fold(String::new(), |mut output, byte| {
-            write!(output, "{byte:02x}").unwrap();
-            output
-        })
-    }
-    async fn respond(tls: &mut TlsFixture, request: &[u8], reply: &[u8]) {
-        exchange_record(tls, &hex(request), reply, std::future::ready(())).await;
-    }
 
     let identify = ReservationRequest::Identify {
         service: scope.service,
