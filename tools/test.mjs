@@ -252,6 +252,14 @@ export function suiteInventory(files, host = process.platform) {
         !migrationTests.includes(file),
     ),
   );
+  const screenshotReviewBrowser = "tools/screenshot-review/review.browser.mjs";
+  if (files.includes(screenshotReviewBrowser)) {
+    node("runner-screenshot-review-browser", "runner", "browser", [
+      screenshotReviewBrowser,
+    ]);
+    suites.at(-1).npm = "client";
+    suites.at(-1).browsers = ["chromium"];
+  }
   if (host === "darwin" || host === "linux") {
     add("dev-tui-unit", "dev-tui", "unit", "tools/dev-tui", "cargo", [
       "test",
