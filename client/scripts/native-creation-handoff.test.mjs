@@ -25,7 +25,6 @@ async function journey({
   let screen = reopened ? "providers" : "entry";
   let current = initialCurrent ? { id: "created" } : null;
   let providerSelections = 0;
-  let accessReady = false;
   let waitingForChild = false;
   let childSteps = 0;
   let childReady = false;
@@ -95,11 +94,7 @@ async function journey({
       case "smoke_window_state":
         if (args?.focus) {
           assert.ok(!leavingFullscreen, "refocused during fullscreen exit");
-          if (reopened && accessReady) return state();
-          assert.ok(
-            handoff !== "reopen" || current,
-            "reopened entry stole workspace foreground",
-          );
+          assert.notEqual(handoff, "reopen", "reopen forced workspace focus");
           assert.equal(
             waitingForChild,
             false,
@@ -193,12 +188,12 @@ async function journey({
       documentElement: {
         dataset: { workspaceAccent: accent },
         style: {
-          getPropertyValue: (name) => {
-            if (name !== "--situate-content-accent") return "";
-            accessReady = true;
-            if (reopened) focused = false;
-            return secondary ? "var(--situate-peach)" : "var(--situate-sky)";
-          },
+          getPropertyValue: (name) =>
+            name === "--situate-content-accent"
+              ? secondary
+                ? "var(--situate-peach)"
+                : "var(--situate-sky)"
+              : "",
         },
       },
       querySelectorAll: () =>
@@ -255,10 +250,11 @@ test("the reopened entry waits for registry readiness without taking workspace f
   assert.deepEqual(result.activations, []);
 });
 
-test("the reopened workspace opens the form if native focus is lost after setup appears", async () => {
+test("the reopened workspace verifies setup and appearance without forcing focus", async () => {
   const result = await journey({ handoff: "reopen", initialCurrent: true });
   assert.equal(result.providerSelections, 1);
   assert.equal(result.report, null);
+  assert.deepEqual(result.activations, []);
 });
 
 test("the secondary drives its own creation and reports readiness", async () => {
