@@ -235,7 +235,25 @@ async fn lost_replacement_reply_keeps_exact_ciphertext_until_replayed_and_pinned
         entry_hash: entry.hash(&scope),
     };
     let (outcome, ()) = tokio::join!(
-        resume(records(), data.path(), fixture.target, Resume::Lookup),
+        resume(
+            records(),
+            data.path(),
+            fixture.target,
+            [0; 32],
+            Resume::Retry
+        ),
+        fixture.identify(&mut tls),
+    );
+    assert!(matches!(outcome, Err(RecoveryError::InvalidPacket)));
+    assert_eq!(journal.pending().unwrap().unwrap().body(), exact);
+    let (outcome, ()) = tokio::join!(
+        resume(
+            records(),
+            data.path(),
+            fixture.target,
+            lookup.operation(),
+            Resume::Lookup
+        ),
         async {
             fixture.identify(&mut tls).await;
             send(
@@ -257,7 +275,13 @@ async fn lost_replacement_reply_keeps_exact_ciphertext_until_replayed_and_pinned
         .entries
         .push((entry.clone(), Some(attachment.record)));
     let (outcome, ()) = tokio::join!(
-        resume(records(), data.path(), fixture.target, Resume::Retry),
+        resume(
+            records(),
+            data.path(),
+            fixture.target,
+            lookup.operation(),
+            Resume::Retry
+        ),
         async {
             fixture.identify(&mut tls).await;
             send(
@@ -352,7 +376,13 @@ async fn stale_lookup_is_not_terminal_for_the_sealed_request_until_exact_retry()
         RecoveryReplacementRequest::read_receipt(fixture.target.scope, request.operation());
     let stale = EntryReceipt::Rejected(ReservationRejection::StaleState);
     let (outcome, ()) = tokio::join!(
-        resume(records(), data.path(), fixture.target, Resume::Lookup),
+        resume(
+            records(),
+            data.path(),
+            fixture.target,
+            lookup.operation(),
+            Resume::Lookup
+        ),
         async {
             fixture.identify(&mut tls).await;
             send(
@@ -366,7 +396,13 @@ async fn stale_lookup_is_not_terminal_for_the_sealed_request_until_exact_retry()
     assert_eq!(outcome.unwrap(), Outcome::Unconfirmed);
     assert_eq!(journal.pending().unwrap().unwrap().body(), exact);
     let (outcome, ()) = tokio::join!(
-        resume(records(), data.path(), fixture.target, Resume::Retry),
+        resume(
+            records(),
+            data.path(),
+            fixture.target,
+            lookup.operation(),
+            Resume::Retry
+        ),
         async {
             fixture.identify(&mut tls).await;
             send(
