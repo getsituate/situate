@@ -340,6 +340,71 @@ fn automatic_copies_project_to_new_paths_on_the_local_line_without_installing_a_
 }
 
 #[test]
+fn legacy_witness_with_original_task_bytes_still_replays_without_rewriting() {
+    let (mut local, mut incoming, _) = diverged(&[("notes.md", b"base")]);
+    let original = b"- [ ] Work <!-- situate-task-id: 83901d28-121a-4f08-a0c5-406aad7c7c17 -->\n";
+    local.observe(&[("notes.md", b"local")]);
+    incoming.observe(&[("notes.md", original)]);
+    let review = plan(&local, &incoming);
+    let parent = tempfile::tempdir().unwrap();
+    let label = "Conflict copy";
+    let tree = prepare_conflict_tree(
+        &local.repo,
+        &incoming.repo,
+        &review,
+        &ConfirmedResolutions {
+            revisions: review.revisions,
+            entries: vec![Resolution {
+                entry: 0,
+                choice: Choice::KeepBoth {
+                    incoming_name: "notes (Conflict copy).md".into(),
+                },
+            }],
+        },
+        parent.path(),
+    )
+    .unwrap();
+    let retained = retain_reviewed_merge(tree, &local.repo, &incoming.repo).unwrap();
+    let staged = prove_additive_resolution(retained)
+        .unwrap()
+        .into_validated_addition(label)
+        .unwrap();
+    let repo = Repository::open_bare(staged.path()).unwrap();
+    let roots = staged.roots();
+    let evidence = staged.resolved_addition(roots.active).unwrap();
+    let blobs = evidence.copy_blobs(&repo, &evidence.copies[0]).unwrap();
+    assert_eq!(blobs.source_blob, blobs.copy_blob);
+    assert!(blobs.identities.is_empty());
+    assert_eq!(repo.find_blob(blobs.copy_blob).unwrap().content(), original);
+
+    let side = repo.find_commit(roots.retained[0].1).unwrap();
+    let message = side.message().unwrap();
+    assert_eq!(
+        message,
+        format!(
+            "Situate resolved additions v1\n\n{{\"projection\":\"{}\",\"label\":\"Conflict copy\",\"copies\":[{{\"incoming_source_path\":\"notes.md\",\"primary_path\":\"notes.md\",\"copy_path\":\"notes (Conflict copy).md\"}}]}}",
+            roots.active,
+        )
+    );
+    let spoofed = format!(
+        "{},\"identity_projection\":\"task-ids-v1\"}}",
+        message.strip_suffix('}').unwrap()
+    );
+    let witness = Witness::read(&spoofed, roots.active).unwrap();
+    assert!(
+        witness
+            .verify(
+                &repo,
+                evidence.local_predecessor,
+                evidence.incoming_source,
+                side.tree_id(),
+                roots.active
+            )
+            .is_err()
+    );
+}
+
+#[test]
 fn additive_projection_rejects_rebinding_an_equal_byte_file_to_a_different_identity() {
     let (mut local, mut incoming, _) = diverged(&[("base", b"base")]);
     local.observe(&[("base", b"base"), ("same.txt", b"same")]);

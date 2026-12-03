@@ -3,8 +3,14 @@ use super::{
     StagedConflictTree, file_pair, occupied_paths, ordinary_file, paths, portable_name,
     prepare_verified_tree, verify_review,
 };
-use git2::Repository;
+use crate::{
+    content::is_markdown,
+    metadata::{IdentityCopy, regenerate_conflict_copy},
+};
+use git2::{Oid, Repository};
+use sha1collisiondetection::Sha1CD;
 use std::{collections::BTreeSet, path::Path};
+use uuid::Uuid;
 
 const MAX_NAME_ATTEMPTS: usize = 256;
 
@@ -19,7 +25,51 @@ pub fn prepare_automatic_file_resolution(
 ) -> Result<StagedConflictTree, PreparationError> {
     verify_review(local, incoming, reviewed)?;
     let resolutions = automatic_choices(local, incoming, reviewed, copy_label)?;
-    prepare_verified_tree(local, incoming, reviewed, &resolutions, private_staging)
+    prepare_verified_tree(
+        local,
+        incoming,
+        reviewed,
+        &resolutions,
+        true,
+        private_staging,
+    )
+}
+
+pub(super) fn project_copy(
+    local: Oid,
+    incoming: Oid,
+    source: &str,
+    destination: &str,
+    bytes: &[u8],
+) -> Result<Option<IdentityCopy>, String> {
+    if !(is_markdown(source) || is_markdown(destination)) {
+        return Ok(None);
+    }
+    let Ok(source) = std::str::from_utf8(bytes) else {
+        return Ok(None);
+    };
+    let mut scope = Sha1CD::default();
+    scope.update(b"situate-conflict-task-id-v1\0");
+    scope.update(local.as_bytes());
+    scope.update(incoming.as_bytes());
+    scope.update(destination.as_bytes());
+    scope.update(b"\0");
+    let copy = regenerate_conflict_copy(source, |old, offset| {
+        let mut digest = scope.clone();
+        if old.is_empty() {
+            digest.update((offset as u64).to_be_bytes());
+        } else {
+            digest.update(old.as_bytes());
+        }
+        let hash = digest
+            .finalize_cd()
+            .map_err(|_| "native.metadata.identityRegenerationUnsafe")?;
+        let mut bytes: [u8; 16] = hash[..16].try_into().unwrap();
+        bytes[6] = (bytes[6] & 0x0f) | 0x80;
+        bytes[8] = (bytes[8] & 0x3f) | 0x80;
+        Ok(Uuid::from_bytes(bytes))
+    })?;
+    Ok((copy.source != source).then_some(copy))
 }
 
 pub(super) fn automatic_choices(

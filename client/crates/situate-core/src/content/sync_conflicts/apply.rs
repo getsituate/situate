@@ -8,6 +8,7 @@ use crate::{
 };
 use git2::{Oid, Repository, RepositoryInitOptions, Tree};
 use std::{
+    borrow::Cow,
     collections::{BTreeMap, BTreeSet},
     path::Path,
 };
@@ -48,6 +49,7 @@ pub enum PreparationError {
     DuplicateChoice { entry: usize },
     UnsupportedChoice { entry: usize },
     InvalidCopyName { entry: usize },
+    UnsafeCopyIdentity { entry: usize },
     PathCollision { path: String },
     History(ContentError),
 }
@@ -67,6 +69,7 @@ pub struct StagedConflictTree {
     revisions: ConflictRevisions,
     selects_incoming: bool,
     preserves_local_entries: bool,
+    rewrote_identities: bool,
 }
 
 impl StagedConflictTree {
@@ -100,6 +103,7 @@ pub fn prepare_conflict_tree(
         incoming,
         reviewed,
         &confirmed.entries,
+        false,
         private_staging,
     )
 }
@@ -124,10 +128,11 @@ fn prepare_verified_tree(
     incoming: &Repository,
     reviewed: &ConflictPlan,
     resolutions: &[Resolution],
+    regenerate_ids: bool,
     private_staging: &Path,
 ) -> Result<StagedConflictTree, PreparationError> {
     let (layout, selects_incoming, preserves_local_entries) =
-        reviewed_layout(local, incoming, reviewed, resolutions)?;
+        reviewed_layout(local, incoming, reviewed, resolutions, regenerate_ids)?;
     layout.stage(
         reviewed.revisions,
         selects_incoming,
@@ -141,6 +146,7 @@ fn reviewed_layout<'a>(
     incoming: &'a Repository,
     reviewed: &'a ConflictPlan,
     resolutions: &[Resolution],
+    regenerate_ids: bool,
 ) -> Result<(Layout<'a>, bool, bool), PreparationError> {
     let revisions = reviewed.revisions;
     let mut choices = BTreeMap::new();
@@ -184,7 +190,9 @@ fn reviewed_layout<'a>(
             Proposal::MergedText { path, mode, bytes } => {
                 let blob = Oid::hash_object(git2::ObjectType::Blob, bytes)?;
                 layout.insert(path, Some((blob, *mode)))?;
-                layout.blobs.insert(blob, BlobSource::Merged(bytes));
+                layout
+                    .blobs
+                    .insert(blob, BlobSource::Generated(Cow::Borrowed(bytes)));
             }
             Proposal::Review(reason) => match choices[&entry] {
                 Choice::Local => layout.choose(entry, &row.local, local)?,
@@ -192,7 +200,11 @@ fn reviewed_layout<'a>(
                 Choice::KeepBoth { incoming_name } => {
                     let (left, copy) = named_copy(entry, row, reason, incoming_name)?;
                     layout.add(left.clone(), Some(local))?;
-                    copies.push(copy);
+                    copies.push((
+                        entry,
+                        row.incoming.version().ok_or_else(super::invalid)?,
+                        copy,
+                    ));
                 }
             },
         }
@@ -200,9 +212,36 @@ fn reviewed_layout<'a>(
     if !copies.is_empty() {
         // A copy must not take over even a staged entry rejected by another choice.
         let occupied = occupied_paths(local, incoming, revisions)?;
-        for copy in copies {
+        for (entry, source, copy) in copies {
             if occupied.contains(&copy.path.to_ascii_lowercase()) {
                 return Err(PreparationError::PathCollision { path: copy.path });
+            }
+            if regenerate_ids {
+                let EntryKind::File { blob, mode } = copy.kind else {
+                    return Err(super::invalid().into());
+                };
+                if super::super::is_markdown(&source.path) || super::super::is_markdown(&copy.path)
+                {
+                    let input = verified_blob(incoming, blob)?;
+                    if let Some(projected) = automatic::project_copy(
+                        revisions.local,
+                        revisions.incoming,
+                        &source.path,
+                        &copy.path,
+                        input.content(),
+                    )
+                    .map_err(|_| PreparationError::UnsafeCopyIdentity { entry })?
+                    {
+                        let bytes = projected.source.into_bytes();
+                        let blob = Oid::hash_object(git2::ObjectType::Blob, &bytes)?;
+                        layout.insert(&copy.path, Some((blob, mode)))?;
+                        layout
+                            .blobs
+                            .insert(blob, BlobSource::Generated(Cow::Owned(bytes)));
+                        layout.rewrote_identities = true;
+                        continue;
+                    }
+                }
             }
             layout.add(copy, Some(incoming))?;
         }
@@ -325,7 +364,7 @@ fn named_copy<'a>(
 
 enum BlobSource<'a> {
     Reuse(&'a Repository),
-    Merged(&'a [u8]),
+    Generated(Cow<'a, [u8]>),
 }
 
 #[derive(Default)]
@@ -334,6 +373,7 @@ struct Layout<'a> {
     folded: BTreeMap<String, String>,
     selected: BTreeSet<String>,
     blobs: BTreeMap<Oid, BlobSource<'a>>,
+    rewrote_identities: bool,
 }
 
 impl<'a> Layout<'a> {
@@ -412,7 +452,7 @@ impl<'a> Layout<'a> {
         for (id, source) in self.blobs {
             let copied = match source {
                 BlobSource::Reuse(repo) => repository.blob(verified_blob(repo, id)?.content())?,
-                BlobSource::Merged(bytes) => repository.blob(bytes)?,
+                BlobSource::Generated(bytes) => repository.blob(&bytes)?,
             };
             if copied != id {
                 return Err(super::invalid().into());
@@ -429,6 +469,7 @@ impl<'a> Layout<'a> {
             revisions,
             selects_incoming,
             preserves_local_entries,
+            rewrote_identities: self.rewrote_identities,
         })
     }
 }

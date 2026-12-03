@@ -1,4 +1,8 @@
-use super::super::{Choice, automatic::automatic_choices, named_copy, reviewed_layout};
+use super::super::{
+    BlobSource, Choice,
+    automatic::{automatic_choices, project_copy},
+    named_copy, reviewed_layout, verified_blob,
+};
 use crate::{
     content::{
         Result,
@@ -7,10 +11,11 @@ use crate::{
         paths,
         sync_conflicts::{Proposal, plan_conflicts},
     },
-    sync_git_snapshot::{ADDITION_MESSAGE, ResolvedCopy},
+    sync_git_snapshot::{ADDITION_MESSAGE, ResolvedAddition, ResolvedCopy},
 };
 use git2::{Oid, Repository};
 use serde::{Deserialize, Serialize};
+use std::{borrow::Cow, collections::HashMap, path::Path};
 
 const MAX_WITNESS_BYTES: usize = 64 * 1024;
 const MAX_COPIES: usize = 256;
@@ -21,6 +26,14 @@ pub(crate) struct Witness {
     projection: String,
     label: String,
     pub(crate) copies: Vec<ResolvedCopy>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    identity_projection: Option<IdentityProjection>,
+}
+
+#[derive(Clone, Copy, Deserialize, Eq, PartialEq, Serialize)]
+enum IdentityProjection {
+    #[serde(rename = "task-ids-v1")]
+    TaskIdsV1,
 }
 
 impl Witness {
@@ -63,7 +76,17 @@ impl Witness {
         tree: Oid,
         projection: Oid,
     ) -> Result<()> {
-        if *self != Self::replay(repo, local, incoming, tree, projection, &self.label)? {
+        if *self
+            != Self::replay(
+                repo,
+                local,
+                incoming,
+                tree,
+                projection,
+                &self.label,
+                self.identity_projection.is_some(),
+            )?
+        {
             return Err(invalid());
         }
         Ok(())
@@ -76,6 +99,7 @@ impl Witness {
         tree: Oid,
         projection: Oid,
         label: &str,
+        regenerate_ids: bool,
     ) -> Result<Self> {
         // These planning and naming rules determine the v1 witness.
         portable_name(label)?;
@@ -85,9 +109,16 @@ impl Witness {
         let plan = plan_conflicts(repo, local, repo, incoming)?;
         let choices = automatic_choices(repo, repo, &plan, label).map_err(|_| invalid())?;
         let (layout, _, preserves_local) =
-            reviewed_layout(repo, repo, &plan, &choices).map_err(|_| invalid())?;
+            reviewed_layout(repo, repo, &plan, &choices, regenerate_ids).map_err(|_| invalid())?;
         if !preserves_local || tree_image(repo, tree)? != layout.image {
             return Err(invalid());
+        }
+        for (blob, source) in layout.blobs {
+            if let BlobSource::Generated(Cow::Owned(bytes)) = source
+                && verified_blob(repo, blob)?.content() != bytes
+            {
+                return Err(invalid());
+            }
         }
         let mut copies = Vec::new();
         for resolution in choices {
@@ -121,6 +152,64 @@ impl Witness {
             projection: projection.to_string(),
             label: label.to_owned(),
             copies,
+            identity_projection: layout
+                .rewrote_identities
+                .then_some(IdentityProjection::TaskIdsV1),
+        })
+    }
+}
+
+#[derive(Debug)]
+pub struct ResolvedCopyBlobs {
+    pub source_blob: Oid,
+    pub copy_blob: Oid,
+    pub identities: HashMap<String, String>,
+}
+
+impl ResolvedAddition {
+    /// Reads the retained source and the exact projected sibling. Equality does
+    /// not authorize live installation or replacement of either file.
+    pub fn copy_blobs(&self, repo: &Repository, copy: &ResolvedCopy) -> Result<ResolvedCopyBlobs> {
+        if !self.copies.contains(copy) {
+            return Err(invalid());
+        }
+        let source = repo
+            .find_commit(self.incoming_source)?
+            .tree()?
+            .get_path(Path::new(&copy.incoming_source_path))?;
+        let projected = repo
+            .find_commit(self.projection)?
+            .tree()?
+            .get_path(Path::new(&copy.copy_path))?;
+        if !matches!(source.filemode_raw(), 0o100644 | 0o100755)
+            || source.filemode_raw() != projected.filemode_raw()
+        {
+            return Err(invalid());
+        }
+        let source_blob = source.id();
+        let copy_blob = projected.id();
+        let identities = if source_blob == copy_blob {
+            HashMap::new()
+        } else {
+            let input = verified_blob(repo, source_blob)?;
+            let replay = project_copy(
+                self.local_predecessor,
+                self.incoming_source,
+                &copy.incoming_source_path,
+                &copy.copy_path,
+                input.content(),
+            )
+            .map_err(|_| invalid())?
+            .ok_or_else(invalid)?;
+            if replay.source.as_bytes() != verified_blob(repo, copy_blob)?.content() {
+                return Err(invalid());
+            }
+            replay.identities.into_iter().collect()
+        };
+        Ok(ResolvedCopyBlobs {
+            source_blob,
+            copy_blob,
+            identities,
         })
     }
 }
