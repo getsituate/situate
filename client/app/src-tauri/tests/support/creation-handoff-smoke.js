@@ -31,14 +31,19 @@
     });
   const act = (action, id = null) => invoke("workspace_action", { action, id });
   async function appearance(scope, accent, background, foreground) {
-    await wait(() => {
-      const panel = document.querySelector(".setup-access-panel");
-      return (
-        panel &&
-        !panel.closest("[inert]") &&
-        document.querySelector(".setup-steps .active .badge-fill")
-      );
-    }, "AI connection transition did not finish").catch((error) => {
+    await wait(
+      () => {
+        const panel = document.querySelector(".setup-access-panel");
+        return (
+          document.visibilityState === "visible" &&
+          panel &&
+          !panel.closest("[inert]") &&
+          document.querySelector(".setup-steps .active .badge-fill")
+        );
+      },
+      "AI connection transition did not finish",
+      { foreground: false },
+    ).catch((error) => {
       const panel = document.querySelector(".setup-panel");
       error.message += ` (visibility: ${document.visibilityState}, focus: ${document.hasFocus()}, phase: ${panel?.dataset.transitionPhase ?? "missing"}, inert: ${!!panel?.inert})`;
       throw error;
@@ -46,6 +51,7 @@
     await wait(
       () => document.documentElement.dataset.workspaceAccent === accent,
       "Workspace accent did not load",
+      { foreground: false },
     );
     const companion = accent === "tangerine" ? "sky" : "peach";
     assert(

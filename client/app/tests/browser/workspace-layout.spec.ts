@@ -2435,7 +2435,9 @@ for (const viewport of [
       let layout = emptyLayout();
       const longTitle =
         "Community garden plans, seasonal observations and preparations for next spring";
-      for (const name of [longTitle, "My week", "Files"]) {
+      const weekTitle = "Garden tasks and appointments for the coming week";
+      const filesTitle = "Garden files, planting guides and reference material";
+      for (const name of [longTitle, weekTitle, filesTitle]) {
         layout = reduceLayout(layout, { type: "new-tab" }, id);
         layout = reduceLayout(
           layout,
@@ -2505,7 +2507,7 @@ for (const viewport of [
       ).toBe(true);
       await visual.capture("layout.tabs.overview");
       await page.screenshot({ path: info.outputPath("all-tabs-overview.png") });
-      for (const title of ["My week", "Files"]) {
+      for (const title of [weekTitle, filesTitle]) {
         await overview
           .getByRole("button", { name: `Tab options: ${title}`, exact: true })
           .click();
@@ -2545,7 +2547,7 @@ for (const viewport of [
             (tab) => tab.id === document.layout.activeTabId,
           )?.name;
         })
-        .toBe("Files");
+        .toBe(filesTitle);
     },
   );
 }
