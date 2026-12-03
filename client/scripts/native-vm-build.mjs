@@ -1,4 +1,4 @@
-import { stat } from "node:fs/promises";
+import { stat, writeFile } from "node:fs/promises";
 import { availableParallelism } from "node:os";
 import { workerBudget } from "../../tools/test-budget.mjs";
 import { join } from "node:path";
@@ -12,6 +12,30 @@ import {
 
 const client = fileURLToPath(new URL("../", import.meta.url));
 
+export async function syncSmokeReleaseInputs(directory) {
+  const { releaseHistoryBytes, releaseHistoryDigest } =
+    await import("./release-history.mjs");
+  const version = "2026.12.4";
+  const history = {
+    schemaVersion: 1,
+    installedVersion: version,
+    releases: [
+      { version, locales: { en: { title: "Test build", entries: [] } } },
+    ],
+  };
+  const file = join(directory, "sync-smoke-release-history.json");
+  await writeFile(file, releaseHistoryBytes(history), {
+    flag: "wx",
+    mode: 0o600,
+  });
+  return {
+    SITUATE_RELEASE_VERSION: version,
+    SITUATE_RELEASE_HISTORY_FILE: file,
+    SITUATE_RELEASE_HISTORY_SHA256: releaseHistoryDigest(history),
+    SITUATE_MIGRATION_MINIMUM_VERSIONS: '{"3":"2026.11.27"}',
+  };
+}
+
 export async function buildApp(isolated, options, environment, signal) {
   const env = childEnvironment(isolated, environment, {
     build: true,
@@ -21,10 +45,11 @@ export async function buildApp(isolated, options, environment, signal) {
     environment.CARGO_BUILD_JOBS ??
     String(workerBudget(availableParallelism()));
   if (options.nativeSmoke) env.VITE_NATIVE_SMOKE = "1";
-  if (options.syncWorkspaceOnly) {
-    env.SITUATE_RELEASE_VERSION = "2026.12.4";
-    env.SITUATE_MIGRATION_MINIMUM_VERSIONS = '{"3":"2026.11.27"}';
-  }
+  if (options.syncWorkspaceOnly)
+    Object.assign(
+      env,
+      await syncSmokeReleaseInputs(isolated.buildRoot ?? isolated.root),
+    );
   const cli = join(client, "node_modules/@tauri-apps/cli/tauri.js");
   try {
     await stat(cli);

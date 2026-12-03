@@ -15,6 +15,8 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { main as nativeMain } from "./test-native.mjs";
 import { main as agentMain, runAgent } from "./test-agent-e2e.mjs";
 import { childEnvironment } from "./agent-e2e-runtime.mjs";
+import { syncSmokeReleaseInputs } from "./native-vm-build.mjs";
+import { readBuildReleaseHistory } from "./release-history.mjs";
 import { runNativeVm, verifyRuntimeDependencies } from "./native-vm-host.mjs";
 import {
   stagePackage,
@@ -326,6 +328,20 @@ test("VM native builds preserve native profile overrides without changing agent 
   const agent = childEnvironment(isolated, environment, { build: true });
   assert.equal(agent.CARGO_INCREMENTAL, "0");
   assert.equal(agent.CARGO_PROFILE_DEV_DEBUG, "line-tables-only");
+});
+
+test("the sync smoke build supplies history bound to its synthetic release version", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "situate-sync-smoke-build-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const inputs = await syncSmokeReleaseInputs(root);
+  const history = readBuildReleaseHistory("2026.12.4", inputs);
+  assert.deepEqual(
+    history.releases.map((release) => release.version),
+    ["2026.12.4"],
+  );
+  assert.deepEqual(JSON.parse(inputs.SITUATE_MIGRATION_MINIMUM_VERSIONS), {
+    3: "2026.11.27",
+  });
 });
 
 test("build environment keeps HOME and compiler cache host-side", async () => {
