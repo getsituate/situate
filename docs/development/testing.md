@@ -289,7 +289,7 @@ For device approval and ongoing synchronization, use the same prerequisites and 
 bash services/sync/native-vm-workspace-smoke.sh --ongoing "$LOCAL_SYNC_IMAGE_ID"
 ```
 
-This journey runs two app processes with separate app data and test Keychains. It matches the device and request references, compares the codes displayed by both processes, and opens the authorized copy. It checks that an interrupted receive does not advance the last-sync time, that retry installs the exact bytes of a new file, and that stopping synchronization keeps the files on that device. Reopening the workspace in this journey does not restart the app process.
+This journey runs two app processes with separate app data and test Keychains. It matches the device and request references, compares the codes displayed by both processes, and opens the authorized copy. It checks that an interrupted receive does not advance the last-sync time and that retry installs the exact bytes of a new file. The receiving device then integrates a new root directory; it checks the nested file’s bytes and that its reference points to the same Git revision as on the publishing device. Stopping synchronization keeps the downloaded files on that device. Reopening the workspace in this journey does not restart the app process.
 
 To check restarting synchronization from an existing workspace, run:
 
