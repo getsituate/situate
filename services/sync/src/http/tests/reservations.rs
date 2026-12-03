@@ -20,6 +20,7 @@ use super::{
 
 #[path = "catalog.rs"]
 mod catalog;
+mod management;
 mod pairing;
 mod restart;
 

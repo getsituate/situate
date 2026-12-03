@@ -13,10 +13,10 @@ use situate_sync::{
     V1PublicationRejection, account::MailDelivery,
 };
 use situate_sync_protocol::{
-    AccountScope, CopyCatalogRequest, EntryReceipt, GenesisAttachment, GenesisReceipt,
-    GenesisRequest, MAX_STAGED_UNIT_REQUEST_BYTES, OpenRecoveryRequest, PairingLogRequest,
-    PairingRequest, PublicationRequest, RecoveryAdmissionRequest, RecoveryLogPage,
-    RecoveryLogRequest, RecoveryOpening, ReservationReceipt, ReservationRejection,
+    AccountScope, CopyCatalogRequest, CopyManagementRequest, EntryReceipt, GenesisAttachment,
+    GenesisReceipt, GenesisRequest, MAX_STAGED_UNIT_REQUEST_BYTES, OpenRecoveryRequest,
+    PairingLogRequest, PairingRequest, PublicationRequest, RecoveryAdmissionRequest,
+    RecoveryLogPage, RecoveryLogRequest, RecoveryOpening, ReservationReceipt, ReservationRejection,
     ReservationRequest, ReservationResponse, RestartRequest, RestartVerificationReply,
     RestartVerificationRequest, RetainedUnitRequest, SessionIdentity, StagedUnitRequest, UuidV4,
 };
@@ -151,6 +151,19 @@ fn dispatch(
             .list_v1_copies(session, request)
             .map_err(|error| record_error(store, bearer, error))?;
         return page.encode(request).map_err(encoding_error);
+    }
+    if let Ok(request) = CopyManagementRequest::decode(bytes) {
+        let scope = request.scope();
+        require_deployment(store, scope.service)?;
+        let reply = match request {
+            CopyManagementRequest::Fence { .. } => store.fence_v1_device(session, request),
+            CopyManagementRequest::ReadReceipt {
+                action, operation, ..
+            } => store.v1_management_receipt(session, scope, action, operation),
+            _ => return Err(HttpError(StatusCode::BAD_REQUEST)),
+        }
+        .map_err(|error| record_error(store, bearer, error))?;
+        return request.encode_reply(reply).map_err(encoding_error);
     }
     if let Ok(request) = RestartRequest::decode(bytes) {
         let scope = request.scope();
