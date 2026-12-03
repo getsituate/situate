@@ -136,6 +136,11 @@ impl StagedWorkspaceHeader {
     pub fn path(&self) -> &Path {
         self.tree.path()
     }
+
+    #[cfg(target_os = "macos")]
+    pub fn workspace_identity(&self) -> io::Result<String> {
+        WorkspaceHeader::read(&self.marker)?.validate(None)
+    }
 }
 
 /// Restores only the identity, compatibility and onboarding records. The remaining domains

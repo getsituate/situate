@@ -90,6 +90,28 @@ pub(crate) async fn coordinate_with_progress(
 ) -> Result<SignedEntry, PublicationError> {
     let (scope, device) = scope_for(target)?;
     let records = records.select_owner(scope, device).await?;
+    coordinate_selected(
+        &records,
+        data,
+        target,
+        attempt,
+        still_authorized,
+        progress,
+        |_, _| Ok(()),
+    )
+    .await
+}
+
+pub(in crate::sync_account) async fn coordinate_selected(
+    records: &Records<'_>,
+    data: &Path,
+    target: PinScope,
+    attempt: PublicationAttempt<'_>,
+    still_authorized: impl Fn() -> bool,
+    progress: impl Fn(u64, u64),
+    before_resolution: impl FnOnce(NonZeroU64, &SignedEntry) -> io::Result<()> + Send + 'static,
+) -> Result<SignedEntry, PublicationError> {
+    let (scope, device) = scope_for(target)?;
     let data = data.to_owned();
     let (journal, pins, saved, pending) = records
         .prepare_selected(move || {
@@ -106,6 +128,9 @@ pub(crate) async fn coordinate_with_progress(
         PublicationAttempt::Begin(proposal) => {
             if pending.is_some() {
                 return Err(PublicationError::Pending);
+            }
+            if !still_authorized() {
+                return Err(PublicationError::AdmissionClosed);
             }
             let (pending, prepared) = build_intent(*proposal, saved, scope, device)?;
             records
@@ -166,7 +191,7 @@ pub(crate) async fn coordinate_with_progress(
                 })
                 .await??;
             stage_units(
-                &records,
+                records,
                 file,
                 scope,
                 saved.epoch,
@@ -191,10 +216,12 @@ pub(crate) async fn coordinate_with_progress(
     };
     match receipt {
         EntryReceipt::Committed { entry_hash } if entry_hash == entry.hash(&scope) => {
-            let next = verify_commit(&records, scope, saved, entry).await?;
+            let next = verify_commit(records, scope, saved, entry).await?;
+            let confirmed = entry.clone();
             records
                 .prepare_selected(move || {
                     pins.compare_and_replace(&saved, &next)?;
+                    before_resolution(saved.epoch, &confirmed)?;
                     journal.resolve_publication(&pending, Resolution::VerifiedAndPinnedCommit)
                 })
                 .await??;

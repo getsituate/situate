@@ -1,9 +1,8 @@
 use std::{io, path::Path, sync::Arc};
 
-#[cfg(target_os = "macos")]
 use situate_core::sync_pin::Pin;
 use situate_sync_protocol::{
-    AuthenticatedPack, LogPin, Scope,
+    AuthenticatedPack, LogPin, Scope, VerifiedLog, VerifiedManifestHead,
     assembly::{
         AssembledPayload, AssemblyError, AuthenticatedInventory, Descriptor, PayloadReader,
     },
@@ -68,22 +67,32 @@ pub(super) async fn stage_member_revision(
     max_staged_bytes: u64,
 ) -> Result<StagedRevision, DownloadError> {
     let records = records.select_owner(target.scope, target.device).await?;
-    let (log, key, _pin) = load_verified_member(&records, key_vault, data, target).await?;
+    let (log, key, pin) = load_verified_member(&records, key_vault, data, target).await?;
     let context = log.manifest_head().ok_or(RecoveryError::Unconfirmed)?;
+    let bytes = read_manifest_unit(&records, &log).await?;
+    let inventory = open_inventory(&context, &key.content_key, &bytes, max_staged_bytes)?;
+    stage_inventory(&records, data, &log, pin, &inventory, max_staged_bytes).await
+}
+
+pub(in crate::sync_account) async fn read_manifest_unit(
+    records: &Records<'_>,
+    log: &VerifiedLog,
+) -> Result<Vec<u8>, DownloadError> {
     let head = log.head().ok_or(RecoveryError::Unconfirmed)?;
-    let scope = *log.scope();
-    let epoch = log.record().epoch;
-    let manifest = records
-        .read_retained_unit(scope, epoch, head.manifest())
-        .await?;
-    let mut budget = max_staged_bytes.min(MAX_STAGED_BYTES);
-    let inventory = AuthenticatedInventory::open(
-        &context,
-        &key.content_key,
-        &manifest,
-        &manifest_policy(budget),
-    )
-    .map_err(DownloadError::Manifest)?;
+    Ok(records
+        .read_retained_unit(*log.scope(), log.record().epoch, head.manifest())
+        .await?)
+}
+
+pub(in crate::sync_account) fn open_inventory<'a>(
+    context: &'a VerifiedManifestHead<'_>,
+    key: &'a [u8; 32],
+    bytes: &[u8],
+    max_staged_bytes: u64,
+) -> Result<AuthenticatedInventory<'a>, DownloadError> {
+    let policy = manifest_policy(max_staged_bytes.min(MAX_STAGED_BYTES));
+    let inventory = AuthenticatedInventory::open(context, key, bytes, &policy)
+        .map_err(DownloadError::Manifest)?;
     let manifest = inventory.manifest();
     if !lists_every_domain(manifest) {
         return Err(DownloadError::IncompleteInventory);
@@ -91,6 +100,21 @@ pub(super) async fn stage_member_revision(
     if !fits_domain_limits(manifest) {
         return Err(AssemblyError::StagingLimit.into());
     }
+    Ok(inventory)
+}
+
+pub(in crate::sync_account) async fn stage_inventory(
+    records: &Records<'_>,
+    data: &Path,
+    log: &VerifiedLog,
+    _pin: Pin,
+    inventory: &AuthenticatedInventory<'_>,
+    max_staged_bytes: u64,
+) -> Result<StagedRevision, DownloadError> {
+    let manifest = inventory.manifest();
+    let scope = *log.scope();
+    let epoch = log.record().epoch;
+    let mut budget = max_staged_bytes.min(MAX_STAGED_BYTES);
     let data = data.to_owned();
     let staging = Arc::new(
         records
@@ -102,14 +126,14 @@ pub(super) async fn stage_member_revision(
     let mut exports = Vec::with_capacity(manifest.exports.len());
     for (index, pack) in manifest.packs.iter().enumerate() {
         let plan = inventory.plan(Descriptor::Pack(index), budget)?;
-        let assembled = assemble(&records, scope, epoch, &staging, plan).await?;
+        let assembled = assemble(records, scope, epoch, &staging, plan).await?;
         packs.push(inventory.open_assembled_pack(index, assembled)?);
         budget -= pack.byte_length;
     }
     for (index, export) in manifest.exports.iter().enumerate() {
         let descriptor = Descriptor::Export(index);
         let plan = inventory.plan(descriptor, budget)?;
-        let assembled = assemble(&records, scope, epoch, &staging, plan).await?;
+        let assembled = assemble(records, scope, epoch, &staging, plan).await?;
         exports.push(inventory.open_assembled(descriptor, assembled)?);
         budget -= export.payload.byte_length;
     }

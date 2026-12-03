@@ -23,6 +23,10 @@ use crate::sync_account::upload::{
 
 type Units = Vec<(UnitRef, Vec<u8>)>;
 
+#[cfg(target_os = "macos")]
+#[path = "open_exchange_tls.rs"]
+mod open_exchange;
+
 struct Scenario {
     genesis: SignedEntry,
     record: RecoveryRecord,

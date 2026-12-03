@@ -15,6 +15,12 @@ use zeroize::Zeroizing;
 pub(in crate::sync_account) mod binding;
 pub(crate) mod creator;
 #[cfg(target_os = "macos")]
+#[allow(
+    dead_code,
+    reason = "The open workspace lifecycle does not schedule exchanges yet."
+)]
+pub(crate) mod exchange;
+#[cfg(target_os = "macos")]
 pub(crate) mod product;
 
 pub(crate) struct SetupDraft {

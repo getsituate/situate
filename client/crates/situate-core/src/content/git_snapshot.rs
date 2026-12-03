@@ -160,6 +160,10 @@ pub struct GitHistorySelection {
 }
 
 impl GitHistorySelection {
+    pub fn roots(&self) -> &GitHistoryRoots {
+        &self.roots
+    }
+
     /// Packs the selected objects without re-reading working files or selecting new refs.
     pub fn export(&self, max_pack_bytes: u64) -> Result<CapturedGitHistory> {
         let ids = self
