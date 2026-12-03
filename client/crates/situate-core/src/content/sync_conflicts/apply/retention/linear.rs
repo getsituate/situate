@@ -39,7 +39,7 @@ impl<E: Into<ContentError>> From<E> for LinearProofError {
 pub struct LinearConflictProof {
     retained: StagedRetainedMerge,
     tip: Oid,
-    additive: bool,
+    publishable: bool,
 }
 
 impl LinearConflictProof {
@@ -54,7 +54,7 @@ impl LinearConflictProof {
     /// Stages the linear projection and its portable witness without writing to
     /// either source repository. Use the same label as the automatic review.
     pub fn into_validated_addition(self, copy_label: &str) -> Result<ValidatedGitHistory> {
-        if !self.additive {
+        if !self.publishable {
             return Err(LinearProofError::UnsupportedHistory);
         }
         let retained = self.retained;
@@ -65,10 +65,10 @@ impl LinearConflictProof {
             repo,
             revisions.local,
             revisions.incoming,
-            tree,
             self.tip,
             copy_label,
             retained.stage.rewrote_identities,
+            !retained.stage.writes.is_empty(),
         )?;
         let body = witness.commit_body(tree, revisions.local, revisions.incoming)?;
         let side = write_object(repo, ObjectType::Commit, body.as_bytes())?;
@@ -106,14 +106,23 @@ pub fn prove_linear_history(retained: StagedRetainedMerge) -> Result<LinearConfl
     Ok(LinearConflictProof {
         retained,
         tip,
-        additive: false,
+        publishable: false,
     })
 }
 
 /// Keeps the local active lineage and records new paths in the same form as
 /// ordinary batch creation. The original incoming history remains detached.
 pub fn prove_additive_resolution(retained: StagedRetainedMerge) -> Result<LinearConflictProof> {
-    if !retained.stage.preserves_local_entries {
+    if !retained.stage.writes.is_empty() {
+        return Err(LinearProofError::UnsupportedHistory);
+    }
+    prove_automatic_resolution(retained)
+}
+
+/// Projects additions and proven same-lineage writes. The original source tips
+/// remain retained; the projection contains only released history operations.
+pub fn prove_automatic_resolution(retained: StagedRetainedMerge) -> Result<LinearConflictProof> {
+    if !retained.stage.preserves_local_lineage {
         return Err(LinearProofError::UnsupportedHistory);
     }
     let repo = &retained.stage.repository;
@@ -122,11 +131,20 @@ pub fn prove_additive_resolution(retained: StagedRetainedMerge) -> Result<Linear
     let result_tree = retained.stage.tree()?;
     let before = tree_image(repo, local_tree.id())?;
     let after = tree_image(repo, result_tree.id())?;
-    if before
-        .iter()
-        .any(|(path, entry)| after.get(path) != Some(entry))
-    {
-        return Err(LinearProofError::UnsupportedHistory);
+    let mut writes = Vec::new();
+    for (path, entry) in &before {
+        if after.get(path) == Some(entry) {
+            continue;
+        }
+        if !retained.stage.writes.contains(path)
+            || !matches!(
+                (entry, after.get(path)),
+                (Some((_, 0o100644)), Some(Some((_, 0o100644))))
+            )
+        {
+            return Err(LinearProofError::UnsupportedHistory);
+        }
+        writes.push(path);
     }
     let mut directories = Vec::new();
     let mut files = Vec::new();
@@ -143,17 +161,30 @@ pub fn prove_additive_resolution(retained: StagedRetainedMerge) -> Result<Linear
             files.push(path.clone());
         }
     }
-    if directories.len() + usize::from(!files.is_empty()) > MAX_OPERATIONS
-        || directories.is_empty() && files.is_empty()
-    {
+    let steps = writes.len() + directories.len() + usize::from(!files.is_empty());
+    if steps == 0 || steps > MAX_OPERATIONS {
         return Err(LinearProofError::UnsupportedHistory);
     }
     let signature = Signature::new("Situate", "content@situate.invalid", &Time::new(0, 0))?;
     let mut budget = 100_000;
     let mut parent = local;
+    for path in writes {
+        let current = parent.tree()?;
+        let next = repo.find_tree(insert_result_entry(repo, &current, &result_tree, path)?)?;
+        let commit = append_operation(
+            repo,
+            &signature,
+            &parent,
+            &next,
+            Operation::Write { path: path.clone() },
+            "native.history.externalChanges",
+            &mut budget,
+        )?;
+        parent = repo.find_commit(commit)?;
+    }
     for path in directories {
         let current = parent.tree()?;
-        let next = repo.find_tree(insert_directory(repo, &current, &result_tree, path)?)?;
+        let next = repo.find_tree(insert_result_entry(repo, &current, &result_tree, path)?)?;
         let commit = append_operation(
             repo,
             &signature,
@@ -190,11 +221,11 @@ pub fn prove_additive_resolution(retained: StagedRetainedMerge) -> Result<Linear
     Ok(LinearConflictProof {
         retained,
         tip,
-        additive: true,
+        publishable: true,
     })
 }
 
-fn insert_directory(
+fn insert_result_entry(
     repo: &Repository,
     before: &Tree<'_>,
     after: &Tree<'_>,
@@ -206,11 +237,11 @@ fn insert_directory(
     let target = after
         .get_name(name)
         .ok_or(LinearProofError::ReviewedTreeMismatch)?;
-    let subtree = if let Some(rest) = rest {
+    let id = if let Some(rest) = rest {
         let previous = before
             .get_name(name)
             .ok_or(LinearProofError::ReviewedTreeMismatch)?;
-        insert_directory(
+        insert_result_entry(
             repo,
             &repo.find_tree(previous.id())?,
             &repo.find_tree(target.id())?,
@@ -220,7 +251,7 @@ fn insert_directory(
         target.id()
     };
     let mut builder = repo.treebuilder(Some(before))?;
-    builder.insert(name, subtree, 0o040000)?;
+    builder.insert(name, id, target.filemode_raw())?;
     Ok(write_tree(repo, &mut builder)?)
 }
 

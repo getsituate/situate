@@ -294,6 +294,141 @@ fn authenticated_manifest_and_release_style_write_preserve_both_source_histories
 }
 
 #[test]
+fn authenticated_projection_replays_only_same_lineage_writes_from_two_branch_saves() {
+    let (fixture, _, base) = diverged(&[
+        (".situate/working-method.md", b"# Working method\n"),
+        ("notes/plan.md", b"first\ncommon\ncommon\nlast\n"),
+        ("theirs.md", b"incoming base"),
+        ("ours.md", b"local base"),
+    ]);
+    let staging = tempfile::Builder::new()
+        .permissions(fs::Permissions::from_mode(0o700))
+        .tempdir()
+        .unwrap();
+    let branch = |notes, path, text| {
+        let capture = export_projected_history(
+            &fixture.repo,
+            GitHistoryRoots {
+                active: base,
+                retained: vec![],
+            },
+            staging.path(),
+            LIMIT,
+        )
+        .unwrap();
+        let (workspace, mut writer) =
+            reopen(stage_projected_addition(capture, staging.path(), LIMIT).unwrap());
+        for (path, text) in [("notes/plan.md", notes), (path, text)] {
+            let before = writer.read_text(path).unwrap();
+            writer.save(path, &before, text).unwrap();
+        }
+        let capture = writer
+            .capture_git_history(workspace.path(), staging.path(), LIMIT)
+            .unwrap();
+        stage_projected_addition(capture, staging.path(), LIMIT).unwrap()
+    };
+    let local_text = "left\ncommon\ncommon\nlast\n";
+    let incoming_text = "first\ncommon\ncommon\nright\n";
+    let local = branch(local_text, "ours.md", "local change");
+    let incoming = branch(incoming_text, "theirs.md", "incoming change");
+    let [local_tip, incoming_tip] = [local.roots().active, incoming.roots().active];
+    let left = Repository::open_bare(local.path()).unwrap();
+    let right = Repository::open_bare(incoming.path()).unwrap();
+    let review =
+        crate::content::sync_conflicts::plan_conflicts(&left, local_tip, &right, incoming_tip)
+            .unwrap();
+    assert!(!review.requires_review(), "{review:#?}");
+    let resolve = || {
+        let staged = prepare_automatic_file_resolution(
+            &left,
+            &right,
+            &review,
+            "Conflict copy",
+            staging.path(),
+        )
+        .unwrap();
+        let retained = retain_reviewed_merge(staged, &left, &right).unwrap();
+        prove_automatic_resolution(retained)
+            .unwrap()
+            .into_validated_addition("Conflict copy")
+            .unwrap()
+    };
+    let projected = resolve();
+    let roots = projected.roots().clone();
+    assert_eq!(roots, *resolve().roots());
+    let repo = Repository::open_bare(projected.path()).unwrap();
+    let projection = repo.find_commit(roots.active).unwrap();
+    assert_eq!(
+        completed_with_budget(&repo, &projection, &mut 100_000).unwrap(),
+        Some(Operation::Write {
+            path: "theirs.md".into()
+        })
+    );
+    let merged = projection.parent(0).unwrap().parent(0).unwrap();
+    assert_eq!(
+        completed_with_budget(&repo, &merged, &mut 100_000).unwrap(),
+        Some(Operation::Write {
+            path: "notes/plan.md".into()
+        })
+    );
+    assert_eq!(merged.parent(0).unwrap().parent_id(0).unwrap(), local_tip);
+    let side = repo.find_commit(roots.retained[0].1).unwrap();
+    assert_eq!(
+        side.parent_ids().collect::<Vec<_>>(),
+        [local_tip, incoming_tip]
+    );
+    let message = side.message().unwrap();
+    let legacy = message.replace(
+        ",\"writes\":[\"notes/plan.md\",\"ours.md\",\"theirs.md\"]",
+        "",
+    );
+    assert_ne!(legacy, message);
+    assert!(
+        Witness::read(&legacy, roots.active)
+            .unwrap()
+            .verify(&repo, local_tip, incoming_tip, side.tree_id(), roots.active)
+            .is_err()
+    );
+    let unsorted = message.replace(
+        "[\"notes/plan.md\",\"ours.md\",\"theirs.md\"]",
+        "[\"ours.md\",\"notes/plan.md\",\"theirs.md\"]",
+    );
+    assert!(Witness::read(&unsorted, roots.active).is_err());
+
+    let capture = export_projected_history(&repo, roots.clone(), staging.path(), LIMIT).unwrap();
+    let received = publish(capture, staging.path());
+    let evidence = received.resolved_addition(roots.active).unwrap();
+    assert!(evidence.copies.is_empty());
+    assert_eq!(evidence.writes, ["notes/plan.md", "ours.md", "theirs.md"]);
+    let (_workspace, mut writer) = reopen(received);
+    let note = writer.read_text("notes/plan.md").unwrap();
+    assert_eq!(note.text, "left\ncommon\ncommon\nright\n");
+    assert_eq!(writer.read_text("ours.md").unwrap().text, "local change");
+    assert_eq!(
+        writer.read_text("theirs.md").unwrap().text,
+        "incoming change"
+    );
+    writer
+        .save("notes/plan.md", &note, "subsequent edit")
+        .unwrap();
+    assert_eq!(
+        writer
+            .resolve_reference_path(&anchor("notes/plan.md", local_tip))
+            .unwrap()
+            .as_deref(),
+        Some("notes/plan.md")
+    );
+    for (revision, bytes) in [(local_tip, local_text), (incoming_tip, incoming_text)] {
+        assert_eq!(
+            writer
+                .read_revision("notes/plan.md", &revision.to_string())
+                .unwrap(),
+            bytes.as_bytes()
+        );
+    }
+}
+
+#[test]
 fn a_later_resolution_retains_a_witness_from_its_incoming_lineage() {
     let (mut local, mut incoming, _) = diverged(&[("notes.md", b"base")]);
     let (mut third, mut unused, _) = diverged(&[("notes.md", b"base")]);

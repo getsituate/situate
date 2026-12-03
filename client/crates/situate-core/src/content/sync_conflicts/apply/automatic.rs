@@ -12,6 +12,10 @@ use sha1collisiondetection::Sha1CD;
 use std::{collections::BTreeSet, path::Path};
 use uuid::Uuid;
 
+mod writes;
+
+pub(super) use writes::{MAX_WRITES, proven_writes};
+
 const MAX_NAME_ATTEMPTS: usize = 256;
 
 /// Cleans up a file-only divergence in a private tree. A name reserved against
@@ -25,12 +29,14 @@ pub fn prepare_automatic_file_resolution(
 ) -> Result<StagedConflictTree, PreparationError> {
     verify_review(local, incoming, reviewed)?;
     let resolutions = automatic_choices(local, incoming, reviewed, copy_label)?;
+    let writes = proven_writes(local, incoming, reviewed)?;
     prepare_verified_tree(
         local,
         incoming,
         reviewed,
         &resolutions,
         true,
+        writes,
         private_staging,
     )
 }

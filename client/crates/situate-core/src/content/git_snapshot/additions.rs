@@ -73,6 +73,7 @@ pub(super) fn verify(
                 local_predecessor: side.local,
                 incoming_source: side.incoming,
                 copies: side.witness.copies,
+                writes: side.witness.writes,
             },
         );
     }
@@ -81,6 +82,7 @@ pub(super) fn verify(
 
 fn verify_linear_projection(facts: &Facts, side: &Side) -> Result<()> {
     let mut tip = side.projection;
+    let mut writes = HashSet::new();
     for _ in 0..MAX_STEPS {
         let Some((Fact::Completed { .. }, Some(boundary))) = facts.get(&tip) else {
             return Err(invalid());
@@ -95,13 +97,14 @@ fn verify_linear_projection(facts: &Facts, side: &Side) -> Result<()> {
             return Err(invalid());
         };
         // The ordinary history validator already checked the complete tree edit.
-        if !patches.is_empty()
-            || !matches!(
-                operation,
-                Operation::Create { .. } | Operation::CreateBatch { .. }
-            )
-        {
+        if !patches.is_empty() {
             return Err(invalid());
+        }
+        match operation {
+            Operation::Create { .. } | Operation::CreateBatch { .. } => {}
+            Operation::Write { path }
+                if side.witness.writes.binary_search(path).is_ok() && writes.insert(path) => {}
+            _ => return Err(invalid()),
         }
         if *previous == side.local {
             return Ok(());

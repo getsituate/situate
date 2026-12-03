@@ -123,6 +123,9 @@ pub struct ResolvedAddition {
     pub local_predecessor: Oid,
     pub incoming_source: Oid,
     pub copies: Vec<ResolvedCopy>,
+    /// Sorted paths with the same proven file lineage on both inputs and an
+    /// exact projection that differs from at least one of them.
+    pub writes: Vec<String>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
