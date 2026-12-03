@@ -1,9 +1,17 @@
 use std::{
-    fs::{self, File},
+    ffi::c_void,
+    fs::{File, Metadata},
     io::{self, Read, Write},
-    path::{Path, PathBuf},
+    os::{fd::AsRawFd, unix::fs::MetadataExt},
+    path::{Component, Path},
+    time::UNIX_EPOCH,
 };
 
+use cap_fs_ext::{DirExt, FollowSymlinks, OpenOptionsFollowExt};
+use cap_std::{
+    ambient_authority,
+    fs::{Dir, DirBuilder, DirBuilderExt, OpenOptions, OpenOptionsExt},
+};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use situate_core::{
@@ -11,6 +19,7 @@ use situate_core::{
     sync_pin::{Pin, PinScope, PinStore},
     workspace_identity, workspaces,
 };
+use situate_host_macos::fs::{directory_for_sync, rename_noreplace};
 use situate_sync_protocol::{
     Id, ReservationReceipt, ReservationRejection, ReservationResponse, Scope, SessionIdentity,
     UuidV4,
@@ -21,11 +30,12 @@ use super::creator::CreatorTarget;
 use crate::sync_account::{portable::private_data_root, reservation::ReservationOwner};
 
 const MAX_RECORD_BYTES: u64 = 4096;
+const BINDINGS: &str = "sync-bindings-v1";
 
 #[derive(Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Binding {
-    workspace: String,
+    source: Source,
     id: Uuid,
     service: Id,
     account: Uuid,
@@ -40,9 +50,40 @@ enum Origin {
     Restored { copy: Uuid },
 }
 
-pub(super) struct BindingStore {
-    file: PathBuf,
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct DirectoryId {
+    device: u64,
+    inode: u64,
+    created: (u64, u32),
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Source {
     workspace: String,
+    directory: DirectoryId,
+}
+
+impl Source {
+    pub(super) fn read(path: &Path) -> io::Result<Self> {
+        let dir = open_dir(path)?;
+        let directory = directory_id(&dir)?;
+        let workspace = workspace_identity::read(path).ok_or_else(invalid)?;
+        if directory != directory_id(&open_dir(path)?)? {
+            return Err(invalid());
+        }
+        Ok(Self {
+            workspace,
+            directory,
+        })
+    }
+}
+
+pub(super) struct BindingStore {
+    base: Dir,
+    file: String,
+    source: Source,
     service: Id,
 }
 
@@ -59,29 +100,58 @@ pub(super) enum Phase {
 }
 
 impl BindingStore {
-    pub(super) fn new(data: &Path, location: &str, workspace: String, service: Id) -> Self {
+    pub(super) fn new(
+        data: &Path,
+        location: &str,
+        source: Source,
+        service: Id,
+    ) -> io::Result<Self> {
         let local = Sha256::digest(location.as_bytes());
-        let name = format!("{local:x}.json");
-        Self {
-            file: data.join("sync-bindings-v1").join(name),
-            workspace,
+        Ok(Self {
+            base: open_dir(data)?,
+            file: format!("{local:x}.json"),
+            source,
             service,
-        }
+        })
     }
 
     pub(super) fn load(&self) -> io::Result<Option<Binding>> {
-        let file = match File::open(&self.file) {
-            Ok(file) => file,
+        let dir = match self.directory(false) {
+            Ok(dir) => dir,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(error),
         };
+        let mut options = OpenOptions::new();
+        options
+            .read(true)
+            .follow(FollowSymlinks::No)
+            .custom_flags(libc::O_NONBLOCK);
+        let file = match dir.open_with(&self.file, &options) {
+            Ok(file) => file.into_std(),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                self.flush_current(&dir)?;
+                return Ok(None);
+            }
+            Err(error) => return Err(error),
+        };
+        let before = file.metadata()?;
+        validate_record(&before)?;
+        require_no_acl(&file)?;
         let mut bytes = Vec::new();
-        file.take(MAX_RECORD_BYTES + 1).read_to_end(&mut bytes)?;
-        if bytes.len() as u64 > MAX_RECORD_BYTES {
+        (&file).take(MAX_RECORD_BYTES + 1).read_to_end(&mut bytes)?;
+        let after = file.metadata()?;
+        validate_record(&after)?;
+        let current = dir.open_with(&self.file, &options)?.into_std();
+        let named = current.metadata()?;
+        if bytes.len() as u64 > MAX_RECORD_BYTES
+            || before.len() != after.len()
+            || named.dev() != after.dev()
+            || named.ino() != after.ino()
+        {
             return Err(invalid());
         }
         let binding: Binding = serde_json::from_slice(&bytes)?;
-        if binding.workspace != self.workspace
+        if binding.source != self.source
             || binding.service != self.service
             || UuidV4::from_bytes(*binding.id.as_bytes()).is_err()
             || match binding.origin {
@@ -92,7 +162,7 @@ impl BindingStore {
             return Err(invalid());
         }
         binding.owner()?;
-        self.flush()?;
+        self.flush_current(&dir)?;
         Ok(Some(binding))
     }
 
@@ -101,7 +171,7 @@ impl BindingStore {
             return Err(invalid());
         }
         let record = Binding {
-            workspace: self.workspace.clone(),
+            source: self.source.clone(),
             id: Uuid::new_v4(),
             service: owner.service,
             account: Uuid::from_bytes(*owner.identity.account.as_bytes()),
@@ -113,21 +183,112 @@ impl BindingStore {
     }
 
     fn persist(&self, record: &Binding) -> io::Result<()> {
-        let dir = self.file.parent().ok_or_else(invalid)?;
-        fs::create_dir_all(dir)?;
-        let mut temp = tempfile::NamedTempFile::new_in(dir)?;
-        serde_json::to_writer(&mut temp, record)?;
-        temp.write_all(b"\n")?;
-        temp.as_file().sync_all()?;
-        temp.persist_noclobber(&self.file)?;
-        self.flush()
+        let dir = self.directory(true)?;
+        let stage = format!(".binding-{}", Uuid::new_v4());
+        let mut options = OpenOptions::new();
+        options.write(true).create_new(true).mode(0o600);
+        let mut file = dir.open_with(&stage, &options)?.into_std();
+        let written = (|| {
+            validate_record(&file.metadata()?)?;
+            require_no_acl(&file)?;
+            serde_json::to_writer(&mut file, record)?;
+            file.write_all(b"\n")?;
+            file.sync_all()?;
+            rename_noreplace(&dir, &stage, &dir, &self.file)?;
+            self.flush_current(&dir)
+        })();
+        if written.is_err() {
+            let _ = dir.remove_file(stage);
+        }
+        written
     }
 
-    fn flush(&self) -> io::Result<()> {
-        let dir = self.file.parent().ok_or_else(invalid)?;
-        File::open(dir)?.sync_all()?;
-        File::open(dir.parent().ok_or_else(invalid)?)?.sync_all()
+    fn directory(&self, create: bool) -> io::Result<Dir> {
+        if create {
+            let mut builder = DirBuilder::new();
+            builder.mode(0o700);
+            match self.base.create_dir_with(BINDINGS, &builder) {
+                Ok(()) => (),
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => (),
+                Err(error) => return Err(error),
+            }
+        }
+        let dir = self.base.open_dir_nofollow(BINDINGS)?;
+        let file = dir.try_clone()?.into_std_file();
+        let metadata = file.metadata()?;
+        require_no_acl(&file)?;
+        if metadata.mode() & 0o077 != 0 || metadata.uid() != unsafe { libc::geteuid() } {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        Ok(dir)
     }
+
+    fn flush_current(&self, dir: &Dir) -> io::Result<()> {
+        directory_for_sync(dir)?.sync_all()?;
+        directory_for_sync(&self.base)?.sync_all()?;
+        if directory_id(dir)? != directory_id(&self.directory(false)?)? {
+            return Err(invalid());
+        }
+        Ok(())
+    }
+}
+
+fn open_dir(path: &Path) -> io::Result<Dir> {
+    let mut components = path.components();
+    if components.next() != Some(Component::RootDir) {
+        return Err(invalid());
+    }
+    let mut dir = Dir::open_ambient_dir("/", ambient_authority())?;
+    for component in components {
+        let Component::Normal(name) = component else {
+            return Err(invalid());
+        };
+        dir = dir.open_dir_nofollow(name)?;
+    }
+    Ok(dir)
+}
+
+fn directory_id(dir: &Dir) -> io::Result<DirectoryId> {
+    let metadata = dir.try_clone()?.into_std_file().metadata()?;
+    let created = metadata
+        .created()?
+        .duration_since(UNIX_EPOCH)
+        .map_err(io::Error::other)?;
+    Ok(DirectoryId {
+        device: metadata.dev(),
+        inode: metadata.ino(),
+        created: (created.as_secs(), created.subsec_nanos()),
+    })
+}
+
+fn require_no_acl(file: &File) -> io::Result<()> {
+    const ACL_TYPE_EXTENDED: libc::c_int = 0x100;
+    unsafe extern "C" {
+        fn acl_get_fd_np(fd: libc::c_int, kind: libc::c_int) -> *mut c_void;
+        fn acl_free(acl: *mut c_void) -> libc::c_int;
+    }
+    let acl = unsafe { acl_get_fd_np(file.as_raw_fd(), ACL_TYPE_EXTENDED) };
+    if !acl.is_null() {
+        unsafe { acl_free(acl) };
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    let error = io::Error::last_os_error();
+    match error.raw_os_error() {
+        Some(libc::ENOENT | libc::ENOTSUP) => Ok(()),
+        _ => Err(error),
+    }
+}
+
+fn validate_record(metadata: &Metadata) -> io::Result<()> {
+    if !metadata.is_file()
+        || metadata.nlink() != 1
+        || metadata.len() > MAX_RECORD_BYTES
+        || metadata.uid() != unsafe { libc::geteuid() }
+        || metadata.mode() & 0o077 != 0
+    {
+        return Err(invalid());
+    }
+    Ok(())
 }
 
 /// The path must come from the verified install of the revision named by `pin`.
@@ -148,10 +309,11 @@ pub(in crate::sync_account) fn attach_restored(
         return Err(invalid());
     }
     let location = workspaces::inspect(installed_path).map_err(io::Error::other)?;
-    let identity = workspace_identity::read(Path::new(&location.handle)).ok_or_else(invalid)?;
-    let store = BindingStore::new(&data, &location.id, identity, pin.scope.service);
+    let path = Path::new(&location.handle);
+    let source = Source::read(path)?;
+    let store = BindingStore::new(&data, &location.id, source.clone(), pin.scope.service)?;
     let record = Binding {
-        workspace: store.workspace.clone(),
+        source: source.clone(),
         id: pin.scope.binding,
         service: pin.scope.service,
         account: pin.scope.account,
@@ -162,10 +324,14 @@ pub(in crate::sync_account) fn attach_restored(
     };
     record.owner()?;
     match store.load()? {
-        Some(existing) if existing == record => Ok(()),
-        Some(_) => Err(io::ErrorKind::AlreadyExists.into()),
-        None => store.persist(&record),
+        Some(existing) if existing == record => (),
+        Some(_) => return Err(io::ErrorKind::AlreadyExists.into()),
+        None => store.persist(&record)?,
     }
+    if Source::read(path)? != source || PinStore::open(&data, pin.scope)?.load()? != *pin {
+        return Err(invalid());
+    }
+    Ok(())
 }
 
 impl Binding {
@@ -307,7 +473,12 @@ fn invalid() -> io::Error {
 
 #[cfg(test)]
 mod tests {
-    use std::num::NonZeroU64;
+    use std::{
+        fs,
+        num::NonZeroU64,
+        os::unix::fs::{PermissionsExt, symlink},
+        path::PathBuf,
+    };
 
     use situate_core::{
         sync_mutation_journal::{MutationKey, PendingMutation, Resolution},
@@ -330,42 +501,96 @@ mod tests {
         }
     }
 
+    fn workspace(path: &Path) -> PathBuf {
+        fs::create_dir_all(path.join(".situate")).unwrap();
+        workspace_identity::admit(path).unwrap();
+        path.canonicalize().unwrap()
+    }
+
     #[test]
-    fn binding_survives_reopen_without_following_a_copied_or_replaced_folder() {
-        let dir = tempfile::tempdir().unwrap();
+    fn binding_survives_reopen_but_does_not_follow_a_clone_over_the_same_path() {
+        let temp = tempfile::tempdir().unwrap();
+        let data = temp.path().canonicalize().unwrap();
+        let first = workspace(&data.join("first"));
+        let clone = workspace(&data.join("clone"));
+        let marker = ".situate/workspace.json";
+        fs::copy(first.join(marker), clone.join(marker)).unwrap();
         let owner = owner();
-        let store = |location, workspace: &str, service| {
-            BindingStore::new(dir.path(), location, workspace.into(), service)
+        let store = |path: &Path, service| {
+            let location = workspaces::location(path).unwrap();
+            BindingStore::new(&data, &location.id, Source::read(path).unwrap(), service).unwrap()
         };
-        let original = store("path:first", "workspace-1", owner.service);
+        let original = store(&first, owner.service);
         assert!(original.load().unwrap().is_none());
         let written = original.create(owner, [3; 32]).unwrap();
-        let reopened = store("path:first", "workspace-1", owner.service);
+        let reopened = store(&first, owner.service);
         assert!(reopened.create(owner, [4; 32]).is_err());
         assert_eq!(reopened.load().unwrap(), Some(written));
-        assert!(
-            store("path:copy", "workspace-1", owner.service)
-                .load()
-                .unwrap()
-                .is_none()
-        );
-        assert!(
-            store("path:first", "workspace-2", owner.service)
-                .load()
-                .is_err()
-        );
-        assert!(store("path:first", "workspace-1", [4; 32]).load().is_err());
+        assert!(store(&clone, owner.service).load().unwrap().is_none());
+        assert!(store(&first, [4; 32]).load().is_err());
+        fs::rename(&first, data.join("original")).unwrap();
+        fs::rename(&clone, &first).unwrap();
+        let replacement = store(&first, owner.service);
+        assert_eq!(replacement.source.workspace, reopened.source.workspace);
+        assert_ne!(replacement.source.directory, reopened.source.directory);
+        assert!(replacement.load().is_err());
+    }
+
+    #[test]
+    fn binding_rejects_non_private_or_indirect_storage() {
+        let temp = tempfile::tempdir().unwrap();
+        let data = temp.path().canonicalize().unwrap();
+        let root = workspace(&data.join("workspace"));
+        let owner = owner();
+        let store = BindingStore::new(
+            &data,
+            "path:test",
+            Source::read(&root).unwrap(),
+            owner.service,
+        )
+        .unwrap();
+        let dir = data.join(BINDINGS);
+        let other = data.join("other");
+        fs::create_dir(&other).unwrap();
+        symlink(&other, &dir).unwrap();
+        assert!(store.load().is_err());
+        assert!(store.create(owner, [3; 32]).is_err());
+        assert!(fs::read_dir(&other).unwrap().next().is_none());
+        fs::remove_file(&dir).unwrap();
+        let saved = store.create(owner, [3; 32]).unwrap();
+        let record = dir.join(&store.file);
+        let link = data.join("record-link");
+        fs::hard_link(&record, &link).unwrap();
+        assert!(store.load().is_err());
+        fs::remove_file(&link).unwrap();
+        fs::set_permissions(&record, fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(store.load().is_err());
+        fs::set_permissions(&record, fs::Permissions::from_mode(0o600)).unwrap();
+        fs::rename(&record, &link).unwrap();
+        symlink(&link, &record).unwrap();
+        assert!(store.load().is_err());
+        fs::remove_file(&record).unwrap();
+        fs::create_dir(&record).unwrap();
+        assert!(store.load().is_err());
+        fs::remove_dir(&record).unwrap();
+        fs::rename(&link, &record).unwrap();
+        assert_eq!(store.load().unwrap(), Some(saved));
     }
 
     #[test]
     fn attaching_an_installed_copy_keeps_its_pin_scope_and_cannot_replace_another_binding() {
         let data = tempfile::tempdir().unwrap();
         let installed = tempfile::tempdir().unwrap();
-        fs::create_dir(installed.path().join(".situate")).unwrap();
-        let identity = workspace_identity::admit(installed.path()).unwrap();
+        let installed_path = workspace(installed.path());
         let owner = owner();
-        let location = workspaces::inspect(installed.path()).unwrap();
-        let store = BindingStore::new(data.path(), &location.id, identity, owner.service);
+        let location = workspaces::inspect(&installed_path).unwrap();
+        let store = BindingStore::new(
+            &data.path().canonicalize().unwrap(),
+            &location.id,
+            Source::read(&installed_path).unwrap(),
+            owner.service,
+        )
+        .unwrap();
         let scope = PinScope {
             binding: Uuid::new_v4(),
             service: owner.service,
@@ -418,13 +643,16 @@ mod tests {
     #[test]
     fn publication_is_not_complete_while_its_original_request_is_pending() {
         let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().canonicalize().unwrap();
+        let source = workspace(&data.join("workspace"));
         let owner = owner();
         let binding = BindingStore::new(
-            dir.path(),
+            &data,
             "path:first",
-            "workspace-1".into(),
+            Source::read(&source).unwrap(),
             owner.service,
         )
+        .unwrap()
         .create(owner, [3; 32])
         .unwrap();
         let journal = MutationJournal::open(dir.path(), binding.id()).unwrap();
