@@ -3,6 +3,7 @@ import { onBeforeUnmount, ref, useId } from "vue";
 import { t } from "@situate/localization";
 import { SituateButton, SituateDialog } from "@situate/ui";
 import ErrorDialog from "../errors/ErrorDialog.vue";
+import SyncConflictReview from "./SyncConflictReview.vue";
 import SyncSignIn from "./SyncSignIn.vue";
 import SyncReconnect from "./SyncReconnect.vue";
 import SyncLastIntegrated from "./SyncLastIntegrated.vue";
@@ -61,6 +62,13 @@ async function run(action: "resume" | "syncNow" | "pause", email?: string) {
     <p v-else-if="exchange.phase === 'unavailable'">
       {{ t("syncExchange.unavailableHelp") }}
     </p>
+    <SyncConflictReview
+      v-if="exchange.phase === 'reconciliationRequired'"
+      :key="exchange.bindingId"
+      :scope="scope"
+      :binding-id="exchange.bindingId"
+      :check-id="exchange.checkId"
+    />
     <SituateButton
       v-if="exchange.phase === 'signInRequired'"
       size="small"

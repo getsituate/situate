@@ -1,0 +1,213 @@
+import { flushPromises, mount } from "@vue/test-utils";
+import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { initialFormats, setPreferences } from "@situate/localization";
+import SyncExchangeSettings from "./SyncExchangeSettings.vue";
+import type { ConflictComparison, ConflictOffer } from "./conflict-review";
+import type { ExchangeStatus } from "./exchange-status";
+
+vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
+vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn() }));
+let offerChanged: (scope: string) => void;
+const offer: ConflictOffer = {
+  bindingId: "binding",
+  token: "offer-one",
+  items: [
+    { id: "text-1", kind: "text", name: "Notes.md" },
+    { id: "binary-1", kind: "binary", name: "Sketch.png" },
+    { id: "plugin-1", kind: "plugin", name: "Example plugin" },
+  ],
+};
+const exchange: ExchangeStatus = {
+  bindingId: offer.bindingId,
+  phase: "reconciliationRequired",
+  checkId: 1,
+  lastIntegratedAt: null,
+  knownPending: true,
+};
+function view(phase = exchange.phase) {
+  return mount(SyncExchangeSettings, {
+    props: {
+      scope: "workspace",
+      workspaceName: "Example",
+      exchange: { ...exchange, phase },
+    },
+  });
+}
+function reply(
+  itemId: string,
+  local: ConflictComparison["local"],
+  incoming: ConflictComparison["incoming"],
+) {
+  vi.mocked(invoke).mockResolvedValueOnce({
+    bindingId: offer.bindingId,
+    token: offer.token,
+    itemId,
+    local,
+    incoming,
+  });
+}
+
+beforeEach(() => {
+  vi.resetAllMocks();
+  vi.mocked(listen).mockImplementation(async (event, handler) => {
+    offerChanged = (scope) => handler({ event, id: 1, payload: { scope } });
+    return () => {};
+  });
+  Reflect.set(globalThis, "__SITUATE_LOCALIZATION_KEYS__", false);
+  setPreferences({ language: "en", formats: initialFormats("en") });
+  vi.spyOn(HTMLDialogElement.prototype, "showModal").mockImplementation(
+    function (this: HTMLDialogElement) {
+      this.open = true;
+    },
+  );
+  vi.spyOn(HTMLDialogElement.prototype, "close").mockImplementation(function (
+    this: HTMLDialogElement,
+  ) {
+    this.open = false;
+  });
+});
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+
+it("opens an exact text comparison and expands unchanged text without mutation controls", async () => {
+  const shared = "One\nTwo\nThree\nFour\nFive\nSix\nSeven\n";
+  vi.mocked(invoke).mockResolvedValueOnce(offer);
+  reply(
+    "text-1",
+    { kind: "text", path: "Notes.md", text: shared + "Original\n" },
+    { kind: "text", path: "Moved/Notes.md", text: shared + "Incoming" },
+  );
+  const wrapper = view();
+  await flushPromises();
+  await wrapper
+    .get('button[aria-label="Compare versions of Notes.md"]')
+    .trigger("click");
+  await flushPromises();
+  const dialog = wrapper.get("dialog[open]");
+  expect(dialog.text()).toContain("Moved/Notes.md");
+  expect(dialog.text()).toContain("Original");
+  expect(dialog.text()).toContain("No line break at end of file");
+  expect(dialog.text()).not.toContain("One");
+  const fold = dialog
+    .findAll("button")
+    .find((button) => button.text() === "Show unchanged lines (4)");
+  await fold?.trigger("click");
+  expect(dialog.text()).toContain("One");
+  expect(dialog.text()).not.toMatch(/Keep both|Apply|Activate/);
+  expect(invoke).toHaveBeenNthCalledWith(2, "workspace_sync_conflict_compare", {
+    scope: "workspace",
+    token: offer.token,
+    itemId: "text-1",
+  });
+  wrapper.unmount();
+});
+
+it("shows exact binary sizes and distinct plugin source revisions", async () => {
+  vi.mocked(invoke).mockResolvedValueOnce(offer);
+  reply(
+    "binary-1",
+    {
+      kind: "binary",
+      path: "Sketch.png",
+      byteLength: 204,
+      revision: "first-blob",
+    },
+    {
+      kind: "binary",
+      path: "Sketch.png",
+      byteLength: 204,
+      revision: "second-blob",
+    },
+  );
+  reply(
+    "plugin-1",
+    { kind: "plugin", version: "2.0.0", revision: "left-revision" },
+    { kind: "plugin", version: "2.0.0", revision: "right-revision" },
+  );
+  const wrapper = view();
+  await flushPromises();
+  await wrapper
+    .get('button[aria-label="Compare versions of Sketch.png"]')
+    .trigger("click");
+  await flushPromises();
+  expect(wrapper.get("dialog[open]").text()).toContain("Size in bytes: 204");
+  expect(wrapper.get("dialog[open]").text()).toContain(
+    "File revision: first-blob",
+  );
+  expect(wrapper.get("dialog[open]").text()).toContain(
+    "File revision: second-blob",
+  );
+  await wrapper
+    .get("dialog[open]")
+    .findAll("button")
+    .find((button) => button.text() === "Close")
+    ?.trigger("click");
+  await wrapper
+    .get('button[aria-label="Compare versions of Example plugin"]')
+    .trigger("click");
+  await flushPromises();
+  const dialog = wrapper.get("dialog[open]");
+  expect(dialog.text()).toContain("Source revision: left-revision");
+  expect(dialog.text()).toContain("Source revision: right-revision");
+  expect(dialog.text()).not.toMatch(/Apply|Activate/);
+  wrapper.unmount();
+});
+
+it("does not display a comparison that answers with a different token", async () => {
+  vi.mocked(invoke).mockResolvedValueOnce(offer).mockResolvedValueOnce({
+    bindingId: offer.bindingId,
+    itemId: "text-1",
+    token: "new-token",
+  });
+  const wrapper = view();
+  await flushPromises();
+  await wrapper
+    .get('button[aria-label="Compare versions of Notes.md"]')
+    .trigger("click");
+  await flushPromises();
+  expect(wrapper.get("dialog[open]").text()).toContain(
+    "These versions could not be compared",
+  );
+  expect(wrapper.find(".conflict-dialog").exists()).toBe(false);
+  wrapper.unmount();
+});
+
+it("discards a displayed comparison when a newer offer replaces it", async () => {
+  vi.mocked(invoke).mockResolvedValueOnce(offer);
+  reply(
+    "text-1",
+    { kind: "text", path: "Notes.md", text: "old local" },
+    { kind: "text", path: "Notes.md", text: "old incoming" },
+  );
+  const wrapper = view();
+  await flushPromises();
+  await wrapper
+    .get('button[aria-label="Compare versions of Notes.md"]')
+    .trigger("click");
+  await flushPromises();
+  expect(wrapper.get("dialog[open]").text()).toContain("old incoming");
+  offerChanged("another-workspace");
+  await flushPromises();
+  expect(wrapper.get("dialog[open]").text()).toContain("old incoming");
+  vi.mocked(invoke).mockResolvedValueOnce({ ...offer, token: "offer-two" });
+  offerChanged("workspace");
+  await flushPromises();
+  expect(wrapper.find("dialog[open]").exists()).toBe(false);
+  expect(wrapper.text()).not.toContain("old incoming");
+  wrapper.unmount();
+});
+
+it("leaves paused synchronization alone and shows no Compare action without an offer", async () => {
+  const paused = view("paused");
+  await flushPromises();
+  expect(invoke).not.toHaveBeenCalled();
+  paused.unmount();
+  vi.mocked(invoke).mockResolvedValueOnce(null);
+  const wrapper = view();
+  await flushPromises();
+  expect(wrapper.text()).not.toContain("Compare versions");
+  wrapper.unmount();
+});
