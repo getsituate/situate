@@ -262,6 +262,18 @@ Each guest executes one complete journey at a time across all worktrees, includi
 
 Re-run setup after changing the repository's Node/npm pins. Stop an idle guest with `tart stop situate-tests`. VM execution remains macOS host integration evidence, not a release, signing, or hardware qualification.
 
+#### Synchronization setup and restore
+
+Run this opt-in journey from the repository root with a running native test VM and local Docker Engine 28 or newer. Supply the immutable ID of a locally built sync service image. The PostgreSQL and Mailpit images pinned in `services/sync/compose.yaml` must also be present. The command builds the debug smoke **client**, but does not build or pull container images.
+
+```sh
+bash services/sync/native-vm-workspace-smoke.sh "$LOCAL_SYNC_IMAGE_ID"
+```
+
+The journey signs in with a synthetic email address, confirms saving a recovery key, and publishes one workspace. A second launch uses separate app data and a separate test Keychain to sign in, unlock the copy, and open it in a new folder. The runner checks the installed file and workspace identity against the original. The second sign-in waits for the service’s email resend interval.
+
+The service uses a fresh database, local CA, and Mailpit inbox. The pinned SSH connection carries traffic from guest loopback through private Unix sockets to host loopback. The run does not change the guest trust store, forward an SSH agent, or use a hosted account. The dedicated guest must allow SSH Unix-socket forwarding; if it does not, the journey fails without running on the host.
+
 ### Windows installer preview
 
 Build the unsigned, per-user NSIS installer in a dedicated Windows x64 checkout with the pinned Volta and Rust toolchains, Visual Studio C++ build tools, and the Windows SDK. Download the pinned [Sherpa-ONNX archive](https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.2/sherpa-onnx-v2.0.2-win-x64-shared-MT-Release.tar.bz2) and its matching [ONNX Runtime archive](https://github.com/csukuangfj/onnxruntime-libs/releases/download/v1.28.2/onnxruntime-win-x64-MT-Release-1.28.2.tar.bz2), then run:

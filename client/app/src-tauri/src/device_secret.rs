@@ -75,12 +75,43 @@ mod os {
         }
     }
     pub(super) fn get(service: &str, account: &str) -> Result<Vec<u8>, Error> {
+        #[cfg(feature = "native-smoke")]
+        if let Some(result) = crate::native_smoke::sync::with_vault(|vault| {
+            vault
+                .find_generic_password(service, account)
+                .map(|(password, _)| password.to_vec())
+                .map_err(error)
+        }) {
+            return result;
+        }
         generic_password(options(service, account)).map_err(error)
     }
     pub(super) fn set(service: &str, account: &str, key: &[u8]) -> Result<(), Error> {
+        #[cfg(feature = "native-smoke")]
+        if let Some(result) = crate::native_smoke::sync::with_vault(|vault| {
+            vault
+                .set_generic_password(service, account, key)
+                .map_err(error)
+        }) {
+            return result;
+        }
         set_generic_password_options(key, options(service, account)).map_err(error)
     }
     pub(super) fn delete(service: &str, account: &str) -> Result<(), Error> {
+        #[cfg(feature = "native-smoke")]
+        if let Some(result) = crate::native_smoke::sync::with_vault(|vault| {
+            match vault.find_generic_password(service, account).map_err(error) {
+                Ok((_, item)) => item.delete(),
+                Err(Error::Missing) => return Ok(()),
+                Err(error) => return Err(error),
+            }
+            match vault.find_generic_password(service, account).map_err(error) {
+                Err(Error::Missing) => Ok(()),
+                _ => Err(Error::Failed),
+            }
+        }) {
+            return result;
+        }
         match delete_generic_password_options(options(service, account)) {
             Ok(()) => Ok(()),
             Err(e) if e.code() == -25300 => Ok(()),

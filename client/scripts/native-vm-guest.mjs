@@ -98,6 +98,7 @@ export async function executePackage(
         }
       },
       build: async () => manifest.executable,
+      sync: manifest.sync,
     });
     return 0;
   } catch (error) {

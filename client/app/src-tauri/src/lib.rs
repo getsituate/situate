@@ -238,7 +238,6 @@ pub fn run() {
         .manage(keyboard_shortcuts::ShortcutPlugins::default())
         .manage(experimental::Preferences::default())
         .manage(gmail::Attempts::default())
-        .manage(sync_account::Service::capture())
         .manage(recovery::Recovery::default())
         .manage(plugin_changes::Changes::default())
         .manage(plugin_actions::Actions::default())
@@ -285,6 +284,7 @@ pub fn run() {
 
     #[cfg(not(feature = "native-smoke"))]
     let builder = builder
+        .manage(sync_account::Service::capture())
         .on_page_load(|webview, payload| {
             if payload.event() == tauri::webview::PageLoadEvent::Started {
                 updates::window_changed(webview.app_handle(), webview.label());
@@ -328,6 +328,9 @@ pub fn run() {
 
     #[allow(unused_mut)]
     let mut context = tauri::generate_context!();
+    #[cfg(all(feature = "native-smoke", target_os = "macos"))]
+    native_smoke::sync::prepare_context(&mut context)
+        .expect("configure isolated synchronization smoke");
     #[cfg(target_os = "macos")]
     for window in &mut context.config_mut().app.windows {
         if window.label == "main" {

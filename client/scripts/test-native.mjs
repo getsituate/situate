@@ -116,12 +116,14 @@ export async function runNative(
     desktop = requireNativeDesktop,
     phase = runSmokePhase,
     sourceServer = startDocumentSourceServer,
+    sync,
   } = {},
 ) {
   const {
     diagnosticsOnly,
     documentSourcesOnly,
     legacyWorkspaceOnly,
+    syncWorkspaceOnly,
     profile,
     release,
   } = parseSmokeOptions(args);
@@ -141,6 +143,11 @@ export async function runNative(
     throw new Error(
       "Legacy workspace checks require macOS without another selected journey.",
     );
+  if (
+    syncWorkspaceOnly &&
+    (!sync || process.platform !== "darwin" || handoffOnly || processOnly)
+  )
+    throw new Error("Synchronization requires a disposable macOS VM package.");
   if (processOnly && (process.platform !== "darwin" || diagnosticsOnly))
     throw new Error(
       "Offline process qualification requires macOS without diagnostics mode.",
@@ -166,6 +173,10 @@ export async function runNative(
       signal: signal,
       timeout: profile ? 120000 : 105000,
     };
+    if (syncWorkspaceOnly) {
+      const { runSyncWorkspaceSmoke } = await import("./native-smoke-sync.mjs");
+      return runSyncWorkspaceSmoke(executable, options, isolated, sync, phase);
+    }
     const upgradePhase = () =>
       phase(executable, {
         ...options,
@@ -287,7 +298,20 @@ export async function main(
   for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"])
     process.on(signal, interrupt);
   try {
-    parseSmokeOptions(args);
+    let sync;
+    if (args[0] === "--sync-workspace") {
+      if (args.length !== 2 || !isAbsolute(args[1]))
+        throw new Error("--sync-workspace requires an absolute handoff path.");
+      if (environment.SITUATE_NATIVE_EXECUTOR !== "vm")
+        throw new Error("--sync-workspace requires explicit VM execution.");
+      const { readSyncHandoff } =
+        await import("./native-smoke-sync-handoff.mjs");
+      sync = await readSyncHandoff(args[1]);
+      args = ["--sync-workspace"];
+    }
+    const options = parseSmokeOptions(args);
+    if (options.syncWorkspaceOnly && !sync)
+      throw new Error("--sync-workspace requires a disposable handoff.");
     transport ??= await import("../../tools/native-vm.mjs");
     if (transport.nativeVmConfiguration(environment)) {
       remote ??= (await import("./native-vm-host.mjs")).runNativeVm;
@@ -295,8 +319,10 @@ export async function main(
         environment,
         signal: controller.signal,
         transport,
+        sync,
       });
     }
+    if (sync) throw new Error("--sync-workspace requires the native VM.");
     await local(args, { environment, signal: controller.signal });
     return 0;
   } finally {

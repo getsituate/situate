@@ -21,6 +21,10 @@ export async function buildApp(isolated, options, environment, signal) {
     environment.CARGO_BUILD_JOBS ??
     String(workerBudget(availableParallelism()));
   if (options.nativeSmoke) env.VITE_NATIVE_SMOKE = "1";
+  if (options.syncWorkspaceOnly) {
+    env.SITUATE_RELEASE_VERSION = "2026.12.4";
+    env.SITUATE_MIGRATION_MINIMUM_VERSIONS = '{"3":"2026.11.27"}';
+  }
   const cli = join(client, "node_modules/@tauri-apps/cli/tauri.js");
   try {
     await stat(cli);
@@ -56,6 +60,9 @@ export async function buildApp(isolated, options, environment, signal) {
     "--config",
     JSON.stringify({
       identifier: isolated.identifier,
+      ...(options.syncWorkspaceOnly && {
+        version: env.SITUATE_RELEASE_VERSION,
+      }),
       app: { appDirectoriesOverride: isolated.root },
     }),
     "--",

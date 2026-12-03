@@ -153,9 +153,16 @@ pub(crate) struct Service {
 
 impl Service {
     pub(crate) fn capture() -> Self {
+        #[cfg(desktop)]
+        return Self::from_local_http(local_http::LocalHttp::capture());
+        #[cfg(not(desktop))]
+        Self {}
+    }
+
+    #[cfg(desktop)]
+    pub(crate) fn from_local_http(http: Option<local_http::LocalHttp>) -> Self {
         Self {
-            #[cfg(desktop)]
-            client: local_http::LocalHttp::capture().map(|http| {
+            client: http.map(|http| {
                 std::sync::Arc::new(client::Client::new(
                     http,
                     env!("CARGO_MANIFEST_DIR").as_bytes(),
