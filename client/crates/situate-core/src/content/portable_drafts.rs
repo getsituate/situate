@@ -72,7 +72,7 @@ impl StagedDraftRecovery {
 /// Authenticate the bundle separately. A nonempty stage must remain detached
 /// from working files; this API cannot authorize admission of those drafts.
 pub fn stage_recovery(bundle: &[u8], private_staging: &Path) -> Result<StagedDraftRecovery> {
-    let records = decode_bundle(bundle)?;
+    let records = decode_bundle(bundle, BUNDLE_LIMITS)?;
     let parent = private_staging.canonicalize()?;
     for ancestor in parent.ancestors() {
         match ancestor.join(".situate").symlink_metadata() {
@@ -168,22 +168,34 @@ fn checked_name(bytes: &[u8]) -> Result<String> {
     draft_name(&draft.path)
 }
 
+struct BundleLimits {
+    count: usize,
+    record_bytes: usize,
+    bundle_bytes: usize,
+}
+
+const BUNDLE_LIMITS: BundleLimits = BundleLimits {
+    count: MAX_RECORDS,
+    record_bytes: MAX_RECORD_BYTES,
+    bundle_bytes: MAX_BUNDLE_BYTES,
+};
+
 // The frames carry the original JSON bytes, not a serialization of Draft.
-fn decode_bundle(bundle: &[u8]) -> Result<Records<&[u8]>> {
-    if bundle.len() > MAX_BUNDLE_BYTES {
+fn decode_bundle(bundle: &[u8], limits: BundleLimits) -> Result<Records<&[u8]>> {
+    if bundle.len() > limits.bundle_bytes {
         return Err(invalid());
     }
     let body = bundle.strip_prefix(MAGIC).ok_or_else(invalid)?;
     let (count, mut rest) = body.split_first_chunk().ok_or_else(invalid)?;
     let count = u32::from_be_bytes(*count) as usize;
-    if count > MAX_RECORDS {
+    if count > limits.count {
         return Err(invalid());
     }
     let mut records = BTreeMap::new();
     for _ in 0..count {
         let (frame, payload) = rest.split_first_chunk().ok_or_else(invalid)?;
         let length = u32::from_be_bytes(*frame) as usize;
-        if length > MAX_RECORD_BYTES {
+        if length > limits.record_bytes {
             return Err(invalid());
         }
         let (bytes, tail) = payload.split_at_checked(length).ok_or_else(invalid)?;

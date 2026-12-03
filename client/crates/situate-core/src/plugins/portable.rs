@@ -1,6 +1,10 @@
 use super::*;
-use crate::durable_storage::sync_directory;
+use crate::{
+    durable_storage::sync_directory,
+    portable_json::{Budget, Limits, Record, field},
+};
 use cap_fs_ext::DirExt;
+use serde::de::{DeserializeSeed, Error as _, MapAccess};
 use std::{collections::BTreeMap, io::Write};
 
 use super::portable_history as history;
@@ -10,16 +14,53 @@ const MAX_BYTES: usize = 12 * 1024 * 1024;
 const MAX_INFLATED: usize = 64 * 1024 * 1024;
 const MAX_FILE: u64 = 2 * MAX_TEXT;
 
-#[derive(Deserialize, Serialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
+#[derive(Serialize, PartialEq, Eq)]
 struct Entry {
     path: String,
     bytes: Option<Vec<u8>>,
 }
 
-#[derive(Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Serialize, PartialEq, Eq)]
 #[serde(transparent)]
 pub(crate) struct Records(Vec<Entry>);
+
+impl<'de> Deserialize<'de> for Records {
+    fn deserialize<D: serde::Deserializer<'de>>(decoder: D) -> Result<Self, D::Error> {
+        Budget::new(Limits {
+            records: MAX_ENTRIES,
+            bytes: MAX_BYTES,
+        })
+        .list()
+        .deserialize(decoder)
+        .map(Self)
+    }
+}
+
+impl Record for Entry {
+    fn read<'de, A: MapAccess<'de>>(mut map: A, budget: &mut Budget) -> Result<Self, A::Error> {
+        #[derive(Deserialize)]
+        #[serde(field_identifier, rename_all = "snake_case")]
+        enum Key {
+            Path,
+            Bytes,
+        }
+        let (mut path, mut bytes) = (None, None);
+        while let Some(key) = map.next_key()? {
+            match key {
+                Key::Path => field(&mut path, &mut map, "path", |map| {
+                    map.next_value_seed(budget.name(MAX_PATH + 160))
+                })?,
+                Key::Bytes => field(&mut bytes, &mut map, "bytes", |map| {
+                    map.next_value_seed(budget.optional_bytes(MAX_FILE as usize))
+                })?,
+            }
+        }
+        Ok(Self {
+            path: path.ok_or_else(|| A::Error::missing_field("path"))?,
+            bytes: bytes.unwrap_or_default(),
+        })
+    }
+}
 
 pub(super) type Entries<'a> = BTreeMap<&'a str, Option<&'a [u8]>>;
 
@@ -294,10 +335,12 @@ fn validate_records(files: &Entries<'_>) -> io::Result<()> {
                 .copied()
                 .flatten()
                 .ok_or_else(|| invalid("Missing plugin draft metadata"))?;
+            if metadata.len() as u64 > MAX_MANIFEST {
+                return Err(invalid("Plugin metadata exceeds limits"));
+            }
             let info: drafts::DraftInfo = serde_json::from_slice(metadata)
                 .map_err(|_| invalid("Unsupported plugin draft"))?;
-            if metadata.len() as u64 > MAX_MANIFEST
-                || info.version != 1
+            if info.version != 1
                 || info.id != *draft
                 || info.plugin_id != id
                 || !draft_ids.insert(info.id)
@@ -452,4 +495,32 @@ fn write(parent: &Dir, name: &str, bytes: &[u8]) -> io::Result<()> {
     let mut file = parent.open_with(name, &options)?;
     file.write_all(bytes)?;
     file.sync_all()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn decode(json: &str, records: usize, bytes: usize) -> serde_json::Result<Vec<Entry>> {
+        let mut decoder = serde_json::Deserializer::from_str(json);
+        let entries = Budget::new(Limits { records, bytes })
+            .list()
+            .deserialize(&mut decoder)?;
+        decoder.end()?;
+        Ok(entries)
+    }
+
+    #[test]
+    fn bounds_plugin_count_and_combined_file_bytes_during_decode() {
+        let json = r#"[{"path":"plugins","bytes":null},{"bytes":[10],"path":"plugins/example/data/a"},{"path":"plugins/example/data/b","bytes":[255,0]}]"#;
+        let entries = decode(json, 3, 3).unwrap();
+        assert_eq!(entries[0].bytes, None);
+        assert_eq!(entries[1].bytes.as_deref(), Some([10].as_slice()));
+        assert_eq!(entries[2].bytes.as_deref(), Some([255, 0].as_slice()));
+        assert!(decode(json, 2, 3).is_err());
+        assert!(decode(json, 3, 2).is_err());
+
+        let error = decode(r#"[{"path":"plugins"},false]"#, 1, 0).err().unwrap();
+        assert!(error.to_string().contains("exceeds record or byte limits"));
+    }
 }

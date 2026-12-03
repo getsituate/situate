@@ -30,6 +30,35 @@ fn framed(records: &[&[u8]]) -> Vec<u8> {
 }
 
 #[test]
+fn draft_decoder_checks_frame_limits_without_rewriting_json() {
+    let bundle = framed(&[EDIT, CREATE]);
+    let limits = || BundleLimits {
+        count: 2,
+        record_bytes: EDIT.len(),
+        bundle_bytes: bundle.len(),
+    };
+    let records = decode_bundle(&bundle, limits()).unwrap();
+    assert_eq!(records[EDIT_NAME], EDIT);
+    assert_eq!(records[CREATE_NAME], CREATE);
+    for smaller in [
+        BundleLimits {
+            count: 1,
+            ..limits()
+        },
+        BundleLimits {
+            record_bytes: EDIT.len() - 1,
+            ..limits()
+        },
+        BundleLimits {
+            bundle_bytes: bundle.len() - 1,
+            ..limits()
+        },
+    ] {
+        assert!(decode_bundle(&bundle, smaller).is_err());
+    }
+}
+
+#[test]
 fn published_v1_shape_reopens_byte_for_byte_in_a_recovery_only_tree() {
     let source = fixture();
     let drafts = draft_dir(source.path());
