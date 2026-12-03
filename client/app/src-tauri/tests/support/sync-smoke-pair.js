@@ -170,7 +170,9 @@ window.syncSmokePair = (() => {
     await mark("await-publisher-references");
     const [copy, device] = (await channel.take("references", 75000)).split(":");
     // The same address cannot request another sign-in code for 60 seconds.
-    await new Promise((resolve) => setTimeout(resolve, 61000));
+    await new Promise((resolve) => {
+      setTimeout(resolve, 61000);
+    });
     await openCatalog();
     const catalogCopy = await wait(
       () =>
