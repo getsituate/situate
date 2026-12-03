@@ -10,6 +10,7 @@ pub mod assembly;
 mod cbor;
 #[cfg(feature = "client")]
 mod client;
+mod copy_catalog_wire;
 mod creator_log_wire;
 mod genesis_wire;
 mod log;
@@ -38,6 +39,10 @@ mod tests;
 pub use assembled_pack::AuthenticatedPack;
 #[cfg(feature = "client")]
 pub use client::{SealedUnit, open, seal};
+pub use copy_catalog_wire::{
+    CopyCatalogPage, CopyCatalogRequest, CopyCatalogRow, CopyCatalogState, CopyDeviceStatus,
+    MAX_COPY_CATALOG_BYTES, MAX_COPY_CATALOG_DEVICES,
+};
 pub use creator_log_wire::{CreatorLogPage, MAX_CREATOR_LOG_PAGE_BYTES};
 pub use genesis_wire::{
     EntryReceipt, GenesisReceipt, GenesisRequest, GenesisSubmission, MAX_GENESIS_REQUEST_BYTES,

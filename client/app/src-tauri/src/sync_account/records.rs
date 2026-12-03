@@ -21,6 +21,8 @@ use situate_sync_protocol::{
 
 use super::{client::RecordSession, local_http::LocalHttp};
 
+mod catalog;
+
 const PATH: &str = "/v1/sync/records";
 const MEDIA_TYPE: &str = "application/vnd.situate.sync+cbor";
 const MAX_RECEIPT_BYTES: usize = 128;

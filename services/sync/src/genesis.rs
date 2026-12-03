@@ -185,7 +185,7 @@ impl Store {
 }
 
 pub(crate) struct OrdinaryReservation {
-    scope: Scope,
+    pub(crate) scope: Scope,
     pub(crate) copy: String,
     pub(crate) creator: UuidV4,
     pub(crate) expires_at: i64,
