@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 2,
+  "id": "workspace-sync-bindings",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": []
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": []
+    }
+  },
+  "emptyReason": "Keep encrypted-copy bindings in device-local storage for the development pilot."
+}

@@ -11,6 +11,8 @@ use situate_sync_protocol::{
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
+#[cfg(target_os = "macos")]
+pub(in crate::sync_account) mod binding;
 pub(crate) mod creator;
 
 pub(crate) struct SetupDraft {

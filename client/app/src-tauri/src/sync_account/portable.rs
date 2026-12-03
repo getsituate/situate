@@ -64,9 +64,7 @@ pub(super) fn fits_domain_limits(manifest: &Manifest) -> bool {
 }
 
 #[cfg(unix)]
-pub(super) fn staging_dir(data: &Path, prefix: &str) -> io::Result<tempfile::TempDir> {
-    use std::{fs, os::unix::fs::PermissionsExt};
-
+pub(super) fn private_data_root(data: &Path) -> io::Result<std::path::PathBuf> {
     let parent = data.canonicalize()?;
     for ancestor in parent.ancestors() {
         match ancestor.join(".situate").symlink_metadata() {
@@ -80,10 +78,17 @@ pub(super) fn staging_dir(data: &Path, prefix: &str) -> io::Result<tempfile::Tem
             Err(error) => return Err(error),
         }
     }
+    Ok(parent)
+}
+
+#[cfg(unix)]
+pub(super) fn staging_dir(data: &Path, prefix: &str) -> io::Result<tempfile::TempDir> {
+    use std::{fs, os::unix::fs::PermissionsExt};
+
     tempfile::Builder::new()
         .prefix(prefix)
         .permissions(fs::Permissions::from_mode(0o700))
-        .tempdir_in(parent)
+        .tempdir_in(private_data_root(data)?)
 }
 
 #[cfg(not(unix))]
