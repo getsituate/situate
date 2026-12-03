@@ -18,6 +18,15 @@ const WORKING_METHOD: &str = "working-method.md";
 const MAX_NOTES: usize = 64;
 const MAX_NOTE_BYTES: u64 = 64 * 1024;
 const MAX_INVENTORY_BYTES: usize = 8 * 1024 * 1024;
+const MAX_HEADER_BYTES: usize = 512 * 1024;
+
+#[derive(Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+struct WorkspaceHeader {
+    version: u8,
+    identity: String,
+    compatibility: String,
+}
 
 #[derive(Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -33,6 +42,93 @@ struct Inventory {
 struct Note {
     path: String,
     text: String,
+}
+
+/// Captures only workspace identity and compatibility records, even for a workspace
+/// with history. The caller must capture all other domains separately from the same
+/// closed, quiescent workspace; this record is not a complete inventory.
+pub fn capture_header(root: &Path) -> io::Result<Vec<u8>> {
+    let root = std::path::absolute(root)?;
+    let first = open_root(&root)?;
+    let marker = first.open_dir_nofollow(MARKER)?;
+    let header = WorkspaceHeader::read(&marker)?;
+    let second = open_root(&root)?;
+    let current = second.open_dir_nofollow(MARKER)?;
+    if identity(&first)? != identity(&second)?
+        || identity(&marker)? != identity(&current)?
+        || header != WorkspaceHeader::read(&current)?
+    {
+        return Err(invalid("Workspace header changed during capture"));
+    }
+    let bytes = serde_json::to_vec(&header).map_err(io::Error::other)?;
+    if bytes.len() > MAX_HEADER_BYTES {
+        return Err(invalid("Workspace header exceeds byte limit"));
+    }
+    Ok(bytes)
+}
+
+/// The private tree has an unpublished marker, and cannot be opened as a workspace.
+#[derive(Debug)]
+pub struct StagedWorkspaceHeader(tempfile::TempDir);
+
+impl StagedWorkspaceHeader {
+    pub fn path(&self) -> &Path {
+        self.0.path()
+    }
+}
+
+/// Restores only the identity and compatibility records. The remaining domains
+/// must be validated and installed before publishing the workspace marker.
+pub fn stage_header(
+    bytes: &[u8],
+    private_staging: &Path,
+    recipient_app: &str,
+) -> io::Result<StagedWorkspaceHeader> {
+    if bytes.len() > MAX_HEADER_BYTES {
+        return Err(invalid("Workspace header exceeds byte limit"));
+    }
+    let header: WorkspaceHeader =
+        serde_json::from_slice(bytes).map_err(|_| invalid("Invalid workspace header"))?;
+    header.validate(Some(recipient_app))?;
+    let stage = create_stage(private_staging)?;
+    let root = open_root(stage.path())?;
+    root.create_dir(STAGED_MARKER)?;
+    let marker = host::open_workspace_stage(&root, STAGED_MARKER)?;
+    write_markers(
+        &marker,
+        &header.identity,
+        &header.compatibility,
+        recipient_app,
+    )?;
+    if WorkspaceHeader::read(&marker)? != header {
+        return Err(invalid("Workspace header staging verification failed"));
+    }
+    durable_storage::sync_directory(&marker)?;
+    durable_storage::sync_directory(&root)?;
+    Ok(StagedWorkspaceHeader(stage))
+}
+
+impl WorkspaceHeader {
+    fn read(marker: &Dir) -> io::Result<Self> {
+        let header = Self {
+            version: 1,
+            identity: read_record(
+                marker,
+                workspace_identity::FILE,
+                workspace_identity::MAX_BYTES,
+            )?,
+            compatibility: read_record(marker, WORKSPACE_METADATA_FILE, WORKSPACE_METADATA_LIMIT)?,
+        };
+        header.validate(None)?;
+        Ok(header)
+    }
+
+    fn validate(&self, recipient: Option<&str>) -> io::Result<()> {
+        if self.version != 1 {
+            return Err(invalid("Unsupported workspace header version"));
+        }
+        validate_markers(&self.identity, &self.compatibility, recipient)
+    }
 }
 
 /// The caller must keep the source closed and quiescent throughout capture. Two
@@ -86,7 +182,10 @@ pub fn reconstruct(
         serde_json::from_slice(bytes).map_err(|_| invalid("Invalid portable inventory record"))?;
     inventory.validate(Some(recipient_app))?;
     inventory.sort_notes();
+    write_stage(create_stage(private_staging)?, &inventory, recipient_app)
+}
 
+fn create_stage(private_staging: &Path) -> io::Result<tempfile::TempDir> {
     let parent = private_staging.canonicalize()?;
     for ancestor in parent.ancestors() {
         match ancestor.join(MARKER).symlink_metadata() {
@@ -102,8 +201,7 @@ pub fn reconstruct(
         use std::os::unix::fs::PermissionsExt;
         builder.permissions(std::fs::Permissions::from_mode(0o700));
     }
-    let stage = builder.tempdir_in(parent)?;
-    write_stage(stage, &inventory, recipient_app)
+    builder.tempdir_in(parent)
 }
 
 fn write_stage(
@@ -137,10 +235,7 @@ impl Inventory {
                 "Unsupported portable inventory version or note count",
             ));
         }
-        workspace_identity::validate(self.identity.as_bytes())
-            .ok_or_else(|| invalid("Unsupported workspace identity record"))?;
-        validate_portable_bootstrap(self.compatibility.as_bytes(), recipient)
-            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+        validate_markers(&self.identity, &self.compatibility, recipient)?;
         let mut names = BTreeSet::new();
         for note in &self.notes {
             if note.path != content::WORKING_METHOD_PATH && !valid_note_name(&note.path) {
@@ -162,9 +257,7 @@ impl Inventory {
     }
 
     fn write_records(&self, root: &Dir, marker: &Dir, recipient: &str) -> io::Result<()> {
-        workspace_identity::restore_marker(marker, self.identity.as_bytes())?;
-        restore_portable_bootstrap(marker, self.compatibility.as_bytes(), recipient)
-            .map_err(io::Error::other)?;
+        write_markers(marker, &self.identity, &self.compatibility, recipient)?;
         for note in &self.notes {
             let (dir, filename) = if note.path == content::WORKING_METHOD_PATH {
                 (marker, WORKING_METHOD)
@@ -176,6 +269,28 @@ impl Inventory {
         }
         Ok(())
     }
+}
+
+fn validate_markers(
+    identity: &str,
+    compatibility: &str,
+    recipient: Option<&str>,
+) -> io::Result<()> {
+    workspace_identity::validate(identity.as_bytes())
+        .ok_or_else(|| invalid("Unsupported workspace identity record"))?;
+    validate_portable_bootstrap(compatibility.as_bytes(), recipient)
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
+}
+
+fn write_markers(
+    marker: &Dir,
+    identity: &str,
+    compatibility: &str,
+    recipient: &str,
+) -> io::Result<()> {
+    workspace_identity::restore_marker(marker, identity.as_bytes())?;
+    restore_portable_bootstrap(marker, compatibility.as_bytes(), recipient)
+        .map_err(io::Error::other)
 }
 
 fn scan(root: &Dir, marker_name: &str, marker: &Dir) -> io::Result<Inventory> {
