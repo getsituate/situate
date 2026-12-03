@@ -136,6 +136,79 @@ fn smoke_appearance_replace(
     })
 }
 
+#[cfg(target_os = "macos")]
+fn exit_native_fullscreen(window: &tauri::WebviewWindow) -> Result<(), String> {
+    use block2::RcBlock;
+    use objc2::{
+        rc::Retained,
+        runtime::{AnyObject, ProtocolObject},
+    };
+    use objc2_app_kit::NSWindowDidExitFullScreenNotification;
+    use objc2_foundation::{NSNotificationCenter, NSObjectProtocol};
+    use std::{cell::RefCell, sync::mpsc::sync_channel, time::Duration};
+
+    thread_local! {
+        static OBSERVER: RefCell<Option<Retained<ProtocolObject<dyn NSObjectProtocol>>>> = const { RefCell::new(None) };
+    }
+
+    let (registered, ready) = sync_channel(1);
+    let (finished, exited) = sync_channel(1);
+    window
+        .with_webview(move |webview| {
+            OBSERVER.with_borrow_mut(|observer| {
+                if observer.is_some() {
+                    let _ = registered.send(false);
+                    return;
+                }
+                let block = RcBlock::new(move |_| {
+                    let _ = finished.try_send(());
+                });
+                // The runtime's fullscreen flag changes before AppKit restores the frame.
+                *observer = Some(unsafe {
+                    NSNotificationCenter::defaultCenter()
+                        .addObserverForName_object_queue_usingBlock(
+                            Some(NSWindowDidExitFullScreenNotification),
+                            webview.ns_window().cast::<AnyObject>().as_ref(),
+                            None,
+                            &block,
+                        )
+                });
+                if registered.send(true).is_err()
+                    && let Some(observer) = observer.take()
+                {
+                    unsafe {
+                        NSNotificationCenter::defaultCenter().removeObserver(observer.as_ref())
+                    };
+                }
+            });
+        })
+        .map_err(|error| error.to_string())?;
+    let timeout = Duration::from_secs(4);
+    if ready.recv_timeout(timeout) != Ok(true) {
+        return Err("Could not observe the native fullscreen exit".into());
+    }
+    let result = window
+        .set_fullscreen(false)
+        .map_err(|error| error.to_string())
+        .and_then(|_| {
+            exited
+                .recv_timeout(timeout)
+                .map_err(|_| "Native fullscreen exit did not finish".into())
+        });
+    window
+        .run_on_main_thread(|| {
+            OBSERVER.with_borrow_mut(|observer| {
+                if let Some(observer) = observer.take() {
+                    unsafe {
+                        NSNotificationCenter::defaultCenter().removeObserver(observer.as_ref())
+                    };
+                }
+            });
+        })
+        .map_err(|error| error.to_string())?;
+    result
+}
+
 #[tauri::command]
 async fn smoke_window_state(
     app: tauri::AppHandle,
@@ -154,6 +227,15 @@ async fn smoke_window_state(
         }
         #[cfg(desktop)]
         if let Some(fullscreen) = fullscreen {
+            #[cfg(target_os = "macos")]
+            if !fullscreen {
+                exit_native_fullscreen(&window)?;
+            } else {
+                window
+                    .set_fullscreen(true)
+                    .map_err(|error| error.to_string())?;
+            }
+            #[cfg(not(target_os = "macos"))]
             window
                 .set_fullscreen(fullscreen)
                 .map_err(|error| error.to_string())?;

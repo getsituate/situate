@@ -89,4 +89,4 @@ chacha20poly1305 = "=0.10.1"
 
 [features]
 custom-protocol = ["tauri/custom-protocol"]
-native-smoke = ["dep:situate-fixtures", "situate-host-windows/test-support"]
+native-smoke = ["dep:situate-fixtures", "situate-host-windows/test-support", "objc2-foundation/NSNotification", "objc2-foundation/NSOperation", "objc2-foundation/block2"]
