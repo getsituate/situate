@@ -34,7 +34,7 @@ pub(super) const VAULT: Store = Store::new(
     "Situate local sync account",
 );
 const MAX_BODY_BYTES: usize = 4096;
-const RECORD_VAULT_TIMEOUT: Duration = Duration::from_secs(12);
+pub(super) const RECORD_VAULT_TIMEOUT: Duration = Duration::from_secs(12);
 
 pub(super) trait Vault: Send + Sync {
     fn read(&self, key: &str) -> Result<Option<Secret>, Reason>;

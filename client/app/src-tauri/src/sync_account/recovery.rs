@@ -9,21 +9,24 @@ use std::{
 use ring::signature::Ed25519KeyPair;
 use situate_core::{
     sync_mutation_journal::{MutationJournal, MutationKey, PendingMutation, Resolution},
-    sync_pin::{Pin, PinScope, PinStore},
+    sync_pin::{KeyRef, Pin, PinScope, PinStore},
 };
 use situate_sync_protocol::{
     Digest, EntryBody, EntryReceipt, GenesisAttachment, Id, LocalRecoveryRecipient, OpenedRecovery,
     ReceivedRecoveryChallenge, RecoveryAdmissionRequest, RecoveryKey, RecoveryLogRequest,
-    RecoveryProofError, ReservationRejection, Scope, SignedEntry, Transition, UuidV4, VerifiedLog,
-    open_recovery,
+    RecoveryProofError, ReservationRejection, Scope, SignedEntry, Transition, UnitHeader,
+    UnitPosition, UuidV4, VerifiedLog, open, open_recovery,
 };
 use uuid::Uuid;
+use zeroize::Zeroizing;
 
 use super::{
     Service,
-    client::VAULT,
+    client::{RECORD_VAULT_TIMEOUT, VAULT, Vault},
     records::{RecordError, Records},
 };
+
+mod key_handoff;
 
 #[derive(Clone, Copy)]
 pub(crate) struct RecoveryTarget {
@@ -51,6 +54,7 @@ pub(crate) enum RecoveryError {
     Unconfirmed,
     AttemptClosed,
     PinMismatch,
+    KeyStorageTimeout,
     Storage(io::Error),
     Transport(RecordError),
     Protocol(situate_sync_protocol::Error),
@@ -95,8 +99,8 @@ impl ConfirmedRecovery {
 
 impl Service {
     /// The caller selects the local binding and supplies its scoped device keys.
-    /// Resume requires the user's saved recovery key, not another server opening.
-    /// This does not install a current key or activate the workspace.
+    /// Resume uses the sealed opening already on disk rather than another server opening.
+    /// This stores the verified content key and checkpoint, but does not activate the workspace.
     pub(crate) async fn recover_copy(
         &self,
         data: &Path,
@@ -105,13 +109,40 @@ impl Service {
         attempt: RecoveryAttempt,
         keys: RecoveryKeys<'_>,
     ) -> Result<ConfirmedRecovery, RecoveryError> {
-        let records = self
-            .client
+        coordinate(
+            self.recovery_records(data, email)?,
+            Arc::new(key_handoff::KEY_VAULT),
+            data,
+            target,
+            attempt,
+            keys,
+        )
+        .await
+    }
+
+    /// Reopen a completed handoff using the current authorized log and the scoped vault item.
+    /// A stored key or checkpoint alone is not authorization.
+    pub(crate) async fn reopen_recovered_copy(
+        &self,
+        data: &Path,
+        email: &str,
+        target: RecoveryTarget,
+    ) -> Result<ConfirmedRecovery, RecoveryError> {
+        reopen_member(
+            self.recovery_records(data, email)?,
+            Arc::new(key_handoff::KEY_VAULT),
+            data,
+            target,
+        )
+        .await
+    }
+
+    fn recovery_records(&self, data: &Path, email: &str) -> Result<Records<'_>, RecoveryError> {
+        self.client
             .as_deref()
             .ok_or(RecoveryError::Unavailable)?
             .records(data, Arc::new(VAULT), email)
-            .map_err(|_| RecoveryError::Unavailable)?;
-        coordinate(records, data, target, attempt, keys).await
+            .map_err(|_| RecoveryError::Unavailable)
     }
 }
 
@@ -141,6 +172,7 @@ impl RecoveryTarget {
 
 pub(super) async fn coordinate(
     records: Records<'_>,
+    key_vault: Arc<dyn Vault>,
     data: &Path,
     target: RecoveryTarget,
     attempt: RecoveryAttempt,
@@ -248,6 +280,7 @@ pub(super) async fn coordinate(
     let entry = request.entry().ok_or(RecoveryError::InvalidPacket)?;
     let Transition::RecoveryAdmission {
         recipient: original_recipient,
+        challenge,
         ..
     } = &entry.body().transition
     else {
@@ -265,6 +298,9 @@ pub(super) async fn coordinate(
             .sealed_recovery()
             .ok_or(RecoveryError::InvalidPacket)?,
     )?;
+    if attachment.record.hash(&scope) != challenge.record_hash {
+        return Err(RecoveryError::InvalidPacket);
+    }
     let opened = match opened {
         Some(opened) => opened,
         None => open_recovery(&scope, keys.recovery, attachment)?,
@@ -312,33 +348,149 @@ pub(super) async fn coordinate(
         Some(entry),
     )
     .await?;
-    if log.record() != &attachment.record
-        || log.head().is_none()
+    if log.record().epoch != challenge.epoch
         || log.device(target.device) != Some(&recipient.record())
     {
         return Err(RecoveryError::Unconfirmed);
     }
-    let next = Pin {
-        scope: target.pin_scope(),
-        genesis_key: opened.genesis_signing_key,
+    let key_ref = saved
+        .filter(|pin| pin.epoch == log.record().epoch)
+        .and_then(|pin| pin.key_ref);
+    let checkpoint = pin_for_log(
+        target.pin_scope(),
+        opened.genesis_signing_key,
+        &log,
+        key_ref,
+    );
+    let pins = records
+        .prepare_selected(move || {
+            match saved {
+                Some(saved) => pins.compare_and_replace(&saved, &checkpoint)?,
+                None => pins.initialize_new(&checkpoint)?,
+            }
+            Ok::<_, io::Error>(pins)
+        })
+        .await??;
+    // The verified tip remains pinned even if its manifest cannot be opened.
+    // Do not attach an unverified key reference that cannot be replaced in this epoch.
+    confirm_content_key(&records, &log, &opened.content_key).await?;
+    let operation = pending.key().operation;
+    let (secured, opened) = tokio::time::timeout(
+        RECORD_VAULT_TIMEOUT,
+        records.prepare_selected(move || {
+            let secured =
+                key_handoff::secure(&*key_vault, operation, checkpoint, &opened.content_key)?;
+            Ok::<_, io::Error>((secured, opened))
+        }),
+    )
+    .await
+    .map_err(|_| RecoveryError::KeyStorageTimeout)???;
+    let storage_path = data.to_owned();
+    records
+        .prepare_selected(move || {
+            let journal = MutationJournal::open(&storage_path, target.binding)?;
+            secured.commit(&journal, &pending, &pins)
+        })
+        .await??;
+    Ok(ConfirmedRecovery { log, opened })
+}
+
+pub(super) async fn reopen_member(
+    records: Records<'_>,
+    key_vault: Arc<dyn Vault>,
+    data: &Path,
+    target: RecoveryTarget,
+) -> Result<ConfirmedRecovery, RecoveryError> {
+    let records = records.select_owner(target.scope, target.device).await?;
+    let storage_path = data.to_owned();
+    let (pins, saved) = records
+        .prepare_selected(move || {
+            if MutationJournal::open(&storage_path, target.binding)?
+                .pending()?
+                .is_some()
+            {
+                return Err(RecoveryError::Pending);
+            }
+            let pins = PinStore::open(&storage_path, target.pin_scope())?;
+            let saved = pins.load()?;
+            Ok::<_, RecoveryError>((pins, saved))
+        })
+        .await??;
+    let log = verify_log(
+        &records,
+        target.scope,
+        saved.genesis_key,
+        Some(&saved),
+        None,
+        None,
+    )
+    .await?;
+    if log.device(target.device).is_none() || log.record().epoch != saved.epoch {
+        return Err(RecoveryError::Unconfirmed);
+    }
+    let next = pin_for_log(saved.scope, saved.genesis_key, &log, saved.key_ref);
+    records
+        .prepare_selected(move || pins.compare_and_replace(&saved, &next))
+        .await??;
+    let content_key = tokio::time::timeout(
+        RECORD_VAULT_TIMEOUT,
+        records.prepare_selected(move || key_handoff::load_pinned(&*key_vault, &next)),
+    )
+    .await
+    .map_err(|_| RecoveryError::KeyStorageTimeout)???;
+    confirm_content_key(&records, &log, &content_key).await?;
+    Ok(ConfirmedRecovery {
+        log,
+        opened: OpenedRecovery {
+            content_key,
+            genesis_signing_key: saved.genesis_key,
+        },
+    })
+}
+
+fn pin_for_log(
+    scope: PinScope,
+    genesis_key: [u8; 32],
+    log: &VerifiedLog,
+    key_ref: Option<KeyRef>,
+) -> Pin {
+    Pin {
+        scope,
+        genesis_key,
         counter: log.tip().0,
         entry_hash: log.tip().1,
         epoch: log.record().epoch,
         recovery_generation: log.record().generation,
         head_revision: log.head().map(|head| head.revision()),
-        key_ref: saved
-            .filter(|pin| pin.epoch == log.record().epoch)
-            .and_then(|pin| pin.key_ref),
+        key_ref,
+    }
+}
+
+async fn confirm_content_key(
+    records: &Records<'_>,
+    log: &VerifiedLog,
+    key: &[u8; 32],
+) -> Result<(), RecoveryError> {
+    let head = log.head().ok_or(RecoveryError::Unconfirmed)?;
+    let epoch = log.record().epoch;
+    let reference = *head.manifest();
+    let header = UnitHeader {
+        epoch,
+        origin: head.revision(),
+        id: reference.id,
+        position: UnitPosition::Manifest,
     };
-    records
-        .prepare_selected(move || match saved {
-            Some(pin) => pins.compare_and_replace(&pin, &next),
-            None => pins.initialize_new(&next),
-        })
-        .await??;
-    // Keep the sealed opening until the key is durably handed off. A crash here must
-    // not strand an admitted device that can no longer ask for a candidate opening.
-    Ok(ConfirmedRecovery { log, opened })
+    let manifest = records
+        .read_retained_unit(*log.scope(), epoch, &reference)
+        .await?;
+    drop(Zeroizing::new(open(
+        log.scope(),
+        key,
+        &header,
+        &reference,
+        &manifest,
+    )?));
+    Ok(())
 }
 
 fn check_genesis(saved: Option<&Pin>, genesis: [u8; 32]) -> Result<(), RecoveryError> {
