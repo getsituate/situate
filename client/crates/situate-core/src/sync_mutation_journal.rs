@@ -11,6 +11,8 @@ use std::{
 };
 use uuid::Uuid;
 
+mod publication;
+
 const DIRECTORY: &str = "sync-mutation-journal";
 const MAGIC: &[u8; 8] = b"SITSYNC\0";
 const RESERVATION_MAGIC: &[u8; 8] = b"SITSYNR\0";

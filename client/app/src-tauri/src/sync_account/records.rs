@@ -427,7 +427,8 @@ impl<'a> Records<'a> {
     ) -> Result<EntryReceipt, RecordError> {
         let request =
             PublicationRequest::publish(scope, entry).map_err(|_| RecordError::InvalidInput)?;
-        self.publication(request).await
+        let packet = request.encode();
+        self.post_publication_packet(&request, &packet).await
     }
 
     pub(crate) async fn read_publication_receipt(
@@ -435,16 +436,24 @@ impl<'a> Records<'a> {
         scope: Scope,
         operation: Id,
     ) -> Result<EntryReceipt, RecordError> {
-        self.publication(PublicationRequest::read_receipt(scope, operation))
-            .await
+        let request = PublicationRequest::read_receipt(scope, operation);
+        let packet = request.encode();
+        self.post_publication_packet(&request, &packet).await
     }
 
-    async fn publication(&self, request: PublicationRequest) -> Result<EntryReceipt, RecordError> {
+    pub(super) async fn post_publication_packet(
+        &self,
+        request: &PublicationRequest,
+        packet: &[u8],
+    ) -> Result<EntryReceipt, RecordError> {
+        if request.encode() != packet {
+            return Err(RecordError::InvalidInput);
+        }
         let mutation = request.entry().is_some();
         let bytes = self
             .post(
                 request.scope().service,
-                request.encode(),
+                packet.to_vec(),
                 mutation,
                 MAX_RECEIPT_BYTES,
             )
