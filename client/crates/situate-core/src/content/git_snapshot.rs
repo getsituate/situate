@@ -13,7 +13,7 @@ use std::collections::{BTreeMap, HashSet};
 
 const MAX_TREE_ENTRIES: usize = 1_000_000;
 const MAX_EXPANDED_BYTES: usize = 256 << 20;
-const MAX_BLOB_BYTES: usize = 64 << 20;
+pub(super) const MAX_BLOB_BYTES: usize = 64 << 20;
 
 type DeletedPreimages = HashSet<(Oid, i32)>;
 
@@ -198,6 +198,19 @@ pub(crate) fn validate_ref_names(roots: &GitHistoryRoots) -> Result<()> {
         return Err(invalid());
     }
     Ok(())
+}
+
+pub(super) fn retention_input(
+    repo: &Repository,
+    expected_tip: Oid,
+) -> Result<(GitHistoryRoots, HashMap<Oid, ObjectType>)> {
+    let dir = Dir::open_ambient_dir(repo.path(), ambient_authority())?;
+    let roots = read_roots(repo, &dir)?;
+    if roots.active != expected_tip {
+        return Err(invalid());
+    }
+    let objects = validate_closure(repo, &roots, None)?;
+    Ok((roots, objects))
 }
 
 fn read_roots(repo: &Repository, dir: &Dir) -> Result<GitHistoryRoots> {

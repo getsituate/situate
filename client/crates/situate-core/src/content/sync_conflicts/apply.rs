@@ -12,6 +12,8 @@ use std::{
     path::Path,
 };
 
+pub mod retention;
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum Choice {
     Local,
