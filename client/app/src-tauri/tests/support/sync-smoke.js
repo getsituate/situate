@@ -28,7 +28,7 @@
   const heading = (label, timeout = 15000) =>
     wait(
       () =>
-        [...document.querySelectorAll("h1, h2")].some(
+        [...document.querySelectorAll("h1, h2, h3")].some(
           (node) => visible(node) && text(node) === label,
         ),
       `Heading not visible: ${label}`,
@@ -44,15 +44,22 @@
   };
   const fixture = (action, key) => invoke("smoke_sync", { action, key });
   const signIn = async (creator) => {
+    await mark("sign-in-address");
     await fill("dialog[open] input[type=email]", await fixture("email"));
     await click("Send code");
+    await mark("sign-in-mail");
     await heading("Check your email");
     await fill(
       'dialog[open] input[autocomplete="one-time-code"]',
       await fixture("code"),
     );
+    await mark("sign-in-verify");
     await click("Verify code");
-    if (creator) await click("Create account");
+    if (creator) {
+      await mark("sign-in-create");
+      await click("Create account");
+    }
+    await mark("sign-in-continue");
     await click("Continue");
   };
   const settings = async () => {
@@ -81,7 +88,7 @@
       )
         throw new Error("Pilot was not explicitly enabled");
       if (step === "setup") {
-        await mark("setup-account");
+        await mark("setup-settings");
         await settings();
         await heading("Only on this device");
         await click("Set up synchronization");
