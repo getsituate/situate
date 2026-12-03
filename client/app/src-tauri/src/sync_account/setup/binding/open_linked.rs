@@ -89,6 +89,9 @@ impl Binding {
                 UuidV4::from_bytes(*copy.as_bytes()).map_err(|_| invalid())?
             }
             Origin::Creator { reservation } => {
+                if !matches!(self.phase(data)?, Phase::Published) {
+                    return Err(io::ErrorKind::NotFound.into());
+                }
                 let journal = MutationJournal::open(data, self.id)?;
                 let ReservationJournalState::Resolved { key, body } =
                     journal.reservation_state()?

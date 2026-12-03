@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 2,
+  "id": "first-upload-journal-ownership",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": []
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": []
+    }
+  },
+  "emptyReason": "Keep pending steady-state publications out of first-upload setup."
+}
