@@ -13,97 +13,28 @@ use hpke::{
     setup_sender_with_rng, single_shot_open_inout_detached,
 };
 use ring::{rand, rand::SecureRandom as _, signature, signature::KeyPair as _};
-use sha2::{Digest as _, Sha256};
 use zeroize::{Zeroize as _, Zeroizing};
 
 use crate::{
-    Digest, Error, PairingComparison, PairingContext, PairingView, Scope, VerifiedLog,
+    Digest, EntryBody, Error, Id, PairingComparison, PairingProof, PairingView, Scope, SignedEntry,
+    Transition, VerifiedLog,
     cbor::{self, Decoder},
+    pairing_evidence::{
+        PairingApproval, Route, Signature, approval_bytes, confirmation_bytes, sealed_hash,
+        token_hash,
+    },
     verify::{check_ed25519_key, check_x25519_encoding, verify_signature},
 };
+
+pub use crate::PairingEnvelope;
 
 type Kem = X25519HkdfSha256;
 type PrivateKey = <Kem as KemTrait>::PrivateKey;
 type PublicKey = <Kem as KemTrait>::PublicKey;
 type EncappedKey = <Kem as KemTrait>::EncappedKey;
-type Signature = [u8; 64];
 const CLEAR_BYTES: usize = 1 + 3 * (2 + 32);
 const CIPHERTEXT_BYTES: usize = CLEAR_BYTES + 16;
-const PAIRING_LIFETIME: Duration = Duration::from_secs(600);
-
-struct Route {
-    context: PairingContext,
-    transcript: Digest,
-    confirmation: Signature,
-    token_hash: Digest,
-}
-
-impl Route {
-    fn write(&self, out: &mut Vec<u8>) {
-        cbor::array(out, 4);
-        write_transcript_fields(out, &self.context, &self.transcript);
-        cbor::bytes(out, &self.confirmation);
-        cbor::bytes(out, &self.token_hash);
-    }
-
-    fn read(input: &mut Decoder<'_>) -> Result<Self, Error> {
-        input.array(4)?;
-        Ok(Self {
-            context: PairingContext::read(input)?,
-            transcript: input.bytes_fixed()?,
-            confirmation: input.bytes_fixed()?,
-            token_hash: input.bytes_fixed()?,
-        })
-    }
-
-    fn binding(&self, domain: u64, scope: &Scope) -> Vec<u8> {
-        let mut out = cbor::binding(domain, scope);
-        self.write(&mut out);
-        out
-    }
-}
-
-/// The v1 `[approval, sealed]` message. Decoding it does not authenticate it.
-pub struct PairingEnvelope {
-    route: Route,
-    sealed_hash: Digest,
-    approval_signature: Signature,
-    encapsulation: [u8; 32],
-    ciphertext: [u8; CIPHERTEXT_BYTES],
-}
-
-impl PairingEnvelope {
-    pub fn encode(&self) -> Vec<u8> {
-        let mut out = Vec::new();
-        cbor::array(&mut out, 2);
-        cbor::array(&mut out, 3);
-        self.route.write(&mut out);
-        cbor::bytes(&mut out, &self.sealed_hash);
-        cbor::bytes(&mut out, &self.approval_signature);
-        write_sealed(&mut out, &self.encapsulation, &self.ciphertext);
-        out
-    }
-
-    pub fn decode(bytes: &[u8]) -> Result<Self, Error> {
-        let mut input = Decoder(bytes);
-        input.array(2)?;
-        input.array(3)?;
-        let route = Route::read(&mut input)?;
-        let sealed_hash = input.bytes_fixed()?;
-        let approval_signature = input.bytes_fixed()?;
-        input.array(2)?;
-        let encapsulation = input.bytes_fixed()?;
-        let ciphertext = input.bytes_fixed()?;
-        input.finish()?;
-        Ok(Self {
-            route,
-            sealed_hash,
-            approval_signature,
-            encapsulation,
-            ciphertext,
-        })
-    }
-}
+const PAIRING_LIFETIME: Duration = Duration::from_secs(crate::PAIRING_LIFETIME_SECONDS);
 
 /// Key material from the approver's locally verified workspace state.
 pub struct PairingEpochKey<'a> {
@@ -157,6 +88,7 @@ pub struct OpenedPairingCandidate {
     pub content_key: Zeroizing<[u8; 32]>,
     pub genesis_signing_key: [u8; 32],
     pub delivery_token: Zeroizing<[u8; 32]>,
+    approval: PairingApproval,
 }
 
 /// Call only after the recipient independently compares both displays and
@@ -168,7 +100,7 @@ pub fn sign_pairing_confirmation(
     sign(
         recipient_signing_key,
         &comparison.view().context.recipient.signing_key,
-        &confirmation_bytes(comparison),
+        &comparison_confirmation_bytes(comparison),
     )
 }
 
@@ -194,17 +126,9 @@ pub fn seal_pairing_envelope(
     {
         return Err(Error::PairingViewMismatch);
     }
-    if &context.approver != current_log.creator() {
-        return Err(Error::PairingRoleMismatch);
-    }
-    if context.epoch != current_log.record().epoch || context.epoch != epoch_key.epoch {
+    current_log.check_pairing_view(comparison.view())?;
+    if context.epoch != epoch_key.epoch {
         return Err(Error::EpochMismatch);
-    }
-    if current_log.head().is_none()
-        || context.pin != current_log.tip().1
-        || context.recovery_generation != current_log.record().generation
-    {
-        return Err(Error::PairingViewMismatch);
     }
     verify_confirmation(comparison, &confirmation)?;
     let sender = local_hpke_key(approver_hpke_secret, &context.approver.hpke_key)?;
@@ -223,12 +147,13 @@ pub fn seal_pairing_envelope(
     let mut token = Zeroizing::new([0; 32]);
     rng.fill(token.as_mut_slice())
         .map_err(|_| Error::Randomness)?;
-    let route = Route {
+    let mut route = Route {
         context: *context,
         transcript: comparison.transcript_hash(),
         confirmation,
-        token_hash: token_hash(comparison, &token),
+        token_hash: [0; 32],
     };
+    route.token_hash = token_hash(scope, &route, &token);
     let sender_setup = setup_sender_with_rng::<ChaCha20Poly1305, HkdfSha256, Kem>(
         &OpModeS::Auth(sender),
         &recipient,
@@ -260,9 +185,11 @@ pub fn seal_pairing_envelope(
         &approval_bytes(scope, &route, &sealed_hash),
     )?;
     Ok(PairingEnvelope {
-        route,
-        sealed_hash,
-        approval_signature,
+        approval: PairingApproval {
+            route,
+            sealed_hash,
+            signature: approval_signature,
+        },
         encapsulation,
         ciphertext,
     })
@@ -281,25 +208,16 @@ pub fn open_pairing_candidate(
 ) -> Result<OpenedPairingCandidate, Error> {
     let view = comparison.view();
     let PairingView { scope, context } = view;
-    let route = &envelope.route;
+    let route = &envelope.approval.route;
     if route.context != *context || route.transcript != comparison.transcript_hash() {
         return Err(Error::PairingViewMismatch);
     }
     if route.confirmation != *sent_confirmation {
         return Err(Error::InvalidSignature);
     }
-    verify_confirmation(comparison, sent_confirmation)?;
-    verify_signature(
-        &context.approver.signing_key,
-        &approval_bytes(scope, route, &envelope.sealed_hash),
-        &envelope.approval_signature,
-    )?;
-    if sealed_hash(scope, &envelope.encapsulation, &envelope.ciphertext) != envelope.sealed_hash {
-        return Err(Error::Authentication);
-    }
+    envelope.verify(scope)?;
     let sender = public_hpke_key(context.approver.hpke_key)?;
     let (recipient, _) = local_hpke_key(recipient_hpke_secret, &context.recipient.hpke_key)?;
-    check_x25519_encoding(envelope.encapsulation)?;
     let enc =
         EncappedKey::from_bytes(&envelope.encapsulation).map_err(|_| Error::InvalidPublicKey)?;
     let mut buffer = Zeroizing::new(envelope.ciphertext);
@@ -323,7 +241,7 @@ pub fn open_pairing_candidate(
     let delivery_token = Zeroizing::new(input.bytes_fixed()?);
     input.finish()?;
     check_ed25519_key(genesis_signing_key)?;
-    if token_hash(comparison, &delivery_token) != route.token_hash {
+    if token_hash(scope, route, &delivery_token) != route.token_hash {
         return Err(Error::Authentication);
     }
     Ok(OpenedPairingCandidate {
@@ -331,7 +249,55 @@ pub fn open_pairing_candidate(
         content_key,
         genesis_signing_key,
         delivery_token,
+        approval: envelope.approval().clone(),
     })
+}
+
+impl OpenedPairingCandidate {
+    /// Build the immutable admission only after verifying the log through the
+    /// advertised tip using the opened genesis key and any saved checkpoint.
+    /// The caller must enforce the attempt deadline and journal the signed bytes.
+    pub fn sign_admission(
+        &self,
+        log: &VerifiedLog,
+        operation: Id,
+        recipient_key: &signature::Ed25519KeyPair,
+    ) -> Result<SignedEntry, Error> {
+        log.check_pairing_view(&self.view)?;
+        let approval = &self.approval;
+        let scope = &self.view.scope;
+        if approval.context() != &self.view.context
+            || self.genesis_signing_key != log.creator().signing_key
+            || token_hash(scope, &approval.route, &self.delivery_token) != approval.route.token_hash
+        {
+            return Err(Error::PairingViewMismatch);
+        }
+        let proof = PairingProof {
+            token: *self.delivery_token,
+            signature: sign(
+                recipient_key,
+                &self.view.context.recipient.signing_key,
+                &Zeroizing::new(approval.proof_bytes(scope, &operation, &self.delivery_token)),
+            )?,
+        };
+        let counter = log
+            .tip()
+            .0
+            .checked_add(1)
+            .and_then(NonZeroU64::new)
+            .ok_or(Error::LogCapacityExceeded)?;
+        EntryBody {
+            actor: self.view.context.recipient.device,
+            operation,
+            transition: Transition::PairingAdmission {
+                counter,
+                previous: self.view.context.pin,
+                approval: Box::new(approval.clone()),
+                proof,
+            },
+        }
+        .sign(scope, recipient_key)
+    }
 }
 
 enum EntropyState {
@@ -406,23 +372,15 @@ fn local_hpke_key(
     Ok((secret, public))
 }
 
-fn write_transcript_fields(out: &mut Vec<u8>, context: &PairingContext, transcript: &Digest) {
-    context.write(out);
-    cbor::bytes(out, transcript);
-}
-
-fn confirmation_bytes(comparison: &PairingComparison<'_>) -> Vec<u8> {
+fn comparison_confirmation_bytes(comparison: &PairingComparison<'_>) -> Vec<u8> {
     let view = comparison.view();
-    let mut out = cbor::binding(25, &view.scope);
-    cbor::array(&mut out, 2);
-    write_transcript_fields(&mut out, &view.context, &comparison.transcript_hash());
-    out
+    confirmation_bytes(&view.scope, &view.context, &comparison.transcript_hash())
 }
 
 fn verify_confirmation(comparison: &PairingComparison<'_>, sig: &Signature) -> Result<(), Error> {
     verify_signature(
         &comparison.view().context.recipient.signing_key,
-        &confirmation_bytes(comparison),
+        &comparison_confirmation_bytes(comparison),
         sig,
     )
 }
@@ -439,43 +397,6 @@ fn sign(
         .as_ref()
         .try_into()
         .map_err(|_| Error::InvalidSignature)
-}
-
-fn token_hash(comparison: &PairingComparison<'_>, token: &[u8; 32]) -> Digest {
-    let view = comparison.view();
-    let mut out = cbor::binding(6, &view.scope);
-    cbor::array(&mut out, 3);
-    write_transcript_fields(&mut out, &view.context, &comparison.transcript_hash());
-    cbor::bytes_head(&mut out, token.len());
-    Sha256::new()
-        .chain_update(out)
-        .chain_update(token)
-        .finalize()
-        .into()
-}
-
-fn write_sealed(out: &mut Vec<u8>, encapsulation: &[u8; 32], ciphertext: &[u8; CIPHERTEXT_BYTES]) {
-    cbor::array(out, 2);
-    cbor::bytes(out, encapsulation);
-    cbor::bytes(out, ciphertext);
-}
-
-fn sealed_hash(
-    scope: &Scope,
-    encapsulation: &[u8; 32],
-    ciphertext: &[u8; CIPHERTEXT_BYTES],
-) -> Digest {
-    let mut out = cbor::binding(9, scope);
-    write_sealed(&mut out, encapsulation, ciphertext);
-    Sha256::digest(out).into()
-}
-
-fn approval_bytes(scope: &Scope, route: &Route, sealed_hash: &Digest) -> Vec<u8> {
-    let mut out = cbor::binding(10, scope);
-    cbor::array(&mut out, 2);
-    route.write(&mut out);
-    cbor::bytes(&mut out, sealed_hash);
-    out
 }
 
 #[cfg(test)]

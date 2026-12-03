@@ -234,6 +234,12 @@ pub enum Transition {
         record_hash: Digest,
         restart: Option<RestartBinding>,
     },
+    PairingAdmission {
+        counter: NonZeroU64,
+        previous: Digest,
+        approval: Box<crate::PairingApproval>,
+        proof: crate::PairingProof,
+    },
     RecoveryAdmission {
         counter: NonZeroU64,
         previous: Digest,
@@ -260,6 +266,7 @@ impl EntryBody {
         match &self.transition {
             Transition::Genesis { .. } => 0,
             Transition::Publication { counter, .. }
+            | Transition::PairingAdmission { counter, .. }
             | Transition::RecoveryAdmission { counter, .. } => counter.get(),
         }
     }
@@ -268,6 +275,7 @@ impl EntryBody {
         match &self.transition {
             Transition::Genesis { .. } => None,
             Transition::Publication { previous, .. }
+            | Transition::PairingAdmission { previous, .. }
             | Transition::RecoveryAdmission { previous, .. } => Some(*previous),
         }
     }
@@ -316,6 +324,14 @@ impl EntryBody {
                     Some(binding) => binding.write(out),
                     None => cbor::null(out),
                 }
+            }
+            Transition::PairingAdmission {
+                approval, proof, ..
+            } => {
+                cbor::uint(out, 1);
+                cbor::array(out, 2);
+                approval.write(out);
+                proof.write(out);
             }
             Transition::RecoveryAdmission {
                 challenge,
@@ -367,6 +383,15 @@ impl EntryBody {
                     restart,
                 }
             }
+            (1, Some(counter), Some(previous)) => {
+                input.array(2)?;
+                Transition::PairingAdmission {
+                    counter,
+                    previous,
+                    approval: Box::new(crate::PairingApproval::read(input)?),
+                    proof: crate::PairingProof::read(input)?,
+                }
+            }
             (2, Some(counter), Some(previous)) => {
                 input.array(3)?;
                 Transition::RecoveryAdmission {
@@ -385,7 +410,7 @@ impl EntryBody {
                     head: Head::read(input)?,
                 }
             }
-            (0 | 2 | 4, _, _) => return Err(Error::InvalidPredecessor),
+            (0 | 1 | 2 | 4, _, _) => return Err(Error::InvalidPredecessor),
             _ => return Err(Error::UnsupportedEntryKind),
         };
         Ok(Self {
