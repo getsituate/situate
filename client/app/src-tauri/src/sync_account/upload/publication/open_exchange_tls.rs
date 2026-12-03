@@ -420,7 +420,7 @@ async fn open_exchange_resumes_the_exact_capture_and_keeps_later_heads_detached(
 
 #[tokio::test]
 #[ignore = "requires Python 3 and OpenSSL CLI to generate ephemeral private TLS fixtures"]
-async fn integrates_an_authenticated_append_without_uploading_or_rewriting_local_owners() {
+async fn integrates_an_authenticated_append_and_compares_later_divergence_without_writing() {
     let mut s = Scenario::new(false);
     let source = Source::new();
     let peer = source.copy_with_edits(|store| {
@@ -470,7 +470,7 @@ async fn integrates_an_authenticated_append_without_uploading_or_rewriting_local
     });
     assert!(matches!(result.unwrap(), Exchange::Integrated));
     assert_eq!(fs::read(added).unwrap(), b"An addition");
-    assert_eq!(fs::read(local_note).unwrap(), b"Keep this note");
+    assert_eq!(fs::read(&local_note).unwrap(), b"Keep this note");
     assert!(
         MutationJournal::open(data, target.binding)
             .unwrap()
@@ -484,5 +484,51 @@ async fn integrates_an_authenticated_append_without_uploading_or_rewriting_local
         retained(&mut tls, s.scope, &appended, false).await;
     });
     assert!(matches!(result.unwrap(), Exchange::Unchanged));
+
+    let edit = |store: &mut ContentStore, text: &str| {
+        let base = store.read_text("Garden.md").unwrap();
+        store.save("Garden.md", &base, text).unwrap();
+    };
+    let peer = source.copy_with_edits(|store| edit(store, "Incoming edit"));
+    let (location, files) = source.authorization.file_context();
+    crate::files::with_sync_writer(&files, Path::new(&location.handle), |store| {
+        edit(store, "Local edit")
+    })
+    .unwrap();
+    let (diverged, units) = capture(&s, &peer, Some(&next), 30);
+    let (result, ()) = tokio::join!(run(), async {
+        s.identify(&mut tls).await;
+        send_extended_log(&mut tls, &s, &next, Some(&diverged)).await;
+        retained(&mut tls, s.scope, &units, true).await;
+    });
+    let Exchange::Reconcile(inputs) = result.unwrap() else {
+        panic!("expected staged inputs");
+    };
+    let reviews = situate_core::content::sync_conflicts::review::Reviews::plan(
+        &inputs.local_history,
+        inputs.local_capture.snapshot.git.roots().active,
+        &inputs.incoming.history,
+    )
+    .unwrap();
+    assert_eq!(reviews.items()[0].path(), "Garden.md");
+    let (local, incoming) = reviews
+        .read(&inputs.local_history, &inputs.incoming.history, 0)
+        .unwrap();
+    use situate_core::content::sync_conflicts::review::Side;
+    assert_eq!(
+        local,
+        Side::Text {
+            path: "Garden.md".into(),
+            text: "Local edit".into()
+        }
+    );
+    assert_eq!(
+        incoming,
+        Side::Text {
+            path: "Garden.md".into(),
+            text: "Incoming edit".into()
+        }
+    );
+    assert_eq!(fs::read(local_note).unwrap(), b"Local edit");
     tls.stop().await;
 }

@@ -28,7 +28,9 @@ use crate::{
 };
 
 mod account;
+pub(crate) mod conflict;
 pub(crate) use account::remember_account;
+use conflict::Offer;
 
 const EVENT: &str = "workspace-sync-runtime-changed";
 const QUIET_INTERVAL: Duration = Duration::from_secs(15);
@@ -85,6 +87,7 @@ struct State {
     follow_up: bool,
     paused: bool,
     interrupted: bool,
+    offer: Option<Arc<Offer>>,
 }
 
 impl State {
@@ -106,7 +109,21 @@ impl State {
             follow_up: false,
             paused,
             interrupted: false,
+            offer: None,
         }
+    }
+
+    fn update_offer(&mut self, check: &Check, outcome: &mut Outcome) -> (bool, Option<Arc<Offer>>) {
+        if !outcome.interrupted && self.generation != check.generation {
+            return (false, None);
+        }
+        let next = outcome.offer.take();
+        let changed = match (&self.offer, &next) {
+            (Some(current), Some(next)) => !Arc::ptr_eq(current, next),
+            (None, None) => false,
+            _ => true,
+        };
+        (changed, std::mem::replace(&mut self.offer, next))
     }
 
     fn request(&mut self, pause: bool, resume: bool) -> Option<Status> {
@@ -372,7 +389,7 @@ pub(crate) async fn workspace_sync_runtime(
                 status: task.status(),
             });
         }
-        let status =
+        let (status, retired_offer) =
             workspaces::with_authorized_control(&app, &window, &task.authorization, || {
                 task.authorization.check_sync_capture_open()?;
                 if task.cancel.is_cancelled() {
@@ -387,11 +404,14 @@ pub(crate) async fn workspace_sync_runtime(
                 } else if state.paused && matches!(request, Request::Resume { .. }) {
                     return Err("native.unavailable".into());
                 }
-                state
-                    .request(pause, false)
-                    .ok_or_else(|| "native.unavailable".into())
+                let status = state.request(pause, false).ok_or("native.unavailable")?;
+                Ok((status, if pause { state.offer.take() } else { None }))
             })?;
         emit(&app, &task, status);
+        if retired_offer.is_some() {
+            conflict::emit(&app, &task);
+        }
+        drop(retired_offer);
         task.wake.notify_one();
         Ok(Reply {
             scope,
@@ -510,12 +530,15 @@ async fn drive<R: Runtime>(app: AppHandle<R>, task: Arc<Task>) {
                 })
             })
             .await;
-            let outcome = match outcome {
+            let mut outcome = match outcome {
                 Ok(Some(outcome)) => outcome,
                 Ok(None) => break,
                 Err(_) => Outcome::new(Phase::Unavailable),
             };
             if task.cancel.is_cancelled() {
+                if let Some(offer) = outcome.offer.take() {
+                    tauri::async_runtime::spawn_blocking(move || drop(offer));
+                }
                 break;
             }
             let interval = if outcome.interval.is_zero() && check.follow_up {
@@ -523,13 +546,22 @@ async fn drive<R: Runtime>(app: AppHandle<R>, task: Arc<Task>) {
             } else {
                 outcome.interval
             };
-            let snapshot = task
-                .state
-                .lock()
-                .ok()
-                .and_then(|mut state| state.finish(check, outcome));
+            let (snapshot, offer_changed, retired_offer, unused_offer) = {
+                let Ok(mut state) = task.state.lock() else {
+                    break;
+                };
+                let (changed, retired) = state.update_offer(&check, &mut outcome);
+                let unused = outcome.offer.take();
+                (state.finish(check, outcome), changed, retired, unused)
+            };
             if let Some(status) = snapshot {
                 emit(&app, &task, status);
+            }
+            if offer_changed {
+                conflict::emit(&app, &task);
+            }
+            if retired_offer.is_some() || unused_offer.is_some() {
+                tauri::async_runtime::spawn_blocking(move || drop((retired_offer, unused_offer)));
             }
             interval
         } else {
@@ -540,6 +572,14 @@ async fn drive<R: Runtime>(app: AppHandle<R>, task: Arc<Task>) {
             _ = task.wake.notified() => (),
             _ = tokio::time::sleep(interval) => (),
         }
+    }
+    if let Some(offer) = task
+        .state
+        .lock()
+        .ok()
+        .and_then(|mut state| state.offer.take())
+    {
+        tauri::async_runtime::spawn_blocking(move || drop(offer));
     }
     if let Some(sessions) = app.try_state::<Sessions>()
         && let Ok(mut tasks) = sessions.0.lock()
@@ -557,6 +597,7 @@ struct Outcome {
     cursor_checked: bool,
     pending: bool,
     interrupted: bool,
+    offer: Option<Arc<Offer>>,
     interval: Duration,
 }
 
@@ -568,6 +609,7 @@ impl Outcome {
             cursor_checked: false,
             pending: matches!(phase, Phase::Pending | Phase::ReconciliationRequired),
             interrupted: false,
+            offer: None,
             interval: if phase == Phase::Quiet {
                 QUIET_INTERVAL
             } else {
@@ -646,7 +688,10 @@ async fn cycle<R: Runtime>(app: &AppHandle<R>, task: &Task) -> Outcome {
     };
     let mut outcome = match result {
         Ok(Exchange::Unchanged) => Outcome::new(Phase::Quiet),
-        Ok(Exchange::Reconcile(_inputs)) => Outcome::new(Phase::ReconciliationRequired),
+        Ok(Exchange::Reconcile(inputs)) => Outcome {
+            offer: Offer::stage(task, inputs),
+            ..Outcome::new(Phase::ReconciliationRequired)
+        },
         Ok(Exchange::PendingMutation) => Outcome::new(Phase::Pending),
         Ok(Exchange::Published | Exchange::Integrated | Exchange::RemoteAdvanced) => Outcome {
             interval: Duration::ZERO,

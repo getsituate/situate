@@ -7,6 +7,7 @@ use git2::{Blob, ObjectType, Oid, Repository};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 pub mod apply;
+pub mod review;
 
 const MAX_TRACE_STEPS: usize = 1_000_000;
 const MAX_TEXT_BYTES: usize = 1024 * 1024;
