@@ -35,6 +35,10 @@ pub(crate) fn active() -> bool {
     STEP.get().is_some()
 }
 
+pub(crate) fn publisher() -> bool {
+    STEP.get() == Some(&"publisher")
+}
+
 pub(crate) fn publication_trace(stage: &'static str) {
     if matches!(STEP.get().copied(), Some("setup" | "publisher")) {
         super::progress("", stage, serde_json::Value::Null);
