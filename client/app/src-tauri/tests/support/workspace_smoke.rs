@@ -23,7 +23,15 @@ pub async fn smoke_parent(app: tauri::AppHandle) -> Result<Entry, String> {
                         .as_nanos()
                 )
             };
-            let path = inner.path.parent().unwrap().join(name);
+            let parent = inner.path.parent().unwrap();
+            // Restore cannot install inside application data, even in a disposable run.
+            #[cfg(target_os = "macos")]
+            let parent = if crate::native_smoke::sync::active() {
+                parent.parent().ok_or("Missing isolated workspace parent")?
+            } else {
+                parent
+            };
+            let path = parent.join(name);
             fs::create_dir(&path).map_err(|e| e.to_string())?;
             situate_core::workspaces::location(&path)?
         };
