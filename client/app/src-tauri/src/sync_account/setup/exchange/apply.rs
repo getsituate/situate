@@ -1,14 +1,15 @@
 use situate_core::{
     content::{
-        ContentError,
-        sync_apply::{ApplyError, FastForward},
+        ContentError, ContentStore,
+        sync_apply::{ApplyError, FileIntegration},
     },
     sync_mutation_journal::MutationJournal,
     sync_pin::{Pin, PinStore},
 };
 
 use super::{
-    ExchangeError, Integrated, OpenLinkedBinding, OpenSession, Store, cursor::Cursor,
+    ExchangeError, Integrated, OpenLinkedBinding, OpenSession, Store,
+    cursor::{Cursor, LocalResolution},
     recheck_binding,
 };
 use crate::sync_account::upload::{OpenWorkspaceCapture, PrepareError};
@@ -49,9 +50,47 @@ pub(super) fn integrate(
     checkpoint: Checkpoint<'_>,
     incoming: Integrated,
     capture: &OpenWorkspaceCapture,
-    plan: Option<FastForward<'_>>,
+    plan: Option<FileIntegration<'_>>,
 ) -> Result<(), ExchangeError> {
-    let Checkpoint { cursor, old, pin } = checkpoint;
+    with_current(session, binding, &checkpoint, capture, |store| {
+        if let Some(plan) = plan {
+            plan.apply(store).map_err(apply_error)?;
+        }
+        let mut next = checkpoint.old;
+        next.integrate(incoming);
+        next.offered = None;
+        next.resolution = None;
+        checkpoint.cursor.save(next)?;
+        Ok(())
+    })
+}
+
+pub(super) fn resolve_locally(
+    session: &OpenSession<'_>,
+    binding: &OpenLinkedBinding,
+    checkpoint: Checkpoint<'_>,
+    capture: &OpenWorkspaceCapture,
+    plan: FileIntegration<'_>,
+    resolution: LocalResolution,
+) -> Result<(), ExchangeError> {
+    with_current(session, binding, &checkpoint, capture, |store| {
+        checkpoint.cursor.save(Cursor {
+            offered: None,
+            resolution: Some(resolution),
+            ..checkpoint.old
+        })?;
+        plan.apply(store).map_err(apply_error)
+    })
+}
+
+fn with_current(
+    session: &OpenSession<'_>,
+    binding: &OpenLinkedBinding,
+    checkpoint: &Checkpoint<'_>,
+    capture: &OpenWorkspaceCapture,
+    action: impl FnOnce(&mut ContentStore) -> Result<(), ExchangeError>,
+) -> Result<(), ExchangeError> {
+    let Checkpoint { cursor, old, pin } = *checkpoint;
     session
         .workspaces
         .with_sync_writer(
@@ -81,14 +120,7 @@ pub(super) fn integrate(
                         return Err(ExchangeError::Apply(ApplyError::Stale));
                     }
                     recheck_binding(binding)?;
-                    if let Some(plan) = plan {
-                        plan.apply(store).map_err(apply_error)?;
-                    }
-                    let mut next = old;
-                    next.integrate(incoming);
-                    next.offered = None;
-                    cursor.save(next)?;
-                    Ok(())
+                    action(store)
                 })
             },
         )

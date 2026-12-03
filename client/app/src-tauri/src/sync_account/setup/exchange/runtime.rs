@@ -15,8 +15,8 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use super::{
-    Exchange, ExchangeError, OpenLinkedBinding, OpenSession, Poll, Store, run, target,
-    verified::Cache,
+    Exchange, ExchangeError, OpenLinkedBinding, OpenSession, Poll, PreservedFiles, Store, run,
+    target, verified::Cache,
 };
 use crate::{
     sync_account::{
@@ -67,6 +67,8 @@ pub(crate) struct Status {
 pub(crate) struct Reply {
     scope: String,
     status: Option<Status>,
+    #[serde(rename = "preservedFiles", skip_serializing_if = "Vec::is_empty")]
+    preserved_files: Vec<PreservedFiles>,
 }
 
 #[derive(Deserialize)]
@@ -92,6 +94,7 @@ struct State {
     paused: bool,
     interrupted: bool,
     offer: Option<Arc<Offer>>,
+    preserved_files: Vec<PreservedFiles>,
 }
 
 impl State {
@@ -114,6 +117,7 @@ impl State {
             paused,
             interrupted: false,
             offer: None,
+            preserved_files: vec![],
         }
     }
 
@@ -177,6 +181,10 @@ impl State {
         if self.generation != check.generation {
             return None;
         }
+        let resolved = !outcome.preserved_files.is_empty();
+        if resolved {
+            self.preserved_files = outcome.preserved_files;
+        }
         self.status.check_id = check.ticket.or_else(|| {
             (old.phase == Phase::Quiet && outcome.phase == Phase::Quiet)
                 .then_some(old.check_id)
@@ -188,14 +196,14 @@ impl State {
         if outcome.interval.is_zero() && !check.follow_up {
             self.follow_up = true;
             self.status.phase = Phase::Checking;
-            return (old != self.status).then_some(self.status);
+            return (old != self.status || resolved).then_some(self.status);
         }
         self.status.phase = outcome.phase;
         if outcome.phase == Phase::Quiet {
             self.status.known_pending = false;
         }
         // A ticket needs a terminal event even when its visible phase did not change.
-        (old != self.status || check.ticket.is_some()).then_some(self.status)
+        (old != self.status || check.ticket.is_some() || resolved).then_some(self.status)
     }
 }
 
@@ -212,6 +220,15 @@ struct Task {
 impl Task {
     fn status(&self) -> Option<Status> {
         Some(self.state.lock().ok()?.status)
+    }
+
+    fn reply(&self) -> Reply {
+        let state = self.state.lock().ok();
+        Reply {
+            scope: self.scope.clone(),
+            status: state.as_ref().map(|state| state.status),
+            preserved_files: state.map_or_else(Vec::new, |state| state.preserved_files.clone()),
+        }
     }
 
     fn paused(&self) -> bool {
@@ -355,16 +372,14 @@ pub(crate) async fn workspace_sync_runtime(
             return Ok(Reply {
                 scope,
                 status: None,
+                preserved_files: vec![],
             });
         };
         if let Request::Resume { email: Some(email) } = &request {
             handle.block_on(select_sign_in(&app, &task, email))?;
         }
         if matches!(request, Request::Status) {
-            return Ok(Reply {
-                scope,
-                status: task.status(),
-            });
+            return Ok(task.reply());
         }
         let (status, retired_offer) =
             workspaces::with_authorized_control(&app, &window, &task.authorization, || {
@@ -391,8 +406,8 @@ pub(crate) async fn workspace_sync_runtime(
         drop(retired_offer);
         task.wake.notify_one();
         Ok(Reply {
-            scope,
             status: Some(status),
+            ..task.reply()
         })
     })
     .await
@@ -468,15 +483,9 @@ fn admits<R: Runtime>(app: &AppHandle<R>, task: &Task, respect_pause: bool) -> b
 }
 
 fn emit<R: Runtime>(app: &AppHandle<R>, task: &Task, status: Status) {
-    if !task.cancel.is_cancelled() && task.status() == Some(status) {
-        let _ = app.emit_to(
-            task.window.as_str(),
-            EVENT,
-            Reply {
-                scope: task.scope.clone(),
-                status: Some(status),
-            },
-        );
+    let reply = task.reply();
+    if !task.cancel.is_cancelled() && reply.status == Some(status) {
+        let _ = app.emit_to(task.window.as_str(), EVENT, reply);
     }
 }
 
@@ -590,6 +599,7 @@ struct Outcome {
     pending: bool,
     interrupted: bool,
     offer: Option<Arc<Offer>>,
+    preserved_files: Vec<PreservedFiles>,
     interval: Duration,
 }
 
@@ -602,6 +612,7 @@ impl Outcome {
             pending: matches!(phase, Phase::Pending | Phase::ReconciliationRequired),
             interrupted: false,
             offer: None,
+            preserved_files: vec![],
             interval: if phase == Phase::Quiet {
                 QUIET_INTERVAL
             } else {
@@ -690,6 +701,11 @@ async fn cycle<R: Runtime>(app: &AppHandle<R>, task: &Task, cache: &mut Option<C
             ..Outcome::new(Phase::ReconciliationRequired)
         },
         Ok(Exchange::PendingMutation) => Outcome::new(Phase::Pending),
+        Ok(Exchange::Resolved(preserved_files)) => Outcome {
+            preserved_files,
+            interval: Duration::ZERO,
+            ..Outcome::new(Phase::Pending)
+        },
         Ok(Exchange::Published | Exchange::Integrated | Exchange::RemoteAdvanced) => Outcome {
             interval: Duration::ZERO,
             ..Outcome::new(Phase::Pending)
@@ -872,6 +888,7 @@ mod tests {
         let reply = serde_json::to_value(Reply {
             scope: "synthetic-workspace".into(),
             status: Some(status),
+            preserved_files: vec![],
         })
         .unwrap();
         assert_eq!(

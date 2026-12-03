@@ -318,10 +318,20 @@ for (const matches of [true, false]) {
       assert.equal(await send("receiver stopped 1"), "!");
       directoryBytesVerified = true;
       assert.equal(await send("receiver directoryApplied 1"), "");
+      assert.equal(await send("receiver stopped 1"), "!");
+      assert.equal(await send("receiver conflictOffline 1"), "");
+      assert.equal(await send("receiver conflictOnline 1"), "!");
+      assert.equal(await send("receiver receiverEdited 1"), "");
+      assert.equal(await send("publisher publisherEdited 1"), "");
+      assert.equal(await send("receiver conflictOnline 1"), "");
+      assert.equal(await send("receiver resolutionSent 1"), "");
+      assert.equal(await send("publisher continued 1"), "");
       assert.equal(await send("receiver stopped 1"), "");
       assert.deepEqual(gate.slice(4), [
         "directory absent",
         "directory verified",
+        false,
+        true,
       ]);
     } finally {
       await bridge.close();

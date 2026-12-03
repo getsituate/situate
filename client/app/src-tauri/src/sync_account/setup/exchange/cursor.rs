@@ -30,9 +30,20 @@ pub(super) struct Cursor {
     pub(super) offered: Option<Offer>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) integrated_at: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) resolution: Option<LocalResolution>,
 }
 
 impl Cursor {
+    pub(super) fn can_publish_resolution(&self, remote: Integrated, local: Digest) -> bool {
+        self.resolution.is_some_and(|resolution| {
+            resolution.predecessor == remote
+                && resolution.after == local
+                && resolution.before != local
+                && remote.domains != local
+        })
+    }
+
     pub(super) fn integrate(&mut self, snapshot: Integrated) {
         if self.integrated != Some(snapshot) {
             self.integrated = Some(snapshot);
@@ -80,6 +91,16 @@ impl ExactHead {
 pub(super) struct Offer {
     pub(super) operation: Id,
     pub(super) captured: Integrated,
+}
+
+/// The exact unpublished local result. This is not a service receipt or a
+/// baseline for claiming the predecessor's workspace state has been installed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct LocalResolution {
+    pub(super) predecessor: Integrated,
+    pub(super) before: Digest,
+    pub(super) after: Digest,
 }
 
 // This lock serializes exchanges for one local binding, not workspace access.
@@ -183,6 +204,12 @@ impl Store {
         if let Some(offer) = cursor.offered.filter(|offer| {
             offer.operation == exact.body().operation && offer.captured.head == head
         }) {
+            if let Some(resolution) = cursor.resolution {
+                if resolution.after != offer.captured.domains {
+                    return Err(invalid());
+                }
+                cursor.resolution = None;
+            }
             cursor.integrate(offer.captured);
             self.save(cursor)
         } else if cursor.integrated.is_none() && cursor.offered.is_none() {
@@ -243,6 +270,15 @@ mod tests {
     use super::*;
 
     #[test]
+    fn reads_integration_state_written_before_local_resolution_intents() {
+        let raw = br#"{"integrated":null,"offered":null,"integrated_at":25}"#;
+        let reopened: Cursor = serde_json::from_slice(raw).unwrap();
+        assert_eq!(reopened.integrated_at, Some(25));
+        assert_eq!(reopened.resolution, None);
+        assert_eq!(serde_json::to_vec(&reopened).unwrap(), raw);
+    }
+
+    #[test]
     fn reopens_only_committed_cursor_and_promotes_only_the_offered_head() {
         let data = tempfile::tempdir().unwrap();
         let target = PinScope {
@@ -286,10 +322,20 @@ mod tests {
                 domains: [8; 32],
             },
         };
+        let predecessor = Integrated {
+            head: ExactHead::new(1, &head(9)),
+            domains: [10; 32],
+        };
+        let resolution = LocalResolution {
+            predecessor,
+            before: [11; 32],
+            after: offer.captured.domains,
+        };
         let store = Store::acquire(data.path(), target).unwrap();
         store
             .save(Cursor {
                 offered: Some(offer),
+                resolution: Some(resolution),
                 ..Cursor::default()
             })
             .unwrap();
@@ -299,7 +345,17 @@ mod tests {
         let path = dir.join(target.binding.to_string());
         fs::copy(&path, dir.join(format!("{}.stage", target.binding))).unwrap();
         let store = Store::acquire(data.path(), target).unwrap();
-        assert!(store.load().unwrap().integrated.is_none());
+        let pending = store.load().unwrap();
+        assert!(pending.integrated.is_none() && pending.integrated_at.is_none());
+        assert!(pending.can_publish_resolution(predecessor, offer.captured.domains));
+        assert!(!pending.can_publish_resolution(predecessor, resolution.before));
+        assert!(!pending.can_publish_resolution(
+            Integrated {
+                head: ExactHead::new(1, &head(8)),
+                ..predecessor
+            },
+            offer.captured.domains
+        ));
         assert!(store.confirm(1, &entry([9; 32], 7)).is_err());
         assert!(store.confirm(1, &entry(offer.operation, 10)).is_err());
         assert!(store.confirm(2, &entry(offer.operation, 7)).is_err());
@@ -307,6 +363,7 @@ mod tests {
         store.confirm(1, &entry(offer.operation, 7)).unwrap();
         let applied = store.load().unwrap();
         assert!(applied.integrated_at.is_some());
+        assert!(applied.resolution.is_none());
         store.confirm(1, &entry(offer.operation, 7)).unwrap();
         drop(store);
         let store = Store::acquire(data.path(), target).unwrap();

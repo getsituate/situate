@@ -56,6 +56,14 @@ async function run(action: "resume" | "syncNow" | "pause", email?: string) {
   <section class="settings-group" :aria-labelledby="`${id}-status`">
     <h3 :id="`${id}-status`">{{ exchangeLabel(exchange) }}</h3>
     <SyncLastIntegrated :exchange="exchange" />
+    <div v-if="exchange.preservedFiles?.length" role="status">
+      <p>{{ t("syncExchange.versionsKept") }}</p>
+      <ul>
+        <li v-for="entry in exchange.preservedFiles" :key="entry.copy">
+          {{ t("syncExchange.preservedPair", entry) }}
+        </li>
+      </ul>
+    </div>
     <p v-if="exchange.phase === 'reconciliationRequired'">
       {{ t("syncExchange.reconciliationHelp") }}
     </p>

@@ -150,6 +150,16 @@ impl StagedWorkspaceHeader {
     pub fn workspace_identity(&self) -> io::Result<String> {
         WorkspaceHeader::read(&self.marker)?.validate(None)
     }
+
+    #[cfg(target_os = "macos")]
+    pub fn language(&self) -> io::Result<localization::Language> {
+        let header = WorkspaceHeader::read(&self.marker)?;
+        let defaults = localization::Preferences::initial("en", None, None, None);
+        let (_, preferences, _) =
+            localization::decode(header.localization.as_deref().map(str::as_bytes), &defaults)
+                .map_err(io::Error::other)?;
+        Ok(preferences.language)
+    }
 }
 
 /// Restores only the identity, compatibility and onboarding records. The remaining domains

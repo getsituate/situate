@@ -27,7 +27,11 @@ For ordinary file conflicts, the core prepares a private result tree from the ex
 
 A private retained merge keeps the reviewed tree and both original parent histories reachable without creating an active ref. A historical selector can still name an exact file in either retained history. Reachability does not establish that a live reference follows the file into the result tree.
 
-Released live-reference readers walk only the active linear history. A foreign anchor is not on that chain, and a plain change commit that replaces one file with another at the same path can make an older reader follow the replacement. A two-parent commit on the active chain is rejected outright. Keep the retained merge out of workspace capture and manifests until a compatible active history preserves those distinctions and mixed-version writes are verified to preserve the retained refs. Without lineage evidence, a live reference remains unresolved. See <<adr-0010>> and <<adr-0015>>.
+The active history uses the existing linear creation records for an additive resolution. Its separate retained ref binds the exact active result to both inputs and their verified copy paths. Capture and restore validate the retained ref and replay the resolution against the input trees; unrelated private comparison refs cannot travel with a revision.
+
+A device that still has the exact incoming input can adopt the published result instead of making another copy. It moves the named version to the free copy path without replacing an occupant, then installs the other version at the now-free original path. Writes through an already-open handle still reach the preserved file. The durable intent remains if the operation is interrupted or a path no longer matches. Other workspace domains must already agree for this path to apply.
+
+A live selector on the active linear history follows that history. A selector from the incoming history follows a copy only when the original lineage reaches the exact source path in one verified resolution on the active chain. Matching a pathname or bytes does not establish that relationship. Older readers do not follow the retained copy mapping; the ordinary Git commits and both original histories remain present. A two-parent commit never becomes active history. See <<adr-0010>> and <<adr-0015>>.
 
 ==== Publish and resume
 

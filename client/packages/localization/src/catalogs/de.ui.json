@@ -435,6 +435,8 @@
   "syncExchange.reconciliationRequired": "Änderungen müssen geprüft werden",
   "syncExchange.lastSynced": "Zuletzt synchronisiert",
   "syncExchange.reconciliationHelp": "Lokale Änderungen bleiben auf diesem Gerät. Die Synchronisierung ersetzt sie nicht, solange die Änderungen geprüft werden müssen.",
+  "syncExchange.versionsKept": "Beide Versionen bleiben auf diesem Gerät erhalten.",
+  "syncExchange.preservedPair": "{primary} und {copy}",
   "syncConflict.title": "Synchronisierungskonflikte",
   "syncConflict.compare": "Versionen vergleichen",
   "syncConflict.compareItem": "Versionen von {name} vergleichen",

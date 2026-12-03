@@ -387,6 +387,7 @@
   "native.content.storage.failed": "Content storage failed. Check workspace storage and try again.",
   "native.content.history.unavailable": "Workspace history is unavailable. Check workspace storage and try again.",
   "native.content.history.syncApplyInterrupted": "Synchronization was interrupted while applying changes. Both versions were kept. The workspace history needs repair before you can continue.",
+  "native.content.conflictCopyName": "Conflict copy",
   "native.content.history.pathTooLong": "The folder path is too long to open workspace history on Windows. Move the whole workspace folder closer to the drive root, then open it from the new location.",
   "native.content.path.unsafe": "The content path is unsafe or unsupported.",
   "native.content.base.mismatch": "The base text does not match its revision.",

@@ -35,7 +35,7 @@ export function useSyncSetupStatus(
         sync.value = {
           status: sync.value?.status === "published" ? "published" : "linked",
           transfer: null,
-          exchange: reply.status,
+          exchange: { ...reply.status, preservedFiles: reply.preservedFiles },
         };
       };
       const readExchange = async () => {
