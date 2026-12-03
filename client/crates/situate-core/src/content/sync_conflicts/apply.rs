@@ -68,8 +68,9 @@ pub struct StagedConflictTree {
     tree: Oid,
     revisions: ConflictRevisions,
     selects_incoming: bool,
-    preserves_local_entries: bool,
+    preserves_local_lineage: bool,
     rewrote_identities: bool,
+    writes: BTreeSet<String>,
 }
 
 impl StagedConflictTree {
@@ -104,6 +105,7 @@ pub fn prepare_conflict_tree(
         reviewed,
         &confirmed.entries,
         false,
+        BTreeSet::new(),
         private_staging,
     )
 }
@@ -129,14 +131,22 @@ fn prepare_verified_tree(
     reviewed: &ConflictPlan,
     resolutions: &[Resolution],
     regenerate_ids: bool,
+    writes: BTreeSet<String>,
     private_staging: &Path,
 ) -> Result<StagedConflictTree, PreparationError> {
-    let (layout, selects_incoming, preserves_local_entries) =
-        reviewed_layout(local, incoming, reviewed, resolutions, regenerate_ids)?;
+    let (layout, selects_incoming, preserves_local_lineage) = reviewed_layout(
+        local,
+        incoming,
+        reviewed,
+        resolutions,
+        regenerate_ids,
+        &writes,
+    )?;
     layout.stage(
         reviewed.revisions,
         selects_incoming,
-        preserves_local_entries,
+        preserves_local_lineage,
+        writes,
         private_staging,
     )
 }
@@ -147,6 +157,7 @@ fn reviewed_layout<'a>(
     reviewed: &'a ConflictPlan,
     resolutions: &[Resolution],
     regenerate_ids: bool,
+    writes: &BTreeSet<String>,
 ) -> Result<(Layout<'a>, bool, bool), PreparationError> {
     let revisions = reviewed.revisions;
     let mut choices = BTreeMap::new();
@@ -249,7 +260,7 @@ fn reviewed_layout<'a>(
     let selects_incoming = choices
         .values()
         .all(|choice| matches!(choice, Choice::Incoming));
-    let preserves_local_entries =
+    let preserves_local_lineage =
         reviewed
             .entries
             .iter()
@@ -257,17 +268,20 @@ fn reviewed_layout<'a>(
             .all(|(entry, row)| match &row.proposal {
                 Proposal::Remove => matches!(row.local, ComparedEntry::Absent),
                 Proposal::Reuse(selected) => match &row.local {
-                    ComparedEntry::Present(local) => selected == local,
+                    ComparedEntry::Present(local) => {
+                        selected == local
+                            || writes.contains(&local.path) && selected.path == local.path
+                    }
                     ComparedEntry::Absent => true,
                     ComparedEntry::Unproven => false,
                 },
-                Proposal::MergedText { .. } => false,
+                Proposal::MergedText { path, .. } => writes.contains(path),
                 Proposal::Review(_) => match choices[&entry] {
                     Choice::Local | Choice::KeepBoth { .. } => true,
                     Choice::Incoming => matches!(row.local, ComparedEntry::Absent),
                 },
             });
-    Ok((layout, selects_incoming, preserves_local_entries))
+    Ok((layout, selects_incoming, preserves_local_lineage))
 }
 
 struct Inputs<'a> {
@@ -439,7 +453,8 @@ impl<'a> Layout<'a> {
         self,
         revisions: ConflictRevisions,
         selects_incoming: bool,
-        preserves_local_entries: bool,
+        preserves_local_lineage: bool,
+        writes: BTreeSet<String>,
         parent: &Path,
     ) -> Result<StagedConflictTree, PreparationError> {
         let directory = tempfile::tempdir_in(staging_parent(parent)?)?;
@@ -468,8 +483,9 @@ impl<'a> Layout<'a> {
             tree,
             revisions,
             selects_incoming,
-            preserves_local_entries,
+            preserves_local_lineage,
             rewrote_identities: self.rewrote_identities,
+            writes,
         })
     }
 }

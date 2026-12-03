@@ -1,6 +1,6 @@
 use super::super::{
     BlobSource, Choice,
-    automatic::{automatic_choices, project_copy},
+    automatic::{MAX_WRITES, automatic_choices, project_copy, proven_writes},
     named_copy, reviewed_layout, verified_blob,
 };
 use crate::{
@@ -15,7 +15,7 @@ use crate::{
 };
 use git2::{Oid, Repository};
 use serde::{Deserialize, Serialize};
-use std::{borrow::Cow, collections::HashMap, path::Path};
+use std::{collections::HashMap, path::Path};
 
 const MAX_WITNESS_BYTES: usize = 64 * 1024;
 const MAX_COPIES: usize = 256;
@@ -28,6 +28,8 @@ pub(crate) struct Witness {
     pub(crate) copies: Vec<ResolvedCopy>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     identity_projection: Option<IdentityProjection>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) writes: Vec<String>,
 }
 
 #[derive(Clone, Copy, Deserialize, Eq, PartialEq, Serialize)]
@@ -45,6 +47,12 @@ impl Witness {
         let witness: Self = serde_json::from_str(encoded).map_err(|_| invalid())?;
         if witness.projection != projection.to_string()
             || witness.copies.len() > MAX_COPIES
+            || witness.writes.len() > MAX_WRITES
+            || witness.writes.windows(2).any(|pair| pair[0] >= pair[1])
+            || witness
+                .writes
+                .iter()
+                .any(|path| paths::validate_portable_path(path).is_err())
             || witness.message()? != message
         {
             return Err(invalid());
@@ -76,16 +84,17 @@ impl Witness {
         tree: Oid,
         projection: Oid,
     ) -> Result<()> {
-        if *self
-            != Self::replay(
-                repo,
-                local,
-                incoming,
-                tree,
-                projection,
-                &self.label,
-                self.identity_projection.is_some(),
-            )?
+        if repo.find_commit(projection)?.tree_id() != tree
+            || *self
+                != Self::replay(
+                    repo,
+                    local,
+                    incoming,
+                    projection,
+                    &self.label,
+                    self.identity_projection.is_some(),
+                    !self.writes.is_empty(),
+                )?
         {
             return Err(invalid());
         }
@@ -96,10 +105,10 @@ impl Witness {
         repo: &Repository,
         local: Oid,
         incoming: Oid,
-        tree: Oid,
         projection: Oid,
         label: &str,
         regenerate_ids: bool,
+        include_writes: bool,
     ) -> Result<Self> {
         // These planning and naming rules determine the v1 witness.
         portable_name(label)?;
@@ -108,14 +117,22 @@ impl Witness {
         }
         let plan = plan_conflicts(repo, local, repo, incoming)?;
         let choices = automatic_choices(repo, repo, &plan, label).map_err(|_| invalid())?;
+        let writes = if include_writes {
+            proven_writes(repo, repo, &plan)?
+        } else {
+            Default::default()
+        };
         let (layout, _, preserves_local) =
-            reviewed_layout(repo, repo, &plan, &choices, regenerate_ids).map_err(|_| invalid())?;
-        if !preserves_local || tree_image(repo, tree)? != layout.image {
+            reviewed_layout(repo, repo, &plan, &choices, regenerate_ids, &writes)
+                .map_err(|_| invalid())?;
+        if !preserves_local
+            || tree_image(repo, repo.find_commit(projection)?.tree_id())? != layout.image
+        {
             return Err(invalid());
         }
         for (blob, source) in layout.blobs {
-            if let BlobSource::Generated(Cow::Owned(bytes)) = source
-                && verified_blob(repo, blob)?.content() != bytes
+            if let BlobSource::Generated(bytes) = source
+                && verified_blob(repo, blob)?.content() != bytes.as_ref()
             {
                 return Err(invalid());
             }
@@ -155,6 +172,7 @@ impl Witness {
             identity_projection: layout
                 .rewrote_identities
                 .then_some(IdentityProjection::TaskIdsV1),
+            writes: writes.into_iter().collect(),
         })
     }
 }

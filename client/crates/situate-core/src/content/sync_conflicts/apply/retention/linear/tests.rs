@@ -375,6 +375,7 @@ fn legacy_witness_with_original_task_bytes_still_replays_without_rewriting() {
     let blobs = evidence.copy_blobs(&repo, &evidence.copies[0]).unwrap();
     assert_eq!(blobs.source_blob, blobs.copy_blob);
     assert!(blobs.identities.is_empty());
+    assert!(evidence.writes.is_empty());
     assert_eq!(repo.find_blob(blobs.copy_blob).unwrap().content(), original);
 
     let side = repo.find_commit(roots.retained[0].1).unwrap();
@@ -405,6 +406,76 @@ fn legacy_witness_with_original_task_bytes_still_replays_without_rewriting() {
 }
 
 #[test]
+fn clean_merge_rejects_unproven_transitions_and_paths_that_moved_away_and_back() {
+    let base = b"first\ncommon\ncommon\nlast\n";
+    for observed in [true, false] {
+        let (mut local, mut incoming, _) = diverged(&[("note.md", base)]);
+        let write = || Operation::Write {
+            path: "note.md".into(),
+        };
+        local.complete(write(), &[("note.md", b"left\ncommon\ncommon\nlast\n")]);
+        if observed {
+            incoming.observe(&[("note.md", b"first\ncommon\ncommon\nundocumented\n")]);
+        } else {
+            incoming.complete(moved("note.md", "elsewhere.md"), &[("elsewhere.md", base)]);
+            incoming.complete(moved("elsewhere.md", "note.md"), &[("note.md", base)]);
+        }
+        incoming.complete(write(), &[("note.md", b"first\ncommon\ncommon\nright\n")]);
+        let review = plan(&local, &incoming);
+        assert!(matches!(
+            review.entries[0].proposal,
+            Proposal::MergedText { .. }
+        ));
+        let parent = tempfile::tempdir().unwrap();
+        assert!(
+            prepare_automatic_file_resolution(
+                &local.repo,
+                &incoming.repo,
+                &review,
+                "Conflict copy",
+                parent.path()
+            )
+            .is_err()
+        );
+        assert_eq!(parent.path().read_dir().unwrap().count(), 0);
+    }
+}
+
+#[test]
+fn a_proven_peer_write_without_a_local_delta_cannot_create_a_witness() {
+    let (mut local, mut incoming, _) = diverged(&[("note.md", b"base"), ("other.md", b"other")]);
+    local.complete(
+        Operation::Write {
+            path: "note.md".into(),
+        },
+        &[("note.md", b"local"), ("other.md", b"other")],
+    );
+    for other in [b"temporary".as_slice(), b"other"] {
+        incoming.complete(
+            Operation::Write {
+                path: "other.md".into(),
+            },
+            &[("note.md", b"base"), ("other.md", other)],
+        );
+    }
+    let review = plan(&local, &incoming);
+    let parent = tempfile::tempdir().unwrap();
+    let staged = prepare_automatic_file_resolution(
+        &local.repo,
+        &incoming.repo,
+        &review,
+        "Conflict copy",
+        parent.path(),
+    )
+    .unwrap();
+    let retained = retain_reviewed_merge(staged, &local.repo, &incoming.repo).unwrap();
+    assert!(matches!(
+        prove_automatic_resolution(retained),
+        Err(LinearProofError::UnsupportedHistory)
+    ));
+}
+
+#[test]
 fn additive_projection_rejects_rebinding_an_equal_byte_file_to_a_different_identity() {
     let (mut local, mut incoming, _) = diverged(&[("base", b"base")]);
     local.observe(&[("base", b"base"), ("same.txt", b"same")]);
@@ -417,7 +488,7 @@ fn additive_projection_rejects_rebinding_an_equal_byte_file_to_a_different_ident
     let parent = tempfile::tempdir().unwrap();
     let retained = retain(&local, &incoming, &review, true, parent.path());
     assert!(matches!(
-        prove_additive_resolution(retained),
+        prove_automatic_resolution(retained),
         Err(LinearProofError::UnsupportedHistory)
     ));
     assert_eq!(parent.path().read_dir().unwrap().count(), 0);

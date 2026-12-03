@@ -204,11 +204,31 @@ fn automatic_resolution_keeps_both_files_and_clean_changes_without_touching_inpu
         ("photo.bin", b"\x00base"),
         ("clean.txt", b"first\ncommon\ncommon\nlast\n"),
     ]);
+    local.complete(
+        Operation::Write {
+            path: "clean.txt".into(),
+        },
+        &[
+            ("Notes/plan.md", b"base\n"),
+            ("photo.bin", b"\x00base"),
+            ("clean.txt", b"left\ncommon\ncommon\nlast\n"),
+        ],
+    );
     local.observe(&[
         ("Notes/plan.md", b"local\n"),
         ("photo.bin", b"\x00local"),
         ("clean.txt", b"left\ncommon\ncommon\nlast\n"),
     ]);
+    incoming.complete(
+        Operation::Write {
+            path: "clean.txt".into(),
+        },
+        &[
+            ("Notes/plan.md", b"base\n"),
+            ("photo.bin", b"\x00base"),
+            ("clean.txt", b"first\ncommon\ncommon\nright\n"),
+        ],
+    );
     incoming.observe(&[
         ("Notes/plan.md", b"incoming\n"),
         ("Notes/PLAN (CONFLICT COPY).MD", b"existing copy"),
