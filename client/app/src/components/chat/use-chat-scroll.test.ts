@@ -333,6 +333,21 @@ test("a layout-induced scroll event does not cancel following", async () => {
   expect(chat.element.scrollTop).toBe(1400);
 });
 
+test("a scroll offset shifted without input returns to the live end", async () => {
+  const chat = await view();
+  chat.element.scrollTop = 756;
+  chat.control.capture();
+  expect(chat.element.scrollTop).toBe(800);
+});
+
+test("an upward gesture without movement still follows when a short chat grows", async () => {
+  const chat = await view(undefined, 200);
+  chat.control.wheel(new WheelEvent("wheel", { deltaY: -120 }));
+  chat.dimensions.contentHeight = 1000;
+  resize();
+  expect(chat.element.scrollTop).toBe(800);
+});
+
 test.each(["summary", "work-history"] as const)(
   "inspecting %s suspends following even if the viewport is still at the end",
   async (target) => {
@@ -354,15 +369,24 @@ test.each(["summary", "work-history"] as const)(
   },
 );
 
-test("upward wheel input cancels a pending resize before the scroll event arrives", async () => {
+test("small upward scrolls can add up to leaving the live end", async () => {
   const chat = await view();
-  chat.control.wheel(new WheelEvent("wheel", { deltaY: -120 }));
+  for (const top of [760, 720, 680]) {
+    chat.control.wheel(new WheelEvent("wheel", { deltaY: -40 }));
+    chat.move(top);
+    expect(chat.element.scrollTop).toBe(top);
+    paint();
+  }
   chat.dimensions.contentHeight = 1500;
   resize();
-  expect(chat.element.scrollTop).toBe(800);
-  chat.move(680);
+  expect(chat.element.scrollTop).toBe(680);
+});
+
+test("returning to the end overrides a movement awaiting its scroll event", async () => {
+  const chat = await view();
+  chat.element.scrollTop = 100;
   chat.control.follow();
-  expect(chat.element.scrollTop).toBe(1300);
+  expect(chat.element.scrollTop).toBe(800);
 });
 
 test.each(["wheel", "touch"])(

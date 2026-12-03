@@ -67,7 +67,9 @@ const elapsed = computed(() =>
         :is="targets.length ? SituateButton : 'div'"
         :variant="targets.length ? 'plain' : undefined"
         :class="targets.length ? 'work-history-toggle' : 'work-history-time'"
-        :data-chat-disclosure="targets.length ? '' : undefined"
+        :data-chat-disclosure="
+          targets.length && !period.active ? '' : undefined
+        "
         :aria-expanded="targets.length ? expanded : undefined"
         :aria-controls="targets.length ? targets.join(' ') : undefined"
         :aria-labelledby="

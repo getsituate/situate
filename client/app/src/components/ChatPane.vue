@@ -1095,6 +1095,11 @@ defineExpose({
             tabindex="-1"
             @scroll="captureScroll"
             @wheel.passive="chatScroll.wheel"
+            @keydown.up.down.page-up.page-down.home.end.space.tab="
+              chatScroll.noteScrollInput
+            "
+            @touchmove.passive="chatScroll.noteScrollInput"
+            @pointerdown.self="chatScroll.noteScrollInput"
             @click.capture="chatScroll.inspect"
           >
             <div ref="transcriptContent">

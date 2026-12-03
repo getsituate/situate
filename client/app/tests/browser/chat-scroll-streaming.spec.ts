@@ -134,13 +134,10 @@ test(
       bounds.x + bounds.width / 2,
       bounds.y + bounds.height / 2,
     );
-    const readingTop = await region.evaluate(
-      (element) => element.scrollTop - 400,
-    );
-    await page.mouse.wheel(0, -400);
-    await expect
-      .poll(() => region.evaluate((element) => element.scrollTop))
-      .toBeCloseTo(readingTop, 0);
+    for (let step = 1; step <= 4; step++) {
+      await page.mouse.wheel(0, -35);
+      await expect.poll(distance).toBeCloseTo(step * 35, 0);
+    }
     await expect(
       page.getByRole("button", { name: "Scroll to end", exact: true }),
     ).toBeVisible();
