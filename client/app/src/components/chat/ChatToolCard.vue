@@ -5,7 +5,12 @@ import { t } from "@situate/localization";
 import ChatToolDetails from "./ChatToolDetails.vue";
 import ChatFileChanges from "./ChatFileChanges.vue";
 import ChatBatchChanges from "./ChatBatchChanges.vue";
-import { toolCaption, toolCategory, toolCategoryIcon } from "./work-history";
+import {
+  skillIdentity,
+  toolCaption,
+  toolCategory,
+  toolCategoryIcon,
+} from "./work-history";
 import { workspaceCoordinator } from "../../layout/registry";
 import type { DocumentReference } from "../../ai/document-sources/contract.js";
 
@@ -39,7 +44,12 @@ const status = computed(() => {
     return { kind: "cancelled", label: t("chat.cancelled") };
   return { kind: "interrupted", label: t("chat.interrupted") };
 });
-const plugin = computed(() => props.call.pluginName);
+const skill = computed(() =>
+  props.call.name === "load_plugin_skill"
+    ? skillIdentity(props.call)
+    : undefined,
+);
+const plugin = computed(() => skill.value?.plugin ?? props.call.pluginName);
 const links = computed(() =>
   batchOpen.value ? documentLinks(props.call) : [],
 );
@@ -92,7 +102,9 @@ function openDocument(document: DocumentReference) {
                     : "files.countMany",
                   { count: batch.files.length },
                 )
-              : toolCaption(call)
+              : skill
+                ? (skill.name ?? t("chat.skill"))
+                : toolCaption(call)
           }}</span>
           <span
             v-if="plugin"

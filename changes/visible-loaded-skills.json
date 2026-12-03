@@ -1,0 +1,34 @@
+{
+  "schemaVersion": 2,
+  "id": "visible-loaded-skills",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": [
+        {
+          "id": "visible-loaded-skills",
+          "type": "changed",
+          "platforms": ["macos"],
+          "title": "See which skills were loaded",
+          "paragraphs": [
+            "The chat shows loaded plugin skills even when tool activity is collapsed. Expand a skill group to see the individual calls and which plugins supplied the skills."
+          ]
+        }
+      ]
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": [
+        {
+          "id": "visible-loaded-skills",
+          "type": "changed",
+          "platforms": ["macos"],
+          "title": "Geladene Skills im Chat sehen",
+          "paragraphs": [
+            "Der Chat zeigt geladene Plugin-Skills auch bei eingeklappten Werkzeugaktivitäten. Klapp die Skill-Gruppe auf, um die einzelnen Aufrufe und die zugehörigen Plugins zu sehen."
+          ]
+        }
+      ]
+    }
+  }
+}

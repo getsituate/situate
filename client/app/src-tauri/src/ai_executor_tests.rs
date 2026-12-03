@@ -1027,6 +1027,8 @@ fn skill_catalog_and_load_use_the_same_captured_package() {
     let result = captured
         .load_skill("run-a", &json!({"id":"knowledge/SKILL.md"}))
         .unwrap();
+    assert_eq!(result.details["skillName"], "review");
+    assert_eq!(result.details["pluginName"], "Knowledge");
     let receipt = json!({"role":"toolResult","toolName":"load_plugin_skill","isError":false,"content":result.content,"details":result.details});
     assert!(!receipt.to_string().contains("Captured guidance"));
 
@@ -1037,6 +1039,13 @@ fn skill_catalog_and_load_use_the_same_captured_package() {
     assert_eq!(loaded["text"], text);
     assert_eq!(loaded["revision"], "checked-revision");
     assert_eq!(loaded["incarnation"], "instance");
+
+    let mut legacy = receipt.clone();
+    let details = legacy["details"].as_object_mut().unwrap();
+    details.remove("skillName");
+    details.remove("pluginName");
+    captured.resolve_skill_result("run-a", &mut legacy);
+    assert_eq!(legacy["content"], current["content"]);
 
     let mut later = receipt.clone();
     captured.resolve_skill_result("run-b", &mut later);

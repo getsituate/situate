@@ -126,7 +126,7 @@ async function followLink(event: MouseEvent): Promise<void> {
       @open="openReference"
     />
     <ChatToolGroup
-      v-else-if="entry.kind === 'tools'"
+      v-else-if="entry.kind === 'tools' || entry.kind === 'skills'"
       :calls="entry.calls"
       :category="entry.category"
       :scope="scope"
