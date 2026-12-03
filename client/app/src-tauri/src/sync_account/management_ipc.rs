@@ -177,7 +177,7 @@ pub(crate) async fn workspace_sync_management<R: tauri::Runtime>(
 }
 
 #[cfg(target_os = "macos")]
-mod macos;
+pub(super) mod macos;
 #[cfg(target_os = "macos")]
 pub(crate) use macos::Sessions;
 

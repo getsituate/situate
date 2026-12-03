@@ -38,14 +38,14 @@ async fn script<T>(
 
 fn selection() -> ManagementSelection {
     let uuid = |hex: &str| UuidV4::from_bytes(unhex(hex).try_into().unwrap()).unwrap();
-    ManagementSelection {
-        scope: Scope {
+    ManagementSelection::new(
+        Scope {
             service: unhex(NAMESPACE).try_into().unwrap(),
             account: uuid(ACCOUNT),
             copy: uuid(COPY),
         },
-        actor: uuid(DEVICE),
-    }
+        uuid(DEVICE),
+    )
 }
 
 #[tokio::test]
@@ -269,6 +269,179 @@ async fn management_deletion_verifies_then_confirms_and_resolves_only_the_origin
         Ok(ManagementState::Idle)
     ));
     assert_eq!(std::fs::read_to_string(local_note).unwrap(), "local edit");
+    tls.stop().await;
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+#[ignore = "requires Python 3 and OpenSSL CLI to generate ephemeral private TLS fixtures"]
+async fn chooser_deletion_reopens_only_for_its_account_and_never_resends() {
+    use crate::sync_account::management::lookup_chooser_deletion;
+
+    let pki = tempfile::tempdir().unwrap();
+    let data = tempfile::tempdir().unwrap();
+    let credentials = tempfile::tempdir().unwrap();
+    let vault = Arc::new(TestVault(credentials.path().to_owned()));
+    let mut tls = TlsFixture::start(pki.path());
+    let launch = tls.read().await;
+    let client = fixture_client(&launch, "a", NAMESPACE);
+    sign_in(&mut tls, "a", &client, data.path(), &vault).await;
+    let records = || client.records(data.path(), vault.clone(), ADDRESS).unwrap();
+    let selected = selection().for_chooser_deletion();
+    let owner = SessionIdentity {
+        account: selected.scope.account,
+        device: selected.actor,
+    };
+    let identity = format!("8401835820{NAMESPACE}f6f61834");
+    let identify = format!("{identity}80");
+    let identified = canonical_reply(&format!("{identity}8250{ACCOUNT}50{DEVICE}"));
+    let identify_ok = (identify.as_str(), identified.as_slice());
+    let prefix = format!("8401835820{NAMESPACE}50{ACCOUNT}50{COPY}");
+    let transaction = "56".repeat(32);
+    let challenge = script(
+        &mut tls,
+        &[
+            identify_ok,
+            (
+                &format!("{prefix}183780"),
+                &canonical_reply(&format!(
+                    "{prefix}1837825820{transaction}1b0000000100000000"
+                )),
+            ),
+        ],
+        request_deletion_code(records(), data.path(), selected),
+    )
+    .await
+    .unwrap();
+    let verified = script(
+        &mut tls,
+        &[
+            identify_ok,
+            (
+                &format!("{prefix}1836825820{transaction}46303132333435"),
+                &canonical_reply(&format!("{prefix}183680")),
+            ),
+        ],
+        verify_deletion_code(
+            records(),
+            data.path(),
+            &challenge,
+            ManagementCode::from_bytes(*b"012345").unwrap(),
+        ),
+    )
+    .await
+    .unwrap();
+    let confirmed = ConfirmedManagement::delete(selected, verified).unwrap();
+    let operation = encode_hex(&confirmed.operation());
+    assert!(matches!(
+        script(
+            &mut tls,
+            &[
+                identify_ok,
+                (
+                    &format!("{prefix}1823825820{operation}815820{transaction}"),
+                    &[]
+                )
+            ],
+            manage_copy(
+                records(),
+                data.path(),
+                selected,
+                ManagementAttempt::Confirm(confirmed)
+            )
+        )
+        .await,
+        Err(ManagementError::Transport(RecordError::Indeterminate))
+    ));
+
+    let reopened = fixture_client(&launch, "a", NAMESPACE);
+    let records = || {
+        reopened
+            .records(data.path(), vault.clone(), ADDRESS)
+            .unwrap()
+    };
+    let competing = ManagementSelection::new(
+        Scope {
+            copy: owner.device,
+            ..selected.scope
+        },
+        owner.device,
+    )
+    .for_chooser_deletion();
+    assert!(matches!(
+        script(
+            &mut tls,
+            &[identify_ok],
+            request_deletion_code(records(), data.path(), competing)
+        )
+        .await,
+        Err(ManagementError::Pending)
+    ));
+    let inspect = |owner| {
+        lookup_chooser_deletion(records(), data.path(), selected.scope.service, owner, None)
+    };
+    for (other, identified_other) in [
+        (
+            SessionIdentity {
+                account: selected.scope.copy,
+                ..owner
+            },
+            format!("{identity}8250{COPY}50{DEVICE}"),
+        ),
+        (
+            SessionIdentity {
+                device: selected.scope.copy,
+                ..owner
+            },
+            format!("{identity}8250{ACCOUNT}50{COPY}"),
+        ),
+    ] {
+        assert!(matches!(
+            script(&mut tls, &[identify_ok], inspect(other)).await,
+            Err(ManagementError::InvalidIntent)
+        ));
+        assert!(
+            script(
+                &mut tls,
+                &[(&identify, &canonical_reply(&identified_other))],
+                inspect(other)
+            )
+            .await
+            .unwrap()
+            .is_none()
+        );
+    }
+
+    let lookup = format!("{prefix}18338218235820{operation}");
+    let absent = canonical_reply(&format!("{prefix}18338102"));
+    let denied = b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+    for reply in [absent.as_slice(), denied] {
+        let pending = script(&mut tls, &[identify_ok, (&lookup, reply)], inspect(owner))
+            .await
+            .unwrap();
+        assert!(
+            matches!(pending, Some((copy, ManagementState::Pending(_))) if copy == selected.scope.copy)
+        );
+    }
+    let committed = canonical_reply(&format!("{prefix}18338200f6"));
+    let Some((copy, ManagementState::Resolved(receipt))) = script(
+        &mut tls,
+        &[identify_ok, (&lookup, &committed)],
+        inspect(owner),
+    )
+    .await
+    .unwrap() else {
+        panic!("expected the exact deletion receipt")
+    };
+    assert_eq!(copy, selected.scope.copy);
+    assert_eq!(receipt.result(), ManagementResult::Committed);
+    receipt.acknowledge(data.path()).await.unwrap();
+    assert!(
+        script(&mut tls, &[identify_ok], inspect(owner))
+            .await
+            .unwrap()
+            .is_none()
+    );
     tls.stop().await;
 }
 

@@ -160,6 +160,7 @@ macro_rules! application_handler {
             crate::sync_pilot::sync_pilot_preference,
             crate::sync_account::setup_ipc::workspace_sync_setup,
             crate::sync_account::management_ipc::workspace_sync_management,
+            crate::sync_account::chooser_management_ipc::sync_chooser_management,
             crate::sync_account::replacement_ipc::workspace_sync_replacement,
             #[cfg(target_os = "macos")]
             crate::sync_account::setup::exchange::runtime::workspace_sync_runtime,

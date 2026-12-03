@@ -21,7 +21,7 @@ use crate::{
             ManagementState, VerifiedDeletion, eligible_devices, manage_copy,
             request_deletion_code, verify_deletion_code,
         },
-        records::RecordError,
+        records::{RecordError, Records},
         setup::binding::OpenLinkedBinding,
     },
     workspaces::{self, AuthorizationSession},
@@ -31,11 +31,44 @@ const MAX_DRAFTS: usize = 64;
 const DRAFT_LIFETIME: Duration = Duration::from_secs(600);
 
 #[derive(Default)]
-pub(crate) struct Sessions(Mutex<HashMap<String, Draft>>);
+pub(crate) struct Sessions(Mutex<HashMap<DraftKey, Draft>>);
+
+#[derive(Clone, Hash, Eq, PartialEq)]
+enum DraftKey {
+    Workspace(String),
+    Chooser(String),
+}
+
+#[derive(Clone)]
+enum DraftOwner {
+    Workspace {
+        authorization: AuthorizationSession,
+        binding: Uuid,
+    },
+    Chooser(ManagementSelection),
+}
+
+impl DraftOwner {
+    fn same(&self, other: &Self) -> bool {
+        match (self, other) {
+            (
+                Self::Workspace {
+                    authorization: left,
+                    binding,
+                },
+                Self::Workspace {
+                    authorization: right,
+                    binding: other_binding,
+                },
+            ) => left.identity() == right.identity() && binding == other_binding,
+            (Self::Chooser(left), Self::Chooser(right)) => left == right,
+            _ => false,
+        }
+    }
+}
 
 struct Draft {
-    authorization: AuthorizationSession,
-    binding: Uuid,
+    owner: DraftOwner,
     id: Uuid,
     expires: Instant,
     stage: Stage,
@@ -78,21 +111,6 @@ impl<R: tauri::Runtime> Held<'_, R> {
             self.authorization.check_sync_capture_open()
         })
         .map_err(|_| Failure::Inactive)
-    }
-
-    fn draft(&self, id: Uuid, now: Instant, stage: Stage) -> Draft {
-        Draft {
-            authorization: self.authorization.clone(),
-            binding: self.binding.id(),
-            id,
-            expires: now + DRAFT_LIFETIME,
-            stage,
-        }
-    }
-
-    fn owns(&self, draft: &Draft) -> bool {
-        draft.authorization.identity() == self.authorization.identity()
-            && draft.binding == self.binding.id()
     }
 }
 
@@ -140,36 +158,80 @@ pub(super) async fn dispatch<R: tauri::Runtime>(
         authorization,
         binding,
     };
-    drive(&service, &app.state::<Sessions>(), scope, &held, request).await
+    let check = || held.check();
+    let target = Target {
+        data: held.binding.data(),
+        selection: ManagementSelection::new(held.binding.scope(), held.binding.actor()),
+        key: DraftKey::Workspace(scope.to_owned()),
+        owner: DraftOwner::Workspace {
+            authorization: held.authorization.clone(),
+            binding: held.binding.id(),
+        },
+        check: &check,
+    };
+    drive(&service, &app.state::<Sessions>(), target, request).await
 }
 
-async fn drive<R: tauri::Runtime>(
+pub(in crate::sync_account) struct Target<'a> {
+    data: &'a Path,
+    selection: ManagementSelection,
+    key: DraftKey,
+    owner: DraftOwner,
+    check: &'a (dyn Fn() -> Result<(), Failure> + Sync),
+}
+
+impl<'a> Target<'a> {
+    pub(in crate::sync_account) fn chooser(
+        data: &'a Path,
+        window: &str,
+        selection: ManagementSelection,
+        check: &'a (dyn Fn() -> Result<(), Failure> + Sync),
+    ) -> Self {
+        Self {
+            data,
+            selection,
+            key: DraftKey::Chooser(window.to_owned()),
+            owner: DraftOwner::Chooser(selection),
+            check,
+        }
+    }
+
+    fn draft(&self, id: Uuid, now: Instant, stage: Stage) -> Draft {
+        Draft {
+            owner: self.owner.clone(),
+            id,
+            expires: now + DRAFT_LIFETIME,
+            stage,
+        }
+    }
+}
+
+pub(in crate::sync_account) async fn drive(
     service: &Service,
     sessions: &Sessions,
-    scope: &str,
-    held: &Held<'_, R>,
+    target: Target<'_>,
     request: Request,
 ) -> Result<Reply, Failure> {
-    let data = held.binding.data();
-    let selection = ManagementSelection {
-        scope: held.binding.scope(),
-        actor: held.binding.actor(),
+    let Target {
+        data,
+        selection,
+        check: recheck,
+        ref key,
+        ..
+    } = target;
+    let (selection, deletion) = match key {
+        DraftKey::Workspace(_) => (selection, selection),
+        DraftKey::Chooser(_) => (
+            selection.for_chooser_fence(),
+            selection.for_chooser_deletion(),
+        ),
     };
-    let check = || held.check().is_ok();
-    let records = |email: &str| {
-        service
-            .records(data, email)
-            .map_err(|failure| match failure.reason {
-                crate::sync_account::Reason::InvalidInput => Failure::InvalidIntent,
-                _ => Failure::Unavailable,
-            })?
-            .with_dispatch_check(&check)
-            .map_err(Failure::from)
-    };
+    let check = || recheck().is_ok();
+    let records = |email: &str| checked_records(service, data, email, &check);
     let request = match request {
         Request::List { email } => {
             let devices = eligible_devices(records(&email)?, selection).await?;
-            held.check()?;
+            recheck()?;
             return Ok(Reply::Devices {
                 copy_id: to_uuid(selection.scope.copy),
                 current_device_id: to_uuid(selection.actor),
@@ -179,7 +241,7 @@ async fn drive<R: tauri::Runtime>(
         Request::Lookup { email } => {
             let state =
                 manage_copy(records(&email)?, data, selection, ManagementAttempt::Lookup).await?;
-            held.check()?;
+            recheck()?;
             return Ok(state.into());
         }
         Request::RetryOriginal {
@@ -195,7 +257,7 @@ async fn drive<R: tauri::Runtime>(
                 },
             )
             .await?;
-            held.check()?;
+            recheck()?;
             return Ok(state.into());
         }
         Request::Acknowledge {
@@ -210,7 +272,7 @@ async fn drive<R: tauri::Runtime>(
             if receipt.operation().operation != operation_id {
                 return Err(Failure::InvalidIntent);
             }
-            held.check()?;
+            recheck()?;
             receipt.acknowledge(data).await?;
             return Ok(Reply::Acknowledged);
         }
@@ -219,12 +281,15 @@ async fn drive<R: tauri::Runtime>(
     let mut drafts = sessions.0.try_lock().map_err(|_| Failure::Busy)?;
     let now = Instant::now();
     drafts.retain(|_, draft| draft.expires > now);
-    held.check()?;
-    if drafts.get(scope).is_some_and(|draft| !held.owns(draft)) {
-        drafts.remove(scope);
+    recheck()?;
+    if drafts
+        .get(key)
+        .is_some_and(|draft| !target.owner.same(&draft.owner))
+    {
+        drafts.remove(key);
     }
     let require_slot = || {
-        if drafts.contains_key(scope) || drafts.len() >= MAX_DRAFTS {
+        if drafts.contains_key(key) || drafts.len() >= MAX_DRAFTS {
             Err(Failure::Busy)
         } else {
             Ok(())
@@ -232,7 +297,7 @@ async fn drive<R: tauri::Runtime>(
     };
     let require_draft = |id, phase| {
         drafts
-            .get(scope)
+            .get(key)
             .filter(|draft| draft.id == id && draft.stage.phase() == phase)
             .ok_or(Failure::InvalidIntent)
     };
@@ -248,11 +313,11 @@ async fn drive<R: tauri::Runtime>(
             {
                 return Err(Failure::Rejected);
             }
-            held.check()?;
+            recheck()?;
             let confirmation_id = Uuid::new_v4();
             drafts.insert(
-                scope.to_owned(),
-                held.draft(confirmation_id, now, Stage::Fence(device)),
+                key.clone(),
+                target.draft(confirmation_id, now, Stage::Fence(device)),
             );
             Ok(Reply::FencePrepared {
                 confirmation_id,
@@ -261,13 +326,13 @@ async fn drive<R: tauri::Runtime>(
         }
         Request::StartDeletion { email } => {
             require_slot()?;
-            let challenge = request_deletion_code(records(&email)?, data, selection).await?;
-            held.check()?;
+            let challenge = request_deletion_code(records(&email)?, data, deletion).await?;
+            recheck()?;
             let challenge_id = Uuid::new_v4();
             let expires_at = challenge.deadline().expires.get();
             drafts.insert(
-                scope.to_owned(),
-                held.draft(challenge_id, now, Stage::Code(challenge)),
+                key.clone(),
+                target.draft(challenge_id, now, Stage::Code(challenge)),
             );
             Ok(Reply::DeletionCode {
                 challenge_id,
@@ -291,12 +356,12 @@ async fn drive<R: tauri::Runtime>(
                 return Err(Failure::InvalidIntent);
             };
             let verified = verify_deletion_code(records(&email)?, data, challenge, code).await?;
-            held.check()?;
+            recheck()?;
             let confirmation_id = Uuid::new_v4();
             let expires = draft.expires;
-            let mut draft = held.draft(confirmation_id, now, Stage::Delete(verified));
+            let mut draft = target.draft(confirmation_id, now, Stage::Delete(verified));
             draft.expires = expires;
-            drafts.insert(scope.to_owned(), draft);
+            drafts.insert(key.clone(), draft);
             Ok(Reply::DeletionVerified { confirmation_id })
         }
         Request::ConfirmFence {
@@ -314,10 +379,12 @@ async fn drive<R: tauri::Runtime>(
             };
             require_draft(confirmation_id, phase)?;
             let records = records(&email)?;
-            let stage = drafts.remove(scope).ok_or(Failure::InvalidIntent)?.stage;
-            let confirmation = match stage {
-                Stage::Fence(device) => ConfirmedManagement::fence(selection, device)?,
-                Stage::Delete(verified) => ConfirmedManagement::delete(selection, verified)?,
+            let stage = drafts.remove(key).ok_or(Failure::InvalidIntent)?.stage;
+            let (selection, confirmation) = match stage {
+                Stage::Fence(device) => (selection, ConfirmedManagement::fence(selection, device)?),
+                Stage::Delete(verified) => {
+                    (deletion, ConfirmedManagement::delete(deletion, verified)?)
+                }
                 Stage::Code(_) => return Err(Failure::InvalidIntent),
             };
             let state = manage_copy(
@@ -327,12 +394,12 @@ async fn drive<R: tauri::Runtime>(
                 ManagementAttempt::Confirm(confirmation),
             )
             .await?;
-            held.check()?;
+            recheck()?;
             Ok(state.into())
         }
         Request::Cancel { id } => {
-            if drafts.get(scope).is_some_and(|draft| draft.id == id) {
-                drafts.remove(scope);
+            if drafts.get(key).is_some_and(|draft| draft.id == id) {
+                drafts.remove(key);
             }
             Ok(Reply::Cancelled)
         }
@@ -340,7 +407,23 @@ async fn drive<R: tauri::Runtime>(
     }
 }
 
-fn to_uuid(id: UuidV4) -> Uuid {
+pub(in crate::sync_account) fn checked_records<'a>(
+    service: &'a Service,
+    data: &Path,
+    email: &str,
+    check: &'a (dyn Fn() -> bool + Sync),
+) -> Result<Records<'a>, Failure> {
+    service
+        .records(data, email)
+        .map_err(|failure| match failure.reason {
+            crate::sync_account::Reason::InvalidInput => Failure::InvalidIntent,
+            _ => Failure::Unavailable,
+        })?
+        .with_dispatch_check(check)
+        .map_err(Failure::from)
+}
+
+pub(in crate::sync_account) fn to_uuid(id: UuidV4) -> Uuid {
     Uuid::from_bytes(*id.as_bytes())
 }
 

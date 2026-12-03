@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+pub(crate) mod chooser_management_ipc;
 #[cfg(desktop)]
 mod client;
 #[cfg(desktop)]
