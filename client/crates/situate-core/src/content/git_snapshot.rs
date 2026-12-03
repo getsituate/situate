@@ -41,10 +41,15 @@ impl ContentStore {
         objects.sort_unstable();
         let tree = self.repo.find_commit(roots.active)?.tree()?;
         match_working_tree(&self.root, Some(&tree), &self.repo, TreeLocation::Root)?;
+        let ids = roots
+            .commit_ids()
+            .map(|id| id.as_bytes().try_into().map_err(|_| invalid()))
+            .collect::<Result<Vec<[u8; 20]>>>()?;
         let pack = export_verified_ordinary_objects(
             &self.repo,
             workspace_root,
             &objects,
+            &ids,
             &parent,
             max_pack_bytes,
         )?;
