@@ -1,6 +1,7 @@
 //! Portable conversation records, independent of workspace reconstruction and admission.
 
 use crate::{ai_storage::Storage, conversation_history::portable::Records, durable_storage};
+use cap_std::{ambient_authority, fs::Dir};
 use serde::{Deserialize, Serialize};
 use std::{io, path::Path};
 
@@ -78,14 +79,19 @@ pub fn reconstruct(bytes: &[u8], private_staging: &Path) -> io::Result<StagedCon
         builder.permissions(std::fs::Permissions::from_mode(0o700));
     }
     let stage = builder.tempdir_in(parent)?;
-    std::fs::create_dir(stage.path().join(".situate"))?;
-    let storage = Storage::open(stage.path(), "portable-validation").map_err(io::Error::other)?;
+    let staged = StagedConversations(stage);
+    let storage = open_records(&staged, "portable-validation")?;
     bundle.records.write_to_fresh_stage(&storage)?;
     if Records::capture(&storage)? != bundle.records {
         return Err(io::Error::other("Conversation staging verification failed"));
     }
     durable_storage::sync_directory(&storage.dir)?;
-    Ok(StagedConversations(stage))
+    Ok(staged)
+}
+
+fn open_records(stage: &StagedConversations, scope: &str) -> io::Result<Storage> {
+    let dir = Dir::open_ambient_dir(stage.path(), ambient_authority())?;
+    Ok(Storage::from_dir(dir, stage.path(), scope))
 }
 
 fn invalid_bundle() -> io::Error {

@@ -60,12 +60,11 @@ fn published_v1_shape_reopens_byte_for_byte_in_a_recovery_only_tree() {
         let staged = stage_recovery(&bundle, parent.path()).unwrap();
         assert!(!staged.is_empty());
         let root = staged.recovery_root();
-        assert_eq!(read_recovery_drafts(root).unwrap(), expected);
-        assert_eq!(fs::read(draft_dir(root).join(EDIT_NAME)).unwrap(), EDIT);
-        assert_eq!(fs::read(draft_dir(root).join(CREATE_NAME)).unwrap(), CREATE);
-        assert_eq!(fs::read_dir(root).unwrap().count(), 1);
-        assert_eq!(fs::read_dir(root.join(".situate")).unwrap().count(), 1);
-        assert_eq!(capture(root).unwrap(), bundle);
+        assert_eq!(staged.read().unwrap(), expected);
+        assert_eq!(fs::read(root.join(EDIT_NAME)).unwrap(), EDIT);
+        assert_eq!(fs::read(root.join(CREATE_NAME)).unwrap(), CREATE);
+        assert_eq!(fs::read_dir(root).unwrap().count(), 2);
+        assert!(crate::workspaces::inspect(root).is_err());
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -120,7 +119,7 @@ fn interrupted_writer_draft_stays_detached_from_an_identical_replacement() {
     let staged = stage_recovery(&bundle, parent.path()).unwrap();
     let root = staged.recovery_root();
     assert_eq!(
-        read_recovery_drafts(root).unwrap(),
+        staged.read().unwrap(),
         vec![Draft {
             path: "same.md".into(),
             base: Some(base),
@@ -258,11 +257,7 @@ fn missing_draft_directory_does_not_initialize_the_source_or_stage_inside_it() {
     let parent = tempfile::tempdir().unwrap();
     let staged = stage_recovery(&bundle, parent.path()).unwrap();
     assert!(staged.is_empty());
-    assert!(
-        read_recovery_drafts(staged.recovery_root())
-            .unwrap()
-            .is_empty()
-    );
+    assert!(staged.read().unwrap().is_empty());
 }
 
 #[cfg(unix)]

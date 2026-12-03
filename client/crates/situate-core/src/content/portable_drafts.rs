@@ -53,11 +53,17 @@ impl StagedDraftRecovery {
         self.empty
     }
 
-    /// Use with [`read_recovery_drafts`], not as a workspace to open or merge.
-    /// A v1 draft has only a path hint and optional base blob hash. Even an
-    /// identical file at that path may be a replacement with a different identity.
     pub fn recovery_root(&self) -> &Path {
         self.tree.path()
+    }
+
+    /// A v1 draft has only a path hint and optional base blob hash. Even an
+    /// identical file at that path may be a replacement with a different identity.
+    pub fn read(&self) -> Result<Vec<Draft>> {
+        read_drafts(&Dir::open_ambient_dir(
+            self.tree.path(),
+            ambient_authority(),
+        )?)
     }
 }
 
@@ -83,18 +89,12 @@ pub fn stage_recovery(bundle: &[u8], private_staging: &Path) -> Result<StagedDra
         builder.permissions(std::fs::Permissions::from_mode(0o700));
     }
     let tree = builder.tempdir_in(parent)?;
-    let root = Dir::open_ambient_dir(tree.path(), ambient_authority())?;
-    root.create_dir(".situate")?;
-    let marker = child_dir(&root, ".situate")?;
-    marker.create_dir("drafts")?;
-    let drafts = child_dir(&marker, "drafts")?;
+    let drafts = Dir::open_ambient_dir(tree.path(), ambient_authority())?;
     for (name, bytes) in &records {
         write_draft_record(&drafts, name, bytes, DraftPublication::Create)?;
     }
     sync_dir(&drafts)?;
-    sync_dir(&marker)?;
-    sync_dir(&root)?;
-    if !capture_records(&root)?
+    if !read_records(&drafts)?
         .iter()
         .map(|(name, bytes)| (name, bytes.as_slice()))
         .eq(records.iter().map(|(name, bytes)| (name, *bytes)))
@@ -117,6 +117,10 @@ fn capture_records(root: &Dir) -> Result<Records<Vec<u8>>> {
         }
         Err(error) => return Err(error.into()),
     };
+    read_records(&drafts)
+}
+
+fn read_records(drafts: &Dir) -> Result<Records<Vec<u8>>> {
     let mut records = BTreeMap::new();
     let mut remaining = MAX_BUNDLE_BYTES - HEADER_BYTES;
     for entry in drafts.entries()? {
@@ -126,7 +130,7 @@ fn capture_records(root: &Dir) -> Result<Records<Vec<u8>>> {
             return Err(invalid());
         }
         remaining = remaining.checked_sub(FRAME_BYTES).ok_or_else(invalid)?;
-        let bytes = read_record(&drafts, &name, remaining.min(MAX_RECORD_BYTES))?;
+        let bytes = read_record(drafts, &name, remaining.min(MAX_RECORD_BYTES))?;
         remaining -= bytes.len();
         if checked_name(&bytes)? != name || records.insert(name, bytes).is_some() {
             return Err(invalid());
