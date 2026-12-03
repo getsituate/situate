@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
     sync_git_snapshot::{allows_retained_ref, stage_local_history},
-    sync_pack::StagedPack,
+    sync_pack::{StagedPack, export_commits},
 };
 use std::fs;
 

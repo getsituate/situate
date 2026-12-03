@@ -5,7 +5,7 @@ use super::{
 use crate::{
     ignored_files::is_ignored,
     sync_git_snapshot::{ACTIVE_REF, CapturedGitHistory, GitHistoryRoots, retained_source},
-    sync_pack::export_commits,
+    sync_pack::export_verified_ordinary_objects,
 };
 use git2::{ObjectType, Odb, Tree};
 use sha1collisiondetection::Sha1CD;
@@ -37,13 +37,14 @@ impl ContentStore {
             }
         }
         let roots = read_roots(&self.repo, &self.history_dir)?;
-        validate_closure(&self.repo, &roots)?;
+        let mut objects: Vec<_> = validate_closure(&self.repo, &roots)?.into_keys().collect();
+        objects.sort_unstable();
         let tree = self.repo.find_commit(roots.active)?.tree()?;
         match_working_tree(&self.root, Some(&tree), &self.repo, TreeLocation::Root)?;
-        let pack = export_commits(
+        let pack = export_verified_ordinary_objects(
             &self.repo,
             workspace_root,
-            &roots.commit_ids().collect::<Vec<_>>(),
+            &objects,
             &parent,
             max_pack_bytes,
         )?;

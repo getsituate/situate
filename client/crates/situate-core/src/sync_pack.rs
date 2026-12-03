@@ -5,20 +5,21 @@ use std::{
     collections::HashSet,
     fs::File,
     io::{self, Read, Seek, SeekFrom, Write},
-    path::Path,
+    path::{Path, PathBuf},
 };
 
 mod decode;
 mod materialize;
+mod ordinary_writer;
 mod preflight;
 mod worker;
 
 pub use decode::{DecodedPack, DecodedPackObject, decode_authenticated_pack};
 pub use materialize::{MaterializedPack, materialize_decoded_pack};
+pub(crate) use ordinary_writer::export_verified_ordinary_objects;
 pub use preflight::{PackObjectKind, PackPreflight, PackPreflightLimits, preflight_ordinary_pack};
 pub use worker::{preflight_authenticated_pack_isolated, run_pack_preflight_worker};
 
-#[cfg(target_os = "macos")]
 fn write_loose_header(mut output: impl Write, kind: PackObjectKind, bytes: u64) -> io::Result<()> {
     let name = match kind {
         PackObjectKind::Commit => "commit",
@@ -30,7 +31,6 @@ fn write_loose_header(mut output: impl Write, kind: PackObjectKind, bytes: u64) 
 
 const MAX_PACK_OBJECTS: usize = 1_000_000;
 const PACK_V2: &[u8; 8] = b"PACK\0\0\0\x02";
-#[cfg(target_os = "macos")]
 const NETWORK_PREFLIGHT_CAPS: PackPreflightLimits = PackPreflightLimits {
     pack_bytes: 64 * 1024 * 1024,
     objects: 100_000,
@@ -79,6 +79,24 @@ pub fn export_commits(
         ));
     }
 
+    let staging = export_staging(source, workspace_root, private_staging)?;
+    let mut walk = source.revwalk().map_err(io::Error::other)?;
+    for root in roots {
+        source
+            .find_commit(*root)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
+        walk.push(*root).map_err(io::Error::other)?;
+    }
+    let mut builder = source.packbuilder().map_err(io::Error::other)?;
+    builder.insert_walk(&mut walk).map_err(io::Error::other)?;
+    stage_export(builder, &staging, max_pack_bytes, MAX_PACK_OBJECTS).map(LocalPack)
+}
+
+fn export_staging(
+    source: &Repository,
+    workspace_root: &Path,
+    private_staging: &Path,
+) -> io::Result<PathBuf> {
     let staging = private_staging.canonicalize()?;
     let protected = [
         Some(workspace_root),
@@ -100,16 +118,7 @@ pub fn export_commits(
         }
     }
 
-    let mut walk = source.revwalk().map_err(io::Error::other)?;
-    for root in roots {
-        source
-            .find_commit(*root)
-            .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
-        walk.push(*root).map_err(io::Error::other)?;
-    }
-    let mut builder = source.packbuilder().map_err(io::Error::other)?;
-    builder.insert_walk(&mut walk).map_err(io::Error::other)?;
-    stage_export(builder, &staging, max_pack_bytes, MAX_PACK_OBJECTS).map(LocalPack)
+    Ok(staging)
 }
 
 /// Private pack produced by the local exporter. The reader cannot modify the file.
