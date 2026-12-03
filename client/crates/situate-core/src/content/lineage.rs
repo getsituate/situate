@@ -162,7 +162,7 @@ pub(super) fn completed_operation(
     completed_with_budget(repo, commit, &mut 100_000)
 }
 
-fn completed_with_budget(
+pub(super) fn completed_with_budget(
     repo: &Repository,
     commit: &git2::Commit<'_>,
     remaining: &mut usize,
