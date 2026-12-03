@@ -1384,6 +1384,46 @@ pub(crate) fn process_reply(
     )
 }
 
+#[cfg(desktop)]
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "Open-workspace synchronization has no production caller yet."
+    )
+)]
+pub(crate) fn with_capture_store<T>(
+    session: &Session,
+    capture: impl FnOnce(&ContentStore) -> T,
+) -> Result<T, String> {
+    // Do not wait for a file operation (which may be running a shell command)
+    // while holding the workspace operation lease.
+    let content = session
+        .inner
+        .try_lock()
+        .map_err(|_| "native.content.store.busy")?;
+    require_active(session, &content)?;
+    if !content.pending_paths.is_empty() {
+        return Err("native.content.store.busy".into());
+    }
+    let store = content
+        .store
+        .as_ref()
+        .ok_or("native.files.operation.unavailable")?;
+    Ok(capture(store))
+}
+
+#[cfg(all(test, unix, desktop))]
+pub(crate) fn test_content_session(store: ContentStore) -> Session {
+    Session {
+        inner: Mutex::new(ContentSession {
+            store: Some(store),
+            ..Default::default()
+        }),
+        ..Default::default()
+    }
+}
+
 pub(crate) fn with_content_store<T>(
     app: &tauri::AppHandle,
     (location, session): &(Location, Arc<Session>),

@@ -29,46 +29,136 @@ impl ContentStore {
         private_staging: &Path,
         max_pack_bytes: u64,
     ) -> Result<CapturedGitHistory> {
-        let parent = private_staging.canonicalize()?;
-        let root = same_file::Handle::from_file(self.root.try_clone()?.into_std_file())?;
-        for ancestor in parent.ancestors() {
-            if same_file::Handle::from_path(ancestor)? == root {
-                return Err(invalid());
-            }
-        }
-        let roots = read_roots(&self.repo, &self.history_dir)?;
-        let mut objects: Vec<_> = validate_closure(&self.repo, &roots)?.into_keys().collect();
-        objects.sort_unstable();
-        let tree = self.repo.find_commit(roots.active)?.tree()?;
-        match_working_tree(
+        export_history(
             &self.root,
-            Some(&tree),
+            &self.history_dir,
             &self.repo,
-            TreeLocation::Root(".situate"),
-        )?;
-        let ids = roots
-            .commit_ids()
-            .map(|id| id.as_bytes().try_into().map_err(|_| invalid()))
-            .collect::<Result<Vec<[u8; 20]>>>()?;
-        let pack = export_verified_ordinary_objects(
-            &self.repo,
+            read_roots(&self.repo, &self.history_dir)?,
             workspace_root,
-            &objects,
-            &ids,
-            &parent,
+            private_staging,
             max_pack_bytes,
-        )?;
-        match_working_tree(
-            &self.root,
-            Some(&tree),
-            &self.repo,
-            TreeLocation::Root(".situate"),
-        )?;
-        if roots != read_roots(&self.repo, &self.history_dir)? {
+        )
+    }
+
+    /// Selects roots from the active writer, without opening another ContentStore
+    /// or recording external changes. Verify the selection again with the same
+    /// owner after exporting the pack without holding the writer's mutex.
+    pub fn select_git_history(&self, workspace: &Path) -> Result<GitHistorySelection> {
+        self.check_capture_binding(workspace)?;
+        let roots = read_roots(&self.repo, &self.history_dir)?;
+        Ok(GitHistorySelection {
+            workspace: workspace.to_path_buf(),
+            root: self.root.try_clone()?,
+            history_dir: self.history_dir.try_clone()?,
+            repo: Repository::open_bare(workspace.join(".situate/history.git"))?,
+            roots,
+        })
+    }
+
+    pub fn git_selection_is_current(&self, selection: &GitHistorySelection) -> Result<bool> {
+        self.check_capture_binding(&selection.workspace)?;
+        Ok(dir_identity(&selection.root)? == dir_identity(&self.root)?
+            && dir_identity(&selection.history_dir)? == dir_identity(&self.history_dir)?
+            && selection.roots == read_roots(&self.repo, &self.history_dir)?)
+    }
+
+    fn check_capture_binding(&self, workspace: &Path) -> Result<()> {
+        let root = Dir::open_ambient_dir(workspace, ambient_authority())?;
+        let marker = child_dir(&root, ".situate")?;
+        let history = child_dir(&marker, "history.git")?;
+        let drafts = child_dir(&marker, "drafts")?;
+        let mut options = OpenOptions::new();
+        options.read(true).follow(FollowSymlinks::No);
+        situate_host::fs::nonblocking_file_options(&mut options);
+        let lock = marker.open_with("content.lock", &options)?.into_std();
+        if dir_identity(&root)? != dir_identity(&self.root)?
+            || dir_identity(&marker)? != dir_identity(&self.marker)?
+            || dir_identity(&history)? != dir_identity(&self.history_dir)?
+            || dir_identity(&drafts)? != dir_identity(&self.drafts)?
+            || !lock.metadata()?.is_file()
+            || same_file::Handle::from_file(lock)?
+                != same_file::Handle::from_file(self._ownership.0.try_clone()?)?
+        {
             return Err(invalid());
         }
-        Ok(CapturedGitHistory { roots, pack })
+        Ok(())
     }
+}
+
+/// A read-only selection from an owning ContentStore. The caller must revalidate
+/// the source and reject a stale selection; observing the tree is not a filesystem snapshot.
+pub struct GitHistorySelection {
+    workspace: PathBuf,
+    root: Dir,
+    history_dir: Dir,
+    repo: Repository,
+    roots: GitHistoryRoots,
+}
+
+impl GitHistorySelection {
+    pub fn export(
+        &self,
+        private_staging: &Path,
+        max_pack_bytes: u64,
+    ) -> Result<CapturedGitHistory> {
+        export_history(
+            &self.root,
+            &self.history_dir,
+            &self.repo,
+            self.roots.clone(),
+            &self.workspace,
+            private_staging,
+            max_pack_bytes,
+        )
+    }
+}
+
+fn dir_identity(dir: &Dir) -> Result<same_file::Handle> {
+    Ok(same_file::Handle::from_file(
+        dir.try_clone()?.into_std_file(),
+    )?)
+}
+
+fn export_history(
+    root: &Dir,
+    history_dir: &Dir,
+    repo: &Repository,
+    roots: GitHistoryRoots,
+    workspace_root: &Path,
+    private_staging: &Path,
+    max_pack_bytes: u64,
+) -> Result<CapturedGitHistory> {
+    let parent = private_staging.canonicalize()?;
+    let identity = dir_identity(root)?;
+    for ancestor in parent.ancestors() {
+        if same_file::Handle::from_path(ancestor)? == identity {
+            return Err(invalid());
+        }
+    }
+    if roots != read_roots(repo, history_dir)? {
+        return Err(invalid());
+    }
+    let mut objects: Vec<_> = validate_closure(repo, &roots)?.into_keys().collect();
+    objects.sort_unstable();
+    let tree = repo.find_commit(roots.active)?.tree()?;
+    match_working_tree(root, Some(&tree), repo, TreeLocation::Root(".situate"))?;
+    let ids = roots
+        .commit_ids()
+        .map(|id| id.as_bytes().try_into().map_err(|_| invalid()))
+        .collect::<Result<Vec<[u8; 20]>>>()?;
+    let pack = export_verified_ordinary_objects(
+        repo,
+        workspace_root,
+        &objects,
+        &ids,
+        &parent,
+        max_pack_bytes,
+    )?;
+    match_working_tree(root, Some(&tree), repo, TreeLocation::Root(".situate"))?;
+    if roots != read_roots(repo, history_dir)? {
+        return Err(invalid());
+    }
+    Ok(CapturedGitHistory { roots, pack })
 }
 
 pub(crate) fn validate_ref_names(roots: &GitHistoryRoots) -> Result<()> {

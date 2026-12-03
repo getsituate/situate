@@ -1,0 +1,202 @@
+use std::{fs, num::NonZeroU64};
+
+use situate_core::{
+    ai_storage::Storage,
+    content::{ContentStore, Draft},
+};
+use situate_sync_protocol::{Scope, UuidV4};
+
+use super::*;
+use crate::sync_account::upload::{
+    PrepareError, PreparedRevision, SealContext, prepare_open_workspace,
+};
+
+const WINDOW: &str = "workspace-1";
+const WORKSPACE: &str = "test-workspace";
+const VERSION: &str = "2026.12.4";
+
+struct Source {
+    root: tempfile::TempDir,
+    data: tempfile::TempDir,
+    state: Workspaces,
+    authorization: AuthorizationSession,
+}
+
+impl Source {
+    fn new() -> Self {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().canonicalize().unwrap();
+        let marker = path.join(".situate");
+        fs::create_dir(&marker).unwrap();
+        fs::write(
+            marker.join("workspace.json"),
+            br#"{"version":1,"id":"1d44dd21-3194-42cc-bb00-a2a8e77456ca"}"#,
+        )
+        .unwrap();
+        fs::write(
+            marker.join("migrations.json"),
+            br#"{"minimumAppVersion":"2026.11.27","lastAppliedMigration":3}"#,
+        )
+        .unwrap();
+        let preparation = crate::workspace_preparation::prepare_capture_fixture(&path, VERSION);
+        let mut store = ContentStore::open(&path).unwrap();
+        store.create_text("Garden.md", "Keep this note").unwrap();
+        store
+            .stage_draft(&Draft {
+                path: "Unsent.md".into(),
+                base: None,
+                text: "Retain this draft".into(),
+            })
+            .unwrap();
+        Storage::open(&path, WORKSPACE)
+            .unwrap()
+            .create_conversation("planning", "Garden planning")
+            .unwrap();
+        let location = Location {
+            id: WORKSPACE.into(),
+            name: "Garden".into(),
+            display: "Garden".into(),
+            kind: "path".into(),
+            handle: path.to_str().unwrap().into(),
+        };
+        let state = test_workspaces(&[(WINDOW, location)]);
+        {
+            let mut inner = state.inner.lock().unwrap();
+            inner.sessions[0].preparation = Some(Arc::new(preparation));
+            inner.sessions[0].files = Arc::new(crate::files::test_content_session(store));
+        }
+        let authorization = state
+            .authorization_session(WINDOW, WORKSPACE, false, || false)
+            .unwrap();
+        Self {
+            root,
+            data: tempfile::tempdir().unwrap(),
+            state,
+            authorization,
+        }
+    }
+
+    fn prepare(
+        &self,
+        window: &str,
+        authorization: &AuthorizationSession,
+    ) -> Result<PreparedRevision, PrepareError> {
+        let account = UuidV4::from_bytes(
+            *uuid::Uuid::from_u128(0x0123456789ab4def8123456789abcdef).as_bytes(),
+        )
+        .unwrap();
+        let copy = UuidV4::from_bytes(
+            *uuid::Uuid::from_u128(0xabcdef012345467889abcdef01234567).as_bytes(),
+        )
+        .unwrap();
+        prepare_open_workspace(
+            &self.state,
+            window,
+            authorization,
+            || false,
+            SealContext {
+                scope: Scope {
+                    service: [3; 32],
+                    account,
+                    copy,
+                },
+                epoch: NonZeroU64::MIN,
+                content_key: &[4; 32],
+                revision: [5; 32],
+                parent: None,
+            },
+            self.data.path(),
+            1024 * 1024,
+        )
+    }
+}
+
+#[test]
+fn prepares_under_the_shared_lease_and_preserves_unobserved_edits() {
+    let source = Source::new();
+    assert!(matches!(
+        situate_migrations::lock_current_exclusively(source.root.path(), VERSION),
+        Err(error) if error.kind() == situate_migrations::MigrationErrorKind::Busy
+    ));
+    let note = source.root.path().join("Garden.md");
+    let tip = source
+        .root
+        .path()
+        .join(".situate/history.git/refs/heads/main");
+    let original_tip = fs::read(&tip).unwrap();
+    let prepared = source.prepare(WINDOW, &source.authorization).unwrap();
+    assert_eq!(prepared.head.payload().len(), 5);
+    assert_eq!(fs::read_to_string(&note).unwrap(), "Keep this note");
+    drop(prepared);
+
+    fs::write(&note, "An edit from another program").unwrap();
+    assert!(matches!(
+        source.prepare(WINDOW, &source.authorization),
+        Err(PrepareError::Content(_))
+    ));
+    assert_eq!(
+        fs::read_to_string(&note).unwrap(),
+        "An edit from another program"
+    );
+    assert_eq!(fs::read(tip).unwrap(), original_tip);
+    assert_eq!(source.data.path().read_dir().unwrap().count(), 0);
+}
+
+#[test]
+fn rejects_unknown_migration_and_workspace_records() {
+    let source = Source::new();
+    let marker = source.root.path().join(".situate");
+    let unknown = marker.join(".migrations/unknown");
+    fs::write(&unknown, "Keep me").unwrap();
+    assert!(matches!(
+        source.prepare(WINDOW, &source.authorization),
+        Err(PrepareError::Migration(_))
+    ));
+    assert_eq!(fs::read_to_string(&unknown).unwrap(), "Keep me");
+    fs::remove_file(unknown).unwrap();
+    fs::write(marker.join("future-data.json"), "{}").unwrap();
+    assert!(matches!(
+        source.prepare(WINDOW, &source.authorization),
+        Err(PrepareError::Storage(_))
+    ));
+    assert_eq!(source.data.path().read_dir().unwrap().count(), 0);
+}
+
+#[test]
+fn capture_requires_the_selected_window_and_live_session_generation() {
+    let source = Source::new();
+    assert!(matches!(
+        source.prepare("workspace-other", &source.authorization),
+        Err(PrepareError::Session(message)) if message == "native.workspace.session.inactive"
+    ));
+    let mut closed = source
+        .state
+        .with_close_session(WINDOW, WORKSPACE, false, |session| {
+            let mut inner = source.state.inner.lock().unwrap();
+            crate::files::complete_close(&session.unwrap().files);
+            Ok(inner.sessions.pop().unwrap())
+        })
+        .unwrap();
+    assert!(matches!(
+        source.prepare(WINDOW, &source.authorization),
+        Err(PrepareError::Session(_))
+    ));
+    closed.operations = Arc::new(Mutex::new(()));
+    let path = Path::new(&closed.location.handle);
+    closed.preparation = Some(Arc::new(
+        crate::workspace_preparation::prepare_capture_fixture(path, VERSION),
+    ));
+    closed.files = Arc::new(crate::files::test_content_session(
+        ContentStore::open(path).unwrap(),
+    ));
+    source.state.inner.lock().unwrap().sessions.push(closed);
+    assert!(matches!(
+        source.prepare(WINDOW, &source.authorization),
+        Err(PrepareError::Session(_))
+    ));
+    let reopened = source
+        .state
+        .authorization_session(WINDOW, WORKSPACE, false, || false)
+        .unwrap();
+    assert!(source.prepare(WINDOW, &reopened).is_ok());
+}

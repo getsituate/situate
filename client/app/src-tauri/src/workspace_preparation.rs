@@ -12,6 +12,18 @@ impl PreparedWorkspace {
     pub(crate) fn validate(&self) -> Result<(), String> {
         self._lease.validate().map_err(localized_error)
     }
+
+    #[cfg(desktop)]
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "Open-workspace synchronization has no production caller yet."
+        )
+    )]
+    pub(crate) fn validate_for_capture(&self) -> Result<(), MigrationError> {
+        self._lease.validate_for_capture()
+    }
 }
 
 pub(crate) fn prepare(
@@ -36,6 +48,13 @@ pub(crate) fn prepare(
         let root = crate::files::local_root(app, location)?
             .ok_or("native.workspace.migration.unavailable")?;
         prepare_local(&root)
+    }
+}
+
+#[cfg(all(test, unix, desktop))]
+pub(crate) fn prepare_capture_fixture(root: &std::path::Path, version: &str) -> PreparedWorkspace {
+    PreparedWorkspace {
+        _lease: situate_migrations::prepare(root, version).unwrap(),
     }
 }
 

@@ -7,7 +7,7 @@ use std::{
 use sha2::{Digest as _, Sha256};
 use situate_core::{
     ai_storage::Storage,
-    content::{ContentError, ContentStore, portable_drafts},
+    content::{ContentError, ContentStore, GitHistorySelection, portable_drafts},
     sync_git_snapshot::CapturedGitHistory,
     sync_portable_conversations, sync_portable_inventory, sync_portable_plugins,
 };
@@ -35,6 +35,7 @@ pub(crate) enum PrepareError {
     Manifest(ManifestError),
     Content(ContentError),
     Migration(situate_migrations::MigrationError),
+    Session(String),
     SourceChanged,
     Capacity,
     EmptyPayload,
@@ -52,6 +53,7 @@ impl From<ProtocolError> for PrepareError {
     }
 }
 
+#[derive(PartialEq, Eq)]
 pub(crate) struct WorkspaceRecords {
     pub(crate) header: Vec<u8>,
     pub(crate) conversations: Vec<u8>,
@@ -116,13 +118,7 @@ pub(crate) fn prepare_closed_workspace(
     let capture_dir = staging_dir(data, ".sync-capture-")?;
     let history =
         ContentStore::open_existing_history(&source, &marker).map_err(PrepareError::Content)?;
-    let storage = Storage::open(&source, workspace_id).map_err(io::Error::other)?;
-    let records = WorkspaceRecords {
-        header: sync_portable_inventory::capture_header(&source)?,
-        conversations: sync_portable_conversations::capture(&storage)?,
-        plugins: sync_portable_plugins::capture(&source)?,
-        file_drafts: portable_drafts::capture(&source).map_err(PrepareError::Content)?,
-    };
+    let records = WorkspaceRecords::capture(&source, workspace_id)?;
     let pack = history
         .capture_git_history(
             &source,
@@ -130,17 +126,100 @@ pub(crate) fn prepare_closed_workspace(
             available_ciphertext_bytes.min(PACK_LIMITS.pack_bytes),
         )
         .map_err(PrepareError::Content)?;
-    if records.header != sync_portable_inventory::capture_header(&source)?
-        || records.conversations != sync_portable_conversations::capture(&storage)?
-        || records.plugins != sync_portable_plugins::capture(&source)?
-        || records.file_drafts
-            != portable_drafts::capture(&source).map_err(PrepareError::Content)?
-    {
+    if records != WorkspaceRecords::capture(&source, workspace_id)? {
         return Err(PrepareError::SourceChanged);
     }
     sync_portable_inventory::validate_workspace_inventory(&source)?;
     lease.validate().map_err(PrepareError::Migration)?;
     seal_revision(ctx, pack, records, data, available_ciphertext_bytes)
+}
+
+impl WorkspaceRecords {
+    fn capture(source: &Path, workspace_id: &str) -> Result<Self, PrepareError> {
+        let storage = Storage::open(source, workspace_id).map_err(io::Error::other)?;
+        Ok(Self {
+            header: sync_portable_inventory::capture_header(source)?,
+            conversations: sync_portable_conversations::capture(&storage)?,
+            plugins: sync_portable_plugins::capture(source)?,
+            file_drafts: portable_drafts::capture(source).map_err(PrepareError::Content)?,
+        })
+    }
+}
+
+struct OpenWorkspaceCapture {
+    git: GitHistorySelection,
+    records: WorkspaceRecords,
+}
+
+impl OpenWorkspaceCapture {
+    fn observe(
+        source: &Path,
+        workspace_id: &str,
+        store: &ContentStore,
+    ) -> Result<Self, PrepareError> {
+        sync_portable_inventory::validate_workspace_inventory(source)?;
+        Ok(Self {
+            git: store
+                .select_git_history(source)
+                .map_err(PrepareError::Content)?,
+            records: WorkspaceRecords::capture(source, workspace_id)?,
+        })
+    }
+
+    fn verify(
+        &self,
+        source: &Path,
+        workspace_id: &str,
+        store: &ContentStore,
+    ) -> Result<(), PrepareError> {
+        let current = WorkspaceRecords::capture(source, workspace_id)?;
+        sync_portable_inventory::validate_workspace_inventory(source)?;
+        if self.records != current
+            || !store
+                .git_selection_is_current(&self.git)
+                .map_err(PrepareError::Content)?
+        {
+            return Err(PrepareError::SourceChanged);
+        }
+        Ok(())
+    }
+}
+
+/// Prepares private ciphertext only. The caller must authorize the session again
+/// before dispatch; the workspace may close or receive further edits after capture.
+pub(crate) fn prepare_open_workspace(
+    workspaces: &crate::workspaces::Workspaces,
+    window: &str,
+    authorization: &crate::workspaces::AuthorizationSession,
+    quit_pending: impl Fn() -> bool,
+    ctx: SealContext<'_>,
+    data: &Path,
+    available_ciphertext_bytes: u64,
+) -> Result<PreparedRevision, PrepareError> {
+    let capture_dir = staging_dir(data, ".sync-capture-")?;
+    let capture = workspaces.with_sync_capture(
+        window,
+        authorization,
+        &quit_pending,
+        OpenWorkspaceCapture::observe,
+    )?;
+    let pack = capture
+        .git
+        .export(
+            capture_dir.path(),
+            available_ciphertext_bytes.min(PACK_LIMITS.pack_bytes),
+        )
+        .map_err(PrepareError::Content)?;
+    workspaces.with_sync_capture(
+        window,
+        authorization,
+        &quit_pending,
+        |source, workspace_id, store| capture.verify(source, workspace_id, store),
+    )?;
+    let prepared = seal_revision(ctx, pack, capture.records, data, available_ciphertext_bytes)?;
+    workspaces
+        .with_authorized_control(window, authorization, quit_pending, || Ok(prepared))
+        .map_err(PrepareError::Session)
 }
 
 pub(crate) fn seal_revision(
@@ -293,5 +372,7 @@ impl Output<'_> {
     }
 }
 
+#[cfg(all(test, unix))]
+mod open_workspace_tests;
 #[cfg(all(test, unix))]
 mod tests;
