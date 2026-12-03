@@ -282,6 +282,204 @@ fn refuses_unclassified_fields_without_editing_them() {
     );
 }
 
+const RUN_METADATA: &str = include_str!("fixtures/completed-run.metadata.json");
+const RUN_HISTORY: &str = include_str!("fixtures/completed-run.history.jsonl");
+
+fn completed_run() -> (tempfile::TempDir, PathBuf, Storage) {
+    let source = tempfile::tempdir().unwrap();
+    let root = source.path().canonicalize().unwrap();
+    let chat = root.join(".situate/conversations/completed-run");
+    fs::create_dir_all(&chat).unwrap();
+    fs::write(chat.join("metadata.json"), RUN_METADATA).unwrap();
+    fs::write(chat.join("history.jsonl"), RUN_HISTORY).unwrap();
+    let storage = Storage::open(&root, "sender").unwrap();
+    (source, chat, storage)
+}
+
+#[test]
+fn published_run_shape_reopens_with_exact_history_and_local_reference_binding() {
+    let (_source, chat, storage) = completed_run();
+    let bytes = capture(&storage).unwrap();
+    let parent = tempfile::tempdir().unwrap();
+    let stage = reconstruct(&bytes, parent.path()).unwrap();
+    let destination = stage.path().join(".situate/conversations/completed-run");
+    for (name, original) in [
+        ("metadata.json", RUN_METADATA),
+        ("history.jsonl", RUN_HISTORY),
+    ] {
+        assert_eq!(fs::read_to_string(chat.join(name)).unwrap(), original);
+        assert_eq!(
+            fs::read_to_string(destination.join(name)).unwrap(),
+            original
+        );
+    }
+    let reopened = Storage::open(stage.path(), "recipient").unwrap();
+    let record = reopened
+        .read_conversation("completed-run")
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        record.messages[1]["content"][0]["text"],
+        "The note lists two ideas."
+    );
+    let runtime = record.runtime.unwrap();
+    assert!(runtime.pending.is_empty());
+    assert_eq!(runtime.events.len(), 6);
+    assert_eq!(runtime.events[5].kind, "execution_finished");
+    assert_eq!(runtime.runs.len(), 1);
+    assert_eq!(runtime.runs[0].state, "completed");
+    assert_eq!(
+        runtime.runs[0].usage.as_ref().unwrap()[0]["usage"]["totalTokens"],
+        5
+    );
+    assert_eq!(
+        reopened
+            .find_conversation_action("completed-run", "run-1")
+            .unwrap()
+            .unwrap()
+            .data["inputEntryId"],
+        "input-run-1"
+    );
+    assert!(
+        matches!(&runtime.runs[0].references[..], [ContentReference::Historical { workspace_id, path, revision }]
+        if workspace_id == "recipient" && path == "notes.md" && revision == "1234567890123456789012345678901234567890")
+    );
+    assert_eq!(capture(&reopened).unwrap(), bytes);
+}
+
+#[test]
+fn captures_run_snapshots_from_the_history_writer() {
+    use crate::conversation_history::{ConversationMetadata, HistoryEntry};
+
+    let source = tempfile::tempdir().unwrap();
+    let root = source.path().canonicalize().unwrap();
+    fs::create_dir(root.join(".situate")).unwrap();
+    let storage = Storage::open(&root, "sender").unwrap();
+    storage
+        .create_conversation_metadata(&ConversationMetadata::new("chat", "Notes"))
+        .unwrap();
+    let references = json!([{"kind":"live","workspaceId":"sender","path":"note.md",
+        "anchorRevision":"1234567890123456789012345678901234567890"}]);
+    let entries = [
+        HistoryEntry::new(
+            "start",
+            None,
+            "run",
+            json!({
+                "id":"run", "state":"running", "startedAt":1, "references":references
+            }),
+        ),
+        HistoryEntry::new(
+            "finish",
+            Some("start".into()),
+            "run",
+            json!({
+                "id":"run", "state":"interrupted", "startedAt":1, "endedAt":2, "references":references
+            }),
+        ),
+    ];
+    storage
+        .append_conversation_entries("chat", 0, &entries, Some("finish"))
+        .unwrap();
+    let alternate = HistoryEntry::new(
+        "alternate",
+        Some("start".into()),
+        "event",
+        json!({"id":"work", "runId":"run", "sequence":1, "type":"work_block_end",
+            "data":{"messageCount":0, "durationMs":1, "outcome":"complete"}}),
+    );
+    let metadata = storage
+        .append_conversation_entries("chat", 1, &[alternate], Some("finish"))
+        .unwrap();
+    assert_eq!(metadata.event_count, 0);
+    let parent = tempfile::tempdir().unwrap();
+    let stage = reconstruct(&capture(&storage).unwrap(), parent.path()).unwrap();
+    let relative = ".situate/conversations/chat/history.jsonl";
+    assert_eq!(
+        fs::read(root.join(relative)).unwrap(),
+        fs::read(stage.path().join(relative)).unwrap()
+    );
+    let reopened = Storage::open(stage.path(), "recipient").unwrap();
+    let runs = reopened
+        .read_conversation("chat")
+        .unwrap()
+        .unwrap()
+        .runtime
+        .unwrap()
+        .runs;
+    assert_eq!(runs.len(), 1);
+    assert_eq!(runs[0].state, "interrupted");
+    assert_eq!(runs[0].references[0].workspace_id(), "recipient");
+}
+
+#[test]
+fn refuses_incomplete_or_unclassified_run_data_at_both_boundaries() {
+    let (_source, chat, storage) = completed_run();
+    let good: Value = serde_json::from_slice(&capture(&storage).unwrap()).unwrap();
+    let parent = tempfile::tempdir().unwrap();
+    for (original, replacement) in [
+        (
+            "\"kind\":\"main\",\"usage\":{",
+            "\"kind\":\"main\",\"provider\":\"sentinel\",\"usage\":{",
+        ),
+        (
+            "\"state\":\"completed\",\"startedAt\"",
+            "\"state\":\"completed\",\"model\":\"sentinel\",\"startedAt\"",
+        ),
+        (
+            "\"error\":null",
+            "\"error\":\"endpoint or credential diagnostic\"",
+        ),
+        (
+            r#""type":"model_intent","data":{"requestId":"entry-a-1-7","kind":"main"}"#,
+            r#""type":"tool_intent","data":{"toolCallId":"call","name":"read","args":{"path":"notes.md"},"messageIndex":0,"definition":null,"provenance":null}"#,
+        ),
+        (
+            "\"role\":\"assistant\",\"content\"",
+            "\"role\":\"assistant\",\"responseId\":\"provider-response-id\",\"content\"",
+        ),
+        (
+            "\"inputEntryId\":\"input-run-1\"",
+            "\"inputEntryId\":\"entry-a-1-9\"",
+        ),
+        (
+            "\"type\":\"input_accepted\",\"data\":{\"inputId\":\"run-1\"",
+            "\"type\":\"input_accepted\",\"data\":{\"inputId\":\"missing\"",
+        ),
+        (
+            "\"kind\":\"historical\",\"path\"",
+            "\"kind\":\"historical\",\"workspaceId\":\"sender\",\"path\"",
+        ),
+        (
+            "\"requestId\":\"entry-a-1-7\"",
+            "\"requestId\":\"provider-response-id\"",
+        ),
+    ] {
+        let history = RUN_HISTORY.replace(original, replacement);
+        assert!(RUN_HISTORY.contains(original), "{original}");
+        fs::write(chat.join("history.jsonl"), &history).unwrap();
+        assert!(capture(&storage).is_err(), "{replacement}");
+        assert_eq!(
+            fs::read_to_string(chat.join("history.jsonl")).unwrap(),
+            history
+        );
+        let mut bad = good.clone();
+        bad["records"]["conversations"][0]["history"] = json!(history);
+        assert!(
+            reconstruct(&serde_json::to_vec(&bad).unwrap(), parent.path()).is_err(),
+            "{replacement}"
+        );
+    }
+    fs::write(chat.join("history.jsonl"), RUN_HISTORY).unwrap();
+    let metadata = RUN_METADATA.replace("\"eventCount\":6", "\"eventCount\":5");
+    fs::write(chat.join("metadata.json"), &metadata).unwrap();
+    assert!(capture(&storage).is_err());
+    let mut bad = good;
+    bad["records"]["conversations"][0]["metadata"] = json!(metadata);
+    assert!(reconstruct(&serde_json::to_vec(&bad).unwrap(), parent.path()).is_err());
+    assert_eq!(fs::read_dir(parent.path()).unwrap().count(), 0);
+}
+
 #[test]
 fn refuses_incomplete_source_records() {
     for file in ["history.jsonl", "metadata.json"] {

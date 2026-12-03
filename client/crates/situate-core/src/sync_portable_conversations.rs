@@ -14,8 +14,9 @@ struct Bundle {
 }
 
 /// Captures metadata v3 and history v1 for plain transcripts, retained inputs,
-/// their attachment data and archive state. Opaque history, unknown fields and
-/// incomplete records block export of the entire conversation store.
+/// attachments, archive state and supported run records. Opaque tool payloads,
+/// provider/model attribution, unknown fields and incomplete records block export
+/// of the entire conversation store. Capture does not redact or rewrite records.
 ///
 /// Keep the source closed and quiescent. Repeated reads detect visible drift but
 /// do not provide a filesystem snapshot. Capture does not acquire a lock or read
