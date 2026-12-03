@@ -137,22 +137,30 @@ for (const locale of ["en", "de"] as const) {
       { width: 390, height: 844 },
     ]) {
       test(
-        `view navigation groups and persists pins at ${viewport.width}px`,
+        `view navigation expands and persists pins at ${viewport.width}px`,
         { tag: viewport.width < 600 ? "@visual-mobile" : "@visual-desktop" },
         async ({ page, visual, hasTouch, browserName }, info) => {
           await page.setViewportSize(viewport);
-          let sidebar = await setup(page, viewport.width < 600);
-          let more = sidebar.getByRole("button", {
+          const sidebar = await setup(page, viewport.width < 600);
+          const section = sidebar.getByRole("region", {
+            name: copy["navigation.views"],
+            exact: true,
+          });
+          const list = section.getByRole("list");
+          const destinations = list.locator(".nav-destination");
+          const more = section.getByRole("button", {
             name: copy["navigation.more"],
             exact: true,
           });
-          const group = sidebar.getByRole("group", {
-            name: copy["navigation.moreViews"],
+          const less = section.getByRole("button", {
+            name: copy["navigation.less"],
             exact: true,
           });
-          await expect(more).toHaveText(copy["navigation.more"]);
           await expect(more).toHaveAttribute("aria-expanded", "false");
-          await expect(group).not.toBeVisible();
+          await expect(list).toHaveCount(1);
+          const listId = (await list.getAttribute("id"))!;
+          await expect(more).toHaveAttribute("aria-controls", listId);
+          await expect(destinations).toHaveText([copy["navigation.files"]]);
           const filesPin = sidebar.getByRole("button", {
             name: pinLabel(copy["navigation.files"], true),
             exact: true,
@@ -192,28 +200,32 @@ for (const locale of ["en", "de"] as const) {
           }
           await more.focus();
           await more.press("Enter");
-          await expect(more).toBeFocused();
-          await expect(more).toHaveAttribute("aria-expanded", "true");
-          await expect(group.locator(".nav-destination")).toHaveText([
+          await expect(less).toBeFocused();
+          await expect(less).toHaveAttribute("aria-expanded", "true");
+          await expect(less).toHaveAttribute("aria-controls", listId);
+          await expect(destinations).toHaveText([
+            copy["navigation.files"],
             copy["documents.title"],
             copy["scheduling.title"],
             ...views.map((view) => view.title),
           ]);
-          const calendarPin = group.getByRole("button", {
+          const calendarPin = list.getByRole("button", {
             name: pinLabel("Calendar"),
             exact: true,
           });
           await expect(calendarPin).toHaveAttribute("aria-pressed", "false");
           await expect(calendarPin).toHaveCSS("opacity", hasTouch ? "1" : "0");
-          await expect(group.locator("svg").last()).toHaveCSS("fill", "none");
+          await expect(calendarPin.locator("svg")).toHaveCSS("fill", "none");
           await visual.capture("navigation.views.expanded");
           await page.screenshot({
             path: info.outputPath("views-expanded.png"),
           });
-          await more.press("Space");
-          await expect(group).not.toBeVisible();
+          await less.press("Space");
+          await expect(more).toBeFocused();
+          await expect(more).toHaveAttribute("aria-expanded", "false");
+          await expect(destinations).toHaveText([copy["navigation.files"]]);
           await more.click();
-          await group
+          await list
             .getByRole("button", { name: "Calendar", exact: true })
             .hover();
           await calendarPin.click();
@@ -227,17 +239,13 @@ for (const locale of ["en", "de"] as const) {
             .poll(() => storedPins(page))
             .toEqual(["files", "garden-tools:calendar"]);
           await page.reload();
-          sidebar = await navigation(page);
+          await navigation(page);
           await expect(
             sidebar.getByRole("button", {
               name: pinLabel("Calendar", true),
               exact: true,
             }),
           ).toBeVisible();
-          more = sidebar.getByRole("button", {
-            name: copy["navigation.more"],
-            exact: true,
-          });
           await expect(more).toHaveAttribute("aria-expanded", "false");
           await more.click();
           for (const title of [
@@ -245,15 +253,15 @@ for (const locale of ["en", "de"] as const) {
             copy["scheduling.title"],
             ...views.slice(1).map((view) => view.title),
           ]) {
-            await group
+            await list
               .getByRole("button", { name: title, exact: true })
               .hover();
-            await sidebar
+            await list
               .getByRole("button", { name: pinLabel(title), exact: true })
               .click();
           }
-          await expect(more).toHaveCount(0);
-          await expect(sidebar.locator(".nav-destination")).toHaveCount(8);
+          await expect(more.or(less)).toHaveCount(0);
+          await expect(destinations).toHaveCount(8);
           await expect(
             sidebar.getByRole("button", {
               name: pinLabel("Weekly review", true),
@@ -270,7 +278,7 @@ for (const locale of ["en", "de"] as const) {
               exact: true,
             })
             .click();
-          await expect(more).toHaveAttribute("aria-expanded", "true");
+          await expect(less).toHaveAttribute("aria-expanded", "true");
           await expect(
             sidebar.getByRole("button", {
               name: pinLabel("Calendar"),
@@ -290,10 +298,10 @@ for (const locale of ["en", "de"] as const) {
               .getByRole("button", { name: pinLabel(title, true), exact: true })
               .click();
           }
-          await expect(more).toHaveCount(0);
-          await expect(sidebar.locator(".nav-destination")).toHaveCount(8);
+          await expect(more.or(less)).toHaveCount(0);
+          await expect(destinations).toHaveCount(8);
           await expect(
-            sidebar.locator(".view-pin[aria-pressed=true]"),
+            list.locator(".view-pin[aria-pressed=true]"),
           ).toHaveCount(0);
           await expect.poll(() => storedPins(page)).toEqual([]);
           await page.mouse.move(0, 0);
@@ -313,6 +321,31 @@ for (const locale of ["en", "de"] as const) {
       );
     }
 
+    test("collapsing the sidebar list leaves an unpinned view open", async ({
+      page,
+    }) => {
+      const sidebar = await setup(page);
+      await sidebar
+        .getByRole("button", { name: copy["navigation.more"], exact: true })
+        .click();
+      const view = sidebar.getByRole("button", {
+        name: "Calendar",
+        exact: true,
+      });
+      const heading = page.getByRole("heading", {
+        name: "Calendar",
+        exact: true,
+      });
+      await view.click();
+      await expect(view).toHaveAttribute("aria-current", "page");
+      await expect(heading).toBeVisible();
+      await sidebar
+        .getByRole("button", { name: copy["navigation.less"], exact: true })
+        .click();
+      await expect(view).toHaveCount(0);
+      await expect(heading).toBeVisible();
+    });
+
     test("navigation icons stay aligned when additional views make the sidebar scroll", async ({
       page,
     }, info) => {
@@ -328,7 +361,7 @@ for (const locale of ["en", "de"] as const) {
           name: copy["navigation.newChat"],
           exact: true,
         }),
-        sidebar.locator(".more-views"),
+        sidebar.locator(".more-views svg"),
       ];
       const positions = await Promise.all(
         controls.map(async (control) => (await control.boundingBox())!.x),

@@ -17,7 +17,6 @@ async function journey({
   replaceWindow = false,
   dictationSupported = true,
   handoff = "create",
-  focusAvailable = true,
 } = {}) {
   let focused = false;
   const reopened = handoff === "reopen" && initialCurrent;
@@ -26,7 +25,6 @@ async function journey({
   let screen = reopened ? "providers" : "entry";
   let current = initialCurrent ? { id: "created" } : null;
   let providerSelections = 0;
-  let accessReady = false;
   let waitingForChild = false;
   let childSteps = 0;
   let childReady = false;
@@ -96,7 +94,6 @@ async function journey({
       case "smoke_window_state":
         if (args?.focus) {
           assert.ok(!leavingFullscreen, "refocused during fullscreen exit");
-          if (!focusAvailable || (reopened && accessReady)) return state();
           assert.ok(
             handoff !== "reopen" || current,
             "reopened entry stole workspace foreground",
@@ -107,7 +104,7 @@ async function journey({
             "primary stole the child's foreground",
           );
           activations.push(screen);
-          focused = true;
+          if (!reopened) focused = true;
         }
         if (reopened && args?.fullscreen === false) {
           leavingFullscreen = true;
@@ -196,8 +193,6 @@ async function journey({
         style: {
           getPropertyValue: (name) => {
             if (name !== "--situate-content-accent") return "";
-            accessReady = true;
-            if (reopened) focused = false;
             return secondary ? "var(--situate-peach)" : "var(--situate-sky)";
           },
         },
@@ -256,20 +251,11 @@ test("the reopened entry waits for registry readiness without taking workspace f
   assert.deepEqual(result.activations, []);
 });
 
-test("the reopened workspace opens the form if native focus is lost after setup appears", async () => {
+test("the reopened workspace restores AI setup without regaining native focus", async () => {
   const result = await journey({ handoff: "reopen", initialCurrent: true });
-  assert.equal(result.providerSelections, 1);
   assert.equal(result.report, null);
-});
-
-test("the reopened visible workspace verifies setup without native focus", async () => {
-  const result = await journey({
-    handoff: "reopen",
-    initialCurrent: true,
-    focusAvailable: false,
-  });
   assert.equal(result.providerSelections, 1);
-  assert.equal(result.report, null);
+  assert.deepEqual(result.activations, []);
 });
 
 test("the secondary drives its own creation and reports readiness", async () => {
