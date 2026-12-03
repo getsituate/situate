@@ -332,7 +332,7 @@ describe("workspace layout rendering", () => {
     },
   );
 
-  it("forwards real pane slots through recursive splits and selects only the focused pane", async () => {
+  it("renders panes in layout order and selects only the focused pane", async () => {
     const wrapper = render();
     expect(
       wrapper.findAll("input").map((input) => input.attributes("aria-label")),
@@ -504,9 +504,18 @@ describe("workspace layout rendering", () => {
   it("projects only the active pane below 660px and restores the untouched tree", async () => {
     const wrapper = render();
     const original = wrapper.props("state");
+    const body = wrapper.get<HTMLInputElement>('[aria-label="Body A"]');
+    body.element.focus();
+    await body.setValue("Local input");
     measure(wrapper.element, 659, 540);
     await flushPromises();
-    expect(wrapper.findAll("input")).toHaveLength(1);
+    expect(
+      wrapper
+        .findAll("input")
+        .filter((input) => input.isVisible())
+        .map((input) => input.attributes("aria-label")),
+    ).toEqual(["Body A"]);
+    expect(document.activeElement).toBe(body.element);
     expect(wrapper.find(".pane-pager").exists()).toBe(true);
     expect(wrapper.find(".pane-toolbar").exists()).toBe(false);
     await wrapper
@@ -517,14 +526,37 @@ describe("workspace layout rendering", () => {
       tabId: "topic",
       paneId: "B",
     });
-    expect(wrapper.get("input").attributes("aria-label")).toBe("Body B");
+    expect(body.isVisible()).toBe(false);
+    expect(wrapper.get('[aria-label="Body B"]').isVisible()).toBe(true);
     measure(wrapper.element, 660, 540);
     await flushPromises();
-    expect(wrapper.findAll("input")).toHaveLength(3);
+    expect(wrapper.findAll("input").every((input) => input.isVisible())).toBe(
+      true,
+    );
+    expect(wrapper.get('[aria-label="Body A"]').element).toBe(body.element);
+    expect(body.element.value).toBe("Local input");
     expect(wrapper.props("state").tabs[0]!.layout).toEqual(
       original.tabs[0]!.layout,
     );
     expect(wrapper.findAll('[role="separator"]')).toHaveLength(2);
+  });
+  it("mounts panes for the first time only when shown in a narrow tab", async () => {
+    const wrapper = render(fixture(), true);
+    expect(
+      wrapper
+        .findAll(".pane-body input")
+        .map((input) => input.attributes("aria-label")),
+    ).toEqual(["Body A"]);
+    await wrapper
+      .get('.pane-pager [aria-current="true"]')
+      .trigger("keydown", { key: "ArrowRight" });
+    expect(
+      wrapper
+        .findAll(".pane-body input")
+        .map((input) => input.attributes("aria-label")),
+    ).toEqual(["Body A", "Body B"]);
+    expect(wrapper.get('[aria-label="Body A"]').isVisible()).toBe(false);
+    expect(wrapper.get('[aria-label="Body B"]').isVisible()).toBe(true);
   });
   it("exposes navigation only when requested and does not consume plain Android Back", async () => {
     const wrapper = render(fixture(false));
@@ -781,7 +813,9 @@ describe("workspace layout rendering", () => {
     const arrangement = wrapper.props("state").tabs[0]!.layout;
     await wrapper.get('[data-pane="A"] .pane-options-trigger').trigger("click");
     await button(wrapper, "maximize").trigger("click");
-    expect(wrapper.findAll(".pane-tile")).toHaveLength(1);
+    expect(
+      wrapper.findAll(".pane-tile").filter((tile) => tile.isVisible()),
+    ).toHaveLength(1);
     expect(wrapper.find(".maximized-pane-header").exists()).toBe(true);
     expect(wrapper.find(".pane-toolbar, .layout-footer").exists()).toBe(false);
     expect(wrapper.props("state").tabs[0]!.layout).toEqual(arrangement);
@@ -992,14 +1026,21 @@ describe("workspace layout rendering", () => {
   it("limits divider keyboard resizing to nested geometry rather than fixed percentages", async () => {
     const wrapper = render();
     await flushPromises();
-    measure(wrapper.get(".split-layout.row").element, 1010, 800);
+    measure(wrapper.get(".layout-canvas").element, 1010, 800);
     await flushPromises();
-    const handle = wrapper.findAll('[role="separator"]')[0]!;
+    const handle = wrapper.get(
+      '[role="separator"][aria-orientation="vertical"]',
+    );
     expect(handle.attributes("aria-valuemin")).toBe("280");
     expect(handle.attributes("aria-valuemax")).toBe("720");
     expect(handle.attributes("aria-controls")).toBe(
-      wrapper.get(".split-layout.row").attributes("id"),
+      wrapper.get('[data-pane="A"]').attributes("id"),
     );
+    const nested = wrapper.get(
+      '[role="separator"][aria-orientation="horizontal"]',
+    );
+    expect(nested.attributes("aria-valuemin")).toBe("240");
+    expect(nested.attributes("aria-valuemax")).toBe("550");
     await handle.trigger("keydown", { key: "Home" });
     expect(lastIntent(wrapper)).toEqual({
       type: "resize",
@@ -1025,14 +1066,7 @@ describe("workspace layout rendering", () => {
   it("commits pointer resizing only on release and cancels interrupted drags", async () => {
     const wrapper = render();
     await flushPromises();
-    const layout = wrapper.get(".split-layout.row");
-    measure(layout.element, 1010, 800);
-    vi.spyOn(layout.element, "getBoundingClientRect").mockReturnValue({
-      left: 100,
-      top: 20,
-      width: 1010,
-      height: 800,
-    } as DOMRect);
+    measure(wrapper.get(".layout-canvas").element, 1010, 800);
     const handle = wrapper.findAll('[role="separator"]')[0]!;
     let captured = false;
     Object.assign(handle.element, {

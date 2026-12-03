@@ -26,8 +26,7 @@ import WorkingIndicator from "../../components/WorkingIndicator.vue";
 import ErrorDialog from "../../errors/ErrorDialog.vue";
 import MaximizedPaneHeader from "./MaximizedPaneHeader.vue";
 import { t } from "@situate/localization";
-import SplitLayout from "./SplitLayout.vue";
-import PaneTile from "./PaneTile.vue";
+import PaneLayout from "./PaneLayout.vue";
 import PaneControls from "./PaneControls.vue";
 import PaneHistory from "./PaneHistory.vue";
 import PanePager from "./PanePager.vue";
@@ -43,7 +42,6 @@ import {
 import { currentEntry, type ViewTarget } from "../navigation";
 import { MAX_OPEN_TABS, MAX_PANES_PER_TAB } from "../limits";
 import { paneOrder, type PaneEdge } from "../tree";
-import { dimensions } from "./geometry";
 import { edges, edgeTitle } from "./edges";
 import type { LayoutAction, LayoutActionResult } from "../actions";
 import type { BuiltinActionId } from "../shortcuts";
@@ -125,11 +123,6 @@ const focusPane = computed(() => {
 const lonePane = computed(() => paneIds.value.length === 1);
 const single = computed(
   () => lonePane.value || narrow.value || !!tab.value?.maximizedPaneId,
-);
-const treeSize = computed(() =>
-  tab.value && !single.value
-    ? dimensions(tab.value.layout)
-    : { width: 0, height: 0 },
 );
 const dragging = ref<string | null>(null);
 const draggedTabId = ref<string>();
@@ -248,24 +241,13 @@ watch([single, narrow, lonePane], async () => {
   if (!focused || !root.value?.contains(focused)) return;
   const pane = focused.closest<HTMLElement>("[data-pane]");
   const header = focused.closest(".maximized-pane-header");
-  const body = focused.closest(".pane-body");
-  const selector = "button, input, textarea, select, [tabindex]";
-  const index = body
-    ? [...body.querySelectorAll(selector)].indexOf(focused)
-    : -1;
   await nextTick();
-  if (focused.isConnected) return;
-  const replacement =
-    body && pane
-      ? root.value
-          ?.querySelector(
-            `[data-pane="${CSS.escape(pane.dataset.pane!)}"] .pane-body`,
-          )
-          ?.querySelectorAll<HTMLElement>(selector)[index]
-      : null;
-  if (replacement) {
-    replacement.focus({ preventScroll: true });
-  } else if (pane || header) focusPaneHeader();
+  if (
+    focused.isConnected &&
+    (!pane || !single.value || pane.dataset.pane === focusPane.value?.id)
+  )
+    return;
+  if (pane || header) focusPaneHeader();
   else focusActiveTab();
 });
 watch(mode, () => {
@@ -1028,43 +1010,24 @@ defineExpose({
           />
         </div>
         <div class="layout-scroll">
-          <div
-            class="layout-canvas"
-            :style="{
-              minWidth: `${treeSize.width}px`,
-              minHeight: `${treeSize.height}px`,
-            }"
+          <PaneLayout
+            :key="tab.id"
+            :tab="tab"
+            :single="single"
+            :focused-pane-id="focusPane?.id"
+            :title-for="titleFor"
+            :dragging="dragging"
+            :options-id="paneMenuId"
+            :options-pane-id="paneMenu?.paneId"
+            :shortcut="shortcut"
+            @intent="paneAction"
+            @options="togglePaneMenu"
+            @drag="dragging = $event"
           >
-            <PaneTile
-              v-if="single && focusPane"
-              :key="focusPane.id"
-              :pane="focusPane"
-              :tab="tab"
-              :title-for="titleFor"
-              active
-              :dragging="null"
-              :maximized="true"
-              compact
-              @intent="paneAction"
-              ><template #pane="slotProps"
-                ><slot name="pane" v-bind="slotProps" /></template
-            ></PaneTile>
-            <SplitLayout
-              v-else
-              :shortcut="shortcut"
-              :node="tab.layout"
-              :tab="tab"
-              :title-for="titleFor"
-              :dragging="dragging"
-              :options-id="paneMenuId"
-              :options-pane-id="paneMenu?.paneId"
-              @intent="paneAction"
-              @options="togglePaneMenu"
-              @drag="dragging = $event"
-              ><template #pane="slotProps"
-                ><slot name="pane" v-bind="slotProps" /></template
-            ></SplitLayout>
-          </div>
+            <template #pane="slotProps"
+              ><slot name="pane" v-bind="slotProps"
+            /></template>
+          </PaneLayout>
         </div>
       </section>
     </div>
@@ -1507,9 +1470,6 @@ defineExpose({
   min-height: 0;
   overflow: auto;
   padding: var(--situate-space-3) var(--situate-space-4-5);
-}
-.layout-canvas {
-  height: 100%;
 }
 .move-pane-form .situate-select {
   display: grid;
