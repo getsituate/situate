@@ -136,8 +136,9 @@ async function openChat(
   await move(scroll(page), "end");
   await settled(page);
 }
-test("scrolling to the top loads older history once and preserves the reading position", async ({
+test("scrolling up loads older history before reaching the top and preserves the reading position @visual-desktop @visual-mobile", async ({
   page,
+  visual,
 }) => {
   await openChat(page);
   await page.evaluate(() => {
@@ -193,21 +194,32 @@ test("scrolling to the top loads older history once and preserves the reading po
   expect(
     await page.evaluate(() => Reflect.get(window, "__historyRequests")),
   ).toBe(0);
-  await move(scroll(page), 0);
+  await move(scroll(page), 300);
   await expect
     .poll(() => page.evaluate(() => Reflect.get(window, "__historyRequests")))
     .toBe(1);
+  await move(scroll(page), 0);
   const recent = page
     .locator(".message.user")
     .filter({ hasText: "Reading note 1\n" })
     .first();
   const before = await recent.boundingBox();
+  const status = scroll(page)
+    .getByRole("status")
+    .filter({ hasText: t("chat.loadingEarlierMessages") });
+  await expect(status).toBeInViewport();
+  const loading = await status.boundingBox();
+  const during = await recent.boundingBox();
+  expect(loading!.y + loading!.height).toBeLessThanOrEqual(during!.y);
+  expect(Math.abs(during!.y - before!.y)).toBeLessThanOrEqual(1);
+  await visual.capture("chat.scroll.loading-earlier");
   await scroll(page).dispatchEvent("wheel", { deltaY: -120 });
   expect(
     await page.evaluate(() => Reflect.get(window, "__historyRequests")),
   ).toBe(1);
   await page.evaluate(() => Reflect.get(window, "__releaseHistory")());
   await expect(page.locator(".message.user")).toHaveCount(30);
+  await expect(status).toHaveCount(0);
   await settled(page);
   const after = await recent.boundingBox();
   expect(Math.abs(after!.y - before!.y)).toBeLessThanOrEqual(1);
@@ -218,7 +230,10 @@ test("scrolling to the top loads older history once and preserves the reading po
     await page.evaluate(() => Reflect.get(window, "__historyRequests")),
   ).toBe(1);
   await expect(
-    page.getByRole("button", { name: "Load earlier messages", exact: true }),
+    page.getByRole("button", {
+      name: t("chat.loadEarlierMessages"),
+      exact: true,
+    }),
   ).toHaveCount(0);
 });
 
