@@ -228,10 +228,7 @@ holding.settled.then(() => {
 });
 await wait(
   async () => {
-    require(
-      !settled,
-      "The long process finished before writing its start sentinel",
-    );
+    require(!settled, "The long process finished before writing its start sentinel");
     return (await lifecycle("running")).started;
   },
   "Owned process did not write its start sentinel",
