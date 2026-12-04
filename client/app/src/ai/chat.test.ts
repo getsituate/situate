@@ -2,6 +2,7 @@ import { beforeEach, afterEach, expect, test, vi } from "vitest";
 import { flushPromises } from "@vue/test-utils";
 import {
   workspaceChat,
+  workspaceChatConnections,
   workspaceConversations,
   workspaceChatActivity,
   refreshWorkspaceChats,
@@ -1937,6 +1938,20 @@ test("refreshing connection status reaches retained conversations without replac
   await refreshWorkspaceChats("scope");
   expect(first.state.draft).toBe("First");
   expect(second.state.draft).toBe("Second");
+});
+test("refreshing AI access replaces an inventory read that is still in flight", async () => {
+  const stale = deferred<[]>();
+  mock.invoke
+    .mockReturnValueOnce(stale.promise)
+    .mockResolvedValueOnce([status]);
+  const inventory = workspaceChatConnections("scope");
+  const pending = inventory.check();
+
+  await refreshWorkspaceChats("scope");
+  expect(inventory.state.result).toBe("present");
+  stale.resolve([]);
+  await pending;
+  expect(inventory.state.result).toBe("present");
 });
 test("unreadable native history protects local input and never falls back to prototype commands", async () => {
   mock.invoke.mockImplementation((command, args) =>

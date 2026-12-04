@@ -2,7 +2,7 @@ import "../ui/popover-test-environment";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { enableAutoUnmount, flushPromises, mount } from "@vue/test-utils";
 import { nextTick, shallowReactive } from "vue";
-import type { ChatState } from "../ai/chat";
+import { closeChats, refreshWorkspaceChats, type ChatState } from "../ai/chat";
 import type { ContentReference } from "../files/content-reference";
 import ChatPane from "./ChatPane.vue";
 import { onboardingSession, retainOnboarding } from "../onboarding/session";
@@ -18,11 +18,15 @@ const mocks = vi.hoisted(() => ({
 }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: mocks.invoke }));
 vi.mock("../files/api", () => ({ filesRequest: mocks.files }));
-vi.mock("../ai/chat", () => ({ workspaceChat: mocks.chat }));
+vi.mock("../ai/chat", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../ai/chat")>()),
+  workspaceChat: mocks.chat,
+}));
 vi.mock("../ai/settings", () => ({ workspaceAiSettings: mocks.settings }));
 enableAutoUnmount(afterEach);
 afterEach(() => {
   vi.unstubAllGlobals();
+  closeChats([]);
   retainOnboarding([]);
 });
 const services = new Map<string, ReturnType<typeof service>>();
@@ -446,6 +450,99 @@ test("an existing connection that is not selected leaves the conversation readab
   expect(wrapper.find("dialog[open]").exists()).toBe(false);
 });
 
+test("a saved chat does not show the composer before missing AI access is confirmed", async () => {
+  const chat = service();
+  const disconnected = {
+    config: null,
+    available: false,
+    reason: null,
+    selectedModel: null,
+    modelError: null,
+  };
+  chat.state.status = null;
+  mocks.chat.mockReturnValue(chat);
+  let resolveInventory!: (connections: []) => void;
+  const inventory = new Promise<[]>((resolve) => {
+    resolveInventory = resolve;
+  });
+  mocks.invoke.mockImplementation((command: string) =>
+    command === "ai_connections" ? inventory : { files: [] },
+  );
+  const wrapper = pane();
+
+  expect.soft(wrapper.find("textarea").exists()).toBe(false);
+  chat.state.status = disconnected;
+  await nextTick();
+  expect.soft(wrapper.find("textarea").exists()).toBe(false);
+  expect(wrapper.text()).not.toContain("chat.noConnection");
+
+  resolveInventory([]);
+  await flushPromises();
+  expect(wrapper.get(".connection-welcome h2").text()).toContain(
+    "chat.noConnection",
+  );
+  expect(wrapper.find("textarea").exists()).toBe(false);
+});
+
+test("switching between saved chats reuses the no-access welcome in development mode", async () => {
+  const regular = service();
+  regular.state.status = {
+    config: null,
+    available: false,
+    reason: null,
+    selectedModel: null,
+    modelError: null,
+  };
+  const development = service();
+  development.state.status = null;
+  development.state.development = { version: 2 };
+  services.set("one:topic", regular);
+  services.set("one:development", development);
+  mocks.invoke.mockImplementation(async (command: string) =>
+    command === "ai_connections" ? [] : { files: [] },
+  );
+
+  const first = pane();
+  await flushPromises();
+  const heading = first.get(".connection-welcome h2").text();
+  expect(heading).toContain("chat.noConnection");
+  first.unmount();
+
+  const second = pane({ conversationId: "development" });
+  await vi.dynamicImportSettled();
+  await nextTick();
+  expect(second.find(".development-mode-label").exists()).toBe(true);
+  expect.soft(second.find("textarea").exists()).toBe(false);
+  const welcome = second.find(".connection-welcome--compact h2");
+  expect.soft(welcome.exists() && welcome.text()).toBe(heading);
+
+  development.state.status = regular.state.status;
+  await flushPromises();
+  expect.soft(second.find("textarea").exists()).toBe(false);
+  expect(second.get(".connection-welcome--compact h2").text()).toBe(heading);
+  await second.get(".connection-welcome button").trigger("click");
+  expect(second.emitted("navigate")).toEqual([
+    [
+      { kind: "view", viewId: "settings" },
+      { page: "ai", detail: true },
+    ],
+  ]);
+  second.unmount();
+
+  const back = pane();
+  expect(back.get(".connection-welcome h2").text()).toBe(heading);
+  expect(back.find("textarea").exists()).toBe(false);
+
+  const addedConnection = service().state.status;
+  mocks.invoke.mockImplementation(async (command: string) =>
+    command === "ai_connections" ? [addedConnection] : { files: [] },
+  );
+  await refreshWorkspaceChats("one");
+  await flushPromises();
+  expect(back.find(".connection-welcome").exists()).toBe(false);
+  expect(back.get(".chat-access").text()).toContain("chat.selectConnection");
+});
+
 test("a new chat accepts input and a send while AI access is still being read", async () => {
   const chat = service();
   chat.state.ephemeral = true;
@@ -501,10 +598,11 @@ test("a failed lookup does not claim there are no connections and the draft surv
     .mockRejectedValueOnce("native.ai.storage.failed")
     .mockResolvedValueOnce([]);
   const wrapper = pane();
-  expect(wrapper.get("textarea").element.value).toBe("Shared draft");
+  expect(wrapper.find("textarea").exists()).toBe(false);
   await flushPromises();
   expect(wrapper.find(".chat-access").exists()).toBe(false);
   expect(wrapper.get("dialog[open]").text()).toContain("chat.accessReadFailed");
+  expect(wrapper.get("textarea").element.value).toBe("Shared draft");
   chat.refresh.mockImplementationOnce(async () => {
     chat.state.status = { ...disconnected };
   });
