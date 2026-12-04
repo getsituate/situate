@@ -16,6 +16,7 @@ import {
   upgradeNote,
   upgradeNoteBefore,
   upgradeNoteAfter,
+  upgradeWorkspaceName,
   verifyUpgradeDraft,
   verifyUpgradeWorkspace,
 } from "./upgrade-workspace-fixture.mjs";
@@ -212,10 +213,19 @@ test("the native reopen checks a saved note without exercising the updater", asy
   const notes = [];
   const journey = upgradeWorkspaceJourney({
     actions: async (items) => actions.push(...items),
+    appName: "Situate Smoke",
     verify: async (note) => notes.push(note),
   });
   await journey.reopen(upgradeNoteAfter);
   assert.deepEqual(notes, [upgradeNoteAfter]);
+  const scopedTargets = actions.flatMap((action) =>
+    Object.values(action).filter((target) => target.window),
+  );
+  assert.ok(scopedTargets.length > 0);
+  assert.deepEqual(
+    [...new Set(scopedTargets.map((target) => target.window))],
+    [`${upgradeWorkspaceName} — Situate Smoke`],
+  );
   assert.deepEqual(
     actions.flatMap(({ navigation }) => (navigation ? [navigation.name] : [])),
     ["Archive follow-up", "Plugins", "Files"],

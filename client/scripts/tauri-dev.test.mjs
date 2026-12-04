@@ -1,7 +1,51 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { EventEmitter } from "node:events";
+import { mkdtemp, mkdir, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { test } from "node:test";
+import { desktopDevProductName } from "./desktop-dev-name.mjs";
+import { macosDesktopDevRunner } from "./macos-desktop-dev.mjs";
 import { runTauriDev, tauriDevCommand } from "./tauri-dev.mjs";
+
+test("desktop launches use the current checkout branch in the product name", async (t) => {
+  const checkout = await mkdtemp(join(tmpdir(), "situate dev name-"));
+  t.after(() => rm(checkout, { recursive: true, force: true }));
+  const root = join(checkout, "client", "app");
+  await mkdir(root, { recursive: true });
+  const git = (...args) => execFileSync("git", args, { cwd: checkout });
+  assert.equal(desktopDevProductName(root), "Situate - dev");
+  git("init", "--quiet", "--initial-branch=dev-build-app-name");
+  const productName = desktopDevProductName(root);
+  await runTauriDev({
+    root,
+    productName,
+    runner: macosDesktopDevRunner(root, productName),
+    start: async () => ({ url: "http://127.0.0.1:49152", close() {} }),
+    launch: (command) => {
+      const config = JSON.parse(command.args[2]);
+      assert.equal(config.productName, "Situate - dev-build-app-name");
+      const { cmd, args } = config.build.runner;
+      assert.equal(cmd, "cargo");
+      assert.equal(args[0], "--config");
+      const prefix = `target.'cfg(target_os = "macos")'.runner = `;
+      assert.ok(args[1].startsWith(prefix));
+      assert.deepEqual(JSON.parse(args[1].slice(prefix.length)), [
+        process.execPath,
+        fileURLToPath(new URL("./macos-desktop-dev.mjs", import.meta.url)),
+        root,
+        "Situate - dev-build-app-name",
+      ]);
+      const child = new EventEmitter();
+      queueMicrotask(() => child.emit("exit", 0, null));
+      return child;
+    },
+  });
+  git("symbolic-ref", "HEAD", "refs/heads/feature/desktop");
+  assert.equal(desktopDevProductName(root), "Situate - feature-desktop");
+});
 
 test("launch uses the requested root, environment and running server URL", () => {
   const command = tauriDevCommand(
