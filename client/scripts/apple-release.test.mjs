@@ -20,6 +20,7 @@ import {
   inspectNotarization,
   loadAppleSettings,
   notarize,
+  prepareDistributionProjectSpec,
   runAppleRelease,
 } from "./apple-release.mjs";
 
@@ -58,6 +59,22 @@ function notaryFixture(t) {
     local: join(directory, "target/apple-release/notary-pending.json"),
   };
 }
+
+test("iOS distribution keeps one dependency per required system library", () => {
+  const source = `    dependencies:
+      - sdk: libz.tbd
+    preBuildScripts:
+      - script: |
+          tauri ios xcode-script --configuration release
+        name: Build Rust Code
+`;
+  const spec = prepareDistributionProjectSpec(source, {
+    cli: "/test/tauri.js",
+    toolBin: "/test/bin",
+  });
+  assert.equal((spec.match(/- sdk: libz\.tbd/g) ?? []).length, 1);
+  assert.equal((spec.match(/- sdk: libiconv\.tbd/g) ?? []).length, 1);
+});
 
 test("release selection permits only macOS direct universal, never deferred packaging", () => {
   const plan = applePlan({ settings, host: "darwin" });

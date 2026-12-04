@@ -424,20 +424,38 @@ The [Diagnostics workflow](../../.github/workflows/diagnostics.yml) offers the p
 
 ## Native iOS application journey
 
-**Deferred reference:** iOS is outside current product support. This journey is optional and is not a macOS development, CI or release gate. Its prerequisites need not be installed for macOS work.
+The [Verify workflow](../../.github/workflows/verify.yml) runs **iOS Simulator smoke** in the shared ARM64 macOS job for changes to shared app or iOS build inputs. The step uses Xcode 26.5 and an iPad (A16) simulator on iOS 26.5, with the shell in a separate worker process. The step is advisory and does not change the required desktop results. A passing run does not establish iOS product support.
 
-The explicit iOS journey builds and runs the actual application, not a platform library harness. It requires macOS, Xcode, XcodeBuildMCP, XcodeGen, CocoaPods, an available iOS Simulator runtime and the `aarch64-apple-ios-sim` Rust target. Use the pinned Volta toolchain and an unused simulator selected by UUID:
+The journey builds and runs the actual application, not a platform library harness. It requires macOS, Xcode, XcodeBuildMCP, XcodeGen, CocoaPods, an available iOS Simulator runtime and the `aarch64-apple-ios-sim` Rust target. Use the pinned Volta toolchain and an unused simulator selected by UUID:
 
 ```sh
 xcodebuildmcp simulator list --output json
 node client/scripts/test-native-ios.mjs --simulator-id <simulator-uuid>
 ```
 
+The full run defaults to 15 minutes. Use `--timeout <seconds>` if a cold build needs more time; Verify allows 25 minutes.
+
 The controller owns its worktree, build and simulator reservations. It refuses any pre-existing smoke app/data container before installation, never erases a simulator or uninstalls an app, and marks its new container before the first launch. Simulator builds use a valid ad-hoc signature without a developer account; unsigned simulator apps cannot exercise Keychain custody correctly.
 
-Two launches must complete four local fixture requests, native file and Worker results, CPU-loop termination, unchanged durable conversation state and verified deletion of the run's exact credential accounts. No paid provider is contacted. A failed cleanup retains the simulator reservation and inventory for recovery; do not clear them or rerun against an unknown existing container. Other simulator applications and credentials are outside the journey's authority.
+The first launch starts with no workspaces. The test drives the visible flow in WKWebView: create a local workspace at the suggested location, save a synthetic API key, check the connection, confirm a working method without importing data, and finish setup. The next launch must open that workspace with its saved connection and instructions, without replaying setup or making another onboarding request. A local HTTP server supplies the model list and responses; the test does not contact a live provider.
 
-A passing run qualifies that debug application/runtime only. Physical-device background expiration, surviving-process suspension, locked/protected storage, minimum supported OS versions and production signing/distribution still require separate evidence. Browser and macOS VM passes cannot supply it.
+The second launch also exercises native files and Workers in a separate workspace through four fixture requests. The third launch verifies unchanged conversation state and deletion of the run's exact credential accounts. A failed cleanup retains the simulator reservation and inventory for recovery; do not clear them or rerun against an unknown existing container. Other simulator applications and credentials are outside the journey's authority.
+
+The test drives WebView controls, not system dialogs or the software keyboard. A passing run qualifies that debug application/runtime only. Physical-device background expiration, surviving-process suspension, locked/protected storage, minimum supported OS versions and production signing/distribution still require separate evidence. Browser and macOS VM passes cannot supply it.
+
+### iOS shell preview
+
+On Apple Silicon, build a shell kit for the same unused simulator, then pass the kit directory to the journey:
+
+```sh
+simulator=<simulator-uuid>
+kit=$(node tools/run-coordinated.mjs --resource build -- bash client/scripts/build-ios-shell-preview.sh "$simulator")
+node client/scripts/test-native-ios.mjs --simulator-id "$simulator" --shell-kit "$kit"
+```
+
+This adds three agent shell calls to the workspace exercise: write and pipe output, time out a running command, then read the retained changes from a fresh command. Use synthetic workspaces only. By default, the shell shares the app process and changes its working directory during execution.
+
+To test the separate shell worker, add `--shell-worker` and use an iOS 26 or newer simulator. The controller presses Home while a pipeline is blocked and checks that the partial write is in history before reactivating the same app process. The journey also dismisses and then confirms the close dialog with another shell command running. It verifies the retained changes after reopening the workspace and relaunching the app. Neither variant enables direct plugin process execution or ships in device or release builds.
 
 ## Frontend bundles
 
@@ -547,7 +565,7 @@ When changing an image input, [build and publish the image locally](../../client
 
 ### Deferred platforms
 
-iOS, Android and Linux desktop have no active product packaging or qualification lanes. No mobile workflow is retained for reactivation. Reintroducing a platform requires an explicit scope decision, native verification and separately reviewed provisioning; shared or historical tests do not establish support. Useful historical readers and focused device contracts can remain without becoming required macOS gates.
+There is no product packaging or release qualification for iOS, Android or Linux desktop. The [iOS simulator journey](#native-ios-application-journey) runs as a separate Verify check; Android and Linux desktop have no active native jobs. Shared or historical tests do not establish platform support.
 
 ## Localization checks
 

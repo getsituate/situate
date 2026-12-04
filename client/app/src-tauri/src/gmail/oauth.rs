@@ -1,5 +1,7 @@
 use super::{Connection, Permission, requested_scopes};
-use crate::auth_callback::{self, BrowserResponse, Loopback};
+use crate::auth_callback::BrowserResponse;
+#[cfg(not(target_os = "ios"))]
+use crate::auth_callback::{self, Loopback};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use rand::{RngCore, rngs::OsRng};
 use reqwest::{Client, Response, Url};
@@ -10,6 +12,9 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     time::Duration,
 };
+#[cfg(target_os = "ios")]
+use tauri::Manager;
+#[cfg(not(target_os = "ios"))]
 use tokio::net::TcpListener;
 
 const AUTHORIZE: &str = "https://accounts.google.com/o/oauth2/v2/auth";
@@ -23,18 +28,59 @@ const DENIED: &str = "native.gmail.denied";
 
 pub(super) struct Config {
     pub id: String,
-    secret: String,
+    secret: Option<String>,
 }
 impl Config {
     pub fn load() -> Result<Self, String> {
-        let pair: Option<(&str, &str)> =
-            include!(concat!(env!("OUT_DIR"), "/google-oauth-config.rs"));
-        let (id, secret) = pair.ok_or(CONFIG)?;
-        Ok(Self {
-            id: id.into(),
-            secret: secret.into(),
-        })
+        #[cfg(target_os = "ios")]
+        {
+            let id = option_env!("SITUATE_GOOGLE_IOS_TEST_CLIENT_ID")
+                .filter(|id| ios_scheme(id).is_some())
+                .ok_or(CONFIG)?;
+            Ok(Self {
+                id: id.into(),
+                secret: None,
+            })
+        }
+        #[cfg(not(target_os = "ios"))]
+        {
+            let pair: Option<(&str, &str)> =
+                include!(concat!(env!("OUT_DIR"), "/google-oauth-config.rs"));
+            let (id, secret) = pair.ok_or(CONFIG)?;
+            Ok(Self {
+                id: id.into(),
+                secret: Some(secret.into()),
+            })
+        }
     }
+
+    fn token_request<'a>(
+        &'a self,
+        client: &Client,
+        fields: &[(&str, &'a str)],
+    ) -> reqwest::RequestBuilder {
+        let mut form = fields.to_vec();
+        form.push(("client_id", &self.id));
+        if let Some(secret) = &self.secret {
+            form.push(("client_secret", secret));
+        }
+        client.post(TOKEN).form(&form)
+    }
+}
+
+#[cfg(any(target_os = "ios", test))]
+fn ios_scheme(id: &str) -> Option<String> {
+    let prefix = id.strip_suffix(".apps.googleusercontent.com")?;
+    (!prefix.is_empty()
+        && prefix.len() <= 128
+        && prefix
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-'))
+    .then(|| format!("com.googleusercontent.apps.{prefix}"))
+}
+
+pub(super) fn ios_configured() -> bool {
+    cfg!(target_os = "ios") && Config::load().is_ok()
 }
 
 pub(super) struct Grant {
@@ -80,16 +126,21 @@ fn valid(value: &str, limit: usize) -> bool {
         && !value.chars().any(|c| c.is_control() || c.is_whitespace())
 }
 
+#[cfg(any(not(target_os = "ios"), test))]
 fn callback(raw: &str, port: u16, state: &str) -> Result<String, String> {
+    callback_at(
+        raw,
+        &format!("http://127.0.0.1:{port}/auth/callback"),
+        state,
+    )
+}
+
+fn callback_at(raw: &str, redirect: &str, state: &str) -> Result<String, String> {
     let url = Url::parse(raw).map_err(|_| INVALID)?;
-    if url.scheme() != "http"
-        || url.host_str() != Some("127.0.0.1")
-        || url.port() != Some(port)
-        || url.path() != "/auth/callback"
-        || !url.username().is_empty()
-        || url.password().is_some()
-        || url.fragment().is_some()
-    {
+    let expected = Url::parse(redirect).map_err(|_| INVALID)?;
+    let mut address = url.clone();
+    address.set_query(None);
+    if address != expected {
         return Err(INVALID.into());
     }
     let mut fields = BTreeMap::new();
@@ -146,10 +197,19 @@ pub(super) async fn authorize(
     permissions: &BTreeSet<Permission>,
     email: Option<&str>,
     response: &mut Option<BrowserResponse>,
+    attempt_id: &str,
 ) -> Result<Grant, String> {
+    #[cfg(target_os = "ios")]
+    let scheme = ios_scheme(&config.id).ok_or(CONFIG)?;
+    #[cfg(target_os = "ios")]
+    let redirect = format!("{scheme}:/oauth2redirect");
+    #[cfg(not(target_os = "ios"))]
     let listener = TcpListener::bind("127.0.0.1:0").await.map_err(|_| LOGIN)?;
-    let port = listener.local_addr().map_err(|_| LOGIN)?.port();
-    let redirect = format!("http://127.0.0.1:{port}/auth/callback");
+    #[cfg(not(target_os = "ios"))]
+    let redirect = format!(
+        "http://127.0.0.1:{}/auth/callback",
+        listener.local_addr().map_err(|_| LOGIN)?.port()
+    );
     let state = random();
     let verifier = random();
     let scopes = format!("openid email {}", requested_scopes(permissions).join(" "));
@@ -173,36 +233,56 @@ pub(super) async fn authorize(
             .query_pairs_mut()
             .append_pair("login_hint", email);
     }
-    crate::provider_platform::open_browser(app, authorization.as_str())
-        .await
-        .map_err(|_| LOGIN)?;
-    let (code, browser) = auth_callback::listen(
-        listener,
-        language,
-        Loopback {
-            origin: "https://accounts.google.com",
-            page: match connection {
-                Connection::Gmail => auth_callback::gmail_response,
-                Connection::Google => auth_callback::google_response,
+    #[cfg(target_os = "ios")]
+    let code = {
+        use crate::provider_platform::AuthBrowserExit;
+        let _ = (language, connection, response);
+        let callback = app
+            .state::<tauri_plugin_provider_platform::Platform>()
+            .open_callback_browser(authorization.as_str(), attempt_id, &scheme)
+            .await
+            .map_err(|_| LOGIN)?;
+        match callback.await.map_err(|_| LOGIN)? {
+            AuthBrowserExit::Callback(raw) => callback_at(&raw, &redirect, &state)?,
+            AuthBrowserExit::Cancelled => return Err(super::CANCELLED.into()),
+            AuthBrowserExit::Failed => return Err(LOGIN.into()),
+        }
+    };
+    #[cfg(not(target_os = "ios"))]
+    let code = {
+        let _ = attempt_id;
+        crate::provider_platform::open_browser(app, authorization.as_str())
+            .await
+            .map_err(|_| LOGIN)?;
+        let (code, browser) = auth_callback::listen(
+            listener,
+            language,
+            Loopback {
+                origin: "https://accounts.google.com",
+                page: match connection {
+                    Connection::Gmail => auth_callback::gmail_response,
+                    Connection::Google => auth_callback::google_response,
+                },
+                invalid: INVALID,
+                failure: LOGIN,
             },
-            invalid: INVALID,
-            failure: LOGIN,
-        },
-        |raw, port| callback(raw, port, &state),
-    )
-    .await?;
-    *response = Some(browser);
+            |raw, port| callback(raw, port, &state),
+        )
+        .await?;
+        *response = Some(browser);
+        code
+    };
     let client = client()?;
-    let reply = client
-        .post(TOKEN)
-        .form(&[
-            ("grant_type", "authorization_code"),
-            ("client_id", config.id.as_str()),
-            ("client_secret", &config.secret),
-            ("code", &code),
-            ("redirect_uri", &redirect),
-            ("code_verifier", &verifier),
-        ])
+    let reply = config
+        .token_request(
+            &client,
+            &[
+                ("grant_type", "authorization_code"),
+                ("code", &code),
+                ("redirect_uri", &redirect),
+                ("code_verifier", &verifier),
+            ],
+        )
         .send()
         .await
         .map_err(|_| LOGIN)?;
@@ -249,15 +329,12 @@ pub(super) async fn refresh(
 ) -> Result<(String, Option<String>, Option<BTreeSet<String>>), String> {
     use super::failure::{Kind, failure};
     let refresh_error = || failure(Kind::Refresh, None, None);
-    let reply = client()
-        .map_err(|_| refresh_error())?
-        .post(TOKEN)
-        .form(&[
-            ("grant_type", "refresh_token"),
-            ("refresh_token", token),
-            ("client_id", config.id.as_str()),
-            ("client_secret", &config.secret),
-        ])
+    let client = client().map_err(|_| refresh_error())?;
+    let reply = config
+        .token_request(
+            &client,
+            &[("grant_type", "refresh_token"), ("refresh_token", token)],
+        )
         .send()
         .await
         .map_err(|_| refresh_error())?;
@@ -350,6 +427,57 @@ mod tests {
                 serde_json::from_str::<serde_json::Value>(&error).unwrap(),
                 serde_json::json!({"key":key,"params":{"status":status,"reason":reason}})
             );
+        }
+    }
+
+    #[test]
+    fn ios_callback_requires_the_client_scheme_path_and_attempt_state() {
+        let scheme = ios_scheme("123-synthetic.apps.googleusercontent.com").unwrap();
+        assert_eq!(scheme, "com.googleusercontent.apps.123-synthetic");
+        let redirect = format!("{scheme}:/oauth2redirect");
+        assert_eq!(
+            callback_at(
+                &format!("{redirect}?code=fixture&state=expected"),
+                &redirect,
+                "expected"
+            )
+            .unwrap(),
+            "fixture"
+        );
+        for raw in [
+            format!("{scheme}:/different?code=fixture&state=expected"),
+            format!("{scheme}://oauth2redirect?code=fixture&state=expected"),
+            format!("{scheme}:/oauth2redirect?code=fixture&state=wrong"),
+            "com.googleusercontent.apps.other:/oauth2redirect?code=fixture&state=expected".into(),
+            format!("{redirect}?code=fixture&code=duplicate&state=expected"),
+        ] {
+            assert_eq!(
+                callback_at(&raw, &redirect, "expected").unwrap_err(),
+                INVALID
+            );
+        }
+        assert!(ios_scheme("invalid_prefix.apps.googleusercontent.com").is_none());
+    }
+
+    #[test]
+    fn only_a_desktop_client_sends_its_client_secret() {
+        let client = client().unwrap();
+        for secret in [None, Some("synthetic")] {
+            let config = Config {
+                id: "123-synthetic.apps.googleusercontent.com".into(),
+                secret: secret.map(String::from),
+            };
+            let request = config
+                .token_request(&client, &[("grant_type", "refresh_token")])
+                .build()
+                .unwrap();
+            let form: BTreeMap<_, _> =
+                url::form_urlencoded::parse(request.body().unwrap().as_bytes().unwrap()).collect();
+            assert_eq!(
+                form.get("client_secret").map(|value| value.as_ref()),
+                secret
+            );
+            assert_eq!(form.get("client_id").unwrap(), config.id.as_str());
         }
     }
 

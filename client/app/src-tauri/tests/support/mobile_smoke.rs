@@ -55,6 +55,36 @@ struct Run {
 }
 static RUN: OnceLock<Run> = OnceLock::new();
 static DELETED_KEYS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+#[cfg(ios_shell_worker)]
+static SHELL_FIFO: OnceLock<fs::File> = OnceLock::new();
+#[cfg(ios_shell_worker)]
+const SHELL_FIFO_PATH: &str = ".situate/native-smoke-shell-fifo";
+
+#[cfg(ios_shell_worker)]
+fn hold_shell_fifo(root: &std::path::Path) -> Result<(), String> {
+    use std::{
+        ffi::CString,
+        os::unix::{ffi::OsStrExt, fs::OpenOptionsExt},
+    };
+    let path = root.join(SHELL_FIFO_PATH);
+    let native = CString::new(path.as_os_str().as_bytes()).map_err(|_| INVALID)?;
+    if unsafe { libc::mkfifo(native.as_ptr(), 0o600) } != 0 {
+        return Err(INVALID.into());
+    }
+    let flags = libc::O_NONBLOCK | libc::O_NOFOLLOW;
+    let _reader = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(flags)
+        .open(&path)
+        .map_err(|_| INVALID)?;
+    let writer = fs::OpenOptions::new()
+        .write(true)
+        .custom_flags(flags)
+        .open(&path)
+        .map_err(|_| INVALID)?;
+    SHELL_FIFO.set(writer).map_err(|_| INVALID.into())
+}
+
 fn run() -> Result<&'static Run, String> {
     RUN.get().ok_or_else(|| INVALID.into())
 }
@@ -104,6 +134,9 @@ fn digest(bytes: &[u8]) -> String {
 fn workspace_name(run: &Run) -> String {
     format!("Native iOS {}", run.id)
 }
+fn onboarding_workspace(run: &Run) -> String {
+    format!("Native iOS setup {}", run.id)
+}
 fn conversation(run: &Run) -> String {
     format!("native-ios-{}", run.id)
 }
@@ -120,7 +153,10 @@ pub(crate) fn guard(app: &tauri::AppHandle) -> Result<(), String> {
     let supervisor = variable("SITUATE_NATIVE_IOS_SUPERVISOR")?;
     if !uuid(&id)
         || !uuid(&launch)
-        || !matches!(phase.as_str(), "exercise" | "reopen" | "cleanup")
+        || !matches!(
+            phase.as_str(),
+            "onboarding" | "exercise" | "reopen" | "cleanup"
+        )
         || token.len() != 64
         || !token.bytes().all(|b| b.is_ascii_hexdigit())
         || supervisor.len() != 64
@@ -168,16 +204,15 @@ pub(crate) fn guard(app: &tauri::AppHandle) -> Result<(), String> {
     if documents.parent() != Some(container.as_path()) {
         return Err(INVALID.into());
     }
-    if phase == "exercise" {
-        if root.join("workspaces-v1.json").exists()
-            || root.join("mobile-smoke-checkpoint.json").exists()
-        {
+    match phase.as_str() {
+        "onboarding" if root.join("workspaces-v1.json").exists() => return Err(INVALID.into()),
+        "exercise" if marker(&root.join("mobile-onboarding-complete.json"))?["runId"] != id => {
             return Err(INVALID.into());
         }
-    } else if phase == "reopen"
-        && marker(&root.join("mobile-smoke-checkpoint.json"))?["runId"] != id
-    {
-        return Err(INVALID.into());
+        "reopen" if marker(&root.join("mobile-smoke-checkpoint.json"))?["runId"] != id => {
+            return Err(INVALID.into());
+        }
+        _ => {}
     }
     let asset = app
         .asset_resolver()
@@ -209,7 +244,11 @@ pub(crate) fn bootstrap() -> Result<(), String> {
                 workspace_root: run.root.clone(),
                 provider_base_url: run.provider.clone(),
                 provider_token: run.token.clone(),
-                model: "gpt-4.1-mini".into(),
+                model: if run.phase == "onboarding" {
+                    "gpt-4o-mini".into()
+                } else {
+                    "gpt-4.1-mini".into()
+                },
                 mode: "fixture".into(),
                 journey: "workspace".into(),
                 report_path: run.root.join("mobile-agent-report.json"),
@@ -222,23 +261,44 @@ pub(crate) fn bootstrap() -> Result<(), String> {
             keys: Default::default(),
         })
         .map_err(|_| INVALID.to_owned())?;
+    crate::ai::setup_model_metadata(&run.app);
     crate::agent_e2e::RESTART_PENDING.store(
-        run.phase == "exercise",
+        matches!(run.phase.as_str(), "onboarding" | "exercise"),
         std::sync::atomic::Ordering::Release,
     );
     Ok(())
 }
 
-fn owned_workspace(app: &tauri::AppHandle, location: &Location) -> Result<PathBuf, String> {
+pub(crate) fn model_discovery_endpoint(
+    endpoint: &reqwest::Url,
+    secret: &str,
+) -> Result<reqwest::Url, String> {
     let run = run()?;
-    if location.kind != "ios-documents" || location.name != workspace_name(run) {
+    if run.phase != "onboarding"
+        || endpoint.as_str() != "https://api.openai.com/v1/models"
+        || secret != run.token
+    {
+        return Err(INVALID.into());
+    }
+    let mut url = reqwest::Url::parse(&run.provider).map_err(|_| INVALID)?;
+    url.set_path("/v1/models");
+    Ok(url)
+}
+
+fn owned_workspace(
+    app: &tauri::AppHandle,
+    location: &Location,
+    name: &str,
+) -> Result<PathBuf, String> {
+    let run = run()?;
+    if location.kind != "ios-documents" || location.name != name {
         return Err(INVALID.into());
     }
     let root = crate::files::local_root(app, location)?
         .ok_or(INVALID)?
         .canonicalize()
         .map_err(|_| INVALID)?;
-    if root != run.documents.join(workspace_name(run))
+    if root != run.documents.join(name)
         || marker(&run.container.join(".native-ios-smoke-owner"))?
             != json!({"version":1,"runId":run.id})
     {
@@ -250,7 +310,7 @@ fn owned_workspace(app: &tauri::AppHandle, location: &Location) -> Result<PathBu
 pub(crate) fn seed_workspace(app: &tauri::AppHandle, location: &Location) -> Result<(), String> {
     use std::io::Write;
     let run = run()?;
-    let root = owned_workspace(app, location)?;
+    let root = owned_workspace(app, location, &workspace_name(run))?;
     let managed = root.join(".situate");
     let info = fs::symlink_metadata(&managed).map_err(|_| INVALID)?;
     if run.phase != "exercise"
@@ -279,6 +339,71 @@ pub(crate) fn seed_workspace(app: &tauri::AppHandle, location: &Location) -> Res
             .map_err(|_| INVALID)?;
         file.write_all(bytes).map_err(|_| INVALID)?;
         file.sync_all().map_err(|_| INVALID)?;
+    }
+    Ok(())
+}
+
+fn verify_tool_results(
+    messages: &Value,
+    content: &situate_core::content::ContentStore,
+) -> Result<(), String> {
+    let mut results = messages
+        .as_array()
+        .ok_or(INVALID)?
+        .iter()
+        .filter(|message| message["role"] == "toolResult");
+    for _ in 0..3 {
+        if results
+            .next()
+            .is_none_or(|message| message["isError"] != false)
+        {
+            return Err(INVALID.into());
+        }
+    }
+    if cfg!(ios_shell_preview) {
+        for (outcome, output, changed) in [
+            ("exited", "keep\n", Some(("ios-shell.txt", "keep\nother\n"))),
+            (
+                if cfg!(ios_shell_worker) {
+                    "cancelled"
+                } else {
+                    "timedOut"
+                },
+                "",
+                Some(("ios-shell-timeout.txt", "entered\n")),
+            ),
+            ("exited", "keep\nother\nentered\n", None),
+        ] {
+            let message = results.next().ok_or(INVALID)?;
+            let reply: Value =
+                serde_json::from_str(message["content"][0]["text"].as_str().ok_or(INVALID)?)
+                    .map_err(|_| INVALID)?;
+            if message["toolName"] != "shell"
+                || message["isError"] != (outcome != "exited")
+                || reply["reconciliationError"] != Value::Null
+                || reply["commandResult"]["Ok"]["outcome"] != outcome
+                || reply["commandResult"]["Ok"]["stdout"]["text"] != output
+                || reply["commandResult"]["Ok"]["stdout"]["incomplete"] != false
+                || reply["commandResult"]["Ok"]["stderr"]["incomplete"] != false
+            {
+                return Err(INVALID.into());
+            }
+            let before = reply["beforeHistoryRevision"].as_str().ok_or(INVALID)?;
+            let after = reply["afterHistoryRevision"].as_str().ok_or(INVALID)?;
+            if let Some((path, expected)) = changed {
+                if before == after
+                    || content.read_revision(path, after).map_err(|_| INVALID)?
+                        != expected.as_bytes()
+                {
+                    return Err(INVALID.into());
+                }
+            } else if before != after {
+                return Err(INVALID.into());
+            }
+        }
+    }
+    if results.next().is_some() {
+        return Err(INVALID.into());
     }
     Ok(())
 }
@@ -326,8 +451,21 @@ fn verify_migration(root: &std::path::Path, storage: &Storage) -> Result<(), Str
 pub(crate) fn mobile_smoke_info() -> Result<Value, String> {
     let run = run()?;
     Ok(
-        json!({"runId":run.id,"phase":run.phase,"workspaceName":workspace_name(run),"conversation":conversation(run),"textAttachment":ATTACHED_TEXT,"referenceText":REFERENCE_TEXT,"imageBase64":IMAGE}),
+        json!({"runId":run.id,"phase":run.phase,"workspaceName":workspace_name(run),"onboardingWorkspace":onboarding_workspace(run),"onboardingToken":(run.phase == "onboarding").then_some(&run.token),"conversation":conversation(run),"shellWorker":cfg!(ios_shell_worker),"textAttachment":ATTACHED_TEXT,"referenceText":REFERENCE_TEXT,"imageBase64":IMAGE}),
     )
+}
+
+#[tauri::command]
+pub(crate) fn mobile_smoke_shell_close_ready() -> Result<bool, String> {
+    let run = run()?;
+    if !cfg!(ios_shell_worker) || run.phase != "exercise" {
+        return Err(INVALID.into());
+    }
+    let file = run
+        .documents
+        .join(workspace_name(run))
+        .join("ios-shell-close.txt");
+    Ok(regular(&file, 64).is_ok_and(|bytes| bytes == b"closing\n"))
 }
 
 #[tauri::command]
@@ -339,12 +477,14 @@ pub(crate) async fn mobile_smoke_prepare(
     tauri::async_runtime::spawn_blocking(move || {
         let run = run()?;
         crate::workspaces::with_current(&app, window.label(), &scope, |location| {
-            let root = owned_workspace(&app, location)?;
+            let root = owned_workspace(&app, location, &workspace_name(run))?;
             verify_migration(&root, &Storage::open(&root, &scope)?)?;
             crate::ai::e2e::configure(&app, location, "gpt-4.1-mini", &run.token, run.phase == "exercise")?;
             if run.phase == "exercise" {
                 use situate_core::plugins::{publication, runtime, sources};
                 let _access = crate::files::CoordinatedAccess::begin(&app, location)?;
+                #[cfg(ios_shell_worker)]
+                hold_shell_fifo(&root)?;
                 sources::create(&root, PLUGIN)?;
                 for (path, text) in [("plugin.json", json!({"schemaVersion":3,"id":PLUGIN,"name":"Native iOS Worker","description":"Synthetic native invocation fixture.","serviceEntry":"service.js","exports":["readEffect","hang","hangClose"]}).to_string()), ("service.js", SERVICE.to_string())] {
                     match sources::write(&root, PLUGIN, path, &text, None)? {
@@ -420,6 +560,13 @@ fn failure_stage(stage: Option<&str>) -> &str {
     match stage {
         Some(
             stage @ ("bootstrap"
+            | "onboarding-create"
+            | "onboarding-connect"
+            | "onboarding-check"
+            | "onboarding-method"
+            | "onboarding-confirm"
+            | "onboarding-finish"
+            | "onboarding-reopen"
             | "workspace-parent"
             | "workspace-create"
             | "workspace-open"
@@ -519,7 +666,19 @@ pub(crate) async fn mobile_smoke_finish(
         tauri::async_runtime::spawn_blocking(move || {
             let run = run()?;
             crate::workspaces::with_open_storage(&verify_app, window.label(), &scope, |location| {
-                let root = owned_workspace(&verify_app, location)?;
+                if run.phase == "onboarding" {
+                    let root = owned_workspace(&verify_app, location, &onboarding_workspace(run))?;
+                    let storage = situate_core::onboarding::OnboardingStorage::open(&root, &scope)?;
+                    let record = storage.load()?.record.ok_or(INVALID)?;
+                    if !record.entered || record.step != situate_core::onboarding::Step::Complete {
+                        return Err(INVALID.into());
+                    }
+                    return crate::agent_e2e::write_private(
+                        &run.root.join("mobile-onboarding-complete.json"),
+                        &serde_json::to_vec(&json!({"runId": run.id})).map_err(|_| INVALID)?,
+                    );
+                }
+                let root = owned_workspace(&verify_app, location, &workspace_name(run))?;
                 let files = crate::workspaces::file_session(&verify_app, window.label(), &scope)?;
                 crate::files::with_content_store(&verify_app, &files, |content| {
                     let storage = Storage::open(&root, &scope)?;
@@ -543,12 +702,29 @@ pub(crate) async fn mobile_smoke_finish(
                     if path != "ios-reference-moved.txt" || version.text != REFERENCE_TEXT || record.runtime.as_ref().and_then(|runtime| runtime.runs.first()).is_none_or(|run| run.references != references) {
                         return Err("Native iOS retained reference changed identity or contents".into());
                     }
+                    verify_tool_results(&record.messages, content)?;
+                    #[cfg(ios_shell_worker)]
+                    {
+                        let head = content.history().map_err(|_| INVALID)?.into_iter().next().ok_or(INVALID)?;
+                        if content.read_revision("ios-shell-close.txt", &head.revision).map_err(|_| INVALID)? != b"closing\n"
+                            || root.join("ios-shell-close-late.txt").try_exists().map_err(|_| INVALID)? {
+                            return Err("Native iOS closed shell changes are invalid".into());
+                        }
+                        if run.phase == "exercise" {
+                            fs::remove_file(root.join(SHELL_FIFO_PATH)).map_err(|_| INVALID)?;
+                        }
+                    }
+                    if cfg!(ios_shell_preview)
+                        && (content.read_text("ios-shell.txt").map_err(|e| e.to_string())?.text != "keep\nother\n"
+                            || content.read_text("ios-shell-timeout.txt").map_err(|e| e.to_string())?.text != "entered\n"
+                            || root.join("ios-shell-late.txt").try_exists().map_err(|_| INVALID)?) {
+                        return Err("Native iOS shell changes are invalid".into());
+                    }
                     if record.version != 2 || record.runtime.as_ref().is_none_or(|runtime| runtime.runs.len() != 1 || runtime.runs[0].state != "completed")
-                        || record.messages.as_array().is_none_or(|messages| messages.iter().filter(|message| message["role"] == "toolResult").count() != 3 || messages.iter().any(|message| message["role"] == "toolResult" && message["isError"] != false))
                         || content.read_text("ios-smoke-note.txt").map_err(|e| e.to_string())?.text != NOTE
                         || content.read_text("ios-worker-effect.txt").map_err(|e| e.to_string())?.text != EFFECT
                         || content.read_text("ios-worker-running.txt").map_err(|e| e.to_string())?.text != "Synthetic Worker entered\n"
-                        || content.read_text("ios-worker-closing.txt").map_err(|e| e.to_string())?.text != "Synthetic closing Worker entered\n" { return Err("Native iOS durable results are invalid".into()); }
+                        || (!cfg!(ios_shell_worker) && content.read_text("ios-worker-closing.txt").map_err(|e| e.to_string())?.text != "Synthetic closing Worker entered\n") { return Err("Native iOS durable results are invalid".into()); }
                     let checkpoint = json!({"version":1,"runId":run.id,"recordDigest":digest(&serde_json::to_vec(&record).map_err(|_| INVALID)?),"historyCount":content.history().map_err(|e| e.to_string())?.len(),"migrationHistoryDigest":digest(&regular(&root.join(".situate/conversations/compatibility/history.jsonl"), 65536)?)});
                     if run.phase == "exercise" {
                         crate::agent_e2e::write_private(&run.root.join("mobile-smoke-checkpoint.json"), &serde_json::to_vec(&checkpoint).map_err(|_| INVALID)?)?;
@@ -562,7 +738,7 @@ pub(crate) async fn mobile_smoke_finish(
         Err("Native iOS journey failed".into())
     };
     let run = run()?;
-    let should_cleanup = run.phase != "exercise" || verified.is_err();
+    let should_cleanup = matches!(run.phase.as_str(), "reopen" | "cleanup") || verified.is_err();
     let cleanup_result = if should_cleanup {
         crate::agent_e2e::RESTART_PENDING.store(false, std::sync::atomic::Ordering::Release);
         tauri::async_runtime::spawn_blocking(crate::agent_e2e::cleanup)

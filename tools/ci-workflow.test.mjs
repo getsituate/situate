@@ -39,6 +39,69 @@ function job(workflow, id) {
   return body;
 }
 
+test("every desktop release also builds and uploads the iOS beta on the existing ARM64 runner", () => {
+  const verify = read("verify");
+  const shared = job(verify, "macos-arm64");
+  const ios = shared.split("      - name: iOS Simulator smoke\n")[1];
+  assert.ok(ios);
+  assert.doesNotMatch(verify, /^ {2}ios-simulator:/m);
+  assert.match(
+    job(verify, "plan"),
+    /ios_simulator: \$\{\{ steps\.plan\.outputs\.ios_simulator \}\}/,
+  );
+  assert.match(
+    shared.split("    steps:")[0],
+    /needs\.plan\.outputs\.ios_simulator == 'true'/,
+  );
+  assert.match(
+    shared,
+    /runs-on: .*ios_simulator == 'true' && 'macos-26' \|\| 'macos-latest'/,
+  );
+  assert.match(
+    ios,
+    /steps\.bootstrap\.outcome == 'success' && needs\.plan\.outputs\.ios_simulator == 'true'/,
+  );
+  assert.match(
+    ios,
+    /DEVELOPER_DIR: \/Applications\/Xcode_26\.5\.app\/Contents\/Developer/,
+  );
+  assert.match(ios, /continue-on-error: true/);
+  assert.match(ios, /run: bash tools\/verify-ios-simulator\.sh/);
+  assert.doesNotMatch(
+    ios,
+    /secrets\.|environment:|actions\/upload-|contents: write/,
+  );
+  assert.doesNotMatch(job(verify, "required"), /ios-simulator|ios_simulator/);
+
+  const cd = read("release-macos");
+  const create = job(cd, "create");
+  assert.equal(cd.match(/run: bash tools\/build-ios-release\.sh/g)?.length, 1);
+  assert.doesNotMatch(cd, /SITUATE_IOS_BETA_\w+_ENABLED|ios-beta-unsigned/);
+  assert.match(
+    create,
+    /id: github_release[\s\S]*?id: ios-build[\s\S]*?id: ios-upload/,
+  );
+  const build = create
+    .split("      - id: ios-build\n")[1]
+    .split("      - id: ios-upload\n")[0];
+  const upload = create
+    .split("      - id: ios-upload\n")[1]
+    .split("      - name: Save TestFlight upload receipt")[0];
+  assert.match(build, /secrets\.APPLE_IOS_DISTRIBUTION_P12_BASE64/);
+  assert.doesNotMatch(build, /secrets\.APPLE_API_/);
+  assert.doesNotMatch(build + upload, /^ {8}(?:if|continue-on-error):/m);
+  assert.match(upload, /run: node tools\/actions-ios-release\.mjs upload/);
+  assert.match(upload, /secrets\.APPLE_API_PRIVATE_KEY/);
+  assert.doesNotMatch(upload, /secrets\.APPLE_IOS_/);
+  assert.match(
+    create,
+    /path: \$\{\{ runner\.temp \}\}\/ios-testflight\/upload-\*\.json/,
+  );
+  assert.doesNotMatch(verify, /APPLE_IOS_|actions-ios-release/);
+  const publish = job(cd, "publish");
+  assert.doesNotMatch(publish, /ios-build|ios-release|altool/);
+});
+
 const workflowActions = new Map([
   [
     "deploy-architecture",
@@ -107,7 +170,10 @@ test("workflows use the shared CLI and pinned actions", () => {
       assert(isAllowedAction(name, match[1]), `${name}: ${match[1]}`);
     for (const step of workflow.split(/\n {6}- /).slice(1))
       if (step.includes("continue-on-error: true"))
-        assert.match(step, /release-build-cache\.mjs|actions\/cache\//);
+        assert.match(
+          step,
+          /release-build-cache\.mjs|actions\/cache\/|run: bash tools\/verify-ios-simulator\.sh|name: ios-beta-upload-/,
+        );
     assert.doesNotMatch(workflow, /run: \||run: >|pull_request_target/);
     for (const match of workflow.matchAll(/run: ([^\n]+)/g)) {
       if (
@@ -118,7 +184,16 @@ test("workflows use the shared CLI and pinned actions", () => {
         ].includes(match[1])
       )
         continue;
-      if (name === "verify" && match[1] === "exit 1") continue;
+      if (
+        name === "verify" &&
+        ["exit 1", "bash tools/verify-ios-simulator.sh"].includes(match[1])
+      )
+        continue;
+      if (
+        name === "release-macos" &&
+        match[1] === "bash tools/build-ios-release.sh"
+      )
+        continue;
       assert.match(
         match[1],
         name === "deploy-hosting" &&
@@ -475,9 +550,8 @@ test("the Windows VM artifact is separate from required verification and release
 test("Verify runs selected ARM64 lanes on one runner with independent step results", () => {
   const workflow = read("verify");
   const shared = job(workflow, "macos-arm64");
-  assert.equal(workflow.match(/^ {4}runs-on: macos-latest$/gm)?.length, 1);
+  assert.equal(workflow.match(/^ {4}runs-on: .*macos-26/gm)?.length, 1);
   assert.match(shared, /needs: plan\n/);
-  assert.match(shared, /runs-on: macos-latest\n/);
   assert.match(shared, /ref:.*github\.sha/);
   assert.match(shared, /PIPELINE_PLAN_DIGEST:.*needs\.plan\.outputs\.digest/);
   assert.match(shared, /PIPELINE_PLAN:.*needs\.plan\.outputs\.plan/);
@@ -691,7 +765,7 @@ test("macOS release serializes planning through automatic publication and keeps 
   assert.match(job(workflow, "publish"), /needs: create/);
   assert.match(
     job(workflow, "publish"),
-    /if: \$\{\{ !cancelled\(\) && needs\.create\.result == 'success' \}\}/,
+    /if: \$\{\{ !cancelled\(\) && needs\.create\.outputs\.release_id != '' \}\}/,
   );
   assert.match(
     job(workflow, "publish"),
@@ -699,7 +773,7 @@ test("macOS release serializes planning through automatic publication and keeps 
   );
   assert.match(
     job(workflow, "create"),
-    /release_id: \$\{\{ steps\.github_release\.outputs\.release_id \}\}/,
+    /release_id: \$\{\{ steps\.github_release\.outcome == 'success' && steps\.github_release\.outputs\.release_id \|\| '' \}\}/,
   );
   assert.match(publisher, /workflow_dispatch:/);
   assert.doesNotMatch(publisher, /workflow_run:|workflow_call:/);
@@ -1253,10 +1327,10 @@ test("creator and publisher have gated execution paths with signing scoped to bu
     /SITUATE_POSTHOG_TOKEN: \$\{\{ vars\.SITUATE_POSTHOG_TOKEN \}\}/,
   );
   assert.equal((creator.match(/SITUATE_POSTHOG_TOKEN:/g) ?? []).length, 1);
-  assert.doesNotMatch(
-    creator.split("create-stage --stage qualify")[1],
-    /APPLE_|TAURI_SIGNING/,
-  );
+  const afterQualification = creator
+    .split("create-stage --stage qualify")[1]
+    .replace(/\n {6}- id: ios-(?:build|upload)\n[\s\S]*?(?=\n {6}- |$)/g, "");
+  assert.doesNotMatch(afterQualification, /APPLE_|TAURI_SIGNING/);
   for (const name of ["release-macos", "publish-macos"])
     assert.match(read(name), /actions-adapter\.mjs release-gate/);
   const publisher = read("publish-macos");

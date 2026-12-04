@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 2,
+  "id": "ios-shell-preview",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": []
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": []
+    }
+  },
+  "emptyReason": "The bundled shell affects only iOS preview builds and the internal TestFlight beta."
+}

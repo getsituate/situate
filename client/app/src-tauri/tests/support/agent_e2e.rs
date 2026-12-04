@@ -284,6 +284,11 @@ pub(crate) fn uses_discovered_fixture() -> bool {
 pub(crate) fn enabled() -> bool {
     ENVIRONMENT.get().is_some()
 }
+
+pub(crate) fn shell_disabled() -> bool {
+    enabled() && !cfg!(ios_shell_preview)
+}
+
 fn environment() -> Result<&'static Environment, String> {
     ENVIRONMENT.get().ok_or_else(|| ERROR.into())
 }

@@ -1,4 +1,4 @@
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "ios"))]
 pub mod dictation;
 #[cfg(target_os = "macos")]
 pub mod external;

@@ -1,9 +1,14 @@
 import AVFoundation
-import AppKit
 import CoreML
 import FluidAudio
 import Foundation
 import Network
+
+#if os(macOS)
+    import AppKit
+#elseif os(iOS)
+    import UIKit
+#endif
 
 private func cancellableWork<T: Sendable>(_ work: @escaping @Sendable () async throws -> T)
     async throws -> T
@@ -52,8 +57,12 @@ func dictationMicrophoneAccess(
     notifications: NotificationCenter = .default
 ) async throws -> Bool {
     try Task.checkCancellation()
-    let activations = notifications.notifications(named: NSApplication.didBecomeActiveNotification)
-        .map { _ in () }
+    #if os(iOS)
+        let activated = UIApplication.didBecomeActiveNotification
+    #else
+        let activated = NSApplication.didBecomeActiveNotification
+    #endif
+    let activations = notifications.notifications(named: activated).map { _ in () }
     let allowed = await requestAccess()
     try Task.checkCancellation()
     guard allowed else { return false }
@@ -74,7 +83,10 @@ final class Dictation: NSObject, AVAudioRecorderDelegate {
     private var directory: URL?
     private var source = ModelSource.huggingFace
     private var monitor: NWPathMonitor?
-    private var eligible = false
+    private var wifiOrEthernet = false
+    private var cellular = false
+    private var cellularApproved = false
+    private var networkAvailable: Bool { wifiOrEthernet || (cellular && cellularApproved) }
     private var provisioning: Task<Void, Never>?
     private var recognition: Task<Void, Never>?
     private var starting: Task<Void, Never>?
@@ -82,6 +94,9 @@ final class Dictation: NSObject, AVAudioRecorderDelegate {
     private var recorder: AVAudioRecorder?
     private var metering: Task<Void, Never>?
     private var media: SystemMediaInterruption?
+    #if os(iOS)
+        private var audioSessionActive = false
+    #endif
     private var operation: String?
     private var phase = "idle"
     private var discarding = false
@@ -101,10 +116,12 @@ final class Dictation: NSObject, AVAudioRecorderDelegate {
         guard directory == nil else { return }
         self.callback = callback
         self.source = source
-        let transport = MacSystemMedia(library: library, loader: loader)
-        media = SystemMediaInterruption { action, pid in
-            await transport.command(action, pid: pid)
-        }
+        #if os(macOS)
+            let transport = MacSystemMedia(library: library, loader: loader)
+            media = SystemMediaInterruption { action, pid in
+                await transport.command(action, pid: pid)
+            }
+        #endif
         AppLogger.minimumLevel = .fault
         AppLogger.mirrorsToConsole = false
         let directory = URL(fileURLWithPath: path, isDirectory: true)
@@ -133,36 +150,77 @@ final class Dictation: NSObject, AVAudioRecorderDelegate {
                 let allowed =
                     path.status == .satisfied && !path.usesInterfaceType(.cellular)
                     && (path.usesInterfaceType(.wifi) || path.usesInterfaceType(.wiredEthernet))
+                let cellular = path.status == .satisfied && path.usesInterfaceType(.cellular)
                 Task { @MainActor in
-                    self.eligible = allowed
-                    if !allowed {
+                    self.wifiOrEthernet = allowed
+                    self.cellular = cellular
+                    if !self.networkAvailable {
                         self.provisioning?.cancel()
-                    } else if self.manager == nil && self.provisioning == nil {
+                    } else {
                         self.provision()
                     }
                 }
             }
             monitor.start(queue: DispatchQueue(label: "dev.situate.dictation.network"))
         }
-        for (center, name) in [
-            (NSWorkspace.shared.notificationCenter, NSWorkspace.sessionDidResignActiveNotification),
-            (NSWorkspace.shared.notificationCenter, NSWorkspace.willSleepNotification),
-            (NSWorkspace.shared.notificationCenter, NSWorkspace.screensDidSleepNotification),
-        ] {
-            observers.append(
-                center.addObserver(forName: name, object: nil, queue: .main) { _ in
-                    MainActor.assumeIsolated {
-                        if self.phase == "recording" { self.discard(notice: "interrupted") }
-                    }
-                })
-        }
+        #if os(macOS)
+            for (center, name) in [
+                (
+                    NSWorkspace.shared.notificationCenter,
+                    NSWorkspace.sessionDidResignActiveNotification
+                ),
+                (NSWorkspace.shared.notificationCenter, NSWorkspace.willSleepNotification),
+                (NSWorkspace.shared.notificationCenter, NSWorkspace.screensDidSleepNotification),
+            ] {
+                observers.append(
+                    center.addObserver(forName: name, object: nil, queue: .main) { _ in
+                        MainActor.assumeIsolated {
+                            if self.phase == "recording" { self.discard(notice: "interrupted") }
+                        }
+                    })
+            }
+        #elseif os(iOS)
+            for name in [
+                UIApplication.protectedDataWillBecomeUnavailableNotification,
+                AVAudioSession.interruptionNotification,
+                UIApplication.didBecomeActiveNotification,
+            ] {
+                observers.append(
+                    NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main)
+                    {
+                        notification in
+                        let began =
+                            notification.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt
+                            == AVAudioSession.InterruptionType.began.rawValue
+                        MainActor.assumeIsolated {
+                            guard self.phase == "recording" else { return }
+                            if name == UIApplication.protectedDataWillBecomeUnavailableNotification
+                                || began
+                                || (name == UIApplication.didBecomeActiveNotification
+                                    && self.recorder?.isRecording != true)
+                            {
+                                self.discard(notice: "interrupted")
+                            }
+                        }
+                    })
+            }
+        #endif
         provision()
     }
+
+    #if os(iOS)
+        func approveCellularDownload() {
+            guard manager == nil, source.requiresNetwork, !cellularApproved else { return }
+            cellularApproved = true
+            if let provisioning { provisioning.cancel() } else { provision() }
+        }
+    #endif
 
     func provision() {
         guard provisioning == nil, manager == nil, let directory else { return }
         emit(["model": "checking"])
-        let eligible = self.eligible
+        let networkAvailable = self.networkAvailable
+        let allowsCellular = cellularApproved
         let source = self.source
         provisioning = Task {
             do {
@@ -173,8 +231,10 @@ final class Dictation: NSObject, AVAudioRecorderDelegate {
                     for file in ModelManifest.files {
                         let url = modelDirectory.appendingPathComponent(file.path)
                         let base = complete
-                        try await source.provision(file, to: url, networkAvailable: eligible) {
-                            bytes in
+                        try await source.provision(
+                            file, to: url, networkAvailable: networkAvailable,
+                            allowsCellularAccess: allowsCellular
+                        ) { bytes in
                             Task { @MainActor in
                                 self.emit([
                                     "model": "downloading",
@@ -188,12 +248,13 @@ final class Dictation: NSObject, AVAudioRecorderDelegate {
                     return try loadDictationModels(from: modelDirectory)
                 }
                 manager = AsrManager(models: models)
+                cellularApproved = false
                 emit(["model": "ready", "progress": 100])
             } catch {
                 let cancelled = error is CancellationError
                 let error = error as NSError
                 let waiting =
-                    (source.requiresNetwork && !self.eligible)
+                    (source.requiresNetwork && !self.networkAvailable)
                     || error.code == NSURLErrorCancelled || cancelled
                 emit([
                     "model": waiting
@@ -202,7 +263,11 @@ final class Dictation: NSObject, AVAudioRecorderDelegate {
                 ])
             }
             provisioning = nil
-            if self.eligible && manager == nil && (!eligible || Task.isCancelled) { provision() }
+            if self.networkAvailable && manager == nil
+                && (!networkAvailable || allowsCellular != cellularApproved || Task.isCancelled)
+            {
+                provision()
+            }
         }
     }
 
@@ -216,14 +281,26 @@ final class Dictation: NSObject, AVAudioRecorderDelegate {
         emit(["id": id, "phase": phase])
         starting = Task {
             do {
-                let allowed = try await dictationMicrophoneAccess(
-                    requestAccess: { await AVCaptureDevice.requestAccess(for: .audio) },
-                    isActive: { NSApplication.shared.isActive })
+                #if os(iOS)
+                    let allowed = try await dictationMicrophoneAccess(
+                        requestAccess: { await AVAudioApplication.requestRecordPermission() },
+                        isActive: { UIApplication.shared.applicationState == .active })
+                #else
+                    let allowed = try await dictationMicrophoneAccess(
+                        requestAccess: { await AVCaptureDevice.requestAccess(for: .audio) },
+                        isActive: { NSApplication.shared.isActive })
+                #endif
                 guard operation == id, phase == "permission" else { return }
                 guard allowed else {
                     finish(id, notice: "denied")
                     return
                 }
+                #if os(iOS)
+                    let audioSession = AVAudioSession.sharedInstance()
+                    try audioSession.setCategory(.record, mode: .measurement)
+                    try audioSession.setActive(true)
+                    audioSessionActive = true
+                #endif
                 let url = directory!.appendingPathComponent("recording.caf")
                 let recorder = try AVAudioRecorder(
                     url: url,
@@ -310,6 +387,13 @@ final class Dictation: NSObject, AVAudioRecorderDelegate {
         metering?.cancel()
         metering = nil
         media?.end(id)
+        #if os(iOS)
+            if audioSessionActive {
+                audioSessionActive = false
+                try? AVAudioSession.sharedInstance().setActive(
+                    false, options: .notifyOthersOnDeactivation)
+            }
+        #endif
     }
 
     private func finish(_ id: String, notice: String? = nil, text: String? = nil) {
@@ -383,6 +467,9 @@ public func commandDictation(_ command: UnsafePointer<CChar>, _ id: UnsafePointe
         case "stop": Dictation.shared.stop(id)
         case "discard": Dictation.shared.discard(id)
         case "retry": Dictation.shared.provision()
+        #if os(iOS)
+            case "download": Dictation.shared.approveCellularDownload()
+        #endif
         default: break
         }
     }

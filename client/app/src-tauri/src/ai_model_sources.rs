@@ -319,7 +319,14 @@ pub(super) async fn observe(request: Request, budget: Duration) -> Catalog {
         .unwrap_or_default()
 }
 pub(in crate::ai) async fn fetch(connection: &Connection) -> Catalog {
-    match request(connection) {
+    let request = request(connection);
+    #[cfg(all(feature = "native-smoke", target_os = "ios"))]
+    let request = request.and_then(|mut request| {
+        request.endpoint =
+            crate::agent_e2e::mobile::model_discovery_endpoint(&request.endpoint, &request.secret)?;
+        Ok(request)
+    });
+    match request {
         Ok(request) => observe(request, Duration::from_secs(30)).await,
         Err(_) => Catalog::default(),
     }

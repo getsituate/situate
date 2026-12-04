@@ -1,0 +1,34 @@
+{
+  "schemaVersion": 2,
+  "id": "workspace-creation-error",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": [
+        {
+          "id": "workspace-creation-error",
+          "type": "fixed",
+          "platforms": ["macos"],
+          "title": "Show workspace creation failures",
+          "paragraphs": [
+            "If creating or opening a new workspace fails after its folder was created, Situate shows what failed instead of reporting a name conflict."
+          ]
+        }
+      ]
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": [
+        {
+          "id": "workspace-creation-error",
+          "type": "fixed",
+          "platforms": ["macos"],
+          "title": "Fehler beim Erstellen von Arbeitsbereichen anzeigen",
+          "paragraphs": [
+            "Wenn nach dem Anlegen des Ordners ein Fehler auftritt, zeigt Situate den Grund an, statt einen Namenskonflikt zu melden."
+          ]
+        }
+      ]
+    }
+  }
+}

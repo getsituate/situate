@@ -21,16 +21,32 @@ private final class Transport: URLProtocol, @unchecked Sendable {
 
 @Suite(.serialized)
 struct DownloadTests {
-    private func run(_ destination: URL) async throws {
+    private func run(_ destination: URL, allowsCellularAccess: Bool = false) async throws {
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [Transport.self]
         let file = ModelFile(path: "fixture.bin", size: 6, sha256: "unused")
         try await ModelDownload(
-            destination: destination, file: file, configuration: config, progress: { _ in }
+            destination: destination, file: file, configuration: config,
+            allowsCellularAccess: allowsCellularAccess, progress: { _ in }
         ).run()
-        #expect(!config.allowsCellularAccess)
+        #expect(config.allowsCellularAccess == allowsCellularAccess)
         #expect(config.allowsExpensiveNetworkAccess)
         #expect(config.allowsConstrainedNetworkAccess)
+    }
+
+    @Test func cellularPermissionDoesNotCarryOverToAnotherDownload() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        Transport.respond = {
+            #expect($0.request.allowsCellularAccess)
+            $0.response(200, "abcdef")
+        }
+        try await run(root.appendingPathComponent("authorized.partial"), allowsCellularAccess: true)
+        Transport.respond = {
+            #expect(!$0.request.allowsCellularAccess)
+            $0.response(200, "abcdef")
+        }
+        try await run(root.appendingPathComponent("automatic.partial"))
     }
 
     @Test func resumesOnlyThePinnedArtifactAfterTruncatedTransfer() async throws {

@@ -177,6 +177,7 @@ pub(crate) async fn finish_auth_browser(
     }
 }
 
+#[cfg(not(target_os = "ios"))]
 pub(crate) async fn open_browser(app: &tauri::AppHandle, raw: &str) -> Result<(), String> {
     let url = browser_url(raw)?;
     #[cfg(mobile)]

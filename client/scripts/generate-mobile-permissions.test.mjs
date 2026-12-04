@@ -8,6 +8,7 @@ import {
   generateMobilePermissions,
   generateMacPermissions,
   generateAndroidAuthResources,
+  googleCallbackTypes,
 } from "./generate-mobile-permissions.mjs";
 
 test("macOS microphone permission uses both catalogs and preserves unrelated settings", async (t) => {
@@ -62,6 +63,7 @@ test("native permission resources use catalogs and preserve unrelated plist sett
       join(catalogs, `${locale}.native.json`),
       JSON.stringify({
         "native.ai.permission.localNetwork": `${locale}: A & B "quoted"`,
+        "native.dictation.permission.microphoneIOS": `${locale}: Speech & draft`,
       }),
     );
   }
@@ -84,6 +86,16 @@ test("native permission resources use catalogs and preserve unrelated plist sett
     plist.match(/<key>NSLocalNetworkUsageDescription<\/key>/g).length,
     1,
   );
+  for (const info of [plist, generatedText]) {
+    assert.match(
+      info,
+      /<key>NSMicrophoneUsageDescription<\/key><string>en: Speech &amp; draft<\/string>/,
+    );
+    assert.equal(
+      info.match(/<key>NSMicrophoneUsageDescription<\/key>/g).length,
+      1,
+    );
+  }
   assert.doesNotMatch(plist, /NSAppTransportSecurity|NSAllowsArbitraryLoads/);
   for (const locale of ["en", "de"]) {
     assert.equal(
@@ -91,12 +103,13 @@ test("native permission resources use catalogs and preserve unrelated plist sett
         join(root, "ios-permissions", `${locale}.lproj`, "InfoPlist.strings"),
         "utf8",
       ),
-      `"NSLocalNetworkUsageDescription" = "${locale}: A & B \\"quoted\\"";\n`,
+      `"NSLocalNetworkUsageDescription" = "${locale}: A & B \\"quoted\\"";\n` +
+        `"NSMicrophoneUsageDescription" = "${locale}: Speech & draft";\n`,
     );
   }
 });
 
-test("Tauri includes permission translations as native bundle resources", async () => {
+test("Tauri includes permission translations and the privacy manifest as iOS bundle resources", async () => {
   const app = fileURLToPath(new URL("../app/", import.meta.url));
   const config = JSON.parse(
     await readFile(join(app, "src-tauri/tauri.ios.conf.json"), "utf8"),
@@ -109,12 +122,36 @@ test("Tauri includes permission translations as native bundle resources", async 
     template,
     /path: \.\.\/\.\.\/ios-permissions\r?\n\s+buildPhase: resources/,
   );
+  assert.match(
+    template,
+    /path: \.\.\/\.\.\/PrivacyInfo\.xcprivacy\r?\n\s+buildPhase: resources/,
+  );
   assert.match(template, /generate-mobile-permissions\.mjs.*--plist/);
   assert.match(
     config.build.beforeBuildCommand,
     /generate-mobile-permissions\.mjs/,
   );
   assert.equal(config.bundle.resources, undefined);
+});
+
+test("iOS Google callback updates only the dedicated URL type", () => {
+  const unrelated = {
+    CFBundleURLName: "another-feature",
+    CFBundleURLSchemes: ["example"],
+  };
+  const enabled = googleCallbackTypes(
+    [unrelated],
+    "123-fixture.apps.googleusercontent.com",
+  );
+  assert.deepEqual(enabled[0], unrelated);
+  assert.deepEqual(enabled[1].CFBundleURLSchemes, [
+    "com.googleusercontent.apps.123-fixture",
+  ]);
+  assert.deepEqual(googleCallbackTypes(enabled), [unrelated]);
+  assert.throws(
+    () => googleCallbackTypes(enabled, "123_bad.apps.googleusercontent.com"),
+    /valid Google iOS client ID/,
+  );
 });
 
 test("Android sign-in notification resources use catalogs and escape Android strings", async (t) => {

@@ -111,16 +111,7 @@ impl Storage {
         if path.starts_with(&self.location) {
             return Err(ERROR.into());
         }
-        let (root, components) = storage_root(path)?;
-        let mut dir = Dir::open_ambient_dir(root, ambient_authority()).map_err(|_| ERROR)?;
-        for component in components {
-            let Component::Normal(name) = component else {
-                return Err(ERROR.into());
-            };
-            dir = cap_primitives::fs::open_dir_nofollow(&dir.into_std_file(), Path::new(name))
-                .map(Dir::from_std_file)
-                .map_err(|_| ERROR)?;
-        }
+        let dir = crate::durable_storage::open_storage_dir(path).map_err(|_| ERROR)?;
         self.device = Some(Box::new(Storage {
             dir,
             scope: String::new(),

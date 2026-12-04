@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 2,
+  "id": "ios-onboarding",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": []
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": []
+    }
+  },
+  "emptyReason": "iOS workspace setup and simulator coverage only; released desktop behavior is unchanged."
+}

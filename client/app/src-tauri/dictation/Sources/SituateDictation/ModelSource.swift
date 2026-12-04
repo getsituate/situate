@@ -11,6 +11,7 @@ enum ModelSource: Sendable {
 
     func provision(
         _ file: ModelFile, to destination: URL, networkAvailable: Bool,
+        allowsCellularAccess: Bool = false,
         progress: @escaping @Sendable (Int64) -> Void
     ) async throws {
         try Task.checkCancellation()
@@ -20,7 +21,10 @@ enum ModelSource: Sendable {
         switch self {
         case .huggingFace:
             guard networkAvailable else { throw URLError(.notConnectedToInternet) }
-            try await ModelDownload(destination: staging, file: file, progress: progress).run()
+            try await ModelDownload(
+                destination: staging, file: file, allowsCellularAccess: allowsCellularAccess,
+                progress: progress
+            ).run()
         case .local(let root):
             let source = root.appendingPathComponent(ModelManifest.revision)
                 .appendingPathComponent(file.path)
