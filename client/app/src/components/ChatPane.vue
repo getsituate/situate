@@ -13,8 +13,7 @@ import {
   useTemplateRef,
   watch,
 } from "vue";
-import { workspaceChat } from "../ai/chat";
-import { listConnections } from "../ai/api";
+import { workspaceChat, workspaceChatConnections } from "../ai/chat";
 import { modelRequestError } from "../ai/request-errors";
 import type { ActionIssue } from "../ai/chat-recovery";
 import { isRetiredSetupQuestion } from "../onboarding/questions";
@@ -317,61 +316,53 @@ const settings = computed(() =>
       )
     : undefined,
 );
-const connectionInventory = ref<"empty" | "present" | "unreadable">();
-const checkingConnections = ref(false);
+const connections = computed(() =>
+  props.workspaceScope && !props.fixedChatMode
+    ? workspaceChatConnections(props.workspaceScope)
+    : undefined,
+);
+const connectionInventory = computed(() => connections.value?.state.result);
+const checkingConnections = computed(() => connections.value?.state.checking);
+const needsConnectionInventory = computed(() => {
+  const status = aiStatus.value;
+  return (
+    !!connections.value &&
+    !!status &&
+    !status.available &&
+    !status.config &&
+    !status.reason &&
+    status.modelInherited !== false
+  );
+});
 watch(
-  [() => props.workspaceScope, aiStatus, () => props.fixedChatMode],
-  async ([scope, status, fixed], [previousScope], onCleanup) => {
-    if (
-      !scope ||
-      fixed ||
-      !status ||
-      status.available ||
-      status.config ||
-      status.reason ||
-      status.modelInherited === false
-    ) {
-      connectionInventory.value = undefined;
-      checkingConnections.value = false;
-      return;
-    }
-    if (scope !== previousScope || connectionInventory.value !== "unreadable")
-      connectionInventory.value = undefined;
-    checkingConnections.value = true;
-    let current = true;
-    onCleanup(() => (current = false));
-    try {
-      const connections = await listConnections(scope);
-      if (current)
-        connectionInventory.value = connections.length ? "present" : "empty";
-    } catch {
-      if (current) connectionInventory.value = "unreadable";
-    } finally {
-      if (current) checkingConnections.value = false;
-    }
+  [connections, needsConnectionInventory],
+  ([service, needsInventory]) => {
+    if (needsInventory && service && !service.state.result)
+      void service.check();
   },
   { immediate: true },
 );
 const accessNotice = computed(() => {
   const status = aiStatus.value;
   if (
-    props.fixedChatMode ||
+    !connections.value ||
     loadError.value ||
     activeQuestion.value ||
-    !status ||
-    status.available
+    status?.available
   )
     return undefined;
   if (
-    status.config ||
-    status.modelInherited === false ||
-    status.reason === "native.ai.storage.associationRequired"
+    status?.config ||
+    status?.modelInherited === false ||
+    status?.reason === "native.ai.storage.associationRequired"
   )
     return { text: t("chat.checkConnection") };
+  if (needsConnectionInventory.value) {
+    if (connectionInventory.value === "present")
+      return { text: t("chat.selectConnection") };
+  } else if (status || chat.value?.state.error) return undefined;
   if (connectionInventory.value === "empty")
     return { text: t("chat.noConnection"), unconfigured: true };
-  if (connectionInventory.value === "present")
-    return { text: t("chat.selectConnection") };
   return undefined;
 });
 const canShowAccessWelcome = computed(() => {
@@ -379,7 +370,6 @@ const canShowAccessWelcome = computed(() => {
   return (
     state &&
     !props.fixedChatMode &&
-    !development.value &&
     !loadError.value &&
     !activeQuestion.value &&
     !questionActionPending.value &&
@@ -391,6 +381,13 @@ const canShowAccessWelcome = computed(() => {
 });
 const showAccessWelcome = computed(
   () => canShowAccessWelcome.value && accessNotice.value?.unconfigured,
+);
+const awaitingAccess = computed(
+  () =>
+    canShowAccessWelcome.value &&
+    chat.value?.state.ephemeral === false &&
+    ((needsConnectionInventory.value && !connectionInventory.value) ||
+      (!aiStatus.value && !chat.value.state.error)),
 );
 const accessRequested = ref(false);
 watch(chat, () => (accessRequested.value = false));
@@ -407,7 +404,10 @@ const accessReadError = computed(() => {
     return undefined;
   if (state?.error === "ai.aiAccessOrConversationHistoryCouldNotBeRead")
     return state.error;
-  if (connectionInventory.value === "unreadable")
+  if (
+    needsConnectionInventory.value &&
+    connectionInventory.value === "unreadable"
+  )
     return "chat.accessReadFailed";
   if (state?.ephemeral && settings.value?.state.error)
     return "ai.modelChoicesCouldNotBeRead";
@@ -435,8 +435,11 @@ async function retryAccess() {
   retryingAccess.value = true;
   try {
     const owner = chat.value;
+    const inventory = needsConnectionInventory.value
+      ? connections.value?.check()
+      : undefined;
     if (settings.value?.state.error) await settings.value.refresh();
-    await owner?.refresh();
+    await Promise.all([owner?.refresh(), inventory]);
   } finally {
     retryingAccess.value = false;
   }
@@ -1075,7 +1078,11 @@ defineExpose({
       <div
         v-if="!awaitingHistory"
         class="empty-chat"
-        :class="{ 'has-history': hasHistory, 'development-chat': development }"
+        :class="{
+          'has-history': hasHistory,
+          'development-chat': development,
+          'has-access-welcome': showAccessWelcome,
+        }"
       >
         <div class="welcome">
           <ChatGreeting
@@ -1367,7 +1374,12 @@ defineExpose({
                   v-if="showAccessWelcome"
                   ref="accessWelcome"
                   :compact="hasHistory || !!chat?.state.draftAttachments.length"
-                  :covered="navigationOpen || !!notice || !!confirmation"
+                  :covered="
+                    navigationOpen ||
+                    !!notice ||
+                    !!confirmation ||
+                    (!!development && developmentCovered)
+                  "
                   @settings="openAiSettings"
                 />
                 <div v-else-if="accessNotice" class="chat-access">
@@ -1398,7 +1410,8 @@ defineExpose({
                 <ChatComposer
                   v-if="
                     chat &&
-                    (chat.state.draftAttachments.length || !showAccessWelcome)
+                    (chat.state.draftAttachments.length ||
+                      (!showAccessWelcome && !awaitingAccess))
                   "
                   ref="composer"
                   v-model:draft="chat.state.draft"
@@ -1770,7 +1783,7 @@ defineExpose({
 .development-chat .transcript-scroll :deep(.messages) {
   max-width: 688px;
 }
-.development-chat.has-history .chat-footer {
+.development-chat.has-history:not(.has-access-welcome) .chat-footer {
   max-width: 744px;
   padding: 12px 28px
     max(22px, var(--app-safe-area-bottom, env(safe-area-inset-bottom, 0px)));
@@ -2053,7 +2066,7 @@ h1:focus:where(html:not([data-input-modality="pointer"]) *) {
   .development-chat .transcript-scroll {
     padding: var(--situate-space-6) var(--situate-space-4-5);
   }
-  .development-chat.has-history .chat-footer {
+  .development-chat.has-history:not(.has-access-welcome) .chat-footer {
     padding: var(--situate-space-2-5) var(--situate-space-4)
       var(--situate-space-4);
   }

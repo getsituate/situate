@@ -1,6 +1,7 @@
 import { chooseSelect } from "./select";
 import { expect, test, type Page } from "./test";
 import { t } from "@situate/localization";
+import { addOpenAiConnection } from "./ai-connection";
 import {
   nativeRequests,
   shellState,
@@ -442,29 +443,6 @@ test("the native login fixture preserves the cancellation error and does not sav
   expect(results.browser).toBe("native.ai.login.cancelled");
   expect(results.after).toEqual(results.before);
 });
-
-async function addOpenAiConnection(page: Page) {
-  const connections = page.getByRole("region", {
-    name: "Connections",
-    exact: true,
-  });
-  await connections.getByRole("button", { name: "Add connection" }).click();
-  await page
-    .locator(".ai-provider-grid")
-    .getByRole("button", { name: "OpenAI", exact: true })
-    .click();
-  await page
-    .locator(".ai-choices button")
-    .filter({ has: page.getByText(t("ai.apiKeyMethod"), { exact: true }) })
-    .click();
-  await page.locator("input[id^=ai-key--]").fill("synthetic-test-key");
-  await page
-    .getByRole("button", { name: t("ai.saveAIAccess"), exact: true })
-    .click();
-  await expect(
-    connections.getByText("Selected for this workspace", { exact: true }),
-  ).toBeVisible();
-}
 
 test(
   "a new chat with no access welcomes the user and opens AI settings directly",

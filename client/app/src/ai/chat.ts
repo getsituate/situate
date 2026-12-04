@@ -45,7 +45,7 @@ import {
   type ConversationSummary,
   type PluginDevelopment,
 } from "./conversation-record";
-import { getStatus, type Status } from "./api";
+import { getStatus, listConnections, type Status } from "./api";
 import {
   NativeConversation,
   type ConversationSnapshot,
@@ -160,8 +160,46 @@ interface ArchiveChange {
 }
 type ListCursor = Pick<ConversationSummary, "id" | "lastUserMessageAt">;
 const conversationPageSize = 30;
+function connectionInventory(scope: string) {
+  const state = shallowReactive<{
+    result?: "empty" | "present" | "unreadable";
+    checking: boolean;
+  }>({ checking: false });
+  let pending: Promise<void> | undefined;
+  function check() {
+    if (pending) return pending;
+    state.checking = true;
+    const request = listConnections(scope)
+      .then((connections) => {
+        if (pending === request)
+          state.result = connections.length ? "present" : "empty";
+      })
+      .catch(() => {
+        if (pending === request) state.result = "unreadable";
+      })
+      .finally(() => {
+        if (pending === request) {
+          pending = undefined;
+          state.checking = false;
+        }
+      });
+    pending = request;
+    return request;
+  }
+  return {
+    state,
+    check,
+    refreshIfChecked() {
+      if (!pending && !state.result) return;
+      pending = undefined;
+      state.result = undefined;
+      return check();
+    },
+  };
+}
 interface WorkspaceChats {
   archiveChanges: Map<string, ArchiveChange>;
+  connectionInventory: ReturnType<typeof connectionInventory>;
   state: {
     conversations: ConversationSummary[];
     activeConversationIds: Set<string>;
@@ -205,6 +243,7 @@ function workspace(scope: string): WorkspaceChats {
       }),
       sessions: shallowReactive(new Map()),
       archiveChanges: shallowReactive(new Map()),
+      connectionInventory: connectionInventory(scope),
       listVersion: 0,
       archiveVersion: 0,
       cursors: {},
@@ -1943,14 +1982,18 @@ function canonicalMessages(value: unknown): string {
       : item,
   );
 }
+export function workspaceChatConnections(scope: string) {
+  return workspace(scope).connectionInventory;
+}
 export async function refreshWorkspaceChats(scope: string): Promise<void> {
   const owner = workspaces.get(scope);
-  if (owner)
-    await Promise.all(
-      [...owner.sessions.keys()].map((id) =>
-        workspaceChat(scope, id).refresh(),
-      ),
-    );
+  if (!owner) return;
+  await Promise.all([
+    owner.connectionInventory.refreshIfChecked(),
+    ...[...owner.sessions.keys()].map((id) =>
+      workspaceChat(scope, id).refresh(),
+    ),
+  ]);
 }
 export function workspaceChatActivity(scope: string): {
   running: boolean;

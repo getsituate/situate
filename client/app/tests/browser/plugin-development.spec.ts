@@ -25,6 +25,60 @@ async function selectConversation(page: Page, title: string) {
     await navigation.click();
   await choice.click();
 }
+test(
+  "shows the chat setup notice without a composer in plugin development",
+  { tag: "@visual-desktop" },
+  async ({ page, visual }) => {
+    await page.setViewportSize({ width: 1280, height: 850 });
+    await workspaceFixture(page, shellState, {
+      aiConnections: [],
+      aiConversations: [
+        {
+          id: "legacy",
+          title: "Reading notes",
+          draft: "",
+          messages: [{ role: "user", content: "Sort my notes.", timestamp: 1 }],
+        },
+        {
+          id: developmentId,
+          title: "Build a reading list",
+          draft: "",
+          development: { version: 2, originConversationId: "legacy" },
+          messages: [{ role: "user", content: assignment, timestamp: 2 }],
+        },
+      ],
+    });
+    await page.goto("/");
+    const noticeName = { name: "No AI access on this device", exact: true };
+    const notice = page.getByRole("heading", noticeName);
+    const composer = page.getByRole("textbox", {
+      name: "Message",
+      exact: true,
+    });
+    await expect(notice).toBeVisible();
+    await expect(composer).toHaveCount(0);
+
+    await selectConversation(page, "Build a reading list");
+    const development = page.getByRole("region", {
+      name: "Conversation",
+      exact: true,
+    });
+    await expect(
+      development.getByText(assignment, { exact: true }),
+    ).toBeVisible();
+    await expect(development.getByRole("heading", noticeName)).toBeVisible();
+    await expect(composer).toHaveCount(0);
+    await visual.capture("plugins.development.no-ai-access");
+
+    await selectConversation(page, "Reading notes");
+    await expect(
+      page.getByText("Sort my notes.", { exact: true }),
+    ).toBeVisible();
+    await expect(notice).toBeVisible();
+    await expect(composer).toHaveCount(0);
+  },
+);
+
 async function openDevelopment(
   page: Page,
   errors: { source?: string; conversation?: string } = {},
