@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 2,
+  "id": "ios-release-version",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": []
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": []
+    }
+  },
+  "emptyReason": "Bind the release version to the frontend and native builds of the internal iOS beta."
+}

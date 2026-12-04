@@ -164,6 +164,7 @@ export async function buildIosBetaArchive({
     const bound = distribution.replace(phase, (_, indent, command) => {
       const bindings = [
         "SITUATE_IOS_SHELL_BETA",
+        "SITUATE_RELEASE_VERSION",
         "SITUATE_RELEASE_HISTORY_FILE",
         "SITUATE_RELEASE_HISTORY_SHA256",
         "SITUATE_MIGRATION_MINIMUM_VERSIONS",
