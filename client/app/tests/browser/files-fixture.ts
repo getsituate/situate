@@ -9,6 +9,8 @@ declare global {
       calls: FilesRequest[];
       setFailure(value: boolean): void;
       setSnapshotFailure(value: boolean): void;
+      holdCloseRequest(operation: "snapshot" | "detach"): void;
+      releaseCloseRequest(): void;
       setConflict(value: boolean): void;
       setChanged(value: boolean): void;
       setDeleted(value: boolean): void;
@@ -89,6 +91,13 @@ export async function filesFixture(
     const capturedPaths = new Map<string, string>();
     let failSave = options.failSave ?? false;
     let failSnapshot = false;
+    let closeGate:
+      | {
+          operation: "snapshot" | "detach";
+          wait: Promise<void>;
+          release: () => void;
+        }
+      | undefined;
     let conflict = false;
     let changed = false;
     let deleted = false;
@@ -123,6 +132,17 @@ export async function filesFixture(
         },
         setSnapshotFailure: (value: boolean) => {
           failSnapshot = value;
+        },
+        holdCloseRequest(operation: "snapshot" | "detach") {
+          let release!: () => void;
+          const wait = new Promise<void>((resolve) => {
+            release = resolve;
+          });
+          closeGate = { operation, wait, release };
+        },
+        releaseCloseRequest() {
+          closeGate?.release();
+          closeGate = undefined;
         },
         setConflict: (value: boolean) => {
           conflict = value;
@@ -234,6 +254,7 @@ export async function filesFixture(
           JSON.stringify(args.request),
         ) as FilesRequest;
         calls.push(structuredClone(request));
+        if (closeGate?.operation === request.operation) await closeGate.wait;
         const path = request.path ?? "";
         const reply: FilesReply = { status: "ok" };
         switch (request.operation) {

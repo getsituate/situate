@@ -203,7 +203,8 @@
       }
       await invoke("smoke_failure_cases");
       if ((await state()).mobile) await act("close", a.id);
-      else await invoke("smoke_close_window", { id: a.id });
+      else
+        await invoke("smoke_close_window", { id: a.id, verifyFeedback: true });
       await wait(
         async (step) => !(await state(step)).open.some((w) => w.id === a.id),
       );

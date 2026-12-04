@@ -229,6 +229,7 @@
   "workspace.workspacesThatNeedAttention": "Workspaces that need attention",
   "workspace.grantAccess": "Grant access…",
   "workspace.closeWorkspace": "Close workspace",
+  "workspace.closingWorkspace": "Closing workspace…",
   "workspace.working": "Working…",
   "workspace.removeFromYourList": "Remove from your list?",
   "workspace.theWorkspaceFolderAndItsFilesWillNotBe": "The workspace folder and its files will not be deleted.",

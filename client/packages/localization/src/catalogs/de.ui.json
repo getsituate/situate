@@ -229,6 +229,7 @@
   "workspace.workspacesThatNeedAttention": "Arbeitsbereiche mit Handlungsbedarf",
   "workspace.grantAccess": "Zugriff erlauben…",
   "workspace.closeWorkspace": "Arbeitsbereich schließen",
+  "workspace.closingWorkspace": "Arbeitsbereich wird geschlossen…",
   "workspace.working": "Wird bearbeitet…",
   "workspace.removeFromYourList": "Aus deiner Liste entfernen?",
   "workspace.theWorkspaceFolderAndItsFilesWillNotBe": "Der Arbeitsbereichsordner und seine Dateien werden nicht gelöscht.",

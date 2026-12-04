@@ -1290,47 +1290,53 @@ pub fn window_event(window: &tauri::Window, event: &tauri::WindowEvent) {
         api.prevent_close();
         let app = app.clone();
         let label = window.label().to_owned();
+        const CLOSE_PROGRESS: &str = "workspace-window-close-progress";
+        let _ = app.emit_to(&label, CLOSE_PROGRESS, "started");
         std::thread::spawn(move || {
-            let state = app.state::<Workspaces>();
-            let inner = state.inner.lock().unwrap();
-            if !inner.sessions.iter().any(|session| session.window == label) {
-                let has_sessions = !inner.sessions.is_empty();
-                drop(inner);
-                if has_sessions {
-                    if let Some(main) = app.get_webview_window(&label) {
-                        let _ = main.hide();
-                    }
-                } else {
-                    crate::lifecycle::request_quit(&app);
-                }
-            } else {
-                let id = inner
-                    .sessions
-                    .iter()
-                    .find(|s| s.window == label)
-                    .map(|s| s.location.id.clone());
-                drop(inner);
-                if let Some(id) = id
-                    && let Err(message) = close_session(&app, &label, &id)
-                {
-                    let mut inner = state.inner.lock().unwrap();
-                    if let Some(location) = inner
-                        .sessions
-                        .iter()
-                        .find(|s| s.location.id == id)
-                        .map(|s| Entry::from(&s.location))
-                    {
-                        inner.failures.retain(|f| f.location.id != id);
-                        inner.failures.push(Failure { location, message });
-                    }
-                    let _ = entry_window(&mut inner, &app);
-                }
-            }
+            close_window(&app, &label);
+            let _ = app.emit_to(&label, CLOSE_PROGRESS, "settled");
             emit(&app);
         });
     }
     #[cfg(mobile)]
     let _ = (window, event);
+}
+
+#[cfg(desktop)]
+fn close_window(app: &tauri::AppHandle, label: &str) {
+    let state = app.state::<Workspaces>();
+    let Ok(inner) = state.inner.lock() else {
+        return;
+    };
+    let id = inner
+        .sessions
+        .iter()
+        .find(|session| session.window == label)
+        .map(|session| session.location.id.clone());
+    let has_sessions = !inner.sessions.is_empty();
+    drop(inner);
+    if let Some(id) = id {
+        if let Err(message) = close_session(app, label, &id)
+            && let Ok(mut inner) = state.inner.lock()
+        {
+            if let Some(location) = inner
+                .sessions
+                .iter()
+                .find(|session| session.location.id == id)
+                .map(|session| Entry::from(&session.location))
+            {
+                inner.failures.retain(|failure| failure.location.id != id);
+                inner.failures.push(Failure { location, message });
+            }
+            let _ = entry_window(&mut inner, app);
+        }
+    } else if has_sessions {
+        if let Some(window) = app.get_webview_window(label) {
+            let _ = window.hide();
+        }
+    } else {
+        crate::lifecycle::request_quit(app);
+    }
 }
 pub(crate) fn authorization_expired(
     app: &tauri::AppHandle,
