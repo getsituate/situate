@@ -1,7 +1,11 @@
 import { expect, test, type Page } from "./test";
 
-async function openPreview(controls: Page, width: number) {
-  await controls.goto("/?workshop=controls&scenario=tabs-empty");
+async function openPreview(
+  controls: Page,
+  width: number,
+  scenario = "tabs-empty",
+) {
+  await controls.goto(`/?workshop=controls&scenario=${scenario}`);
   const popup = controls.waitForEvent("popup");
   await controls.getByRole("button", { name: "Open preview" }).click();
   const preview = await popup;
@@ -78,6 +82,48 @@ test("archives a conversation without closing it and restores it from the sideba
   await expect(activeChat).toBeVisible();
   await expect(transcript).toBeVisible();
 });
+
+for (const width of [1440, 320]) {
+  test(`loads older archived conversations at ${width}px`, async ({ page }) => {
+    const preview = await openPreview(page, width, "tabs-archive-pagination");
+    const navigation = "Workspace navigation";
+    if (width === 320)
+      await preview
+        .getByRole("button", { name: /^Workspace navigation:/ })
+        .click();
+    const sidebar = preview.getByRole(width === 320 ? "dialog" : "navigation", {
+      name: navigation,
+    });
+    const archive = sidebar.locator("details.conversation-archive");
+    const more = archive.getByRole("button", {
+      name: "Load older conversations",
+    });
+    const firstOlder = archive.getByRole("button", {
+      name: /^Notes from the seed swap/,
+    });
+    const rows = archive.getByRole("listitem");
+
+    await expect(more).toBeHidden();
+    await archive.locator("summary").click();
+    await expect(rows).toHaveCount(12);
+    await expect(firstOlder).toHaveCount(0);
+    await more.scrollIntoViewIfNeeded();
+    await expect(more).toBeInViewport({ ratio: 1 });
+    expect((await more.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+    expect(
+      await archive.evaluate((node) => node.scrollWidth),
+    ).toBeLessThanOrEqual(await archive.evaluate((node) => node.clientWidth));
+    await preview.mouse.move(0, 0);
+    await sidebar.screenshot({
+      path: test.info().outputPath("archive-load-older.png"),
+    });
+    await more.focus();
+    await more.press("Enter");
+    await expect(firstOlder).toBeFocused();
+    await expect(rows).toHaveCount(15);
+    await expect(more).toHaveCount(0);
+  });
+}
 
 test("keeps archive in the menu when the sidebar is too narrow for the shortcut", async ({
   page,

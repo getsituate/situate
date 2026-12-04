@@ -1479,6 +1479,77 @@ describe("workspace view host", () => {
       vi.mocked(invoke).mock.calls.some(([command]) => command === "ai_begin"),
     ).toBe(false);
   });
+  it.each([
+    "last page",
+    "more pages",
+    "focus moved",
+    "archive closed",
+    "unfocused button",
+  ])(
+    "loads the next archive page without losing focus (%s)",
+    async (scenario) => {
+      const entries = Array.from({ length: 61 }, (_, index) => ({
+        id: `archived-${String(index).padStart(2, "0")}`,
+        title: `Archived conversation ${index + 1}`,
+        revision: 1,
+        archived: true,
+      }));
+      let finishPage!: (rows: typeof entries) => void;
+      const nextPage = new Promise<typeof entries>((resolve) => {
+        finishPage = resolve;
+      });
+      const native = vi.mocked(invoke).getMockImplementation()!;
+      const readNextPage = vi.fn(() => nextPage);
+      vi.mocked(invoke).mockImplementation(async (command, args) => {
+        const page = args as
+          { archived?: boolean; after?: unknown } | undefined;
+        if (command === "ai_conversations" && page?.archived)
+          return page.after ? readNextPage() : entries.slice(0, 31);
+        return native(command, args);
+      });
+      const wrapper = await mountHost();
+      await openNavigation(wrapper);
+      const archive = wrapper.get<HTMLDetailsElement>(".conversation-archive");
+      archive.element.open = true;
+      await archive.trigger("toggle");
+      await settleViews();
+      expect(archive.findAll(".conversation-destination")).toHaveLength(30);
+
+      const more = archive.get<HTMLButtonElement>(".archive-more");
+      const summary = archive.get<HTMLElement>("summary");
+      if (scenario === "unfocused button") summary.element.focus();
+      else more.element.focus();
+      await more.trigger("click");
+      expect(more.attributes("aria-disabled")).toBe("true");
+      await more.trigger("click");
+      expect(readNextPage).toHaveBeenCalledTimes(1);
+      if (scenario === "focus moved" || scenario === "archive closed")
+        summary.element.focus();
+      if (scenario === "archive closed") {
+        archive.element.open = false;
+        await archive.trigger("toggle");
+      }
+
+      finishPage(entries.slice(30, scenario === "more pages" ? 61 : 31));
+      await settleViews();
+      if (scenario === "archive closed") {
+        expect(archive.find(".conversation-destination").exists()).toBe(false);
+        expect(document.activeElement).toBe(summary.element);
+        return;
+      }
+      const older = archive.get('[data-conversation-id="archived-30"] button');
+      expect(older.text()).toBe("Archived conversation 31");
+      expect(archive.find(".archive-more").exists()).toBe(
+        scenario === "more pages",
+      );
+      expect(document.activeElement).toBe(
+        scenario === "focus moved" || scenario === "unfocused button"
+          ? summary.element
+          : older.element,
+      );
+    },
+  );
+
   it("returns focus to the conversation after an archive failure and retains the retry", async () => {
     saveArchive.mockRejectedValueOnce(new Error("Storage unavailable"));
     const wrapper = await mountHost();

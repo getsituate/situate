@@ -313,6 +313,7 @@
   "navigation.loadingConversations": "Gespräche werden geladen…",
   "navigation.noConversationsYet": "Keine aktiven Gespräche.",
   "navigation.loadMoreConversations": "Weitere Gespräche laden",
+  "navigation.loadOlderConversations": "Ältere Gespräche laden",
   "navigation.pluginsAreUnavailable": "Plugins sind nicht verfügbar.",
   "navigation.plugins": "Plugins",
   "navigation.settingsAreUnavailable": "Einstellungen sind nicht verfügbar.",

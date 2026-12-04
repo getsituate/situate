@@ -313,6 +313,7 @@
   "navigation.loadingConversations": "Loading conversations…",
   "navigation.noConversationsYet": "No active conversations.",
   "navigation.loadMoreConversations": "Load more conversations",
+  "navigation.loadOlderConversations": "Load older conversations",
   "navigation.pluginsAreUnavailable": "Plugins are unavailable.",
   "navigation.plugins": "Plugins",
   "navigation.settingsAreUnavailable": "Settings are unavailable.",

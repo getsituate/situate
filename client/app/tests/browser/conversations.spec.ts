@@ -791,125 +791,138 @@ for (const viewport of [
   );
 }
 
-test("loads active and archived conversations in separate pages", async ({
-  page,
-}) => {
-  const active = Array.from({ length: 31 }, (_, i) => ({
-    id: i === 0 ? "legacy" : `zz-active-${String(i).padStart(2, "0")}`,
-    title: `Active ${i + 1}`,
-    draft: "",
-    messages: [
-      {
-        role: "user" as const,
-        content: "Check the garden",
-        timestamp: 100 - i,
-      },
-    ],
-  }));
-  const archived = active.map((chat, i) => ({
-    ...chat,
-    id: `archive-${String(i).padStart(2, "0")}`,
-    title: `Archived ${i + 1}`,
-  }));
-  let sequence = 0;
-  await workspaceFixture(page, shellState, {
-    aiConversations: [...active, ...archived],
-    aiArchivedConversations: archived.map((chat) => chat.id),
-    layout: {
-      records: {
-        garden: {
-          revision: "retained-layout",
-          data: {
-            version: 1,
-            pinnedViews: [],
-            layout: reduceLayout(
-              emptyLayout(),
-              {
-                type: "open",
-                target: { kind: "conversation", conversationId: "archive-30" },
-              },
-              () => `retained-${++sequence}`,
-            ),
+test(
+  "loads active and archived conversations in separate pages",
+  { tag: "@visual-desktop" },
+  async ({ page, visual }) => {
+    const active = Array.from({ length: 31 }, (_, i) => ({
+      id: i === 0 ? "legacy" : `zz-active-${String(i).padStart(2, "0")}`,
+      title: `Active ${i + 1}`,
+      draft: "",
+      messages: [
+        {
+          role: "user" as const,
+          content: "Check the garden",
+          timestamp: 100 - i,
+        },
+      ],
+    }));
+    const archived = active.map((chat, i) => ({
+      ...chat,
+      id: `archive-${String(i).padStart(2, "0")}`,
+      title: `Archived ${i + 1}`,
+    }));
+    let sequence = 0;
+    await workspaceFixture(page, shellState, {
+      aiConversations: [...active, ...archived],
+      aiArchivedConversations: archived.map((chat) => chat.id),
+      layout: {
+        records: {
+          garden: {
+            revision: "retained-layout",
+            data: {
+              version: 1,
+              pinnedViews: [],
+              layout: reduceLayout(
+                emptyLayout(),
+                {
+                  type: "open",
+                  target: {
+                    kind: "conversation",
+                    conversationId: "archive-30",
+                  },
+                },
+                () => `retained-${++sequence}`,
+              ),
+            },
           },
         },
       },
-    },
-  });
-  await page.setViewportSize({ width: 1280, height: 800 });
-  await page.goto("/");
-  const sidebar = page.getByRole("navigation", {
-    name: "Workspace navigation",
-  });
-  const archive = sidebar.locator(".conversation-archive");
-  const activeMore = sidebar.getByRole("button", {
-    name: "Load more conversations",
-  });
-  await expect(activeMore).toBeVisible();
-  const listCalls = () =>
-    page.evaluate(() =>
-      (
-        Reflect.get(window, "__ipcCalls") as {
-          command: string;
-          args: { archived?: boolean };
-        }[]
-      )
-        .filter((call) => call.command === "ai_conversations")
-        .map(({ args }) => args.archived),
-    );
-  expect(await listCalls()).toEqual([false]);
-  await expect(
-    page.getByRole("tab", { name: "Archived 31", exact: true }),
-  ).toBeVisible();
-  await expect(
-    page.getByRole("tabpanel").getByText("Check the garden", { exact: true }),
-  ).toBeVisible();
-  const warmed = () =>
-    page.evaluate(() =>
-      (
-        Reflect.get(window, "__ipcCalls") as {
-          command: string;
-          args: { conversation?: string; cancel?: boolean };
-        }[]
-      )
-        .filter(
-          ({ command, args }) =>
-            command === "ai_conversation_prefetch" &&
-            args.conversation &&
-            !args.cancel,
+    });
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.goto("/");
+    const sidebar = page.getByRole("navigation", {
+      name: "Workspace navigation",
+    });
+    const archive = sidebar.locator(".conversation-archive");
+    const activeMore = sidebar.getByRole("button", {
+      name: "Load more conversations",
+    });
+    await expect(activeMore).toBeVisible();
+    const listCalls = () =>
+      page.evaluate(() =>
+        (
+          Reflect.get(window, "__ipcCalls") as {
+            command: string;
+            args: { archived?: boolean };
+          }[]
         )
-        .map(({ args }) => args.conversation),
-    );
-  await expect.poll(warmed).toEqual(["legacy", "zz-active-01", "zz-active-02"]);
-  await expect(
-    sidebar.getByRole("button", { name: "Active 31", exact: true }),
-  ).toHaveCount(0);
-  await activeMore.click();
-  await expect(
-    sidebar.getByRole("button", { name: "Active 31", exact: true }),
-  ).toBeVisible();
-  await expect(activeMore).toHaveCount(0);
-  expect(await listCalls()).toEqual([false, false]);
+          .filter((call) => call.command === "ai_conversations")
+          .map(({ args }) => args.archived),
+      );
+    expect(await listCalls()).toEqual([false]);
+    await expect(
+      page.getByRole("tab", { name: "Archived 31", exact: true }),
+    ).toBeVisible();
+    await expect(
+      page.getByRole("tabpanel").getByText("Check the garden", { exact: true }),
+    ).toBeVisible();
+    const warmed = () =>
+      page.evaluate(() =>
+        (
+          Reflect.get(window, "__ipcCalls") as {
+            command: string;
+            args: { conversation?: string; cancel?: boolean };
+          }[]
+        )
+          .filter(
+            ({ command, args }) =>
+              command === "ai_conversation_prefetch" &&
+              args.conversation &&
+              !args.cancel,
+          )
+          .map(({ args }) => args.conversation),
+      );
+    await expect
+      .poll(warmed)
+      .toEqual(["legacy", "zz-active-01", "zz-active-02"]);
+    await expect(
+      sidebar.getByRole("button", { name: "Active 31", exact: true }),
+    ).toHaveCount(0);
+    await activeMore.click();
+    await expect(
+      sidebar.getByRole("button", { name: "Active 31", exact: true }),
+    ).toBeVisible();
+    await expect(activeMore).toHaveCount(0);
+    expect(await listCalls()).toEqual([false, false]);
 
-  await archive.locator("summary").click();
-  const archiveMore = archive.getByRole("button", {
-    name: "Load more conversations",
-  });
-  await expect(archiveMore).toBeVisible();
-  await expect(
-    archive.getByRole("button", { name: "Archived 31", exact: true }),
-  ).toHaveCount(0);
-  await archiveMore.click();
-  await expect(
-    archive.getByRole("button", { name: "Archived 31", exact: true }),
-  ).toBeVisible();
-  await expect(archiveMore).toHaveCount(0);
-  expect(await listCalls()).toEqual([false, false, true, true]);
-  await expect
-    .poll(async () =>
-      (await warmed()).filter((id) => id?.startsWith("archive-")),
-    )
-    .toEqual(["archive-00", "archive-01"]);
-});
+    await archive.locator("summary").click();
+    const archiveMore = archive.getByRole("button", {
+      name: "Load older conversations",
+    });
+    const olderConversation = archive.getByRole("button", {
+      name: "Archived 31",
+      exact: true,
+    });
+    await expect(archiveMore).toBeVisible();
+    await expect(olderConversation).toHaveCount(0);
+    await archiveMore.scrollIntoViewIfNeeded();
+    await expect(archiveMore).toBeInViewport({ ratio: 1 });
+    await page.mouse.move(0, 0);
+    await visual.capture("chat.conversations.archive-more");
+    await archiveMore.focus();
+    await archiveMore.press("Enter");
+    await expect(olderConversation).toBeVisible();
+    await expect(olderConversation).toBeFocused();
+    await expect(archiveMore).toHaveCount(0);
+    expect(await listCalls()).toEqual([false, false, true, true]);
+    await expect
+      .poll(async () =>
+        (await warmed()).filter((id) => id?.startsWith("archive-")),
+      )
+      .toEqual(["archive-00", "archive-01"]);
+  },
+);
 
 test("retries loading the archive from the error dialog", async ({ page }) => {
   await workspaceFixture(page, shellState, {

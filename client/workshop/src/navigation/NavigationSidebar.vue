@@ -92,8 +92,12 @@ const active = computed(() =>
 const archive = computed(() =>
   conversations.value.filter((item) => item.archived),
 );
+const visibleArchive = computed(() =>
+  archive.value.slice(0, props.topics?.archiveLimit),
+);
 const activeList = ref<HTMLUListElement>();
 const archivedList = ref<HTMLUListElement>();
+const archiveListId = useId();
 const disclosure = ref<InstanceType<typeof SituateDisclosure>>();
 const conversationFeedback = ref("");
 function conversationTarget(id: string) {
@@ -156,6 +160,16 @@ async function changeConversation(id: string, action: "archive" | "delete") {
   const neighbor = options?.[index] ?? options?.[index - 1];
   if (neighbor) neighbor.focus();
   else disclosure.value?.focus();
+}
+async function loadOlderConversations(event: MouseEvent) {
+  const firstNewRow = visibleArchive.value.length;
+  const hadFocus = event.currentTarget === document.activeElement;
+  emit("topicAction", { type: "load-older-conversations" });
+  if (!hadFocus) return;
+  await nextTick();
+  archivedList.value?.children[firstNewRow]
+    ?.querySelector<HTMLButtonElement>(".conversation-title")
+    ?.focus();
 }
 async function pin(id: PinnedView) {
   if (!props.topics) return;
@@ -317,12 +331,13 @@ function status(value: string) {
         :label="copy.archive"
       >
         <ul
-          v-if="archive.length"
+          v-if="visibleArchive.length"
+          :id="archiveListId"
           ref="archivedList"
           class="conversation-list"
           role="list"
         >
-          <li v-for="item in archive" :key="item.id">
+          <li v-for="item in visibleArchive" :key="item.id">
             <ConversationRow
               :title="item.title"
               :navigable="!!topics"
@@ -350,6 +365,14 @@ function status(value: string) {
           </li>
         </ul>
         <p v-else class="empty-archive">{{ conversationCopy.emptyArchive }}</p>
+        <SituateButton
+          v-if="visibleArchive.length < archive.length"
+          variant="plain"
+          class="archive-more"
+          :aria-controls="archiveListId"
+          @click="loadOlderConversations"
+          >{{ conversationCopy.loadOlder }}</SituateButton
+        >
       </SituateDisclosure>
       <span class="sr-only" role="status">{{ conversationFeedback }}</span>
     </section>
@@ -490,7 +513,26 @@ h2 {
   padding: 6px 12px;
 }
 .conversation-archive .conversation-list {
-  padding-inline-start: 12px;
+  padding-inline-start: var(--situate-space-3);
+}
+.archive-more {
+  max-inline-size: calc(100% - var(--situate-space-3));
+  min-block-size: var(--situate-target-min);
+  margin-inline-start: var(--situate-space-3);
+  padding: var(--situate-space-2) var(--situate-space-3);
+  border: 0;
+  border-radius: var(--situate-radius-control);
+  background: transparent;
+  color: var(--situate-muted);
+  font: inherit;
+  font-size: var(--situate-text-caption);
+  text-align: start;
+  text-decoration: underline;
+  text-underline-offset: 4px;
+  overflow-wrap: anywhere;
+}
+.archive-more:active {
+  color: var(--situate-ink);
 }
 .empty-archive {
   margin: 0;
@@ -514,6 +556,9 @@ button:focus-visible,
 @media (hover: hover) {
   .nav-row:hover {
     background: var(--situate-accent-soft, var(--situate-lilac));
+  }
+  .archive-more:hover {
+    color: var(--situate-ink);
   }
 }
 .situate-icon-button[aria-pressed="true"]:not(:disabled) {

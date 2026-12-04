@@ -262,6 +262,9 @@ function paste(event: ClipboardEvent) {
   color: inherit;
   font: inherit;
 }
+.conversation-title .sr-only {
+  inset-inline-start: var(--situate-space-3);
+}
 .selected :deep(.conversation-title) {
   color: var(--situate-accent-strong, var(--situate-violet-deep));
   font-weight: 600;
