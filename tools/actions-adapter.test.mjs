@@ -566,6 +566,42 @@ test("Verify requires the shared ARM64 job and only the selected lane receipts",
   }
 });
 
+test("Verify accepts a shared ARM64 job that runs only the iOS simulator smoke", () => {
+  const simulatorOnly = { ...plan, workflow: "verify", iosSimulator: true };
+  const jobs = statuses();
+  const outputs = {
+    "tooling-macos-result": "skipped",
+    "macos-code-result": "skipped",
+    "macos-native-result": "skipped",
+  };
+  const needsFor = (result) => ({
+    ...jobs,
+    "macos-arm64": { result, outputs },
+  });
+
+  const needs = verificationNeeds(simulatorOnly, needsFor("success"));
+  assert.deepEqual(aggregate(simulatorOnly, [receipt], needs).lanes, [
+    "policy",
+  ]);
+  for (const result of ["skipped", "failure", "cancelled"])
+    assert.throws(
+      () => verificationNeeds(simulatorOnly, needsFor(result)),
+      /Unexpected macos-arm64 job result/,
+    );
+  assert.throws(() => {
+    const unexpected = needsFor("success");
+    unexpected["macos-arm64"].outputs = {
+      ...outputs,
+      "macos-native-result": "success",
+    };
+    aggregate(
+      simulatorOnly,
+      [receipt],
+      verificationNeeds(simulatorOnly, unexpected),
+    );
+  }, /Unexpected macos-native job result/);
+});
+
 test("aggregate distinguishes deliberate unselection from failure, cancellation, absent or duplicate receipts", () => {
   assert.equal(aggregate(plan, [receipt], statuses()).status, "passed");
   for (const result of ["failure", "cancelled", "skipped", undefined])

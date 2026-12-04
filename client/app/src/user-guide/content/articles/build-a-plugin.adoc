@@ -1,0 +1,43 @@
+= Plugins in Situate
+:description: Find out what plugins add to a workspace and what the controls in Plugins do.
+
+A plugin adds a capability to a workspace. It can give Situate a tool to use in chat, add a view you can open, or run a routine on a schedule. You’ll find some plugins under *Your plugins*, and others under *Connections* or *Sources*.
+
+[[decide-what-to-build]]
+== Find and use your plugins
+
+Open *Plugins* in the sidebar, or find it under *All views*. Each card shows what the plugin does and whether it’s enabled. How you use a plugin depends on what it adds:
+
+* To use a chat tool, ask for the work in chat. You can name the plugin if you want Situate to use a particular one.
+* To open a view added by a plugin, look for it under *All views*.
+* To see when a plugin is due to run, open xref:manage-scheduled-work.adoc[*Activity*].
+
+Some plugins work with material already in your workspace. Others use xref:understand-connections-and-sources.adoc[connections and document sources] to work with material elsewhere.
+
+[[start-development]]
+== Open a plugin development chat
+
+You need a xref:connect-an-ai-provider.adoc[configured AI provider] to ask Situate to build or change a plugin.
+
+* *Create a plugin* in *Plugins* opens a new chat in plugin development mode.
+* *Switch to plugin development* in the *Chat actions* menu changes the mode of the current chat. Neither control starts a build on its own. Send a request to begin.
+* In an ordinary chat, you can also ask explicitly for a plugin. If you ask for a task without saying you want a plugin, Situate may do it once rather than build a tool you can reuse.
+
+.The Chat actions menu
+image::assets/plugin-development-menu.png["The Chat actions menu is open beneath the three-dot button and shows Switch to plugin development.",width=340,height=142]
+
+For a walkthrough from the first request to a tested result, xref:connect-an-email-account-with-imap.adoc#build-the-connection[build a plugin to read email and draft a reply].
+
+[[check-the-first-version]]
+== Manage a plugin
+
+.The controls on an enabled plugin
+image::assets/plugin-card-controls.png["The Morning Briefing card under Your plugins shows the Enabled badge, Adapt plugin, View files, Disable, and a three-dot menu.",width=470,height=345]
+
+* *Adapt plugin* opens a development chat for the plugin. Use it to ask for a change to that plugin rather than a new one. See xref:build-a-morning-email-briefing.adoc#schedule-the-briefing[how to add a schedule to an existing briefing].
+* *Settings* opens the plugin’s own settings, if it provides any. The available options depend on the plugin.
+* *View files* opens the plugin’s files in Situate. You don’t need to edit them to ask for a change.
+* *Disable* opens a confirmation. Disabling turns off the plugin but keeps its code, settings, and data. By default, running actions finish before it’s disabled. Use *Enable* to turn it back on.
+* *Uninstall…* in the card’s three-dot menu opens a confirmation to remove the plugin and its settings from this workspace. Your notes, tasks, documents, and chats stay. Choose *Disable* instead if you want to keep the plugin for later.
+
+Before disabling a connection or source, check its xref:understand-connections-and-sources.adoc#choose-access[*Used by* list]. Other plugins may depend on it.

@@ -37,6 +37,29 @@
           "articles": ["write-your-first-note", "use-a-note-in-chat"]
         }
       ]
+    },
+    {
+      "id": "plugins",
+      "title": "Plugins",
+      "groups": [
+        {
+          "id": "foundations",
+          "title": "Foundations",
+          "articles": [
+            "build-a-plugin",
+            "understand-connections-and-sources",
+            "manage-scheduled-work"
+          ]
+        },
+        {
+          "id": "examples",
+          "title": "Examples",
+          "articles": [
+            "connect-an-email-account-with-imap",
+            "build-a-morning-email-briefing"
+          ]
+        }
+      ]
     }
   ],
   "featured": [

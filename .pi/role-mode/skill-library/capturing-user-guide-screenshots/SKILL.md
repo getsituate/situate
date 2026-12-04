@@ -11,6 +11,8 @@ Use the signed macOS release the article describes. For an unpublished feature, 
 
 List the few states the article needs to show, then try to capture them during the task using the workflow below. A list of proposed shots is not a substitute for PNG files. Use one app session for the series, with a consistent window size and appearance. Use a fresh app profile and an isolated workspace with synthetic names and files. Do not open an existing personal profile, connect real accounts, or capture private paths, notifications, or credentials. Save initial PNGs in an ignored directory under `client/test-results/`.
 
+When an image needs to show a reproducible state, prepare a workspace with realistic fictional content and open it in the matching native app. An example plugin list or reply draft shown in a chat does not require a live model call. Label variable results as examples so readers know their own output may differ. If the image is meant to show that an action succeeded, verify the action separately; a prepared state alone does not establish that the model or provider produced it.
+
 ## Take the image
 
 Use the [macOS test VM](../../../../docs/development/testing.md#native-tests-in-a-macos-vm) by default. The [native capture command](../../../../client/README.md#visual-review-and-screenshots) captures one visible window on the Mac where it runs. It does not connect to a guest, launch the released app, or navigate it for you. Do not switch to the host desktop without explicit authorization if the VM is unavailable.

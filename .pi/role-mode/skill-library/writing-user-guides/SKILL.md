@@ -17,13 +17,21 @@ Identify the reader, what they already know, and what brought them to the page. 
 
 Choose a primary purpose. Link to related material at the point it is useful; do not turn these forms into a mandatory site structure.
 
+## Separate feature references from task guides
+
+Write a feature reference for someone who has opened a view or is looking for a control. Explain what the view is for and where to find it. Group related controls and states under headings readers can scan. Use the labels they see, and say when a control is available, what happens when they use it, and what they should expect next. Distinguish opening a menu or confirmation from applying the change. Explain defaults, limits, and consequences where they help someone decide. A short example can clarify a rule without asking the reader to follow a whole scenario.
+
+Write a task guide for someone who wants a result. Show the starting state, the actions needed, and how to recognize the result. Include the details needed to finish the task without requiring a detour to the reference. Link from the relevant step to the explanation of a control or choice, and from the reference to the task where someone can try it. For example, explain how _Devices_ affects scheduled runs in the Activity reference and link to it from the step that assigns a device for a morning briefing.
+
 ## Teach AI-assisted work through examples
 
 Start with an everyday task and show what the reader can hand off. Carry an example across articles when the next task makes the benefit clearer: save an idea in a project note, then use that note to plan the next step in a later chat. Tell readers who arrive at the later article what they need to follow it without reading the whole series.
 
-Write example requests in everyday language. Name the material to use and say what should change or stay as it is when that distinction matters. If the task introduces a working method, contrast a one-time request with a preference saved for future work. Do not imply that saving a preference starts work on its own or reorganizes existing material.
+Write example requests in everyday language. Name the material to use and say what should change or stay as it is when that distinction matters. If it matters whether Situate discusses an idea, acts once, or builds something reusable, make that intent explicit in the request. When introducing a working method, contrast a one-time request with a preference saved for future work. Saving a preference does not start work on its own or reorganize existing material.
 
-Distinguish a suggestion in chat from a saved change. For a request to change something, show where readers can see what actually changed and how to correct it if needed. Do not use the assistant's reply alone as confirmation.
+When readers build or adapt a tool, carry one small example from the first request through a revision. Show where to inspect the result, give one follow-up that says what to change and what to keep, and check the part that changed. Offer other extensions as brief ideas if they help readers choose what to try next. A guide to finding a setting or finishing a fixed procedure does not need a revision step.
+
+Distinguish a suggestion in chat from a saved change. Show where readers can see what actually changed; do not use the assistant's reply alone as confirmation. When the result depends on the provider, permissions, or what Situate built, describe the example as one possible path. Explain the difference where it changes the reader’s next action. For example, an enabled connection may still need the reader to sign in.
 
 ## Make the path usable
 
@@ -41,6 +49,8 @@ When a step offers a choice, check what the product recommends and why. Look at 
 
 Use AsciiDoc `TIP:` for an optional recommendation or shortcut, and `NOTE:` for context that changes how the reader interprets a step or result. Put each next to the relevant decision. Keep essential prerequisites, required actions, and consequential warnings in the main flow before the action they affect. Skip callouts that repeat the surrounding text or have no concrete benefit.
 
+When chat can help review a result, tell readers which conversation to use or what information to bring to a new one. Distinguish asking Situate to explain a result from asking it to repeat the action. Keep checks for unconfirmed changes in the service where they may have happened.
+
 ## Write for someone using the product
 
 Address the reader in the form used by the product. Use direct verbs and familiar words. Match control labels in the relevant interface language, use one term per concept, and explain specialist terms only where readers need them. Distinguish what the reader does from what the app does. Avoid internal names, promotional claims, and words such as “just” or “obviously.”
@@ -53,7 +63,7 @@ Use a titled AsciiDoc literal block with the `.guide-input` role for an example 
 
 ## Decide what to illustrate
 
-As you outline or revise the flow, identify where a reader might hesitate because they cannot find a control, distinguish similar states, or recognize the expected result. For example, show the open menu when a command is hard to find, or the confirmation screen when completion is otherwise unclear. Skip images that only repeat a clear instruction. Reuse an existing image if it still matches the relevant state, version, and language; otherwise capture the useful state with `capturing-user-guide-screenshots`.
+Choose images that answer a reader’s question. In a reference, show where to find a control or how to distinguish similar states. In a task guide, show what the reader can compare with their own result, along with any control that’s hard to find on the way. Skip images that only repeat a clear instruction. Reuse an existing image if it still matches the relevant state, version, and language; otherwise capture the useful state with `capturing-user-guide-screenshots`.
 
 Place the image beside the step or explanation it supports. Provide meaningful alternative text and keep essential instructions in text.
 

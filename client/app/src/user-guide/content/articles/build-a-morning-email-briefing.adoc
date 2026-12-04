@@ -1,0 +1,62 @@
+= Build a morning briefing for your inbox
+:description: Try a short inbox briefing in chat, then ask Situate to run it on weekday mornings.
+
+A supplier needs your delivery date, a reminder asks you to book a slot, and a parcel notice can probably wait. Build a briefing that shows you what each message needs so you can decide where to start.
+
+[[before-you-start]]
+== Before you start
+
+Use a workspace with a xref:connect-an-ai-provider.adoc[configured AI provider] and an xref:connect-an-email-account-with-imap.adoc[email connection that can read your inbox]. Start with fictional mail in a test mailbox. Text from the messages may be sent to your AI provider.
+
+Give yourself three recent messages to check: a supplier asking for the delivery date for quote Q-184, a reminder to book a delivery slot by Friday, and a parcel delivery notice. Leave the date out of the supplier’s thread so you can see how the briefing handles a missing fact.
+
+[[build-the-read-only-briefing]]
+== Try a briefing in chat
+
+Open a chat and ask Situate to build a plugin. You can also choose *Switch to plugin development* from *Chat actions* before sending the request. See xref:build-a-plugin.adoc#start-development[where to open plugin development].
+
+[.guide-input]
+.Example build request
+....
+Build me a Morning Briefing plugin using my email connection.
+Summarize new inbox mail from the past day and suggest what
+needs a reply, a task, or no further action. Show me what’s
+missing if I can’t reply yet. Leave my inbox and tasks unchanged.
+....
+
+When Situate says the plugin is ready, open *Plugins* to see what’s active. Then open a new chat and ask: “Run my Morning Briefing.” Use the plugin name you see in *Plugins* if it’s different. If the briefing can’t read the mailbox, check that the email connection is signed in. If Situate used a different connection, ask it to reuse the one you tested.
+
+.Example: three messages and their suggested next steps
+image::assets/morning-briefing-in-chat.png["The briefing flags the missing delivery date for quote Q-184, suggests booking a delivery slot by Friday, and marks the parcel notice as needing no action.",width=700,height=470]
+
+Compare the suggestions with your inbox. The briefing should flag the missing date rather than invent one, pick out the Friday deadline, and leave the parcel notice alone. Check that the messages stayed in the inbox and kept their read or unread status. If it misses the deadline, for example, ask it to put dates and deadlines beside each suggestion, then run it again.
+
+[[schedule-the-briefing]]
+== Add the weekday schedule
+
+Once the briefing works on request, return to its development chat or choose xref:build-a-plugin.adoc#check-the-first-version[*Adapt plugin*] on its card. A scheduled briefing needs the workspace open on the device you choose, and the email and AI connections must work without you signing in during each run.
+
+[.guide-input]
+.Example change request
+....
+Run my Morning Briefing at 8 a.m. on weekdays in my time zone.
+Put each briefing in a new chat. Skip missed mornings. Keep
+it read-only: suggest next steps without changing my inbox
+or creating tasks. I still want to run it on request.
+....
+
+. Open *Activity* in the sidebar, or find it under *All views*. Expand the briefing by name and check the days, time, and time zone. If the briefing is under *No device selected*, expand that group first. Open *Devices* and select a device on which you expect to have the workspace open at 8 a.m. Choose *Save* if you change the selection. See xref:manage-scheduled-work.adoc#find-a-schedule[how device selection works] if more than one device is available.
+. On the selected device, choose *Run now* to try the scheduled version without waiting for the next morning.
+. Expand *Run history*. When the new run completes, choose *Open conversation* if the run has a chat attached. Check that the briefing is there and that your inbox is still unchanged. If the run completed without a conversation, ask Situate to put the scheduled result in a new chat.
+
+If the test doesn’t finish as expected, see xref:manage-scheduled-work.adoc#check-the-result[what the run statuses mean].
+
+[[use-supporting-documents]]
+== Look up a fact for a reply
+
+If you keep delivery dates in a folder Situate can search, ask it to check that xref:understand-connections-and-sources.adoc#check-a-document-source[document source] when a message is missing a date. Try it with a fictional quote Q-184. Have the briefing name the quote and show where it found the date, then compare the result with the document. Ask it to flag the gap if it can’t find a clear match.
+
+[[prepare-mail-drafts]]
+== Draft a reply when you ask
+
+Ask the briefing to propose a reply in chat first. If you want the reply waiting in your email app, ask whether your connection can save to that account’s Drafts folder. Saving a draft changes the mailbox even though it doesn’t send mail. Try one fictional reply on request, check the recipient and text in your email app, and keep the scheduled briefing read-only.

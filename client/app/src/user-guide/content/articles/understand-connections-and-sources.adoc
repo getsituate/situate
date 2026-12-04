@@ -1,0 +1,35 @@
+= Connections and document sources
+:description: Find out what gives a plugin access to an account or a collection, and what you can do with that access in Situate.
+
+A connection gives a plugin access to a service such as an email account or calendar. A document source makes a collection of files available in *Documents* if the source supports that view. The plugin you use for a task can draw on either. For example, a briefing might use an email connection to read a question and a document source to look up the answer.
+
+[[tell-the-three-apart]]
+== Find connections and sources
+
+Open *Plugins* in the sidebar, or find it under *All views*. Look under *Connections* for services and under *Sources* for document collections. The tools that use them are listed separately under *Your plugins*.
+
+.An email connection and a document source in Plugins
+image::assets/plugin-connections-and-sources.png["Email account appears under Connections and lists Morning Briefing under Used by. Delivery quotes appears under Sources.",width=470,height=625]
+
+[[choose-access]]
+== Check account access and see what uses it
+
+* *Enabled* tells you the connection or source is turned on in this workspace. The badge doesn’t confirm that you’re signed in or that the service allows the action you want.
+* *Settings*, when available, opens the options that the connection or source provides. It may ask you to sign in or choose a collection. The steps depend on the service and how the connection was built. Keep passwords and tokens out of chat.
+* *Used by* lists the plugins that depend on the connection or source. When you disable a connection that other plugins need, Situate lists which ones it will also disable. Turning the connection back on doesn’t re-enable those plugins; enable them separately.
+
+For the other card controls, see xref:build-a-plugin.adoc#check-the-first-version[Manage a plugin]. For a walkthrough, see xref:connect-an-email-account-with-imap.adoc#verify-inbox-access[how to check and sign in to an email connection].
+
+[[check-a-document-source]]
+== Find and open files in Documents
+
+Open *Documents* in the sidebar, or find it under *All views*. Originals can stay in their folder or service. What you can do with them depends on what the source makes available:
+
+* *Create a source* opens a plugin development chat when there’s no document source yet. Describe the collection you want to connect.
+* *Search documents* looks for matches in the sources that support search. For example, a source may search filenames without searching the words inside a document. The result shows which source it came from.
+* Selecting a result opens its preview if the source can supply the file and Situate can preview that file type. *Open*, when available, opens a temporary copy in your default app. Edits to that copy don’t go back to the source.
+
+.A search result and its PDF preview in Documents
+image::assets/document-quote-preview.png["The search for Q-184 finds a result from Delivery quotes, with the PDF preview open beside it.",width=980,height=549]
+
+Seeing a filename or preview doesn’t tell you whether a plugin can use the document’s text in chat. Text that a plugin uses with an AI model may be sent to your configured AI provider. To see how to check the text a plugin uses, xref:build-a-morning-email-briefing.adoc#use-supporting-documents[look up a delivery date in the briefing example].

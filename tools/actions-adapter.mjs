@@ -114,13 +114,15 @@ export function matrices(plan) {
 export function verificationNeeds(plan, jobs) {
   const shared = jobs[verifyMacosJob];
   if (!shared) return jobs;
-  const selected = plan.lanes.some(({ id }) => verifyMacosLanes.includes(id));
-  if (shared.result !== (selected ? "success" : "skipped"))
+  const runsSharedJob =
+    (plan.workflow === "verify" && plan.iosSimulator === true) ||
+    plan.lanes.some(({ id }) => verifyMacosLanes.includes(id));
+  if (shared.result !== (runsSharedJob ? "success" : "skipped"))
     throw new Error(`Unexpected ${verifyMacosJob} job result.`);
   const needs = { ...jobs };
   for (const id of verifyMacosLanes) {
     needs[id] = {
-      result: selected ? shared.outputs?.[`${id}-result`] : "skipped",
+      result: runsSharedJob ? shared.outputs?.[`${id}-result`] : "skipped",
       outputs: {
         receipt: shared.outputs?.[`${id}-receipt`],
         evidence: shared.outputs?.[`${id}-evidence`],
