@@ -1,0 +1,34 @@
+{
+  "schemaVersion": 2,
+  "id": "plugin-overview-bottom",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": [
+        {
+          "id": "plugin-overview-bottom",
+          "type": "fixed",
+          "platforms": ["macos"],
+          "title": "Scroll to the bottom of Plugins",
+          "paragraphs": [
+            "Scrolling no longer cuts off the bottom of the plugin overview."
+          ]
+        }
+      ]
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": [
+        {
+          "id": "plugin-overview-bottom",
+          "type": "fixed",
+          "platforms": ["macos"],
+          "title": "Bis zum Ende der Plugin-Übersicht scrollen",
+          "paragraphs": [
+            "Beim Scrollen wird der untere Teil der Plugin-Übersicht nicht mehr abgeschnitten."
+          ]
+        }
+      ]
+    }
+  }
+}

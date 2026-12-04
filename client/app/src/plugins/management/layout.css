@@ -10,6 +10,8 @@
 }
 .plugin-announcement {
   position: absolute;
+  /* A static position below the cards extends the outer pane's scroll range. */
+  inset-block-start: 0;
   width: 1px;
   height: 1px;
   overflow: hidden;
