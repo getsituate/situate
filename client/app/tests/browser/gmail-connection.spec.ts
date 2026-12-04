@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import type { PluginSource } from "../../src/plugins/types";
 import { emptyLayout, reduceLayout } from "../../src/layout/model";
 import { expect, test, type Page } from "./test";
+import { addOpenAiConnection } from "./ai-connection";
 import {
   nativeRequests,
   shellState,
@@ -313,9 +314,20 @@ test("keeps the Gmail migration as a draft when no AI model is available", async
   await page
     .getByRole("button", { name: "Switch plugins to Google in chat" })
     .click();
-  await expect(
-    page.getByRole("textbox", { name: "Message", exact: true }),
-  ).toHaveValue(/\(`situate-google`\): gmail-inbox\./);
+  const chat = page.getByRole("region", { name: "Conversation", exact: true });
+  const draft = chat.getByRole("textbox", { name: "Message", exact: true });
+  const settings = chat.getByRole("button", {
+    name: "Open AI settings",
+    exact: true,
+  });
+  await expect(settings).toBeVisible();
+  await expect(draft).toHaveCount(0);
+  expect(await nativeRequests(page)).toHaveLength(0);
+
+  await settings.click();
+  await addOpenAiConnection(page);
+  await page.getByRole("button", { name: "Back in this pane" }).click();
+  await expect(draft).toHaveValue(/\(`situate-google`\): gmail-inbox\./);
   expect(await nativeRequests(page)).toHaveLength(0);
 });
 
