@@ -1,0 +1,42 @@
+= Activity and schedules
+:description: Find scheduled work in Activity and see what the device, run, pause, and history controls do.
+
+*Activity* shows work that plugins are set up to run at a particular time. It shows what’s due next and what happened on past runs. Open it in the sidebar, or find it under *All views* in the workspace that contains the plugin.
+
+[[find-a-schedule]]
+== See when and where a schedule runs
+
+Select a schedule’s name to expand it. The next run is shown in your device’s local time. For a weekly schedule, the expanded row also shows the days, time, and time zone set for that schedule.
+
+A schedule runs on a selected device while the workspace is open there. What happens after a missed run depends on how the plugin was set up. For example, it may skip missed runs or run the most recent one when you reopen the workspace.
+
+* *Devices* opens the device selection for that schedule. Choose *Save* to apply changes. If a schedule allows multiple devices, each selected device runs it separately. Choose one device if you want the work done only once per scheduled time.
+* *No device selected* groups schedules that have no device assigned. Expand the group to find their *Devices* controls.
+* *No schedules yet* means there’s no schedule listed for this workspace. To add or change a schedule’s time or task, ask Situate to change the plugin. See xref:build-a-morning-email-briefing.adoc#schedule-the-briefing[how to add and test a weekday briefing].
+
+.An expanded schedule in Activity
+image::assets/morning-briefing-in-activity.png["Activity shows the expanded Morning Briefing schedule with the weekday rule, Run now, Pause schedule, Devices, and Run history.",width=770,height=345]
+
+[[try-a-run]]
+== Start or pause a schedule
+
+* *Run now* starts a recurring schedule immediately. This control is available on a device selected for that schedule; it doesn’t start a run on another device. It runs the same action, including any external changes the plugin makes, without moving the next scheduled time. You can use it while the schedule is paused.
+* *Pause schedule* prevents new automatic starts. It doesn’t stop a run that’s already started or undo its changes.
+* *Resume schedule* allows automatic runs again from that point.
+
+[[check-the-result]]
+== Read the run history
+
+*Run history* lists past runs of the expanded schedule. Choose *Open conversation* when a run has a chat attached. If an entry isn’t visible, look for *Load older runs*.
+
+.A completed run with a conversation attached
+image::assets/activity-run-history.png["Run history is expanded and shows the Completed status, time, device, and Open conversation button.",width=425,height=135]
+
+* *Completed*: The action finished. Check its result before relying on it, for example by comparing a briefing with the inbox it summarized.
+* *Skipped*: The run didn’t start. Check whether the workspace was open on the selected device when it was due.
+* *Failed*: The action reported a failure. Open the conversation if one is available for more detail.
+* *Outcome unknown*: Situate couldn’t confirm how the run ended.
+
+TIP: For help reviewing a run, choose *Open conversation* and ask Situate what happened and what it would check next, without running the schedule again. If there’s no conversation, open a new chat and include the schedule name, time, and status shown in *Activity*.
+
+If a failed or unconfirmed run could have changed another service, check the service before trying again. An email draft, for example, might already exist.
