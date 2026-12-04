@@ -101,6 +101,7 @@ export async function runUpgradeSmoke(executable, { signal, timeout }) {
       await run(
         upgradeWorkspaceJourney({
           actions,
+          appName: "Situate Smoke",
           verify: (note) => verifyUpgradeWorkspace(workspace, note),
           progress: (step) => console.log(`Legacy workspace ${mode}: ${step}`),
         }),
