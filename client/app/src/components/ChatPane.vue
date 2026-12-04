@@ -1091,6 +1091,7 @@ defineExpose({
             class="transcript-scroll"
             :class="{
               'transcript-scroll--faded': chatScroll.awayFromEnd.value,
+              'transcript-scroll--has-earlier': chat.state.historyBefore,
             }"
             tabindex="-1"
             @scroll="captureScroll"
@@ -1103,6 +1104,12 @@ defineExpose({
             @click.capture="chatScroll.inspect"
           >
             <div ref="transcriptContent">
+              <SituateLoading
+                placement="inline"
+                :pending="!!chat.state.historyLoading"
+                :label="t('chat.loadingEarlierMessages')"
+                class="earlier-messages-loading"
+              />
               <div
                 v-if="submittedReferences.length"
                 class="content-references submitted-references"
@@ -1129,13 +1136,6 @@ defineExpose({
                   }}</span>
                 </SituateButton>
               </div>
-              <SituateLoading
-                v-if="chat.state.historyLoading"
-                placement="inline"
-                pending
-                :label="t('chat.loadingEarlierMessages')"
-                class="earlier-messages-loading"
-              />
               <ChatTranscript
                 :key="`${workspaceScope}:${conversationId ?? ''}`"
                 :messages="displayedTranscript"
@@ -1786,16 +1786,6 @@ defineExpose({
   gap: var(--situate-space-1-5);
   margin-block: var(--situate-space-2);
 }
-.earlier-messages-loading {
-  position: sticky;
-  inset-block-start: 0;
-  z-index: 1;
-  block-size: 0;
-}
-.earlier-messages-loading:not(:empty) > :deep(span) {
-  align-self: flex-start;
-  background: var(--situate-surface);
-}
 .content-references button,
 .inherit-model {
   min-height: 44px;
@@ -1942,6 +1932,20 @@ h1:focus:where(html:not([data-input-modality="pointer"]) *) {
 .transcript-scroll :deep(.messages) {
   max-width: 640px;
   margin-inline: auto;
+}
+.has-history .transcript-scroll.transcript-scroll--has-earlier {
+  padding-block-start: 0;
+}
+.transcript-scroll--has-earlier .earlier-messages-loading {
+  /* Reserve the top inset before the delayed status appears. */
+  min-block-size: var(--situate-space-12);
+}
+.transcript-scroll .earlier-messages-loading[data-pending] {
+  align-items: center;
+  justify-content: center;
+  padding-block: var(--situate-space-1);
+  font-size: var(--situate-text-caption);
+  text-align: center;
 }
 .chat-scroll-controls {
   position: relative;

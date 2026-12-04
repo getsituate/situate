@@ -241,6 +241,81 @@ test("a disabled document source leaves the Library in the no-sources layout @vi
   ).toBeVisible();
 });
 
+test("the plugin overview opened from Documents remains visible when scrolling back and forth", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1588, height: 900 });
+  const { installed } = source(
+    "archive",
+    "Test archive",
+    "Scan",
+    "image/png",
+    png,
+  );
+  await workspaceFixture(page, shellState, {
+    layout: documentsLayout(),
+    installedPlugins: [
+      ...Array.from({ length: 10 }, (_, index) => {
+        const id = `tool-${index}`;
+        return {
+          id,
+          enabled: false,
+          error: null,
+          manifest: {
+            schemaVersion: 3,
+            id,
+            name: `Tool ${index + 1}`,
+            description: "Make a list of items to review.",
+            skills: [],
+          },
+        };
+      }),
+      {
+        id: "calendar",
+        enabled: true,
+        error: null,
+        manifest: {
+          schemaVersion: 3,
+          id: "calendar",
+          name: "Calendar",
+          description: "Connect to your calendars.",
+          skills: [],
+          kind: "connection",
+        },
+      },
+      { ...installed, enabled: false },
+    ],
+  });
+  await page.goto("/");
+  await page
+    .getByRole("main", { name: "Documents" })
+    .getByRole("button", { name: "Sources", exact: true })
+    .click();
+  const pane = page.getByRole("region", { name: "Pane: Plugins" });
+  const title = pane.getByRole("heading", { name: "Plugins", exact: true });
+  const lastAction = pane
+    .getByRole("article", { name: "Test archive" })
+    .getByRole("button", { name: "Enable" });
+  await expect(lastAction).toBeVisible();
+  await expect
+    .poll(() =>
+      page
+        .locator(".layout-scroll")
+        .evaluate((el) => el.scrollHeight - el.clientHeight),
+    )
+    .toBe(0);
+  const box = (await pane.boundingBox())!;
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  for (let attempt = 0; attempt < 2; attempt++) {
+    await page.mouse.wheel(0, -2500);
+    await expect(title).toBeInViewport({ ratio: 1 });
+    await expect(lastAction).not.toBeInViewport();
+    await page.mouse.wheel(0, 2500);
+    await expect(lastAction).toBeInViewport({ ratio: 1 });
+    await expect(title).not.toBeInViewport();
+  }
+});
+
 test("opens a multipage PDF and an image from two sources in the same Library @visual-desktop", async ({
   page,
   visual,

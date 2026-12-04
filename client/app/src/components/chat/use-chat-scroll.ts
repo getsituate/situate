@@ -2,6 +2,7 @@ import { nextTick, ref, watch, type Ref } from "vue";
 
 const endThreshold = 96;
 const endTolerance = 1;
+const minHistoryPrefetchDistance = 160;
 
 function endPosition(element: HTMLElement) {
   return Math.max(0, element.scrollHeight - element.clientHeight);
@@ -14,6 +15,14 @@ function distanceFromEnd(element: HTMLElement) {
 function pinToEnd(element: HTMLElement) {
   const end = endPosition(element);
   if (end - element.scrollTop > endTolerance) element.scrollTop = end;
+}
+
+function withinHistoryPrefetchRange(element: HTMLElement): boolean {
+  const distance = Math.max(
+    minHistoryPrefetchDistance,
+    Math.min(endPosition(element) / 2, element.clientHeight),
+  );
+  return element.scrollTop <= distance;
 }
 
 export function useChatScroll(
@@ -118,7 +127,7 @@ export function useChatScroll(
     restoreTop = undefined;
     following = nearEnd;
     remember(element);
-    if (movingUp && element.scrollTop <= 160) loadOlder?.();
+    if (movingUp && withinHistoryPrefetchRange(element)) loadOlder?.();
   }
 
   function follow() {
@@ -152,7 +161,8 @@ export function useChatScroll(
     if (event.deltaY === 0 || event.ctrlKey) return;
     noteScrollInput();
     const element = activeViewport();
-    if (event.deltaY < 0 && element && element.scrollTop <= 160) loadOlder?.();
+    if (event.deltaY < 0 && element && withinHistoryPrefetchRange(element))
+      loadOlder?.();
   }
 
   watch(
