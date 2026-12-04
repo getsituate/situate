@@ -44,7 +44,7 @@ test("every desktop release also builds and uploads the iOS beta on the existing
   const shared = job(verify, "macos-arm64");
   const ios = shared.split("      - name: iOS Simulator smoke\n")[1];
   assert.ok(ios);
-  assert.doesNotMatch(verify, /^  ios-simulator:/m);
+  assert.doesNotMatch(verify, /^ {2}ios-simulator:/m);
   assert.match(
     job(verify, "plan"),
     /ios_simulator: \$\{\{ steps\.plan\.outputs\.ios_simulator \}\}/,

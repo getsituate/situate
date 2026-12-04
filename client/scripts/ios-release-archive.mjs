@@ -38,7 +38,7 @@ export async function verifyIosBetaBundle(
   assert.deepEqual(
     readdirSync(join(app, "Frameworks"))
       .filter((name) => name.endsWith(".framework"))
-      .sort(),
+      .sort((a, b) => a.localeCompare(b, "en")),
     ["dash", "files", "ios_system", "shell", "text"].map(
       (name) => `${name}.framework`,
     ),

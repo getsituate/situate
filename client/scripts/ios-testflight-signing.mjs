@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
+import { X509Certificate } from "node:crypto";
 import {
   mkdirSync,
   mkdtempSync,
@@ -69,12 +69,16 @@ with open(sys.argv[1], 'rb') as f: p=plistlib.load(f)
 print(json.dumps(dict(uuid=p['UUID'],expires=p['ExpirationDate'].isoformat()+'Z',
 teams=p['TeamIdentifier'],platforms=p['Platform'],entitlements=p['Entitlements'],
 deviceProvisioning='ProvisionedDevices' in p or p.get('ProvisionsAllDevices',False),
-certificates=[hashlib.sha1(c).hexdigest().upper() for c in p['DeveloperCertificates']])))`,
+certificates=[hashlib.sha256(c).hexdigest().upper() for c in p['DeveloperCertificates']])))`,
         decoded,
       ],
       { ...options, capture: true },
     ),
   );
+}
+
+function certificateDigest(certificate) {
+  return certificate.fingerprint256.replaceAll(":", "");
 }
 
 function base64Secret(environment, name) {
@@ -117,6 +121,8 @@ export async function withIosDistributionSigning(
   const directory = mkdtempSync(join(tmpdir(), "situate-ios-profiles-"));
   const installed = [];
   const options = { env: buildEnvironment, signal };
+  const failures = [];
+  let result;
   try {
     const profiles = {};
     const candidates = [];
@@ -143,7 +149,7 @@ export async function withIosDistributionSigning(
       });
       installed.push(installedPath);
     }
-    return await withSigningKeychain(
+    result = await withSigningKeychain(
       {
         environment: {
           ...buildEnvironment,
@@ -162,23 +168,43 @@ export async function withIosDistributionSigning(
           ["find-identity", "-v", "-p", "codesigning", keychain],
           { ...options, capture: true },
         );
+        const certificates = await run(
+          "/usr/bin/security",
+          ["find-certificate", "-a", "-p", keychain],
+          { ...options, capture: true },
+        );
+        const identities = new Set(
+          [
+            ...output.matchAll(
+              /\b([A-F0-9]{40}) "Apple Distribution:[^"\r\n]+"/g,
+            ),
+          ].map((match) => match[1]),
+        );
         const matches = [
-          ...output.matchAll(
-            /\b([A-F0-9]{40}) "Apple Distribution:[^"\r\n]+"/g,
+          ...certificates.matchAll(
+            /-----BEGIN CERTIFICATE-----[\s\S]+?-----END CERTIFICATE-----/g,
           ),
         ]
-          .map((match) => match[1])
-          .filter((identity) =>
-            candidates.every((group) => group.includes(identity)),
+          .map(([pem]) => new X509Certificate(pem))
+          .map((certificate) => ({
+            identity: certificate.fingerprint.replaceAll(":", ""),
+            certificateSha256: certificateDigest(certificate),
+          }))
+          .filter(
+            ({ identity, certificateSha256 }) =>
+              identities.has(identity) &&
+              candidates.every((group) => group.includes(certificateSha256)),
           );
         assert.equal(
           matches.length,
           1,
           "The iOS distribution key must be authorized by both profiles.",
         );
-        return build({ team, identity: matches[0], profiles });
+        return build({ team, ...matches[0], profiles });
       },
     );
+  } catch (error) {
+    failures.push(error);
   } finally {
     let cleanupFailed = false;
     for (const path of [...installed, directory]) {
@@ -189,8 +215,17 @@ export async function withIosDistributionSigning(
       }
     }
     if (cleanupFailed)
-      throw new Error("Could not remove temporary iOS signing profiles.");
+      failures.push(
+        new Error("Could not remove temporary iOS signing profiles."),
+      );
   }
+  if (failures.length > 1)
+    throw new AggregateError(
+      failures,
+      "iOS distribution signing and cleanup failed.",
+    );
+  if (failures.length) throw failures[0];
+  return result;
 }
 
 export async function exportVerifiedIosBeta({
@@ -271,11 +306,10 @@ export async function exportVerifiedIosBeta({
         ["-d", `--extract-certificates=${prefix}`, bundle],
         options,
       );
-      const signer = createHash("sha1")
-        .update(readFileSync(`${prefix}0`))
-        .digest("hex")
-        .toUpperCase();
-      assert.equal(signer, signing.identity);
+      const signer = certificateDigest(
+        new X509Certificate(readFileSync(`${prefix}0`)),
+      );
+      assert.equal(signer, signing.certificateSha256);
       assert(
         profile.certificates.includes(signer),
         "The exported profile does not authorize the signer",

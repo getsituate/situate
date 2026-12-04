@@ -262,22 +262,19 @@ targets:
   assert.doesNotMatch(smokeProjectSpec(source, paths), /dash\.framework/);
   assert.doesNotMatch(smokeSessionArgs(paths).join(" "), /ios-shell-preview/);
   const spec = smokeProjectSpec(source, paths, kit);
+  assert.match(spec, /dash\.framework"\n {8}embed: true\n {8}link: false/);
   assert.match(
     spec,
-    /dash\.framework"\n        embed: true\n        link: false/,
-  );
-  assert.match(
-    spec,
-    /extraCommandsDictionary\.plist"\n        buildPhase: resources/,
+    /extraCommandsDictionary\.plist"\n {8}buildPhase: resources/,
   );
   assert.match(
     smokeSessionArgs(paths, true).join(" "),
     /native-smoke,custom-protocol,ios-shell-preview/,
   );
   const workerSpec = smokeProjectSpec(source, paths, kit, true);
-  assert.match(workerSpec, /deploymentTarget:\n    iOS: 26\.0/);
+  assert.match(workerSpec, /deploymentTarget:\n {4}iOS: 26\.0/);
   const [host, extension] = workerSpec.split("\n  SituateShellWorker:\n");
-  assert.match(host, /target: SituateShellWorker\n        embed: true/);
+  assert.match(host, /target: SituateShellWorker\n {8}embed: true/);
   assert.match(host, /WorkerHost\.swift/);
   assert.match(host, /dash\.framework/);
   assert.doesNotMatch(host, /bridge\.m/);
@@ -299,7 +296,7 @@ targets:
     bundleId: SHELL_BETA_BUNDLE,
     internalBetaEncryptionExempt: true,
   }).split("\n  SituateShellWorker:\n");
-  assert.match(declared[0], /^        ITSAppUsesNonExemptEncryption: false$/m);
+  assert.match(declared[0], /^ {8}ITSAppUsesNonExemptEncryption: false$/m);
   assert.doesNotMatch(declared[1], /ITSAppUsesNonExemptEncryption/);
   const signed = workerProjectSpec(betaSource, paths, kit, {
     bundleId: SHELL_BETA_BUNDLE,

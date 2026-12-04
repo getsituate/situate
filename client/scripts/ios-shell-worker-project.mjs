@@ -71,13 +71,13 @@ export function workerProjectSpec(
     ];
   };
   const host = source.match(
-    /^      PRODUCT_BUNDLE_IDENTIFIER: "?([\w.-]+)"?$/m,
+    /^ {6}PRODUCT_BUNDLE_IDENTIFIER: "?([\w.-]+)"?$/m,
   )?.[1];
   const version = source.match(
-    /^        CFBundleShortVersionString: "?([\d.]+)"?$/m,
+    /^ {8}CFBundleShortVersionString: "?([\d.]+)"?$/m,
   )?.[1];
-  const build = source.match(/^        CFBundleVersion: "([\d.]+)"$/m)?.[1];
-  const floor = /^    iOS: [\d.]+$/m;
+  const build = source.match(/^ {8}CFBundleVersion: "([\d.]+)"$/m)?.[1];
+  const floor = /^ {4}iOS: [\d.]+$/m;
   if (host !== bundleId || !version || !build || !floor.test(source))
     throw new Error("Unexpected iOS shell worker bundle settings.");
   const { resources, frameworks } = shellKitInputs(paths.root, kit);
