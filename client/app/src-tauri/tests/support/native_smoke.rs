@@ -261,6 +261,7 @@ async fn smoke_window_state(
         windows.sort();
         Ok(serde_json::json!({
             "label": window.label(),
+            "title": window.title().map_err(|error| error.to_string())?,
             "process": std::process::id(),
             "identity": identity,
             "windows": windows,

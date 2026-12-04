@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 2,
+  "id": "dev-window-branch-name",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": []
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": []
+    }
+  },
+  "emptyReason": "Changes only how the local development client is named and launched."
+}

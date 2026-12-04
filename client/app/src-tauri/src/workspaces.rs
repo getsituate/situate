@@ -627,7 +627,8 @@ fn entry_window(inner: &mut Inner, app: &tauri::AppHandle) -> Result<(), String>
         config.label = format!("workspace-{}", inner.next);
         crate::windows::build(app, config).map_err(|_| "native.workspace.window.openFailed")?
     };
-    main.show()
+    main.set_title(&app.package_info().name)
+        .and_then(|_| main.show())
         .map_err(|_| "native.workspace.window.entryShowFailed")?;
     main.set_focus()
         .map_err(|_| "native.workspace.window.entryFocusFailed".into())
@@ -698,6 +699,8 @@ fn open_with_accent(
     }
     let onboarding = onboarding_incomplete(app, &location)?;
     #[cfg(desktop)]
+    let title = format!("{} — {}", location.name, app.package_info().name);
+    #[cfg(desktop)]
     let window = if let Some(index) = existing {
         app.get_webview_window(&inner.sessions[index].window)
             .ok_or("native.workspace.window.unavailable")?
@@ -714,7 +717,7 @@ fn open_with_accent(
             app,
             tauri::utils::config::WindowConfig {
                 label,
-                title: format!("{} — Situate", location.name),
+                title: title.clone(),
                 url: tauri::WebviewUrl::App("index.html".into()),
                 width: if cfg!(feature = "native-smoke") {
                     768.
@@ -745,7 +748,7 @@ fn open_with_accent(
     }
     #[cfg(desktop)]
     window
-        .set_title(&format!("{} — Situate", location.name))
+        .set_title(&title)
         .map_err(|_| "native.workspace.window.presentFailed")?;
     let (files, operations, diagnostic_identity, opened_at) = if let Some(index) = existing {
         let session = inner.sessions.remove(index);

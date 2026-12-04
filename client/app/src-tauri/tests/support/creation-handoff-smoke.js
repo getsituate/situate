@@ -169,6 +169,10 @@
       JSON.stringify(after.windows) === JSON.stringify(before.windows),
       "Creation opened a replacement window",
     );
+    assert(
+      after.title === `${name} — Situate Smoke`,
+      "Created workspace window did not use the app name",
+    );
     return { current, before, originalDocument };
   }
   try {
@@ -213,6 +217,10 @@
         "Reopening replayed creation",
       );
       const before = await invoke("smoke_window_state");
+      assert(
+        before.title === `${initial.current.name} — Situate Smoke`,
+        "Restored workspace window did not use the app name",
+      );
       const originalDocument = document;
       await act("open", initial.current.id);
       const after = await unchanged(before, originalDocument);
@@ -233,7 +241,12 @@
         () => button("Create a workspace"),
         "Workspace entry did not render",
       );
-      const primary = (await invoke("smoke_window_state")).label === "main";
+      const entry = await invoke("smoke_window_state");
+      assert(
+        entry.title === "Situate Smoke",
+        "Entry window did not use the app name",
+      );
+      const primary = entry.label === "main";
       if (primary) {
         const parent = await invoke("smoke_parent");
         const before = await invoke("smoke_window_state");
