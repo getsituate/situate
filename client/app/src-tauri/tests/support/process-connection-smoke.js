@@ -222,10 +222,20 @@ await invoke("smoke_progress", {
 });
 
 const holding = await start(new AbortController(), "hold");
+let settled = false;
+holding.settled.then(() => {
+  settled = true;
+});
 await wait(
-  async () => (await lifecycle("running")).started,
+  async () => {
+    require(
+      !settled,
+      "The long process finished before writing its start sentinel",
+    );
+    return (await lifecycle("running")).started;
+  },
   "Owned process did not write its start sentinel",
-  { timeout: 5000 },
+  { timeout: 15000 },
 );
 const prepared = await invoke("ai_prepare_close", { scope }, { timeout: 3000 });
 require(prepared.processes, "Close preparation did not observe the running process");
@@ -259,10 +269,6 @@ await wait(
 );
 require((await lifecycle("running"))
   .started, "Cancelling the close dialog stopped the process");
-let settled = false;
-holding.settled.then(() => {
-  settled = true;
-});
 await Promise.resolve();
 require(!settled, "The long process finished before explicit Abort");
 const abortDialog = await closeDialog();

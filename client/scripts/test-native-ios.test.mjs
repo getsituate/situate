@@ -347,9 +347,9 @@ targets:
 
 test("the smoke deadline defaults to 15 minutes and allows a bounded cold build", () => {
   assert.equal(smokeTimeoutMs(), 900000);
-  assert.equal(smokeTimeoutMs("1500"), 1500000);
-  for (const invalid of ["", "0", "-1", "1.5", "1801", "1500ms"])
-    assert.throws(() => smokeTimeoutMs(invalid), /between 1 and 1800 seconds/);
+  assert.equal(smokeTimeoutMs("2400"), 2400000);
+  for (const invalid of ["", "0", "-1", "1.5", "2401", "2400ms"])
+    assert.throws(() => smokeTimeoutMs(invalid), /between 1 and 2400 seconds/);
 });
 
 test("the simulator builds into the reserved products directory, booting only if needed", async () => {

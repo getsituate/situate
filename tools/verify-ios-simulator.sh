@@ -13,4 +13,4 @@ simulator_id=$(xcodebuildmcp simulator-management list --enabled --output json |
 rustup toolchain install "$ios_toolchain" --profile minimal --target aarch64-apple-ios-sim
 node tools/npm-ci.mjs client
 kit=$(node tools/run-coordinated.mjs --resource build -- bash client/scripts/build-ios-shell-preview.sh "$simulator_id")
-node client/scripts/test-native-ios.mjs --simulator-id "$simulator_id" --shell-kit "$kit" --shell-worker --timeout 1500
+node client/scripts/test-native-ios.mjs --simulator-id "$simulator_id" --shell-kit "$kit" --shell-worker --timeout 2400

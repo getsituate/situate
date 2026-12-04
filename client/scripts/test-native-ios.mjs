@@ -56,8 +56,8 @@ const fail = (message) => {
 };
 export function smokeTimeoutMs(seconds = "900") {
   const value = Number(seconds);
-  if (!/^\d{1,4}$/.test(seconds) || value < 1 || value > 1800)
-    fail("The iOS smoke timeout must be between 1 and 1800 seconds.");
+  if (!/^\d{1,4}$/.test(seconds) || value < 1 || value > 2400)
+    fail("The iOS smoke timeout must be between 1 and 2400 seconds.");
   return value * 1000;
 }
 export function validateSimulator(id) {

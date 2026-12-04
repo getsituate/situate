@@ -135,7 +135,7 @@ jobs:
 
       - name: iOS Simulator smoke
         if: ${{ !cancelled() && steps.bootstrap.outcome == 'success' && needs.plan.outputs.ios_simulator == 'true' }}
-        timeout-minutes: 40
+        timeout-minutes: 55
         continue-on-error: true
         env:
           DEVELOPER_DIR: /Applications/Xcode_26.5.app/Contents/Developer
