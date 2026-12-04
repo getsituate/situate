@@ -8,6 +8,7 @@ import test from "node:test";
 import { canonical, digest } from "./release-catalog.mjs";
 import {
   assembleReleaseInputs,
+  releaseBuildEnvironment,
   verifyMigrationMinimumProgress,
   verifyReleaseInputs,
   writeReleaseInputs,
@@ -184,6 +185,15 @@ test("assembly aggregates committed fragments without dates or private reasons a
     path.join(repo.directory, "generated"),
     inputs,
     { repoRoot: repo.root },
+  );
+  assert.deepEqual(
+    releaseBuildEnvironment(inputs.manifest, output.catalogFile),
+    {
+      SITUATE_RELEASE_VERSION: "2026.11.1",
+      SITUATE_RELEASE_HISTORY_FILE: output.catalogFile,
+      SITUATE_RELEASE_HISTORY_SHA256: inputs.manifest.history.contentSha256,
+      SITUATE_MIGRATION_MINIMUM_VERSIONS: "{}",
+    },
   );
   assert.equal(path.basename(output.manifestFile), "release-inputs.json");
   assert.equal(

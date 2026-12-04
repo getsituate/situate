@@ -8,8 +8,10 @@ import {
 } from "../client/scripts/ios-testflight-signing.mjs";
 import { uploadIosTestFlight } from "../client/scripts/ios-testflight-upload.mjs";
 import { SHELL_BETA_BUNDLE } from "../client/scripts/ios-shell-worker-project.mjs";
-import { canonical } from "./release-catalog.mjs";
-import { verifyReleaseInputs } from "./release-inputs.mjs";
+import {
+  releaseBuildEnvironment,
+  verifyReleaseInputs,
+} from "./release-inputs.mjs";
 import { validateReservation } from "./release-reservation.mjs";
 import { atomicJson, digest, readOperation } from "./pipeline-state.mjs";
 
@@ -91,13 +93,7 @@ const environment = Object.fromEntries(
     ),
   ),
 );
-Object.assign(environment, {
-  SITUATE_RELEASE_HISTORY_FILE: catalogFile,
-  SITUATE_RELEASE_HISTORY_SHA256: manifest.history.contentSha256,
-  SITUATE_MIGRATION_MINIMUM_VERSIONS: canonical(
-    manifest.migrationMinimumVersions ?? {},
-  ),
-});
+Object.assign(environment, releaseBuildEnvironment(manifest, catalogFile));
 const signal = AbortSignal.timeout(35 * 60_000);
 const build = { client, kit, version, build: buildNumber, environment, signal };
 mkdirSync(candidate, { mode: 0o700 });
