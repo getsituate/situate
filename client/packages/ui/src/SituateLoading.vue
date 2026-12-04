@@ -4,15 +4,16 @@ import { ref, watch } from "vue";
 const props = defineProps<{
   label: string;
   pending: boolean;
+  immediate?: boolean;
   placement?: "centered" | "inline";
 }>();
 
 const shown = ref(false);
 watch(
-  () => [props.pending, props.label] as const,
-  ([pending], _, onCleanup) => {
-    shown.value = false;
-    if (!pending) return;
+  () => [props.pending, props.label, props.immediate] as const,
+  ([pending, , immediate], _, onCleanup) => {
+    shown.value = pending && !!immediate;
+    if (!pending || immediate) return;
     const timer = setTimeout(() => (shown.value = true), 200);
     onCleanup(() => clearTimeout(timer));
   },

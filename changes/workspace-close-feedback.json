@@ -1,0 +1,34 @@
+{
+  "schemaVersion": 2,
+  "id": "workspace-close-feedback",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": [
+        {
+          "id": "workspace-close-feedback",
+          "type": "changed",
+          "platforms": ["macos"],
+          "title": "Feedback when closing a workspace",
+          "paragraphs": [
+            "Situate immediately shows that a workspace is closing, even when you use the window’s close button."
+          ]
+        }
+      ]
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": [
+        {
+          "id": "workspace-close-feedback",
+          "type": "changed",
+          "platforms": ["macos"],
+          "title": "Rückmeldung beim Schließen eines Arbeitsbereichs",
+          "paragraphs": [
+            "Situate zeigt sofort an, dass ein Arbeitsbereich geschlossen wird, auch wenn du dazu das Fenster schließt."
+          ]
+        }
+      ]
+    }
+  }
+}

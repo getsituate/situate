@@ -238,6 +238,8 @@ pub fn run() {
         .plugin(tauri_plugin_provider_platform::init())
         .plugin(tauri_plugin_executor_platform::init())
         .on_window_event(|window, event| {
+            // Notify the closing window before saving its placement on this thread.
+            workspaces::window_event(window, event);
             #[cfg(any(target_os = "macos", windows))]
             window_placement::window_event(window, event);
             if matches!(event, tauri::WindowEvent::Destroyed) {
@@ -253,7 +255,6 @@ pub fn run() {
                 chat_attachments::forget_window(window.app_handle(), window.label());
                 dictation::forget_window(window.app_handle(), window.label());
             }
-            workspaces::window_event(window, event);
         });
 
     #[cfg(desktop)]

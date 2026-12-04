@@ -156,6 +156,15 @@ watch(
 );
 provide(selectEnvironment, { mobile: computed(() => !!state.value?.mobile) });
 const busy = ref(false);
+const closingAction = ref(false);
+const closingLogin = ref(false);
+const nativeCloseRequests = ref(0);
+const closingWorkspace = computed(
+  () =>
+    closingAction.value ||
+    closingLogin.value ||
+    (!!state.value?.current && nativeCloseRequests.value > 0),
+);
 const resumingPlugins = ref(false);
 const recoveryError = ref<unknown>();
 async function resumeAllPlugins() {
@@ -287,10 +296,9 @@ async function continueClose(scope: string): Promise<void> {
   if (!state.value?.ready) await refresh();
   if (ownsCloseRequest(scope)) await run("close", scope);
 }
-let closingLogin = false;
 async function closeLoginWorkspace(scope: string): Promise<void> {
-  if (closingLogin || !ownsCloseRequest(scope)) return;
-  closingLogin = true;
+  if (closingLogin.value || !ownsCloseRequest(scope)) return;
+  closingLogin.value = true;
   try {
     await setup.value?.cancelAndWait();
     await onboarding.value?.cancelAndWait();
@@ -300,7 +308,7 @@ async function closeLoginWorkspace(scope: string): Promise<void> {
     error.value = "navigation.signInCouldNotBeStoppedKeepThisWorkspace";
     await invoke("ai_cancel_close", { scope }).catch(() => {});
   } finally {
-    closingLogin = false;
+    closingLogin.value = false;
   }
 }
 async function closeWorkspace(): Promise<void> {
@@ -701,7 +709,10 @@ const run: RunAction = async (command, id, name, accent) => {
     "workspace",
     context,
   );
+  const focusBeforeClose = command === "close" ? document.activeElement : null;
+  const shellBeforeClose = appShell.value;
   busy.value = true;
+  closingAction.value = command === "close";
   let finish!: () => void;
   pendingAction = new Promise((resolve) => {
     finish = resolve;
@@ -776,8 +787,26 @@ const run: RunAction = async (command, id, name, accent) => {
     creationPending.value = false;
     creationAccent.value = undefined;
     busy.value = false;
+    closingAction.value = false;
     pendingAction = undefined;
     finish();
+    if (focusBeforeClose instanceof HTMLElement) {
+      void nextTick(() => {
+        if (
+          !alive ||
+          busy.value ||
+          document.activeElement !== document.body ||
+          document.querySelector("dialog[open]")
+        )
+          return;
+        focusBeforeClose.focus({ preventScroll: true });
+        if (
+          appShell.value === shellBeforeClose &&
+          document.activeElement === document.body
+        )
+          appShell.value?.focusNavigation();
+      });
+    }
   }
 };
 async function showEntry(): Promise<void> {
@@ -827,7 +856,8 @@ function nativeBack(): void {
     dialog.dispatchEvent(new Event("cancel", { cancelable: true }));
     return;
   }
-  if (entry.value?.back() || appShell.value?.back()) return;
+  if (closingWorkspace.value || entry.value?.back() || appShell.value?.back())
+    return;
   void run("background");
 }
 function preventFileDropNavigation(event: DragEvent) {
@@ -925,6 +955,14 @@ onMounted(async () => {
         (scope: string) => {
           if (state.value?.current?.id === scope)
             void workspaceConversations(scope).refreshActivity();
+        },
+      ],
+      [
+        "workspace-window-close-progress",
+        (phase: string) => {
+          if (phase === "started") nativeCloseRequests.value++;
+          else if (phase === "settled" && nativeCloseRequests.value > 0)
+            nativeCloseRequests.value--;
         },
       ],
       ["dictation-close-requested", continueClose],
@@ -1025,7 +1063,12 @@ onBeforeUnmount(() => {
     class="application"
     :class="{ 'application-recovery': recoveryMode() }"
   >
-    <aside v-if="recoveryMode()" class="recovery-notice" role="status">
+    <aside
+      v-if="recoveryMode()"
+      class="recovery-notice"
+      role="status"
+      :inert="closingWorkspace"
+    >
       <strong>{{ t("recovery.active") }}</strong>
       <span>{{ t("recovery.exitHelp") }}</span>
       <SituateButton
@@ -1075,6 +1118,7 @@ onBeforeUnmount(() => {
           settingsScope === state.current.id ||
           appShell)
       "
+      :inert="closingWorkspace"
       @open="showUpdates"
     />
     <SituateDialog
@@ -1096,7 +1140,12 @@ onBeforeUnmount(() => {
       >
     </SituateDialog>
     <DictationConfirmation v-if="confirmation" />
-    <aside v-if="quitCancellationPending" class="workspace-notice" role="alert">
+    <aside
+      v-if="quitCancellationPending"
+      class="workspace-notice"
+      role="alert"
+      :inert="closingWorkspace"
+    >
       <span>{{ t("files.quitCancellationPending") }}</span>
       <SituateButton
         variant="secondary"
@@ -1110,6 +1159,7 @@ onBeforeUnmount(() => {
     <section
       v-if="!state?.ready || state.error"
       class="startup"
+      :inert="closingWorkspace"
       aria-labelledby="startup-title"
     >
       <h1 id="startup-title">{{ t("navigation.situate") }}</h1>
@@ -1136,7 +1186,7 @@ onBeforeUnmount(() => {
     <WorkspaceEntry
       v-else-if="creationPending || !state.current || entryVisible"
       ref="entry"
-      :inert="recoveryPreparing"
+      :inert="recoveryPreparing || closingWorkspace"
       :state="state"
       :run="run"
       :busy="busy"
@@ -1148,7 +1198,7 @@ onBeforeUnmount(() => {
     <OnboardingHost
       v-else-if="!celebration && state.onboarding"
       ref="onboarding"
-      :inert="recoveryPreparing"
+      :inert="recoveryPreparing || closingWorkspace"
       :key="`${state.current.id}:${workspaceRenderEpoch}`"
       :scope="state.current.id"
       :workspace-path="state.current.display"
@@ -1162,7 +1212,7 @@ onBeforeUnmount(() => {
         !celebration && (state.aiSetup || settingsScope === state.current.id)
       "
       ref="setup"
-      :inert="recoveryPreparing"
+      :inert="recoveryPreparing || closingWorkspace"
       :key="`${state.current.id}:${workspaceRenderEpoch}`"
       :scope="state.current.id"
       :workspace-name="displayWorkspaceName(state.current)"
@@ -1173,6 +1223,7 @@ onBeforeUnmount(() => {
     <template v-else-if="!state.onboarding">
       <div
         v-if="developmentHandoffFailed && !celebration"
+        :inert="closingWorkspace"
         class="workspace-notice"
         role="alert"
       >
@@ -1183,6 +1234,7 @@ onBeforeUnmount(() => {
       </div>
       <div
         v-if="!celebration && (error || state.failures.length)"
+        :inert="closingWorkspace"
         class="workspace-notice"
       >
         <span role="status">{{
@@ -1209,10 +1261,15 @@ onBeforeUnmount(() => {
         "
         :aria-hidden="celebration ? true : undefined"
         :diagnostics-paused="
-          busy || chatQuitPending || recoveryPreparing || !!celebration
+          busy ||
+          closingWorkspace ||
+          chatQuitPending ||
+          recoveryPreparing ||
+          !!celebration
         "
         :inert="
           busy ||
+          closingWorkspace ||
           chatQuitPending ||
           recoveryPreparing ||
           celebration?.scope === state.current.id
@@ -1248,6 +1305,20 @@ onBeforeUnmount(() => {
       @presentation="celebration && Object.assign(celebration, $event)"
       @finished="finishCelebration"
     />
+    <div class="workspace-closing" :data-pending="closingWorkspace || null">
+      <div
+        class="workspace-closing__panel"
+        aria-live="polite"
+        aria-atomic="true"
+      >
+        <SituateLoading
+          role="none"
+          :label="t('workspace.closingWorkspace')"
+          :pending="closingWorkspace"
+          immediate
+        />
+      </div>
+    </div>
     <WorkspaceCloseDialog
       v-if="closeDialogNeeded"
       ref="closeDialogControl"
@@ -1260,6 +1331,43 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
+.workspace-closing[data-pending] {
+  position: fixed;
+  inset: 0;
+  z-index: 4;
+  display: grid;
+  place-items: center;
+  padding: var(--situate-space-4);
+}
+.workspace-closing[data-pending]::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  background: color-mix(in srgb, var(--situate-ink) 35%, transparent);
+}
+.workspace-closing[data-pending] .workspace-closing__panel {
+  min-inline-size: 0;
+  padding-inline: var(--situate-space-2);
+  border: var(--situate-stroke-divider) solid var(--situate-line);
+  border-radius: var(--situate-space-4);
+  background: var(--situate-surface);
+  box-shadow: var(--situate-shadow-popover);
+}
+:global(body:has(:modal) .workspace-closing[data-pending]) {
+  display: none;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .workspace-closing[data-pending]::before {
+    animation: workspace-scrim-in var(--situate-duration-feedback)
+      var(--situate-ease-settle);
+  }
+  @keyframes workspace-scrim-in {
+    from {
+      opacity: 0;
+    }
+  }
+}
 .application {
   height: 100%;
 }
