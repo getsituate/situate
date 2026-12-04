@@ -156,7 +156,7 @@ test("a rejected creation keeps the form usable without starting the handoff", a
     host.invoke = (command: string, args: Record<string, unknown>) => {
       if (args?.action === "create" && !rejected) {
         rejected = true;
-        return Promise.reject("native.workspace.storage");
+        return Promise.reject("native.workspace.create.none");
       }
       return original(command, args);
     };
@@ -166,7 +166,12 @@ test("a rejected creation keeps the form usable without starting the handoff", a
     exact: true,
   });
   await submit.click();
-  await expect(page.getByRole("alert")).toBeVisible();
+  const error = page.getByRole("dialog", {
+    name: "Action could not be completed",
+  });
+  await expect(error.getByRole("alert")).toHaveText("No folder was created.");
+  await error.getByRole("button", { name: "Dismiss" }).click();
+  await expect(error).toHaveCount(0);
   await expect(
     page.getByRole("textbox", { name: "Workspace name", exact: true }),
   ).toHaveValue("Field notes");
