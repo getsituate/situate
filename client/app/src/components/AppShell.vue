@@ -981,8 +981,11 @@ const sidebarActions = {
   archive: changeArchive,
   archiveOpen: (open: boolean) =>
     runConversationListAction((chats) => chats.setArchiveOpen(open)),
-  moreConversations: (archived: boolean) =>
-    runConversationListAction((chats) => chats.loadMore(archived)),
+  moreConversations: (archived: boolean, afterLoad?: () => Promise<void>) =>
+    runConversationListAction(async (chats) => {
+      await chats.loadMore(archived);
+      await afterLoad?.();
+    }),
   conversation: (id: string) =>
     open({ kind: "conversation", conversationId: id }),
   conversationInNewTab: (id: string) =>

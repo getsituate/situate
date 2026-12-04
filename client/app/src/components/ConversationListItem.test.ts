@@ -35,6 +35,31 @@ function render() {
     },
   });
 }
+test("shows archive loading feedback only before archived conversations are listed", async () => {
+  const active = { id: "garden", title: "Garden", revision: 1 };
+  const archived = { id: "notes", title: "Notes", revision: 1, archived: true };
+  const wrapper = mount(AppSidebar, {
+    props: {
+      currentWorkspaceId: "workspace",
+      conversations: [active],
+      conversationsLoaded: true,
+      archive: { open: true, loaded: false, loading: true, hasMore: false },
+    },
+  });
+  const archive = wrapper.get(".conversation-archive");
+  expect(archive.find('[role="status"]').exists()).toBe(true);
+
+  await wrapper.setProps({
+    conversations: [active, archived],
+    archive: { open: false, loaded: true, loading: false, hasMore: false },
+  });
+  await wrapper.setProps({
+    archive: { open: true, loaded: false, loading: true, hasMore: false },
+  });
+  expect(archive.get(".conversation-destination").text()).toBe("Notes");
+  expect(archive.find('[role="status"]').exists()).toBe(false);
+});
+
 test("archives and restores a conversation without closing the other entries", async () => {
   const conversations = reactive([
     { id: "garden", title: "Garden", revision: 1, archived: false },
