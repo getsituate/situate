@@ -99,10 +99,12 @@ class ExecutorPlatformPlugin: Plugin {
                 invoke.resolve([:])
                 return
             }
-            invoke.resolve(["window": [
-                "since": self.foregroundSince,
-                "through": Self.nowMillis(),
-            ]])
+            invoke.resolve([
+                "window": [
+                    "since": self.foregroundSince,
+                    "through": Self.nowMillis(),
+                ]
+            ])
         }
     }
 
@@ -141,8 +143,11 @@ class ExecutorPlatformPlugin: Plugin {
                 if self.backgroundGeneration != generation {
                     invoke.resolve(["backgrounded": true])
                 } else if !self.reportBackgrounded(invoke) {
-                    if success { invoke.resolve(["backgrounded": false]) }
-                    else { invoke.reject("executor.sendFailed") }
+                    if success {
+                        invoke.resolve(["backgrounded": false])
+                    } else {
+                        invoke.reject("executor.sendFailed")
+                    }
                 }
             }
         }

@@ -137,8 +137,9 @@ except FileExistsError:
 
 function publishExclusive(path, source, destination) {
   const result = spawnSync(
-    "python3",
+    "/usr/bin/python3",
     [
+      "-I",
       "-B",
       "-c",
       RENAME_EXCLUSIVE,

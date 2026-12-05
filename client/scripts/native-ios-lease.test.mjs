@@ -106,19 +106,29 @@ test("registration persists across callers and does not replace a different simu
   assert.equal(registeredSimulator(home), simulatorId);
 });
 
-function interruptPublication(root, expression, ...args) {
-  const bin = join(root, "bin");
-  mkdirSync(bin);
-  writeFileSync(join(bin, "python3"), '#!/bin/sh\nkill -KILL "$PPID"\n', {
-    mode: 0o700,
-  });
+function interruptPublication(expression, ...args) {
+  const beforeRename = `
+    import assert from "node:assert/strict";
+    import childProcess from "node:child_process";
+    import { syncBuiltinESMExports } from "node:module";
+    childProcess.spawnSync = (executable, args) => {
+      assert.equal(executable, "/usr/bin/python3");
+      assert.ok(args.includes("-I"));
+      process.kill(process.pid, "SIGKILL");
+    };
+    syncBuiltinESMExports();
+  `;
   const result = spawnSync(
     process.execPath,
-    ["--input-type=module", "-e", expression, ...args],
-    {
-      env: { ...process.env, PATH: `${bin}:${process.env.PATH}` },
-      timeout: 5000,
-    },
+    [
+      "--import",
+      `data:text/javascript,${encodeURIComponent(beforeRename)}`,
+      "--input-type=module",
+      "-e",
+      expression,
+      ...args,
+    ],
+    { timeout: 5000 },
   );
   assert.equal(result.signal, "SIGKILL", result.stderr?.toString());
 }
@@ -128,7 +138,6 @@ test("interrupting registration before publication leaves the registration retry
   t.after(() => rmSync(home, { recursive: true, force: true }));
   const simulatorId = randomUUID().toUpperCase();
   interruptPublication(
-    home,
     `
     import { registerSimulator } from ${JSON.stringify(new URL("./native-ios-lease.mjs", import.meta.url).href)};
     registerSimulator(process.argv[2], process.argv[1]);
@@ -162,10 +171,9 @@ test("recovers an install that stopped before launch without touching the keycha
 });
 
 test("recovers a completed installation if publishing its owner marker was interrupted", async (t) => {
-  const { recover, journal, installing, actions, home, data } = fixture(t);
+  const { recover, journal, installing, actions, data } = fixture(t);
   journal.write(installing);
   interruptPublication(
-    home,
     `
     import { claimContainer } from ${JSON.stringify(new URL("./test-native-ios.mjs", import.meta.url).href)};
     claimContainer(process.argv[1], process.argv[2]);
