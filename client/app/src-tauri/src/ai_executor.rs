@@ -13,7 +13,7 @@ use std::{
 };
 use tauri::Manager;
 use tauri_plugin_executor_platform::{
-    DocumentKind, Executor, ExecutorEvent, ExecutorHandle, OpenRequest,
+    BACKGROUNDED, DocumentKind, Executor, ExecutorEvent, ExecutorHandle, LossReason, OpenRequest,
 };
 use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
@@ -96,6 +96,7 @@ struct Workspace {
     closed: AtomicBool,
     stopped: AtomicBool,
     closing: AtomicBool,
+    backgrounded: AtomicBool,
 }
 struct Generation {
     id: u64,
@@ -490,6 +491,7 @@ impl Workspace {
             closed: AtomicBool::new(false),
             stopped: AtomicBool::new(false),
             closing: AtomicBool::new(false),
+            backgrounded: AtomicBool::new(false),
         });
         let weak = Arc::downgrade(&workspace);
         let callback = Arc::new(move |event| {
@@ -501,7 +503,10 @@ impl Workspace {
                             let _ = workspace.message(payload).await;
                         });
                     }
-                    ExecutorEvent::Lost { .. } => {
+                    ExecutorEvent::Lost { reason, .. } => {
+                        if reason == LossReason::Backgrounded {
+                            workspace.backgrounded.store(true, Ordering::Release);
+                        }
                         workspace.lose();
                     }
                     ExecutorEvent::Stopped { .. } => {
@@ -650,7 +655,7 @@ impl Workspace {
             }
         };
         if !generation.load_sent.swap(true, Ordering::AcqRel)
-            && let Err(error)=self.send(json!({"type":"load","generation":generation.id,"pluginId":generation.plugin_id,"source":generation.source,"scheduling":cfg!(desktop)})).await {
+            && let Err(error)=self.send(json!({"type":"load","generation":generation.id,"pluginId":generation.plugin_id,"source":generation.source,"scheduling":crate::plugin_scheduling::SUPPORTED})).await {
                 self.revoke(&generation);
                 self.wait_stopped(&generation).await?;
                 self.prune_generations();
@@ -2105,14 +2110,16 @@ pub async fn capture(
                 return Err(CANCELLED.into());
             }
             let warning = json!({"pluginId":null,"pluginName":null,"reason":"executorUnavailable","error":worker_error(&json!(error))});
-            remember_unavailable(
-                &context.app,
-                &context.scope,
-                String::new(),
-                executor_signature,
-                warning.clone(),
-                HashSet::new(),
-            )?;
+            if error != BACKGROUNDED {
+                remember_unavailable(
+                    &context.app,
+                    &context.scope,
+                    String::new(),
+                    executor_signature,
+                    warning.clone(),
+                    HashSet::new(),
+                )?;
+            }
             unavailable.push(warning);
             return Ok(CapturedTools {
                 plugins: Vec::new(),
@@ -2170,7 +2177,10 @@ pub async fn capture(
                             let mut warning = metadata.clone();
                             warning["reason"] = json!("initializationUnavailable");
                             warning["error"] = json!(worker_error(&json!(error)));
-                            if error != CANCELLED {
+                            if error != CANCELLED
+                                && error != BACKGROUNDED
+                                && !workspace.backgrounded.load(Ordering::Acquire)
+                            {
                                 remember_unavailable(
                                     &context.app,
                                     &context.scope,
@@ -2192,6 +2202,9 @@ pub async fn capture(
     context.validate()?;
     if cancel.is_cancelled() {
         return Err(CANCELLED.into());
+    }
+    if workspace.backgrounded.load(Ordering::Acquire) {
+        return Err(UNAVAILABLE.into());
     }
     let initialized = results
         .iter()

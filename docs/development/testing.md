@@ -426,20 +426,25 @@ The [Diagnostics workflow](../../.github/workflows/diagnostics.yml) offers the p
 
 The [Verify workflow](../../.github/workflows/verify.yml) runs **iOS Simulator smoke** in the shared ARM64 macOS job for changes to shared app or iOS build inputs. The step uses Xcode 26.5 and an iPad (A16) simulator on iOS 26.5, with the shell in a separate worker process. The step is advisory and does not change the required desktop results. A passing run does not establish iOS product support.
 
-The journey builds and runs the actual application, not a platform library harness. It requires macOS, Xcode, XcodeBuildMCP, XcodeGen, CocoaPods, an available iOS Simulator runtime and the `aarch64-apple-ios-sim` Rust target. Use the pinned Volta toolchain and an unused simulator selected by UUID:
+The journey builds and runs the actual application, not a platform library harness. It requires macOS, Xcode, XcodeBuildMCP, XcodeGen, CocoaPods, an available iOS Simulator runtime and the `aarch64-apple-ios-sim` Rust target. Use the pinned Volta toolchain.
+
+Register one dedicated simulator per macOS account. Choose a device without a Situate Smoke app or data container. Then run the same command from any worktree:
 
 ```sh
 xcodebuildmcp simulator list --output json
-node client/scripts/test-native-ios.mjs --simulator-id <simulator-uuid>
+node client/scripts/test-native-ios.mjs --register-simulator <simulator-uuid>
+node client/scripts/test-native-ios.mjs
 ```
 
-The full run defaults to 15 minutes. Use `--timeout <seconds>` if a cold build needs more time; Verify allows 25 minutes.
+The runner queues by simulator UUID across worktrees. It claims the simulator before consuming a build slot. Do not install apps, run older test runners, or use Xcode manually on the registered simulator. Worktree build outputs stay separate; the registered simulator and [compiler cache](#local-compiler-cache) can be reused. For a one-off run on an unregistered device, including in CI, pass `--simulator-id <simulator-uuid>`. One-off runs still require a fresh smoke installation and never uninstall an app.
 
-The controller owns its worktree, build and simulator reservations. It refuses any pre-existing smoke app/data container before installation, never erases a simulator or uninstalls an app, and marks its new container before the first launch. Simulator builds use a valid ad-hoc signature without a developer account; unsigned simulator apps cannot exercise Keychain custody correctly.
+A registered run leaves its smoke installation for the next run to clean up. After acquiring the simulator, the next runner checks the private journal in `~/.situate-coordination/ios-simulator/`. If necessary, it uses the previous smoke app to delete and verify the exact test Keychain accounts, then uninstalls only that app and checks that its containers are gone. It never erases the simulator. If ownership or cleanup cannot be verified, it refuses to install. Leave the journal, app and data container intact for recovery; uninstalling the app first can remove the account inventory without removing its keys.
+
+The full run defaults to 15 minutes. Use `--timeout <seconds>` if a cold build needs more time. Simulator builds use a valid ad-hoc signature without a developer account; unsigned simulator apps cannot exercise Keychain custody correctly.
 
 The first launch starts with no workspaces. The test drives the visible flow in WKWebView: create a local workspace at the suggested location, save a synthetic API key, check the connection, confirm a working method without importing data, and finish setup. The next launch must open that workspace with its saved connection and instructions, without replaying setup or making another onboarding request. A local HTTP server supplies the model list and responses; the test does not contact a live provider.
 
-The second launch also exercises native files and Workers in a separate workspace through four fixture requests. The third launch verifies unchanged conversation state and deletion of the run's exact credential accounts. A failed cleanup retains the simulator reservation and inventory for recovery; do not clear them or rerun against an unknown existing container. Other simulator applications and credentials are outside the journey's authority.
+The second launch exercises native files and Workers in a separate workspace through four fixture requests. It briefly sends the app to the background without terminating it and verifies that a schedule set to skip missed runs records the missed occurrence without running it. The third launch verifies unchanged conversation state and deletion of the run's exact credential accounts. Other simulator applications and credentials are outside the journey's authority.
 
 The test drives WebView controls, not system dialogs or the software keyboard. A passing run qualifies that debug application/runtime only. Physical-device background expiration, surviving-process suspension, locked/protected storage, minimum supported OS versions and production signing/distribution still require separate evidence. Browser and macOS VM passes cannot supply it.
 
