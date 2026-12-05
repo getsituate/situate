@@ -2,6 +2,7 @@ use crate::{
     actions::{Task, browser, client_dependencies_ready, prepare_client},
     application_logs::ApplicationLogs,
     inspection::{self, Evidence},
+    log_view::LogView,
     process::{self, Event, Outcome},
     release,
     report::Report,
@@ -144,6 +145,7 @@ pub struct App {
     last_log_poll: Instant,
     pub scroll: usize,
     pub horizontal: u16,
+    pub log_view: LogView,
     pub follow: bool,
     pub dialog: Option<Dialog>,
     pub notice: String,
@@ -171,6 +173,7 @@ impl App {
             last_log_poll: Instant::now(),
             scroll: 0,
             horizontal: 0,
+            log_view: LogView::default(),
             follow: true,
             dialog: None,
             notice: String::new(),
@@ -362,9 +365,7 @@ impl App {
                 let evicted = logs.evicted;
                 logs.poll();
                 if self.show_application && !self.follow && viewed == Some(run.id) {
-                    self.scroll = self
-                        .scroll
-                        .saturating_sub(logs.evicted.saturating_sub(evicted));
+                    self.log_view.discard(logs.evicted.saturating_sub(evicted));
                 }
             }
         }
@@ -386,6 +387,7 @@ impl App {
         self.follow = true;
         self.scroll = 0;
         self.horizontal = 0;
+        self.log_view = LogView::default();
         self.show_results = false;
         self.show_application = false;
     }
@@ -405,7 +407,7 @@ impl App {
                     && !self.show_results
                     && !self.show_application
                 {
-                    self.scroll = self.scroll.saturating_sub(1);
+                    self.log_view.discard(1);
                 }
             }
             Event::Finished(id, outcome) => {
@@ -569,7 +571,7 @@ impl App {
                     KeyCode::Char('x') => logs.cycle_trace(),
                     _ => {}
                 }
-                self.scroll = 0;
+                self.log_view = LogView::default();
             }
             return;
         }
@@ -577,7 +579,7 @@ impl App {
             KeyCode::Char('o') => {
                 self.show_application = !self.show_application;
                 self.show_results = false;
-                self.scroll = 0;
+                self.log_view = LogView::default();
                 self.follow = true;
                 self.output_focus = true;
             }
@@ -646,32 +648,39 @@ impl App {
                 self.show_results = !self.show_results;
                 self.scroll = 0;
                 self.horizontal = 0;
+                self.log_view = LogView::default();
                 self.follow = !self.show_results;
             }
             KeyCode::Up | KeyCode::Char('k') => self.move_by(-1),
             KeyCode::Down | KeyCode::Char('j') => self.move_by(1),
-            KeyCode::PageUp => {
-                self.follow = false;
-                self.scroll = self.scroll.saturating_sub(10);
-            }
-            KeyCode::PageDown => {
-                self.follow = false;
-                self.scroll = self.scroll.saturating_add(10);
-            }
+            KeyCode::PageUp => self.scroll_by(-10),
+            KeyCode::PageDown => self.scroll_by(10),
             KeyCode::Home => {
                 self.follow = false;
                 self.scroll = 0;
+                self.log_view = LogView::default();
             }
             KeyCode::End => self.follow = true,
-            KeyCode::Left => self.horizontal = self.horizontal.saturating_sub(8),
-            KeyCode::Right => self.horizontal = self.horizontal.saturating_add(8),
+            KeyCode::Left if self.show_results => {
+                self.horizontal = self.horizontal.saturating_sub(8)
+            }
+            KeyCode::Right if self.show_results => {
+                self.horizontal = self.horizontal.saturating_add(8)
+            }
             _ => {}
+        }
+    }
+    fn scroll_by(&mut self, delta: isize) {
+        self.follow = false;
+        if self.show_results {
+            self.scroll = self.scroll.saturating_add_signed(delta);
+        } else {
+            self.log_view.scroll_by(delta);
         }
     }
     fn move_by(&mut self, delta: isize) {
         if self.output_focus {
-            self.follow = false;
-            self.scroll = self.scroll.saturating_add_signed(delta);
+            self.scroll_by(delta);
         } else {
             self.selected = self
                 .selected
@@ -867,6 +876,7 @@ pub(crate) mod tests {
     fn scrolling_pauses_follow_and_end_restores_it() {
         let mut app = app();
         app.output_focus = true;
+        app.show_results = true;
         app.scroll = 40;
         app.key(key('k'));
         assert!(!app.follow);
@@ -910,18 +920,16 @@ pub(crate) mod tests {
         assert_eq!(app.runs[0].status, Status::Cancelled);
     }
     #[tokio::test]
-    async fn bounded_logs_preserve_paused_position_when_old_lines_expire() {
+    async fn bounded_logs_discard_old_lines() {
         let mut app = app();
         app.runs.push(fake_run(Task::Desktop));
         app.selected = text::ACTIONS.len();
-        app.follow = false;
-        app.scroll = 10;
         for i in 0..=LOG_LIMIT {
             app.event(Event::Output(0, i.to_string()));
         }
         assert_eq!(app.runs[0].logs.len(), LOG_LIMIT);
         assert_eq!(app.runs[0].discarded, 1);
-        assert_eq!(app.scroll, 9);
+        assert_eq!(app.runs[0].logs.front().unwrap(), "1");
     }
     #[tokio::test]
     async fn cancelled_runs_keep_completed_suite_results() {
