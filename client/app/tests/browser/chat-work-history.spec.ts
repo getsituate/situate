@@ -506,9 +506,10 @@ for (const width of [1280, 390]) {
       await expect(skillSummary).toBeHidden();
       await visual.capture("chat.work-history.closed");
 
-      await toggle.scrollIntoViewIfNeeded();
-      const historyTop = (await toggle.boundingBox())!.y;
       await toggle.focus();
+      await expect(toggle).toBeFocused();
+      await expect(toggle).toBeInViewport({ ratio: 1 });
+      const historyTop = (await toggle.boundingBox())!.y;
       await toggle.press("Enter");
       await expect
         .poll(async () => (await toggle.boundingBox())!.y)

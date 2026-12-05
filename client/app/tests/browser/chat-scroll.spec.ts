@@ -845,6 +845,64 @@ test("sending resumes following, but typing and queueing during a response do no
   expect(await scroll(page).evaluate((element) => element.scrollTop)).toBe(150);
 });
 
+test(
+  "the live end stays visible when Working for appears and expands",
+  { tag: "@webkit-smoke" },
+  async ({ page }) => {
+    await page.setViewportSize({ width: 1040, height: 760 });
+    await workspaceFixture(page, shellState, {
+      aiConnection: {
+        provider: "custom",
+        endpoint: "https://model.example.invalid/v1",
+        auth: "api_key",
+      },
+      aiModel: "fixture-model",
+      aiHoldPartialResponse: true,
+      aiResponseText: "",
+    });
+    await page.goto("/");
+    const composer = page.getByRole("textbox", {
+      name: "Message",
+      exact: true,
+    });
+    await composer.fill("Continue the reading notes.\n".repeat(16));
+    await composer.press("Enter");
+    const indicator = page.getByText(/^Working for/u).first();
+    await expect(indicator).toBeVisible();
+    await atEnd(scroll(page));
+
+    await page.evaluate(() => {
+      const fixture = Reflect.get(
+        window,
+        "__nativeConversationFixture",
+      ) as NativeConversationFixture;
+      const record = fixture.getRecord("garden", "legacy");
+      record.messages.push({
+        role: "assistant",
+        content: [
+          {
+            type: "thinking",
+            thinking: "Review the reading notes.\n\n".repeat(8),
+          },
+        ],
+        timestamp: Date.now(),
+        usage: null,
+        stopReason: "toolUse",
+      });
+      fixture.saveRecord("garden", record, { partialMessage: null });
+    });
+    const toggle = page.getByRole("button", { name: /^Working for/u });
+    await expect(toggle).toHaveAttribute("aria-expanded", "false");
+    await atEnd(scroll(page));
+
+    await toggle.click();
+    await expect(toggle).toHaveAttribute("aria-expanded", "true");
+    const detail = page.locator(".history-reasoning");
+    await expect(detail).toBeInViewport({ ratio: 1 });
+    await atEnd(scroll(page));
+  },
+);
+
 test("opening tool details keeps the summary in place until the reader returns to the end", async ({
   page,
 }) => {

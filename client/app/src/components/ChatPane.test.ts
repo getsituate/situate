@@ -1561,10 +1561,11 @@ test.each(["messages", "notices"])(
     const first = pane({ presentation: { scrollTop: 100 } });
     const second = pane({ presentation: { scrollTop: 800 } });
     await flushPromises();
+    let contentHeight = 1000;
     for (const wrapper of [first, second])
       Object.defineProperties(wrapper.get(".transcript-scroll").element, {
-        scrollHeight: { value: 1000, configurable: true },
-        clientHeight: { value: 200, configurable: true },
+        scrollHeight: { get: () => contentHeight },
+        clientHeight: { value: 200 },
       });
     for (const notify of resized) notify();
     for (const frame of frames.splice(0)) frame(0);
@@ -1580,6 +1581,7 @@ test.each(["messages", "notices"])(
           { id: "new", pluginName: "Reading list", timestamp: 2 },
         ],
       });
+    contentHeight = 1200;
     await flushPromises();
     for (const notify of resized) notify();
     for (const frame of frames.splice(0)) frame(0);
