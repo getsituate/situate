@@ -3,6 +3,7 @@ import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import {
   existsSync,
+  linkSync,
   mkdirSync,
   mkdtempSync,
   rmSync,
@@ -21,11 +22,7 @@ import {
   registerSimulator,
   simulatorJournal,
 } from "./native-ios-lease.mjs";
-import {
-  assertOwned,
-  claimContainer,
-  prepareManagedSimulator,
-} from "./test-native-ios.mjs";
+import { claimContainer, prepareManagedSimulator } from "./test-native-ios.mjs";
 
 function fixture(t) {
   const home = mkdtempSync(join(tmpdir(), "situate-simulator-journal-"));
@@ -60,7 +57,6 @@ function fixture(t) {
     recoverSimulator({
       journal: simulatorJournal(simulatorId, home),
       inspect: async () => recover.inventory,
-      assertOwned,
       async clearKeys(record, container) {
         assert.equal(record.runId, runId);
         assert.equal(container, data);
@@ -106,14 +102,13 @@ test("registration persists across callers and does not replace a different simu
   assert.equal(registeredSimulator(home), simulatorId);
 });
 
-function interruptPublication(expression, ...args) {
-  const beforeRename = `
-    import assert from "node:assert/strict";
-    import childProcess from "node:child_process";
+function interruptPublication(publish, expression, ...args) {
+  const interruptLink = `
+    import fs from "node:fs";
     import { syncBuiltinESMExports } from "node:module";
-    childProcess.spawnSync = (executable, args) => {
-      assert.equal(executable, "/usr/bin/python3");
-      assert.ok(args.includes("-I"));
+    const linkSync = fs.linkSync;
+    fs.linkSync = (source, destination) => {
+      if (${publish}) linkSync(source, destination);
       process.kill(process.pid, "SIGKILL");
     };
     syncBuiltinESMExports();
@@ -122,7 +117,7 @@ function interruptPublication(expression, ...args) {
     process.execPath,
     [
       "--import",
-      `data:text/javascript,${encodeURIComponent(beforeRename)}`,
+      `data:text/javascript,${encodeURIComponent(interruptLink)}`,
       "--input-type=module",
       "-e",
       expression,
@@ -133,22 +128,25 @@ function interruptPublication(expression, ...args) {
   assert.equal(result.signal, "SIGKILL", result.stderr?.toString());
 }
 
-test("interrupting registration before publication leaves the registration retryable", (t) => {
-  const home = mkdtempSync(join(tmpdir(), "situate-simulator-enrollment-"));
-  t.after(() => rmSync(home, { recursive: true, force: true }));
-  const simulatorId = randomUUID().toUpperCase();
-  interruptPublication(
-    `
-    import { registerSimulator } from ${JSON.stringify(new URL("./native-ios-lease.mjs", import.meta.url).href)};
-    registerSimulator(process.argv[2], process.argv[1]);
-  `,
-    home,
-    simulatorId,
-  );
-  assert.equal(registeredSimulator(home), null);
-  registerSimulator(simulatorId, home);
-  assert.equal(registeredSimulator(home), simulatorId);
-});
+for (const published of [false, true]) {
+  test(`registration remains retryable after interruption ${published ? "after" : "before"} publication`, (t) => {
+    const home = mkdtempSync(join(tmpdir(), "situate-simulator-enrollment-"));
+    t.after(() => rmSync(home, { recursive: true, force: true }));
+    const simulatorId = randomUUID().toUpperCase();
+    interruptPublication(
+      published,
+      `
+      import { registerSimulator } from ${JSON.stringify(new URL("./native-ios-lease.mjs", import.meta.url).href)};
+      registerSimulator(process.argv[2], process.argv[1]);
+    `,
+      home,
+      simulatorId,
+    );
+    assert.equal(registeredSimulator(home), published ? simulatorId : null);
+    registerSimulator(simulatorId, home);
+    assert.equal(registeredSimulator(home), simulatorId);
+  });
+}
 
 test("unknown or partially installed smoke apps block recovery without mutation", async (t) => {
   const { recover, journal, installing, actions, data } = fixture(t);
@@ -170,21 +168,34 @@ test("recovers an install that stopped before launch without touching the keycha
   assert.deepEqual(actions, []);
 });
 
-test("recovers a completed installation if publishing its owner marker was interrupted", async (t) => {
-  const { recover, journal, installing, actions, data } = fixture(t);
-  journal.write(installing);
-  interruptPublication(
-    `
-    import { claimContainer } from ${JSON.stringify(new URL("./test-native-ios.mjs", import.meta.url).href)};
-    claimContainer(process.argv[1], process.argv[2]);
-  `,
-    data,
-    installing.runId,
-  );
-  assert.equal(existsSync(join(data, ".native-ios-smoke-owner")), false);
-  await recover();
-  assert.deepEqual(actions, ["uninstall"]);
-  assert.equal(journal.read(), null);
+for (const published of [false, true]) {
+  test(`recovers an installation interrupted ${published ? "after" : "before"} publishing its owner marker`, async (t) => {
+    const { recover, journal, installing, actions, data } = fixture(t);
+    journal.write(installing);
+    interruptPublication(
+      published,
+      `
+      import { claimContainer } from ${JSON.stringify(new URL("./test-native-ios.mjs", import.meta.url).href)};
+      claimContainer(process.argv[1], process.argv[2]);
+    `,
+      data,
+      installing.runId,
+    );
+    assert.equal(existsSync(join(data, ".native-ios-smoke-owner")), published);
+    await recover();
+    assert.deepEqual(actions, ["uninstall"]);
+    assert.equal(journal.read(), null);
+  });
+}
+
+test("refuses recovery when the owner marker has an unrelated hard link", async (t) => {
+  const { recover, journal, installing, actions, data, running } = fixture(t);
+  running();
+  const owner = join(data, ".native-ios-smoke-owner");
+  linkSync(owner, join(data, "unrelated"));
+  await assert.rejects(recover(), /state file is unsafe/);
+  assert.deepEqual(actions, []);
+  assert.equal(journal.read().runId, installing.runId);
 });
 
 test("retries key cleanup after interruption without uninstalling the only copy of the inventory", async (t) => {

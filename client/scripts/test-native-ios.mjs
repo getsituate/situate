@@ -334,21 +334,29 @@ export class AppleTools {
   async call(name, args = {}) {
     this.lastTool = name;
     const result = await this.rpc("tools/call", { name, arguments: args });
+    const response = result?.structuredContent?.result;
     if (
       result?.isError ||
       result?.structuredContent?.didError ||
-      result?.structuredContent?.result?.didError
-    )
+      response?.didError
+    ) {
+      const message =
+        response?.error ??
+        result.structuredContent?.error ??
+        result.content
+          ?.filter((part) => part.type === "text")
+          .map((part) => part.text)
+          .join("\n");
+      const errors = response?.diagnostics?.errors;
       throw this.failureError({
         reason: "tool-error",
-        message:
-          result.structuredContent?.result?.error ??
-          result.structuredContent?.error ??
-          result.content
-            ?.filter((part) => part.type === "text")
-            .map((part) => part.text)
-            .join("\n"),
+        message: Array.isArray(errors)
+          ? [message, ...errors.slice(-6).map((error) => error?.message)]
+              .filter((line) => typeof line === "string")
+              .join("\n")
+          : message,
       });
+    }
     return result;
   }
   close() {
@@ -1289,7 +1297,6 @@ export async function prepareManagedSimulator({
     await recoverSimulator({
       journal,
       inspect,
-      assertOwned,
       async clearKeys(previous, container) {
         await waitForSimulatorBoot(apple, simulatorId, signal);
         const provider = await startProvider(

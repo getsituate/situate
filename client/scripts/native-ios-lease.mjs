@@ -1,4 +1,3 @@
-import { spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import {
   closeSync,
@@ -6,6 +5,7 @@ import {
   existsSync,
   fstatSync,
   fsyncSync,
+  linkSync,
   lstatSync,
   mkdirSync,
   openSync,
@@ -17,8 +17,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { userInfo } from "node:os";
-import { basename, join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { basename, dirname, join } from "node:path";
 
 export const BUNDLE = "dev.situate.client.smoke";
 const UUID = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
@@ -88,7 +87,28 @@ function syncDirectory(path) {
   }
 }
 
-function privateJson(path) {
+function publicationPrefix(name) {
+  return `${name}.pending-`;
+}
+
+// A process can stop after publishing the link and before unlinking its staging name.
+function hasPublicationLink(path, fd, info) {
+  const dir = dirname(path);
+  const prefix = publicationPrefix(basename(path));
+  for (const name of readdirSync(dir)) {
+    if (!name.startsWith(prefix) || !UUID.test(name.slice(prefix.length)))
+      continue;
+    try {
+      const entry = lstatSync(join(dir, name));
+      if (entry.dev === info.dev && entry.ino === info.ino) return true;
+    } catch (error) {
+      if (error.code !== "ENOENT") throw error;
+    }
+  }
+  return fstatSync(fd).nlink === 1;
+}
+
+function privateJson(path, exclusive = false) {
   let fd;
   try {
     fd = openSync(
@@ -105,8 +125,9 @@ function privateJson(path) {
       !info.isFile() ||
       info.uid !== process.getuid() ||
       info.mode & 0o077 ||
-      info.nlink !== 1 ||
-      info.size > 4096
+      info.size > 4096 ||
+      (info.nlink !== 1 &&
+        !(exclusive && info.nlink === 2 && hasPublicationLink(path, fd, info)))
     )
       reject("The iOS simulator state file is unsafe.");
     const buffer = Buffer.alloc(4097);
@@ -126,41 +147,10 @@ function privateJson(path) {
   }
 }
 
-const RENAME_EXCLUSIVE = `import os, sys
-sys.path.insert(0, sys.argv[1])
-from atomic_directory import rename_exclusive
-fd = os.open(sys.argv[2], os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-try:
-    rename_exclusive(fd, sys.argv[3], sys.argv[4])
-except FileExistsError:
-    sys.exit(17)`;
-
-function publishExclusive(path, source, destination) {
-  const result = spawnSync(
-    "/usr/bin/python3",
-    [
-      "-I",
-      "-B",
-      "-c",
-      RENAME_EXCLUSIVE,
-      fileURLToPath(new URL("../../tools/", import.meta.url)),
-      path,
-      source,
-      destination,
-    ],
-    { timeout: 5000, stdio: "ignore" },
-  );
-  if (result.status === 17)
-    throw Object.assign(
-      new Error("The iOS simulator state file already exists."),
-      { code: "EEXIST" },
-    );
-  if (result.status !== 0)
-    reject("Could not publish the iOS simulator state file.", result.error);
-}
-
 export function savePrivateJson(path, name, value, exclusive = false) {
-  const staging = `.${randomUUID()}.tmp`;
+  const staging = exclusive
+    ? `${publicationPrefix(name)}${randomUUID()}`
+    : `.${randomUUID()}.tmp`;
   const temporary = join(path, staging);
   const destination = join(path, name);
   const fd = openSync(temporary, "wx", 0o600);
@@ -171,7 +161,7 @@ export function savePrivateJson(path, name, value, exclusive = false) {
     } finally {
       closeSync(fd);
     }
-    if (exclusive) publishExclusive(path, staging, name);
+    if (exclusive) linkSync(temporary, destination);
     else renameSync(temporary, destination);
   } finally {
     if (existsSync(temporary)) unlinkSync(temporary);
@@ -181,7 +171,7 @@ export function savePrivateJson(path, name, value, exclusive = false) {
 
 export function registeredSimulator(home = userInfo().homedir) {
   const path = directory(home, false);
-  const registration = path && privateJson(join(path, "registered.json"));
+  const registration = path && privateJson(join(path, "registered.json"), true);
   if (registration === null) return null;
   if (
     !exact(registration, ["version", "simulatorId"]) ||
@@ -339,7 +329,6 @@ export function verifyInstalledApp(bundle, artifact) {
 export async function recoverSimulator({
   journal,
   inspect,
-  assertOwned,
   clearKeys,
   uninstall,
   verifyApp = verifyInstalledApp,
@@ -364,10 +353,18 @@ export async function recoverSimulator({
   const [container] = inventory.data;
   const [bundle] = inventory.bundle;
   verifyApp(bundle, previous.artifact);
-  const owner = join(container, ".native-ios-smoke-owner");
+  const owner = privateJson(
+    join(container, ".native-ios-smoke-owner"),
+    previous.phase !== "running",
+  );
   // The runner cannot launch before committing the running phase to disk.
-  if (previous.phase === "running" || privateJson(owner) !== null)
-    assertOwned(container, previous.runId);
+  if (
+    (previous.phase === "running" || owner !== null) &&
+    (!exact(owner, ["version", "runId"]) ||
+      owner.version !== 1 ||
+      owner.runId !== previous.runId)
+  )
+    reject("Smoke container ownership changed.");
   if (previous.phase === "running") await clearKeys(previous, container);
   journal.write({ ...previous, containers, phase: "keys-cleared" });
   const retained = identifyContainers(await inspect());

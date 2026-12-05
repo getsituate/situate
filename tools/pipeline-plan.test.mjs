@@ -98,7 +98,6 @@ test("Verify selects the iOS Simulator for shared and iOS build inputs only", ()
     "client/scripts/native-ios-lease.mjs",
     "client/scripts/plugin-api.mjs",
     "client/scripts/test-native-ios.mjs",
-    "tools/atomic_directory.py",
     "tools/ios-build-tools.sh",
     "tools/verify-ios-simulator.sh",
   ]) {

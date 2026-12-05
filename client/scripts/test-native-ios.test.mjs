@@ -598,6 +598,30 @@ test("stdio supervisor preserves a sanitized SDK exit code and stderr instead of
   assert.ok(!failure.diagnostic.stderr.includes("PRIVATE_PERSON"));
 });
 
+test("failed Apple tools report sanitized structured simulator diagnostics", async (t) => {
+  const apple = await fakeApple(
+    t,
+    `require("node:readline").createInterface({ input: process.stdin }).on("line", (line) => {
+      const { id } = JSON.parse(line);
+      console.log(JSON.stringify({ jsonrpc: "2.0", id, result: {
+        structuredContent: { result: { didError: true, error: "Failed to install app.",
+          diagnostics: { errors: [{ message: "IXErrorDomain: operation failed at /Users/PRIVATE_PERSON/smoke.app" }] }
+        } }
+      } }));
+    });`,
+  );
+  await assert.rejects(apple.call("install_app_sim"), (error) => {
+    assert.equal(error.code, "apple-tool-error");
+    assert.equal(error.diagnostic.tool, "install_app_sim");
+    assert.match(
+      error.diagnostic.stderr,
+      /IXErrorDomain: operation failed at \[path\]/,
+    );
+    assert.doesNotMatch(error.diagnostic.stderr, /PRIVATE_PERSON/);
+    return true;
+  });
+});
+
 test("RPC output overflow is reported distinctly without increasing the buffer limit", async (t) => {
   const apple = await fakeApple(
     t,
