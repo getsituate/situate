@@ -281,7 +281,7 @@ defineExpose({ focusTitle: () => actions.value?.focus() });
 <template>
   <div
     ref="root"
-    class="plugin-development"
+    class="plugin-development workspace-safe-area-surface"
     :class="{ failed }"
     :aria-label="title"
   >
@@ -441,6 +441,10 @@ defineExpose({ focusTitle: () => actions.value?.focus() });
 }
 .development-layout.changes-expanded {
   grid-template-columns: minmax(0, 1fr);
+}
+.plugin-conversation,
+.development-changes {
+  padding-block-end: var(--workspace-edge-bottom, 0px);
 }
 .plugin-conversation {
   display: flex;

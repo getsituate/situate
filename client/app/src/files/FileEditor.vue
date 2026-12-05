@@ -1367,7 +1367,7 @@ async function recoverDeleted(operation: "restore" | "create"): Promise<void> {
 <template>
   <section
     ref="pane"
-    class="files-pane"
+    class="files-pane workspace-safe-area-surface"
     :aria-label="embedded ? undefined : t('navigation.files')"
     :data-embedded="embedded || undefined"
   >
