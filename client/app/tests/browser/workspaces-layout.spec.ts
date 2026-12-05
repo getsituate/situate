@@ -498,10 +498,13 @@ for (const bottomInset of [0, 28]) {
         window.visualViewport!.dispatchEvent(new Event("resize"));
       }, height);
       const inset = height === 800 ? bottomInset : 0;
-      await expect(page.locator(".app-shell")).toHaveCSS(
-        "padding-bottom",
-        `${inset}px`,
-      );
+      await expect
+        .poll(() =>
+          page
+            .locator(".topic-window")
+            .evaluate((element) => element.getBoundingClientRect().bottom),
+        )
+        .toBe(height - inset);
       await expect(page.locator(".navigation-drawer .app-sidebar")).toHaveCSS(
         "padding-bottom",
         `${Math.max(12, inset)}px`,
