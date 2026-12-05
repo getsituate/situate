@@ -205,7 +205,7 @@ export function suiteInventory(files, host = process.platform) {
   const executorBoundary = "client/app/src/plugins/executor-boundary.test.ts";
   const platformOnly = (file) =>
     /^tools\/bootstrap-mobile\.test\.mjs$/.test(file) ||
-    /^client\/scripts\/(?:ios-xcode(?:\.integration)?|test-native-ios|native-ios-ipc-trace|generate-mobile-permissions)\.test\.mjs$/.test(
+    /^client\/scripts\/(?:ios-xcode(?:\.integration)?|test-native-ios|native-ios-(?:ipc-trace|lease)|generate-mobile-permissions)\.test\.mjs$/.test(
       file,
     );
   for (const [id, project, pattern] of [

@@ -95,6 +95,7 @@ test("Verify selects the iOS Simulator for shared and iOS build inputs only", ()
     "client/scripts/agent-e2e-fixture.mjs",
     "client/scripts/build-ios-shell-preview.sh",
     "client/scripts/ios-shell-worker-project.mjs",
+    "client/scripts/native-ios-lease.mjs",
     "client/scripts/plugin-api.mjs",
     "client/scripts/test-native-ios.mjs",
     "tools/ios-build-tools.sh",
@@ -511,6 +512,7 @@ test("platform-only Node fixtures have independent optional discovery", () => {
   for (const [file, owner] of [
     ["tools/bootstrap-mobile.test.mjs", "runner-platform"],
     ["client/scripts/ios-xcode.test.mjs", "client-scripts-platform"],
+    ["client/scripts/native-ios-lease.test.mjs", "client-scripts-platform"],
     [
       "client/scripts/ios-xcode.integration.test.mjs",
       "client-scripts-platform-integration",

@@ -145,6 +145,66 @@ with tempfile.TemporaryDirectory() as temporary:
   assert.equal(result.status, 0, result.stderr);
 });
 
+test("one simulator lease survives worktree and temp directory changes until an interrupted caller drains", () => {
+  const source = `import os, subprocess, sys, tempfile, time
+from pathlib import Path
+supervisor = '''import importlib.util, sys
+from pathlib import Path
+spec = importlib.util.spec_from_file_location('supervisor', sys.argv.pop(1))
+s = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(s)
+sys.exit(s.main(Path(sys.argv.pop(1))))
+'''
+caller = '''import subprocess, sys
+p = subprocess.Popen([sys.executable, '-B', *sys.argv[1:]], stdin=subprocess.PIPE)
+sys.exit(p.wait())
+'''
+worker = '''import fcntl, os, sys, time
+from pathlib import Path
+lock, ready, hold, uuid = sys.argv[1:]
+with open(lock, 'a') as fd:
+    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    assert os.environ['SITUATE_COORDINATED_IOS_SIMULATOR'] == uuid
+    Path(ready).touch()
+    if hold == 'yes':
+        time.sleep(20)
+'''
+uuid = 'ADEAB012-AAAA-4BBB-8CCC-AAAABBBBCCCC'
+with tempfile.TemporaryDirectory() as temporary:
+    root = Path(temporary)
+    live = []
+    try:
+        for name, hold in [('a', 'yes'), ('b', 'no')]:
+            tree = root / name
+            tree.mkdir()
+            env = dict(os.environ, HOME=str(tree), TMPDIR=str(tree))
+            app = [sys.executable, '-c', worker, str(root / 'app.lock'), str(tree / 'ready'), hold, uuid]
+            args = ['-c', supervisor, ${JSON.stringify(modulePath)}, str(root / 'coordination'), 'ios-simulator:' + uuid, str(tree), *app]
+            live.append(subprocess.Popen([sys.executable, '-c', caller, *args], env=env))
+            if name == 'a':
+                deadline = time.monotonic() + 5
+                while not (tree / 'ready').exists() and time.monotonic() < deadline:
+                    time.sleep(.05)
+                assert (tree / 'ready').exists(), 'first run never started'
+        time.sleep(.4)
+        assert not (root / 'b' / 'ready').exists(), 'second run entered the live lease'
+        live[0].kill()
+        live[0].wait(timeout=2)
+        assert live[1].wait(timeout=5) == 0
+        assert (root / 'b' / 'ready').exists(), 'second run never acquired the lease'
+    finally:
+        for process in live:
+            if process.poll() is None:
+                process.kill()
+                process.wait(timeout=2)
+`;
+  const result = spawnSync("python3", ["-B", "-c", source], {
+    encoding: "utf8",
+    timeout: 15000,
+  });
+  assert.equal(result.status, 0, result.stderr);
+});
+
 test("desktop acquisition fails closed when the coordination directory is not private", () => {
   const source = `import importlib.util, tempfile
 from pathlib import Path

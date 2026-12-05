@@ -80,6 +80,105 @@
       invoke("files_request", {
         request: { workspaceId: scope, operation, ...extra },
       });
+    async function verifySchedules() {
+      const listSchedules = (request = { operation: "list" }) =>
+        invoke("plugin_schedules", { scope, request });
+      const plugin = "native-ios-worker";
+      const schedule = "record-run";
+      const rowById = (snapshot, id = schedule) =>
+        snapshot.schedules.find(
+          (row) => row.plugin === plugin && row.id === id,
+        );
+      const completed = (row, manual) =>
+        row?.runs.some(
+          (run) => Boolean(run.manual) === manual && run.status === "completed",
+        );
+      if (info.phase === "exercise") {
+        stage = "schedule-discovery";
+        await wait(async () => {
+          const snapshot = await listSchedules();
+          const recurring = rowById(snapshot);
+          const weekly = rowById(snapshot, "weekly");
+          return (
+            recurring?.runVersion &&
+            recurring.devices.includes(snapshot.currentDevice) &&
+            weekly?.runVersion &&
+            weekly.rule.timeZone &&
+            weekly.next > Date.now()
+          );
+        }, "activities-discovered");
+        stage = "schedule-automatic";
+        await wait(
+          async () => completed(rowById(await listSchedules()), false),
+          "scheduled-export-completed",
+        );
+        const effect = await file("read", { path: "ios-scheduled-run.txt" });
+        assert(
+          effect.status === "ok" &&
+            effect.document.version.text === "Synthetic iOS scheduled effect\n",
+          "scheduled-export-effect",
+        );
+        stage = "schedule-background";
+        const due = await wait(async () => {
+          const { next } = rowById(await listSchedules()) ?? {};
+          const remaining = next - Date.now();
+          return remaining >= 2700 && remaining <= 3600 && next;
+        }, "upcoming-activity");
+        assert(
+          (
+            await file("create", {
+              path: "ios-schedule-background.json",
+              text: JSON.stringify(due),
+            })
+          ).status === "saved",
+          "activity-background-checkpoint",
+        );
+        await wait(async () => {
+          const row = rowById(await listSchedules());
+          const run = row?.runs.find(
+            (entry) => !entry.manual && entry.due === due,
+          );
+          if (run && run.status !== "skipped")
+            throw new Error(
+              "An activity due in the background was not skipped",
+            );
+          return run?.status === "skipped" && row.runVersion;
+        }, "background-activity-skipped");
+        stage = "schedule-manual";
+        await listSchedules({
+          operation: "pause",
+          plugin,
+          schedule,
+          paused: true,
+        });
+        const row = await wait(async () => {
+          const current = rowById(await listSchedules());
+          return (
+            current?.paused &&
+            current.runVersion &&
+            !current.runningHere &&
+            current
+          );
+        }, "activity-paused");
+        await invoke("plugin_schedule_run_now", {
+          scope,
+          plugin,
+          schedule,
+          expectedVersion: row.runVersion,
+        });
+        await wait(
+          async () => completed(rowById(await listSchedules()), true),
+          "manual-export-completed",
+        );
+      } else {
+        stage = "schedule-retained";
+        const row = rowById(await listSchedules());
+        assert(
+          row?.paused && completed(row, false) && completed(row, true),
+          "activity-history-retained",
+        );
+      }
+    }
     if (info.phase === "exercise") {
       stage = "attachments";
       const text = await invoke("ai_attachment_put", {
@@ -162,6 +261,7 @@
         results.length === 3 + shellResults.length,
       "native-tools",
     );
+    await verifySchedules();
     const executor = (request) => invoke("plugin_executor", { scope, request });
     const descriptor = async () => {
       const snapshot = await executor({ operation: "snapshot" });
