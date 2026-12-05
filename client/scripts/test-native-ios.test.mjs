@@ -31,6 +31,7 @@ import {
   nativeCleanupError,
   regularBytes,
   releaseSmokeSession,
+  smokeCoordinationEnvironment,
   smokeInitArgs,
   smokeFrontendBuildArgs,
   smokeSessionArgs,
@@ -75,29 +76,60 @@ function metadata(root, kind, id, name = randomUUID()) {
   return path;
 }
 
-test("coordination acquires the worktree before one build lease without recursive queuing", (t) => {
+test("coordination claims the simulator before consuming a build slot", (t) => {
   const root = directory(t);
   const paths = { root, id: "fixture" };
-  assert.equal(coordinationStep(paths, {}), "worktree");
+  const id = "AAAAAAAA-AAAA-4AAA-AAAA-AAAAAAAAAAAA";
+  assert.equal(coordinationStep(paths, id, {}), "worktree");
   assert.equal(
-    coordinationStep(paths, { SITUATE_NATIVE_IOS_BUILD_HELD: "fixture" }),
-    "worktree",
+    coordinationStep(paths, id, {
+      SITUATE_COORDINATED_WORKTREE: root,
+      SITUATE_COORDINATED_IOS_SIMULATOR: randomUUID(),
+      SITUATE_NATIVE_IOS_BUILD_HELD: "fixture",
+    }),
+    `ios-simulator:${id}`,
   );
-  const held = { SITUATE_COORDINATED_WORKTREE: root };
-  assert.equal(coordinationStep(paths, held), "build");
+  const held = {
+    SITUATE_COORDINATED_WORKTREE: root,
+    SITUATE_COORDINATED_IOS_SIMULATOR: id,
+  };
+  assert.equal(coordinationStep(paths, id, held), "build");
   assert.equal(
-    coordinationStep(paths, {
+    coordinationStep(paths, id, {
       ...held,
       SITUATE_NATIVE_IOS_BUILD_HELD: "another",
     }),
     "build",
   );
   assert.equal(
-    coordinationStep(paths, {
+    coordinationStep(paths, id, {
       ...held,
       SITUATE_NATIVE_IOS_BUILD_HELD: "fixture",
     }),
     null,
+  );
+});
+
+test("simulator enrollment can isolate its Apple tool environment without a build lease", () => {
+  const paths = { id: "012345abcdef" };
+  const id = "AAAAAAAA-AAAA-4AAA-AAAA-AAAAAAAAAAAA";
+  const environment = {
+    PATH: "/synthetic/bin",
+    SITUATE_NATIVE_IOS_BUILD_HELD: "",
+  };
+  assert.deepEqual(
+    isolatedEnvironment(
+      smokeCoordinationEnvironment(paths, `ios-simulator:${id}`, environment),
+    ),
+    {
+      PATH: environment.PATH,
+    },
+  );
+  assert.equal(
+    isolatedEnvironment(
+      smokeCoordinationEnvironment(paths, "build", environment),
+    ).SITUATE_NATIVE_IOS_BUILD_HELD,
+    paths.id,
   );
 });
 
@@ -1303,6 +1335,8 @@ test("failed native reports expose only allowlisted stages and retain fresh-run 
     const apple = {
       async call(name) {
         calls.push(name);
+        if (name === "launch_app_sim")
+          return { structuredContent: { data: { processId: 123 } } };
       },
     };
     const provider = {

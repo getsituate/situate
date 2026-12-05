@@ -21,7 +21,13 @@ const RELEASE_OPAQUE: &[u8] = include_bytes!(concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../../crates/situate-migrations/tests/fixtures/m0001/releases/0.1.3/opaque-state.json.fixture"
 ));
-const SERVICE: &str = r#"export default () => ({
+const SERVICE: &str = r#"export default ({scheduling}) => ({
+  ...(scheduling ? {schedules: [
+    {id:'record-run',title:'Record scheduled run',description:'Save a synthetic workspace file.',
+      rule:{kind:'interval',start:0,seconds:5},catchUp:'skip',action:{kind:'export',name:'recordRun'}},
+    {id:'weekly',title:'Weekly check',description:'Read the synthetic workspace file.',
+      rule:{kind:'weekly',time:'00:00',weekdays:[7]},catchUp:'skip',action:{kind:'export',name:'readEffect'}},
+  ]} : {}),
   tools: [{name:'record',description:'Record one synthetic native Worker effect.',parameters:{type:'object',properties:{},additionalProperties:false},
     async execute(_args,host) {
       const saved = await host.files.write('ios-worker-effect.txt','Synthetic iOS Worker effect\n',null);
@@ -29,6 +35,16 @@ const SERVICE: &str = r#"export default () => ({
       return {content:[{type:'text',text:'Synthetic iOS Worker effect recorded.'}],details:{saved:true}};
     }}],
   exports: {
+    async recordRun(_args,host) {
+      const path = 'ios-scheduled-run.txt';
+      const text = 'Synthetic iOS scheduled effect\n';
+      const before = await host.files.read(path).catch(() => null);
+      if (before?.text !== text) {
+        const saved = await host.files.write(path,text,null);
+        if(saved.isError !== false || !saved.historyRevision) throw new Error('schedule-effect-not-saved');
+      }
+      return true;
+    },
     async readEffect(_args,host) { return (await host.files.read('ios-worker-effect.txt')).text; },
     hang(_args,host) {
       host.files.write('ios-worker-running.txt','Synthetic Worker entered\n',null).catch(()=>{});
@@ -486,7 +502,7 @@ pub(crate) async fn mobile_smoke_prepare(
                 #[cfg(ios_shell_worker)]
                 hold_shell_fifo(&root)?;
                 sources::create(&root, PLUGIN)?;
-                for (path, text) in [("plugin.json", json!({"schemaVersion":3,"id":PLUGIN,"name":"Native iOS Worker","description":"Synthetic native invocation fixture.","serviceEntry":"service.js","exports":["readEffect","hang","hangClose"]}).to_string()), ("service.js", SERVICE.to_string())] {
+                for (path, text) in [("plugin.json", json!({"schemaVersion":3,"id":PLUGIN,"name":"Native iOS Worker","description":"Synthetic native invocation fixture.","serviceEntry":"service.js","exports":["recordRun","readEffect","hang","hangClose"]}).to_string()), ("service.js", SERVICE.to_string())] {
                     match sources::write(&root, PLUGIN, path, &text, None)? {
                         situate_core::content::SaveOutcome::Saved { .. } => {},
                         _ => return Err("Native iOS fixture source was not saved".into()),
@@ -495,6 +511,7 @@ pub(crate) async fn mobile_smoke_prepare(
                 let selected = vec![sources::snapshot(&root, PLUGIN)?];
                 let checked = publication::checked_closure(&root, &selected)?;
                 if publication::publish(&root, &selected, &checked, &[])?.status != publication::PublicationStatus::Published { return Err("Native iOS fixture publication failed".into()); }
+                crate::plugin_scheduling::remember_activation(&app, &root, &selected)?;
                 let before = runtime::list(&root)?;
                 runtime::set_enabled(&root, PLUGIN, true, before.revision.as_deref())?;
             }
@@ -582,6 +599,11 @@ fn failure_stage(stage: Option<&str>) -> &str {
             | "workspace-reopen"
             | "conversation"
             | "native-terminal"
+            | "schedule-discovery"
+            | "schedule-automatic"
+            | "schedule-background"
+            | "schedule-manual"
+            | "schedule-retained"
             | "worker-enter"
             | "worker-stop"
             | "worker-outcome"

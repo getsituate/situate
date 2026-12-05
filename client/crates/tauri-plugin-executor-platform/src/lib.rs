@@ -4,7 +4,7 @@ mod document;
 #[cfg(target_os = "ios")]
 mod ios;
 #[cfg(target_os = "ios")]
-pub use ios::capture;
+pub use ios::{capture, scheduling_window};
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 mod desktop;
 mod lifecycle;
@@ -26,6 +26,7 @@ use tauri::{
 use tokio::sync::oneshot;
 
 const DISPATCH_DEADLINE: std::time::Duration = std::time::Duration::from_secs(5);
+pub const BACKGROUNDED: &str = "executor.backgrounded";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DocumentKind {
@@ -201,7 +202,8 @@ impl Executor {
             .await
             .unwrap_or_else(|_| Err("executor.openTimeout".into()));
         if let Err(error) = opened {
-            let _ = terminate(handle.clone(), LossReason::BootstrapFailed).await;
+            let reason = dispatch_loss(&error, LossReason::BootstrapFailed);
+            let _ = terminate(handle.clone(), reason).await;
             return Err(error);
         }
         rx.await.map_err(|_| "executor.openFailed".to_string())??;
@@ -224,7 +226,8 @@ impl ExecutorHandle {
             .await
             .unwrap_or_else(|_| Err("executor.sendTimeout".into()));
         if let Err(error) = delivered {
-            terminate(self.clone(), LossReason::TransportFailed).await?;
+            let reason = dispatch_loss(&error, LossReason::TransportFailed);
+            terminate(self.clone(), reason).await?;
             return Err(error);
         }
         Ok(())
@@ -280,7 +283,12 @@ impl ExecutorHandle {
             return;
         }
         if let Some(ready) = self.session.ready.lock().unwrap().take() {
-            let _ = ready.send(Err("executor.lostDuringOpen".into()));
+            let error = if reason == LossReason::Backgrounded {
+                BACKGROUNDED
+            } else {
+                "executor.lostDuringOpen"
+            };
+            let _ = ready.send(Err(error.into()));
         }
         (self.session.callback)(ExecutorEvent::Lost {
             workspace_generation: self.session.generation.clone(),
@@ -347,6 +355,14 @@ impl ExecutorHandle {
             }
             _ => {}
         }
+    }
+}
+
+fn dispatch_loss(error: &str, fallback: LossReason) -> LossReason {
+    if error == BACKGROUNDED {
+        LossReason::Backgrounded
+    } else {
+        fallback
     }
 }
 

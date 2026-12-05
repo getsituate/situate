@@ -26,6 +26,7 @@ const INVALID: &str = "native.scheduling.invalidSelection";
 const ALREADY_RUNNING: &str = "native.scheduling.alreadyRunning";
 const CHANGED: &str = "native.scheduling.changed";
 const EVENT: &str = "plug-in-schedules-changed";
+pub(crate) const SUPPORTED: bool = cfg!(any(desktop, target_os = "ios"));
 type Result<T> = std::result::Result<T, String>;
 
 #[derive(Default)]
@@ -187,12 +188,26 @@ pub(crate) fn remember_activation(
     store::register_device(root, &device)?;
     let origin = ActivationOrigin {
         device: device.id,
-        time_zone: scheduling::current_zone(),
+        time_zone: current_zone(),
     };
     for package in packages {
         store::remember_activation(root, &package.plugin_id, &package.revision, &origin)?;
     }
     Ok(())
+}
+
+#[cfg(target_os = "ios")]
+fn current_zone() -> Option<String> {
+    Some(
+        objc2_foundation::NSTimeZone::systemTimeZone()
+            .name()
+            .to_string(),
+    )
+}
+
+#[cfg(not(target_os = "ios"))]
+fn current_zone() -> Option<String> {
+    scheduling::current_zone()
 }
 
 fn device_name() -> Option<String> {
@@ -252,7 +267,7 @@ fn reconcile(
     let initial_zone = || {
         origin
             .and_then(|origin| origin.time_zone.clone())
-            .or_else(scheduling::current_zone)
+            .or_else(current_zone)
             .unwrap_or_default()
     };
     for (id, schedule) in existing.iter_mut() {
@@ -365,6 +380,7 @@ fn claim(
     tools: &CapturedTools,
     device: &Device,
     opened: &AtomicI64,
+    available_through: Option<i64>,
 ) -> Result<()> {
     let state = context.app.state::<Scheduling>();
     let mut known = KnownSchedules::new();
@@ -372,7 +388,7 @@ fn claim(
     let stream = Stream::scheduled(device.id);
     location(context, true, |root| {
         let mut active = state.active.lock().map_err(|_| UNAVAILABLE)?;
-        let at = now();
+        let at = available_through.unwrap_or_else(now);
         for captured in tools.schedule_definitions() {
             let CapturedSchedules {
                 plugin,
@@ -571,12 +587,29 @@ pub(crate) fn stop_affected(
 }
 
 async fn scan(context: Context, opened: Arc<AtomicI64>) -> Result<()> {
+    #[cfg(target_os = "ios")]
+    let before = tauri_plugin_executor_platform::scheduling_window(&context.app)
+        .await
+        .ok_or(UNAVAILABLE)?;
     let device = local_device(&context.app)?;
     location(&context, false, |root| {
         store::register_device(root, &device)
     })?;
     let tools = ai_executor::capture(&context, CancellationToken::new()).await?;
-    tauri::async_runtime::spawn_blocking(move || claim(&context, &tools, &device, &opened))
+    #[cfg(target_os = "ios")]
+    let through = {
+        let window = tauri_plugin_executor_platform::scheduling_window(&context.app)
+            .await
+            .ok_or(UNAVAILABLE)?;
+        if window.since != before.since {
+            return Err(UNAVAILABLE.into());
+        }
+        opened.fetch_max(window.since, Ordering::Relaxed);
+        Some(window.through)
+    };
+    #[cfg(not(target_os = "ios"))]
+    let through = None;
+    tauri::async_runtime::spawn_blocking(move || claim(&context, &tools, &device, &opened, through))
         .await
         .map_err(|_| UNAVAILABLE.to_owned())?
 }
@@ -588,20 +621,25 @@ struct SessionScan {
 }
 
 pub(crate) fn start(app: tauri::AppHandle) {
-    if !cfg!(desktop) {
+    if !SUPPORTED {
         return;
     }
     tauri::async_runtime::spawn(async move {
         let mut sessions = HashMap::new();
+        #[cfg(not(target_os = "ios"))]
         let mut last_tick = now();
         loop {
-            let at = now();
             let open = crate::workspaces::scheduling_sessions(&app);
             sessions.retain(|scope, _: &mut SessionScan| {
                 open.iter().any(|(current, _, _)| current == scope)
             });
-            let slept = at - last_tick > 5_000;
-            last_tick = at;
+            #[cfg(not(target_os = "ios"))]
+            let resumed = {
+                let at = now();
+                let resumed = (at - last_tick > 5_000).then_some(at);
+                last_tick = at;
+                resumed
+            };
             for (scope, window, authorization) in open {
                 let identity = authorization.identity();
                 let new_scan = || SessionScan {
@@ -613,7 +651,8 @@ pub(crate) fn start(app: tauri::AppHandle) {
                 if session.identity != identity {
                     *session = new_scan();
                 }
-                if slept {
+                #[cfg(not(target_os = "ios"))]
+                if let Some(at) = resumed {
                     session.opened.store(at, Ordering::Relaxed);
                 }
                 if session
@@ -665,7 +704,7 @@ pub(crate) async fn plugin_schedule_run_now(
     schedule: String,
     expected_version: String,
 ) -> Result<()> {
-    if !cfg!(desktop) {
+    if !SUPPORTED {
         return Err(UNAVAILABLE.into());
     }
     let context = context(app, window, scope)?;

@@ -1,0 +1,9 @@
+{
+  "schemaVersion": 2,
+  "id": "ios-plugin-activities",
+  "locales": {
+    "en": { "title": "Changes", "entries": [] },
+    "de": { "title": "Änderungen", "entries": [] }
+  },
+  "emptyReason": "Scheduled plugin activities now run in the iOS beta. Released desktop behavior is unchanged."
+}

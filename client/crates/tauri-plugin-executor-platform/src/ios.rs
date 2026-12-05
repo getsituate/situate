@@ -96,11 +96,51 @@ pub(super) fn bridge() -> &'static str {
     "event => window.webkit.messageHandlers.executor.postMessage(event)"
 }
 
+#[derive(Deserialize)]
+pub struct SchedulingWindow {
+    pub since: i64,
+    pub through: i64,
+}
+
+#[derive(Deserialize)]
+struct SchedulingReply {
+    window: Option<SchedulingWindow>,
+}
+
+pub async fn scheduling_window(app: &AppHandle<Wry>) -> Option<SchedulingWindow> {
+    let platform = app.state::<Platform>();
+    tokio::time::timeout(
+        DISPATCH_DEADLINE,
+        platform
+            .plugin
+            .run_mobile_plugin_async::<SchedulingReply>("schedulingWindow", Value::Null),
+    )
+    .await
+    .ok()?
+    .ok()?
+    .window
+}
+
+#[derive(Deserialize)]
+struct DispatchReply {
+    backgrounded: bool,
+}
+
+impl DispatchReply {
+    fn require_delivery(self) -> Result<(), String> {
+        if self.backgrounded {
+            Err(BACKGROUNDED.into())
+        } else {
+            Ok(())
+        }
+    }
+}
+
 pub(super) async fn open(handle: &ExecutorHandle) -> Result<(), String> {
     let state = handle.app.state::<Platform>();
     state
         .plugin
-        .run_mobile_plugin_async::<Value>(
+        .run_mobile_plugin_async::<DispatchReply>(
             "open",
             serde_json::json!({
                 "id": handle.session.id, "html": handle.session.document, "events": &state.events,
@@ -108,8 +148,8 @@ pub(super) async fn open(handle: &ExecutorHandle) -> Result<(), String> {
             }),
         )
         .await
-        .map(|_| ())
-        .map_err(|_| "executor.openFailed".into())
+        .map_err(|_| "executor.openFailed")?
+        .require_delivery()
 }
 
 pub(super) async fn send(handle: &ExecutorHandle, script: String) -> Result<(), String> {
@@ -117,15 +157,15 @@ pub(super) async fn send(handle: &ExecutorHandle, script: String) -> Result<(), 
         .app
         .state::<Platform>()
         .plugin
-        .run_mobile_plugin_async::<Value>(
+        .run_mobile_plugin_async::<DispatchReply>(
             "send",
             serde_json::json!({
                 "id": handle.session.id, "script": script,
             }),
         )
         .await
-        .map(|_| ())
-        .map_err(|_| "executor.sendFailed".into())
+        .map_err(|_| "executor.sendFailed")?
+        .require_delivery()
 }
 
 pub(super) async fn close(handle: &ExecutorHandle) -> Result<(), String> {

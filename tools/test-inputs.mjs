@@ -105,7 +105,7 @@ const iosBuildInputs = [
   /^(?:package(?:-lock)?\.json|\.github\/workflows\/verify\.yml)$/,
   /^client\/scripts\/(?:agent-e2e-(?:fixture|runtime)|ai-catalog|bundle-report|ios-[^/]+|localization-check|plugin-api|release-history|ui-boundary)\.mjs$/,
   /^client\/scripts\/(?:build-ios-shell-preview\.sh|ios-shell-catalog\.py)$/,
-  /^tools\/(?:ios-build-tools|verify-ios-simulator|pipeline(?:-bootstrap|-container|-plan)?|actions-adapter|compiler-cache|test(?:-inputs)?|npm-ci|run-coordinated|worktree-supervisor)\.(?:mjs|py|sh)$/,
+  /^tools\/(?:ios-build-tools|verify-ios-simulator|atomic_directory|pipeline(?:-bootstrap|-container|-plan)?|actions-adapter|compiler-cache|test(?:-inputs)?|npm-ci|run-coordinated|worktree-supervisor)\.(?:mjs|py|sh)$/,
 ];
 export function iosSimulatorAffected(file) {
   if (
@@ -181,6 +181,7 @@ const rules = {
     file === "tools/test-scope.mjs",
   "runner-platform": (file) => /^tools\/bootstrap-mobile/.test(file),
   "client-scripts-platform": (file) =>
+    file === "tools/atomic_directory.py" ||
     /^client\/scripts\/(?:ios-|test-native-ios|native-ios-|generate-mobile-permissions)/.test(
       file,
     ),

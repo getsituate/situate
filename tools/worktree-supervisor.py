@@ -281,9 +281,14 @@ def coordination_directory(base):
         os.close(parent)
 
 
+def ios_simulator(resource):
+    match = re.fullmatch(r'ios-simulator:([0-9A-F]{8}-(?:[0-9A-F]{4}-){3}[0-9A-F]{12})', resource)
+    return match[1] if match else None
+
+
 def acquire(resource, directory, base=None, child=None, pending=None):
     keys = ([f"build:{index}" for index in range(build_slots())] if resource == "build" else
-            [resource if resource == "desktop" else "worktree:" + str(worktree_root(directory))])
+            ["worktree:" + str(worktree_root(directory)) if resource == "worktree" else resource])
     descriptors = []
     try:
         with coordination_directory(base) as base_fd:
@@ -758,7 +763,7 @@ def main(coordination_directory=None):
         docker_lease = DockerLease(Path(arguments[2]), int(arguments[1]))
         arguments = arguments[3:]
     resource, directory, command, *args = arguments
-    if resource not in ("worktree", "desktop", "build"):
+    if resource not in ("worktree", "desktop", "build") and ios_simulator(resource) is None:
         raise ValueError("Unknown coordinated resource.")
     directory = Path(directory).resolve(strict=True)
     if docker_lease is None:
@@ -808,6 +813,8 @@ def supervise(resource, directory, command, args, cleanup_grace_ms, coordination
             env["SITUATE_WORKTREE_WAIT_MS"] = str(wait_ms)
         elif resource == "desktop":
             env["SITUATE_COORDINATED_DESKTOP"] = "1"
+        elif (simulator_id := ios_simulator(resource)) is not None:
+            env["SITUATE_COORDINATED_IOS_SIMULATOR"] = simulator_id
         child = subprocess.Popen([command, *args], cwd=directory, env=env,
                                  stdin=subprocess.DEVNULL, start_new_session=True)
         aborted = False

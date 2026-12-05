@@ -22,7 +22,9 @@ private struct CloseArgs: Decodable { let id: String }
 class ExecutorPlatformPlugin: Plugin {
     private var executors: [String: ExecutorWebView] = [:]
     private var channels: [String: Channel] = [:]
-    private var backgroundObserver: NSObjectProtocol?
+    private var lifecycleObservers: [NSObjectProtocol] = []
+    private var backgroundGeneration: UInt64 = 0
+    private var foregroundSince: Int64 = 0
     private weak var originalWebView: WKWebView?
 
     override func load(webview: WKWebView) { originalWebView = webview }
@@ -66,24 +68,49 @@ class ExecutorPlatformPlugin: Plugin {
 
     override init() {
         super.init()
-        backgroundObserver = NotificationCenter.default.addObserver(
-            forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main
-        ) { [weak self] _ in
-            guard let self = self else { return }
-            for id in Array(self.executors.keys) { self.stop(id, reason: "backgrounded") }
-        }
+        let notifications = NotificationCenter.default
+        lifecycleObservers = [
+            notifications.addObserver(
+                forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main
+            ) { [weak self] _ in
+                guard let self = self else { return }
+                self.backgroundGeneration &+= 1
+                for id in Array(self.executors.keys) { self.stop(id, reason: "backgrounded") }
+            },
+            notifications.addObserver(
+                forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main
+            ) { [weak self] _ in
+                self?.foregroundSince = Self.nowMillis()
+            },
+        ]
     }
 
     deinit {
-        if let observer = backgroundObserver { NotificationCenter.default.removeObserver(observer) }
+        for observer in lifecycleObservers { NotificationCenter.default.removeObserver(observer) }
+    }
+
+    private static func nowMillis() -> Int64 {
+        Int64(Date().timeIntervalSince1970 * 1000)
+    }
+
+    @objc public func schedulingWindow(_ invoke: Invoke) {
+        DispatchQueue.main.async {
+            guard UIApplication.shared.applicationState != .background else {
+                invoke.resolve([:])
+                return
+            }
+            invoke.resolve(["window": [
+                "since": self.foregroundSince,
+                "through": Self.nowMillis(),
+            ]])
+        }
     }
 
     @objc public func open(_ invoke: Invoke) throws {
         let args = try invoke.parseArgs(OpenArgs.self)
         DispatchQueue.main.async {
-            guard UIApplication.shared.applicationState != .background,
-                self.executors[args.id] == nil
-            else {
+            guard !self.reportBackgrounded(invoke) else { return }
+            guard self.executors[args.id] == nil else {
                 invoke.reject("executor.openFailed")
                 return
             }
@@ -97,19 +124,26 @@ class ExecutorPlatformPlugin: Plugin {
                 }
                 channel.send(JsonValue.dictionary(["id": args.id, "event": event]))
             }
-            invoke.resolve([:])
+            invoke.resolve(["backgrounded": false])
         }
     }
 
     @objc public func send(_ invoke: Invoke) throws {
         let args = try invoke.parseArgs(SendArgs.self)
         DispatchQueue.main.async {
+            guard !self.reportBackgrounded(invoke) else { return }
             guard let executor = self.executors[args.id] else {
                 invoke.reject("executor.closed")
                 return
             }
+            let generation = self.backgroundGeneration
             executor.send(script: args.script) { success in
-                if success { invoke.resolve([:]) } else { invoke.reject("executor.sendFailed") }
+                if self.backgroundGeneration != generation {
+                    invoke.resolve(["backgrounded": true])
+                } else if !self.reportBackgrounded(invoke) {
+                    if success { invoke.resolve(["backgrounded": false]) }
+                    else { invoke.reject("executor.sendFailed") }
+                }
             }
         }
     }
@@ -121,6 +155,12 @@ class ExecutorPlatformPlugin: Plugin {
             self.channels.removeValue(forKey: args.id)
             invoke.resolve([:])
         }
+    }
+
+    private func reportBackgrounded(_ invoke: Invoke) -> Bool {
+        guard UIApplication.shared.applicationState == .background else { return false }
+        invoke.resolve(["backgrounded": true])
+        return true
     }
 
     private func stop(_ id: String, reason: String) {

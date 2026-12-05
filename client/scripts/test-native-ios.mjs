@@ -20,7 +20,7 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { homedir, tmpdir } from "node:os";
+import { tmpdir, userInfo } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseArgs, stripVTControlCharacters } from "node:util";
@@ -42,8 +42,20 @@ import {
   workerProjectSpec,
 } from "./ios-shell-worker-project.mjs";
 import { runChild } from "./agent-e2e-runtime.mjs";
+import {
+  BUNDLE,
+  fingerprintApp,
+  identifyContainers,
+  recoverSimulator,
+  registeredSimulator,
+  registerSimulator,
+  requireEmptySimulator,
+  savePrivateJson,
+  simulatorJournal,
+  verifyInstalledApp,
+} from "./native-ios-lease.mjs";
 
-export const BUNDLE = "dev.situate.client.smoke";
+export { BUNDLE };
 const SMOKE_IDENTITY = Object.freeze({
   identifier: BUNDLE,
   productName: "Situate Smoke",
@@ -127,11 +139,12 @@ export function claimContainer(container, runId) {
     !lstatSync(container).isDirectory()
   )
     fail("Invalid smoke container reservation.");
-  const marker = join(container, ".native-ios-smoke-owner");
-  writeFileSync(marker, JSON.stringify({ version: 1, runId }), {
-    flag: "wx",
-    mode: 0o600,
-  });
+  savePrivateJson(
+    container,
+    ".native-ios-smoke-owner",
+    { version: 1, runId },
+    true,
+  );
 }
 export function assertOwned(container, runId) {
   const marker = JSON.parse(
@@ -387,14 +400,18 @@ export function toolData(result) {
       .join("\n") ?? ""
   );
 }
-export function requireSimulator(result, simulatorId) {
+export function requireSimulator(
+  result,
+  simulatorId,
+  states = ["Booted", "Shutdown"],
+) {
   const selected = toolData(result).simulators?.find(
     (device) => device.simulatorId?.toUpperCase() === simulatorId,
   );
   if (
     !selected?.isAvailable ||
     !/^iOS\b/.test(selected.runtime) ||
-    !["Booted", "Shutdown"].includes(selected.state)
+    !states.includes(selected.state)
   )
     fail("The explicit iOS simulator is unavailable or busy.");
   return selected;
@@ -810,6 +827,11 @@ export function nativeFailureStage(stage) {
     "workspace-reopen",
     "conversation",
     "native-terminal",
+    "schedule-discovery",
+    "schedule-automatic",
+    "schedule-background",
+    "schedule-manual",
+    "schedule-retained",
     "worker-enter",
     "worker-stop",
     "worker-outcome",
@@ -837,6 +859,61 @@ export function nativeCleanupError(code) {
     : "native.smoke.cleanupFailed";
 }
 
+async function pressHome(execute, simulatorId, signal) {
+  await execute(
+    "xcodebuildmcp",
+    [
+      "ui-automation",
+      "button",
+      "--simulator-id",
+      simulatorId,
+      "--button-type",
+      "home",
+    ],
+    { capture: true, signal },
+  );
+}
+
+async function resumeSameProcess(execute, simulatorId, pid, signal) {
+  // The combined launch tool terminates running apps; this must activate the same process.
+  const resumed = await execute(
+    "xcrun",
+    ["simctl", "launch", simulatorId, BUNDLE],
+    { capture: true, signal },
+  );
+  if (resumed.trim() !== `${BUNDLE}: ${pid}`)
+    fail("The smoke app did not resume in the same process.");
+}
+
+async function backgroundActivity(
+  { container, runId, simulatorId, pid, execute },
+  signal,
+) {
+  const marker = join(
+    container,
+    "Documents",
+    `Native iOS ${runId}`,
+    "ios-schedule-background.json",
+  );
+  const deadline = AbortSignal.any([signal, AbortSignal.timeout(60000)]);
+  while (!existsSync(marker)) await delay(50, undefined, { signal: deadline });
+  const due = JSON.parse(regularBytes(marker, 256));
+  if (
+    !Number.isSafeInteger(due) ||
+    due <= Date.now() ||
+    due > Date.now() + 5000
+  )
+    fail("Invalid scheduled occurrence for the iOS background check.");
+  const started = performance.now();
+  await pressHome(execute, simulatorId, deadline);
+  if (Date.now() >= due)
+    fail("The scheduled occurrence passed before the background check.");
+  await delay(due - Date.now() + 50, undefined, { signal: deadline });
+  await resumeSameProcess(execute, simulatorId, pid, deadline);
+  if (performance.now() - started >= 5000)
+    fail("The iOS background check did not resume within five seconds.");
+}
+
 async function backgroundShell(
   provider,
   { container, runId, simulatorId, pid, execute },
@@ -850,18 +927,7 @@ async function backgroundShell(
     regularBytes(checkpoint, 256).toString() !== "entered\n"
   )
     await delay(50, undefined, { signal: waitSignal });
-  await execute(
-    "xcodebuildmcp",
-    [
-      "ui-automation",
-      "button",
-      "--simulator-id",
-      simulatorId,
-      "--button-type",
-      "home",
-    ],
-    { capture: true, signal: waitSignal },
-  );
+  await pressHome(execute, simulatorId, waitSignal);
   for (;;) {
     waitSignal.throwIfAborted();
     try {
@@ -881,14 +947,7 @@ async function backgroundShell(
     }
     await delay(100, undefined, { signal: waitSignal });
   }
-  // The combined launch tool terminates running apps; this must activate the same process.
-  const resumed = await execute(
-    "xcrun",
-    ["simctl", "launch", simulatorId, BUNDLE],
-    { capture: true, signal: waitSignal },
-  );
-  if (resumed.trim() !== `${BUNDLE}: ${pid}`)
-    fail("The shell test app did not resume in the same process.");
+  await resumeSameProcess(execute, simulatorId, pid, waitSignal);
   provider.resumeForeground();
 }
 
@@ -921,21 +980,14 @@ export async function launchPhase(
       NO_PROXY: "127.0.0.1",
     },
   });
-  try {
-    if (shellWorker && phase === "exercise") {
-      const pid = toolData(launch).processId;
-      if (!Number.isSafeInteger(pid) || pid < 2)
-        fail("The shell exercise has no process identity.");
-      await backgroundShell(
-        provider,
-        { container, runId, simulatorId, pid, execute },
-        signal,
-      );
-    }
-    const report = await provider.report(
-      launchId,
-      AbortSignal.any([signal, AbortSignal.timeout(150000)]),
-    );
+  const phaseEnded = new AbortController();
+  const running = AbortSignal.any([
+    signal,
+    phaseEnded.signal,
+    AbortSignal.timeout(150000),
+  ]);
+  const reportTask = (async () => {
+    const report = await provider.report(launchId, running);
     if (
       !report.passed ||
       report.phase !== phase ||
@@ -960,7 +1012,34 @@ export async function launchPhase(
         },
       });
     return report;
+  })();
+  const controls = (async () => {
+    if (phase !== "exercise") return;
+    const pid = toolData(launch).processId;
+    if (!Number.isSafeInteger(pid) || pid < 2)
+      fail("The iOS smoke exercise has no process identity.");
+    const native = { container, runId, simulatorId, pid, execute };
+    if (shellWorker) await backgroundShell(provider, native, running);
+    try {
+      await backgroundActivity(native, running);
+    } catch (error) {
+      throw Object.assign(
+        new Error("Native iOS background observation failed.", {
+          cause: error,
+        }),
+        {
+          code: "ios-native-background-failed",
+          nativeFailure: { phase, stage: "schedule-background", runId },
+        },
+      );
+    }
+  })();
+  try {
+    const [report] = await Promise.all([reportTask, controls]);
+    return report;
   } finally {
+    phaseEnded.abort();
+    await Promise.allSettled([reportTask, controls]);
     await apple.call("stop_app_sim", { bundleId: BUNDLE, simulatorId });
   }
 }
@@ -1114,11 +1193,159 @@ export function releaseSmokeSession({
   if (failure) throw failure;
 }
 
-export function coordinationStep(paths, environment = process.env) {
+export function coordinationStep(
+  paths,
+  simulatorId,
+  environment = process.env,
+) {
   if (!coordinated(paths.root, environment)) return "worktree";
+  if (environment.SITUATE_COORDINATED_IOS_SIMULATOR !== simulatorId)
+    return `ios-simulator:${simulatorId}`;
   return environment.SITUATE_NATIVE_IOS_BUILD_HELD === paths.id
     ? null
     : "build";
+}
+
+export function smokeCoordinationEnvironment(
+  paths,
+  resource,
+  environment = process.env,
+) {
+  const child = { ...environment };
+  if (resource === "build") child.SITUATE_NATIVE_IOS_BUILD_HELD = paths.id;
+  else delete child.SITUATE_NATIVE_IOS_BUILD_HELD;
+  return child;
+}
+
+function simulatorContainers(simulatorId) {
+  return join(
+    realpathSync(userInfo().homedir),
+    "Library/Developer/CoreSimulator/Devices",
+    simulatorId,
+    "data/Containers",
+  );
+}
+
+function simulatorEnvironment() {
+  return { ...isolatedEnvironment(process.env), HOME: userInfo().homedir };
+}
+
+function legacyReservation(simulatorId) {
+  return join(tmpdir(), `situate-native-ios-${simulatorId}.lock`);
+}
+
+async function enrollSimulator(simulatorId, signal) {
+  const previous = registeredSimulator();
+  if (previous === simulatorId) return;
+  if (previous)
+    fail("A different iOS simulator is already registered for this account.");
+  const apple = new AppleTools(simulatorEnvironment(), signal);
+  try {
+    await apple.initialize();
+    requireSimulator(
+      await apple.call("list_sims", { enabled: true }),
+      simulatorId,
+    );
+    if (existsSync(legacyReservation(simulatorId)))
+      fail(
+        "The selected iOS simulator has an unresolved legacy smoke reservation.",
+      );
+    requireEmptySimulator(
+      await inspectContainers(simulatorContainers(simulatorId)),
+    );
+    registerSimulator(simulatorId);
+  } finally {
+    await apple.close();
+  }
+}
+
+async function waitForSimulatorBoot(apple, simulatorId, signal) {
+  const list = async () =>
+    requireSimulator(
+      await apple.call("list_sims", { enabled: true }),
+      simulatorId,
+      ["Booted", "Booting", "Shutdown"],
+    );
+  let device = await list();
+  if (device.state === "Shutdown")
+    await apple.call("boot_sim", { simulatorId });
+  const deadline = AbortSignal.any([signal, AbortSignal.timeout(60000)]);
+  while (device.state !== "Booted") {
+    await delay(500, undefined, { signal: deadline });
+    device = await list();
+  }
+}
+
+export async function prepareManagedSimulator({
+  apple,
+  simulatorId,
+  journal,
+  inspect,
+  execute,
+  environment,
+  signal,
+}) {
+  try {
+    await recoverSimulator({
+      journal,
+      inspect,
+      assertOwned,
+      async clearKeys(previous, container) {
+        await waitForSimulatorBoot(apple, simulatorId, signal);
+        const provider = await startProvider(
+          previous.runId,
+          previous.supervisor,
+          false,
+          false,
+        );
+        try {
+          provider.startPhase("cleanup");
+          // Launch uses --terminate-running-process, including after an interrupted controller.
+          const report = await launchPhase(
+            apple,
+            provider,
+            {
+              container,
+              runId: previous.runId,
+              simulatorId,
+              supervisor: previous.supervisor,
+              phase: "cleanup",
+            },
+            signal,
+          );
+          if (!report.keysDeleted)
+            fail("The previous test keys could not be verified as deleted.");
+        } finally {
+          await provider.close();
+        }
+      },
+      async uninstall() {
+        await waitForSimulatorBoot(apple, simulatorId, signal);
+        // XcodeBuildMCP does not expose an uninstall operation.
+        await execute(
+          "/usr/bin/xcrun",
+          ["simctl", "uninstall", simulatorId, BUNDLE],
+          {
+            env: environment,
+            signal,
+            capture: true,
+          },
+        );
+      },
+    });
+  } catch (error) {
+    if (error.code === "ios-managed-simulator") throw error;
+    throw Object.assign(
+      new Error(
+        "The previous iOS smoke run could not be cleaned. The run journal was retained.",
+      ),
+      {
+        code: "ios-managed-simulator",
+        nativeFailure: error.nativeFailure,
+        diagnostic: error.diagnostic,
+      },
+    );
+  }
 }
 
 function rejectPhaseEvidence(phase, report) {
@@ -1155,8 +1382,12 @@ export async function nativeIos(
   },
 ) {
   simulatorId = validateSimulator(simulatorId);
+  if (process.env.SITUATE_COORDINATED_IOS_SIMULATOR !== simulatorId)
+    fail("The iOS simulator must be claimed before running the native test.");
   if (shellWorker && !shellKit) fail("The shell worker requires --shell-kit.");
-  const environment = isolatedEnvironment(process.env);
+  const environment = simulatorEnvironment();
+  const managed = registeredSimulator() === simulatorId;
+  const journal = managed ? simulatorJournal(simulatorId) : null;
   const { env } = await checkPrerequisites(paths, {
     environment,
     execute,
@@ -1168,7 +1399,8 @@ export async function nativeIos(
     });
   });
   const runId = randomUUID();
-  const reservation = join(tmpdir(), `situate-native-ios-${simulatorId}.lock`);
+  const reservation = legacyReservation(simulatorId);
+  let runRecord;
   let reserved = false,
     apple,
     session,
@@ -1183,28 +1415,54 @@ export async function nativeIos(
     sessionFailure,
     firstFailure,
     result;
-  const base = join(
-    realpathSync(homedir()),
-    "Library/Developer/CoreSimulator/Devices",
-    simulatorId,
-    "data/Containers",
-  );
+  const inspect = () =>
+    inspectContainers(simulatorContainers(simulatorId), execute);
   const appOptions = { cwd: paths.app, env, signal, capture: true };
-  try {
-    mkdirSync(reservation, { mode: 0o700 });
-    reserved = true;
-    apple = appleFactory(environment, signal);
+  const profile = {
+    profile: `native-ios-${runId}`,
+    createIfNotExists: true,
+    persist: false,
+  };
+  const simulatorDefaults = { simulatorId, bundleId: BUNDLE };
+  async function connectApple(leaseSignal) {
+    apple = appleFactory(environment, leaseSignal);
     await apple.initialize();
     await apple.call("session_show_defaults");
-    requireSimulator(
+    await apple.call("session_set_defaults", {
+      ...profile,
+      ...simulatorDefaults,
+    });
+    checkDefaults(await apple.call("session_show_defaults"), simulatorDefaults);
+  }
+  try {
+    if (managed) {
+      if (existsSync(reservation))
+        fail(
+          "The selected iOS simulator has an unresolved legacy smoke reservation.",
+        );
+    } else {
+      mkdirSync(reservation, { mode: 0o700 });
+      reserved = true;
+    }
+    await connectApple(signal);
+    const selected = requireSimulator(
       await apple.call("list_sims", { enabled: true }),
       simulatorId,
+      managed ? ["Booted", "Booting", "Shutdown"] : undefined,
     );
-    const initial = await inspectContainers(base, execute);
-    if (initial.data.length || initial.bundle.length)
-      fail(
-        "The selected simulator already contains the smoke app. No state was changed.",
-      );
+    if (selected.state === "Booting")
+      await waitForSimulatorBoot(apple, simulatorId, signal);
+    if (journal)
+      await prepareManagedSimulator({
+        apple,
+        simulatorId,
+        journal,
+        inspect,
+        execute,
+        environment,
+        signal,
+      });
+    else requireEmptySimulator(await inspect());
     assertLocalPath(paths.root, paths.apple);
     if (!existsSync(join(paths.apple, "project.yml")))
       await execute(process.execPath, smokeInitArgs(paths), appOptions);
@@ -1260,18 +1518,15 @@ export async function nativeIos(
       projectPath: join(paths.apple, "situate-client.xcodeproj"),
       scheme: "situate-client_iOS",
       configuration: "debug",
-      simulatorId,
+      ...simulatorDefaults,
       derivedDataPath: join(paths.output, "native-smoke-derived-data"),
-      bundleId: BUNDLE,
     };
     assertLocalPath(paths.root, defaults.projectPath);
     assertLocalPath(paths.root, defaults.derivedDataPath);
     mkdirSync(defaults.derivedDataPath, { recursive: true });
     await apple.call("session_set_defaults", {
       ...defaults,
-      profile: `native-ios-${runId}`,
-      createIfNotExists: true,
-      persist: false,
+      ...profile,
       env: {},
       extraArgs: [],
       preferXcodebuild: true,
@@ -1286,13 +1541,36 @@ export async function nativeIos(
     const bundle = toolData(await apple.call("get_app_bundle_id", { appPath }));
     if (bundle.bundleId !== BUNDLE)
       fail("The built artifact is not the isolated smoke app.");
+    requireEmptySimulator(await inspect());
+    if (journal) {
+      const plist = join(appPath, "Info.plist");
+      regularBytes(plist, 128 * 1024);
+      const executable = await execute(
+        "/usr/bin/plutil",
+        ["-extract", "CFBundleExecutable", "raw", "-o", "-", plist],
+        appOptions,
+      );
+      runRecord = {
+        version: 1,
+        simulatorId,
+        bundleId: BUNDLE,
+        runId,
+        supervisor,
+        artifact: fingerprintApp(appPath, executable),
+        phase: "installing",
+        containers: null,
+      };
+      journal.write(runRecord);
+    }
     await apple.call("install_app_sim", { appPath, simulatorId });
     installed = true;
-    const containers = await inspectContainers(base, execute);
-    if (containers.data.length !== 1 || containers.bundle.length !== 1)
-      fail("The installed smoke data container is unavailable before launch.");
+    const containers = await inspect();
+    const identities = identifyContainers(containers);
+    if (runRecord) verifyInstalledApp(containers.bundle[0], runRecord.artifact);
     container = containers.data[0];
     claimContainer(container, runId);
+    if (journal)
+      journal.write({ ...runRecord, phase: "running", containers: identities });
     provider = await startProvider(runId, supervisor, !!shellKit, shellWorker);
     provider.startPhase("onboarding");
     const onboarding = await launchPhase(
@@ -1343,6 +1621,12 @@ export async function nativeIos(
         rejectPhaseEvidence(phase, report);
       previousRequests = report.providerRequests;
     }
+    if (journal)
+      journal.write({
+        ...runRecord,
+        phase: "keys-cleared",
+        containers: identities,
+      });
     completed = true;
     result = {
       runId,
@@ -1363,14 +1647,19 @@ export async function nativeIos(
     let cleanupFailed = false,
       cleanupComplete = false;
     try {
-      if (installed && container && provider && !completed && apple) {
+      if (
+        !managed &&
+        installed &&
+        container &&
+        provider &&
+        !completed &&
+        apple
+      ) {
         try {
           assertOwned(container, runId);
           if (signal.aborted || apple.ended || apple.closing) {
             await apple.close();
-            apple = appleFactory(environment, AbortSignal.timeout(30000));
-            await apple.initialize();
-            await apple.call("session_show_defaults");
+            await connectApple(AbortSignal.timeout(30000));
           }
           try {
             await apple.call("stop_app_sim", { bundleId: BUNDLE, simulatorId });
@@ -1412,8 +1701,19 @@ export async function nativeIos(
       cleanupComplete = true;
     } finally {
       try {
+        if (managed && (cleanupFailed || !cleanupComplete))
+          firstFailure = Object.assign(
+            new Error(
+              "The iOS smoke processes did not settle cleanly. The run journal was retained.",
+            ),
+            {
+              code: "ios-managed-simulator",
+              diagnostic: firstFailure?.diagnostic,
+              nativeFailure: firstFailure?.nativeFailure,
+            },
+          );
         releaseSmokeSession({
-          cleanupFailed: cleanupFailed || !cleanupComplete,
+          cleanupFailed: !managed && (cleanupFailed || !cleanupComplete),
           reserved,
           reservation,
           unlock,
@@ -1446,6 +1746,7 @@ if (
     const { values } = parseArgs({
       options: {
         "simulator-id": { type: "string" },
+        "register-simulator": { type: "string" },
         "shell-kit": { type: "string" },
         "shell-worker": { type: "boolean" },
         timeout: { type: "string" },
@@ -1454,32 +1755,52 @@ if (
     });
     if (values.help)
       console.log(
-        "Usage: node client/scripts/test-native-ios.mjs --simulator-id UUID [--timeout SECONDS] [--shell-kit DIRECTORY [--shell-worker]]\nRuns onboarding and workspace checks in an isolated debug app on a simulator without an existing smoke container. A shell kit adds the agent shell checks; --shell-worker runs those checks in a separate process on iOS 26 or newer.",
+        "Usage: node client/scripts/test-native-ios.mjs [--simulator-id UUID] [--timeout SECONDS] [--shell-kit DIRECTORY [--shell-worker]]\n       node client/scripts/test-native-ios.mjs --register-simulator UUID\n\nRegister one dedicated iOS simulator for repeated runs. An explicit unregistered simulator must have no existing smoke app or data container. A shell kit adds agent shell checks; --shell-worker requires iOS 26 or newer.",
       );
     else {
-      validateSimulator(values["simulator-id"]);
+      const registering = values["register-simulator"] !== undefined;
+      if (registering && Object.keys(values).length !== 1)
+        fail("Use --register-simulator without other options.");
+      const id = registering
+        ? values["register-simulator"]
+        : (values["simulator-id"] ?? registeredSimulator());
+      if (id === null)
+        throw Object.assign(
+          new Error(
+            "Register a dedicated simulator with --register-simulator UUID, or pass --simulator-id UUID for a fresh simulator.",
+          ),
+          { code: "ios-managed-simulator" },
+        );
+      const simulatorId = validateSimulator(id);
       const timeoutMs = smokeTimeoutMs(values.timeout);
       const paths = sessionPaths(
         fileURLToPath(new URL("../", import.meta.url)),
       );
-      const resource = coordinationStep(paths);
+      const resource = registering
+        ? process.env.SITUATE_COORDINATED_IOS_SIMULATOR === simulatorId
+          ? null
+          : `ios-simulator:${simulatorId}`
+        : coordinationStep(paths, simulatorId);
       if (resource)
         process.exitCode = await runCoordinated({
           directory: paths.root,
           resource,
-          environment: {
-            ...process.env,
-            SITUATE_NATIVE_IOS_BUILD_HELD: resource === "build" ? paths.id : "",
-          },
+          environment: smokeCoordinationEnvironment(paths, resource),
           command: process.execPath,
           args: [fileURLToPath(import.meta.url), ...process.argv.slice(2)],
           signal: controller.signal,
         });
-      else
+      else if (registering) {
+        await enrollSimulator(
+          simulatorId,
+          AbortSignal.any([controller.signal, AbortSignal.timeout(30000)]),
+        );
+        console.log(JSON.stringify({ simulatorId, registered: true }));
+      } else
         console.log(
           JSON.stringify(
             await nativeIos(paths, {
-              simulatorId: values["simulator-id"],
+              simulatorId,
               shellKit: values["shell-kit"],
               shellWorker: values["shell-worker"],
               timeoutMs,
@@ -1492,7 +1813,18 @@ if (
         );
     }
   } catch (error) {
-    if (error.diagnostic || error.code === "ios-build-lock-retained")
+    if (error.code === "ios-managed-simulator")
+      console.error(
+        JSON.stringify({
+          passed: false,
+          qualification: "not-established",
+          code: error.code,
+          message: error.message,
+          apple: error.diagnostic,
+          nativeFailure: error.nativeFailure,
+        }),
+      );
+    else if (error.diagnostic || error.code === "ios-build-lock-retained")
       console.error(
         JSON.stringify({
           passed: false,
