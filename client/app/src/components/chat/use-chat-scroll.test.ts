@@ -109,6 +109,7 @@ async function view(
       ),
   );
   element.addEventListener("click", control.inspect, true);
+  element.addEventListener("focusin", control.revealFocusedControl);
   viewport.value = element;
   content.value = body;
   await flushPromises();
@@ -348,6 +349,24 @@ test("a scroll offset shifted without input returns to the live end", async () =
   chat.control.capture();
   expect(chat.element.scrollTop).toBe(800);
 });
+
+test.each([768, 800])(
+  "keeps an earlier focused control visible during growth with offset %s",
+  async (initialScrollTop) => {
+    const chat = await view();
+    const control = chat.body.querySelector("summary")!;
+    vi.spyOn(control, "getBoundingClientRect").mockImplementation(
+      () => new DOMRect(0, 768 - chat.element.scrollTop, 200, 44),
+    );
+    chat.element.scrollTop = initialScrollTop;
+    control.dispatchEvent(new FocusEvent("focusin", { bubbles: true }));
+    chat.control.capture();
+    chat.dimensions.contentHeight = 1500;
+    resize();
+    expect(chat.element.scrollTop).toBe(768);
+    expect(control.getBoundingClientRect().top).toBe(0);
+  },
+);
 
 test("an upward gesture without movement still follows when a short chat grows", async () => {
   const chat = await view(undefined, 200);

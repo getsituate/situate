@@ -1101,6 +1101,7 @@ defineExpose({
             "
             @touchmove.passive="chatScroll.noteScrollInput"
             @pointerdown.self="chatScroll.noteScrollInput"
+            @focusin="chatScroll.revealFocusedControl"
             @click.capture="chatScroll.inspect"
           >
             <div ref="transcriptContent">

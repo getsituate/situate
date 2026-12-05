@@ -150,6 +150,31 @@ export function useChatScroll(
     remember(element);
   }
 
+  function revealFocusedControl(event: FocusEvent) {
+    const element = activeViewport();
+    const target = event.target;
+    if (
+      !following ||
+      !element ||
+      !(target instanceof HTMLElement) ||
+      target === element
+    )
+      return;
+
+    const visibleTop =
+      element.scrollTop +
+      target.getBoundingClientRect().top -
+      element.getBoundingClientRect().top;
+    const gap = endPosition(element) - visibleTop;
+    // A small focus-driven scroll would otherwise be corrected back to the end.
+    if (gap <= endTolerance || gap > endThreshold) return;
+    restoreTop = undefined;
+    following = false;
+    if (element.scrollTop > visibleTop)
+      element.scrollTop = Math.floor(visibleTop);
+    remember(element);
+  }
+
   function noteScrollInput() {
     if (!activeViewport() || inputFrame !== undefined) return;
     inputFrame = requestAnimationFrame(() => {
@@ -202,5 +227,13 @@ export function useChatScroll(
     { flush: "post" },
   );
 
-  return { awayFromEnd, capture, follow, inspect, noteScrollInput, wheel };
+  return {
+    awayFromEnd,
+    capture,
+    follow,
+    inspect,
+    noteScrollInput,
+    revealFocusedControl,
+    wheel,
+  };
 }
