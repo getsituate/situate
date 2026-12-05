@@ -77,6 +77,45 @@ async function noOverflow(page: Page): Promise<void> {
   ).toBe(true);
 }
 
+test("file surfaces and the workspace sidebar extend through the bottom safe area", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await filesFixture(page, { mobile: true });
+  await enterFiles(page);
+  await page.addStyleTag({
+    content: ":root { --app-safe-area-bottom: 34px; }",
+  });
+
+  const expectFileEdge = async (selector: string, bottom: number) => {
+    const surface = page.locator(selector);
+    await expect(surface).toBeVisible();
+    await expect(surface).toHaveCSS("border-block-end-width", "34px");
+    expect(
+      await surface.evaluate((el) => el.getBoundingClientRect().bottom),
+    ).toBe(bottom);
+  };
+  await expectFileEdge(".document-pane", 844);
+  await browse(page);
+  await expectFileEdge(".file-browser", 844);
+  await expect(page.locator(".document-pane")).toBeHidden();
+  await page.getByRole("button", { name: "Garden.md", exact: true }).click();
+  await page.getByRole("button", { name: "File actions", exact: true }).click();
+  await page
+    .getByRole("menuitem", { name: "Version history", exact: true })
+    .click();
+  await expectFileEdge(".version-panel", 844);
+
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await expectFileEdge(".document-pane", 900);
+  await expectFileEdge(".version-panel", 900);
+  const sidebar = page.locator(".desktop-sidebar > .app-sidebar");
+  await expect(sidebar).toHaveCSS("padding-bottom", "34px");
+  expect(
+    await sidebar.evaluate((el) => el.getBoundingClientRect().bottom),
+  ).toBe(900);
+});
+
 for (const viewport of [
   { width: 1440, height: 1000 },
   { width: 390, height: 844 },

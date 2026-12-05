@@ -1329,7 +1329,6 @@ const sidebarActions = {
   height: 100%;
   padding-left: env(safe-area-inset-left, 0px);
   padding-right: env(safe-area-inset-right, 0px);
-  padding-bottom: var(--app-safe-area-bottom, env(safe-area-inset-bottom, 0px));
   min-height: 0;
   min-width: 0;
   flex: 1;
@@ -1356,6 +1355,26 @@ const sidebarActions = {
   min-width: 0;
   min-height: 0;
   flex: 1;
+  --workspace-bottom-inset: var(
+    --app-safe-area-bottom,
+    env(safe-area-inset-bottom, 0px)
+  );
+}
+.workspace-content::after {
+  content: "";
+  flex: 0 0
+    calc(var(--workspace-bottom-inset) - var(--workspace-edge-bottom, 0px));
+  background: var(--situate-surface);
+}
+/* A full-bleed view with its own surfaces keeps the clearance inside them. */
+.workspace-content:not(:has(> .incident-indicator)):has(
+    > :deep(
+      :is(.narrow-tabs, .lone-pane)
+        .pane-tile.compact.active
+        .workspace-safe-area-surface
+    )
+  ) {
+  --workspace-edge-bottom: var(--workspace-bottom-inset);
 }
 .workspace-content > :deep(.topic-window) {
   flex: 1;

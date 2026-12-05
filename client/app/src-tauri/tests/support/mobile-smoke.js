@@ -551,6 +551,24 @@
             ?.value.includes(info.referenceText.trim())),
       "reference-navigation",
     );
+    const insetProbe = document.createElement("div");
+    insetProbe.style.cssText =
+      "position: fixed; height: var(--app-safe-area-bottom, env(safe-area-inset-bottom, 0px));";
+    document.body.append(insetProbe);
+    const bottomInset = insetProbe.getBoundingClientRect().height;
+    insetProbe.remove();
+    const documentPane = document.querySelector(".files-pane .document-pane");
+    const appBottom = document
+      .getElementById("app")
+      .getBoundingClientRect().bottom;
+    assert(
+      Math.abs(documentPane.getBoundingClientRect().bottom - appBottom) < 1 &&
+        Math.abs(
+          parseFloat(getComputedStyle(documentPane).borderBlockEndWidth) -
+            bottomInset,
+        ) < 1,
+      "file-surface-bottom-inset",
+    );
     await showConversation();
     stage = "worker-readback";
     const service = await descriptor();

@@ -82,6 +82,7 @@ test(
 async function openDevelopment(
   page: Page,
   errors: { source?: string; conversation?: string } = {},
+  mobile = false,
 ) {
   const records = [
     {
@@ -151,7 +152,8 @@ async function openDevelopment(
       },
     },
   ];
-  await workspaceFixture(page, shellState, {
+  const state = { ...shellState, mobile };
+  await workspaceFixture(page, state, {
     aiConnection: { provider: "openai", endpoint: null },
     aiModel: "gpt-5.4",
     aiConversationTitle: "Reading notes",
@@ -473,6 +475,66 @@ test("the chat menu switches modes without submitting or losing the draft and ch
   );
   await expect(message).toHaveValue(assignment);
   expect(await requests(page)).toEqual([]);
+});
+
+test("plugin development paints the bottom safe area without moving controls into it", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await openDevelopment(page, {}, true);
+  await page.addStyleTag({
+    content: ":root { --app-safe-area-bottom: 34px; }",
+  });
+
+  const chat = page.locator(".plugin-conversation");
+  const changes = page.locator(".development-changes");
+  const composer = page.getByRole("textbox", { name: "Message", exact: true });
+  const bottom = (selector: string) =>
+    page
+      .locator(selector)
+      .evaluate((element) => element.getBoundingClientRect().bottom);
+
+  await expect(chat).toHaveCSS("padding-block-end", "34px");
+  expect(await bottom(".plugin-conversation")).toBe(844);
+  expect(
+    await composer.evaluate((el) => el.getBoundingClientRect().bottom),
+  ).toBeLessThanOrEqual(810);
+
+  await chatAction(page, /^Show changes$/u);
+  await expect(chat).toBeHidden();
+  await expect(changes).toHaveCSS("padding-block-end", "34px");
+  expect(await bottom(".development-changes")).toBe(844);
+
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await expect(chat).toBeVisible();
+  expect(await bottom(".plugin-conversation")).toBe(900);
+  expect(await bottom(".development-changes")).toBe(900);
+  await chatAction(page, /^Hide changes$/u);
+  await page.setViewportSize({ width: 390, height: 844 });
+
+  await composer.focus();
+  await page.evaluate(() => {
+    const viewport = window.visualViewport!;
+    Object.defineProperty(viewport, "height", {
+      configurable: true,
+      value: 564,
+    });
+    viewport.dispatchEvent(new Event("resize"));
+  });
+  await expect(chat).toHaveCSS("padding-block-end", "0px");
+  expect(await bottom(".plugin-conversation")).toBe(564);
+  await composer.blur();
+  await page.evaluate(() => {
+    const viewport = window.visualViewport!;
+    Reflect.deleteProperty(viewport, "height");
+    viewport.dispatchEvent(new Event("resize"));
+  });
+  await expect(chat).toHaveCSS("padding-block-end", "34px");
+  expect(await bottom(".plugin-conversation")).toBe(844);
+
+  await chatAction(page, /^Switch to chat$/u);
+  await expect(chat).toHaveCount(0);
+  await expect.poll(() => bottom(".chat-pane")).toBe(810);
 });
 
 test("plugin development help scrolls with the keyboard in a short window", async ({
