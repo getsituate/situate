@@ -36,14 +36,10 @@ test("opens a native scoped sign-in and emits connected only after the durable r
   const wrapper = mount(OpenAiBrowserLogin, {
     props: { scope: "workspace-one" },
   });
-  expect(wrapper.findAll("button")).toHaveLength(1);
   expect(wrapper.text()).toContain(
     "⟦ai.yourProviderHandlesSignInNoPasswordIsEntered⟧",
   );
-  expect(wrapper.text()).not.toContain(
-    "⟦ai.cancelStopsThisSignInAttemptInSituateIt⟧",
-  );
-  expect(wrapper.text()).not.toContain("⟦ai.continueAtTheProvider⟧");
+  expect(wrapper.find("dialog[open]").exists()).toBe(false);
   expect(wrapper.find("select").exists()).toBe(false);
   await wrapper.get("button").trigger("click");
   await flushPromises();
@@ -54,17 +50,13 @@ test("opens a native scoped sign-in and emits connected only after the durable r
     scope: "workspace-one",
     id: "attempt-one",
   });
-  expect(wrapper.get('[role="status"]').text()).toBe("⟦ai.waitingForSignIn⟧");
-  expect(wrapper.text()).toContain(
-    "⟦ai.keepThisWorkspaceOpenReturningToSituateDoesNot⟧",
-  );
-  expect(wrapper.text()).toContain(
-    "⟦ai.completeTheBrowserStepsWithinFiveMinutesYouCan⟧",
-  );
-  expect(wrapper.get("button").attributes("disabled")).toBeDefined();
+  const waiting = wrapper.get("dialog[open]");
+  expect(waiting.get("h2").text()).toBe("⟦ai.waitingForChatGPT⟧");
+  expect(waiting.get("button").text()).toBe("⟦ai.cancelSignIn⟧");
   expect(wrapper.emitted("connected")).toBeUndefined();
   saved.resolve(connected);
   await flushPromises();
+  expect(wrapper.find("dialog[open]").exists()).toBe(false);
   expect(wrapper.emitted("connected")).toEqual([[connected]]);
   wrapper.unmount();
 });
@@ -132,13 +124,10 @@ test("cancelAndWait remembers cancellation during admission and awaits native cl
   });
   started.resolve("pending-id");
   await flushPromises();
-  expect(native.invoke).toHaveBeenCalledWith("ai_openai_cancel", {
-    scope: "workspace-one",
-    id: "pending-id",
-  });
-  expect(
-    native.invoke.mock.calls.some(([command]) => command === "ai_openai_wait"),
-  ).toBe(false);
+  expect(native.invoke.mock.calls).toEqual([
+    ["ai_openai_start", { scope: "workspace-one" }],
+    ["ai_openai_cancel", { scope: "workspace-one", id: "pending-id" }],
+  ]);
   expect(finished).toBe(false);
   cancelled.resolve();
   await cancellation;
@@ -207,7 +196,8 @@ test("provider or storage failure never emits connected or renders raw errors; r
   expect(wrapper.text()).not.toContain("secret-token");
   expect(wrapper.text()).not.toContain("auth.invalid");
   expect(wrapper.emitted("connected")).toBeUndefined();
-  expect(wrapper.get("button").text()).toBe("⟦ai.trySignInAgain⟧");
+  await wrapper.get("dialog[open] button").trigger("click");
+  expect(wrapper.find("dialog[open]").exists()).toBe(false);
   await wrapper.get("button").trigger("click");
   await flushPromises();
   expect(native.invoke).toHaveBeenCalledWith("ai_openai_wait", {

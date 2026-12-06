@@ -20,6 +20,7 @@ import {
   SituateButton,
   SituateLoading,
 } from "@situate/ui";
+import ErrorDialog from "../errors/ErrorDialog.vue";
 import ProviderIcon from "./ProviderIcon.vue";
 import wordmark from "../../../../design/brand/assets/wordmark.svg";
 import bend from "../../../../design/brand/bend/svg/wave-welcome.svg";
@@ -247,6 +248,7 @@ function back(): void {
   }
   if (stage.value === "form")
     stage.value = providerId.value === "custom" ? "providers" : "method";
+  else if (stage.value === "browser") stage.value = "method";
   else if (stage.value === "method") stage.value = "providers";
   else stage.value = stage.value === "remove" ? "settings" : origin;
 }
@@ -572,7 +574,9 @@ function cancelSkip(): void {
           :scope="scope"
           :connection-id="connection?.connectionId"
           :label="label.trim() || undefined"
+          :cancelling="busy"
           @connected="connected"
+          @cancel="cancelBrowser"
         />
       </fieldset>
       <form
@@ -699,11 +703,11 @@ function cancelSkip(): void {
           {{ t("ai.retryLoadingModels") }}
         </SituateButton>
       </div>
-      <p v-if="error" role="alert">{{ localizeError(error) }}</p>
-      <p v-if="busy" role="status">
-        {{
-          stage === "browser" ? t("ai.cancellingSignIn") : t("ai.savingChanges")
-        }}
+      <p v-if="error && stage !== 'browser'" role="alert">
+        {{ localizeError(error) }}
+      </p>
+      <p v-if="busy && stage !== 'browser'" role="status">
+        {{ t("ai.savingChanges") }}
       </p>
     </div>
     <footer>
@@ -716,16 +720,6 @@ function cancelSkip(): void {
         @click="skipDialog?.showModal()"
       >
         {{ t("ai.skipForNow") }}
-      </SituateButton>
-      <SituateButton
-        variant="secondary"
-        size="small"
-        v-else-if="stage === 'browser'"
-        type="button"
-        :disabled="busy"
-        @click="cancelBrowser"
-      >
-        {{ t("ai.cancelSignIn") }}
       </SituateButton>
       <SituateButton
         variant="secondary"
@@ -811,6 +805,12 @@ function cancelSkip(): void {
         }}</SituateButton>
       </template>
     </SituateDialog>
+    <ErrorDialog
+      v-if="error && stage === 'browser'"
+      :open="true"
+      :message="localizeError(error)"
+      @dismiss="error = ''"
+    />
   </section>
 </template>
 

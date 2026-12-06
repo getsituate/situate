@@ -290,24 +290,35 @@ for (const outcome of ["pending", "denied"] as const) {
     await page.setViewportSize({ width: 375, height: 812 });
     await workspaceFixture(
       page,
-      { ...shellState, aiSetup: true },
+      { ...shellState, mobile: true, aiSetup: true },
       { aiLoginOutcome: outcome },
     );
     await openOpenAiSignIn(page);
-    await page
-      .getByRole("button", { name: keyLabel("ai.openSignInInBrowser") })
-      .click();
-    if (outcome === "pending")
-      await expect(page.getByRole("status")).toContainText(
-        keyLabel("ai.waitingForSignIn"),
+    const openBrowser = page.getByRole("button", {
+      name: keyLabel("ai.openSignInInBrowser"),
+    });
+    const waiting = page.getByRole("dialog", {
+      name: keyLabel("ai.waitingForChatGPT"),
+    });
+    const cancelSignIn = waiting.getByRole("button", {
+      name: keyLabel("ai.cancelSignIn"),
+    });
+    const error = page.getByRole("dialog", {
+      name: keyLabel("errorRecovery.operationTitle"),
+    });
+    await openBrowser.focus();
+    await openBrowser.click();
+    if (outcome === "pending") {
+      await expect(waiting).toHaveAccessibleDescription(
+        keyLabel("ai.finishChatGPTSignInInBrowser"),
       );
-    else {
-      await expect(page.getByRole("alert")).toContainText(
+      await expect(waiting).toBeInViewport({ ratio: 1 });
+      await expect(cancelSignIn).toBeFocused();
+    } else {
+      await expect(waiting).toBeHidden();
+      await expect(error.getByRole("alert")).toHaveText(
         keyLabel("native.ai.login.denied"),
       );
-      await expect(
-        page.getByRole("button", { name: keyLabel("ai.trySignInAgain") }),
-      ).toBeEnabled();
     }
     expect(
       await page.evaluate(
@@ -317,14 +328,31 @@ for (const outcome of ["pending", "denied"] as const) {
     await page.screenshot({
       path: info.outputPath(`ai-openai-${outcome}-375.png`),
     });
-    await page
-      .getByRole("button", { name: keyLabel("ai.cancelSignIn") })
-      .click();
-    await expect(
-      page.getByRole("heading", {
-        name: keyLabel("ai.connectProvider", { name: "OpenAI" }),
-      }),
-    ).toBeVisible();
+    const methodHeading = page.getByRole("heading", {
+      name: keyLabel("ai.connectProvider", { name: "OpenAI" }),
+    });
+    if (outcome === "pending") {
+      await cancelSignIn.click();
+      await expect(waiting).toBeHidden();
+      await expect(methodHeading).toBeFocused();
+      await page
+        .getByRole("button", { name: keyLabel("ai.signInWithChatGPT") })
+        .click();
+      await openBrowser.click();
+      await expect(cancelSignIn).toBeFocused();
+      await page.keyboard.press("Escape");
+      await expect(waiting).toBeHidden();
+      await expect(methodHeading).toBeFocused();
+    } else {
+      await error
+        .getByRole("button", { name: keyLabel("errorRecovery.dismiss") })
+        .click();
+      await expect(openBrowser).toBeFocused();
+      await page
+        .getByRole("button", { name: keyLabel("workspace.back"), exact: true })
+        .click();
+      await expect(methodHeading).toBeVisible();
+    }
     await page
       .getByRole("button", { name: keyLabel("workspace.back"), exact: true })
       .click();
@@ -351,10 +379,20 @@ for (const outcome of ["pending", "denied"] as const) {
     );
     expect(await nativeRequests(page)).toEqual([]);
     expect(calls.filter((call) => call.command === "ai_save")).toEqual([]);
-    if (outcome === "pending")
-      expect(
-        calls.filter((call) => call.command === "ai_openai_cancel"),
-      ).toHaveLength(1);
+    expect(calls.filter((call) => call.command === "ai_openai_cancel")).toEqual(
+      outcome === "pending"
+        ? [
+            {
+              command: "ai_openai_cancel",
+              args: { scope: "garden", id: "login-1" },
+            },
+            {
+              command: "ai_openai_cancel",
+              args: { scope: "garden", id: "login-2" },
+            },
+          ]
+        : [],
+    );
   });
 }
 
