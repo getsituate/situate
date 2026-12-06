@@ -32,6 +32,13 @@ function showOptions(event: Event) {
   emit("options", props.pane.id, event);
 }
 const entry = computed(() => currentEntry(props.pane.navigation));
+const viewKey = computed(() => {
+  const { target, id } = entry.value;
+  // Settings keeps unfinished connection forms while switching categories.
+  return target.kind === "view" && target.viewId === "settings"
+    ? "settings"
+    : `entry:${id}`;
+});
 const title = computed(() => props.titleFor(entry.value.target));
 const pluginView = computed(() => {
   const { target } = entry.value;
@@ -110,7 +117,7 @@ function activate() {
     </header>
     <div class="pane-body">
       <div
-        :key="entry.id"
+        :key="viewKey"
         class="pane-view"
         :class="{ 'plugin-view-scroll': pluginView }"
         :role="pluginView ? 'group' : undefined"

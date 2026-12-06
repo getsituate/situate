@@ -63,10 +63,7 @@ it("offers only Google and does not enable it when the test notice is dismissed"
   vi.mocked(invoke).mockResolvedValueOnce(false);
   const wrapper = mount(SettingsView, { props });
   try {
-    await wrapper
-      .findAll("nav button")
-      .find((button) => button.text().includes("Experimental features"))!
-      .trigger("click");
+    await wrapper.setProps({ contentId: "experimental" });
     await flushPromises();
     const toggle = wrapper.get<HTMLInputElement>('input[role="switch"]');
     expect(wrapper.findAll('input[role="switch"]')).toHaveLength(1);
@@ -92,8 +89,9 @@ it("restores the selected category without adding a navigation entry", async () 
   });
   expect(wrapper.get(".settings-page-heading").text()).toBe("Appearance");
   await wrapper.get(".settings-categories button").trigger("click");
-  expect(wrapper.emitted("presentation")).toEqual([
-    [{ page: "formats", detail: true }],
+  expect(wrapper.emitted("presentation")).toBeUndefined();
+  expect(wrapper.emitted("navigate")).toEqual([
+    [{ kind: "view", viewId: "settings", contentId: "formats" }],
   ]);
   wrapper.unmount();
 });
@@ -196,6 +194,10 @@ it("opens AI settings from its decorated category and manages connections inline
   await wrapper
     .get(".settings-categories button:nth-of-type(3)")
     .trigger("click");
+  expect(wrapper.emitted("navigate")).toEqual([
+    [{ kind: "view", viewId: "settings", contentId: "ai" }],
+  ]);
+  await wrapper.setProps({ contentId: "ai" });
   expect(wrapper.get(".settings-page-heading").text()).toBe("AI & models");
   await vi.waitFor(() =>
     expect(wrapper.find("[id^='settings-inline-']").exists()).toBe(true),
@@ -220,9 +222,8 @@ it.each(["formats", "ai"] as const)(
     });
     expect(wrapper.find(".ai-settings").exists()).toBe(false);
     expect(getStatus).not.toHaveBeenCalled();
-    const ai = () => wrapper.get(".settings-categories button:nth-of-type(3)");
-    const formats = () =>
-      wrapper.get(".settings-categories button:first-of-type");
+    const ai = () => wrapper.setProps({ contentId: "ai" });
+    const formats = () => wrapper.setProps({ contentId: "formats" });
     async function addEndpoint() {
       await vi.waitFor(() =>
         expect(wrapper.find(".add-connection").exists()).toBe(true),
@@ -240,7 +241,7 @@ it.each(["formats", "ai"] as const)(
         )!
         .trigger("click");
     }
-    await ai().trigger("click");
+    await ai();
     await addEndpoint();
     await wrapper
       .get("input[id^=ai-connection-label--]")
@@ -249,9 +250,9 @@ it.each(["formats", "ai"] as const)(
       .get("input[id^=ai-endpoint--]")
       .setValue("https://studio.example.invalid/v1");
     const reads = vi.mocked(getStatus).mock.calls.length;
-    await formats().trigger("click");
+    await formats();
     expect(wrapper.get(".ai-settings").isVisible()).toBe(false);
-    await ai().trigger("click");
+    await ai();
     expect(
       wrapper.get<HTMLInputElement>("input[id^=ai-connection-label--]").element
         .value,
@@ -260,13 +261,13 @@ it.each(["formats", "ai"] as const)(
       wrapper.get<HTMLInputElement>("input[id^=ai-endpoint--]").element.value,
     ).toBe("https://studio.example.invalid/v1");
     expect(getStatus).toHaveBeenCalledTimes(reads);
-    if (category === "formats") await formats().trigger("click");
+    if (category === "formats") await formats();
     await wrapper.setProps({ workspaceScope: `draft-reading-${category}` });
     await flushPromises();
     if (category === "formats") {
       expect(wrapper.find(".ai-settings").exists()).toBe(false);
       expect(getStatus).toHaveBeenCalledTimes(reads);
-      await ai().trigger("click");
+      await ai();
     }
     await addEndpoint();
     expect(
@@ -392,10 +393,7 @@ it("requires confirmation to enable model failure recording but not to disable i
     expect(wrapper.get(".settings-categories").text()).not.toContain(
       "Model diagnostics",
     );
-    await wrapper
-      .findAll(".settings-categories button")
-      .find((button) => button.text().endsWith("AI & models"))!
-      .trigger("click");
+    await wrapper.setProps({ contentId: "ai" });
     const control = () =>
       wrapper.get<HTMLInputElement>('.model-diagnostics [role="switch"]');
     await vi.waitFor(() => expect(control().element.disabled).toBe(false));
@@ -445,7 +443,8 @@ it("keeps the analytics choice when saving fails and applies a successful retry"
   try {
     expect(category()).toBeUndefined();
     await setAnalyticsPreference(true);
-    await category()!.trigger("click");
+    expect(category()).toBeDefined();
+    await wrapper.setProps({ contentId: "analytics" });
     expect(wrapper.get("h2").text()).toBe("Privacy");
     expect(wrapper.get(".privacy-analytics h3").text()).toBe("Usage analytics");
     const control = wrapper.get<HTMLInputElement>('[role="switch"]');
@@ -467,7 +466,7 @@ it("keeps the analytics choice when saving fails and applies a successful retry"
     });
     expect(control.element.checked).toBe(false);
     await wrapper.get(".settings-back").trigger("click");
-    expect(document.activeElement).toBe(category()!.element);
+    expect(wrapper.emitted("overview")).toEqual([[]]);
   } finally {
     wrapper.unmount();
   }

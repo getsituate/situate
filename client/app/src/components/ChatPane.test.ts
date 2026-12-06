@@ -522,10 +522,7 @@ test("switching between saved chats reuses the no-access welcome in development 
   expect(second.get(".connection-welcome--compact h2").text()).toBe(heading);
   await second.get(".connection-welcome button").trigger("click");
   expect(second.emitted("navigate")).toEqual([
-    [
-      { kind: "view", viewId: "settings" },
-      { page: "ai", detail: true },
-    ],
+    [{ kind: "view", viewId: "settings", contentId: "ai" }],
   ]);
   second.unmount();
 

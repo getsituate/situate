@@ -67,6 +67,7 @@ import {
   selectedTab,
   tabHasActivity,
   type LayoutIntent,
+  type Pane,
   type PaneAddress,
 } from "../layout/model";
 import {
@@ -174,9 +175,9 @@ async function reviewIncident() {
   const incident = visibleIncident.value;
   const owner = ui.value;
   if (!incident || !owner) return;
-  const presentation = Object.freeze({ page: "incidents", detail: true });
+  const presentation = Object.freeze({});
   await open(
-    { kind: "view", viewId: "settings" },
+    { kind: "view", viewId: "settings", contentId: "incidents" },
     owner.session.capture(),
     presentation,
   );
@@ -213,11 +214,27 @@ const sidebarWidth = ref(300);
 const sidebarId = useId();
 const navigationOpen = ref(false);
 function showSettings(page?: "updates" | "dictation") {
-  return open(
-    { kind: "view", viewId: "settings" },
-    undefined,
-    page && { page, detail: true },
-  );
+  return open({ kind: "view", viewId: "settings", contentId: page });
+}
+function showSettingsOverview(pane: Pane, ticket: NavigationTicket) {
+  const { entries, cursor } = pane.navigation;
+  const previous = entries[cursor - 1];
+  if (
+    previous?.target.kind === "view" &&
+    previous.target.viewId === "settings" &&
+    previous.target.contentId === undefined &&
+    !(
+      previous.presentation &&
+      typeof previous.presentation === "object" &&
+      "detail" in previous.presentation &&
+      previous.presentation.detail === true
+    ) &&
+    ticket.address
+  ) {
+    intent({ type: "history", ...ticket.address, delta: -1 });
+    return;
+  }
+  return open({ kind: "view", viewId: "settings" }, ticket, null);
 }
 async function showUpdates(): Promise<boolean> {
   const owner = ui.value;
@@ -1171,6 +1188,11 @@ const sidebarActions = {
                 :loading="localizationLoading ?? false"
                 :saving="localizationSaving ?? false"
                 :error="localizationError ?? ''"
+                :content-id="
+                  entry.target.kind === 'view'
+                    ? entry.target.contentId
+                    : undefined
+                "
                 :presentation="entry.presentation"
                 :incident-history="incidentHistory"
                 :incident-request="
@@ -1185,6 +1207,7 @@ const sidebarActions = {
                 @retry-appearance="emit('retryAppearance')"
                 @plugins="showPlugins(undefined, ticket)"
                 @navigate="open($event, ticket)"
+                @overview="showSettingsOverview(pane, ticket)"
                 @connect="emit('connect')"
                 @change="emit('preferences', $event)"
                 @retry="emit('retryLocalization')"

@@ -1,0 +1,34 @@
+{
+  "schemaVersion": 2,
+  "id": "settings-page-history",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": [
+        {
+          "id": "settings-page-history",
+          "type": "fixed",
+          "platforms": ["macos"],
+          "title": "Go back to the settings overview",
+          "paragraphs": [
+            "Back and Forward now include the settings categories you opened."
+          ]
+        }
+      ]
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": [
+        {
+          "id": "settings-page-history",
+          "type": "fixed",
+          "platforms": ["macos"],
+          "title": "Zur Einstellungsübersicht zurückkehren",
+          "paragraphs": [
+            "Mit ‚Zurück‘ und ‚Vorwärts‘ wechselst du jetzt auch zwischen den Einstellungsseiten, die du geöffnet hast."
+          ]
+        }
+      ]
+    }
+  }
+}

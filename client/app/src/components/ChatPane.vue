@@ -445,11 +445,7 @@ async function retryAccess() {
   }
 }
 function openAiSettings() {
-  emit(
-    "navigate",
-    { kind: "view", viewId: "settings" },
-    { page: "ai", detail: true },
-  );
+  emit("navigate", { kind: "view", viewId: "settings", contentId: "ai" });
 }
 const waiting = computed(
   () =>
