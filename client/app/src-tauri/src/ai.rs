@@ -721,7 +721,19 @@ pub(crate) fn unrecovered_storage(
     location: &situate_core::workspaces::Location,
 ) -> Result<Storage, String> {
     let directory = credential_directory(app)?;
-    local_storage(app, location)?.with_device_store(&directory)
+    let storage = local_storage(app, location)?;
+    #[cfg(target_os = "ios")]
+    {
+        let documents = app
+            .path()
+            .document_dir()
+            .map_err(|_| KEY_ERROR)?
+            .canonicalize()
+            .map_err(|_| KEY_ERROR)?;
+        storage.with_ios_device_store(&directory, &documents)
+    }
+    #[cfg(not(target_os = "ios"))]
+    storage.with_device_store(&directory)
 }
 fn recover_storage(storage: &Storage, keys: &impl KeyStore) -> Result<(), String> {
     if !storage.has_pending_connection_publication()? && !storage.has_connection_key_allocation()? {

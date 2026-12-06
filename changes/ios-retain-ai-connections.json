@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 2,
+  "id": "ios-retain-ai-connections",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": []
+    },
+    "de": {
+      "title": "Changes",
+      "entries": []
+    }
+  },
+  "emptyReason": "Preserves saved AI connections across updates to the internal iOS beta."
+}

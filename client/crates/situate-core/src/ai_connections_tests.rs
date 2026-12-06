@@ -1,6 +1,8 @@
 use super::*;
 #[path = "ai_connections_failure_tests.rs"]
 mod failures;
+#[path = "ai_ios_associations_tests.rs"]
+mod ios_associations;
 use std::cell::{Cell, RefCell};
 
 thread_local! { pub(super) static FAIL_MANIFEST: Cell<bool> = const { Cell::new(false) }; }
