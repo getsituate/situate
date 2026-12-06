@@ -8,6 +8,7 @@ import {
   SituateIconButton,
   SituateButton,
 } from "@situate/ui";
+import { installInputModality } from "../input-modality";
 
 const cleanup: (() => void)[] = [];
 afterEach(() => {
@@ -57,7 +58,10 @@ describe("progress", () => {
 });
 
 describe("tooltip", () => {
-  beforeEach(() => vi.useFakeTimers());
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.stubGlobal("matchMedia", () => ({ matches: true }));
+  });
   it("keeps caller-scoped styles on native button roots", async () => {
     for (const component of [SituateButton, SituateIconButton]) {
       const wrapper = keep(
@@ -198,16 +202,61 @@ describe("tooltip", () => {
       "Note actions",
     );
   });
-  it("does not show hover feedback for touch", async () => {
-    vi.useFakeTimers();
+  it("ignores touch entry even when a mouse is available", async () => {
     const wrapper = example();
     await wrapper
       .get("button")
       .trigger("pointerenter", { pointerType: "touch" });
     await vi.advanceTimersByTimeAsync(500);
-    expect(!!document.querySelector('[role="tooltip"]')).toBe(false);
+    expect(document.querySelector('[role="tooltip"]')).toBeNull();
   });
+  it("ignores pointer entry reported as mouse when no input can hover", async () => {
+    vi.stubGlobal("matchMedia", () => ({ matches: false }));
+    const button = example().get("button");
+    await button.trigger("pointerenter", { pointerType: "mouse" });
+    await vi.advanceTimersByTimeAsync(500);
+    expect(document.querySelector('[role="tooltip"]')).toBeNull();
+  });
+  it("keeps focus without showing help when a tap moves focus to another control", async () => {
+    cleanup.push(installInputModality(document));
+    const button = example().get("button");
+    vi.spyOn(button.element, "matches").mockImplementation(
+      (selector) => selector === ":focus-visible",
+    );
+    document.body.dispatchEvent(
+      new PointerEvent("pointerdown", { pointerType: "touch", bubbles: true }),
+    );
+    button.element.focus();
+    await vi.advanceTimersByTimeAsync(500);
+    expect(document.activeElement).toBe(button.element);
+    expect(button.attributes("aria-describedby")).toBeUndefined();
+    expect(document.querySelector('[role="tooltip"]')).toBeNull();
+  });
+  it.each(["pending", "visible"])(
+    "dismisses %s keyboard help on an outside tap that does not move focus",
+    async (state) => {
+      cleanup.push(installInputModality(document));
+      const button = example().get("button");
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab" }));
+      button.element.focus();
+      if (state === "visible") {
+        await vi.advanceTimersByTimeAsync(450);
+        expect(document.querySelector('[role="tooltip"]')).not.toBeNull();
+      }
+      document.body.dispatchEvent(
+        new PointerEvent("pointerdown", {
+          pointerType: "touch",
+          bubbles: true,
+        }),
+      );
+      await vi.advanceTimersByTimeAsync(500);
+      expect(document.activeElement).toBe(button.element);
+      expect(document.querySelector('[role="tooltip"]')).toBeNull();
+    },
+  );
   it("allows keyboard focus after a touch interaction and respects disabled and empty help", async () => {
+    cleanup.push(installInputModality(document));
+    vi.stubGlobal("matchMedia", () => ({ matches: false }));
     const wrapper = keep(
       mount(SituateTooltip, {
         attachTo: document.body,
@@ -223,11 +272,7 @@ describe("tooltip", () => {
     );
     const button = wrapper.get("button");
     await button.trigger("pointerdown", { pointerType: "touch" });
-    await vi.advanceTimersByTimeAsync(500);
-    expect(document.querySelector('[role="tooltip"]')).toBeNull();
-    vi.spyOn(button.element, "matches").mockImplementation(
-      (selector) => selector === ":focus-visible",
-    );
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab" }));
     button.element.focus();
     await vi.advanceTimersByTimeAsync(450);
     expect(document.querySelector('[role="tooltip"]')?.textContent).toBe(
@@ -235,6 +280,7 @@ describe("tooltip", () => {
     );
     await wrapper.setProps({ disabled: true });
     expect(document.querySelector('[role="tooltip"]')).toBeNull();
+    vi.stubGlobal("matchMedia", () => ({ matches: true }));
     await button.trigger("pointerenter", { pointerType: "mouse" });
     await vi.advanceTimersByTimeAsync(450);
     expect(document.querySelector('[role="tooltip"]')).toBeNull();
