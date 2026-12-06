@@ -364,6 +364,16 @@ impl ScheduledAction {
                     .await
                 {
                     Ok(_) => Status::Completed,
+                    #[cfg(feature = "native-smoke")]
+                    Err(ToolOutcome::Completed(result)) => {
+                        report_schedule_smoke_failure(
+                            context,
+                            &plugin.generation.plugin_id,
+                            &result.details,
+                        );
+                        Status::Failed
+                    }
+                    #[cfg(not(feature = "native-smoke"))]
                     Err(ToolOutcome::Completed(_)) => Status::Failed,
                     Err(_) => Status::Unknown,
                 }
@@ -391,6 +401,33 @@ impl ScheduledAction {
             }
         }
     }
+}
+
+#[cfg(feature = "native-smoke")]
+fn report_schedule_smoke_failure(context: &Context, plugin: &str, details: &Value) {
+    if plugin != "native-schedule" || crate::ai::plugin_checks_smoke::owned(&context.app).is_err() {
+        return;
+    }
+    let failed_requests: Vec<_> = details["observations"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|receipt| {
+            let operation = receipt["operation"].as_str()?;
+            if receipt["error"].is_null()
+                || !matches!(operation, "read" | "write" | "dependenciesInvoke")
+            {
+                return None;
+            }
+            Some(json!({"operation": operation, "code": worker_error(&receipt["error"])}))
+        })
+        .take(8)
+        .collect();
+    crate::native_smoke::progress(
+        &context.window,
+        "plugin-schedule-export-failed",
+        json!({"code": worker_error(&details["error"]), "failedRequests": failed_requests}),
+    );
 }
 
 fn scheduled_agent_status(
