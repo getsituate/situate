@@ -321,9 +321,12 @@ test("plugin themes appear under Theme and can be replaced by a built-in theme @
   const sidebar = page.locator(".desktop-sidebar .app-sidebar");
   await expect(sidebar).toHaveCSS("background-color", "rgb(237, 244, 255)");
   await visual.capture("appearance.plugin-theme-selected");
-  await page
-    .getByRole("button", { name: "Back in this pane", exact: true })
-    .click();
+  const back = page.getByRole("button", {
+    name: "Back in this pane",
+    exact: true,
+  });
+  await back.click();
+  await back.click();
   await expect(page.locator(".chat-pane")).toHaveCSS("font-size", "18px");
   await visual.capture("appearance.plugin-theme-chat");
   await page
@@ -416,6 +419,7 @@ test("dark theme selects legible brand artwork and restores the default artwork 
   await expect(wordmark).not.toHaveAttribute("src", standardWordmark);
   await expect(wordmark).toHaveAttribute("src", /%23fffefa|wordmark-light/);
   await back.click();
+  await back.click();
   const depth = page.locator('.welcome-bend [data-bend-part="depth"]');
   await expect(depth).toBeVisible();
   await expect(depth).toHaveCSS("fill", "rgb(134, 81, 237)");
@@ -438,6 +442,7 @@ test("dark theme selects legible brand artwork and restores the default artwork 
   await openAppearance(page);
   await page.getByRole("radio", { name: /^Violet/ }).click();
   await expect(wordmark).toHaveAttribute("src", standardWordmark);
+  await back.click();
   await back.click();
   await expect(mini).toHaveCSS("stroke", "rgb(98, 50, 188)");
   await page
@@ -488,6 +493,10 @@ test("selection survives navigation, reload and workspace switches without disca
   ).toBeChecked();
   await back.click();
   await expect(
+    page.getByRole("heading", { name: "Language & formats" }),
+  ).toBeVisible();
+  await back.click();
+  await expect(
     page.getByRole("textbox", { name: "Message", exact: true }),
   ).toHaveValue("An unsent question");
   await switchWorkspace(page, "Reading room");
@@ -510,8 +519,7 @@ test("selection survives navigation, reload and workspace switches without disca
       }),
     )
     .toMatchObject({
-      target: { kind: "view", viewId: "settings" },
-      presentation: { page: "appearance", detail: true },
+      target: { kind: "view", viewId: "settings", contentId: "appearance" },
     });
   await page.reload();
   await expect(

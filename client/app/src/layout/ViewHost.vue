@@ -394,7 +394,7 @@ const viewProps = computed(() => {
   </section>
   <Suspense
     v-else
-    :key="`${entry.id}:${retry}`"
+    :key="definition.id === 'settings' ? retry : `${entry.id}:${retry}`"
     @pending="awaitingView = true"
     @resolve="awaitingView = false"
   >

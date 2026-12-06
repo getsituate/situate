@@ -2,7 +2,6 @@
 import {
   computed,
   defineAsyncComponent,
-  nextTick,
   ref,
   useId,
   useTemplateRef,
@@ -69,6 +68,7 @@ const props = defineProps<{
   loading: boolean;
   saving: boolean;
   error: MessageKey | "";
+  contentId?: string;
   presentation?: PresentationValue;
   incidentHistory?: IncidentHistory;
   incidentRequest?: DiagnosticIncident;
@@ -84,23 +84,11 @@ const emit = defineEmits<{
   connect: [];
   plugins: [];
   navigate: [target: ViewTarget];
+  overview: [];
   presentation: [value: PresentationValue];
   incidentReviewed: [];
 }>();
 const id = useId();
-const pages = [
-  "formats",
-  "appearance",
-  "shortcuts",
-  "ai",
-  "dictation",
-  "updates",
-  "analytics",
-  "incidents",
-  "experimental",
-  "about",
-] as const;
-type SettingsPage = (typeof pages)[number];
 const headings = computed(() => ({
   formats: t("settings.formats.title"),
   appearance: t("settings.appearance.title"),
@@ -113,57 +101,64 @@ const headings = computed(() => ({
   experimental: t("settings.experimental.title"),
   about: t("releaseHistory.about"),
 }));
-const detail = ref(false);
-const page = ref<SettingsPage>("formats");
-const shortcutSearch = ref("");
-const diagnosticPageVisit = ref(0);
-function retainPage() {
-  emit("presentation", {
-    page: page.value,
-    detail: detail.value,
-    ...(page.value === "shortcuts" && shortcutSearch.value
-      ? { shortcutSearch: shortcutSearch.value }
-      : {}),
-  });
-}
+type SettingsPage = keyof typeof headings.value;
+const legacyPage = computed(() => {
+  const value = props.presentation;
+  if (!value || typeof value !== "object" || !("page" in value)) return;
+  return value.page === "diagnostics" && !props.mobile ? "ai" : value.page;
+});
+const selectedPage = computed(() => {
+  const requested = props.contentId ?? legacyPage.value;
+  const value = Object.keys(headings.value).find(
+    (key): key is SettingsPage => key === requested,
+  );
+  if (
+    !value ||
+    (value === "shortcuts" && (props.mobile || !props.shortcuts?.platform)) ||
+    (value === "updates" && !updates.supported) ||
+    (value === "dictation" && !dictation.supported) ||
+    (value === "analytics" && analyticsPreference.value === null)
+  )
+    return;
+  return value;
+});
+const page = computed(() => selectedPage.value ?? "formats");
+const detail = computed(() => {
+  if (!selectedPage.value) return false;
+  if (props.contentId !== undefined) return true;
+  const value = props.presentation;
+  return (
+    !!value &&
+    typeof value === "object" &&
+    "detail" in value &&
+    value.detail === true
+  );
+});
+const shortcutSearch = computed(() => {
+  const value = props.presentation;
+  return value &&
+    typeof value === "object" &&
+    "shortcutSearch" in value &&
+    typeof value.shortcutSearch === "string"
+    ? value.shortcutSearch.slice(0, 128)
+    : "";
+});
 function updateShortcutSearch(search: string) {
-  shortcutSearch.value = search.slice(0, 128);
-  retainPage();
+  emit("presentation", {
+    ...(props.contentId === undefined
+      ? { page: "shortcuts", detail: detail.value }
+      : {}),
+    shortcutSearch: search.slice(0, 128),
+  });
 }
 const aiVisited = ref(false);
 watch(
-  () => props.presentation,
-  (value) => {
-    if (!value || typeof value !== "object" || !("page" in value)) return;
-    const restored =
-      value.page === "diagnostics" && !props.mobile
-        ? "ai"
-        : pages.find((candidate) => candidate === value.page);
-    if (
-      !restored ||
-      (restored === "shortcuts" &&
-        (props.mobile || !props.shortcuts?.platform)) ||
-      (restored === "updates" && !updates.supported) ||
-      (restored === "dictation" && !dictation.supported) ||
-      (restored === "analytics" && analyticsPreference.value === null)
-    )
-      return;
-    page.value = restored;
-    detail.value = "detail" in value && value.detail === true;
-    if (restored === "shortcuts")
-      shortcutSearch.value =
-        "shortcutSearch" in value && typeof value.shortcutSearch === "string"
-          ? value.shortcutSearch.slice(0, 128)
-          : "";
-    if (restored === "ai") aiVisited.value = true;
+  [page, () => props.workspaceScope],
+  ([value, scope], previous) => {
+    if (scope !== previous?.[1] || value === "ai")
+      aiVisited.value = value === "ai";
   },
   { immediate: true },
-);
-watch(
-  () => props.workspaceScope,
-  () => {
-    aiVisited.value = page.value === "ai";
-  },
 );
 const title = useTemplateRef<HTMLElement>("title");
 const categoryControl =
@@ -212,39 +207,39 @@ const aboutCategoryControl = useTemplateRef<InstanceType<typeof SituateButton>>(
   "aboutCategoryControl",
 );
 const aboutCategory = computed(() => aboutCategoryControl.value?.element);
+function openPage(value: SettingsPage) {
+  if (detail.value && props.contentId === value) {
+    title.value?.focus();
+    return;
+  }
+  emit("navigate", { kind: "view", viewId: "settings", contentId: value });
+}
+let returnFocus: SettingsPage | undefined;
+function back() {
+  returnFocus = page.value;
+  emit("overview");
+}
 watch(
-  () => updates.supported,
-  (supported) => {
-    if (!supported && page.value === "updates") void openPage("formats");
+  detail,
+  (open) => {
+    if (open || !returnFocus) return;
+    const selected = {
+      formats: category,
+      appearance: appearanceCategory,
+      shortcuts: shortcutCategory,
+      ai: aiCategory,
+      dictation: dictationCategory,
+      updates: updatesCategory,
+      experimental: experimentalCategory,
+      about: aboutCategory,
+      analytics: analyticsCategory,
+      incidents: incidentCategory,
+    }[returnFocus];
+    returnFocus = undefined;
+    selected.value?.focus();
   },
+  { flush: "post" },
 );
-async function openPage(value: SettingsPage): Promise<void> {
-  if (value === "ai") aiVisited.value = true;
-  if (value === "incidents") diagnosticPageVisit.value++;
-  page.value = value;
-  detail.value = true;
-  retainPage();
-  await nextTick();
-  title.value?.focus();
-}
-async function back(): Promise<void> {
-  detail.value = false;
-  retainPage();
-  await nextTick();
-  const selected = {
-    formats: category,
-    appearance: appearanceCategory,
-    shortcuts: shortcutCategory,
-    ai: aiCategory,
-    dictation: dictationCategory,
-    updates: updatesCategory,
-    experimental: experimentalCategory,
-    about: aboutCategory,
-    analytics: analyticsCategory,
-    incidents: incidentCategory,
-  };
-  selected[page.value].value?.focus();
-}
 const dates: { value: Formats["date"]; key: MessageKey }[] = [
   { value: "dmy-dot", key: "settings.formats.date.dmyDot" },
   { value: "dmy-slash", key: "settings.formats.date.dmySlash" },
@@ -478,7 +473,6 @@ function change(field: "language" | keyof Formats, event: Event): void {
           </AiSettings>
           <DiagnosticsSettings
             v-if="page === 'incidents'"
-            :key="diagnosticPageVisit"
             :history="incidentHistory"
             :requested="incidentRequest"
             :mobile="mobile"

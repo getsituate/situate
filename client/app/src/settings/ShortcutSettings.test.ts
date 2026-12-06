@@ -55,12 +55,16 @@ function button(wrapper: VueWrapper, label: string) {
 const newTab = '[aria-label="Change shortcut for New tab"]';
 const recorder = "dialog[open] input[readonly]";
 
-it("restores desktop search, keeps it when returning to categories, and ignores the page on mobile", async () => {
+it("restores desktop search and ignores the shortcuts page on mobile", async () => {
   const mobile = mountSettings("windows", { mobile: true, restored: true });
   expect(mobile.wrapper.get("h2").text()).not.toBe("Keyboard shortcuts");
   expect(mobile.wrapper.find('input[type="search"]').exists()).toBe(false);
 
   const { wrapper, shortcuts } = mountSettings("macos", { restored: true });
+  await wrapper.setProps({
+    contentId: "shortcuts",
+    presentation: { shortcutSearch: "new tab" },
+  });
   await shortcuts.load();
   const search = wrapper.get<HTMLInputElement>('input[type="search"]');
   expect(search.element.value).toBe("new tab");
@@ -69,22 +73,20 @@ it("restores desktop search, keeps it when returning to categories, and ignores 
   );
   await search.setValue("absent action");
   expect(wrapper.emitted("presentation")?.at(-1)).toEqual([
-    { page: "shortcuts", detail: true, shortcutSearch: "absent action" },
+    { shortcutSearch: "absent action" },
   ]);
+  await wrapper.setProps({ presentation: { shortcutSearch: "absent action" } });
   expect(wrapper.find(newTab).exists()).toBe(false);
   await button(wrapper, "Clear search").trigger("click");
   expect(document.activeElement).toBe(search.element);
+  await wrapper.setProps({ presentation: { shortcutSearch: "" } });
   expect(
     wrapper
       .get('[aria-label="Change shortcut for Focus pane to the left"]')
       .attributes("aria-description"),
   ).toBe("Option + Command + Left arrow");
   await wrapper.get(".settings-back").trigger("click");
-  const category = wrapper.get(
-    '.settings-categories button[aria-current="page"]',
-  );
-  expect(category.text()).toContain("Keyboard shortcuts");
-  expect(document.activeElement).toBe(category.element);
+  expect(wrapper.emitted("overview")).toEqual([[]]);
 });
 
 it("rejects invalid and occupied keys and cancels a recording without writing", async () => {
