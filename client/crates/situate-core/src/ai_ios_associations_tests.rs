@@ -110,7 +110,9 @@ fn oauth_connection_and_preferences_survive_container_relocation_and_reopen() {
                 &fs::read(device(container).join("associations.json")).unwrap()
             )
             .unwrap(),
-            serde_json::json!({"version":2,"locations":{legacy.workspace_id.clone():Path::new("ios-documents").join(WORKSPACE)}}),
+            serde_json::json!({"version":2,"locations":{
+                legacy.workspace_id.clone(): Path::new("ios-documents").join("Projects").join("Example")
+            }}),
         );
     }
 }
