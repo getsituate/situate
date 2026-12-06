@@ -1,5 +1,14 @@
 use cap_std::fs::Dir;
-use std::{fs::File, io};
+use std::{fs::File, io, path::Path};
+
+/// Foundation and POSIX can spell the same absolute iOS container path with or without `/private`.
+pub fn ios_path_components(path: &Path) -> &Path {
+    if path.starts_with("/private/var") {
+        path.strip_prefix("/private").expect("checked prefix")
+    } else {
+        path.strip_prefix("/").unwrap_or(path)
+    }
+}
 
 pub trait FilesystemHost {
     /// Opens the held directory for synchronization without redirecting through its former path.

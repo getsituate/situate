@@ -257,7 +257,7 @@ const confirmationTitle = computed(() => {
         <SituateButton
           class="add-connection"
           size="small"
-          :disabled="blocked || !!error"
+          :disabled="blocked"
           @click="edit(undefined, $event)"
         >
           <SituateIcon name="plus" />

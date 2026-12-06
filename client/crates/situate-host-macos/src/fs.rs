@@ -18,20 +18,11 @@ fn ios_storage_tail<'a>(
 ) -> io::Result<&'a std::path::Path> {
     use std::path::Path;
 
-    fn normalize(path: &Path) -> &Path {
-        // Foundation and POSIX can spell the same container with or without /private.
-        if path.starts_with("/private/var") {
-            path.strip_prefix("/private").expect("checked prefix")
-        } else {
-            path.strip_prefix("/").expect("absolute path")
-        }
-    }
-
     if !path.is_absolute() || !home.is_absolute() || home == Path::new("/") {
         return Err(io::ErrorKind::InvalidInput.into());
     }
-    normalize(path)
-        .strip_prefix(normalize(home))
+    situate_host_api::fs::ios_path_components(path)
+        .strip_prefix(situate_host_api::fs::ios_path_components(home))
         .map_err(|_| io::ErrorKind::PermissionDenied.into())
 }
 
