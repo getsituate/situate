@@ -309,6 +309,45 @@ test("a persistently stale management card still blocks reinstallation", async (
   );
 });
 
+test("native schedule smoke drains an admitted canary before releasing the held run", async () => {
+  const start = smoke.indexOf(
+    '      await snapshot({\n        operation: "pause",\n        plugin: "native-schedule-helper",',
+  );
+  const end = smoke.indexOf("      await releaseHeld();", start);
+  assert(start >= 0 && end > start);
+  let paused = false;
+  let runningHere = true;
+  let polls = 0;
+  const canary = () => ({ paused, runningHere });
+  await vm.runInNewContext(
+    `(async () => { ${smoke.slice(start, end)} await releaseHeld(); })()`,
+    {
+      findCanary: ({ row }) => row,
+      snapshot: async (request) => {
+        if (request.operation === "pause") {
+          assert.equal(request.plugin, "native-schedule-helper");
+          assert.equal(request.schedule, "canary");
+          assert.equal(request.paused, true);
+          paused = true;
+        } else {
+          assert.equal(request.operation, "list");
+          if (++polls === 2) runningHere = false;
+        }
+        return { row: canary() };
+      },
+      wait: async (condition, message) => {
+        for (let attempt = 0; attempt < 3; attempt++) {
+          if (await condition()) return;
+        }
+        throw new Error(message);
+      },
+      releaseHeld: async () =>
+        assert.deepEqual(canary(), { paused: true, runningHere: false }),
+    },
+  );
+  assert.equal(polls, 2);
+});
+
 test("held fixture writes its invocation marker and remains running until release", async () => {
   const factory = vm.runInNewContext(
     `(${serviceSource.replace("export default", "").trim().replace(/;$/, "")})`,
