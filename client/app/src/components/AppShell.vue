@@ -75,6 +75,7 @@ import {
   type ViewTarget,
 } from "../layout/navigation";
 import ViewHost from "../layout/ViewHost.vue";
+import { guideNavigationKey } from "../user-guide/guide";
 import WorkspaceLoading from "../layout/components/WorkspaceLoading.vue";
 const WorkspaceLayout = defineAsyncComponent(
   () => import("../layout/components/WorkspaceLayout.vue"),
@@ -492,6 +493,11 @@ async function open(
     return false;
   }
 }
+provide(
+  guideNavigationKey,
+  computed(() => (document.value ? (target) => open(target) : undefined)),
+);
+
 async function newConversation({
   address,
   reference,

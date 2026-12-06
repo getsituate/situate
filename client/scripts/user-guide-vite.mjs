@@ -1,3 +1,4 @@
+import appLinks from "../app/src/user-guide/app-links.json" with { type: "json" };
 import { compileUserGuide } from "./user-guide.mjs";
 
 const directory = "user-guide/";
@@ -7,15 +8,26 @@ const mediaTypes = {
   webp: "image/webp",
 };
 
-export function userGuidePlugin(compile = compileUserGuide) {
+export function userGuidePlugin(compile = compileUserGuide, links = appLinks) {
   const files = new Map();
   return {
     name: "user-guide",
     async config() {
       const { chapters, featured, articles, assets } = await compile();
-      const troubleshooting = articles
-        .find(({ id }) => id === "connect-an-ai-provider")
-        ?.sections.some(({ id }) => id === "connection-troubleshooting");
+      for (const [key, { article, section }] of Object.entries(links)) {
+        const target = articles.find(({ id }) => id === article);
+        if (!target)
+          throw new Error(
+            `Handbook link "${key}": missing article "${article}".`,
+          );
+        if (
+          section !== undefined &&
+          !target.sections.some(({ id }) => id === section)
+        )
+          throw new Error(
+            `Handbook link "${key}": missing section "${article}#${section}".`,
+          );
+      }
       files.clear();
       const rewriteMedia = (article) => ({
         ...article,
@@ -45,12 +57,6 @@ export function userGuidePlugin(compile = compileUserGuide) {
           throw new Error(`Unsupported user guide media path: ${path}`);
         files.set(directory + path, { source, type });
       }
-      return {
-        define: {
-          "import.meta.env.SITUATE_GUIDE_CONNECTION_HELP":
-            JSON.stringify(!!troubleshooting),
-        },
-      };
     },
     configureServer(server) {
       server.middlewares.use((request, response, next) => {

@@ -69,6 +69,9 @@ test("guide source fingerprints follow the build consumers without making conten
     assert.deepEqual(affected(id, ...published), [], id);
   assert.deepEqual(affected("design-website-browser", vite), []);
   assert.deepEqual(affected("client-scripts-unit", compilerTest), []);
+  const guideLinks = "client/app/src/user-guide/app-links.json";
+  for (const id of ["client-user-guide", "client-types"])
+    assert.deepEqual(affected(id, guideLinks), [guideLinks], id);
   assert.deepEqual(affected("design-contracts", ...files), [projectReadme]);
   const calloutInputs = [
     "design/brand/guide-callouts.css",

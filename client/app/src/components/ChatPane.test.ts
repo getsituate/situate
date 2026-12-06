@@ -1,7 +1,7 @@
 import "../ui/popover-test-environment";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { enableAutoUnmount, flushPromises, mount } from "@vue/test-utils";
-import { nextTick, shallowReactive } from "vue";
+import { nextTick, shallowReactive, shallowRef } from "vue";
 import { closeChats, refreshWorkspaceChats, type ChatState } from "../ai/chat";
 import type { ContentReference } from "../files/content-reference";
 import ChatPane from "./ChatPane.vue";
@@ -9,6 +9,8 @@ import { onboardingSession, retainOnboarding } from "../onboarding/session";
 import { newOnboardingRecord } from "../onboarding/types";
 import { setupQuestion } from "../onboarding/questions";
 import { dictation, noticePresentation } from "../dictation/runtime";
+import { guideNavigationKey } from "../user-guide/guide";
+import type { PresentationValue } from "../layout/navigation";
 
 const mocks = vi.hoisted(() => ({
   chat: vi.fn(),
@@ -423,6 +425,57 @@ function pane(props: Record<string, unknown> = {}, stubTranscript = true) {
     });
   return wrapper;
 }
+
+test("keeps the provider error open if help navigation fails and does not reopen it after returning from help", async () => {
+  const chat = service();
+  chat.state.error = "native.ai.protocol.providerRejected";
+  chat.state.workBlocks = [
+    { id: "failed-run", messageCount: 1, outcome: "error" },
+  ];
+  mocks.chat.mockReturnValue(chat);
+  const navigate = vi
+    .fn()
+    .mockResolvedValueOnce(false)
+    .mockResolvedValueOnce(true);
+  const openChat = (presentation?: PresentationValue) =>
+    mount(ChatPane, {
+      props: {
+        workspaceScope: "one",
+        conversationId: "topic",
+        embedded: true,
+        presentation,
+      },
+      global: {
+        provide: { [guideNavigationKey]: shallowRef(navigate) },
+        stubs: { ChatTranscript: true, ChatActivity: true },
+      },
+    });
+  const wrapper = openChat();
+  await flushPromises();
+  const help = () => wrapper.get("dialog[open] .situate-button--primary");
+  expect(help().text()).toBe("⟦userGuide.openHelp⟧");
+  await help().trigger("click");
+  await flushPromises();
+  expect(wrapper.get("dialog[open]").isVisible()).toBe(true);
+  expect(navigate).toHaveBeenLastCalledWith({
+    kind: "view",
+    viewId: "user-guide",
+    contentId: "when-the-ai-provider-cannot-reply",
+  });
+
+  await help().trigger("click");
+  await flushPromises();
+  expect(wrapper.find("dialog[open]").exists()).toBe(false);
+  const presentation = wrapper
+    .emitted<[PresentationValue]>("presentation")!
+    .at(-1)![0];
+  wrapper.unmount();
+  const restored = openChat(presentation);
+  await flushPromises();
+  expect(restored.find("dialog[open]").exists()).toBe(false);
+  expect(restored.get("textarea").element.value).toBe("Shared draft");
+  expect(chat.send).not.toHaveBeenCalled();
+});
 
 test("an existing connection that is not selected leaves the conversation readable", async () => {
   const chat = service();

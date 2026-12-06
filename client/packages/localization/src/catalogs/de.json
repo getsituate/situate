@@ -118,6 +118,7 @@
   "userGuide.readFailed": "Das mit der App gelieferte Handbuch konnte nicht geladen werden.",
   "userGuide.articleMissing": "Diese Seite oder dieser Abschnitt ist in dieser Version des Handbuchs nicht enthalten.",
   "userGuide.connectionHelp": "Verbindungshilfe",
+  "userGuide.openHelp": "Hilfe im Handbuch",
   "userGuide.englishFallback": "Diese Anleitung ist nur auf Englisch verfügbar.",
   "userGuide.callout.note": "Hinweis",
   "userGuide.callout.tip": "Tipp",
