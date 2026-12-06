@@ -456,7 +456,7 @@ test("keeps the provider error open if help navigation fails and does not reopen
   expect(help().text()).toBe("⟦userGuide.openHelp⟧");
   await help().trigger("click");
   await flushPromises();
-  expect(help().exists()).toBe(true);
+  expect(wrapper.get("dialog[open]").isVisible()).toBe(true);
   expect(navigate).toHaveBeenLastCalledWith({
     kind: "view",
     viewId: "user-guide",
