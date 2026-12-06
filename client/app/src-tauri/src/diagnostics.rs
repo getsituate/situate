@@ -143,6 +143,35 @@ fn initialize(app: &tauri::AppHandle) -> std::io::Result<Runtime> {
     })
 }
 
+#[cfg(desktop)]
+pub(crate) fn desktop_log_dir(app: &tauri::AppHandle) -> std::io::Result<PathBuf> {
+    app.path()
+        .app_log_dir()
+        .map(|dir| dir.join("diagnostics"))
+        .map_err(std::io::Error::other)
+}
+
+#[tauri::command]
+pub(crate) async fn diagnostics_open_log_folder(
+    window: tauri::WebviewWindow,
+) -> Result<(), &'static str> {
+    const FAILED: &str = "diagnostics.openLogFolderFailed";
+    crate::recovery::local_window(&window).map_err(|_| FAILED)?;
+    #[cfg(desktop)]
+    {
+        let directory = desktop_log_dir(window.app_handle()).map_err(|_| FAILED)?;
+        tauri::async_runtime::spawn_blocking(move || {
+            std::fs::create_dir_all(&directory)?;
+            situate_host::external::open(directory.as_os_str())
+        })
+        .await
+        .map_err(|_| FAILED)?
+        .map_err(|_| FAILED)
+    }
+    #[cfg(mobile)]
+    Err(FAILED)
+}
+
 fn directories(app: &tauri::AppHandle) -> std::io::Result<(PathBuf, PathBuf, String)> {
     #[cfg(mobile)]
     {
@@ -167,11 +196,7 @@ fn directories(app: &tauri::AppHandle) -> std::io::Result<(PathBuf, PathBuf, Str
     }
     #[cfg(desktop)]
     {
-        let logs = app
-            .path()
-            .app_log_dir()
-            .map_err(std::io::Error::other)?
-            .join("diagnostics");
+        let logs = desktop_log_dir(app)?;
         let identity = app
             .path()
             .app_local_data_dir()

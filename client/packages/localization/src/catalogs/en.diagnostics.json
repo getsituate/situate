@@ -1,5 +1,7 @@
 {
   "diagnostics.title": "Diagnostics",
+  "diagnostics.openLogFolder": "Open log folder",
+  "diagnostics.openLogFolderFailed": "The log folder couldn’t be opened.",
   "diagnostics.history": "Recent incidents",
   "diagnostics.localHistory": "Incident history stays on this device.",
   "diagnostics.empty": "No unexpected incidents recorded.",

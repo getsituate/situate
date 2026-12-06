@@ -482,6 +482,7 @@ function change(field: "language" | keyof Formats, event: Event): void {
             :key="diagnosticPageVisit"
             :history="incidentHistory"
             :requested="incidentRequest"
+            :mobile="mobile"
             @reviewed="emit('incidentReviewed')"
           />
           <UpdateSettings v-if="page === 'updates' && updates.supported" />

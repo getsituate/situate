@@ -1,0 +1,34 @@
+{
+  "schemaVersion": 2,
+  "id": "open-diagnostic-log-folder",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": [
+        {
+          "id": "open-diagnostic-log-folder",
+          "type": "new",
+          "platforms": ["macos"],
+          "title": "Open the log folder",
+          "paragraphs": [
+            "Open the log folder in Finder from Diagnostics in Settings."
+          ]
+        }
+      ]
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": [
+        {
+          "id": "open-diagnostic-log-folder",
+          "type": "new",
+          "platforms": ["macos"],
+          "title": "Logordner öffnen",
+          "paragraphs": [
+            "Öffne den Logordner direkt aus dem Bereich „Diagnose“ in den Einstellungen im Finder."
+          ]
+        }
+      ]
+    }
+  }
+}
