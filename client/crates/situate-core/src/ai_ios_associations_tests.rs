@@ -150,24 +150,112 @@ fn existing_connection_at_current_path_wins_without_merging_older_credentials() 
     assert_eq!(migrated.bindings().unwrap().locations, expected);
 }
 
+#[cfg(target_os = "macos")]
+fn var_alias(path: &Path) -> PathBuf {
+    Path::new("/").join(path.strip_prefix("/private").unwrap())
+}
+
+#[cfg(target_os = "macos")]
 #[test]
-fn a_new_connection_does_not_replace_ambiguous_legacy_associations() {
-    let temp = tempfile::tempdir().unwrap();
-    let containers = temp.path().canonicalize().unwrap().join(CONTAINERS);
-    let current = containers.join(CURRENT);
+fn ios_container_aliases_share_an_association_but_do_not_adopt_sibling_workspaces() {
+    let temp = tempfile::tempdir_in("/private/var/tmp").unwrap();
+    let containers = temp.path().join(CONTAINERS);
+    let (old, current) = (containers.join(OLD), containers.join(CURRENT));
+    prepare(&old);
+    let keys = Keys::default();
+    let stored = open(&documents(&old).join(WORKSPACE), &device(&old));
+    let connection = id();
+    save(&stored, &keys, &connection, None, "saved", false);
+    drop(stored);
+    fs::rename(old, &current).unwrap();
+
+    let elsewhere = current.join("Documents-copy").join(WORKSPACE);
+    fs::create_dir_all(elsewhere.join(".situate")).unwrap();
+    assert_eq!(
+        Storage::open(&elsewhere, "outside")
+            .unwrap()
+            .with_ios_device_store(&device(&current), &var_alias(&documents(&current)))
+            .err()
+            .as_deref(),
+        Some(ASSOCIATION_REQUIRED)
+    );
+    let storage = Storage::open(&documents(&current).join(WORKSPACE), "inside")
+        .unwrap()
+        .with_ios_device_store(&device(&current), &var_alias(&documents(&current)))
+        .unwrap();
+    assert_eq!(
+        storage.selected_connection().unwrap().unwrap().id,
+        connection
+    );
+    assert!(
+        storage
+            .load_connection(&keys, &connection)
+            .unwrap()
+            .is_some()
+    );
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn ambiguous_aliases_in_the_current_container_are_left_unbound() {
+    let temp = tempfile::tempdir_in("/private/var/tmp").unwrap();
+    let current = temp.path().join(CONTAINERS).join(CURRENT);
     prepare(&current);
-    let path = device(&current).join("associations.json");
+    let workspace = documents(&current).join(WORKSPACE);
     let legacy = serde_json::json!({"version":1,"locations":{
-        id(): documents(&containers.join(OLD)).join(WORKSPACE),
-        id(): documents(&containers.join(NEXT)).join(WORKSPACE),
+        id(): &workspace,
+        id(): var_alias(&workspace),
     }})
     .to_string();
+    let path = device(&current).join("associations.json");
     fs::write(&path, &legacy).unwrap();
 
     let storage = ios(&current, WORKSPACE).unwrap();
     assert!(storage.connection_manifest().unwrap().is_none());
-    assert_eq!(fs::read_to_string(&path).unwrap(), legacy);
+    assert_eq!(fs::read_to_string(path).unwrap(), legacy);
+}
+
+#[test]
+fn a_new_connection_does_not_replace_ambiguous_legacy_associations() {
+    let temp = tempfile::tempdir().unwrap();
+    let containers = temp.path().canonicalize().unwrap().join(CONTAINERS);
+    let (old, current) = (containers.join(OLD), containers.join(CURRENT));
+    prepare(&old);
     let keys = Keys::default();
+    let stored = open(&documents(&old).join(WORKSPACE), &device(&old));
+    let original = id();
+    save(&stored, &keys, &original, None, "original sign-in", false);
+    let manifest = stored.connection_manifest().unwrap().unwrap();
+    let secret = Storage::secret_name(&manifest, &manifest.connections[0]);
+    let ciphertext = fs::read(device(&old).join(&secret)).unwrap();
+    let mut bindings = stored.bindings().unwrap();
+    for container in [NEXT, "cfbee5b8-2190-4b37-a0bf-c427b7fda815"] {
+        let empty = id();
+        bindings.locations.insert(
+            empty.clone(),
+            documents(&containers.join(container)).join(WORKSPACE),
+        );
+        fs::write(
+            device(&old).join(format!("{empty}-{MANIFEST}")),
+            serde_json::to_vec(&Manifest {
+                version: 1,
+                workspace_id: empty,
+                selected: None,
+                connections: vec![],
+            })
+            .unwrap(),
+        )
+        .unwrap();
+    }
+    stored.save_bindings(bindings).unwrap();
+    let legacy = fs::read_to_string(device(&old).join("associations.json")).unwrap();
+    drop(stored);
+    fs::rename(old, &current).unwrap();
+    let path = device(&current).join("associations.json");
+
+    let storage = ios(&current, WORKSPACE).unwrap();
+    assert!(storage.connection_manifest().unwrap().is_none());
+    assert_eq!(fs::read_to_string(&path).unwrap(), legacy);
     let connection = id();
     save(
         &storage,
@@ -194,6 +282,7 @@ fn a_new_connection_does_not_replace_ambiguous_legacy_associations() {
         retained,
         serde_json::from_str::<Binding>(&legacy).unwrap().locations
     );
+    assert_eq!(fs::read(device(&current).join(secret)).unwrap(), ciphertext);
 }
 
 #[test]

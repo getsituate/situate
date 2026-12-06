@@ -1,0 +1,34 @@
+{
+  "schemaVersion": 2,
+  "id": "ios-ai-connection-recovery",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": [
+        {
+          "id": "ios-ai-connection-recovery",
+          "type": "fixed",
+          "platforms": ["macos"],
+          "title": "Add an AI connection after a loading error",
+          "paragraphs": [
+            "If your saved connections could not be loaded, you can still open connection setup under AI & models."
+          ]
+        }
+      ]
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": [
+        {
+          "id": "ios-ai-connection-recovery",
+          "type": "fixed",
+          "platforms": ["macos"],
+          "title": "KI-Verbindung nach einem Ladefehler hinzufügen",
+          "paragraphs": [
+            "Wenn deine gespeicherten Verbindungen nicht geladen werden konnten, kannst du unter „KI & Modelle“ trotzdem die Einrichtung einer neuen Verbindung öffnen."
+          ]
+        }
+      ]
+    }
+  }
+}

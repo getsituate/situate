@@ -1,12 +1,15 @@
 use super::*;
+use situate_host_api::fs::ios_path_components;
 use std::path::Component;
 
 impl Storage {
     pub fn with_ios_device_store(self, path: &Path, documents: &Path) -> Result<Self, String> {
         let mut storage = self.with_device_store(path)?;
-        let relative = storage
-            .location
-            .strip_prefix(documents)
+        if !documents.is_absolute() {
+            return Err(ASSOCIATION_REQUIRED.into());
+        }
+        let relative = ios_path_components(&storage.location)
+            .strip_prefix(ios_path_components(documents))
             .ok()
             .filter(|path| {
                 path.components()
@@ -70,16 +73,23 @@ impl Storage {
         if matching(&|location| location == self.association_location())?.is_some() {
             return Ok(None);
         }
-        let exact = matching(&|location| location == self.location)?;
-        if exact.is_some() {
-            return Ok(exact);
+        // Ambiguous old records stay unbound so the user can connect again without replacing them.
+        match matching(&|location| {
+            location.is_absolute()
+                && ios_path_components(location) == ios_path_components(&self.location)
+        }) {
+            Ok(Some(id)) => return Ok(Some(id)),
+            Err(_) => return Ok(None),
+            Ok(None) => {}
         }
-        let Some(containers) = container_parent(documents) else {
+        let Some(containers) = container_parent(documents).map(ios_path_components) else {
             return Ok(None);
         };
-        // Ambiguous old records stay unbound so the user can connect again without replacing them.
         Ok(matching(&|location| {
-            let Ok(tail) = location.strip_prefix(containers) else {
+            if !location.is_absolute() {
+                return false;
+            }
+            let Ok(tail) = ios_path_components(location).strip_prefix(containers) else {
                 return false;
             };
             let mut parts = tail.components();

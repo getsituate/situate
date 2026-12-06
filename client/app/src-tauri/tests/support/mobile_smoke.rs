@@ -484,6 +484,21 @@ pub(crate) fn mobile_smoke_shell_close_ready() -> Result<bool, String> {
     Ok(regular(&file, 64).is_ok_and(|bytes| bytes == b"closing\n"))
 }
 
+fn check_login_coordination(app: &tauri::AppHandle, location: &Location) -> Result<(), String> {
+    let storage = crate::ai::login::login_storage(app, location)?;
+    let _credentials = storage.lock_credentials()?;
+    let (send, receive) = std::sync::mpsc::channel();
+    let (app, location) = (app.clone(), location.clone());
+    tauri::async_runtime::spawn_blocking(move || {
+        let result = crate::files::CoordinatedAccess::begin(&app, &location)
+            .and_then(|mut access| access.finish());
+        let _ = send.send(result);
+    });
+    receive
+        .recv_timeout(std::time::Duration::from_secs(5))
+        .map_err(|_| "Pending AI sign-in blocked workspace file access".to_owned())?
+}
+
 #[tauri::command]
 pub(crate) async fn mobile_smoke_prepare(
     app: tauri::AppHandle,
@@ -498,6 +513,7 @@ pub(crate) async fn mobile_smoke_prepare(
             crate::ai::e2e::configure(&app, location, "gpt-4.1-mini", &run.token, run.phase == "exercise")?;
             if run.phase == "exercise" {
                 use situate_core::plugins::{publication, runtime, sources};
+                check_login_coordination(&app, location)?;
                 let _access = crate::files::CoordinatedAccess::begin(&app, location)?;
                 #[cfg(ios_shell_worker)]
                 hold_shell_fifo(&root)?;

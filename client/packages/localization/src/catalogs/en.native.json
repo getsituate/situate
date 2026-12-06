@@ -137,7 +137,7 @@
   "native.ai.endpoint.httpAcknowledgementRequired": "Review the HTTP destination and confirm that you understand the unencrypted connection before continuing.",
   "native.ai.permission.localNetworkDenied": "Local network access is denied. Enable it in system settings to connect to the local model server you selected.",
   "native.ai.permission.localNetwork": "Situate connects to model servers on your local network when you choose them.",
-  "native.ai.storage.associationRequired": "This workspace was copied or moved. Choose how to use its connections in AI & models.",
+  "native.ai.storage.associationRequired": "Situate could not verify that the saved AI connections belong to this workspace.",
   "native.ai.secureStore.unavailable": "Secure storage is unavailable on this device. Set up the operating system’s secure storage before signing in.",
   "native.ai.secureStore.locked": "Unlock your device or its secure storage, then try again.",
   "native.ai.secureStore.missing": "This device no longer has the key for the saved sign-in. Sign in again.",

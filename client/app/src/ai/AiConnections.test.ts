@@ -218,6 +218,20 @@ test("a fresh device offers ordinary setup without move, copy or association act
     button(wrapper, "ai.connections.add").attributes("disabled"),
   ).toBeUndefined();
 });
+test("a connection list error still lets the user open setup", async () => {
+  vi.mocked(listConnections).mockRejectedValue("native.ai.storage.busy");
+  const wrapper = mount(AiConnections, { props: { scope: "garden" } });
+  await flushPromises();
+
+  expect(wrapper.get("[role=alert]").text()).toContain(
+    "⟦native.ai.storage.busy⟧",
+  );
+  const add = button(wrapper, "ai.connections.add");
+  expect(add.attributes("disabled")).toBeUndefined();
+  await add.trigger("click");
+  expect(wrapper.get("h1").text()).toBe("⟦ai.chooseAProvider⟧");
+  expect(wrapper.emitted("changed")).toBeUndefined();
+});
 test("failed selection retains current identity and list without emitting success", async () => {
   vi.mocked(selectConnection).mockRejectedValue("native.ai.storage.busy");
   const wrapper = mount(AiConnections, { props: { scope: "garden" } });

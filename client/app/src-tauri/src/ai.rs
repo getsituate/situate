@@ -698,15 +698,21 @@ pub(crate) fn local_storage(
     location: &situate_core::workspaces::Location,
 ) -> Result<Storage, String> {
     let access = crate::files::CoordinatedAccess::begin(app, location)?;
-    let path =
-        crate::files::local_root(app, location)?.ok_or("native.ai.access.providerStorage")?;
-    let storage = Storage::open(&path, &location.id)?;
+    let storage = open_workspace_storage(app, location)?;
     if access.needs_release() {
         let releases = app.state::<Ai>().release_operations(&location.id)?;
         Ok(storage.with_access_guard(releases.guard(access)))
     } else {
         Ok(storage)
     }
+}
+fn open_workspace_storage(
+    app: &tauri::AppHandle,
+    location: &situate_core::workspaces::Location,
+) -> Result<Storage, String> {
+    let path =
+        crate::files::local_root(app, location)?.ok_or("native.ai.access.providerStorage")?;
+    Storage::open(&path, &location.id)
 }
 fn storage(
     app: &tauri::AppHandle,
@@ -720,8 +726,10 @@ pub(crate) fn unrecovered_storage(
     app: &tauri::AppHandle,
     location: &situate_core::workspaces::Location,
 ) -> Result<Storage, String> {
+    attach_device_store(app, local_storage(app, location)?)
+}
+fn attach_device_store(app: &tauri::AppHandle, storage: Storage) -> Result<Storage, String> {
     let directory = credential_directory(app)?;
-    let storage = local_storage(app, location)?;
     #[cfg(target_os = "ios")]
     {
         let documents = app
