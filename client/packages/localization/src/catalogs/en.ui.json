@@ -109,6 +109,8 @@
   "chat.stopDetails": "About stopping",
   "chat.stopConsequences": "Requests already received by the provider may still be charged. Stopping does not undo actions already taken.",
   "chat.actionFailed": "Action failed",
+  "chat.modelProviderErrorTitle": "No usable response from the AI provider",
+  "chat.modelProviderErrorMessage": "Situate couldn’t complete the response.",
   "settings.ai.smallModel": "Small Model",
   "settings.ai.smallModelInfo": "About Small Model",
   "settings.ai.smallModelHelp": "For conversation titles and activity comments.",

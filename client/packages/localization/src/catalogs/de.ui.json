@@ -109,6 +109,8 @@
   "chat.stopDetails": "Hinweise zum Stoppen",
   "chat.stopConsequences": "Bereits beim Anbieter eingegangene Anfragen können weiterhin Kosten verursachen. Bereits ausgeführte Aktionen werden durch das Stoppen nicht rückgängig gemacht.",
   "chat.actionFailed": "Aktion fehlgeschlagen",
+  "chat.modelProviderErrorTitle": "Keine nutzbare Antwort vom KI-Anbieter",
+  "chat.modelProviderErrorMessage": "Situate konnte die Antwort nicht abschließen.",
   "settings.ai.smallModel": "Small Model",
   "settings.ai.smallModelInfo": "Über das Small Model",
   "settings.ai.smallModelHelp": "Für Gesprächstitel und Aktivitätskommentare.",

@@ -5,6 +5,8 @@ import {
   type DOMWrapper,
 } from "@vue/test-utils";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { shallowRef } from "vue";
+import { guideNavigationKey } from "../user-guide/guide";
 import AiConnections from "./AiConnections.vue";
 import {
   forgetConnection,
@@ -23,12 +25,6 @@ vi.mock("./api", async (original) => ({
   removeConnection: vi.fn(),
   renameConnection: vi.fn(),
   selectConnection: vi.fn(),
-}));
-const guideBuild = vi.hoisted(() => ({ connectionHelp: false }));
-vi.mock("../user-guide/guide", () => ({
-  get hasConnectionGuide() {
-    return guideBuild.connectionHelp;
-  },
 }));
 enableAutoUnmount(afterEach);
 const first: Status = {
@@ -53,7 +49,6 @@ const second: Status = {
   },
 };
 beforeEach(() => {
-  guideBuild.connectionHelp = false;
   vi.clearAllMocks();
   vi.mocked(listConnections).mockResolvedValue([first, second]);
   vi.mocked(getStatus).mockResolvedValue(first);
@@ -90,9 +85,9 @@ test("same-provider connections have distinct rows and a separate chat connectio
   expect(wrapper.emitted("changed")).toHaveLength(1);
 });
 test.each([false, true])(
-  "offers help for a connection that needs attention only when a troubleshooting guide is bundled (%s)",
-  async (enabled) => {
-    guideBuild.connectionHelp = enabled;
+  "offers troubleshooting for a connection that needs attention only with a guide navigation host (%s)",
+  async (hosted) => {
+    const navigate = vi.fn(async () => true);
     vi.mocked(listConnections).mockResolvedValue([
       first,
       { ...second, available: false },
@@ -102,17 +97,26 @@ test.each([false, true])(
         reason: "native.ai.model.savedUnavailable",
       },
     ]);
-    const wrapper = mount(AiConnections, { props: { scope: "garden" } });
+    const wrapper = mount(AiConnections, {
+      props: { scope: "garden" },
+      global: {
+        provide: hosted ? { [guideNavigationKey]: shallowRef(navigate) } : {},
+      },
+    });
     await flushPromises();
 
     const [ready, unavailable, needsAttention] = wrapper.findAll("li");
     expect(button(ready, "userGuide.connectionHelp")).toBeUndefined();
     const reconnectHelp = button(unavailable, "userGuide.connectionHelp");
     const modelHelp = button(needsAttention, "userGuide.connectionHelp");
-    if (enabled) {
+    if (hosted) {
       expect(reconnectHelp).toBeDefined();
       await modelHelp.trigger("click");
-      expect(wrapper.emitted("connectionHelp")).toEqual([[]]);
+      expect(navigate).toHaveBeenCalledWith({
+        kind: "view",
+        viewId: "user-guide",
+        contentId: "connect-an-ai-provider#connection-troubleshooting",
+      });
     } else {
       expect(reconnectHelp).toBeUndefined();
       expect(modelHelp).toBeUndefined();

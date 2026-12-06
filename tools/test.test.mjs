@@ -860,6 +860,7 @@ test("changed guide sources schedule the client and website contracts", (t) => {
     "--test",
     "--test-concurrency=1",
     "client/scripts/user-guide.test.mjs",
+    "client/scripts/user-guide-vite.test.mjs",
   ]);
   assert.deepEqual(
     plan.suites.filter(({ kind }) => kind === "browser").map(({ id }) => id),

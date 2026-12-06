@@ -35,6 +35,7 @@ import {
   type ShortcutHint,
 } from "@situate/ui";
 import SituateErrorScreen from "./SituateErrorScreen.vue";
+import GuideLink from "../user-guide/GuideLink.vue";
 import ChatGreeting from "./chat/ChatGreeting.vue";
 import ChatAccessWelcome from "./chat/ChatAccessWelcome.vue";
 import { chooseGreeting } from "./chat/greetings";
@@ -665,6 +666,9 @@ const presentedError = computed(() => {
     return undefined;
   return !unsaved.value && state?.error;
 });
+const providerRejected = computed(
+  () => presentedError.value === "native.ai.protocol.providerRejected",
+);
 watch([chat, presentedError], () => {
   errorDismissed.value = false;
 });
@@ -672,6 +676,7 @@ watch(chat, () => {
   actionError.value = "";
 });
 async function dismissError() {
+  retainProviderErrorDismissal();
   errorDismissed.value = true;
   await nextTick();
   composer.value?.focus();
@@ -682,6 +687,31 @@ const initial =
   !Array.isArray(props.presentation)
     ? (props.presentation as Record<string, PresentationValue>)
     : {};
+const providerErrorWork = computed(() => {
+  const state = chat.value?.state;
+  const work = state?.workBlocks.at(-1);
+  return providerRejected.value &&
+    state &&
+    state.error === presentedError.value &&
+    work?.outcome === "error" &&
+    work.messageCount === state.transcript.length
+    ? work.id
+    : undefined;
+});
+let dismissedProviderWork =
+  typeof initial.dismissedProviderWork === "string"
+    ? initial.dismissedProviderWork
+    : undefined;
+const providerErrorWasDismissed = computed(
+  () =>
+    !!providerErrorWork.value &&
+    providerErrorWork.value === initial.dismissedProviderWork,
+);
+function retainProviderErrorDismissal() {
+  if (!providerErrorWork.value) return;
+  dismissedProviderWork = providerErrorWork.value;
+  publishPresentation();
+}
 const greetingKey = chooseGreeting(initial.greetingKey);
 const greetingSeen = initial.greetingSeen === true;
 const greetingText = computed(
@@ -717,6 +747,7 @@ function publishPresentation(): void {
     selectionDirection,
     greetingKey,
     greetingSeen: true,
+    ...(dismissedProviderWork ? { dismissedProviderWork } : {}),
     ...(developmentPresentation.value !== null
       ? { development: developmentPresentation.value }
       : {}),
@@ -1203,7 +1234,7 @@ defineExpose({
           >
             <SituateDialog
               v-if="presentedError && !unsaved && !loadError"
-              :open="!errorDismissed"
+              :open="!errorDismissed && !providerErrorWasDismissed"
               :aria-labelledby="`${titleId}-error-title`"
               :aria-describedby="`${titleId}-error-description`"
               @cancel.prevent="dismissError"
@@ -1214,13 +1245,19 @@ defineExpose({
                     t(
                       accessReadError && presentedError === accessReadError
                         ? "chat.accessReadFailedTitle"
-                        : "chat.actionFailed",
+                        : providerRejected
+                          ? "chat.modelProviderErrorTitle"
+                          : "chat.actionFailed",
                     )
                   }}
                 </h2>
               </template>
               <p :id="`${titleId}-error-description`" role="alert">
-                {{ localizeError(presentedError) }}
+                {{
+                  providerRejected
+                    ? t("chat.modelProviderErrorMessage")
+                    : localizeError(presentedError)
+                }}
               </p>
               <template #actions>
                 <slot name="error-actions" />
@@ -1239,6 +1276,14 @@ defineExpose({
                 >
                   {{ t("settings.ai.dismiss") }}
                 </SituateButton>
+                <GuideLink
+                  v-if="providerRejected"
+                  destination="modelProviderError"
+                  @opening="retainProviderErrorDismissal"
+                  @opened="errorDismissed = true"
+                >
+                  {{ t("userGuide.openHelp") }}
+                </GuideLink>
               </template>
             </SituateDialog>
             <SituateDialog
