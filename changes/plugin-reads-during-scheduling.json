@@ -1,0 +1,34 @@
+{
+  "schemaVersion": 2,
+  "id": "plugin-reads-during-scheduling",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": [
+        {
+          "id": "plugin-reads-during-scheduling",
+          "type": "fixed",
+          "platforms": ["macos"],
+          "title": "Prevent read errors during scheduled plugin activities",
+          "paragraphs": [
+            "Plugin activities no longer fail to read data because Situate is checking for other activities that are due."
+          ]
+        }
+      ]
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": [
+        {
+          "id": "plugin-reads-during-scheduling",
+          "type": "fixed",
+          "platforms": ["macos"],
+          "title": "Lesefehler bei geplanten Plugin-Aktivitäten verhindern",
+          "paragraphs": [
+            "Plugin-Aktivitäten können Daten lesen, während Situate prüft, ob weitere Aktivitäten fällig sind."
+          ]
+        }
+      ]
+    }
+  }
+}
