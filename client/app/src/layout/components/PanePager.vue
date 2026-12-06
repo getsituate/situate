@@ -223,7 +223,7 @@ onBeforeUnmount(() => {
 .pager-viewport {
   overflow: hidden;
   width: 100%;
-  touch-action: pan-y pinch-zoom;
+  touch-action: pan-y;
   user-select: none;
   -webkit-user-select: none;
   cursor: grab;
