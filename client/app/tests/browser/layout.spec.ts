@@ -123,6 +123,35 @@ for (const width of [320, 375, 768, 1183, 1184, 1280, 1440]) {
   });
 }
 
+test.describe("touch navigation", () => {
+  test.use({
+    hasTouch: true,
+    isMobile: true,
+    viewport: { width: 375, height: 800 },
+  });
+
+  test("moves focus into and out of the drawer on tap without showing tooltips", async ({
+    page,
+  }) => {
+    await workspaceFixture(page, shellState);
+    await page.clock.install();
+    await page.goto("/");
+    const open = page.getByRole("button", { name: "Open navigation" });
+    const close = page.getByRole("button", { name: "Close navigation" });
+    const tooltips = page.locator('[role="tooltip"]');
+
+    await open.tap();
+    await expect(close).toBeFocused();
+    await page.clock.runFor(500);
+    await expect(tooltips).toHaveCount(0);
+
+    await close.tap();
+    await expect(open).toBeFocused();
+    await page.clock.runFor(500);
+    await expect(tooltips).toHaveCount(0);
+  });
+});
+
 test("navigation remains reachable at fractional viewport widths", async ({
   page,
 }) => {

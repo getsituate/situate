@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, useId, watch } from "vue";
+import { invoke, isTauri } from "@tauri-apps/api/core";
 import { formatDateTime, formatNumber, t } from "@situate/localization";
 import {
   SituateButton,
@@ -18,7 +19,9 @@ import { prepareProblemReport } from "../errors/report";
 const props = defineProps<{
   history: IncidentHistory;
   requested?: DiagnosticIncident;
+  mobile?: boolean;
 }>();
+const native = isTauri();
 const emit = defineEmits<{ reviewed: [] }>();
 const id = useId();
 const selected = ref<DiagnosticIncident>();
@@ -27,7 +30,7 @@ const historyList = ref<HTMLElement>();
 const incidentTitle = ref<HTMLElement>();
 const reportButton = ref<InstanceType<typeof SituateButton>>();
 const report = ref<ReturnType<typeof prepareProblemReport>>();
-const saveFailed = ref(false);
+const error = ref<"indicator" | "logFolder">();
 const snapshot = computed(() => props.history.state.snapshot);
 const detail = computed(
   () =>
@@ -154,7 +157,14 @@ async function toggle(event: Event) {
   try {
     await props.history.setIndicator(enabled);
   } catch {
-    saveFailed.value = true;
+    error.value = "indicator";
+  }
+}
+async function openLogFolder() {
+  try {
+    await invoke("diagnostics_open_log_folder");
+  } catch {
+    error.value = "logFolder";
   }
 }
 function openReport(incident: DiagnosticIncident) {
@@ -239,10 +249,22 @@ async function closeReport() {
         @change="toggle"
       />
     </div>
+    <SituateButton
+      v-if="native && !mobile"
+      variant="secondary"
+      @click="openLogFolder"
+    >
+      {{ t("diagnostics.openLogFolder") }}
+    </SituateButton>
     <ErrorDialog
-      :open="saveFailed"
-      :message="t('diagnostics.indicatorFailed')"
-      @dismiss="saveFailed = false"
+      v-if="error"
+      :open="true"
+      :message="
+        error === 'indicator'
+          ? t('diagnostics.indicatorFailed')
+          : t('diagnostics.openLogFolderFailed')
+      "
+      @dismiss="error = undefined"
     />
   </div>
   <article v-else>

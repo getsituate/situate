@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 2,
+  "id": "prevent-app-zoom",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": []
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": []
+    }
+  },
+  "emptyReason": "Disables page zoom in the mobile app; macOS already disables WebView magnification."
+}

@@ -6,12 +6,16 @@ import {
 } from "../diagnostics/incidents";
 import DiagnosticsSettings from "./DiagnosticsSettings.vue";
 
-const invoke = vi.hoisted(() => vi.fn());
-vi.mock("@tauri-apps/api/core", () => ({ invoke }));
+const { invoke, isTauri } = vi.hoisted(() => ({
+  invoke: vi.fn(),
+  isTauri: vi.fn(),
+}));
+vi.mock("@tauri-apps/api/core", () => ({ invoke, isTauri }));
 enableAutoUnmount(afterEach);
 beforeEach(() => {
   Reflect.set(globalThis, "__SITUATE_LOCALIZATION_KEYS__", false);
   invoke.mockReset();
+  isTauri.mockReturnValue(true);
 });
 
 const occurredAt = Date.UTC(2026, 9, 14, 14, 32);
@@ -36,11 +40,11 @@ const incident: DiagnosticIncident = {
   ],
 };
 
-function render(requested?: DiagnosticIncident) {
+function render(requested?: DiagnosticIncident, mobile = false) {
   const history = createIncidentHistory();
   const view = mount(DiagnosticsSettings, {
     attachTo: document.body,
-    props: { history, requested },
+    props: { history, requested, mobile },
   });
   const button = (text: string) =>
     view.findAll("button").find((control) => control.text() === text)!;
@@ -77,6 +81,56 @@ test("retries unavailable history, distinguishes an empty list and labels partia
   expect(view.text()).toContain("Only the most recent records are shown.");
   expect(view.get("li").text()).toContain("3 occurrences");
 });
+
+test("opens the log folder without depending on incident history", async () => {
+  invoke.mockRejectedValueOnce(new Error("history unavailable"));
+  invoke.mockResolvedValueOnce(undefined);
+  const { view, button } = render();
+  await flushPromises();
+
+  expect(view.text()).toContain("Incident history is unavailable.");
+  await button("Open log folder").trigger("click");
+  expect(invoke).toHaveBeenLastCalledWith("diagnostics_open_log_folder");
+  expect(view.find("dialog").exists()).toBe(false);
+});
+
+test("shows a standard error if the log folder cannot be opened", async () => {
+  invoke.mockResolvedValueOnce({
+    indicatorEnabled: false,
+    truncated: false,
+    incidents: [],
+  });
+  invoke.mockRejectedValueOnce(new Error("private log location"));
+  const { view, button } = render();
+  await flushPromises();
+
+  await button("Open log folder").trigger("click");
+  await flushPromises();
+  expect(view.get("dialog").text()).toContain(
+    "The log folder couldn’t be opened.",
+  );
+  expect(view.text()).not.toContain("private log location");
+  await button("Dismiss").trigger("click");
+  expect(view.find("dialog").exists()).toBe(false);
+});
+
+test.each([
+  { native: false, mobile: false },
+  { native: true, mobile: true },
+])(
+  "hides the log folder action outside native desktop (%o)",
+  async ({ native, mobile }) => {
+    isTauri.mockReturnValue(native);
+    invoke.mockResolvedValueOnce({
+      indicatorEnabled: false,
+      truncated: false,
+      incidents: [],
+    });
+    const { button } = render(undefined, mobile);
+    await flushPromises();
+    expect(button("Open log folder")).toBeUndefined();
+  },
+);
 
 test("reviews a grouped occurrence, focuses its detail, and returns focus to its row", async () => {
   invoke.mockImplementation(async (command: string) => {
