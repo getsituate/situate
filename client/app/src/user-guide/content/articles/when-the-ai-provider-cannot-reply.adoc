@@ -1,0 +1,27 @@
+= Continue after an AI provider error
+:description: Check what Situate already did, then decide whether to try again, wait, or switch models.
+
+If Situate says the model service couldn’t complete your request, it didn’t get a usable answer from your AI provider. The message doesn’t tell you whether the provider is having an outage or whether the problem affects only this request.
+
+[[check-what-changed]]
+== Check what changed before trying again
+
+If you asked Situate to make a change, open the place it would show up. For example, if you asked it to add a task, look for the task in your list. Situate may have saved the task before the AI provider stopped responding.
+
+If some work is already done, ask Situate to do only what’s missing. If you only asked a question and didn’t get an answer, you can send it again without checking for changes.
+
+[[if-the-error-returns]]
+== If the error returns
+
+. Check your AI provider’s status page, if it has one. If it reports a problem with the service you use, wait for the provider to resolve it before trying again.
+. If there’s no reported outage, try a short question that doesn’t ask Situate to change anything. If it gets a reply, the model can answer at least some requests. Go back to your original chat and try asking for just the next step.
+. If the short question fails too, try another model if you have one available. In *Settings → AI & models*, turn on *Show model selection in chat*, then choose a different model in the chat. If you choose a different provider, that provider will receive the information needed to answer.
+
+If the error asks you to sign in again or mentions billing or a usage limit, follow that message first. See xref:connect-an-ai-provider.adoc#connection-troubleshooting[troubleshooting your AI connection].
+
+[[if-you-need-help]]
+== If you need help
+
+Note the error message, when it happened, your Situate version, your AI provider and model, and whether a short question also failed. You don’t need to share the contents of your chat to report the problem.
+
+On Mac, if more detail is needed, open *Settings → AI & models → Troubleshooting* and turn on *Record failed model responses* before reproducing the error. Turn recording off when you’re done. Situate keeps the log on your Mac and doesn’t send it automatically. Review the log for private information or credentials before sharing any part of it.

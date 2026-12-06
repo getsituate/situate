@@ -36,7 +36,7 @@ import {
 export { isFeedbackSuite } from "./test-budget.mjs";
 import {
   guideBuildInput,
-  guideCompilerTest,
+  guideTests,
   suiteAffectedFiles,
   suiteSelectionReasons,
 } from "./test-inputs.mjs";
@@ -323,10 +323,10 @@ export function suiteInventory(files, host = process.platform) {
     "client",
     "unit",
     matching(/^client\/scripts\/[^/]+(?<!\.integration)\.test\.mjs$/).filter(
-      (file) => !platformOnly(file) && file !== guideCompilerTest,
+      (file) => !platformOnly(file) && !guideTests.includes(file),
     ),
   );
-  nodeTests("client-user-guide", "client", "unit", [guideCompilerTest]);
+  nodeTests("client-user-guide", "client", "unit", guideTests);
   nodeTests(
     "client-scripts-integration",
     "client",

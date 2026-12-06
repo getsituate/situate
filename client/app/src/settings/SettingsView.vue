@@ -45,7 +45,7 @@ import type { Accent, AppearanceSnapshot } from "./accents";
 import type { WorkspaceTheme } from "./theme-tokens";
 import type { WorkspaceAiSettings } from "../ai/settings";
 import type { PluginRuntime } from "../plugins/runtime";
-import { connectionGuideTarget, guideTarget } from "../user-guide/guide";
+import { guideTarget } from "../user-guide/guide";
 import type { ViewTarget } from "../layout/navigation";
 import "./settings.css";
 const AiSettings = defineAsyncComponent(() => import("./AiSettings.vue"));
@@ -468,7 +468,6 @@ function change(field: "language" | keyof Formats, event: Event): void {
             :workspace-scope="workspaceScope"
             @saved="emit('ai-settings-saved', $event)"
             @connect="emit('connect')"
-            @connection-help="emit('navigate', connectionGuideTarget)"
           >
             <ModelDiagnosticsSettings v-if="page === 'ai' && !mobile" />
           </AiSettings>
@@ -476,6 +475,7 @@ function change(field: "language" | keyof Formats, event: Event): void {
             v-if="page === 'incidents'"
             :history="incidentHistory"
             :requested="incidentRequest"
+            :mobile="mobile"
             @reviewed="emit('incidentReviewed')"
           />
           <UpdateSettings v-if="page === 'updates' && updates.supported" />

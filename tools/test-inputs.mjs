@@ -23,8 +23,12 @@ const fixture =
 const publishedGuide = /^client\/app\/src\/user-guide\/content\//;
 const guideCompiler = "client/scripts/user-guide.mjs";
 const guideVite = "client/scripts/user-guide-vite.mjs";
+const guideLinks = "client/app/src/user-guide/app-links.json";
 const guideAppScript = (file) => file === guideCompiler || file === guideVite;
-export const guideCompilerTest = "client/scripts/user-guide.test.mjs";
+export const guideTests = [
+  "client/scripts/user-guide.test.mjs",
+  "client/scripts/user-guide-vite.test.mjs",
+];
 export const guideBuildInput = (file) =>
   publishedGuide.test(file) ||
   file === guideCompiler ||
@@ -201,7 +205,8 @@ const rules = {
     /^client\/scripts\/plugin-(?:api|components)\.mjs$/.test(file),
   "client-architecture": (file) =>
     app.test(file) || frontend(file) || file === "tools/test.mjs",
-  "client-user-guide": (file) => guideBuildInput(file) || file === guideVite,
+  "client-user-guide": (file) =>
+    guideBuildInput(file) || file === guideVite || file === guideLinks,
   "client-browser-chromium": productBrowser,
   "client-browser-webkit": productBrowser,
   "client-browser-webkit-smoke": productBrowser,
@@ -387,7 +392,7 @@ export function suiteAffectedFiles(suite, files) {
         "client-scripts-unit",
         "client-scripts-integration",
       ].includes(id);
-    if (file === guideCompilerTest)
+    if (guideTests.includes(file))
       return id === "client-user-guide" || id === "root-lint";
     if (/^(?:tools|client\/scripts)\/.*\.test\.mjs$/.test(file))
       return (

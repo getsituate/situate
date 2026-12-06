@@ -3,6 +3,7 @@ import {
   nativeRequests,
   shellState,
   workspaceFixture,
+  type NativeConversationFixture,
 } from "./workspace-fixture";
 import { de, t } from "@situate/localization";
 import type { AssistantMessage } from "../../src/ai/contracts";
@@ -249,6 +250,113 @@ async function showConversation(page: Page, language: "en" | "de" = "en") {
 }
 
 test.use({ localizationMode: "real" });
+
+test("the model provider error dialog opens the guide without retrying the request", async ({
+  page,
+}) => {
+  await workspaceFixture(page, shellState, {
+    localization: {
+      language: "de",
+      formats: { time: "24", date: "dmy-dot", number: "comma-dot" },
+      writable: true,
+    },
+    aiConnection: { provider: "openai", endpoint: null, auth: "api_key" },
+    aiModel: "gpt-4o-mini",
+    aiConversations: [
+      {
+        id,
+        title: "Reading evening",
+        draft: "Meinen Entwurf behalten",
+        messages: [
+          { role: "user", content: "Check the start time", timestamp: 1 },
+        ],
+        runtime: {
+          draftAttachments: [],
+          pending: [],
+          runs: [{ id: "run", state: "error", startedAt: 1, endedAt: 2 }],
+          events: [
+            {
+              id: "end",
+              runId: "run",
+              sequence: 1,
+              type: "work_block_end",
+              data: {
+                workId: "run",
+                messageCount: 1,
+                durationMs: 1200,
+                outcome: "error",
+              },
+            },
+          ],
+        },
+      },
+    ],
+  });
+  await showConversation(page, "de");
+  await page.evaluate((conversation) => {
+    const native = Reflect.get(
+      window,
+      "__nativeConversationFixture",
+    ) as NativeConversationFixture;
+    native.publish("garden", conversation, {
+      error: "native.ai.protocol.providerRejected",
+    });
+  }, id);
+  const dialog = page.getByRole("dialog", {
+    name: "Keine nutzbare Antwort vom KI-Anbieter",
+  });
+  await expect(dialog.getByRole("alert")).toHaveText(
+    "Situate konnte die Antwort nicht abschließen.",
+  );
+  await expect(dialog.getByRole("button", { name: "Schließen" })).toBeFocused();
+  await dialog.getByRole("button", { name: "Hilfe im Handbuch" }).click();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(
+    page.getByRole("heading", {
+      name: "Nach einem Fehler beim KI-Anbieter weiterarbeiten",
+      level: 1,
+    }),
+  ).toBeVisible();
+  await page.getByRole("button", { name: "In diesem Bereich zurück" }).click();
+  await expect(
+    page.getByRole("textbox", { name: "Nachricht", exact: true }),
+  ).toHaveValue("Meinen Entwurf behalten");
+  await expect(dialog).toHaveCount(0);
+  expect(await nativeRequests(page)).toHaveLength(0);
+
+  await page.evaluate((conversation) => {
+    const native = Reflect.get(
+      window,
+      "__nativeConversationFixture",
+    ) as NativeConversationFixture;
+    const { record } = native.snapshot("garden", conversation);
+    record.runtime!.runs.push({
+      id: "second-run",
+      state: "error",
+      startedAt: 3,
+      endedAt: 4,
+    });
+    record.runtime!.events.push({
+      id: "second-end",
+      runId: "second-run",
+      sequence: 2,
+      type: "work_block_end",
+      data: {
+        workId: "second-run",
+        messageCount: 1,
+        durationMs: 1200,
+        outcome: "error",
+      },
+    });
+    native.saveRecord("garden", record, { actionId: "second-run" });
+  }, id);
+  await expect(dialog).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+  await expect(
+    page.getByRole("textbox", { name: "Nachricht", exact: true }),
+  ).toBeFocused();
+});
 
 for (const width of [1280, 390]) {
   test(

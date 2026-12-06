@@ -12,6 +12,7 @@ import { getStatus } from "../ai/api";
 import { invoke } from "@tauri-apps/api/core";
 import { setAnalyticsPreference } from "../analytics/runtime";
 vi.mock("@tauri-apps/api/core", () => ({
+  isTauri: () => false,
   invoke: vi.fn(async (command: string) =>
     command === "model_failure_snapshot" ? false : defaultAiSettings(),
   ),

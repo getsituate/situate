@@ -17,7 +17,6 @@ import type { FilesRequest } from "../files/api";
 import { SituateIconButton, SituateTooltip } from "@situate/ui";
 import AppSidebar from "./AppSidebar.vue";
 import ChatPane from "./ChatPane.vue";
-import AiConnections from "../ai/AiConnections.vue";
 import SettingsView from "../settings/SettingsView.vue";
 import { defaultAiSettings } from "../ai/settings";
 import { emptyRuntime } from "../ai/queue-runtime";
@@ -1211,6 +1210,25 @@ describe("workspace view host", () => {
       }),
     );
     vi.stubGlobal("fetch", fetchCatalog);
+    const native = vi.mocked(invoke).getMockImplementation()!;
+    vi.mocked(invoke).mockImplementation(async (command, args) => {
+      if (command === "ai_connections")
+        return [
+          {
+            config: {
+              connectionId: "personal",
+              label: "Personal",
+              provider: "openai",
+              endpoint: null,
+            },
+            available: false,
+            reason: null,
+            selectedModel: null,
+            modelError: null,
+          },
+        ];
+      return native(command, args);
+    });
     const wrapper = await mountHost();
     const ui = workspaceUi("garden");
     await ui.coordinator.open({ kind: "view", viewId: "settings" });
@@ -1241,7 +1259,7 @@ describe("workspace view host", () => {
     });
     await category("⟦settings.ai.title⟧").trigger("click");
     await settleViews();
-    wrapper.getComponent(AiConnections).vm.$emit("connectionHelp");
+    await hostButton(wrapper, "⟦userGuide.connectionHelp⟧").trigger("click");
     await settleViews();
     expect(currentEntry(navigation()).target).toEqual({
       kind: "view",

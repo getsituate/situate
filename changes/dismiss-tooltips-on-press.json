@@ -1,0 +1,34 @@
+{
+  "schemaVersion": 2,
+  "id": "dismiss-tooltips-on-press",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": [
+        {
+          "id": "dismiss-tooltips-on-press",
+          "type": "fixed",
+          "platforms": ["macos"],
+          "title": "Tooltips close on click",
+          "paragraphs": [
+            "Clicking dismisses open tooltips. If the click moves focus, the newly focused control does not show a tooltip."
+          ]
+        }
+      ]
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": [
+        {
+          "id": "dismiss-tooltips-on-press",
+          "type": "fixed",
+          "platforms": ["macos"],
+          "title": "Tooltips verschwinden beim Klicken",
+          "paragraphs": [
+            "Ein Klick blendet offene Tooltips aus. Wenn der Klick den Fokus verschiebt, erscheint dadurch kein neuer Tooltip."
+          ]
+        }
+      ]
+    }
+  }
+}

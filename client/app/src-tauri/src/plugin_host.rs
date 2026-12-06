@@ -645,11 +645,8 @@ async fn execute_request(
                     Ok((root, location.clone(), files, lease, process))
                 },
                 |(root, location, files, _lease, _process)| {
-                    authorize_plugin(
-                        root,
-                        &host.plugin,
-                        crate::plugin_recovery::blocked(&app, &host.scope, &host.plugin),
-                    )?;
+                    // The request lease pins the active revisions. Reopening source history here
+                    // would contend with other requests outside the workspace operation lock.
                     dispatch(
                         &app,
                         &host,

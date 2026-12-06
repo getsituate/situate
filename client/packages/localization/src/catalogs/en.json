@@ -118,6 +118,7 @@
   "userGuide.readFailed": "Situate could not load the guide included with this app.",
   "userGuide.articleMissing": "This page or section is not in this version of the guide.",
   "userGuide.connectionHelp": "Connection help",
+  "userGuide.openHelp": "Help in the user guide",
   "userGuide.englishFallback": "This article is available in English only.",
   "userGuide.callout.note": "Note",
   "userGuide.callout.tip": "Tip",

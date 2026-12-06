@@ -123,10 +123,7 @@ fn preference_path(app: &tauri::AppHandle) -> io::Result<PathBuf> {
 fn log_dir(app: &tauri::AppHandle) -> io::Result<PathBuf> {
     #[cfg(desktop)]
     {
-        app.path()
-            .app_log_dir()
-            .map(|dir| dir.join("diagnostics"))
-            .map_err(io::Error::other)
+        crate::diagnostics::desktop_log_dir(app)
     }
     #[cfg(not(desktop))]
     {
