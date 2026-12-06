@@ -1,0 +1,9 @@
+{
+  "connectionTroubleshooting": {
+    "article": "connect-an-ai-provider",
+    "section": "connection-troubleshooting"
+  },
+  "modelProviderError": {
+    "article": "when-the-ai-provider-cannot-reply"
+  }
+}

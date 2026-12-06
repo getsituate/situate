@@ -1,5 +1,7 @@
 {
   "diagnostics.title": "Diagnose",
+  "diagnostics.openLogFolder": "Logordner öffnen",
+  "diagnostics.openLogFolderFailed": "Der Logordner konnte nicht geöffnet werden.",
   "diagnostics.history": "Letzte Vorfälle",
   "diagnostics.localHistory": "Die Vorfallliste bleibt auf diesem Gerät.",
   "diagnostics.empty": "Keine unerwarteten Vorfälle aufgezeichnet.",

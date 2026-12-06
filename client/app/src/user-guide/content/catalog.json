@@ -22,7 +22,8 @@
             "connect-openai",
             "connect-anthropic",
             "connect-openrouter",
-            "connect-openai-compatible-server"
+            "connect-openai-compatible-server",
+            "when-the-ai-provider-cannot-reply"
           ]
         }
       ]

@@ -141,6 +141,10 @@ window.nativeScheduleSmoke = (scope) => {
         schedule: "canary",
         paused: true,
       });
+      await wait(async () => {
+        const canary = findCanary(await snapshot({ operation: "list" }));
+        return canary?.paused && !canary.runningHere;
+      }, "The scheduler canary did not pause and become idle");
       await releaseHeld();
       await wait(async () => {
         const row = await schedule();

@@ -39,7 +39,7 @@ Supply labels and messages from the application's localization catalog. `Field` 
 
 `Button` supports `variant="primary|secondary|ghost|danger|plain"`, `size="normal|small"`, `disabled` and `busy`. Busy controls cannot be activated and expose `aria-busy`; callers supply the progress wording. `IconButton` requires an accessible `label` and accepts an icon name or default-slot artwork.
 
-Button's optional `title` and IconButton's `title` or `label` supply shared hover/keyboard-focus help instead of native title bubbles. Caller descriptions are preserved. Set `:show-tooltip="false"` when the button opens its own help surface. `Tooltip` can also bind an `anchor` and emit `describe` with its description ID, or supply `triggerAttrs` through its default slot. Its text is supplementary: the trigger still needs an accessible name.
+Button's optional `title` and IconButton's `title` or `label` supply shared hover/keyboard-focus help instead of native title bubbles. Caller descriptions are preserved. Set `:show-tooltip="false"` when the button opens its own help surface. `Tooltip` can also bind an `anchor` and emit `describe` with its description ID, or supply `triggerAttrs` through its default slot. Touch does not open tooltips. Give the trigger an accessible name and keep essential information visible. For supplemental help that people can open by tapping, use `InfoButton`.
 
 Use `InfoButton` for short, optional explanations next to headings or labels. Supply a localized `label` for the button and localized `text` for the popover. For links or actions, use `Popover` directly.
 

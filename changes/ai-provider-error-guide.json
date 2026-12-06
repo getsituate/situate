@@ -1,0 +1,34 @@
+{
+  "schemaVersion": 2,
+  "id": "ai-provider-error-guide",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": [
+        {
+          "id": "ai-provider-error-guide",
+          "type": "new",
+          "platforms": ["macos"],
+          "title": "Help with AI provider errors",
+          "paragraphs": [
+            "Open the user guide directly from the error dialog for help with what to try next."
+          ]
+        }
+      ]
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": [
+        {
+          "id": "ai-provider-error-guide",
+          "type": "new",
+          "platforms": ["macos"],
+          "title": "Hilfe bei Fehlern des KI-Anbieters",
+          "paragraphs": [
+            "Über den Fehlerdialog kommst du direkt zur Anleitung im Handbuch. Dort erfährst du, was du als Nächstes versuchen kannst."
+          ]
+        }
+      ]
+    }
+  }
+}

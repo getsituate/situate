@@ -128,6 +128,7 @@ macro_rules! application_handler {
             crate::diagnostics::diagnostics_register,
             crate::diagnostics::diagnostics_emit,
             crate::diagnostics::diagnostics_release,
+            crate::diagnostics::diagnostics_open_log_folder,
             crate::diagnostic_incidents::diagnostic_incidents_snapshot,
             crate::diagnostic_incidents::diagnostic_incidents_set_indicator,
             crate::diagnostic_incidents::diagnostic_incidents_mark_seen,

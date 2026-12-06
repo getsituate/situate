@@ -76,3 +76,5 @@ If the problem affects only one chat, turn on *Show model selection in chat* in 
 === The model is listed but doesn’t reply
 
 Check the error before you retry. If it mentions billing or a usage limit, check the account you connected. If your provider says that account can’t use the model, choose a different model.
+
+If the model service couldn’t complete a request in chat, see xref:when-the-ai-provider-cannot-reply.adoc[how to continue after an AI provider error].
