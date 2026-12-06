@@ -1139,6 +1139,57 @@ describe("workspace view host", () => {
     ).toBe(false);
   });
 
+  it("keeps the deep-linked Settings page and reuses the overview when returning from a category", async () => {
+    const wrapper = await mountHost();
+    const ui = workspaceUi("garden");
+    await ui.coordinator.open({
+      kind: "view",
+      viewId: "settings",
+      contentId: "formats",
+    });
+    await settleViews();
+    const navigation = () =>
+      ui.session.state.document!.layout.tabs[0]!.panes[0]!.navigation;
+    const overview = () => wrapper.get(".settings-back").trigger("click");
+
+    expect(wrapper.find(".settings-detail-open").exists()).toBe(true);
+    await overview();
+    await settleViews();
+    expect(wrapper.find(".settings-detail-open").exists()).toBe(false);
+    expect(currentEntry(navigation()).target).toEqual({
+      kind: "view",
+      viewId: "settings",
+    });
+
+    await wrapper
+      .findAll(".settings-categories button")
+      .find((button) => button.text().includes("⟦settings.appearance.title⟧"))!
+      .trigger("click");
+    await settleViews();
+    expect(wrapper.get(".settings-page-heading").text()).toBe(
+      "⟦settings.appearance.title⟧",
+    );
+    await overview();
+    await settleViews();
+    expect(wrapper.find(".settings-detail-open").exists()).toBe(false);
+    await hostButton(wrapper, "⟦layoutUi.forward⟧").trigger("click");
+    await settleViews();
+    expect(wrapper.get(".settings-page-heading").text()).toBe(
+      "⟦settings.appearance.title⟧",
+    );
+    expect(wrapper.find(".settings-detail-open").exists()).toBe(true);
+
+    const back = hostButton(wrapper, "⟦layoutUi.back⟧");
+    await back.trigger("click");
+    await settleViews();
+    await back.trigger("click");
+    await settleViews();
+    expect(wrapper.find(".settings-detail-open").exists()).toBe(true);
+    expect(wrapper.get(".settings-page-heading").text()).toBe(
+      "⟦settings.formats.title⟧",
+    );
+  });
+
   it("opens the guide from Settings and preserves the pane history for contextual help", async () => {
     chatAccess = "unconfigured";
     const fetchCatalog = vi.fn(async () =>
