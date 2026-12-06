@@ -1,0 +1,34 @@
+{
+  "schemaVersion": 2,
+  "id": "chatgpt-sign-in-cancellation",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": [
+        {
+          "id": "chatgpt-sign-in-cancellation",
+          "type": "fixed",
+          "platforms": ["macos"],
+          "title": "Cancel ChatGPT sign-in",
+          "paragraphs": [
+            "A dialog tells you when Situate is waiting for ChatGPT. You can cancel the sign-in and try again without waiting for a reply."
+          ]
+        }
+      ]
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": [
+        {
+          "id": "chatgpt-sign-in-cancellation",
+          "type": "fixed",
+          "platforms": ["macos"],
+          "title": "ChatGPT-Anmeldung abbrechen",
+          "paragraphs": [
+            "Ein Dialog zeigt dir, wenn Situate auf ChatGPT wartet. Du kannst die Anmeldung abbrechen und es erneut versuchen, ohne auf eine Antwort zu warten."
+          ]
+        }
+      ]
+    }
+  }
+}
