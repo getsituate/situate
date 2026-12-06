@@ -273,9 +273,15 @@ test(
     await expect(toggle).toBeChecked();
     await expect(flag).not.toBeVisible();
 
-    await page
-      .getByRole("button", { name: "Back in this pane", exact: true })
-      .click();
+    const back = page.getByRole("button", {
+      name: "Back in this pane",
+      exact: true,
+    });
+    await back.click();
+    await expect(
+      page.getByRole("heading", { name: "Settings", exact: true }),
+    ).toBeVisible();
+    await back.click();
     const composer = page.getByRole("textbox", {
       name: "Message",
       exact: true,
@@ -339,9 +345,7 @@ test(
         name: /Conversation storage error.*5 occurrences/,
       }),
     ).toBeVisible();
-    await page
-      .getByRole("button", { name: "Back in this pane", exact: true })
-      .click();
+    await back.click();
     await expect(composer).toHaveValue("Unsent work");
   },
 );
