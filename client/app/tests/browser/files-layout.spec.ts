@@ -526,6 +526,7 @@ for (const viewport of [
         page.getByRole("button", { name: /Add a reading corner/ }),
       ).toBeVisible();
       await page.mouse.move(0, 0);
+      await expect(page.getByRole("tooltip")).toHaveCount(0);
       await visual.capture("files.document.history");
       await close.press("Enter");
       await expect(close).toHaveCount(0);

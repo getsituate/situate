@@ -591,14 +591,27 @@ for (const viewport of [
       const explanation = page.locator(".chat-markdown p").filter({
         hasText: "I suggest keeping notes in their existing structure.",
       });
-      await explanation.scrollIntoViewIfNeeded();
       await expect(
         dock(page).getByText(t("onboardingAgent.question.method"), {
           exact: true,
         }),
       ).toBeInViewport({ ratio: 1 });
-      await expect(explanation).toBeVisible();
+      if (viewport.height !== 600)
+        await expect(explanation).toBeInViewport({ ratio: 1 });
       await visual.capture("onboarding.conversation.proposal");
+      if (viewport.height === 600) {
+        await dock(page)
+          .getByRole("button", { name: t("chatQuestion.collapse") })
+          .click();
+        await expect(explanation).toBeInViewport({ ratio: 1 });
+        const expand = dock(page).getByRole("button", {
+          name: t("chatQuestion.show"),
+        });
+        await expect(expand).toHaveAttribute("aria-expanded", "false");
+        await visual.capture("onboarding.conversation.proposal-collapsed");
+        await expand.click();
+        await expect(answer(page)).toBeInViewport({ ratio: 1 });
+      }
       await expect(page.locator(".proposed-document")).toHaveCount(0);
       await expect(
         page.getByText("I suggest keeping notes in their existing structure.", {

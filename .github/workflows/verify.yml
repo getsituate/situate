@@ -228,6 +228,13 @@ jobs:
           path: test-results/website-visual/
           if-no-files-found: ignore
           retention-days: 7
+      - if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: app-visual-report
+          path: client/test-results/visual-report/
+          if-no-files-found: ignore
+          retention-days: 7
 
   browser-webkit:
     needs: plan
