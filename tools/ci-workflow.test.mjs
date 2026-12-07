@@ -435,6 +435,14 @@ test("verification jobs depend on planning and aggregate every selected receipt"
   }
 });
 
+test("failed PR browser checks publish the app screenshot comparison report", () => {
+  const browser = job(read("verify"), "browser");
+  assert.match(
+    browser,
+    /if: failure\(\)\n\s+uses: actions\/upload-artifact@[^\n]+\n\s+with:\n\s+name: app-visual-report\n\s+path: client\/test-results\/visual-report\//,
+  );
+});
+
 test("the desktop CD builds Windows for the reserved version before creating the shared release", () => {
   const workflow = read("release-macos");
   const build = job(workflow, "windows-build");

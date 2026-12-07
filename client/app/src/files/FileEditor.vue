@@ -8,6 +8,7 @@ import {
 } from "@situate/localization";
 import {
   computed,
+  inject,
   nextTick,
   onBeforeUnmount,
   ref,
@@ -63,6 +64,7 @@ import {
   type FileSession,
 } from "./sessions";
 import type { PresentationValue } from "../layout/navigation";
+import { paneVisibility } from "../layout/pane-visibility";
 import { referenceKey } from "./content-reference";
 import {
   filePresentation,
@@ -100,6 +102,7 @@ const emit = defineEmits<{
   reference: [value: FilePaneReference];
   identity: [value: FilePaneIdentityChange];
 }>();
+const visible = inject(paneVisibility, undefined);
 const actionErrorId = useId();
 const browserId = useId();
 const session = computed(() =>
@@ -383,7 +386,11 @@ watch(
   async () => {
     generation++;
     stopObserving?.();
-    stopObserving = observeFiles(session.value, () => selected.value);
+    stopObserving = observeFiles(
+      session.value,
+      () => selected.value,
+      () => visible?.value ?? true,
+    );
     viewedFile.value = undefined;
     selectedPath.value = "";
     browserSelectionOverride.value = null;

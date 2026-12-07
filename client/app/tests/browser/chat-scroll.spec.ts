@@ -1005,6 +1005,21 @@ for (const width of [375, 1280]) {
   });
 }
 
+test("switching tabs preserves the chat reading position", async ({ page }) => {
+  await openChat(page);
+  await move(scroll(page), 150);
+  await settled(page);
+  await page
+    .getByRole("button", { name: t("layoutUi.newTab"), exact: true })
+    .click();
+  await expect(scroll(page)).toBeHidden();
+  await page.getByRole("tab", { name: "Reading notes", exact: true }).click();
+  await expect(scroll(page)).toBeVisible();
+  await expect
+    .poll(() => scroll(page).evaluate((element) => element.scrollTop))
+    .toBe(150);
+});
+
 test("reopening restores the saved reading position rather than jumping to the end", async ({
   page,
 }) => {

@@ -177,6 +177,34 @@ test("public website inputs require browser verification without triggering an a
   assert.ok(!suites(app).includes("design-website-browser"));
 });
 
+test("PRs compare app screenshots when visual inputs change", () => {
+  for (const path of [
+    "client/app/src/App.vue",
+    "client/packages/ui/src/SituateButton.vue",
+    "client/packages/localization/src/catalogs/de.ui.json",
+    "client/app/tests/browser/settings.spec.ts",
+    "client/app/tests/visual/baselines/mobile/settings.categories-320x900-de-DE.png",
+    "client/app/playwright.visual.config.ts",
+    "tools/ci-image.lock.json",
+    "tools/visual-tests.mjs",
+    ".github/workflows/verify.yml",
+  ]) {
+    const browser = planPaths([path]).lanes.find(({ id }) => id === "browser");
+    assert.ok(browser?.suites.includes("client-visual"), path);
+    assert.equal(browser.timeoutSeconds, 3600, path);
+    assert.ok(
+      !suites(planPaths([path], { mode: "release" })).includes("client-visual"),
+      path,
+    );
+  }
+  for (const path of [
+    "website/styles.css",
+    "docs/development/testing.md",
+    "client/crates/situate-core/src/lib.rs",
+  ])
+    assert.ok(!suites(planPaths([path])).includes("client-visual"), path);
+});
+
 test("guide changes select their build and delivery consumers independently of app release", () => {
   for (const [path, app, contract, product, website] of [
     [
@@ -221,7 +249,17 @@ test("guide changes select their build and delivery consumers independently of a
       website,
       path,
     );
-    if (!app) assert.deepEqual(suites(release), suites(verify), path);
+    assert.equal(
+      browser?.suites.includes("client-visual") ?? false,
+      product,
+      path,
+    );
+    if (!app)
+      assert.deepEqual(
+        suites(release),
+        suites(verify).filter((id) => id !== "client-visual"),
+        path,
+      );
   }
 });
 

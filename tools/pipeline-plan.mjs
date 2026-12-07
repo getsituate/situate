@@ -107,6 +107,7 @@ const families = [
     "linux",
     [
       "client-browser-chromium",
+      "client-visual",
       "client-executor-integration",
       "design-website-browser",
     ],
@@ -162,7 +163,11 @@ function laneReasons(suites) {
 
 function select(paths, { mode, inventory, appImpact }) {
   validateMode(mode);
-  const mandatory = inventory.filter(supportedSuiteEnabled);
+  const mandatory = inventory.filter(
+    (suite) =>
+      supportedSuiteEnabled(suite) ||
+      (mode === "verify" && suite.id === "client-visual"),
+  );
   for (const suite of mandatory) {
     if (!hasSuiteInputRule(suite))
       throw new Error(`Missing input rule: ${suite.id}`);
@@ -210,7 +215,9 @@ function select(paths, { mode, inventory, appImpact }) {
   const lanes = families.flatMap(([id, host, ids, execution]) => {
     const suites = selected.filter((suite) => ids.includes(suite.id));
     let timeoutSeconds = 600;
-    if (id === "macos-compatibility") {
+    if (suites.some(({ id: suiteId }) => suiteId === "client-visual")) {
+      timeoutSeconds = 3600;
+    } else if (id === "macos-compatibility") {
       // Cold Intel builds can consume the full 30 minutes before the smoke test starts.
       timeoutSeconds = 2700;
     } else if (

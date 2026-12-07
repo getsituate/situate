@@ -1,0 +1,34 @@
+{
+  "schemaVersion": 2,
+  "id": "retain-views-across-tabs",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": [
+        {
+          "id": "retain-views-across-tabs",
+          "type": "fixed",
+          "platforms": ["macos"],
+          "title": "Keep views open when switching tabs",
+          "paragraphs": [
+            "Return to an open tab and pick up where you left off without waiting for its views to reload."
+          ]
+        }
+      ]
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": [
+        {
+          "id": "retain-views-across-tabs",
+          "type": "fixed",
+          "platforms": ["macos"],
+          "title": "Ansichten bleiben beim Tabwechsel geöffnet",
+          "paragraphs": [
+            "Wenn du zu einem offenen Tab zurückkehrst, kannst du direkt weiterarbeiten, ohne auf das Neuladen der Ansichten zu warten."
+          ]
+        }
+      ]
+    }
+  }
+}

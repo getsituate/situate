@@ -14,6 +14,10 @@
     window.nativeSmokeWait.wait(check, "Timed out waiting for the app shell", {
       timeout: 10000,
     });
+  const activeTab = (selector) =>
+    document
+      .querySelector(".topic-panel:not([hidden])")
+      ?.querySelector(selector);
 
   try {
     await invoke("smoke_progress", { stage: "shell-script" });
@@ -65,27 +69,27 @@
     const phase = await invoke("smoke_phase");
     if (!phase.restart) {
       const start = await waitFor(() =>
-        document.querySelector(".view-chooser .new-conversation"),
+        activeTab(".view-chooser .new-conversation"),
       );
       start.click();
       const welcome = await waitFor(() =>
-        document.querySelector(".chat-pane .connection-welcome"),
+        activeTab(".chat-pane .connection-welcome"),
       );
       if (
         welcome.querySelector("h2")?.textContent.trim() !==
           "Bend is all ears." ||
-        document.querySelector(".chat-pane .chat-composer") ||
+        activeTab(".chat-pane .chat-composer") ||
         ![...document.querySelectorAll('.pane-title, [role="tab"]')].some(
           (title) => title.textContent.trim() === "New chat",
         )
       )
         throw new Error("New chat did not welcome the user without AI access");
       welcome.querySelector("button").click();
-      await waitFor(() => document.querySelector(".ai-settings .connections"));
-      document.querySelector('button[aria-label="Back in this pane"]').click();
-      await waitFor(() =>
-        document.querySelector(".chat-pane .connection-welcome"),
-      );
+      await waitFor(() => activeTab(".ai-settings .connections"));
+      [...document.querySelectorAll('button[aria-label="Back in this pane"]')]
+        .find((button) => button.getClientRects().length)
+        .click();
+      await waitFor(() => activeTab(".chat-pane .connection-welcome"));
     }
     await waitFor(() =>
       Array.from(document.images).every(
@@ -423,9 +427,7 @@
       ),
     );
     conversation.click();
-    await waitFor(() =>
-      document.querySelector(".chat-pane .connection-welcome"),
-    );
+    await waitFor(() => activeTab(".chat-pane .connection-welcome"));
     await window.runEditorSmoke(conversationTitle);
     await invoke("smoke_progress", { stage: "editor-finished" });
     await invoke("smoke_shell_ready");

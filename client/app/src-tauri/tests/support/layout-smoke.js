@@ -346,7 +346,7 @@ window.runLayoutSmoke = async () => {
     const reopen = menuItem("Reopen closed tab");
     if (!reopen) throw new Error("The closed tab cannot be reopened");
     reopen.click();
-    await wait(async ({ invoke }) => {
+    const reopenedPane = await wait(async ({ invoke }) => {
       const saved = (await invoke("layout_load", { workspaceId })).data.layout;
       return (
         saved.activeTabId === tabId &&
@@ -367,8 +367,9 @@ window.runLayoutSmoke = async () => {
       async ({ invoke }) =>
         (await invoke("layout_load", { workspaceId })).data.layout
           .activeTabId === record.data.layout.activeTabId &&
-        !document.querySelector('[data-pane="native-layout-left"]'),
-      "Returning to the restored topic did not persist",
+        reopenedPane.isConnected &&
+        reopenedPane.getClientRects().length === 0,
+      "Returning to the restored topic did not persist and hide the retained pane",
     );
   }
   await invoke("smoke_progress", {

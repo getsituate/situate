@@ -241,9 +241,11 @@ window.runEditorSmoke = async (conversationTitle) => {
     throw new Error(description);
   };
   await invoke("smoke_progress", { stage: "editor-localization" });
+  const activeChat = () =>
+    document.querySelector(".topic-panel:not([hidden]) .chat-pane");
   const setupButtonText = () =>
-    document
-      .querySelector(".chat-pane .connection-welcome button")
+    activeChat()
+      ?.querySelector(".connection-welcome button")
       ?.textContent.trim();
   const localized = {
     language: "de",
@@ -274,7 +276,7 @@ window.runEditorSmoke = async (conversationTitle) => {
     });
     assert(
       draft.draft === "Keep this draft unchanged." &&
-        !document.querySelector(".chat-pane").textContent.includes(draft.draft),
+        !activeChat().textContent.includes(draft.draft),
       "Receiving language settings changed or displayed the hidden draft",
     );
   }
@@ -402,18 +404,14 @@ window.runEditorSmoke = async (conversationTitle) => {
     return tab.panes.find((pane) => pane.id === tab.activePaneId).navigation;
   };
   const steps = (await navigationState()).cursor;
-  for (
-    let step = 0;
-    step < steps && !document.querySelector(".chat-pane");
-    step++
-  ) {
+  for (let step = 0; step < steps && !activeChat(); step++) {
     const back = await waitFor(
       () =>
         [
           ...document.querySelectorAll(
             'button[aria-label="Back in this pane"]',
           ),
-        ].find((button) => !button.disabled),
+        ].find((button) => !button.disabled && button.getClientRects().length),
       "Pane history is unavailable",
     );
     const cursor = (await navigationState()).cursor;
@@ -423,10 +421,7 @@ window.runEditorSmoke = async (conversationTitle) => {
       "Pane history did not retain its previous position",
     );
   }
-  await waitFor(
-    () => document.querySelector(".chat-pane"),
-    "Pane history did not restore the conversation",
-  );
+  await waitFor(activeChat, "Pane history did not restore the conversation");
 };
 
 window.runRecoverySmoke = async (restored) => {

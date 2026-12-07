@@ -11,6 +11,7 @@ import {
   editFile,
   flushWorkspace,
   loadWorkspace,
+  observeFiles,
   openFile,
   pollWorkspace,
   request,
@@ -153,6 +154,38 @@ afterEach(() => {
 });
 
 describe("retained file sessions", () => {
+  it("polls only the files shown in visible panes", async () => {
+    const { session } = await setup();
+    const first = "Notes/One.md";
+    const second = "Notes/Two.md";
+    await openFile(session, second);
+    let visiblePath = "";
+    observeFiles(
+      session,
+      () => first,
+      () => visiblePath === first,
+    );
+    observeFiles(
+      session,
+      () => second,
+      () => visiblePath === second,
+    );
+    invoke.mockClear();
+
+    await vi.advanceTimersByTimeAsync(2500);
+    expect(calls()).toEqual([]);
+
+    for (const path of [first, second]) {
+      visiblePath = path;
+      await vi.advanceTimersByTimeAsync(2500);
+      expect(
+        calls()
+          .filter((call) => call.operation === "read")
+          .map((call) => call.path),
+      ).toEqual([path]);
+      invoke.mockClear();
+    }
+  });
   it("waits for an existing snapshot before requesting deleted-file recovery", async () => {
     const { session } = await setup();
     const pending = deferred<FilesReply>();
