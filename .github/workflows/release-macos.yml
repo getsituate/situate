@@ -498,7 +498,7 @@ jobs:
     concurrency:
       group: situate-release-effects
       cancel-in-progress: false
-    runs-on: macos-26
+    runs-on: xcode-27
     environment: macos-release
     timeout-minutes: 360
     outputs:
@@ -508,6 +508,7 @@ jobs:
       contents: write
       deployments: read
     env:
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
       PIPELINE_RELEASE_ENABLED: ${{ vars.MACOS_RELEASE_ENABLED }}
       SITUATE_RELEASE_CONFIG_SHA256: ${{ vars.SITUATE_RELEASE_CONFIG_SHA256 }}
       WEBSITE_DEPLOY_HOST: ${{ vars.WEBSITE_DEPLOY_HOST }}
@@ -642,7 +643,6 @@ jobs:
         name: Build signed iOS beta
         timeout-minutes: 45
         env:
-          DEVELOPER_DIR: /Applications/Xcode_26.5.app/Contents/Developer
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
           APPLE_IOS_DISTRIBUTION_P12_BASE64: ${{ secrets.APPLE_IOS_DISTRIBUTION_P12_BASE64 }}
           APPLE_IOS_DISTRIBUTION_P12_PASSWORD: ${{ secrets.APPLE_IOS_DISTRIBUTION_P12_PASSWORD }}
@@ -653,7 +653,6 @@ jobs:
         name: Upload iOS beta to TestFlight
         timeout-minutes: 10
         env:
-          DEVELOPER_DIR: /Applications/Xcode_26.5.app/Contents/Developer
           APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
           APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
           APPLE_API_PRIVATE_KEY: ${{ secrets.APPLE_API_PRIVATE_KEY }}

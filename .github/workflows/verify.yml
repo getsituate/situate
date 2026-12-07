@@ -81,7 +81,7 @@ jobs:
       contains(fromJSON(needs.plan.outputs.lanes), 'macos-code') ||
       contains(fromJSON(needs.plan.outputs.lanes), 'macos-native') ||
       needs.plan.outputs.ios_simulator == 'true'
-    runs-on: ${{ needs.plan.outputs.ios_simulator == 'true' && 'macos-26' || 'macos-latest' }}
+    runs-on: ${{ needs.plan.outputs.ios_simulator == 'true' && 'xcode-27' || 'macos-latest' }}
     timeout-minutes: 360
     outputs:
       tooling-macos-result: ${{ steps.tooling-macos.outcome }}
@@ -138,7 +138,7 @@ jobs:
         timeout-minutes: 55
         continue-on-error: true
         env:
-          DEVELOPER_DIR: /Applications/Xcode_26.5.app/Contents/Developer
+          DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
         run: bash tools/verify-ios-simulator.sh
 
   docker-integration:

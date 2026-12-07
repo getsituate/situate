@@ -6,8 +6,8 @@ source "$(dirname "$0")/ios-build-tools.sh"
 simulator_id=$(xcodebuildmcp simulator-management list --enabled --output json | jq -er '
   if .didError == false then .data.simulators else error("Simulator inventory unavailable") end
   | [.[] | select(.isAvailable and .state == "Shutdown"
-    and .runtime == "iOS 26.5" and .name == "iPad (A16)") | .simulatorId]
-  | if length == 1 then .[0] else error("Expected one available, shut-down iPad (A16) on iOS 26.5") end
+    and .runtime == "iOS 27.2" and .name == "iPad (A16)") | .simulatorId]
+  | if length == 1 then .[0] else error("Expected one available, shut-down iPad (A16) on iOS 27.2") end
 ')
 
 rustup toolchain install "$ios_toolchain" --profile minimal --target aarch64-apple-ios-sim

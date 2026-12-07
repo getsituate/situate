@@ -424,7 +424,7 @@ The [Diagnostics workflow](../../.github/workflows/diagnostics.yml) offers the p
 
 ## Native iOS application journey
 
-The [Verify workflow](../../.github/workflows/verify.yml) runs **iOS Simulator smoke** in the shared ARM64 macOS job for changes to shared app or iOS build inputs. The step uses Xcode 26.5 and an iPad (A16) simulator on iOS 26.5, with the shell in a separate worker process. The step is advisory and does not change the required desktop results. A passing run does not establish iOS product support.
+The [Verify workflow](../../.github/workflows/verify.yml) runs **iOS Simulator smoke** in the shared ARM64 macOS job for changes to shared app or iOS build inputs. When the step is selected, the job uses the `xcode-27` runner and tests with Xcode 27.2 on an iPad (A16) simulator running iOS 27.2, with the shell in a separate worker process. The step is advisory and does not change the required desktop results. A passing run does not establish iOS product support.
 
 The journey builds and runs the actual application, not a platform library harness. It requires macOS, Xcode, XcodeBuildMCP, XcodeGen, CocoaPods, an available iOS Simulator runtime and the `aarch64-apple-ios-sim` Rust target. Use the pinned Volta toolchain.
 
