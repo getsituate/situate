@@ -24,7 +24,7 @@ const RELEASE_OPAQUE: &[u8] = include_bytes!(concat!(
 const SERVICE: &str = r#"export default ({scheduling}) => ({
   ...(scheduling ? {schedules: [
     {id:'record-run',title:'Record scheduled run',description:'Save a synthetic workspace file.',
-      rule:{kind:'interval',start:0,seconds:5},catchUp:'skip',action:{kind:'export',name:'recordRun'}},
+      rule:{kind:'interval',start:0,seconds:15},catchUp:'skip',action:{kind:'export',name:'recordRun'}},
     {id:'weekly',title:'Weekly check',description:'Read the synthetic workspace file.',
       rule:{kind:'weekly',time:'00:00',weekdays:[7]},catchUp:'skip',action:{kind:'export',name:'readEffect'}},
   ]} : {}),
@@ -620,7 +620,10 @@ fn failure_stage(stage: Option<&str>) -> &str {
             | "native-tools"
             | "schedule-discovery"
             | "schedule-automatic"
-            | "schedule-background"
+            | "schedule-background-selection"
+            | "schedule-background-checkpoint"
+            | "schedule-background-observe"
+            | "schedule-background-ran"
             | "schedule-manual"
             | "schedule-retained"
             | "worker-enter"

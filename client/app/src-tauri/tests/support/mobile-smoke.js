@@ -118,30 +118,39 @@
             effect.document.version.text === "Synthetic iOS scheduled effect\n",
           "scheduled-export-effect",
         );
-        stage = "schedule-background";
-        const due = await wait(async () => {
-          const { next } = rowById(await listSchedules()) ?? {};
-          const remaining = next - Date.now();
-          return remaining >= 2700 && remaining <= 3600 && next;
+        stage = "schedule-background-selection";
+        const occurrence = await wait(async () => {
+          const { next, rule } = rowById(await listSchedules()) ?? {};
+          return (
+            rule?.kind === "interval" &&
+            next - Date.now() >= 8000 && {
+              due: next,
+              followingDue: next + rule.seconds * 1000,
+            }
+          );
         }, "upcoming-activity");
+        stage = "schedule-background-checkpoint";
         assert(
           (
             await file("create", {
               path: "ios-schedule-background.json",
-              text: JSON.stringify(due),
+              text: JSON.stringify(occurrence),
             })
           ).status === "saved",
           "activity-background-checkpoint",
         );
+        stage = "schedule-background-observe";
         await wait(async () => {
           const row = rowById(await listSchedules());
           const run = row?.runs.find(
-            (entry) => !entry.manual && entry.due === due,
+            (entry) => !entry.manual && entry.due === occurrence.due,
           );
-          if (run && run.status !== "skipped")
+          if (run && run.status !== "skipped") {
+            stage = "schedule-background-ran";
             throw new Error(
               "An activity due in the background was not skipped",
             );
+          }
           return run?.status === "skipped" && row.runVersion;
         }, "background-activity-skipped");
         stage = "schedule-manual";

@@ -895,7 +895,10 @@ export function nativeFailureStage(stage) {
     "native-tools",
     "schedule-discovery",
     "schedule-automatic",
-    "schedule-background",
+    "schedule-background-selection",
+    "schedule-background-checkpoint",
+    "schedule-background-observe",
+    "schedule-background-ran",
     "schedule-manual",
     "schedule-retained",
     "worker-enter",
@@ -951,9 +954,24 @@ async function resumeSameProcess(execute, simulatorId, pid, signal) {
     fail("The smoke app did not resume in the same process.");
 }
 
+export function readBackgroundOccurrence(marker, now = Date.now()) {
+  const { due, followingDue } = JSON.parse(regularBytes(marker, 256)) ?? {};
+  if (
+    !Number.isSafeInteger(due) ||
+    !Number.isSafeInteger(followingDue) ||
+    due <= now ||
+    due > now + 20000 ||
+    followingDue <= due ||
+    followingDue > due + 20000
+  )
+    fail("Invalid scheduled occurrence for the iOS background check.");
+  return { due, followingDue };
+}
+
 async function backgroundActivity(
   { container, runId, simulatorId, pid, execute },
   signal,
+  setStage,
 ) {
   const marker = join(
     container,
@@ -963,21 +981,16 @@ async function backgroundActivity(
   );
   const deadline = AbortSignal.any([signal, AbortSignal.timeout(60000)]);
   while (!existsSync(marker)) await delay(50, undefined, { signal: deadline });
-  const due = JSON.parse(regularBytes(marker, 256));
-  if (
-    !Number.isSafeInteger(due) ||
-    due <= Date.now() ||
-    due > Date.now() + 5000
-  )
-    fail("Invalid scheduled occurrence for the iOS background check.");
-  const started = performance.now();
+  const { due, followingDue } = readBackgroundOccurrence(marker);
+  setStage("schedule-home");
   await pressHome(execute, simulatorId, deadline);
   if (Date.now() >= due)
     fail("The scheduled occurrence passed before the background check.");
+  setStage("schedule-resume");
   await delay(due - Date.now() + 50, undefined, { signal: deadline });
   await resumeSameProcess(execute, simulatorId, pid, deadline);
-  if (performance.now() - started >= 5000)
-    fail("The iOS background check did not resume within five seconds.");
+  if (Date.now() >= followingDue)
+    fail("The iOS background check crossed a second scheduled occurrence.");
 }
 
 async function backgroundShell(
@@ -1123,14 +1136,13 @@ export async function launchPhase(
         throw phaseFailure("ios-native-background-failed", stage, cause);
       }
     }
+    let stage = "schedule-checkpoint";
     try {
-      await backgroundActivity(native, running);
+      await backgroundActivity(native, running, (value) => {
+        stage = value;
+      });
     } catch (cause) {
-      throw phaseFailure(
-        "ios-native-background-failed",
-        "schedule-background",
-        cause,
-      );
+      throw phaseFailure("ios-native-background-failed", stage, cause);
     }
   })();
   let phaseError, report;

@@ -29,6 +29,7 @@ import {
   launchPhase,
   nativeFailureStage,
   nativeCleanupError,
+  readBackgroundOccurrence,
   regularBytes,
   releaseSmokeSession,
   smokeCoordinationEnvironment,
@@ -1531,6 +1532,27 @@ test("a missing app report identifies its launch phase without logging the cause
     },
   );
   assert.deepEqual(calls, ["launch_app_sim", "stop_app_sim"]);
+});
+
+test("the background controller accepts only a future occurrence with a bounded following occurrence", (t) => {
+  const marker = join(directory(t), "ios-schedule-background.json");
+  const now = 1000000;
+  const valid = { due: 1011000, followingDue: 1026000 };
+  writeFileSync(marker, JSON.stringify(valid));
+  assert.deepEqual(readBackgroundOccurrence(marker, now), valid);
+  for (const invalid of [
+    { due: now, followingDue: valid.followingDue },
+    { due: 1090000, followingDue: 1105000 },
+    { due: valid.due },
+    { due: valid.due, followingDue: valid.due },
+    { due: valid.due, followingDue: 1900000 },
+  ]) {
+    writeFileSync(marker, JSON.stringify(invalid));
+    assert.throws(
+      () => readBackgroundOccurrence(marker, now),
+      /Invalid scheduled occurrence/,
+    );
+  }
 });
 
 test("a failed Home action identifies the shell transition even without an app report", async (t) => {
