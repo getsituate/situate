@@ -11,6 +11,7 @@ import { setupQuestion } from "../onboarding/questions";
 import { dictation, noticePresentation } from "../dictation/runtime";
 import { guideNavigationKey } from "../user-guide/guide";
 import type { PresentationValue } from "../layout/navigation";
+import { paneVisibility } from "../layout/pane-visibility";
 
 const mocks = vi.hoisted(() => ({
   chat: vi.fn(),
@@ -976,6 +977,32 @@ test.each([false, true])(
     expect(
       wrapper.find('dialog[aria-labelledby$="-error-title"]').exists(),
     ).toBe(false);
+  },
+);
+
+test.each(["response", "dictation"])(
+  "a %s failure waits until its pane is shown before opening a dialog",
+  async (kind) => {
+    const visible = shallowRef(false);
+    const wrapper = mount(ChatPane, {
+      attachTo: document.body,
+      props: { workspaceScope: "one", conversationId: "topic", embedded: true },
+      global: { provide: { [paneVisibility]: visible } },
+    });
+    await flushPromises();
+    const state = services.get("one:topic")!.state;
+    const error =
+      kind === "response"
+        ? "ai.theResponseFailedCheckAIAccessReconnectIfYour"
+        : "dictation.failed";
+    if (kind === "response") state.error = error;
+    else state.dictationNotice = "failed";
+    await flushPromises();
+    expect(wrapper.find("dialog[open]").exists()).toBe(false);
+
+    visible.value = true;
+    await flushPromises();
+    expect(wrapper.get("dialog[open]").text()).toContain(`⟦${error}⟧`);
   },
 );
 

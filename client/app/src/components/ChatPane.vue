@@ -25,6 +25,7 @@ import {
 import { filesRequest } from "../files/api";
 import { resolveReference } from "../files/reference-operations";
 import type { PresentationValue, ViewTarget } from "../layout/navigation";
+import { paneVisibility } from "../layout/pane-visibility";
 import { openInNewTabKey } from "../layout/tab-navigation";
 import {
   SituateButton,
@@ -97,6 +98,8 @@ const emit = defineEmits<{
   navigate: [target: ViewTarget, presentation?: PresentationValue];
   investigate: [issue: ActionIssue, workKey: string, split: boolean];
 }>();
+const paneVisible = inject(paneVisibility, undefined);
+const visible = computed(() => paneVisible?.value ?? true);
 const chat = computed(() =>
   props.workspaceScope
     ? workspaceChat(props.workspaceScope, props.conversationId)
@@ -209,9 +212,20 @@ const notice = computed(
   () => chat.value?.state.dictationNotice ?? localNotice.value,
 );
 watch(
-  [notice, confirmation, noticePresentation, () => props.navigationOpen],
+  [
+    notice,
+    confirmation,
+    noticePresentation,
+    visible,
+    () => props.navigationOpen,
+  ],
   () => {
-    if (notice.value && !confirmation.value && !props.navigationOpen) {
+    if (
+      visible.value &&
+      notice.value &&
+      !confirmation.value &&
+      !props.navigationOpen
+    ) {
       if (!noticePresentation.value) noticePresentation.value = noticeId;
     } else if (noticePresentation.value === noticeId)
       noticePresentation.value = null;
@@ -772,7 +786,7 @@ function captureSelection(event: Event): void {
 const chatScroll = useChatScroll(
   scroll,
   transcriptContent,
-  hasHistory,
+  computed(() => visible.value && hasHistory.value),
   Object.hasOwn(initial, "scrollTop") ? scrollTop : undefined,
   (top) => {
     scrollTop = top;
@@ -1230,7 +1244,7 @@ defineExpose({
           >
             <SituateDialog
               v-if="presentedError && !unsaved && !loadError"
-              :open="!errorDismissed && !providerErrorWasDismissed"
+              :open="visible && !errorDismissed && !providerErrorWasDismissed"
               :aria-labelledby="`${titleId}-error-title`"
               :aria-describedby="`${titleId}-error-description`"
               @cancel.prevent="dismissError"
@@ -1284,7 +1298,7 @@ defineExpose({
             </SituateDialog>
             <SituateDialog
               v-if="unsaved"
-              :open="unsaved && !saveFailureDismissed"
+              :open="visible && !saveFailureDismissed"
               :aria-labelledby="`${titleId}-save-title`"
               :aria-describedby="`${titleId}-save-description`"
               @cancel.prevent="saveFailureDismissed = true"
@@ -1613,7 +1627,7 @@ defineExpose({
     <SituateDialog
       v-if="questionPreview"
       class="question-preview-dialog"
-      :open="true"
+      :open="visible"
       :aria-labelledby="previewTitleId"
       @cancel.prevent="questionPreview = undefined"
     >

@@ -474,6 +474,77 @@ describe("workspace layout rendering", () => {
       delta: -1,
     });
   });
+  it("retains visited views across tab switches and releases them on close", async () => {
+    const state = fixture(false);
+    const topic = state.tabs[0]!;
+    const wrapper = render({
+      ...state,
+      tabs: [
+        {
+          ...topic,
+          panes: [
+            {
+              id: "A",
+              navigation: {
+                cursor: 1,
+                entries: [
+                  ...pane("Previous").navigation.entries,
+                  ...pane("A").navigation.entries,
+                ],
+              },
+            },
+          ],
+        },
+        {
+          ...topic,
+          id: "other",
+          activePaneId: "B",
+          panes: [pane("B")],
+          layout: { kind: "pane", id: "B" },
+        },
+      ],
+    });
+    const [first, second] = wrapper.findAll('[role="tab"]');
+    const body = wrapper.get<HTMLInputElement>('[aria-label="Body A"]');
+    await body.setValue("Local input");
+    expect(wrapper.find('[aria-label="Body B"]').exists()).toBe(false);
+
+    await second!.trigger("click");
+    await flushPromises();
+    expect(body.element.isConnected).toBe(true);
+    expect(body.isVisible()).toBe(false);
+    expect(body.attributes("data-active")).toBe("false");
+    const otherBody = wrapper.get('[aria-label="Body B"]');
+    expect(otherBody.isVisible()).toBe(true);
+    expect(otherBody.attributes("data-active")).toBe("true");
+    expect(document.activeElement).toBe(second!.element);
+
+    await first!.trigger("click");
+    await flushPromises();
+    expect(wrapper.get('[aria-label="Body A"]').element).toBe(body.element);
+    expect(body.isVisible()).toBe(true);
+    expect(body.element.value).toBe("Local input");
+    expect(otherBody.isVisible()).toBe(false);
+
+    await wrapper.vm.runShortcut({ type: "close-tab", tabId: "other" });
+    expect(otherBody.element.isConnected).toBe(false);
+    await wrapper.vm.runShortcut({ type: "reopen-tab" });
+    expect(wrapper.get('[aria-label="Body B"]').element).not.toBe(
+      otherBody.element,
+    );
+
+    wrapper.vm.$emit("intent", {
+      type: "history",
+      tabId: "topic",
+      paneId: "A",
+      delta: -1,
+    });
+    await flushPromises();
+    expect(wrapper.find('[aria-label="Body A"]').exists()).toBe(false);
+    await first!.trigger("click");
+    await flushPromises();
+    expect(wrapper.get('[aria-label="Body A"]').element).not.toBe(body.element);
+  });
   it("keys the supplied view by navigation entry, not merely the pane", async () => {
     const mounted: string[] = [],
       unmounted: string[] = [];
@@ -1196,7 +1267,9 @@ describe("workspace layout rendering", () => {
     await flushPromises();
     await button(wrapper, "reopenTab").trigger("click");
     expect(wrapper.get('[role="tab"][aria-selected="true"]').text()).toBe("A");
-    expect(wrapper.findAll("input")).toHaveLength(1);
+    expect(
+      wrapper.findAll("input").filter((input) => input.isVisible()),
+    ).toHaveLength(1);
   });
   it("uses distinct accessible IDs across renderer instances", () => {
     const runAction = async () => ({ status: "unchanged" }) as const;

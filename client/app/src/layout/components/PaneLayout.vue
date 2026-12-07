@@ -20,6 +20,7 @@ import type { ViewTarget } from "../navigation";
 
 const props = defineProps<{
   tab: TopicTab;
+  visible: boolean;
   single: boolean;
   focusedPaneId?: string;
   titleFor: (target: ViewTarget) => string;
@@ -42,7 +43,7 @@ const size = ref({ width: 0, height: 0 });
 let observer: ResizeObserver | undefined;
 onMounted(() => {
   observer = new ResizeObserver(([entry]) => {
-    if (entry) {
+    if (entry && props.visible) {
       const { width, height } = entry.contentRect;
       size.value = { width, height };
     }
@@ -57,10 +58,10 @@ function shown(id: string) {
   return !props.single || props.focusedPaneId === id;
 }
 watch(
-  [paneIds, () => props.single, () => props.focusedPaneId],
-  ([ids]) => {
+  [paneIds, () => props.visible, () => props.single, () => props.focusedPaneId],
+  ([ids, visible]) => {
     mountedPanes.value = new Set(
-      ids.filter((id) => shown(id) || mountedPanes.value.has(id)),
+      ids.filter((id) => (visible && shown(id)) || mountedPanes.value.has(id)),
     );
   },
   { immediate: true },
@@ -110,7 +111,10 @@ function resize(splitId: string, ratio: number) {
         :pane="tab.panes.find((pane) => pane.id === item.id)!"
         :tab="tab"
         :title-for="titleFor"
-        :active="(single ? focusedPaneId : tab.activePaneId) === item.id"
+        :visible="visible && shown(item.id)"
+        :active="
+          visible && (single ? focusedPaneId : tab.activePaneId) === item.id
+        "
         :compact="single"
         :dragging="single ? null : dragging"
         :maximized="single"

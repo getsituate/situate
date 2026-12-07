@@ -1155,7 +1155,7 @@ const sidebarActions = {
             :workspace-name="workspaceName ?? ''"
             :ref="active ? 'activeView' : undefined"
             :focus-conversation="
-              investigationFocus ?? (active ? composerFocus : undefined)
+              active ? (investigationFocus ?? composerFocus) : undefined
             "
             :dictation-shortcut="
               active ? shortcut('chat.start-dictation') : undefined

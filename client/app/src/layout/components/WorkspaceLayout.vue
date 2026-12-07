@@ -6,6 +6,7 @@ import {
   onBeforeUnmount,
   onMounted,
   ref,
+  shallowRef,
   watch,
   useId,
 } from "vue";
@@ -83,6 +84,18 @@ const emit = defineEmits<{
   navigation: [event: MouseEvent];
 }>();
 const tab = computed(() => activeTab(props.state));
+const visitedTabs = shallowRef(new Set<string>());
+watch(
+  [() => props.state.tabs, () => tab.value?.id],
+  ([tabs, activeId]) => {
+    visitedTabs.value = new Set(
+      tabs
+        .map((item) => item.id)
+        .filter((id) => id === activeId || visitedTabs.value.has(id)),
+    );
+  },
+  { immediate: true },
+);
 const limitError = ref<ReturnType<typeof layoutLimit>>();
 let limitPaneAnchor: HTMLElement | undefined;
 const limitMessage = computed(() =>
@@ -93,7 +106,7 @@ const limitMessage = computed(() =>
       : "",
 );
 const surfaceMenu = ref<InstanceType<typeof TabActions>>();
-const maximizedHeader = ref<InstanceType<typeof MaximizedPaneHeader>>();
+const maximizedHeaders = ref<InstanceType<typeof MaximizedPaneHeader>[]>([]);
 const overviewMenus = ref<InstanceType<typeof TabActions>[]>([]);
 const instanceId = useId();
 const root = ref<HTMLElement>();
@@ -116,18 +129,20 @@ const pagerPanes = computed(() => {
       }))
     : [];
 });
+function displayedPaneId(item: LayoutState["tabs"][number]) {
+  return narrow.value
+    ? item.activePaneId
+    : item.maximizedPaneId || item.activePaneId;
+}
+function showsSinglePane(item: LayoutState["tabs"][number]) {
+  return item.panes.length === 1 || narrow.value || !!item.maximizedPaneId;
+}
 const focusPane = computed(() => {
   const current = tab.value;
-  if (!current) return undefined;
-  const id = narrow.value
-    ? current.activePaneId
-    : current.maximizedPaneId || current.activePaneId;
-  return current.panes.find((pane) => pane.id === id);
+  return current?.panes.find((pane) => pane.id === displayedPaneId(current));
 });
 const lonePane = computed(() => paneIds.value.length === 1);
-const single = computed(
-  () => lonePane.value || narrow.value || !!tab.value?.maximizedPaneId,
-);
+const single = computed(() => !!tab.value && showsSinglePane(tab.value));
 const dragging = ref<string | null>(null);
 const draggedTabId = ref<string>();
 const tabDrop = ref<{ tabId: string; position: "before" | "after" }>();
@@ -454,12 +469,15 @@ function paneAction(action: LayoutIntent) {
       focusPaneHeader("paneId" in action ? action.paneId : undefined),
     );
 }
+function activePanel() {
+  return root.value?.querySelector(".topic-panel:not([hidden])");
+}
 function focusPaneHeader(id = tab.value?.activePaneId) {
   if (lonePane.value) {
     focusActiveTab();
     return;
   }
-  root.value
+  activePanel()
     ?.querySelector<HTMLElement>(
       tab.value?.maximizedPaneId
         ? ".maximized-pane-title"
@@ -543,7 +561,7 @@ async function applyLayoutAction(
     action.type === "close-pane" ||
     action.type === "close-active-view"
   ) {
-    const chooser = root.value?.querySelector<HTMLElement>(
+    const chooser = activePanel()?.querySelector<HTMLElement>(
       `[data-pane="${CSS.escape(address.paneId)}"] .view-chooser button`,
     );
     if (chooser) chooser.focus({ preventScroll: true });
@@ -640,7 +658,7 @@ function back(): boolean {
     closePaneMenu(true);
     return true;
   }
-  if (maximizedHeader.value?.back()) return true;
+  if (maximizedHeaders.value[0]?.back()) return true;
   for (const menu of [...overviewMenus.value, surfaceMenu.value]) {
     if (menu?.back()) return true;
   }
@@ -927,30 +945,23 @@ defineExpose({
     </header>
     <div class="topic-workarea">
       <section
-        v-for="item in state.tabs.filter(
-          (item) => !narrow && item.id !== state.activeTabId,
-        )"
+        v-for="item in state.tabs"
         :id="`${instanceId}-panel-${item.id}`"
         :key="item.id"
-        role="tabpanel"
-        :aria-labelledby="`${instanceId}-topic-${item.id}`"
-        hidden
-      />
-      <section
-        v-if="tab"
-        :id="`${instanceId}-panel-${tab.id}`"
+        :hidden="item.id !== tab?.id"
         :role="narrow && multipleTabs ? 'region' : 'tabpanel'"
         :aria-labelledby="
           narrow && multipleTabs
             ? `${instanceId}-mobile-active-tab`
-            : `${instanceId}-topic-${tab.id}`
+            : `${instanceId}-topic-${item.id}`
         "
         class="topic-panel"
       >
         <MaximizedPaneHeader
-          v-if="tab.maximizedPaneId && focusPane && !lonePane"
-          :key="tab.id"
-          ref="maximizedHeader"
+          v-if="
+            tab?.id === item.id && tab.maximizedPaneId && focusPane && !lonePane
+          "
+          ref="maximizedHeaders"
           :pane="focusPane"
           :shortcut="shortcut"
           :panes="pagerPanes"
@@ -977,7 +988,7 @@ defineExpose({
           @options="togglePaneMenu(focusPane.id, $event)"
         />
         <div
-          v-else-if="narrow && !lonePane && focusPane"
+          v-else-if="tab?.id === item.id && narrow && !lonePane && focusPane"
           class="mobile-pane-header"
         >
           <PaneHistory
@@ -1017,16 +1028,18 @@ defineExpose({
             @keydown.up.exact.prevent="togglePaneMenu(focusPane.id, $event)"
           />
         </div>
-        <div class="layout-scroll">
+        <div v-if="visitedTabs.has(item.id)" class="layout-scroll">
           <PaneLayout
-            :key="tab.id"
-            :tab="tab"
-            :single="single"
-            :focused-pane-id="focusPane?.id"
+            :tab="item"
+            :visible="item.id === tab?.id"
+            :single="showsSinglePane(item)"
+            :focused-pane-id="displayedPaneId(item)"
             :title-for="titleFor"
-            :dragging="dragging"
+            :dragging="item.id === tab?.id ? dragging : null"
             :options-id="paneMenuId"
-            :options-pane-id="paneMenu?.paneId"
+            :options-pane-id="
+              item.id === tab?.id ? paneMenu?.paneId : undefined
+            "
             :shortcut="shortcut"
             @intent="paneAction"
             @options="togglePaneMenu"
@@ -1460,7 +1473,7 @@ defineExpose({
     height: 44px;
   }
 }
-.topic-panel {
+.topic-panel:not([hidden]) {
   display: flex;
   flex-direction: column;
   flex: 1;
