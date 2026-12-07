@@ -4,6 +4,9 @@ import type { Snapshot } from "../../src/workspaces/api";
 
 test.use({ localizationMode: "real" });
 
+// Chromium can blend a few pixels differently at the illustration edges.
+const illustrationRounding = { maxDiffPixels: 20 };
+
 const initial = (): Snapshot => ({
   ready: true,
   mobile: true,
@@ -131,8 +134,7 @@ for (const [scene, width] of [
         ),
       ).toBe(true);
       if (scene === "create") {
-        // Chromium can blend a few pixels differently at the illustration edges.
-        await visual.capture("workspaces.create.ready", { maxDiffPixels: 20 });
+        await visual.capture("workspaces.create.ready", illustrationRounding);
       } else {
         await visual.capture("workspaces.list");
       }
@@ -209,7 +211,10 @@ for (const [scene, width] of [
                   .getBoundingClientRect().top,
             ),
         ).toBe(true);
-        await visual.capture("workspaces.create.name-conflict");
+        await visual.capture(
+          "workspaces.create.name-conflict",
+          illustrationRounding,
+        );
       }
     },
   );
