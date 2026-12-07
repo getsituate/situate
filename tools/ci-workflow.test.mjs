@@ -39,10 +39,10 @@ function job(workflow, id) {
   return body;
 }
 
-test("every desktop release also builds and uploads the iOS beta on the existing ARM64 runner", () => {
+test("Verify requires the iOS simulator smoke when iOS build inputs change", () => {
   const verify = read("verify");
   const shared = job(verify, "macos-arm64");
-  const ios = shared.split("      - name: iOS Simulator smoke\n")[1];
+  const ios = shared.split("      - id: ios-simulator\n")[1];
   assert.ok(ios);
   assert.doesNotMatch(verify, /^ {2}ios-simulator:/m);
   assert.match(
@@ -65,14 +65,20 @@ test("every desktop release also builds and uploads the iOS beta on the existing
     ios,
     /DEVELOPER_DIR: \/Applications\/Xcode_27\.2\.app\/Contents\/Developer/,
   );
-  assert.match(ios, /continue-on-error: true/);
+  assert.match(
+    shared,
+    /ios-simulator-result: \$\{\{ steps\.ios-simulator\.outcome \}\}/,
+  );
+  assert.match(ios, /name: iOS Simulator smoke/);
   assert.match(ios, /run: bash tools\/verify-ios-simulator\.sh/);
   assert.doesNotMatch(
     ios,
-    /secrets\.|environment:|actions\/upload-|contents: write/,
+    /continue-on-error|secrets\.|environment:|actions\/upload-|contents: write/,
   );
-  assert.doesNotMatch(job(verify, "required"), /ios-simulator|ios_simulator/);
+});
 
+test("every desktop release also builds and uploads the iOS beta on the existing ARM64 runner", () => {
+  const verify = read("verify");
   const cd = read("release-macos");
   const create = job(cd, "create");
   const [header] = create.split("    steps:\n");

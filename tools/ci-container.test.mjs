@@ -757,14 +757,7 @@ test("verification delegates selected lanes directly from planning without optio
       const optional = steps.filter((step) =>
         step.includes("continue-on-error"),
       );
-      if (name === "verify" && job === "macos-arm64") {
-        assert.equal(optional.length, 1);
-        assert.match(optional[0], /^name: iOS Simulator smoke\n/);
-        assert.match(
-          optional[0],
-          /run: bash tools\/verify-ios-simulator\.sh\b/,
-        );
-      } else if (name === "release-macos" && lane === "macos-compatibility") {
+      if (name === "release-macos" && lane === "macos-compatibility") {
         for (const step of optional)
           assert.match(
             step,

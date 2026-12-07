@@ -92,6 +92,7 @@ jobs:
       macos-native-result: ${{ steps.macos-native.outcome }}
       macos-native-receipt: ${{ steps.macos-native.outputs.receipt }}
       macos-native-evidence: ${{ steps.macos-native.outputs.evidence }}
+      ios-simulator-result: ${{ steps.ios-simulator.outcome }}
     env:
       PIPELINE_PLAN: ${{ needs.plan.outputs.plan }}
       PIPELINE_PLAN_DIGEST: ${{ needs.plan.outputs.digest }}
@@ -133,10 +134,10 @@ jobs:
         env:
           SITUATE_TOOL_BUILD_SLOTS: "1"
 
-      - name: iOS Simulator smoke
+      - id: ios-simulator
+        name: iOS Simulator smoke
         if: ${{ !cancelled() && steps.bootstrap.outcome == 'success' && needs.plan.outputs.ios_simulator == 'true' }}
-        timeout-minutes: 55
-        continue-on-error: true
+        timeout-minutes: 75
         env:
           DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
         run: bash tools/verify-ios-simulator.sh
