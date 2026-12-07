@@ -345,8 +345,9 @@ function change(field: "language" | keyof Formats, event: Event): void {
         >
           <span class="category-symbol" aria-hidden="true">{{
             t("settings.aiAccess.symbol")
-          }}</span
-          ><span>{{ t("settings.ai.title") }}</span>
+          }}</span>
+          <span>{{ t("settings.ai.title") }}</span>
+          <span class="category-arrow" aria-hidden="true">›</span>
         </SituateButton>
         <SituateButton
           v-if="updates.supported"

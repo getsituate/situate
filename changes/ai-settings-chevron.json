@@ -1,0 +1,34 @@
+{
+  "schemaVersion": 2,
+  "id": "ai-settings-chevron",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": [
+        {
+          "id": "ai-settings-chevron",
+          "type": "fixed",
+          "platforms": ["macos"],
+          "title": "Navigation arrow in AI settings",
+          "paragraphs": [
+            "In the compact Settings list, AI & models now shows the same arrow as the other categories."
+          ]
+        }
+      ]
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": [
+        {
+          "id": "ai-settings-chevron",
+          "type": "fixed",
+          "platforms": ["macos"],
+          "title": "Pfeil bei „KI & Modelle“",
+          "paragraphs": [
+            "In der kompakten Einstellungsübersicht steht jetzt auch neben „KI & Modelle“ ein Pfeil."
+          ]
+        }
+      ]
+    }
+  }
+}

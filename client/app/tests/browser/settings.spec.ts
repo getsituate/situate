@@ -349,6 +349,11 @@ test.describe("German settings layout", () => {
           await expect(
             page.getByRole("heading", { name: "Einstellungen", exact: true }),
           ).toBeVisible();
+          await expect(
+            page
+              .getByRole("button", { name: "KI & Modelle", exact: true })
+              .locator(".category-arrow"),
+          ).toBeVisible();
           await visual.capture("settings.categories");
         }
         await page
