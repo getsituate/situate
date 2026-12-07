@@ -1489,6 +1489,114 @@ test("failed native reports expose only allowlisted stages and retain fresh-run 
   );
 });
 
+test("a missing app report identifies its launch phase without logging the cause", async (t) => {
+  const container = directory(t);
+  const runId = randomUUID();
+  claimContainer(container, runId);
+  const calls = [];
+  const apple = {
+    async call(name) {
+      calls.push(name);
+    },
+  };
+  const broker = {
+    url: "http://127.0.0.1:1234/v1/responses",
+    token: "synthetic-token",
+    async report() {
+      throw new DOMException("Private test path", "TimeoutError");
+    },
+  };
+  await assert.rejects(
+    launchPhase(
+      apple,
+      broker,
+      {
+        container,
+        runId,
+        simulatorId: randomUUID(),
+        supervisor: "a".repeat(64),
+        phase: "onboarding",
+      },
+      AbortSignal.timeout(1000),
+    ),
+    (error) => {
+      assert.equal(error.code, "ios-native-report-unavailable");
+      assert.deepEqual(error.nativeFailure, {
+        phase: "onboarding",
+        stage: "app-report",
+        runId,
+        timedOut: true,
+      });
+      return true;
+    },
+  );
+  assert.deepEqual(calls, ["launch_app_sim", "stop_app_sim"]);
+});
+
+test("a failed Home action identifies the shell transition even without an app report", async (t) => {
+  const container = directory(t);
+  const runId = randomUUID();
+  claimContainer(container, runId);
+  const root = join(container, "Documents", `Native iOS ${runId}`);
+  mkdirSync(root, { recursive: true });
+  writeFileSync(join(root, "ios-shell-timeout.txt"), "entered\n");
+  const apple = {
+    async call(name) {
+      if (name === "launch_app_sim")
+        return { structuredContent: { data: { processId: 123 } } };
+    },
+  };
+  const fixture = {
+    requests: 5,
+    failure: null,
+    shell: null,
+    waitingForForeground: false,
+  };
+  const broker = {
+    url: "http://127.0.0.1:1234/v1/responses",
+    token: "synthetic-token",
+    fixtureEvidence: () => fixture,
+    report(_launch, signal) {
+      return new Promise((_, reject) => {
+        signal.addEventListener("abort", () => reject(signal.reason), {
+          once: true,
+        });
+      });
+    },
+  };
+  await assert.rejects(
+    launchPhase(
+      apple,
+      broker,
+      {
+        container,
+        runId,
+        simulatorId: randomUUID(),
+        supervisor: "a".repeat(64),
+        phase: "exercise",
+        shellWorker: true,
+        async execute(command, args) {
+          assert.equal(command, "xcodebuildmcp");
+          assert.equal(args.at(-1), "home");
+          throw new Error("Private test path");
+        },
+      },
+      AbortSignal.timeout(1000),
+    ),
+    (error) => {
+      assert.equal(error.code, "ios-native-background-failed");
+      assert.deepEqual(error.nativeFailure, {
+        phase: "exercise",
+        stage: "shell-home",
+        runId,
+        timedOut: false,
+        fixture,
+      });
+      return true;
+    },
+  );
+});
+
 test("launch orchestration addresses only the claimed smoke app and stops after verified report", async (t) => {
   const container = directory(t);
   const runId = randomUUID();

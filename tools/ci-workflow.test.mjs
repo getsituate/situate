@@ -42,7 +42,9 @@ function job(workflow, id) {
 test("Verify requires the iOS simulator smoke when iOS build inputs change", () => {
   const verify = read("verify");
   const shared = job(verify, "macos-arm64");
-  const ios = shared.split("      - id: ios-simulator\n")[1];
+  const ios = shared
+    .split("      - id: ios-simulator\n")[1]
+    ?.split(/^ {6}- /m)[0];
   assert.ok(ios);
   assert.doesNotMatch(verify, /^ {2}ios-simulator:/m);
   assert.match(
