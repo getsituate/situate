@@ -375,6 +375,7 @@ describe("workspace view host", () => {
 
   it("opens a fresh chat and its file reference in separate tabs", async () => {
     const wrapper = await mountHost();
+    const activePanel = () => wrapper.get('[role="tabpanel"]:not([hidden])');
     await openNavigation(wrapper);
     const newChat = hostButton(wrapper, "⟦navigation.newChat⟧");
     await newChat.trigger("mousedown", { button: 1 });
@@ -389,7 +390,7 @@ describe("workspace view host", () => {
     expect(release.defaultPrevented).toBe(true);
     await newChat.trigger("auxclick", { button: 1 });
     await settleViews();
-    const composer = wrapper.get<HTMLTextAreaElement>("textarea");
+    const composer = activePanel().get<HTMLTextAreaElement>("textarea");
     expect(composer.element.value).toBe("");
     expect(document.activeElement).toBe(composer.element);
     const originalTabs = wrapper.findAll('[role="tab"]');
@@ -438,13 +439,13 @@ describe("workspace view host", () => {
     const tabs = wrapper.findAll('[role="tab"]');
     expect(tabs).toHaveLength(3);
     expect(tabs[2]!.attributes("aria-selected")).toBe("true");
-    expect(wrapper.get(".document-location h3").text()).toBe("Garden.md");
+    expect(activePanel().get(".document-location h3").text()).toBe("Garden.md");
 
     await tabs[1]!.trigger("click");
     await settleViews();
-    expect(wrapper.get<HTMLTextAreaElement>("textarea").element.value).toBe(
-      "Check these notes",
-    );
+    expect(
+      activePanel().get<HTMLTextAreaElement>("textarea").element.value,
+    ).toBe("Check these notes");
   });
 
   it("opens sidebar destinations in new tabs and closes the navigation drawer", async () => {
