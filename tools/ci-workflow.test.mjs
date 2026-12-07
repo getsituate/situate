@@ -46,6 +46,10 @@ test("Verify requires the iOS simulator smoke when iOS build inputs change", () 
     .split("      - id: ios-simulator\n")[1]
     ?.split(/^ {6}- /m)[0];
   assert.ok(ios);
+  assert.match(
+    shared,
+    /- id: macos-code\n[\s\S]*- id: macos-native\n[\s\S]*- id: ios-simulator\n/,
+  );
   assert.doesNotMatch(verify, /^ {2}ios-simulator:/m);
   assert.match(
     job(verify, "plan"),

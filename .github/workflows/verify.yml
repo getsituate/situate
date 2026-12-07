@@ -104,13 +104,6 @@ jobs:
           persist-credentials: false
       - id: bootstrap
         run: python3 tools/pipeline-bootstrap.py
-      - id: ios-simulator
-        name: iOS Simulator smoke
-        if: ${{ !cancelled() && steps.bootstrap.outcome == 'success' && needs.plan.outputs.ios_simulator == 'true' }}
-        timeout-minutes: 75
-        env:
-          DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
-        run: bash tools/verify-ios-simulator.sh
       - id: setup-tooling-macos
         if: ${{ !cancelled() && steps.bootstrap.outcome == 'success' && contains(fromJSON(needs.plan.outputs.lanes), 'tooling-macos') }}
         run: node tools/actions-adapter.mjs setup --workflow verify --lane tooling-macos
@@ -140,6 +133,15 @@ jobs:
         run: node tools/actions-adapter.mjs lane --workflow verify --lane macos-native
         env:
           SITUATE_TOOL_BUILD_SLOTS: "1"
+
+      # Leave the simulator off while the desktop lanes build and run.
+      - id: ios-simulator
+        name: iOS Simulator smoke
+        if: ${{ !cancelled() && steps.bootstrap.outcome == 'success' && needs.plan.outputs.ios_simulator == 'true' }}
+        timeout-minutes: 75
+        env:
+          DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+        run: bash tools/verify-ios-simulator.sh
 
   docker-integration:
     needs: plan
