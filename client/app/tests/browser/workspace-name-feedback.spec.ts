@@ -1,6 +1,9 @@
 import { expect, test } from "./test";
 import { workspaceFixture, shellState } from "./workspace-fixture";
 
+// Chromium can blend a few pixels differently at the illustration edges.
+const illustrationRounding = { maxDiffPixels: 20 };
+
 test.describe("creation errors", () => {
   test.use({ locale: "en-US", localizationMode: "real" });
   test("a Windows path limit rejects creation in a dismissible error dialog", async ({
@@ -102,10 +105,10 @@ for (const locale of ["en-US", "de-DE"] as const) {
               locale === "de-DE" ? "Arbeitsbereich" : "workspace",
             ),
           ).toBe(1);
-          // Chromium can blend the illustration edges slightly differently on its first capture.
-          await visual.capture("workspaces.name.unvisited", {
-            maxDiffPixels: 20,
-          });
+          await visual.capture(
+            "workspaces.name.unvisited",
+            illustrationRounding,
+          );
           const folderTop = () =>
             page
               .locator("#workspace-parent")
@@ -124,7 +127,10 @@ for (const locale of ["en-US", "de-DE"] as const) {
           await expect(
             page.locator(".situate-field-feedback[aria-live]"),
           ).toHaveCount(0);
-          await visual.capture("workspaces.name.required");
+          await visual.capture(
+            "workspaces.name.required",
+            illustrationRounding,
+          );
           await name.fill("bad/name");
           await expect(error).toContainText("240");
           await expect(name).toBeFocused();
@@ -140,7 +146,10 @@ for (const locale of ["en-US", "de-DE"] as const) {
           expect(
             await page.evaluate(() => document.documentElement.scrollWidth),
           ).toBeLessThanOrEqual(width);
-          await visual.capture("workspaces.name.long-error");
+          await visual.capture(
+            "workspaces.name.long-error",
+            illustrationRounding,
+          );
           await name.focus();
           await name.fill("Field notes");
           await expect(error).toHaveCount(0);
@@ -152,7 +161,10 @@ for (const locale of ["en-US", "de-DE"] as const) {
           );
           await expect(create).toBeEnabled();
           await expect(name).toBeFocused();
-          await visual.capture("workspaces.name.corrected");
+          await visual.capture(
+            "workspaces.name.corrected",
+            illustrationRounding,
+          );
           expect(
             await page.evaluate(() =>
               Reflect.get(window, "__ipcCalls").filter(

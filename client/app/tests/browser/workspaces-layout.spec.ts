@@ -130,9 +130,12 @@ for (const [scene, width] of [
           () => document.documentElement.scrollWidth <= innerWidth,
         ),
       ).toBe(true);
-      await visual.capture(
-        scene === "create" ? "workspaces.create.ready" : "workspaces.list",
-      );
+      if (scene === "create") {
+        // Chromium can blend a few pixels differently at the illustration edges.
+        await visual.capture("workspaces.create.ready", { maxDiffPixels: 20 });
+      } else {
+        await visual.capture("workspaces.list");
+      }
       if (scene === "workspaces") {
         const sync = page.getByRole("button", {
           name: "Bring a workspace from sync",

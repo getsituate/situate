@@ -1948,6 +1948,8 @@ test(
         ["ai_select_model", "ai_settings_save"].includes(call.command),
       ),
     ).toEqual([]);
+    await page.mouse.move(0, 0);
+    await expect(page.getByRole("tooltip")).toHaveCount(0);
     await visual.capture("layout.conversation.independent-models");
     await expect
       .poll(() =>

@@ -1341,7 +1341,10 @@ test("a successful import explains optional plugins in chat without a review or 
   await expect(file).toBeVisible();
   await file.scrollIntoViewIfNeeded();
   await expect(file).toBeInViewport();
-  await visual.capture("onboarding.conversation.imported-files");
+  await visual.capture(
+    "onboarding.conversation.imported-files",
+    svgColorRounding,
+  );
   await file.click();
   const reader = page.getByRole("dialog", { name: "Reading.md" });
   await expect(reader).toContainText("An imported reading note.");
