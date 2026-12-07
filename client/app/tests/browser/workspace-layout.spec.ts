@@ -67,7 +67,7 @@ async function paneOptions(page: Page) {
   }
   return page.getByRole("menu", { name: "Pane layout", exact: true });
 }
-test("arranging panes keeps the plugin view and its local input", async ({
+test("arranging panes and switching tabs keeps the plugin view and its local input", async ({
   page,
 }) => {
   await page.setViewportSize({ width: 1440, height: 920 });
@@ -167,9 +167,11 @@ test("arranging panes keeps the plugin view and its local input", async ({
   await expectRetained();
 
   await newTab(page);
-  await expect(note).not.toBeAttached();
+  await expect(note).toBeAttached();
+  await expect(note).toBeHidden();
+  await expect(page.getByRole("textbox").and(note)).toHaveCount(0);
   await page.getByRole("tab", { name: "Garden notes", exact: true }).click();
-  await expect(note).toHaveAttribute("data-mount", "2");
+  await expectRetained();
   await act("Close pane");
   await expect(note).not.toBeAttached();
 });
@@ -1360,7 +1362,7 @@ for (const platform of [
       await workspaceFixture(page, shellState);
       await page.goto("/");
       const tabs = page.getByRole("tab");
-      const panes = page.locator(".pane-tile");
+      const panes = page.getByRole("tabpanel").locator(".pane-tile");
       const draft = { name: "Message", exact: true };
       const original = panes.first().getByRole("textbox", draft);
       await original.fill("Original draft");
@@ -1652,7 +1654,7 @@ for (const width of [1440, 1000]) {
       await expect(chat).toHaveAttribute("aria-selected", "false");
       await expect(
         name === "Files"
-          ? page.locator(".file-browser")
+          ? page.getByRole("group", { name: "Workspace files", exact: true })
           : page.getByRole("heading", { name, exact: true }),
       ).toBeVisible();
     }
@@ -1748,7 +1750,8 @@ test(
     )
       .getByRole("menuitem", { name: "Add pane to the right", exact: true })
       .click();
-    const panes = page.locator(".pane-tile");
+    const panel = page.getByRole("tabpanel");
+    const panes = panel.locator(".pane-tile");
     await expect(panes).toHaveCount(2);
     await panes
       .last()
@@ -1803,7 +1806,7 @@ test(
     await expect(panes.last()).toHaveClass(/active/);
     await expect(panes.first().locator(".file-browser")).toBeVisible();
     await newTab(page);
-    await expect(page.locator(".view-chooser")).toBeVisible();
+    await expect(panel.locator(".view-chooser")).toBeVisible();
     await (
       await navigation(page)
     )

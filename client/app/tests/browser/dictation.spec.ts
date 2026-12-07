@@ -224,8 +224,12 @@ test("recording continues through view and tab switches and inserts into the ori
   await microphone.click();
   await expect(stop).toBeVisible();
 
+  const browser = page.getByRole("group", {
+    name: "Workspace files",
+    exact: true,
+  });
   await files.click();
-  await expect(page.locator(".file-browser")).toBeVisible({ timeout: 5000 });
+  await expect(browser).toBeVisible();
   await expect(page.getByRole("dialog")).toHaveCount(0);
   await back.click();
   await expect(stop).toBeEnabled();
@@ -235,7 +239,7 @@ test("recording continues through view and tab switches and inserts into the ori
   await expect(
     page.getByRole("tab", { name: "Files", selected: true }),
   ).toBeVisible();
-  await expect(page.locator(".file-browser")).toBeVisible();
+  await expect(browser).toBeVisible();
   await expect(page.getByRole("dialog")).toHaveCount(0);
   await origin.click();
   await expect(stop).toBeEnabled();
@@ -251,7 +255,7 @@ test("recording continues through view and tab switches and inserts into the ori
   await expect(page.locator(".dictation-activity.transcribing")).toBeVisible();
 
   await files.click();
-  await expect(page.locator(".file-browser")).toBeVisible();
+  await expect(browser).toBeVisible();
   await complete(page, "a notebook");
   await back.click();
   await expect(field).toHaveValue("Bring a notebook tomorrow.");
