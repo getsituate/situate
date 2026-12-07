@@ -979,6 +979,59 @@ test("the shell fixture verifies history and continues after a timeout", async (
   assert.equal((await response()).type, "message");
 });
 
+test("the iOS fixture reports a rejected shell result without exposing its contents", async (t) => {
+  const { broker, post, runId, supervisor } = await provider(t, true);
+  const worker = `plugin_${createHash("sha256").update("native-ios-worker").digest("hex").slice(0, 16)}_record`;
+  const rejected = await post("/v1/responses", {
+    model: "gpt-4.1-mini",
+    stream: true,
+    tools: ["write", worker, "shell"].map((name) => ({ name })),
+    input: [
+      { type: "function_call", name: "shell", call_id: "call_1" },
+      {
+        type: "function_call_output",
+        call_id: "call_1",
+        output: JSON.stringify({
+          commandResult: { Err: "spawnFailed" },
+          beforeHistoryRevision: "synthetic-before",
+          afterHistoryRevision: "synthetic-after",
+          reconciliationError: "Private test path",
+        }),
+      },
+    ],
+  });
+  assert.equal(rejected.status, 400);
+  const launchId = randomUUID();
+  const report = await post("/report", {
+    version: 1,
+    runId,
+    launchId,
+    phase: "exercise",
+    qualification: "debug",
+    supervisorSha256: supervisor,
+    passed: false,
+    fixture: { failure: "Untrusted detail" },
+  });
+  assert.equal(report.status, 200);
+  assert.deepEqual(
+    (await broker.report(launchId, AbortSignal.timeout(1000))).fixture,
+    {
+      requests: 1,
+      failure: "shell-result",
+      shell: {
+        request: 1,
+        outcome: null,
+        error: "spawnFailed",
+        exitCode: null,
+        reconciled: false,
+        historyAdvanced: true,
+        stdoutIncomplete: false,
+      },
+      waitingForForeground: false,
+    },
+  );
+});
+
 test("the local iOS provider requires attachments and a path-only workspace reference", async (t) => {
   const { post } = await provider(t);
   const tools = [
@@ -1336,12 +1389,14 @@ test("failed native reports expose only allowlisted stages and retain fresh-run 
     runId = randomUUID();
   claimContainer(container, runId);
   for (const [stage, expected, cleanupError, expectedCleanupError] of [
-    ...["worker-enter", "worker-outcome", "worker-idle"].map((stage) => [
-      stage,
-      stage,
-      null,
-      null,
-    ]),
+    ...[
+      "native-terminal-timeout",
+      "native-result",
+      "native-tools",
+      "worker-enter",
+      "worker-outcome",
+      "worker-idle",
+    ].map((stage) => [stage, stage, null, null]),
     [
       "workspace-parent",
       "workspace-parent",

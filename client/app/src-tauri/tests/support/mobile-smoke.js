@@ -244,12 +244,14 @@
         !snapshot.taskActive && snapshot.record.runtime?.runs.length && snapshot
       );
     }, "native-terminal");
+    stage = "native-result";
     assert(
       !terminal.error &&
         terminal.record.version === 2 &&
         terminal.record.runtime.runs.at(-1).state === "completed",
       "native-result",
     );
+    stage = "native-tools";
     const results = terminal.record.messages.filter(
       (message) => message.role === "toolResult",
     );
@@ -691,11 +693,14 @@
       failure: null,
       ipcTrace: window.nativeIOSCloseTrace?.snapshot(),
     });
-  } catch {
+  } catch (error) {
     window.nativeIOSCloseTrace?.stop();
     await invoke("mobile_smoke_finish", {
       scope: null,
-      failure: stage,
+      failure:
+        stage === "native-terminal" && error?.name === "NativeSmokeTimeout"
+          ? "native-terminal-timeout"
+          : stage,
       ipcTrace: window.nativeIOSCloseTrace?.snapshot(),
     });
   }

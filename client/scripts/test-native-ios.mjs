@@ -452,7 +452,11 @@ export async function startProvider(
   const foreground = Promise.withResolvers();
   const onboardingModel = "gpt-4o-mini";
   const dispatchCounts = { main: 0, title: 0, comment: 0, compaction: 0 };
+  let fixtureFailure = null;
+  let shellResult = null;
+  let waitingForForeground = false;
   const server = createServer(async (request, response) => {
+    let fixtureStage;
     try {
       const supplied = Buffer.from(request.headers.authorization ?? "");
       const expected = Buffer.from(`Bearer ${token}`);
@@ -473,6 +477,8 @@ export async function startProvider(
         response.end(JSON.stringify({ data: [{ id: onboardingModel }] }));
         return;
       }
+      if (phase === "exercise" && request.url === "/v1/responses")
+        fixtureStage = "request";
       let bytes = 0;
       const chunks = [];
       for await (const chunk of request) {
@@ -507,6 +513,15 @@ export async function startProvider(
           onboardingRequests,
           modelLists,
           dispatchCounts: { ...dispatchCounts },
+          fixture:
+            body.phase === "exercise"
+              ? {
+                  requests: Math.min(requests, 25),
+                  failure: fixtureFailure,
+                  shell: shellResult,
+                  waitingForForeground,
+                }
+              : undefined,
         });
         listeners.get(body.launchId)?.(reports.get(body.launchId));
         listeners.delete(body.launchId);
@@ -517,10 +532,8 @@ export async function startProvider(
         request.url !== "/v1/responses" ||
         body.model !== (phase === "onboarding" ? onboardingModel : MODEL) ||
         body.stream !== true
-      ) {
-        response.writeHead(400).end();
-        return;
-      }
+      )
+        fail("Invalid native provider endpoint or model.");
       const input = body.input;
       if (!Array.isArray(input)) fail("Invalid native provider input.");
       const tools = body.tools ?? [];
@@ -542,6 +555,7 @@ export async function startProvider(
         );
         return;
       }
+      if (fixtureStage) fixtureStage = "dispatch";
       if (++requests > 24 || phase !== "exercise")
         fail(
           "Unexpected native provider request outside the workspace exercise.",
@@ -570,6 +584,7 @@ export async function startProvider(
         arguments: JSON.stringify(args),
         status: "completed",
       });
+      fixtureStage = "request-order";
       if (shellWorker && requests === 8) {
         if (
           !input.some(
@@ -587,6 +602,7 @@ export async function startProvider(
           timeoutMs: 120000,
         });
       } else {
+        fixtureStage = "worker-descriptor";
         if (!tools.some((tool) => tool.name === recordName))
           fail("Native plugin descriptor was not captured.");
         const calls = input.filter((item) => item.type === "function_call");
@@ -598,7 +614,9 @@ export async function startProvider(
               item.type === "function_call_output" &&
               item.call_id === previous.call_id,
           );
+        fixtureStage = "tool-output";
         if (!previous) {
+          fixtureStage = "files-and-attachments";
           const source = JSON.stringify(input);
           const hasReference = input.some(
             ({ role, content }) =>
@@ -629,10 +647,12 @@ export async function startProvider(
         else if (previous.name === "write")
           item = call("read", { path: "ios-smoke-note.txt" });
         else if (previous.name === "read") {
+          fixtureStage = "file-result";
           if (!JSON.stringify(output).includes("Synthetic native iOS note"))
             fail("Native file result is invalid.");
           item = call(recordName, {});
         } else if (previous.name === recordName) {
+          fixtureStage = "worker-result";
           if (
             !JSON.stringify(output).includes(
               "Synthetic iOS Worker effect recorded",
@@ -651,11 +671,41 @@ export async function startProvider(
               })
             : message("Native iOS file and Worker checks completed.");
         } else if (shellPreview && previous.name === "shell") {
+          fixtureStage = "shell-result";
           const parts = output.output;
           const shell = JSON.parse(
             typeof parts === "string" ? parts : (parts?.[0]?.text ?? "{}"),
           );
           const command = shell.commandResult?.Ok;
+          const error = shell.commandResult?.Err;
+          shellResult = {
+            request: requests,
+            outcome: ["exited", "cancelled", "timedOut"].includes(
+              command?.outcome,
+            )
+              ? command.outcome
+              : null,
+            error: [
+              "spawnFailed",
+              "waitFailed",
+              "unavailable",
+              "invalidRequest",
+            ].includes(error)
+              ? error
+              : null,
+            exitCode:
+              Number.isInteger(command?.exitCode) &&
+              command.exitCode >= 0 &&
+              command.exitCode <= 255
+                ? command.exitCode
+                : null,
+            reconciled: shell.reconciliationError === null,
+            historyAdvanced: Boolean(
+              shell.afterHistoryRevision &&
+              shell.afterHistoryRevision !== shell.beforeHistoryRevision,
+            ),
+            stdoutIncomplete: command?.stdout?.incomplete === true,
+          };
           if (!command || shell.reconciliationError !== null)
             fail(
               "Native iOS shell result is missing or could not be reconciled.",
@@ -679,7 +729,11 @@ export async function startProvider(
             shell.afterHistoryRevision !== shell.beforeHistoryRevision &&
             shell.afterHistoryRevision
           ) {
-            if (shellWorker) await foreground.promise;
+            if (shellWorker) {
+              waitingForForeground = true;
+              await foreground.promise;
+              waitingForForeground = false;
+            }
             item = call("shell", {
               command:
                 "test ! -e ios-shell-late.txt && cat ios-shell.txt ios-shell-timeout.txt",
@@ -717,11 +771,13 @@ export async function startProvider(
         null,
         ...(shellWorker ? ["shell"] : []),
       ][dispatchCounts.main - 1];
+      fixtureStage = "response-order";
       if ((item.type === "function_call" ? item.name : null) !== expectedStage)
         fail("Native dispatch order changed.");
       response.writeHead(200, { "content-type": "text/event-stream" });
       response.end(stream);
     } catch {
+      if (fixtureStage) fixtureFailure ??= fixtureStage;
       response.writeHead(400).end();
     }
   });
@@ -835,6 +891,9 @@ export function nativeFailureStage(stage) {
     "workspace-reopen",
     "conversation",
     "native-terminal",
+    "native-terminal-timeout",
+    "native-result",
+    "native-tools",
     "schedule-discovery",
     "schedule-automatic",
     "schedule-background",
@@ -1014,6 +1073,8 @@ export async function launchPhase(
             modelLists: report.modelLists,
             providerRequests: report.onboardingRequests,
           }),
+          ...(phase === "exercise" &&
+            report.fixture && { fixture: report.fixture }),
           ...(sanitizeIpcTrace(report.ipcTrace).length
             ? { ipcTrace: sanitizeIpcTrace(report.ipcTrace) }
             : {}),
