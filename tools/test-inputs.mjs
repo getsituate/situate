@@ -223,7 +223,16 @@ const rules = {
     file === "client/scripts/browser-server.mjs" ||
     file === "tools/browser-server.mjs" ||
     file === "tools/pipeline-setup.mjs",
-  "client-visual": productBrowser,
+  "client-visual": (file) =>
+    app.test(file) ||
+    frontend(file) ||
+    guideAppScript(file) ||
+    file === "client/scripts/browser-server.mjs" ||
+    file === ".github/workflows/verify.yml" ||
+    /^client\/docker\//.test(file) ||
+    /^tools\/(?:browser-server|ci-image(?:\.lock)?|ci-container|pipeline-container(?:-entry)?|test-inputs|visual-tests)\.(?:json|mjs|py)$/.test(
+      file,
+    ),
   "client-visual-fixture": productBrowser,
   "workshop-vue": workshopInput,
   "workshop-types": workshopInput,

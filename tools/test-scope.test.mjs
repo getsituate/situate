@@ -167,7 +167,7 @@ test("runtime dependency and browser prerequisites belong to their suite workspa
     );
 });
 
-test("required browser verification runs full Chromium and a separate WebKit smoke", () => {
+test("required browser verification runs full Chromium, PR screenshots, and a separate WebKit smoke", () => {
   const chromium = find("client-browser-chromium");
   const webkit = find("client-browser-webkit");
   const smoke = find("client-browser-webkit-smoke");
@@ -204,15 +204,18 @@ test("required browser verification runs full Chromium and a separate WebKit smo
   }
   for (const mode of ["verify", "release"]) {
     const { lanes } = planPaths(["client/app/src/App.vue"], { mode });
-    for (const [id, suites] of [
-      ["browser", ["client-executor-integration", "client-browser-chromium"]],
-      ["browser-webkit", ["client-browser-webkit-smoke"]],
-    ]) {
-      const lane = lanes.find((lane) => lane.id === id);
-      assert.equal(lane.host, "linux", id);
-      assert.equal(lane.timeoutSeconds, 1800, id);
-      assert.deepEqual(lane.suites, suites, id);
-    }
+    const browser = lanes.find(({ id }) => id === "browser");
+    assert.equal(browser.host, "linux");
+    assert.equal(browser.timeoutSeconds, mode === "verify" ? 3600 : 1800);
+    assert.deepEqual(browser.suites, [
+      "client-executor-integration",
+      "client-browser-chromium",
+      ...(mode === "verify" ? ["client-visual"] : []),
+    ]);
+    const webkit = lanes.find(({ id }) => id === "browser-webkit");
+    assert.equal(webkit.host, "linux");
+    assert.equal(webkit.timeoutSeconds, 1800);
+    assert.deepEqual(webkit.suites, ["client-browser-webkit-smoke"]);
   }
 });
 

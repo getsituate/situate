@@ -320,7 +320,7 @@ def main(argv=None, environment=None):
                                or (args[:2] == ['actions', 'lane'] and args[-2] == '--lane' and args[-1] in browser_lanes))
     if args[0] == 'suites' and len(args) == 3:
         suite_ids = json.loads(Path(args[1]).read_bytes()).get('suiteIds', [])
-        pinned_browser_platform = 'design-website-browser' in suite_ids
+        pinned_browser_platform = any(suite in suite_ids for suite in ('client-visual', 'design-website-browser'))
     platform = image_platform(lock, 'x86_64' if pinned_browser_platform else None)
     if args == ['website', 'update'] and environment.get('CI'):
         raise ValueError('Update website baselines locally, not in CI.')

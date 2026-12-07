@@ -693,13 +693,14 @@ for (const viewport of [
         });
         await expect(maximize.locator("svg")).toHaveCount(0);
         await maximize.click();
+        const header = page.locator(".maximized-pane-header");
+        await expect(header).toBeVisible();
+        await expect(composer).toHaveCSS("height", "44px");
         await page.setViewportSize(viewport);
         if (viewport.width < 660)
           await expect(page.locator(".topic-window")).toHaveClass(
             /narrow-tabs/,
           );
-        const header = page.locator(".maximized-pane-header");
-        await expect(header).toBeVisible();
         const restore = header.getByRole("button", {
           name: "Restore arrangement",
           exact: true,
@@ -728,6 +729,8 @@ for (const viewport of [
           ).toBe(true);
         await expect(composer).toHaveValue(draft);
         await expect.poll(draftOverflow).toBeLessThanOrEqual(1);
+        if (viewport.width >= 660)
+          await expect(composer).toHaveCSS("height", "44px");
         await visual.capture("layout.panes.maximized");
         const switcher = header.locator(".switch-pane");
         await switcher.focus();
@@ -1945,6 +1948,8 @@ test(
         ["ai_select_model", "ai_settings_save"].includes(call.command),
       ),
     ).toEqual([]);
+    await page.mouse.move(0, 0);
+    await expect(page.getByRole("tooltip")).toHaveCount(0);
     await visual.capture("layout.conversation.independent-models");
     await expect
       .poll(() =>
