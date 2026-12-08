@@ -566,19 +566,33 @@ test("Verify requires the shared ARM64 job and only the selected lane receipts",
   }
 });
 
-test("Verify accepts a shared ARM64 job that runs only the iOS simulator smoke", () => {
+test("Verify requires the selected iOS simulator smoke even when no desktop macOS lanes run", () => {
   const simulatorOnly = { ...plan, workflow: "verify", iosSimulator: true };
   const jobs = statuses();
   const outputs = {
     "tooling-macos-result": "skipped",
     "macos-code-result": "skipped",
     "macos-native-result": "skipped",
+    "ios-simulator-result": "success",
   };
-  const needsFor = (result) => ({
+  const needsFor = (result, jobOutputs = outputs) => ({
     ...jobs,
-    "macos-arm64": { result, outputs },
+    "macos-arm64": { result, outputs: jobOutputs },
   });
 
+  for (const result of ["failure", "cancelled", "skipped", undefined])
+    assert.throws(
+      () =>
+        verificationNeeds(
+          simulatorOnly,
+          needsFor("success", { ...outputs, "ios-simulator-result": result }),
+        ),
+      /iOS Simulator smoke test did not pass/,
+    );
+  assert.throws(
+    () => verificationNeeds(simulatorOnly, jobs),
+    /iOS Simulator smoke test did not pass/,
+  );
   const needs = verificationNeeds(simulatorOnly, needsFor("success"));
   assert.deepEqual(aggregate(simulatorOnly, [receipt], needs).lanes, [
     "policy",

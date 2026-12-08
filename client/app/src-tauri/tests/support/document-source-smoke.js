@@ -394,19 +394,21 @@ const thumbnail = (operation, fields = {}) =>
       ...fields,
     },
   });
-const canvas = document.createElement("canvas");
-canvas.width = canvas.height = 24;
-const drawing = canvas.getContext("2d");
-drawing.fillStyle = "#36005f";
-drawing.fillRect(0, 0, 24, 24);
-const jpeg = canvas.toDataURL("image/jpeg").split(",")[1];
+// Use a fixed JPEG so WebKit encoding does not affect the cache check.
+const jpeg =
+  "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAMCAgICAgMCAgIDAwMDBAYEBAQEBAgGBgUGCQgKCgkICQkKDA8MCgsOCwkJDRENDg8QEBEQCgwSExIQEw8QEBD/2wBDAQMDAwQDBAgEBAgQCwkLEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBD/wAARCAAYABgDAREAAhEBAxEB/8QAFQABAQAAAAAAAAAAAAAAAAAAAAn/xAAUEAEAAAAAAAAAAAAAAAAAAAAA/8QAFgEBAQEAAAAAAAAAAAAAAAAAAAYH/8QAFBEBAAAAAAAAAAAAAAAAAAAAAP/aAAwDAQACEQMRAD8Ank2VZgAAAAAAAP/Z";
 const thumbnailKey = { id: "http", revision: "stable:fixture-1" };
 await thumbnail("reconcile");
 const cacheMiss = await thumbnail("lookup", thumbnailKey);
-require(cacheMiss.jpeg === null, "Initial thumbnail lookup should miss");
+require(cacheMiss?.jpeg === null, "Initial thumbnail lookup should miss");
+require(typeof cacheMiss.epoch === "string", "Missing thumbnail cache epoch");
 await thumbnail("store", { ...thumbnailKey, epoch: cacheMiss.epoch, jpeg });
-require((await thumbnail("lookup", thumbnailKey)).jpeg ===
-  jpeg, "Wrong cached thumbnail");
+const cached = await thumbnail("lookup", thumbnailKey);
+require(cached?.epoch ===
+  cacheMiss.epoch, "Thumbnail cache epoch changed during round trip");
+require(cached.jpeg !== null, "Thumbnail cache missed after store");
+require(cached.jpeg ===
+  jpeg, "Cached thumbnail bytes differ from the stored JPEG");
 await run("configure", { revoke: true });
 await thumbnail("reconcile");
 await thumbnail("store", { ...thumbnailKey, epoch: cacheMiss.epoch, jpeg });

@@ -173,17 +173,27 @@ window.runPluginChecksSmoke = async () => {
       width <= 2048 &&
       height <= 2048 &&
       width * height <= 4000000, "Capture dimensions invalid");
-    const decoded = new Image();
-    decoded.src = `data:image/png;base64,${image.data}`;
-    await decoded.decode();
-    require(decoded.naturalWidth === width &&
-      decoded.naturalHeight === height, "Capture did not decode");
-    const canvas = document.createElement("canvas");
-    canvas.width = width;
-    canvas.height = height;
-    const context = canvas.getContext("2d");
-    context.drawImage(decoded, 0, 0);
-    const pixels = context.getImageData(0, 0, width, height).data;
+    let stage = "decode";
+    let pixels;
+    try {
+      const decoded = new Image();
+      decoded.src = `data:image/png;base64,${image.data}`;
+      await decoded.decode();
+      require(decoded.naturalWidth === width &&
+        decoded.naturalHeight === height, "Capture did not decode");
+      stage = "draw";
+      const canvas = document.createElement("canvas");
+      canvas.width = width;
+      canvas.height = height;
+      const context = canvas.getContext("2d", { willReadFrequently: true });
+      context.drawImage(decoded, 0, 0);
+      stage = "read pixels";
+      pixels = context.getImageData(0, 0, width, height).data;
+    } catch (error) {
+      throw new Error(`Native preview PNG failed to ${stage}: ${error}`, {
+        cause: error,
+      });
+    }
     let blue = 0;
     for (let i = 0; i < pixels.length; i += 4)
       if (

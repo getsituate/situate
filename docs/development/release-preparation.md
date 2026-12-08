@@ -72,7 +72,7 @@ A migration can take its minimum app version from the first completed release th
 
 ## iOS beta archive
 
-Every [release creation run](../../.github/workflows/release-macos.yml) that creates a GitHub Release also builds and uploads the internal iOS beta. The job uses Xcode 26.5 on the same ARM64 runner and reuses the reserved source, version and build number. Configure these secrets in the protected `macos-release` environment before merging changes to the release workflow:
+Every [release creation run](../../.github/workflows/release-macos.yml) that creates a GitHub Release also builds and uploads the internal iOS beta. The shared `xcode-27` ARM64 job uses Xcode 27.2 for both builds. The iOS beta reuses the reserved source, version and build number, and still requires iOS 26 or later. Configure these secrets in the protected `macos-release` environment before merging changes to the release workflow:
 
 | Secret                                                                        | Value                                                                                                                                                           |
 | ----------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |

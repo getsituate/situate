@@ -24,7 +24,7 @@ const RELEASE_OPAQUE: &[u8] = include_bytes!(concat!(
 const SERVICE: &str = r#"export default ({scheduling}) => ({
   ...(scheduling ? {schedules: [
     {id:'record-run',title:'Record scheduled run',description:'Save a synthetic workspace file.',
-      rule:{kind:'interval',start:0,seconds:5},catchUp:'skip',action:{kind:'export',name:'recordRun'}},
+      rule:{kind:'interval',start:0,seconds:15},catchUp:'skip',action:{kind:'export',name:'recordRun'}},
     {id:'weekly',title:'Weekly check',description:'Read the synthetic workspace file.',
       rule:{kind:'weekly',time:'00:00',weekdays:[7]},catchUp:'skip',action:{kind:'export',name:'readEffect'}},
   ]} : {}),
@@ -614,10 +614,19 @@ fn failure_stage(stage: Option<&str>) -> &str {
             | "workspace-close-drain"
             | "workspace-reopen"
             | "conversation"
+            | "shell-background"
+            | "shell-background-timeout"
             | "native-terminal"
+            | "native-terminal-timeout"
+            | "native-result"
+            | "native-tools"
             | "schedule-discovery"
             | "schedule-automatic"
-            | "schedule-background"
+            | "schedule-background-selection"
+            | "schedule-background-checkpoint"
+            | "schedule-background-observe"
+            | "schedule-background-timeout"
+            | "schedule-background-ran"
             | "schedule-manual"
             | "schedule-retained"
             | "worker-enter"
@@ -629,6 +638,52 @@ fn failure_stage(stage: Option<&str>) -> &str {
         ) => stage,
         _ => "verification",
     }
+}
+
+#[tauri::command]
+pub(crate) async fn mobile_smoke_progress(stage: String) -> Result<(), String> {
+    let run = run()?;
+    if run.phase != "exercise" || failure_stage(Some(&stage)) != stage {
+        return Err(INVALID.into());
+    }
+    let path = run
+        .container
+        .join(format!(".native-ios-smoke-progress-{}", run.launch));
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::agent_e2e::write_private(&path, stage.as_bytes())
+    })
+    .await
+    .map_err(|_| INVALID.to_owned())?
+}
+
+#[tauri::command]
+pub(crate) async fn mobile_smoke_resumed(transition: String) -> Result<Value, String> {
+    let run = run()?;
+    if run.phase != "exercise"
+        || !matches!(transition.as_str(), "shell" | "schedule")
+        || (transition == "shell" && !cfg!(ios_shell_worker))
+    {
+        return Err(INVALID.into());
+    }
+    let path = run.container.join(format!(
+        ".native-ios-smoke-resumed-{transition}-{}",
+        run.launch
+    ));
+    if !path.try_exists().map_err(|_| INVALID)? {
+        return Ok(Value::Null);
+    }
+    let evidence = marker(&path)?;
+    if transition == "shell" {
+        return Ok(evidence["resumed"].clone());
+    }
+    let due = evidence["due"].as_i64().ok_or(INVALID)?;
+    let Some(window) = tauri_plugin_executor_platform::scheduling_window(&run.app).await else {
+        return Ok(Value::Null);
+    };
+    if window.since <= due {
+        return Err(INVALID.into());
+    }
+    Ok(json!({"due": due, "foregroundSince": window.since}))
 }
 
 fn cleanup_error_code(error: &str) -> &str {

@@ -39,11 +39,17 @@ function job(workflow, id) {
   return body;
 }
 
-test("every desktop release also builds and uploads the iOS beta on the existing ARM64 runner", () => {
+test("Verify requires the iOS simulator smoke when iOS build inputs change", () => {
   const verify = read("verify");
   const shared = job(verify, "macos-arm64");
-  const ios = shared.split("      - name: iOS Simulator smoke\n")[1];
+  const ios = shared
+    .split("      - id: ios-simulator\n")[1]
+    ?.split(/^ {6}- /m)[0];
   assert.ok(ios);
+  assert.match(
+    shared,
+    /- id: macos-code\n[\s\S]*- id: macos-native\n[\s\S]*- id: ios-simulator\n/,
+  );
   assert.doesNotMatch(verify, /^ {2}ios-simulator:/m);
   assert.match(
     job(verify, "plan"),
@@ -55,7 +61,7 @@ test("every desktop release also builds and uploads the iOS beta on the existing
   );
   assert.match(
     shared,
-    /runs-on: .*ios_simulator == 'true' && 'macos-26' \|\| 'macos-latest'/,
+    /runs-on: .*ios_simulator == 'true' && 'xcode-27' \|\| 'macos-latest'/,
   );
   assert.match(
     ios,
@@ -63,18 +69,30 @@ test("every desktop release also builds and uploads the iOS beta on the existing
   );
   assert.match(
     ios,
-    /DEVELOPER_DIR: \/Applications\/Xcode_26\.5\.app\/Contents\/Developer/,
+    /DEVELOPER_DIR: \/Applications\/Xcode_27\.2\.app\/Contents\/Developer/,
   );
-  assert.match(ios, /continue-on-error: true/);
+  assert.match(
+    shared,
+    /ios-simulator-result: \$\{\{ steps\.ios-simulator\.outcome \}\}/,
+  );
+  assert.match(ios, /name: iOS Simulator smoke/);
   assert.match(ios, /run: bash tools\/verify-ios-simulator\.sh/);
   assert.doesNotMatch(
     ios,
-    /secrets\.|environment:|actions\/upload-|contents: write/,
+    /continue-on-error|secrets\.|environment:|actions\/upload-|contents: write/,
   );
-  assert.doesNotMatch(job(verify, "required"), /ios-simulator|ios_simulator/);
+});
 
+test("every desktop release also builds and uploads the iOS beta on the existing ARM64 runner", () => {
+  const verify = read("verify");
   const cd = read("release-macos");
   const create = job(cd, "create");
+  const [header] = create.split("    steps:\n");
+  assert.match(header, /runs-on: xcode-27\n/);
+  assert.match(
+    header,
+    /DEVELOPER_DIR: \/Applications\/Xcode_27\.2\.app\/Contents\/Developer/,
+  );
   assert.equal(cd.match(/run: bash tools\/build-ios-release\.sh/g)?.length, 1);
   assert.doesNotMatch(cd, /SITUATE_IOS_BETA_\w+_ENABLED|ios-beta-unsigned/);
   assert.match(
@@ -90,6 +108,7 @@ test("every desktop release also builds and uploads the iOS beta on the existing
   assert.match(build, /secrets\.APPLE_IOS_DISTRIBUTION_P12_BASE64/);
   assert.doesNotMatch(build, /secrets\.APPLE_API_/);
   assert.doesNotMatch(build + upload, /^ {8}(?:if|continue-on-error):/m);
+  assert.doesNotMatch(build + upload, /DEVELOPER_DIR:/);
   assert.match(upload, /run: node tools\/actions-ios-release\.mjs upload/);
   assert.match(upload, /secrets\.APPLE_API_PRIVATE_KEY/);
   assert.doesNotMatch(upload, /secrets\.APPLE_IOS_/);
@@ -558,7 +577,7 @@ test("the Windows VM artifact is separate from required verification and release
 test("Verify runs selected ARM64 lanes on one runner with independent step results", () => {
   const workflow = read("verify");
   const shared = job(workflow, "macos-arm64");
-  assert.equal(workflow.match(/^ {4}runs-on: .*macos-26/gm)?.length, 1);
+  assert.equal(workflow.match(/^ {4}runs-on: .*xcode-27/gm)?.length, 1);
   assert.match(shared, /needs: plan\n/);
   assert.match(shared, /ref:.*github\.sha/);
   assert.match(shared, /PIPELINE_PLAN_DIGEST:.*needs\.plan\.outputs\.digest/);

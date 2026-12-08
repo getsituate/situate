@@ -113,10 +113,12 @@ export function matrices(plan) {
 }
 export function verificationNeeds(plan, jobs) {
   const shared = jobs[verifyMacosJob];
+  const iosSelected = plan.workflow === "verify" && plan.iosSimulator === true;
+  if (iosSelected && shared?.outputs?.["ios-simulator-result"] !== "success")
+    throw new Error("The required iOS Simulator smoke test did not pass.");
   if (!shared) return jobs;
   const runsSharedJob =
-    (plan.workflow === "verify" && plan.iosSimulator === true) ||
-    plan.lanes.some(({ id }) => verifyMacosLanes.includes(id));
+    iosSelected || plan.lanes.some(({ id }) => verifyMacosLanes.includes(id));
   if (shared.result !== (runsSharedJob ? "success" : "skipped"))
     throw new Error(`Unexpected ${verifyMacosJob} job result.`);
   const needs = { ...jobs };
