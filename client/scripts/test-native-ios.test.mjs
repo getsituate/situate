@@ -797,10 +797,15 @@ test("Apple defaults and artifact queries must resolve the exact explicit sessio
   assert.deepEqual(toolData(output), output.structuredContent.data);
 });
 
-async function provider(t, shellPreview = false) {
+async function provider(t, shellPreview = false, shellWorker = false) {
   const runId = randomUUID();
   const supervisor = "a".repeat(64);
-  const broker = await startProvider(runId, supervisor, shellPreview);
+  const broker = await startProvider(
+    runId,
+    supervisor,
+    shellPreview,
+    shellWorker,
+  );
   t.after(() => broker.close());
   const post = (path, body, token = broker.token) =>
     fetch(new URL(path, broker.url), {
@@ -911,8 +916,8 @@ test("local provider drives file and captured native plugin descriptors without 
   assert.equal((await post("/v1/responses?token=private", {})).status, 400);
 });
 
-test("the shell fixture verifies history and continues after a timeout", async (t) => {
-  const { post } = await provider(t, true);
+async function verifyShellFixture(t, shellWorker) {
+  const { broker, post } = await provider(t, true, shellWorker);
   const worker = `plugin_${createHash("sha256").update("native-ios-worker").digest("hex").slice(0, 16)}_record`;
   const tools = ["write", "read", worker, "shell"].map((name) => ({
     type: "function",
@@ -937,12 +942,13 @@ test("the shell fixture verifies history and continues after a timeout", async (
       ],
     },
   ];
+  let advertisedTools = tools;
   const response = async () => {
     const reply = await post("/v1/responses", {
       model: "gpt-4.1-mini",
       stream: true,
       input,
-      tools,
+      tools: advertisedTools,
     });
     assert.equal(reply.status, 200);
     return decode(await reply.text()).output[0];
@@ -954,12 +960,16 @@ test("the shell fixture verifies history and continues after a timeout", async (
       afterHistoryRevision,
       reconciliationError: null,
     });
-  for (const [name, output] of [
+  for (const [name, output, backgrounded] of [
     ["write", "saved"],
     ["read", "Synthetic native iOS note\n"],
     [worker, "Synthetic iOS Worker effect recorded."],
     ["shell", result({ exitCode: 0, stdout: { text: "keep\n" } }, "a", "b")],
-    ["shell", result({ outcome: "timedOut" }, "b", "c")],
+    [
+      "shell",
+      result({ outcome: shellWorker ? "cancelled" : "timedOut" }, "b", "c"),
+      shellWorker,
+    ],
     [
       "shell",
       result(
@@ -976,9 +986,18 @@ test("the shell fixture verifies history and continues after a timeout", async (
       call_id: call.call_id,
       output,
     });
+    if (backgrounded) {
+      advertisedTools = tools.filter(({ name }) => name !== worker);
+      broker.resumeForeground();
+    }
   }
   assert.equal((await response()).type, "message");
-});
+}
+
+test("the shell fixture verifies history and continues after a timeout", (t) =>
+  verifyShellFixture(t, false));
+test("the shell fixture verifies history after backgrounding that stops the Worker", (t) =>
+  verifyShellFixture(t, true));
 
 test("the iOS fixture reports a rejected shell result without exposing its contents", async (t) => {
   const { broker, post, runId, supervisor } = await provider(t, true);

@@ -601,7 +601,9 @@ export async function startProvider(
         });
       } else {
         fixtureStage = "worker-descriptor";
-        if (!tools.some((tool) => tool.name === recordName))
+        // The shell-only continuation need not recapture workers stopped in the background.
+        const afterBackground = shellWorker && requests >= 6;
+        if (!afterBackground && !tools.some((tool) => tool.name === recordName))
           fail("Native plugin descriptor was not captured.");
         const calls = input.filter((item) => item.type === "function_call");
         const previous = calls.at(-1);

@@ -185,7 +185,7 @@ window.runPluginChecksSmoke = async () => {
       const canvas = document.createElement("canvas");
       canvas.width = width;
       canvas.height = height;
-      const context = canvas.getContext("2d");
+      const context = canvas.getContext("2d", { willReadFrequently: true });
       context.drawImage(decoded, 0, 0);
       stage = "read pixels";
       pixels = context.getImageData(0, 0, width, height).data;
