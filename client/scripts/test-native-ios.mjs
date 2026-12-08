@@ -892,6 +892,7 @@ export function nativeFailureStage(stage) {
     "workspace-reopen",
     "conversation",
     "shell-background",
+    "shell-background-timeout",
     "native-terminal",
     "native-terminal-timeout",
     "native-result",
@@ -901,6 +902,7 @@ export function nativeFailureStage(stage) {
     "schedule-background-selection",
     "schedule-background-checkpoint",
     "schedule-background-observe",
+    "schedule-background-timeout",
     "schedule-background-ran",
     "schedule-manual",
     "schedule-retained",
@@ -1003,12 +1005,9 @@ async function backgroundActivity(
   await delay(due - Date.now() + 50, undefined, { signal: transitionDeadline });
   setStage("schedule-resume");
   await resumeSameProcess(execute, simulatorId, pid, transitionDeadline);
-  savePrivateJson(
-    container,
-    `.native-ios-smoke-resumed-schedule-${launchId}`,
-    { due },
-    true,
-  );
+  savePrivateJson(container, `.native-ios-smoke-resumed-schedule-${launchId}`, {
+    due,
+  });
   setStage("schedule-resumed");
 }
 
@@ -1050,12 +1049,9 @@ async function backgroundShell(
   }
   setStage("shell-resume");
   await resumeSameProcess(execute, simulatorId, pid, waitSignal);
-  savePrivateJson(
-    container,
-    `.native-ios-smoke-resumed-shell-${launchId}`,
-    { resumed: true },
-    true,
-  );
+  savePrivateJson(container, `.native-ios-smoke-resumed-shell-${launchId}`, {
+    resumed: true,
+  });
   provider.resumeForeground();
   setStage("shell-resumed");
 }
@@ -1195,8 +1191,12 @@ export async function launchPhase(
       }
       if (appStage && appStage !== "verification")
         phaseError.nativeFailure.appStage = appStage;
-      if (transitions.length)
+      if (transitions.length) {
         phaseError.nativeFailure.transitions = transitions;
+        phaseError.nativeFailure.elapsedMs = Math.round(
+          performance.now() - started,
+        );
+      }
     }
   } finally {
     phaseEnded.abort();

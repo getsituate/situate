@@ -3,12 +3,19 @@
   const wait = (check, message, timeout = 30000) =>
     window.nativeSmokeWait.wait(check, message, { timeout });
   // The controller bounds the deliberate interruption separately from the app assertions.
-  const resumed = (transition) =>
-    wait(
-      () => invoke("mobile_smoke_resumed", { transition }),
-      `${transition}-foreground`,
-      60000,
-    );
+  const resumed = async (transition) => {
+    try {
+      return await wait(
+        () => invoke("mobile_smoke_resumed", { transition }),
+        `${transition}-foreground`,
+        60000,
+      );
+    } catch (error) {
+      if (error?.name === "NativeSmokeTimeout")
+        stage = `${transition}-background-timeout`;
+      throw error;
+    }
+  };
   let stage = "bootstrap";
   try {
     const info = await invoke("mobile_smoke_info");

@@ -1717,7 +1717,8 @@ test("a failed Home action identifies the shell transition even without an app r
     ),
     (error) => {
       assert.equal(error.code, "ios-native-background-failed");
-      const { transitions, ...failure } = error.nativeFailure;
+      const { transitions, elapsedMs, ...failure } = error.nativeFailure;
+      assert.ok(elapsedMs >= transitions.at(-1).elapsedMs);
       assert.deepEqual(failure, {
         phase: "exercise",
         stage: "shell-home",
