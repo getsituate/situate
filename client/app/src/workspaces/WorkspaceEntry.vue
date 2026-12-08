@@ -28,7 +28,11 @@ import { analyticsPreference } from "../analytics/runtime";
 import ExperimentalFeatures from "../synchronization/ExperimentalFeatures.vue";
 import SyncSignIn from "../synchronization/SyncSignIn.vue";
 import SyncRestore from "../synchronization/SyncRestore.vue";
-import { syncRestore, type RestoreAccount } from "../synchronization/restore";
+import {
+  syncRestore,
+  type RestoreAccount,
+  type RestoreCopy,
+} from "../synchronization/restore";
 import { useSyncPilot } from "../synchronization/pilot";
 import {
   displayWorkspaceName,
@@ -111,8 +115,8 @@ const {
 const restoreAvailable = ref(false);
 const restoring = ref(false);
 const managingCopy = ref(false);
-const restoreAccount = shallowRef<RestoreAccount>();
-function downloadBeforeDeletion(account: RestoreAccount) {
+const restoreAccount = shallowRef<RestoreAccount | RestoreCopy>();
+function downloadBeforeDeletion(account: RestoreAccount | RestoreCopy) {
   appDialog.value = null;
   restoreAccount.value = account;
   restoring.value = true;
@@ -145,7 +149,7 @@ async function closeRestore() {
   restoring.value = false;
   restoreAccount.value = undefined;
   await nextTick();
-  restoreButton.value?.focus();
+  if (!managingCopy.value) restoreButton.value?.focus();
 }
 function openCopyManagement() {
   closeAppMenu();
@@ -456,6 +460,7 @@ defineExpose({ back });
         @close="closeRestore"
         @opened="
           restoring = false;
+          managingCopy = false;
           restoreAccount = undefined;
           emit('opened');
         "
@@ -463,6 +468,7 @@ defineExpose({ back });
       <SyncChooserManagement
         v-else-if="managingCopy && restoreAvailable"
         @close="closeCopyManagement"
+        @download="downloadBeforeDeletion"
       />
       <div v-else class="entry-layout" :class="{ 'without-list': empty }">
         <aside

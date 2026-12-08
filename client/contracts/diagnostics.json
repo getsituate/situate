@@ -165,7 +165,15 @@
       "internal",
       "bundle_changed",
       "bundle_io",
-      "relaunch"
+      "relaunch",
+      "storage_full",
+      "read_failed",
+      "session_expired",
+      "session_retirement_failed",
+      "key_storage_timeout",
+      "outcome_unknown",
+      "snapshot_limit",
+      "credential_unavailable"
     ],
     "check_stage": [
       "renderer_open",
@@ -332,7 +340,18 @@
       "prepare_window",
       "install_validate",
       "install_replace",
-      "install_restart"
+      "install_restart",
+      "sync_worker",
+      "sync_admission",
+      "sync_account_locator",
+      "sync_session",
+      "sync_log",
+      "sync_download",
+      "sync_capture",
+      "sync_reconstruct",
+      "sync_apply",
+      "sync_publish",
+      "sync_checkpoint"
     ],
     "forced": { "min": 0, "max": 1, "integer": true },
     "http_status": { "min": 100, "max": 599, "integer": true },
@@ -418,6 +437,22 @@
     "diagnostics.dropped": ["diagnostics"]
   },
   "valid": [
+    {
+      "schema_version": 1,
+      "event": "operation.retry",
+      "level": "warn",
+      "category": "sync",
+      "timestamp_ms": 0,
+      "sequence": 0,
+      "attributes": {
+        "attempt": 1,
+        "duration_ms": 121,
+        "outcome": "failure",
+        "stage": "sync_session",
+        "error_code": "http_status",
+        "http_status": 503
+      }
+    },
     {
       "schema_version": 1,
       "event": "update.progress",

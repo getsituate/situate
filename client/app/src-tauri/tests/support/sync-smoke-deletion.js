@@ -7,6 +7,7 @@ window.syncSmokeDeletion = async ({
   fill,
   fixture,
   signIn,
+  download,
 }) => {
   const { invoke, wait } = window.nativeSmokeWait;
   const accountDeletion = step === "account-deletion";
@@ -74,7 +75,7 @@ window.syncSmokeDeletion = async ({
   await click("Application actions");
   if (accountDeletion) {
     await click("Sign in to Situate");
-    await signIn(false, false, { advance: false });
+    await signIn(false, { advance: false });
   } else {
     await click("Synchronization");
     await heading("Synchronization");
@@ -113,15 +114,51 @@ window.syncSmokeDeletion = async ({
       "Expected the selected account and its published copy in the review",
     );
   } else {
-    check(!button(action));
-    const selected = await ready("deletion-copy-selection-ready", () =>
-      enabled(`Copy ${copy}`, document.querySelector(".sync-chooser-copies")),
+    const openConfirmation = async () => {
+      check(!button(action));
+      const selected = await ready("deletion-copy-selection-ready", () =>
+        enabled(`Copy ${copy}`, document.querySelector(".sync-chooser-copies")),
+      );
+      selected.click();
+      await heading("Synced copy");
+      await click(action);
+      await heading(title);
+      check(openDialog()?.textContent.includes(`Copy ${copy}`));
+    };
+    await openConfirmation();
+    await mark("download-before-requesting-copy-deletion");
+    await click("Download a copy first", openDialog());
+    await heading("Unlock this workspace");
+    check(
+      document
+        .querySelector(".restore > p > code")
+        ?.textContent.replace(/\s/gu, "") === copy.replaceAll("-", ""),
     );
-    selected.click();
-    await heading("Synced copy");
-    await click(action);
-    await heading(title);
-    check(openDialog()?.textContent.includes(`Copy ${copy}`));
+    await click("Use recovery key");
+    await fill('.restore input[type="password"]', await fixture("readKey"));
+    await click("Unlock");
+    await download("Preserved garden");
+    await wait(
+      async () => {
+        const snapshot = await invoke("workspace_snapshot");
+        return (
+          snapshot.ready &&
+          snapshot.open.length === 0 &&
+          snapshot.known.length === 1 &&
+          snapshot.known[0].name === "Preserved garden"
+        );
+      },
+      "The downloaded workspace did not close",
+      { timeout: 60000 },
+    );
+    await invoke("smoke_window_state", { focus: true });
+    await click("Application actions");
+    await click("Synchronization");
+    await heading("Synced workspaces");
+    await ready("deletion-returned-with-saved-account", () =>
+      enabled("Choose a sign-in", chooser()),
+    );
+    await openConfirmation();
   }
   check(!button(action, openDialog()));
   await mark("deletion-mail-cooldown");

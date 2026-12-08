@@ -12,7 +12,7 @@ The sync image has its own [publication workflow](../../.github/workflows/publis
 
 ## Hosted account admission
 
-Keep account routes disabled on hosted deployments. SMTP configuration alone must not enable them. The local Mailpit routes are for synthetic development accounts only.
+Keep account routes disabled on hosted deployments. SMTP configuration alone must not enable them. Local account routes are for development only, whether they capture codes in Mailpit or use an explicitly configured local SMTP relay.
 
 Before enabling hosted account routes, settle these deployment choices:
 

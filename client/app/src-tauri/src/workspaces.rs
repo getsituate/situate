@@ -1181,7 +1181,7 @@ fn close_session_with_sync(
                         id,
                         &session.window,
                         &AuthorizationSession(session.clone()),
-                    )?
+                    )
                 {
                     blocked = Some((session.window.clone(), reason));
                     return Ok(CloseOutcome::AwaitingSync);

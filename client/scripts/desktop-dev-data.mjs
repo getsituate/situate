@@ -10,8 +10,13 @@ async function rejectSymlinks(directory) {
   }
 }
 
-export function isSyncProfile(profile) {
-  return profile === "primary" || profile === "secondary";
+export function isDesktopProfile(profile) {
+  return (
+    profile === "primary" ||
+    profile === "secondary" ||
+    (typeof profile === "string" &&
+      /^client-(?:[3-9]|[1-9][0-9]+)$/u.test(profile))
+  );
 }
 
 async function privateDirectory(directory) {
@@ -28,8 +33,8 @@ async function privateDirectory(directory) {
 
 export async function desktopDevDataRoot(appRoot, profile) {
   const client = dirname(await realpath(appRoot));
-  if (profile !== undefined && !isSyncProfile(profile))
-    throw new Error("Invalid local sync profile.");
+  if (profile !== undefined && !isDesktopProfile(profile))
+    throw new Error("Invalid desktop profile.");
   const root = await privateDirectory(
     join(client, profile ? ".desktop-sync-dev-data" : ".desktop-dev-data"),
   );

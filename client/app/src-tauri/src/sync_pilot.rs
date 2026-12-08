@@ -32,6 +32,11 @@ pub(crate) fn preference(dir: &Path, update: Option<bool>) -> io::Result<bool> {
     Ok(enabled)
 }
 
+#[cfg(desktop)]
+fn available(service: &crate::sync_account::Service) -> bool {
+    cfg!(all(dev, debug_assertions)) || service.local_http().is_some()
+}
+
 #[tauri::command]
 pub(crate) async fn sync_pilot_preference(
     app: tauri::AppHandle,
@@ -40,11 +45,7 @@ pub(crate) async fn sync_pilot_preference(
     #[cfg(desktop)]
     {
         use tauri::{Emitter, Manager};
-        if app
-            .state::<crate::sync_account::Service>()
-            .local_http()
-            .is_none()
-        {
+        if !available(&app.state::<crate::sync_account::Service>()) {
             return Ok(None);
         }
         let error = "syncPilot.saveFailed";
@@ -68,6 +69,13 @@ pub(crate) async fn sync_pilot_preference(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(desktop)]
+    #[test]
+    fn a_development_build_exposes_the_pilot_without_a_service() {
+        let service = crate::sync_account::Service::from_local_http(None);
+        assert_eq!(available(&service), cfg!(all(dev, debug_assertions)));
+    }
 
     #[test]
     fn defaults_off_and_preserves_choices_on_reopen() {

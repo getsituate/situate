@@ -66,7 +66,7 @@ impl PreparedWorkspace {
         expect(dead_code, reason = "Open-workspace setup is currently macOS-only.")
     )]
     pub(crate) fn validate_for_capture(&self) -> Result<(), MigrationError> {
-        self._lease.validate_for_capture()
+        self._lease.validate()
     }
 }
 

@@ -206,6 +206,7 @@ interface FixtureOptions {
   parent?: { id: string; name: string; display: string };
   collisions?: string[];
   createError?: string;
+  syncCloseUnavailable?: boolean;
   aiReason?: string;
   aiConversationTitle?: string;
   aiFileSelection?: FileSelection;
@@ -1792,6 +1793,17 @@ export async function workspaceFixture(
               return preference ? preference(args.enabled) : null;
             }
             if (command === "sync_account") {
+              if (
+                (args.request as { action?: string }).action === "savedAccounts"
+              ) {
+                const discover = Reflect.get(
+                  window,
+                  "__syncSavedAccountsInvoke",
+                );
+                return discover
+                  ? discover(args.request)
+                  : { kind: "savedAccounts", emails: [] };
+              }
               const sync = Reflect.get(window, "__syncAccountInvoke");
               if (sync) return sync(args.request);
               throw new Error("Unexpected sync account request");
@@ -3513,6 +3525,24 @@ export async function workspaceFixture(
               if (args.action === "remove")
                 state.known = state.known.filter((w) => w.id !== id);
               if (args.action === "close") {
+                if (
+                  options.syncCloseUnavailable &&
+                  !args.closeWithPendingSync
+                ) {
+                  for (const [handler, event] of syncExchangeListeners) {
+                    if (event === "workspace-sync-runtime-close-requested")
+                      callbacks.get(handler)?.({
+                        event,
+                        id: handler,
+                        payload: {
+                          scope: id,
+                          status: null,
+                          preservedFiles: [],
+                        },
+                      });
+                  }
+                  return false;
+                }
                 state.open = state.open.filter((w) => w.id !== id);
                 state.current = state.open[0] ?? null;
               }

@@ -862,6 +862,25 @@ async fn exchange_releases_lock_after_timeout_and_cancellation_and_idle_handle_o
         assert_eq!(fixture.read().await, json!({"recordRequest": true}));
     }
 
+    let identify = format!("8401835820{NAMESPACE}f6f6183480");
+    fixture
+        .input
+        .write_all(format!("a records {identify} hold\n").as_bytes())
+        .await
+        .unwrap();
+    let mut read = Box::pin(records.identify());
+    tokio::select! {
+        observation = fixture.read() => assert_eq!(observation, json!({"held": true})),
+        result = &mut read => panic!("read ended before the fixture held it: {result:?}"),
+    }
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(13)).await;
+    assert_eq!(read.await, Err(RecordError::ReadTimeout));
+    tokio::time::resume();
+    assert!(client.lock(data.path()).is_ok());
+    fixture.input.write_all(b"release\n").await.unwrap();
+    assert_eq!(fixture.read().await, json!({"recordRequest": true}));
+
     let (result, observed) = fixture
         .run(
             "a signout",

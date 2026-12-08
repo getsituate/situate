@@ -3,32 +3,29 @@ digraph SynchronizationBuildingBlocks {
   node [shape=box, style="rounded,filled", fillcolor="#f6f3ee", color="#6a5c70", fontcolor="#30203e", fontname="Helvetica", fontsize=15, margin="0.17,0.12"];
   edge [color="#6a5c70", fontcolor="#30203e", fontname="Helvetica", fontsize=12, arrowsize=0.75];
 
-  subgraph cluster_client {
-    label="Situate Application";
+  subgraph cluster_device {
+    label="User device · plaintext and usable keys";
     style=rounded;
     color="#8c7a97";
-    margin=16;
-    core [label="Application Core", fillcolor="#eee7f9"];
-    transport [label="Official Sync Transport", fillcolor="#eee7f9"];
-    { rank=same; core; transport; }
-    core -> transport [label="Exchange revisions"];
+    margin=18;
+    core [label="Workspace owners\nGit and portable records"];
+    transport [label="Native sync coordinator\nSealing, verification, exchange", fillcolor="#eee7f9"];
+    private [label="Device-private state\nKey vault, pin, journal, cursor"];
+    transport -> core [label="Capture and apply"];
+    transport -> private [label=<<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="5"><TR><TD>Track exchange</TD></TR></TABLE>>];
+    { rank=same; core; private; }
   }
 
   subgraph cluster_service {
-    label="Situate Synchronization Service";
+    label="Service operator · no usable workspace keys";
     labelloc=b;
     style=rounded;
     color="#8c7a97";
-    margin=16;
-    api [label="Synchronization API", fillcolor="#eee7f9"];
-    access [label="Workspace Access"];
-    catalog [label="Publication Catalog"];
-    store [label="Ciphertext Store"];
-    { rank=same; access; catalog; store; }
-    api -> access [label="Check grants"];
-    api -> catalog [label="Read or publish head"];
-    api -> store [label="Transfer ciphertext"];
+    margin=18;
+    api [label="Rust synchronization API", fillcolor="#eee7f9"];
+    db [label="PostgreSQL\nGrants, signed log, receipts, ciphertext", shape=cylinder];
+    api -> db [label=<<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="5"><TR><TD>Authorize, retain and publish</TD></TR></TABLE>>];
   }
 
-  transport -> api [label=<<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="4"><TR><TD>Ciphertext and service metadata</TD></TR></TABLE>>];
+  transport -> api [minlen=2, label=<<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="6"><TR><TD>Session, signed records and ciphertext</TD></TR></TABLE>>];
 }

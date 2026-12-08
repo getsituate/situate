@@ -16,21 +16,10 @@ pub struct WorkspaceLease {
     root: Dir,
     managed: Dir,
     path: PathBuf,
-    exclusive: bool,
 }
 impl WorkspaceLease {
-    /// Recheck pathname binding before reusing an admitted session.
+    /// Recheck pathname binding and pending recovery before reusing an admitted session.
     pub fn validate(&self) -> Result<()> {
-        self.validate_binding(self.exclusive)
-    }
-
-    /// Check the admitted source without changing the lock mode. Captures must
-    /// reject unclassified migration state even when the session lease is shared.
-    pub fn validate_for_capture(&self) -> Result<()> {
-        self.validate_binding(true)
-    }
-
-    fn validate_binding(&self, require_idle: bool) -> Result<()> {
         validate_opened(&self.path, &self.root, &self.managed)?;
         let control = fs::child(&self.managed, fs::CONTROL)?;
         let lock = fs::open_read(&control, "workspace.lock")?.into_std();
@@ -41,9 +30,6 @@ impl WorkspaceLease {
         }
         if !current(&self.managed, &control, registry::MIGRATIONS)? {
             return Err(MigrationError::new(MigrationErrorKind::Busy));
-        }
-        if require_idle {
-            validate_idle_control(&control)?;
         }
         Ok(())
     }
@@ -147,20 +133,9 @@ pub(crate) fn prepare_with(
     admit(root, migrations, false, None)
 }
 
-/// Admit a closed, already-current workspace without migrating it.
-/// Any unclassified migration state prevents admission.
+/// Admit a closed, already-current workspace with no pending migration or recovery.
 pub fn lock_current_exclusively(root: &Path) -> Result<WorkspaceLease> {
     admit(root, registry::MIGRATIONS, true, None)
-}
-
-fn validate_idle_control(control: &Dir) -> Result<()> {
-    for entry in control.entries()? {
-        let entry = entry?;
-        if entry.file_name() != "workspace.lock" || !entry.file_type()?.is_file() {
-            return Err(MigrationError::new(MigrationErrorKind::UnsafePath));
-        }
-    }
-    Ok(())
 }
 
 fn admit(
@@ -214,7 +189,6 @@ fn admit_opened(
         root: root.try_clone()?,
         managed: managed.try_clone()?,
         path,
-        exclusive,
     };
     if fs::exists(&control, backup::RECOVERABLE)?
         && let Some(value) = backup::verify(&control)?.metadata
@@ -222,9 +196,6 @@ fn admit_opened(
         metadata::require_reader(&value, migrations)?;
     }
     if current(managed, &control, migrations)? {
-        if exclusive {
-            validate_idle_control(&control)?;
-        }
         return Ok(lease);
     }
     if exclusive {

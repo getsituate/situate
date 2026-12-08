@@ -1,0 +1,9 @@
+{
+  "schemaVersion": 2,
+  "id": "sync-workspace-file-names",
+  "locales": {
+    "en": { "title": "Changes", "entries": [] },
+    "de": { "title": "Änderungen", "entries": [] }
+  },
+  "emptyReason": "Changes Git history capture and file name handling in the unreleased synchronization pilot."
+}

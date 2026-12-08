@@ -57,6 +57,8 @@ struct ReviewInfo {
 #[serde(rename_all = "camelCase")]
 enum Operation {
     Snapshot,
+    ReceivedDrafts,
+    RecoverDraftCopy,
     Read,
     InspectTasks,
     CaptureReference,
@@ -260,7 +262,7 @@ impl Operation {
         match self {
             Self::Stage => "stage",
             Self::Save | Self::Resolve => "save",
-            Self::Create | Self::Mkdir => "create",
+            Self::Create | Self::Mkdir | Self::RecoverDraftCopy => "create",
             Self::Rename => "rename",
             Self::Copy | Self::HistoricalCopy | Self::Export => "copy",
             Self::Delete | Self::Discard => "delete",
@@ -270,6 +272,7 @@ impl Operation {
             Self::Detach | Self::QuitReady => "close",
             Self::CancelQuit => "cancel",
             Self::Snapshot
+            | Self::ReceivedDrafts
             | Self::Read
             | Self::InspectTasks
             | Self::CaptureReference
@@ -925,7 +928,7 @@ fn execute(
                     .into_iter()
                     .map(|e| json!({"path":e.path,"isDirectory":e.is_directory}))
                     .collect();
-                let mut snapshot = json!({"writable":true,"canExport":cfg!(desktop),"reason":null,"entries":entries,"drafts":store.drafts().map_err(err)?});
+                let mut snapshot = json!({"writable":true,"canExport":cfg!(desktop),"reason":null,"entries":entries,"drafts":store.drafts().map_err(err)?,"hasReceivedDrafts":store.has_received_drafts()});
                 if request.include_deleted {
                     snapshot["deleted"] = json!(store.deleted_files().map_err(err)?.into_iter().map(|entry| json!({"path":entry.path,"revision":entry.revision,"isDirectory":entry.is_directory})).collect::<Vec<_>>());
                 }
@@ -1112,6 +1115,31 @@ fn execute(
                     } else {
                         store.create_text(destination, text).map_err(err)?
                     };
+                    return save_reply(
+                        app,
+                        location,
+                        session.root.as_deref(),
+                        destination,
+                        outcome,
+                    );
+                }
+                Operation::ReceivedDrafts => {
+                    return Ok(
+                        json!({"status":"ok","receivedDrafts":store.received_drafts().map_err(err)?}),
+                    );
+                }
+                Operation::RecoverDraftCopy => {
+                    let destination = required(&request.destination, "native.files.choose")?;
+                    let expected = required(
+                        &request.expected_revision,
+                        "native.content.draft.receivedChanged",
+                    )?;
+                    if session.pending_paths.contains(destination) {
+                        return Err("native.content.draft.exists".into());
+                    }
+                    let outcome = store
+                        .save_received_draft_copy(path, expected, destination)
+                        .map_err(err)?;
                     return save_reply(
                         app,
                         location,
@@ -1417,9 +1445,23 @@ pub(crate) fn with_capture_store<T>(
     root: &Path,
     capture: impl FnOnce(&ContentStore) -> T,
 ) -> Result<T, String> {
-    let content = sync_content_gate(session)?;
+    let content = active_sync_content(session)?;
     if let Some(store) = &content.store {
+        // A stored draft is a complete portable record even while its editor is open.
+        if !content.pending_paths.is_empty() {
+            let drafts = store.drafts().map_err(err)?;
+            if content
+                .pending_paths
+                .iter()
+                .any(|path| !drafts.iter().any(|draft| &draft.path == path))
+            {
+                return Err("native.content.store.busy".into());
+            }
+        }
         return Ok(capture(store));
+    }
+    if !content.pending_paths.is_empty() {
+        return Err("native.content.store.busy".into());
     }
     let marker = root.join(".situate");
     // Opening existing history for capture must not record unobserved edits.
@@ -1457,7 +1499,7 @@ pub(crate) fn with_close_capture<T>(
 }
 
 #[cfg(desktop)]
-fn sync_content_gate(
+fn active_sync_content(
     session: &Session,
 ) -> Result<std::sync::MutexGuard<'_, ContentSession>, String> {
     // A file operation may be waiting for a shell command; do not wait under the workspace lease.
@@ -1466,9 +1508,6 @@ fn sync_content_gate(
         .try_lock()
         .map_err(|_| "native.content.store.busy")?;
     require_active(session, &content)?;
-    if !content.pending_paths.is_empty() {
-        return Err("native.content.store.busy".into());
-    }
     Ok(content)
 }
 
@@ -1478,7 +1517,10 @@ pub(crate) fn with_sync_writer<T>(
     root: &Path,
     apply: impl FnOnce(&mut ContentStore) -> T,
 ) -> Result<T, String> {
-    let mut content = sync_content_gate(session)?;
+    let mut content = active_sync_content(session)?;
+    if !content.pending_paths.is_empty() {
+        return Err("native.content.store.busy".into());
+    }
     if let Some(store) = &mut content.store {
         return Ok(apply(store));
     }

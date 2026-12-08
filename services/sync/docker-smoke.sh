@@ -343,7 +343,7 @@ main() {
   disposable=1
   export SITUATE_SYNC_ACCOUNT_BYTES=15 SITUATE_SYNC_STAGING_BYTES=12
   prepare_stack
-  prepare_image "$image"
+  prepare_image "$image" 1
   response="$work_dir/response.json"
   make_tls_authority "$SYNC_STACK_TLS_DIR"
   start_dependencies
@@ -356,7 +356,7 @@ main() {
   owner_header="$work_dir/owner.header"
   other_header="$work_dir/other.header"
   create_account smoke@example.test "$owner_header"
-  create_account smoke-other@example.test "$other_header"
+  create_account smoke-other@signup.example.test "$other_header"
   namespace="$(read_store_namespace)"
   v1_request "$other_header" "$namespace" 200
   cp "$response" "$work_dir/original-identity"

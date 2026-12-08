@@ -1,18 +1,28 @@
+use std::path::Path;
+
 use situate_core::{
+    ai_storage::Storage,
     content::{
         ContentError, ContentStore,
+        portable_drafts::confirm_draft_recovery,
         sync_apply::{ApplyError, FileIntegration},
     },
     sync_mutation_journal::MutationJournal,
     sync_pin::{Pin, PinStore},
+    sync_portable_conversations::confirm_conversation_addition,
+    sync_portable_inventory::confirm_settings,
+    sync_portable_plugins::confirm_plugin_addition,
 };
 
 use super::{
     ExchangeError, Integrated, OpenLinkedBinding, OpenSession, Store,
-    cursor::{Cursor, LocalResolution},
+    cursor::{Cursor, LocalResolution, ResolutionKind},
     recheck_binding,
 };
-use crate::sync_account::upload::{OpenWorkspaceCapture, PrepareError};
+use crate::sync_account::{
+    portable::MAX_STAGED_BYTES,
+    upload::{OpenWorkspaceCapture, PrepareError},
+};
 
 const INTERRUPTED: &str = "native.content.history.syncApplyInterrupted";
 const RETAINED_CHANGED: &str = "native.content.history.syncRetainedFileChanged";
@@ -55,16 +65,113 @@ pub(super) fn integrate(
     capture: &OpenWorkspaceCapture,
     plan: Option<FileIntegration<'_>>,
 ) -> Result<(), ExchangeError> {
-    with_current(session, binding, &checkpoint, capture, |store| {
+    with_current(session, binding, &checkpoint, capture, |_, _, store| {
         if let Some(plan) = plan {
             plan.apply(store).map_err(apply_error)?;
         }
-        let mut next = checkpoint.old;
+        checkpoint.integrate(incoming)
+    })
+}
+
+impl Checkpoint<'_> {
+    fn integrate(&self, incoming: Integrated) -> Result<(), ExchangeError> {
+        let mut next = self.old;
         next.integrate(incoming);
         next.offered = None;
         next.resolution = None;
-        checkpoint.cursor.save(next)?;
-        Ok(())
+        Ok(self.cursor.save(next)?)
+    }
+}
+
+pub(super) fn install_portable(
+    session: &OpenSession<'_>,
+    binding: &OpenLinkedBinding,
+    checkpoint: Checkpoint<'_>,
+    capture: &OpenWorkspaceCapture,
+    resolution: LocalResolution,
+    install: impl FnOnce(&Path, &str) -> std::io::Result<()>,
+) -> Result<(), ExchangeError> {
+    with_current(session, binding, &checkpoint, capture, |root, id, _| {
+        checkpoint.cursor.save(Cursor {
+            offered: None,
+            resolution: Some(resolution),
+            ..checkpoint.old
+        })?;
+        install(root, id)?;
+        #[cfg(feature = "native-smoke")]
+        if resolution.kind == ResolutionKind::ConversationAddition
+            && resolution.partial_base.is_some()
+        {
+            crate::native_smoke::sync::before_receive_commit();
+        }
+        checkpoint.finish_receive(resolution)
+    })
+}
+
+pub(super) fn install_fast_forward(
+    session: &OpenSession<'_>,
+    binding: &OpenLinkedBinding,
+    checkpoint: Checkpoint<'_>,
+    capture: &OpenWorkspaceCapture,
+    resolution: LocalResolution,
+    plan: FileIntegration<'_>,
+) -> Result<(), ExchangeError> {
+    with_current(session, binding, &checkpoint, capture, |_, _, store| {
+        checkpoint.cursor.save(Cursor {
+            offered: None,
+            resolution: Some(resolution),
+            ..checkpoint.old
+        })?;
+        plan.apply(store).map_err(apply_error)?;
+        checkpoint.finish_receive(resolution)
+    })
+}
+
+impl Checkpoint<'_> {
+    fn finish_receive(&self, resolution: LocalResolution) -> Result<(), ExchangeError> {
+        let mut next = self.old;
+        next.finish_receive(resolution);
+        Ok(self.cursor.save(next)?)
+    }
+}
+
+pub(super) fn resume_portable(
+    session: &OpenSession<'_>,
+    binding: &OpenLinkedBinding,
+    checkpoint: Checkpoint<'_>,
+    capture: &OpenWorkspaceCapture,
+    resolution: LocalResolution,
+) -> Result<super::Exchange, ExchangeError> {
+    with_current(session, binding, &checkpoint, capture, |root, id, _| {
+        let result = match resolution.kind {
+            ResolutionKind::ConversationAddition => {
+                let storage = Storage::open(root, id).map_err(std::io::Error::other)?;
+                confirm_conversation_addition(
+                    &storage,
+                    capture.records.conversations.digest,
+                    MAX_STAGED_BYTES,
+                )?;
+                super::Exchange::ConversationIntegrated
+            }
+            ResolutionKind::Settings => {
+                confirm_settings(root, &capture.records.header)?;
+                super::Exchange::SettingsIntegrated
+            }
+            ResolutionKind::PluginAddition => {
+                confirm_plugin_addition(root)?;
+                super::Exchange::Integrated
+            }
+            ResolutionKind::DraftRecovery => {
+                confirm_draft_recovery(root)
+                    .map_err(ApplyError::from)
+                    .map_err(apply_error)?;
+                super::Exchange::Integrated
+            }
+            ResolutionKind::FileFastForward => super::Exchange::Integrated,
+            ResolutionKind::Files => return Err(ExchangeError::Apply(ApplyError::Stale)),
+        };
+        checkpoint.finish_receive(resolution)?;
+        Ok(result)
     })
 }
 
@@ -76,7 +183,7 @@ pub(super) fn resolve_locally(
     plan: FileIntegration<'_>,
     resolution: LocalResolution,
 ) -> Result<(), ExchangeError> {
-    with_current(session, binding, &checkpoint, capture, |store| {
+    with_current(session, binding, &checkpoint, capture, |_, _, store| {
         checkpoint.cursor.save(Cursor {
             offered: None,
             resolution: Some(resolution),
@@ -92,13 +199,13 @@ pub(super) fn resolve_locally(
     })
 }
 
-fn with_current(
+fn with_current<T>(
     session: &OpenSession<'_>,
     binding: &OpenLinkedBinding,
     checkpoint: &Checkpoint<'_>,
     capture: &OpenWorkspaceCapture,
-    action: impl FnOnce(&mut ContentStore) -> Result<(), ExchangeError>,
-) -> Result<(), ExchangeError> {
+    action: impl FnOnce(&Path, &str, &mut ContentStore) -> Result<T, ExchangeError>,
+) -> Result<T, ExchangeError> {
     let Checkpoint { cursor, old, pin } = *checkpoint;
     session
         .workspaces
@@ -129,7 +236,7 @@ fn with_current(
                         return Err(ExchangeError::Apply(ApplyError::Stale));
                     }
                     recheck_binding(binding)?;
-                    action(store)
+                    action(root, workspace_id, store)
                 })
             },
         )

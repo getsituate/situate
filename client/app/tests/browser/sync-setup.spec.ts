@@ -14,9 +14,10 @@ async function settings(
   optedIn: boolean,
   available: boolean,
   initialStatus = "local",
+  syncCloseUnavailable = false,
 ) {
   await page.setViewportSize({ width: 1360, height: 820 });
-  await workspaceFixture(page, shellState);
+  await workspaceFixture(page, shellState, { syncCloseUnavailable });
   await page.addInitScript(
     ({ available, optedIn, key, confirmationId, initialStatus }) => {
       let status = initialStatus;
@@ -72,8 +73,8 @@ async function settings(
                 Reflect.set(
                   window,
                   "__finishSetupUpload",
-                  (success: boolean) => {
-                    if (success) {
+                  (outcome: boolean | "fileHistoryUnavailable") => {
+                    if (outcome === true) {
                       status = "published";
                       transfer = null;
                       update(transfer);
@@ -87,7 +88,11 @@ async function settings(
                         capacity: false,
                       };
                       update(transfer);
-                      reject("syncSetup.uploadUnconfirmed");
+                      reject(
+                        outcome === "fileHistoryUnavailable"
+                          ? "syncSetup.fileHistoryUnavailable"
+                          : "syncSetup.uploadUnconfirmed",
+                      );
                     }
                   },
                 );
@@ -112,7 +117,7 @@ async function useAccount(page: Page, start: string) {
   await page
     .getByRole("textbox", { name: "Email address", exact: true })
     .fill(email);
-  await button(page, "Use saved sign-in").click();
+  await button(page, "Sign in").click();
   await button(page, "Continue").click();
 }
 
@@ -129,10 +134,10 @@ async function actions(page: Page) {
   );
 }
 
-async function finish(page: Page, success: boolean) {
+async function finish(page: Page, outcome: boolean | "fileHistoryUnavailable") {
   await page.evaluate(
     (result) => Reflect.get(window, "__finishSetupUpload")(result),
-    success,
+    outcome,
   );
 }
 
@@ -329,6 +334,102 @@ test("the narrow workspace drawer keeps the cloud beside Settings", async ({
   await expect(
     page.getByRole("heading", { name: "Only on this device" }),
   ).toBeVisible();
+});
+
+test("storage blocks mark synchronization but only the requested check opens an error dialog", async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    const initial: ExchangeStatus = {
+      bindingId: "429debbc-9aba-4f82-84c6-775f8abec96a",
+      phase: "serviceStorageFull",
+      checkId: null,
+      lastIntegratedAt: null,
+      knownPending: true,
+    };
+    let nextCheckId = 1;
+    Reflect.set(
+      window,
+      "__syncRuntimeInvoke",
+      (
+        { scope, request }: { scope: string; request: { action: string } },
+        emit: (name: string, payload: unknown) => void,
+      ) => {
+        if (request.action !== "syncNow") return { scope, status: initial };
+        const checkId = nextCheckId++;
+        const status = { ...initial, phase: "checking", checkId };
+        return new Promise((resolve) => {
+          Reflect.set(window, "__replyToCheck", () =>
+            resolve({ scope, status }),
+          );
+          Reflect.set(
+            window,
+            "__reportCheck",
+            (phase: ExchangeStatus["phase"], id: number, otherScope: boolean) =>
+              emit("workspace-sync-runtime-changed", {
+                scope: otherScope ? `${scope}-other` : scope,
+                status: { ...initial, phase, checkId: id },
+              }),
+          );
+        });
+      },
+    );
+  });
+  const report = (
+    phase: ExchangeStatus["phase"],
+    id: number,
+    otherScope = false,
+  ) =>
+    page.evaluate(
+      ([phase, id, otherScope]) =>
+        Reflect.get(window, "__reportCheck")(phase, id, otherScope),
+      [phase, id, otherScope] as const,
+    );
+  const reply = () =>
+    page.evaluate(() => Reflect.get(window, "__replyToCheck")());
+  await settings(page, true, true, "linked");
+  const indicator = button(page, "Synchronization: Synchronization blocked");
+  await expect(indicator).not.toHaveAttribute("aria-haspopup");
+  await indicator.click();
+  const check = button(page, "Check again");
+  const error = page.getByRole("dialog", {
+    name: "Action could not be completed",
+  });
+  await expect(check).toBeEnabled();
+  await expect(error).toHaveCount(0);
+
+  await check.click();
+  await report("checking", 1);
+  await expect(indicator).toHaveCount(0);
+  await report("serviceStorageFull", 1, true);
+  await expect(indicator).toHaveCount(0);
+  await report("serviceStorageFull", 1);
+  await expect(indicator).toBeVisible();
+  await expect(error).toHaveCount(0);
+  await reply();
+  await expect(error).toContainText(
+    "A storage limit on the synchronization service",
+  );
+  await error.getByRole("button").click();
+  await report("serviceStorageFull", 1);
+  await expect(error).toHaveCount(0);
+
+  await check.click();
+  await reply();
+  await report("localStorageFull", 1);
+  await expect(error).toHaveCount(0);
+  await report("localStorageFull", 2);
+  await expect(error).toContainText("This device ran out of space");
+  await error.getByRole("button").click();
+
+  await check.click();
+  await report("checking", 4);
+  await expect(indicator).toHaveCount(0);
+  await report("serviceStorageFull", 3);
+  await expect(indicator).toBeVisible();
+  await reply();
+  await expect(check).toBeEnabled();
+  await expect(error).toHaveCount(0);
 });
 
 test("ongoing close waits for its own native check and shows only a durable sync time", async ({
@@ -553,6 +654,34 @@ test("keep open cancels the close, and close now explicitly retains the pending 
   await expect.poll(() => closes(page)).toEqual([true]);
 });
 
+test("an unavailable sync check still lets the user close the workspace", async ({
+  page,
+}) => {
+  await settings(page, true, true, "pending", true);
+  const request = async () => {
+    await button(page, "Workspace menu").click();
+    await page.getByRole("menuitem", { name: "Close workspace" }).click();
+  };
+  const choice = page.getByRole("dialog", {
+    name: "Couldn’t check synchronization",
+  });
+  await request();
+  await expect(choice).toContainText("your changes stay on this device", {
+    ignoreCase: true,
+  });
+  await expect(button(page, "Keep waiting")).toHaveCount(0);
+  await button(page, "Keep open").click();
+  await expect(choice).toHaveCount(0);
+  expect(await closes(page)).toEqual([false]);
+
+  await request();
+  await choice.getByRole("button", { name: "Close now" }).click();
+  await expect.poll(() => closes(page)).toEqual([false, false, true]);
+  await expect(
+    page.getByRole("navigation", { name: "Settings categories" }),
+  ).toHaveCount(0);
+});
+
 for (const [label, optedIn, available] of [
   ["opted out", false, true],
   ["without a native setup service", true, false],
@@ -593,6 +722,19 @@ test("an attached copy is not offered a second setup", async ({ page }) => {
   ).toBeVisible();
   await expect(button(page, "Set up synchronization")).toHaveCount(0);
   await expect(button(page, "Continue setup")).toHaveCount(0);
+});
+
+test("explains a file history failure without claiming that the upload completed", async ({
+  page,
+}) => {
+  await startUpload(page);
+  await finish(page, "fileHistoryUnavailable");
+  await expect(
+    page.getByRole("dialog", { name: "Action could not be completed" }),
+  ).toContainText("Situate could not verify the file history for upload.");
+  await button(page, "Dismiss").click();
+  await expect(button(page, "Continue setup")).toBeVisible();
+  await expect(page.getByText("First upload complete")).toHaveCount(0);
 });
 
 test("first upload requires the displayed key, resumes without redisplaying it, and waits for publication", async ({

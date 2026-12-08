@@ -8,7 +8,21 @@ export type ExchangePhase =
   | "signInRequired"
   | "reconciliationRequired"
   | "pending"
+  | StorageBlockedPhase
   | "unavailable";
+
+export type StorageBlockedPhase =
+  "serviceStorageFull" | "localStorageFull" | "snapshotTooLarge";
+
+export function isStorageBlocked(
+  phase: ExchangePhase,
+): phase is StorageBlockedPhase {
+  return (
+    phase === "serviceStorageFull" ||
+    phase === "localStorageFull" ||
+    phase === "snapshotTooLarge"
+  );
+}
 
 export type ExchangeStatus = {
   bindingId: string;
@@ -53,6 +67,10 @@ export function exchangeLabel(status: ExchangeStatus) {
         : t("syncSetup.linked");
     case "pending":
       return t("syncExchange.pending");
+    case "serviceStorageFull":
+    case "localStorageFull":
+    case "snapshotTooLarge":
+      return t("syncExchange.storageBlocked");
     case "paused":
       return t("syncExchange.paused");
     case "unavailable":
@@ -67,6 +85,7 @@ export function exchangeLabel(status: ExchangeStatus) {
 export function exchangeNeedsAttention(status: ExchangeStatus) {
   return (
     status.phase === "signInRequired" ||
-    status.phase === "reconciliationRequired"
+    status.phase === "reconciliationRequired" ||
+    isStorageBlocked(status.phase)
   );
 }

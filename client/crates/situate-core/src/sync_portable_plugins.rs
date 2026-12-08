@@ -1,6 +1,8 @@
 //! Portable plugin storage and detached activation records.
 
-use crate::plugins::portable::Records;
+use crate::durable_storage::{open_workspace_marker, rename_noreplace, sync_directory};
+use crate::plugins::portable::{ExistingPluginChange, Records};
+use cap_fs_ext::DirExt;
 use cap_std::{ambient_authority, fs::Dir};
 use serde::{Deserialize, Serialize};
 use std::{io, path::Path};
@@ -42,19 +44,29 @@ pub fn capture(root: &Path) -> io::Result<Vec<u8>> {
 /// Owns an unregistered stage until dropped. A process crash can leave private
 /// files behind. This stage is not a workspace and must not be used to authorize
 /// execution; activation records are retained separately from plugin storage.
-#[derive(Debug)]
-pub struct StagedPlugins(tempfile::TempDir);
+pub struct StagedPlugins {
+    stage: tempfile::TempDir,
+    records: Option<Records>,
+}
+
+impl std::fmt::Debug for StagedPlugins {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("StagedPlugins")
+            .finish_non_exhaustive()
+    }
+}
 
 impl StagedPlugins {
     /// Contains `plugins/` (when present) and detached `activation/` evidence
     /// (when present). Neither is installed or applied by reconstruction.
     pub fn path(&self) -> &Path {
-        self.0.path()
+        self.stage.path()
     }
 
     #[cfg(target_os = "macos")]
     pub(crate) fn defer_cleanup(&mut self) {
-        self.0.disable_cleanup(true);
+        self.stage.disable_cleanup(true);
     }
 }
 
@@ -87,7 +99,186 @@ pub fn reconstruct(bytes: &[u8], private_staging: &Path) -> io::Result<StagedPlu
     let stage = builder.tempdir_in(parent)?;
     let dir = Dir::open_ambient_dir(stage.path(), ambient_authority())?;
     bundle.records.write_to_fresh_stage(&dir)?;
-    Ok(StagedPlugins(stage))
+    let canonical = serde_json::to_vec(&bundle).map_err(io::Error::other)? == bytes;
+    Ok(StagedPlugins {
+        stage,
+        records: canonical.then_some(bundle.records),
+    })
+}
+
+pub struct PluginChange<'a> {
+    stage: &'a StagedPlugins,
+    id: String,
+    original: &'a [u8],
+    operation: PluginInstall,
+}
+
+enum PluginInstall {
+    Add,
+    #[cfg(target_os = "macos")]
+    UpdateSource(Records),
+    UpdateSchedules {
+        previous: Vec<u8>,
+        next: Vec<u8>,
+    },
+}
+
+impl StagedPlugins {
+    pub fn plan_change<'a>(&'a self, original: &'a [u8]) -> io::Result<Option<PluginChange<'a>>> {
+        let Some(records) = &self.records else {
+            return Ok(None);
+        };
+        let before = decode(original)?;
+        let (id, operation) = if let Some(id) = records.added_inactive_package(&before.records)? {
+            (id, PluginInstall::Add)
+        } else {
+            match records.existing_inactive_change(&before.records)? {
+                #[cfg(target_os = "macos")]
+                Some(ExistingPluginChange::Source { id }) => {
+                    (id, PluginInstall::UpdateSource(before.records))
+                }
+                Some(ExistingPluginChange::Schedules { id, previous, next }) => {
+                    (id, PluginInstall::UpdateSchedules { previous, next })
+                }
+                None => return Ok(None),
+            }
+        };
+        Ok(Some(PluginChange {
+            stage: self,
+            id,
+            operation,
+            original,
+        }))
+    }
+}
+
+impl PluginChange<'_> {
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+
+    /// The caller holds the workspace operation lease, including scheduling and plugin writers.
+    pub fn install(self, root: &Path) -> io::Result<()> {
+        let storage = crate::ai_storage::Storage::open(root, "portable-plugin-install")
+            .map_err(io::Error::other)?;
+        let _lock = storage
+            .lock_named("plugin-state.lock")
+            .map_err(io::Error::other)?;
+        if capture(root)? != self.original {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
+        let marker = open_workspace_marker(root)?;
+        let source = Dir::open_ambient_dir(self.stage.path(), ambient_authority())?;
+        match self.operation {
+            PluginInstall::Add => install_new_package(&marker, &source, &self.id)?,
+            #[cfg(target_os = "macos")]
+            PluginInstall::UpdateSource(before) => {
+                let plugins = marker.open_dir_nofollow("plugins")?;
+                if !before.package_contains_only_portable_entries(
+                    &plugins.open_dir_nofollow(&self.id)?,
+                    &self.id,
+                )? {
+                    return Err(io::ErrorKind::Unsupported.into());
+                }
+                let packages = source.open_dir_nofollow("plugins")?;
+                retain_displaced_package(&marker, &packages, &plugins, &self.id)?;
+            }
+            PluginInstall::UpdateSchedules { previous, next } => {
+                let runtime = marker
+                    .open_dir_nofollow("plugins")?
+                    .open_dir_nofollow(&self.id)?
+                    .open_dir_nofollow(".runtime")?;
+                Records::install_schedule_change(&runtime, &previous, &next)?;
+            }
+        }
+        confirm_plugin_addition(root)?;
+        let installed = Records::capture(root)?;
+        if Some(&installed) != self.stage.records.as_ref() {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
+        Ok(())
+    }
+}
+
+fn install_new_package(marker: &Dir, source: &Dir, id: &str) -> io::Result<()> {
+    match marker.open_dir_nofollow("plugins") {
+        Ok(plugins) => {
+            for entry in plugins.entries()? {
+                if entry?.file_name().eq_ignore_ascii_case(id) {
+                    return Err(io::ErrorKind::AlreadyExists.into());
+                }
+            }
+            let packages = source.open_dir_nofollow("plugins")?;
+            rename_noreplace(&packages, id, &plugins, id)?;
+            sync_directory(&packages)
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            rename_noreplace(source, "plugins", marker, "plugins")
+        }
+        Err(error) => Err(error),
+    }
+}
+
+#[cfg(target_os = "macos")]
+const SOURCE_RECOVERY: &str = "plugin-source-recovery";
+
+#[cfg(target_os = "macos")]
+fn open_source_recovery(marker: &Dir) -> io::Result<Dir> {
+    use cap_std::fs::MetadataExt;
+    let recovery = marker.open_dir_nofollow(SOURCE_RECOVERY)?;
+    let metadata = recovery.dir_metadata()?;
+    // The displaced directory can contain data written through an external editor.
+    if metadata.mode() & 0o077 != 0 || metadata.uid() != unsafe { libc::geteuid() } {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    Ok(recovery)
+}
+
+#[cfg(target_os = "macos")]
+fn retain_displaced_package(marker: &Dir, staged: &Dir, active: &Dir, id: &str) -> io::Result<()> {
+    let mut builder = cap_std::fs::DirBuilder::new();
+    situate_host::fs::private_dir_builder(&mut builder);
+    match marker.create_dir_with(SOURCE_RECOVERY, &builder) {
+        Ok(()) => (),
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => (),
+        Err(error) => return Err(error),
+    }
+    let recovery = open_source_recovery(marker)?;
+    let slot = format!("{id}-{}", uuid::Uuid::new_v4());
+    // Move the candidate to durable local storage first: after the swap, open
+    // external file handles may still write to the displaced package in this slot.
+    rename_noreplace(staged, id, &recovery, &slot)?;
+    sync_directory(staged)?;
+    sync_directory(&recovery)?;
+    sync_directory(marker)?;
+    crate::durable_storage::exchange_directory_names(&recovery, &slot, active, id)?;
+    sync_directory(&recovery)?;
+    sync_directory(active)
+}
+
+pub fn confirm_plugin_addition(root: &Path) -> io::Result<()> {
+    let marker = open_workspace_marker(root)?;
+    #[cfg(target_os = "macos")]
+    match open_source_recovery(&marker) {
+        Ok(recovery) => sync_directory(&recovery)?,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => (),
+        Err(error) => return Err(error),
+    }
+    let plugins = marker.open_dir_nofollow("plugins")?;
+    for entry in plugins.entries()? {
+        let entry = entry?;
+        if !entry.file_type()?.is_dir() {
+            continue;
+        }
+        let package = plugins.open_dir_nofollow(entry.file_name())?;
+        match package.open_dir_nofollow(".runtime") {
+            Ok(runtime) => sync_directory(&runtime)?,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => (),
+            Err(error) => return Err(error),
+        }
+    }
+    sync_directory(&plugins)?;
+    sync_directory(&marker)
 }
 
 fn decode(bytes: &[u8]) -> io::Result<Bundle> {

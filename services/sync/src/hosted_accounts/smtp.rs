@@ -80,6 +80,18 @@ impl MailDelivery for HostedSmtp {
     fn deliver_restart(&mut self, email: &str, code: &Secret) -> Result<(), DeliveryFailed> {
         self.send(email, code.expose(), "Situate sync restart code")
     }
+
+    fn deliver_deletion(&mut self, email: &str, code: &Secret) -> Result<(), DeliveryFailed> {
+        self.send(email, code.expose(), "Situate synced copy deletion code")
+    }
+
+    fn deliver_account_deletion(
+        &mut self,
+        email: &str,
+        code: &Secret,
+    ) -> Result<(), DeliveryFailed> {
+        self.send(email, code.expose(), "Situate account deletion code")
+    }
 }
 
 impl HostedSmtp {

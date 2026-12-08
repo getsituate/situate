@@ -1,14 +1,19 @@
 use std::{
     collections::HashMap,
+    io::{self, ErrorKind},
     sync::{
         Arc, Mutex,
         atomic::{AtomicU64, Ordering},
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use serde::{Deserialize, Serialize};
-use situate_core::sync_mutation_journal::MutationJournal;
+use situate_core::{
+    content::{ContentError, sync_apply::ApplyError},
+    sync_mutation_journal::MutationJournal,
+};
+use situate_sync_protocol::{ReservationRejection, assembly::AssemblyError};
 use tauri::{AppHandle, Emitter, Manager, Runtime, WebviewWindow};
 use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
@@ -23,9 +28,10 @@ use crate::{
         Service,
         client::VAULT,
         download::DownloadError,
+        reconstruct::ReconstructionError,
         records::{RecordError, Records},
         recovery::RecoveryError,
-        upload::publication::PublicationError,
+        upload::{PrepareError, publication::PublicationError},
     },
     workspaces::{self, AuthorizationSession, Workspaces},
 };
@@ -33,11 +39,15 @@ use crate::{
 mod account;
 pub(crate) mod close;
 pub(crate) mod conflict;
+mod diagnostics;
+pub(in crate::sync_account) use account::read as saved_account_locator;
 pub(crate) use account::remember_account;
 use conflict::Offer;
+use diagnostics::Failure;
 
 const EVENT: &str = "workspace-sync-runtime-changed";
 const QUIET_INTERVAL: Duration = Duration::from_secs(15);
+const QUICK_RETRY_DELAY: Duration = Duration::from_millis(750);
 const RETRY_INTERVAL: Duration = Duration::from_secs(30);
 static NEXT_CHECK: AtomicU64 = AtomicU64::new(1);
 
@@ -50,6 +60,9 @@ pub(crate) enum Phase {
     SignInRequired,
     ReconciliationRequired,
     Pending,
+    ServiceStorageFull,
+    LocalStorageFull,
+    SnapshotTooLarge,
     Unavailable,
 }
 
@@ -80,6 +93,7 @@ pub(crate) enum Request {
     SyncNow,
 }
 
+#[derive(Clone, Copy)]
 struct Check {
     generation: u64,
     ticket: Option<u64>,
@@ -161,6 +175,19 @@ impl State {
             ticket: self.requested.take(),
             follow_up: std::mem::take(&mut self.follow_up),
         })
+    }
+
+    fn accepts(&self, check: Check) -> bool {
+        self.generation == check.generation && !self.paused && !self.interrupted
+    }
+
+    fn retrying(&mut self, check: Check) -> Option<Status> {
+        if !self.accepts(check) {
+            return None;
+        }
+        self.status.phase = Phase::Checking;
+        self.status.check_id = check.ticket;
+        Some(self.status)
     }
 
     fn finish(&mut self, check: Check, outcome: Outcome) -> Option<Status> {
@@ -513,7 +540,7 @@ async fn drive<R: Runtime>(app: AppHandle<R>, task: Arc<Task>) {
                 runtime.block_on(async {
                     let result = tokio::select! { biased;
                         _ = worker_task.cancel.cancelled() => None,
-                        value = cycle(&worker_app, &worker_task, &mut checked_out) => Some(value),
+                        value = check_cycle(&worker_app, &worker_task, &mut checked_out, check) => Some(value),
                     };
                     result.map(|value| (value, checked_out))
                 })
@@ -522,7 +549,23 @@ async fn drive<R: Runtime>(app: AppHandle<R>, task: Arc<Task>) {
             let (mut outcome, candidate) = match outcome {
                 Ok(Some(outcome)) => outcome,
                 Ok(None) => break,
-                Err(_) => (Outcome::new(Phase::Unavailable), None),
+                Err(error) => {
+                    diagnostics::record(
+                        &app,
+                        Some(Failure::new(
+                            "sync_worker",
+                            if matches!(error, tauri::Error::JoinError(error) if error.is_panic()) {
+                                "panic"
+                            } else {
+                                "interrupted"
+                            },
+                        )),
+                        Duration::ZERO,
+                        1,
+                        false,
+                    );
+                    (Outcome::new(Phase::Unavailable), None)
+                }
             };
             if task.cancel.is_cancelled() {
                 if let Some(offer) = outcome.offer.take() {
@@ -592,8 +635,36 @@ async fn drive<R: Runtime>(app: AppHandle<R>, task: Arc<Task>) {
     }
 }
 
+async fn check_cycle<R: Runtime>(
+    app: &AppHandle<R>,
+    task: &Task,
+    cache: &mut Option<Cache>,
+    check: Check,
+) -> Outcome {
+    let started = Instant::now();
+    let first = cycle(app, task, cache).await;
+    let Some(failure) = first.failure else {
+        return first;
+    };
+    let retrying = (first.phase == Phase::Unavailable && failure.retryable)
+        .then(|| task.state.lock().ok()?.retrying(check))
+        .flatten();
+    diagnostics::record(app, Some(failure), started.elapsed(), 1, retrying.is_some());
+    let Some(status) = retrying else { return first };
+    emit(app, task, status);
+    tokio::time::sleep(QUICK_RETRY_DELAY).await;
+    if !task.state.lock().is_ok_and(|state| state.accepts(check)) {
+        return first;
+    }
+    let started = Instant::now();
+    let second = cycle(app, task, cache).await;
+    diagnostics::record(app, second.failure, started.elapsed(), 2, false);
+    second
+}
+
 struct Outcome {
     phase: Phase,
+    failure: Option<Failure>,
     at: Option<u64>,
     cursor_checked: bool,
     pending: bool,
@@ -607,6 +678,7 @@ impl Outcome {
     fn new(phase: Phase) -> Self {
         Self {
             phase,
+            failure: None,
             at: None,
             cursor_checked: false,
             pending: matches!(phase, Phase::Pending | Phase::ReconciliationRequired),
@@ -621,6 +693,13 @@ impl Outcome {
         }
     }
 
+    fn failed(phase: Phase, failure: Failure) -> Self {
+        Self {
+            failure: Some(failure),
+            ..Self::new(phase)
+        }
+    }
+
     fn observe_durable_state(
         &mut self,
         pending: std::io::Result<bool>,
@@ -632,20 +711,31 @@ impl Outcome {
                 self.phase = Phase::Pending;
                 self.interval = RETRY_INTERVAL;
             }
-        } else if self.phase == Phase::Quiet && (pending.is_err() || cursor.is_err()) {
-            self.phase = Phase::Unavailable;
+        } else if self.phase == Phase::Quiet
+            && let Some(error) = pending.as_ref().err().or_else(|| cursor.as_ref().err())
+        {
+            self.phase = if pending.as_ref().is_err_and(is_storage_full)
+                || cursor.as_ref().is_err_and(is_storage_full)
+            {
+                Phase::LocalStorageFull
+            } else {
+                Phase::Unavailable
+            };
+            self.failure = Some(Failure::io("sync_checkpoint", error.kind()));
             self.interval = RETRY_INTERVAL;
         }
-        self.cursor_checked = true;
+        self.cursor_checked = !cursor
+            .as_ref()
+            .is_err_and(|error| error.kind() == ErrorKind::WouldBlock);
         self.at = cursor.ok().flatten();
     }
 }
 
 async fn cycle<R: Runtime>(app: &AppHandle<R>, task: &Task, cache: &mut Option<Cache>) -> Outcome {
     let data = task.binding.data();
-    if !crate::sync_pilot::preference(data, None).unwrap_or(false) || !admits(app, task, true) {
+    if let Err(failure) = check_admission(app, task) {
         *cache = None;
-        return Outcome::new(Phase::Unavailable);
+        return Outcome::failed(Phase::Unavailable, failure);
     }
     let contact = contact(app, task);
     let result = match contact {
@@ -686,13 +776,16 @@ async fn cycle<R: Runtime>(app: &AppHandle<R>, task: &Task, cache: &mut Option<C
             )
             .await
             .map_err(|error| {
+                #[cfg(feature = "native-smoke")]
+                trace_returning_exchange_error(&error);
                 (
                     classify(&error),
+                    Failure::exchange(&error),
                     matches!(error, ExchangeError::ApplyInterrupted),
                 )
             })
         }
-        Err(phase) => Err((phase, false)),
+        Err((phase, failure)) => Err((phase, failure, false)),
     };
     let mut outcome = match result {
         Ok(Exchange::Unchanged) => Outcome::new(Phase::Quiet),
@@ -706,13 +799,57 @@ async fn cycle<R: Runtime>(app: &AppHandle<R>, task: &Task, cache: &mut Option<C
             interval: Duration::ZERO,
             ..Outcome::new(Phase::Pending)
         },
+        Ok(Exchange::ConversationIntegrated) => {
+            if admits(app, task, false) {
+                let _ = app.emit_to(
+                    task.window.as_str(),
+                    "ai-conversations-changed",
+                    &task.scope,
+                );
+            }
+            Outcome {
+                interval: Duration::ZERO,
+                ..Outcome::new(Phase::Pending)
+            }
+        }
+        Ok(Exchange::SettingsIntegrated) => {
+            if admits(app, task, false) {
+                let _ = app.emit_to(
+                    task.window.as_str(),
+                    "keyboard-shortcuts-changed",
+                    &task.scope,
+                );
+            }
+            Outcome {
+                interval: Duration::ZERO,
+                ..Outcome::new(Phase::Pending)
+            }
+        }
+        Ok(Exchange::PluginIntegrated { id }) => {
+            if admits(app, task, false) {
+                let _ = app.emit_to(
+                    task.window.as_str(),
+                    "plugin-executor-updated",
+                    serde_json::json!({"scope": task.scope, "pluginIds": [id]}),
+                );
+                let _ = app.emit_to(
+                    task.window.as_str(),
+                    "plug-in-schedules-changed",
+                    &task.scope,
+                );
+            }
+            Outcome {
+                interval: Duration::ZERO,
+                ..Outcome::new(Phase::Pending)
+            }
+        }
         Ok(Exchange::Published | Exchange::Integrated | Exchange::RemoteAdvanced) => Outcome {
             interval: Duration::ZERO,
             ..Outcome::new(Phase::Pending)
         },
-        Err((phase, interrupted)) => Outcome {
+        Err((phase, failure, interrupted)) => Outcome {
             interrupted,
-            ..Outcome::new(phase)
+            ..Outcome::failed(phase, failure)
         },
     };
     let target = target(&task.binding);
@@ -725,7 +862,10 @@ async fn cycle<R: Runtime>(app: &AppHandle<R>, task: &Task, cache: &mut Option<C
             .as_ref()
             .is_ok_and(|state| !cache.matches_cursor(*state))
     }) {
-        outcome = Outcome::new(Phase::Unavailable);
+        outcome = Outcome::failed(
+            Phase::Unavailable,
+            Failure::new("sync_checkpoint", "client_mismatch"),
+        );
     }
     outcome.observe_durable_state(pending, cursor.map(|state| state.integrated_at));
     if outcome.phase != Phase::Quiet {
@@ -734,36 +874,117 @@ async fn cycle<R: Runtime>(app: &AppHandle<R>, task: &Task, cache: &mut Option<C
     outcome
 }
 
+fn check_admission<R: Runtime>(app: &AppHandle<R>, task: &Task) -> Result<(), Failure> {
+    match crate::sync_pilot::preference(task.binding.data(), None) {
+        Ok(true) if admits(app, task, true) => Ok(()),
+        Ok(_) => Err(Failure::new("sync_admission", "cancelled")),
+        Err(error) => Err(Failure::io("sync_admission", error.kind())),
+    }
+}
+
 fn contact<'a, R: Runtime>(
     app: &'a AppHandle<R>,
     task: &Task,
-) -> Result<(Records<'a>, [u8; 32]), Phase> {
-    let client = app
-        .state::<Service>()
-        .inner()
-        .client
-        .as_deref()
-        .ok_or(Phase::Unavailable)?;
+) -> Result<(Records<'a>, [u8; 32]), (Phase, Failure)> {
+    let client = app.state::<Service>().inner().client.as_deref().ok_or((
+        Phase::Unavailable,
+        Failure::new("sync_session", "configuration"),
+    ))?;
     let binding = &task.binding;
     let locator = account::read(binding.data(), binding.scope(), binding.actor())
-        .map_err(|_| Phase::Unavailable)?
-        .ok_or(Phase::SignInRequired)?;
+        .map_err(|_| {
+            (
+                Phase::Unavailable,
+                Failure::new("sync_account_locator", "io"),
+            )
+        })?
+        .ok_or((
+            Phase::SignInRequired,
+            Failure::new("sync_account_locator", "not_found"),
+        ))?;
     client
         .records_by_locator(binding.data(), Arc::new(VAULT), locator)
         .map(|records| (records, locator))
-        .map_err(|_| Phase::Unavailable)
+        .map_err(|_| (Phase::Unavailable, Failure::new("sync_session", "io")))
+}
+
+#[cfg(feature = "native-smoke")]
+fn trace_returning_exchange_error(error: &ExchangeError) {
+    let stage = match error {
+        _ if classify(error) == Phase::LocalStorageFull => "sync-returning-exchange-storage-full",
+        ExchangeError::Storage(_) => "sync-returning-exchange-storage",
+        ExchangeError::Capture(_) => "sync-returning-exchange-capture",
+        ExchangeError::Records(RecordError::Busy) => "sync-returning-exchange-busy",
+        ExchangeError::Records(_) => "sync-returning-exchange-records",
+        ExchangeError::Recovery(_) => "sync-returning-exchange-recovery",
+        ExchangeError::Download(DownloadError::Transport(RecordError::ReadFailed)) => {
+            "sync-returning-exchange-download-read"
+        }
+        ExchangeError::Download(DownloadError::Transport(RecordError::Busy)) => {
+            "sync-returning-exchange-download-busy"
+        }
+        ExchangeError::Download(DownloadError::Transport(RecordError::Rejected(status)))
+            if *status == reqwest::StatusCode::NOT_FOUND =>
+        {
+            "sync-returning-exchange-download-missing"
+        }
+        ExchangeError::Download(DownloadError::Transport(_)) => {
+            "sync-returning-exchange-download-transport"
+        }
+        ExchangeError::Download(
+            DownloadError::Staging(_) | DownloadError::Assembly(AssemblyError::Staging(_)),
+        ) => "sync-returning-exchange-download-staging",
+        ExchangeError::Download(DownloadError::Assembly(_)) => {
+            "sync-returning-exchange-download-assembly"
+        }
+        ExchangeError::Download(_) => "sync-returning-exchange-download-inventory",
+        ExchangeError::Reconstruction(_) => "sync-returning-exchange-reconstruction",
+        ExchangeError::Closed => "sync-returning-exchange-closed",
+        _ => "sync-returning-exchange-other",
+    };
+    crate::native_smoke::sync::returning_trace(stage);
+}
+
+fn is_storage_full(error: &io::Error) -> bool {
+    error.kind() == ErrorKind::StorageFull
 }
 
 fn classify(error: &ExchangeError) -> Phase {
     match error {
         ExchangeError::Records(error)
         | ExchangeError::Recovery(RecoveryError::Transport(error))
-        | ExchangeError::Download(DownloadError::Transport(error))
+        | ExchangeError::Download(
+            DownloadError::Transport(error)
+            | DownloadError::Recovery(RecoveryError::Transport(error)),
+        )
         | ExchangeError::Publication(PublicationError::Transport(error)) => match error {
             RecordError::SessionExpired
             | RecordError::Rejected(reqwest::StatusCode::UNAUTHORIZED) => Phase::SignInRequired,
+            RecordError::Rejected(reqwest::StatusCode::INSUFFICIENT_STORAGE) => {
+                Phase::ServiceStorageFull
+            }
             _ => Phase::Unavailable,
         },
+        ExchangeError::Publication(PublicationError::Rejected(ReservationRejection::Capacity)) => {
+            Phase::ServiceStorageFull
+        }
+        ExchangeError::Capture(PrepareError::Capacity) => Phase::SnapshotTooLarge,
+        ExchangeError::Storage(error)
+        | ExchangeError::Apply(ApplyError::Content(ContentError::Io(error)))
+        | ExchangeError::Publication(PublicationError::Storage(error))
+        | ExchangeError::Recovery(RecoveryError::Storage(error))
+        | ExchangeError::Capture(
+            PrepareError::Storage(error) | PrepareError::Content(ContentError::Io(error)),
+        )
+        | ExchangeError::Download(
+            DownloadError::Staging(error)
+            | DownloadError::Assembly(AssemblyError::Staging(error))
+            | DownloadError::Recovery(RecoveryError::Storage(error)),
+        )
+        | ExchangeError::Reconstruction(
+            ReconstructionError::Storage(error)
+            | ReconstructionError::Content(ContentError::Io(error)),
+        ) if is_storage_full(error) => Phase::LocalStorageFull,
         ExchangeError::Recovery(RecoveryError::Pending) => Phase::Pending,
         ExchangeError::ApplyInterrupted => Phase::ReconciliationRequired,
         _ => Phase::Unavailable,
@@ -773,6 +994,88 @@ fn classify(error: &ExchangeError) -> Phase {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_proven_capacity_errors_mark_the_exchange_as_storage_blocked() {
+        let disk_full = || io::Error::from(ErrorKind::StorageFull);
+        let cases = [
+            (
+                ExchangeError::Publication(PublicationError::Rejected(
+                    ReservationRejection::Capacity,
+                )),
+                Phase::ServiceStorageFull,
+            ),
+            (
+                ExchangeError::Publication(PublicationError::Transport(RecordError::Rejected(
+                    reqwest::StatusCode::INSUFFICIENT_STORAGE,
+                ))),
+                Phase::ServiceStorageFull,
+            ),
+            (
+                ExchangeError::Publication(PublicationError::Storage(disk_full())),
+                Phase::LocalStorageFull,
+            ),
+            (
+                ExchangeError::Download(DownloadError::Assembly(AssemblyError::Staging(
+                    disk_full(),
+                ))),
+                Phase::LocalStorageFull,
+            ),
+            (
+                ExchangeError::Capture(PrepareError::Capacity),
+                Phase::SnapshotTooLarge,
+            ),
+            (
+                ExchangeError::Publication(PublicationError::Unconfirmed),
+                Phase::Unavailable,
+            ),
+            (
+                ExchangeError::Capture(PrepareError::Storage(ErrorKind::FileTooLarge.into())),
+                Phase::Unavailable,
+            ),
+        ];
+        for (error, phase) in cases {
+            assert!(classify(&error) == phase, "unexpected phase for {error:?}");
+        }
+    }
+
+    #[test]
+    fn storage_blockage_preserves_pending_work_and_the_last_integration() {
+        let mut state = State::new(Uuid::new_v4(), false);
+        let ticket = state.request(false, false).unwrap().check_id;
+        let check = state.begin().unwrap();
+        let mut outcome = Outcome::new(Phase::ServiceStorageFull);
+        outcome.observe_durable_state(Ok(true), Ok(Some(111)));
+        let status = state.finish(check, outcome).unwrap();
+        assert!(status.phase == Phase::ServiceStorageFull);
+        assert!(status.known_pending);
+        assert_eq!(status.last_integrated_at, Some(111));
+        assert_eq!(status.check_id, ticket);
+        assert_eq!(state.begin().unwrap().ticket, ticket);
+    }
+
+    #[test]
+    fn retry_keeps_the_check_and_last_sync_until_a_terminal_result() {
+        let mut state = State::new(Uuid::new_v4(), false);
+        state.status.last_integrated_at = Some(111);
+        let ticket = state.request(false, false).unwrap().check_id;
+        let check = state.begin().unwrap();
+        let retry = state.retrying(check).unwrap();
+        assert!(retry.phase == Phase::Checking);
+        assert_eq!(retry.check_id, ticket);
+        assert_eq!(retry.last_integrated_at, Some(111));
+
+        let mut failed = Outcome::new(Phase::Quiet);
+        failed.observe_durable_state(Ok(false), Err(ErrorKind::WouldBlock.into()));
+        let final_status = state.finish(check, failed).unwrap();
+        assert!(final_status.phase == Phase::Unavailable);
+        assert_eq!(final_status.check_id, ticket);
+        assert_eq!(final_status.last_integrated_at, Some(111));
+
+        state.request(true, false).unwrap();
+        assert!(state.retrying(check).is_none());
+        assert!(state.status.phase == Phase::Paused);
+    }
 
     #[test]
     fn wait_ignores_checks_started_before_its_ticket_and_retries_with_the_same_ticket() {

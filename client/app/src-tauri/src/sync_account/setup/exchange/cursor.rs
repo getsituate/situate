@@ -11,7 +11,7 @@ use cap_std::{
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
-use situate_core::sync_pin::PinScope;
+use situate_core::{sync_pin::PinScope, sync_reconciliation::OwnerStates};
 use situate_host_macos::fs::{
     SyncBatch, is_private_record, nonblocking_file_options, private_dir_builder,
 };
@@ -20,8 +20,8 @@ use std::os::unix::fs::MetadataExt;
 
 use crate::sync_account::portable::private_data_root;
 
-const DIRECTORY: &str = "sync-integration-v1";
-const MAX_RECORD: u64 = 4096;
+const DIRECTORY: &str = "sync-integration-v2";
+const MAX_RECORD: u64 = 8192;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -32,19 +32,29 @@ pub(super) struct Cursor {
     pub(super) integrated_at: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) resolution: Option<LocalResolution>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) receiving: Option<Receiving>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Receiving {
+    pub(super) target: Integrated,
+    pub(super) base: OwnerStates,
 }
 
 impl Cursor {
-    pub(super) fn can_publish_resolution(&self, remote: Integrated, local: Digest) -> bool {
+    pub(super) fn can_publish_resolution(&self, remote: Integrated, local: OwnerStates) -> bool {
         self.resolution.is_some_and(|resolution| {
-            resolution.predecessor == remote
+            resolution.kind == ResolutionKind::Files
+                && resolution.predecessor == remote
                 && resolution.after == local
                 && resolution.before != local
                 && remote.domains != local
         })
     }
 
-    pub(super) fn discard_unapplied_resolution(&mut self, local: Digest) -> bool {
+    pub(super) fn discard_unapplied_resolution(&mut self, local: OwnerStates) -> bool {
         if self
             .resolution
             .is_some_and(|resolution| resolution.before == local && resolution.after != local)
@@ -56,7 +66,21 @@ impl Cursor {
         }
     }
 
+    pub(super) fn finish_receive(&mut self, intent: LocalResolution) {
+        self.offered = None;
+        self.resolution = None;
+        if let Some(base) = intent.partial_base {
+            self.receiving = Some(Receiving {
+                target: intent.predecessor,
+                base,
+            });
+        } else {
+            self.integrate(intent.predecessor);
+        }
+    }
+
     pub(super) fn integrate(&mut self, snapshot: Integrated) {
+        self.receiving = None;
         if self.integrated != Some(snapshot) {
             self.integrated = Some(snapshot);
             self.integrated_at = std::time::SystemTime::now()
@@ -71,7 +95,7 @@ impl Cursor {
 #[serde(deny_unknown_fields)]
 pub(crate) struct Integrated {
     pub(crate) head: ExactHead,
-    pub(crate) domains: Digest,
+    pub(crate) domains: OwnerStates,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
@@ -83,7 +107,17 @@ pub(crate) struct ExactHead {
 }
 
 impl ExactHead {
-    pub(super) fn new(epoch: u64, head: &Head) -> Self {
+    pub(super) fn same_epoch(self, other: Self) -> bool {
+        self.epoch == other.epoch
+    }
+
+    pub(super) fn precedes(self, latest: Self, log: &situate_sync_protocol::VerifiedLog) -> bool {
+        self.same_epoch(latest)
+            && self.revision != latest.revision
+            && log.contains_revision(&self.revision)
+    }
+
+    pub(in crate::sync_account) fn new(epoch: u64, head: &Head) -> Self {
         let mut hash = Sha256::new().chain_update(b"situate-exact-head-v1");
         for unit in std::iter::once(head.manifest()).chain(head.payload()) {
             hash.update(unit.id);
@@ -111,8 +145,44 @@ pub(super) struct Offer {
 #[serde(deny_unknown_fields)]
 pub(super) struct LocalResolution {
     pub(super) predecessor: Integrated,
-    pub(super) before: Digest,
-    pub(super) after: Digest,
+    pub(super) before: OwnerStates,
+    pub(super) after: OwnerStates,
+    #[serde(default, skip_serializing_if = "ResolutionKind::is_files")]
+    pub(super) kind: ResolutionKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) partial_base: Option<OwnerStates>,
+}
+
+impl LocalResolution {
+    pub(super) fn received_postimage_matches(self, local: OwnerStates) -> bool {
+        let after = self.after;
+        match self.kind {
+            ResolutionKind::Files => false,
+            ResolutionKind::FileFastForward => local.files == after.files,
+            ResolutionKind::Settings => local.header == after.header,
+            ResolutionKind::ConversationAddition => local.conversations == after.conversations,
+            ResolutionKind::PluginAddition => local.plugins == after.plugins,
+            ResolutionKind::DraftRecovery => local.drafts == after.drafts,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) enum ResolutionKind {
+    #[default]
+    Files,
+    ConversationAddition,
+    Settings,
+    PluginAddition,
+    DraftRecovery,
+    FileFastForward,
+}
+
+impl ResolutionKind {
+    fn is_files(&self) -> bool {
+        *self == Self::Files
+    }
 }
 
 // This lock serializes exchanges for one local binding, not workspace access.
@@ -126,6 +196,10 @@ pub(super) struct Store {
 impl Store {
     pub(super) fn acquire(data: &Path, scope: PinScope) -> io::Result<Self> {
         let root = Dir::open_ambient_dir(private_data_root(data)?, ambient_authority())?;
+        Self::acquire_in(&root, scope)
+    }
+
+    pub(super) fn acquire_in(root: &Dir, scope: PinScope) -> io::Result<Self> {
         let mut builder = DirBuilder::new();
         private_dir_builder(&mut builder);
         match root.create_dir_with(DIRECTORY, &builder) {
@@ -145,7 +219,7 @@ impl Store {
             options().write(true).create(true),
         )?;
         lease.try_lock().map_err(io::Error::from)?;
-        barrier(&root)?;
+        barrier(root)?;
         let scope = Sha256::new()
             .chain_update(b"situate-integration-scope-v1")
             .chain_update(scope.binding.as_bytes())
@@ -161,6 +235,27 @@ impl Store {
             scope,
             _lease: lease,
         })
+    }
+
+    pub(super) fn record_installed(
+        &self,
+        pin: &situate_core::sync_pin::Pin,
+        installed: Integrated,
+    ) -> io::Result<()> {
+        if installed.head.epoch != pin.epoch.get()
+            || Some(installed.head.revision) != pin.head_revision
+        {
+            return Err(invalid());
+        }
+        let mut state = self.load()?;
+        if state.integrated == Some(installed) {
+            return Ok(());
+        }
+        if state != Cursor::default() {
+            return Err(invalid());
+        }
+        state.integrate(installed);
+        self.save(state)
     }
 
     pub(super) fn load(&self) -> io::Result<Cursor> {
@@ -291,6 +386,190 @@ mod tests {
     }
 
     #[test]
+    fn a_completed_owner_step_can_reopen_without_acknowledging_the_revision() {
+        let data = tempfile::tempdir().unwrap();
+        let scope = PinScope {
+            binding: Uuid::new_v4(),
+            service: [1; 32],
+            account: Uuid::new_v4(),
+            device: Uuid::new_v4(),
+            copy: Uuid::new_v4(),
+        };
+        let head = |id| {
+            ExactHead::new(
+                1,
+                &Head::new(
+                    [id; 32],
+                    UnitRef::new([2; 32], 256, [id; 32]).unwrap(),
+                    vec![],
+                )
+                .unwrap(),
+            )
+        };
+        let base = Integrated {
+            head: head(3),
+            domains: OwnerStates::default(),
+        };
+        let remote = Integrated {
+            head: head(4),
+            domains: OwnerStates {
+                header: [5; 32],
+                drafts: [6; 32],
+                ..base.domains
+            },
+        };
+        let local = OwnerStates {
+            files: [7; 32],
+            ..base.domains
+        };
+        let merged = OwnerStates {
+            files: local.files,
+            ..remote.domains
+        };
+        let mut cursor = Cursor {
+            integrated: Some(base),
+            integrated_at: Some(44),
+            ..Cursor::default()
+        };
+        let receive = super::super::fingerprint::receive_steps;
+        let header = receive(base.domains, local, remote, merged).next().unwrap();
+        cursor.resolution = Some(header);
+        assert!(!cursor.discard_unapplied_resolution(header.after));
+        cursor.finish_receive(header);
+        let store = Store::acquire(data.path(), scope).unwrap();
+        store.save(cursor).unwrap();
+        drop(store);
+        let store = Store::acquire(data.path(), scope).unwrap();
+        let mut reopened = store.load().unwrap();
+        assert_eq!(reopened.integrated, Some(base));
+        assert_eq!(reopened.integrated_at, Some(44));
+        let applied = reopened.receiving.unwrap();
+        assert_eq!(applied.target, remote);
+        assert_eq!(
+            applied.base,
+            OwnerStates {
+                header: [5; 32],
+                ..base.domains
+            }
+        );
+        let current = OwnerStates {
+            header: [8; 32],
+            ..header.after
+        };
+        let result = applied.base.reconcile(current, remote.domains).unwrap();
+        assert_eq!(
+            result,
+            OwnerStates {
+                drafts: [6; 32],
+                ..current
+            }
+        );
+        let draft = receive(applied.base, current, remote, result)
+            .next()
+            .unwrap();
+        assert_eq!(draft.kind, ResolutionKind::DraftRecovery);
+        assert_eq!(draft.partial_base, None);
+        reopened.finish_receive(draft);
+        assert!(reopened.receiving.is_none());
+        assert_eq!(reopened.integrated, Some(remote));
+        assert_ne!(reopened.integrated_at, Some(44));
+    }
+
+    #[test]
+    fn a_partial_settings_header_stays_pending_and_protects_a_later_settings_edit() {
+        let local = OwnerStates::default();
+        let incoming = Integrated {
+            head: ExactHead::new(
+                1,
+                &Head::new(
+                    [1; 32],
+                    UnitRef::new([2; 32], 256, [3; 32]).unwrap(),
+                    vec![],
+                )
+                .unwrap(),
+            ),
+            domains: OwnerStates {
+                header: [4; 32],
+                ..local
+            },
+        };
+        let base = Integrated {
+            head: ExactHead {
+                revision: [5; 32],
+                ..incoming.head
+            },
+            domains: local,
+        };
+        let mut cursor = Cursor {
+            integrated: Some(base),
+            integrated_at: Some(44),
+            ..Cursor::default()
+        };
+        let receive = super::super::fingerprint::receive_steps;
+        let intended = receive(local, local, incoming, incoming.domains)
+            .next()
+            .unwrap();
+        assert_eq!(intended.partial_base, None);
+        let first = super::super::fingerprint::settings_step(intended, b"Intermediate header");
+        assert_ne!(first.after.header, incoming.domains.header);
+        cursor.finish_receive(first);
+        let cursor: Cursor = serde_json::from_slice(&serde_json::to_vec(&cursor).unwrap()).unwrap();
+        assert_eq!(cursor.integrated, Some(base));
+        assert_eq!(cursor.integrated_at, Some(44));
+        let progress = cursor.receiving.unwrap();
+        assert_eq!(progress.target, incoming);
+        assert_eq!(progress.base, first.after);
+        assert_eq!(
+            progress.base.reconcile(first.after, incoming.domains),
+            Some(incoming.domains)
+        );
+        let changed = OwnerStates {
+            header: [6; 32],
+            ..first.after
+        };
+        assert_eq!(progress.base.reconcile(changed, incoming.domains), None);
+    }
+
+    #[test]
+    fn a_received_owner_postimage_does_not_depend_on_an_unrelated_local_edit() {
+        let before = OwnerStates::default();
+        let after = OwnerStates {
+            drafts: [9; 32],
+            ..before
+        };
+        let intent = LocalResolution {
+            predecessor: Integrated {
+                head: ExactHead {
+                    epoch: 1,
+                    revision: [2; 32],
+                    inventory: [3; 32],
+                },
+                domains: after,
+            },
+            before,
+            after,
+            kind: ResolutionKind::DraftRecovery,
+            partial_base: None,
+        };
+        let retained = OwnerStates {
+            header: [6; 32],
+            ..after
+        };
+        assert!(intent.received_postimage_matches(retained));
+        assert!(!intent.received_postimage_matches(OwnerStates {
+            drafts: [7; 32],
+            ..retained
+        }));
+        assert!(
+            !LocalResolution {
+                kind: ResolutionKind::Files,
+                ..intent
+            }
+            .received_postimage_matches(retained)
+        );
+    }
+
+    #[test]
     fn reopens_only_committed_cursor_and_promotes_only_the_offered_head() {
         let data = tempfile::tempdir().unwrap();
         let target = PinScope {
@@ -331,17 +610,28 @@ mod tests {
             operation: [6; 32],
             captured: Integrated {
                 head: ExactHead::new(1, &head(7)),
-                domains: [8; 32],
+                domains: OwnerStates {
+                    files: [8; 32],
+                    ..OwnerStates::default()
+                },
             },
         };
         let predecessor = Integrated {
             head: ExactHead::new(1, &head(9)),
-            domains: [10; 32],
+            domains: OwnerStates {
+                files: [10; 32],
+                ..OwnerStates::default()
+            },
         };
         let resolution = LocalResolution {
             predecessor,
-            before: [11; 32],
+            before: OwnerStates {
+                files: [11; 32],
+                ..OwnerStates::default()
+            },
             after: offer.captured.domains,
+            kind: ResolutionKind::Files,
+            partial_base: None,
         };
         let store = Store::acquire(data.path(), target).unwrap();
         store

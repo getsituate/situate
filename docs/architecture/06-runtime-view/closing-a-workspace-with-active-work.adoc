@@ -39,6 +39,7 @@ See link:{architecture-repository-root}/requirements/data/requirements/REQ-0037-
 For the official service, the core evaluates synchronization completion against the <<synchronizing-an-open-workspace,locally integrated state and confirmed publication result>>.
 Offline operation, unresolved conflicts and exchange failures are not successful synchronization.
 When the user chose to wait, these conditions leave the workspace open with pending synchronization rather than reporting successful closure.
+If the client cannot determine synchronization status or run a check, the user can keep the workspace open or close it after the usual local-save checks.
 Choosing closure with retained local changes does not discard those changes or claim that another device has received them.
 
 Operating-system suspension and forced termination cannot guarantee the interactive closure procedure.

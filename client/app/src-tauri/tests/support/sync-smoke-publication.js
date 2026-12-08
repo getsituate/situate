@@ -41,25 +41,37 @@ window.waitForSyncSmokePublication = async ({
       throw error;
     }
 
-    // Setup status reads the same nonblocking journal as the first upload.
-    let reply;
-    try {
-      reply = await readStatus();
-    } catch {
-      await report("status-read-failed");
-      throw new Error("Could not read the publication status");
-    }
-    const status =
-      reply?.kind !== "status"
-        ? "unexpected"
-        : reply.status === null
-          ? "unavailable"
-          : ["local", "pending", "published", "linked"].includes(reply.status)
-            ? reply.status
-            : "unexpected";
-    await report(`status-${status}`);
-    if (status !== "published")
-      throw new Error("First upload was not confirmed");
+    // A nonblocking status read can still report pending while the journal is busy.
+    let previous;
+    await wait(
+      async () => {
+        let reply;
+        try {
+          reply = await readStatus();
+        } catch {
+          await report("status-read-failed");
+          throw new Error("Could not read the publication status");
+        }
+        const status =
+          reply?.kind !== "status"
+            ? "unexpected"
+            : reply.status === null
+              ? "unavailable"
+              : ["local", "pending", "published", "linked"].includes(
+                    reply.status,
+                  )
+                ? reply.status
+                : "unexpected";
+        if (status !== previous) await report(`status-${status}`);
+        previous = status;
+        if (status === "pending") return false;
+        if (status !== "published")
+          throw new Error("First upload was not confirmed");
+        return true;
+      },
+      "First upload was not confirmed",
+      { timeout: 5000 },
+    );
   } finally {
     await stop();
   }

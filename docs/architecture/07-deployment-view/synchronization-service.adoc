@@ -1,6 +1,7 @@
 ifndef::architecture-repository-root[]
 :architecture-repository-root: ../../..
 endif::[]
+
 ifndef::architecture-diagrams-root[]
 :architecture-diagrams-root: ../diagrams
 endif::[]
@@ -8,13 +9,13 @@ endif::[]
 [[synchronization-service-deployment]]
 === Synchronization service deployment
 
-.Local synchronization stack. DevTui starts and stops one Compose project per worktree.
-image::{architecture-diagrams-root}/local-synchronization-stack.svg["DevTui starts the Rust service, PostgreSQL and Mailpit together. The service stores state in PostgreSQL and sends development email to Mailpit."]
+.Implemented local development topology (default mail delivery)
+image::{architecture-diagrams-root}/local-synchronization-stack.svg["Situate connects to the Rust service over loopback HTTPS. Inside the Compose project, the service uses PostgreSQL on a named volume and sends codes to Mailpit. A browser opens the Mailpit inbox over loopback. PostgreSQL has no published host port."]
 
-The <<synchronization-service-building-blocks,official service>> has one Rust implementation. Locally, Docker Compose runs it with PostgreSQL and Mailpit. Only the API and Mailpit inbox are published on device loopback; SQL and SMTP stay within the Compose network. Mailpit captures mail to synthetic addresses without relaying it to the internet. Stopping the stack retains the worktree's PostgreSQL data.
+DevTui starts an isolated Compose project with an empty database and removes its volume on orderly shutdown. A manually started stack can retain its volume across restarts. The default stack captures email codes locally without sending them to real inboxes. An optional local SMTP configuration sends codes to allowlisted addresses over verified TLS; it does not turn the local stack into a public service. See the link:{architecture-repository-root}/services/sync/compose.yaml[Compose topology] and link:{architecture-repository-root}/services/sync/src/mail.rs[mail delivery modes].
 
-The hosted design uses a separate container in the existing EU Hetzner environment (<<adr-0028>>) and no development mail or credentials. A single PostgreSQL database stores account and authorization state, revision metadata and ciphertext on persistent storage outside the backend container. This store and its rollout are independent of website and direct-release publication. No hosted target or remote rollout is configured by the sync delivery tooling.
+*Hosted design.* <<adr-0028>> places a separate Rust container in the existing EU Hetzner environment. Keep the PostgreSQL data outside the service container: it holds accounts, grants, the signed publication catalog, outcomes and ciphertext. Replacing the container must not rewind the database or restore revoked access. The server-copy store and its rollout are separate from website and app-release publication. The pilot design does not include server-copy backups.
 
-Image publication records the exact GHCR digest of the tested image. The link:{architecture-repository-root}/infrastructure/sync/README.md[sync preflight guide] describes how to authenticate the publication evidence, qualify the exact image against the PostgreSQL format, and observe the target service, storage and ingress under a single deployment fence. The offline checker compares that evidence with the settled operation record; it cannot authenticate the evidence or verify the fence. Planned rollback starts from a settled deployment and may replace the image only with its recorded predecessor when its qualified format matches the live store. It does not roll back PostgreSQL data, published revisions, or access decisions. Failed readiness with an unresolved operation requires fenced recovery, not another rollout or planned rollback.
+The link:{architecture-repository-root}/infrastructure/sync/README.md[sync preflight guide] covers readiness, image provenance and PostgreSQL format checks under a deployment fence. A planned image rollback does not roll back database state. Hosted admission belongs at the service boundary, not in the desktop experimental-feature preference.
 
-Only a ready and verified instance may receive sync traffic. Hosted authentication and pilot admission belong to the service deployment, not the desktop visibility flag. The <<strategy-sync-pilot,pilot>> has no backups of server copies.
+*Qualification limits.* The implemented macOS path uses the local HTTPS service. Windows synchronization, a deployed external service or pilot, and qualification of a clean release build are not established. Local SMTP delivery and a locally qualified exchange do not establish hosted readiness.

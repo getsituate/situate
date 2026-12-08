@@ -282,7 +282,9 @@ impl From<RecordError> for Failure {
             RecordError::Busy => Self::Busy,
             RecordError::SessionExpired
             | RecordError::Rejected(reqwest::StatusCode::UNAUTHORIZED) => Self::SessionExpired,
-            RecordError::LocalStorage | RecordError::SessionRetirementFailed => Self::Storage,
+            RecordError::LocalStorage
+            | RecordError::SessionReadTimeout
+            | RecordError::SessionRetirementFailed => Self::Storage,
             _ => Self::Unconfirmed,
         }
     }

@@ -236,7 +236,7 @@ impl App {
     }
     pub fn conflict(&self, task: Task) -> Option<&'static str> {
         for run in self.runs.iter().filter(|r| r.status.active()) {
-            if run.task == task {
+            if run.task == task && task != Task::Desktop {
                 return Some(text::DUPLICATE);
             }
             if (run.task.is_release() && (task.is_client() || task.is_test() || task.is_release()))
@@ -268,15 +268,6 @@ impl App {
             {
                 return Some(text::INSTALL_TEST_CONFLICT);
             }
-        }
-        if task == Task::DesktopPeer
-            && !self.runs.iter().any(|run| {
-                run.task == Task::SyncService
-                    && run.status == Status::Ready
-                    && run.sync_endpoints.is_some()
-            })
-        {
-            return Some(text::SYNC_PEER_REQUIRES_SERVICE);
         }
         None
     }
@@ -320,19 +311,21 @@ impl App {
         } else {
             (task == Task::Docs).then(|| browser(&self.root))
         };
-        let application_logs = if matches!(task, Task::Desktop | Task::DesktopPeer) {
-            let profile = if task == Task::DesktopPeer {
-                "secondary"
-            } else {
-                "primary"
-            };
+        let application_logs = if task == Task::Desktop {
             let desktop = after_success.as_mut().unwrap_or(&mut spec);
+            match crate::desktop::Instance::reserve(&self.root) {
+                Ok(instance) => desktop.desktop = Some(instance.into()),
+                Err(error) => {
+                    self.notice = format!("{}: {error}", text::DESKTOP_PREPARE_FAILED);
+                    return;
+                }
+            }
             desktop.desktop_sync = self.runs.iter().find_map(|run| {
                 if run.task != Task::SyncService || run.status != Status::Ready {
                     return None;
                 }
                 let endpoints = run.sync_endpoints.as_ref()?;
-                Some((endpoints.api.clone(), run.stop.subscribe(), profile))
+                Some((endpoints.api.clone(), run.stop.subscribe()))
             });
             match ApplicationLogs::new() {
                 Ok(logs) => {
@@ -387,10 +380,14 @@ impl App {
         let id = self.next_id;
         self.next_id += 1;
         let (stop, stopped) = watch::channel(false);
-        let mut recorded = spec.clone();
-        recorded.sync_service = None;
-        let commands = std::iter::once(recorded)
-            .chain(after_success.iter().cloned())
+        let commands = std::iter::once(&spec)
+            .chain(after_success.iter())
+            .map(|command| {
+                let mut recorded = command.clone();
+                recorded.sync_service = None;
+                recorded.desktop = None;
+                recorded
+            })
             .collect();
         let worker = process::start(id, spec, after_success, self.tx.clone(), stopped);
         self.runs.push(Run {
@@ -491,14 +488,12 @@ impl App {
                     run.stop.send_replace(true);
                 }
             }
-            Event::Finished(id, mut outcome) => {
+            Event::Finished(id, outcome) => {
                 if let Some(run) = self.runs.iter_mut().find(|r| r.id == id) {
-                    if run.task == Task::SyncService {
-                        if let Some(confirmed) = outcome.sync_shutdown_confirmed {
-                            self.sync_shutdown_unconfirmed = !confirmed;
-                        } else if self.sync_shutdown_unconfirmed {
-                            outcome.sync_shutdown_confirmed = Some(false);
-                        }
+                    if run.task == Task::SyncService
+                        && outcome.sync_shutdown_confirmed == Some(false)
+                    {
+                        self.sync_shutdown_unconfirmed = true;
                     }
                     let action = match run.task {
                         Task::Workflow(action) => Some(action),
@@ -673,8 +668,7 @@ impl App {
             }
             KeyCode::Char('i') => self.request_inspection(self.viewed_run().map(|run| run.id)),
             KeyCode::Char('q') => self.request_quit(),
-            KeyCode::Char('c') => self.launch(Task::Desktop),
-            KeyCode::Char('C') => self.launch(Task::DesktopPeer),
+            KeyCode::Char('c' | 'C') => self.launch(Task::Desktop),
             KeyCode::Char('d') => self.launch(Task::Design),
             KeyCode::Char('w') => self.launch(Task::Website),
             KeyCode::Char('v') => self.launch(Task::ScreenshotReview),
@@ -702,7 +696,6 @@ impl App {
                     7 => self.open_fixtures(),
                     8 => self.launch(Task::ScreenshotReview),
                     9 => self.launch(Task::SyncService),
-                    10 => self.launch(Task::DesktopPeer),
                     _ => {
                         self.notice.clear();
                         self.dialog = Some(Dialog::Releases);
@@ -829,8 +822,6 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn action_shortcuts_and_menu_entries_select_the_same_tasks() {
         for (index, shortcut, task) in [
-            (0, 'c', Task::Desktop),
-            (10, 'C', Task::DesktopPeer),
             (2, 'a', Task::Docs),
             (3, 'd', Task::Design),
             (4, 'w', Task::Website),
@@ -952,6 +943,7 @@ pub(crate) mod tests {
             std::fs::write(path, "fixture").unwrap();
         }
         app.runs.push(fake_run(Task::Desktop));
+        assert!(app.conflict(Task::Desktop).is_none());
         assert!(app.conflict(Task::Design).is_none());
         app.runs[0].preparing = true;
         assert_eq!(
@@ -979,10 +971,10 @@ pub(crate) mod tests {
         assert!(app.follow);
     }
     #[tokio::test]
-    async fn prevents_duplicate_clients_tests_and_full_suite_resource_conflicts() {
+    async fn prevents_duplicate_workshops_and_test_resource_conflicts() {
         let mut app = app();
-        app.runs.push(fake_run(Task::Desktop));
-        assert_eq!(app.conflict(Task::Desktop), Some(text::DUPLICATE));
+        app.runs.push(fake_run(Task::Design));
+        assert_eq!(app.conflict(Task::Design), Some(text::DUPLICATE));
         assert_eq!(app.conflict(Task::Full), Some(text::FULL_CLIENT_CONFLICT));
         assert!(app.conflict(Task::Unit).is_none());
         app.runs[0].task = Task::Quick;
@@ -1014,7 +1006,7 @@ pub(crate) mod tests {
         assert_eq!(app.runs[0].status, Status::Cancelled);
     }
     #[tokio::test]
-    async fn sync_cleanup_warning_survives_failed_retry_until_cleanup_is_confirmed() {
+    async fn sync_cleanup_warning_survives_other_runs() {
         let mut app = app();
         app.runs.push(fake_run(Task::SyncService));
         app.event(Event::Finished(
@@ -1037,7 +1029,7 @@ pub(crate) mod tests {
         ));
         assert!(app.sync_shutdown_unconfirmed());
         assert!(
-            app.runs[0]
+            !app.runs[0]
                 .logs
                 .iter()
                 .any(|line| line == text::SYNC_SHUTDOWN_UNCONFIRMED)
@@ -1054,7 +1046,7 @@ pub(crate) mod tests {
                 ..Outcome::default()
             },
         ));
-        assert!(!app.sync_shutdown_unconfirmed());
+        assert!(app.sync_shutdown_unconfirmed());
         assert_eq!(app.runs[1].status, Status::Stopped);
     }
     #[tokio::test]

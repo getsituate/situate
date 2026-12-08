@@ -1,6 +1,6 @@
 use std::{collections::HashMap, fs, num::NonZeroU64, path::PathBuf, sync::Mutex};
 
-use situate_core::{sync_pin::KeyRef, workspace_identity};
+use situate_core::{sync_pin::KeyRef, sync_reconciliation::OwnerStates, workspace_identity};
 use situate_sync_protocol::{EntryBody, Head, RecoveryRecord, RestartBinding, UnitRef};
 
 use super::*;
@@ -10,7 +10,13 @@ const SERVICE: Id = [1; 32];
 const CUTOVER: Id = [2; 32];
 const CONTENT_KEY: Id = [3; 32];
 const REVISION: Id = [4; 32];
-const DOMAINS: Id = [5; 32];
+const DOMAINS: OwnerStates = OwnerStates {
+    files: [5; 32],
+    header: [6; 32],
+    conversations: [7; 32],
+    plugins: [8; 32],
+    drafts: [9; 32],
+};
 
 #[derive(Default)]
 struct MemoryVault(Mutex<HashMap<String, Id>>);

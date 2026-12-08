@@ -5,7 +5,7 @@ mod tests;
 mod workspace;
 pub(crate) mod write_deadline;
 
-use std::{env, ffi::OsStr, io, net::TcpListener, sync::Arc, time::Duration};
+use std::{env, ffi::OsStr, io, net::TcpListener, path::Path, sync::Arc, time::Duration};
 
 use axum::{
     Json, Router,
@@ -27,7 +27,7 @@ use tower_http::{
 
 use crate::{
     local_tls::TlsListener,
-    mail::{Mailpit, is_synthetic},
+    mail::{LocalMail, Mailpit},
     probes, retention,
 };
 
@@ -37,8 +37,8 @@ const WRITE_STALL_TIMEOUT: Duration = Duration::from_secs(10);
 
 pub(crate) enum Config {
     ProbesOnly,
-    // This synthetic preview has no source-based admission and must not be exposed publicly.
-    LocalMail([u8; 32]),
+    // Local account routes do not implement public ingress admission.
+    LocalMail { key: [u8; 32], mail: Box<LocalMail> },
 }
 
 impl Config {
@@ -50,7 +50,14 @@ impl Config {
         let encoded = env::var("SITUATE_SYNC_CODE_KEY").map_err(|_| error)?;
         let mut key = [0; 32];
         hex::decode_to_slice(encoded, &mut key).map_err(|_| error)?;
-        Ok(Self::LocalMail(key))
+        let mail = match env::var_os("SITUATE_SYNC_LOCAL_SMTP_FILE") {
+            Some(path) => LocalMail::relay(Path::new(&path))?,
+            None => LocalMail::Capture(Mailpit::new()),
+        };
+        Ok(Self::LocalMail {
+            key,
+            mail: Box::new(mail),
+        })
     }
 }
 
@@ -60,7 +67,7 @@ pub(crate) fn serve(
     config: Config,
     tls: Option<tokio_rustls::TlsAcceptor>,
 ) -> io::Result<()> {
-    let Config::LocalMail(key) = config else {
+    let Config::LocalMail { key, mail } = config else {
         return probes::serve(listener, store);
     };
     listener.set_nonblocking(true)?;
@@ -68,7 +75,7 @@ pub(crate) fn serve(
     let state = Arc::new(Mutex::new(LocalAccount {
         store,
         auth: AccountAuth::new(key),
-        mail: Mailpit::new(),
+        mail: *mail,
     }));
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -212,12 +219,15 @@ fn json_body<T>(body: Result<Json<T>, JsonRejection>) -> HttpResult<T> {
         .map_err(|rejection| HttpError(rejection.status()))
 }
 
-fn require_synthetic(email: &str) -> HttpResult<()> {
-    if is_synthetic(email) {
-        Ok(())
-    } else {
-        Err(HttpError(StatusCode::BAD_REQUEST))
+fn canonical_address(raw: &str) -> HttpResult<String> {
+    situate_sync_protocol::canonical_account_email(raw).ok_or(HttpError(StatusCode::BAD_REQUEST))
+}
+
+fn require_allowed_recipient(mail: &impl MailDelivery, email: &str) -> HttpResult<()> {
+    if !mail.allows_recipient(email) {
+        return Err(HttpError(StatusCode::FORBIDDEN));
     }
+    Ok(())
 }
 
 #[derive(Deserialize)]
@@ -235,14 +245,14 @@ async fn request_code<M: MailDelivery + Send + 'static>(
     State(state): State<AccountState<M>>,
     body: Result<Json<EmailCodeRequest>, JsonRejection>,
 ) -> HttpResult<Json<EmailCodeResponse>> {
-    let EmailCodeRequest { email } = json_body(body)?;
-    require_synthetic(&email)?;
-    blocking(state, move |LocalAccount { store, auth, mail }| match auth
-        .request_code(store, mail, &email)?
-    {
-        CodeRequest::Sent(challenge_id) => Ok(Json(EmailCodeResponse { challenge_id })),
-        CodeRequest::Throttled => Err(HttpError(StatusCode::TOO_MANY_REQUESTS)),
-        CodeRequest::Unavailable => Err(HttpError(StatusCode::SERVICE_UNAVAILABLE)),
+    let email = canonical_address(&json_body(body)?.email)?;
+    blocking(state, move |LocalAccount { store, auth, mail }| {
+        require_allowed_recipient(mail, &email)?;
+        match auth.request_code(store, mail, &email)? {
+            CodeRequest::Sent(challenge_id) => Ok(Json(EmailCodeResponse { challenge_id })),
+            CodeRequest::Throttled => Err(HttpError(StatusCode::TOO_MANY_REQUESTS)),
+            CodeRequest::Unavailable => Err(HttpError(StatusCode::SERVICE_UNAVAILABLE)),
+        }
     })
     .await
 }
@@ -268,12 +278,13 @@ async fn verify_code<M: MailDelivery + Send + 'static>(
     body: Result<Json<VerifyCodeRequest>, JsonRejection>,
 ) -> HttpResult<Json<VerifyCodeResponse>> {
     let request = json_body(body)?;
-    require_synthetic(&request.email)?;
-    blocking(state, move |LocalAccount { store, auth, .. }| {
+    let email = canonical_address(&request.email)?;
+    blocking(state, move |LocalAccount { store, auth, mail }| {
+        require_allowed_recipient(mail, &email)?;
         Ok(Json(
             match auth.verify_code(
                 store,
-                &request.email,
+                &email,
                 &request.challenge_id,
                 &request.code,
                 &request.device_credential,

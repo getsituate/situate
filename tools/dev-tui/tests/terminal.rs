@@ -540,7 +540,7 @@ fn mouse_can_start_stop_rerun_and_quit_the_client() {
         console.screen.screen().mouse_protocol_encoding(),
         vt100::MouseProtocolEncoding::Sgr
     );
-    console.click("[c] Desktop client");
+    console.click("[C] Desktop client");
     console.wait_for(|s| s.file("client.pid") && s.text().contains("[s Stop]"));
     let pid = fs::read_to_string(console.root.path().join("client.pid")).unwrap();
     console.click("[s Stop]");
@@ -581,7 +581,7 @@ fn mouse_test_menu_respects_confirmation_and_opens_results() {
 fn client_setup_can_be_confirmed_with_the_mouse() {
     let mut console = Console::start();
     fs::remove_dir_all(console.root.path().join("client/node_modules")).unwrap();
-    console.click("[c] Desktop client");
+    console.click("[C] Desktop client");
     console.wait_for(|s| s.text().contains("Client setup"));
     assert!(!console.file("setup.started"));
     console.click("[y Install & start]");
@@ -998,11 +998,12 @@ const SECOND_ENDPOINTS: &str = concat!(
     include_str!("fixtures/sync-second-ca.b64"),
     "ab0123456789cdefab0123456789cdefab0123456789cdefab0123456789cdef\n",
 );
-const DESKTOP_ARGS: &str = "--silent\n--logs-max=0\nrun\ndev:client\n";
+const PRIMARY_DESKTOP_ARGS: &str =
+    "--silent\n--logs-max=0\nrun\ndev:client\n--\n--dev-client-profile=primary\n";
 
 fn desktop_sync_args(port: u16, ca: &str, namespace: &str) -> String {
     format!(
-        "{DESKTOP_ARGS}--\n--dev-sync-api-url=https://127.0.0.1:{port}\n--dev-sync-api-ca={ca}--dev-sync-api-namespace={namespace}\n--dev-sync-profile=primary\n"
+        "{PRIMARY_DESKTOP_ARGS}--dev-sync-api-url=https://127.0.0.1:{port}\n--dev-sync-api-ca={ca}--dev-sync-api-namespace={namespace}\n"
     )
 }
 
@@ -1031,19 +1032,21 @@ exec /bin/bash "$@""#,
 [ -z "${SITUATE_SYNC_TEST_SECRET+x}${DOCKER_HOST+x}${DOCKER_CONTEXT+x}${SITUATE_DEV_SYNC_API_URL+x}${SITUATE_DEV_SYNC_API_CA+x}${SITUATE_DEV_SYNC_SERVICE_NAMESPACE+x}${situate_dev_sync_service_namespace+x}" ]
 [ -d "$HOME" ]
 case "$PATH" in */bin:*) ;; *) exit 88;; esac
-[ "$#" -eq 4 ] && [ "$1" = --project ] && [ "$3" = --ready-file ]
-project=$2
-receipt=$4
+[ "$#" -eq 5 ] && [ "$1" = --disposable ] && [ "$2" = --project ] && [ "$4" = --ready-file ]
+project=$3
+receipt=$5
 printf '%s\n' "$PWD" "$HOME" > services/sync/context
 cd services/sync
 if [ -f fail ]; then echo database-start-failed >&2; exit 1; fi
 [ ! -e "$receipt" ] && [ ! -L "$receipt" ]
-printf 'keep\n' >> "$project.volume"
+[ ! -e "$project.volume" ] || exit 89
+printf 'scratch\n' > "$project.volume"
 sleep 60 &
 worker=$!
 trap 'if [ -f hold-stop ]; then touch stop-requested; while :; do sleep 0.1; done; fi
       kill "$worker"; wait "$worker" || :; printf "%s\n" "$project" >> stopped;
-      if [ -f fail-stop ]; then echo compose-stop-failed >&2; exit 1; fi; exit 0' TERM
+      if [ -f fail-stop ]; then echo compose-stop-failed >&2; exit 1; fi;
+      rm -- "$project.volume"; exit 0' TERM
 echo "$worker" > descendant.pid
 echo $$ > service.pid
 until [ -f endpoint ]; do sleep 0.05; done
@@ -1060,19 +1063,20 @@ fn assert_sync_launch(console: &Console, service: &Path) -> (String, std::path::
     let root = console.root.path().canonicalize().unwrap();
     let args = fs::read_to_string(service.join("args")).unwrap();
     let args: Vec<_> = args.lines().collect();
-    let project = args[2];
-    let receipt = std::path::PathBuf::from(args[4]);
+    let project = args[3];
+    let receipt = std::path::PathBuf::from(args[5]);
     assert_eq!(
         args,
         [
             "services/sync/local-stack.sh",
+            "--disposable",
             "--project",
             project,
             "--ready-file",
             receipt.to_str().unwrap(),
         ]
     );
-    let slug = project.strip_prefix("situate-sync-").unwrap();
+    let slug = project.strip_prefix("situate-sync-dev-").unwrap();
     assert_eq!(slug.len(), 32);
     assert!(
         slug.bytes()
@@ -1142,7 +1146,8 @@ fn sync_launches_are_isolated_and_stop_only_their_own_stack() {
     );
     assert!(!other_service.join("stopped").exists());
     let volume = service.join(format!("{project}.volume"));
-    assert_eq!(fs::read_to_string(&volume).unwrap(), "keep\n");
+    assert!(!volume.exists());
+    fs::write(&volume, "stale volume").unwrap();
     assert_eq!(
         fs::read_to_string(first.root.path().join("tools/dev-tui/.sync/data/database")).unwrap(),
         "legacy"
@@ -1156,7 +1161,8 @@ fn sync_launches_are_isolated_and_stop_only_their_own_stack() {
     first.keys(b"\x12");
     first.wait_for(|s| s.file("services/sync/service.pid") && s.text().contains("Starting"));
     let (restarted_project, new_receipt) = assert_sync_launch(&first, &service);
-    assert_eq!(restarted_project, project);
+    assert_ne!(restarted_project, project);
+    assert_ne!(restarted_project, other_project);
     assert_ne!(new_receipt, receipt);
     assert!(!first.text().contains("API:"));
     assert!(!first.text().contains("Mailpit:"));
@@ -1172,15 +1178,17 @@ fn sync_launches_are_isolated_and_stop_only_their_own_stack() {
     assert!(!process_stopped(&other_pid));
     assert_eq!(
         fs::read_to_string(service.join("stopped")).unwrap(),
-        format!("{project}\n{project}\n")
+        format!("{project}\n{restarted_project}\n")
     );
-    assert_eq!(fs::read_to_string(volume).unwrap(), "keep\nkeep\n");
+    assert_eq!(fs::read_to_string(volume).unwrap(), "stale volume");
+    assert!(!service.join(format!("{restarted_project}.volume")).exists());
     second.keys(b"qy");
     second.finish();
     assert!(process_stopped(&other_pid));
-    assert_eq!(
-        fs::read_to_string(other_service.join(format!("{other_project}.volume"))).unwrap(),
-        "keep\n"
+    assert!(
+        !other_service
+            .join(format!("{other_project}.volume"))
+            .exists()
     );
 }
 
@@ -1198,7 +1206,10 @@ fn desktop_launch_uses_only_its_ready_worktree_stack_and_never_retargets() {
 
     first.keys(b"c");
     first.wait_for(|s| s.file("client.pid"));
-    assert_eq!(fs::read_to_string(&first_args).unwrap(), DESKTOP_ARGS);
+    assert_eq!(
+        fs::read_to_string(&first_args).unwrap(),
+        PRIMARY_DESKTOP_ARGS
+    );
     let unbound = fs::read_to_string(&first_pid).unwrap();
     first.keys(b"S");
     first.wait_for(|s| s.text().contains("Sync service · Starting"));
@@ -1206,7 +1217,10 @@ fn desktop_launch_uses_only_its_ready_worktree_stack_and_never_retargets() {
     first.wait_for(|s| s.text().contains("API: https://127.0.0.1:41231"));
     assert!(!process_stopped(&unbound));
     assert_eq!(fs::read_to_string(&first_pid).unwrap(), unbound);
-    assert_eq!(fs::read_to_string(&first_args).unwrap(), DESKTOP_ARGS);
+    assert_eq!(
+        fs::read_to_string(&first_args).unwrap(),
+        PRIMARY_DESKTOP_ARGS
+    );
 
     second.keys(b"c");
     second.wait_for(|s| s.file("client.pid"));
@@ -1254,24 +1268,58 @@ fn desktop_launch_uses_only_its_ready_worktree_stack_and_never_retargets() {
 }
 
 #[test]
-fn second_desktop_uses_a_separate_profile_at_the_ready_local_service() {
+fn one_desktop_action_builds_more_instances_with_or_without_a_service() {
     let mut console = Console::start();
     let service = sync_fixture(&console);
-    console.keys(b"C");
-    console.wait_for(|s| s.text().contains("Start the local sync service"));
-    assert!(!console.root.path().join("client.pid").exists());
+    script(
+        &console.root.path().join("bin/npm"),
+        r#"set -eu
+profile=${6#--dev-client-profile=}
+printf '%s\n' "$@" > "../client.$profile.args"
+echo $$ > "../client.$profile.pid"
+while :; do sleep 0.1; done"#,
+    );
+    assert!(!console.text().contains("Second sync client"));
 
+    for profile in ["primary", "secondary"] {
+        console.keys(b"C");
+        console.wait_for(|s| s.file(&format!("client.{profile}.pid")));
+        let args =
+            fs::read_to_string(console.root.path().join(format!("client.{profile}.args"))).unwrap();
+        assert_eq!(
+            args,
+            PRIMARY_DESKTOP_ARGS.replace("=primary", &format!("={profile}"))
+        );
+    }
     fs::write(service.join("endpoint"), FIRST_ENDPOINTS).unwrap();
     console.keys(b"S");
     console.wait_for(|s| s.text().contains("API: https://127.0.0.1:41231"));
     console.keys(b"C");
-    console.wait_for(|s| s.file("client.pid"));
-    let args = fs::read_to_string(console.root.path().join("client.args")).unwrap();
+    console.wait_for(|s| s.file("client.client-3.pid"));
+    let args = fs::read_to_string(console.root.path().join("client.client-3.args")).unwrap();
     assert_eq!(
         args,
         desktop_sync_args(41231, FIRST_CA, &"0123456789abcdef".repeat(4))
-            .replace("--dev-sync-profile=primary", "--dev-sync-profile=secondary")
+            .replace("=primary", "=client-3")
     );
+    let pids: Vec<_> = ["primary", "secondary", "client-3"]
+        .into_iter()
+        .map(|profile| {
+            fs::read_to_string(console.root.path().join(format!("client.{profile}.pid"))).unwrap()
+        })
+        .collect();
+    assert!(pids.iter().all(|pid| !process_stopped(pid)));
+    console.keys(b"s");
+    console.wait_for(|s| s.text().contains("Desktop client · Cancelled"));
+    assert!(process_stopped(&pids[2]));
+    assert!(pids[..2].iter().all(|pid| !process_stopped(pid)));
+
+    let third_pid = console.root.path().join("client.client-3.pid");
+    fs::remove_file(&third_pid).unwrap();
+    console.keys(b"C");
+    console.wait_for(|s| s.file("client.client-3.pid"));
+    assert_ne!(fs::read_to_string(third_pid).unwrap(), pids[2]);
+    assert!(pids[..2].iter().all(|pid| !process_stopped(pid)));
     console.keys(b"qy");
     console.finish();
 }
@@ -1303,7 +1351,7 @@ exec bin/setup-node "$@""#,
     console.wait_for(|s| s.file("client.pid"));
     assert_eq!(
         fs::read_to_string(console.root.path().join("client.args")).unwrap(),
-        DESKTOP_ARGS
+        PRIMARY_DESKTOP_ARGS
     );
     console.keys(b"qy");
     console.finish();

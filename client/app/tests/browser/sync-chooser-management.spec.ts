@@ -4,6 +4,7 @@ import type {
   ChooserSelection,
 } from "../../src/synchronization/chooserManagement";
 import type { ManagementRequest } from "../../src/synchronization/management";
+import type { CopySelection } from "../../src/synchronization/restore";
 import { expect, test } from "./test";
 import { garden, workspaceFixture } from "./workspace-fixture";
 
@@ -80,9 +81,21 @@ async function install(page: Page) {
       Reflect.set(
         window,
         "__syncRestoreInvoke",
-        (request: { action: string }) => {
-          check(request.action === "availability");
-          return { kind: "availability", available: true };
+        (request: {
+          action: string;
+          selected?: CopySelection;
+          email?: string;
+        }) => {
+          if (request.action === "availability")
+            return { kind: "availability", available: true };
+          check(
+            request.action === "access" &&
+              request.email === email &&
+              request.selected?.account === owner.account &&
+              request.selected?.device === owner.device &&
+              request.selected?.copy === copy,
+          );
+          return { kind: "access", unlocked: false };
         },
       );
       Reflect.set(
@@ -236,7 +249,7 @@ async function signIn(
   await page
     .getByRole("textbox", { name: "Email address", exact: true })
     .fill(address);
-  await button(page, "Use saved sign-in").click();
+  await button(page, "Sign in").click();
   await button(page, "Continue").click();
   await expect(
     page.getByRole("heading", { name: "Synced workspaces", exact: true }),
@@ -255,6 +268,33 @@ async function calls(page: Page) {
       .map(({ args }) => args.request),
   );
 }
+
+test("chooses between saved accounts without requesting a code or listing the other account", async ({
+  page,
+}) => {
+  await page.addInitScript(
+    ({ email, otherEmail }) => {
+      Reflect.set(window, "__syncSavedAccountsInvoke", () => ({
+        kind: "savedAccounts",
+        emails: [otherEmail, email],
+      }));
+    },
+    { email, otherEmail },
+  );
+  await install(page);
+  await open(page);
+  const picker = page.getByRole("dialog", { name: "Choose an account" });
+  await expect(
+    picker.getByRole("button", { name: otherEmail, exact: true }),
+  ).toBeVisible();
+  expect(await calls(page)).toEqual([]);
+  await picker.getByRole("button", { name: email, exact: true }).click();
+  await expect(button(page, `Copy ${copy}`)).toBeVisible();
+  expect(await calls(page)).toEqual([
+    { action: "catalog", email },
+    { action: "checkDeletion", email, owner },
+  ]);
+});
 
 test("chooser selects an exact opaque copy before revealing eligible devices or confirming removal", async ({
   page,
@@ -296,6 +336,49 @@ test("chooser selects an exact opaque copy before revealing eligible devices or 
     page.getByText(`Device ${remoteDevice}`, { exact: true }),
   ).toHaveCount(0);
   await expect(button(page, "Done")).toBeVisible();
+});
+
+test("download before deletion opens only the selected copy and does not request deletion", async ({
+  page,
+}) => {
+  await install(page);
+  await open(page);
+  await signIn(page);
+  await expect(button(page, `Copy ${remaining}`)).toBeVisible();
+  await button(page, `Copy ${copy}`).click();
+  await button(page, "Delete synced copy").click();
+  const confirmation = page.getByRole("dialog", {
+    name: "Delete synced copy?",
+  });
+  await confirmation
+    .getByRole("button", { name: "Download a copy first" })
+    .click();
+  await expect(
+    page.getByRole("heading", { name: "Unlock this workspace" }),
+  ).toBeVisible();
+  await expect(
+    page.getByText("0000 0000 0000 4000 8000 0000 0000 0005", { exact: true }),
+  ).toBeVisible();
+  await page
+    .getByRole("combobox", { name: "Approving device reference" })
+    .click();
+  await expect(page.getByRole("option", { name: "0000 0002" })).toHaveCount(0);
+  await page.getByRole("option", { name: "0000 0007" }).click();
+  await button(page, "Use recovery key").click();
+  await expect(
+    page.getByText("Workspace recovery key", { exact: true }),
+  ).toBeVisible();
+  await button(page, "Back").click();
+  await button(page, "Back").click();
+  await expect(
+    page.getByRole("heading", { name: "Synchronization", exact: true }),
+  ).toBeVisible();
+  await expect(confirmation).toHaveCount(0);
+  expect(
+    (await calls(page))
+      .filter((call) => call.action === "manage")
+      .map(({ request }) => request.action),
+  ).toEqual(["lookup", "list"]);
 });
 
 test("chooser reopens an unconfirmed deletion by native receipt without a catalog row or resending", async ({

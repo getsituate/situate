@@ -22,6 +22,7 @@ import {
   type ManagementRequest,
   type ManagementResult,
 } from "./management";
+import type { RestoreCopy } from "./restore";
 
 const props = defineProps<
   | { scope: string; workspaceName: string; chooser?: never }
@@ -31,7 +32,7 @@ const props = defineProps<
       chooser: ChooserSelection & { email: string };
     }
 >();
-const emit = defineEmits<{ deleted: [] }>();
+const emit = defineEmits<{ deleted: []; download: [copy: RestoreCopy] }>();
 const id = useId();
 const heading = useTemplateRef<HTMLElement>("heading");
 const entry = useTemplateRef<InstanceType<typeof SituateButton>>("entry");
@@ -117,7 +118,9 @@ async function readDevices() {
   if (!active) return;
   if (
     reply.kind !== "devices" ||
-    (props.chooser && reply.copyId !== props.chooser.copyId)
+    (props.chooser &&
+      (reply.copyId !== props.chooser.copyId ||
+        reply.currentDeviceId !== props.chooser.owner.device))
   )
     throw new Error();
   devices.value = reply;
@@ -216,6 +219,25 @@ function prepareDeletion(event: MouseEvent) {
   announcement.value = "";
   codeRejected.value = false;
   draft.value = { kind: "startDeletion" };
+}
+
+function downloadFirst() {
+  const { chooser } = props;
+  const listed = devices.value;
+  if (
+    busy.value ||
+    !chooser ||
+    !listed ||
+    draft.value?.kind !== "startDeletion"
+  )
+    return;
+  draft.value = undefined;
+  emit("download", {
+    ...chooser.owner,
+    email: chooser.email,
+    copy: chooser.copyId,
+    devices: listed.devices.filter((device) => device !== chooser.owner.device),
+  });
 }
 
 async function cancelDraft() {
@@ -445,6 +467,8 @@ function dismissError() {
   <SyncSignIn
     v-if="signingIn"
     setup
+    :scope="props.scope"
+    :choose="!!email"
     @close="
       signingIn = false;
       focusEntry();
@@ -458,6 +482,8 @@ function dismissError() {
     :email="email"
     :busy="busy"
     :code-rejected="codeRejected"
+    :can-download="!!chooser"
+    @download="downloadFirst"
     @edit-code="codeRejected = false"
     @cancel="cancelDraft"
     @submit="submit"

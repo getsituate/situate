@@ -101,6 +101,133 @@ fn header_preserves_onboarding_progress_and_refuses_unknown_records() {
 }
 
 #[test]
+fn installs_a_verified_setting_without_replacing_local_state() {
+    let source = fixture(V3);
+    let receiver = fixture(V3);
+    let root = receiver.path().canonicalize().unwrap();
+    fs::write(root.join(".situate/layout.json"), b"local layout").unwrap();
+    let base = capture_header(&root).unwrap();
+    let incoming = br#"{"version":1,"accent":"cobalt","preserved":{"contrast":true}}"#;
+    fs::write(source.path().join(".situate/appearance.json"), incoming).unwrap();
+    let expected = capture_header(source.path()).unwrap();
+    let staging = tempfile::tempdir().unwrap();
+    let stage = stage_header(&expected, staging.path(), NEWER).unwrap();
+
+    let other = br#"{"version":1,"accent":"peach"}"#;
+    let file = root.join(".situate/appearance.json");
+    fs::write(&file, other).unwrap();
+    let error = stage
+        .plan_settings(&base)
+        .unwrap()
+        .unwrap()
+        .install(&root)
+        .unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
+    assert_eq!(fs::read(&file).unwrap(), other);
+    fs::remove_file(&file).unwrap();
+
+    stage
+        .plan_settings(&base)
+        .unwrap()
+        .unwrap()
+        .install(&root)
+        .unwrap();
+    confirm_settings(&root, &expected).unwrap();
+    assert_eq!(fs::read(&file).unwrap(), incoming);
+    assert_eq!(
+        fs::read(root.join(".situate/layout.json")).unwrap(),
+        b"local layout"
+    );
+    assert_files(&root, V3);
+}
+
+#[test]
+fn live_settings_may_not_change_compatibility_or_remove_a_record() {
+    let source = fixture(V3);
+    let base = capture_header(source.path()).unwrap();
+    let marker = source.path().join(".situate");
+    let staging = tempfile::tempdir().unwrap();
+    let plan = || {
+        let wire = capture_header(source.path()).unwrap();
+        stage_header(&wire, staging.path(), NEWER)
+            .unwrap()
+            .plan_settings(&base)
+            .unwrap()
+    };
+    fs::write(
+        marker.join("appearance.json"),
+        br#"{"version":1,"accent":"sky"}"#,
+    )
+    .unwrap();
+    fs::write(marker.join("migrations.json"), V3_EPOCH).unwrap();
+    assert!(plan().is_none());
+    fs::write(marker.join("migrations.json"), V3).unwrap();
+    let destination = fixture(V3);
+    fs::write(
+        destination.path().join(".situate/keyboard-shortcuts.json"),
+        br#"{"version":1,"bindings":{}}"#,
+    )
+    .unwrap();
+    let base = capture_header(destination.path()).unwrap();
+    let incoming = capture_header(source.path()).unwrap();
+    let staged = stage_header(&incoming, staging.path(), NEWER).unwrap();
+    assert!(staged.plan_settings(&base).unwrap().is_none());
+}
+
+#[test]
+fn settings_steps_have_exact_reopenable_postimages_and_check_for_later_edits() {
+    let source = fixture(V3);
+    let receiver = fixture(V3);
+    let root = receiver.path().canonicalize().unwrap();
+    let records: [(&str, &[u8]); 3] = [
+        (appearance::FILE, br#"{"version":1,"accent":"sky","retained":true}"#),
+        (localization::FILE, br#"{"version":1,"language":"en","formats":{"time":"24","date":"ymd","number":"comma-dot"},"retained":true}"#),
+        (keyboard_shortcuts::FILE, br#"{"version":1,"bindings":{},"retained":true}"#),
+    ];
+    for (name, bytes) in records {
+        fs::write(source.path().join(MARKER).join(name), bytes).unwrap();
+    }
+    let incoming = capture_header(source.path()).unwrap();
+    let staging = tempfile::tempdir().unwrap();
+
+    for (index, (name, bytes)) in records.into_iter().enumerate() {
+        let local = capture_header(&root).unwrap();
+        let staged = stage_header(&incoming, staging.path(), NEWER).unwrap();
+        let plan = staged.plan_settings(&local).unwrap().unwrap();
+        let after = plan.postimage().to_vec();
+        assert_eq!(after == incoming, index == 2);
+        if index == 1 {
+            let appearance = root.join(MARKER).join(appearance::FILE);
+            let original = fs::read(&appearance).unwrap();
+            let changed = br#"{"version":1,"accent":"cobalt"}"#;
+            fs::write(&appearance, changed).unwrap();
+            assert_eq!(
+                plan.install(&root).unwrap_err().kind(),
+                io::ErrorKind::WouldBlock
+            );
+            assert_eq!(fs::read(&appearance).unwrap(), changed);
+            assert!(!root.join(MARKER).join(name).exists());
+            fs::write(&appearance, original).unwrap();
+            staged
+                .plan_settings(&local)
+                .unwrap()
+                .unwrap()
+                .install(&root)
+                .unwrap();
+        } else {
+            plan.install(&root).unwrap();
+        }
+        drop(staged);
+        confirm_settings(&root, &after).unwrap();
+        assert_eq!(fs::read(root.join(MARKER).join(name)).unwrap(), bytes);
+        for (future, _) in &records[index + 1..] {
+            assert!(!root.join(MARKER).join(future).exists());
+        }
+    }
+    assert_eq!(capture_header(&root).unwrap(), incoming);
+}
+
+#[test]
 fn header_carries_workspace_localization_without_its_writer_lock() {
     let source = fixture(V3);
     let marker = source.path().join(MARKER);
@@ -133,6 +260,73 @@ fn header_carries_workspace_localization_without_its_writer_lock() {
         .is_err()
     );
     assert_eq!(fs::read_dir(staging.path()).unwrap().count(), 1);
+}
+
+#[test]
+fn header_checks_both_capture_and_restore_against_the_settings_owners() {
+    let source = fixture(V3);
+    let marker = source.path().join(MARKER);
+    let previous = json!({
+        "version": 1,
+        "identity": IDENTITY,
+        "compatibility": V3,
+        "onboarding": null,
+    });
+    let old_header = serde_json::to_vec(&previous).unwrap();
+    assert_eq!(
+        serde_json::from_slice::<Value>(&capture_header(source.path()).unwrap()).unwrap(),
+        previous,
+    );
+    let staging = tempfile::tempdir().unwrap();
+    let staged = stage_header(&old_header, staging.path(), NEWER).unwrap();
+    let installed = staged.path().join(STAGED_MARKER);
+    assert!(!installed.join(appearance::FILE).exists());
+    assert!(!installed.join(keyboard_shortcuts::FILE).exists());
+    drop(staged);
+
+    for (name, field) in [
+        (appearance::FILE, "appearance"),
+        (keyboard_shortcuts::FILE, "keyboardShortcuts"),
+    ] {
+        fs::write(marker.join(name), "{}").unwrap();
+        assert!(capture_header(source.path()).is_err());
+        assert_eq!(fs::read(marker.join(name)).unwrap(), b"{}");
+        fs::remove_file(marker.join(name)).unwrap();
+
+        let mut incoming: Value = serde_json::from_slice(&old_header).unwrap();
+        incoming[field] = json!("{}");
+        assert!(
+            stage_header(
+                &serde_json::to_vec(&incoming).unwrap(),
+                staging.path(),
+                NEWER
+            )
+            .is_err()
+        );
+    }
+    assert_eq!(fs::read_dir(staging.path()).unwrap().count(), 0);
+}
+
+#[cfg(unix)]
+#[test]
+fn inventory_does_not_follow_unowned_links_or_accept_links_at_owned_paths() {
+    use std::os::unix::fs::symlink;
+    let source = fixture(V3);
+    let marker = source.path().join(MARKER);
+    let outside = tempfile::tempdir().unwrap();
+    let target = outside.path().join("settings.json");
+    fs::write(&target, br#"{"version":1,"accent":"cobalt"}"#).unwrap();
+    symlink(&target, marker.join("some-other-file")).unwrap();
+    validate_workspace_inventory(source.path()).unwrap();
+    let header = capture_header(source.path()).unwrap();
+    assert!(!String::from_utf8_lossy(&header).contains("cobalt"));
+    symlink(&target, marker.join(appearance::FILE)).unwrap();
+    assert!(validate_workspace_inventory(source.path()).is_err());
+    assert!(capture_header(source.path()).is_err());
+    assert_eq!(
+        fs::read(&target).unwrap(),
+        br#"{"version":1,"accent":"cobalt"}"#
+    );
 }
 
 #[test]

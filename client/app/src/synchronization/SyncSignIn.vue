@@ -3,6 +3,7 @@ import {
   computed,
   nextTick,
   onBeforeUnmount,
+  onMounted,
   ref,
   useId,
   useTemplateRef,
@@ -19,8 +20,14 @@ import SyncAccountDeletion from "./SyncAccountDeletion.vue";
 import type { RestoreAccount } from "./restore";
 import { syncAccount } from "./pilot";
 
-type Step = "email" | "verify" | "create" | "account" | "signOut";
-const props = defineProps<{ setup?: boolean; accountDeletion?: boolean }>();
+type Step = "accounts" | "email" | "verify" | "create" | "account" | "signOut";
+const props = defineProps<{
+  setup?: boolean;
+  accountDeletion?: boolean;
+  scope?: string;
+  choose?: boolean;
+  lookupOnly?: boolean;
+}>();
 const emit = defineEmits<{
   close: [];
   continue: [email: string];
@@ -30,7 +37,10 @@ const id = useId();
 const heading = useTemplateRef<HTMLElement>("heading");
 const field = useTemplateRef<InstanceType<typeof SituateInput>>("field");
 const attemptId = crypto.randomUUID();
-const step = ref<Step>("email");
+const step = ref<Step>("accounts");
+const checkingAccounts = ref(true);
+const savedAccounts = ref<string[]>([]);
+const accountCheckFailed = ref(false);
 const deleting = ref(false);
 const deleteButton =
   useTemplateRef<InstanceType<typeof SituateButton>>("deleteButton");
@@ -41,6 +51,7 @@ async function closeDeletion() {
 }
 const email = ref("");
 const code = ref("");
+const reusedSession = ref(false);
 const busy = ref(false);
 const leaving = ref(false);
 const finishing = computed(
@@ -55,6 +66,7 @@ let flowActive = false;
 let attempt = 0;
 let challengeId = "";
 const titles = computed(() => ({
+  accounts: t("syncPilot.chooseAccount"),
   email: t("syncPilot.signIn"),
   verify: t("syncPilot.checkEmail"),
   create: t("syncPilot.createTitle"),
@@ -70,6 +82,57 @@ async function show(next: Step) {
   await nextTick();
   heading.value?.focus();
 }
+
+async function useAccount(address: string) {
+  email.value = address;
+  reusedSession.value = true;
+  if (props.setup) emit("continue", address);
+  else await show("account");
+}
+
+async function useAnotherEmail() {
+  email.value = "";
+  reusedSession.value = false;
+  await show("email");
+}
+
+async function discoverAccounts() {
+  const current = ++attempt;
+  checkingAccounts.value = true;
+  accountCheckFailed.value = false;
+  try {
+    const reply = await syncAccount({
+      action: "savedAccounts",
+      ...(props.scope === undefined ? {} : { scope: props.scope }),
+    });
+    if (current !== attempt) return;
+    if (reply.kind !== "savedAccounts") throw new Error();
+    savedAccounts.value = reply.emails;
+    const [only] = reply.emails;
+    if (only && reply.emails.length === 1 && !props.choose) {
+      await useAccount(only);
+    } else if (reply.emails.length) {
+      await show("accounts");
+    } else if (props.lookupOnly) {
+      emit("close");
+    } else {
+      await show("email");
+    }
+  } catch (cause) {
+    if (current !== attempt) return;
+    if ((cause as { reason?: unknown } | null)?.reason === "notConfigured") {
+      if (props.lookupOnly) emit("close");
+      else await show("email");
+      return;
+    }
+    error.value = "syncPilot.couldNotCheckAccounts";
+    accountCheckFailed.value = true;
+  } finally {
+    if (current === attempt) checkingAccounts.value = false;
+  }
+}
+
+onMounted(() => void discoverAccounts());
 
 async function cancelFlow() {
   if (!flowActive) return;
@@ -108,26 +171,36 @@ function dismissError() {
   if (closeAfterError) emit("close");
 }
 
-async function submit(event: SubmitEvent) {
+async function submit(fresh = false) {
   if (busy.value || leaving.value) return;
   const current = ++attempt;
-  const from = step.value;
+  const from = fresh ? "email" : step.value;
   busy.value = true;
   fieldError.value = undefined;
   email.value = email.value.trim();
   try {
+    if (fresh) {
+      await show("email");
+      if (current !== attempt) return;
+    }
     switch (from) {
+      case "accounts":
+      case "account":
+        return;
       case "email": {
-        if (event.submitter?.getAttribute("value") === "saved") {
+        reusedSession.value = false;
+        if (!fresh) {
           const session = await syncAccount({
             action: "session",
             email: email.value,
           });
           if (current !== attempt) return;
           if (session.kind !== "session") throw new Error();
-          if (session.hasSavedSession) await show("account");
-          else error.value = "syncPilot.noSavedSession";
-          break;
+          if (session.hasSavedSession) {
+            reusedSession.value = true;
+            await show("account");
+            break;
+          }
         }
         flowActive = true;
         const reply = await syncAccount({
@@ -190,7 +263,10 @@ async function submit(event: SubmitEvent) {
       credentialCleanupPending?: unknown;
     } | null;
     const reason = failure?.reason;
-    if (reason === "cancelled" || reason === "expired") {
+    if (reason === "notConfigured") {
+      flowActive = false;
+      error.value = "syncPilot.serviceNotConfigured";
+    } else if (reason === "cancelled" || reason === "expired") {
       flowActive = false;
       await show("email");
       error.value = "syncPilot.newCodeRequired";
@@ -205,23 +281,20 @@ async function submit(event: SubmitEvent) {
             ? "syncPilot.expiredCleanupPending"
             : "syncPilot.signInAgain";
       } else error.value = "syncPilot.signOutUnconfirmed";
+    } else if (from === "email" && reason === "rejected") {
+      error.value = "syncPilot.emailNotAllowed";
     } else if (reason === "throttled") {
       error.value = "syncPilot.tooManyAttempts";
-    } else if (
-      (from === "verify" && reason === "rejected") ||
-      (from === "email" && reason === "invalidInput")
-    ) {
-      fieldError.value =
-        from === "verify"
-          ? "syncPilot.codeRejected"
-          : "syncPilot.emailRejected";
+    } else if (from === "verify" && reason === "rejected") {
+      fieldError.value = "syncPilot.codeRejected";
       await nextTick();
       field.value?.focus();
+    } else if (from === "email") {
+      error.value = flowActive
+        ? "syncPilot.deliveryUnconfirmed"
+        : "syncPilot.couldNotContinue";
     } else {
-      error.value =
-        from === "email"
-          ? "syncPilot.couldNotContinue"
-          : "syncPilot.verificationUnconfirmed";
+      error.value = "syncPilot.verificationUnconfirmed";
     }
   } finally {
     if (current === attempt) busy.value = false;
@@ -249,25 +322,33 @@ async function submit(event: SubmitEvent) {
         {{ titles[step] }}
       </h2>
     </template>
-    <form :id="id" class="sync-sign-in" @submit.prevent="submit">
+    <form :id="id" class="sync-sign-in" @submit.prevent="submit()">
+      <template v-if="step === 'accounts'">
+        <SituateButton
+          v-for="address in savedAccounts"
+          v-show="!checkingAccounts && !accountCheckFailed"
+          :key="address"
+          type="button"
+          variant="secondary"
+          @click="useAccount(address)"
+          ><span data-localization-content="user">{{
+            address
+          }}</span></SituateButton
+        >
+      </template>
       <SituateField
-        v-if="step === 'email'"
+        v-else-if="step === 'email'"
         :label="t('syncPilot.email')"
-        :help="t('syncPilot.testEmailOnly')"
-        :error="fieldError ? localizeError(fieldError) : undefined"
-        announce
+        :help="t('syncPilot.emailHelp')"
         v-slot="{ controlAttrs }"
       >
         <SituateInput
           v-bind="controlAttrs"
-          ref="field"
           v-model="email"
-          type="email"
-          required
+          inputmode="email"
           autocomplete="off"
           :readonly="busy"
           autofocus
-          @update:model-value="fieldError = undefined"
         />
       </SituateField>
       <SituateField
@@ -317,8 +398,27 @@ async function submit(event: SubmitEvent) {
       </template>
       <p v-else>{{ t("syncPilot.signOutHelp", { email }) }}</p>
     </form>
-    <p v-if="busy || leaving" role="status">{{ t("workspace.working") }}</p>
+    <p v-if="busy || leaving || checkingAccounts" role="status">
+      {{ t("workspace.working") }}
+    </p>
     <template #actions>
+      <SituateButton
+        v-if="step === 'accounts' && accountCheckFailed"
+        type="button"
+        @click="discoverAccounts"
+        >{{ t("syncExchange.checkAgain") }}</SituateButton
+      >
+      <SituateButton
+        v-if="
+          (step === 'accounts' && !checkingAccounts) ||
+          (step === 'account' && !scope && !props.setup)
+        "
+        type="button"
+        variant="secondary"
+        :disabled="busy || leaving"
+        @click="useAnotherEmail"
+        >{{ t("syncPilot.useAnotherEmail") }}</SituateButton
+      >
       <SituateButton
         v-if="step === 'verify' || step === 'create' || step === 'signOut'"
         variant="secondary"
@@ -335,6 +435,15 @@ async function submit(event: SubmitEvent) {
         {{ t("workspace.close") }}
       </SituateButton>
       <SituateButton
+        v-if="step === 'account' && reusedSession"
+        type="button"
+        variant="secondary"
+        :disabled="busy || leaving"
+        @click="submit(true)"
+      >
+        {{ t("syncPilot.signInWithNewCode") }}
+      </SituateButton>
+      <SituateButton
         v-if="step === 'account' && props.setup"
         type="button"
         :disabled="busy || leaving"
@@ -343,7 +452,7 @@ async function submit(event: SubmitEvent) {
         {{ t("syncPilot.continue") }}
       </SituateButton>
       <SituateButton
-        v-if="step !== 'account'"
+        v-if="step !== 'account' && step !== 'accounts'"
         :form="id"
         type="submit"
         :disabled="busy || leaving"
@@ -351,7 +460,7 @@ async function submit(event: SubmitEvent) {
         {{
           t(
             step === "email"
-              ? "syncPilot.sendCode"
+              ? "syncPilot.signInAction"
               : step === "verify"
                 ? "syncPilot.verify"
                 : step === "create"
@@ -359,16 +468,6 @@ async function submit(event: SubmitEvent) {
                   : "syncPilot.signOut",
           )
         }}
-      </SituateButton>
-      <SituateButton
-        v-if="step === 'email'"
-        :form="id"
-        type="submit"
-        value="saved"
-        variant="secondary"
-        :disabled="busy || leaving"
-      >
-        {{ t("syncPilot.useSavedSession") }}
       </SituateButton>
     </template>
   </SituateDialog>

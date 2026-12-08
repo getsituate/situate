@@ -24,10 +24,11 @@ use crate::sync_account::{
     },
     reservation::ReservationOwner,
     setup::creator::{
-        CreatorTarget, GenesisAttempt, GenesisState, coordinate as create_genesis, prepare_draft,
+        CreatorTarget, GenesisAttempt, GenesisState, VerifiedCreator, coordinate as create_genesis,
+        prepare_draft,
     },
     upload::{
-        SealContext, prepare_closed_workspace,
+        PrepareError, SealContext, prepare_closed_workspace,
         publication::{NewPublication, PublicationAttempt, coordinate as publish},
     },
 };
@@ -37,6 +38,8 @@ const BUDGET: u64 = 4 * 1024 * 1024;
 const NOTE: &str = "The garden gate opens at ten.";
 const DRAFT: &str = "Confirm the opening time before Friday.";
 const UPDATE: &str = "Bring the spare key on Friday.";
+const MAC_NOTE: &str = "Notes/Überblick \"offen\"?.md";
+const FINDER_METADATA: &str = ".situate/history.git/refs/.DS_Store";
 
 #[tokio::test]
 #[ignore = "requires the isolated HTTPS/PostgreSQL/Mailpit instance from native-workspace-smoke.sh"]
@@ -150,20 +153,49 @@ async fn two_native_sessions_publish_and_restore_a_workspace() {
     let source = Path::new(&location.handle);
     let workspace_id = &location.id;
     let revision = random_id();
-    let prepared = prepare_closed_workspace(
-        SealContext {
-            scope,
-            epoch: creator.pin.epoch,
-            content_key: &creator.content_key,
-            revision,
-            parent: None,
-        },
-        source,
-        workspace_id,
+    let prepare = |creator: &VerifiedCreator| {
+        prepare_closed_workspace(
+            SealContext {
+                scope,
+                epoch: creator.pin.epoch,
+                content_key: &creator.content_key,
+                revision,
+                parent: None,
+            },
+            source,
+            workspace_id,
+            a,
+            BUDGET,
+        )
+    };
+    let interrupted = source.join(".situate/history.git/refs/heads/main.lock");
+    fs::write(&interrupted, b"unfinished ref update").unwrap();
+    assert!(matches!(prepare(&creator), Err(PrepareError::Content(_))));
+    assert!(a_journal.pending().unwrap().is_none());
+    assert!(
+        b_records()
+            .list_copies(catalog)
+            .await
+            .unwrap()
+            .rows
+            .is_empty()
+    );
+    assert_eq!(fs::read(&interrupted).unwrap(), b"unfinished ref update");
+    fs::remove_file(interrupted).unwrap();
+    let GenesisState::Ready(creator) = create_genesis(
+        a_records(),
         a,
-        BUDGET,
+        target,
+        GenesisAttempt::Lookup,
+        a_vault.clone(),
+        a_vault.clone(),
     )
-    .unwrap();
+    .await
+    .unwrap() else {
+        panic!("the first upload must resume from the verified genesis");
+    };
+    assert!(creator.pin.scope == a_pin);
+    let prepared = prepare(&creator).unwrap();
     let entry = publish(
         a_records(),
         a,
@@ -305,6 +337,15 @@ async fn two_native_sessions_publish_and_restore_a_workspace() {
         "New notice"
     );
     assert_eq!(history.read_text("Notes/Friday.md").unwrap().text, UPDATE);
+    assert_eq!(
+        history.read_text(MAC_NOTE).unwrap().text,
+        "Check the opening time."
+    );
+    assert!(!root.join(FINDER_METADATA).exists());
+    assert_eq!(
+        fs::read(source.join(FINDER_METADATA)).unwrap(),
+        b"Finder metadata"
+    );
     assert!(history.drafts().unwrap().is_empty());
     let detached = fs::read_dir(restored.recovery_root().join("file-drafts"))
         .unwrap()
@@ -392,7 +433,11 @@ fn make_workspace(parent: &Path) -> (Location, ContentReference, ContentReferenc
             text: "Ask about the spare key.".into(),
         })
         .unwrap();
+    history
+        .create_text(MAC_NOTE, "Check the opening time.")
+        .unwrap();
     drop(history);
+    fs::write(root.join(FINDER_METADATA), b"Finder metadata").unwrap();
     let storage = Storage::open(root, &location.id).unwrap();
     situate_fixtures::seed_conversation(&storage, "opening", "Opening time", DRAFT, "").unwrap();
     drop(lease);

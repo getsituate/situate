@@ -15,7 +15,7 @@ main() {
   disposable=1
   export SITUATE_SYNC_ACCOUNT_BYTES=8388608 SITUATE_SYNC_STAGING_BYTES=8388608
   prepare_stack
-  prepare_image ''
+  prepare_image '' 1
   make_tls_authority "$SYNC_STACK_TLS_DIR"
   start_dependencies
   start_backend

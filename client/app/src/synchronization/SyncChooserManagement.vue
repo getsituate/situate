@@ -17,8 +17,9 @@ import {
   type ChooserDeletion,
   type ChooserOwner,
 } from "./chooserManagement";
+import type { RestoreCopy } from "./restore";
 
-const emit = defineEmits<{ close: [] }>();
+const emit = defineEmits<{ close: []; download: [copy: RestoreCopy] }>();
 const id = useId();
 const heading = useTemplateRef<HTMLElement>("heading");
 const email = ref("");
@@ -28,7 +29,8 @@ const next = ref<string | null>(null);
 const listed = ref(false);
 const selection = ref<string>();
 const recovery = ref<ChooserDeletion>();
-const signingIn = ref(false);
+const signingIn = ref(true);
+const lookupOnly = ref(true);
 const busy = ref(false);
 const error = ref<MessageKey>();
 let active = true;
@@ -99,8 +101,13 @@ async function checkDeletion() {
   }
 }
 
-async function signIn(address: string) {
+function cancelSignIn() {
   signingIn.value = false;
+  lookupOnly.value = false;
+}
+
+async function signIn(address: string) {
+  cancelSignIn();
   email.value = address;
   owner.value = undefined;
   copies.value = [];
@@ -178,6 +185,7 @@ async function acknowledge() {
       :chooser="{ owner, copyId: selection, email }"
       :workspace-name="t('syncChooser.copyReference', { reference: selection })"
       @deleted="removeCopy(selection)"
+      @download="emit('download', $event)"
     />
     <template v-else>
       <div v-if="owner" class="sync-chooser-actions">
@@ -268,7 +276,9 @@ async function acknowledge() {
   <SyncSignIn
     v-if="signingIn"
     setup
-    @close="signingIn = false"
+    :lookup-only="lookupOnly"
+    :choose="!!owner"
+    @close="cancelSignIn"
     @continue="signIn"
   />
   <ErrorDialog

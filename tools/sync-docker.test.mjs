@@ -126,7 +126,11 @@ case "$1" in
       if [[ -f "$TMPDIR/retained-volume" ]]; then
         echo "$(<"$TMPDIR/retained-volume")/$SYNC_STACK_VOLUME_OWNER"
       elif [[ -f "$TMPDIR/up" ]]; then
-        echo "$(<"$TMPDIR/project")/$SYNC_STACK_VOLUME_OWNER"
+        if [[ "$CLEANUP" == foreign-volume ]]; then
+          echo "$(<"$TMPDIR/project")/not-this-run"
+        else
+          echo "$(<"$TMPDIR/project")/$SYNC_STACK_VOLUME_OWNER"
+        fi
       fi
     fi ;;
   image)
@@ -141,6 +145,12 @@ case "$1" in
     echo "$2" > "$TMPDIR/project"
     shift 2
     [[ "$SYNC_STACK_CODE_KEY" =~ ^[0-9a-f]{64}$ && "$SYNC_STACK_CODE_KEY" != "$AMBIENT_KEY" ]]
+    [[ -z "\${SITUATE_SYNC_LOCAL_SMTP_FILE:-}" ]]
+    if [[ "$1" == --file ]]; then
+      [[ "$2" == */compose.smtp.yaml && "$SYNC_STACK_SMTP_FILE" == "$(cd "$TMPDIR" && pwd -P)"/situate-sync.*/smtp.json ]]
+      [[ -f "$SYNC_STACK_SMTP_FILE" ]]
+      shift 2
+    fi
     case "$1" in
       up) touch "$TMPDIR/up"; printf 'initialize=%s\n' "$SYNC_STACK_INITIALIZE" >> "$TRACE" ;;
       exec) echo "$INITIALIZED" ;;
@@ -226,6 +236,7 @@ if [[ "$url" == *:43211/readyz && ! -e "$TMPDIR/mail-ready" ]]; then echo 503; e
       AMBIENT_KEY: "b".repeat(64),
       SYNC_STACK_CODE_KEY: "b".repeat(64),
       SITUATE_SYNC_CODE_KEY: "c".repeat(64),
+      SITUATE_SYNC_LOCAL_SMTP_FILE: "",
       IMAGE_ID: image,
       FOREIGN: "",
       INITIALIZED: "f",
@@ -307,6 +318,70 @@ for (const collision of [false, true]) {
     assert.match(commands(), /rm -f owned-1 owned-2 owned-3/);
     assert.match(commands(), /network rm owned-net/);
     assert.doesNotMatch(commands(), /volume rm|--volumes|--migrate-/);
+  });
+}
+
+test("the supervisor stages an explicitly selected private SMTP config without exposing its contents", async (t) => {
+  const { args, env, root, ready, trace } = fixture(t);
+  const config = join(root, "relay.json");
+  const content = '{"password":"synthetic-smtp-password"}';
+  writeFileSync(config, content, { mode: 0o600 });
+  writeFileSync(join(root, "mail-ready"), "");
+  const child = spawn("bash", [supervisor, ...args], {
+    env: { ...env, SITUATE_SYNC_LOCAL_SMTP_FILE: config },
+    stdio: "ignore",
+  });
+  const close = once(child, "close");
+  t.after(() => child.kill("SIGTERM"));
+  await until(() => existsSync(ready));
+  const commands = readFileSync(trace, "utf8");
+  assert.match(commands, /--file [^\n]*\/compose\.smtp\.yaml/);
+  assert.doesNotMatch(commands, /relay\.json|synthetic-smtp-password/);
+  child.kill("SIGTERM");
+  assert.deepEqual(await close, [0, null]);
+  assert.equal(readFileSync(config, "utf8"), content);
+});
+
+test("the supervisor rejects an SMTP config accessible to other users before building", (t) => {
+  const { args, env, root, ready, trace } = fixture(t);
+  const config = join(root, "relay.json");
+  writeFileSync(config, "{}", { mode: 0o644 });
+  const result = run(supervisor, args, {
+    ...env,
+    SITUATE_SYNC_LOCAL_SMTP_FILE: config,
+  });
+  assert.equal(result.status, 1);
+  assert.match(
+    result.stderr,
+    /SMTP configuration must be a private regular file/,
+  );
+  assert.equal(existsSync(ready), false);
+  assert.doesNotMatch(readFileSync(trace, "utf8"), / build /);
+});
+
+for (const cleanup of ["", "foreign-volume"]) {
+  test(`disposable supervisor ${cleanup ? "leaves a foreign database untouched" : "removes its own database on stop"}`, async (t) => {
+    const { args, env, root, ready, trace, project } = fixture(t, {
+      CLEANUP: cleanup,
+    });
+    writeFileSync(join(root, "mail-ready"), "");
+    const child = spawn("bash", [supervisor, "--disposable", ...args], {
+      env,
+      stdio: "ignore",
+    });
+    const close = once(child, "close");
+    t.after(() => child.kill("SIGTERM"));
+    await until(() => existsSync(ready));
+    child.kill("SIGTERM");
+    assert.deepEqual(await close, [cleanup ? 1 : 0, null]);
+
+    const commands = readFileSync(trace, "utf8");
+    assert.match(commands, /^initialize=--initialize$/m);
+    assert.match(commands, /rm -f owned-1 owned-2 owned-3/);
+    assert.match(commands, /network rm owned-net/);
+    assert.doesNotMatch(commands, /image (save|load)|--volumes/);
+    if (cleanup) assert.doesNotMatch(commands, /volume rm/);
+    else assert.ok(commands.includes(`volume rm ${project}_pgdata`));
   });
 }
 
@@ -455,6 +530,11 @@ test("an upgrade refuses missing or foreign volumes, active project locks, and a
   const args = ["--project", project, migration];
 
   assert.ok(run(supervisor, ["--help"], env).stdout.includes(migration));
+  assert.match(
+    run(supervisor, ["--disposable", ...args], env).stderr,
+    /Usage:/,
+  );
+  assert.equal(existsSync(trace), false);
   for (const extra of [
     [migration],
     ["--migrate-v4-to-v5"],

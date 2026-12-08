@@ -1,3 +1,6 @@
+ifndef::architecture-repository-root[]
+:architecture-repository-root: ../../../..
+endif::[]
 ifndef::architecture-diagrams-root[]
 :architecture-diagrams-root: ../../diagrams
 endif::[]
@@ -5,28 +8,11 @@ endif::[]
 [[synchronization-service-building-blocks]]
 ==== Situate Synchronization Service
 
-Parent: <<situate-synchronization-service,Situate Synchronization Service>> in Level 1. This decomposition describes the target architecture.
+.Implemented responsibilities on either side of the official service boundary
+image::{architecture-diagrams-root}/synchronization-building-blocks.svg["On the device, the native sync coordinator uses workspace owners to capture and apply Git and portable records, and device-private storage to track keys and exchange state. The Rust API receives sessions, signed records and ciphertext. PostgreSQL holds grants, the signed log, receipts and ciphertext, but no usable workspace keys."]
 
-.Official synchronization. The network boundary separates client-owned workspace history and keys from service-owned publication state and ciphertext.
-image::{architecture-diagrams-root}/synchronization-building-blocks.svg["The Application Core uses Official Sync Transport. The transport calls the Synchronization API, which checks Workspace Access and uses the Publication Catalog and Ciphertext Store."]
+This view expands the <<situate-synchronization-service,service at Level 1>> and its client boundary. In the macOS client, the link:{architecture-repository-root}/client/app/src-tauri/src/sync_account[native sync coordinator] owns the exchange. Core workspace stores own portable formats, Git identity, reconciliation and durable local writes. Device-private state includes OS-protected credentials, the verified-log pin, the pending operation journal and the integration cursor. It is not part of a portable workspace.
 
-The service coordinates which encrypted revision is current. It neither traverses Git history nor decides how edits are merged. Authorization controls who may access the service; it does not give the service or a signed-in account access to plaintext.
+The link:{architecture-repository-root}/services/sync/src/http/reservations.rs[Rust records API] authenticates account sessions and routes workspace operations. Workspace access, publication and ciphertext storage are responsibilities of one service and one PostgreSQL database, not independent services. Service transactions can check the grant, current signed tip and staged units before retaining units, advancing the head and saving the outcome. The service checks signed metadata but cannot inspect the encrypted manifest, interpret Git history or choose a merge.
 
-[cols="2,3,3",options="header"]
-|===
-|Block |Responsibility |Owned state
-|Synchronization API
-|Exposes workspace enrollment, revision lookup, transfer, conditional publication and publication status. Checks Workspace Access before operating on the catalog or store.
-|Request handling; no authoritative workspace or publication state of its own.
-|Workspace Access
-|Checks account sessions and workspace-scoped device grants. Coordinates access changes for enrollment and revocation. Enforces authorization at publication, not just at upload.
-|Account-to-workspace associations, device grants and their current authorization state, and encrypted provisioning and per-workspace recovery records. No usable content keys or recovery secrets.
-|Publication Catalog
-|Selects the current revision of each workspace. Advances it only after the required ciphertext is stored and the expected prior head and authorization state still match. Answers retries and status lookups by publication identifier.
-|Workspace head, published revision metadata and publication outcomes. An outcome binds the identifier to the original request and result; reuse with different input does not publish a second revision.
-|Ciphertext Store
-|Stores and serves immutable encrypted payloads. A completed upload is not visible as the current revision until the catalog publishes it.
-|Encrypted packs, manifests and supported state exports. Object identifiers used for storage need not expose Git object IDs or filenames.
-|===
-
-The access, publication and storage responsibilities are logical boundaries. They share a single PostgreSQL database so authorization and publication can be checked in the same transaction. See <<synchronization-service-deployment>> for runtime placement. The <<building-block-interfaces,Sync Transport interface>> separates the official implementation from the core so custom transports can use different storage or encryption policies without owning merge or recovery rules. See <<synchronizing-an-open-workspace>> for the exchange sequence and <<synchronization-service-contract>> for service behavior at the client boundary.
+The <<building-block-interfaces,Sync Transport interface>> describes the core's ownership boundary for other transports as well. The official v1 protocol applies only to official synchronization; local-only workspaces need neither an account nor a recovery key. See <<synchronization-service-deployment,placement>>, <<authorizing-a-synchronization-device,admission>> and <<synchronizing-an-open-workspace,exchange>>.

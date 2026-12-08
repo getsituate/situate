@@ -85,7 +85,7 @@ async function useAccount(page: Page, action: string) {
   await page
     .getByRole("textbox", { name: "Email address", exact: true })
     .fill(email);
-  await button(page, "Use saved sign-in").click();
+  await button(page, "Sign in").click();
   await button(page, "Continue").click();
 }
 

@@ -87,6 +87,9 @@ pub(crate) enum Action {
     Session {
         email: String,
     },
+    SavedAccounts {
+        scope: Option<String>,
+    },
     SignOutAll {
         email: String,
     },
@@ -110,6 +113,9 @@ pub(crate) enum Reply {
     Session {
         has_saved_session: bool,
     },
+    SavedAccounts {
+        emails: Vec<String>,
+    },
     Cancelled,
     SignedOutAll {
         #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -121,6 +127,8 @@ pub(crate) enum Reply {
 #[serde(rename_all = "camelCase")]
 enum Reason {
     Unavailable,
+    #[cfg(desktop)]
+    NotConfigured,
     InvalidInput,
     Busy,
     Rejected,
@@ -186,6 +194,19 @@ impl Service {
         self.client.as_ref().map(|client| &client.http)
     }
 
+    #[cfg(all(feature = "native-smoke", target_os = "macos"))]
+    pub(crate) fn hold_legacy_sign_in_for_smoke(
+        &self,
+        data: &std::path::Path,
+        email: &str,
+    ) -> Result<Option<std::fs::File>, Failure> {
+        if !crate::native_smoke::sync::active() {
+            return Err(Reason::Unavailable.into());
+        }
+        let client = self.client.as_deref().ok_or(Reason::Unavailable)?;
+        Ok(client.hold_legacy_sign_in_for_smoke(data, email)?)
+    }
+
     /// Each exchange checks the current saved session and holds the account lock through its reply.
     #[cfg(desktop)]
     #[cfg(target_os = "macos")]
@@ -201,8 +222,78 @@ impl Service {
     }
 }
 
+#[cfg(desktop)]
+fn saved_accounts(
+    app: &tauri::AppHandle,
+    window: &str,
+    client: &client::Client,
+    data: &std::path::Path,
+    scope: Option<&str>,
+) -> Result<Reply, Failure> {
+    if !crate::sync_pilot::preference(data, None).map_err(|_| Reason::Storage)? {
+        return Err(Reason::Unavailable.into());
+    }
+    let locator = match scope {
+        None => None,
+        Some(scope) => match workspace_account_locator(app, window, client, data, scope)? {
+            Some(locator) => Some(locator),
+            None => return Ok(Reply::SavedAccounts { emails: vec![] }),
+        },
+    };
+    let emails = client.saved_accounts(data, &client::VAULT, locator)?;
+    Ok(Reply::SavedAccounts { emails })
+}
+
+#[cfg(desktop)]
+fn workspace_account_locator(
+    app: &tauri::AppHandle,
+    window: &str,
+    client: &client::Client,
+    data: &std::path::Path,
+    scope: &str,
+) -> Result<Option<[u8; 32]>, Reason> {
+    #[cfg(target_os = "macos")]
+    {
+        use crate::workspaces;
+        use setup::{binding::OpenLinkedBinding, exchange::runtime::saved_account_locator};
+        use std::{io::ErrorKind, path::Path};
+
+        let authorization = workspaces::authorization_session(app, window, scope)
+            .map_err(|_| Reason::Unavailable)?;
+        let linked =
+            workspaces::with_authorization_session(app, window, &authorization, |location| {
+                authorization.check_sync_capture_open()?;
+                if location.kind != "path" {
+                    return Ok(Err(ErrorKind::NotFound.into()));
+                }
+                Ok(OpenLinkedBinding::load(
+                    data,
+                    &location.id,
+                    Path::new(&location.handle),
+                    client.http.service_namespace(),
+                ))
+            })
+            .map_err(|_| Reason::Unavailable)?;
+        match linked {
+            Ok(binding) => saved_account_locator(binding.data(), binding.scope(), binding.actor()),
+            Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
+            Err(error) if error.kind() == ErrorKind::WouldBlock => Err(Reason::Busy),
+            Err(_) => Err(Reason::Storage),
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (app, window, client, data, scope);
+        Ok(None)
+    }
+}
+
 #[tauri::command]
-pub(crate) async fn sync_account(app: tauri::AppHandle, request: Action) -> Result<Reply, Failure> {
+pub(crate) async fn sync_account(
+    app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
+    request: Action,
+) -> Result<Reply, Failure> {
     #[cfg(desktop)]
     {
         use tauri::Manager;
@@ -212,7 +303,24 @@ pub(crate) async fn sync_account(app: tauri::AppHandle, request: Action) -> Resu
                 available: service.local_http().is_some(),
             });
         }
-        let client = service.client.clone().ok_or(Reason::Unavailable)?;
+        let Some(client) = service.client.clone() else {
+            return match request {
+                Action::Cancel { .. } => Ok(Reply::Cancelled),
+                _ => Err(Reason::NotConfigured.into()),
+            };
+        };
+        if let Action::SavedAccounts { scope } = request {
+            let data = app
+                .path()
+                .app_local_data_dir()
+                .map_err(|_| Reason::Storage)?;
+            let window = window.label().to_owned();
+            return tauri::async_runtime::spawn_blocking(move || {
+                saved_accounts(&app, &window, &client, &data, scope.as_deref())
+            })
+            .await
+            .map_err(|_| Failure::from(Reason::RequestFailed))?;
+        }
         let request = match client.prepare(request).await {
             client::Prepared::Complete(reply) => return Ok(reply),
             request => request,
@@ -230,7 +338,7 @@ pub(crate) async fn sync_account(app: tauri::AppHandle, request: Action) -> Resu
     }
     #[cfg(not(desktop))]
     {
-        let _ = app;
+        let _ = (app, window);
         if matches!(request, Action::Availability) {
             Ok(Reply::Availability { available: false })
         } else {

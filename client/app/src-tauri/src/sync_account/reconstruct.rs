@@ -21,7 +21,7 @@ use situate_core::{
         WorkspaceReservation, recover_installation,
     },
 };
-use situate_sync_protocol::assembly::PayloadReader;
+use situate_sync_protocol::{Digest, assembly::PayloadReader};
 #[cfg(test)]
 use situate_sync_protocol::{LogPin, Scope};
 use zeroize::Zeroizing;
@@ -70,13 +70,18 @@ pub(crate) struct DetachedWorkspace {
     reservation: WorkspaceReservation,
     #[cfg(target_os = "macos")]
     pin: Pin,
+    #[cfg(target_os = "macos")]
+    integrated: super::setup::exchange::Integrated,
     #[cfg(not(target_os = "macos"))]
     _stage: tempfile::TempDir,
+    #[cfg(target_os = "macos")]
+    _comparison_parent: Option<tempfile::TempDir>,
 }
 
 #[cfg(target_os = "macos")]
 pub(crate) struct AssembledRevision {
     pin: Pin,
+    integrated: super::setup::exchange::Integrated,
     workspace: CompleteWorkspace,
 }
 
@@ -90,7 +95,11 @@ impl AssembledRevision {
         if self.pin.scope != binding.pin_scope() {
             return Err(InstallError::PinChanged);
         }
-        self.workspace.install(destination, &self.pin)
+        let installed = self.workspace.install(destination, &self.pin)?;
+        installed.with_admission(|admission| {
+            super::setup::exchange::record_installed_baseline(admission, self.integrated)
+        })??;
+        Ok(installed)
     }
 }
 
@@ -115,6 +124,7 @@ impl DetachedWorkspace {
         )?;
         Ok(AssembledRevision {
             pin: self.pin,
+            integrated: self.integrated,
             workspace,
         })
     }
@@ -132,11 +142,27 @@ impl StagedRevision {
             .map(|(detached, _)| detached)
     }
 
+    #[cfg(target_os = "macos")]
+    pub(super) fn reconstruct_for_comparison(
+        self,
+        recipient_app: &str,
+        expected: [Digest; 4],
+    ) -> Result<(DetachedWorkspace, bool), ReconstructionError> {
+        // A comparison does not install a workspace or need a restartable reservation.
+        let scratch = tempfile::Builder::new()
+            .prefix("situate-sync-compare-")
+            .tempdir()?;
+        let (mut detached, identical) =
+            self.reconstruct_against(scratch.path(), recipient_app, Some(expected))?;
+        detached._comparison_parent = Some(scratch);
+        Ok((detached, identical))
+    }
+
     pub(super) fn reconstruct_against(
         mut self,
         app_data: &Path,
         recipient_app: &str,
-        expected: Option<[&[u8]; 4]>,
+        expected: Option<[Digest; 4]>,
     ) -> Result<(DetachedWorkspace, bool), ReconstructionError> {
         if !lists_every_domain(&self.manifest)
             || !fits_domain_limits(&self.manifest)
@@ -147,6 +173,7 @@ impl StagedRevision {
         }
         #[cfg(target_os = "macos")]
         if self.pin.head_revision != Some(self.manifest.revision)
+            || self.head.revision() != self.manifest.revision
             || self.pin.counter != self.checkpoint.counter
             || self.pin.entry_hash != self.checkpoint.hash
             || self.pin.scope.service != self.scope.service
@@ -164,15 +191,20 @@ impl StagedRevision {
             <[PayloadReader; 4]>::try_from(std::mem::take(&mut self.exports))
                 .map_err(|_| ReconstructionError::Inventory)?;
         let exports = &self.manifest.exports;
-        let mut identical = expected.is_some();
-        let mut read_export = |reader, index: usize| {
-            let bytes = read_owner(reader, exports[index].payload.byte_length)?;
-            identical &= expected.is_some_and(|expected| bytes.as_slice() == expected[index]);
-            Ok::<_, ReconstructionError>(bytes)
-        };
+        let identical = expected.is_some_and(|expected| {
+            exports
+                .iter()
+                .map(|export| export.payload.digest)
+                .eq(expected)
+        });
+        let read_export =
+            |reader, index: usize| read_owner(reader, exports[index].payload.byte_length);
         let header = stage_header(&read_export(header, 0)?, root, recipient_app)?;
-        let conversations =
-            sync_portable_conversations::reconstruct(&read_export(conversations, 1)?, root)?;
+        let conversations = sync_portable_conversations::reconstruct_stream(
+            conversations,
+            root,
+            exports[1].payload.byte_length,
+        )?;
         let plugins = sync_portable_plugins::reconstruct(&read_export(plugins, 2)?, root)?;
         let drafts = stage_recovery(&read_export(drafts, 3)?, root)?;
         let roots = GitHistoryRoots::from_manifest(
@@ -185,6 +217,7 @@ impl StagedRevision {
         let pack = self.packs.pop().ok_or(ReconstructionError::Inventory)?;
         let history =
             stage_authenticated_history(pack, &roots, PACK_LIMITS, &history_staging(app_data)?)?;
+        history.validate_checkout_paths()?;
         Ok((
             DetachedWorkspace {
                 #[cfg(test)]
@@ -200,8 +233,15 @@ impl StagedRevision {
                 reservation: owner_stage,
                 #[cfg(target_os = "macos")]
                 pin: self.pin,
+                #[cfg(target_os = "macos")]
+                integrated: super::setup::exchange::Integrated {
+                    head: super::setup::exchange::ExactHead::new(self.pin.epoch.get(), &self.head),
+                    domains: super::setup::exchange::fingerprint::manifest(&self.manifest)?,
+                },
                 #[cfg(not(target_os = "macos"))]
                 _stage: owner_stage,
+                #[cfg(target_os = "macos")]
+                _comparison_parent: None,
             },
             identical,
         ))

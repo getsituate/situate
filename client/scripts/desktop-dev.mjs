@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { startTauriDev } from "./tauri-dev.mjs";
-import { desktopDevDataRoot, isSyncProfile } from "./desktop-dev-data.mjs";
+import { desktopDevDataRoot, isDesktopProfile } from "./desktop-dev-data.mjs";
 import { desktopDevProductName } from "./desktop-dev-name.mjs";
 import { dictationDevEnvironment } from "./dictation-dev-source.mjs";
 import { macosDesktopDevRunner } from "./macos-desktop-dev.mjs";
@@ -12,14 +12,20 @@ export function desktopDevLaunch(args) {
   const urlPrefix = "--dev-sync-api-url=";
   const caPrefix = "--dev-sync-api-ca=";
   const namespacePrefix = "--dev-sync-api-namespace=";
-  const profilePrefix = "--dev-sync-profile=";
-  const isSyncArg = (arg) => arg.startsWith("--dev-sync-");
-  if (!args.some(isSyncArg)) return { args };
-  const [url, ca, namespace, ...rest] = args;
-  const explicitProfile = rest[0]?.startsWith(profilePrefix);
-  const profile = explicitProfile
-    ? rest.shift().slice(profilePrefix.length)
+  const profilePrefix = "--dev-client-profile=";
+  const profile = args[0]?.startsWith(profilePrefix)
+    ? args[0].slice(profilePrefix.length)
     : undefined;
+  if (profile !== undefined) {
+    if (!isDesktopProfile(profile)) throw new Error("Invalid desktop profile.");
+    args = args.slice(1);
+  }
+  if (args.some((arg) => arg.startsWith(profilePrefix)))
+    throw new Error("Use one desktop profile before other arguments.");
+  const launch = profile ? { profile } : {};
+  const isSyncArg = (arg) => arg.startsWith("--dev-sync-");
+  if (!args.some(isSyncArg)) return { ...launch, args };
+  const [url, ca, namespace, ...rest] = args;
   if (
     !url?.startsWith(urlPrefix) ||
     !ca?.startsWith(caPrefix) ||
@@ -30,11 +36,9 @@ export function desktopDevLaunch(args) {
       "Use one local sync API URL, CA, and service namespace together.",
     );
   }
-  if (explicitProfile && !isSyncProfile(profile))
-    throw new Error("Invalid local sync profile.");
   return {
+    ...launch,
     args: rest,
-    ...(explicitProfile && { profile }),
     syncApi: {
       url: url.slice(urlPrefix.length),
       ca: ca.slice(caPrefix.length),
@@ -45,17 +49,19 @@ export function desktopDevLaunch(args) {
 
 if (import.meta.main) {
   const root = fileURLToPath(new URL("../app", import.meta.url));
-  const {
-    args,
-    syncApi,
-    profile = syncApi ? "primary" : undefined,
-  } = desktopDevLaunch(process.argv.slice(2));
+  const { args, syncApi, profile } = desktopDevLaunch(process.argv.slice(2));
   const branchName = desktopDevProductName(root);
-  const productName = profile ? `${branchName} (${profile})` : branchName;
+  const instance =
+    profile === "primary"
+      ? "1"
+      : profile === "secondary"
+        ? "2"
+        : profile?.slice("client-".length);
+  const productName = instance ? `${branchName} (${instance})` : branchName;
   let releaseInputs;
   try {
     let version;
-    if (profile) {
+    if (profile || syncApi) {
       const { localSyncReleaseInputs } =
         await import("./local-sync-release-inputs.mjs");
       releaseInputs = await mkdtemp(join(tmpdir(), "situate-local-sync-"));

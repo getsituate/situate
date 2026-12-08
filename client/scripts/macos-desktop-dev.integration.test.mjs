@@ -17,10 +17,16 @@ for (const fixture of [
     identifier: "dev.situate.client.sync.primary",
   },
   {
-    name: "Situate - test-branch (secondary)",
+    name: "Situate - test-branch (2)",
     profile: "secondary",
     version: "2026.12.4",
     identifier: "dev.situate.client.sync.secondary",
+  },
+  {
+    name: "Situate - test-branch (3)",
+    profile: "client-3",
+    version: "2026.12.4",
+    identifier: "dev.situate.client.sync.client-3",
   },
 ])
   test(

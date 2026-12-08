@@ -42,8 +42,8 @@ The pilot does not back up server copies. A recovery key unlocks a published cop
 [[strategy-sync-conflicts]]
 === Reconciling synchronized changes
 
-Non-conflicting Git changes merge automatically, except when plugin source revisions genuinely diverge under the same declared version.
-That case requires the user to select one revision even if a textual merge would be clean; the unselected revision remains in history.
+The target design merges non-conflicting Git changes automatically, except when plugin source revisions genuinely diverge under the same declared version.
+That case calls for the user to select one revision even if a textual merge would be clean; the unselected revision remains in history. Source selection is not part of the implemented exchange.
 A later return to the retained revision is a new checked change, not a reset of newer plugin data. Source selection is not automatic activation.
 See link:{strategy-requirements-root}/data/requirements/REQ-0033-stage-and-activate-plugin-changes.md#data-formats-and-synchronized-changes[plugin source divergence].
 
@@ -87,12 +87,9 @@ Ordinary use requires no extra Situate password, default application lock or rou
 Without a usable local copy or authorized device and without the recovery key, Situate cannot recover the encrypted server content.
 QR-assisted provisioning is a possible interaction, not a selected security protocol.
 Local-only and custom-synchronized workspaces require no Situate recovery setup or portable credential vault.
-The device-local storage design in <<adr-0002,ADR-0002>> is separate from content recovery; the workspace key hierarchy and provisioning protocol are not yet selected.
+The device-local storage design in <<adr-0002,ADR-0002>> is separate from workspace key recovery.
 
 This keeps recovery outside operator control but places key-custody responsibility on the user.
 Authorized plaintext AI processing remains a separate flow and must not expose keys or plaintext to the official synchronization service.
-<<adr-0029>> selects cryptographic building blocks for device grants and recovery. <<synchronization-key-protocol-v1,The proposed v1 protocol>> describes enrollment, content-key rotation, revocation and the metadata visible to the service.
+<<adr-0029>> selects cryptographic building blocks for device grants and recovery. See <<authorizing-a-synchronization-device>> for the implemented admission flows and <<synchronization-key-protocol-v1>> for protocol design details, including the separate rotation proposal.
 See link:{strategy-requirements-root}/data/requirements/REQ-0013-synchronization-service.md[REQ-0013].
-
-.Authorization routes for the official service; this is not a cryptographic handshake specification.
-image::{strategy-diagrams-root}/device-provisioning.svg["A new device needs authorization through an existing authorized device or the user-held recovery key. The official service transfers encrypted content and cannot recover it without a user recovery route."]

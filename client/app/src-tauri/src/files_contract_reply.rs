@@ -48,6 +48,8 @@ pub struct Snapshot {
     writable: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     can_export: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    has_received_drafts: Option<bool>,
     #[serde(deserialize_with = "required_nullable")]
     reason: Option<String>,
     entries: Vec<Entry>,
@@ -71,6 +73,7 @@ pub enum OkPayload {
     Reference(ReferencePayload),
     ResolvedReference(ResolvedReferencePayload),
     Snapshot(SnapshotPayload),
+    ReceivedDrafts(ReceivedDraftsPayload),
     Document(DocumentPayload),
     Tasks(TasksPayload),
     History(HistoryPayload),
@@ -81,6 +84,11 @@ pub enum OkPayload {
 #[serde(deny_unknown_fields)]
 pub struct SnapshotPayload {
     snapshot: Snapshot,
+}
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ReceivedDraftsPayload {
+    received_drafts: Vec<situate_core::content::portable_drafts::ReceivedDraft>,
 }
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -229,6 +237,11 @@ impl Reply {
                 O::Snapshot,
             ) | (
                 Self::Ok {
+                    payload: OkPayload::ReceivedDrafts(_),
+                },
+                O::ReceivedDrafts,
+            ) | (
+                Self::Ok {
                     payload: OkPayload::Document(_),
                 },
                 O::Read | O::Revision | O::OpenExternal,
@@ -269,7 +282,7 @@ impl Reply {
                 Self::Saved { .. }
                     | Self::SavedHistoryFailed { .. }
                     | Self::SavedDraftCleanupFailed { .. },
-                O::Save | O::Resolve | O::Create | O::Restore | O::Revert,
+                O::Save | O::Resolve | O::Create | O::RecoverDraftCopy | O::Restore | O::Revert,
             ) | (
                 Self::Conflict { .. } | Self::Changed { .. },
                 O::Save | O::Resolve | O::Restore | O::Revert,

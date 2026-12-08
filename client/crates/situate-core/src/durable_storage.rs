@@ -38,6 +38,37 @@ pub(crate) fn rename_noreplace(from: &Dir, old: &str, to: &Dir, new: &str) -> io
     HostFs::rename_noreplace(from, old, to, new)
 }
 
+#[cfg(target_os = "macos")]
+pub(crate) fn exchange_directories(from: &Dir, to: &Dir, name: &str) -> io::Result<()> {
+    exchange_directory_names(from, name, to, name)
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn exchange_directory_names(
+    from: &Dir,
+    old: &str,
+    to: &Dir,
+    new: &str,
+) -> io::Result<()> {
+    use std::{ffi::CString, os::fd::AsRawFd};
+    let old = CString::new(old)?;
+    let new = CString::new(new)?;
+    // Both directory handles and the C strings outlive the syscall.
+    if unsafe {
+        libc::renameatx_np(
+            from.as_raw_fd(),
+            old.as_ptr(),
+            to.as_raw_fd(),
+            new.as_ptr(),
+            libc::RENAME_SWAP,
+        )
+    } != 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
 pub(crate) fn sync_directory(dir: &Dir) -> io::Result<()> {
     HostFs::directory_for_sync(dir)?.sync_all()
 }

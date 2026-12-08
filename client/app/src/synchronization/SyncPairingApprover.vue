@@ -149,7 +149,13 @@ function close() {
       t("syncPairing.reviewRequests")
     }}</SituateButton>
   </section>
-  <SyncSignIn v-if="signIn" setup @close="close" @continue="inbox($event)" />
+  <SyncSignIn
+    v-if="signIn"
+    setup
+    :scope="scope"
+    @close="close"
+    @continue="inbox($event)"
+  />
   <SituateDialog
     v-if="open"
     :open="open"

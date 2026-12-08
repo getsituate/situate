@@ -5,9 +5,15 @@ use crate::{
 };
 use cap_fs_ext::DirExt;
 use serde::de::{DeserializeSeed, Error as _, MapAccess};
-use std::{collections::BTreeMap, io::Write};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    io::Write,
+};
 
-use super::{portable_history as history, scheduling::store::DEVICES_DIR};
+use super::{
+    portable_history as history,
+    scheduling::store::{DEVICES_DIR, portable as schedules},
+};
 
 const MAX_ENTRIES: usize = 8192;
 const MAX_BYTES: usize = 12 * 1024 * 1024;
@@ -23,6 +29,16 @@ struct Entry {
 #[derive(Serialize, PartialEq, Eq)]
 #[serde(transparent)]
 pub(crate) struct Records(Vec<Entry>);
+
+pub(crate) enum ExistingPluginChange {
+    #[cfg(target_os = "macos")]
+    Source { id: String },
+    Schedules {
+        id: String,
+        previous: Vec<u8>,
+        next: Vec<u8>,
+    },
+}
 
 impl<'de> Deserialize<'de> for Records {
     fn deserialize<D: serde::Deserializer<'de>>(decoder: D) -> Result<Self, D::Error> {
@@ -119,6 +135,7 @@ fn classify(path: &str, dir: bool) -> io::Result<Kind> {
             ([".runtime", name], false) if publication_attempt(name).is_some() => {
                 return Ok(Activation);
             }
+            ([".runtime", rest @ ..], dir) => schedules::entry(rest, dir).is_some(),
             (
                 [".situate", "content.lock"] | ["config" | "data", ".situate", "content.lock"],
                 false,
@@ -153,6 +170,204 @@ fn publication_attempt(name: &str) -> Option<&str> {
 }
 
 impl Records {
+    pub(crate) fn added_inactive_package(&self, before: &Records) -> io::Result<Option<String>> {
+        let local: BTreeMap<_, _> = before
+            .0
+            .iter()
+            .map(|entry| (&entry.path, &entry.bytes))
+            .collect();
+        let remote: BTreeMap<_, _> = self
+            .0
+            .iter()
+            .map(|entry| (&entry.path, &entry.bytes))
+            .collect();
+        if local
+            .iter()
+            .any(|(path, bytes)| remote.get(path) != Some(bytes))
+        {
+            return Ok(None);
+        }
+        let mut package = None;
+        for entry in self
+            .0
+            .iter()
+            .filter(|entry| !local.contains_key(&entry.path))
+        {
+            if entry.path == "plugins" {
+                continue;
+            }
+            let Some(id) = entry
+                .path
+                .strip_prefix("plugins/")
+                .and_then(|path| path.split('/').next())
+            else {
+                return Ok(None);
+            };
+            if package.is_some_and(|existing| existing != id)
+                || (package.is_none() && local.contains_key(&format!("plugins/{id}")))
+                || classify(&entry.path, entry.bytes.is_none())? == Kind::Activation
+            {
+                return Ok(None);
+            }
+            package = Some(id);
+        }
+        Ok(package.map(str::to_owned))
+    }
+
+    pub(crate) fn existing_inactive_change(
+        &self,
+        before: &Records,
+    ) -> io::Result<Option<ExistingPluginChange>> {
+        fn map(records: &Records) -> Entries<'_> {
+            records
+                .0
+                .iter()
+                .map(|entry| (entry.path.as_str(), entry.bytes.as_deref()))
+                .collect()
+        }
+        let local = map(before);
+        let remote = map(self);
+        let changed: BTreeSet<&str> = local
+            .keys()
+            .chain(remote.keys())
+            .copied()
+            .filter(|path| local.get(path) != remote.get(path))
+            .collect();
+        let Some(id) = changed
+            .first()
+            .and_then(|path| path.strip_prefix("plugins/"))
+            .and_then(|path| path.split('/').next())
+        else {
+            return Ok(None);
+        };
+        let package = format!("plugins/{id}");
+        let prefix = format!("{package}/");
+        let identity = format!("{prefix}.runtime/identity");
+        if !valid_id(id)
+            || changed.iter().any(|path| !path.starts_with(&prefix))
+            || local.get(&*package) != Some(&None)
+            || remote.get(&*package) != Some(&None)
+            || !local.contains_key(&*identity)
+            || local.get(&*identity) != remote.get(&*identity)
+            || local.iter().chain(remote.iter()).any(|(path, bytes)| {
+                path.starts_with(&prefix)
+                    && matches!(classify(path, bytes.is_none()), Ok(Kind::Activation))
+            })
+        {
+            return Ok(None);
+        }
+        let schedules = format!("{prefix}.runtime/schedules.json");
+        if changed.len() == 1
+            && changed.contains(schedules.as_str())
+            && let (Some(Some(previous)), Some(Some(next))) = (
+                local.get(schedules.as_str()),
+                remote.get(schedules.as_str()),
+            )
+            && schedules::is_selection_change(previous, next)?
+        {
+            return Ok(Some(ExistingPluginChange::Schedules {
+                id: id.into(),
+                previous: previous.to_vec(),
+                next: next.to_vec(),
+            }));
+        }
+
+        #[cfg(not(target_os = "macos"))]
+        return Ok(None);
+
+        #[cfg(target_os = "macos")]
+        Self::source_successor(self, id, &prefix, &local, &remote, &changed)
+    }
+
+    #[cfg(target_os = "macos")]
+    fn source_successor(
+        &self,
+        id: &str,
+        prefix: &str,
+        local: &Entries<'_>,
+        remote: &Entries<'_>,
+        changed: &BTreeSet<&str>,
+    ) -> io::Result<Option<ExistingPluginChange>> {
+        let code = format!("{prefix}code/");
+        let history = format!("{prefix}.situate/history.git/");
+        let main = format!("{history}refs/heads/main");
+        if changed.iter().any(|path| {
+            !path.starts_with(&code)
+                && (!path.starts_with(&history) || (*path != main && local.contains_key(path)))
+        }) {
+            return Ok(None);
+        }
+        let old = local
+            .get(main.as_str())
+            .and_then(|bytes| *bytes)
+            .and_then(|bytes| std::str::from_utf8(bytes).ok())
+            .and_then(|value| git2::Oid::from_str(value.trim()).ok())
+            .ok_or_else(|| invalid("Missing installed plugin history"))?;
+        let mut successor = false;
+        self.validate_with_source_history(|plugin, _, repo, head| {
+            if plugin == id && head != old {
+                successor = repo
+                    .graph_descendant_of(head, old)
+                    .map_err(io::Error::other)?
+                    && matches_code_tree(repo, old, local, &code)?
+                    && matches_code_tree(repo, head, remote, &code)?;
+            }
+            Ok(())
+        })?;
+        Ok(successor.then(|| ExistingPluginChange::Source { id: id.into() }))
+    }
+
+    pub(crate) fn install_schedule_change(
+        dir: &Dir,
+        previous: &[u8],
+        next: &[u8],
+    ) -> io::Result<()> {
+        let name = "schedules.json";
+        if read(dir, name, MAX_FILE)? != previous {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
+        if !folder::replace(dir, name, next).map_err(io::Error::other)? {
+            return Err(io::Error::other(
+                "Schedule durability could not be confirmed",
+            ));
+        }
+        Ok(())
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn package_contains_only_portable_entries(
+        &self,
+        dir: &Dir,
+        id: &str,
+    ) -> io::Result<bool> {
+        fn check(dir: &Dir, parent: &str, paths: &HashSet<&str>) -> io::Result<bool> {
+            for entry in dir.entries()? {
+                let entry = entry?;
+                let name = entry.file_name();
+                let Some(name) = name.to_str() else {
+                    return Ok(false);
+                };
+                let metadata = dir.symlink_metadata(name)?;
+                let path = format!("{parent}/{name}");
+                if metadata.is_file()
+                    && metadata.len() == 0
+                    && matches!(classify(&path, false), Ok(Kind::Lock))
+                {
+                    continue;
+                }
+                if !paths.contains(path.as_str()) || !(metadata.is_file() || metadata.is_dir()) {
+                    return Ok(false);
+                }
+                if metadata.is_dir() && !check(&dir.open_dir_nofollow(name)?, &path, paths)? {
+                    return Ok(false);
+                }
+            }
+            Ok(true)
+        }
+        let paths = self.0.iter().map(|entry| entry.path.as_str()).collect();
+        check(dir, &format!("plugins/{id}"), &paths)
+    }
+
     pub(crate) fn capture(root: &Path) -> io::Result<Self> {
         let root = storage::workspace(&std::path::absolute(root)?).map_err(io::Error::other)?;
         let marker = root.open_dir_nofollow(".situate")?;
@@ -160,20 +375,23 @@ impl Records {
         for entry in marker.entries()? {
             let entry = entry?;
             if let Some(name) = entry.file_name().to_str() {
-                if name == DEVICES_DIR && entry.file_type()?.is_dir() {
+                let folded = name.to_ascii_lowercase();
+                if folded == DEVICES_DIR {
+                    if name != DEVICES_DIR || !entry.file_type()?.is_dir() {
+                        return Err(invalid("Invalid scheduling device store"));
+                    }
                     continue;
                 }
-                let folded = name.to_ascii_lowercase();
                 if folded == "plugins" {
                     if name != "plugins" {
                         return Err(invalid("Unclassified plugin state"));
                     }
                     plugins = true;
                 }
-                if (folded.starts_with("plugin-") || folded == DEVICES_DIR)
-                    && !matches!(name, "plugin-state.lock" | "plugin-migration.lock")
+                if matches!(folded.as_str(), runtime::FILE | "plugin-metadata-legacy")
+                    || publication_attempt(&folded).is_some()
                 {
-                    return Err(invalid("Unclassified workspace plugin state"));
+                    return Err(invalid("Legacy workspace plugin state requires recovery"));
                 }
             }
         }
@@ -185,8 +403,32 @@ impl Records {
                 bytes: None,
             });
             let mut remaining = MAX_BYTES;
-            scan(&required, "plugins", &mut records.0, &mut remaining)?;
+            let mut deleted = HashSet::new();
+            scan(
+                &required,
+                "plugins",
+                &mut records.0,
+                &mut remaining,
+                &mut deleted,
+            )?;
             records.0.sort_unstable_by(|a, b| a.path.cmp(&b.path));
+            if !deleted.is_empty() {
+                records.validate_with_source_history(|id, _, repo, head| {
+                    if deleted.remove(id) {
+                        let marker = required
+                            .open_dir_nofollow(id)?
+                            .open_dir_nofollow(".situate")?;
+                        crate::content::git_snapshot::verify_plugin_retained_deletes(
+                            repo, head, &marker,
+                        )
+                        .map_err(|_| invalid("Unverified retained plugin deletion"))?;
+                    }
+                    Ok(())
+                })?;
+                if !deleted.is_empty() {
+                    return Err(invalid("Missing history for retained plugin deletion"));
+                }
+            }
         }
         Ok(records)
     }
@@ -258,6 +500,52 @@ impl Records {
     }
 }
 
+#[cfg(target_os = "macos")]
+fn matches_code_tree(
+    repo: &git2::Repository,
+    revision: git2::Oid,
+    records: &Entries<'_>,
+    prefix: &str,
+) -> io::Result<bool> {
+    let tree = repo
+        .find_commit(revision)
+        .and_then(|commit| commit.tree())
+        .map_err(io::Error::other)?;
+    let mut matched = 0;
+    for (&path, bytes) in records {
+        let Some(relative) = path.strip_prefix(prefix) else {
+            continue;
+        };
+        let Ok(entry) = tree.get_path(Path::new(relative)) else {
+            return Ok(false);
+        };
+        let same = match bytes {
+            None => entry.kind() == Some(git2::ObjectType::Tree),
+            Some(bytes) => {
+                let blob = git2::Oid::hash_object(git2::ObjectType::Blob, bytes)
+                    .map_err(io::Error::other)?;
+                // Binary package files can be open in an external editor.
+                matches!(
+                    crate::content::classify_file(bytes),
+                    Ok(crate::content::FileContent::Text(_))
+                ) && entry.filemode() == 0o100644
+                    && entry.id() == blob
+            }
+        };
+        if !same {
+            return Ok(false);
+        }
+        matched += 1;
+    }
+    let mut entries = 0;
+    tree.walk(git2::TreeWalkMode::PreOrder, |_, _| {
+        entries += 1;
+        git2::TreeWalkResult::Ok
+    })
+    .map_err(io::Error::other)?;
+    Ok(matched == entries)
+}
+
 fn validate_records(
     files: &Entries<'_>,
     inspect: &mut impl FnMut(&str, &str, &git2::Repository, git2::Oid) -> io::Result<()>,
@@ -284,6 +572,21 @@ fn validate_records(
         }
         if matches!(parts.as_slice(), ["plugins", _, ".runtime"]) {
             identity(files, path)?;
+        }
+        if let ["plugins", _, ".runtime", rest @ ..] = parts.as_slice()
+            && let Some(scheduled) = schedules::entry(rest, bytes.is_none())
+        {
+            if let Some(record) = scheduled {
+                let root = parent.strip_suffix("/archive").unwrap_or(parent);
+                let stored = bytes.ok_or_else(|| invalid("Missing schedule record"))?;
+                schedules::validate(record, stored, |name| {
+                    files
+                        .get(format!("{root}/{name}").as_str())
+                        .copied()
+                        .flatten()
+                })?;
+            }
+            continue;
         }
         if matches!(parts.as_slice(), ["plugins", _, ".runtime", _]) {
             let identity = identity(files, parent)?;
@@ -425,21 +728,38 @@ fn scan(
     prefix: &str,
     records: &mut Vec<Entry>,
     remaining: &mut usize,
+    deleted: &mut HashSet<String>,
 ) -> io::Result<()> {
     for entry in dir.entries()? {
-        let name = entry?
-            .file_name()
-            .into_string()
-            .map_err(|_| invalid("Unclassified plugin path"))?;
-        let metadata = dir.symlink_metadata(&name)?;
+        let entry = entry?;
+        let filename = entry.file_name();
+        let Some(name) = filename.to_str() else {
+            if prefix == "plugins" {
+                continue;
+            }
+            return Err(invalid("Unclassified plugin path"));
+        };
+        if crate::ignored_files::is_ignored(name) || (prefix == "plugins" && !valid_id(name)) {
+            continue;
+        }
+        let metadata = dir.symlink_metadata(name)?;
+        if prefix == "plugins" && metadata.is_file() {
+            continue;
+        }
         if !(metadata.is_dir() || metadata.is_file()) || metadata.is_symlink() {
             return Err(invalid("Not a regular plugin file or directory"));
         }
         let path = format!("{prefix}/{name}");
+        if crate::content::git_snapshot::is_retained_delete_name(name)
+            && let ["plugins", id, ".situate"] = prefix.split('/').collect::<Vec<_>>().as_slice()
+        {
+            deleted.insert((*id).into());
+            continue;
+        }
         match classify(&path, metadata.is_dir())? {
             Kind::Local if name == "credentials.json" => continue,
             Kind::Local => {
-                if read(dir, &name, 8)? != b"complete" {
+                if read(dir, name, 8)? != b"complete" {
                     return Err(invalid("Plugin credential migration is not complete"));
                 }
                 continue;
@@ -462,7 +782,13 @@ fn scan(
                 path: path.clone(),
                 bytes: None,
             });
-            scan(&dir.open_dir_nofollow(&name)?, &path, records, remaining)?;
+            scan(
+                &dir.open_dir_nofollow(name)?,
+                &path,
+                records,
+                remaining,
+                deleted,
+            )?;
         } else {
             #[cfg(unix)]
             {
@@ -471,7 +797,7 @@ fn scan(
                     return Err(invalid("Unsupported plugin file mode"));
                 }
             }
-            let bytes = read(dir, &name, MAX_FILE.min(*remaining as u64))?;
+            let bytes = read(dir, name, MAX_FILE.min(*remaining as u64))?;
             *remaining -= bytes.len();
             records.push(Entry {
                 path,

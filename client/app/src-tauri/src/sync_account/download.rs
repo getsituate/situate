@@ -53,6 +53,8 @@ pub(crate) struct StagedRevision {
     pub(super) checkpoint: LogPin,
     #[cfg(target_os = "macos")]
     pub(super) pin: Pin,
+    #[cfg(target_os = "macos")]
+    pub(super) head: situate_sync_protocol::Head,
     pub(super) manifest: Manifest,
     pub(super) packs: Vec<AuthenticatedPack>,
     pub(super) exports: Vec<PayloadReader>,
@@ -143,6 +145,11 @@ pub(in crate::sync_account) async fn stage_inventory(
         checkpoint: LogPin { counter, hash },
         #[cfg(target_os = "macos")]
         pin: _pin,
+        #[cfg(target_os = "macos")]
+        head: log
+            .head()
+            .ok_or(DownloadError::IncompleteInventory)?
+            .clone(),
         manifest: manifest.clone(),
         packs,
         exports,

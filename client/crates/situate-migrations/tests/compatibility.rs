@@ -146,7 +146,7 @@ fn retained_lease_prevents_or_rejects_marker_replacement() {
     );
 }
 #[test]
-fn exclusive_snapshot_admission_refuses_unknown_migration_state_without_removing_it() {
+fn exclusive_snapshot_admission_checks_recovery_without_touching_unrelated_entries() {
     let root = workspace(Some(
         r#"{"minimumAppVersion":"2026.11.27","lastAppliedMigration":3}"#,
     ));
@@ -154,19 +154,22 @@ fn exclusive_snapshot_admission_refuses_unknown_migration_state_without_removing
     let capture = || lock_current_exclusively(root.path());
     drop(open().unwrap());
     let lease = capture().unwrap();
-    let unknown = root.path().join(".situate/.migrations/future-state");
-    fs::write(&unknown, b"retained").unwrap();
+    let control = root.path().join(".situate/.migrations");
+    let foreign = control.join("notes.txt");
+    fs::write(&foreign, b"retained").unwrap();
+    lease.validate().unwrap();
+    let pending = control.join("backup.tar.tmp");
+    fs::write(&pending, b"interrupted backup").unwrap();
     assert_eq!(
         lease.validate().unwrap_err().kind(),
-        MigrationErrorKind::UnsafePath
+        MigrationErrorKind::Busy
     );
     drop(lease);
-    assert_eq!(
-        capture().unwrap_err().kind(),
-        MigrationErrorKind::UnsafePath
-    );
-    drop(open().unwrap());
-    assert_eq!(fs::read(&unknown).unwrap(), b"retained");
+    assert_eq!(capture().unwrap_err().kind(), MigrationErrorKind::Busy);
+    assert_eq!(fs::read(&pending).unwrap(), b"interrupted backup");
+    fs::remove_file(pending).unwrap();
+    drop(capture().unwrap());
+    assert_eq!(fs::read(&foreign).unwrap(), b"retained");
 }
 #[cfg(unix)]
 #[test]

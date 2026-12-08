@@ -4,14 +4,14 @@ digraph SignInForSync {
   edge [color="#6a5c70", fontcolor="#30203e", fontname="Helvetica", fontsize=12, arrowsize=0.75];
 
   task [label="Start a sync task"];
-  signed_in [label="Signed in?", shape=diamond, margin="0.1,0.06"];
-  authenticate [label="Sign in or create\nan account in Situate"];
+  session [label="Usable saved\nsession?", shape=diamond];
+  signin [label="Verify sign-in inbox\nwith an email code"];
   resume [label="Continue the same sync task", fillcolor="#eee7f9", color="#6232bc"];
-  local [label="Return without signing in"];
+  cancel [label="Return without signing in"];
 
-  task -> signed_in;
-  signed_in -> resume [label=<<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="4"><TR><TD>Yes</TD></TR></TABLE>>];
-  signed_in -> authenticate [label=<<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="4"><TR><TD>No</TD></TR></TABLE>>];
-  authenticate -> resume [label=<<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="4"><TR><TD>Signed in</TD></TR></TABLE>>];
-  authenticate -> local [label=<<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="4"><TR><TD>Cancel</TD></TR></TABLE>>];
+  task -> session;
+  session -> signin [label="No"];
+  session -> resume [label="Yes"];
+  signin -> resume [label="Signed in"];
+  signin -> cancel [label="Cancel"];
 }

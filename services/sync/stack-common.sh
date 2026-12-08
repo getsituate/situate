@@ -63,9 +63,8 @@ cleanup_docker() { before_deadline "$cleanup_deadline" docker --host "$endpoint"
 stack_cleanup() {
   local status=$? ids id volume_owner attempt child_status=0 cleanup_deadline cleanup_seconds=3
   trap '' INT TERM HUP
-  # DevTui shutdown and cancellation must fit the caller's grace period. A
-  # finished smoke test also removes its disposable volume and image tag.
-  if (( disposable && status == 0 )); then cleanup_seconds=15; fi
+  # A requested stop must fit the supervisor's grace period.
+  if (( disposable && status == 0 && ! stop_requested )); then cleanup_seconds=15; fi
   cleanup_deadline="$(python3 -c 'import sys, time; print(time.monotonic() + int(sys.argv[1]))' "$cleanup_seconds")"
   if [[ -n "$child" ]]; then
     kill -TERM "$child" 2>/dev/null || true
@@ -100,9 +99,12 @@ stack_cleanup() {
     fi
     if (( disposable )); then
       if volume_owner="$(existing_volume_owner cleanup_docker)"; then
-        if [[ "$volume_owner" == "$project/$SYNC_STACK_VOLUME_OWNER" ]]; then
-          cleanup_docker volume rm "${project}_pgdata" >/dev/null || status=1
-        fi
+        case "$volume_owner" in
+          '') ;;
+          "$project/$SYNC_STACK_VOLUME_OWNER")
+            cleanup_docker volume rm "${project}_pgdata" >/dev/null || status=1 ;;
+          *) status=1 ;;
+        esac
       else
         status=1
       fi
@@ -127,7 +129,7 @@ existing_volume_owner() {
 }
 
 prepare_stack() {
-  local lock existing
+  local lock existing supervisor="${1:-}"
   [[ "$project" =~ ^[a-z0-9][a-z0-9_-]{0,62}$ ]] || die 'Invalid Compose project name.'
   require docker
   require openssl
@@ -135,11 +137,11 @@ prepare_stack() {
   require python3
   umask 077
   trap stack_cleanup EXIT
-  if (( disposable )); then
+  if [[ "$supervisor" == supervisor ]] || (( ! disposable )); then
+    trap 'stop_requested=1; exit 0' INT TERM
+  else
     trap 'exit 130' INT
     trap 'exit 143' TERM
-  else
-    trap 'stop_requested=1; exit 0' INT TERM
   fi
   trap 'exit 1' HUP
   unset code_key SYNC_STACK_CODE_KEY SITUATE_SYNC_CODE_KEY SITUATE_SYNC_DATABASE_URL \
@@ -168,6 +170,34 @@ prepare_stack() {
   work_dir="$(mktemp -d "${TMPDIR:-/tmp}/situate-sync.XXXXXXXX")"
   work_dir="$(cd "$work_dir" && pwd -P)"
   export SYNC_STACK_TLS_DIR="$work_dir/tls"
+}
+
+stage_smtp_config() {
+  export SYNC_STACK_SMTP_FILE="$work_dir/smtp.json"
+  python3 - "$1" "$SYNC_STACK_SMTP_FILE" <<'PY' || die 'The SMTP configuration must be a private regular file at an absolute path (at most 16 KiB).'
+import os
+import stat
+import sys
+
+source, destination = sys.argv[1:]
+try:
+    if not os.path.isabs(source):
+        sys.exit(1)
+    with os.fdopen(os.open(source, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), 'rb') as config:
+        info = os.fstat(config.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+            sys.exit(1)
+        content = config.read(16 * 1024 + 1)
+    if not content or len(content) > 16 * 1024:
+        sys.exit(1)
+    with open(destination, 'xb') as copy:
+        copy.write(content)
+    # The host directory is private; only the staged file is mounted for the nonroot service.
+    os.chmod(destination, 0o444)
+except OSError:
+    sys.exit(1)
+PY
+  compose_command+=(--file "$stack_dir/compose.smtp.yaml")
 }
 
 make_tls_authority() {
@@ -206,7 +236,7 @@ EOF
 }
 
 prepare_image() {
-  local supplied="$1" image_id proxy build_proxy_args=()
+  local supplied="$1" verify_round_trip="${2:-0}" image_id proxy build_proxy_args=()
   for proxy in "${proxy_names[@]}"; do build_proxy_args+=(--build-arg "$proxy="); done
   if [[ -n "$supplied" ]]; then
     image_id="$(docker_local image inspect --format '{{.Id}}' "$supplied")"
@@ -217,7 +247,7 @@ prepare_image() {
   image_tag="situate-sync-stack:$SYNC_STACK_RUN"
   stack_run docker --host "$endpoint" build --provenance=false --sbom=false \
     "${build_proxy_args[@]}" --tag "$image_tag" "$stack_dir"
-  if (( disposable )); then
+  if (( verify_round_trip )); then
     image_id="$(docker_local image inspect --format '{{.Id}}' "$image_tag")"
     stack_run docker --host "$endpoint" image save --output "$work_dir/image.tar" "$image_tag"
     docker_local image rm "$image_tag" >/dev/null

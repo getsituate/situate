@@ -284,6 +284,26 @@ fn automatic_resolution_preserves_independent_same_name_creations_and_edits_agai
 }
 
 #[test]
+fn conflict_copy_keeps_the_original_name_and_skips_a_unicode_alias() {
+    let original = "Überblick?.bin";
+    let occupied = "u\u{308}berblick- (conflict copy).bin";
+    let (mut local, mut incoming, _) = diverged(&[(original, b"\0base"), (occupied, b"kept")]);
+    local.observe(&[(original, b"\0local"), (occupied, b"kept")]);
+    incoming.observe(&[(original, b"\0incoming"), (occupied, b"kept")]);
+    let reviewed = plan(&local, &incoming);
+    let parent = tempfile::tempdir().unwrap();
+    let staged = automatic(&local, &incoming, &reviewed, parent.path()).unwrap();
+    assert_eq!(
+        files(&staged),
+        expected(&[
+            (original, b"\0local"),
+            (occupied, b"kept"),
+            ("Überblick- (Conflict copy 2).bin", b"\0incoming"),
+        ])
+    );
+}
+
+#[test]
 fn automatic_resolution_preserves_a_file_extension_at_the_portable_name_limit() {
     let path = format!("{}.md", "a".repeat(252));
     let (mut local, mut incoming, _) = diverged(&[(&path, b"base")]);
@@ -559,9 +579,7 @@ fn binary_copy_requires_a_portable_unused_name_even_when_an_occupant_is_removed(
             stage.path(),
         )
     };
-    for name in [
-        "", "../other", "dir/name", "CON.txt", "copy.", "COPY~1", "é",
-    ] {
+    for name in ["", "../other", "dir/name", "CON.txt", "copy.", "COPY~1"] {
         assert!(
             matches!(
                 run(name),
@@ -574,6 +592,11 @@ fn binary_copy_requires_a_portable_unused_name_even_when_an_occupant_is_removed(
         assert!(matches!(run(name), Err(PreparationError::PathCollision { path }) if path == name));
     }
     assert_eq!(fs::read_dir(stage.path()).unwrap().count(), 0);
+    let result = run("Überblick").unwrap();
+    assert_eq!(
+        files(&result),
+        expected(&[("photo", b"\0local"), ("Überblick", b"\0incoming")])
+    );
 }
 
 #[test]

@@ -1,67 +1,126 @@
+use std::io;
+
 use sha2::{Digest as _, Sha256};
-use situate_core::sync_git_snapshot::GitHistoryRoots;
+use situate_core::{sync_git_snapshot::GitHistoryRoots, sync_reconciliation::OwnerStates};
 use situate_sync_protocol::{Digest, manifest::Manifest};
 
 use crate::sync_account::upload::OpenWorkspaceCapture;
 
-// Pack encoding and chunk boundaries are not portable domain changes.
-pub(super) fn capture(capture: &OpenWorkspaceCapture) -> Digest {
+pub(super) fn capture(capture: &OpenWorkspaceCapture) -> OwnerStates {
     with_roots(capture, capture.git.roots())
 }
 
-pub(super) fn with_roots(capture: &OpenWorkspaceCapture, roots: &GitHistoryRoots) -> Digest {
-    fingerprint(
-        roots.active.as_bytes(),
-        roots
-            .retained
-            .iter()
-            .map(|(name, oid)| (name.as_slice(), oid.as_bytes())),
-        capture
-            .records
-            .exports()
-            .into_iter()
-            .map(|bytes| Sha256::digest(bytes).into()),
-    )
+pub(super) fn with_roots(capture: &OpenWorkspaceCapture, roots: &GitHistoryRoots) -> OwnerStates {
+    let [header, conversations, plugins, drafts] = capture.records.digests();
+    OwnerStates {
+        files: history(
+            roots.active.as_bytes(),
+            roots
+                .retained
+                .iter()
+                .map(|(name, oid)| (name.as_slice(), oid.as_bytes())),
+        ),
+        header,
+        conversations,
+        plugins,
+        drafts,
+    }
 }
 
-pub(super) fn same_history(capture: &OpenWorkspaceCapture, manifest: &Manifest) -> bool {
-    let roots = capture.git.roots();
-    roots.active.as_bytes() == manifest.active
-        && roots.retained.len() == manifest.retained.len()
-        && roots
-            .retained
-            .iter()
-            .zip(&manifest.retained)
-            .all(|((name, oid), root)| *name == root.name && oid.as_bytes() == root.commit)
+pub(in crate::sync_account) fn manifest(manifest: &Manifest) -> io::Result<OwnerStates> {
+    let [header, conversations, plugins, drafts] = manifest.exports.as_slice() else {
+        return Err(io::ErrorKind::InvalidData.into());
+    };
+    Ok(OwnerStates {
+        files: history(
+            &manifest.active,
+            manifest
+                .retained
+                .iter()
+                .map(|root| (root.name.as_slice(), root.commit.as_slice())),
+        ),
+        header: header.payload.digest,
+        conversations: conversations.payload.digest,
+        plugins: plugins.payload.digest,
+        drafts: drafts.payload.digest,
+    })
 }
 
-pub(super) fn manifest(manifest: &Manifest) -> Digest {
-    fingerprint(
-        &manifest.active,
-        manifest
-            .retained
-            .iter()
-            .map(|root| (root.name.as_slice(), root.commit.as_slice())),
-        manifest.exports.iter().map(|export| export.payload.digest),
-    )
+use super::cursor::{Integrated, LocalResolution, ResolutionKind};
+
+pub(super) fn receive_steps(
+    mut base: OwnerStates,
+    local: OwnerStates,
+    incoming: Integrated,
+    merged: OwnerStates,
+) -> impl Iterator<Item = LocalResolution> {
+    macro_rules! acknowledge_equal {
+        ($field:ident) => {
+            if local.$field == incoming.domains.$field {
+                base.$field = local.$field;
+            }
+        };
+    }
+    acknowledge_equal!(files);
+    acknowledge_equal!(conversations);
+    acknowledge_equal!(header);
+    acknowledge_equal!(plugins);
+    acknowledge_equal!(drafts);
+
+    macro_rules! step {
+        ($field:ident, $kind:ident) => {{
+            let after = OwnerStates {
+                $field: merged.$field,
+                ..local
+            };
+            (after != local).then_some(LocalResolution {
+                predecessor: incoming,
+                before: local,
+                after,
+                kind: ResolutionKind::$kind,
+                partial_base: (after != merged).then_some(OwnerStates {
+                    $field: merged.$field,
+                    ..base
+                }),
+            })
+        }};
+    }
+    [
+        step!(conversations, ConversationAddition),
+        step!(header, Settings),
+        step!(plugins, PluginAddition),
+        step!(drafts, DraftRecovery),
+        step!(files, FileFastForward),
+    ]
+    .into_iter()
+    .flatten()
 }
 
-fn fingerprint<'a>(
+pub(super) fn settings_step(mut intent: LocalResolution, postimage: &[u8]) -> LocalResolution {
+    let header = Sha256::digest(postimage).into();
+    if intent.after.header != header {
+        intent.after.header = header;
+        intent.partial_base = Some(OwnerStates {
+            header,
+            ..intent.partial_base.unwrap_or(intent.predecessor.domains)
+        });
+    }
+    intent
+}
+
+// Pack encoding and chunk boundaries do not change the Git history it represents.
+fn history<'a>(
     active: &[u8],
     retained: impl ExactSizeIterator<Item = (&'a [u8], &'a [u8])>,
-    exports: impl Iterator<Item = Digest>,
 ) -> Digest {
     let mut hash = Sha256::new()
-        .chain_update(b"situate-portable-domains-v1")
+        .chain_update(b"situate-file-roots-v1")
         .chain_update(active);
     hash.update((retained.len() as u64).to_be_bytes());
     for (name, oid) in retained {
         hash.update((name.len() as u64).to_be_bytes());
         hash.update(name);
         hash.update(oid);
-    }
-    for export in exports {
-        hash.update(export);
     }
     hash.finalize().into()
 }

@@ -1,9 +1,8 @@
-//! Portable v1 bootstrap for workspaces that have not initialized history or other stores.
-//! This is not a workspace revision: it neither carries Git history nor admits a workspace.
+//! The portable workspace header and the inventory for uninitialized workspaces.
 
 use crate::{
-    content, durable_storage, localization, onboarding, plugins::scheduling::store::DEVICES_DIR,
-    workspace_identity,
+    appearance, content, durable_storage, keyboard_shortcuts, localization, onboarding,
+    plugins::scheduling::store::DEVICES_DIR, workspace_identity,
 };
 use cap_fs_ext::{DirExt, FollowSymlinks, OpenOptionsFollowExt};
 use cap_std::fs::{Dir, OpenOptions};
@@ -18,6 +17,9 @@ use std::{
     io::{self, Read, Write},
     path::Path,
 };
+
+mod settings;
+pub use settings::{WorkspaceSettingsChange, confirm_settings};
 
 #[cfg(target_os = "macos")]
 mod assembly;
@@ -46,6 +48,14 @@ struct WorkspaceHeader {
     onboarding: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     localization: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    appearance: Option<String>,
+    #[serde(
+        default,
+        rename = "keyboardShortcuts",
+        skip_serializing_if = "Option::is_none"
+    )]
+    keyboard_shortcuts: Option<String>,
 }
 
 #[derive(Deserialize, Serialize, PartialEq, Eq)]
@@ -64,7 +74,7 @@ struct Note {
     text: String,
 }
 
-/// Reject managed entries that are neither covered by a portable owner nor explicitly device-local.
+/// Check file types for named workspace records without taking ownership of unknown siblings.
 /// The workspace lease must already exclude a running or interrupted migration.
 pub fn validate_workspace_inventory(root: &Path) -> io::Result<()> {
     let root = std::path::absolute(root)?;
@@ -72,20 +82,28 @@ pub fn validate_workspace_inventory(root: &Path) -> io::Result<()> {
     for entry in marker.entries()? {
         let entry = entry?;
         let name = entry.file_name();
-        let name = name
-            .to_str()
-            .ok_or_else(|| invalid("Unclassified workspace state"))?;
-        let kind = entry.file_type()?;
-        let expected = match name {
+        let Some(name) = name.to_str() else { continue };
+        let canonical = name.to_ascii_lowercase();
+        use cap_std::fs::FileType;
+        let expected: fn(&FileType) -> bool = match canonical.as_str() {
             // Subtrees validated by their owning stores, or protected by the migration lease.
-            "history.git" | "drafts" | "plugins" | "conversations" | ".migrations"
-            | DEVICES_DIR => kind.is_dir(),
+            "history.git"
+            | "drafts"
+            | content::portable_drafts::DETACHED
+            | "plugins"
+            | "conversations"
+            | ".migrations"
+            | DEVICES_DIR => FileType::is_dir,
             // Workspace records, device-local state, and owner locks.
             workspace_identity::FILE
             | WORKSPACE_METADATA_FILE
             | onboarding::FILE
             | localization::FILE
             | localization::LOCK
+            | appearance::FILE
+            | appearance::LOCK
+            | keyboard_shortcuts::FILE
+            | keyboard_shortcuts::LOCK
             | WORKING_METHOD
             | "layout.json"
             | "chat-model.json"
@@ -99,16 +117,15 @@ pub fn validate_workspace_inventory(root: &Path) -> io::Result<()> {
             | "plugin-state.lock"
             | "plugin-migration.lock"
             | "ai-settings.lock"
-            | "ai-connection.lock" => kind.is_file(),
-            name if name.starts_with("attachment-") => kind.is_file(),
+            | "ai-connection.lock" => FileType::is_file,
             // The content owner checks these against committed deletion preimages.
             name if content::git_snapshot::is_retained_delete_name(name) => {
-                kind.is_file() || kind.is_dir()
+                |kind| kind.is_file() || kind.is_dir()
             }
-            _ => false,
+            _ => continue,
         };
-        if !expected {
-            return Err(invalid("Unclassified workspace state"));
+        if name != canonical || !expected(&entry.file_type()?) {
+            return Err(invalid("Invalid managed workspace entry"));
         }
     }
     Ok(())
@@ -192,16 +209,22 @@ pub fn stage_header(
     if let Some(record) = &header.onboarding {
         onboarding::restore_portable_marker(&marker, record.as_bytes(), &scope)?;
     }
-    if let Some(record) = &header.localization {
-        let mut options = OpenOptions::new();
-        options
-            .write(true)
-            .create_new(true)
-            .follow(FollowSymlinks::No);
-        host::private_file_options(&mut options);
-        let mut file = marker.open_with(localization::FILE, &options)?;
-        file.write_all(record.as_bytes())?;
-        file.sync_all()?;
+    for (name, record) in [
+        (localization::FILE, &header.localization),
+        (appearance::FILE, &header.appearance),
+        (keyboard_shortcuts::FILE, &header.keyboard_shortcuts),
+    ] {
+        if let Some(record) = record {
+            let mut options = OpenOptions::new();
+            options
+                .write(true)
+                .create_new(true)
+                .follow(FollowSymlinks::No);
+            host::private_file_options(&mut options);
+            let mut file = marker.open_with(name, &options)?;
+            file.write_all(record.as_bytes())?;
+            file.sync_all()?;
+        }
     }
     if WorkspaceHeader::read(&marker)? != header {
         return Err(invalid("Workspace header staging verification failed"));
@@ -227,6 +250,12 @@ impl WorkspaceHeader {
             compatibility: read_record(marker, WORKSPACE_METADATA_FILE, WORKSPACE_METADATA_LIMIT)?,
             onboarding: read_optional_record(marker, onboarding::FILE, onboarding::MAX_BYTES)?,
             localization: read_optional_record(marker, localization::FILE, localization::LIMIT)?,
+            appearance: read_optional_record(marker, appearance::FILE, appearance::LIMIT)?,
+            keyboard_shortcuts: read_optional_record(
+                marker,
+                keyboard_shortcuts::FILE,
+                appearance::LIMIT,
+            )?,
         };
         header.validate(None)?;
         Ok(header)
@@ -249,6 +278,14 @@ impl WorkspaceHeader {
                 &localization::Preferences::initial("en", None, None, None),
             )
             .map_err(|_| invalid("Invalid workspace localization record"))?;
+        }
+        if let Some(record) = &self.appearance {
+            appearance::decode(Some(record.as_bytes()))
+                .map_err(|_| invalid("Invalid workspace appearance record"))?;
+        }
+        if let Some(record) = &self.keyboard_shortcuts {
+            keyboard_shortcuts::validate_portable_record(record.as_bytes())
+                .map_err(|_| invalid("Invalid workspace keyboard shortcuts record"))?;
         }
         Ok(scope)
     }

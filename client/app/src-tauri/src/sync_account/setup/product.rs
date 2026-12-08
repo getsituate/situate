@@ -19,9 +19,7 @@ use crate::{
         reservation::{ReservationAttempt, ReservationOwner, ReservationState},
         upload::{
             PrepareError, SealContext,
-            publication::{
-                NewPublication, PublicationAttempt, PublicationError, coordinate_with_progress,
-            },
+            publication::{NewPublication, PublicationAttempt, PublicationError},
         },
     },
     workspaces::{self, AuthorizationSession},
@@ -300,6 +298,8 @@ impl<R: tauri::Runtime> Reporter<'_, R> {
         self.set(Some(Transfer::Working {
             progress: Some(progress),
         }));
+        #[cfg(feature = "native-smoke")]
+        crate::native_smoke::sync::after_first_staged_unit(uploaded, total);
     }
 
     fn finish(&self, result: &Result<Reply, String>) {
@@ -606,7 +606,7 @@ async fn first_upload<R: tauri::Runtime>(
                 let details = match &error {
                     PrepareError::Storage(error) => serde_json::json!({
                         "kind": format!("{:?}", error.kind()),
-                        "unclassified": error.to_string() == "Unclassified workspace state",
+                        "invalidManagedEntry": error.to_string() == "Invalid managed workspace entry",
                     }),
                     other => serde_json::json!({"kind": match other {
                         PrepareError::Capacity => "capacity",
@@ -625,6 +625,8 @@ async fn first_upload<R: tauri::Runtime>(
             match error {
                 PrepareError::Capacity => CAPACITY,
                 PrepareError::SourceChanged | PrepareError::Session(_) => BUSY,
+                PrepareError::Content(_) => "syncSetup.fileHistoryUnavailable",
+                PrepareError::Migration(_) => "syncSetup.workspacePreparationFailed",
                 PrepareError::Storage(error)
                     if matches!(
                         error.kind(),
@@ -680,10 +682,10 @@ async fn publish<R: tauri::Runtime>(
     })
     .await?;
     native.recheck_source().await?;
-    coordinate_with_progress(
+    super::exchange::publish_first(
         service.records(&native.data, email).map_err(|_| FAILED)?,
         &native.data,
-        target.pin_scope(),
+        target,
         attempt,
         || native.reauthorize().is_ok(),
         |uploaded, total| reporter.progress(uploaded, total),

@@ -1,7 +1,7 @@
 use super::{
     Choice, ComparedEntry, ConflictPlan, PreparationError, Proposal, Resolution, ReviewReason,
     StagedConflictTree, file_pair, occupied_paths, ordinary_file, paths, portable_name,
-    prepare_verified_tree, verify_review,
+    prepare_verified_tree, sync_name_key, verify_review,
 };
 use crate::{
     content::is_markdown,
@@ -145,16 +145,16 @@ fn copy_name(path: &str, label: &str, occupied: &mut BTreeSet<String>) -> Option
         } else {
             ""
         };
-        let keep = stem.len().min(free - ext.len());
+        let keep = stem.floor_char_boundary(free - ext.len());
         let stem = stem.get(..keep)?.trim_end_matches([' ', '.']);
         if stem.is_empty() {
             return None;
         }
-        let name = format!("{stem}{suffix}{ext}");
+        let name = format!("{stem}{suffix}{ext}").replace(['<', '>', '"', '|', '?', '*', '~'], "-");
         let full = if parent.is_empty() {
-            name.to_ascii_lowercase()
+            sync_name_key(&name)
         } else {
-            format!("{parent}/{name}").to_ascii_lowercase()
+            sync_name_key(&format!("{parent}/{name}"))
         };
         if occupied.insert(full) {
             return Some(name);

@@ -35,7 +35,7 @@ const key = ref("");
 const saved = ref(false);
 const working = computed(() => props.transfer?.state === "working");
 const interrupted = computed(() => props.transfer?.state === "attention");
-let email = "";
+const email = ref("");
 let attemptId = "";
 let confirmationId = "";
 let active = true;
@@ -77,13 +77,13 @@ async function refresh() {
 }
 
 async function prepare(address: string) {
-  email = address;
+  email.value = address;
   step.value = "prepare";
   const id = attemptId;
   try {
     const reply = await workspaceSyncSetup(props.scope, {
       action: "prepare",
-      email,
+      email: address,
       attemptId: id,
     });
     if (!active || attemptId !== id) return;
@@ -116,7 +116,9 @@ function problem(cause: unknown, fallback: MessageKey): MessageKey {
     case "syncSetup.workspaceBusy":
       return "syncSetup.workspaceBusy";
     case "syncSetup.unsupportedWorkspace":
-      return "syncSetup.unsupportedWorkspace";
+    case "syncSetup.fileHistoryUnavailable":
+    case "syncSetup.workspacePreparationFailed":
+      return cause;
     default:
       return fallback;
   }
@@ -127,8 +129,13 @@ async function upload() {
   const id = attemptId;
   const request =
     step.value === "key"
-      ? { action: "startUpload" as const, email, attemptId: id, confirmationId }
-      : { action: "resumeUpload" as const, email, attemptId: id };
+      ? {
+          action: "startUpload" as const,
+          email: email.value,
+          attemptId: id,
+          confirmationId,
+        }
+      : { action: "resumeUpload" as const, email: email.value, attemptId: id };
   confirmationId = "";
   step.value = "upload";
   key.value = "";
@@ -226,6 +233,7 @@ async function dismissError() {
       </h2>
     </template>
     <form :id="id" class="sync-setup-key" @submit.prevent="upload">
+      <p>{{ t("syncManagement.account", { email }) }}</p>
       <template v-if="step === 'key'">
         <p>{{ t("syncSetup.encryption") }}</p>
         <p>{{ t("syncSetup.recoveryAccess") }}</p>

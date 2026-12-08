@@ -50,11 +50,13 @@ type Request =
   | { action: "cancel"; attemptId: string }
   | { action: "requestCode"; email: string; attemptId: string }
   | { action: "session" | "signOutAll"; email: string }
+  | { action: "savedAccounts"; scope?: string }
   | { action: "verifyCode"; email: string; challengeId: string; code: string }
   | { action: "confirmCreation"; email: string; challengeId: string };
 
 type Reply =
   | { kind: "session"; hasSavedSession: boolean }
+  | { kind: "savedAccounts"; emails: string[] }
   | { kind: "codeSent"; challengeId: string }
   | { kind: "creationRequired" | "signedIn" | "cancelled" }
   | { kind: "signedOutAll"; credentialCleanupPending?: boolean };

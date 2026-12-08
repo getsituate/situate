@@ -32,6 +32,81 @@ const BEARER: &str = "b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1
 const ADDRESS: &str = "  Person+sync@EXAMPLE.TEST  ";
 const OTHER_ADDRESS: &str = "person+sync@example.test";
 
+#[tokio::test]
+async fn looking_for_saved_sign_ins_does_not_create_account_storage() {
+    let data = tempfile::tempdir().unwrap();
+    let vault_dir = tempfile::tempdir().unwrap();
+    let vault = TestVault(vault_dir.path().to_owned());
+    let (client, _) = setup(b"profile").await;
+
+    assert_eq!(client.saved_accounts(data.path(), &vault, None), Ok(vec![]));
+    assert!(fs::read_dir(data.path()).unwrap().next().is_none());
+}
+
+#[tokio::test]
+async fn existing_sign_ins_become_discoverable_without_issuing_a_new_code() {
+    let data = tempfile::tempdir().unwrap();
+    let vault_dir = tempfile::tempdir().unwrap();
+    let vault = TestVault(vault_dir.path().to_owned());
+    let (client, _) = setup(b"profile-a").await;
+    let first = "garden@example.test";
+    let second = "library@example.test";
+    let lookup = |email: &str| Action::Session {
+        email: email.into(),
+    };
+    for email in [first, second] {
+        let scope = client.account_scope(email);
+        vault.write(&format!("{scope}:bearer"), &[6; 32]).unwrap();
+    }
+    let saved = Ok(Reply::Session {
+        has_saved_session: true,
+    });
+    assert_eq!(
+        client.execute(data.path(), &vault, lookup(first)).await,
+        saved
+    );
+
+    let (reopened, _) = setup(b"profile-a").await;
+    let exchange_lease = client.lock(data.path()).unwrap();
+    assert!(matches!(reopened.lock(data.path()), Err(Reason::Busy)));
+    assert_eq!(
+        reopened.execute(data.path(), &vault, lookup(second)).await,
+        saved
+    );
+    assert_eq!(
+        reopened.saved_accounts(data.path(), &vault, None).unwrap(),
+        vec![first, second]
+    );
+    assert_eq!(
+        reopened
+            .saved_accounts(data.path(), &vault, Some(client.account_locator(second)))
+            .unwrap(),
+        vec![second]
+    );
+    drop(exchange_lease);
+    assert!(
+        reopened
+            .saved_accounts(data.path(), &vault, Some([17; 32]))
+            .unwrap()
+            .is_empty()
+    );
+    let (other_profile, _) = setup(b"profile-b").await;
+    assert!(
+        other_profile
+            .saved_accounts(data.path(), &vault, None)
+            .unwrap()
+            .is_empty()
+    );
+
+    SessionMarkers::new(data.path(), &client.account_scope(second))
+        .begin_sign_out()
+        .unwrap();
+    assert_eq!(
+        reopened.saved_accounts(data.path(), &vault, None).unwrap(),
+        vec![first]
+    );
+}
+
 #[test]
 fn sync_test_profiles_use_distinct_credentials_without_moving_existing_ones() {
     let worktree = b"/worktrees/situate/client/app/src-tauri";
@@ -309,6 +384,10 @@ async fn lost_creation_reply_reopens_with_same_continuity_at_new_port() {
         b"worktree-a",
     );
     assert_eq!(
+        signed_in.saved_accounts(data.path(), &vault, None).unwrap(),
+        vec!["Person+sync@example.test"]
+    );
+    assert_eq!(
         signed_in
             .execute(
                 data.path(),
@@ -521,15 +600,39 @@ async fn lost_verify_reply_reuses_only_that_worktrees_case_sensitive_account_cre
     }
 }
 
+#[tokio::test]
+async fn requests_a_code_for_the_entered_email_without_substituting_a_domain() {
+    let data = tempfile::tempdir().unwrap();
+    let vault = TestVault(data.path().to_owned());
+    let (client, listener) = setup(b"worktree-a").await;
+    let (result, _) = exchange(
+        client.execute(
+            data.path(),
+            &vault,
+            request_code(" \"Person..sync\"@SIGNUP.EXAMPLE.TEST "),
+        ),
+        async {
+            let call = Call::receive(&listener, "email-code").await;
+            assert_eq!(
+                call.body,
+                json!({"email": "\"Person..sync\"@signup.example.test"})
+            );
+            call.json(json!({"challengeId": CHALLENGE})).await;
+        },
+    )
+    .await;
+    assert_eq!(
+        result,
+        Ok(Reply::CodeSent {
+            challenge_id: CHALLENGE.into()
+        })
+    );
+}
+
 #[test]
-fn rejects_non_synthetic_accounts() {
-    for invalid in [
-        "Person@example.org",
-        "Person@example.test.evil",
-        "Person..two@example.test",
-        "@example.test",
-        "Person@exaMple.test.",
-    ] {
+fn bounds_email_input_without_checking_its_grammar() {
+    assert_eq!(canonical_email(" address ").unwrap(), "address");
+    for invalid in ["", "Person\r\nBcc: other@example.test", &"x".repeat(1025)] {
         assert_eq!(canonical_email(invalid), Err(Reason::InvalidInput));
     }
 }
@@ -623,7 +726,7 @@ async fn fails_closed_on_storage_error_and_contending_credential_writer() {
 }
 
 #[tokio::test]
-async fn saved_session_check_waits_for_the_exchange_lease_then_reads_current_state() {
+async fn saved_session_check_reads_current_state_without_waiting_for_exchange() {
     let data = tempfile::tempdir().unwrap();
     let vault = TestVault(data.path().to_owned());
     let (client, listener) = setup(b"worktree-a").await;
@@ -631,27 +734,34 @@ async fn saved_session_check_waits_for_the_exchange_lease_then_reads_current_sta
     vault.write(&format!("{scope}:bearer"), &[7; 32]).unwrap();
 
     for expected in [true, false] {
-        let writer = client.lock(data.path()).unwrap();
-        let check = client.execute(
-            data.path(),
-            &vault,
-            Action::Session {
-                email: ADDRESS.into(),
-            },
-        );
-        tokio::pin!(check);
-        assert!(futures_util::poll!(&mut check).is_pending());
+        let _writer = client.lock(data.path()).unwrap();
         if !expected {
             SessionMarkers::new(data.path(), &scope)
                 .begin_sign_out()
                 .unwrap();
         }
-        drop(writer);
         assert_eq!(
-            check.await,
+            client
+                .execute(
+                    data.path(),
+                    &vault,
+                    Action::Session {
+                        email: ADDRESS.into()
+                    },
+                )
+                .await,
             Ok(Reply::Session {
                 has_saved_session: expected
             })
+        );
+        let expected_emails = if expected {
+            vec!["Person+sync@example.test"]
+        } else {
+            vec![]
+        };
+        assert_eq!(
+            client.saved_accounts(data.path(), &vault, None).unwrap(),
+            expected_emails
         );
     }
     assert!(futures_util::FutureExt::now_or_never(listener.accept()).is_none());

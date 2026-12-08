@@ -5,8 +5,7 @@ use std::{
 };
 
 use crate::{
-    content::validate_portable_path,
-    ignored_files::is_ignored,
+    content::{sync_name_key, validate_sync_name},
     sync_git_snapshot::ADDITION_MESSAGE,
     sync_pack::{PackObjectKind as Kind, invalid_pack},
 };
@@ -328,10 +327,11 @@ fn tree(mut body: &[u8], budget: &mut usize) -> io::Result<Node> {
             _ => return Err(invalid_pack("Unsupported Git tree entry mode")),
         };
         let marker = name == b".situate" && kind == Kind::Tree;
+        let text = std::str::from_utf8(name).map_err(invalid_pack)?;
         if !marker {
-            portable_name(name)?;
+            validate_sync_name(text).map_err(|_| invalid_pack("Invalid Git tree entry name"))?;
         }
-        if !names.insert(name.to_ascii_lowercase()) {
+        if !names.insert(sync_name_key(text)) {
             return Err(invalid_pack("Duplicate portable Git tree name"));
         }
         if let Some((prior, prior_dir)) = previous
@@ -357,30 +357,6 @@ fn tree(mut body: &[u8], budget: &mut usize) -> io::Result<Node> {
         edges,
         marker_shape,
     })
-}
-
-fn portable_name(name: &[u8]) -> io::Result<()> {
-    if !name.is_ascii() || name.len() > 255 {
-        return Err(malformed());
-    }
-    let name = std::str::from_utf8(name).map_err(invalid_pack)?;
-    if name.contains(['<', '>', '"', '|', '?', '*', '~', '/'])
-        || is_ignored(name)
-        || validate_portable_path(name).is_err()
-    {
-        return Err(malformed());
-    }
-    let lower = name.to_ascii_lowercase();
-    let stem = lower.split('.').next().unwrap_or_default().trim_end();
-    if matches!(stem, "con" | "prn" | "aux" | "nul" | "conin$" | "conout$")
-        || ["com", "lpt"].iter().any(|prefix| {
-            stem.strip_prefix(prefix)
-                .is_some_and(|tail| tail.len() == 1 && tail.as_bytes()[0].is_ascii_digit())
-        })
-    {
-        return Err(malformed());
-    }
-    Ok(())
 }
 
 fn git_key(name: &[u8], directory: bool) -> impl Iterator<Item = u8> + '_ {

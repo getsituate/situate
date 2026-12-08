@@ -360,7 +360,13 @@ function replace() {
     </p>
   </section>
 
-  <SyncSignIn v-if="signIn" setup @close="close" @continue="continueWith" />
+  <SyncSignIn
+    v-if="signIn"
+    setup
+    :scope="scope"
+    @close="close"
+    @continue="continueWith"
+  />
   <SituateDialog
     v-if="title && !signIn && !error"
     open

@@ -16,6 +16,8 @@ export const isSyncSmokeFlag = (arg) =>
   [
     "--sync-workspace",
     "--sync-workspace-ongoing",
+    "--sync-workspace-quota",
+    "--sync-workspace-authorization",
     "--sync-workspace-restart",
     "--sync-workspace-copy-deletion",
     "--sync-workspace-account-deletion",
@@ -23,7 +25,7 @@ export const isSyncSmokeFlag = (arg) =>
 
 export function parseSmokeOptions(input) {
   const usage =
-    "Usage: test-native.mjs [--release] [--sync-workspace <handoff> | --sync-workspace-ongoing <handoff> | --sync-workspace-restart <handoff> | --sync-workspace-copy-deletion <handoff> | --sync-workspace-account-deletion <handoff> | --legacy-workspace | --document-sources | --diagnostics | --diagnostics-profile disabled|healthy|slow|blocked]";
+    "Usage: test-native.mjs [--release] [--sync-workspace <handoff> | --sync-workspace-ongoing <handoff> | --sync-workspace-quota <handoff> | --sync-workspace-authorization <handoff> | --sync-workspace-restart <handoff> | --sync-workspace-copy-deletion <handoff> | --sync-workspace-account-deletion <handoff> | --legacy-workspace | --document-sources | --diagnostics | --diagnostics-profile disabled|healthy|slow|blocked]";
   if (input.filter((arg) => arg === "--release").length > 1)
     throw new Error(usage);
   const release = input.includes("--release");
@@ -34,6 +36,10 @@ export function parseSmokeOptions(input) {
     return {
       syncWorkspaceOnly: true,
       syncOngoing: args[0] === "--sync-workspace-ongoing",
+      ...(args[0] === "--sync-workspace-quota" && { syncQuota: true }),
+      ...(args[0] === "--sync-workspace-authorization" && {
+        syncAuthorization: true,
+      }),
       syncRestart: args[0] === "--sync-workspace-restart",
       syncDeletion:
         args[0] === "--sync-workspace-copy-deletion"
@@ -124,7 +130,12 @@ export async function runSmokePhase(
 ) {
   if (
     expectedBlockingStage !== undefined &&
-    (expectedBlockingStage !== "plugin-check-block-armed" || recovery)
+    (recovery ||
+      ![
+        "plugin-check-block-armed",
+        "sync-first-unit-staged",
+        "sync-receive-first-owner-installed",
+      ].includes(expectedBlockingStage))
   )
     throw new Error("Invalid blocking smoke phase configuration.");
   signal?.throwIfAborted();

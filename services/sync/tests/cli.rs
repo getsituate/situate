@@ -376,6 +376,7 @@ fn local_tls_configuration_fails_closed_before_opening_a_store() {
             .args(["--listen", listen])
             .env_remove("SITUATE_SYNC_DATABASE_URL")
             .env("SITUATE_SYNC_LOCAL_MAIL", "1")
+            .env_remove("SITUATE_SYNC_LOCAL_SMTP_FILE")
             .env("SITUATE_SYNC_CODE_KEY", "ab".repeat(32));
         for (name, value) in [(CERT, cert), (KEY, key)] {
             match value {
@@ -393,13 +394,45 @@ fn local_tls_configuration_fails_closed_before_opening_a_store() {
 }
 
 #[test]
+fn smtp_delivery_cannot_be_enabled_on_a_plaintext_listener() {
+    let private = tempdir().unwrap();
+    let config = private.path().join("relay.json");
+    let mut params = rcgen::CertificateParams::default();
+    params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+    let ca = params
+        .self_signed(&rcgen::KeyPair::generate().unwrap())
+        .unwrap();
+    let data = serde_json::json!({
+        "host": "relay.example.test", "port": 465, "caDerHex": hex::encode(ca.der()),
+        "sender": "sync@example.test", "username": "synthetic", "password": "synthetic",
+        "recipients": ["owner@signup.example.test"],
+    });
+    fs::write(&config, serde_json::to_vec(&data).unwrap()).unwrap();
+    let mut command = Command::new(env!("CARGO_BIN_EXE_situate-sync"));
+    command
+        .args(["--listen", "127.0.0.1:0", "--allow-local-http"])
+        .env_remove("SITUATE_SYNC_DATABASE_URL")
+        .env_remove("SITUATE_SYNC_LOCAL_TLS_CERT_FILE")
+        .env_remove("SITUATE_SYNC_LOCAL_TLS_KEY_FILE")
+        .env("SITUATE_SYNC_LOCAL_MAIL", "1")
+        .env("SITUATE_SYNC_CODE_KEY", "ab".repeat(32))
+        .env("SITUATE_SYNC_LOCAL_SMTP_FILE", config);
+    let mut service = Service::spawn(&mut command);
+    assert!(!service.wait_exit().success());
+    assert_eq!(
+        service.stderr(),
+        "situate-sync: the local SMTP relay requires HTTPS\n"
+    );
+}
+
+#[test]
 #[cfg(feature = "postgres-tests")]
 fn local_account_routes_require_exact_opt_in_and_a_hex_key() {
     let dir = tempdir().unwrap();
     let db = TestDatabase::new();
     Store::open(db.url(), true).unwrap();
     let ready = dir.path().join("ready");
-    let email = r#"{"email":"user@external.invalid"}"#;
+    let email = r#"{"email":""}"#;
     let post = format!(
         "POST /v1/account/email-code HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{email}",
         email.len()
@@ -411,7 +444,14 @@ fn local_account_routes_require_exact_opt_in_and_a_hex_key() {
             .arg(&ready)
             .env("SITUATE_SYNC_DATABASE_URL", db.url())
             .env_remove("SITUATE_SYNC_LOCAL_MAIL")
+            .env_remove("SITUATE_SYNC_LOCAL_SMTP_FILE")
             .env_remove("SITUATE_SYNC_CODE_KEY");
+        if flag != Some("1") {
+            command.env(
+                "SITUATE_SYNC_LOCAL_SMTP_FILE",
+                dir.path().join("not-configured.json"),
+            );
+        }
         if let Some(flag) = flag {
             command.env("SITUATE_SYNC_LOCAL_MAIL", flag);
             if flag == "1" {

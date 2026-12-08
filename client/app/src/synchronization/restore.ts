@@ -13,6 +13,11 @@ export interface CopySelection extends Owner {
   copy: string;
 }
 
+export interface RestoreCopy extends RestoreAccount {
+  copy: string;
+  devices: readonly string[];
+}
+
 type Request =
   | { action: "availability" }
   | ({ action: "catalog"; email: string; after?: string } & Partial<Owner>)

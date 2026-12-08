@@ -15,9 +15,23 @@ Choose a project name unique to the worktree and a readiness file that does not 
 3. The run's public CA certificate in DER form, encoded as standard base64 on a single line.
 4. The v1 store namespace, encoded as exactly 64 lowercase hexadecimal characters. The script reads it directly from the run's PostgreSQL container. If the read fails or the result is invalid, the script does not publish the file.
 
-Trust only the supplied CA for this API connection. Do not install it in system trust or reuse it for another run. Restart the stack before its seven-day certificate expires. PostgreSQL and SMTP are accessible only on the Docker network. Use `example.test` addresses; do not use real email addresses or deployment credentials.
+Trust only the supplied CA for this API connection. Do not install it in system trust or reuse it for another run. Restart the stack before its seven-day certificate expires. PostgreSQL and Mailpit's SMTP listener are accessible only on the Docker network. By default, the service sends all codes to Mailpit, which does not forward them to the recipient's inbox. Use `example.test` addresses for routine testing.
 
-Keep the script running while you use the stack. Ctrl-C stops and removes its containers but retains the PostgreSQL volume. Reuse the same project in the same worktree to reconnect to that volume. Use a new readiness file for each run. After an abrupt termination, inspect the project before restarting. The script refuses to take over existing containers or networks. If no supervisor is still running, remove any stale `/tmp/situate-sync-<project>.lock` directory before starting again.
+Keep the script running while you use the stack. Ctrl-C stops and removes its containers but retains the PostgreSQL volume by default. Reuse the same project in the same worktree to reconnect to that volume. Use a new readiness file for each run. For an empty test store, pass `--disposable` with an unused project name. This removes its database volume on shutdown and is the mode used by the development console. After an abrupt termination, inspect the project before restarting. The script refuses to take over existing containers or networks. If no supervisor is still running, remove any stale `/tmp/situate-sync-<project>.lock` directory before starting again.
+
+### Deliver codes to a real inbox
+
+For an intentional delivery test, set `SITUATE_SYNC_LOCAL_SMTP_FILE` to the absolute path of a private JSON file when launching `./dev.sh` or `local-stack.sh`. Keep the file outside the repository with mode `0600`. It must contain these fields:
+
+| Field                  | Value                                                                                                   |
+| ---------------------- | ------------------------------------------------------------------------------------------------------- |
+| `host`, `port`         | Authenticated relay hostname and implicit TLS port.                                                     |
+| `caDerHex`             | The trusted relay CA certificate in DER form, encoded as hex without whitespace.                        |
+| `sender`               | An address the relay authorizes as a sender.                                                            |
+| `username`, `password` | Credentials for that relay.                                                                             |
+| `recipients`           | A nonempty array of email addresses allowed to receive codes. Add only inboxes authorized for the test. |
+
+Once the stack is **Ready**, open a client and enter an allowed address. The service sends the code to that address through the relay; the message does not appear in Mailpit. The service verifies the relay name and certificate and does not fall back to plaintext or Mailpit if delivery fails. Unset the variable before starting the stack again to return to capture-only mail. Use this option only with the loopback-published development stack. It does not enable hosted account routes.
 
 ### Upgrade an existing local store
 

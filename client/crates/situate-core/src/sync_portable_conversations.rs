@@ -1,11 +1,23 @@
 //! Portable conversation records, independent of workspace reconstruction and admission.
 
-use crate::{ai_storage::Storage, conversation_history::portable::Records, durable_storage};
+use crate::{
+    ai_storage::Storage,
+    conversation_history::portable::{Records, stream},
+    durable_storage,
+};
 use cap_std::{ambient_authority, fs::Dir};
 use serde::{Deserialize, Serialize};
-use std::{io, path::Path};
+use std::{
+    io::{self, Read, Write},
+    path::Path,
+};
 
 const MAX_WIRE_BYTES: usize = 64 * 1024 * 1024;
+
+mod addition;
+#[cfg(target_os = "macos")]
+mod continuation;
+pub use addition::{ConversationAddition, confirm_conversation_addition};
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -29,12 +41,21 @@ pub fn capture(source: &Storage) -> io::Result<Vec<u8>> {
             "Conversation records changed during capture",
         ));
     }
+    encode(records)
+}
+
+fn encode(records: Records) -> io::Result<Vec<u8>> {
     let bytes = serde_json::to_vec(&Bundle {
         version: 1,
         records,
     })
     .map_err(io::Error::other)?;
-    check_size(&bytes)?;
+    if bytes.len() > MAX_WIRE_BYTES {
+        return Err(io::Error::new(
+            io::ErrorKind::FileTooLarge,
+            "Portable conversation bundle exceeds its limit",
+        ));
+    }
     Ok(bytes)
 }
 
@@ -58,11 +79,38 @@ impl StagedConversations {
 /// private and outside every workspace. Callers must authenticate network input
 /// separately; this checks record shape and consistency, not provenance.
 pub fn reconstruct(bytes: &[u8], private_staging: &Path) -> io::Result<StagedConversations> {
-    check_size(bytes)?;
-    let bundle: Bundle = serde_json::from_slice(bytes).map_err(|_| invalid_bundle())?;
-    if bundle.version != 1 {
-        return Err(invalid_bundle());
+    let bundle = decode(bytes)?;
+    let staged = fresh_stage(private_staging)?;
+    let storage = open_records(&staged, "portable-validation")?;
+    bundle.records.write_to_fresh_stage(&storage)?;
+    if Records::capture(&storage)? != bundle.records {
+        return Err(io::Error::other("Conversation staging verification failed"));
     }
+    durable_storage::sync_directory(&storage.dir)?;
+    Ok(staged)
+}
+
+/// Writes the version-2 stream without materializing the conversation store in memory.
+/// Keep the source quiescent and discard partial output if capture fails.
+pub fn capture_stream(source: &Storage, out: impl Write, byte_limit: u64) -> io::Result<()> {
+    stream::capture(source, out, byte_limit)
+}
+
+/// Validates a version-2 stream in an unregistered private stage. The caller must
+/// authenticate the stream independently before using the stage.
+pub fn reconstruct_stream(
+    source: impl Read,
+    private_staging: &Path,
+    byte_limit: u64,
+) -> io::Result<StagedConversations> {
+    let staged = fresh_stage(private_staging)?;
+    let storage = open_records(&staged, "portable-validation")?;
+    stream::restore(source, &storage, byte_limit)?;
+    durable_storage::sync_directory(&storage.dir)?;
+    Ok(staged)
+}
+
+fn fresh_stage(private_staging: &Path) -> io::Result<StagedConversations> {
     let parent = private_staging.canonicalize()?;
     for ancestor in parent.ancestors() {
         match ancestor.join(".situate").symlink_metadata() {
@@ -83,15 +131,7 @@ pub fn reconstruct(bytes: &[u8], private_staging: &Path) -> io::Result<StagedCon
         use std::os::unix::fs::PermissionsExt;
         builder.permissions(std::fs::Permissions::from_mode(0o700));
     }
-    let stage = builder.tempdir_in(parent)?;
-    let staged = StagedConversations(stage);
-    let storage = open_records(&staged, "portable-validation")?;
-    bundle.records.write_to_fresh_stage(&storage)?;
-    if Records::capture(&storage)? != bundle.records {
-        return Err(io::Error::other("Conversation staging verification failed"));
-    }
-    durable_storage::sync_directory(&storage.dir)?;
-    Ok(staged)
+    Ok(StagedConversations(builder.tempdir_in(parent)?))
 }
 
 fn open_records(stage: &StagedConversations, scope: &str) -> io::Result<Storage> {
@@ -104,6 +144,15 @@ fn invalid_bundle() -> io::Error {
         io::ErrorKind::InvalidData,
         "Invalid portable conversation bundle",
     )
+}
+
+fn decode(bytes: &[u8]) -> io::Result<Bundle> {
+    check_size(bytes)?;
+    let bundle: Bundle = serde_json::from_slice(bytes).map_err(|_| invalid_bundle())?;
+    if bundle.version != 1 {
+        return Err(invalid_bundle());
+    }
+    Ok(bundle)
 }
 
 fn check_size(bytes: &[u8]) -> io::Result<()> {

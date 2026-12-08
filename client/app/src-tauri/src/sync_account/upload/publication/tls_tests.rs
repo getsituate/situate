@@ -14,10 +14,8 @@ use uuid::Uuid;
 
 use super::*;
 use crate::sync_account::upload::{
-    SealContext, WorkspaceRecords,
-    publication::{
-        NewPublication, PublicationAttempt, PublicationError, coordinate, coordinate_with_progress,
-    },
+    ConversationExport, SealContext, WorkspaceRecords,
+    publication::{NewPublication, PublicationAttempt, PublicationError, coordinate},
     seal_revision,
 };
 
@@ -108,7 +106,7 @@ impl Scenario {
             git,
             WorkspaceRecords {
                 header: b"synthetic header".to_vec(),
-                conversations: b"synthetic conversations".to_vec(),
+                conversations: ConversationExport::empty_fixture(),
                 plugins: b"synthetic plugins".to_vec(),
                 file_drafts: b"synthetic drafts".to_vec(),
             },
@@ -246,11 +244,33 @@ async fn first_publication_reopens_exact_spool_and_confirms_lost_commit() {
     };
     let progress = std::cell::RefCell::new(Vec::new());
     let authorized = std::cell::Cell::new(true);
+    #[cfg(target_os = "macos")]
+    let baseline =
+        || crate::sync_account::setup::exchange::read_integrated(data.path(), s.pin.scope).unwrap();
+    #[cfg(target_os = "macos")]
+    let expected_domains = match &begin {
+        PublicationAttempt::Begin(proposal) => proposal.prepared.owner_states,
+        _ => unreachable!(),
+    };
     let run = |attempt| {
-        coordinate_with_progress(
+        #[cfg(target_os = "macos")]
+        let (publish, target) = (
+            crate::sync_account::setup::exchange::publish_first,
+            crate::sync_account::setup::creator::CreatorTarget {
+                binding: s.pin.scope.binding,
+                scope: s.scope,
+                device: UuidV4::from_bytes(*s.pin.scope.device.as_bytes()).unwrap(),
+            },
+        );
+        #[cfg(not(target_os = "macos"))]
+        let (publish, target) = (
+            crate::sync_account::upload::publication::coordinate_with_progress,
+            s.pin.scope,
+        );
+        publish(
             records(),
             data.path(),
-            s.pin.scope,
+            target,
             attempt,
             || authorized.get(),
             |uploaded, total| {
@@ -296,6 +316,8 @@ async fn first_publication_reopens_exact_spool_and_confirms_lost_commit() {
     ));
 
     assert_eq!(progress.borrow().as_slice(), &[(0, total)]);
+    #[cfg(target_os = "macos")]
+    assert_eq!(baseline(), None);
     progress.borrow_mut().clear();
     let (result, ()) = tokio::join!(run(PublicationAttempt::Lookup), async {
         s.identify(&mut tls).await;
@@ -377,6 +399,8 @@ async fn first_publication_reopens_exact_spool_and_confirms_lost_commit() {
         s.send_log(&mut tls, Some(entry)).await;
     });
     assert_eq!(&result.unwrap(), entry);
+    #[cfg(target_os = "macos")]
+    assert_eq!(baseline().unwrap().domains, expected_domains);
     assert!(journal.pending().unwrap().is_none());
     let pin = pins.load().unwrap();
     assert_eq!(pin.counter, 1);
