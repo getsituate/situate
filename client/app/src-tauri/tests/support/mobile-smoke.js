@@ -9,6 +9,11 @@
       await invoke("mobile_smoke_finish", { scope: null, failure: null });
       return;
     }
+    const progress = async (value) => {
+      stage = value;
+      if (info.phase === "exercise")
+        await invoke("mobile_smoke_progress", { stage });
+    };
     const assert = (condition, message) => {
       if (!condition) throw new Error(message);
     };
@@ -94,7 +99,7 @@
           (run) => Boolean(run.manual) === manual && run.status === "completed",
         );
       if (info.phase === "exercise") {
-        stage = "schedule-discovery";
+        await progress("schedule-discovery");
         await wait(async () => {
           const snapshot = await listSchedules();
           const recurring = rowById(snapshot);
@@ -107,7 +112,7 @@
             weekly.next > Date.now()
           );
         }, "activities-discovered");
-        stage = "schedule-automatic";
+        await progress("schedule-automatic");
         await wait(
           async () => completed(rowById(await listSchedules()), false),
           "scheduled-export-completed",
@@ -118,7 +123,7 @@
             effect.document.version.text === "Synthetic iOS scheduled effect\n",
           "scheduled-export-effect",
         );
-        stage = "schedule-background-selection";
+        await progress("schedule-background-selection");
         const occurrence = await wait(async () => {
           const { next, rule } = rowById(await listSchedules()) ?? {};
           return (
@@ -139,7 +144,7 @@
           ).status === "saved",
           "activity-background-checkpoint",
         );
-        stage = "schedule-background-observe";
+        await progress("schedule-background-observe");
         await wait(async () => {
           const row = rowById(await listSchedules());
           const run = row?.runs.find(
@@ -153,7 +158,7 @@
           }
           return run?.status === "skipped" && row.runVersion;
         }, "background-activity-skipped");
-        stage = "schedule-manual";
+        await progress("schedule-manual");
         await listSchedules({
           operation: "pause",
           plugin,
@@ -246,7 +251,7 @@
       });
       assert(admitted.actionId, "admission-identity");
     }
-    stage = "native-terminal";
+    await progress("native-terminal");
     const terminal = await wait(async () => {
       const snapshot = await invoke("ai_conversation_snapshot", args);
       return (
@@ -309,13 +314,13 @@
       return { outcome, service };
     }
     if (info.phase === "exercise") {
-      stage = "worker-enter";
+      await progress("worker-enter");
       const { outcome } = await startWorker(
         "hang",
         "ios-worker-running.txt",
         "Synthetic Worker entered\n",
       );
-      stage = "worker-stop";
+      await progress("worker-stop");
       assert(window.nativeIOSCloseTrace, "close-trace-installed");
       window.nativeIOSCloseTrace.start();
       let stopped;
@@ -375,7 +380,7 @@
           queued.textContent.trim() === "Retained queued input"
         );
       }, "migration-conversation-presentation");
-      stage = "workspace-close";
+      await progress("workspace-close");
       const closeArgs = { scope, conversation: `${conversation}-close` };
       let closing;
       if (info.shellWorker) {
@@ -695,7 +700,7 @@
         readback.value === "Synthetic iOS Worker effect\n",
       "worker-restart",
     );
-    stage = "verify";
+    await progress("verify");
     window.nativeIOSCloseTrace?.stop();
     await invoke("mobile_smoke_finish", {
       scope,

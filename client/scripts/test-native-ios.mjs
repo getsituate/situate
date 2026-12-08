@@ -988,11 +988,13 @@ async function backgroundActivity(
   await pressHome(execute, simulatorId, deadline);
   if (Date.now() >= due)
     fail("The scheduled occurrence passed before the background check.");
-  setStage("schedule-resume");
+  setStage("schedule-wait-due");
   await delay(due - Date.now() + 50, undefined, { signal: deadline });
+  setStage("schedule-resume");
   await resumeSameProcess(execute, simulatorId, pid, deadline);
   if (Date.now() >= followingDue)
     fail("The iOS background check crossed a second scheduled occurrence.");
+  setStage("schedule-resumed");
 }
 
 async function backgroundShell(
@@ -1066,6 +1068,13 @@ export async function launchPhase(
     },
   });
   const phaseEnded = new AbortController();
+  const started = performance.now();
+  const transitions = [];
+  const setStage = (stage) =>
+    transitions.push({
+      stage,
+      elapsedMs: Math.round(performance.now() - started),
+    });
   const running = AbortSignal.any([
     signal,
     phaseEnded.signal,
@@ -1133,6 +1142,7 @@ export async function launchPhase(
       try {
         await backgroundShell(provider, native, running, (value) => {
           stage = value;
+          setStage(value);
         });
       } catch (cause) {
         throw phaseFailure("ios-native-background-failed", stage, cause);
@@ -1142,6 +1152,7 @@ export async function launchPhase(
     try {
       await backgroundActivity(native, running, (value) => {
         stage = value;
+        setStage(value);
       });
     } catch (cause) {
       throw phaseFailure("ios-native-background-failed", stage, cause);
@@ -1152,15 +1163,27 @@ export async function launchPhase(
     [report] = await Promise.all([reportTask, controls]);
   } catch (error) {
     phaseError = error;
+    if (phase === "exercise" && phaseError.nativeFailure) {
+      let appStage;
+      try {
+        const path = join(container, `.native-ios-smoke-progress-${launchId}`);
+        appStage = nativeFailureStage(regularBytes(path, 64).toString());
+      } catch {
+        // A launch may fail before it records a checkpoint.
+      }
+      if (appStage && appStage !== "verification")
+        phaseError.nativeFailure.appStage = appStage;
+      if (transitions.length)
+        phaseError.nativeFailure.transitions = transitions;
+    }
   } finally {
     phaseEnded.abort();
     await Promise.allSettled([reportTask, controls]);
     try {
       await apple.call("stop_app_sim", { bundleId: BUNDLE, simulatorId });
     } catch (error) {
-      if (phaseError?.nativeFailure)
-        error.nativeFailure = phaseError.nativeFailure;
-      phaseError = error;
+      if (phaseError?.nativeFailure) phaseError.nativeFailure.stopFailed = true;
+      phaseError ??= error;
     }
   }
   if (phaseError) throw phaseError;

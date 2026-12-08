@@ -1553,6 +1553,58 @@ test("a missing app report identifies its launch phase without logging the cause
   assert.deepEqual(calls, ["launch_app_sim", "stop_app_sim"]);
 });
 
+test("a failed stop does not replace the first failure or hide the current launch checkpoint", async (t) => {
+  const container = directory(t);
+  const runId = randomUUID();
+  claimContainer(container, runId);
+  writeFileSync(
+    join(container, `.native-ios-smoke-progress-${randomUUID()}`),
+    "workspace-close",
+  );
+  let launchId;
+  const apple = {
+    async call(name, args) {
+      if (name === "launch_app_sim") {
+        launchId = args.env.SITUATE_NATIVE_IOS_LAUNCH_ID;
+        return { structuredContent: { data: { processId: 123 } } };
+      }
+      assert.equal(name, "stop_app_sim");
+      throw Object.assign(new Error("Private tool output"), {
+        code: "apple-tool-error",
+      });
+    },
+  };
+  const broker = {
+    async report() {
+      writeFileSync(
+        join(container, `.native-ios-smoke-progress-${launchId}`),
+        "schedule-background-observe",
+      );
+      throw new DOMException("Private test path", "TimeoutError");
+    },
+  };
+  await assert.rejects(
+    launchPhase(
+      apple,
+      broker,
+      { container, runId, simulatorId: randomUUID(), phase: "exercise" },
+      AbortSignal.timeout(1000),
+    ),
+    (error) => {
+      assert.equal(error.code, "ios-native-report-unavailable");
+      assert.deepEqual(error.nativeFailure, {
+        phase: "exercise",
+        stage: "app-report",
+        appStage: "schedule-background-observe",
+        stopFailed: true,
+        runId,
+        timedOut: true,
+      });
+      return true;
+    },
+  );
+});
+
 test("the background controller accepts only a future occurrence with a bounded following occurrence", (t) => {
   const marker = join(directory(t), "ios-schedule-background.json");
   const now = 1000000;
@@ -1626,13 +1678,18 @@ test("a failed Home action identifies the shell transition even without an app r
     ),
     (error) => {
       assert.equal(error.code, "ios-native-background-failed");
-      assert.deepEqual(error.nativeFailure, {
+      const { transitions, ...failure } = error.nativeFailure;
+      assert.deepEqual(failure, {
         phase: "exercise",
         stage: "shell-home",
         runId,
         timedOut: false,
         fixture,
       });
+      assert.deepEqual(
+        transitions.map(({ stage }) => stage),
+        ["shell-home"],
+      );
       return true;
     },
   );

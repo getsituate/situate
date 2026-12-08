@@ -637,6 +637,22 @@ fn failure_stage(stage: Option<&str>) -> &str {
     }
 }
 
+#[tauri::command]
+pub(crate) async fn mobile_smoke_progress(stage: String) -> Result<(), String> {
+    let run = run()?;
+    if run.phase != "exercise" || failure_stage(Some(&stage)) != stage {
+        return Err(INVALID.into());
+    }
+    let path = run
+        .container
+        .join(format!(".native-ios-smoke-progress-{}", run.launch));
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::agent_e2e::write_private(&path, stage.as_bytes())
+    })
+    .await
+    .map_err(|_| INVALID.to_owned())?
+}
+
 fn cleanup_error_code(error: &str) -> &str {
     match error {
         code @ ("native.ai.secureStore.locked"
