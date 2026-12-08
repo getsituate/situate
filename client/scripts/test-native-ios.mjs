@@ -223,6 +223,7 @@ export class AppleTools {
   constructor(environment, signal) {
     signal?.throwIfAborted();
     this.signal = signal;
+    this.environment = environment;
     this.next = 1;
     this.pending = new Map();
     this.buffer = "";
@@ -358,6 +359,30 @@ export class AppleTools {
       });
     }
     return result;
+  }
+  async launchSmokeApp(simulatorId, variables, signal, execute = run) {
+    simulatorId = validateSimulator(simulatorId);
+    const childEnvironment = Object.fromEntries(
+      Object.entries(variables).map(([name, value]) => [
+        `SIMCTL_CHILD_${name}`,
+        value,
+      ]),
+    );
+    // The logging tool opens a PTY and launches again to discover the PID.
+    const receipt = await execute(
+      "/usr/bin/xcrun",
+      ["simctl", "launch", "--terminate-running-process", simulatorId, BUNDLE],
+      {
+        env: { ...this.environment, ...childEnvironment },
+        capture: true,
+        signal,
+      },
+    );
+    const prefix = `${BUNDLE}: `;
+    const pid = Number(receipt.slice(prefix.length));
+    if (!Number.isSafeInteger(pid) || pid < 2 || receipt !== `${prefix}${pid}`)
+      fail("The iOS smoke launch has no process identity.");
+    return pid;
   }
   close() {
     if (this.closing) return this.closing;
@@ -1072,10 +1097,9 @@ export async function launchPhase(
 ) {
   assertOwned(container, runId);
   const launchId = randomUUID();
-  const launch = await apple.call("launch_app_sim", {
-    bundleId: BUNDLE,
+  const pid = await apple.launchSmokeApp(
     simulatorId,
-    env: {
+    {
       SITUATE_NATIVE_IOS_RUN_ID: runId,
       SITUATE_NATIVE_IOS_LAUNCH_ID: launchId,
       SITUATE_NATIVE_IOS_PHASE: phase,
@@ -1084,7 +1108,8 @@ export async function launchPhase(
       SITUATE_NATIVE_IOS_SUPERVISOR: supervisor,
       NO_PROXY: "127.0.0.1",
     },
-  });
+    signal,
+  );
   const phaseEnded = new AbortController();
   const started = performance.now();
   const transitions = [];
@@ -1151,9 +1176,6 @@ export async function launchPhase(
   })();
   const controls = (async () => {
     if (phase !== "exercise") return;
-    const pid = toolData(launch).processId;
-    if (!Number.isSafeInteger(pid) || pid < 2)
-      fail("The iOS smoke exercise has no process identity.");
     const native = { container, runId, launchId, simulatorId, pid, execute };
     if (shellWorker) {
       let stage = "shell-checkpoint";

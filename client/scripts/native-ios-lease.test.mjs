@@ -309,25 +309,25 @@ test("the controller waits for the old app to confirm key cleanup before uninsta
       calls.push(name);
       assert.equal(args.simulatorId, simulatorId);
       assert.equal(args.bundleId, BUNDLE);
-      if (name === "stop_app_sim") return;
-      assert.equal(name, "launch_app_sim");
-      assert.equal(args.env.SITUATE_NATIVE_IOS_RUN_ID, installing.runId);
-      assert.equal(args.env.SITUATE_NATIVE_IOS_PHASE, "cleanup");
+      assert.equal(name, "stop_app_sim");
+    },
+    async launchSmokeApp(id, env) {
+      calls.push("launch");
+      assert.equal(id, simulatorId);
+      assert.equal(env.SITUATE_NATIVE_IOS_RUN_ID, installing.runId);
+      assert.equal(env.SITUATE_NATIVE_IOS_PHASE, "cleanup");
       const response = await fetch(
-        args.env.SITUATE_NATIVE_IOS_PROVIDER.replace(
-          "/v1/responses",
-          "/report",
-        ),
+        env.SITUATE_NATIVE_IOS_PROVIDER.replace("/v1/responses", "/report"),
         {
           method: "POST",
           headers: {
-            authorization: `Bearer ${args.env.SITUATE_NATIVE_IOS_TOKEN}`,
+            authorization: `Bearer ${env.SITUATE_NATIVE_IOS_TOKEN}`,
           },
           body: JSON.stringify({
             version: 1,
             runId: installing.runId,
             phase: "cleanup",
-            launchId: args.env.SITUATE_NATIVE_IOS_LAUNCH_ID,
+            launchId: env.SITUATE_NATIVE_IOS_LAUNCH_ID,
             qualification: "debug",
             passed: true,
             keysDeleted,
@@ -336,6 +336,7 @@ test("the controller waits for the old app to confirm key cleanup before uninsta
         },
       );
       assert.equal(response.status, 200);
+      return 123;
     },
   };
   const recoverThroughController = () =>
@@ -360,15 +361,11 @@ test("the controller waits for the old app to confirm key cleanup before uninsta
       },
     });
   await assert.rejects(recoverThroughController(), /could not be cleaned/);
-  assert.deepEqual(calls, ["launch_app_sim", "stop_app_sim"]);
+  assert.deepEqual(calls, ["launch", "stop_app_sim"]);
   assert.equal(journal.read().phase, "running");
   keysDeleted = true;
   await recoverThroughController();
-  assert.deepEqual(calls.slice(2), [
-    "launch_app_sim",
-    "stop_app_sim",
-    "uninstall",
-  ]);
+  assert.deepEqual(calls.slice(2), ["launch", "stop_app_sim", "uninstall"]);
   assert.equal(journal.read(), null);
 });
 

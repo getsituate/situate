@@ -1464,10 +1464,12 @@ test("failed native reports expose only allowlisted stages and retain fresh-run 
   ]) {
     const calls = [];
     const apple = {
+      async launchSmokeApp() {
+        calls.push("launch");
+        return 123;
+      },
       async call(name) {
         calls.push(name);
-        if (name === "launch_app_sim")
-          return { structuredContent: { data: { processId: 123 } } };
       },
     };
     const provider = {
@@ -1528,7 +1530,7 @@ test("failed native reports expose only allowlisted stages and retain fresh-run 
         return true;
       },
     );
-    assert.deepEqual(calls, ["launch_app_sim", "stop_app_sim"]);
+    assert.deepEqual(calls, ["launch", "stop_app_sim"]);
   }
   assert.equal(nativeFailureStage("worker-stop"), "worker-stop");
   assert.equal(
@@ -1547,6 +1549,9 @@ test("a missing app report identifies its launch phase without logging the cause
   claimContainer(container, runId);
   const calls = [];
   const apple = {
+    async launchSmokeApp() {
+      calls.push("launch");
+    },
     async call(name) {
       calls.push(name);
     },
@@ -1582,7 +1587,7 @@ test("a missing app report identifies its launch phase without logging the cause
       return true;
     },
   );
-  assert.deepEqual(calls, ["launch_app_sim", "stop_app_sim"]);
+  assert.deepEqual(calls, ["launch", "stop_app_sim"]);
 });
 
 test("a failed stop does not replace the first failure or hide the current launch checkpoint", async (t) => {
@@ -1595,11 +1600,11 @@ test("a failed stop does not replace the first failure or hide the current launc
   );
   let launchId;
   const apple = {
-    async call(name, args) {
-      if (name === "launch_app_sim") {
-        launchId = args.env.SITUATE_NATIVE_IOS_LAUNCH_ID;
-        return { structuredContent: { data: { processId: 123 } } };
-      }
+    async launchSmokeApp(_simulatorId, env) {
+      launchId = env.SITUATE_NATIVE_IOS_LAUNCH_ID;
+      return 123;
+    },
+    async call(name) {
       assert.equal(name, "stop_app_sim");
       throw Object.assign(new Error("Private tool output"), {
         code: "apple-tool-error",
@@ -1673,9 +1678,11 @@ test("a failed Home action identifies the shell transition even without an app r
   mkdirSync(root, { recursive: true });
   writeFileSync(join(root, "ios-shell-timeout.txt"), "entered\n");
   const apple = {
+    async launchSmokeApp() {
+      return 123;
+    },
     async call(name) {
-      if (name === "launch_app_sim")
-        return { structuredContent: { data: { processId: 123 } } };
+      assert.equal(name, "stop_app_sim");
     },
   };
   const fixture = {
@@ -1735,16 +1742,58 @@ test("a failed Home action identifies the shell transition even without an app r
   );
 });
 
+test("a direct smoke launch obtains the PID without a PTY or a second launch", async () => {
+  const simulatorId = randomUUID().toUpperCase();
+  const signal = AbortSignal.timeout(1000);
+  const launch = AppleTools.prototype.launchSmokeApp.bind({
+    environment: { PATH: "/usr/bin" },
+  });
+  const calls = [];
+  const start = () =>
+    launch(
+      simulatorId,
+      { SITUATE_NATIVE_IOS_RUN_ID: "synthetic" },
+      signal,
+      async (...args) => {
+        calls.push(args);
+        return `${BUNDLE}: 123`;
+      },
+    );
+  assert.equal(await start(), 123);
+  assert.deepEqual(calls, [
+    [
+      "/usr/bin/xcrun",
+      ["simctl", "launch", "--terminate-running-process", simulatorId, BUNDLE],
+      {
+        env: {
+          PATH: "/usr/bin",
+          SIMCTL_CHILD_SITUATE_NATIVE_IOS_RUN_ID: "synthetic",
+        },
+        capture: true,
+        signal,
+      },
+    ],
+  ]);
+  await assert.rejects(
+    launch(simulatorId, {}, signal, async () => "unrelated.app: 123"),
+    /no process identity/,
+  );
+});
+
 test("launch orchestration addresses only the claimed smoke app and stops after verified report", async (t) => {
   const container = directory(t);
   const runId = randomUUID();
+  const simulatorId = randomUUID();
   claimContainer(container, runId);
   const calls = [];
   let launched;
   const apple = {
+    async launchSmokeApp(id, env) {
+      calls.push(["launch", id]);
+      launched = env;
+    },
     async call(name, args) {
       calls.push([name, args]);
-      if (name === "launch_app_sim") launched = args;
     },
   };
   const broker = {
@@ -1767,21 +1816,20 @@ test("launch orchestration addresses only the claimed smoke app and stops after 
     {
       container,
       runId,
-      simulatorId: randomUUID(),
+      simulatorId,
       supervisor: "a".repeat(64),
       phase: "reopen",
     },
     AbortSignal.timeout(1000),
   );
-  assert.deepEqual(
-    calls.map(([name]) => name),
-    ["launch_app_sim", "stop_app_sim"],
-  );
-  assert.equal(launched.bundleId, BUNDLE);
-  assert.equal(launched.env.SITUATE_NATIVE_IOS_RUN_ID, runId);
-  assert.equal(launched.env.SITUATE_NATIVE_IOS_PHASE, "reopen");
-  assert.equal(launched.env.SITUATE_NATIVE_IOS_TOKEN, broker.token);
-  assert.ok(!("HOME" in launched.env));
+  assert.deepEqual(calls, [
+    ["launch", simulatorId],
+    ["stop_app_sim", { bundleId: BUNDLE, simulatorId }],
+  ]);
+  assert.equal(launched.SITUATE_NATIVE_IOS_RUN_ID, runId);
+  assert.equal(launched.SITUATE_NATIVE_IOS_PHASE, "reopen");
+  assert.equal(launched.SITUATE_NATIVE_IOS_TOKEN, broker.token);
+  assert.ok(!("HOME" in launched));
   writeFileSync(
     join(container, ".native-ios-smoke-owner"),
     JSON.stringify({ version: 1, runId: randomUUID() }),
