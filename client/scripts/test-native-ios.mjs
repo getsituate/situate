@@ -891,6 +891,7 @@ export function nativeFailureStage(stage) {
     "workspace-close-drain",
     "workspace-reopen",
     "conversation",
+    "shell-background",
     "native-terminal",
     "native-terminal-timeout",
     "native-result",
@@ -970,8 +971,15 @@ export function readBackgroundOccurrence(marker, now = Date.now()) {
   return { due, followingDue };
 }
 
+export function firstBackgroundDue({ due, followingDue }, homeAt) {
+  const interval = followingDue - due;
+  return (
+    due + Math.max(0, Math.floor((homeAt - due) / interval) + 1) * interval
+  );
+}
+
 async function backgroundActivity(
-  { container, runId, simulatorId, pid, execute },
+  { container, runId, launchId, simulatorId, pid, execute },
   signal,
   setStage,
 ) {
@@ -983,23 +991,30 @@ async function backgroundActivity(
   );
   const deadline = AbortSignal.any([signal, AbortSignal.timeout(60000)]);
   while (!existsSync(marker)) await delay(50, undefined, { signal: deadline });
-  const { due, followingDue } = readBackgroundOccurrence(marker);
+  const occurrence = readBackgroundOccurrence(marker);
+  const transitionDeadline = AbortSignal.any([
+    signal,
+    AbortSignal.timeout(60000),
+  ]);
   setStage("schedule-home");
-  await pressHome(execute, simulatorId, deadline);
-  if (Date.now() >= due)
-    fail("The scheduled occurrence passed before the background check.");
+  await pressHome(execute, simulatorId, transitionDeadline);
+  const due = firstBackgroundDue(occurrence, Date.now());
   setStage("schedule-wait-due");
-  await delay(due - Date.now() + 50, undefined, { signal: deadline });
+  await delay(due - Date.now() + 50, undefined, { signal: transitionDeadline });
   setStage("schedule-resume");
-  await resumeSameProcess(execute, simulatorId, pid, deadline);
-  if (Date.now() >= followingDue)
-    fail("The iOS background check crossed a second scheduled occurrence.");
+  await resumeSameProcess(execute, simulatorId, pid, transitionDeadline);
+  savePrivateJson(
+    container,
+    `.native-ios-smoke-resumed-schedule-${launchId}`,
+    { due },
+    true,
+  );
   setStage("schedule-resumed");
 }
 
 async function backgroundShell(
   provider,
-  { container, runId, simulatorId, pid, execute },
+  { container, runId, launchId, simulatorId, pid, execute },
   signal,
   setStage,
 ) {
@@ -1035,7 +1050,14 @@ async function backgroundShell(
   }
   setStage("shell-resume");
   await resumeSameProcess(execute, simulatorId, pid, waitSignal);
+  savePrivateJson(
+    container,
+    `.native-ios-smoke-resumed-shell-${launchId}`,
+    { resumed: true },
+    true,
+  );
   provider.resumeForeground();
+  setStage("shell-resumed");
 }
 
 export async function launchPhase(
@@ -1136,7 +1158,7 @@ export async function launchPhase(
     const pid = toolData(launch).processId;
     if (!Number.isSafeInteger(pid) || pid < 2)
       fail("The iOS smoke exercise has no process identity.");
-    const native = { container, runId, simulatorId, pid, execute };
+    const native = { container, runId, launchId, simulatorId, pid, execute };
     if (shellWorker) {
       let stage = "shell-checkpoint";
       try {

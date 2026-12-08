@@ -1,7 +1,14 @@
 (async () => {
   const invoke = window.__TAURI_INTERNALS__.invoke;
-  const wait = (check, message) =>
-    window.nativeSmokeWait.wait(check, message, { timeout: 30000 });
+  const wait = (check, message, timeout = 30000) =>
+    window.nativeSmokeWait.wait(check, message, { timeout });
+  // The controller bounds the deliberate interruption separately from the app assertions.
+  const resumed = (transition) =>
+    wait(
+      () => invoke("mobile_smoke_resumed", { transition }),
+      `${transition}-foreground`,
+      60000,
+    );
   let stage = "bootstrap";
   try {
     const info = await invoke("mobile_smoke_info");
@@ -145,10 +152,14 @@
           "activity-background-checkpoint",
         );
         await progress("schedule-background-observe");
+        const { due, foregroundSince } = await resumed("schedule");
+        const interval = occurrence.followingDue - occurrence.due;
+        const lastMissed =
+          due + Math.floor((foregroundSince - 1 - due) / interval) * interval;
         await wait(async () => {
           const row = rowById(await listSchedules());
           const run = row?.runs.find(
-            (entry) => !entry.manual && entry.due === occurrence.due,
+            (entry) => !entry.manual && entry.due === lastMissed,
           );
           if (run && run.status !== "skipped") {
             stage = "schedule-background-ran";
@@ -250,6 +261,10 @@
         },
       });
       assert(admitted.actionId, "admission-identity");
+    }
+    if (info.shellWorker && info.phase === "exercise") {
+      await progress("shell-background");
+      await resumed("shell");
     }
     await progress("native-terminal");
     const terminal = await wait(async () => {

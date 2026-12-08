@@ -614,6 +614,7 @@ fn failure_stage(stage: Option<&str>) -> &str {
             | "workspace-close-drain"
             | "workspace-reopen"
             | "conversation"
+            | "shell-background"
             | "native-terminal"
             | "native-terminal-timeout"
             | "native-result"
@@ -651,6 +652,36 @@ pub(crate) async fn mobile_smoke_progress(stage: String) -> Result<(), String> {
     })
     .await
     .map_err(|_| INVALID.to_owned())?
+}
+
+#[tauri::command]
+pub(crate) async fn mobile_smoke_resumed(transition: String) -> Result<Value, String> {
+    let run = run()?;
+    if run.phase != "exercise"
+        || !matches!(transition.as_str(), "shell" | "schedule")
+        || (transition == "shell" && !cfg!(ios_shell_worker))
+    {
+        return Err(INVALID.into());
+    }
+    let path = run.container.join(format!(
+        ".native-ios-smoke-resumed-{transition}-{}",
+        run.launch
+    ));
+    if !path.try_exists().map_err(|_| INVALID)? {
+        return Ok(Value::Null);
+    }
+    let evidence = marker(&path)?;
+    if transition == "shell" {
+        return Ok(evidence["resumed"].clone());
+    }
+    let due = evidence["due"].as_i64().ok_or(INVALID)?;
+    let Some(window) = tauri_plugin_executor_platform::scheduling_window(&run.app).await else {
+        return Ok(Value::Null);
+    };
+    if window.since <= due {
+        return Err(INVALID.into());
+    }
+    Ok(json!({"due": due, "foregroundSince": window.since}))
 }
 
 fn cleanup_error_code(error: &str) -> &str {

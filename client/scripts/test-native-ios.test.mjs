@@ -26,6 +26,7 @@ import {
   claimContainer,
   coordinationStep,
   inspectContainers,
+  firstBackgroundDue,
   launchPhase,
   nativeFailureStage,
   nativeCleanupError,
@@ -1272,8 +1273,10 @@ test("opening a migrated queue must remain inactive and retain its draft before 
   );
 });
 
-test("reference sources use the user file-creation contract before admitting the synthetic conversation", async () => {
+test("the synthetic conversation uses a saved reference and starts its completion check after shell foreground", async () => {
   const calls = [];
+  const waits = [];
+  let foreground = false;
   const workspace = {
     id: "ios-documents:Native iOS fixture",
     name: "Native iOS fixture",
@@ -1284,6 +1287,8 @@ test("reference sources use the user file-creation contract before admitting the
       return {
         phase: "exercise",
         workspaceName: workspace.name,
+        conversation: "fixture",
+        shellWorker: true,
         textAttachment: "Attached text",
         referenceText: "Referenced text",
         imageBase64: "AA==",
@@ -1323,8 +1328,16 @@ test("reference sources use the user file-creation contract before admitting the
       assert.equal(args.request.operation, "captureReference");
       return { status: "ok", reference: { anchorRevision: "a".repeat(40) } };
     }
-    if (command === "ai_create_conversation")
-      throw new Error("Stop after source preparation");
+    if (
+      command === "ai_create_conversation" ||
+      command === "mobile_smoke_progress"
+    )
+      return;
+    if (command === "ai_conversation_action") return { actionId: "admitted" };
+    if (command === "mobile_smoke_resumed") {
+      assert.equal(args.transition, "shell");
+      return foreground;
+    }
     assert.fail("Unexpected fixture command");
   };
   const source = readFileSync(
@@ -1334,16 +1347,35 @@ test("reference sources use the user file-creation contract before admitting the
   await runInNewContext(source, {
     TextEncoder,
     atob,
+    crypto: { randomUUID },
     document: {
       querySelector: (selector) => (selector === ".topic-window" ? {} : null),
     },
     window: {
       __TAURI_INTERNALS__: { invoke },
-      nativeSmokeWait: { wait: async (probe) => probe() },
+      nativeSmokeWait: {
+        async wait(probe, message, { timeout }) {
+          waits.push([message, timeout, foreground]);
+          if (message === "shell-foreground") {
+            assert.equal(await probe(), false);
+            foreground = true;
+          } else if (message === "native-terminal") {
+            throw new DOMException(
+              "Conversation not completed",
+              "NativeSmokeTimeout",
+            );
+          }
+          return probe();
+        },
+      },
       mobileOnboardingSmoke: { entered: async () => {} },
     },
   });
-  assert.equal(calls.at(-1)[1].failure, "conversation");
+  assert.deepEqual(waits.slice(-2), [
+    ["shell-foreground", 60000, false],
+    ["native-terminal", 30000, true],
+  ]);
+  assert.equal(calls.at(-1)[1].failure, "native-terminal-timeout");
   assert.equal(
     calls.filter(([command]) => command === "files_request").length,
     2,
@@ -1624,6 +1656,13 @@ test("the background controller accepts only a future occurrence with a bounded 
       /Invalid scheduled occurrence/,
     );
   }
+});
+
+test("a slow Home action uses the first occurrence after backgrounding", () => {
+  const occurrence = { due: 15000, followingDue: 30000 };
+  assert.equal(firstBackgroundDue(occurrence, 14100), 15000);
+  assert.equal(firstBackgroundDue(occurrence, 26000), 30000);
+  assert.equal(firstBackgroundDue(occurrence, 30000), 45000);
 });
 
 test("a failed Home action identifies the shell transition even without an app report", async (t) => {
