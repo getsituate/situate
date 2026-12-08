@@ -355,6 +355,12 @@ impl VerifiedLog {
         self.head.as_ref()
     }
 
+    /// Reports membership in the verified publication chain, not whether the data is retained.
+    #[cfg(feature = "client")]
+    pub fn contains_revision(&self, revision: &Id) -> bool {
+        self.revisions.contains(revision)
+    }
+
     /// Returns no context until a publication has been verified. For a returning
     /// client, use the log from [`ReturningLog::finish`] to enforce its saved pin.
     #[cfg(feature = "client")]

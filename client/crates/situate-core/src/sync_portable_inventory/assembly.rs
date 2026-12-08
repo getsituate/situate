@@ -241,7 +241,8 @@ impl WorkspaceReservation {
             Err(error) => return Err(error.into()),
             Ok(_) => return Err(invalid("Invalid staged plugin directory").into()),
         }
-        // The content reader needs these local entries, never the received v1 drafts.
+        // Received drafts have no proven binding to a file in the new workspace.
+        drafts.retain_in_workspace(marker)?;
         marker.create_dir("drafts")?;
         durable_storage::sync_directory(&marker.open_dir_nofollow("drafts")?)?;
         marker

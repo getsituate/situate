@@ -78,9 +78,7 @@ fn live_owner_writes_invalidate_an_earlier_capture() {
     ));
 
     let capture = observe(&store);
-    let staged =
-        sync_portable_conversations::reconstruct(&capture.records.conversations, data.path())
-            .unwrap();
+    let staged = capture.records.conversations.stage(data.path()).unwrap();
     let metadata: serde_json::Value = serde_json::from_slice(
         &fs::read(staged.path().join("conversations/planning/metadata.json")).unwrap(),
     )

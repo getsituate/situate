@@ -12,6 +12,8 @@ use std::{
 };
 use uuid::Uuid;
 
+pub(crate) mod portable;
+
 pub(crate) const DEVICES_DIR: &str = "schedule-devices";
 const ERROR: &str = "native.scheduling.storageUnavailable";
 const LIMIT: u64 = 8 * 1024 * 1024;

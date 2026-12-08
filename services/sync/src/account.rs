@@ -51,6 +51,11 @@ impl Secret {
 pub struct DeliveryFailed;
 
 pub trait MailDelivery {
+    /// The caller passes a canonical address before accepting a request for delivery.
+    fn allows_recipient(&self, _email: &str) -> bool {
+        true
+    }
+
     /// Acknowledge handoff of the six-digit code, not arrival in the inbox. An uncertain handoff is a failure.
     fn deliver(&mut self, email: &str, code: &Secret) -> std::result::Result<(), DeliveryFailed>;
 
@@ -110,7 +115,7 @@ impl AccountAuth {
 
     /// Does not look up the account. Admission spends the request budget and replaces the previous
     /// code before calling mail. Failed, interrupted, expired or superseded sends cannot verify.
-    /// Accepts ASCII dot-atom addresses with DNS domains; only the domain is case-insensitive.
+    /// Only the domain is folded for lookup. The mail transport decides whether it can send.
     pub fn request_code(
         &self,
         store: &mut Store,
@@ -482,31 +487,5 @@ fn decode_token(token: &str) -> Result<[u8; 32]> {
 }
 
 fn canonical_email(email: &str) -> Result<String> {
-    let email = email.trim();
-    let (local, domain) = email
-        .split_once('@')
-        .ok_or(Error::Invalid("email address"))?;
-    if email.len() > 254
-        || local.len() > 64
-        || !local.split('.').all(|atom| {
-            !atom.is_empty()
-                && atom
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-/=?^_`{|}~".contains(&b))
-        })
-        || !domain.contains('.')
-        || !domain.split('.').all(|label| {
-            !label.is_empty()
-                && label.len() <= 63
-                && !label.starts_with('-')
-                && !label.ends_with('-')
-                && label
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b == b'-')
-        })
-    {
-        return Err(Error::Invalid("email address"));
-    }
-    // Only the domain is case-insensitive across mail providers.
-    Ok(format!("{local}@{}", domain.to_ascii_lowercase()))
+    situate_sync_protocol::canonical_account_email(email).ok_or(Error::Invalid("email address"))
 }

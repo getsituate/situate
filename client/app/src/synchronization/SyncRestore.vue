@@ -19,10 +19,11 @@ import {
   type Catalog,
   type CopySelection,
   type RestoreAccount,
+  type RestoreCopy,
 } from "./restore";
 
 type Step = "catalog" | "access" | "key" | "destination" | "paused";
-const props = defineProps<{ initialAccount?: RestoreAccount }>();
+const props = defineProps<{ initialAccount?: RestoreAccount | RestoreCopy }>();
 const emit = defineEmits<{ close: []; opened: [] }>();
 const id = useId();
 const heading = useTemplateRef<HTMLElement>("heading");
@@ -33,10 +34,9 @@ const resumeButton =
   useTemplateRef<InstanceType<typeof SituateButton>>("resumeButton");
 const signIn = ref(!props.initialAccount);
 let initialAccount = props.initialAccount;
-onMounted(() => {
-  if (initialAccount) void loadCatalog(initialAccount.email);
-});
-const step = ref<Step>("catalog");
+const initialCopy =
+  initialAccount && "copy" in initialAccount ? initialAccount : undefined;
+const step = ref<Step>(initialCopy ? "access" : "catalog");
 const busy = ref(false);
 const downloading = ref(false);
 const canRetire = ref(false);
@@ -46,14 +46,21 @@ const key = ref("");
 const name = ref("");
 const invalidName = ref(false);
 const parent = ref<Workspace | null>(null);
-const email = ref("");
+const email = ref(initialCopy?.email ?? "");
 const catalog = ref<Catalog | null>(null);
 const selected = ref<CopySelection | null>(null);
 const approvingDevices = computed(
   () =>
-    selected.value && catalog.value?.approvingDevices?.[selected.value.copy],
+    initialCopy?.devices ??
+    (selected.value && catalog.value?.approvingDevices?.[selected.value.copy]),
 );
 let selectionTrigger: HTMLElement | null = null;
+onMounted(() => {
+  if (initialCopy) {
+    const { account, device, copy } = initialCopy;
+    void openCopy({ account, device, copy });
+  } else if (initialAccount) void loadCatalog(initialAccount.email);
+});
 
 function copyReference(copy: string) {
   return shortReference(copy, catalog.value?.copies ?? []);
@@ -121,9 +128,15 @@ async function selectCopy(copy: string, event: MouseEvent) {
   if (busy.value || !catalog.value) return;
   selectionTrigger = event.currentTarget as HTMLElement;
   const { account, device } = catalog.value;
-  selected.value = { account, device, copy };
+  await openCopy({ account, device, copy });
+}
+
+async function openCopy(selection: CopySelection) {
+  selected.value = selection;
   parent.value = null;
-  name.value = t("syncRestore.suggestedFolder", { id: copyReference(copy) });
+  name.value = t("syncRestore.suggestedFolder", {
+    id: copyReference(selection.copy),
+  });
   invalidName.value = false;
   await show("access");
 }
@@ -230,8 +243,9 @@ async function dismissError() {
 
 async function back() {
   if (busy.value || signIn.value || error.value) return;
-  if (step.value === "catalog") emit("close");
-  else if (step.value === "key") await show("access");
+  if (step.value === "catalog" || (initialCopy && step.value === "access"))
+    emit("close");
+  else if (step.value === "key" || initialCopy) await show("access");
   else {
     await show("catalog");
     selectionTrigger?.focus();
@@ -244,6 +258,7 @@ defineExpose({ back });
   <SyncSignIn
     v-if="signIn"
     setup
+    :choose="!!email"
     @close="emit('close')"
     @continue="loadCatalog($event)"
   />

@@ -4,6 +4,7 @@
 
 #![forbid(unsafe_code)]
 
+mod account_email;
 mod assembled_pack;
 #[cfg(feature = "client")]
 pub mod assembly;
@@ -43,6 +44,7 @@ mod verify;
 #[cfg(test)]
 mod tests;
 
+pub use account_email::canonical_account_email;
 pub use assembled_pack::AuthenticatedPack;
 #[cfg(feature = "client")]
 pub use client::{SealedUnit, open, seal};

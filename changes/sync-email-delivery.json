@@ -1,0 +1,9 @@
+{
+  "schemaVersion": 2,
+  "id": "sync-email-delivery",
+  "locales": {
+    "en": { "title": "Changes", "entries": [] },
+    "de": { "title": "Änderungen", "entries": [] }
+  },
+  "emptyReason": "Updates sign-in for the local synchronization pilot. Released builds do not offer the pilot."
+}

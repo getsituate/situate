@@ -1,0 +1,126 @@
+use std::io::Write;
+
+use cap_fs_ext::{DirExt, FollowSymlinks, OpenOptionsFollowExt};
+use cap_std::fs::OpenOptions;
+
+use super::{
+    addition::{existing, lock_error, publish_attachments},
+    *,
+};
+use crate::{
+    conversation_history::portable::{Continuation, completed_continuation, retained_history},
+    durable_storage::{exchange_directories, sync_directory},
+};
+
+pub enum ConversationChange<'a> {
+    Addition(super::ConversationAddition<'a>),
+    Continuation(ConversationContinuation<'a>),
+}
+
+pub struct ConversationContinuation<'a> {
+    stage: &'a StagedConversations,
+    before: [u8; 32],
+    after: [u8; 32],
+    limit: u64,
+    changes: Continuation,
+}
+
+impl StagedConversations {
+    pub fn plan_live_change(
+        &self,
+        base: &StagedConversations,
+        before: [u8; 32],
+        after: [u8; 32],
+        limit: u64,
+    ) -> io::Result<Option<ConversationChange<'_>>> {
+        if let Some(addition) = self.plan_addition(base, before, after, limit)? {
+            return Ok(Some(ConversationChange::Addition(addition)));
+        }
+        let local = open_records(base, "portable-validation")?;
+        let remote = open_records(self, "portable-validation")?;
+        let Some(changes) = completed_continuation(&local, &remote, limit)? else {
+            return Ok(None);
+        };
+        if stream::digest(&local, limit)? != before || stream::digest(&remote, limit)? != after {
+            return Ok(None);
+        }
+        for entry in local.dir.entries()? {
+            let name = entry?.file_name();
+            if let Some(name) = name.to_str().filter(|name| name.starts_with("attachment-"))
+                && existing(&local.dir, name)? != existing(&remote.dir, name)?
+            {
+                return Ok(None);
+            }
+        }
+        Ok(Some(ConversationChange::Continuation(
+            ConversationContinuation {
+                stage: self,
+                before,
+                after,
+                limit,
+                changes,
+            },
+        )))
+    }
+}
+
+impl ConversationChange<'_> {
+    pub fn install(self, destination: &Storage) -> io::Result<()> {
+        match self {
+            Self::Addition(plan) => plan.install(destination),
+            Self::Continuation(plan) => plan.install(destination),
+        }
+    }
+}
+
+impl ConversationContinuation<'_> {
+    fn install(self, destination: &Storage) -> io::Result<()> {
+        let _conversations = destination.lock_conversation(true).map_err(lock_error)?;
+        let _attachments = destination
+            .lock_named("attachments.lock")
+            .map_err(lock_error)?;
+        if stream::digest(destination, self.limit)? != self.before {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
+        let directory = destination
+            .conversations_directory(false)
+            .map_err(io::Error::other)?
+            .ok_or_else(invalid_bundle)?;
+        let id = self.changes.id;
+        let current = directory.open_dir_nofollow(&id)?;
+        for entry in current.entries()? {
+            let entry = entry?;
+            if !entry.file_type()?.is_file()
+                || !matches!(
+                    entry.file_name().to_str(),
+                    Some("history.jsonl" | "metadata.json" | "archive.json")
+                )
+            {
+                return Err(io::ErrorKind::Unsupported.into());
+            }
+        }
+        let history = retained_history(destination, &id, self.changes.suffix.len())?;
+        let stage = open_records(self.stage, "portable-validation")?;
+        let source = stage.dir.open_dir_nofollow("conversations")?;
+        let replacement = source.open_dir_nofollow(&id)?;
+        let mut options = OpenOptions::new();
+        options
+            .write(true)
+            .truncate(true)
+            .follow(FollowSymlinks::No);
+        let mut file = replacement.open_with("history.jsonl", &options)?;
+        file.write_all(history.as_bytes())?;
+        file.write_all(self.changes.suffix.as_bytes())?;
+        file.sync_all()?;
+        sync_directory(&replacement)?;
+        publish_attachments(&stage.dir, &destination.dir, &self.changes.attachments)?;
+        // Metadata and its selected history must become visible together.
+        exchange_directories(&source, &directory, &id)?;
+        sync_directory(&directory)?;
+        sync_directory(&source)?;
+        if stream::digest(destination, self.limit)? != self.after {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
+        Ok(())
+    }
+}

@@ -148,6 +148,15 @@ impl ValidatedGitHistory {
         &self.roots
     }
 
+    pub fn validate_checkout_paths(&self) -> Result<()> {
+        if cfg!(windows) {
+            let repo = Repository::open_bare(self.path())?;
+            let tree = repo.find_commit(self.roots.active)?.tree()?;
+            git_snapshot::validate_checkout_paths(&repo, &tree)?;
+        }
+        Ok(())
+    }
+
     pub fn resolved_addition(&self, projection: Oid) -> Option<&ResolvedAddition> {
         self.additions.get(&projection)
     }

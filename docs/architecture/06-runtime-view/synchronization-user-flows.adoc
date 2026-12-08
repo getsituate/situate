@@ -8,7 +8,7 @@ endif::[]
 [[synchronization-user-flows]]
 === Synchronization user flows
 
-These flows describe the intended interactions for the official synchronization service, not released functionality. Synchronization is optional and configured separately for each workspace. A Situate account gives access to the service; signing in alone does not unlock a workspace on another device. The <<strategy-sync-pilot,experimental pilot>> requires opt-in before these flows are available.
+These flows show the official synchronization interactions and pilot design. See <<synchronization-service-deployment>> for availability and <<synchronizing-an-open-workspace>> for implemented exchange behavior. Synchronization is optional and configured separately for each workspace.
 
 [[synchronization-settings]]
 ==== Find synchronization settings
@@ -113,7 +113,7 @@ Situate reconciles the local and synced changes before uploading a new shared st
 
 Account setup and sign-in take place in the app. The initial service asks for an email address but no name or other profile details. It has no browser-based account flows.
 
-image::{architecture-diagrams-root}/sign-in-for-sync.svg["The user starts a sync task. If already signed in, they continue directly. Otherwise they sign in or create an account in Situate and continue the same task, or cancel and return without signing in."]
+image::{architecture-diagrams-root}/sign-in-for-sync.svg["A sync task can reuse a usable saved session. Without one, the user verifies their sign-in inbox with an email code before continuing, or cancels."]
 
 When a user starts setting up sync or bringing a synced workspace to this device, Situate asks them to sign in or create an account only if needed. After sign-in, Situate shows the account and continues the same task. For a local workspace, the user proceeds to <<set-up-sync-for-an-existing-workspace,secure its recovery key>>. On a new device, the user proceeds to <<open-a-synced-workspace-on-another-device,workspace selection and device authorization>>. Signing in neither starts an upload nor grants access to encrypted content.
 
@@ -122,7 +122,9 @@ If sign-in fails, the user can retry or cancel. Cancelling returns them to where
 [[email-code-sign-in]]
 ===== Sign in with an email code
 
-In the initial release, registration and sign-in start with the same email field. The user requests a one-time code and enters it in Situate without choosing between sign-in and registration first.
+For a linked workspace, Situate uses its saved sign-in on this device. When the task is not tied to a linked workspace, Situate uses the only saved sign-in or lets the user choose among several accounts. A saved sign-in belongs to this device and service; it is not part of the workspace. The service still checks account, device, and workspace access for each operation. An unavailable service is not a request to sign in again.
+
+If the user needs to sign in, they enter an email address and select *Sign in*. Situate reuses a saved sign-in for that address if available. Otherwise, the service sends a one-time code. The user enters it in Situate without choosing between sign-in and registration first.
 
 image::{architecture-diagrams-root}/sync-sign-in-methods.svg["The user requests and enters an email code in Situate. If the code is rejected, they can check it or request a new one. If it is accepted, the user signs in to their existing account or confirms creation of a new one, then continues the same sync task."]
 
@@ -131,15 +133,11 @@ Situate does not indicate whether an account exists until it accepts the code. A
 Passwords and single sign-on (SSO) are planned for later releases. SSO providers and how to add a sign-in method to an existing account remain open.
 
 [[recover-account-access]]
-===== Recover account access after losing access to email
+===== Loss of access to the sign-in inbox
 
-image::{architecture-diagrams-root}/recover-account-access.svg["A user who loses access to their email inbox can change and verify their address in Situate if still signed in on a device. If signed out everywhere, they can ask support to review an account recovery request."]
+image::{architecture-diagrams-root}/recover-account-access.svg["Loss of access to the sign-in inbox is a support case. A remaining session does not prove mailbox access or provide an in-app recovery or verification bypass."]
 
-*Still signed in.* The user can change their sign-in address in the app's account settings without needing access to the old inbox. The new address replaces the old one only after verification. The account and its workspaces stay the same. Any additional checks for changing the address are open.
-
-*Signed out everywhere.* The user can contact support from the sign-in flow without signing in. Support reviews whether it can verify account ownership. A request does not guarantee restored access. The verification procedure is open.
-
-Restoring account access does not unlock encrypted workspace content. A new device still needs <<authorizing-a-synchronization-device,workspace access>>. Support never asks for sign-in codes, passwords or workspace recovery keys.
+A support case does not guarantee restored account access. Support never receives sign-in codes or workspace keys and cannot decrypt content or authorize a workspace. Ordinary <<email-code-sign-in,email-code sign-in>> still requires access to the inbox when verification is needed. After sign-in, <<authorizing-a-synchronization-device,workspace key recovery>> remains a separate operation.
 
 [[sign-out-on-all-devices]]
 ===== Sign out on all devices
@@ -186,7 +184,7 @@ image::{architecture-diagrams-root}/review-sync-conflicts.svg["Situate keeps bot
 
 The user can leave both files as they are or compare and reconcile them later. The text comparison aligns the versions and scrolls them together. Long stretches of unchanged text are collapsed and can be expanded. A combined version prepared with the agent in chat must be reviewed before it is applied.
 
-A divergent plugin source under the same declared version still requires a choice. The user selects one revision and the other stays in history. Selecting a revision does not activate it. If a newer revision makes a choice stale, Situate shows the updated comparison before accepting a decision.
+Divergent plugin source revisions can block exchange. The <<strategy-sync-conflicts,design for selecting a source revision>> is not part of the implemented runtime.
 
 See <<strategy-sync-conflicts>> for merge rules and the distinction between conflicts and damaged workspace history.
 
@@ -257,7 +255,7 @@ image::{architecture-diagrams-root}/restart-sync-from-local-copy.svg["If no devi
 
 Before proceeding, the user sees the local folder that will be the source. Situate explains that a restart does not recover changes that exist only in the old synced copy. If the user cancels before starting, the local folder stays usable and the existing sync state is unchanged.
 
-The user saves a <<set-up-sync-for-an-existing-workspace,new workspace recovery key>> and confirms it is secured before the first upload. Synchronization starts from the selected folder; it does not restore the previous encrypted state. When the upload is ready, Situate asks the user to enter a fresh email code for this restart and then confirm replacement. The old server copy remains active until the new copy's first publication succeeds. During the pilot, the new copy can temporarily use extra space up to the size of the old copy, capped at 1 GB. This space is not available to other uploads. If the result is unclear, the initiating device checks that same request. Other devices keep their files and original connection; they must explicitly reconnect and reconcile with the new sync state before publishing.
+The user saves a <<set-up-sync-for-an-existing-workspace,new workspace recovery key>> and confirms it is secured before the first upload. Synchronization starts from the selected folder; it does not restore the previous encrypted state. When the upload is ready, Situate asks the user to enter a fresh email code for this restart and then confirm replacement. The old server copy remains active until the new copy's first publication succeeds. During the pilot, the new copy can temporarily use extra space up to the size of the old copy, capped at 1 GB. This space is not available to other uploads. If the result is unclear, the initiating device checks the same cutover operation. It verifies the successor publication before rebinding the selected local folder. Other devices keep their files; their old grants cannot publish to the successor.
 
 Without a usable local copy or a way to unlock the encrypted workspace, Situate and support cannot recover the content. Recovering the account, restoring a file from its local history, and repairing damaged local history are separate tasks. See link:{architecture-repository-root}/requirements/data/requirements/REQ-0013-synchronization-service.md[REQ-0013] for the restart and recovery boundaries.
 
@@ -266,7 +264,7 @@ Without a usable local copy or a way to unlock the encrypted workspace, Situate 
 
 image::{architecture-diagrams-root}/sync-storage-limit.svg["A storage limit blocks a sync attempt. Situate explains what blocked the transfer. Local changes are retained and the user can keep working."]
 
-The pilot has no dedicated storage overview. If the <<strategy-sync-pilot,account storage limit>> or a local storage limit blocks a transfer, the standard error dialog explains which limit was reached. The workspace stays usable, and pending local changes remain on the device. Situate does not report the blocked transfer as complete.
+The pilot has no dedicated storage overview. When a background transfer hits the <<strategy-sync-pilot,account storage limit>>, runs out of space on this device, or exceeds the supported snapshot size, the sync indicator directs the user to *Synchronization settings*. It does not open a dialog. If *Check again* is blocked, the standard error dialog explains the cause. The workspace stays usable, pending local changes remain on the device, and a blocked transfer does not advance the last-sync time.
 
 [[stop-syncing-on-this-device]]
 ==== Stop syncing a workspace on this device

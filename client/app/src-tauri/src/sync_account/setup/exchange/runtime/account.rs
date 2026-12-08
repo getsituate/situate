@@ -57,7 +57,11 @@ fn write(
     Ok(())
 }
 
-pub(super) fn read(data: &Path, scope: Scope, device: UuidV4) -> Result<Option<[u8; 32]>, Reason> {
+pub(in crate::sync_account) fn read(
+    data: &Path,
+    scope: Scope,
+    device: UuidV4,
+) -> Result<Option<[u8; 32]>, Reason> {
     LOCATORS.read(&key(data, scope, device))
 }
 

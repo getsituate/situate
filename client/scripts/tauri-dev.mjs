@@ -4,7 +4,7 @@ import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { startBrowserServer } from "../../tools/browser-server.mjs";
 import { compilerCacheEnvironment } from "../../tools/compiler-cache.mjs";
-import { isSyncProfile } from "./desktop-dev-data.mjs";
+import { isDesktopProfile } from "./desktop-dev-data.mjs";
 
 const syncUrlEnv = "SITUATE_DEV_SYNC_API_URL";
 const syncCaEnv = "SITUATE_DEV_SYNC_API_CA";
@@ -55,15 +55,12 @@ export function tauriDevCommand(
       "Custom Tauri configuration is not supported for isolated desktop development.",
     );
   if (
-    (profile !== undefined || version !== undefined) &&
-    (!isSyncProfile(profile) ||
-      !syncApi ||
-      !appDataRoot ||
-      !/^\d{4}\.\d+\.\d+$/.test(version ?? ""))
+    profile !== undefined &&
+    (!isDesktopProfile(profile) || !appDataRoot || !version)
   )
-    throw new Error(
-      "A local sync profile requires a version, data folder, and sync service.",
-    );
+    throw new Error("A desktop profile requires a version and data folder.");
+  if (version !== undefined && !/^\d{4}\.\d+\.\d+$/.test(version))
+    throw new Error("Invalid desktop release version.");
   const childEnv = { ...process.env, ...env };
   for (const key of Object.keys(childEnv)) {
     const upper = key.toUpperCase();
@@ -78,7 +75,12 @@ export function tauriDevCommand(
     childEnv[syncUrlEnv] = syncApi.url;
     childEnv[syncCaEnv] = syncApi.ca;
     childEnv[syncNamespaceEnv] = syncApi.namespace;
-    if (profile) childEnv[syncProfileEnv] = profile;
+  }
+  if (profile) {
+    childEnv[syncProfileEnv] = profile;
+    const target = resolve(root, "../target/desktop-dev");
+    childEnv.CARGO_TARGET_DIR = resolve(target, "build", profile);
+    childEnv.CARGO_BUILD_BUILD_DIR = resolve(target, "build-cache");
   }
   return {
     args: [
@@ -86,11 +88,9 @@ export function tauriDevCommand(
       "--config",
       JSON.stringify({
         productName,
+        version,
         build: { beforeDevCommand: "", devUrl: url, runner },
-        ...(profile && {
-          version,
-          identifier: `dev.situate.client.sync.${profile}`,
-        }),
+        ...(profile && { identifier: `dev.situate.client.sync.${profile}` }),
         ...(appDataRoot
           ? { app: { appDirectoriesOverride: appDataRoot } }
           : {}),

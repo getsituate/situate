@@ -1,8 +1,10 @@
 use std::sync::{Arc, Mutex};
 
 use serde::Serialize;
-use situate_core::content::sync_conflicts::review::{self, Reviews};
-use situate_sync_protocol::Digest;
+use situate_core::{
+    content::sync_conflicts::review::{self, Reviews},
+    sync_reconciliation::OwnerStates,
+};
 use tauri::{AppHandle, Emitter, Runtime, WebviewWindow};
 use uuid::Uuid;
 
@@ -95,7 +97,7 @@ pub(crate) struct Comparison {
 #[derive(PartialEq, Eq)]
 struct InputsKey {
     base: Option<Integrated>,
-    local: Digest,
+    local: OwnerStates,
     incoming: Integrated,
 }
 

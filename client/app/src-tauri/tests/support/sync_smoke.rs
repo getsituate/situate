@@ -24,6 +24,7 @@ const ACCOUNT_DELETION_SUBJECT: &str = "Situate account deletion code";
 static STEP: OnceLock<&str> = OnceLock::new();
 static VAULT: OnceLock<Mutex<SecKeychain>> = OnceLock::new();
 static NO_DIALOGS: OnceLock<KeychainUserInteractionLock> = OnceLock::new();
+static LEGACY_SIGN_IN_LEASE: Mutex<Option<fs::File>> = Mutex::new(None);
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -35,12 +36,49 @@ struct Handoff {
     email: String,
 }
 
+pub(crate) fn reuses_profile() -> bool {
+    matches!(
+        STEP.get().copied(),
+        Some("returning" | "replace-key" | "receiver-resume" | "resume-setup" | "quota-check")
+    )
+}
+
 pub(crate) fn active() -> bool {
     STEP.get().is_some()
 }
 
 pub(crate) fn publisher() -> bool {
     STEP.get() == Some(&"publisher")
+}
+
+pub(crate) fn before_receive_commit() {
+    if STEP.get() == Some(&"receiver") {
+        super::progress(
+            "",
+            "sync-receive-first-owner-installed",
+            serde_json::Value::Null,
+        );
+        // Keep the writer and cursor leases until the native runner kills this process.
+        std::thread::sleep(std::time::Duration::from_secs(30));
+    }
+}
+
+pub(crate) fn after_first_staged_unit(uploaded: u64, total: u64) {
+    if STEP.get() == Some(&"setup")
+        && uploaded > 0
+        && uploaded < total
+        && std::env::var("SITUATE_SMOKE_INTERRUPT_UPLOAD").as_deref() == Ok("1")
+    {
+        super::progress("", "sync-first-unit-staged", serde_json::Value::Null);
+        // Keep the publication intent in place until the runner kills this process.
+        std::thread::sleep(Duration::from_secs(30));
+    }
+}
+
+pub(crate) fn returning_trace(stage: &'static str) {
+    if STEP.get() == Some(&"returning") {
+        super::progress("", stage, serde_json::Value::Null);
+    }
 }
 
 pub(crate) fn publication_trace(stage: &'static str) {
@@ -50,8 +88,11 @@ pub(crate) fn publication_trace(stage: &'static str) {
 }
 
 pub(crate) fn watchdog_seconds() -> u64 {
-    if matches!(STEP.get().copied(), Some("publisher" | "receiver")) {
-        300
+    if matches!(
+        STEP.get().copied(),
+        Some("publisher" | "receiver" | "receiver-resume")
+    ) {
+        380
     } else {
         150
     }
@@ -73,6 +114,12 @@ pub(crate) fn prepare_context(
     };
     let step = match step {
         "setup" => "setup",
+        "resume-setup" => "resume-setup",
+        "returning" => "returning",
+        "replace-key" => "replace-key",
+        "quota-setup" => "quota-setup",
+        "quota-check" => "quota-check",
+        "quota-restore" => "quota-restore",
         "restore" => "restore",
         "restart" => "restart",
         "restart-restore" => "restart-restore",
@@ -80,6 +127,7 @@ pub(crate) fn prepare_context(
         "account-deletion" => "account-deletion",
         "publisher" => "publisher",
         "receiver" => "receiver",
+        "receiver-resume" => "receiver-resume",
         _ => return Err(INVALID),
     };
     let Some(AppDirectoriesOverride::Root(parent)) = &context.config().app.app_directories_override
@@ -87,7 +135,12 @@ pub(crate) fn prepare_context(
         return Err(INVALID);
     };
     let owner = std::env::var("SITUATE_SMOKE_OWNER").map_err(|_| INVALID)?;
-    let root = parent.join(step);
+    let root = parent.join(match step {
+        "returning" | "replace-key" | "resume-setup" => "setup",
+        "quota-check" => "quota-setup",
+        "receiver-resume" => "receiver",
+        _ => step,
+    });
     if !cfg!(debug_assertions)
         || args.next().is_some()
         || crate::agent_e2e::enabled()
@@ -159,22 +212,85 @@ pub(super) fn service(
     NO_DIALOGS
         .set(SecKeychain::disable_user_interaction()?)
         .map_err(|_| INVALID)?;
-    let password = uuid::Uuid::new_v4().simple().to_string();
-    let mut vault = CreateOptions::new()
-        .password(&password)
-        .prompt_user(false)
-        .create(root.join("sync-smoke.keychain"))?;
+    let keychain = root.join("sync-smoke.keychain");
+    let password_file = root.join("sync-smoke.keychain-password");
+    let (mut vault, password) = if reuses_profile() {
+        let password = read_private(&password_file, 32)?;
+        if password.len() != 32 || !password.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            return Err(INVALID.into());
+        }
+        let mut exists = false;
+        for path in [&keychain, &root.join("sync-smoke.keychain-db")] {
+            match fs::symlink_metadata(path) {
+                Ok(metadata) if metadata.is_file() && metadata.nlink() == 1 => exists = true,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
+                _ => return Err(INVALID.into()),
+            }
+        }
+        if !exists {
+            return Err(INVALID.into());
+        }
+        (SecKeychain::open(&keychain)?, password)
+    } else {
+        let password = uuid::Uuid::new_v4().simple().to_string();
+        let vault = CreateOptions::new()
+            .password(&password)
+            .prompt_user(false)
+            .create(&keychain)?;
+        if matches!(
+            STEP.get().copied(),
+            Some("setup" | "receiver" | "quota-setup")
+        ) {
+            write_private(&password_file, &password)?;
+        }
+        (vault, password)
+    };
     vault.unlock(Some(&password))?;
     VAULT.set(Mutex::new(vault)).map_err(|_| INVALID)?;
     app.manage(handoff);
-    if matches!(STEP.get().copied(), Some("setup" | "publisher" | "restart")) {
+    if matches!(
+        STEP.get().copied(),
+        Some("setup" | "publisher" | "restart" | "quota-setup")
+    ) {
         let location = situate_core::workspaces::create(root, "Garden")?;
         let path = Path::new(&location.handle);
         let _lease = crate::workspace_preparation::prepare_local(path)?;
         let mut files = situate_core::content::ContentStore::open(path)?;
         files.create_text("gate.md", "The garden gate opens at ten.\n")?;
+        if STEP.get().copied() == Some("setup") {
+            use situate_core::content::OperationOutcome;
+            files.create_text("Café.md", "The garden opens on Friday.\n")?;
+            if !matches!(
+                files.move_entry("Café.md", "Café \"open\"?.md")?,
+                OperationOutcome::Complete { .. }
+            ) {
+                return Err(INVALID.into());
+            }
+            let conversations = situate_core::ai_storage::Storage::open(path, &location.id)?;
+            seed_conversations(&conversations)?;
+            seed_plugin_history(path)?;
+            let marker = path.join(".situate");
+            fs::write(
+                marker.join("appearance.json"),
+                br#"{"version":1,"accent":"sky"}"#,
+            )?;
+            fs::write(
+                marker.join("keyboard-shortcuts.json"),
+                br#"{"version":1,"bindings":{"macos":{"navigation.files":"Meta+F8"}}}"#,
+            )?;
+            for file in [
+                ".DS_Store",
+                "history.git/refs/.DS_Store",
+                "import-notes.txt",
+            ] {
+                fs::write(marker.join(file), b"Only on the source device")?;
+            }
+        }
         if publisher() {
             use situate_core::content::{OperationOutcome, SaveOutcome};
+            let conversations = situate_core::ai_storage::Storage::open(path, &location.id)?;
+            conversations.create_conversation("garden-00", "Earlier garden work")?;
+            seed_work_history(&conversations)?;
             if !matches!(
                 files.create_folder("seed-bed")?,
                 OperationOutcome::Complete { .. }
@@ -196,6 +312,149 @@ pub(super) fn service(
         registry.save(&root.join("workspaces-v1.json"))?;
     }
     Ok(Service::from_local_http(Some(http)))
+}
+
+fn seed_conversations(storage: &situate_core::ai_storage::Storage) -> Result<(), String> {
+    use serde_json::json;
+    use situate_core::conversation_history::HistoryEntry;
+
+    let attachment = storage.put_attachment("text/plain", "garden.txt", b"Seedlings: two.\n")?;
+    storage.create_conversation_with_draft(
+        "garden-00",
+        "Garden notes",
+        "Review the attachment".into(),
+        situate_core::conversation_runtime::Runtime {
+            draft_attachments: vec![attachment],
+            ..Default::default()
+        },
+        None,
+        false,
+    )?;
+    seed_work_history(storage)?;
+    let notes = "Water the seedlings after sunrise.\n".repeat(22_000);
+    for ordinal in 1..85 {
+        let id = format!("garden-{ordinal:02}");
+        let chat = storage.create_conversation(&id, "Garden notes")?;
+        let entry = HistoryEntry::new(
+            "notes",
+            None,
+            "message",
+            json!({"message":{"role":"user","timestamp":1,"content":notes}}),
+        );
+        storage.append_conversation_entries(&id, chat.revision, &[entry], Some("notes"))?;
+    }
+    Ok(())
+}
+
+fn seed_work_history(storage: &situate_core::ai_storage::Storage) -> Result<(), String> {
+    use serde_json::json;
+    use situate_core::conversation_history::HistoryEntry;
+
+    let entry = |id, parent: Option<&str>, kind, data| {
+        HistoryEntry::new(id, parent.map(str::to_owned), kind, data)
+    };
+    let records = [
+        entry(
+            "first",
+            None,
+            "message",
+            json!({"message":{"role":"user","timestamp":1,"content":"Count the seedlings."}}),
+        ),
+        entry(
+            "tool-call",
+            Some("first"),
+            "message",
+            json!({"message":{"role":"assistant","timestamp":2,"stopReason":"toolUse","usage":null,"responseId":"fixture-provider-only","content":[{"type":"toolCall","id":"count","name":"list_garden","arguments":{"localValue":"fixture-provider-only"}}]}}),
+        ),
+        entry(
+            "tool-result",
+            Some("tool-call"),
+            "message",
+            json!({"message":{"role":"toolResult","toolCallId":"count","toolName":"list_garden","timestamp":3,"isError":false,"content":[{"type":"text","text":"There are two seedlings."}],"details":{"localValue":"fixture-provider-only"}}}),
+        ),
+        entry(
+            "tool-outcome",
+            Some("tool-result"),
+            "event",
+            json!({"id":"outcome","runId":"run","sequence":1,"type":"tool_execution_end","data":{"toolCallId":"count","isError":false,"resultEntryId":"tool-result","durationMs":1,"outcome":"observed"}}),
+        ),
+    ];
+    let chat = storage
+        .read_conversation_metadata("garden-00")?
+        .ok_or(INVALID)?;
+    storage.append_conversation_entries(
+        "garden-00",
+        chat.revision,
+        &records,
+        Some("tool-outcome"),
+    )?;
+    Ok(())
+}
+
+fn seed_plugin_history(path: &Path) -> Result<(), String> {
+    use situate_core::plugins::{
+        scheduling::{Action, CatchUp, Definition, Rule, store},
+        sources,
+    };
+    let id = "garden-review";
+    sources::create(path, id)?;
+    sources::write(
+        path,
+        id,
+        "plugin.json",
+        r#"{"id":"garden-review","schemaVersion":3,"name":"Garden Review","description":"Synthetic garden review","skills":["SKILL.md"]}"#,
+        None,
+    )?;
+    sources::write(path, id, "SKILL.md", "Review the garden notes.\n", None)?;
+    let device = uuid::Uuid::from_u128(0x2d61023dd3754ecb99c6bffd6d20fd50);
+    let epoch = uuid::Uuid::from_u128(0xc03c98572be4432ea628c02419925e04);
+    let revision = sources::snapshot(path, id)?.revision;
+    store::remember_activation(
+        path,
+        id,
+        &revision,
+        &store::ActivationOrigin {
+            device,
+            time_zone: Some("Etc/UTC".into()),
+        },
+    )?;
+    let rule = Rule::Interval {
+        start: 100,
+        seconds: 60,
+    };
+    let schedule = store::Schedule {
+        definition: Definition {
+            id: "daily".into(),
+            title: "Daily review".into(),
+            description: String::new(),
+            rule: rule.clone(),
+            catch_up: CatchUp::Latest,
+            allow_multiple_devices: false,
+            action: Action::Agent {
+                prompt: "Summarize the garden notes".into(),
+            },
+        },
+        rule,
+        selected: [(device, 100)].into_iter().collect(),
+        paused: false,
+        withdrawn: false,
+        epoch,
+    };
+    store::save_schedules(
+        path,
+        id,
+        &[("daily".into(), schedule)].into_iter().collect(),
+    )?;
+    let mut progress = store::Progress::default();
+    progress.advance(
+        epoch,
+        store::Run {
+            due: 160,
+            status: store::Status::Completed,
+            conversation: Some("garden-00".into()),
+        },
+    );
+    store::save_progress(path, id, "daily", store::Stream::manual(device), &progress)
 }
 
 pub(crate) fn with_vault<T>(
@@ -343,6 +602,148 @@ fn write_private(path: &Path, contents: &str) -> Result<String, &'static str> {
     Ok(String::new())
 }
 
+fn save_mixed_conversation(
+    app: &tauri::AppHandle,
+    window: &str,
+    scope: &str,
+    id: &str,
+) -> Result<(), String> {
+    use serde_json::json;
+    use situate_core::conversation_history::HistoryEntry;
+
+    crate::workspaces::with_open_storage(app, window, scope, |location| {
+        let storage = crate::ai::local_storage(app, location)?;
+        let attachment =
+            storage.put_attachment("image/png", "beds.png", b"\x89PNG\r\n\x1a\n\0\xff")?;
+        let title = if id == "first-mixed-chat" {
+            "First garden record"
+        } else {
+            "Next garden record"
+        };
+        let chat = storage.create_conversation(id, title)?;
+        let user = HistoryEntry::new(
+            "user-1",
+            None,
+            "message",
+            json!({"message": {"role": "user", "timestamp": 1, "content": [
+                {"type": "text", "text": "Check the beds."},
+                {"type": "image", "mimeType": "image/png", "data": format!("attachment:{}", attachment.id)}
+            ]}}),
+        );
+        let reply = HistoryEntry::new(
+            "assistant-1",
+            Some("user-1".into()),
+            "message",
+            json!({"message": {"role": "assistant", "timestamp": 2, "usage": null,
+                "stopReason": "stop", "content": [{"type": "text", "text": "Check the soil."}]}}),
+        );
+        storage.append_conversation_entries(
+            id,
+            chat.revision,
+            &[user, reply],
+            Some("assistant-1"),
+        )?;
+        Ok(())
+    })
+}
+
+fn continue_garden_conversation(
+    app: &tauri::AppHandle,
+    window: &str,
+    scope: &str,
+) -> Result<(), String> {
+    use serde_json::json;
+    use situate_core::conversation_history::HistoryEntry;
+
+    crate::workspaces::with_open_storage(app, window, scope, |location| {
+        let storage = crate::ai::local_storage(app, location)?;
+        let chat = storage
+            .read_conversation_metadata("garden-00")?
+            .ok_or(INVALID)?;
+        let attachment =
+            storage.put_attachment("image/png", "garden-plan.png", b"\x89PNG\r\n\x1a\n\x01")?;
+        super::progress(
+            window,
+            "sync-continuation-attachment-stored",
+            serde_json::Value::Null,
+        );
+        let entries = [
+            HistoryEntry::new(
+                "water-request",
+                chat.selected_entry_id,
+                "message",
+                json!({"message":{"role":"user","timestamp":4,"content":[{"type":"text","text":"When should I water the seedlings?"},{"type":"image","mimeType":"image/png","data":format!("attachment:{}", attachment.id)}]}}),
+            ),
+            HistoryEntry::new(
+                "water-answer",
+                Some("water-request".into()),
+                "message",
+                json!({"message":{"role":"assistant","timestamp":5,"stopReason":"stop","usage":null,"content":[{"type":"text","text":"Water the seedlings on Friday."}]}}),
+            ),
+            HistoryEntry::new(
+                "water-run",
+                Some("water-answer".into()),
+                "run",
+                json!({"id":"water","state":"completed","startedAt":4,"endedAt":5,"references":[]}),
+            ),
+        ];
+        storage.append_conversation_entries(
+            "garden-00",
+            chat.revision,
+            &entries,
+            Some("water-run"),
+        )?;
+        super::progress(
+            window,
+            "sync-continuation-history-stored",
+            serde_json::Value::Null,
+        );
+        Ok(())
+    })
+}
+
+fn append_latch_reply(app: &tauri::AppHandle, window: &str, scope: &str) -> Result<(), String> {
+    use serde_json::json;
+    use situate_core::conversation_history::HistoryEntry;
+
+    crate::workspaces::with_open_storage(app, window, scope, |location| {
+        let storage = crate::ai::local_storage(app, location)?;
+        let chat = storage
+            .read_conversation_metadata("garden-00")?
+            .ok_or(INVALID)?;
+        if chat.selected_entry_id.as_deref() != Some("water-run") {
+            return Err(INVALID.into());
+        }
+        let entries = [
+            HistoryEntry::new(
+                "latch-request",
+                chat.selected_entry_id,
+                "message",
+                json!({"message":{"role":"user","timestamp":7,"content":[{"type":"text","text":"When should I fix the latch?"}]}}),
+            ),
+            HistoryEntry::new(
+                "latch-answer",
+                Some("latch-request".into()),
+                "message",
+                json!({"message":{"role":"assistant","timestamp":8,"stopReason":"stop","usage":null,"content":[{"type":"text","text":"Repair the latch tomorrow."}]}}),
+            ),
+            HistoryEntry::new(
+                "latch-run",
+                Some("latch-answer".into()),
+                "run",
+                json!({"id":"latch","state":"completed","startedAt":7,"endedAt":8,"references":[]}),
+            ),
+        ];
+        storage.append_conversation_entries(
+            "garden-00",
+            chat.revision,
+            &entries,
+            Some("latch-run"),
+        )?;
+        Ok(())
+    })
+}
+
 pub(super) async fn invoke(
     window: tauri::WebviewWindow,
     action: &str,
@@ -354,7 +755,9 @@ pub(super) async fn invoke(
     let recovery = exchange.join("recovery-key");
     let handoff = app.try_state::<Handoff>().ok_or(INVALID)?;
     match (STEP.get().copied(), window.label(), action) {
-        (Some("setup" | "restart"), label, "saveKey") if label.starts_with("workspace-") => {
+        (Some("setup" | "restart" | "quota-setup"), label, "saveKey")
+            if label.starts_with("workspace-") =>
+        {
             let key = key.ok_or(INVALID)?;
             situate_sync_protocol::RecoveryKey::parse(&key).map_err(|_| INVALID)?;
             write_private(&recovery, &key)
@@ -373,7 +776,88 @@ pub(super) async fn invoke(
                 }
             }
         }
-        (Some("setup" | "publisher"), label, "email" | "code")
+        (Some("setup" | "resume-setup"), label, "holdLegacySignIn")
+            if label.starts_with("workspace-") =>
+        {
+            let data = app.path().app_local_data_dir().map_err(|_| INVALID)?;
+            if data != root {
+                return Err(INVALID);
+            }
+            let mut slot = LEGACY_SIGN_IN_LEASE.lock().map_err(|_| INVALID)?;
+            if slot.is_some() {
+                return Err(INVALID);
+            }
+            *slot = app
+                .state::<Service>()
+                .hold_legacy_sign_in_for_smoke(&data, &handoff.email)
+                .map_err(|_| INVALID)?;
+            Ok(if slot.is_some() { "held" } else { "busy" }.into())
+        }
+        (Some("setup" | "resume-setup"), label, "releaseLegacySignIn")
+            if label.starts_with("workspace-") =>
+        {
+            LEGACY_SIGN_IN_LEASE
+                .lock()
+                .map_err(|_| INVALID)?
+                .take()
+                .ok_or(INVALID)?;
+            Ok(String::new())
+        }
+        (
+            Some(
+                step @ ("setup" | "returning" | "receiver-resume" | "replace-key" | "resume-setup"
+                | "quota-check"),
+            ),
+            label,
+            "assertSignInCount",
+        ) if label.starts_with("workspace-") => {
+            let expected = if matches!(
+                step,
+                "setup" | "replace-key" | "resume-setup" | "quota-check"
+            ) {
+                1
+            } else {
+                2
+            };
+            code(&handoff, expected, Some(SIGN_IN_SUBJECT))
+                .await
+                .map(|_| String::new())
+        }
+        (Some("quota-check"), label, "createLargeNote") if label.starts_with("workspace-") => {
+            use std::io::Write;
+            crate::workspaces::with_open_storage_root(
+                app,
+                label,
+                key.as_deref().ok_or(INVALID)?,
+                |workspace| {
+                    let write = || -> std::io::Result<()> {
+                        if workspace != root.join("Garden") {
+                            return Err(std::io::ErrorKind::PermissionDenied.into());
+                        }
+                        let mut file = fs::OpenOptions::new()
+                            .write(true)
+                            .create_new(true)
+                            .open(workspace.join("large-note.bin"))?;
+                        let mut state = 0xa97b_8c31_u32;
+                        let mut bytes = vec![0; 1024 * 1024];
+                        for _ in 0..12 {
+                            for word in bytes.chunks_exact_mut(4) {
+                                state ^= state << 13;
+                                state ^= state >> 17;
+                                state ^= state << 5;
+                                word.copy_from_slice(&state.to_le_bytes());
+                            }
+                            file.write_all(&bytes)?;
+                        }
+                        file.sync_all()
+                    };
+                    write().map_err(|_| INVALID.to_owned())
+                },
+            )
+            .map_err(|_| INVALID)?;
+            Ok(String::new())
+        }
+        (Some("setup" | "publisher" | "resume-setup" | "quota-setup"), label, "email" | "code")
             if label.starts_with("workspace-") =>
         {
             if action == "email" {
@@ -384,12 +868,80 @@ pub(super) async fn invoke(
         }
         (Some("receiver"), "main", "email") => Ok(handoff.email.clone()),
         (Some("receiver"), "main", "code") => code(&handoff, 2, None).await,
-        (Some(role @ ("publisher" | "receiver")), label, action)
+        (Some("receiver"), label, "email") if label.starts_with("workspace-") => {
+            Ok(handoff.email.clone())
+        }
+        (Some(role @ ("publisher" | "receiver")), label, "reauthCode")
+            if label.starts_with("workspace-") =>
+        {
+            let expected = if role == "publisher" { 3 } else { 4 };
+            code(&handoff, expected, Some(SIGN_IN_SUBJECT)).await
+        }
+        (Some("receiver"), label, action @ ("saveFirstMixedChat" | "saveNextMixedChat"))
+            if label.starts_with("workspace-") =>
+        {
+            let id = if action == "saveFirstMixedChat" {
+                "first-mixed-chat"
+            } else {
+                "next-mixed-chat"
+            };
+            save_mixed_conversation(app, label, key.as_deref().ok_or(INVALID)?, id)
+                .map_err(|_| INVALID)?;
+            Ok(String::new())
+        }
+        (Some("publisher"), label, "reviseGardenPlugin") if label.starts_with("workspace-") => {
+            use situate_core::plugins::sources;
+            crate::workspaces::with_open_storage(
+                app,
+                label,
+                key.as_deref().ok_or(INVALID)?,
+                |location| {
+                    let root = Path::new(&location.handle);
+                    let before = sources::read(root, "garden-review", "SKILL.md")?;
+                    sources::write(
+                        root,
+                        "garden-review",
+                        "SKILL.md",
+                        "Review the revised garden notes.\n",
+                        Some(&before.revision),
+                    )?;
+                    Ok(())
+                },
+            )
+            .map_err(|_| INVALID)?;
+            Ok(String::new())
+        }
+        (Some("publisher"), label, "saveGardenPlugin") if label.starts_with("workspace-") => {
+            crate::workspaces::with_open_storage(
+                app,
+                label,
+                key.as_deref().ok_or(INVALID)?,
+                |location| seed_plugin_history(Path::new(&location.handle)),
+            )
+            .map_err(|_| INVALID)?;
+            Ok(String::new())
+        }
+        (Some("receiver"), label, "continueGardenConversation")
+            if label.starts_with("workspace-") =>
+        {
+            continue_garden_conversation(app, label, key.as_deref().ok_or(INVALID)?)
+                .map_err(|_| INVALID)?;
+            Ok(String::new())
+        }
+        (Some("publisher"), label, "continueAfterDraft") if label.starts_with("workspace-") => {
+            append_latch_reply(app, label, key.as_deref().ok_or(INVALID)?).map_err(|_| INVALID)?;
+            Ok(String::new())
+        }
+        (Some(role @ ("publisher" | "receiver" | "receiver-resume")), label, action)
             if label == "main" || label.starts_with("workspace-") =>
         {
             pair_message(
                 &root,
-                role,
+                if role == "receiver-resume" {
+                    "receiver"
+                } else {
+                    role
+                },
                 action.strip_prefix("pair-").ok_or(INVALID)?,
                 key,
             )
@@ -405,15 +957,39 @@ pub(super) async fn invoke(
         (Some("account-deletion"), "main", "deletionCode") => {
             code(&handoff, 1, Some(ACCOUNT_DELETION_SUBJECT)).await
         }
-        (Some("restore" | "restart-restore"), "main", "email") => Ok(handoff.email.clone()),
-        (Some("restore"), "main", "code") => code(&handoff, 2, None).await,
+        (Some("restore" | "restart-restore" | "quota-restore"), "main", "email") => {
+            Ok(handoff.email.clone())
+        }
+        (Some("restore" | "quota-restore"), "main", "code") => code(&handoff, 2, None).await,
         (Some("restart-restore"), "main", "code") => code(&handoff, 2, Some(SIGN_IN_SUBJECT)).await,
         (Some("restart-restore"), "main", "restartCopy") => {
             read_private(&exchange.join("restart-copy"), 36)
         }
-        (Some("restore" | "restart-restore"), "main", "readKey") => {
+        (Some("replace-key"), label, "saveReplacementKey") if label.starts_with("workspace-") => {
+            let key = key.ok_or(INVALID)?;
+            situate_sync_protocol::RecoveryKey::parse(&key).map_err(|_| INVALID)?;
+            if key == read_private(&recovery, 128)? {
+                return Err(INVALID);
+            }
+            write_private(&exchange.join("replacement-key"), &key)
+        }
+        (Some("restore"), "main", "readOldKey") => {
             let key = read_private(&recovery, 128)?;
             fs::remove_file(recovery).map_err(|_| INVALID)?;
+            Ok(key)
+        }
+        (
+            Some(step @ ("restore" | "restart-restore" | "quota-restore" | "copy-deletion")),
+            "main",
+            "readKey",
+        ) => {
+            let path = if step == "restore" {
+                exchange.join("replacement-key")
+            } else {
+                recovery
+            };
+            let key = read_private(&path, 128)?;
+            fs::remove_file(path).map_err(|_| INVALID)?;
             Ok(key)
         }
         _ => Err(INVALID),
@@ -423,20 +999,39 @@ pub(super) async fn invoke(
 pub(super) fn inject(webview: &tauri::Webview<tauri::Wry>) -> tauri::Result<()> {
     let view = match (STEP.get().copied(), webview.label()) {
         (Some("setup"), label) if label.starts_with("workspace-") => "setup",
+        (Some("quota-setup"), label) if label.starts_with("workspace-") => "quota-setup",
+        (Some("quota-check"), "main") => "quota-check-chooser",
+        (Some("quota-check"), label) if label.starts_with("workspace-") => "quota-check",
+        (Some("quota-restore"), "main") => "quota-restore",
+        (Some("returning" | "replace-key"), "main") => "returning-chooser",
+        (Some("returning"), label) if label.starts_with("workspace-") => "returning",
+        (Some("replace-key"), label) if label.starts_with("workspace-") => "replace-key",
         (Some("restore"), "main") => "restore",
         (Some("restart-restore"), "main") => "restart-restore",
         (Some("copy-deletion"), "main") => "copy-deletion",
+        (Some("copy-deletion"), label) if label.starts_with("workspace-") => {
+            "copy-deletion-restored"
+        }
         (Some("account-deletion"), "main") => "account-deletion",
-        (Some("restore" | "restart-restore"), label) if label.starts_with("workspace-") => {
+        (Some("restore" | "restart-restore" | "quota-restore"), label)
+            if label.starts_with("workspace-") =>
+        {
             "restored"
         }
         (Some("restart"), label) if label.starts_with("workspace-") => "restart",
         (Some("publisher"), label) if label.starts_with("workspace-") => "publisher",
         (Some("receiver"), "main") => "pair",
         (Some("receiver"), label) if label.starts_with("workspace-") => "receiver",
+        (Some("resume-setup"), "main") => "resume-setup-chooser",
+        (Some("resume-setup"), label) if label.starts_with("workspace-") => "resume-setup",
+        (Some("receiver-resume"), "main") => "receiver-resume-chooser",
+        (Some("receiver-resume"), label) if label.starts_with("workspace-") => "receiver-resume",
         _ => return Ok(()),
     };
-    let pair = if matches!(view, "publisher" | "pair" | "receiver") {
+    let pair = if matches!(
+        view,
+        "publisher" | "pair" | "receiver" | "receiver-resume" | "receiver-resume-chooser"
+    ) {
         include_str!("sync-smoke-pair.js")
     } else {
         ""

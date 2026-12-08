@@ -786,6 +786,36 @@ fn local_resources_reject_symlink_escapes_and_special_files() {
     }
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn sync_can_capture_a_durable_draft_without_allowing_writes_during_editing() {
+    let root = workspace();
+    let session = test_content_session(ContentStore::open(root.path()).unwrap());
+    {
+        let mut content = session.inner.lock().unwrap();
+        content.pending_paths.insert("a.md".into());
+    }
+    assert!(with_capture_store(&session, root.path(), |_| ()).is_err());
+    let draft = Draft {
+        path: "a.md".into(),
+        base: None,
+        text: "Retained text".into(),
+    };
+    session
+        .inner
+        .lock()
+        .unwrap()
+        .store
+        .as_mut()
+        .unwrap()
+        .stage_draft(&draft)
+        .unwrap();
+    let captured =
+        with_capture_store(&session, root.path(), |store| store.drafts().unwrap()).unwrap();
+    assert_eq!(captured, vec![draft]);
+    assert!(with_sync_writer(&session, root.path(), |_| ()).is_err());
+}
+
 #[test]
 fn detach_rejects_retained_drafts_then_releases_exclusive_store_ownership() {
     let root = workspace();

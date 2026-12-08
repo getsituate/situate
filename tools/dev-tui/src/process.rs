@@ -200,20 +200,16 @@ pub async fn execute(
             command.env_remove(name);
         }
     }
-    if let Some((api, stopped, profile)) = &spec.desktop_sync {
-        if !*stopped.borrow() {
+    if let Some(instance) = &spec.desktop {
+        command.args(["--", &format!("--dev-client-profile={}", instance.profile)]);
+        if let Some((api, stopped)) = &spec.desktop_sync
+            && !*stopped.borrow()
+        {
             command.args([
-                "--",
                 &format!("--dev-sync-api-url={}", api.url),
                 &format!("--dev-sync-api-ca={}", api.ca),
                 &format!("--dev-sync-api-namespace={}", api.namespace),
-                &format!("--dev-sync-profile={profile}"),
             ]);
-        } else if *profile == "secondary" {
-            return Outcome {
-                error: Some(text::SYNC_PEER_REQUIRES_SERVICE.into()),
-                ..Outcome::default()
-            };
         }
     }
     if let Some(path) = &spec.diagnostics_manifest {

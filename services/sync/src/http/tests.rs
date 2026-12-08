@@ -27,10 +27,15 @@ const EMAIL: &str = "owner@example.test";
 struct Inbox {
     delivery: Option<(String, String)>,
     unavailable: bool,
+    allowed: Option<&'static str>,
     after_restart_delivery: Option<Box<dyn FnOnce() + Send>>,
 }
 
 impl MailDelivery for Inbox {
+    fn allows_recipient(&self, email: &str) -> bool {
+        self.allowed.is_none_or(|allowed| email == allowed)
+    }
+
     fn deliver(&mut self, email: &str, code: &Secret) -> Result<(), DeliveryFailed> {
         if self.unavailable {
             return Err(DeliveryFailed);
@@ -256,15 +261,14 @@ fn existing_account_verification_uses_the_signed_in_response_shape() {
 }
 
 #[test]
-fn rejects_unsupported_recipients_and_bodies_without_delivery_or_echo() {
+fn rejects_unsafe_input_and_bodies_without_delivery_or_echo() {
     fixture(async |state| {
         let app = local_router(state.clone());
         for email in [
-            "user@notexample.test",
-            "user@example.test.invalid",
-            "user@another.test",
-            "user@example.test,other@external.invalid",
+            "",
             "user\r\nBcc: other@example.test",
+            "contains\0nul",
+            &"x".repeat(1025),
         ] {
             empty(
                 call(&app, EMAIL_CODE, json!({"email": email})).await,
@@ -292,6 +296,49 @@ fn rejects_unsupported_recipients_and_bodies_without_delivery_or_echo() {
         )
         .await;
         assert!(state.lock().await.mail.delivery.is_none());
+    });
+}
+
+#[test]
+fn sends_and_verifies_a_code_for_the_approved_address_only() {
+    fixture(async |state| {
+        let allowed = "\"Owner..sync\"@signup.example.test";
+        let submitted = " \"Owner..sync\"@SIGNUP.EXAMPLE.TEST ";
+        state.lock().await.mail.allowed = Some(allowed);
+        let app = local_router(state.clone());
+        empty(
+            call(
+                &app,
+                EMAIL_CODE,
+                json!({"email": "other@signup.example.test"}),
+            )
+            .await,
+            StatusCode::FORBIDDEN,
+        )
+        .await;
+        assert!(state.lock().await.mail.delivery.is_none());
+        let reply = call(&app, EMAIL_CODE, json!({"email": submitted})).await;
+        assert_eq!(reply.status(), StatusCode::OK);
+        let body: Value =
+            serde_json::from_slice(&to_bytes(reply.into_body(), 4096).await.unwrap()).unwrap();
+        let (recipient, code) = state.lock().await.mail.delivery.take().unwrap();
+        assert_eq!(recipient, allowed);
+        let credential = hex::encode([1; 32]);
+        let reply = call(
+            &app,
+            VERIFY,
+            json!({
+                "email": submitted,
+                "challengeId": body["challengeId"],
+                "code": code,
+                "deviceCredential": credential,
+            }),
+        )
+        .await;
+        assert_eq!(reply.status(), StatusCode::OK);
+        let body: Value =
+            serde_json::from_slice(&to_bytes(reply.into_body(), 4096).await.unwrap()).unwrap();
+        assert_eq!(body["kind"], "creationRequired");
     });
 }
 

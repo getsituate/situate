@@ -2,8 +2,10 @@ import assert from "node:assert/strict";
 import { once } from "node:events";
 import {
   chmod,
+  mkdir,
   mkdtemp,
   readFile,
+  realpath,
   rm,
   symlink,
   writeFile,
@@ -17,7 +19,11 @@ import { syncForwardArguments } from "../../tools/native-vm.mjs";
 import { parseSmokeOptions } from "./native-smoke-runtime.mjs";
 import { validateSyncHandoff } from "./native-smoke-sync-handoff.mjs";
 import { loopbackRelay, syncWorkspaceSteps } from "./native-smoke-sync.mjs";
-import { pairBridge, verifyPairResolution } from "./native-smoke-sync-pair.mjs";
+import {
+  authorizationObservations,
+  pairBridge,
+  verifyPairResolution,
+} from "./native-smoke-sync-pair.mjs";
 import { readPackage, stagePackage } from "./native-vm-package.mjs";
 import { main as nativeMain } from "./test-native.mjs";
 
@@ -41,6 +47,68 @@ const sync = {
   ).trim(),
 };
 
+test("the native pairing script registers both device journeys", async () => {
+  const source = await readFile(
+    new URL(
+      "../app/src-tauri/tests/support/sync-smoke-pair.js",
+      import.meta.url,
+    ),
+    "utf8",
+  );
+  const window = { nativeSmokeWait: {} };
+  runInNewContext(source, { window });
+  assert.equal(typeof window.syncSmokePair.publisher, "function");
+  assert.equal(typeof window.syncSmokePair.receiver, "function");
+});
+
+test("the restarted receiver opens and later reopens the same remembered workspace", async () => {
+  const [pair, script] = await Promise.all(
+    ["sync-smoke-pair.js", "sync-smoke.js"].map((name) =>
+      readFile(
+        new URL(`../app/src-tauri/tests/support/${name}`, import.meta.url),
+        "utf8",
+      ),
+    ),
+  );
+  const calls = [];
+  const location = { name: "Paired garden", id: "original-binding-folder" };
+  const window = {
+    syncSmokeStep: "receiver-resume-chooser",
+    nativeSmokeWait: {
+      wait: (condition) => condition(),
+      invoke: async (method, args) => {
+        calls.push([method, args]);
+        if (method === "workspace_snapshot")
+          return {
+            ready: true,
+            current: null,
+            open: [],
+            known: [location],
+          };
+        if (method === "smoke_sync" && args.action === "pair-reopenPaused")
+          return "1";
+        return true;
+      },
+    },
+  };
+  runInNewContext(pair, { window });
+  await runInNewContext(script, { window });
+  const open = ["workspace_action", { action: "open", id: location.id }];
+  assert.deepEqual(
+    JSON.parse(
+      JSON.stringify(
+        calls.filter(
+          ([method]) =>
+            method === "workspace_action" ||
+            method === "smoke_sync" ||
+            method === "finish_smoke_test",
+        ),
+      ),
+    ),
+    [open, ["smoke_sync", { action: "pair-reopenPaused" }], open],
+  );
+});
+
 async function temporary(t, path = tmpdir()) {
   const directory = await mkdtemp(join(path, "sync-vm-"));
   t.after(() => rm(directory, { recursive: true, force: true }));
@@ -50,13 +118,30 @@ async function temporary(t, path = tmpdir()) {
 const syncFlags = [
   "--sync-workspace",
   "--sync-workspace-ongoing",
+  "--sync-workspace-quota",
+  "--sync-workspace-authorization",
   "--sync-workspace-restart",
   "--sync-workspace-copy-deletion",
   "--sync-workspace-account-deletion",
 ];
 
+test("a quota journey uses a separate seed and restores the predecessor", () => {
+  assert.deepEqual(syncWorkspaceSteps({ quota: true }), [
+    "quota-setup",
+    "quota-check",
+    "quota-restore",
+  ]);
+  assert.throws(() => syncWorkspaceSteps({ quota: true, restart: true }));
+});
+
 test("deletion journeys have independent setup profiles and do not replace restore or restart", () => {
-  assert.deepEqual(syncWorkspaceSteps(), ["setup", "restore"]);
+  assert.deepEqual(syncWorkspaceSteps(), [
+    "setup",
+    "resume-setup",
+    "replace-key",
+    "restore",
+    "returning",
+  ]);
   assert.deepEqual(syncWorkspaceSteps({ restart: true }), [
     "restart",
     "restart-restore",
@@ -167,6 +252,60 @@ test("the guest package carries only bounded public trust inputs for the selecte
   }
 });
 
+test("the first upload requires both its publication event and a settled status", async () => {
+  const script = await readFile(
+    new URL(
+      "../app/src-tauri/tests/support/sync-smoke-publication.js",
+      import.meta.url,
+    ),
+    "utf8",
+  );
+  for (const finalStatus of ["published", "pending"]) {
+    const window = {};
+    runInNewContext(script, { window });
+    const stages = [];
+    let receive;
+    let unsubscribed = false;
+    let reads = 0;
+    const result = window.waitForSyncSmokePublication({
+      scope: "source",
+      listen: (callback) => {
+        receive = callback;
+        return () => {
+          unsubscribed = true;
+        };
+      },
+      start: () => receive("source"),
+      wait: async (ready, message, { timeout }) => {
+        assert.ok(timeout > 0);
+        for (let attempt = 0; attempt < 2; attempt++) {
+          if (await ready()) return;
+        }
+        throw new Error(message);
+      },
+      readStatus: () => ({
+        kind: "status",
+        status: ++reads === 1 ? "pending" : finalStatus,
+      }),
+      readDialog: () => ({}),
+      report: (stage) => stages.push(stage),
+    });
+    if (finalStatus === "published") {
+      await result;
+      assert.deepEqual(stages, [
+        "published-event-no-dialog",
+        "status-pending",
+        "status-published",
+      ]);
+    } else {
+      await assert.rejects(result, /First upload was not confirmed/);
+      assert.deepEqual(stages, ["published-event-no-dialog", "status-pending"]);
+    }
+    assert.equal(reads, 2);
+    assert.ok(unsubscribed);
+  }
+});
+
 test("restart mail waits for the shared cooldown measured from the first observed sign-in email", async () => {
   const observed = 5000;
   let now = observed + 60000;
@@ -260,12 +399,24 @@ test("the guest relay reaches the owned Unix socket through an ephemeral loopbac
   }
 });
 
-for (const matches of [true, false]) {
-  test(`pair bridge ${matches ? "accepts identical" : "rejects different"} independent code displays`, async (t) => {
+for (const [matches, authorization] of [
+  [true, false],
+  [false, false],
+  [true, true],
+]) {
+  const scenario = authorization
+    ? "enabling only authorization checkpoints"
+    : matches
+      ? "accepting identical fresh code displays"
+      : "rejecting different fresh code displays";
+  test(`pair bridge requires a denied request before ${scenario}`, async (t) => {
     const path = join(await temporary(t, "/tmp"), "pair.sock");
     const gate = [];
+    let restoreAbsent = false;
+    const checkpoints = [];
     let directoryBytesVerified = false;
     let writeBytesVerified = false;
+    let offlineBytesVerified = false;
     const bridge = await pairBridge(
       path,
       {
@@ -279,7 +430,15 @@ for (const matches of [true, false]) {
         },
       },
       {
+        authorization: authorization
+          ? async (stage) => checkpoints.push(stage)
+          : undefined,
+        verifyDenied: async () => assert.ok(restoreAbsent),
         verifyOffline: async () => gate.push("checked"),
+        verifyOfflineClose: async () => {
+          assert.ok(offlineBytesVerified);
+          gate.push("offline note checked");
+        },
         verifyDirectoryAbsent: async () => gate.push("directory absent"),
         verifyDirectoryReceived: async () => {
           assert.ok(directoryBytesVerified);
@@ -300,23 +459,138 @@ for (const matches of [true, false]) {
       return reply;
     };
     try {
-      assert.equal(await send("publisher code 12AB-CD34"), "");
-      assert.equal(await send("publisher matched"), "");
-      assert.equal(await send("publisher code 12AB-CD34"), "!");
+      const copy = "01".repeat(16);
+      const approver = "ab".repeat(16);
+      const requester = "cd".repeat(16);
+      const denied = "ef".repeat(32);
+      const fresh = "98".repeat(32);
+      const code = "12AB-CD34";
+      assert.equal(await send(`publisher references ${copy}:${approver}`), "");
+      assert.equal(await send(`receiver offer ${requester}:${fresh}`), "!");
       assert.equal(
-        await send(`receiver code ${matches ? "12AB-CD34" : "AB12-34CD"}`),
+        await send(`receiver deniedOffer ${approver}:${denied}`),
+        "!",
+      );
+      assert.equal(
+        await send(`receiver deniedOffer ${requester}:${denied}`),
         "",
       );
-      assert.equal(await send("receiver matched"), matches ? "yes" : "!");
-      assert.equal(await send("receiver code"), "!");
+      assert.equal(await send(`publisher code ${denied}:${code}`), "");
+      assert.equal(await send(`publisher matched ${denied}`), "");
+      assert.equal(await send(`publisher code ${denied}:${code}`), "!");
+      assert.equal(await send(`publisher awaitDenial ${denied}`), "!");
+      assert.equal(await send(`receiver code ${denied}:${code}`), "");
+      assert.equal(await send(`receiver matched ${denied}`), "yes");
+      assert.equal(await send(`receiver denied ${denied}`), "!");
+      assert.equal(await send(`receiver awaitDenial ${denied}`), "!");
+      assert.equal(await send(`publisher awaitDenial ${fresh}`), "!");
+      assert.equal(await send(`publisher awaitDenial ${denied}`), "");
+      assert.equal(await send(`receiver denied ${denied}`), "!");
+      restoreAbsent = true;
+      assert.equal(await send(`receiver denied ${denied}`), "");
+      assert.equal(await send(`receiver offer ${requester}:${fresh}`), "!");
+      assert.equal(await send(`publisher denialSeen ${denied}`), "");
+      assert.equal(await send(`receiver offline 1`), "!");
+      assert.equal(await send(`receiver offer ${requester}:${denied}`), "!");
+      assert.equal(
+        await send(`receiver offer ${"34".repeat(16)}:${fresh}`),
+        "!",
+      );
+      assert.equal(await send(`receiver offer ${requester}:${fresh}`), "");
+      assert.equal(await send(`publisher code ${denied}:${code}`), "!");
+      assert.equal(await send(`publisher matched ${denied}`), "!");
+      assert.equal(await send(`receiver code ${fresh}:${code}`), "");
+      assert.equal(await send(`receiver matched ${fresh}`), "");
+      assert.equal(await send("receiver offline 1"), "!");
+      assert.equal(
+        await send(`publisher code ${fresh}:${matches ? code : "AB12-34CD"}`),
+        "",
+      );
+      assert.equal(
+        await send(`receiver matched ${fresh}`),
+        matches ? "yes" : "!",
+      );
+      if (!matches) {
+        assert.equal(await send("receiver offline 1"), "!");
+        assert.deepEqual(gate, []);
+        return;
+      }
+      const ownerBinding = "12345678-0000-4000-8000-0123456789ab";
+      const peerBinding = "98765432-0000-4000-8000-0123456789ab";
+      assert.equal(
+        await send("receiver authorization"),
+        authorization ? "1" : "",
+      );
+      assert.equal(await send("receiver signedOut 1"), "!");
+      if (authorization) {
+        assert.equal(await send(`receiver ownerBase ${ownerBinding}`), "!");
+        assert.equal(await send(`publisher ownerBase ${ownerBinding}`), "");
+        assert.equal(await send(`receiver peerBase ${peerBinding}`), "");
+        assert.equal(await send("receiver signedOut 1"), "");
+        assert.equal(await send("publisher ownerLost 1"), "");
+        assert.equal(await send("publisher ownerRenewed 1"), "!");
+        assert.equal(await send("receiver peerLost 1"), "");
+        assert.equal(await send("publisher ownerRenewed 1"), "");
+        assert.equal(await send("publisher fenced 1"), "!");
+        assert.equal(await send("receiver peerRenewed 1"), "");
+        assert.equal(await send("publisher fenced 1"), "");
+        assert.equal(await send("receiver peerBlocked 1"), "!");
+        assert.equal(await send("receiver peerTried 1"), "");
+        assert.equal(await send("publisher ownerWrote 1"), "");
+        assert.throws(
+          () => bridge.verifyAuthorizationComplete(),
+          /final check/,
+        );
+        assert.equal(await send("receiver peerBlocked 1"), "");
+        bridge.verifyAuthorizationComplete();
+        assert.equal(await send("receiver offline 1"), "!");
+        assert.deepEqual(checkpoints, [
+          "ownerBase",
+          "peerBase",
+          "signedOut",
+          "ownerLost",
+          "peerLost",
+          "ownerRenewed",
+          "peerRenewed",
+          "fenced",
+          "peerTried",
+          "ownerWrote",
+          "peerBlocked",
+        ]);
+        assert.deepEqual(gate, []);
+        return;
+      }
+      assert.equal(await send(`publisher ownerBase ${ownerBinding}`), "!");
       assert.equal(await send("publisher offline 1"), "!");
       assert.equal(await send("receiver online 1"), "!");
+      assert.equal(await send("receiver closeOffline 1796620000000"), "!");
+      assert.equal(
+        await send("receiver binding 83901d28-121a-4f08-a0c5-406aad7c7c17"),
+        "",
+      );
+      assert.equal(await send("receiver closeOffline 1796620000000"), "");
+      assert.equal(await send("receiver offlineClosed 1"), "!");
+      assert.equal(await send("receiver offlineReopen 1"), "!");
+      offlineBytesVerified = true;
+      assert.equal(await send("receiver offlineClosed 1"), "");
+      assert.equal(await send("receiver offlineSynced 1"), "!");
+      assert.equal(await send("receiver offlineReopen 1"), "");
+      assert.equal(await send("receiver offline 1"), "!");
+      assert.equal(await send("receiver offlineSynced 1"), "");
       assert.equal(await send("receiver offline 1"), "");
       assert.equal(await send("receiver transfer 1"), "!");
       assert.equal(await send("publisher following 1"), "");
       assert.equal(await send("receiver transfer 1"), "");
       assert.equal(await send("receiver online 1"), "");
-      assert.deepEqual(gate, [false, 65536, "checked", true]);
+      assert.deepEqual(gate, [
+        false,
+        "offline note checked",
+        true,
+        false,
+        65536,
+        "checked",
+        true,
+      ]);
       const revision = "ae".repeat(20);
       assert.equal(await send(`publisher directory ${revision}`), "!");
       assert.equal(await send("receiver directoryReady 1"), "");
@@ -361,11 +635,50 @@ for (const matches of [true, false]) {
       assert.equal(await send(`receiver resolutionSent ${copyId}`), "");
       assert.equal(await send("publisher resolutionSent"), copyId);
       assert.equal(await send("publisher continued 1"), "");
+      assert.equal(await send("receiver stopped 1"), "!");
+      assert.equal(await send("receiver firstMixOffline 1"), "");
+      assert.equal(await send("receiver firstMixHead 1"), "!");
+      assert.equal(await send("publisher firstMixNote 1"), "");
+      assert.equal(await send("receiver firstMixChat 1"), "");
+      assert.equal(await send("receiver firstMixHead 1"), "");
+      assert.equal(await send("publisher firstMixMerged 1"), "");
+      assert.equal(await send("receiver nextMixOffline 1"), "");
+      assert.equal(await send("publisher nextMixNote 1"), "");
+      assert.equal(await send("publisher nextMixHead 1"), "!");
+      assert.equal(await send("receiver nextMixChat 1"), "");
+      assert.equal(await send("publisher nextMixHead 1"), "");
+      assert.equal(await send("receiver nextMixMerged 1"), "");
+      assert.equal(await send("receiver settingsApplied 1"), "!");
+      assert.equal(await send("publisher settingsHead 1"), "");
+      assert.equal(await send("receiver settingsApplied 1"), "");
+      assert.equal(await send("receiver continuedChat 1"), "");
+      assert.equal(await send("publisher chatApplied 1"), "");
+      assert.equal(await send("publisher pluginHead 1"), "");
+      assert.equal(await send("receiver pluginApplied 1"), "");
+      assert.equal(await send("publisher scheduleHead 1"), "!");
+      assert.equal(await send("publisher pluginRevision 1"), "");
+      assert.equal(await send("receiver revisionSeen 1"), "");
+      assert.equal(await send("publisher scheduleHead 1"), "");
+      assert.equal(await send("receiver scheduleSeen 1"), "");
+      assert.equal(await send("receiver draftReady 1"), "!");
+      assert.equal(await send("receiver draftReady 1796620000000"), "");
+      assert.equal(await send("publisher draftOnline 1"), "");
+      assert.equal(await send("publisher draftHead 1"), "");
+      assert.equal(await send("publisher receiveHead 1"), "!");
+      assert.equal(await send("publisher receiveCut 1"), "!");
+      assert.equal(await send("receiver draftStored 1"), "!");
+      const advanced = bridge.advanceInterruptedReceive();
+      assert.equal(await send("publisher receiveCut"), "1");
+      assert.equal(await send("publisher receiveHead 1"), "");
+      await advanced;
+      assert.equal(await send("receiver draftStored 1"), "");
+      assert.equal(await send("publisher draftNewHead 1"), "");
+      assert.equal(await send("receiver draftUpdated 1"), "");
       assert.equal(await send("receiver stopped 1"), "");
       assert.equal(await send("receiver reopenPaused 1"), "!");
       assert.equal(await send("publisher last 1"), "");
       assert.equal(await send("receiver reopenPaused 1"), "");
-      assert.deepEqual(gate.slice(4), [
+      assert.deepEqual(gate.slice(7), [
         "directory absent",
         "directory verified",
         "write verified",
@@ -373,12 +686,69 @@ for (const matches of [true, false]) {
         "publisher false",
         "publisher true",
         true,
+        false,
+        "publisher false",
+        true,
+        "publisher true",
+        false,
+        "publisher false",
+        "publisher true",
+        true,
+        "publisher false",
+        "publisher true",
       ]);
     } finally {
       await bridge.close();
     }
   });
 }
+
+test("authorization checkpoints preserve the peer folder and exact integrated cursor", async (t) => {
+  const root = await temporary(t);
+  const profile = join(root, "receiver");
+  const cursorDir = join(profile, "sync-integration-v2");
+  const workspace = join(root, "workspace-smoke-123", "Paired garden");
+  await Promise.all([
+    mkdir(cursorDir, { recursive: true }),
+    mkdir(workspace, { recursive: true }),
+  ]);
+  const location = { name: "Paired garden", handle: workspace };
+  await writeFile(
+    join(profile, "workspaces-v1.json"),
+    JSON.stringify({ known: [location], restore: [location] }),
+  );
+  const binding = "98765432-0000-4000-8000-0123456789ab";
+  const cursor = (head) =>
+    writeFile(
+      join(cursorDir, binding),
+      Buffer.concat([
+        Buffer.alloc(32),
+        Buffer.from(
+          JSON.stringify({
+            integrated: { head },
+            integrated_at: 1700000000000,
+          }),
+        ),
+      ]),
+    );
+  await cursor({ revision: "first" });
+  await writeFile(
+    join(workspace, "gate.md"),
+    "The garden gate opens at ten.\n",
+  );
+  const check = authorizationObservations(await realpath(root));
+  await check("peerBase", "receiver", binding);
+  await check("peerLost", "receiver", "1");
+  await check("peerRenewed", "receiver", "1");
+  await assert.rejects(check("peerBlocked", "receiver", "1"));
+  await writeFile(
+    join(workspace, "gate.md"),
+    "The garden gate needs a new latch.\n",
+  );
+  await check("peerBlocked", "receiver", "1");
+  await cursor({ revision: "new" });
+  await assert.rejects(check("peerBlocked", "receiver", "1"));
+});
 
 test("paired resolution requires exact merged bytes, task identities and no duplicate", async (t) => {
   const source = await temporary(t);

@@ -4,6 +4,8 @@ use git2::{ObjectType, Odb, Oid, Repository};
 use sha1collisiondetection::Sha1CD;
 use std::{collections::HashSet, io, str};
 
+const MIGRATION_REFS: &str = "refs/situate/migrations/plugin-manifests/";
+
 const MAX_INFLATED_OBJECT: usize = 2 * 1024 * 1024;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -17,13 +19,16 @@ pub(super) fn entry(parts: &[&str], directory: bool) -> bool {
     match (parts, directory) {
         (["objects" | "refs" | "hooks" | "info"], true)
         | (["objects", "pack" | "info"], true)
-        | (["refs", "heads" | "tags"], true)
+        | (["refs", "heads" | "tags" | "situate"], true)
+        | (["refs", "situate", "migrations"], true)
+        | (["refs", "situate", "migrations", "plugin-manifests"], true)
         | (["HEAD" | "config" | "description"], false)
         | (["info", "exclude"], false)
         | (["hooks", "README.sample"], false)
         | (["refs", "heads", "main"], false) => true,
         (["objects", prefix], true) => hex(prefix, 2),
         (["objects", prefix, suffix], false) => hex(prefix, 2) && hex(suffix, 38),
+        (["refs", "situate", "migrations", "plugin-manifests", source], false) => hex(source, 40),
         _ => false,
     }
 }
@@ -54,11 +59,7 @@ pub(super) fn validate(
     if read("HEAD")? != b"ref: refs/heads/main\n" {
         return Err(invalid());
     }
-    let head = str::from_utf8(read("refs/heads/main")?).map_err(|_| invalid())?;
-    let head = head
-        .strip_suffix('\n')
-        .filter(|value| hex(value, 40))
-        .ok_or_else(invalid)?;
+    let head = parse_ref(read("refs/heads/main")?)?;
     validate_config(read("config")?)?;
     for (name, hash) in [
         ("description", "9635f1b7e12c045212819dd934d809ef07efa2f4"),
@@ -123,11 +124,36 @@ pub(super) fn validate(
         objects += 1;
     }
     let repo = Repository::from_odb(odb).map_err(io::Error::other)?;
-    let head = Oid::from_str(head).map_err(|_| invalid())?;
-    validate_graph(&repo, head, scope, objects)?;
+    let directory = format!("{prefix}{MIGRATION_REFS}");
+    let mut migrated = Vec::new();
+    for (&path, &bytes) in files {
+        let Some(source) = path.strip_prefix(&directory) else {
+            continue;
+        };
+        let target = parse_ref(bytes.ok_or_else(invalid)?)?;
+        let source = Oid::from_str(source).map_err(|_| invalid())?;
+        if scope != Scope::Source
+            || (source != head
+                && !repo
+                    .graph_descendant_of(head, source)
+                    .map_err(io::Error::other)?)
+        {
+            return Err(invalid());
+        }
+        crate::content::git_snapshot::validate_manifest_migration(&repo, source, target)
+            .map_err(|_| invalid())?;
+        migrated.push(target);
+    }
+    validate_graph(
+        &repo,
+        std::iter::once(head).chain(migrated.iter().copied()),
+        scope,
+        objects,
+    )?;
     if let Some((plugin, revision)) = manifest {
         let revision = Oid::from_str(revision).map_err(|_| invalid())?;
         if revision != head
+            && !migrated.contains(&revision)
             && !repo
                 .graph_descendant_of(head, revision)
                 .map_err(|_| invalid())?
@@ -150,11 +176,28 @@ pub(super) fn validate(
     Ok((repo, head))
 }
 
-fn validate_graph(repo: &Repository, head: Oid, scope: Scope, objects: usize) -> io::Result<()> {
+fn parse_ref(bytes: &[u8]) -> io::Result<Oid> {
+    let text =
+        str::from_utf8(bytes).map_err(|_| invalid("Unsupported plugin history reference"))?;
+    let value = text
+        .strip_suffix('\n')
+        .filter(|name| hex(name, 40))
+        .ok_or_else(|| invalid("Unsupported plugin history reference"))?;
+    Oid::from_str(value).map_err(|_| invalid("Unsupported plugin history reference"))
+}
+
+fn validate_graph(
+    repo: &Repository,
+    roots: impl Iterator<Item = Oid>,
+    scope: Scope,
+    objects: usize,
+) -> io::Result<()> {
     let invalid = || invalid("Unsupported plugin history tree");
     let odb = repo.odb().map_err(io::Error::other)?;
     let mut seen = HashSet::new();
-    let mut pending = vec![(head, ObjectType::Commit, false)];
+    let mut pending: Vec<_> = roots
+        .map(|root| (root, ObjectType::Commit, false))
+        .collect();
     while let Some((id, kind, root)) = pending.pop() {
         if odb.read_header(id).map_err(|_| invalid())?.1 != kind {
             return Err(invalid());

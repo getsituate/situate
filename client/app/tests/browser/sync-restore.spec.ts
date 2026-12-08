@@ -177,7 +177,7 @@ test("restores the selected copy only after explicit download and resumes the sa
   await start(page);
   await button(page, /^Bring a workspace from sync/).click();
   await page.getByLabel("Email address").fill(email);
-  await button(page, "Use saved sign-in").click();
+  await button(page, "Sign in").click();
   await button(page, "Continue").click();
   await expect(
     page.getByRole("heading", { name: "Synced workspaces" }),
@@ -254,7 +254,7 @@ test("pairs only the explicitly selected copy and device before offering a downl
   await start(page, true, true, true);
   await button(page, /^Bring a workspace from sync/).click();
   await page.getByLabel("Email address").fill(email);
-  await button(page, "Use saved sign-in").click();
+  await button(page, "Sign in").click();
   await button(page, "Continue").click();
   await button(page, "Select workspace 5ca3 c27b").click();
   await expect(button(page, "Approve on another device")).toHaveCount(0);

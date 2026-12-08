@@ -230,6 +230,7 @@ function dismissError() {
   <SyncSignIn
     v-if="step === 'signIn'"
     setup
+    :scope="scope"
     @close="close"
     @continue="continueWith"
   />

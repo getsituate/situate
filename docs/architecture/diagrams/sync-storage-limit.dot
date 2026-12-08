@@ -3,10 +3,16 @@ digraph SyncStorageLimit {
   node [shape=box, style="rounded,filled", fillcolor="#f6f3ee", color="#6a5c70", fontcolor="#30203e", fontname="Helvetica", fontsize=15, margin="0.18,0.12", penwidth=1.2];
   edge [color="#6a5c70", fontcolor="#30203e", fontname="Helvetica", fontsize=12, arrowsize=0.75];
 
-  attempt [label="Situate attempts to sync\nlocal changes"];
   blocked [label="Storage limit blocks sync"];
-  explain [label="See what blocked the transfer"];
+  indicator [label="Sync indicator marks the problem"];
+  check [label="Check again in\nSynchronization settings"];
+  explain [label="Error dialog explains the limit"];
   local [label="Keep working locally\nChanges are retained", fillcolor="#eee7f9", color="#6232bc"];
 
-  attempt -> blocked -> explain -> local;
+  blocked -> indicator [label="Background check"];
+  indicator -> check;
+  check -> explain [label="Still blocked"];
+  blocked -> explain [label="User requested the check"];
+  indicator -> local;
+  explain -> local;
 }

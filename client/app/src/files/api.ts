@@ -7,6 +7,11 @@ export interface TextVersion {
   text: string;
   revision: string;
 }
+export interface ReceivedDraft {
+  path: string;
+  text: string;
+  revision: string;
+}
 export interface FileEntry {
   path: string;
   isDirectory: boolean;
@@ -47,6 +52,7 @@ export interface DeletedEntry {
 export interface FilesSnapshot {
   writable: boolean;
   canExport?: boolean;
+  hasReceivedDrafts?: boolean;
   reason: string | null;
   entries: FileEntry[];
   drafts: Draft[];
@@ -61,6 +67,13 @@ export type DistributiveOmit<T, K extends PropertyKey> = T extends unknown
   : never;
 type RequestBody = StrictUnion<
   | { operation: "snapshot"; includeDeleted?: boolean }
+  | { operation: "receivedDrafts" }
+  | {
+      operation: "recoverDraftCopy";
+      path: string;
+      expectedRevision: string;
+      destination: string;
+    }
   | { operation: "detach"; force?: boolean }
   | { operation: "quitReady" | "cancelQuit"; token: string }
   | { operation: "read"; path: string; text?: string }
@@ -123,6 +136,7 @@ export type FilesRequest = RequestBody & {
 export type FilesOperation = FilesRequest["operation"];
 type Success = { status: "ok" } & StrictUnion<
   | { snapshot: FilesSnapshot }
+  | { receivedDrafts: ReceivedDraft[] }
   | { document: FileDocument }
   | { document: FileDocument; tasks: TaskEntry[] }
   | { reference: ContentReference }
@@ -192,55 +206,59 @@ type SaveReply = ReplyStatus<
   "saved" | "savedHistoryFailed" | "savedDraftCleanupFailed"
 >;
 type StructureReply = EmptyReply | ReplyStatus<"partialFailure">;
-export type FilesReplyFor<O extends FilesOperation> = O extends "snapshot"
-  ? Extract<Success, { snapshot: FilesSnapshot }>
-  : O extends "captureReference"
-    ? Extract<Success, { reference: ContentReference }>
-    : O extends "inspectTasks"
-      ? Extract<Success, { tasks: TaskEntry[] }> | ReplyStatus<"deleted">
-      : O extends "resolveReference"
-        ? | Extract<
-              Success,
-              { reference: ContentReference; document: FileDocument }
-            >
-          | ReplyStatus<"deleted">
-        : O extends "read"
-          ? DocumentReply | ReplyStatus<"deleted" | "binary">
-          : O extends "revision"
-            ? DocumentReply | ReplyStatus<"deleted">
-            : O extends "history"
-              ? Extract<Success, { history: HistoryEntry[] }>
-              : O extends "resource"
-                ? Extract<Success, { dataUrl: string }>
-                : O extends "save"
-                  ? | SaveReply
-                    | ReplyStatus<
-                        | "conflict"
-                        | "changed"
-                        | "deleted"
-                        | "identityConfirmation"
-                      >
-                  : O extends "resolve"
-                    ? | SaveReply
-                      | ReplyStatus<"conflict" | "changed" | "deleted">
-                    : O extends "create"
-                      ? SaveReply
-                      : O extends "restore" | "revert"
-                        ? | StructureReply
-                          | SaveReply
+export type FilesReplyFor<O extends FilesOperation> = O extends "receivedDrafts"
+  ? Extract<Success, { receivedDrafts: ReceivedDraft[] }>
+  : O extends "recoverDraftCopy"
+    ? SaveReply
+    : O extends "snapshot"
+      ? Extract<Success, { snapshot: FilesSnapshot }>
+      : O extends "captureReference"
+        ? Extract<Success, { reference: ContentReference }>
+        : O extends "inspectTasks"
+          ? Extract<Success, { tasks: TaskEntry[] }> | ReplyStatus<"deleted">
+          : O extends "resolveReference"
+            ? | Extract<
+                  Success,
+                  { reference: ContentReference; document: FileDocument }
+                >
+              | ReplyStatus<"deleted">
+            : O extends "read"
+              ? DocumentReply | ReplyStatus<"deleted" | "binary">
+              : O extends "revision"
+                ? DocumentReply | ReplyStatus<"deleted">
+                : O extends "history"
+                  ? Extract<Success, { history: HistoryEntry[] }>
+                  : O extends "resource"
+                    ? Extract<Success, { dataUrl: string }>
+                    : O extends "save"
+                      ? | SaveReply
+                        | ReplyStatus<
+                            | "conflict"
+                            | "changed"
+                            | "deleted"
+                            | "identityConfirmation"
+                          >
+                      : O extends "resolve"
+                        ? | SaveReply
                           | ReplyStatus<"conflict" | "changed" | "deleted">
-                        : O extends
-                              | "mkdir"
-                              | "rename"
-                              | "copy"
-                              | "delete"
-                              | "historicalCopy"
-                          ? StructureReply
-                          : O extends "openExternal"
-                            ? EmptyReply | DocumentReply
-                            : O extends "export"
-                              ? EmptyReply | ReplyStatus<"cancelled">
-                              : EmptyReply;
+                        : O extends "create"
+                          ? SaveReply
+                          : O extends "restore" | "revert"
+                            ? | StructureReply
+                              | SaveReply
+                              | ReplyStatus<"conflict" | "changed" | "deleted">
+                            : O extends
+                                  | "mkdir"
+                                  | "rename"
+                                  | "copy"
+                                  | "delete"
+                                  | "historicalCopy"
+                              ? StructureReply
+                              : O extends "openExternal"
+                                ? EmptyReply | DocumentReply
+                                : O extends "export"
+                                  ? EmptyReply | ReplyStatus<"cancelled">
+                                  : EmptyReply;
 
 type Validator = (value: unknown) => boolean;
 const string: Validator = (value) => typeof value === "string";
@@ -299,6 +317,7 @@ const snapshot = object(
   },
   {
     canExport: boolean,
+    hasReceivedDrafts: boolean,
     deleted: array(
       object({ path: string, revision: string, isDirectory: boolean }),
     ),
@@ -323,6 +342,7 @@ const saveOperations: FilesOperation[] = [
   "save",
   "resolve",
   "create",
+  "recoverDraftCopy",
   "restore",
   "revert",
 ];
@@ -348,6 +368,14 @@ export function validateFilesReply(
 ): FilesReply {
   const validators: Validator[] = [];
   if (operation === "snapshot") validators.push(status("ok", { snapshot }));
+  if (operation === "receivedDrafts")
+    validators.push(
+      status("ok", {
+        receivedDrafts: array(
+          object({ path: string, text: string, revision: string }),
+        ),
+      }),
+    );
   if (operation === "captureReference")
     validators.push(
       status("ok", {
@@ -473,6 +501,8 @@ const diagnosticActions: Record<FilesOperation, string> = {
   history: "history",
   revision: "read",
   restore: "restore",
+  receivedDrafts: "open",
+  recoverDraftCopy: "save",
   historicalCopy: "copy",
   revert: "restore",
   openExternal: "open",

@@ -33,7 +33,19 @@ pub(crate) struct LocalHttp {
     origin: Url,
     http: reqwest::Client,
     service_namespace: [u8; 32],
-    profile: Option<&'static str>,
+    profile: Option<String>,
+}
+
+#[cfg(any(test, all(dev, debug_assertions)))]
+fn is_desktop_profile(profile: &str) -> bool {
+    matches!(profile, "primary" | "secondary")
+        || profile
+            .strip_prefix("client-")
+            .is_some_and(|number| match number.as_bytes() {
+                [b'3'..=b'9'] => true,
+                [b'1'..=b'9', b'0'..=b'9', tail @ ..] => tail.iter().all(u8::is_ascii_digit),
+                _ => false,
+            })
 }
 
 impl LocalHttp {
@@ -47,9 +59,8 @@ impl LocalHttp {
                     .ok()
                     .as_deref(),
             )?;
-            http.profile = match std::env::var("SITUATE_DEV_SYNC_PROFILE").as_deref() {
-                Ok("primary") => Some("primary"),
-                Ok("secondary") => Some("secondary"),
+            http.profile = match std::env::var("SITUATE_DEV_SYNC_PROFILE") {
+                Ok(profile) if is_desktop_profile(&profile) => Some(profile),
                 Err(std::env::VarError::NotPresent) => None,
                 _ => return None,
             };
@@ -103,8 +114,8 @@ impl LocalHttp {
         self.origin.scheme() == "https"
     }
 
-    pub(super) fn profile(&self) -> Option<&'static str> {
-        self.profile
+    pub(super) fn profile(&self) -> Option<&str> {
+        self.profile.as_deref()
     }
 
     pub(super) fn service_namespace(&self) -> [u8; 32] {
@@ -220,6 +231,22 @@ mod tests {
                 .port_or_known_default(),
             Some(443)
         );
+    }
+
+    #[test]
+    fn desktop_profiles_include_additional_instances_but_require_canonical_names() {
+        for profile in ["primary", "secondary", "client-3", "client-300"] {
+            assert!(is_desktop_profile(profile), "rejected {profile:?}");
+        }
+        for profile in [
+            "client-2",
+            "client-03",
+            "client-+3",
+            "client-3\n",
+            "../primary",
+        ] {
+            assert!(!is_desktop_profile(profile), "accepted {profile:?}");
+        }
     }
 
     #[test]

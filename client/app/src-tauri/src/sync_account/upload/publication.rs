@@ -87,6 +87,7 @@ pub(crate) async fn coordinate(
 /// The caller supplies an independently trusted, already durable pin for this binding,
 /// including at genesis for first publication. Begin requires an unused operation ID
 /// and prior authorization to publish. Lookup and Retry never sign or replace an intent.
+#[cfg(test)]
 pub(crate) async fn coordinate_with_progress(
     records: Records<'_>,
     data: &Path,

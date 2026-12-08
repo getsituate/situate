@@ -42,7 +42,7 @@ fn genesis() -> VerifiedLog {
 fn records() -> WorkspaceRecords {
     WorkspaceRecords {
         header: b"workspace header".to_vec(),
-        conversations: b"conversations".to_vec(),
+        conversations: ConversationExport::empty_fixture(),
         plugins: b"plugin records".to_vec(),
         file_drafts: b"draft records".to_vec(),
     }
@@ -113,10 +113,14 @@ fn prepares_stable_ciphertext_bound_to_real_git_roots_and_every_domain() {
     )
     .unwrap();
     assert_eq!(inventory.manifest().active.as_slice(), expected_root);
+    assert_eq!(inventory.manifest().exports[1].version, 2);
+    let mut previous = inventory.manifest().clone();
+    previous.exports[1].version = 1;
+    assert!(!super::super::portable::lists_every_domain(&previous));
     for (selector, expected) in [
         (Descriptor::Pack(0), expected_pack.as_slice()),
         (Descriptor::Export(0), b"workspace header"),
-        (Descriptor::Export(1), b"conversations"),
+        (Descriptor::Export(1), b"SITUCNV2\0E"),
         (Descriptor::Export(2), b"plugin records"),
         (Descriptor::Export(3), b"draft records"),
     ] {
@@ -165,6 +169,13 @@ fn closed_workspace_preparation_collects_all_owned_domains_without_changing_the_
     drop(git);
     let version = "2026.12.4";
     drop(situate_migrations::prepare(source.path()).unwrap());
+    let workspace = source.path().canonicalize().unwrap();
+    let storage = Storage::open(&workspace, "test-workspace").unwrap();
+    for ordinal in 0..65 {
+        storage
+            .create_conversation(&format!("garden-{ordinal:02}"), "Garden notes")
+            .unwrap();
+    }
     let prepare = || {
         prepare_closed_workspace(
             context(*genesis().scope()),
@@ -174,15 +185,12 @@ fn closed_workspace_preparation_collects_all_owned_domains_without_changing_the_
             1024 * 1024,
         )
     };
-    fs::write(marker.join("unknown.json"), b"not classified").unwrap();
-    assert!(matches!(prepare(), Err(PrepareError::Storage(_))));
+    fs::write(marker.join("unknown.json"), b"only on source").unwrap();
+    let prepared = prepare().unwrap();
     assert_eq!(
         fs::read(marker.join("unknown.json")).unwrap(),
-        b"not classified"
+        b"only on source"
     );
-    assert_eq!(data.path().read_dir().unwrap().count(), 0);
-    fs::remove_file(marker.join("unknown.json")).unwrap();
-    let prepared = prepare().unwrap();
     assert_eq!(prepared.head.payload().len(), 5);
     assert_eq!(prepared.units.len(), 6);
     assert_eq!(fs::read(marker.join("workspace.json")).unwrap(), identity);
@@ -238,6 +246,7 @@ fn reconstruct_example(
     let inventory =
         AuthenticatedInventory::open(&head, &KEY, &manifest, &manifest_policy(1024 * 1024))
             .unwrap();
+    assert_eq!(inventory.manifest().exports[1].version, 2);
     let receiver = tempfile::tempdir().unwrap();
     let staging = Arc::new(staging_dir(receiver.path(), ".sync-test-ciphertext-").unwrap());
     let mut assemble = |descriptor| {
@@ -255,7 +264,7 @@ fn reconstruct_example(
     let pack = inventory
         .open_assembled_pack(0, assemble(Descriptor::Pack(0)))
         .unwrap();
-    let exports = (0..EXPORTS.len())
+    let exports = (0..inventory.manifest().exports.len())
         .map(|index| {
             let descriptor = Descriptor::Export(index);
             inventory
@@ -289,15 +298,20 @@ fn reconstruct_example(
         scope: *log.scope(),
         checkpoint: LogPin { counter, hash },
         pin,
+        head: log.head().unwrap().clone(),
         manifest,
         packs: vec![pack],
         exports,
         _staging: staging,
     };
-    let expected =
-        WorkspaceRecords::capture(&source.canonicalize().unwrap(), "test-workspace").unwrap();
+    let expected = WorkspaceRecords::capture(
+        &source.canonicalize().unwrap(),
+        "test-workspace",
+        receiver.path(),
+    )
+    .unwrap();
     let (detached, identical) = received
-        .reconstruct_against(receiver.path(), version, Some(expected.exports()))
+        .reconstruct_against(receiver.path(), version, Some(expected.digests()))
         .unwrap();
     assert!(identical);
     assert_eq!(
@@ -341,6 +355,26 @@ fn reconstruct_example(
         .unwrap();
     let restored = installed.path();
     assert_eq!(restored, parent_path.join("Restored"));
+    let baseline =
+        crate::sync_account::setup::exchange::read_integrated(receiver.path(), pin.scope)
+            .unwrap()
+            .unwrap();
+    assert_eq!(baseline.head.revision, log.head().unwrap().revision());
+    assert_eq!(baseline.domains.conversations, expected.digests()[1]);
+    assert!(!restored.join(".situate/unknown.json").exists());
+    assert_eq!(
+        fs::read_dir(restored.join(".situate/conversations"))
+            .unwrap()
+            .count(),
+        65
+    );
+    for ordinal in 0..65 {
+        let metadata = format!(".situate/conversations/garden-{ordinal:02}/metadata.json");
+        assert_eq!(
+            fs::read(restored.join(&metadata)).unwrap(),
+            fs::read(source.join(&metadata)).unwrap()
+        );
+    }
     assert_eq!(
         fs::read(restored.join(".situate/workspace.json")).unwrap(),
         identity

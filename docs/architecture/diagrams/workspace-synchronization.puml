@@ -17,26 +17,25 @@ skinparam sequence {
   GroupBackgroundColor #f6f3ee
 }
 
-participant "Application Core" as Core
-participant "Official Sync Transport" as Transport
-participant "Synchronization API" as API
+participant "Publishing device" as Sender
+participant "Synchronization API\nand PostgreSQL" as Service
+participant "Receiving device" as Receiver
 
-Core -> Transport: Retrieve current revision
-Transport -> API: Get head and missing ciphertext
-API --> Transport: Head and encrypted payloads
-Transport --> Core: Authenticated revision
-Core -> Core: Validate, reconcile and integrate locally
+Sender -> Sender: Reconcile with verified tip
+Sender -> Sender: Capture roots and owner states; seal revision
+Sender -> Sender: Save offer, signed request and ciphertext spool
+Sender -> Service: Stage ciphertext
+Sender -> Service: Publish against signed tip
+Service -> Service: Check grant, tip and units; commit head and receipt
+Service --> Sender: Publication receipt
+Sender -> Service: Read signed log
+Service --> Sender: Committed entry
+Sender -> Sender: Verify entry; save pin and exact capture
 
-opt Local changes ready to publish
-  Core -> Transport: Publish against the reconciled head
-  Transport -> API: Upload ciphertext
-  Transport -> API: Publish with expected head and publication ID
-  alt Reply received
-    API --> Transport: Accepted or head changed
-  else Reply lost
-    Transport -> API: Look up publication ID
-    API --> Transport: Recorded result, if known
-  end
-  Transport --> Core: Publication outcome
-end
+Receiver -> Service: Read signed log and retained ciphertext
+Service --> Receiver: Entries, encrypted manifest and units
+Receiver -> Receiver: Verify chain, decrypt, validate and stage
+Receiver -> Receiver: Reconcile with current workspace
+Receiver -> Receiver: Apply through owners; save integration cursor
+note right of Receiver: Acknowledgement is local
 @enduml

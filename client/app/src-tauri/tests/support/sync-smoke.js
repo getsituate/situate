@@ -52,61 +52,30 @@
     return field;
   };
   const fixture = (action, key) => invoke("smoke_sync", { action, key });
-  const signIn = async (creator, saved = false, { advance = true } = {}) => {
+  const signIn = async (
+    creator,
+    { advance = true, codeAction = "code" } = {},
+  ) => {
     await mark("sign-in-address");
-    const email = await fill(
-      "dialog[open] input[type=email]",
-      await fixture("email"),
+    await fill('dialog[open] input[inputmode="email"]', await fixture("email"));
+    await click("Sign in");
+    await wait(
+      () => button("Verify code") || button("Sign in with a new code"),
+      "No sign-in code step or saved session",
     );
-    if (saved) {
-      if (window.syncSmokeStep !== "restart") {
-        await click("Use saved sign-in");
-        if (advance) await click("Continue");
-        return;
-      }
-      const dialog = email.closest("dialog");
-      let submitted = false;
-      email.form?.addEventListener(
-        "submit",
-        () => {
-          submitted = true;
-        },
-        { once: true },
-      );
-      await click("Use saved sign-in", dialog);
-      await mark(
-        submitted
-          ? "restart-saved-sign-in-submitted"
-          : "restart-saved-sign-in-no-submit",
-      );
-      await wait(async () => {
-        const error = document.querySelector("dialog.error-dialog[open]");
-        if (error) {
-          const label = error
-            .querySelector('[role="alert"]')
-            ?.textContent.trim();
-          await mark(
-            label ===
-              "There’s no saved sign-in for this email on this device. Send a code to sign in."
-              ? "restart-saved-sign-in-missing"
-              : "restart-saved-sign-in-error-dialog",
-          );
-          throw new Error("Could not use the saved sign-in");
-        }
-        const next = button("Continue", dialog);
-        return dialog.open && next && !next.disabled;
-      }, "Saved sign-in did not become ready");
-      await mark("restart-saved-sign-in-ready");
-      if (advance) await click("Continue", dialog);
-      return;
+    if (button("Sign in with a new code")) {
+      if (creator)
+        throw new Error("Expected an account without a saved sign-in");
+      await click("Sign in with a new code");
     }
-    await click("Send code");
     await mark("sign-in-mail");
     await heading("Check your email");
-    const code = await fixture("code");
+    const code = await fixture(codeAction);
     if (creator && window.syncSmokeStep === "restart")
       signInMailObservedAt = performance.now();
     await fill('dialog[open] input[autocomplete="one-time-code"]', code);
+    if (button("Create account"))
+      throw new Error("Account creation was offered before email verification");
     await mark("sign-in-verify");
     await click("Verify code");
     if (creator) {
@@ -126,10 +95,87 @@
     if (navigation.getAttribute("aria-label") === "Open navigation")
       navigation.click();
     await click("Settings");
-    await click("Synchronization");
+    checkpoint = "synchronization settings";
+    await wait(() => {
+      const page = document.querySelector(".settings-page-heading h2");
+      if (visible(page) && text(page) === "Synchronization") return true;
+      const category = button("Synchronization");
+      if (category && !category.disabled) category.click();
+      return false;
+    }, "Synchronization settings did not open");
   };
   const setupStatus = (scope) =>
     invoke("workspace_sync_setup", { scope, request: { action: "status" } });
+  const runtimeStatus = (scope) =>
+    invoke("workspace_sync_runtime", { scope, request: { action: "status" } });
+  const devices = async () => {
+    await mark("read-device-list");
+    await wait(async () => {
+      const error = document.querySelector("dialog.error-dialog[open]");
+      if (error) {
+        const message = error.querySelector("p")?.textContent?.trim();
+        const category =
+          new Map([
+            [
+              "Another sync action is in progress. Try again when it’s finished.",
+              "busy",
+            ],
+            [
+              "Couldn’t check the synced copy. You can try checking again.",
+              "lookup",
+            ],
+            ["Couldn’t load the devices with sync access. Try again.", "list"],
+            [
+              "Sign in again with the account linked to this workspace.",
+              "sign-in-required",
+            ],
+          ]).get(message) ?? "other";
+        await mark(`device-list-error-${category}`);
+        throw new Error("Device management reported an error");
+      }
+      if (
+        visible(document.querySelector('dialog[open] input[inputmode="email"]'))
+      )
+        throw new Error(
+          "Device management requested an email for a saved sign-in",
+        );
+      return [
+        ...document.querySelectorAll(".sync-management-devices strong"),
+      ].some((node) => visible(node) && text(node) === "This device");
+    }, "The service did not list the current device");
+  };
+  const verifyLegacySignIn = async () => {
+    await mark("hold-legacy-sign-in");
+    await wait(
+      async () => (await fixture("holdLegacySignIn")) === "held",
+      "The account lease did not become available",
+    );
+    try {
+      await click("Manage synced copy");
+      await fill(
+        'dialog[open] input[inputmode="email"]',
+        await fixture("email"),
+      );
+      await mark("legacy-saved-sign-in");
+      await click("Sign in");
+      await wait(() => {
+        if (
+          document.querySelector("dialog.error-dialog[open]") ||
+          button("Verify code")
+        )
+          throw new Error(
+            "A saved sign-in must not fail or request another code",
+          );
+        return button("Continue");
+      }, "Saved sign-in was not available");
+    } finally {
+      await fixture("releaseLegacySignIn");
+    }
+    await mark("manage-devices-after-legacy-sign-in");
+    await click("Continue");
+    await devices();
+    await fixture("assertSignInCount");
+  };
   const listenForPublication = async (receive) => {
     const event = "workspace-sync-published";
     const ipc = window.__TAURI_INTERNALS__;
@@ -153,6 +199,21 @@
       }
     };
   };
+  const verifyPublication = (scope, dialog, start) =>
+    window.waitForSyncSmokePublication({
+      scope,
+      listen: listenForPublication,
+      start,
+      wait,
+      readStatus: () => setupStatus(scope),
+      readDialog: () => ({
+        errorOpen: !!document.querySelector("dialog.error-dialog[open]"),
+        confirmationOpen: dialog.isConnected && dialog.open,
+        otherOpen: !!document.querySelector("dialog[open]"),
+      }),
+      report: (category) =>
+        invoke("smoke_progress", { stage: `sync-publication-${category}` }),
+    });
   const openCatalog = async () => {
     await mark("restore-account");
     await wait(() => {
@@ -183,11 +244,18 @@
   try {
     const step = window.syncSmokeStep;
     const deletion = step === "copy-deletion" || step === "account-deletion";
+    const reopening =
+      step === "returning-chooser" ||
+      step === "receiver-resume-chooser" ||
+      step === "resume-setup-chooser" ||
+      step === "quota-check-chooser";
     const chooser =
       deletion ||
       step === "restore" ||
       step === "pair" ||
-      step === "restart-restore";
+      reopening ||
+      step === "restart-restore" ||
+      step === "quota-restore";
     const state = await wait(async () => {
       const snapshot = await invoke("workspace_snapshot");
       return (
@@ -197,22 +265,230 @@
       );
     }, "Native workspace window not ready");
     await invoke("smoke_window_state", { focus: true });
-    if (step === "restored") {
+    if (reopening) {
+      const name =
+        step === "receiver-resume-chooser" ? "Paired garden" : "Garden";
+      if (!state.open.some((workspace) => workspace.name === name)) {
+        await mark("open-remembered-workspace");
+        const remembered = state.known.filter(
+          (workspace) => workspace.name === name,
+        );
+        if (remembered.length !== 1) {
+          await mark("remembered-workspace-not-listed");
+          throw new Error("Expected one remembered workspace");
+        }
+        if (
+          !(await invoke("workspace_action", {
+            action: "open",
+            id: remembered[0].id,
+          }))
+        ) {
+          throw new Error("Remembered workspace did not open");
+        }
+      }
+      if (step === "receiver-resume-chooser")
+        await window.syncSmokePair.reopenAfterClose(
+          fixture,
+          mark,
+          "reopenPaused",
+        );
+      return;
+    } else if (step === "copy-deletion-restored") {
+      const scope = state.current.id;
+      const note = await invoke("files_request", {
+        request: { workspaceId: scope, operation: "read", path: "gate.md" },
+      });
+      if (
+        note.status !== "ok" ||
+        note.document.version.text !== "The garden gate opens at ten.\n"
+      )
+        throw new Error(
+          "The downloaded copy did not contain the expected note",
+        );
+      await mark("close-copy-downloaded-before-deletion");
+      await wait(async () => {
+        const { status } = await runtimeStatus(scope);
+        return status?.phase === "quiet" && status.lastIntegratedAt;
+      }, "The downloaded copy was not confirmed");
+      void invoke("workspace_action", { action: "close", id: scope }).catch(
+        () => {},
+      );
+      return;
+    } else if (step === "restored") {
       await mark("restored-workspace");
       await settings();
       const status = await setupStatus(state.current.id);
       if (status.kind !== "status" || status.status !== "linked")
         throw new Error("Restored workspace is not linked");
-    } else if (step === "receiver") {
-      await window.syncSmokePair.receiver({
-        state,
-        mark,
-        settings,
-        heading,
-        click,
-        fixture,
+    } else if (step === "quota-check") {
+      const scope = state.current.id;
+      await settings();
+      const original = await wait(async () => {
+        const { status } = await runtimeStatus(scope);
+        return status?.phase === "quiet" && status.lastIntegratedAt && status;
+      }, "Initial publication was not confirmed");
+      await mark("exceed-storage-limit");
+      await fixture("createLargeNote", scope);
+      await mark("record-external-quota-fixture");
+      const snapshot = await invoke("files_request", {
+        request: { workspaceId: scope, operation: "snapshot" },
       });
-      return;
+      if (
+        snapshot.status !== "ok" ||
+        !snapshot.snapshot.entries.some(({ path }) => path === "large-note.bin")
+      )
+        throw new Error("The local file was not recorded");
+      await mark("wait-for-service-storage-limit");
+      let previousPhase;
+      const rejected = async () => {
+        const { status } = await runtimeStatus(scope);
+        if (status?.lastIntegratedAt !== original.lastIntegratedAt)
+          throw new Error("Quota rejection advanced the confirmed workspace");
+        if (status?.phase && previousPhase !== status.phase) {
+          previousPhase = status.phase;
+          await mark(`quota-${previousPhase}`);
+        }
+        return status?.phase === "serviceStorageFull" && status;
+      };
+      await wait(rejected, "The service did not report its storage limit", {
+        timeout: 60000,
+      });
+      if (document.querySelector("dialog.error-dialog[open]"))
+        throw new Error("The background check opened a dialog");
+      await mark("retry-upload-over-service-limit");
+      await click("Check again");
+      const dialog = await wait(
+        async () =>
+          (await rejected()) &&
+          document.querySelector("dialog.error-dialog[open]"),
+        "The failed check did not open an error dialog",
+        { timeout: 60000 },
+      );
+      if (
+        !dialog.textContent.includes(
+          "A storage limit on the synchronization service blocked the transfer.",
+        )
+      )
+        throw new Error(
+          "The dialog did not identify the service storage limit",
+        );
+      await click("Dismiss", dialog);
+      await fixture("assertSignInCount");
+    } else if (step === "resume-setup") {
+      await settings();
+      await mark("resume-persisted-first-upload");
+      await click("Continue setup");
+      const dialog = await wait(() => {
+        if (
+          button("Verify code") ||
+          button("Start upload") ||
+          document.querySelector("dialog.error-dialog[open]")
+        )
+          throw new Error("Setup did not reuse the existing upload");
+        return button("Resume upload")?.closest("dialog[open]");
+      }, "The original upload did not become available");
+      await verifyPublication(state.current.id, dialog, () =>
+        click("Resume upload", dialog),
+      );
+      await verifyLegacySignIn();
+    } else if (step === "replace-key") {
+      await settings();
+      await mark("prepare-replacement-key");
+      await click("Replace recovery key");
+      await heading("Save the new recovery key");
+      const form = document.querySelector("dialog[open] .replacement-key");
+      const confirm = [
+        ...document.querySelectorAll("dialog[open] button"),
+      ].find((item) => item.form === form);
+      if (!confirm?.disabled)
+        throw new Error("Replacement can be submitted without saving the key");
+      await fixture(
+        "saveReplacementKey",
+        form.querySelector("code").textContent.trim(),
+      );
+      form.querySelector('input[type="checkbox"]').click();
+      await mark("confirm-replacement-key");
+      await click(
+        "Replace recovery key",
+        document.querySelector("dialog[open]"),
+      );
+      await wait(
+        () =>
+          [...document.querySelectorAll('[role="status"]')].some(
+            (item) =>
+              visible(item) &&
+              text(item) === "Your recovery key replacement was confirmed.",
+          ),
+        "The new recovery key was not confirmed",
+      );
+      await fixture("assertSignInCount");
+    } else if (step === "returning") {
+      await mark("reopen-synced-workspace");
+      if ((await invoke("sync_pilot_preference")) !== true)
+        throw new Error(
+          "The saved Sync preference did not survive the restart",
+        );
+      await mark("returning-binding");
+      await wait(
+        async () => {
+          const status = await setupStatus(state.current.id);
+          if (status.kind !== "status") throw new Error("No binding status");
+          if (["linked", "published"].includes(status.status)) return true;
+          if (status.status === "pending" && !status.transfer) return false;
+          const category = status.status === "local" ? "local" : "unavailable";
+          await mark(`returning-binding-${category}`);
+          throw new Error(
+            "The workspace is no longer linked after the restart",
+          );
+        },
+        "The saved binding did not become available",
+        { timeout: 10000, interval: 150 },
+      );
+      const scope = state.current.id;
+      const background = await runtimeStatus(scope);
+      await mark(
+        `returning-initial-${background.status?.phase ?? "no-status"}`,
+      );
+      for (const [source, request] of [
+        ["profile", { action: "savedAccounts" }],
+        ["workspace", { action: "savedAccounts", scope }],
+      ]) {
+        const reply = await invoke("sync_account", { request }).catch(
+          () => null,
+        );
+        await mark(
+          `returning-${source}-sign-ins-${reply?.emails?.length ?? "error"}`,
+        );
+      }
+      await settings();
+      await mark("manage-devices-after-process-restart");
+      await click("Manage synced copy");
+      await devices();
+      await fixture("assertSignInCount");
+      await mark("returning-background-sync");
+      let previous;
+      await wait(
+        async () => {
+          const reply = await runtimeStatus(scope);
+          const phase = reply.status?.phase ?? "no-status";
+          if (phase !== previous) await mark(`returning-background-${phase}`);
+          previous = phase;
+          return phase === "quiet" && !reply.status.knownPending;
+        },
+        "Returning client did not finish its background synchronization",
+        { timeout: 70000, interval: 150 },
+      );
+    } else if (step === "receiver" || step === "receiver-resume") {
+      const args = { state, mark, settings, heading, click, fixture, signIn };
+      if (step === "receiver" && (await fixture("pair-authorization"))) {
+        await window.syncSmokePair.authorization(args, "receiver");
+      } else {
+        await window.syncSmokePair.receiver({
+          ...args,
+          resumed: step === "receiver-resume",
+        });
+        return;
+      }
     } else {
       await mark("pilot");
       if (
@@ -220,7 +496,12 @@
         (await invoke("sync_pilot_preference", { enabled: true })) !== true
       )
         throw new Error("Pilot was not explicitly enabled");
-      if (step === "setup" || step === "publisher" || step === "restart") {
+      if (
+        step === "setup" ||
+        step === "quota-setup" ||
+        step === "publisher" ||
+        step === "restart"
+      ) {
         await mark("setup-status");
         const status = await setupStatus(state.current.id);
         if (status.kind !== "status" || status.status !== "local")
@@ -236,7 +517,7 @@
         const start = button("Start upload", dialog);
         if (!start?.disabled)
           throw new Error("Upload was enabled before key confirmation");
-        if (step === "setup") {
+        if (step === "setup" || step === "quota-setup") {
           await fixture(
             "saveKey",
             dialog.querySelector("code")?.textContent.trim(),
@@ -259,27 +540,16 @@
         );
         dialog.querySelector('[role="checkbox"], input[type=checkbox]').click();
         await mark("publication");
-        await window.waitForSyncSmokePublication({
-          scope: state.current.id,
-          listen: listenForPublication,
-          start: async () => {
-            await click("Start upload", dialog);
-            checkpoint = "publication";
-            await invoke("smoke_progress", {
-              stage: `sync-publication-form-${submission}`,
-            });
-          },
-          wait,
-          readStatus: () => setupStatus(state.current.id),
-          readDialog: () => ({
-            errorOpen: !!document.querySelector("dialog.error-dialog[open]"),
-            confirmationOpen: dialog.isConnected && dialog.open,
-            otherOpen: !!document.querySelector("dialog[open]"),
-          }),
-          report: (category) =>
-            invoke("smoke_progress", { stage: `sync-publication-${category}` }),
+        await verifyPublication(state.current.id, dialog, async () => {
+          await click("Start upload", dialog);
+          checkpoint = "publication";
+          await invoke("smoke_progress", {
+            stage: `sync-publication-form-${submission}`,
+          });
         });
-        if (step === "restart") {
+        if (step === "setup") {
+          await verifyLegacySignIn();
+        } else if (step === "restart") {
           await window.syncSmokeRestart({
             state,
             mark,
@@ -288,7 +558,6 @@
             button,
             fill,
             fixture,
-            signIn,
             setupStatus,
             signInMailObservedAt,
           });
@@ -312,6 +581,7 @@
           fill,
           fixture,
           signIn,
+          download,
         });
       } else if (step === "pair") {
         await window.syncSmokePair.chooser({
@@ -345,8 +615,26 @@
             throw new Error("Catalog did not identify the successor copy");
         }
         await click("Use recovery key");
+        const recoveryKey = await fixture("readKey");
+        if (step === "restore") {
+          await mark("reject-previous-recovery-key");
+          await fill(
+            '.restore input[type="password"]',
+            await fixture("readOldKey"),
+          );
+          await click("Unlock");
+          await wait(() => {
+            if (button("Download and open"))
+              throw new Error("An incorrect key unlocked the copy");
+            return (
+              document
+                .querySelector('.restore input[type="password"]')
+                ?.getAttribute("aria-invalid") === "true"
+            );
+          }, "The key field did not report that the key was rejected");
+        }
         await mark("unlock-and-download");
-        await fill('.restore input[type="password"]', await fixture("readKey"));
+        await fill('.restore input[type="password"]', recoveryKey);
         await click("Unlock");
         await download("Restored garden");
         // The newly opened workspace verifies its own binding.

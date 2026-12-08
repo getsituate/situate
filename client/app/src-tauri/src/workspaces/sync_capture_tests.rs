@@ -181,7 +181,19 @@ impl Source {
 
 #[test]
 fn captures_before_the_first_file_view_opens_without_observing_edits() {
-    let mut source = Source::new();
+    let mut source = Source::with_edits(|store| {
+        #[cfg(target_os = "macos")]
+        store
+            .create_text("Überblick \"offen\"?.md", "An older note")
+            .unwrap();
+        #[cfg(not(target_os = "macos"))]
+        let _ = store;
+    });
+    let meta = source
+        .root
+        .path()
+        .join(".situate/history.git/refs/.DS_Store");
+    fs::write(&meta, b"Finder metadata").unwrap();
     let location = source.authorization.file_context().0;
     source.state.inner.lock().unwrap().sessions[0].files =
         Arc::new(crate::files::Session::default());
@@ -190,6 +202,7 @@ fn captures_before_the_first_file_view_opens_without_observing_edits() {
         .authorization_session(WINDOW, &location.id, false, || false)
         .unwrap();
     drop(source.prepare(WINDOW, &source.authorization).unwrap());
+    assert_eq!(fs::read(&meta).unwrap(), b"Finder metadata");
 
     let tip = source
         .root
@@ -292,22 +305,44 @@ fn post_seal_check_rejects_close_ready_sessions_without_detaching() {
 }
 
 #[test]
-fn rejects_unknown_migration_and_workspace_records() {
+fn captures_owned_records_despite_unrelated_workspace_and_control_entries() {
     let source = Source::new();
     let marker = source.root.path().join(".situate");
-    let unknown = marker.join(".migrations/unknown");
-    fs::write(&unknown, "Keep me").unwrap();
+    let unrelated = [
+        ".DS_Store",
+        ".migrations/notes.txt",
+        "plugin-draft-notes.txt",
+        "conversation-notes.txt",
+    ];
+    for name in unrelated {
+        fs::write(marker.join(name), b"keep on this device").unwrap();
+    }
+    fs::write(
+        marker.join("appearance.json"),
+        br#"{"version":1,"accent":"sky"}"#,
+    )
+    .unwrap();
+    fs::write(
+        marker.join("keyboard-shortcuts.json"),
+        br#"{"version":1,"bindings":{"macos":{"navigation.files":"Meta+F8"}}}"#,
+    )
+    .unwrap();
+    fs::write(marker.join("appearance.lock"), []).unwrap();
+    fs::write(marker.join("keyboard-shortcuts.lock"), []).unwrap();
+    let prepared = source.prepare(WINDOW, &source.authorization).unwrap();
+    assert!(!prepared.units.is_empty());
+    drop(prepared);
+    for name in unrelated {
+        assert_eq!(fs::read(marker.join(name)).unwrap(), b"keep on this device");
+    }
+
+    let pending = marker.join(".migrations/backup.tar.tmp");
+    fs::write(&pending, "Interrupted backup").unwrap();
     assert!(matches!(
         source.prepare(WINDOW, &source.authorization),
         Err(PrepareError::Migration(_))
     ));
-    assert_eq!(fs::read_to_string(&unknown).unwrap(), "Keep me");
-    fs::remove_file(unknown).unwrap();
-    fs::write(marker.join("future-data.json"), "{}").unwrap();
-    assert!(matches!(
-        source.prepare(WINDOW, &source.authorization),
-        Err(PrepareError::Storage(_))
-    ));
+    assert_eq!(fs::read_to_string(&pending).unwrap(), "Interrupted backup");
     assert_eq!(source.data.path().read_dir().unwrap().count(), 0);
 }
 

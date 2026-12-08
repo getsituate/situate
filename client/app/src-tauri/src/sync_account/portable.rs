@@ -9,10 +9,11 @@ use situate_sync_protocol::{
 pub(super) const MAX_STAGED_BYTES: u64 = 1_000_000_000;
 pub(super) const WORKSPACE_HEADER: u64 = 1;
 pub(super) const CONVERSATIONS: u64 = 2;
+pub(super) const CONVERSATION_STREAM_VERSION: u64 = 2;
 pub(super) const PLUGINS: u64 = 3;
 pub(super) const FILE_DRAFTS: u64 = 4;
 pub(super) const SINGLETON_EXPORT_ID: [u8; 32] = [0; 32];
-pub(super) const EXPORT_BYTE_LIMITS: [u64; 4] = [24 << 20, 64 << 20, 64 << 20, 32 << 20];
+pub(super) const EXPORT_BYTE_LIMITS: [u64; 4] = [24 << 20, MAX_STAGED_BYTES, 64 << 20, 32 << 20];
 pub(super) const PACK_LIMITS: PackPreflightLimits = PackPreflightLimits {
     pack_bytes: 64 << 20,
     objects: 100_000,
@@ -21,7 +22,7 @@ pub(super) const PACK_LIMITS: PackPreflightLimits = PackPreflightLimits {
 };
 pub(super) const EXPORTS: [(u64, u64); 4] = [
     (WORKSPACE_HEADER, 1),
-    (CONVERSATIONS, 1),
+    (CONVERSATIONS, CONVERSATION_STREAM_VERSION),
     (PLUGINS, 1),
     (FILE_DRAFTS, 1),
 ];

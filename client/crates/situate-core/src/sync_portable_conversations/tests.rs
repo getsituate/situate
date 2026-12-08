@@ -35,6 +35,482 @@ impl Fixture {
     }
 }
 
+fn add_transcript(storage: &Storage, completed: bool) -> String {
+    use crate::conversation_history::HistoryEntry;
+
+    let chat = storage
+        .create_conversation("new-garden", "Garden notes")
+        .unwrap();
+    let attachment = storage
+        .put_attachment("image/gif", "beds.gif", IMAGE)
+        .unwrap();
+    let user = HistoryEntry::new(
+        "user-1",
+        None,
+        "message",
+        json!({"message": {
+            "role": "user", "timestamp": 1, "content": [{"type": "image", "mimeType": "image/gif",
+            "data": format!("attachment:{}", attachment.id)}]
+        }}),
+    );
+    let reply = HistoryEntry::new(
+        "assistant-1",
+        Some("user-1".into()),
+        "message",
+        json!({"message": {
+            "role": "assistant", "timestamp": 2, "usage": null, "stopReason": "stop",
+            "content": [{"type": "text", "text": "Check the soil."}]
+        }}),
+    );
+    let entries = [user, reply];
+    let (entries, tip) = if completed {
+        (&entries[..], "assistant-1")
+    } else {
+        (&entries[..1], "user-1")
+    };
+    storage
+        .append_conversation_entries("new-garden", chat.revision, entries, Some(tip))
+        .unwrap();
+    attachment.id
+}
+
+const STREAM_LIMIT: u64 = 64 << 10;
+
+fn snapshot(storage: &Storage) -> (Vec<u8>, [u8; 32]) {
+    let mut bytes = vec![];
+    capture_stream(storage, &mut bytes, STREAM_LIMIT).unwrap();
+    let digest = ring::digest::digest(&ring::digest::SHA256, &bytes)
+        .as_ref()
+        .try_into()
+        .unwrap();
+    (bytes, digest)
+}
+
+#[test]
+fn completed_addition_reuses_only_exact_unreferenced_attachment_bytes() {
+    let source = Fixture::new();
+    let destination = Fixture::new();
+    let storage = destination.storage();
+    let (before, before_digest) = snapshot(&storage);
+    let attachment = add_transcript(&source.storage(), true);
+    let (incoming, expected) = snapshot(&source.storage());
+    let stage = tempfile::tempdir().unwrap();
+    let base = reconstruct_stream(before.as_slice(), stage.path(), STREAM_LIMIT).unwrap();
+    let staged = reconstruct_stream(incoming.as_slice(), stage.path(), STREAM_LIMIT).unwrap();
+    let binary = destination
+        .marker
+        .join(format!("attachment-{attachment}.bin"));
+    fs::write(&binary, b"Retained local bytes").unwrap();
+    let plan = staged
+        .plan_addition(&base, before_digest, expected, STREAM_LIMIT)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        plan.install(&storage).unwrap_err().kind(),
+        io::ErrorKind::AlreadyExists
+    );
+    assert_eq!(fs::read(&binary).unwrap(), b"Retained local bytes");
+    assert_eq!(snapshot(&storage).0, before);
+
+    fs::write(&binary, IMAGE).unwrap();
+    staged
+        .plan_addition(&base, before_digest, expected, STREAM_LIMIT)
+        .unwrap()
+        .unwrap()
+        .install(&storage)
+        .unwrap();
+    assert_eq!(snapshot(&storage).0, incoming);
+    assert_eq!(
+        fs::read(destination.chat.join("history.jsonl")).unwrap(),
+        HISTORY.as_bytes()
+    );
+    assert_eq!(storage.read_attachment(&attachment).unwrap().1, IMAGE);
+    confirm_conversation_addition(&destination.storage(), expected, STREAM_LIMIT).unwrap();
+}
+
+#[test]
+fn process_exit_keeps_the_old_snapshot_or_the_complete_transcript() {
+    use std::process::{self, Command};
+
+    const CHILD: &str = "SITUATE_PORTABLE_CHAT_TEST_CHILD";
+    const DESTINATION: &str = "SITUATE_PORTABLE_CHAT_TEST_DESTINATION";
+    const ATTACHMENTS_ONLY: i32 = 81;
+    const TRANSCRIPT_INSTALLED: i32 = 82;
+    let digest = |bytes: &[u8]| -> [u8; 32] {
+        ring::digest::digest(&ring::digest::SHA256, bytes)
+            .as_ref()
+            .try_into()
+            .unwrap()
+    };
+    if let Some(input) = std::env::var_os(CHILD) {
+        let input = PathBuf::from(input);
+        let target = PathBuf::from(std::env::var_os(DESTINATION).unwrap());
+        let storage = Storage::open(&target, "sender").unwrap();
+        let before = fs::read(input.join("before")).unwrap();
+        let after = fs::read(input.join("after")).unwrap();
+        let base = reconstruct_stream(before.as_slice(), &input, STREAM_LIMIT).unwrap();
+        let incoming = reconstruct_stream(after.as_slice(), &input, STREAM_LIMIT).unwrap();
+        let plan = incoming
+            .plan_addition(&base, digest(&before), digest(&after), STREAM_LIMIT)
+            .unwrap()
+            .unwrap();
+        plan.install_after_attachments(&storage, || {
+            if !input.join("finish").exists() {
+                process::exit(ATTACHMENTS_ONLY);
+            }
+            Ok(())
+        })
+        .unwrap();
+        process::exit(TRANSCRIPT_INSTALLED);
+    }
+
+    let source = Fixture::new();
+    let target = Fixture::new();
+    let before = snapshot(&target.storage()).0;
+    let attachment = add_transcript(&source.storage(), true);
+    let (after, after_digest) = snapshot(&source.storage());
+    let scratch = tempfile::tempdir().unwrap();
+    let input = scratch.path();
+    fs::write(input.join("before"), &before).unwrap();
+    fs::write(input.join("after"), &after).unwrap();
+    let run_child = || {
+        Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "sync_portable_conversations::tests::process_exit_keeps_the_old_snapshot_or_the_complete_transcript"])
+            .env(CHILD, input)
+            .env(DESTINATION, target.root.path().canonicalize().unwrap())
+            .output().unwrap()
+    };
+    assert_eq!(run_child().status.code(), Some(ATTACHMENTS_ONLY));
+    assert_eq!(snapshot(&target.storage()).0, before);
+    assert_eq!(
+        target.storage().read_attachment(&attachment).unwrap().1,
+        IMAGE
+    );
+    assert!(confirm_conversation_addition(&target.storage(), after_digest, STREAM_LIMIT).is_err());
+
+    fs::write(input.join("finish"), []).unwrap();
+    assert_eq!(run_child().status.code(), Some(TRANSCRIPT_INSTALLED));
+    let reopened = target.storage();
+    confirm_conversation_addition(&reopened, after_digest, STREAM_LIMIT).unwrap();
+    assert_eq!(snapshot(&reopened).0, after);
+    assert_eq!(reopened.read_attachment(&attachment).unwrap().1, IMAGE);
+}
+
+#[test]
+fn live_addition_requires_a_complete_turn_and_an_unchanged_destination() {
+    let destination = Fixture::new();
+    let storage = destination.storage();
+    let (before, before_digest) = snapshot(&storage);
+    let stage = tempfile::tempdir().unwrap();
+    let base = reconstruct_stream(before.as_slice(), stage.path(), STREAM_LIMIT).unwrap();
+    for completed in [false, true] {
+        let source = Fixture::new();
+        add_transcript(&source.storage(), completed);
+        let (incoming, expected) = snapshot(&source.storage());
+        let staged = reconstruct_stream(incoming.as_slice(), stage.path(), STREAM_LIMIT).unwrap();
+        let plan = staged
+            .plan_addition(&base, before_digest, expected, STREAM_LIMIT)
+            .unwrap();
+        if completed {
+            storage
+                .create_conversation("different-chat", "Local conversation")
+                .unwrap();
+            assert_eq!(
+                plan.unwrap().install(&storage).unwrap_err().kind(),
+                io::ErrorKind::WouldBlock
+            );
+        } else {
+            assert!(plan.is_none());
+        }
+        assert!(!destination.marker.join("conversations/new-garden").exists());
+    }
+}
+
+#[test]
+fn a_stream_addition_must_preserve_existing_conversations() {
+    let source = Fixture::new();
+    let storage = source.storage();
+    let (before, before_digest) = snapshot(&storage);
+    add_transcript(&storage, true);
+    let mut existing = storage
+        .read_conversation_metadata("retained")
+        .unwrap()
+        .unwrap();
+    existing.title = "Renamed on the source".into();
+    storage
+        .update_conversation_metadata(&existing, existing.revision)
+        .unwrap();
+    let (incoming, expected) = snapshot(&storage);
+    let stage = tempfile::tempdir().unwrap();
+    let base = reconstruct_stream(before.as_slice(), stage.path(), STREAM_LIMIT).unwrap();
+    let staged = reconstruct_stream(incoming.as_slice(), stage.path(), STREAM_LIMIT).unwrap();
+    assert!(
+        staged
+            .plan_addition(&base, before_digest, expected, STREAM_LIMIT)
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn installs_a_completed_continuation_without_removing_local_provider_details() {
+    use crate::conversation_history::HistoryEntry;
+    let receiver = Fixture::new();
+    let source = Fixture::new();
+    let original = concat!(
+        r#"{"version":1,"id":"question","parentId":null,"type":"message","data":{"message":{"role":"user","content":"Check the garden","timestamp":1}}}"#,
+        "\n",
+        r#"{"version":1,"id":"answer","parentId":"question","type":"message","data":{"message":{"role":"assistant","content":[],"timestamp":2,"stopReason":"stop","usage":null,"responseId":"SOURCE_DETAILS"}}}"#,
+        "\n",
+    );
+    let local = original.replace("SOURCE_DETAILS", "LOCAL_DETAILS");
+    let metadata = br#"{"version":3,"id":"retained","title":"Garden","revision":4,"selectedEntryId":"answer","messageCount":2,"eventCount":0}"#;
+    for (workspace, history) in [(&receiver, local.as_str()), (&source, original)] {
+        fs::write(workspace.chat.join("metadata.json"), metadata).unwrap();
+        fs::write(workspace.chat.join("history.jsonl"), history).unwrap();
+    }
+    let (base, before) = snapshot(&receiver.storage());
+    assert_eq!(snapshot(&source.storage()).0, base);
+    let response = HistoryEntry::new(
+        "lighting",
+        Some("answer".into()),
+        "message",
+        json!({"message":{"role":"assistant","content":[{"type":"text","text":"Move the seedlings into the sun."}],"timestamp":3,"stopReason":"stop","usage":null}}),
+    );
+    source
+        .storage()
+        .append_conversation_entries("retained", 4, &[response], Some("lighting"))
+        .unwrap();
+    let (next, after) = snapshot(&source.storage());
+    let scratch = tempfile::tempdir().unwrap();
+    let left = reconstruct_stream(base.as_slice(), scratch.path(), STREAM_LIMIT).unwrap();
+    let right = reconstruct_stream(next.as_slice(), scratch.path(), STREAM_LIMIT).unwrap();
+
+    let local_file = receiver.chat.join("keep-me");
+    fs::write(&local_file, b"unclassified local data").unwrap();
+    let error = right
+        .plan_live_change(&left, before, after, STREAM_LIMIT)
+        .unwrap()
+        .unwrap()
+        .install(&receiver.storage())
+        .unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::Unsupported);
+    assert_eq!(fs::read(&local_file).unwrap(), b"unclassified local data");
+    assert_eq!(snapshot(&receiver.storage()).0, base);
+    fs::remove_file(local_file).unwrap();
+
+    right
+        .plan_live_change(&left, before, after, STREAM_LIMIT)
+        .unwrap()
+        .unwrap()
+        .install(&receiver.storage())
+        .unwrap();
+    let reopened = receiver.storage();
+    confirm_conversation_addition(&reopened, after, STREAM_LIMIT).unwrap();
+    assert_eq!(snapshot(&reopened).0, next);
+    let installed = fs::read_to_string(receiver.chat.join("history.jsonl")).unwrap();
+    assert!(installed.starts_with(&local));
+    assert!(!installed.contains("SOURCE_DETAILS"));
+    let record = reopened.read_conversation("retained").unwrap().unwrap();
+    assert_eq!(
+        record.messages[2]["content"][0]["text"],
+        "Move the seedlings into the sun."
+    );
+}
+
+#[test]
+fn restores_tool_history_with_links_and_visible_results_but_no_provider_or_tool_payloads() {
+    let source = Fixture::new();
+    let secret = "keep-local-synthetic-value";
+    let append = |id, parent, kind, data| {
+        serde_json::to_string(
+            &json!({"version":1,"id":id,"parentId":parent,"type":kind,"data":data}),
+        )
+        .unwrap()
+    };
+    let event = |id, sequence, kind, data| json!({"id": id,"runId":"run","sequence":sequence,"type":kind,"data":data});
+    let history = [
+        append("first", None, "message", json!({"message":{"role":"user","timestamp":1,"content":"Describe the garden"}})),
+        append("tool-call", Some("first"), "message", json!({"message":{"role":"assistant","timestamp":2,"stopReason":"toolUse","usage":null,"responseId":secret,"content":[{"type":"toolCall","id":"garden-call","name":"list_garden","arguments":{"token":secret},"continuation":{"format":"openai-responses","data":{"opaque":secret}}}]}})),
+        append("result", Some("tool-call"), "message", json!({"message":{"role":"toolResult","toolCallId":"garden-call","toolName":"list_garden","timestamp":3,"isError":false,"content":[{"type":"text","text":"There are two seedlings."}],"details":{"token":secret},"structuredContent":{"connection":secret}}})),
+        append("intent", Some("result"), "event", event("intent", 1, "tool_intent", json!({"toolCallId":"garden-call","name":"list_garden","messageIndex":1,"args":{"token":secret},"definition":{"endpoint":secret}}))),
+        append("completed", Some("intent"), "event", event("done", 2, "tool_execution_end", json!({"toolCallId":"garden-call","resultEntryId":"result","isError":false,"durationMs":2,"outcome":"observed"}))),
+    ].join("\n") + "\n";
+    let mut metadata: Value = serde_json::from_str(METADATA).unwrap();
+    metadata["selectedEntryId"] = json!("completed");
+    metadata["eventCount"] = json!(2);
+    fs::write(
+        source.chat.join("metadata.json"),
+        serde_json::to_vec(&metadata).unwrap(),
+    )
+    .unwrap();
+    fs::write(source.chat.join("history.jsonl"), &history).unwrap();
+    assert!(capture(&source.storage()).is_err());
+    let parent = tempfile::tempdir().unwrap();
+    let mut wire = vec![];
+    capture_stream(&source.storage(), &mut wire, 64 << 10).unwrap();
+    assert!(
+        !wire
+            .windows(secret.len())
+            .any(|bytes| bytes == secret.as_bytes())
+    );
+    let staged = reconstruct_stream(wire.as_slice(), parent.path(), 64 << 10).unwrap();
+    let storage = open_records(&staged, "recipient").unwrap();
+    let context = storage
+        .read_conversation_context("retained")
+        .unwrap()
+        .unwrap();
+    let restored = storage.project_conversation_context(&context).unwrap();
+    assert_eq!(restored.messages[1]["content"][0]["arguments"], json!({}));
+    assert_eq!(
+        restored.messages[2]["content"][0]["text"],
+        "There are two seedlings."
+    );
+    let runtime = restored.runtime.unwrap();
+    let receipt = runtime
+        .events
+        .iter()
+        .find(|event| event.kind == "tool_execution_end")
+        .unwrap();
+    assert_eq!(
+        receipt.data["result"]["content"][0]["text"],
+        "There are two seedlings."
+    );
+    assert!(runtime.pending.is_empty());
+    let mut second = vec![];
+    capture_stream(&storage, &mut second, 64 << 10).unwrap();
+    assert_eq!(second, wire);
+    assert_eq!(
+        fs::read_to_string(source.chat.join("history.jsonl")).unwrap(),
+        history
+    );
+
+    let mut forged = b"SITUCNV2\x01C\x00".to_vec();
+    for value in [
+        b"retained".as_slice(),
+        &fs::read(source.chat.join("metadata.json")).unwrap(),
+        history.as_bytes(),
+    ] {
+        forged.extend_from_slice(&(value.len() as u32).to_be_bytes());
+        forged.extend_from_slice(value);
+    }
+    forged.push(b'E');
+    assert!(reconstruct_stream(forged.as_slice(), parent.path(), 64 << 10).is_err());
+    assert_eq!(parent.path().read_dir().unwrap().count(), 1);
+}
+
+#[test]
+fn streams_an_existing_large_store_and_restores_exact_records() {
+    let source = Fixture::new();
+    let data = tempfile::tempdir().unwrap();
+    let sample = "A".repeat(640 * 1024);
+    let line = serde_json::to_string(&json!({
+        "version": 1, "id": "first", "parentId": null, "type": "message",
+        "data": { "message": { "role": "user", "timestamp": 1, "content": sample } }
+    }))
+    .unwrap()
+        + "\n";
+    for number in 0..96 {
+        let id = format!("conversation-{number:03}");
+        let chat = source.marker.join("conversations").join(&id);
+        fs::create_dir(&chat).unwrap();
+        fs::write(chat.join("history.jsonl"), &line).unwrap();
+        fs::write(
+            chat.join("metadata.json"),
+            serde_json::to_vec(&json!({
+                "version": 3, "id": id, "title": "Garden plan", "titleInput": "Garden plan",
+                "revision": 1, "selectedEntryId": "first", "messageCount": 1, "eventCount": 0
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+    }
+    fs::write(
+        source.marker.join("ai-connection.json"),
+        b"device-local sentinel",
+    )
+    .unwrap();
+    let path = data.path().join("stream.bin");
+    let storage = source.storage();
+    assert!(capture(&storage).is_err());
+    capture_stream(&storage, fs::File::create(&path).unwrap(), 70 << 20).unwrap();
+    let bytes = fs::metadata(&path).unwrap().len();
+    assert!(bytes > 56 << 20);
+    let destination = tempfile::tempdir().unwrap();
+    let restored =
+        reconstruct_stream(fs::File::open(&path).unwrap(), destination.path(), bytes).unwrap();
+    let original = source.marker.join("conversations");
+    let installed = restored.path().join("conversations");
+    assert_eq!(fs::read_dir(&installed).unwrap().count(), 97);
+    for chat in fs::read_dir(&original).unwrap() {
+        let chat = chat.unwrap();
+        for record in fs::read_dir(chat.path()).unwrap() {
+            let record = record.unwrap();
+            assert_eq!(
+                fs::read(record.path()).unwrap(),
+                fs::read(installed.join(chat.file_name()).join(record.file_name())).unwrap()
+            );
+        }
+    }
+    assert!(!restored.path().join("ai-connection.json").exists());
+    assert_eq!(
+        open_records(&restored, "recipient")
+            .unwrap()
+            .read_attachment(ID)
+            .unwrap()
+            .1,
+        IMAGE
+    );
+    assert_eq!(
+        fs::read(source.marker.join("ai-connection.json")).unwrap(),
+        b"device-local sentinel"
+    );
+}
+
+#[test]
+fn interrupted_and_noncanonical_streams_never_leave_restored_records() {
+    let source = Fixture::new();
+    let mut bytes = vec![];
+    capture_stream(&source.storage(), &mut bytes, 8192).unwrap();
+    let limit = bytes.len() as u64;
+    let parent = tempfile::tempdir().unwrap();
+    let interrupted = &bytes[..bytes.len() - 3];
+    let mut trailing = bytes.clone();
+    trailing.push(1);
+    for (input, budget) in [
+        (interrupted, limit),
+        (trailing.as_slice(), limit + 1),
+        (&bytes[..], limit - 1),
+    ] {
+        assert!(reconstruct_stream(input, parent.path(), budget).is_err());
+        assert_eq!(fs::read_dir(parent.path()).unwrap().count(), 0);
+    }
+    assert!(capture_stream(&source.storage(), io::sink(), limit - 1).is_err());
+    assert!(reconstruct_stream(&bytes[..], parent.path(), limit).is_ok());
+}
+
+#[test]
+fn stream_refuses_duplicate_chats_and_wrong_attachment_ownership() {
+    let source = Fixture::new();
+    let mut bytes = vec![];
+    capture_stream(&source.storage(), &mut bytes, 8192).unwrap();
+    let mut attachment = b"A\0\0\0\x30".to_vec();
+    attachment.extend_from_slice(ID.as_bytes());
+    let boundary = bytes
+        .windows(attachment.len())
+        .position(|field| field == attachment)
+        .unwrap();
+    let duplicated = [&bytes[..boundary], &bytes[9..boundary], &bytes[boundary..]].concat();
+    let mut wrong_owner = bytes;
+    wrong_owner[boundary + 5] = b'f';
+    let parent = tempfile::tempdir().unwrap();
+    for input in [duplicated, wrong_owner] {
+        assert!(reconstruct_stream(input.as_slice(), parent.path(), 8192).is_err());
+        assert_eq!(fs::read_dir(parent.path()).unwrap().count(), 0);
+    }
+}
+
 #[test]
 fn deleting_the_last_conversation_keeps_its_unreferenced_attachment_local() {
     let source = Fixture::new();
@@ -358,6 +834,41 @@ fn published_run_shape_reopens_with_exact_history_and_local_reference_binding() 
 }
 
 #[test]
+fn retains_numeric_legacy_model_request_ids_in_events_and_run_usage() {
+    let (_source, chat, storage) = completed_run();
+    let history = RUN_HISTORY.replace(
+        "\"requestId\":\"entry-a-1-7\"",
+        "\"requestId\":\"request-12\"",
+    );
+    fs::write(chat.join("history.jsonl"), &history).unwrap();
+    let parent = tempfile::tempdir().unwrap();
+    let mut bytes = vec![];
+    capture_stream(&storage, &mut bytes, 8192).unwrap();
+    let staged = reconstruct_stream(bytes.as_slice(), parent.path(), 8192).unwrap();
+    assert_eq!(
+        fs::read_to_string(
+            staged
+                .path()
+                .join("conversations/completed-run/history.jsonl")
+        )
+        .unwrap(),
+        history
+    );
+    let reopened = open_records(&staged, "recipient").unwrap();
+    let record = reopened
+        .read_conversation("completed-run")
+        .unwrap()
+        .unwrap();
+    let runtime = record.runtime.unwrap();
+    assert_eq!(runtime.events[2].data["requestId"], "request-12");
+    assert_eq!(runtime.events[3].data["requestId"], "request-12");
+    assert_eq!(
+        runtime.runs[0].usage.as_ref().unwrap()[0]["requestId"],
+        "request-12"
+    );
+}
+
+#[test]
 fn captures_run_snapshots_from_the_history_writer() {
     use crate::conversation_history::{ConversationMetadata, HistoryEntry};
 
@@ -497,15 +1008,14 @@ fn refuses_incomplete_source_records() {
         fs::remove_file(fixture.chat.join(file)).unwrap();
         assert!(capture(&fixture.storage()).is_err());
     }
-    for file in [
-        "conversations/retained/partial-save.bin",
-        "native-conversation-old.json",
-        "attachment-broken.tmp",
-    ] {
-        let fixture = Fixture::new();
-        fs::write(fixture.marker.join(file), "retained bytes").unwrap();
-        assert!(capture(&fixture.storage()).is_err());
-    }
+    let fixture = Fixture::new();
+    fs::write(
+        fixture.marker.join("native-conversation-old.json"),
+        "retained bytes",
+    )
+    .unwrap();
+    assert!(capture(&fixture.storage()).is_err());
+
     let fixture = Fixture::new();
     fs::remove_file(fixture.marker.join(format!("attachment-{ID}.bin"))).unwrap();
     assert!(capture(&fixture.storage()).is_err());
@@ -515,6 +1025,30 @@ fn refuses_incomplete_source_records() {
     metadata["title"] = json!(" ".repeat(64 * 1024));
     fs::write(fixture.chat.join("metadata.json"), metadata.to_string()).unwrap();
     assert!(capture(&fixture.storage()).is_err());
+}
+
+#[test]
+fn leaves_unselected_files_in_the_workspace_and_conversation() {
+    let fixture = Fixture::new();
+    let storage = fixture.storage();
+    let expected = capture(&storage).unwrap();
+    let foreign = [
+        "attachment-broken.tmp",
+        "conversation-notes.txt",
+        "conversations/.DS_Store",
+        "conversations/README",
+        "conversations/retained/partial-save.bin",
+    ];
+    for name in foreign {
+        fs::write(fixture.marker.join(name), "retained bytes").unwrap();
+    }
+    assert_eq!(capture(&storage).unwrap(), expected);
+    for name in foreign {
+        assert_eq!(
+            fs::read(fixture.marker.join(name)).unwrap(),
+            b"retained bytes"
+        );
+    }
 }
 
 #[test]

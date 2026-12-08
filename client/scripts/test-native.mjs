@@ -129,6 +129,8 @@ export async function runNative(
     legacyWorkspaceOnly,
     syncWorkspaceOnly,
     syncOngoing,
+    syncQuota,
+    syncAuthorization,
     syncRestart,
     syncDeletion,
     profile,
@@ -180,11 +182,18 @@ export async function runNative(
       signal: signal,
       timeout: profile ? 120000 : 105000,
     };
-    if (syncOngoing) {
+    if (syncOngoing || syncAuthorization) {
       return phase(executable, {
         ...options,
-        phase: "ongoing synchronization",
-        syncPair: { root: isolated.root, owner: isolated.owner, sync },
+        phase: syncAuthorization
+          ? "synchronization authorization"
+          : "ongoing synchronization",
+        syncPair: {
+          root: isolated.root,
+          owner: isolated.owner,
+          sync,
+          authorization: syncAuthorization,
+        },
       });
     }
     if (syncWorkspaceOnly) {
@@ -192,6 +201,7 @@ export async function runNative(
       return runSyncWorkspaceSmoke(executable, options, isolated, sync, phase, {
         restart: syncRestart,
         deletion: syncDeletion,
+        quota: syncQuota,
       });
     }
     const upgradePhase = () =>

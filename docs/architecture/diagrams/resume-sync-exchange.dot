@@ -1,0 +1,26 @@
+digraph ResumeSyncExchange {
+  graph [rankdir=TB, bgcolor="#fffefa", pad=0.25, nodesep=0.4, ranksep=0.45];
+  node [shape=box, style="rounded,filled", fillcolor="#f6f3ee", color="#6a5c70", fontcolor="#30203e", fontname="Helvetica", fontsize=15, margin="0.18,0.12", penwidth=1.2];
+  edge [color="#6a5c70", fontcolor="#30203e", fontname="Helvetica", fontsize=12, arrowsize=0.75];
+
+  reopen [label="Resume exchange"];
+  publish [label="Publication outcome unknown\nLook up original operation"];
+  receive [label="Owner installation interrupted\nCheck target and local state"];
+  exact [label="Verify commit or retry\nthe exact signed request"];
+  match [label="Verified target and\nexact postimage?", shape=diamond];
+  base [label="Confirm the installed owner", fillcolor="#eee7f9", color="#6232bc"];
+  stop [label="Do not acknowledge installation"];
+  poll [label="Compare again with\ncurrent verified head", fillcolor="#eee7f9", color="#6232bc"];
+
+  reopen -> publish;
+  reopen -> receive;
+  publish -> exact;
+  receive -> match;
+  exact -> poll [label="Resolved"];
+  match -> base [label="Yes"];
+  match -> stop [label="No"];
+  base -> poll;
+  { rank=same; publish; receive; }
+  { rank=same; exact; match; }
+  { rank=same; base; stop; }
+}

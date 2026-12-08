@@ -30,6 +30,119 @@ fn framed(records: &[&[u8]]) -> Vec<u8> {
 }
 
 #[test]
+fn an_imported_draft_remains_detached_even_if_its_path_is_occupied() {
+    let target = fixture();
+    let root = target.path().canonicalize().unwrap();
+    fs::create_dir(root.join("notes")).unwrap();
+    fs::write(root.join("notes/example.md"), b"a different file").unwrap();
+    let stage = tempfile::tempdir().unwrap();
+    let before = capture(&root).unwrap();
+    let wire = framed(&[EDIT]);
+    let received = stage_recovery(&wire, stage.path()).unwrap();
+
+    let local = draft_dir(&root).join(CREATE_NAME);
+    fs::write(&local, CREATE).unwrap();
+    assert!(matches!(
+        received.plan_change(&before).unwrap().unwrap().install(&root),
+        Err(ContentError::Io(error)) if error.kind() == io::ErrorKind::WouldBlock
+    ));
+    assert_eq!(fs::read(&local).unwrap(), CREATE);
+    fs::remove_file(local).unwrap();
+
+    received
+        .plan_change(&before)
+        .unwrap()
+        .unwrap()
+        .install(&root)
+        .unwrap();
+    confirm_draft_recovery(&root).unwrap();
+    assert!(read_recovery_drafts(&root).unwrap().is_empty());
+    assert_eq!(
+        fs::read(root.join("notes/example.md")).unwrap(),
+        b"a different file"
+    );
+    assert_eq!(
+        fs::read(root.join(".situate").join(DETACHED).join(EDIT_NAME)).unwrap(),
+        EDIT
+    );
+    assert_eq!(capture(&root).unwrap(), wire);
+
+    let updated = String::from_utf8_lossy(EDIT).replace("new ", "updated ");
+    let later = framed(&[updated.as_bytes()]);
+    let replacement = stage_recovery(&later, stage.path()).unwrap();
+    let unrelated = updated.replace(
+        r#"{"revision":"e65e3086f766c32ddf5066db22a49613676d895b", "text":"old text"}"#,
+        "null",
+    );
+    let unrelated = stage_recovery(&framed(&[unrelated.as_bytes()]), stage.path()).unwrap();
+    assert!(unrelated.plan_change(&wire).unwrap().is_none());
+
+    let local = draft_dir(&root).join(EDIT_NAME);
+    fs::write(&local, EDIT).unwrap();
+    assert!(
+        replacement
+            .plan_change(&wire)
+            .unwrap()
+            .unwrap()
+            .install(&root)
+            .is_err()
+    );
+    assert_eq!(fs::read(&local).unwrap(), EDIT);
+    fs::remove_file(local).unwrap();
+
+    replacement
+        .plan_change(&wire)
+        .unwrap()
+        .unwrap()
+        .install(&root)
+        .unwrap();
+    assert_eq!(capture(&root).unwrap(), later);
+    assert!(read_recovery_drafts(&root).unwrap().is_empty());
+    assert_eq!(
+        fs::read(root.join("notes/example.md")).unwrap(),
+        b"a different file"
+    );
+}
+
+#[test]
+fn saves_a_reviewed_received_draft_only_as_a_new_file() {
+    let workspace = fixture();
+    let root = workspace.path().canonicalize().unwrap();
+    let mut store = ContentStore::open(&root).unwrap();
+    store.create_folder("notes").unwrap();
+    store
+        .create_text("notes/example.md", "reused file")
+        .unwrap();
+    let detached = root.join(".situate").join(DETACHED);
+    fs::create_dir(&detached).unwrap();
+    fs::write(detached.join(EDIT_NAME), EDIT).unwrap();
+    let received = store.received_drafts().unwrap().remove(0);
+    assert_eq!(received.path, "notes/example.md");
+    assert_eq!(received.text, "new λ");
+
+    assert!(
+        store
+            .save_received_draft_copy(&received.path, "outdated", "Recovered.md")
+            .is_err()
+    );
+    assert!(
+        store
+            .save_received_draft_copy(&received.path, &received.revision, "notes/example.md")
+            .is_err()
+    );
+    assert!(!root.join("Recovered.md").exists());
+    store
+        .save_received_draft_copy(&received.path, &received.revision, "Recovered.md")
+        .unwrap();
+    assert_eq!(store.read_text("Recovered.md").unwrap().text, received.text);
+    assert_eq!(
+        store.read_text("notes/example.md").unwrap().text,
+        "reused file"
+    );
+    assert_eq!(fs::read(detached.join(EDIT_NAME)).unwrap(), EDIT);
+}
+
+#[test]
 fn draft_decoder_checks_frame_limits_without_rewriting_json() {
     let bundle = framed(&[EDIT, CREATE]);
     let limits = || BundleLimits {

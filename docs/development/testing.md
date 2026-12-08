@@ -262,15 +262,17 @@ Each guest executes one complete journey at a time across all worktrees, includi
 
 Re-run setup after changing the repository's Node/npm pins. Stop an idle guest with `tart stop situate-tests`. VM execution remains macOS host integration evidence, not a release, signing, or hardware qualification.
 
-#### Synchronization setup and restore
+#### Native synchronization journeys
 
-Run this opt-in journey from the repository root with a running native test VM and local Docker Engine 28 or newer. Build the sync service image from the same revision as the client and supply its immutable image ID. The PostgreSQL and Mailpit images pinned in `services/sync/compose.yaml` must also be present. The command builds the debug client but does not build or pull container images.
+Run these opt-in journeys from the repository root with a running native test VM and local Docker Engine 28 or newer. Build the sync service image from the same revision as the client and supply its immutable image ID. The PostgreSQL and Mailpit images pinned in `services/sync/compose.yaml` must also be present. The command builds the debug client but does not build or pull container images.
 
 ```sh
-bash services/sync/native-vm-workspace-smoke.sh "$LOCAL_SYNC_IMAGE_ID"
+bash services/sync/native-vm-workspace-smoke.sh --all "$LOCAL_SYNC_IMAGE_ID"
 ```
 
-The journey signs in with a synthetic email address, confirms saving a recovery key, and publishes one workspace. A second launch uses separate app data and a separate test Keychain to sign in, unlock the copy, and open it in a new folder. The runner checks the installed file and workspace identity against the original. The second sign-in waits for the service’s email resend interval.
+`--all` runs setup and restore, device approval and ongoing exchange, storage-limit rejection, session and device access checks, synchronization restart, copy deletion, and account deletion. Each journey starts with a fresh service store. Run setup and restore alone by omitting `--all`.
+
+The setup journey registers a new account using a code delivered to Mailpit and confirms saving a recovery key. The runner stops the app after the service accepts the first upload unit, then reopens the same profile to continue setup. The original sealed revision must become the confirmed baseline, with one first publication in disposable PostgreSQL. It tests a sign-in that predates the saved-account list while another operation holds the account lease. The original profile replaces the recovery key without requesting another sign-in code. PostgreSQL must have the confirmed replacement. A separate profile signs in, checks that the previous key can no longer unlock the copy, and opens it in a new folder with the replacement key. Before relaunching the original profile with the same app data and test Keychain, the runner compares file bytes, the Git tip, workspace settings, and the records of 85 saved conversations. The source has more than 56 MiB of history, including a tool call, its displayed result, and a draft attachment. The runner also checks that a saved plug-in schedule and run history reopen without activating the plug-in, and that unrelated local files were not copied. Both device-list checks require the list to load without another sign-in email. The second sign-in waits for the service’s email resend interval.
 
 For device approval and ongoing synchronization, use the same prerequisites and run:
 
@@ -278,7 +280,25 @@ For device approval and ongoing synchronization, use the same prerequisites and 
 bash services/sync/native-vm-workspace-smoke.sh --ongoing "$LOCAL_SYNC_IMAGE_ID"
 ```
 
-This journey runs two app processes with separate app data and test Keychains. It matches the device and request references, compares the codes displayed by both processes, and opens the authorized copy. It checks that an interrupted receive does not advance the last-sync time and that retry installs the exact bytes of a new file. The receiving device then integrates a new root directory; it checks the nested file’s bytes and that its reference points to the same Git revision as on the publishing device. Stopping synchronization keeps the downloaded files on that device. Reopening the workspace in this journey does not restart the app process.
+This journey runs two app processes with separate app data and test Keychains. The requester rejects one comparison and stays locked. The two devices then compare the codes for a fresh request and open the authorized copy. PostgreSQL must have the cancellation receipt for the rejected request and an admission only for the fresh one.
+
+The receiver creates a note while offline, uses _Keep open_ and then _Close now_, and reopens the same workspace. The runner checks that the note was retained locally, was absent on the publisher while the receiver was closed, and arrives after reopening without a manual sync command. It also checks that an interrupted receive does not advance the last-sync time and that synchronization resumes without a manual retry. It verifies the bytes and Git reference of a new nested file and that an edit to an existing file reaches the other device without a manual sync command. Two further exchanges pair an offline note edit with a new completed transcript and attachment on the other device. The devices publish in opposite orders, then verify the merged note, transcript, and attachment. The original workspace already has a tool history; its visible result transfers and its provider-only data stays on the source. The publishing device checks that each received conversation appears in the sidebar. The devices then exchange an appearance change, a continuation of the existing tool conversation, and a disabled plugin with saved schedule history. The receiver checks the updated conversation and its attachment, then checks a revision of the plugin's source and a change to its schedule without enabling the plugin or starting a run. One publication carries another continuation of the conversation, changes to appearance, regional formats and keyboard shortcuts, and a detached file-editor draft. The runner kills the receiving app after the conversation is installed but before its integration checkpoint advances. It checks the stored conversation, pending intent, and unchanged other records. The publisher then confirms a newer revision with an additional file. The runner reopens the same receiving profile and checks that it adopts the newer file and the remaining changes without repeating the installed conversation. After receiving a newer draft, the receiver saves it under a different name and checks that the original file and detached draft remain unchanged. Stopping synchronization keeps the downloaded files and conversations on that device. The final reopening after stopping synchronization uses the still-running app process.
+
+To check a service storage limit, run:
+
+```sh
+bash services/sync/native-vm-workspace-smoke.sh --quota "$LOCAL_SYNC_IMAGE_ID"
+```
+
+This journey publishes a small workspace, then adds a file that exceeds the disposable store’s limit. It checks that a background rejection does not open a dialog and that _Check again_ explains the service limit in the standard error dialog. The original workspace must retain the exact local file and its previous synchronization checkpoint. A separate profile restores that same confirmed revision without the new file.
+
+To check account sessions and device access, run:
+
+```sh
+bash services/sync/native-vm-workspace-smoke.sh --authorization "$LOCAL_SYNC_IMAGE_ID"
+```
+
+Two profiles pair and confirm a shared revision. Signing out everywhere must end both sessions without changing their grants, files, or checkpoints. The two profiles sign in again with separate codes and keep their original device identities and bindings. The owner then removes the peer’s access. The owner can still publish; the peer keeps its folder and can edit it locally, but cannot publish or regain access through a retry. The PostgreSQL checks observe the session changes and the exact device fence.
 
 To check restarting synchronization from an existing workspace, run:
 
@@ -295,7 +315,7 @@ bash services/sync/native-vm-workspace-smoke.sh --copy-deletion "$LOCAL_SYNC_IMA
 bash services/sync/native-vm-workspace-smoke.sh --account-deletion "$LOCAL_SYNC_IMAGE_ID"
 ```
 
-Each journey publishes a synthetic workspace, then signs in from a separate profile without opening the workspace. It checks that email verification alone does not delete anything, confirms the deletion in a separate step, and checks that the original files remain intact. The runner also checks that the disposable database no longer retains the deleted copy’s ciphertext. The copy-deletion journey requires the account to remain; the account-deletion journey requires its sessions to be gone.
+Each journey publishes a synthetic workspace and signs in from a separate profile. The copy-deletion journey uses _Download a copy first_, opens and closes the selected workspace in a separate folder, and returns to the chooser using the saved sign-in. The downloaded revision and its files must still match the original after deletion. Both journeys check that email verification alone does not delete anything and that a separate confirmation is required. The disposable database must no longer retain the deleted ciphertext. Copy deletion keeps the account; account deletion ends its sessions.
 
 The service uses a fresh database, local CA, and Mailpit inbox. The pinned SSH connection carries traffic from guest loopback through private Unix sockets to host loopback. The run does not change the guest trust store, forward an SSH agent, or use a hosted account. The dedicated guest must allow SSH Unix-socket forwarding; if it does not, the journey fails without running on the host.
 

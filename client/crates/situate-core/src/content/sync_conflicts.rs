@@ -442,7 +442,7 @@ fn colliding_rows<'a>(
         let mut components = path.split('/').peekable();
         while let Some(component) = components.next() {
             let id = *slots
-                .entry((parent, component.to_ascii_lowercase()))
+                .entry((parent, super::sync_name_key(component)))
                 .or_insert_with(|| {
                     claims.push(PathClaims::default());
                     claims.len() - 1

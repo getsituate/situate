@@ -17,7 +17,6 @@ window.syncSmokeRestart = async ({
   button,
   fill,
   fixture,
-  signIn,
   setupStatus,
   signInMailObservedAt,
 }) => {
@@ -76,7 +75,6 @@ window.syncSmokeRestart = async ({
   await heading("Restart synchronization?");
   check(currentFolder(openDialog()) === folder);
   await click("Continue", openDialog());
-  await signIn(false, true);
 
   await mark("restart-confirm-key");
   await heading("Save the new recovery key");

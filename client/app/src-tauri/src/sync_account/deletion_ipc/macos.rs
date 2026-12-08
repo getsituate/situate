@@ -187,8 +187,12 @@ impl Flow {
                 let (_, credential_cleanup_pending) = records
                     .account_deletion(DeletionRequest::Confirm, request)
                     .await?;
+                drop(records);
+                let metadata_cleanup_pending =
+                    client.forget_saved_account(data, &selection.email).is_err();
                 Ok(Reply::Deleted {
-                    credential_cleanup_pending,
+                    credential_cleanup_pending: credential_cleanup_pending
+                        || metadata_cleanup_pending,
                 })
             }
             _ => Err(Reason::InvalidInput),
@@ -202,7 +206,9 @@ fn record_failure(error: RecordError) -> Reason {
         RecordError::SessionExpired | RecordError::Rejected(StatusCode::UNAUTHORIZED) => {
             Reason::SessionExpired
         }
-        RecordError::LocalStorage | RecordError::SessionRetirementFailed => Reason::Storage,
+        RecordError::LocalStorage
+        | RecordError::SessionReadTimeout
+        | RecordError::SessionRetirementFailed => Reason::Storage,
         _ => Reason::RequestFailed,
     }
 }

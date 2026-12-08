@@ -58,7 +58,7 @@ impl ContentStore {
     /// workspace root (also for separate stores). Rechecks are not atomic snapshots.
     /// Open a closed store with [`ContentStore::open_existing_history`] to avoid
     /// recording changes as a side effect of open. Capture refuses unobserved
-    /// changes and unsupported paths (including non-ASCII names). Drafts and
+    /// changes and ambiguous paths. Drafts and
     /// other stores under `.situate` are not included.
     pub fn capture_git_history(
         &self,
@@ -294,6 +294,9 @@ fn read_loose_refs(
         let name = entry.file_name().into_string().map_err(|_| invalid())?;
         let path = format!("{prefix}/{name}");
         let kind = entry.file_type()?;
+        if kind.is_file() && name.eq_ignore_ascii_case(".DS_Store") {
+            continue;
+        }
         if kind.is_dir()
             && matches!(
                 path.as_str(),
@@ -481,22 +484,7 @@ fn validate_closure(
         if facts[target] != (Fact::Change, Some(source)) {
             return Err(invalid());
         }
-        let from = repo.find_commit(source)?.tree()?;
-        let to = repo.find_commit(*target)?.tree()?;
-        let path = Path::new("plugin.json");
-        if from.get_path(path)?.kind() != Some(ObjectType::Blob) {
-            return Err(invalid());
-        }
-        tree_facts::validate_operation_tree(
-            repo,
-            from.id(),
-            to.id(),
-            &Operation::Write {
-                path: "plugin.json".into(),
-            },
-            &[],
-            &mut operation_budget,
-        )?;
+        validate_migration_tree(repo, source, *target, &mut operation_budget)?;
     }
     let additions = if sides.is_empty() {
         ResolvedAdditions::new()
@@ -504,6 +492,59 @@ fn validate_closure(
         additions::verify(repo, roots.active, &facts, sides)?
     };
     Ok((objects, additions))
+}
+
+pub(crate) fn validate_manifest_migration(
+    repo: &Repository,
+    source: Oid,
+    target: Oid,
+) -> Result<()> {
+    let target_commit = repo.find_commit(target)?;
+    if Envelope::read(&target_commit)?.fact != Fact::Change
+        || target_commit.parent_count() != 1
+        || target_commit.parent_id(0)? != source
+    {
+        return Err(invalid());
+    }
+    validate_migration_tree(repo, source, target, &mut 100_000)
+}
+
+fn validate_migration_tree(
+    repo: &Repository,
+    source: Oid,
+    target: Oid,
+    budget: &mut usize,
+) -> Result<()> {
+    let from = repo.find_commit(source)?.tree()?;
+    let to = repo.find_commit(target)?.tree()?;
+    let path = Path::new("plugin.json");
+    if from.get_path(path)?.kind() != Some(ObjectType::Blob) {
+        return Err(invalid());
+    }
+    tree_facts::validate_operation_tree(
+        repo,
+        from.id(),
+        to.id(),
+        &Operation::Write {
+            path: "plugin.json".into(),
+        },
+        &[],
+        budget,
+    )
+}
+
+pub(crate) fn verify_plugin_retained_deletes(
+    repo: &Repository,
+    head: Oid,
+    marker: &Dir,
+) -> Result<()> {
+    let mut deleted = DeletedPreimages::new();
+    let roots = GitHistoryRoots {
+        active: head,
+        retained: vec![],
+    };
+    validate_closure(repo, &roots, Some(&mut deleted))?;
+    validate_retained_deletes(marker, &deleted)
 }
 
 fn validate_operation_paths(operation: &Operation, patches: &[String]) -> Result<()> {
@@ -530,25 +571,7 @@ fn validate_operation_paths(operation: &Operation, patches: &[String]) -> Result
 }
 
 pub(super) fn portable_name(name: &str) -> Result<()> {
-    // This profile does not infer a cross-filesystem Unicode or short-name alias.
-    if !name.is_ascii()
-        || name.len() > 255
-        || name.contains(['<', '>', '"', '|', '?', '*', '~', '/'])
-        || is_ignored(name)
-    {
-        return Err(invalid());
-    }
-    let lower = name.to_ascii_lowercase();
-    let stem = lower.split('.').next().unwrap_or_default().trim_end();
-    if matches!(stem, "con" | "prn" | "aux" | "nul" | "conin$" | "conout$")
-        || ["com", "lpt"].iter().any(|prefix| {
-            stem.strip_prefix(prefix)
-                .is_some_and(|tail| tail.len() == 1 && tail.as_bytes()[0].is_ascii_digit())
-        })
-    {
-        return Err(invalid());
-    }
-    Ok(())
+    validate_sync_name(name).map_err(|_| invalid())
 }
 
 fn validate_tree(
@@ -571,15 +594,17 @@ fn validate_tree(
     let mut previous = None;
     for entry in tree.iter() {
         let name = entry.name()?;
-        portable_name(name)?;
-        let path = format!("{prefix}{name}");
         let mode = entry.filemode_raw();
+        let path = format!("{prefix}{name}");
+        if path != ".situate" || mode != 0o040000 {
+            portable_name(name)?;
+        }
         paths::validate_tree_path(&path, mode == 0o040000)?;
         let mut key = name.as_bytes().to_vec();
         key.push(if mode == 0o040000 { b'/' } else { 0 });
         if path.len() > 4096
             || depth == 64
-            || !names.insert(name.to_ascii_lowercase())
+            || !names.insert(sync_name_key(name))
             || previous.as_ref().is_some_and(|prior| prior >= &key)
         {
             return Err(invalid());
@@ -622,6 +647,27 @@ fn charge_checkout_blob(size: usize, kind: ObjectType, remaining: &mut usize) ->
             "Working files exceed their staging budget",
         )
     })?;
+    Ok(())
+}
+
+pub(crate) fn validate_checkout_paths(repo: &Repository, tree: &Tree<'_>) -> Result<()> {
+    if cfg!(windows) {
+        validate_windows_tree(repo, tree, "")?;
+    }
+    Ok(())
+}
+
+fn validate_windows_tree(repo: &Repository, tree: &Tree<'_>, prefix: &str) -> Result<()> {
+    for entry in tree.iter() {
+        let name = entry.name()?;
+        let path = format!("{prefix}{name}");
+        if !paths::windows_checkout_name(name) {
+            return Err(ContentError::UnsupportedCheckoutPath { path });
+        }
+        if entry.filemode_raw() == 0o040000 {
+            validate_windows_tree(repo, &repo.find_tree(entry.id())?, &format!("{path}/"))?;
+        }
+    }
     Ok(())
 }
 

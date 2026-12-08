@@ -194,7 +194,7 @@ async function manage(page: Page) {
   await page
     .getByRole("textbox", { name: "Email address", exact: true })
     .fill(email);
-  await button(page, "Use saved sign-in").click();
+  await button(page, "Sign in").click();
   await button(page, "Continue").click();
   await expect(
     page.getByRole("heading", { name: "Devices with sync access" }),
@@ -221,6 +221,83 @@ test("copy management is absent until the workspace has a synced copy", async ({
   await expect(button(page, "Set up synchronization")).toBeVisible();
   await expect(button(page, "Manage synced copy")).toHaveCount(0);
   expect(await requests(page)).toEqual([]);
+});
+
+test("opens copy management with the linked sign-in after the window reloads", async ({
+  page,
+}) => {
+  await page.addInitScript(
+    ({ scope, email }) => {
+      Reflect.set(
+        window,
+        "__syncSavedAccountsInvoke",
+        (request: { scope?: string }) => {
+          if (request.scope !== scope)
+            throw new Error("Missing linked workspace scope");
+          return { kind: "savedAccounts", emails: [email] };
+        },
+      );
+    },
+    { scope: shellState.current!.id, email },
+  );
+  await settings(page);
+
+  for (const reload of [false, true]) {
+    if (reload) {
+      await page.reload();
+      await button(page, "Settings").click();
+      await button(page, "Synchronization").click();
+    }
+    await button(page, "Manage synced copy").click();
+    await expect(
+      page.getByRole("heading", { name: "Devices with sync access" }),
+    ).toBeVisible();
+    await expect(
+      page.getByRole("textbox", { name: "Email address" }),
+    ).toHaveCount(0);
+    expect(await requests(page)).toEqual([
+      { action: "lookup", email },
+      { action: "list", email },
+    ]);
+    const attempted = await page.evaluate(() =>
+      (
+        Reflect.get(window, "__ipcCalls") as {
+          command: string;
+          args: { request: { action: string } };
+        }[]
+      )
+        .filter(({ command }) => command === "sync_account")
+        .map(({ args }) => args.request.action),
+    );
+    expect(attempted).toEqual(["savedAccounts"]);
+  }
+});
+
+test("a busy saved sign-in check can be retried without asking for an email code", async ({
+  page,
+}) => {
+  await page.addInitScript((email) => {
+    let checks = 0;
+    Reflect.set(window, "__syncSavedAccountsInvoke", () => {
+      if (checks++ === 0) throw { reason: "busy" };
+      return { kind: "savedAccounts", emails: [email] };
+    });
+    Reflect.set(window, "__syncAccountInvoke", () => {
+      throw new Error("The client must not request a sign-in code");
+    });
+  }, email);
+  await settings(page);
+  await button(page, "Manage synced copy").click();
+  await expect(errorDialog(page)).toContainText(
+    "Couldn’t check your saved sign-ins.",
+  );
+  await errorDialog(page)
+    .getByRole("button", { name: "Dismiss", exact: true })
+    .click();
+  await button(page, "Check again").click();
+  await expect(
+    page.getByRole("heading", { name: "Devices with sync access" }),
+  ).toBeVisible();
 });
 
 test("an exact remote device can be removed only after confirmation, never the current device", async ({

@@ -1,10 +1,12 @@
 use crate::text;
-use std::path::{Path, PathBuf};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Task {
     Desktop,
-    DesktopPeer,
     FixtureCreate,
     FixtureApply,
     Workflow(crate::release::Action),
@@ -27,10 +29,10 @@ pub struct CommandSpec {
     pub report: bool,
     pub handoff: bool,
     pub diagnostics_manifest: Option<PathBuf>,
+    pub desktop: Option<Arc<crate::desktop::Instance>>,
     pub desktop_sync: Option<(
         crate::sync_service::DesktopApi,
         tokio::sync::watch::Receiver<bool>,
-        &'static str,
     )>,
     pub open_browser: bool,
     pub events: bool,
@@ -47,6 +49,7 @@ impl CommandSpec {
             report: false,
             handoff: false,
             diagnostics_manifest: None,
+            desktop: None,
             desktop_sync: None,
             open_browser: false,
             events: false,
@@ -67,7 +70,6 @@ impl Task {
         match self {
             Self::Workflow(action) => action.name(),
             Self::Desktop => text::TASK_NAMES[0],
-            Self::DesktopPeer => text::SYNC_PEER,
             Self::FixtureCreate => "Fixture workspace",
             Self::FixtureApply => "Workspace fixture action",
             Self::Unit => text::TASK_NAMES[1],
@@ -85,7 +87,7 @@ impl Task {
         matches!(self, Self::Unit | Self::Quick | Self::Full)
     }
     pub fn is_client(self) -> bool {
-        matches!(self, Self::Desktop | Self::DesktopPeer | Self::Design)
+        matches!(self, Self::Desktop | Self::Design)
     }
     pub fn needs_client_dependencies(self) -> bool {
         self.is_client() || self == Self::Website
@@ -97,7 +99,7 @@ impl Task {
         match self {
             Self::Workflow(action) => crate::release::command(root, action, &[]),
             Self::SyncService => unreachable!("synchronization requires per-run preparation"),
-            Self::Desktop | Self::DesktopPeer => CommandSpec::new(
+            Self::Desktop => CommandSpec::new(
                 "npm",
                 // The run's CA is a launch argument, not console or npm log output.
                 &["--silent", "--logs-max=0", "run", "dev:client"],

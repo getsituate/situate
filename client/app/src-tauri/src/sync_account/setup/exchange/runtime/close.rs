@@ -21,6 +21,7 @@ use crate::{
 pub(crate) enum Blocked {
     Exchange(Status),
     FirstUpload(Transfer),
+    Unavailable,
 }
 
 impl Blocked {
@@ -45,6 +46,15 @@ impl Blocked {
                 "workspace-sync-close-requested",
                 serde_json::json!({"scope": scope, "transfer": transfer}),
             ),
+            Self::Unavailable => app.emit_to(
+                window,
+                "workspace-sync-runtime-close-requested",
+                Reply {
+                    scope: scope.to_owned(),
+                    status: None,
+                    preserved_files: vec![],
+                },
+            ),
         }
         .map_err(|_| "native.workspace.operation.failed".into())
     }
@@ -56,30 +66,27 @@ pub(crate) fn check<R: Runtime>(
     scope: &str,
     window: &str,
     authorization: &AuthorizationSession,
-) -> Result<Option<Blocked>, String> {
+) -> Option<Blocked> {
     let (location, _) = authorization.file_context();
-    let Some(service) = app.try_state::<Service>() else {
-        return Ok(None);
-    };
-    let Some(http) = service.local_http().filter(|http| http.is_https()) else {
-        return Ok(None);
-    };
+    let service = app.try_state::<Service>()?;
+    let http = service.local_http().filter(|http| http.is_https())?;
     if location.kind != "path" {
-        return Ok(None);
+        return None;
     }
-    let unavailable = || "native.workspace.operation.failed".to_owned();
-    let data = app.path().app_local_data_dir().map_err(|_| unavailable())?;
-    if !crate::sync_pilot::preference(&data, None).map_err(|_| unavailable())? {
-        return Ok(None);
+    let Ok(data) = app.path().app_local_data_dir() else {
+        return Some(Blocked::Unavailable);
+    };
+    match crate::sync_pilot::preference(&data, None) {
+        Ok(false) => return None,
+        Err(_) => return Some(Blocked::Unavailable),
+        Ok(true) => {}
     }
     let Some(task) = current_task(app, scope).filter(|task| {
         task.window == window
             && task.authorization.identity() == authorization.identity()
             && !task.cancel.is_cancelled()
     }) else {
-        return product::close_without_exchange(app, &data, &location, http.service_namespace())
-            .map(|transfer| transfer.map(Blocked::FirstUpload))
-            .map_err(|_| unavailable());
+        return close_setup(app, &data, &location, http.service_namespace());
     };
     let probe = task.binding.sync_enabled().and_then(|enabled| {
         if enabled {
@@ -91,15 +98,25 @@ pub(crate) fn check<R: Runtime>(
         }
     });
     match probe {
-        Ok(LocalState::Clean) => Ok(None),
-        pending => {
-            let status = task.status().ok_or_else(unavailable)?;
-            if status.phase == Phase::Paused {
-                // A stale task cannot accept a new close ticket for this binding.
-                return Err(unavailable());
+        Ok(LocalState::Clean) => None,
+        pending => Some(match task.status() {
+            Some(status) if status.phase != Phase::Paused => {
+                Blocked::Exchange(close_status(status, pending))
             }
-            Ok(Some(Blocked::Exchange(close_status(status, pending))))
-        }
+            _ => Blocked::Unavailable,
+        }),
+    }
+}
+
+fn close_setup<R: Runtime>(
+    app: &AppHandle<R>,
+    data: &Path,
+    location: &situate_core::workspaces::Location,
+    namespace: situate_sync_protocol::Id,
+) -> Option<Blocked> {
+    match product::close_without_exchange(app, data, location, namespace) {
+        Ok(transfer) => transfer.map(Blocked::FirstUpload),
+        Err(_) => Some(Blocked::Unavailable),
     }
 }
 
@@ -135,7 +152,7 @@ fn probe(
 fn capture_domains(
     data: &Path,
     authorization: &AuthorizationSession,
-) -> io::Result<situate_sync_protocol::Digest> {
+) -> io::Result<situate_core::sync_reconciliation::OwnerStates> {
     let staging = staging_dir(data, ".sync-capture-")?;
     authorization
         .capture_at_close(|root, workspace, store| {
@@ -205,6 +222,19 @@ mod tests {
             domains: fingerprint::capture(&capture.snapshot),
         });
         Store::acquire(data, scope).unwrap().save(cursor).unwrap();
+    }
+
+    #[test]
+    fn unavailable_setup_state_requires_a_close_choice() {
+        let source = Source::new();
+        let (location, _) = source.authorization.file_context();
+        let app = tauri::test::mock_app();
+        let check = |data: &Path| close_setup(app.handle(), data, &location, [1; 32]);
+        assert!(check(source.data.path()).is_none());
+        assert!(matches!(
+            check(&source.data.path().join("missing")),
+            Some(Blocked::Unavailable)
+        ));
     }
 
     #[test]

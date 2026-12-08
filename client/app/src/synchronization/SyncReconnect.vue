@@ -96,6 +96,7 @@ async function confirm() {
   <SyncSignIn
     v-if="signIn"
     setup
+    :scope="scope"
     @close="
       signIn = false;
       focusTrigger();

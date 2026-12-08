@@ -1,4 +1,5 @@
 mod flow;
+mod saved_accounts;
 
 use std::{
     fmt::Write as _,
@@ -138,28 +139,33 @@ impl Client {
             Prepared::UseAccount(action) => action,
         };
         let email = match &request {
-            Action::Availability | Action::Cancel { .. } | Action::RequestCode { .. } => {
-                unreachable!()
-            }
+            Action::Availability
+            | Action::Cancel { .. }
+            | Action::RequestCode { .. }
+            | Action::SavedAccounts { .. } => unreachable!(),
             Action::VerifyCode { email, .. }
             | Action::ConfirmCreation { email, .. }
             | Action::Session { email }
             | Action::SignOutAll { email } => canonical_email(email)?,
         };
-        let _lock = if matches!(request, Action::Session { .. }) {
-            self.lock_for_session_status(data).await?
-        } else {
-            self.lock(data)?
-        };
         let scope = self.account_scope(&email);
         let continuity = format!("{scope}:continuity");
         let session = format!("{scope}:bearer");
         let markers = SessionMarkers::new(data, &scope);
+        if matches!(request, Action::Session { .. }) {
+            let has_saved_session = markers.usable()? && vault.read(&session)?.is_some();
+            if has_saved_session {
+                let _ = self.remember_email(data, &email, vault);
+            }
+            return Ok(Reply::Session { has_saved_session });
+        }
+        let _lock = self.lock(data)?;
 
         match request {
-            Action::Availability | Action::Cancel { .. } | Action::RequestCode { .. } => {
-                unreachable!()
-            }
+            Action::Availability
+            | Action::Cancel { .. }
+            | Action::RequestCode { .. }
+            | Action::SavedAccounts { .. } => unreachable!(),
             Action::VerifyCode {
                 challenge_id, code, ..
             } => {
@@ -204,7 +210,9 @@ impl Client {
                                 Ok(Reply::CreationRequired)
                             }
                             Verified::SignedIn { bearer } => {
-                                markers.save_session(vault, &session, &bearer)
+                                let reply = markers.save_session(vault, &session, &bearer)?;
+                                let _ = self.remember_email(data, &email, vault);
+                                Ok(reply)
                             }
                         }
                     })
@@ -229,13 +237,13 @@ impl Client {
                     .complete(&token, |_| {
                         let result = result?;
                         check_reply_deadline(deadline)?;
-                        markers.save_session(vault, &session, &result.bearer)
+                        let reply = markers.save_session(vault, &session, &result.bearer)?;
+                        let _ = self.remember_email(data, &email, vault);
+                        Ok(reply)
                     })
                     .await
             }
-            Action::Session { .. } => Ok(Reply::Session {
-                has_saved_session: markers.usable()? && vault.read(&session)?.is_some(),
-            }),
+            Action::Session { .. } => unreachable!(),
             Action::SignOutAll { .. } => {
                 if markers.retired()? {
                     return Err(Reason::SessionExpired.into());
@@ -248,10 +256,12 @@ impl Client {
                     .bearer_auth(encode_secret(&bearer));
                 match body(request, StatusCode::NO_CONTENT).await {
                     Ok(_) => Ok(Reply::SignedOutAll {
-                        credential_cleanup_pending: markers.retire(vault, &session),
+                        credential_cleanup_pending: markers.retire(vault, &session)
+                            | self.forget_email(data, &email).is_err(),
                     }),
                     Err(Reason::SessionExpired) => Err(Failure {
-                        credential_cleanup_pending: markers.retire(vault, &session),
+                        credential_cleanup_pending: markers.retire(vault, &session)
+                            | self.forget_email(data, &email).is_err(),
                         ..Reason::SessionExpired.into()
                     }),
                     Err(error) => Err(error.into()),
@@ -356,17 +366,6 @@ impl Client {
         lock_account(&self.lock_path(data))
     }
 
-    async fn lock_for_session_status(&self, data: &Path) -> Result<File, Reason> {
-        // A background exchange can briefly own the account while Settings checks the sign-in.
-        for _ in 0..5 {
-            match self.lock(data) {
-                Err(Reason::Busy) => tokio::time::sleep(Duration::from_millis(20)).await,
-                result => return result,
-            }
-        }
-        self.lock(data)
-    }
-
     fn lock_path(&self, data: &Path) -> PathBuf {
         data.join("sync-account-local-v1").join(&self.worktree)
     }
@@ -445,7 +444,7 @@ impl RecordSession {
         });
         let (bearer, permit) = tokio::time::timeout(RECORD_VAULT_TIMEOUT, read.join_next())
             .await
-            .map_err(|_| RecordError::LocalStorage)?
+            .map_err(|_| RecordError::SessionReadTimeout)?
             .ok_or(RecordError::LocalStorage)?
             .map_err(|_| RecordError::LocalStorage)??;
         Ok((lock, encode_secret(&bearer), permit))
@@ -568,20 +567,7 @@ async fn sign_in_reply(
 }
 
 fn canonical_email(raw: &str) -> Result<String, Reason> {
-    let (local, domain) = raw.trim().split_once('@').ok_or(Reason::InvalidInput)?;
-    // Match the server's dot-atom local part without folding case; the fixed domain is already valid.
-    if !domain.eq_ignore_ascii_case("example.test")
-        || local.len() > 64
-        || !local.split('.').all(|atom| {
-            !atom.is_empty()
-                && atom
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-/=?^_`{|}~".contains(&b))
-        })
-    {
-        return Err(Reason::InvalidInput);
-    }
-    Ok(format!("{local}@example.test"))
+    situate_sync_protocol::canonical_account_email(raw).ok_or(Reason::InvalidInput)
 }
 
 pub(super) fn is_hex(value: &str, len: usize) -> bool {

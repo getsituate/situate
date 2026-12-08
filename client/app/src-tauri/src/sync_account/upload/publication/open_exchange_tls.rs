@@ -15,7 +15,7 @@ use crate::{
             binding::OpenLinkedBinding,
             exchange::{
                 Exchange, ExchangeError, OpenSession, TestPoll, create_fixture_binding, exchange,
-                exchange_with_poll,
+                exchange_with_poll, read_integrated,
             },
         },
         upload::prepare_open_workspace,
@@ -219,7 +219,10 @@ fn link_creator(
 #[ignore = "requires Python 3 and OpenSSL CLI to generate ephemeral private TLS fixtures"]
 async fn open_exchange_resumes_the_exact_capture_and_keeps_later_heads_detached() {
     let mut s = Scenario::new(false);
-    let source = Source::new();
+    let checkout = tempfile::tempdir().unwrap();
+    std::fs::write(checkout.path().join(".git"), b"gitdir: worktree-metadata\n").unwrap();
+    let mut source = Source::new();
+    source.data = tempfile::tempdir_in(checkout.path()).unwrap();
     let remote = Source::with_edits(|store| {
         store.create_text("Remote.md", "Remote only").unwrap();
     });
@@ -421,13 +424,14 @@ async fn open_exchange_resumes_the_exact_capture_and_keeps_later_heads_detached(
                 .as_bytes(),
             local_tip.strip_suffix(b"\n").unwrap_or(&local_tip)
         );
-        assert!(
-            inputs
-                .incoming
-                .history
-                .path()
-                .starts_with(data.canonicalize().unwrap())
-        );
+        let checkout = checkout.path().canonicalize().unwrap();
+        let temporary = std::env::temp_dir().canonicalize().unwrap();
+        let incoming_history = inputs.incoming.history.path().to_owned();
+        let local_stage = inputs.local_capture.staging.path().canonicalize().unwrap();
+        for path in [&incoming_history, &local_stage] {
+            assert!(path.starts_with(&temporary));
+            assert!(!path.starts_with(&checkout));
+        }
         assert!(!inputs.incoming.header.path().join(".situate").exists());
         assert_eq!(pins.load().unwrap().head_revision, Some([20; 32]));
         assert_eq!(fs::read(&tip).unwrap(), local_tip);
@@ -440,6 +444,9 @@ async fn open_exchange_resumes_the_exact_capture_and_keeps_later_heads_detached(
                 .unwrap()
                 .is_none()
         );
+        drop(inputs);
+        assert!(!incoming_history.exists());
+        assert!(!local_stage.exists());
     }
 
     let identify = ReservationRequest::Identify {
@@ -472,6 +479,110 @@ async fn open_exchange_resumes_the_exact_capture_and_keeps_later_heads_detached(
         assert_eq!(tls.read().await, json!({"recordRequest": true}));
     });
     assert!(matches!(result, Err(ExchangeError::Closed)));
+    tls.stop().await;
+}
+
+#[tokio::test]
+#[ignore = "requires Python 3 and OpenSSL CLI to generate ephemeral private TLS fixtures"]
+async fn an_authenticated_later_publication_continues_a_partial_receive() {
+    let mut s = Scenario::new(false);
+    let source = Source::new();
+    let peer = source.copy_with_edits(|store| {
+        store
+            .create_text("First.md", "Before the interruption")
+            .unwrap();
+    });
+    const APPEARANCE: &str = ".situate/appearance.json";
+    let incoming_appearance = br#"{"version":1,"accent":"sky"}"#;
+    fs::write(peer.root.path().join(APPEARANCE), incoming_appearance).unwrap();
+    let later = peer.copy_with_edits(|store| {
+        store
+            .create_text("Later.md", "Published during receipt")
+            .unwrap();
+    });
+    let (first, original) = capture(&s, &source, None, 10);
+    let (middle, middle_units) = capture(&s, &peer, Some(&first), 20);
+    let (latest, latest_units) = capture(&s, &later, Some(&middle), 30);
+    s.prefix = Some(first);
+    let data = source.data.path();
+    let pki = tempfile::tempdir().unwrap();
+    let vault_dir = tempfile::tempdir().unwrap();
+    let vault = Arc::new(TestVault(vault_dir.path().to_owned()));
+    let mut tls = TlsFixture::start(pki.path());
+    let launch = tls.read().await;
+    let client = fixture_client(&launch, "a", NAMESPACE);
+    sign_in(&mut tls, "a", &client, data, &vault).await;
+    let (target, pin) = link_creator(&s, &source, s.prefix.as_ref().unwrap(), &vault);
+    let run = || {
+        exchange(
+            client.records(data, vault.clone(), ADDRESS).unwrap(),
+            data,
+            s.scope.service,
+            OpenSession {
+                workspaces: &source.state,
+                window: WINDOW,
+                authorization: &source.authorization,
+                quit_pending: &|| false,
+            },
+            VERSION,
+            vault.clone(),
+            |_, _, _| panic!("a receive must not publish"),
+        )
+    };
+    let (result, ()) = tokio::join!(run(), async {
+        s.identify(&mut tls).await;
+        s.send_log(&mut tls, None).await;
+        retained(&mut tls, s.scope, &original, true).await;
+    });
+    assert!(matches!(result.unwrap(), Exchange::Unchanged));
+    let baseline = read_integrated(data, pin.scope).unwrap().unwrap();
+    assert_eq!(baseline.head.revision, [10; 32]);
+    let (result, ()) = tokio::join!(run(), async {
+        s.identify(&mut tls).await;
+        s.send_log(&mut tls, Some(&middle)).await;
+        retained(&mut tls, s.scope, &middle_units, true).await;
+    });
+    assert!(matches!(result.unwrap(), Exchange::SettingsIntegrated));
+    assert_eq!(read_integrated(data, pin.scope).unwrap(), Some(baseline));
+    let local = source.root.path();
+    assert_eq!(
+        fs::read(local.join(APPEARANCE)).unwrap(),
+        incoming_appearance
+    );
+    assert!(!local.join("First.md").exists());
+
+    let local_appearance = br#"{"version":1,"accent":"peach"}"#;
+    fs::write(local.join(APPEARANCE), local_appearance).unwrap();
+    let (result, ()) = tokio::join!(run(), async {
+        s.identify(&mut tls).await;
+        send_extended_log(&mut tls, &s, &middle, Some(&latest)).await;
+        retained(&mut tls, s.scope, &latest_units, true).await;
+    });
+    assert!(matches!(result.unwrap(), Exchange::Integrated));
+    assert_eq!(fs::read(local.join(APPEARANCE)).unwrap(), local_appearance);
+    assert_eq!(
+        fs::read(local.join("First.md")).unwrap(),
+        b"Before the interruption"
+    );
+    assert_eq!(
+        fs::read(local.join("Later.md")).unwrap(),
+        b"Published during receipt"
+    );
+    assert_eq!(
+        read_integrated(data, pin.scope)
+            .unwrap()
+            .unwrap()
+            .head
+            .revision,
+        [30; 32]
+    );
+    assert!(
+        MutationJournal::open(data, target.binding)
+            .unwrap()
+            .pending()
+            .unwrap()
+            .is_none()
+    );
     tls.stop().await;
 }
 

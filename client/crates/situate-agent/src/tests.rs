@@ -90,8 +90,15 @@ impl Fixture {
     fn in_conversation(conversation: &str) -> Arc<Self> {
         let root = tempfile::tempdir().unwrap();
         std::fs::create_dir(root.path().join(".situate")).unwrap();
+        let fixture = Self::at_root(root, conversation);
+        fixture
+            .storage
+            .create_conversation(conversation, "Chat")
+            .unwrap();
+        fixture
+    }
+    fn at_root(root: tempfile::TempDir, conversation: &str) -> Arc<Self> {
         let storage = Storage::open(&root.path().canonicalize().unwrap(), "workspace").unwrap();
-        storage.create_conversation(conversation, "Chat").unwrap();
         Arc::new(Self {
             root,
             storage,
@@ -1608,6 +1615,67 @@ async fn completed_native_text_and_tool_history_can_continue_without_losing_mess
     assert_eq!(durable.messages.as_array().unwrap().len(), 6);
     assert_eq!(durable.messages[2]["toolCallId"], "call-1");
     assert_eq!(host.effects.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn synchronized_tool_history_reopens_without_replay_and_survives_the_next_request() {
+    use situate_core::sync_portable_conversations::{capture_stream, reconstruct_stream};
+
+    let source = Fixture::new();
+    let owner = Owner::open(source.clone()).await.unwrap();
+    owner
+        .submit("first".into(), "Write it".into(), 10)
+        .await
+        .unwrap();
+    assert_eq!(owner.settled().await.unwrap().phase, Phase::Idle);
+    assert_eq!(source.effects.load(Ordering::SeqCst), 1);
+    let original = source.durable();
+    let mut wire = vec![];
+    capture_stream(&source.storage, &mut wire, 64 << 10).unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let stage = reconstruct_stream(wire.as_slice(), root.path(), 64 << 10).unwrap();
+    std::fs::create_dir(root.path().join(".situate")).unwrap();
+    std::fs::rename(
+        stage.path().join("conversations"),
+        root.path().join(".situate/conversations"),
+    )
+    .unwrap();
+
+    let destination = Fixture::at_root(root, "chat");
+    *destination.turns.lock().unwrap() = VecDeque::from([turn(false)]);
+    let reopened = Owner::open(destination.clone()).await.unwrap();
+    let snapshot = reopened.snapshot().await.unwrap();
+    assert_eq!(snapshot.phase, Phase::Idle);
+    assert_eq!(destination.models.load(Ordering::SeqCst), 0);
+    assert_eq!(destination.effects.load(Ordering::SeqCst), 0);
+    assert_eq!(
+        snapshot.record.messages[2]["content"],
+        original.messages[2]["content"]
+    );
+    assert_eq!(snapshot.record.messages[2]["toolCallId"], "call-1");
+    assert_eq!(
+        snapshot.record.messages[1]["content"][0]["arguments"],
+        json!({})
+    );
+
+    reopened
+        .submit("second".into(), "Explain it".into(), 30)
+        .await
+        .unwrap();
+    assert_eq!(reopened.settled().await.unwrap().phase, Phase::Idle);
+    assert_eq!(destination.models.load(Ordering::SeqCst), 1);
+    assert_eq!(destination.effects.load(Ordering::SeqCst), 0);
+    let record = destination.durable();
+    assert_eq!(record.messages.as_array().unwrap().len(), 6);
+    assert_eq!(record.messages[4]["content"], "Explain it");
+    let requests = destination.model_inputs.lock().unwrap();
+    assert!(
+        requests[0]
+            .iter()
+            .any(|message| message["role"] == "toolResult"
+                && message["toolCallId"] == "call-1"
+                && message["content"] == original.messages[2]["content"])
+    );
 }
 
 #[tokio::test]

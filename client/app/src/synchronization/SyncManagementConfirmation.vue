@@ -15,9 +15,11 @@ const props = defineProps<{
   workspaceName: string;
   busy: boolean;
   codeRejected: boolean;
+  canDownload?: boolean;
 }>();
 const emit = defineEmits<{
   cancel: [];
+  download: [];
   submit: [code?: string];
   editCode: [];
 }>();
@@ -120,6 +122,14 @@ watch(
         :disabled="busy"
         @click="emit('cancel')"
         >{{ t("navigation.cancel") }}</SituateButton
+      >
+      <SituateButton
+        v-if="draft.kind === 'startDeletion' && canDownload"
+        variant="secondary"
+        size="small"
+        :disabled="busy"
+        @click="emit('download')"
+        >{{ t("syncDeletion.downloadFirst") }}</SituateButton
       >
       <SituateButton
         v-if="draft.kind === 'code'"

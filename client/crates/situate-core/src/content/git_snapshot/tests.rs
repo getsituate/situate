@@ -321,6 +321,75 @@ fn working_method_is_captured_without_other_marker_records() {
 }
 
 #[test]
+fn finder_metadata_beside_loose_refs_is_neither_a_root_nor_removed() {
+    let (source, store) = fixture(&[("note.md", "preserved")]);
+    let staging = tempfile::tempdir().unwrap();
+    for directory in ["refs", "refs/heads"] {
+        fs::write(
+            store.repo.path().join(directory).join(".DS_Store"),
+            b"Finder metadata",
+        )
+        .unwrap();
+    }
+    let staged = stage(source.path(), &store, staging.path());
+    assert_eq!(
+        staged.repository().head().unwrap().target(),
+        store.repo.head().unwrap().target()
+    );
+    for directory in ["refs", "refs/heads"] {
+        let meta = Path::new(directory).join(".DS_Store");
+        assert_eq!(
+            fs::read(store.repo.path().join(&meta)).unwrap(),
+            b"Finder metadata"
+        );
+        assert!(!staged.repository().path().join(meta).exists());
+    }
+    fs::remove_file(store.repo.path().join("refs/.DS_Store")).unwrap();
+    fs::create_dir(store.repo.path().join("refs/.DS_Store")).unwrap();
+    assert!(
+        store
+            .capture_git_history(source.path(), staging.path(), LIMIT)
+            .is_err()
+    );
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn windows_path_check_applies_to_the_tip_without_rewriting_packed_history() {
+    let (source, mut store) = fixture(&[("Frage?.md", "old"), ("Überblick.md", "keep")]);
+    let staging = tempfile::tempdir().unwrap();
+    let before = store.repo.head().unwrap().peel_to_commit().unwrap();
+    let tree = before.tree().unwrap();
+    let original = before.id();
+    assert!(matches!(
+        validate_windows_tree(&store.repo, &tree, ""),
+        Err(ContentError::UnsupportedCheckoutPath { path }) if path == "Frage?.md"
+    ));
+    drop(tree);
+    drop(before);
+    store.move_entry("Frage?.md", "Frage.md").unwrap();
+    let staged = stage(source.path(), &store, staging.path());
+    let repo = staged.repository();
+    validate_windows_tree(repo, &repo.head().unwrap().peel_to_tree().unwrap(), "").unwrap();
+    assert!(
+        repo.find_commit(original)
+            .unwrap()
+            .tree()
+            .unwrap()
+            .get_name("Frage?.md")
+            .is_some()
+    );
+    assert!(
+        repo.head()
+            .unwrap()
+            .peel_to_tree()
+            .unwrap()
+            .get_name("Frage.md")
+            .is_some()
+    );
+}
+
+#[test]
 fn malformed_or_unknown_loose_refs_and_symbolic_aliases_block_capture() {
     let (source, store) = fixture(&[]);
     let staging = tempfile::tempdir().unwrap();
@@ -345,7 +414,11 @@ fn malformed_or_unknown_loose_refs_and_symbolic_aliases_block_capture() {
 
 #[test]
 fn excluded_paths_and_case_collisions_in_ancestry_block_capture() {
-    for paths in [&[".DS_Store"][..], &["Note.md", "note.md"][..]] {
+    for paths in [
+        &[".DS_Store"][..],
+        &["Note.md", "note.md"][..],
+        &["Über.md", "u\u{308}ber.md"][..],
+    ] {
         let (source, store) = fixture(&[]);
         let mut builder = store.repo.treebuilder(None).unwrap();
         let blob = store.repo.blob(b"excluded").unwrap();

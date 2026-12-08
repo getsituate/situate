@@ -3,7 +3,9 @@ use super::{
     Proposal, ReviewReason, leaf_versions, plan_conflicts, tree_image, verified_blob,
 };
 use crate::{
-    content::{ContentError, git_snapshot::portable_name, lineage::write_image, paths},
+    content::{
+        ContentError, git_snapshot::portable_name, lineage::write_image, paths, sync_name_key,
+    },
     sync_git_snapshot::{ACTIVE_REF, staging_parent},
 };
 use git2::{Oid, Repository, RepositoryInitOptions, Tree};
@@ -224,7 +226,7 @@ fn reviewed_layout<'a>(
         // A copy must not take over even a staged entry rejected by another choice.
         let occupied = occupied_paths(local, incoming, revisions)?;
         for (entry, source, copy) in copies {
-            if occupied.contains(&copy.path.to_ascii_lowercase()) {
+            if occupied.contains(&sync_name_key(&copy.path)) {
                 return Err(PreparationError::PathCollision { path: copy.path });
             }
             if regenerate_ids {
@@ -324,7 +326,7 @@ fn occupied_paths(
         )?,
     ]
     .into_iter()
-    .flat_map(|tree| tree.into_keys().map(|path| path.to_ascii_lowercase()))
+    .flat_map(|tree| tree.into_keys().map(|path| sync_name_key(&path)))
     .collect())
 }
 
@@ -355,9 +357,7 @@ fn named_copy<'a>(
 ) -> Result<(&'a EntryVersion, EntryVersion), PreparationError> {
     let (left, right) =
         file_pair(row, reason).ok_or(PreparationError::UnsupportedChoice { entry })?;
-    if portable_name(name).is_err()
-        || !matches!(paths::validate_portable_path(name), Ok(parts) if parts.len() == 1)
-    {
+    if portable_name(name).is_err() || !paths::windows_checkout_name(name) {
         return Err(PreparationError::InvalidCopyName { entry });
     }
     let path = left
@@ -422,7 +422,9 @@ impl<'a> Layout<'a> {
 
     fn insert(&mut self, path: &str, value: Option<(Oid, i32)>) -> Result<(), PreparationError> {
         for part in paths::validate_tree_path(path, value.is_none())? {
-            portable_name(part)?;
+            if part != ".situate" {
+                portable_name(part)?;
+            }
         }
         if !self.selected.insert(path.to_owned()) {
             return Err(PreparationError::PathCollision { path: path.into() });
@@ -434,7 +436,7 @@ impl<'a> Layout<'a> {
         {
             let spelling = self
                 .folded
-                .entry(prefix.to_ascii_lowercase())
+                .entry(sync_name_key(prefix))
                 .or_insert_with(|| prefix.to_owned());
             if spelling != prefix
                 || self

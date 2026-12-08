@@ -5,7 +5,7 @@ import { EventEmitter } from "node:events";
 import { readFileSync } from "node:fs";
 import { mkdtemp, mkdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 import { desktopDevLaunch } from "./desktop-dev.mjs";
@@ -142,14 +142,7 @@ test("partial and duplicate sync arguments are rejected without forwarding them"
   const ca = `--dev-sync-api-ca=${selected.ca}`;
   const namespace = `--dev-sync-api-namespace=${selected.namespace}`;
   for (const args of [
-    ["--dev-sync-profile=secondary"],
-    [
-      url,
-      ca,
-      namespace,
-      "--dev-sync-profile=primary",
-      "--dev-sync-profile=secondary",
-    ],
+    ["--dev-client-profile=secondary", url, ca],
     [url],
     [ca],
     [namespace],
@@ -164,18 +157,39 @@ test("partial and duplicate sync arguments are rejected without forwarding them"
   }
 });
 
-test("the second sync client uses a distinct profile and the fixture release version", () => {
+test("desktop and sync arguments are independent", () => {
+  assert.deepEqual(desktopDevLaunch(["--dev-client-profile=client-3"]), {
+    args: [],
+    profile: "client-3",
+  });
+  for (const profile of ["", "..", "client-2", "client-03", "client-3\n"]) {
+    assert.throws(
+      () => desktopDevLaunch([`--dev-client-profile=${profile}`]),
+      /Invalid desktop profile/,
+    );
+  }
+  assert.throws(
+    () =>
+      desktopDevLaunch([
+        "--dev-client-profile=primary",
+        "--dev-client-profile=secondary",
+      ]),
+    /Use one desktop profile/,
+  );
+});
+
+test("additional clients keep separate data, credentials and build outputs without requiring sync", () => {
   const launch = desktopDevLaunch([
+    "--dev-client-profile=client-3",
     `--dev-sync-api-url=${selected.url}`,
     `--dev-sync-api-ca=${selected.ca}`,
     `--dev-sync-api-namespace=${selected.namespace}`,
-    "--dev-sync-profile=secondary",
   ]);
-  assert.equal(launch.profile, "secondary");
+  assert.equal(launch.profile, "client-3");
   assert.deepEqual(launch.args, []);
   const appRoot = "/client/app";
-  const root = "/client/.desktop-sync-dev-data/secondary";
-  const productName = "Situate - sync (secondary)";
+  const root = "/client/.desktop-sync-dev-data/client-3";
+  const productName = "Situate - sync (3)";
   const version = "2026.12.4";
   const command = tauriDevCommand(
     appRoot,
@@ -193,20 +207,48 @@ test("the second sync client uses a distinct profile and the fixture release ver
       version,
     },
   );
-  assert.equal(command.env.SITUATE_DEV_SYNC_PROFILE, "secondary");
+  assert.equal(command.env.SITUATE_DEV_SYNC_PROFILE, "client-3");
   assert.equal(command.env[syncNamespaceKey], selected.namespace);
   const config = JSON.parse(command.args[2]);
   assert.equal(config.version, "2026.12.4");
-  assert.equal(config.identifier, "dev.situate.client.sync.secondary");
-  assert.equal(config.productName, "Situate - sync (secondary)");
+  assert.equal(config.identifier, "dev.situate.client.sync.client-3");
+  assert.equal(config.productName, "Situate - sync (3)");
   const runnerArgs = config.build.runner.args[1];
   const prefix = `target.'cfg(target_os = "macos")'.runner = `;
   assert.deepEqual(JSON.parse(runnerArgs.slice(prefix.length)).slice(2), [
     "/client/app",
-    "Situate - sync (secondary)",
-    '{"profile":"secondary","version":"2026.12.4"}',
+    "Situate - sync (3)",
+    '{"profile":"client-3","version":"2026.12.4"}',
   ]);
   assert.deepEqual(config.app, { appDirectoriesOverride: root });
+  const local = tauriDevCommand(
+    appRoot,
+    "http://127.0.0.1:49153",
+    [],
+    {},
+    {
+      profile: "primary",
+      appDataRoot: "/client/.desktop-sync-dev-data/primary",
+      version,
+    },
+  );
+  assert.equal(
+    JSON.parse(local.args[2]).identifier,
+    "dev.situate.client.sync.primary",
+  );
+  assert.equal(local.env[syncNamespaceKey], undefined);
+  assert.equal(
+    local.env.CARGO_BUILD_BUILD_DIR,
+    command.env.CARGO_BUILD_BUILD_DIR,
+  );
+  assert.equal(
+    command.env.CARGO_TARGET_DIR,
+    resolve(appRoot, "../target/desktop-dev/build/client-3"),
+  );
+  assert.equal(
+    local.env.CARGO_TARGET_DIR,
+    resolve(appRoot, "../target/desktop-dev/build/primary"),
+  );
   assert.throws(
     () =>
       tauriDevCommand(
@@ -216,7 +258,7 @@ test("the second sync client uses a distinct profile and the fixture release ver
         {},
         { profile: "secondary" },
       ),
-    /requires a version, data folder, and sync service/,
+    /requires a version and data folder/,
   );
   const ordinary = tauriDevCommand(
     "/client/app",

@@ -37,11 +37,11 @@ use crate::{
 
 mod apply;
 mod cursor;
-mod fingerprint;
+pub(in crate::sync_account) mod fingerprint;
 pub(crate) mod runtime;
 mod verified;
 pub(crate) use cursor::{ExactHead, Integrated};
-use cursor::{LocalResolution, Offer, Store};
+use cursor::{LocalResolution, Offer, ResolutionKind, Store};
 
 #[allow(
     dead_code,
@@ -91,13 +91,14 @@ impl OpenSession<'_> {
             .is_ok()
     }
 
-    fn capture(&self, data: &Path) -> Result<WorkspaceCapture, PrepareError> {
+    fn capture(&self) -> Result<WorkspaceCapture, PrepareError> {
+        // The selected history may be materialized for comparison outside the checkout.
         capture_open_workspace(
             self.workspaces,
             self.window,
             self.authorization,
             self.quit_pending,
-            data,
+            &std::env::temp_dir(),
         )
     }
 }
@@ -141,6 +142,11 @@ pub(crate) enum Exchange {
     /// Acknowledges exactly one capture, not edits made after that capture.
     Published,
     Integrated,
+    ConversationIntegrated,
+    SettingsIntegrated,
+    PluginIntegrated {
+        id: String,
+    },
     Resolved(Vec<PreservedFiles>),
     PendingMutation,
     RemoteAdvanced,
@@ -173,7 +179,7 @@ pub(crate) struct Reconciliation {
     pub(crate) base: Option<Integrated>,
     pub(crate) incoming_head: Integrated,
     pub(crate) incoming: DetachedWorkspace,
-    pub(crate) local_domains: situate_sync_protocol::Digest,
+    pub(crate) local_domains: situate_core::sync_reconciliation::OwnerStates,
     pub(crate) local_history: StagedPack,
     pub(in crate::sync_account) local_capture: WorkspaceCapture,
     pub(in crate::sync_account) identical_owner_exports: bool,
@@ -368,9 +374,9 @@ async fn exchange_bound(
         .map_err(ExchangeError::Download)?;
     let incoming = Integrated {
         head: remote,
-        domains: fingerprint::manifest(inventory.manifest()),
+        domains: fingerprint::manifest(inventory.manifest())?,
     };
-    let capture = session.capture(data).map_err(apply::capture_error)?;
+    let capture = session.capture().map_err(apply::capture_error)?;
     let local = fingerprint::capture(&capture.snapshot);
     if !check() {
         return Err(ExchangeError::Closed);
@@ -382,21 +388,41 @@ async fn exchange_bound(
     if local != incoming.domains || state.integrated.is_some_and(|base| base != incoming) {
         (poll.pending_work)();
     }
+    let checkpoint = || apply::Checkpoint {
+        cursor: &cursor,
+        old: state,
+        pin,
+    };
+    let receive_target_known =
+        |target: Integrated| target == incoming || target.head.precedes(incoming.head, log);
+    if let Some(mut intent) = state.resolution.filter(|intent| {
+        receive_target_known(intent.predecessor) && intent.received_postimage_matches(local)
+    }) {
+        if intent.predecessor != incoming {
+            // Confirm the installed owner without acknowledging a superseded revision.
+            intent.partial_base = Some(intent.partial_base.unwrap_or(intent.predecessor.domains));
+        }
+        return apply::resume_portable(&session, binding, checkpoint(), &capture.snapshot, intent);
+    }
+    if state
+        .receiving
+        .is_some_and(|progress| !receive_target_known(progress.target))
+        || state
+            .resolution
+            .is_some_and(|intent| intent.kind != ResolutionKind::Files)
+    {
+        return Err(ExchangeError::ApplyInterrupted);
+    }
     if state.integrated != Some(incoming) && !state.can_publish_resolution(incoming, local) {
-        let same_history = fingerprint::same_history(&capture.snapshot, inventory.manifest());
+        let same_history = local.files == incoming.domains.files;
         let staged = stage_inventory(&records, data, log, pin, &inventory, MAX_STAGED_BYTES)
             .await
             .map_err(download_error)?;
-        let stage_data = data.to_owned();
         let recipient_app = recipient_app.to_owned();
         let (incoming_workspace, identical_owner_exports, capture) = records
             .prepare_selected(move || {
                 let (incoming_workspace, identical) = staged
-                    .reconstruct_against(
-                        &stage_data,
-                        &recipient_app,
-                        Some(capture.snapshot.records.exports()),
-                    )
+                    .reconstruct_for_comparison(&recipient_app, capture.snapshot.records.digests())
                     .map_err(ExchangeError::Reconstruction)?;
                 Ok::<_, ExchangeError>((incoming_workspace, identical, capture))
             })
@@ -407,12 +433,134 @@ async fn exchange_bound(
         if !check() {
             return Err(ExchangeError::Closed);
         }
-        if identical_owner_exports {
-            let checkpoint = || apply::Checkpoint {
-                cursor: &cursor,
-                old: state,
-                pin,
-            };
+        if let Some(base) = state.integrated
+            && state.resolution.is_none()
+            && base.head.same_epoch(incoming.head)
+        {
+            let base = state
+                .receiving
+                .map_or(base.domains, |progress| progress.base);
+            if let Some(merged) = base.reconcile(local, incoming.domains) {
+                if merged == local {
+                    apply::integrate(
+                        &session,
+                        binding,
+                        checkpoint(),
+                        incoming,
+                        &capture.snapshot,
+                        None,
+                    )?;
+                    return Ok(Exchange::Unchanged);
+                }
+                for intent in fingerprint::receive_steps(base, local, incoming, merged) {
+                    let result = match intent.kind {
+                        ResolutionKind::ConversationAddition => {
+                            let conversations = &capture.snapshot.records.conversations;
+                            let before = conversations.stage(capture.staging.path())?;
+                            let Some(plan) = incoming_workspace.conversations.plan_live_change(
+                                &before,
+                                conversations.digest,
+                                incoming.domains.conversations,
+                                MAX_STAGED_BYTES,
+                            )?
+                            else {
+                                continue;
+                            };
+                            apply::install_portable(
+                                &session,
+                                binding,
+                                checkpoint(),
+                                &capture.snapshot,
+                                intent,
+                                |root, id| {
+                                    let storage = situate_core::ai_storage::Storage::open(root, id)
+                                        .map_err(io::Error::other)?;
+                                    plan.install(&storage)
+                                },
+                            )?;
+                            Exchange::ConversationIntegrated
+                        }
+                        ResolutionKind::Settings => {
+                            let Some(plan) = incoming_workspace
+                                .header
+                                .plan_settings(&capture.snapshot.records.header)?
+                            else {
+                                continue;
+                            };
+                            let intent = fingerprint::settings_step(intent, plan.postimage());
+                            apply::install_portable(
+                                &session,
+                                binding,
+                                checkpoint(),
+                                &capture.snapshot,
+                                intent,
+                                |root, _| plan.install(root),
+                            )?;
+                            Exchange::SettingsIntegrated
+                        }
+                        ResolutionKind::PluginAddition => {
+                            let Some(plan) = incoming_workspace
+                                .plugins
+                                .plan_change(&capture.snapshot.records.plugins)?
+                            else {
+                                continue;
+                            };
+                            let id = plan.id().to_owned();
+                            apply::install_portable(
+                                &session,
+                                binding,
+                                checkpoint(),
+                                &capture.snapshot,
+                                intent,
+                                |root, _| plan.install(root),
+                            )?;
+                            Exchange::PluginIntegrated { id }
+                        }
+                        ResolutionKind::DraftRecovery => {
+                            let Some(plan) = incoming_workspace
+                                .drafts
+                                .plan_change(&capture.snapshot.records.file_drafts)
+                                .map_err(ApplyError::from)
+                                .map_err(apply::apply_error)?
+                            else {
+                                continue;
+                            };
+                            apply::install_portable(
+                                &session,
+                                binding,
+                                checkpoint(),
+                                &capture.snapshot,
+                                intent,
+                                |root, _| plan.install(root).map_err(io::Error::other),
+                            )?;
+                            Exchange::Integrated
+                        }
+                        ResolutionKind::FileFastForward => {
+                            let plan = match prepare_fast_forward(
+                                &capture.snapshot.git,
+                                &incoming_workspace.history,
+                            ) {
+                                Ok(plan) => plan,
+                                Err(ApplyError::Unsupported | ApplyError::Stale) => continue,
+                                Err(error) => return Err(apply::apply_error(error)),
+                            };
+                            apply::install_fast_forward(
+                                &session,
+                                binding,
+                                checkpoint(),
+                                &capture.snapshot,
+                                intent,
+                                plan,
+                            )?;
+                            Exchange::Integrated
+                        }
+                        ResolutionKind::Files => unreachable!(),
+                    };
+                    return Ok(result);
+                }
+            }
+        }
+        if identical_owner_exports && state.receiving.is_none() {
             if same_history {
                 apply::integrate(
                     &session,
@@ -483,7 +631,11 @@ async fn exchange_bound(
         if !check() {
             return Err(ExchangeError::Closed);
         }
-        if identical_owner_exports && state.integrated.is_some() && state.resolution.is_none() {
+        if identical_owner_exports
+            && state.receiving.is_none()
+            && state.integrated.is_some()
+            && state.resolution.is_none()
+        {
             let (inputs, resolved) = records
                 .prepare_selected(move || {
                     let label = situate_core::messages::text(
@@ -508,6 +660,8 @@ async fn exchange_bound(
                         predecessor: incoming,
                         before: local,
                         after: fingerprint::with_roots(capture, resolved.roots()),
+                        kind: ResolutionKind::Files,
+                        partial_base: None,
                     };
                     let checkpoint = apply::Checkpoint {
                         cursor: &cursor,
@@ -596,6 +750,63 @@ async fn exchange_bound(
     publish(&records, data, target, attempt, cursor, &check).await
 }
 
+pub(in crate::sync_account) fn record_installed_baseline(
+    admission: &situate_core::sync_portable_inventory::InstalledAdmission<'_>,
+    installed: Integrated,
+) -> io::Result<()> {
+    admission.verify()?;
+    let pin = admission.pin();
+    Store::acquire_in(admission.app_data_root(), pin.scope)?.record_installed(pin, installed)
+}
+
+pub(in crate::sync_account) async fn publish_first(
+    records: Records<'_>,
+    data: &Path,
+    target: super::creator::CreatorTarget,
+    attempt: PublicationAttempt<'_>,
+    check: impl Fn() -> bool,
+    progress: impl Fn(u64, u64),
+) -> Result<situate_sync_protocol::SignedEntry, PublicationError> {
+    let scope = target.pin_scope();
+    let cursor = Store::acquire(data, scope)?;
+    let records = records.select_owner(target.scope, target.device).await?;
+    if let PublicationAttempt::Begin(proposal) = &attempt {
+        if MutationJournal::open(data, scope.binding)?
+            .pending()?
+            .is_some()
+        {
+            return Err(PublicationError::Pending);
+        }
+        let state = cursor.load()?;
+        if state.integrated.is_some() || state.resolution.is_some() || state.receiving.is_some() {
+            return Err(PublicationError::InvalidIntent);
+        }
+        cursor.save(cursor::Cursor {
+            offered: Some(Offer {
+                operation: proposal.operation,
+                captured: Integrated {
+                    head: ExactHead::new(
+                        proposal.predecessor.record().epoch.get(),
+                        &proposal.prepared.head,
+                    ),
+                    domains: proposal.prepared.owner_states,
+                },
+            }),
+            ..state
+        })?;
+    }
+    coordinate_selected(
+        &records,
+        data,
+        scope,
+        attempt,
+        check,
+        progress,
+        move |epoch, entry| cursor.confirm(epoch.get(), entry),
+    )
+    .await
+}
+
 async fn publish(
     records: &Records<'_>,
     data: &Path,
@@ -632,6 +843,14 @@ fn download_error(error: DownloadError) -> ExchangeError {
         DownloadError::Transport(RecordError::AdmissionClosed) => ExchangeError::Closed,
         error => ExchangeError::Download(error),
     }
+}
+
+#[cfg(test)]
+pub(in crate::sync_account) fn read_integrated(
+    data: &Path,
+    scope: situate_core::sync_pin::PinScope,
+) -> io::Result<Option<Integrated>> {
+    Ok(Store::acquire(data, scope)?.load()?.integrated)
 }
 
 #[cfg(test)]

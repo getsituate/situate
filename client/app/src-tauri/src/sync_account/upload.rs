@@ -1,4 +1,5 @@
 use std::{
+    fs::File,
     io::{self, Read, Seek, Write},
     num::NonZeroU64,
     path::Path,
@@ -12,7 +13,7 @@ use situate_core::{
     sync_portable_conversations, sync_portable_inventory, sync_portable_plugins,
 };
 use situate_sync_protocol::{
-    Error as ProtocolError, Head, Id, MAX_PAYLOAD_REFS, ParsedUnit, Scope, SealedUnit,
+    Digest, Error as ProtocolError, Head, Id, MAX_PAYLOAD_REFS, ParsedUnit, Scope, SealedUnit,
     UnitPosition, UnitRef,
     manifest::{Chunk, Export, Manifest, ManifestError, Payload, RetainedRoot},
     seal,
@@ -20,8 +21,8 @@ use situate_sync_protocol::{
 use zeroize::Zeroizing;
 
 use super::portable::{
-    EXPORT_BYTE_LIMITS, EXPORTS, MAX_STAGED_BYTES, PACK_LIMITS, SINGLETON_EXPORT_ID,
-    manifest_policy, staging_dir,
+    CONVERSATION_STREAM_VERSION, CONVERSATIONS, EXPORT_BYTE_LIMITS, FILE_DRAFTS, MAX_STAGED_BYTES,
+    PACK_LIMITS, PLUGINS, SINGLETON_EXPORT_ID, WORKSPACE_HEADER, manifest_policy, staging_dir,
 };
 
 pub(crate) mod publication;
@@ -53,12 +54,75 @@ impl From<ProtocolError> for PrepareError {
     }
 }
 
-#[derive(PartialEq, Eq)]
 pub(crate) struct WorkspaceRecords {
     pub(crate) header: Vec<u8>,
-    pub(crate) conversations: Vec<u8>,
+    pub(crate) conversations: ConversationExport,
     pub(crate) plugins: Vec<u8>,
     pub(crate) file_drafts: Vec<u8>,
+}
+
+pub(crate) struct ConversationExport {
+    file: File,
+    pub(crate) digest: Digest,
+}
+
+impl ConversationExport {
+    fn capture(storage: &Storage, staging: &Path) -> io::Result<Self> {
+        let mut file = tempfile::tempfile_in(staging)?;
+        let digest = stream_conversations(storage, &mut file)?;
+        Ok(Self { file, digest })
+    }
+
+    fn matches(&self, storage: &Storage) -> io::Result<bool> {
+        Ok(stream_conversations(storage, io::sink())? == self.digest)
+    }
+
+    pub(crate) fn stage(
+        &self,
+        private_staging: &Path,
+    ) -> io::Result<sync_portable_conversations::StagedConversations> {
+        let mut file = &self.file;
+        file.rewind()?;
+        sync_portable_conversations::reconstruct_stream(file, private_staging, MAX_STAGED_BYTES)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn empty_fixture() -> Self {
+        let bytes = b"SITUCNV2\0E";
+        let mut file = tempfile::tempfile().unwrap();
+        file.write_all(bytes).unwrap();
+        Self {
+            file,
+            digest: Sha256::digest(bytes).into(),
+        }
+    }
+}
+
+fn stream_conversations(storage: &Storage, out: impl Write) -> io::Result<Digest> {
+    let mut hash = Sha256::new();
+    let out = HashWriter {
+        out,
+        hash: &mut hash,
+    };
+    sync_portable_conversations::capture_stream(storage, out, MAX_STAGED_BYTES)?;
+    Ok(hash.finalize().into())
+}
+
+struct HashWriter<'a, W> {
+    out: W,
+    hash: &'a mut Sha256,
+}
+
+impl<W: Write> Write for HashWriter<'_, W> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        let len = self.out.write(bytes)?;
+        self.hash.update(&bytes[..len]);
+        Ok(len)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.out.flush()
+    }
 }
 
 pub(crate) struct SealContext<'a> {
@@ -73,6 +137,8 @@ pub(crate) struct SealContext<'a> {
 /// durably journal the proposal and its exact bytes before submitting any mutation.
 pub(crate) struct PreparedRevision {
     pub(crate) head: Head,
+    #[cfg(target_os = "macos")]
+    pub(super) owner_states: situate_core::sync_reconciliation::OwnerStates,
     pub(crate) units: Vec<PreparedUnit>,
     scope: Scope,
     epoch: NonZeroU64,
@@ -117,7 +183,7 @@ pub(crate) fn prepare_closed_workspace(
     let capture_dir = staging_dir(data, ".sync-capture-")?;
     let history =
         ContentStore::open_existing_history(&source, &marker).map_err(PrepareError::Content)?;
-    let records = WorkspaceRecords::capture(&source, workspace_id)?;
+    let records = WorkspaceRecords::capture(&source, workspace_id, capture_dir.path())?;
     let pack = history
         .capture_git_history(
             &source,
@@ -125,7 +191,7 @@ pub(crate) fn prepare_closed_workspace(
             available_ciphertext_bytes.min(PACK_LIMITS.pack_bytes),
         )
         .map_err(PrepareError::Content)?;
-    if records != WorkspaceRecords::capture(&source, workspace_id)? {
+    if !records.matches(&source, workspace_id)? {
         return Err(PrepareError::SourceChanged);
     }
     sync_portable_inventory::validate_workspace_inventory(&source)?;
@@ -134,24 +200,34 @@ pub(crate) fn prepare_closed_workspace(
 }
 
 impl WorkspaceRecords {
-    #[cfg(target_os = "macos")]
-    pub(in crate::sync_account) fn exports(&self) -> [&[u8]; 4] {
+    pub(in crate::sync_account) fn digests(&self) -> [Digest; 4] {
         [
-            &self.header,
-            &self.conversations,
-            &self.plugins,
-            &self.file_drafts,
+            Sha256::digest(&self.header).into(),
+            self.conversations.digest,
+            Sha256::digest(&self.plugins).into(),
+            Sha256::digest(&self.file_drafts).into(),
         ]
     }
 
-    fn capture(source: &Path, workspace_id: &str) -> Result<Self, PrepareError> {
+    fn capture(source: &Path, workspace_id: &str, staging: &Path) -> Result<Self, PrepareError> {
         let storage = Storage::open(source, workspace_id).map_err(io::Error::other)?;
         Ok(Self {
             header: sync_portable_inventory::capture_header(source)?,
-            conversations: sync_portable_conversations::capture(&storage)?,
+            conversations: ConversationExport::capture(&storage, staging)?,
             plugins: sync_portable_plugins::capture(source)?,
             file_drafts: portable_drafts::capture(source).map_err(PrepareError::Content)?,
         })
+    }
+
+    fn matches(&self, source: &Path, workspace_id: &str) -> Result<bool, PrepareError> {
+        let storage = Storage::open(source, workspace_id).map_err(io::Error::other)?;
+        Ok(
+            self.header == sync_portable_inventory::capture_header(source)?
+                && self.conversations.matches(&storage)?
+                && self.plugins == sync_portable_plugins::capture(source)?
+                && self.file_drafts
+                    == portable_drafts::capture(source).map_err(PrepareError::Content)?,
+        )
     }
 }
 
@@ -201,7 +277,7 @@ impl OpenWorkspaceCapture {
             git: store
                 .select_git_history(source, staging)
                 .map_err(PrepareError::Content)?,
-            records: WorkspaceRecords::capture(source, workspace_id)?,
+            records: WorkspaceRecords::capture(source, workspace_id, staging)?,
         })
     }
 
@@ -211,9 +287,8 @@ impl OpenWorkspaceCapture {
         workspace_id: &str,
         store: &ContentStore,
     ) -> Result<(), PrepareError> {
-        let current = WorkspaceRecords::capture(source, workspace_id)?;
         sync_portable_inventory::validate_workspace_inventory(source)?;
-        if self.records != current
+        if !self.records.matches(source, workspace_id)?
             || !store
                 .git_selection_is_current(&self.git)
                 .map_err(PrepareError::Content)?
@@ -290,21 +365,22 @@ pub(crate) fn seal_revision(
         plugins,
         file_drafts,
     } = records;
-    let exports = EXPORTS
-        .into_iter()
-        .zip([header, conversations, plugins, file_drafts])
-        .zip(EXPORT_BYTE_LIMITS)
-        .map(|(((format, version), bytes), limit)| {
-            let bytes = Zeroizing::new(bytes);
-            let payload = output.seal_payload(&mut bytes.as_slice(), limit)?;
-            Ok(Export {
-                format,
-                version,
-                id: SINGLETON_EXPORT_ID,
-                payload,
-            })
-        })
-        .collect::<Result<Vec<_>, PrepareError>>()?;
+    let header = output.seal_bundle(WORKSPACE_HEADER, header, EXPORT_BYTE_LIMITS[0])?;
+    let mut stream = conversations.file;
+    stream.rewind()?;
+    let payload = output.seal_payload(&mut stream, MAX_STAGED_BYTES)?;
+    if payload.digest != conversations.digest {
+        return Err(PrepareError::SourceChanged);
+    }
+    let conversations = Export {
+        format: CONVERSATIONS,
+        version: CONVERSATION_STREAM_VERSION,
+        id: SINGLETON_EXPORT_ID,
+        payload,
+    };
+    let plugins = output.seal_bundle(PLUGINS, plugins, EXPORT_BYTE_LIMITS[2])?;
+    let drafts = output.seal_bundle(FILE_DRAFTS, file_drafts, EXPORT_BYTE_LIMITS[3])?;
+    let exports = vec![header, conversations, plugins, drafts];
     let manifest = Manifest {
         revision: output.ctx.revision,
         parent: output.ctx.parent,
@@ -333,6 +409,8 @@ pub(crate) fn seal_revision(
     let manifest_ref = output.seal_unit(UnitPosition::Manifest, &plaintext)?;
     Ok(PreparedRevision {
         head: Head::new(output.ctx.revision, manifest_ref, references)?,
+        #[cfg(target_os = "macos")]
+        owner_states: super::setup::exchange::fingerprint::manifest(&manifest)?,
         units: output.units,
         scope: output.ctx.scope,
         epoch: output.ctx.epoch,
@@ -349,6 +427,22 @@ struct Output<'a> {
 }
 
 impl Output<'_> {
+    fn seal_bundle(
+        &mut self,
+        format: u64,
+        bytes: Vec<u8>,
+        limit: u64,
+    ) -> Result<Export, PrepareError> {
+        let bytes = Zeroizing::new(bytes);
+        let payload = self.seal_payload(&mut bytes.as_slice(), limit)?;
+        Ok(Export {
+            format,
+            version: 1,
+            id: SINGLETON_EXPORT_ID,
+            payload,
+        })
+    }
+
     fn seal_payload(
         &mut self,
         source: &mut impl Read,

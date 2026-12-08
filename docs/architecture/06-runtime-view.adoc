@@ -1,8 +1,7 @@
 [[runtime-view]]
 == Runtime View
 
-The plugin and synchronization scenarios describe target behavior, not evidence of implementation or verification.
-The synchronization user flows show how users set up and use the service.
+The plugin scenarios describe target behavior. The synchronization scenarios distinguish the pilot interaction design from implemented device admission and exchange.
 Sections explicitly marked as current client behavior describe the implemented file and AI lifecycle.
 Conversation input and reopening follow <<adr-0016>>.
 Source descriptions do not establish native platform qualification.

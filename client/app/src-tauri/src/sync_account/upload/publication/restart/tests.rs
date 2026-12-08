@@ -5,7 +5,9 @@ use situate_sync_protocol::{GenesisAttachment, LocalRecoveryRecipient, create_re
 use uuid::Uuid;
 
 use super::*;
-use crate::sync_account::upload::{SealContext, WorkspaceRecords, seal_revision};
+use crate::sync_account::upload::{
+    ConversationExport, SealContext, WorkspaceRecords, seal_revision,
+};
 
 #[test]
 fn first_restart_head_and_ciphertext_reopen_without_an_exchange_publication() {
@@ -101,7 +103,7 @@ fn first_restart_head_and_ciphertext_reopen_without_an_exchange_publication() {
         git,
         WorkspaceRecords {
             header: b"header".to_vec(),
-            conversations: b"chat".to_vec(),
+            conversations: ConversationExport::empty_fixture(),
             plugins: b"plugins".to_vec(),
             file_drafts: b"drafts".to_vec(),
         },

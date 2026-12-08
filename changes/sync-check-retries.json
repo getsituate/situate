@@ -1,0 +1,9 @@
+{
+  "schemaVersion": 2,
+  "id": "sync-check-retries",
+  "locales": {
+    "en": { "title": "Changes", "entries": [] },
+    "de": { "title": "Änderungen", "entries": [] }
+  },
+  "emptyReason": "Retry temporary check failures and record check results in local diagnostics for the unreleased synchronization pilot."
+}

@@ -45,9 +45,12 @@ pub(crate) enum RecordError {
     /// The server refused the session, but local retirement was not confirmed.
     SessionRetirementFailed,
     LocalStorage,
+    SessionReadTimeout,
     /// This HTTP request was refused; the status is not a durable operation receipt.
     Rejected(StatusCode),
     ReadFailed,
+    ReadTimeout,
+    ReadConnectionFailed,
     /// No confirmed outcome. Resolve the original journaled operation before replacing it.
     Indeterminate,
 }
@@ -667,7 +670,7 @@ impl<'a> Records<'a> {
             .body(record)
             .send()
             .await
-            .map_err(|_| failed)?;
+            .map_err(|error| request_failure(mutation, &error))?;
         match response.status() {
             StatusCode::OK => (),
             StatusCode::UNAUTHORIZED => {
@@ -700,7 +703,11 @@ impl<'a> Records<'a> {
             return Err(failed);
         }
         let mut bytes = Vec::new();
-        while let Some(chunk) = response.chunk().await.map_err(|_| failed)? {
+        while let Some(chunk) = response
+            .chunk()
+            .await
+            .map_err(|error| request_failure(mutation, &error))?
+        {
             if chunk.len() > max_response_bytes - bytes.len() {
                 return Err(failed);
             }
@@ -712,6 +719,16 @@ impl<'a> Records<'a> {
 
 pub(super) fn creator_log_request(scope: Scope) -> ProvisionalLogRequest {
     ProvisionalLogRequest::new(scope, None, 128).expect("fixed creator log limit is valid")
+}
+
+fn request_failure(mutation: bool, error: &reqwest::Error) -> RecordError {
+    if !mutation && error.is_timeout() {
+        RecordError::ReadTimeout
+    } else if !mutation && error.is_connect() {
+        RecordError::ReadConnectionFailed
+    } else {
+        unconfirmed(mutation)
+    }
 }
 
 fn unconfirmed(mutation: bool) -> RecordError {

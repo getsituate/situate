@@ -17,7 +17,7 @@ fn rejects_unsupported_paths_modes_and_tree_order() {
         (b"100644".as_slice(), b"../escape".as_slice()),
         (b"100644", b"file:stream"),
         (b"100644", b".GIT"),
-        (b"100644", b"con.md"),
+        (b"100644", ".gi\u{200c}t".as_bytes()),
         (b"100644", b"\xff"),
         (b"100644", b"trailing."),
         (b"120000", b"symlink"),
@@ -38,6 +38,19 @@ fn rejects_unsupported_paths_modes_and_tree_order() {
     assert_eq!(
         tree(&two, &mut budget).err().unwrap().kind(),
         io::ErrorKind::FileTooLarge
+    );
+}
+
+#[test]
+fn accepts_utf8_names_without_accepting_normalization_aliases() {
+    let utf8 = entry(b"100644", "Über?\".md".as_bytes(), 2);
+    assert!(parse_tree(&utf8).is_ok());
+    let alias = entry(b"100644", "u\u{308}ber?\".md".as_bytes(), 2);
+    let error = parse_tree(&[alias, utf8].concat()).err().unwrap();
+    assert!(
+        error
+            .to_string()
+            .contains("Duplicate portable Git tree name")
     );
 }
 

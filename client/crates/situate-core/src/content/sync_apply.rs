@@ -2,12 +2,12 @@ use super::{
     ContentError, ContentStore, GitHistorySelection, Result, child_dir,
     git_snapshot::{
         MAX_EXPANDED_BYTES, TreeLocation, match_working_blob, match_working_tree, read_roots,
-        retention_input, validate_active_tree_size,
+        retention_input, validate_active_tree_size, validate_checkout_paths,
     },
     git_storage,
     history_records::{Envelope, Fact, Operation, below, invalid},
     lineage::{completed_with_budget, tree_image},
-    paths::technical,
+    paths::{sync_name_key, technical},
     read_file_bounded, sync_dir, sync_tree, temporary_file_with_permissions,
 };
 use crate::{
@@ -378,6 +378,12 @@ impl FileIntegration<'_> {
             return Err(ApplyError::Interrupted);
         }
         self.recheck(store)?;
+        if cfg!(windows) {
+            validate_checkout_paths(
+                &self.repo,
+                &self.repo.find_commit(self.incoming.active)?.tree()?,
+            )?;
+        }
         if !self.retirements.is_empty()
             && !retained::has_capacity(&store.history_dir, self.retirements.len())?
         {
@@ -426,7 +432,7 @@ impl FileIntegration<'_> {
 
     fn has_target_draft(&self, store: &ContentStore) -> Result<bool> {
         Ok(store.drafts()?.iter().any(|draft| {
-            let path = draft.path.to_ascii_lowercase();
+            let path = sync_name_key(&draft.path);
             self.additions
                 .keys()
                 .chain(self.retirements.keys())
@@ -437,7 +443,7 @@ impl FileIntegration<'_> {
                         .flat_map(|movement| [movement.source.as_str(), movement.copy.as_str()]),
                 )
                 .any(|target| {
-                    let target = target.to_ascii_lowercase();
+                    let target = sync_name_key(target);
                     below(&path, &target) || below(&target, &path)
                 })
         }))

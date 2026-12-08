@@ -141,14 +141,19 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let http_config = http::Config::from_env()?;
     let tls = local_tls::from_env()?;
     match (&http_config, tls.is_some(), options.allow_local_http) {
-        (http::Config::LocalMail(_), true, false) if options.ready_file.is_none() => {}
-        (http::Config::LocalMail(_), true, _) => {
+        (http::Config::LocalMail { .. }, true, false) if options.ready_file.is_none() => {}
+        (http::Config::LocalMail { .. }, true, _) => {
             return Err(
                 "local TLS cannot be combined with --allow-local-http or --ready-file".into(),
             );
         }
-        (http::Config::LocalMail(_), false, true) if options.listen.ip().is_loopback() => {}
-        (http::Config::LocalMail(_), false, _) => {
+        (http::Config::LocalMail { mail, .. }, false, _)
+            if matches!(mail.as_ref(), mail::LocalMail::Relay { .. }) =>
+        {
+            return Err("the local SMTP relay requires HTTPS".into());
+        }
+        (http::Config::LocalMail { .. }, false, true) if options.listen.ip().is_loopback() => {}
+        (http::Config::LocalMail { .. }, false, _) => {
             return Err("local mail requires TLS or --allow-local-http on loopback".into());
         }
         (http::Config::ProbesOnly, false, false) => {}

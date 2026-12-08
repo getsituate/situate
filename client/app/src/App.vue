@@ -1070,7 +1070,14 @@ onMounted(async () => {
     }
     lifecycleListeners.push(stopFileDrop);
     for (const [name, callback] of [
-      ["workspace-sync-runtime-close-requested", requestExchangeClose],
+      [
+        "workspace-sync-runtime-close-requested",
+        (reply: ExchangeReply) => {
+          if (reply.status === null && ownsCloseRequest(reply.scope))
+            syncClose.requestUnavailable(reply.scope);
+          else requestExchangeClose(reply);
+        },
+      ],
       [
         exchangeChanged,
         ({ scope, status }: ExchangeReply) => {
@@ -1546,6 +1553,7 @@ onBeforeUnmount(() => {
           ? pendingSyncClose.exchange
           : undefined
       "
+      :unavailable="pendingSyncClose.kind === 'unavailable'"
       :ready="pendingSyncClose.ready"
       @choose="syncClose.choose"
     />

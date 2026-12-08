@@ -9,6 +9,7 @@ type PendingClose = {
 } & (
   | { kind: "setup"; transfer: Transfer | null }
   | { kind: "exchange"; exchange: ExchangeStatus }
+  | { kind: "unavailable" }
 );
 
 export function useSyncClose(close: (scope: string, pending: boolean) => void) {
@@ -29,10 +30,12 @@ export function useSyncClose(close: (scope: string, pending: boolean) => void) {
     if (pending.value?.scope === next.scope) return false;
     cancel();
     pending.value = next;
-    grace = setTimeout(() => {
-      if (pending.value?.scope === next.scope)
-        pending.value = { ...pending.value, phase: "choice" };
-    }, 3000);
+    if (next.phase === "checking") {
+      grace = setTimeout(() => {
+        if (pending.value?.scope === next.scope)
+          pending.value = { ...pending.value, phase: "choice" };
+      }, 3000);
+    }
     return true;
   }
 
@@ -79,6 +82,9 @@ export function useSyncClose(close: (scope: string, pending: boolean) => void) {
         phase: "checking",
         ready: false,
       });
+    },
+    requestUnavailable(scope: string) {
+      start({ scope, kind: "unavailable", phase: "choice", ready: false });
     },
     requestExchange(
       scope: string,

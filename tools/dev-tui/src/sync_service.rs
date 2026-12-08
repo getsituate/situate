@@ -38,16 +38,17 @@ pub struct Endpoints {
 
 pub fn prepare(root: &Path) -> io::Result<CommandSpec> {
     let root = root.canonicalize()?;
-    let digest = Sha256::digest(root.as_os_str().as_bytes());
+    let ready_dir = tempfile::Builder::new()
+        .prefix("situate-sync-")
+        .rand_bytes(24)
+        .permissions(Permissions::from_mode(0o700))
+        .tempdir()?;
+    let digest = Sha256::digest(ready_dir.path().as_os_str().as_bytes());
     let slug: String = digest[..16]
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect();
-    let project = format!("situate-sync-{slug}");
-    let ready_dir = tempfile::Builder::new()
-        .prefix("situate-sync-")
-        .permissions(Permissions::from_mode(0o700))
-        .tempdir()?;
+    let project = format!("situate-sync-dev-{slug}");
     let launch = Launch {
         ready_dir: Arc::new(ready_dir),
     };
@@ -60,6 +61,7 @@ pub fn prepare(root: &Path) -> io::Result<CommandSpec> {
         "bash",
         &[
             "services/sync/local-stack.sh",
+            "--disposable",
             "--project",
             &project,
             "--ready-file",
@@ -78,7 +80,7 @@ impl Launch {
 
     pub fn configure(&self, command: &mut Command) {
         command.env_clear().env("COMPOSE_DISABLE_ENV_FILE", "1");
-        for name in ["PATH", "HOME"] {
+        for name in ["PATH", "HOME", "SITUATE_SYNC_LOCAL_SMTP_FILE"] {
             if let Some(value) = env::var_os(name) {
                 command.env(name, value);
             }

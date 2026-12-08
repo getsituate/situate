@@ -24,6 +24,7 @@ pub(crate) use import_batch::read_direct_source;
 pub use import_batch::{CreateBatchOutcome, CreatedFile, PreparedFile, is_batch_manifest_path};
 mod paths;
 pub use paths::{WORKING_METHOD_PATH, validate_portable_path, validate_provider_path};
+pub(crate) use paths::{sync_name_key, validate_sync_name};
 use paths::{technical, validate_history_path as validate_path};
 
 use cap_fs_ext::{FollowSymlinks, OpenOptionsFollowExt, OpenOptionsSyncExt};
@@ -50,6 +51,7 @@ pub enum ContentError {
     Busy,
     DraftPersistence(String),
     InvalidReview,
+    UnsupportedCheckoutPath { path: String },
 }
 impl fmt::Display for ContentError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -67,6 +69,10 @@ impl fmt::Display for ContentError {
             Self::Busy => f.write_str("native.content.store.busy"),
             Self::DraftPersistence(_) => f.write_str("native.content.draft.recoveryFailed"),
             Self::InvalidReview => f.write_str("native.content.conflict.reviewAgain"),
+            Self::UnsupportedCheckoutPath { path } => f.write_str(&crate::messages::error(
+                "native.content.history.unsupportedCheckoutPath",
+                serde_json::json!({"path": path}),
+            )),
         }
     }
 }

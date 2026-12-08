@@ -4,7 +4,7 @@ import { workspaceFixture } from "./workspace-fixture";
 
 test.use({ localizationMode: "real" });
 
-const email = "tester@example.test";
+const email = "tester@signup.example.test";
 const challengeId = "a".repeat(32);
 const uuidV4 =
   /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
@@ -52,7 +52,10 @@ async function start(
       window,
       "__syncAccountInvoke",
       (request: { action: string }) => {
-        const answer = answers[request.action]?.shift();
+        const answer =
+          request.action === "session" && !answers.session
+            ? { reply: { kind: "session", hasSavedSession: false } }
+            : answers[request.action]?.shift();
         if (!answer)
           throw new Error(`Unexpected sync action: ${request.action}`);
         if ("error" in answer) throw answer.error;
@@ -78,7 +81,10 @@ async function requests(page: Page) {
         args: { request: { action: string; attemptId?: string } };
       }[]
     )
-      .filter(({ command }) => command === "sync_account")
+      .filter(
+        ({ command, args }) =>
+          command === "sync_account" && args.request.action !== "savedAccounts",
+      )
       .map(({ args }) => args.request),
   );
 }
@@ -136,7 +142,7 @@ async function openDeletion(
   });
   await enable(page);
   await signIn(page);
-  await button(page, "Use saved sign-in").click();
+  await button(page, "Sign in").click();
   await button(page, "Delete account").click();
 }
 
@@ -233,7 +239,9 @@ async function signIn(page: Page) {
   await menu(page).click();
   await page.getByRole("menuitem", { name: "Sign in to Situate" }).click();
   const field = page.getByLabel("Email address");
-  await expect(field).toHaveAccessibleDescription(/tester@example\.test/);
+  await expect(field).toHaveAccessibleDescription(
+    "We’ll email you a code if you aren’t already signed in on this device.",
+  );
   await field.fill(email);
 }
 
@@ -281,6 +289,26 @@ test(
     expect(await requests(page)).toEqual([]);
   },
 );
+
+test("enables the pilot without a configured service and explains why sign-in cannot start", async ({
+  page,
+}) => {
+  await start(page, true, {
+    session: [{ error: { reason: "notConfigured" } }],
+  });
+  await enable(page);
+  await signIn(page);
+  await button(page, "Sign in").click();
+  await expect(page.getByRole("alert")).toHaveText(
+    "Start the local sync service, then open a new client from the development console.",
+  );
+  await page.keyboard.press("Escape");
+  await dialog(page, "Sign in to Situate")
+    .getByRole("button", { name: "Close" })
+    .click();
+  await expect(dialog(page, "Sign in to Situate")).not.toBeVisible();
+  expect(await requests(page)).toEqual([{ action: "session", email }]);
+});
 
 test("hides the pilot without native capability and leaves local actions available", async ({
   page,
@@ -355,22 +383,51 @@ test("keeps opt-in off when the device preference cannot be written", async ({
   ).toHaveCount(0);
 });
 
-test("shows rejected email input beside the field", async ({ page }) => {
+test("submits an email address without checking its format in the dialog", async ({
+  page,
+}) => {
+  const submitted = '"Person..two"@signup.example.test';
   await start(page, true, {
-    requestCode: [{ error: { reason: "invalidInput" } }],
+    requestCode: [{ error: { reason: "unavailable" } }],
   });
   await enable(page);
   await signIn(page);
-  await button(page, "Send code").click();
   const field = page.getByLabel("Email address");
-  await expect(field).toHaveAttribute("aria-invalid", "true");
-  await expect(field).toHaveAccessibleDescription(
-    /Enter a valid test email address/,
+  await field.fill(submitted);
+  await button(page, "Sign in").click();
+  await expect(page.getByRole("alert")).toContainText(
+    "Could not confirm that the sign-in code was sent.",
   );
-  await expect(field).toBeFocused();
-  await expect(page.getByRole("dialog")).toHaveCount(1);
-  await field.fill("another@example.test");
+  expect((await requests(page))[1]).toMatchObject({
+    action: "requestCode",
+    email: submitted,
+  });
+  await page.keyboard.press("Escape");
+  await expect(field).toHaveValue(submitted);
   await expect(field).not.toHaveAttribute("aria-invalid", "true");
+});
+
+test("reuses a saved sign-in without sending email and can request a new code explicitly", async ({
+  page,
+}) => {
+  await start(page, true, {
+    session: [{ reply: { kind: "session", hasSavedSession: true } }],
+    requestCode: [{ reply: { kind: "codeSent", challengeId } }],
+  });
+  await enable(page);
+  await signIn(page);
+  await expect(
+    dialog(page, "Sign in to Situate").getByRole("button"),
+  ).toHaveCount(2);
+  await button(page, "Sign in").click();
+  await expect(dialog(page, "Situate account")).toBeVisible();
+  expect(await requests(page)).toEqual([{ action: "session", email }]);
+  await button(page, "Sign in with a new code").click();
+  await expect(dialog(page, "Check your email")).toBeVisible();
+  expect((await requests(page)).map(({ action }) => action)).toEqual([
+    "session",
+    "requestCode",
+  ]);
 });
 
 test("verifies a code before asking to create an account; Back cancels the challenge", async ({
@@ -391,7 +448,7 @@ test("verifies a code before asking to create an account; Back cancels the chall
   });
   await enable(page);
   await signIn(page);
-  await button(page, "Send code").click();
+  await button(page, "Sign in").click();
   await expect(dialog(page, "Check your email")).toBeVisible();
   const field = page.getByLabel("Email code");
   await field.fill("001234");
@@ -404,10 +461,15 @@ test("verifies a code before asking to create an account; Back cancels the chall
   await field.fill("001235");
   await expect(field).not.toHaveAttribute("aria-invalid", "true");
   await button(page, "Verify code").click();
-  await expect(dialog(page, "Create a Situate account")).toBeVisible();
+  await expect(dialog(page, "Create a Situate account")).toContainText(
+    `There’s no Situate account for ${email}. Would you like to create one?`,
+  );
+  expect(
+    (await requests(page)).some(({ action }) => action === "confirmCreation"),
+  ).toBe(false);
   await button(page, "Back").click();
   await expect(dialog(page, "Sign in to Situate")).toBeVisible();
-  await button(page, "Send code").click();
+  await button(page, "Sign in").click();
   await page.getByLabel("Email code").fill("003456");
   await button(page, "Verify code").click();
   await button(page, "Create account").click();
@@ -421,13 +483,15 @@ test("verifies a code before asking to create an account; Back cancels the chall
   await button(page, "Close").click();
   await expect(menu(page)).toBeFocused();
   const calls = await requests(page);
-  const attemptId = calls[0]?.attemptId;
+  const attemptId = calls[1]?.attemptId;
   expect(attemptId).toMatch(uuidV4);
   expect(calls).toEqual([
+    { action: "session", email },
     { action: "requestCode", email, attemptId },
     { action: "verifyCode", email, challengeId, code: "001234" },
     { action: "verifyCode", email, challengeId, code: "001235" },
     { action: "cancel", attemptId },
+    { action: "session", email },
     { action: "requestCode", email, attemptId },
     { action: "verifyCode", email, challengeId, code: "003456" },
     { action: "confirmCreation", email, challengeId },
@@ -446,24 +510,29 @@ test("cancels a pending code request without advancing after a late response", a
   });
   await enable(page);
   await signIn(page);
-  await button(page, "Send code").click();
-  await expect(button(page, "Send code")).toBeDisabled();
+  await button(page, "Sign in").click();
+  await expect(button(page, "Sign in")).toBeDisabled();
+  await page.waitForFunction(
+    () => typeof Reflect.get(window, "__finishSyncRequest") === "function",
+  );
   await page.keyboard.press("Escape");
   await expect(dialog(page, "Sign in to Situate")).not.toBeVisible();
   await page.evaluate(() => Reflect.get(window, "__finishSyncRequest")());
   await signIn(page);
   await expect(dialog(page, "Sign in to Situate")).toBeVisible();
-  await button(page, "Send code").click();
+  await button(page, "Sign in").click();
   await expect(dialog(page, "Check your email")).toBeVisible();
   const calls = await requests(page);
-  const first = calls[0]?.attemptId;
-  const next = calls[2]?.attemptId;
+  const first = calls[1]?.attemptId;
+  const next = calls[4]?.attemptId;
   expect(first).toMatch(uuidV4);
   expect(next).toMatch(uuidV4);
   expect(next).not.toBe(first);
   expect(calls).toEqual([
+    { action: "session", email },
     { action: "requestCode", email, attemptId: first },
     { action: "cancel", attemptId: first },
+    { action: "session", email },
     { action: "requestCode", email, attemptId: next },
   ]);
 });
@@ -484,7 +553,7 @@ test("an expired code returns to the email step; an existing account signs in wi
   await enable(page);
   await signIn(page);
   for (const code of ["123456", "234567"]) {
-    await button(page, "Send code").click();
+    await button(page, "Sign in").click();
     await page.getByLabel("Email code").fill(code);
     await button(page, "Verify code").click();
     if (code === "123456") {
@@ -509,7 +578,7 @@ test("requires a fresh code when account creation cannot be confirmed", async ({
   });
   await enable(page);
   await signIn(page);
-  await button(page, "Send code").click();
+  await button(page, "Sign in").click();
   await page.getByLabel("Email code").fill("123456");
   await button(page, "Verify code").click();
   await button(page, "Create account").click();
@@ -517,7 +586,7 @@ test("requires a fresh code when account creation cannot be confirmed", async ({
     "could not confirm account creation. Request a new code",
   );
   await page.keyboard.press("Escape");
-  await expect(button(page, "Send code")).toBeEnabled();
+  await expect(button(page, "Sign in")).toBeEnabled();
   await expect(button(page, "Create account")).toHaveCount(0);
 });
 
@@ -550,7 +619,7 @@ for (const [outcome, answer, message, next] of [
     });
     await enable(page);
     await signIn(page);
-    await button(page, "Use saved sign-in").click();
+    await button(page, "Sign in").click();
     await expect(dialog(page, "Situate account")).toBeVisible();
     await button(page, "Sign out on all devices").click();
     await expect(dialog(page, "Sign out on all devices")).toContainText(email);

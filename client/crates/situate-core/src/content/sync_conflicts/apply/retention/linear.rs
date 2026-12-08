@@ -6,6 +6,7 @@ use crate::content::{
     git_storage::{write_object, write_tree},
     history_records::{Envelope, Fact, MAX_COMMITS, Operation, summary},
     lineage::{completed_with_budget, tree_image, validated_history_from},
+    sync_name_key,
     tree_facts::validate_operation_tree,
 };
 use crate::sync_git_snapshot::{
@@ -271,7 +272,7 @@ fn project(retained: &StagedRetainedMerge) -> Result<Oid> {
         };
         let file = regular_file(&step.completed.tree()?, path)?;
         if additions
-            .insert(path.to_ascii_lowercase(), (path, file))
+            .insert(sync_name_key(path), (path, file))
             .is_some()
         {
             return Err(LinearProofError::OverlappingPaths);
@@ -282,7 +283,7 @@ fn project(retained: &StagedRetainedMerge) -> Result<Oid> {
     for step in incoming {
         let source = step.completed.tree()?;
         for entry in source.iter() {
-            if additions.contains_key(&entry.name()?.to_ascii_lowercase()) {
+            if additions.contains_key(&sync_name_key(entry.name()?)) {
                 return Err(LinearProofError::OverlappingPaths);
             }
         }

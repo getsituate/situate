@@ -37,7 +37,13 @@ fn exact_revision_reopens_in_an_independent_workspace_without_activating_recover
     fs::write(marker.join("workspace.json"), IDENTITY).unwrap();
     fs::write(marker.join("migrations.json"), COMPATIBILITY).unwrap();
     fs::write(marker.join("working-method.md"), b"Keep notes\r\n").unwrap();
-    fs::write(marker.join("layout.json"), b"only on sender").unwrap();
+    let appearance = br#"{"version":1,"accent":"sky","retainedAppearanceField":true}"#;
+    let shortcuts = br#"{"version":1,"bindings":{"macos":{"navigation.files":"Meta+F8"}},"retainedShortcutField":true}"#;
+    fs::write(marker.join("appearance.json"), appearance).unwrap();
+    fs::write(marker.join("keyboard-shortcuts.json"), shortcuts).unwrap();
+    for local in ["layout.json", ".DS_Store", "notes-from-user.txt"] {
+        fs::write(marker.join(local), b"only on sender").unwrap();
+    }
     fs::create_dir(sender.join("assets")).unwrap();
     fs::write(sender.join("assets/run"), [0, 0xff, 13, 10]).unwrap();
     fs::set_permissions(sender.join("assets/run"), fs::Permissions::from_mode(0o755)).unwrap();
@@ -377,6 +383,18 @@ fn exact_revision_reopens_in_an_independent_workspace_without_activating_recover
         .collect::<io::Result<Vec<_>>>()
         .unwrap();
     assert_eq!(drafts.len(), 1);
+    let detached = restored
+        .join(MARKER)
+        .join(crate::content::portable_drafts::DETACHED);
+    assert_eq!(
+        fs::read(detached.join(drafts[0].file_name())).unwrap(),
+        fs::read(drafts[0].path()).unwrap(),
+    );
+    assert!(
+        crate::content::read_recovery_drafts(restored)
+            .unwrap()
+            .is_empty()
+    );
     assert!(
         fs::read_to_string(drafts[0].path())
             .unwrap()
@@ -395,7 +413,21 @@ fn exact_revision_reopens_in_an_independent_workspace_without_activating_recover
         fs::metadata(restored.join("note.md")).unwrap().mode() & 0o777,
         0o600
     );
-    assert!(!restored.join(".situate/layout.json").exists());
+    for local in ["layout.json", ".DS_Store", "notes-from-user.txt"] {
+        assert!(!restored.join(MARKER).join(local).exists());
+        assert_eq!(
+            fs::read(sender.join(MARKER).join(local)).unwrap(),
+            b"only on sender"
+        );
+    }
+    assert_eq!(
+        fs::read(restored.join(".situate/appearance.json")).unwrap(),
+        appearance
+    );
+    assert_eq!(
+        fs::read(restored.join(".situate/keyboard-shortcuts.json")).unwrap(),
+        shortcuts
+    );
     assert_eq!(
         capture_header(restored).unwrap(),
         capture_header(&sender).unwrap()

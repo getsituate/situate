@@ -8,6 +8,12 @@ use crate::{
 use serde::de::{DeserializeSeed, Error as _, MapAccess, SeqAccess, Visitor};
 use std::{collections::btree_map::Entry, fmt, io};
 
+#[path = "conversation_history_portable/addition.rs"]
+mod addition;
+pub(crate) use addition::{Addition, completed_addition};
+#[cfg(target_os = "macos")]
+pub(crate) use addition::{Continuation, completed_continuation, retained_history};
+
 const MAX_RECORDS: usize = 64;
 const MAX_ENTRIES: usize = 1024;
 const MAX_JSON_VALUES: usize = 128 * 1024;
@@ -177,10 +183,15 @@ fn read(dir: &Dir, name: &str, limit: usize, remaining: &mut usize) -> io::Resul
     let info = file.metadata()?;
     let limit = limit.min(*remaining);
     if situate_host::fs::executable(&info)
-        || info.len() > limit as u64
         || !situate_host::fs::enforce_single_link_on_write(&file)?
     {
         return Err(invalid());
+    }
+    if info.len() > limit as u64 {
+        return Err(io::Error::new(
+            io::ErrorKind::FileTooLarge,
+            "Portable conversation record exceeds its limit",
+        ));
     }
     let mut bytes = Vec::new();
     file.take(limit as u64 + 1).read_to_end(&mut bytes)?;
@@ -195,92 +206,130 @@ fn text(bytes: Vec<u8>) -> io::Result<String> {
     String::from_utf8(bytes).map_err(|_| invalid())
 }
 
+#[path = "conversation_history_portable/stream.rs"]
+pub(crate) mod stream;
+#[path = "conversation_history_portable/work_history.rs"]
+mod work_history;
+
+fn portable_root(storage: &Storage) -> io::Result<Option<Dir>> {
+    let mut has_conversations = false;
+    for entry in storage.dir.entries()? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else { continue };
+        let lower = name.to_ascii_lowercase();
+        match lower.as_str() {
+            "conversations" if name == lower => has_conversations = true,
+            "conversations" => return Err(invalid()),
+            "conversations.lock" | "attachments.lock" => {
+                if name != lower || !entry.file_type()?.is_file() {
+                    return Err(invalid());
+                }
+            }
+            _ if lower
+                .strip_prefix("native-conversation-")
+                .and_then(|name| name.strip_suffix(".json"))
+                .is_some_and(|id| validate_id(id).is_ok()) =>
+            {
+                return Err(invalid());
+            }
+            _ => {}
+        }
+    }
+    let root = storage
+        .conversations_directory(false)
+        .map_err(io::Error::other)?;
+    if has_conversations != root.is_some() {
+        return Err(invalid());
+    }
+    Ok(root)
+}
+
+fn portable_ids(root: &Dir, limit: usize) -> io::Result<Vec<String>> {
+    let mut ids = Vec::new();
+    for entry in root.entries()? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let Some(id) = name.to_str().filter(|id| validate_id(id).is_ok()) else {
+            continue;
+        };
+        if entry.file_type()?.is_file() {
+            continue;
+        }
+        if ids.len() == limit {
+            return Err(io::Error::new(
+                io::ErrorKind::FileTooLarge,
+                "Too many portable conversations",
+            ));
+        }
+        validate_portable_id(id)?;
+        ids.push(id.to_owned());
+    }
+    ids.sort_unstable();
+    Ok(ids)
+}
+
+fn read_conversation(root: &Dir, id: &str, remaining: &mut usize) -> io::Result<Conversation> {
+    let dir = open_dir(root, id, false)
+        .map_err(io::Error::other)?
+        .ok_or_else(invalid)?;
+    Conversation::read(id, &dir, remaining)
+}
+
+fn read_attachment(
+    storage: &Storage,
+    id: String,
+    expected: &AttachmentUse,
+    remaining: &mut usize,
+) -> io::Result<Attachment> {
+    let metadata = text(read(
+        &storage.dir,
+        &format!("attachment-{id}.json"),
+        MAX_ATTACHMENT_METADATA,
+        remaining,
+    )?)?;
+    let bytes = read(
+        &storage.dir,
+        &format!("attachment-{id}.bin"),
+        attachment::MAX_ATTACHMENT_BYTES,
+        remaining,
+    )?;
+    let attachment = Attachment {
+        id,
+        metadata,
+        bytes,
+    };
+    if !expected.matches(&attachment.reference()?) {
+        return Err(invalid());
+    }
+    Ok(attachment)
+}
+
 impl Records {
     pub(crate) fn capture(storage: &Storage) -> io::Result<Self> {
         let mut remaining = MAX_TOTAL;
-        let mut has_conversations = false;
-        for entry in storage.dir.entries()? {
-            let name = entry?.file_name();
-            let name = name.to_str().ok_or_else(invalid)?;
-            let lower = name.to_ascii_lowercase();
-            match lower.as_str() {
-                "conversations" if name == lower => has_conversations = true,
-                "conversations.lock" | "attachments.lock" if name == lower => {
-                    if !storage.dir.symlink_metadata(name)?.is_file() {
-                        return Err(invalid());
-                    }
-                }
-                _ if lower.starts_with("attachment-") => {
-                    let (id, extension) = name
-                        .strip_prefix("attachment-")
-                        .and_then(|name| name.split_once('.'))
-                        .ok_or_else(invalid)?;
-                    if !valid_attachment_id(id) || !matches!(extension, "json" | "bin") {
-                        return Err(invalid());
-                    }
-                }
-                _ if lower.starts_with("conversation")
-                    || lower.starts_with("native-conversation-") =>
-                {
-                    return Err(invalid());
-                }
-                _ => {}
-            }
-        }
-        let root = storage
-            .conversations_directory(false)
-            .map_err(io::Error::other)?;
-        if has_conversations != root.is_some() {
-            return Err(invalid());
-        }
-        let conversations = root
-            .map(|root| -> io::Result<_> {
-                let mut records = Vec::new();
-                for entry in root.entries()? {
-                    let name = entry?.file_name();
-                    let id = name.to_str().ok_or_else(invalid)?;
-                    if records.len() == MAX_RECORDS {
-                        return Err(invalid());
-                    }
-                    validate_portable_id(id)?;
-                    let dir = open_dir(&root, id, false)
-                        .map_err(io::Error::other)?
-                        .ok_or_else(invalid)?;
-                    records.push(Conversation::read(id, &dir, &mut remaining)?);
-                }
-                records.sort_unstable_by(|a, b| a.id.cmp(&b.id));
-                Ok(records)
+        let conversations = portable_root(storage)?
+            .map(|root| {
+                portable_ids(&root, MAX_RECORDS)?
+                    .iter()
+                    .map(|id| read_conversation(&root, id, &mut remaining))
+                    .collect::<io::Result<Vec<_>>>()
             })
             .transpose()?;
         let mut references = Attachments::new();
-        for conversation in conversations.as_deref().unwrap_or_default() {
+        let conversation_records = conversations.as_deref().unwrap_or_default();
+        for conversation in conversation_records {
             conversation.validate(&mut references)?;
+        }
+        if conversation_records.len() + references.len() > MAX_RECORDS {
+            return Err(io::Error::new(
+                io::ErrorKind::FileTooLarge,
+                "Too many portable conversation records",
+            ));
         }
         let attachments = references
             .into_iter()
-            .map(|(id, expected)| {
-                let metadata = text(read(
-                    &storage.dir,
-                    &format!("attachment-{id}.json"),
-                    MAX_ATTACHMENT_METADATA,
-                    &mut remaining,
-                )?)?;
-                let bytes = read(
-                    &storage.dir,
-                    &format!("attachment-{id}.bin"),
-                    attachment::MAX_ATTACHMENT_BYTES,
-                    &mut remaining,
-                )?;
-                let attachment = Attachment {
-                    id,
-                    metadata,
-                    bytes,
-                };
-                if !expected.matches(&attachment.reference()?) {
-                    return Err(invalid());
-                }
-                Ok(attachment)
-            })
+            .map(|(id, expected)| read_attachment(storage, id, &expected, &mut remaining))
             .collect::<io::Result<_>>()?;
         Ok(Self {
             conversations,
@@ -393,20 +442,15 @@ struct Counts {
 
 impl Conversation {
     fn read(id: &str, dir: &Dir, remaining: &mut usize) -> io::Result<Self> {
-        let mut archive = None;
-        for entry in dir.entries()? {
-            match entry?.file_name().to_str() {
-                Some("metadata.json" | "history.jsonl") => {}
-                Some(ARCHIVE) => {
-                    archive = Some(match read(dir, ARCHIVE, 5, remaining)?.as_slice() {
-                        b"true" => true,
-                        b"false" => false,
-                        _ => return Err(invalid()),
-                    })
-                }
+        let archive = match dir.symlink_metadata(ARCHIVE) {
+            Ok(_) => Some(match read(dir, ARCHIVE, 5, remaining)?.as_slice() {
+                b"true" => true,
+                b"false" => false,
                 _ => return Err(invalid()),
-            }
-        }
+            }),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+            Err(error) => return Err(error),
+        };
         Ok(Self {
             id: id.into(),
             metadata: text(read(dir, "metadata.json", MAX_METADATA, remaining)?)?,
@@ -416,6 +460,14 @@ impl Conversation {
     }
 
     fn validate(&self, attachments: &mut Attachments) -> io::Result<()> {
+        self.validate_profile(attachments, false)
+    }
+
+    fn validate_profile(
+        &self,
+        attachments: &mut Attachments,
+        work_history: bool,
+    ) -> io::Result<()> {
         validate_portable_id(&self.id)?;
         if self.metadata.len() > MAX_METADATA
             || self.history.len() > MAX_HISTORY
@@ -425,21 +477,23 @@ impl Conversation {
         }
         let mut values = MAX_JSON_VALUES;
         let value = parse(&self.metadata, &mut values)?;
-        keys(
-            &value,
-            &[
-                "version",
-                "id",
-                "title",
-                "titleInput",
-                "revision",
-                "selectedEntryId",
-                "messageCount",
-                "eventCount",
-                "lastUserMessageAt",
-                "legacyDraft",
-            ],
-        )?;
+        let mut metadata_keys = vec![
+            "version",
+            "id",
+            "title",
+            "titleInput",
+            "revision",
+            "selectedEntryId",
+            "messageCount",
+            "eventCount",
+            "lastUserMessageAt",
+            "legacyDraft",
+        ];
+        if work_history {
+            metadata_keys.extend(["development", "pluginDevelopmentPaused"]);
+            work_history::validate_development(&value)?;
+        }
+        keys(&value, &metadata_keys)?;
         if ["selectedEntryId", "messageCount", "eventCount"]
             .iter()
             .any(|key| value.get(*key).is_none())
@@ -483,7 +537,9 @@ impl Conversation {
                 Some(parent) => entries.get(parent).ok_or_else(invalid)?.1,
                 None => Counts::default(),
             };
-            validate_entry(&mut entry, &entries, attachments)?;
+            if !work_history || !work_history::validate_entry(&mut entry, &entries, attachments)? {
+                validate_entry(&mut entry, &entries, attachments)?;
+            }
             counts.messages += usize::from(entry.kind == "message");
             counts.events += usize::from(entry.kind == "event");
             entries.insert(entry.id.clone(), (entry, counts));
@@ -784,7 +840,15 @@ fn request_kind(value: &Value) -> bool {
 
 fn local_request_id(value: &Value) -> bool {
     // The agent assigns these before calling a provider; provider response IDs are not portable.
-    let Some(id) = value.as_str().and_then(|id| id.strip_prefix("entry-")) else {
+    let Some(value) = value.as_str() else {
+        return false;
+    };
+    if let Some(serial) = value.strip_prefix("request-") {
+        return serial
+            .parse::<u64>()
+            .is_ok_and(|number| number.to_string() == serial);
+    }
+    let Some(id) = value.strip_prefix("entry-") else {
         return false;
     };
     let mut parts = id.split('-');
