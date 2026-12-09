@@ -33,7 +33,13 @@ function errorType(failure: unknown) {
 const validPosition = (value: number) =>
   Number.isInteger(value) && value >= 1 && value <= 10_000_000;
 
-function scriptEvidence(event: ErrorEvent, entryUrl?: string): ScriptEvidence {
+export function scriptEvidence(
+  event: Pick<
+    ErrorEvent,
+    "isTrusted" | "error" | "lineno" | "colno" | "message" | "filename"
+  >,
+  entryUrl?: string,
+): ScriptEvidence {
   if (!event.isTrusted) return {};
   if (event.error == null && event.lineno === 0 && event.colno === 0) {
     if (

@@ -1,6 +1,10 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createApp, defineComponent, h, nextTick } from "vue";
-import { createFailureReporter, installFailureHandlers } from "./failures";
+import {
+  createFailureReporter,
+  installFailureHandlers,
+  scriptEvidence,
+} from "./failures";
 import { createDiagnostics, noopProducer } from "./producer";
 import type { EventInput } from "./contract";
 
@@ -109,6 +113,73 @@ it("captures script, resource and rejection events without suppressing defaults"
   target.dispatchEvent(new Event("error"));
   await vi.advanceTimersByTimeAsync(1000);
   expect(events).toHaveLength(3);
+});
+
+it("distinguishes browser notices from script errors with the same message", () => {
+  const notice = {
+    isTrusted: true,
+    error: null,
+    message: "ResizeObserver loop completed with undelivered notifications.",
+    filename: "https://app.example.invalid/",
+    lineno: 0,
+    colno: 0,
+  };
+  expect(scriptEvidence(notice)).toEqual({
+    error_code: "resize_observer_deferred",
+  });
+  expect(scriptEvidence({ ...notice, isTrusted: false })).toEqual({});
+  expect(
+    scriptEvidence({ ...notice, error: new Error(notice.message) }),
+  ).toEqual({});
+  expect(
+    scriptEvidence({ ...notice, message: "Script error.", filename: "" }),
+  ).toEqual({
+    error_code: "script_details_unavailable",
+  });
+  expect(scriptEvidence({ ...notice, message: "Script error." })).toEqual({});
+});
+
+it("retains only valid positions from the application entry module", () => {
+  const entryUrl = "https://app.example.invalid/assets/app.js";
+  const event = {
+    isTrusted: true,
+    error: new TypeError("PRIVATE_SENTINEL"),
+    message: "PRIVATE_SENTINEL",
+    filename: entryUrl,
+    lineno: 200,
+    colno: 14,
+  };
+  expect(scriptEvidence(event, entryUrl)).toEqual({
+    script_line: 200,
+    script_column: 14,
+  });
+  expect(scriptEvidence({ ...event, colno: 0 }, entryUrl)).toEqual({
+    script_line: 200,
+  });
+  expect(scriptEvidence({ ...event, lineno: 10_000_001 }, entryUrl)).toEqual(
+    {},
+  );
+  expect(
+    scriptEvidence(
+      { ...event, filename: `${entryUrl}?PRIVATE_SENTINEL` },
+      entryUrl,
+    ),
+  ).toEqual({});
+  expect(scriptEvidence({ ...event, isTrusted: false }, entryUrl)).toEqual({});
+});
+
+it("records built-in JavaScript error types without exception text", async () => {
+  const { events, report } = recording();
+  report("promise", new TypeError("PRIVATE_SENTINEL"));
+  report("promise", new ReferenceError("PRIVATE_SENTINEL"));
+  report("promise", new SyntaxError("PRIVATE_SENTINEL"));
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(events.map((event) => event.attributes.error_type)).toEqual([
+    "type_error",
+    "reference_error",
+    "syntax_error",
+  ]);
+  expect(JSON.stringify(events)).not.toContain("PRIVATE_SENTINEL");
 });
 
 it("never inspects hostile rejection objects and only coalesces overlapping object callbacks", async () => {
