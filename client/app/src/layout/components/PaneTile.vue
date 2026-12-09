@@ -117,7 +117,11 @@ function activate() {
         :shortcut="active ? shortcut : undefined"
         :options-id="optionsId"
         :options-open="optionsOpen"
+        closable
         @options="showOptions"
+        @close="
+          emit('intent', { type: 'close-pane', tabId: tab.id, paneId: pane.id })
+        "
         @history="
           emit('intent', {
             type: 'history',
