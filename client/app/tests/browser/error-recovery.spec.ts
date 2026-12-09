@@ -100,8 +100,7 @@ window.addEventListener("fixture-script-error", () => {
   expect(masked.level).toBe("error");
   expect(masked.attributes).toEqual({
     boundary: "script",
-    error_code: "unknown",
-    error_type: "opaque",
+    error_code: "script_details_unavailable",
   });
 });
 

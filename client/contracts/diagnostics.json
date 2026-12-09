@@ -94,6 +94,7 @@
     "error_code": [
       "unknown",
       "resize_observer_deferred",
+      "script_details_unavailable",
       "interrupted",
       "panic",
       "unavailable",
@@ -250,7 +251,6 @@
       "reference_error",
       "syntax_error",
       "string",
-      "opaque",
       "other"
     ],
     "script_line": { "min": 1, "max": 10000000, "integer": true },

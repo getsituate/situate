@@ -278,16 +278,18 @@ fn classify(record: &StoredRecord) -> Option<Classification> {
         record.input.event.as_str(),
         record.input.category.as_str(),
     ) {
-        (Origin::Frontend, "runtime.failed", category) if code == "unknown" => {
-            let source = match (category, record.attr("boundary")?) {
-                ("ui", "vue") => "vue",
-                ("ui", "view") => "view",
-                ("app", "script") => "script",
-                ("app", "resource") => "resource",
-                ("app", "promise") => "promise",
+        (Origin::Frontend, "runtime.failed", category) => {
+            match (category, record.attr("boundary")?, code) {
+                ("ui", "vue", "unknown") => ("vue", "unknown", None),
+                ("ui", "view", "unknown") => ("view", "unknown", None),
+                ("app", "script", "unknown") => ("script", "unknown", None),
+                ("app", "script", "script_details_unavailable") => {
+                    ("script", "script_details_unavailable", None)
+                }
+                ("app", "resource", "unknown") => ("resource", "unknown", None),
+                ("app", "promise", "unknown") => ("promise", "unknown", None),
                 _ => return None,
-            };
-            (source, "unknown", None)
+            }
         }
         (Origin::Native, "runtime.failed", "app") => match (record.attr("boundary")?, code) {
             ("command", "io") => ("command", "io", None),

@@ -324,6 +324,26 @@ fn projects_only_safe_fields_from_complete_supported_records() {
 }
 
 #[test]
+fn masked_script_failures_are_incidents_but_layout_warnings_are_not() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().join("diagnostics");
+    let mut writer = FileDestination::open(&dir).unwrap();
+    let mut masked = script(1);
+    masked.input.attributes["error_code"] = json!("script_details_unavailable");
+    writer.write(&line(&masked)).unwrap();
+    let mut warning = script(2);
+    warning.input.level = Level::Warn;
+    warning.input.attributes["error_code"] = json!("resize_observer_deferred");
+    writer.write(&line(&warning)).unwrap();
+
+    let mut reader = IncidentReader::default();
+    let history = reader.snapshot(&dir).unwrap();
+    assert_eq!(history.incidents.len(), 1);
+    assert_eq!(history.incidents[0].source, "script");
+    assert_eq!(history.incidents[0].code, "script_details_unavailable");
+}
+
+#[test]
 fn unavailable_history_is_not_empty_and_rotated_records_are_not_resurrected_from_cache() {
     let temp = tempfile::tempdir().unwrap();
     let dir = temp.path().join("diagnostics");

@@ -6,8 +6,7 @@ import type { Producer } from "./producer";
 
 type Boundary = "vue" | "view" | "script" | "resource" | "promise";
 interface ScriptEvidence {
-  error_code?: "resize_observer_deferred";
-  error_type?: "opaque";
+  error_code?: "resize_observer_deferred" | "script_details_unavailable";
   script_line?: number;
   script_column?: number;
 }
@@ -43,7 +42,7 @@ function scriptEvidence(event: ErrorEvent, entryUrl?: string): ScriptEvidence {
     )
       return { error_code: "resize_observer_deferred" };
     if (event.message === "Script error." && !event.filename)
-      return { error_type: "opaque" };
+      return { error_code: "script_details_unavailable" };
   }
   if (entryUrl && event.filename === entryUrl && validPosition(event.lineno))
     return {
