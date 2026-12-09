@@ -1,10 +1,14 @@
 import { selectedTab, type LayoutIntent, type LayoutState } from "./model";
-import type { ViewTarget } from "./navigation";
+import type { PresentationValue, ViewTarget } from "./navigation";
 import type { NavigationTicket } from "./session";
 import type { LayoutNode, PaneEdge } from "./tree";
 
 export type LayoutAction =
-  | { readonly type: "create-tab"; readonly target?: ViewTarget }
+  | {
+      readonly type: "create-tab";
+      readonly target?: ViewTarget;
+      readonly presentation?: PresentationValue;
+    }
   | { readonly type: "select-tab"; readonly tabId: string }
   | { readonly type: "cycle-tab"; readonly delta: -1 | 1 }
   | { readonly type: "move-active-tab"; readonly delta: -1 | 1 }
@@ -103,7 +107,11 @@ export function resolveLayoutAction(
   action: LayoutAction,
 ): LayoutIntent | undefined {
   if (action.type === "create-tab")
-    return { type: "new-tab", target: action.target };
+    return {
+      type: "new-tab",
+      target: action.target,
+      presentation: action.presentation,
+    };
   if (action.type === "reopen-tab" || action.type === "close-all-tabs")
     return { type: action.type };
   const tab =

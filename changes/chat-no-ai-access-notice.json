@@ -1,0 +1,34 @@
+{
+  "schemaVersion": 2,
+  "id": "chat-no-ai-access-notice",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": [
+        {
+          "id": "chat-no-ai-access-notice",
+          "type": "fixed",
+          "platforms": ["macos"],
+          "title": "Missing AI access in chats",
+          "paragraphs": [
+            "Plugin development chats show the same setup notice as other chats. When AI access is missing, switching between saved chats no longer briefly shows the message field."
+          ]
+        }
+      ]
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": [
+        {
+          "id": "chat-no-ai-access-notice",
+          "type": "fixed",
+          "platforms": ["macos"],
+          "title": "Fehlender KI-Zugang in Chats",
+          "paragraphs": [
+            "Chats zur Plugin-Entwicklung zeigen denselben Einrichtungshinweis wie andere Chats. Fehlt der KI-Zugang, blinkt beim Wechsel zwischen gespeicherten Chats kein Nachrichtenfeld mehr auf."
+          ]
+        }
+      ]
+    }
+  }
+}

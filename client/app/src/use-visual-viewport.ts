@@ -4,8 +4,7 @@ export function useVisualViewport(): void {
   const viewport = window.visualViewport;
   const root = document.documentElement;
   function update(): void {
-    // WKWebView's keyboard resizes the visual viewport, not the CSS layout viewport.
-    // Pinch zoom must keep the layout intact rather than reflowing into the zoomed area.
+    // WKWebView's keyboard shrinks the visual viewport without changing its scale.
     const occluded =
       viewport && viewport.scale === 1 && viewport.height < window.innerHeight;
     if (occluded) {

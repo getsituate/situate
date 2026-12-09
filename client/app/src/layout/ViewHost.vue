@@ -3,6 +3,7 @@ import {
   computed,
   nextTick,
   onErrorCaptured,
+  provide,
   ref,
   shallowRef,
   useTemplateRef,
@@ -22,12 +23,15 @@ import {
   type ViewTarget,
 } from "./navigation";
 import type { Pane, TopicTab } from "./model";
+import { openInNewTabKey } from "./tab-navigation";
+import { decodeTarget } from "./storage";
 import type { WorkspaceUi } from "./runtime";
 import { resolveViewTarget, viewType } from "./registry";
 import { reportFailure } from "../diagnostics/failures";
 import { recoveryMode, pluginMayExecute } from "../recovery";
 import type ChatPane from "../components/ChatPane.vue";
 import type { ActionIssue } from "../ai/chat-recovery";
+import { guideNavigationKey } from "../user-guide/guide";
 
 const props = defineProps<{
   ui: WorkspaceUi;
@@ -46,6 +50,11 @@ const emit = defineEmits<{
     ticket: typeof ticket,
     conversationId: string,
   ];
+  openInNewTab: [
+    target: ViewTarget,
+    presentation: PresentationValue | undefined,
+    isCurrent: () => boolean,
+  ];
   composerFocused: [id: string];
   reference: [value: unknown];
   identity: [value: unknown];
@@ -56,6 +65,19 @@ const ticket = props.ui.session.capture({
   paneId: props.pane.id,
 });
 const entry = computed(() => currentEntry(props.pane.navigation));
+provide(openInNewTabKey, (target, presentation) => {
+  const entryId = entry.value.id;
+  try {
+    emit(
+      "openInNewTab",
+      decodeTarget(target),
+      presentation,
+      () => props.ui.session.current(ticket) && entry.value.id === entryId,
+    );
+  } catch (error) {
+    emit("error", error);
+  }
+});
 const plugins = shallowRef<Awaited<WorkspaceUi["plugins"]>>();
 const availability = computed(() =>
   resolveViewTarget(
@@ -171,11 +193,23 @@ function investigate(issue: ActionIssue, workKey: string, split: boolean) {
   if (target.kind === "conversation")
     emit("investigate", issue, workKey, split, ticket, target.conversationId);
 }
-function open(target: ViewTarget, presentation?: PresentationValue) {
-  void props.ui.coordinator
-    .open(target, ticket, undefined, presentation)
-    .catch((error: unknown) => emit("error", error));
+async function open(target: ViewTarget, presentation?: PresentationValue) {
+  try {
+    return await props.ui.coordinator.open(
+      target,
+      ticket,
+      undefined,
+      presentation,
+    );
+  } catch (error) {
+    emit("error", error);
+    return false;
+  }
 }
+provide(
+  guideNavigationKey,
+  shallowRef((target) => open(target)),
+);
 const viewProps = computed(() => {
   const target = entry.value.target;
   const entryId = entry.value.id;
@@ -360,7 +394,7 @@ const viewProps = computed(() => {
   </section>
   <Suspense
     v-else
-    :key="`${entry.id}:${retry}`"
+    :key="definition.id === 'settings' ? retry : `${entry.id}:${retry}`"
     @pending="awaitingView = true"
     @resolve="awaitingView = false"
   >

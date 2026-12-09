@@ -296,10 +296,23 @@ async fn browser_closed(
     match exit {
         Some(exit) => match exit.await {
             Ok(AuthBrowserExit::Cancelled) => oauth::CANCELLED.into(),
-            Ok(AuthBrowserExit::Failed) | Err(_) => "native.ai.browser.openFailed".into(),
+            Ok(AuthBrowserExit::Failed | AuthBrowserExit::Callback(_)) | Err(_) => {
+                "native.ai.browser.openFailed".into()
+            }
         },
         None => std::future::pending().await,
     }
+}
+
+pub(crate) fn login_storage(
+    app: &tauri::AppHandle,
+    location: &situate_core::workspaces::Location,
+) -> Result<Storage, String> {
+    // Login writes only to the device store. A workspace access guard could block status
+    // reads holding the session lease that the login needs to finish.
+    let storage = attach_device_store(app, open_workspace_storage(app, location)?)?;
+    recover_storage(&storage, &OsKeys(app.clone()))?;
+    Ok(storage)
 }
 
 async fn run(
@@ -324,7 +337,7 @@ async fn run(
     let port = listener.local_addr().map_err(|_| oauth::ERROR)?.port();
     let preparation_app = app.clone();
     let preparation = tauri::async_runtime::spawn_blocking(move || {
-        let storage = storage(&preparation_app, &location)?;
+        let storage = login_storage(&preparation_app, &location)?;
         let lock = storage.lock_credentials()?;
         let (config, replacing) = connections::prepare_config(&storage, config)?;
         let previous = if replacing {
@@ -366,7 +379,7 @@ async fn run(
         error = browser_closed(browser) => return Err(error),
         result = tokio::time::timeout_at(deadline, operation) => result.map_err(|_| "native.ai.login.timeout".to_owned())??,
     };
-    // The lease prevents closure/replacement while this worker owns the save.
+    // Mark the save non-cancellable under the session lease; close waits for the login to settle.
     crate::workspaces::with_authorization_session(app, window, &login.session, |_| {
         if app
             .state::<Ai>()

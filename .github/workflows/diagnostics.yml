@@ -118,7 +118,7 @@ jobs:
 
   launch-check:
     if: github.repository == 'getsituate/situate' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.selection == 'launch-check'
-    runs-on: macos-latest
+    runs-on: xcode-27
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1

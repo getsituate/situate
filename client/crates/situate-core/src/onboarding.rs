@@ -375,6 +375,10 @@ fn encode<R: Serialize>(record: OnboardingRecord<R>) -> Result<Vec<u8>, String> 
     Ok(bytes)
 }
 
+pub fn initial_record_json() -> Result<String, String> {
+    String::from_utf8(encode(OnboardingRecord::default())?).map_err(|_| INVALID.into())
+}
+
 pub(crate) fn initialize_marker(marker: &cap_std::fs::Dir) -> std::io::Result<()> {
     #[cfg(test)]
     use crate::workspaces::onboarding_tests::{Checkpoint, checkpoint};
@@ -382,7 +386,7 @@ pub(crate) fn initialize_marker(marker: &cap_std::fs::Dir) -> std::io::Result<()
     use cap_std::fs::OpenOptions;
     use std::io::Write;
 
-    let bytes = encode(OnboardingRecord::default()).map_err(std::io::Error::other)?;
+    let json = initial_record_json().map_err(std::io::Error::other)?;
     let mut options = OpenOptions::new();
     options
         .write(true)
@@ -392,7 +396,7 @@ pub(crate) fn initialize_marker(marker: &cap_std::fs::Dir) -> std::io::Result<()
     let mut file = marker.open_with(FILE, &options)?;
     #[cfg(test)]
     checkpoint(Checkpoint::ProgressWrite, marker)?;
-    file.write_all(&bytes)?;
+    file.write_all(json.as_bytes())?;
     #[cfg(test)]
     checkpoint(Checkpoint::ProgressSync, marker)?;
     file.sync_all()

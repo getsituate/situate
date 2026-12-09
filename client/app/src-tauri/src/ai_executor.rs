@@ -13,7 +13,7 @@ use std::{
 };
 use tauri::Manager;
 use tauri_plugin_executor_platform::{
-    DocumentKind, Executor, ExecutorEvent, ExecutorHandle, OpenRequest,
+    BACKGROUNDED, DocumentKind, Executor, ExecutorEvent, ExecutorHandle, LossReason, OpenRequest,
 };
 use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
@@ -96,6 +96,7 @@ struct Workspace {
     closed: AtomicBool,
     stopped: AtomicBool,
     closing: AtomicBool,
+    backgrounded: AtomicBool,
 }
 struct Generation {
     id: u64,
@@ -363,6 +364,16 @@ impl ScheduledAction {
                     .await
                 {
                     Ok(_) => Status::Completed,
+                    #[cfg(feature = "native-smoke")]
+                    Err(ToolOutcome::Completed(result)) => {
+                        report_schedule_smoke_failure(
+                            context,
+                            &plugin.generation.plugin_id,
+                            &result.details,
+                        );
+                        Status::Failed
+                    }
+                    #[cfg(not(feature = "native-smoke"))]
                     Err(ToolOutcome::Completed(_)) => Status::Failed,
                     Err(_) => Status::Unknown,
                 }
@@ -390,6 +401,33 @@ impl ScheduledAction {
             }
         }
     }
+}
+
+#[cfg(feature = "native-smoke")]
+fn report_schedule_smoke_failure(context: &Context, plugin: &str, details: &Value) {
+    if plugin != "native-schedule" || crate::ai::plugin_checks_smoke::owned(&context.app).is_err() {
+        return;
+    }
+    let failed_requests: Vec<_> = details["observations"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|receipt| {
+            let operation = receipt["operation"].as_str()?;
+            if receipt["error"].is_null()
+                || !matches!(operation, "read" | "write" | "dependenciesInvoke")
+            {
+                return None;
+            }
+            Some(json!({"operation": operation, "code": worker_error(&receipt["error"])}))
+        })
+        .take(8)
+        .collect();
+    crate::native_smoke::progress(
+        &context.window,
+        "plugin-schedule-export-failed",
+        json!({"code": worker_error(&details["error"]), "failedRequests": failed_requests}),
+    );
 }
 
 fn scheduled_agent_status(
@@ -490,6 +528,7 @@ impl Workspace {
             closed: AtomicBool::new(false),
             stopped: AtomicBool::new(false),
             closing: AtomicBool::new(false),
+            backgrounded: AtomicBool::new(false),
         });
         let weak = Arc::downgrade(&workspace);
         let callback = Arc::new(move |event| {
@@ -501,7 +540,10 @@ impl Workspace {
                             let _ = workspace.message(payload).await;
                         });
                     }
-                    ExecutorEvent::Lost { .. } => {
+                    ExecutorEvent::Lost { reason, .. } => {
+                        if reason == LossReason::Backgrounded {
+                            workspace.backgrounded.store(true, Ordering::Release);
+                        }
                         workspace.lose();
                     }
                     ExecutorEvent::Stopped { .. } => {
@@ -650,7 +692,7 @@ impl Workspace {
             }
         };
         if !generation.load_sent.swap(true, Ordering::AcqRel)
-            && let Err(error)=self.send(json!({"type":"load","generation":generation.id,"pluginId":generation.plugin_id,"source":generation.source,"scheduling":cfg!(desktop)})).await {
+            && let Err(error)=self.send(json!({"type":"load","generation":generation.id,"pluginId":generation.plugin_id,"source":generation.source,"scheduling":crate::plugin_scheduling::SUPPORTED})).await {
                 self.revoke(&generation);
                 self.wait_stopped(&generation).await?;
                 self.prune_generations();
@@ -1831,8 +1873,8 @@ fn supports_current_platform(
     manifest: &situate_core::plugins::PluginManifest,
     verified_connection: bool,
 ) -> bool {
-    // The versioned manifest platform list does not have a Windows value.
-    if cfg!(target_os = "windows") && verified_connection {
+    // The host can qualify a bundled connection without rewriting its versioned manifest.
+    if verified_connection {
         return true;
     }
     use situate_core::plugins::PluginPlatform;
@@ -2016,7 +2058,7 @@ pub async fn capture(
             let root=crate::files::local_root(&context_clone.app,location)?.ok_or(UNAVAILABLE)?;
             let listing=situate_core::plugins::runtime::prepare(&root)?;
             let verified = |id: &str| crate::gmail::Connection::for_plugin(id)
-                .is_some_and(|connection| crate::gmail::installation::windows_bundle(connection, &root, &listing));
+                .is_some_and(|connection| crate::gmail::installation::bundled_platform_override(connection, &root, &listing));
             let supported=supported_plugins(&listing, verified);
             let mut sources=Vec::new();
             let mut unavailable=Vec::new();
@@ -2105,14 +2147,16 @@ pub async fn capture(
                 return Err(CANCELLED.into());
             }
             let warning = json!({"pluginId":null,"pluginName":null,"reason":"executorUnavailable","error":worker_error(&json!(error))});
-            remember_unavailable(
-                &context.app,
-                &context.scope,
-                String::new(),
-                executor_signature,
-                warning.clone(),
-                HashSet::new(),
-            )?;
+            if error != BACKGROUNDED {
+                remember_unavailable(
+                    &context.app,
+                    &context.scope,
+                    String::new(),
+                    executor_signature,
+                    warning.clone(),
+                    HashSet::new(),
+                )?;
+            }
             unavailable.push(warning);
             return Ok(CapturedTools {
                 plugins: Vec::new(),
@@ -2170,7 +2214,10 @@ pub async fn capture(
                             let mut warning = metadata.clone();
                             warning["reason"] = json!("initializationUnavailable");
                             warning["error"] = json!(worker_error(&json!(error)));
-                            if error != CANCELLED {
+                            if error != CANCELLED
+                                && error != BACKGROUNDED
+                                && !workspace.backgrounded.load(Ordering::Acquire)
+                            {
                                 remember_unavailable(
                                     &context.app,
                                     &context.scope,
@@ -2192,6 +2239,9 @@ pub async fn capture(
     context.validate()?;
     if cancel.is_cancelled() {
         return Err(CANCELLED.into());
+    }
+    if workspace.backgrounded.load(Ordering::Acquire) {
+        return Err(UNAVAILABLE.into());
     }
     let initialized = results
         .iter()

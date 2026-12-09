@@ -51,7 +51,12 @@ export async function runCoordinated({
     throw new Error(
       "Coordinated cleanup grace must be an integer from 1 to 120000 ms.",
     );
-  if (!["worktree", "desktop", "build"].includes(resource))
+  if (
+    !["worktree", "desktop", "build"].includes(resource) &&
+    !/^ios-simulator:[0-9A-F]{8}-(?:[0-9A-F]{4}-){3}[0-9A-F]{12}$/.test(
+      resource,
+    )
+  )
     throw new Error("Unknown coordinated resource.");
   if (
     resource === "build" &&
@@ -223,7 +228,7 @@ if (
   }
   if (args.shift() !== "--" || !args.length) {
     console.error(
-      "Usage: node tools/run-coordinated.mjs [--resource desktop|build] -- command [arguments]",
+      "Usage: node tools/run-coordinated.mjs [--resource desktop|build|ios-simulator:UUID] -- command [arguments]",
     );
     process.exitCode = 2;
   } else {

@@ -1,0 +1,34 @@
+{
+  "schemaVersion": 2,
+  "id": "plugin-user-guides",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": [
+        {
+          "id": "plugin-user-guides",
+          "type": "new",
+          "platforms": ["macos"],
+          "title": "Guides for plugins and scheduled work",
+          "paragraphs": [
+            "The English user guide now explains plugins, connections, document sources, and Activity. Two examples show how to read email and draft replies in chat, and how to set up a weekday inbox briefing."
+          ]
+        }
+      ]
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": [
+        {
+          "id": "plugin-user-guides",
+          "type": "new",
+          "platforms": ["macos"],
+          "title": "Anleitungen zu Plugins und geplanten Abläufen",
+          "paragraphs": [
+            "Das englische Handbuch erklärt jetzt Plugins, Verbindungen, Dokumentquellen und die Ansicht für geplante Aktivitäten. Zwei Beispiele zeigen, wie du E-Mails im Chat liest und Antworten entwirfst und wie du ein Posteingangsbriefing für Werktage einrichtest."
+          ]
+        }
+      ]
+    }
+  }
+}

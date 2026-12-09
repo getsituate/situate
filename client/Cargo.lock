@@ -2340,6 +2340,7 @@ dependencies = [
  "defmt",
  "jiff-core",
  "jiff-static",
+ "jiff-tzdb",
  "jiff-tzdb-platform",
  "log",
  "portable-atomic",
@@ -4589,6 +4590,7 @@ dependencies = [
  "cap-fs-ext",
  "cap-primitives",
  "cap-std",
+ "cc",
  "chacha20poly1305",
  "dom_query 0.29.0",
  "dom_smoothie",
@@ -4696,6 +4698,7 @@ name = "situate-host-macos"
 version = "0.1.6"
 dependencies = [
  "cap-std",
+ "objc2-foundation",
  "rustix",
  "situate-host-api",
  "situate-host-posix",

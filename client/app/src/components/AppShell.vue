@@ -67,6 +67,7 @@ import {
   selectedTab,
   tabHasActivity,
   type LayoutIntent,
+  type Pane,
   type PaneAddress,
 } from "../layout/model";
 import {
@@ -75,6 +76,7 @@ import {
   type ViewTarget,
 } from "../layout/navigation";
 import ViewHost from "../layout/ViewHost.vue";
+import { guideNavigationKey } from "../user-guide/guide";
 import WorkspaceLoading from "../layout/components/WorkspaceLoading.vue";
 const WorkspaceLayout = defineAsyncComponent(
   () => import("../layout/components/WorkspaceLayout.vue"),
@@ -174,9 +176,9 @@ async function reviewIncident() {
   const incident = visibleIncident.value;
   const owner = ui.value;
   if (!incident || !owner) return;
-  const presentation = Object.freeze({ page: "incidents", detail: true });
+  const presentation = Object.freeze({});
   await open(
-    { kind: "view", viewId: "settings" },
+    { kind: "view", viewId: "settings", contentId: "incidents" },
     owner.session.capture(),
     presentation,
   );
@@ -213,11 +215,27 @@ const sidebarWidth = ref(300);
 const sidebarId = useId();
 const navigationOpen = ref(false);
 function showSettings(page?: "updates" | "dictation") {
-  return open(
-    { kind: "view", viewId: "settings" },
-    undefined,
-    page && { page, detail: true },
-  );
+  return open({ kind: "view", viewId: "settings", contentId: page });
+}
+function showSettingsOverview(pane: Pane, ticket: NavigationTicket) {
+  const { entries, cursor } = pane.navigation;
+  const previous = entries[cursor - 1];
+  if (
+    previous?.target.kind === "view" &&
+    previous.target.viewId === "settings" &&
+    previous.target.contentId === undefined &&
+    !(
+      previous.presentation &&
+      typeof previous.presentation === "object" &&
+      "detail" in previous.presentation &&
+      previous.presentation.detail === true
+    ) &&
+    ticket.address
+  ) {
+    intent({ type: "history", ...ticket.address, delta: -1 });
+    return;
+  }
+  return open({ kind: "view", viewId: "settings" }, ticket, null);
 }
 async function showUpdates(): Promise<boolean> {
   const owner = ui.value;
@@ -492,11 +510,22 @@ async function open(
     return false;
   }
 }
-async function newConversation(
-  address?: PaneAddress,
-  reference?: FilePaneReference,
+provide(
+  guideNavigationKey,
+  computed(() => (document.value ? (target) => open(target) : undefined)),
+);
+
+async function newConversation({
+  address,
+  reference,
   allowed = () => true,
-): Promise<boolean> {
+  inNewTab = false,
+}: {
+  address?: PaneAddress;
+  reference?: FilePaneReference;
+  allowed?: () => boolean;
+  inNewTab?: boolean;
+} = {}): Promise<boolean> {
   const owner = ui.value,
     chats = conversations.value;
   const current = () => ui.value === owner && allowed();
@@ -507,7 +536,7 @@ async function newConversation(
   await owner.session.load();
   const ticket = destination ?? owner.session.capture(address);
   if (!current() || !owner.session.current(ticket)) return false;
-  closeNavigation();
+  if (!inNewTab) closeNavigation();
   operationError.value = "";
   let draftId: string | undefined;
   let opened = false;
@@ -527,11 +556,10 @@ async function newConversation(
     if (captured)
       await workspaceChat(owner.session.workspaceId, id).addReference(captured);
     if (!current() || !owner.session.current(ticket)) return false;
-    opened = await owner.coordinator.open(
-      { kind: "new-conversation", conversationId: id },
-      ticket,
-      { isCurrent: current },
-    );
+    const draft = { kind: "new-conversation", conversationId: id } as const;
+    opened = inNewTab
+      ? await openInNewTab(draft)
+      : await owner.coordinator.open(draft, ticket, { isCurrent: current });
     const target = activeTarget.value;
     if (
       opened &&
@@ -560,7 +588,7 @@ function reference(value: unknown, address: PaneAddress) {
     (item.kind === "historical" && !item.revision)
   )
     return;
-  void newConversation(address, item);
+  void newConversation({ address, reference: item });
 }
 function identity(value: unknown) {
   const change = value as FilePaneIdentityChange;
@@ -777,7 +805,7 @@ async function runBuiltinAction(
   )
     return false;
   if (action.type === "new-chat")
-    return newConversation(undefined, undefined, isCurrent);
+    return newConversation({ allowed: isCurrent });
   if (action.type === "start-dictation")
     return source === "keyboard"
       ? (activeView.value?.dictate() ?? false)
@@ -927,17 +955,19 @@ const sidebar = computed(() => ({
   activeView:
     activeTarget.value?.kind === "view" ? activeTarget.value.viewId : undefined,
 }));
-async function openInNewTab(target: ViewTarget) {
+async function openInNewTab(
+  target: ViewTarget,
+  presentation?: PresentationValue,
+  isCurrent?: () => boolean,
+): Promise<boolean> {
   const surface = layout.value;
-  const result = await surface?.openInNewTab(target);
-  if (
-    surface === layout.value &&
-    result?.status === "applied" &&
-    navigationOpen.value
-  ) {
+  const result = await surface?.openInNewTab(target, presentation, isCurrent);
+  if (result?.status !== "applied") return false;
+  if (surface === layout.value && navigationOpen.value) {
     closeNavigation();
     await focusView();
   }
+  return true;
 }
 type ChatList = NonNullable<typeof conversations.value>;
 const listFailure = shallowRef<{
@@ -974,14 +1004,18 @@ const sidebarActions = {
   archive: changeArchive,
   archiveOpen: (open: boolean) =>
     runConversationListAction((chats) => chats.setArchiveOpen(open)),
-  moreConversations: (archived: boolean) =>
-    runConversationListAction((chats) => chats.loadMore(archived)),
+  moreConversations: (archived: boolean, afterLoad?: () => Promise<void>) =>
+    runConversationListAction(async (chats) => {
+      await chats.loadMore(archived);
+      await afterLoad?.();
+    }),
   conversation: (id: string) =>
     open({ kind: "conversation", conversationId: id }),
   conversationInNewTab: (id: string) =>
     openInNewTab({ kind: "conversation", conversationId: id }),
   viewInNewTab: (id: string) => openInNewTab({ kind: "view", viewId: id }),
   newConversation: () => runClick("chat.new"),
+  newConversationInNewTab: () => newConversation({ inNewTab: true }),
   files: () => runClick("navigation.files"),
   view: (id: string) => {
     const action = viewActionId(id);
@@ -1121,16 +1155,17 @@ const sidebarActions = {
             :workspace-name="workspaceName ?? ''"
             :ref="active ? 'activeView' : undefined"
             :focus-conversation="
-              investigationFocus ?? (active ? composerFocus : undefined)
+              active ? (investigationFocus ?? composerFocus) : undefined
             "
             :dictation-shortcut="
               active ? shortcut('chat.start-dictation') : undefined
             "
             @composer-focused="clearComposerFocus"
             @new-conversation="
-              newConversation({ tabId: tab.id, paneId: pane.id })
+              newConversation({ address: { tabId: tab.id, paneId: pane.id } })
             "
             @reference="reference($event, { tabId: tab.id, paneId: pane.id })"
+            @open-in-new-tab="openInNewTab"
             @investigate="investigateAction"
             @identity="identity"
             @error="operationError = $event"
@@ -1159,6 +1194,11 @@ const sidebarActions = {
                 :loading="localizationLoading ?? false"
                 :saving="localizationSaving ?? false"
                 :error="localizationError ?? ''"
+                :content-id="
+                  entry.target.kind === 'view'
+                    ? entry.target.contentId
+                    : undefined
+                "
                 :presentation="entry.presentation"
                 :incident-history="incidentHistory"
                 :incident-request="
@@ -1173,6 +1213,7 @@ const sidebarActions = {
                 @retry-appearance="emit('retryAppearance')"
                 @plugins="showPlugins(undefined, ticket)"
                 @navigate="open($event, ticket)"
+                @overview="showSettingsOverview(pane, ticket)"
                 @connect="emit('connect')"
                 @change="emit('preferences', $event)"
                 @retry="emit('retryLocalization')"
@@ -1317,7 +1358,6 @@ const sidebarActions = {
   height: 100%;
   padding-left: env(safe-area-inset-left, 0px);
   padding-right: env(safe-area-inset-right, 0px);
-  padding-bottom: var(--app-safe-area-bottom, env(safe-area-inset-bottom, 0px));
   min-height: 0;
   min-width: 0;
   flex: 1;
@@ -1344,6 +1384,26 @@ const sidebarActions = {
   min-width: 0;
   min-height: 0;
   flex: 1;
+  --workspace-bottom-inset: var(
+    --app-safe-area-bottom,
+    env(safe-area-inset-bottom, 0px)
+  );
+}
+.workspace-content::after {
+  content: "";
+  flex: 0 0
+    calc(var(--workspace-bottom-inset) - var(--workspace-edge-bottom, 0px));
+  background: var(--situate-surface);
+}
+/* A full-bleed view with its own surfaces keeps the clearance inside them. */
+.workspace-content:not(:has(> .incident-indicator)):has(
+    > :deep(
+      :is(.narrow-tabs, .lone-pane)
+        .pane-tile.compact.active
+        .workspace-safe-area-surface
+    )
+  ) {
+  --workspace-edge-bottom: var(--workspace-bottom-inset);
 }
 .workspace-content > :deep(.topic-window) {
   flex: 1;

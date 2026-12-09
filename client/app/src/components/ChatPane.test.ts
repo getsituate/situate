@@ -1,14 +1,17 @@
 import "../ui/popover-test-environment";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { enableAutoUnmount, flushPromises, mount } from "@vue/test-utils";
-import { nextTick, shallowReactive } from "vue";
-import type { ChatState } from "../ai/chat";
+import { nextTick, shallowReactive, shallowRef } from "vue";
+import { closeChats, refreshWorkspaceChats, type ChatState } from "../ai/chat";
 import type { ContentReference } from "../files/content-reference";
 import ChatPane from "./ChatPane.vue";
 import { onboardingSession, retainOnboarding } from "../onboarding/session";
 import { newOnboardingRecord } from "../onboarding/types";
 import { setupQuestion } from "../onboarding/questions";
 import { dictation, noticePresentation } from "../dictation/runtime";
+import { guideNavigationKey } from "../user-guide/guide";
+import type { PresentationValue } from "../layout/navigation";
+import { paneVisibility } from "../layout/pane-visibility";
 
 const mocks = vi.hoisted(() => ({
   chat: vi.fn(),
@@ -18,11 +21,15 @@ const mocks = vi.hoisted(() => ({
 }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: mocks.invoke }));
 vi.mock("../files/api", () => ({ filesRequest: mocks.files }));
-vi.mock("../ai/chat", () => ({ workspaceChat: mocks.chat }));
+vi.mock("../ai/chat", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../ai/chat")>()),
+  workspaceChat: mocks.chat,
+}));
 vi.mock("../ai/settings", () => ({ workspaceAiSettings: mocks.settings }));
 enableAutoUnmount(afterEach);
 afterEach(() => {
   vi.unstubAllGlobals();
+  closeChats([]);
   retainOnboarding([]);
 });
 const services = new Map<string, ReturnType<typeof service>>();
@@ -420,6 +427,57 @@ function pane(props: Record<string, unknown> = {}, stubTranscript = true) {
   return wrapper;
 }
 
+test("keeps the provider error open if help navigation fails and does not reopen it after returning from help", async () => {
+  const chat = service();
+  chat.state.error = "native.ai.protocol.providerRejected";
+  chat.state.workBlocks = [
+    { id: "failed-run", messageCount: 1, outcome: "error" },
+  ];
+  mocks.chat.mockReturnValue(chat);
+  const navigate = vi
+    .fn()
+    .mockResolvedValueOnce(false)
+    .mockResolvedValueOnce(true);
+  const openChat = (presentation?: PresentationValue) =>
+    mount(ChatPane, {
+      props: {
+        workspaceScope: "one",
+        conversationId: "topic",
+        embedded: true,
+        presentation,
+      },
+      global: {
+        provide: { [guideNavigationKey]: shallowRef(navigate) },
+        stubs: { ChatTranscript: true, ChatActivity: true },
+      },
+    });
+  const wrapper = openChat();
+  await flushPromises();
+  const help = () => wrapper.get("dialog[open] .situate-button--primary");
+  expect(help().text()).toBe("⟦userGuide.openHelp⟧");
+  await help().trigger("click");
+  await flushPromises();
+  expect(wrapper.get("dialog[open]").isVisible()).toBe(true);
+  expect(navigate).toHaveBeenLastCalledWith({
+    kind: "view",
+    viewId: "user-guide",
+    contentId: "when-the-ai-provider-cannot-reply",
+  });
+
+  await help().trigger("click");
+  await flushPromises();
+  expect(wrapper.find("dialog[open]").exists()).toBe(false);
+  const presentation = wrapper
+    .emitted<[PresentationValue]>("presentation")!
+    .at(-1)![0];
+  wrapper.unmount();
+  const restored = openChat(presentation);
+  await flushPromises();
+  expect(restored.find("dialog[open]").exists()).toBe(false);
+  expect(restored.get("textarea").element.value).toBe("Shared draft");
+  expect(chat.send).not.toHaveBeenCalled();
+});
+
 test("an existing connection that is not selected leaves the conversation readable", async () => {
   const chat = service();
   const saved = chat.state.status!;
@@ -444,6 +502,96 @@ test("an existing connection that is not selected leaves the conversation readab
   expect(wrapper.get("textarea").element.value).toBe("Shared draft");
   expect(wrapper.find(".model-picker").exists()).toBe(false);
   expect(wrapper.find("dialog[open]").exists()).toBe(false);
+});
+
+test("a saved chat does not show the composer before missing AI access is confirmed", async () => {
+  const chat = service();
+  const disconnected = {
+    config: null,
+    available: false,
+    reason: null,
+    selectedModel: null,
+    modelError: null,
+  };
+  chat.state.status = null;
+  mocks.chat.mockReturnValue(chat);
+  let resolveInventory!: (connections: []) => void;
+  const inventory = new Promise<[]>((resolve) => {
+    resolveInventory = resolve;
+  });
+  mocks.invoke.mockImplementation((command: string) =>
+    command === "ai_connections" ? inventory : { files: [] },
+  );
+  const wrapper = pane();
+
+  expect.soft(wrapper.find("textarea").exists()).toBe(false);
+  chat.state.status = disconnected;
+  await nextTick();
+  expect.soft(wrapper.find("textarea").exists()).toBe(false);
+  expect(wrapper.text()).not.toContain("chat.noConnection");
+
+  resolveInventory([]);
+  await flushPromises();
+  expect(wrapper.get(".connection-welcome h2").text()).toContain(
+    "chat.noConnection",
+  );
+  expect(wrapper.find("textarea").exists()).toBe(false);
+});
+
+test("switching between saved chats reuses the no-access welcome in development mode", async () => {
+  const regular = service();
+  regular.state.status = {
+    config: null,
+    available: false,
+    reason: null,
+    selectedModel: null,
+    modelError: null,
+  };
+  const development = service();
+  development.state.status = null;
+  development.state.development = { version: 2 };
+  services.set("one:topic", regular);
+  services.set("one:development", development);
+  mocks.invoke.mockImplementation(async (command: string) =>
+    command === "ai_connections" ? [] : { files: [] },
+  );
+
+  const first = pane();
+  await flushPromises();
+  const heading = first.get(".connection-welcome h2").text();
+  expect(heading).toContain("chat.noConnection");
+  first.unmount();
+
+  const second = pane({ conversationId: "development" });
+  await vi.dynamicImportSettled();
+  await nextTick();
+  expect(second.find(".development-mode-label").exists()).toBe(true);
+  expect.soft(second.find("textarea").exists()).toBe(false);
+  const welcome = second.find(".connection-welcome--compact h2");
+  expect.soft(welcome.exists() && welcome.text()).toBe(heading);
+
+  development.state.status = regular.state.status;
+  await flushPromises();
+  expect.soft(second.find("textarea").exists()).toBe(false);
+  expect(second.get(".connection-welcome--compact h2").text()).toBe(heading);
+  await second.get(".connection-welcome button").trigger("click");
+  expect(second.emitted("navigate")).toEqual([
+    [{ kind: "view", viewId: "settings", contentId: "ai" }],
+  ]);
+  second.unmount();
+
+  const back = pane();
+  expect(back.get(".connection-welcome h2").text()).toBe(heading);
+  expect(back.find("textarea").exists()).toBe(false);
+
+  const addedConnection = service().state.status;
+  mocks.invoke.mockImplementation(async (command: string) =>
+    command === "ai_connections" ? [addedConnection] : { files: [] },
+  );
+  await refreshWorkspaceChats("one");
+  await flushPromises();
+  expect(back.find(".connection-welcome").exists()).toBe(false);
+  expect(back.get(".chat-access").text()).toContain("chat.selectConnection");
 });
 
 test("a new chat accepts input and a send while AI access is still being read", async () => {
@@ -501,10 +649,11 @@ test("a failed lookup does not claim there are no connections and the draft surv
     .mockRejectedValueOnce("native.ai.storage.failed")
     .mockResolvedValueOnce([]);
   const wrapper = pane();
-  expect(wrapper.get("textarea").element.value).toBe("Shared draft");
+  expect(wrapper.find("textarea").exists()).toBe(false);
   await flushPromises();
   expect(wrapper.find(".chat-access").exists()).toBe(false);
   expect(wrapper.get("dialog[open]").text()).toContain("chat.accessReadFailed");
+  expect(wrapper.get("textarea").element.value).toBe("Shared draft");
   chat.refresh.mockImplementationOnce(async () => {
     chat.state.status = { ...disconnected };
   });
@@ -828,6 +977,32 @@ test.each([false, true])(
     expect(
       wrapper.find('dialog[aria-labelledby$="-error-title"]').exists(),
     ).toBe(false);
+  },
+);
+
+test.each(["response", "dictation"])(
+  "a %s failure waits until its pane is shown before opening a dialog",
+  async (kind) => {
+    const visible = shallowRef(false);
+    const wrapper = mount(ChatPane, {
+      attachTo: document.body,
+      props: { workspaceScope: "one", conversationId: "topic", embedded: true },
+      global: { provide: { [paneVisibility]: visible } },
+    });
+    await flushPromises();
+    const state = services.get("one:topic")!.state;
+    const error =
+      kind === "response"
+        ? "ai.theResponseFailedCheckAIAccessReconnectIfYour"
+        : "dictation.failed";
+    if (kind === "response") state.error = error;
+    else state.dictationNotice = "failed";
+    await flushPromises();
+    expect(wrapper.find("dialog[open]").exists()).toBe(false);
+
+    visible.value = true;
+    await flushPromises();
+    expect(wrapper.get("dialog[open]").text()).toContain(`⟦${error}⟧`);
   },
 );
 
@@ -1463,10 +1638,11 @@ test.each(["messages", "notices"])(
     const first = pane({ presentation: { scrollTop: 100 } });
     const second = pane({ presentation: { scrollTop: 800 } });
     await flushPromises();
+    let contentHeight = 1000;
     for (const wrapper of [first, second])
       Object.defineProperties(wrapper.get(".transcript-scroll").element, {
-        scrollHeight: { value: 1000, configurable: true },
-        clientHeight: { value: 200, configurable: true },
+        scrollHeight: { get: () => contentHeight },
+        clientHeight: { value: 200 },
       });
     for (const notify of resized) notify();
     for (const frame of frames.splice(0)) frame(0);
@@ -1482,6 +1658,7 @@ test.each(["messages", "notices"])(
           { id: "new", pluginName: "Reading list", timestamp: 2 },
         ],
       });
+    contentHeight = 1200;
     await flushPromises();
     for (const notify of resized) notify();
     for (const frame of frames.splice(0)) frame(0);

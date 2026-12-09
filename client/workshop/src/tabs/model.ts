@@ -1,6 +1,7 @@
 import copy from "../localization/en.tabs.json" with { type: "json" };
 import { createChatState, type ChatRun } from "../chat/model";
 import { greetings } from "../navigation/greetings";
+import { archiveTitles } from "../navigation/fixtures";
 import {
   chatGuard,
   choiceGuard,
@@ -109,6 +110,7 @@ export interface TabsState {
   pinnedViews: PinnedView[];
   conversations: Record<string, Conversation>;
   conversationsLoading: boolean;
+  archiveLimit?: number;
   completed: number[];
   dashboardCompleted: boolean[];
 }
@@ -126,6 +128,7 @@ export type TabsAction =
   | { type: "new-conversation"; id?: string }
   | { type: "pin-view"; view: PinnedView }
   | { type: "archive-conversation"; id: string }
+  | { type: "load-older-conversations" }
   | { type: "delete-conversation"; id: string }
   | { type: "rename-conversation"; id: string; title: string }
   | { type: "send"; id: string }
@@ -176,6 +179,11 @@ export const tabScenarios = [
     group: "Tabs and panes",
   },
   { id: "tabs-empty", label: "New tab", group: "Tabs and panes" },
+  {
+    id: "tabs-archive-pagination",
+    label: "Archive with older conversations",
+    group: "Tabs and panes",
+  },
   {
     id: "tabs-no-pins",
     label: "New tab without pinned views",
@@ -370,6 +378,8 @@ export function createConversationTabs(id: string, title: string): TabsState {
   tab.panes[tab.active]!.history = [`conversation:${id}`];
   return state;
 }
+const archivePageSize = 12;
+
 export function createTabsState(scenario = "tabs-overview"): TabsState {
   const state: TabsState = {
     tabs: [],
@@ -398,6 +408,24 @@ export function createTabsState(scenario = "tabs-overview"): TabsState {
     completed: [],
     dashboardCompleted: [false, false, false],
   };
+  if (scenario === "tabs-archive-pagination") {
+    state.archiveLimit = archivePageSize;
+    for (const [index, title] of archiveTitles.entries()) {
+      const id = `archived-${index + 1}`;
+      state.conversations[id] = {
+        ...conversationPresentation(),
+        id,
+        title,
+        draft: "",
+        activity: "ready",
+        tabIds: [],
+        messages: [],
+        archived: true,
+      };
+    }
+    addTab(state, "empty");
+    return state;
+  }
   if (scenario === "tabs-conversation-loading" || state.conversationsLoading) {
     const tab = addTab(state, "note", copy.weekendConversation.title);
     const pane = tab.panes[tab.active]!;
@@ -654,6 +682,10 @@ export function reduceTabs(previous: TabsState, action: TabsAction): TabsState {
       break;
     case "conversation-list-loading":
       state.conversationsLoading = action.value;
+      break;
+    case "load-older-conversations":
+      if (state.archiveLimit !== undefined)
+        state.archiveLimit += archivePageSize;
       break;
     case "select-pane":
       if (tab?.panes[action.id]) {

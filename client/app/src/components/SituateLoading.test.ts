@@ -27,3 +27,21 @@ it("skips fast operations and clears a visible wait immediately", async () => {
     wrapper.unmount();
   }
 });
+
+it("shows an immediate status without starting a timer", async () => {
+  vi.useFakeTimers();
+  const wrapper = mount(SituateLoading, {
+    props: { pending: false, immediate: true, label: "Closing workspace…" },
+  });
+  const status = wrapper.get('[role="status"]');
+  try {
+    expect(status.text()).toBe("");
+    await wrapper.setProps({ pending: true });
+    expect(status.text()).toBe("Closing workspace…");
+    expect(vi.getTimerCount()).toBe(0);
+    await wrapper.setProps({ pending: false });
+    expect(status.text()).toBe("");
+  } finally {
+    wrapper.unmount();
+  }
+});

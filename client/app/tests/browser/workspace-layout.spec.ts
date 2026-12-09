@@ -6,11 +6,13 @@ import {
   type LayoutState,
   type LayoutIntent,
 } from "../../src/layout/model";
+import type { AttachmentRef } from "../../src/ai/queue-runtime";
 import { filesFixture } from "./files-fixture";
 import {
   shellState,
   workspaceFixture,
   nativeRequests,
+  type NativeConversationFixture,
 } from "./workspace-fixture";
 
 test.use({ localizationMode: "real" });
@@ -65,6 +67,196 @@ async function paneOptions(page: Page) {
   }
   return page.getByRole("menu", { name: "Pane layout", exact: true });
 }
+test("arranging panes and switching tabs keeps the plugin view and its local input", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 920 });
+  const manifest = {
+    schemaVersion: 3,
+    id: "garden-view",
+    name: "Garden notes",
+    description: "Notes for a garden project.",
+    uiEntry: "ui.js",
+    skills: [],
+  };
+  await workspaceFixture(page, shellState, {
+    installedPlugins: [
+      { id: manifest.id, enabled: true, error: null, manifest },
+    ],
+    pluginSources: {
+      [manifest.id]: {
+        manifest,
+        serviceEntry: null,
+        skills: [],
+        uiEntry: `export default ({ vue }) => {
+          let mounts = 0;
+          return { views: [{
+            id: 'garden-view:notes', title: () => 'Garden notes', icon: 'notes',
+            component: vue.defineComponent({
+              setup() {
+                const mount = vue.ref(0);
+                vue.onMounted(() => { mount.value = ++mounts; });
+                return () => vue.h('input', { 'data-mount': mount.value });
+              },
+            }),
+          }] };
+        };`,
+      },
+    },
+  });
+  await page.goto("/");
+  const sidebar = await navigation(page);
+  await sidebar.getByRole("button", { name: "More", exact: true }).click();
+  await sidebar
+    .getByRole("button", { name: "Garden notes", exact: true })
+    .click();
+  await sidebar.getByRole("button", { name: "Less", exact: true }).click();
+
+  async function act(label: string) {
+    const options = await paneOptions(page);
+    await options.getByRole("menuitem", { name: label, exact: true }).click();
+  }
+  const note = page.locator("input[data-mount]");
+  const text = "Plant the tomatoes on Saturday";
+  async function expectRetained() {
+    await expect(note).toBeVisible();
+    await expect(note).toHaveAttribute("data-mount", "1");
+    await expect(note).toHaveValue(text);
+  }
+
+  await expect(note).toHaveAttribute("data-mount", "1");
+  await note.fill(text);
+  await act("Add pane to the right");
+  await expectRetained();
+
+  await note.focus();
+  await act("Add pane below");
+  await expectRetained();
+  await act("Close pane");
+  await expectRetained();
+
+  await note.focus();
+  await act("Move pane");
+  const move = page.getByRole("dialog", { name: "Move pane", exact: true });
+  await chooseSelect(move.getByLabel("Position", { exact: true }), "bottom");
+  await move.getByRole("button", { name: "Move", exact: true }).click();
+  await expectRetained();
+
+  await act("Maximize pane");
+  await expectRetained();
+  await page.getByRole("button", { name: "Restore arrangement" }).click();
+  await expectRetained();
+
+  await page.setViewportSize({ width: 600, height: 920 });
+  const currentPane = page.locator('.pane-pager [aria-current="true"]');
+  await expect(currentPane).toBeVisible();
+  await expectRetained();
+  await currentPane.press("ArrowLeft");
+  await expect(note).toBeAttached();
+  await expect(page.getByRole("textbox").and(note)).toHaveCount(0);
+  await currentPane.press("ArrowRight");
+  await expectRetained();
+  await page.setViewportSize({ width: 1440, height: 920 });
+  await expectRetained();
+
+  const sibling = page.locator(".pane-tile").filter({
+    has: page.locator(".view-chooser"),
+  });
+  await sibling.locator(".pane-options-trigger").click();
+  await page.getByRole("menuitem", { name: "Close pane", exact: true }).click();
+  await expectRetained();
+
+  await newTab(page);
+  await expect(note).toBeAttached();
+  await expect(note).toBeHidden();
+  await expect(page.getByRole("textbox").and(note)).toHaveCount(0);
+  await page.getByRole("tab", { name: "Garden notes", exact: true }).click();
+  await expectRetained();
+  await act("Close pane");
+  await expect(note).not.toBeAttached();
+});
+
+test("dismissing a text attachment preview keeps the chat pane active", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  let sequence = 0;
+  const nextId = () => `pane-preview-${++sequence}`;
+  const initial = reduceLayout(
+    emptyLayout(),
+    { type: "open", target: { kind: "view", viewId: "settings" } },
+    nextId,
+  );
+  const tab = initial.tabs[0]!;
+  const layout = reduceLayout(
+    initial,
+    {
+      type: "split",
+      tabId: tab.id,
+      paneId: tab.activePaneId,
+      edge: "right",
+      target: { kind: "conversation", conversationId: "legacy" },
+    },
+    nextId,
+  );
+  await workspaceFixture(page, shellState, {
+    aiConversations: [{ id: "legacy", title: "Garden plans", draft: "" }],
+    layout: {
+      records: {
+        garden: {
+          revision: "saved",
+          data: { version: 1, pinnedViews: [], layout },
+        },
+      },
+    },
+  });
+  await page.goto("/");
+  const otherTitle = page.locator(
+    `[data-pane="${tab.activePaneId}"] .pane-title`,
+  );
+  await expect(otherTitle).toBeVisible();
+  await page.evaluate(async () => {
+    const invoke = Reflect.get(window, "__TAURI_INTERNALS__").invoke;
+    const attachment: AttachmentRef = await invoke("ai_attachment_put", {
+      name: "Garden note",
+      mimeType: "text/plain",
+      bytes: [...new TextEncoder().encode("Plant the tomatoes.")],
+    });
+    const native = Reflect.get(
+      window,
+      "__nativeConversationFixture",
+    ) as NativeConversationFixture;
+    const record = native.getRecord("garden", "legacy");
+    native.saveRecord("garden", {
+      ...record,
+      runtime: {
+        events: [],
+        pending: [],
+        runs: [],
+        ...record.runtime,
+        draftAttachments: [attachment],
+      },
+    });
+  });
+  const preview = page.getByRole("button", {
+    name: "Garden note",
+    exact: true,
+  });
+  await expect(preview).toBeVisible();
+  const chatPane = page.locator(".pane-tile").filter({ has: preview });
+  await otherTitle.focus();
+  await chatPane.dispatchEvent("pointerdown", { button: 0 });
+  await expect(chatPane).toHaveClass(/active/);
+  await expect(otherTitle).toBeFocused();
+
+  await preview.evaluate((button: HTMLButtonElement) => button.click());
+  const dialog = page.getByRole("dialog", { name: "Garden note", exact: true });
+  await expect(dialog).toContainText("Plant the tomatoes.");
+  await dialog.getByRole("button", { name: "Dismiss", exact: true }).click();
+  await expect(chatPane).toHaveClass(/active/);
+  await expect(preview).toBeFocused();
+});
+
 test("settings and plugins open in the chosen pane without replacing another pane @visual-desktop", async ({
   page,
   visual,
@@ -471,6 +663,14 @@ for (const viewport of [
         expect(
           panel!.y + panel!.height - canvas!.y - canvas!.height,
         ).toBeCloseTo(12, 0);
+        const composer = page.getByRole("textbox", {
+          name: "Message",
+          exact: true,
+        });
+        const draftOverflow = () =>
+          composer.evaluate((field) => field.scrollHeight - field.clientHeight);
+        if (viewport.width >= 660)
+          await expect.poll(draftOverflow).toBeLessThanOrEqual(1);
         if (viewport.width === 1440) {
           const activePane = page.locator(".pane-tile.active");
           await expect(activePane).toBeVisible();
@@ -488,22 +688,21 @@ for (const viewport of [
           await visual.capture("layout.panes.active-contour");
         }
         const arrangement = (await stored(page))!.layout.tabs[0]!.layout;
-        await page
-          .getByRole("textbox", { name: "Message", exact: true })
-          .focus();
+        await composer.focus();
         const maximize = (await paneOptions(page)).getByRole("menuitem", {
           name: "Maximize pane",
           exact: true,
         });
         await expect(maximize.locator("svg")).toHaveCount(0);
         await maximize.click();
+        const header = page.locator(".maximized-pane-header");
+        await expect(header).toBeVisible();
+        await expect(composer).toHaveCSS("height", "44px");
         await page.setViewportSize(viewport);
         if (viewport.width < 660)
           await expect(page.locator(".topic-window")).toHaveClass(
             /narrow-tabs/,
           );
-        const header = page.locator(".maximized-pane-header");
-        await expect(header).toBeVisible();
         const restore = header.getByRole("button", {
           name: "Restore arrangement",
           exact: true,
@@ -515,7 +714,7 @@ for (const viewport of [
         );
         const restoreIcon = await restore.locator("path").getAttribute("d");
         expect(restoreIcon).toBeTruthy();
-        await expect(page.locator(".pane-tile")).toHaveCount(1);
+        await expect(page.locator(".pane-tile:visible")).toHaveCount(1);
         await expect(page.locator(".pane-toolbar, .layout-footer")).toHaveCount(
           0,
         );
@@ -530,9 +729,10 @@ for (const viewport of [
           expect(
             await page.evaluate(() => matchMedia("(pointer: coarse)").matches),
           ).toBe(true);
-        await expect(
-          page.getByRole("textbox", { name: "Message", exact: true }),
-        ).toHaveValue(draft);
+        await expect(composer).toHaveValue(draft);
+        await expect.poll(draftOverflow).toBeLessThanOrEqual(1);
+        if (viewport.width >= 660)
+          await expect(composer).toHaveCSS("height", "44px");
         await visual.capture("layout.panes.maximized");
         const switcher = header.locator(".switch-pane");
         await switcher.focus();
@@ -559,7 +759,7 @@ for (const viewport of [
         await expect(switcher).toBeFocused();
         await switcher.click();
         await dialog.locator(".maximized-pane-list button").last().click();
-        await expect(page.locator(".pane-tile")).toHaveAttribute(
+        await expect(page.locator(".pane-tile:visible")).toHaveAttribute(
           "data-pane",
           ids[1]!,
         );
@@ -1162,7 +1362,7 @@ for (const platform of [
       await workspaceFixture(page, shellState);
       await page.goto("/");
       const tabs = page.getByRole("tab");
-      const panes = page.locator(".pane-tile");
+      const panes = page.getByRole("tabpanel").locator(".pane-tile");
       const draft = { name: "Message", exact: true };
       const original = panes.first().getByRole("textbox", draft);
       await original.fill("Original draft");
@@ -1454,7 +1654,7 @@ for (const width of [1440, 1000]) {
       await expect(chat).toHaveAttribute("aria-selected", "false");
       await expect(
         name === "Files"
-          ? page.locator(".file-browser")
+          ? page.getByRole("group", { name: "Workspace files", exact: true })
           : page.getByRole("heading", { name, exact: true }),
       ).toBeVisible();
     }
@@ -1550,7 +1750,8 @@ test(
     )
       .getByRole("menuitem", { name: "Add pane to the right", exact: true })
       .click();
-    const panes = page.locator(".pane-tile");
+    const panel = page.getByRole("tabpanel");
+    const panes = panel.locator(".pane-tile");
     await expect(panes).toHaveCount(2);
     await panes
       .last()
@@ -1605,7 +1806,7 @@ test(
     await expect(panes.last()).toHaveClass(/active/);
     await expect(panes.first().locator(".file-browser")).toBeVisible();
     await newTab(page);
-    await expect(page.locator(".view-chooser")).toBeVisible();
+    await expect(panel.locator(".view-chooser")).toBeVisible();
     await (
       await navigation(page)
     )
@@ -1750,6 +1951,8 @@ test(
         ["ai_select_model", "ai_settings_save"].includes(call.command),
       ),
     ).toEqual([]);
+    await page.mouse.move(0, 0);
+    await expect(page.getByRole("tooltip")).toHaveCount(0);
     await visual.capture("layout.conversation.independent-models");
     await expect
       .poll(() =>
@@ -1859,9 +2062,8 @@ test(
       exact: true,
     });
     const originalSize = Number(await divider.getAttribute("aria-valuenow"));
-    const available = await divider.evaluate(
-      (element) => element.parentElement!.getBoundingClientRect().width - 10,
-    );
+    const canvas = (await page.locator(".layout-canvas").boundingBox())!;
+    const available = canvas.width - 10;
     const resized = originalSize + 8;
     await divider.focus();
     await divider.press("ArrowRight");
@@ -1876,7 +2078,7 @@ test(
     const arrangement = (await stored(page))!.layout.tabs[0]!.layout;
     await visual.capture("layout.files.independent-editors");
     await page.setViewportSize({ width: 390, height: 844 });
-    await expect(panes).toHaveCount(1);
+    await expect(page.locator(".pane-tile:visible")).toHaveCount(1);
     await page
       .getByRole("button", { name: "Collapse file browser", exact: true })
       .click();
@@ -2450,11 +2652,11 @@ for (const viewport of [
       )
         .getByRole("menuitem", { name: "Add pane below", exact: true })
         .click();
-      await expect(
-        page.locator(
-          viewport.width < 600 ? ".pane-pager" : ".split-layout.column",
-        ),
-      ).toBeVisible();
+      const split =
+        viewport.width < 600
+          ? page.locator(".pane-pager")
+          : page.locator('[role="separator"][aria-orientation="horizontal"]');
+      await expect(split).toBeVisible();
       await expect
         .poll(async () => (await stored(page))?.layout.tabs[1]?.panes.length)
         .toBe(2);
@@ -2478,11 +2680,7 @@ for (const viewport of [
       await page
         .getByRole("menuitem", { name: "Reopen closed tab", exact: true })
         .click();
-      await expect(
-        page.locator(
-          viewport.width < 600 ? ".pane-pager" : ".split-layout.column",
-        ),
-      ).toBeVisible();
+      await expect(split).toBeVisible();
       await expect
         .poll(async () => (await stored(page))?.layout.tabs[1])
         .toEqual(before);

@@ -8,6 +8,7 @@
   "archived": "Archived {title}.",
   "restored": "Restored {title}.",
   "emptyArchive": "No archived conversations.",
+  "loadOlder": "Load older conversations",
   "delete": "Delete…",
   "deleteTitle": "Delete conversation?",
   "deleteDescription": "“{title}” and its messages will be deleted.",

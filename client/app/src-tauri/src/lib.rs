@@ -64,6 +64,9 @@ mod workspaces;
 #[cfg(feature = "native-smoke")]
 #[path = "../tests/support/agent_e2e.rs"]
 mod agent_e2e;
+#[cfg(ios_shell_device_smoke)]
+#[path = "../tests/support/ios_shell_device.rs"]
+mod ios_shell_device;
 #[cfg(feature = "native-smoke")]
 #[path = "../tests/support/native_smoke.rs"]
 mod native_smoke;
@@ -125,6 +128,7 @@ macro_rules! application_handler {
             crate::diagnostics::diagnostics_register,
             crate::diagnostics::diagnostics_emit,
             crate::diagnostics::diagnostics_release,
+            crate::diagnostics::diagnostics_open_log_folder,
             crate::diagnostic_incidents::diagnostic_incidents_snapshot,
             crate::diagnostic_incidents::diagnostic_incidents_set_indicator,
             crate::diagnostic_incidents::diagnostic_incidents_mark_seen,
@@ -235,6 +239,8 @@ pub fn run() {
         .plugin(tauri_plugin_provider_platform::init())
         .plugin(tauri_plugin_executor_platform::init())
         .on_window_event(|window, event| {
+            // Notify the closing window before saving its placement on this thread.
+            workspaces::window_event(window, event);
             #[cfg(any(target_os = "macos", windows))]
             window_placement::window_event(window, event);
             if matches!(event, tauri::WindowEvent::Destroyed) {
@@ -250,7 +256,6 @@ pub fn run() {
                 chat_attachments::forget_window(window.app_handle(), window.label());
                 dictation::forget_window(window.app_handle(), window.label());
             }
-            workspaces::window_event(window, event);
         });
 
     #[cfg(desktop)]
@@ -277,17 +282,27 @@ pub fn run() {
             }
         })
         .setup(|app| {
-            analytics::setup(app.handle());
-            diagnostics::setup(app.handle());
-            document_thumbnails::setup(app.handle());
-            dictation::setup(app.handle());
-            ai::setup_model_metadata(app.handle());
-            workspaces::setup(app.handle())?;
-            plugin_scheduling::start(app.handle().clone());
-            updates::setup(app.handle());
+            #[cfg(ios_shell_device_smoke)]
+            {
+                let test = ios_shell_device::Test::claim(app.handle())?;
+                workspaces::setup(app.handle())?;
+                test.start(app.handle().clone());
+            }
+            #[cfg(not(ios_shell_device_smoke))]
+            {
+                analytics::setup(app.handle());
+                diagnostics::setup(app.handle());
+                document_thumbnails::setup(app.handle());
+                dictation::setup(app.handle());
+                ai::setup_model_metadata(app.handle());
+                workspaces::setup(app.handle())?;
+                plugin_scheduling::start(app.handle().clone());
+                updates::setup(app.handle());
+            }
             Ok(())
-        })
-        .invoke_handler(application_handler![]);
+        });
+    #[cfg(not(any(feature = "native-smoke", ios_shell_device_smoke)))]
+    let builder = builder.invoke_handler(application_handler![]);
 
     #[cfg(feature = "native-smoke")]
     let builder = native_smoke::configure(builder);

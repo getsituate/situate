@@ -363,7 +363,9 @@ The Docker command supports linked Git worktrees without mounting their external
 
 Rendering uses Chromium, real translations (English by default, German in the settings scenarios), UTC, a fixed starting date and time, light appearance, reduced motion, and device scale factor 1. Fonts are the system fonts supplied by the locked image; no font overrides or downloaded brand fonts are used. Assertions wait for the relevant UI and font readiness before capturing the viewport. The comparison permits no differing pixels beyond a default per-pixel color threshold of 0.01. This tolerates small color-rounding differences at antialiased borders, not a percentage of changed screen area. An individual capture can pass `{ threshold: 0.02 }` for verified SVG color-rounding differences. Keep overrides at affected checkpoints; they change color sensitivity, not the zero differing-pixel limit. Browser or image upgrades require reviewing new references; Linux screenshots do not establish macOS, Windows, or mobile-device font and WebView behavior.
 
-The registry includes this as the `client-visual` browser suite. Default supported verification excludes it; use `node tools/test.mjs --extended` or the dedicated visual command. `--unit` and `--quick` also exclude it. The separate `client-visual-fixture` browser suite verifies fixture failure modes with blank temporary pages and disposable references; it never writes product baselines. In the locked CI browser job, product comparisons run directly without nested Docker. Required PR and release source verification does not run optional screenshot comparisons. Dedicated app visual runs retain their local comparisons under `client/test-results/`. The separate [website checks](../../website/README.md#checks-and-static-output) compare full-page screenshots in the required PR check for affected website changes. To open a copied report from `client/`:
+The `client-visual` suite is required in the PR browser job when app frontend code, shared UI, translations, or visual test inputs change. The job compares against the committed references in the locked Linux/amd64 image and never rewrites them. On failure, download the `app-visual-report` artifact from the browser job to see the reference, actual screenshot, and difference image.
+
+Default local verification and release source verification exclude these comparisons. Use `node tools/test.mjs --extended` or the dedicated visual command to run them locally. The separate `client-visual-fixture` suite tests fixture failure modes with disposable references. The [website checks](../../website/README.md#checks-and-static-output) use their own screenshot references. To open a downloaded or local report from `client/`:
 
 ```sh
 npx playwright show-report /path/to/visual-report
@@ -424,20 +426,43 @@ The [Diagnostics workflow](../../.github/workflows/diagnostics.yml) offers the p
 
 ## Native iOS application journey
 
-**Deferred reference:** iOS is outside current product support. This journey is optional and is not a macOS development, CI or release gate. Its prerequisites need not be installed for macOS work.
+For changes to shared app or iOS build inputs, **iOS Simulator smoke** must pass for [PR verification](../../.github/workflows/verify.yml) to succeed. The shared ARM64 macOS job uses the `xcode-27` runner, Xcode 27.2 and an iPad (A16) simulator running iOS 27.2. The shell runs in a separate worker process. A passing run does not establish iOS product support.
 
-The explicit iOS journey builds and runs the actual application, not a platform library harness. It requires macOS, Xcode, XcodeBuildMCP, XcodeGen, CocoaPods, an available iOS Simulator runtime and the `aarch64-apple-ios-sim` Rust target. Use the pinned Volta toolchain and an unused simulator selected by UUID:
+The journey builds and runs the actual application, not a platform library harness. It requires macOS, Xcode, XcodeBuildMCP, XcodeGen, CocoaPods, an available iOS Simulator runtime and the `aarch64-apple-ios-sim` Rust target. Use the pinned Volta toolchain.
+
+Register one dedicated simulator per macOS account. Choose a device without a Situate Smoke app or data container. Then run the same command from any worktree:
 
 ```sh
 xcodebuildmcp simulator list --output json
-node client/scripts/test-native-ios.mjs --simulator-id <simulator-uuid>
+node client/scripts/test-native-ios.mjs --register-simulator <simulator-uuid>
+node client/scripts/test-native-ios.mjs
 ```
 
-The controller owns its worktree, build and simulator reservations. It refuses any pre-existing smoke app/data container before installation, never erases a simulator or uninstalls an app, and marks its new container before the first launch. Simulator builds use a valid ad-hoc signature without a developer account; unsigned simulator apps cannot exercise Keychain custody correctly.
+The runner queues by simulator UUID across worktrees. It claims the simulator before consuming a build slot. Do not install apps, run older test runners, or use Xcode manually on the registered simulator. Worktree build outputs stay separate; the registered simulator and [compiler cache](#local-compiler-cache) can be reused. For a one-off run on an unregistered device, including in CI, pass `--simulator-id <simulator-uuid>`. One-off runs still require a fresh smoke installation and never uninstall an app.
 
-Two launches must complete four local fixture requests, native file and Worker results, CPU-loop termination, unchanged durable conversation state and verified deletion of the run's exact credential accounts. No paid provider is contacted. A failed cleanup retains the simulator reservation and inventory for recovery; do not clear them or rerun against an unknown existing container. Other simulator applications and credentials are outside the journey's authority.
+A registered run leaves its smoke installation for the next run to clean up. After acquiring the simulator, the next runner checks the private journal in `~/.situate-coordination/ios-simulator/`. If necessary, it uses the previous smoke app to delete and verify the exact test Keychain accounts, then uninstalls only that app and checks that its containers are gone. It never erases the simulator. If ownership or cleanup cannot be verified, it refuses to install. Leave the journal, app and data container intact for recovery; uninstalling the app first can remove the account inventory without removing its keys.
 
-A passing run qualifies that debug application/runtime only. Physical-device background expiration, surviving-process suspension, locked/protected storage, minimum supported OS versions and production signing/distribution still require separate evidence. Browser and macOS VM passes cannot supply it.
+The full run defaults to 15 minutes. Use `--timeout <seconds>` if a cold build needs more time. Simulator builds use a valid ad-hoc signature without a developer account; unsigned simulator apps cannot exercise Keychain custody correctly.
+
+The first launch starts with no workspaces. The test drives the visible flow in WKWebView: create a local workspace at the suggested location, save a synthetic API key, check the connection, confirm a working method without importing data, and finish setup. The next launch must open that workspace with its saved connection and instructions, without replaying setup or making another onboarding request. A local HTTP server supplies the model list and responses; the test does not contact a live provider.
+
+The second launch exercises native files and Workers in a separate workspace through four fixture requests. It briefly sends the app to the background without terminating it and verifies that a schedule set to skip missed runs records the missed occurrence without running it. The third launch verifies unchanged conversation state and deletion of the run's exact credential accounts. Other simulator applications and credentials are outside the journey's authority.
+
+The test drives WebView controls, not system dialogs or the software keyboard. A passing run qualifies that debug application/runtime only. Physical-device background expiration, surviving-process suspension, locked/protected storage, minimum supported OS versions and production signing/distribution still require separate evidence. Browser and macOS VM passes cannot supply it.
+
+### iOS shell preview
+
+On Apple Silicon, build a shell kit for the same unused simulator, then pass the kit directory to the journey:
+
+```sh
+simulator=<simulator-uuid>
+kit=$(node tools/run-coordinated.mjs --resource build -- bash client/scripts/build-ios-shell-preview.sh "$simulator")
+node client/scripts/test-native-ios.mjs --simulator-id "$simulator" --shell-kit "$kit"
+```
+
+This adds three agent shell calls to the workspace exercise: write and pipe output, time out a running command, then read the retained changes from a fresh command. Use synthetic workspaces only. By default, the shell shares the app process and changes its working directory during execution.
+
+To test the separate shell worker, add `--shell-worker` and use an iOS 26 or newer simulator. The controller presses Home while a pipeline is blocked and checks that the partial write is in history before reactivating the same app process. The journey also dismisses and then confirms the close dialog with another shell command running. It verifies the retained changes after reopening the workspace and relaunching the app. Neither variant enables direct plugin process execution or ships in device or release builds.
 
 ## Frontend bundles
 
@@ -547,7 +572,7 @@ When changing an image input, [build and publish the image locally](../../client
 
 ### Deferred platforms
 
-iOS, Android and Linux desktop have no active product packaging or qualification lanes. No mobile workflow is retained for reactivation. Reintroducing a platform requires an explicit scope decision, native verification and separately reviewed provisioning; shared or historical tests do not establish support. Useful historical readers and focused device contracts can remain without becoming required macOS gates.
+There is no product packaging or release qualification for iOS, Android or Linux desktop. The [iOS simulator journey](#native-ios-application-journey) runs as a separate Verify check; Android and Linux desktop have no active native jobs. Shared or historical tests do not establish platform support.
 
 ## Localization checks
 

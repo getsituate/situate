@@ -566,6 +566,56 @@ test("Verify requires the shared ARM64 job and only the selected lane receipts",
   }
 });
 
+test("Verify requires the selected iOS simulator smoke even when no desktop macOS lanes run", () => {
+  const simulatorOnly = { ...plan, workflow: "verify", iosSimulator: true };
+  const jobs = statuses();
+  const outputs = {
+    "tooling-macos-result": "skipped",
+    "macos-code-result": "skipped",
+    "macos-native-result": "skipped",
+    "ios-simulator-result": "success",
+  };
+  const needsFor = (result, jobOutputs = outputs) => ({
+    ...jobs,
+    "macos-arm64": { result, outputs: jobOutputs },
+  });
+
+  for (const result of ["failure", "cancelled", "skipped", undefined])
+    assert.throws(
+      () =>
+        verificationNeeds(
+          simulatorOnly,
+          needsFor("success", { ...outputs, "ios-simulator-result": result }),
+        ),
+      /iOS Simulator smoke test did not pass/,
+    );
+  assert.throws(
+    () => verificationNeeds(simulatorOnly, jobs),
+    /iOS Simulator smoke test did not pass/,
+  );
+  const needs = verificationNeeds(simulatorOnly, needsFor("success"));
+  assert.deepEqual(aggregate(simulatorOnly, [receipt], needs).lanes, [
+    "policy",
+  ]);
+  for (const result of ["skipped", "failure", "cancelled"])
+    assert.throws(
+      () => verificationNeeds(simulatorOnly, needsFor(result)),
+      /Unexpected macos-arm64 job result/,
+    );
+  assert.throws(() => {
+    const unexpected = needsFor("success");
+    unexpected["macos-arm64"].outputs = {
+      ...outputs,
+      "macos-native-result": "success",
+    };
+    aggregate(
+      simulatorOnly,
+      [receipt],
+      verificationNeeds(simulatorOnly, unexpected),
+    );
+  }, /Unexpected macos-native job result/);
+});
+
 test("aggregate distinguishes deliberate unselection from failure, cancellation, absent or duplicate receipts", () => {
   assert.equal(aggregate(plan, [receipt], statuses()).status, "passed");
   for (const result of ["failure", "cancelled", "skipped", undefined])
@@ -715,7 +765,7 @@ test("adapter subprocess transports plan-bound receipts and reports planner fail
     "test: fixture",
   );
   const actualSource = git("rev-parse", "HEAD");
-  const actualPlan = { ...plan, source: actualSource };
+  const actualPlan = { ...plan, source: actualSource, iosSimulator: true };
   const actualReceipt = { ...receipt, source: actualSource };
   writeFileSync(
     join(directory, "tools/pipeline.mjs"),
@@ -758,6 +808,7 @@ test("adapter subprocess transports plan-bound receipts and reports planner fail
     );
     assert.equal(result.status, 0, result.stderr);
   }
+  assert.match(readFileSync(output, "utf8"), /^ios_simulator=true$/m);
   assert.match(readFileSync(output, "utf8"), /receipt=/);
   const result = spawnSync(
     process.execPath,

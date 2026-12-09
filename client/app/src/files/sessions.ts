@@ -665,26 +665,33 @@ export async function flushWorkspace(
   );
   return outcomes.every(Boolean);
 }
-const viewers = new Map<WorkspaceSession, Set<() => string>>();
+type FileViewer = { path: () => string; visible: () => boolean };
+const viewers = new Map<WorkspaceSession, Set<FileViewer>>();
 const pollers = new Map<WorkspaceSession, ReturnType<typeof setInterval>>();
 const polling = new Set<WorkspaceSession>();
 export function observeFiles(
   session: WorkspaceSession,
   path: () => string,
+  visible: () => boolean,
 ): () => void {
-  const paths = viewers.get(session) ?? new Set<() => string>();
-  paths.add(path);
-  viewers.set(session, paths);
+  const observers = viewers.get(session) ?? new Set<FileViewer>();
+  const viewer = { path, visible };
+  observers.add(viewer);
+  viewers.set(session, observers);
   if (!pollers.has(session))
     pollers.set(
       session,
       setInterval(() => {
-        if (!document.hidden) void pollWorkspace(session);
+        if (
+          !document.hidden &&
+          [...observers].some((viewer) => viewer.visible())
+        )
+          void pollWorkspace(session);
       }, 2500),
     );
   return () => {
-    paths.delete(path);
-    if (!paths.size) {
+    observers.delete(viewer);
+    if (!observers.size) {
       clearInterval(pollers.get(session));
       pollers.delete(session);
       viewers.delete(session);
@@ -699,7 +706,11 @@ export async function pollWorkspace(session: WorkspaceSession): Promise<void> {
     await loadWorkspace(session);
     const observed = viewers.get(session);
     const paths = new Set(
-      observed ? [...observed].map((path) => path()) : [session.selected],
+      observed
+        ? [...observed]
+            .filter((viewer) => viewer.visible())
+            .map((viewer) => viewer.path())
+        : [session.selected],
     );
     for (const path of paths)
       await serialize(session, async () => {

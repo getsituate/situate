@@ -23,7 +23,9 @@ async function journey({
   let fullscreen = reopened;
   let leavingFullscreen = false;
   let screen = reopened ? "providers" : "entry";
-  let current = initialCurrent ? { id: "created" } : null;
+  let current = initialCurrent
+    ? { id: "created", name: "Orange garden" }
+    : null;
   let providerSelections = 0;
   let waitingForChild = false;
   let childSteps = 0;
@@ -58,7 +60,7 @@ async function journey({
     screen = "create";
   });
   const confirm = button("Create workspace", () => {
-    current = { id: "created" };
+    current = { id: "created", name: name.value };
     screen = "access";
   });
   const provider = button("OpenAI-compatible server", () => {
@@ -69,6 +71,7 @@ async function journey({
   });
   const state = () => ({
     label,
+    title: current ? `${current.name} — Situate Smoke` : "Situate Smoke",
     process: 1,
     identity: replaceWindow && current ? "replaced" : "original",
     navigations: 1,

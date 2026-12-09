@@ -17,7 +17,6 @@ import type { FilesRequest } from "../files/api";
 import { SituateIconButton, SituateTooltip } from "@situate/ui";
 import AppSidebar from "./AppSidebar.vue";
 import ChatPane from "./ChatPane.vue";
-import AiConnections from "../ai/AiConnections.vue";
 import SettingsView from "../settings/SettingsView.vue";
 import { defaultAiSettings } from "../ai/settings";
 import { emptyRuntime } from "../ai/queue-runtime";
@@ -373,6 +372,81 @@ describe("workspace view host", () => {
         ).toBe(false);
     },
   );
+
+  it("opens a fresh chat and its file reference in separate tabs", async () => {
+    const wrapper = await mountHost();
+    const activePanel = () => wrapper.get('[role="tabpanel"]:not([hidden])');
+    await openNavigation(wrapper);
+    const newChat = hostButton(wrapper, "⟦navigation.newChat⟧");
+    await newChat.trigger("mousedown", { button: 1 });
+    await settleViews();
+    expect(wrapper.findAll('[role="tab"]')).toHaveLength(1);
+    const release = new MouseEvent("mouseup", {
+      button: 1,
+      bubbles: true,
+      cancelable: true,
+    });
+    newChat.element.dispatchEvent(release);
+    expect(release.defaultPrevented).toBe(true);
+    await newChat.trigger("auxclick", { button: 1 });
+    await settleViews();
+    const composer = activePanel().get<HTMLTextAreaElement>("textarea");
+    expect(composer.element.value).toBe("");
+    expect(document.activeElement).toBe(composer.element);
+    const originalTabs = wrapper.findAll('[role="tab"]');
+    expect(originalTabs).toHaveLength(2);
+    expect(originalTabs[1]!.attributes("aria-selected")).toBe("true");
+
+    const id = wrapper.getComponent(ChatPane).props("conversationId")!;
+    const chat = workspaceChat("garden", id);
+    chat.state.draft = "Check these notes";
+    const reference = {
+      kind: "live",
+      workspaceId: "garden",
+      path: "Notes/Garden.md",
+      anchorRevision: "a".repeat(40),
+    } as const;
+    chat.state.draftReferences = [reference];
+    const nativeInvoke = vi.mocked(invoke).getMockImplementation()!;
+    vi.mocked(invoke).mockImplementation((command, args, options) => {
+      const request = (args as { request?: FilesRequest })?.request;
+      if (
+        command === "files_request" &&
+        (request?.operation === "openExternal" ||
+          request?.operation === "resolveReference")
+      ) {
+        expect(request).toMatchObject({ reference });
+        return Promise.resolve({
+          status: "ok",
+          ...(request.operation === "resolveReference" ? { reference } : {}),
+          document: {
+            path: "Notes/Garden.md",
+            version: { text: "# Garden", revision: "base" },
+            html: "<h1>Garden</h1>",
+            issues: [],
+          },
+        });
+      }
+      return nativeInvoke(command, args, options);
+    });
+    await settleViews();
+    await wrapper
+      .get(".draft-references .reference-open")
+      .trigger("mousedown", {
+        button: 1,
+      });
+    await settleViews();
+    const tabs = wrapper.findAll('[role="tab"]');
+    expect(tabs).toHaveLength(3);
+    expect(tabs[2]!.attributes("aria-selected")).toBe("true");
+    expect(activePanel().get(".document-location h3").text()).toBe("Garden.md");
+
+    await tabs[1]!.trigger("click");
+    await settleViews();
+    expect(
+      activePanel().get<HTMLTextAreaElement>("textarea").element.value,
+    ).toBe("Check these notes");
+  });
 
   it("opens sidebar destinations in new tabs and closes the navigation drawer", async () => {
     const wrapper = await mountHost();
@@ -1065,6 +1139,57 @@ describe("workspace view host", () => {
     ).toBe(false);
   });
 
+  it("keeps the deep-linked Settings page and reuses the overview when returning from a category", async () => {
+    const wrapper = await mountHost();
+    const ui = workspaceUi("garden");
+    await ui.coordinator.open({
+      kind: "view",
+      viewId: "settings",
+      contentId: "formats",
+    });
+    await settleViews();
+    const navigation = () =>
+      ui.session.state.document!.layout.tabs[0]!.panes[0]!.navigation;
+    const overview = () => wrapper.get(".settings-back").trigger("click");
+
+    expect(wrapper.find(".settings-detail-open").exists()).toBe(true);
+    await overview();
+    await settleViews();
+    expect(wrapper.find(".settings-detail-open").exists()).toBe(false);
+    expect(currentEntry(navigation()).target).toEqual({
+      kind: "view",
+      viewId: "settings",
+    });
+
+    await wrapper
+      .findAll(".settings-categories button")
+      .find((button) => button.text().includes("⟦settings.appearance.title⟧"))!
+      .trigger("click");
+    await settleViews();
+    expect(wrapper.get(".settings-page-heading").text()).toBe(
+      "⟦settings.appearance.title⟧",
+    );
+    await overview();
+    await settleViews();
+    expect(wrapper.find(".settings-detail-open").exists()).toBe(false);
+    await hostButton(wrapper, "⟦layoutUi.forward⟧").trigger("click");
+    await settleViews();
+    expect(wrapper.get(".settings-page-heading").text()).toBe(
+      "⟦settings.appearance.title⟧",
+    );
+    expect(wrapper.find(".settings-detail-open").exists()).toBe(true);
+
+    const back = hostButton(wrapper, "⟦layoutUi.back⟧");
+    await back.trigger("click");
+    await settleViews();
+    await back.trigger("click");
+    await settleViews();
+    expect(wrapper.find(".settings-detail-open").exists()).toBe(true);
+    expect(wrapper.get(".settings-page-heading").text()).toBe(
+      "⟦settings.formats.title⟧",
+    );
+  });
+
   it("opens the guide from Settings and preserves the pane history for contextual help", async () => {
     chatAccess = "unconfigured";
     const fetchCatalog = vi.fn(async () =>
@@ -1086,6 +1211,25 @@ describe("workspace view host", () => {
       }),
     );
     vi.stubGlobal("fetch", fetchCatalog);
+    const native = vi.mocked(invoke).getMockImplementation()!;
+    vi.mocked(invoke).mockImplementation(async (command, args) => {
+      if (command === "ai_connections")
+        return [
+          {
+            config: {
+              connectionId: "personal",
+              label: "Personal",
+              provider: "openai",
+              endpoint: null,
+            },
+            available: false,
+            reason: null,
+            selectedModel: null,
+            modelError: null,
+          },
+        ];
+      return native(command, args);
+    });
     const wrapper = await mountHost();
     const ui = workspaceUi("garden");
     await ui.coordinator.open({ kind: "view", viewId: "settings" });
@@ -1116,7 +1260,7 @@ describe("workspace view host", () => {
     });
     await category("⟦settings.ai.title⟧").trigger("click");
     await settleViews();
-    wrapper.getComponent(AiConnections).vm.$emit("connectionHelp");
+    await hostButton(wrapper, "⟦userGuide.connectionHelp⟧").trigger("click");
     await settleViews();
     expect(currentEntry(navigation()).target).toEqual({
       kind: "view",
@@ -1405,6 +1549,77 @@ describe("workspace view host", () => {
       vi.mocked(invoke).mock.calls.some(([command]) => command === "ai_begin"),
     ).toBe(false);
   });
+  it.each([
+    "last page",
+    "more pages",
+    "focus moved",
+    "archive closed",
+    "unfocused button",
+  ])(
+    "loads the next archive page without losing focus (%s)",
+    async (scenario) => {
+      const entries = Array.from({ length: 61 }, (_, index) => ({
+        id: `archived-${String(index).padStart(2, "0")}`,
+        title: `Archived conversation ${index + 1}`,
+        revision: 1,
+        archived: true,
+      }));
+      let finishPage!: (rows: typeof entries) => void;
+      const nextPage = new Promise<typeof entries>((resolve) => {
+        finishPage = resolve;
+      });
+      const native = vi.mocked(invoke).getMockImplementation()!;
+      const readNextPage = vi.fn(() => nextPage);
+      vi.mocked(invoke).mockImplementation(async (command, args) => {
+        const page = args as
+          { archived?: boolean; after?: unknown } | undefined;
+        if (command === "ai_conversations" && page?.archived)
+          return page.after ? readNextPage() : entries.slice(0, 31);
+        return native(command, args);
+      });
+      const wrapper = await mountHost();
+      await openNavigation(wrapper);
+      const archive = wrapper.get<HTMLDetailsElement>(".conversation-archive");
+      archive.element.open = true;
+      await archive.trigger("toggle");
+      await settleViews();
+      expect(archive.findAll(".conversation-destination")).toHaveLength(30);
+
+      const more = archive.get<HTMLButtonElement>(".archive-more");
+      const summary = archive.get<HTMLElement>("summary");
+      if (scenario === "unfocused button") summary.element.focus();
+      else more.element.focus();
+      await more.trigger("click");
+      expect(more.attributes("aria-disabled")).toBe("true");
+      await more.trigger("click");
+      expect(readNextPage).toHaveBeenCalledTimes(1);
+      if (scenario === "focus moved" || scenario === "archive closed")
+        summary.element.focus();
+      if (scenario === "archive closed") {
+        archive.element.open = false;
+        await archive.trigger("toggle");
+      }
+
+      finishPage(entries.slice(30, scenario === "more pages" ? 61 : 31));
+      await settleViews();
+      if (scenario === "archive closed") {
+        expect(archive.find(".conversation-destination").exists()).toBe(false);
+        expect(document.activeElement).toBe(summary.element);
+        return;
+      }
+      const older = archive.get('[data-conversation-id="archived-30"] button');
+      expect(older.text()).toBe("Archived conversation 31");
+      expect(archive.find(".archive-more").exists()).toBe(
+        scenario === "more pages",
+      );
+      expect(document.activeElement).toBe(
+        scenario === "focus moved" || scenario === "unfocused button"
+          ? summary.element
+          : older.element,
+      );
+    },
+  );
+
   it("returns focus to the conversation after an archive failure and retains the retry", async () => {
     saveArchive.mockRejectedValueOnce(new Error("Storage unavailable"));
     const wrapper = await mountHost();

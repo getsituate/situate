@@ -162,6 +162,7 @@ test("window requests use the local target and ignore close requests for another
   for (const event of [
     "ai-close-requested",
     "ai-login-close-requested",
+    "workspace-window-close-progress",
     "files-close-requested",
     "dictation-close-requested",
     "ai-models-changed",
@@ -198,6 +199,47 @@ test("window requests use the local target and ignore close requests for another
   expect(action).not.toHaveBeenCalled();
   expect(cancelLogin).not.toHaveBeenCalled();
   expect(wrapper.find("dialog[open]").exists()).toBe(false);
+});
+
+test("shows native window closure before any file preparation and through its handoff", async () => {
+  const wrapper = mountSetup();
+  await flushPromises();
+  const progress = (payload: string) =>
+    events.get("workspace-window-close-progress")?.({ payload });
+  const status = wrapper.get(".workspace-closing");
+
+  progress("started");
+  progress("started");
+  await flushPromises();
+  expect(status.text()).toBe("⟦workspace.closingWorkspace⟧");
+  expect(filesRequest).not.toHaveBeenCalled();
+  expect(action).not.toHaveBeenCalled();
+
+  progress("settled");
+  await flushPromises();
+  expect(status.text()).toBe("⟦workspace.closingWorkspace⟧");
+  progress("settled");
+  await flushPromises();
+  expect(status.text()).toBe("");
+
+  const commit = deferred<boolean>();
+  vi.mocked(action).mockReturnValueOnce(commit.promise);
+  progress("started");
+  events.get("files-close-requested")!({ payload: "garden" });
+  progress("settled");
+  await flushPromises();
+  expect(status.text()).toBe("⟦workspace.closingWorkspace⟧");
+  await vi.waitFor(() =>
+    expect(action).toHaveBeenCalledExactlyOnceWith(
+      "close",
+      "garden",
+      undefined,
+    ),
+  );
+
+  commit.resolve(false);
+  await flushPromises();
+  expect(status.text()).toBe("");
 });
 
 test("a native plugin development start refreshes the current conversation list", async () => {
@@ -609,6 +651,9 @@ test("native close waits for browser sign-in cancellation without a response dia
   expect(cancelLogin).toHaveBeenCalledOnce();
   expect(action).not.toHaveBeenCalled();
   expect(wrapper.find("dialog[open]").exists()).toBe(false);
+  expect(wrapper.get(".workspace-closing").text()).toBe(
+    "⟦workspace.closingWorkspace⟧",
+  );
   finish();
   await flushPromises();
   expect(action).toHaveBeenCalledExactlyOnceWith("close", "garden", undefined);

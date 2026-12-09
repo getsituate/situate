@@ -28,8 +28,6 @@ let timer: ReturnType<typeof setTimeout> | undefined;
 let observer: ResizeObserver | undefined;
 let pointerInside = false;
 let focused = false;
-let dismissed = false;
-let touch = false;
 function clearTimer() {
   if (timer !== undefined) clearTimeout(timer);
   timer = undefined;
@@ -51,6 +49,7 @@ function hide() {
   visible.value = false;
   observer?.disconnect();
   observer = undefined;
+  document.removeEventListener("pointerdown", dismissOnPress, true);
   document.removeEventListener("keydown", keydown, true);
   document.removeEventListener("scroll", scrolled, true);
   window.removeEventListener("resize", hide);
@@ -82,13 +81,23 @@ function keydown(event: KeyboardEvent) {
   if (event.key === "Escape") {
     event.preventDefault();
     event.stopPropagation();
-    dismissed = true;
     hide();
   }
 }
+function dismissOnPress() {
+  focused = false;
+  hide();
+}
+function scheduleShow() {
+  if (props.disabled || !props.text) return;
+  clearTimer();
+  document.addEventListener("pointerdown", dismissOnPress, true);
+  timer = setTimeout(() => {
+    void show();
+  }, 450);
+}
 async function show() {
   clearTimer();
-  if (props.disabled || !props.text || dismissed || touch) return;
   visible.value = true;
   await nextTick();
   if (!visible.value) return;
@@ -107,15 +116,14 @@ async function show() {
   window.visualViewport?.addEventListener("scroll", viewportChanged);
 }
 function enter(event: PointerEvent) {
-  touch = event.pointerType === "touch";
-  if (touch) return;
+  if (
+    (event.pointerType !== "mouse" && event.pointerType !== "pen") ||
+    !window.matchMedia("(any-hover: hover)").matches
+  )
+    return;
   activeAnchor.value = event.currentTarget as HTMLElement;
   pointerInside = true;
-  dismissed = false;
-  clearTimer();
-  timer = setTimeout(() => {
-    void show();
-  }, 450);
+  scheduleShow();
 }
 function leave() {
   pointerInside = false;
@@ -133,14 +141,11 @@ function leaveTooltip(event: PointerEvent) {
 }
 function focus(event: FocusEvent) {
   activeAnchor.value = event.currentTarget as HTMLElement;
-  focused = activeAnchor.value.matches(":focus-visible");
-  if (!focused) return;
-  touch = false;
-  dismissed = false;
-  clearTimer();
-  timer = setTimeout(() => {
-    void show();
-  }, 450);
+  // A tap can move focus to a different control, including into a dialog.
+  focused =
+    activeAnchor.value.ownerDocument.documentElement.dataset.inputModality !==
+      "pointer" && activeAnchor.value.matches(":focus-visible");
+  if (focused) scheduleShow();
 }
 function blur() {
   focused = false;
@@ -150,16 +155,7 @@ const triggerAttrs = computed(() => ({
   "aria-describedby": visible.value ? id : undefined,
   onPointerenter: enter,
   onPointerleave: leave,
-  onPointerdown: (event: PointerEvent) => {
-    focused = false;
-    touch = event.pointerType === "touch";
-    dismissed = true;
-    hide();
-  },
-  onClick: () => {
-    dismissed = true;
-    hide();
-  },
+  onClick: hide,
   onFocus: focus,
   onBlur: blur,
 }));
@@ -173,13 +169,9 @@ watch(
     const listeners: [string, EventListener][] = [
       ["pointerenter", (event) => enter(event as PointerEvent)],
       ["pointerleave", leave],
-      [
-        "pointerdown",
-        (event) => triggerAttrs.value.onPointerdown(event as PointerEvent),
-      ],
       ["focus", (event) => focus(event as FocusEvent)],
       ["blur", blur],
-      ["click", () => triggerAttrs.value.onClick()],
+      ["click", hide],
     ];
     for (const [name, handler] of listeners)
       node.addEventListener(name, handler);

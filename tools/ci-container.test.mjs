@@ -739,6 +739,12 @@ test("verification delegates selected lanes directly from planning without optio
       );
       if (lane === "windows-native")
         assert.match(block, /runs-on: windows-2025/);
+      else if (name === "verify" && job === "macos-arm64")
+        assert.ok(
+          block.includes(
+            "runs-on: ${{ needs.plan.outputs.ios_simulator == 'true' && 'xcode-27' || 'macos-latest' }}\n",
+          ),
+        );
       else if (native)
         assert.ok(
           block.includes(

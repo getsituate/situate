@@ -234,7 +234,20 @@ test("generated Xcode integration is deterministic and quotes executable paths",
   );
 });
 
-test("generated iOS targets link SDK libraries needed by the Rust static archive", (t) => {
+test("the standard iOS project links the SDK libraries needed by libgit2", () => {
+  const template = readFileSync(
+    new URL("../app/src-tauri/ios-project.yml.template", import.meta.url),
+    "utf8",
+  );
+  const dependencies = template.match(
+    /^ {4}dependencies:\n([\s\S]+?)^ {4}preBuildScripts:/m,
+  )?.[1];
+  assert.ok(dependencies);
+  assert.match(dependencies, /^ {6}- sdk: libz\.tbd$/m);
+  assert.match(dependencies, /^ {6}- sdk: libiconv\.tbd$/m);
+});
+
+test("older generated iOS targets link SDK libraries needed by the Rust static archive", (t) => {
   const prepared = prepareProjectSpec(spec, fixture(t));
   assert.match(
     prepared,

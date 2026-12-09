@@ -23,8 +23,12 @@ const fixture =
 const publishedGuide = /^client\/app\/src\/user-guide\/content\//;
 const guideCompiler = "client/scripts/user-guide.mjs";
 const guideVite = "client/scripts/user-guide-vite.mjs";
+const guideLinks = "client/app/src/user-guide/app-links.json";
 const guideAppScript = (file) => file === guideCompiler || file === guideVite;
-export const guideCompilerTest = "client/scripts/user-guide.test.mjs";
+export const guideTests = [
+  "client/scripts/user-guide.test.mjs",
+  "client/scripts/user-guide-vite.test.mjs",
+];
 export const guideBuildInput = (file) =>
   publishedGuide.test(file) ||
   file === guideCompiler ||
@@ -96,6 +100,34 @@ const windowsNative = (file) =>
     /^tools\/(?:test(?:-windows[^/]*)?|test-(?:inputs|scope)|pipeline(?:-[^/]*)?|source-verification[^/]*|actions-adapter)\.(?:mjs|py)$/.test(
       file,
     ));
+const nonIosInputs = [
+  /^client\/app\/tests\//,
+  /^client\/app\/src-tauri\/(?:windows\/|tauri\.(?:android|macos|windows)\.conf\.json$)/,
+  /^client\/crates\/(?:situate-host-windows\/|situate-host-macos\/src\/external(?:\/|\.rs$)|tauri-plugin-[^/]+\/android\/)/,
+];
+const iosBuildInputs = [
+  /^(?:package(?:-lock)?\.json|\.github\/workflows\/verify\.yml)$/,
+  /^client\/scripts\/(?:agent-e2e-(?:fixture|runtime)|ai-catalog|bundle-report|ios-[^/]+|localization-check|plugin-api|release-history|ui-boundary)\.mjs$/,
+  /^client\/scripts\/(?:build-ios-shell-preview\.sh|ios-shell-catalog\.py)$/,
+  /^tools\/(?:ios-build-tools|verify-ios-simulator|pipeline(?:-bootstrap|-container|-plan)?|actions-adapter|compiler-cache|test(?:-inputs)?|npm-ci|run-coordinated|worktree-supervisor)\.(?:mjs|py|sh)$/,
+];
+export function iosSimulatorAffected(file) {
+  if (
+    isPlainDocumentation(file) ||
+    nonIosInputs.some((input) => input.test(file))
+  )
+    return false;
+  return (
+    app.test(file) ||
+    frontend(file) ||
+    rust.test(file) ||
+    clientConfig.test(file) ||
+    appConfig.test(file) ||
+    platformInput.test(file) ||
+    iosBuildInputs.some((input) => input.test(file))
+  );
+}
+
 const requirements = (file) => file.startsWith("requirements/");
 const pi = (file) => file.startsWith(".pi/") || tools.test(file);
 const dev = (file) =>
@@ -173,7 +205,8 @@ const rules = {
     /^client\/scripts\/plugin-(?:api|components)\.mjs$/.test(file),
   "client-architecture": (file) =>
     app.test(file) || frontend(file) || file === "tools/test.mjs",
-  "client-user-guide": (file) => guideBuildInput(file) || file === guideVite,
+  "client-user-guide": (file) =>
+    guideBuildInput(file) || file === guideVite || file === guideLinks,
   "client-browser-chromium": productBrowser,
   "client-browser-webkit": productBrowser,
   "client-browser-webkit-smoke": productBrowser,
@@ -190,7 +223,16 @@ const rules = {
     file === "client/scripts/browser-server.mjs" ||
     file === "tools/browser-server.mjs" ||
     file === "tools/pipeline-setup.mjs",
-  "client-visual": productBrowser,
+  "client-visual": (file) =>
+    app.test(file) ||
+    frontend(file) ||
+    guideAppScript(file) ||
+    file === "client/scripts/browser-server.mjs" ||
+    file === ".github/workflows/verify.yml" ||
+    /^client\/docker\//.test(file) ||
+    /^tools\/(?:browser-server|ci-image(?:\.lock)?|ci-container|pipeline-container(?:-entry)?|test-inputs|visual-tests)\.(?:json|mjs|py)$/.test(
+      file,
+    ),
   "client-visual-fixture": productBrowser,
   "workshop-vue": workshopInput,
   "workshop-types": workshopInput,
@@ -359,7 +401,7 @@ export function suiteAffectedFiles(suite, files) {
         "client-scripts-unit",
         "client-scripts-integration",
       ].includes(id);
-    if (file === guideCompilerTest)
+    if (guideTests.includes(file))
       return id === "client-user-guide" || id === "root-lint";
     if (/^(?:tools|client\/scripts)\/.*\.test\.mjs$/.test(file))
       return (

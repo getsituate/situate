@@ -2,6 +2,7 @@ import { enableAutoUnmount, flushPromises, mount } from "@vue/test-utils";
 import { initialFormats, setPreferences } from "@situate/localization";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import GuideView from "./GuideView.vue";
+import { openInNewTabKey } from "../layout/tab-navigation";
 import { loadGuide, type GuideCatalog } from "./guide";
 
 vi.mock("./guide", async (original) => ({
@@ -59,8 +60,10 @@ beforeEach(() => {
   vi.mocked(loadGuide).mockReset().mockResolvedValue(catalog);
 });
 
-test("lists recommended articles and opens the same targets from the topic tree", async () => {
+test("recommended articles and the topic tree open the same targets on click or middle-click", async () => {
+  const openInNewTab = vi.fn();
   const wrapper = mount(GuideView, {
+    global: { provide: { [openInNewTabKey]: openInNewTab } },
     props: { target: {} },
     attachTo: document.body,
   });
@@ -88,6 +91,17 @@ test("lists recommended articles and opens the same targets from the topic tree"
     [{ kind: "view", viewId: "user-guide", contentId: "workspace" }],
     [{ kind: "view", viewId: "user-guide", contentId: "workspace" }],
   ]);
+  await wrapper
+    .get(".guide-recommendation")
+    .trigger("mousedown", { button: 1 });
+  await wrapper
+    .get("nav .guide-article-row")
+    .trigger("mousedown", { button: 1 });
+  expect(openInNewTab.mock.calls).toEqual([
+    [{ kind: "view", viewId: "user-guide", contentId: "workspace" }],
+    [{ kind: "view", viewId: "user-guide", contentId: "workspace" }],
+  ]);
+  expect(wrapper.emitted("navigate")).toHaveLength(2);
 });
 
 test("restores an article's reading position and navigates to a linked section", async () => {

@@ -46,7 +46,11 @@ class AuthScene: UIResponder, UIWindowSceneDelegate {
         keychain.setTitle("Test isolated Keychain", for: .normal)
         keychain.accessibilityIdentifier = "keychain"
         keychain.addTarget(self, action: #selector(testKeychain), for: .touchUpInside)
-        let stack = UIStackView(arrangedSubviews: [start, keychain, status])
+        let callback = UIButton(type: .system)
+        callback.setTitle("Start synthetic callback", for: .normal)
+        callback.accessibilityIdentifier = "callback"
+        callback.addTarget(self, action: #selector(testCallback), for: .touchUpInside)
+        let stack = UIStackView(arrangedSubviews: [start, callback, keychain, status])
         stack.axis = .vertical
         stack.spacing = 24
         stack.translatesAutoresizingMaskIntoConstraints = false
@@ -99,6 +103,23 @@ class AuthScene: UIResponder, UIWindowSceneDelegate {
         }
     }
 
+    @objc private func testCallback() {
+        guard let window else { return }
+        let scheme = "dev.situate.tests.auth-callback"
+        let expected = URL(string: "\(scheme):/oauth2redirect?code=fixture&state=synthetic")!
+        let port = startServer()
+        do {
+            try browser.start(
+                url: URL(string: "http://127.0.0.1:\(port)/native")!,
+                attemptID: UUID().uuidString, window: window, callbackScheme: scheme
+            ) { outcome in
+                self.status.text =
+                    outcome == .callback(expected)
+                    ? "Passed synthetic callback" : "Failed synthetic callback"
+            }
+        } catch { status.text = "Start failed" }
+    }
+
     @objc private func testKeychain() {
         let account = "synthetic-lifecycle-test:" + UUID().uuidString
         DispatchQueue.global(qos: .userInitiated).async {
@@ -115,6 +136,16 @@ class AuthScene: UIResponder, UIWindowSceneDelegate {
             var success = false
             do {
                 defer { try? store.remove(account) }
+                #if !targetEnvironment(simulator)
+                    let folder = try ProviderKeyStore.directory()
+                    let attributes = try FileManager.default.attributesOfItem(atPath: folder.path)
+                    let resources = try folder.resourceValues(forKeys: [.isExcludedFromBackupKey])
+                    guard
+                        attributes[.protectionKey] as? FileProtectionType
+                            == .completeUntilFirstUserAuthentication,
+                        resources.isExcludedFromBackup == true
+                    else { throw ProviderStoreError("failed") }
+                #endif
                 var key = Data(count: 32)
                 let random = key.withUnsafeMutableBytes {
                     SecRandomCopyBytes(kSecRandomDefault, 32, $0.baseAddress!)

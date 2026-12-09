@@ -1,5 +1,13 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, ref, shallowRef, useId } from "vue";
+import {
+  computed,
+  inject,
+  nextTick,
+  onMounted,
+  ref,
+  shallowRef,
+  useId,
+} from "vue";
 import { preferences, t } from "@situate/localization";
 import {
   SituateButton,
@@ -10,6 +18,7 @@ import {
 } from "@situate/ui";
 import SituateErrorScreen from "../components/SituateErrorScreen.vue";
 import type { PresentationValue, ViewTarget } from "../layout/navigation";
+import { openInNewTabKey } from "../layout/tab-navigation";
 import GuideContent from "./GuideContent.vue";
 import {
   guideTarget,
@@ -110,9 +119,11 @@ function position(scroll?: number) {
     } else heading.value?.focus({ preventScroll: true });
   }
 }
-function open(destination: GuideTarget = {}) {
+const openInNewTab = inject(openInNewTabKey, undefined);
+function open(destination: GuideTarget = {}, inNewTab = false) {
   const target = guideTarget(destination);
-  if (target.contentId === props.target.contentId) {
+  if (inNewTab) openInNewTab?.(target);
+  else if (target.contentId === props.target.contentId) {
     if (topicsOpen.value) closeTopics();
     position();
   } else emit("navigate", target);
@@ -219,6 +230,7 @@ function closeTopics(event?: KeyboardEvent) {
                   :aria-current="id === articleId ? 'page' : undefined"
                   data-localization-content="identity"
                   @click="open({ article: id })"
+                  @mousedown.middle.prevent="open({ article: id }, true)"
                   >{{ guideById.get(id)?.title }}</SituateButton
                 >
               </li>
@@ -278,6 +290,7 @@ function closeTopics(event?: KeyboardEvent) {
                   :aria-describedby="`${topicsId}-${item.id}-summary`"
                   :lang="item.lang"
                   @click="open({ article: item.id })"
+                  @mousedown.middle.prevent="open({ article: item.id }, true)"
                 >
                   <span>
                     <strong

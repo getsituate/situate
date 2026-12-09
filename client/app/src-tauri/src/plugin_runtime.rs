@@ -108,12 +108,12 @@ pub(super) fn dispatch(
     }
     match request {
         Request::List {} => prepare_listing(|| runtime::prepare(root)).map(|listing| Reply::List {
-            bundled_gmail_available: crate::gmail::installation::windows_bundle(
+            bundled_gmail_available: crate::gmail::installation::bundled_platform_override(
                 crate::gmail::Connection::Gmail,
                 root,
                 &listing,
             ),
-            bundled_google_available: crate::gmail::installation::windows_bundle(
+            bundled_google_available: crate::gmail::installation::bundled_platform_override(
                 crate::gmail::Connection::Google,
                 root,
                 &listing,

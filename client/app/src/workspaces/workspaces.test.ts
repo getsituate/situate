@@ -199,14 +199,64 @@ describe("creation", () => {
     expect(wrapper.find("#folder-error").exists()).toBe(false);
     expect(destination.attributes("aria-describedby")).toBeUndefined();
     expect(destination.attributes("aria-invalid")).toBe("false");
-    await wrapper.setProps({
-      operationError: "native.workspace.create.partial",
-    });
-    await wrapper.get("#workspace-name").setValue("Other garden");
-    await flushPromises();
-    expect(wrapper.text()).toContain("⟦native.workspace.create.partial⟧");
-    expect(destination.attributes("aria-invalid")).toBe("false");
   });
+  it.each([
+    "native.provider.create.partialWorkspace",
+    "native.workspace.create.openFailed",
+  ])(
+    "preserves %s when creation leaves the target folder behind",
+    async (operationError) => {
+      const run = vi.fn();
+      const wrapper = mount(WorkspaceCreateForm, {
+        attachTo: document.body,
+        props: { run, busy: false },
+      });
+      await wrapper.get("#workspace-name").setValue("Garden");
+      await flushPromises();
+      vi.mocked(preflight).mockClear();
+      run.mockImplementationOnce(async () => {
+        vi.mocked(preflight).mockRejectedValue(
+          "native.workspace.folder.exists",
+        );
+        await wrapper.setProps({
+          operationError: JSON.stringify({
+            key: operationError,
+            params: {
+              path: "/Documents/Garden",
+              display: "/Documents/Garden",
+              error: "native.workspace.create.markerFailed",
+            },
+          }),
+        });
+        return false;
+      });
+
+      await wrapper.get("form").trigger("submit");
+      await flushPromises();
+      const dialog = wrapper.get("dialog");
+      expect(dialog.element.open).toBe(true);
+      expect(dialog.get('[role="alert"]').text()).toContain(operationError);
+      expect(dialog.get('[role="alert"]').text()).toContain(
+        "native.workspace.create.markerFailed",
+      );
+      expect(wrapper.find("#folder-error").exists()).toBe(false);
+      expect(wrapper.emitted("opened")).toBeUndefined();
+      expect(preflight).not.toHaveBeenCalled();
+
+      await dialog.get("button").trigger("click");
+      expect(wrapper.find("dialog").exists()).toBe(false);
+      expect(
+        wrapper.get<HTMLInputElement>("#workspace-name").element.value,
+      ).toBe("Garden");
+      vi.mocked(preflight).mockResolvedValue("/Documents/Field notes");
+      await wrapper.get("#workspace-name").setValue("Field notes");
+      await flushPromises();
+      expect(preflight).toHaveBeenLastCalledWith("parent", "Field notes");
+      expect(
+        button(wrapper, "⟦workspace.createWorkspace⟧").element.disabled,
+      ).toBe(false);
+    },
+  );
   it("keeps the form editable after dismissing a path length error", async () => {
     const run = vi.fn().mockResolvedValue(false);
     const wrapper = mount(WorkspaceCreateForm, {
@@ -351,6 +401,32 @@ describe("creation", () => {
     await flushPromises();
     expect(wrapper.get("input").element.value).toBe("Garden");
     expect(wrapper.emitted("opened")).toBeUndefined();
+  });
+  it("reports a rejected parent without changing the current destination", async () => {
+    const wrapper = mount(WorkspaceCreateForm, {
+      props: { run: vi.fn(), busy: false },
+    });
+    await flushPromises();
+    await wrapper.get("#workspace-name").setValue("Garden");
+    await flushPromises();
+    vi.mocked(preflight).mockClear();
+    vi.mocked(chooseParent).mockRejectedValueOnce(
+      "native.workspace.create.useLocalDocuments",
+    );
+    await button(wrapper, "⟦workspace.choose⟧").trigger("click");
+    await flushPromises();
+    const dialog = wrapper.get("dialog[open]");
+    expect(dialog.text()).toContain(
+      "⟦native.workspace.create.useLocalDocuments⟧",
+    );
+    expect(
+      wrapper.get<HTMLInputElement>("#workspace-parent").element.value,
+    ).toBe("/Documents/Garden");
+    expect(preflight).not.toHaveBeenCalled();
+    await button(wrapper, "⟦errorRecovery.dismiss⟧").trigger("click");
+    expect(
+      button(wrapper, "⟦workspace.createWorkspace⟧").element.disabled,
+    ).toBe(false);
   });
   it("requires selection when Documents is unavailable and does not autofocus the name", async () => {
     vi.mocked(chooseParent).mockResolvedValue(null);

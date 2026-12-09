@@ -1,0 +1,34 @@
+{
+  "schemaVersion": 2,
+  "id": "middle-click-tabs",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": [
+        {
+          "id": "middle-click-tabs",
+          "type": "changed",
+          "platforms": ["macos"],
+          "title": "Open chats and links in new tabs with a middle click",
+          "paragraphs": [
+            "Middle-click the plus next to Conversations to start a chat in a new tab. Middle-click a link to a workspace note, a document in a chat, or a guide article to open it in a new tab."
+          ]
+        }
+      ]
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": [
+        {
+          "id": "middle-click-tabs",
+          "type": "changed",
+          "platforms": ["macos"],
+          "title": "Chats und Links per Mittelklick in neuen Tabs öffnen",
+          "paragraphs": [
+            "Klicke mit der mittleren Maustaste auf das Plus neben den Unterhaltungen, um einen Chat in einem neuen Tab zu starten. So öffnest du auch verlinkte Notizen, Dokumente im Chat und Artikel im Handbuch in einem neuen Tab."
+          ]
+        }
+      ]
+    }
+  }
+}

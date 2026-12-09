@@ -26,20 +26,29 @@ import {
   claimContainer,
   coordinationStep,
   inspectContainers,
+  firstBackgroundDue,
   launchPhase,
   nativeFailureStage,
   nativeCleanupError,
+  readBackgroundOccurrence,
   regularBytes,
   releaseSmokeSession,
+  smokeCoordinationEnvironment,
   smokeInitArgs,
   smokeFrontendBuildArgs,
   smokeSessionArgs,
   smokeProjectSpec,
+  smokeTimeoutMs,
   requireSimulator,
   startProvider,
   toolData,
   validateSimulator,
 } from "./test-native-ios.mjs";
+import {
+  SHELL_BETA_BUNDLE,
+  SHELL_SMOKE_BUNDLE,
+  workerProjectSpec,
+} from "./ios-shell-worker-project.mjs";
 
 test("the native frontend build enables only the smoke IPC trace configuration", (t) => {
   const root = directory(t);
@@ -69,29 +78,60 @@ function metadata(root, kind, id, name = randomUUID()) {
   return path;
 }
 
-test("coordination acquires the worktree before one build lease without recursive queuing", (t) => {
+test("coordination claims the simulator before consuming a build slot", (t) => {
   const root = directory(t);
   const paths = { root, id: "fixture" };
-  assert.equal(coordinationStep(paths, {}), "worktree");
+  const id = "AAAAAAAA-AAAA-4AAA-AAAA-AAAAAAAAAAAA";
+  assert.equal(coordinationStep(paths, id, {}), "worktree");
   assert.equal(
-    coordinationStep(paths, { SITUATE_NATIVE_IOS_BUILD_HELD: "fixture" }),
-    "worktree",
+    coordinationStep(paths, id, {
+      SITUATE_COORDINATED_WORKTREE: root,
+      SITUATE_COORDINATED_IOS_SIMULATOR: randomUUID(),
+      SITUATE_NATIVE_IOS_BUILD_HELD: "fixture",
+    }),
+    `ios-simulator:${id}`,
   );
-  const held = { SITUATE_COORDINATED_WORKTREE: root };
-  assert.equal(coordinationStep(paths, held), "build");
+  const held = {
+    SITUATE_COORDINATED_WORKTREE: root,
+    SITUATE_COORDINATED_IOS_SIMULATOR: id,
+  };
+  assert.equal(coordinationStep(paths, id, held), "build");
   assert.equal(
-    coordinationStep(paths, {
+    coordinationStep(paths, id, {
       ...held,
       SITUATE_NATIVE_IOS_BUILD_HELD: "another",
     }),
     "build",
   );
   assert.equal(
-    coordinationStep(paths, {
+    coordinationStep(paths, id, {
       ...held,
       SITUATE_NATIVE_IOS_BUILD_HELD: "fixture",
     }),
     null,
+  );
+});
+
+test("simulator enrollment can isolate its Apple tool environment without a build lease", () => {
+  const paths = { id: "012345abcdef" };
+  const id = "AAAAAAAA-AAAA-4AAA-AAAA-AAAAAAAAAAAA";
+  const environment = {
+    PATH: "/synthetic/bin",
+    SITUATE_NATIVE_IOS_BUILD_HELD: "",
+  };
+  assert.deepEqual(
+    isolatedEnvironment(
+      smokeCoordinationEnvironment(paths, `ios-simulator:${id}`, environment),
+    ),
+    {
+      PATH: environment.PATH,
+    },
+  );
+  assert.equal(
+    isolatedEnvironment(
+      smokeCoordinationEnvironment(paths, "build", environment),
+    ).SITUATE_NATIVE_IOS_BUILD_HELD,
+    paths.id,
   );
 });
 
@@ -203,8 +243,152 @@ test("the guarded smoke session serves bundled assets rather than proxying a dev
   });
 });
 
-test("a shutdown simulator boots before compile while a booted simulator builds directly", async () => {
+test("the simulator project embeds the shell only when given a local kit", (t) => {
+  const root = directory(t);
+  const kit = join(root, "kit");
+  mkdirSync(kit);
+  for (const name of ["ios_system", "dash", "files", "shell", "text"]) {
+    const framework = join(kit, `${name}.framework`);
+    mkdirSync(framework);
+    writeFileSync(join(framework, name), "synthetic framework");
+  }
+  for (const name of [
+    "commandDictionary.plist",
+    "extraCommandsDictionary.plist",
+    "ShellNotices.txt",
+  ])
+    writeFileSync(join(kit, name), "synthetic resource");
+  const source = `name: situate-client
+options:
+  bundleIdPrefix: dev.situate.client
+  deploymentTarget:
+    iOS: 17.0
+settingGroups:
+  app:
+    base:
+      PRODUCT_NAME: Situate
+      PRODUCT_BUNDLE_IDENTIFIER: dev.situate.client
+targets:
+  situate-client_iOS:
+    sources:
+      - path: Externals
+      - path: ../../PrivacyInfo.xcprivacy
+    info:
+      properties:
+        CFBundleShortVersionString: 1.2.3
+        CFBundleVersion: "1.2.8"
+    settings:
+      base:
+        ENABLE_BITCODE: false
+    dependencies:
+      - framework: libapp.a
+      - sdk: CoreGraphics.framework
+    preBuildScripts:
+      - script: |
+          npm run -- tauri ios xcode-script -v
+        name: Build Rust Code
+`;
+  const paths = {
+    root,
+    native: join(root, "src-tauri"),
+    cli: join(root, "tauri.js"),
+  };
+  assert.doesNotMatch(smokeProjectSpec(source, paths), /dash\.framework/);
+  assert.doesNotMatch(smokeSessionArgs(paths).join(" "), /ios-shell-preview/);
+  const spec = smokeProjectSpec(source, paths, kit);
+  assert.match(spec, /dash\.framework"\n {8}embed: true\n {8}link: false/);
+  assert.match(
+    spec,
+    /extraCommandsDictionary\.plist"\n {8}buildPhase: resources/,
+  );
+  assert.match(
+    smokeSessionArgs(paths, true).join(" "),
+    /native-smoke,custom-protocol,ios-shell-preview/,
+  );
+  const workerSpec = smokeProjectSpec(source, paths, kit, true);
+  assert.match(workerSpec, /deploymentTarget:\n {4}iOS: 26\.0/);
+  const [host, extension] = workerSpec.split("\n  SituateShellWorker:\n");
+  assert.match(host, /target: SituateShellWorker\n {8}embed: true/);
+  assert.match(host, /WorkerHost\.swift/);
+  assert.match(host, /dash\.framework/);
+  assert.doesNotMatch(host, /bridge\.m/);
+  assert.match(extension, /type: extensionkit-extension/);
+  assert.match(extension, /INFOPLIST_KEY_CFBundleDisplayName: Situate\n/);
+  assert.doesNotMatch(extension, /dash\.framework/);
+  assert.ok(extension.includes("@executable_path/../../Frameworks"));
+  assert.match(extension, /bridge\.m/);
+  assert.doesNotMatch(workerSpec, /ITSAppUsesNonExemptEncryption/);
+  const betaSource = source.replace(
+    "PRODUCT_BUNDLE_IDENTIFIER: dev.situate.client",
+    `PRODUCT_BUNDLE_IDENTIFIER: ${SHELL_BETA_BUNDLE}`,
+  );
+  const beta = workerProjectSpec(betaSource, paths, kit, {
+    bundleId: SHELL_BETA_BUNDLE,
+  });
+  assert.doesNotMatch(beta, /ITSAppUsesNonExemptEncryption/);
+  const declared = workerProjectSpec(betaSource, paths, kit, {
+    bundleId: SHELL_BETA_BUNDLE,
+    internalBetaEncryptionExempt: true,
+  }).split("\n  SituateShellWorker:\n");
+  assert.match(declared[0], /^ {8}ITSAppUsesNonExemptEncryption: false$/m);
+  assert.doesNotMatch(declared[1], /ITSAppUsesNonExemptEncryption/);
+  const signed = workerProjectSpec(betaSource, paths, kit, {
+    bundleId: SHELL_BETA_BUNDLE,
+    signing: {
+      team: "AAAAAAAAAA",
+      identity: "F".repeat(40),
+      profiles: {
+        [SHELL_BETA_BUNDLE]: "00000000-0000-4000-8000-000000000001",
+        [`${SHELL_BETA_BUNDLE}.shell-worker`]:
+          "00000000-0000-4000-8000-000000000002",
+      },
+    },
+  }).split("\n  SituateShellWorker:\n");
+  assert.match(signed[0], /CODE_SIGN_STYLE: Manual/);
+  assert.match(
+    signed[0],
+    /PROVISIONING_PROFILE_SPECIFIER: "00000000-0000-4000-8000-000000000001"/,
+  );
+  assert.match(signed[1], /CODE_SIGN_STYLE: Manual/);
+  assert.match(
+    signed[1],
+    /PROVISIONING_PROFILE_SPECIFIER: "00000000-0000-4000-8000-000000000002"/,
+  );
+  assert.throws(
+    () =>
+      workerProjectSpec(
+        betaSource.replace(SHELL_BETA_BUNDLE, SHELL_SMOKE_BUNDLE),
+        paths,
+        kit,
+        {
+          bundleId: SHELL_SMOKE_BUNDLE,
+          internalBetaEncryptionExempt: true,
+        },
+      ),
+    /only applies to the internal iOS beta/,
+  );
+  const args = smokeSessionArgs(paths, true, true);
+  assert.equal(
+    args.at(-3),
+    "native-smoke,custom-protocol,ios-shell-worker-preview",
+  );
+  assert.equal(JSON.parse(args.at(-1)).bundle.iOS.minimumSystemVersion, "26.0");
+  assert.match(spec, /iOS: 17\.0/);
+  assert.doesNotMatch(spec, /SituateShellWorker/);
+  rmSync(join(kit, "dash.framework", "dash"));
+  assert.throws(() => smokeProjectSpec(source, paths, kit), /ENOENT/);
+});
+
+test("the smoke deadline defaults to 15 minutes and allows a bounded cold build", () => {
+  assert.equal(smokeTimeoutMs(), 900000);
+  assert.equal(smokeTimeoutMs("3600"), 3600000);
+  for (const invalid of ["", "0", "-1", "1.5", "3601", "3600ms"])
+    assert.throws(() => smokeTimeoutMs(invalid), /between 1 and 3600 seconds/);
+});
+
+test("the simulator builds into the reserved products directory, booting only if needed", async () => {
   const simulatorId = randomUUID().toUpperCase();
+  const products = join(tmpdir(), "smoke build products");
   const listing = (state) => ({
     structuredContent: {
       result: {
@@ -216,7 +400,7 @@ test("a shutdown simulator boots before compile while a booted simulator builds 
   });
   for (const state of ["Shutdown", "Booted"]) {
     const calls = [];
-    await buildSmokeApp(
+    const app = await buildSmokeApp(
       {
         async call(name, args) {
           calls.push([name, args]);
@@ -224,7 +408,9 @@ test("a shutdown simulator boots before compile while a booted simulator builds 
         },
       },
       simulatorId,
+      products,
     );
+    assert.equal(app, join(products, "Situate Smoke.app"));
     assert.deepEqual(
       calls.map(([name]) => name),
       state === "Shutdown"
@@ -240,6 +426,7 @@ test("a shutdown simulator boots before compile while a booted simulator builds 
       "AD_HOC_CODE_SIGNING_ALLOWED=YES",
       "CODE_SIGN_STYLE=Manual",
       "DEVELOPMENT_TEAM=",
+      `CONFIGURATION_BUILD_DIR=${products}`,
     ]);
   }
   const refused = [];
@@ -253,6 +440,7 @@ test("a shutdown simulator boots before compile while a booted simulator builds 
         },
       },
       simulatorId,
+      products,
     ),
     /boot-refused/,
   );
@@ -268,6 +456,7 @@ test("a shutdown simulator boots before compile while a booted simulator builds 
           },
         },
         simulatorId,
+        products,
       ),
       /unavailable or busy/,
     );
@@ -409,6 +598,30 @@ test("stdio supervisor preserves a sanitized SDK exit code and stderr instead of
   assert.equal(failure.diagnostic.signal, null);
   assert.ok(failure.diagnostic.stderr.includes("synthetic SDK failure"));
   assert.ok(!failure.diagnostic.stderr.includes("PRIVATE_PERSON"));
+});
+
+test("failed Apple tools report sanitized structured simulator diagnostics", async (t) => {
+  const apple = await fakeApple(
+    t,
+    `require("node:readline").createInterface({ input: process.stdin }).on("line", (line) => {
+      const { id } = JSON.parse(line);
+      console.log(JSON.stringify({ jsonrpc: "2.0", id, result: {
+        structuredContent: { result: { didError: true, error: "Failed to install app.",
+          diagnostics: { errors: [{ message: "IXErrorDomain: operation failed at /Users/PRIVATE_PERSON/smoke.app" }] }
+        } }
+      } }));
+    });`,
+  );
+  await assert.rejects(apple.call("install_app_sim"), (error) => {
+    assert.equal(error.code, "apple-tool-error");
+    assert.equal(error.diagnostic.tool, "install_app_sim");
+    assert.match(
+      error.diagnostic.stderr,
+      /IXErrorDomain: operation failed at \[path\]/,
+    );
+    assert.doesNotMatch(error.diagnostic.stderr, /PRIVATE_PERSON/);
+    return true;
+  });
 });
 
 test("RPC output overflow is reported distinctly without increasing the buffer limit", async (t) => {
@@ -585,10 +798,15 @@ test("Apple defaults and artifact queries must resolve the exact explicit sessio
   assert.deepEqual(toolData(output), output.structuredContent.data);
 });
 
-async function provider(t) {
+async function provider(t, shellPreview = false, shellWorker = false) {
   const runId = randomUUID();
   const supervisor = "a".repeat(64);
-  const broker = await startProvider(runId, supervisor);
+  const broker = await startProvider(
+    runId,
+    supervisor,
+    shellPreview,
+    shellWorker,
+  );
   t.after(() => broker.close());
   const post = (path, body, token = broker.token) =>
     fetch(new URL(path, broker.url), {
@@ -630,7 +848,11 @@ test("local provider drives file and captured native plugin descriptors without 
       content: [
         {
           type: "input_text",
-          text: "Synthetic iOS attachment: retained Unicode 🌍\nSynthetic iOS referenced source\n",
+          text: 'Run the checks.\n\nReferenced workspace files (path data):\n[{"kind":"live","path":"ios-reference.txt"}]',
+        },
+        {
+          type: "input_text",
+          text: "Synthetic iOS attachment: retained Unicode 🌍\n",
         },
         {
           type: "input_image",
@@ -695,26 +917,181 @@ test("local provider drives file and captured native plugin descriptors without 
   assert.equal((await post("/v1/responses?token=private", {})).status, 400);
 });
 
-test("the local iOS provider rejects inputs that omit resolved attachment and reference sources", async (t) => {
+async function verifyShellFixture(t, shellWorker) {
+  const { broker, post } = await provider(t, true, shellWorker);
+  const worker = `plugin_${createHash("sha256").update("native-ios-worker").digest("hex").slice(0, 16)}_record`;
+  const tools = ["write", "read", worker, "shell"].map((name) => ({
+    type: "function",
+    name,
+  }));
+  const input = [
+    {
+      role: "user",
+      content: [
+        {
+          type: "input_text",
+          text: '[{"kind":"live","path":"ios-reference.txt"}]',
+        },
+        {
+          type: "input_text",
+          text: "Synthetic iOS attachment: retained Unicode",
+        },
+        {
+          type: "input_image",
+          image_url: "data:image/png;base64,c3ludGhldGlj",
+        },
+      ],
+    },
+  ];
+  let advertisedTools = tools;
+  const response = async () => {
+    const reply = await post("/v1/responses", {
+      model: "gpt-4.1-mini",
+      stream: true,
+      input,
+      tools: advertisedTools,
+    });
+    assert.equal(reply.status, 200);
+    return decode(await reply.text()).output[0];
+  };
+  const result = (command, beforeHistoryRevision, afterHistoryRevision) =>
+    JSON.stringify({
+      commandResult: { Ok: command },
+      beforeHistoryRevision,
+      afterHistoryRevision,
+      reconciliationError: null,
+    });
+  for (const [name, output, backgrounded] of [
+    ["write", "saved"],
+    ["read", "Synthetic native iOS note\n"],
+    [worker, "Synthetic iOS Worker effect recorded."],
+    ["shell", result({ exitCode: 0, stdout: { text: "keep\n" } }, "a", "b")],
+    [
+      "shell",
+      result({ outcome: shellWorker ? "cancelled" : "timedOut" }, "b", "c"),
+      shellWorker,
+    ],
+    [
+      "shell",
+      result(
+        { exitCode: 0, stdout: { text: "keep\nother\nentered\n" } },
+        "c",
+        "c",
+      ),
+    ],
+  ]) {
+    const call = await response();
+    assert.equal(call.name, name);
+    input.push(call, {
+      type: "function_call_output",
+      call_id: call.call_id,
+      output,
+    });
+    if (backgrounded) {
+      advertisedTools = tools.filter(({ name }) => name !== worker);
+      broker.resumeForeground();
+    }
+  }
+  assert.equal((await response()).type, "message");
+}
+
+test("the shell fixture verifies history and continues after a timeout", (t) =>
+  verifyShellFixture(t, false));
+test("the shell fixture verifies history after backgrounding that stops the Worker", (t) =>
+  verifyShellFixture(t, true));
+
+test("the iOS fixture reports a rejected shell result without exposing its contents", async (t) => {
+  const { broker, post, runId, supervisor } = await provider(t, true);
+  const worker = `plugin_${createHash("sha256").update("native-ios-worker").digest("hex").slice(0, 16)}_record`;
+  const rejected = await post("/v1/responses", {
+    model: "gpt-4.1-mini",
+    stream: true,
+    tools: ["write", worker, "shell"].map((name) => ({ name })),
+    input: [
+      { type: "function_call", name: "shell", call_id: "call_1" },
+      {
+        type: "function_call_output",
+        call_id: "call_1",
+        output: JSON.stringify({
+          commandResult: { Err: "spawnFailed" },
+          beforeHistoryRevision: "synthetic-before",
+          afterHistoryRevision: "synthetic-after",
+          reconciliationError: "Private test path",
+        }),
+      },
+    ],
+  });
+  assert.equal(rejected.status, 400);
+  const launchId = randomUUID();
+  const report = await post("/report", {
+    version: 1,
+    runId,
+    launchId,
+    phase: "exercise",
+    qualification: "debug",
+    supervisorSha256: supervisor,
+    passed: false,
+    fixture: { failure: "Untrusted detail" },
+  });
+  assert.equal(report.status, 200);
+  assert.deepEqual(
+    (await broker.report(launchId, AbortSignal.timeout(1000))).fixture,
+    {
+      requests: 1,
+      failure: "shell-result",
+      shell: {
+        request: 1,
+        outcome: null,
+        error: "spawnFailed",
+        exitCode: null,
+        reconciled: false,
+        historyAdvanced: true,
+        stdoutIncomplete: false,
+      },
+      waitingForForeground: false,
+    },
+  );
+});
+
+test("the local iOS provider requires attachments and a path-only workspace reference", async (t) => {
   const { post } = await provider(t);
   const tools = [
     "write",
     "read",
     `plugin_${createHash("sha256").update("native-ios-worker").digest("hex").slice(0, 16)}_record`,
   ].map((name) => ({ type: "function", name }));
-  assert.equal(
-    (
-      await post("/v1/responses", {
-        model: "gpt-4.1-mini",
-        stream: true,
-        tools,
-        input: [
-          { role: "user", content: "Raw submitted text without its sources" },
-        ],
-      })
-    ).status,
-    400,
-  );
+  const reference = '[{"kind":"live","path":"ios-reference.txt"}]';
+  const inlineContents = "Synthetic iOS referenced source\n";
+  const attachment = "Synthetic iOS attachment: retained Unicode 🌍\n";
+  for (const [description, text, attachedText] of [
+    ["contents instead of a reference", inlineContents, attachment],
+    [
+      "contents alongside a reference",
+      `${reference}\n${inlineContents}`,
+      attachment,
+    ],
+    ["missing text attachment", reference, ""],
+  ]) {
+    const response = await post("/v1/responses", {
+      model: "gpt-4.1-mini",
+      stream: true,
+      tools,
+      input: [
+        {
+          role: "user",
+          content: [
+            { type: "input_text", text },
+            { type: "input_text", text: attachedText },
+            {
+              type: "input_image",
+              image_url: "data:image/png;base64,c3ludGhldGlj",
+            },
+          ],
+        },
+      ],
+    });
+    assert.equal(response.status, 400, description);
+  }
 });
 
 test("native reports require authentication, current run, launch identity and artifact digest", async (t) => {
@@ -749,6 +1126,51 @@ test("native reports require authentication, current run, launch identity and ar
   const pending = broker.report(randomUUID(), abort.signal);
   abort.abort();
   await assert.rejects(pending, /deadline/);
+});
+
+test("onboarding model discovery authenticates the synthetic key and serves one model list", async (t) => {
+  const broker = await startProvider(randomUUID(), "a".repeat(64));
+  t.after(() => broker.close());
+  const models = new URL("/v1/models", broker.url);
+  const headers = { Authorization: `Bearer ${broker.token}` };
+  broker.startPhase("onboarding");
+  assert.equal((await fetch(models)).status, 401);
+  const list = await fetch(models, { headers });
+  assert.equal(list.status, 200);
+  assert.deepEqual(await list.json(), { data: [{ id: "gpt-4o-mini" }] });
+  assert.equal((await fetch(models, { headers })).status, 400);
+});
+
+test("an onboarding failure is reported before any seeded workspace can open", async () => {
+  const calls = [];
+  const source = readFileSync(
+    new URL("../app/src-tauri/tests/support/mobile-smoke.js", import.meta.url),
+    "utf8",
+  );
+  await runInNewContext(source, {
+    window: {
+      __TAURI_INTERNALS__: {
+        async invoke(command, args) {
+          calls.push([command, args]);
+          if (command === "mobile_smoke_info") return { phase: "onboarding" };
+          if (command !== "mobile_smoke_finish") assert.fail(command);
+        },
+      },
+      nativeSmokeWait: {},
+      mobileOnboardingSmoke: {
+        async exercise(_info, stage) {
+          stage("onboarding-connect");
+          throw new Error("Synthetic setup failure");
+        },
+      },
+    },
+  });
+  assert.deepEqual(
+    calls.map(([command]) => command),
+    ["mobile_smoke_info", "mobile_smoke_finish"],
+  );
+  assert.equal(calls.at(-1)[1].failure, "onboarding-connect");
+  assert.equal(nativeFailureStage("onboarding-connect"), "onboarding-connect");
 });
 
 test("mobile workspace entries need no kind field and failures retain the static operation stage", async () => {
@@ -786,6 +1208,7 @@ test("mobile workspace entries need no kind field and failures retain the static
           return value;
         },
       },
+      mobileOnboardingSmoke: { entered: async () => {} },
     },
   });
   assert.deepEqual(
@@ -836,6 +1259,7 @@ test("opening a migrated queue must remain inactive and retain its draft before 
     window: {
       __TAURI_INTERNALS__: { invoke },
       nativeSmokeWait: { wait: async (probe) => probe() },
+      mobileOnboardingSmoke: { entered: async () => {} },
     },
   });
   assert.equal(calls.at(-1)[0], "mobile_smoke_finish");
@@ -849,8 +1273,10 @@ test("opening a migrated queue must remain inactive and retain its draft before 
   );
 });
 
-test("reference sources use the user file-creation contract before admitting the synthetic conversation", async () => {
+test("the synthetic conversation uses a saved reference and starts its completion check after shell foreground", async () => {
   const calls = [];
+  const waits = [];
+  let foreground = false;
   const workspace = {
     id: "ios-documents:Native iOS fixture",
     name: "Native iOS fixture",
@@ -861,6 +1287,8 @@ test("reference sources use the user file-creation contract before admitting the
       return {
         phase: "exercise",
         workspaceName: workspace.name,
+        conversation: "fixture",
+        shellWorker: true,
         textAttachment: "Attached text",
         referenceText: "Referenced text",
         imageBase64: "AA==",
@@ -900,8 +1328,16 @@ test("reference sources use the user file-creation contract before admitting the
       assert.equal(args.request.operation, "captureReference");
       return { status: "ok", reference: { anchorRevision: "a".repeat(40) } };
     }
-    if (command === "ai_create_conversation")
-      throw new Error("Stop after source preparation");
+    if (
+      command === "ai_create_conversation" ||
+      command === "mobile_smoke_progress"
+    )
+      return;
+    if (command === "ai_conversation_action") return { actionId: "admitted" };
+    if (command === "mobile_smoke_resumed") {
+      assert.equal(args.transition, "shell");
+      return foreground;
+    }
     assert.fail("Unexpected fixture command");
   };
   const source = readFileSync(
@@ -911,15 +1347,35 @@ test("reference sources use the user file-creation contract before admitting the
   await runInNewContext(source, {
     TextEncoder,
     atob,
+    crypto: { randomUUID },
     document: {
       querySelector: (selector) => (selector === ".topic-window" ? {} : null),
     },
     window: {
       __TAURI_INTERNALS__: { invoke },
-      nativeSmokeWait: { wait: async (probe) => probe() },
+      nativeSmokeWait: {
+        async wait(probe, message, { timeout }) {
+          waits.push([message, timeout, foreground]);
+          if (message === "shell-foreground") {
+            assert.equal(await probe(), false);
+            foreground = true;
+          } else if (message === "native-terminal") {
+            throw new DOMException(
+              "Conversation not completed",
+              "NativeSmokeTimeout",
+            );
+          }
+          return probe();
+        },
+      },
+      mobileOnboardingSmoke: { entered: async () => {} },
     },
   });
-  assert.equal(calls.at(-1)[1].failure, "conversation");
+  assert.deepEqual(waits.slice(-2), [
+    ["shell-foreground", 60000, false],
+    ["native-terminal", 30000, true],
+  ]);
+  assert.equal(calls.at(-1)[1].failure, "native-terminal-timeout");
   assert.equal(
     calls.filter(([command]) => command === "files_request").length,
     2,
@@ -973,6 +1429,7 @@ test("an IPC-capable WebView without the application shell cannot qualify native
           return value;
         },
       },
+      mobileOnboardingSmoke: { entered: async () => {} },
     },
   });
   assert.equal(calls.at(-1)[1].failure, "presentation");
@@ -984,12 +1441,14 @@ test("failed native reports expose only allowlisted stages and retain fresh-run 
     runId = randomUUID();
   claimContainer(container, runId);
   for (const [stage, expected, cleanupError, expectedCleanupError] of [
-    ...["worker-enter", "worker-outcome", "worker-idle"].map((stage) => [
-      stage,
-      stage,
-      null,
-      null,
-    ]),
+    ...[
+      "native-terminal-timeout",
+      "native-result",
+      "native-tools",
+      "worker-enter",
+      "worker-outcome",
+      "worker-idle",
+    ].map((stage) => [stage, stage, null, null]),
     [
       "workspace-parent",
       "workspace-parent",
@@ -1005,6 +1464,10 @@ test("failed native reports expose only allowlisted stages and retain fresh-run 
   ]) {
     const calls = [];
     const apple = {
+      async launchSmokeApp() {
+        calls.push("launch");
+        return 123;
+      },
       async call(name) {
         calls.push(name);
       },
@@ -1067,7 +1530,7 @@ test("failed native reports expose only allowlisted stages and retain fresh-run 
         return true;
       },
     );
-    assert.deepEqual(calls, ["launch_app_sim", "stop_app_sim"]);
+    assert.deepEqual(calls, ["launch", "stop_app_sim"]);
   }
   assert.equal(nativeFailureStage("worker-stop"), "worker-stop");
   assert.equal(
@@ -1080,16 +1543,257 @@ test("failed native reports expose only allowlisted stages and retain fresh-run 
   );
 });
 
-test("launch orchestration addresses only the claimed smoke app and stops after verified report", async (t) => {
+test("a missing app report identifies its launch phase without logging the cause", async (t) => {
   const container = directory(t);
   const runId = randomUUID();
   claimContainer(container, runId);
   const calls = [];
+  const apple = {
+    async launchSmokeApp() {
+      calls.push("launch");
+    },
+    async call(name) {
+      calls.push(name);
+    },
+  };
+  const broker = {
+    url: "http://127.0.0.1:1234/v1/responses",
+    token: "synthetic-token",
+    async report() {
+      throw new DOMException("Private test path", "TimeoutError");
+    },
+  };
+  await assert.rejects(
+    launchPhase(
+      apple,
+      broker,
+      {
+        container,
+        runId,
+        simulatorId: randomUUID(),
+        supervisor: "a".repeat(64),
+        phase: "onboarding",
+      },
+      AbortSignal.timeout(1000),
+    ),
+    (error) => {
+      assert.equal(error.code, "ios-native-report-unavailable");
+      assert.deepEqual(error.nativeFailure, {
+        phase: "onboarding",
+        stage: "app-report",
+        runId,
+        timedOut: true,
+      });
+      return true;
+    },
+  );
+  assert.deepEqual(calls, ["launch", "stop_app_sim"]);
+});
+
+test("a failed stop does not replace the first failure or hide the current launch checkpoint", async (t) => {
+  const container = directory(t);
+  const runId = randomUUID();
+  claimContainer(container, runId);
+  writeFileSync(
+    join(container, `.native-ios-smoke-progress-${randomUUID()}`),
+    "workspace-close",
+  );
+  let launchId;
+  const apple = {
+    async launchSmokeApp(_simulatorId, env) {
+      launchId = env.SITUATE_NATIVE_IOS_LAUNCH_ID;
+      return 123;
+    },
+    async call(name) {
+      assert.equal(name, "stop_app_sim");
+      throw Object.assign(new Error("Private tool output"), {
+        code: "apple-tool-error",
+      });
+    },
+  };
+  const broker = {
+    async report() {
+      writeFileSync(
+        join(container, `.native-ios-smoke-progress-${launchId}`),
+        "schedule-background-observe",
+      );
+      throw new DOMException("Private test path", "TimeoutError");
+    },
+  };
+  await assert.rejects(
+    launchPhase(
+      apple,
+      broker,
+      { container, runId, simulatorId: randomUUID(), phase: "exercise" },
+      AbortSignal.timeout(1000),
+    ),
+    (error) => {
+      assert.equal(error.code, "ios-native-report-unavailable");
+      assert.deepEqual(error.nativeFailure, {
+        phase: "exercise",
+        stage: "app-report",
+        appStage: "schedule-background-observe",
+        stopFailed: true,
+        runId,
+        timedOut: true,
+      });
+      return true;
+    },
+  );
+});
+
+test("the background controller accepts only a future occurrence with a bounded following occurrence", (t) => {
+  const marker = join(directory(t), "ios-schedule-background.json");
+  const now = 1000000;
+  const valid = { due: 1011000, followingDue: 1026000 };
+  writeFileSync(marker, JSON.stringify(valid));
+  assert.deepEqual(readBackgroundOccurrence(marker, now), valid);
+  for (const invalid of [
+    { due: now, followingDue: valid.followingDue },
+    { due: 1090000, followingDue: 1105000 },
+    { due: valid.due },
+    { due: valid.due, followingDue: valid.due },
+    { due: valid.due, followingDue: 1900000 },
+  ]) {
+    writeFileSync(marker, JSON.stringify(invalid));
+    assert.throws(
+      () => readBackgroundOccurrence(marker, now),
+      /Invalid scheduled occurrence/,
+    );
+  }
+});
+
+test("a slow Home action uses the first occurrence after backgrounding", () => {
+  const occurrence = { due: 15000, followingDue: 30000 };
+  assert.equal(firstBackgroundDue(occurrence, 14100), 15000);
+  assert.equal(firstBackgroundDue(occurrence, 26000), 30000);
+  assert.equal(firstBackgroundDue(occurrence, 30000), 45000);
+});
+
+test("a failed Home action identifies the shell transition even without an app report", async (t) => {
+  const container = directory(t);
+  const runId = randomUUID();
+  claimContainer(container, runId);
+  const root = join(container, "Documents", `Native iOS ${runId}`);
+  mkdirSync(root, { recursive: true });
+  writeFileSync(join(root, "ios-shell-timeout.txt"), "entered\n");
+  const apple = {
+    async launchSmokeApp() {
+      return 123;
+    },
+    async call(name) {
+      assert.equal(name, "stop_app_sim");
+    },
+  };
+  const fixture = {
+    requests: 5,
+    failure: null,
+    shell: null,
+    waitingForForeground: false,
+  };
+  const broker = {
+    url: "http://127.0.0.1:1234/v1/responses",
+    token: "synthetic-token",
+    fixtureEvidence: () => fixture,
+    report(_launch, signal) {
+      return new Promise((_, reject) => {
+        signal.addEventListener("abort", () => reject(signal.reason), {
+          once: true,
+        });
+      });
+    },
+  };
+  await assert.rejects(
+    launchPhase(
+      apple,
+      broker,
+      {
+        container,
+        runId,
+        simulatorId: randomUUID(),
+        supervisor: "a".repeat(64),
+        phase: "exercise",
+        shellWorker: true,
+        async execute(command, args) {
+          assert.equal(command, "xcodebuildmcp");
+          assert.equal(args.at(-1), "home");
+          throw new Error("Private test path");
+        },
+      },
+      AbortSignal.timeout(1000),
+    ),
+    (error) => {
+      assert.equal(error.code, "ios-native-background-failed");
+      const { transitions, elapsedMs, ...failure } = error.nativeFailure;
+      assert.ok(elapsedMs >= transitions.at(-1).elapsedMs);
+      assert.deepEqual(failure, {
+        phase: "exercise",
+        stage: "shell-home",
+        runId,
+        timedOut: false,
+        fixture,
+      });
+      assert.deepEqual(
+        transitions.map(({ stage }) => stage),
+        ["shell-home"],
+      );
+      return true;
+    },
+  );
+});
+
+test("a direct smoke launch obtains the PID without a PTY or a second launch", async () => {
+  const simulatorId = randomUUID().toUpperCase();
+  const signal = AbortSignal.timeout(1000);
+  const launch = AppleTools.prototype.launchSmokeApp.bind({
+    environment: { PATH: "/usr/bin" },
+  });
+  const calls = [];
+  const start = () =>
+    launch(
+      simulatorId,
+      { SITUATE_NATIVE_IOS_RUN_ID: "synthetic" },
+      signal,
+      async (...args) => {
+        calls.push(args);
+        return `${BUNDLE}: 123`;
+      },
+    );
+  assert.equal(await start(), 123);
+  assert.deepEqual(calls, [
+    [
+      "/usr/bin/xcrun",
+      ["simctl", "launch", "--terminate-running-process", simulatorId, BUNDLE],
+      {
+        env: {
+          PATH: "/usr/bin",
+          SIMCTL_CHILD_SITUATE_NATIVE_IOS_RUN_ID: "synthetic",
+        },
+        capture: true,
+        signal,
+      },
+    ],
+  ]);
+  await assert.rejects(
+    launch(simulatorId, {}, signal, async () => "unrelated.app: 123"),
+    /no process identity/,
+  );
+});
+
+test("launch orchestration addresses only the claimed smoke app and stops after verified report", async (t) => {
+  const container = directory(t);
+  const runId = randomUUID();
+  const simulatorId = randomUUID();
+  claimContainer(container, runId);
+  const calls = [];
   let launched;
   const apple = {
+    async launchSmokeApp(id, env) {
+      calls.push(["launch", id]);
+      launched = env;
+    },
     async call(name, args) {
       calls.push([name, args]);
-      if (name === "launch_app_sim") launched = args;
     },
   };
   const broker = {
@@ -1112,21 +1816,20 @@ test("launch orchestration addresses only the claimed smoke app and stops after 
     {
       container,
       runId,
-      simulatorId: randomUUID(),
+      simulatorId,
       supervisor: "a".repeat(64),
       phase: "reopen",
     },
     AbortSignal.timeout(1000),
   );
-  assert.deepEqual(
-    calls.map(([name]) => name),
-    ["launch_app_sim", "stop_app_sim"],
-  );
-  assert.equal(launched.bundleId, BUNDLE);
-  assert.equal(launched.env.SITUATE_NATIVE_IOS_RUN_ID, runId);
-  assert.equal(launched.env.SITUATE_NATIVE_IOS_PHASE, "reopen");
-  assert.equal(launched.env.SITUATE_NATIVE_IOS_TOKEN, broker.token);
-  assert.ok(!("HOME" in launched.env));
+  assert.deepEqual(calls, [
+    ["launch", simulatorId],
+    ["stop_app_sim", { bundleId: BUNDLE, simulatorId }],
+  ]);
+  assert.equal(launched.SITUATE_NATIVE_IOS_RUN_ID, runId);
+  assert.equal(launched.SITUATE_NATIVE_IOS_PHASE, "reopen");
+  assert.equal(launched.SITUATE_NATIVE_IOS_TOKEN, broker.token);
+  assert.ok(!("HOME" in launched));
   writeFileSync(
     join(container, ".native-ios-smoke-owner"),
     JSON.stringify({ version: 1, runId: randomUUID() }),

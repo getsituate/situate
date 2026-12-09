@@ -22,7 +22,8 @@
             "connect-openai",
             "connect-anthropic",
             "connect-openrouter",
-            "connect-openai-compatible-server"
+            "connect-openai-compatible-server",
+            "when-the-ai-provider-cannot-reply"
           ]
         }
       ]
@@ -35,6 +36,29 @@
           "id": "notes",
           "title": "Notes",
           "articles": ["write-your-first-note", "use-a-note-in-chat"]
+        }
+      ]
+    },
+    {
+      "id": "plugins",
+      "title": "Plugins",
+      "groups": [
+        {
+          "id": "foundations",
+          "title": "Foundations",
+          "articles": [
+            "build-a-plugin",
+            "understand-connections-and-sources",
+            "manage-scheduled-work"
+          ]
+        },
+        {
+          "id": "examples",
+          "title": "Examples",
+          "articles": [
+            "connect-an-email-account-with-imap",
+            "build-a-morning-email-briefing"
+          ]
         }
       ]
     }

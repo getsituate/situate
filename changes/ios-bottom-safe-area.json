@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 2,
+  "id": "ios-bottom-safe-area",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": []
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": []
+    }
+  },
+  "emptyReason": "The background now extends through the bottom gesture area on the iOS beta."
+}

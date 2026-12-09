@@ -79,6 +79,52 @@ test("screenshot review changes run the browser check in the tooling lane", () =
   assert.ok(!plan.lanes.some(({ id }) => id === "browser"));
 });
 
+test("Verify selects the iOS Simulator for shared and iOS build inputs only", () => {
+  for (const path of [
+    ".github/workflows/verify.yml",
+    "client/app/src/App.vue",
+    "client/app/src-tauri/ios-project.yml.template",
+    "client/app/src-tauri/tests/support/mobile-smoke.js",
+    "client/app/src-tauri/dictation/Package.swift",
+    "client/crates/situate-core/src/workspace_registry.rs",
+    "client/crates/situate-host-macos/src/fs.rs",
+    "client/crates/situate-host-macos/src/dictation.rs",
+    "client/crates/tauri-plugin-workspace-access/ios/Sources/WorkspaceContent.swift",
+    "client/packages/ui/package.json",
+    "client/rust-toolchain.toml",
+    "client/scripts/agent-e2e-fixture.mjs",
+    "client/scripts/build-ios-shell-preview.sh",
+    "client/scripts/ios-shell-worker-project.mjs",
+    "client/scripts/native-ios-lease.mjs",
+    "client/scripts/plugin-api.mjs",
+    "client/scripts/test-native-ios.mjs",
+    "tools/ios-build-tools.sh",
+    "tools/verify-ios-simulator.sh",
+  ]) {
+    assert.equal(planPaths([path]).iosSimulator, true, path);
+    assert.equal(
+      planPaths([path], { mode: "release" }).iosSimulator,
+      undefined,
+      path,
+    );
+  }
+  assert.equal(planPaths([]).iosSimulator, false);
+  for (const path of [
+    ".github/workflows/release-macos.yml",
+    "changes/ios-project-linking.json",
+    "client/app/src-tauri/tauri.windows.conf.json",
+    "client/app/tests/browser/layout.spec.ts",
+    "client/crates/situate-host-macos/src/external.rs",
+    "client/crates/tauri-plugin-workspace-access/android/build.gradle.kts",
+    "client/workshop/src/App.vue",
+    "docs/development/testing.md",
+    "tools/release-qualification.mjs",
+    "website/styles.css",
+  ]) {
+    assert.equal(planPaths([path]).iosSimulator, false, path);
+  }
+});
+
 test("large visual updates keep the Actions plan small without changing suite selection", () => {
   const snapshots = Array.from(
     { length: 1_000 },
@@ -131,6 +177,34 @@ test("public website inputs require browser verification without triggering an a
   assert.ok(!suites(app).includes("design-website-browser"));
 });
 
+test("PRs compare app screenshots when visual inputs change", () => {
+  for (const path of [
+    "client/app/src/App.vue",
+    "client/packages/ui/src/SituateButton.vue",
+    "client/packages/localization/src/catalogs/de.ui.json",
+    "client/app/tests/browser/settings.spec.ts",
+    "client/app/tests/visual/baselines/mobile/settings.categories-320x900-de-DE.png",
+    "client/app/playwright.visual.config.ts",
+    "tools/ci-image.lock.json",
+    "tools/visual-tests.mjs",
+    ".github/workflows/verify.yml",
+  ]) {
+    const browser = planPaths([path]).lanes.find(({ id }) => id === "browser");
+    assert.ok(browser?.suites.includes("client-visual"), path);
+    assert.equal(browser.timeoutSeconds, 3600, path);
+    assert.ok(
+      !suites(planPaths([path], { mode: "release" })).includes("client-visual"),
+      path,
+    );
+  }
+  for (const path of [
+    "website/styles.css",
+    "docs/development/testing.md",
+    "client/crates/situate-core/src/lib.rs",
+  ])
+    assert.ok(!suites(planPaths([path])).includes("client-visual"), path);
+});
+
 test("guide changes select their build and delivery consumers independently of app release", () => {
   for (const [path, app, contract, product, website] of [
     [
@@ -175,7 +249,17 @@ test("guide changes select their build and delivery consumers independently of a
       website,
       path,
     );
-    if (!app) assert.deepEqual(suites(release), suites(verify), path);
+    assert.equal(
+      browser?.suites.includes("client-visual") ?? false,
+      product,
+      path,
+    );
+    if (!app)
+      assert.deepEqual(
+        suites(release),
+        suites(verify).filter((id) => id !== "client-visual"),
+        path,
+      );
   }
 });
 
@@ -466,6 +550,7 @@ test("platform-only Node fixtures have independent optional discovery", () => {
   for (const [file, owner] of [
     ["tools/bootstrap-mobile.test.mjs", "runner-platform"],
     ["client/scripts/ios-xcode.test.mjs", "client-scripts-platform"],
+    ["client/scripts/native-ios-lease.test.mjs", "client-scripts-platform"],
     [
       "client/scripts/ios-xcode.integration.test.mjs",
       "client-scripts-platform-integration",
@@ -528,6 +613,7 @@ test("exact source planning includes rename/deletion and ignores dirty checkout 
   assert.equal(plan.source, source);
   assert.equal(plan.base, base);
   assert.equal(plan.appImpact, true);
+  assert.equal(plan.iosSimulator, true);
   assert.ok(
     plan.lanes
       .flatMap((lane) => lane.reasons)

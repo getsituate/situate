@@ -34,7 +34,9 @@ async function loadPreview(target: () => Promise<string>, reveal: boolean) {
   }
 }
 
-function openPreview() {
+function openPreview(event: MouseEvent) {
+  // WebKit can open the dialog without focusing the button that invoked it.
+  (event.currentTarget as HTMLButtonElement).focus({ preventScroll: true });
   if (text.value) {
     open.value = true;
   } else if (read && !retrying.value) {

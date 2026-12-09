@@ -85,6 +85,7 @@ impl Ui {
     pub fn render(&mut self, frame: &mut Frame, app: &mut App) {
         self.hits.clear();
         if app.dialog.is_some()
+            || app.show_application
             || app.show_results
             || self.log_run != app.viewed_run().map(|run| run.id)
         {
@@ -352,29 +353,6 @@ impl Ui {
                 |report| report.lines(),
             )
         });
-        let count = results.as_ref().map_or(run.logs.len(), Vec::len);
-        let max_scroll = count.saturating_sub(parts[2].height as usize);
-        let scroll = if app.follow {
-            max_scroll
-        } else {
-            app.scroll.min(max_scroll)
-        };
-        let lines: Vec<Line> = if let Some(results) = &results {
-            results
-                .iter()
-                .skip(scroll)
-                .take(parts[2].height as usize)
-                .map(|s| Line::from(clean(s.as_bytes())))
-                .collect()
-        } else {
-            run.logs
-                .iter()
-                .skip(scroll)
-                .take(parts[2].height as usize)
-                .map(|s| Line::from(s.as_str()))
-                .collect()
-        };
-        frame.render_widget(Paragraph::new(lines).scroll((0, app.horizontal)), parts[2]);
         if self
             .selection
             .as_ref()
@@ -382,10 +360,30 @@ impl Ui {
         {
             self.selection = None;
         }
-        if let Some(selection) = &self.selection {
+        if let Some(results) = &results {
+            let height = usize::from(parts[2].height);
+            let max_scroll = results.len().saturating_sub(height);
+            let scroll = if app.follow {
+                max_scroll
+            } else {
+                app.scroll.min(max_scroll)
+            };
+            let lines: Vec<_> = results
+                .iter()
+                .skip(scroll)
+                .take(height)
+                .map(|s| Line::from(clean(s.as_bytes())))
+                .collect();
+            frame.render_widget(Paragraph::new(lines).scroll((0, app.horizontal)), parts[2]);
+            app.scroll = scroll;
+        } else if let Some(selection) = &self.selection {
             selection.paint(frame.buffer_mut(), self.theme.selected);
         } else {
-            app.scroll = scroll;
+            app.log_view = app
+                .log_view
+                .render(frame, parts[2], app.follow, run.logs.len(), |i| {
+                    Line::from(run.logs[i].as_str())
+                });
         }
         if !app.show_results && parts[2].width > 0 && parts[2].height > 0 {
             let mut buffer = ratatui::buffer::Buffer::empty(parts[2]);
@@ -484,20 +482,11 @@ impl Ui {
             parts[4],
         );
         let records = logs.visible();
-        let max_scroll = records.len().saturating_sub(parts[5].height as usize);
-        let scroll = if app.follow {
-            max_scroll
-        } else {
-            app.scroll.min(max_scroll)
-        };
-        let lines: Vec<Line> = records
-            .iter()
-            .skip(scroll)
-            .take(parts[5].height as usize)
-            .map(|r| Line::from(r.line()))
-            .collect();
-        frame.render_widget(Paragraph::new(lines).scroll((0, app.horizontal)), parts[5]);
-        app.scroll = scroll;
+        app.log_view = app
+            .log_view
+            .render(frame, parts[5], app.follow, records.len(), |i| {
+                Line::from(records[i].line())
+            });
     }
     fn modal(&mut self, frame: &mut Frame, dialog: Dialog, app: &App) {
         self.hits.clear();
@@ -687,10 +676,7 @@ impl Ui {
             }
             if matches!(
                 mouse.kind,
-                MouseEventKind::ScrollUp
-                    | MouseEventKind::ScrollDown
-                    | MouseEventKind::ScrollLeft
-                    | MouseEventKind::ScrollRight
+                MouseEventKind::ScrollUp | MouseEventKind::ScrollDown
             ) {
                 self.selection = None;
             }
@@ -744,6 +730,7 @@ impl Ui {
             }
         }
         if app.dialog.is_none()
+            && app.show_results
             && self.output_area.contains(position)
             && matches!(
                 mouse.kind,
@@ -822,6 +809,19 @@ mod tests {
         let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
         terminal.draw(|f| ui.render(f, app)).unwrap();
         terminal.backend().buffer().clone()
+    }
+    fn log_rows(ui: &Ui) -> Vec<String> {
+        let buffer = ui.log_buffer.as_ref().unwrap();
+        let area = buffer.area;
+        (area.y..area.bottom())
+            .map(|y| {
+                (area.x..area.right())
+                    .map(|x| buffer[(x, y)].symbol())
+                    .collect::<String>()
+                    .trim_end()
+                    .into()
+            })
+            .collect()
     }
     fn mouse(kind: MouseEventKind, column: u16, row: u16) -> MouseEvent {
         MouseEvent {
@@ -1007,23 +1007,67 @@ mod tests {
         app.select(text::ACTIONS.len());
         let mut ui = Ui::new(true);
         paint(&mut ui, &mut app, 100, 30);
-        let tail = app.scroll;
-        ui.mouse(mouse(MouseEventKind::ScrollRight, 40, 10), &mut app);
-        assert_eq!(app.horizontal, 8);
-        ui.mouse(mouse(MouseEventKind::ScrollLeft, 40, 10), &mut app);
-        assert_eq!(app.horizontal, 0);
+        assert_eq!(log_rows(&ui).last().unwrap(), "line-99");
         ui.mouse(mouse(MouseEventKind::ScrollUp, 40, 10), &mut app);
+        paint(&mut ui, &mut app, 100, 30);
         assert!(!app.follow);
-        assert_eq!(app.scroll, tail - 3);
+        let paused = log_rows(&ui);
+        assert_eq!(paused.last().unwrap(), "line-96");
         app.runs[0].logs.push_back("new output".into());
         paint(&mut ui, &mut app, 100, 30);
-        assert_eq!(app.scroll, tail - 3);
+        assert_eq!(log_rows(&ui), paused);
         click(&mut ui, &mut app, Action::Follow);
         paint(&mut ui, &mut app, 100, 30);
         assert!(app.follow);
-        assert_eq!(app.scroll, tail + 1);
+        assert_eq!(log_rows(&ui).last().unwrap(), "new output");
         click(&mut ui, &mut app, Action::Stop);
         assert_eq!(app.runs[0].status, crate::app::Status::Stopping);
+    }
+    #[tokio::test]
+    async fn logs_wrap_at_words_and_reflow_on_resize() {
+        use crate::{actions::Task, app::tests::fake_run};
+        let mut app = app();
+        let mut run = fake_run(Task::Desktop);
+        let prefix = "界".repeat(21);
+        run.logs.push_back(format!("{prefix} end-marker"));
+        app.runs.push(run);
+        app.select(text::ACTIONS.len());
+        let mut ui = Ui::new(false);
+        paint(&mut ui, &mut app, 76, 20);
+        let rows = log_rows(&ui);
+        assert_eq!(rows[0].replace(' ', ""), prefix);
+        assert_eq!(rows[1], "end-marker");
+        paint(&mut ui, &mut app, 100, 20);
+        let rows = log_rows(&ui);
+        assert!(rows[0].ends_with(" end-marker"));
+        assert!(rows[1].is_empty());
+    }
+    #[tokio::test]
+    async fn follows_the_end_of_a_long_log_line_and_scrolls_through_its_rows() {
+        use crate::{actions::Task, app::tests::fake_run, process::Event};
+        let mut app = app();
+        let mut run = fake_run(Task::Desktop);
+        run.logs
+            .extend(std::iter::repeat_n("old".into(), crate::app::LOG_LIMIT - 1));
+        let digits = (0..10)
+            .map(|i| i.to_string().repeat(45))
+            .collect::<String>();
+        run.logs.push_back(digits);
+        app.runs.push(run);
+        app.select(text::ACTIONS.len());
+        let mut ui = Ui::new(false);
+        paint(&mut ui, &mut app, 76, 15);
+        assert_eq!(log_rows(&ui).last().unwrap(), &"9".repeat(45));
+        ui.key(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE), &mut app);
+        paint(&mut ui, &mut app, 76, 15);
+        assert_eq!(log_rows(&ui).last().unwrap(), &"8".repeat(45));
+        let paused = log_rows(&ui);
+        app.event(Event::Output(app.runs[0].id, "new tail".into()));
+        paint(&mut ui, &mut app, 76, 15);
+        assert_eq!(log_rows(&ui), paused);
+        ui.key(KeyEvent::new(KeyCode::End, KeyModifiers::NONE), &mut app);
+        paint(&mut ui, &mut app, 76, 15);
+        assert_eq!(log_rows(&ui).last().unwrap(), "new tail");
     }
     #[tokio::test]
     async fn dragging_selects_only_logs_and_freezes_the_view_while_output_continues() {
@@ -1095,27 +1139,35 @@ mod tests {
         assert!(!ui.hits.iter().any(|h| h.action == Action::Copy));
     }
     #[tokio::test]
-    async fn selection_uses_horizontal_view_and_clears_on_click_resize_and_results() {
+    async fn selection_uses_wrapped_rows_and_clears_on_click_resize_and_results() {
         use crate::{actions::Task, app::tests::fake_run};
         let mut app = app();
         let mut run = fake_run(Task::Desktop);
-        run.logs.push_back("0123456789abcdef".into());
+        run.logs.push_back(format!("{}89abcdef", "0".repeat(69)));
         app.runs.push(run);
-        app.horizontal = 8;
         let mut ui = Ui::new(true);
         paint(&mut ui, &mut app, 100, 30);
         let area = ui.log_buffer.as_ref().unwrap().area;
+        let wrapped_row = area.y + 1;
         for clear in 0..4 {
             ui.mouse(
-                mouse(MouseEventKind::Down(MouseButton::Left), area.x, area.y),
+                mouse(MouseEventKind::Down(MouseButton::Left), area.x, wrapped_row),
                 &mut app,
             );
             ui.mouse(
-                mouse(MouseEventKind::Drag(MouseButton::Left), area.x + 2, area.y),
+                mouse(
+                    MouseEventKind::Drag(MouseButton::Left),
+                    area.x + 2,
+                    wrapped_row,
+                ),
                 &mut app,
             );
             ui.mouse(
-                mouse(MouseEventKind::Up(MouseButton::Left), area.x + 2, area.y),
+                mouse(
+                    MouseEventKind::Up(MouseButton::Left),
+                    area.x + 2,
+                    wrapped_row,
+                ),
                 &mut app,
             );
             assert_eq!(ui.selection.as_ref().unwrap().text(), "89a");

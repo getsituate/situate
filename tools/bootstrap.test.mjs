@@ -189,7 +189,17 @@ function checkWorkflowBootstrap(name, workflow) {
         context,
       );
       assert.ok(commands.length > 1, context);
-      for (const command of commands.slice(1))
+      for (const command of commands.slice(1)) {
+        if (
+          (context === "verify.yml: macos-arm64" &&
+            command === "bash tools/verify-ios-simulator.sh") ||
+          (context === "release-macos.yml: create" &&
+            [
+              "bash tools/build-ios-release.sh",
+              "node tools/actions-ios-release.mjs upload",
+            ].includes(command))
+        )
+          continue;
         assert.match(
           command,
           name === "release-macos.yml" &&
@@ -220,6 +230,7 @@ function checkWorkflowBootstrap(name, workflow) {
                 /^node tools\/actions-adapter\.mjs [a-z-]+(?: .*)?$/),
           context,
         );
+      }
     }
   }
 }

@@ -87,6 +87,52 @@ test("language and each format save independently while the chat draft remains i
   );
 });
 
+test("pane history restores the settings overview and the selected category on a phone", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await workspaceFixture(page, shellState);
+  await page.goto("/");
+  const button = (key: Parameters<typeof keyLabel>[0]) =>
+    page.getByRole("button", { name: keyLabel(key), exact: true });
+  const draft = page.getByRole("textbox", {
+    name: keyLabel("navigation.message"),
+    exact: true,
+  });
+  await draft.fill("Unsaved question");
+  await button("navigation.openNavigation").click();
+  await button("navigation.settings").click();
+  const overview = page.getByRole("navigation", {
+    name: keyLabel("settings.categories"),
+    exact: true,
+  });
+  const appearance = overview.getByRole("button", {
+    name: keyLabel("settings.appearance.title"),
+    exact: true,
+  });
+  await appearance.click();
+  const detail = page.getByRole("heading", {
+    name: keyLabel("settings.appearance.title"),
+    exact: true,
+  });
+  await expect(detail).toBeVisible();
+  await expect(overview).toBeHidden();
+
+  const back = button("layoutUi.back");
+  const forward = button("layoutUi.forward");
+  await back.click();
+  await expect(overview).toBeVisible();
+  await expect(detail).toBeHidden();
+  await forward.click();
+  await expect(detail).toBeVisible();
+
+  await button("settings.back").click();
+  await expect(appearance).toBeFocused();
+  await expect(forward).toBeEnabled();
+  await back.click();
+  await expect(draft).toHaveValue("Unsaved question");
+});
+
 test("read-only settings stay visible without issuing writes", async ({
   page,
 }) => {
@@ -302,6 +348,11 @@ test.describe("German settings layout", () => {
         if (width < 600) {
           await expect(
             page.getByRole("heading", { name: "Einstellungen", exact: true }),
+          ).toBeVisible();
+          await expect(
+            page
+              .getByRole("button", { name: "KI & Modelle", exact: true })
+              .locator(".category-arrow"),
           ).toBeVisible();
           await visual.capture("settings.categories");
         }

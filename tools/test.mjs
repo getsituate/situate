@@ -36,7 +36,7 @@ import {
 export { isFeedbackSuite } from "./test-budget.mjs";
 import {
   guideBuildInput,
-  guideCompilerTest,
+  guideTests,
   suiteAffectedFiles,
   suiteSelectionReasons,
 } from "./test-inputs.mjs";
@@ -205,7 +205,7 @@ export function suiteInventory(files, host = process.platform) {
   const executorBoundary = "client/app/src/plugins/executor-boundary.test.ts";
   const platformOnly = (file) =>
     /^tools\/bootstrap-mobile\.test\.mjs$/.test(file) ||
-    /^client\/scripts\/(?:ios-xcode(?:\.integration)?|test-native-ios|native-ios-ipc-trace|generate-mobile-permissions)\.test\.mjs$/.test(
+    /^client\/scripts\/(?:ios-xcode(?:\.integration)?|test-native-ios|native-ios-(?:ipc-trace|lease)|generate-mobile-permissions)\.test\.mjs$/.test(
       file,
     );
   for (const [id, project, pattern] of [
@@ -323,10 +323,10 @@ export function suiteInventory(files, host = process.platform) {
     "client",
     "unit",
     matching(/^client\/scripts\/[^/]+(?<!\.integration)\.test\.mjs$/).filter(
-      (file) => !platformOnly(file) && file !== guideCompilerTest,
+      (file) => !platformOnly(file) && !guideTests.includes(file),
     ),
   );
-  nodeTests("client-user-guide", "client", "unit", [guideCompilerTest]);
+  nodeTests("client-user-guide", "client", "unit", guideTests);
   nodeTests(
     "client-scripts-integration",
     "client",

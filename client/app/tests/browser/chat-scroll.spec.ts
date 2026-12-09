@@ -136,8 +136,9 @@ async function openChat(
   await move(scroll(page), "end");
   await settled(page);
 }
-test("scrolling to the top loads older history once and preserves the reading position", async ({
+test("scrolling up loads older history before reaching the top and preserves the reading position @visual-desktop @visual-mobile", async ({
   page,
+  visual,
 }) => {
   await openChat(page);
   await page.evaluate(() => {
@@ -193,21 +194,32 @@ test("scrolling to the top loads older history once and preserves the reading po
   expect(
     await page.evaluate(() => Reflect.get(window, "__historyRequests")),
   ).toBe(0);
-  await move(scroll(page), 0);
+  await move(scroll(page), 300);
   await expect
     .poll(() => page.evaluate(() => Reflect.get(window, "__historyRequests")))
     .toBe(1);
+  await move(scroll(page), 0);
   const recent = page
     .locator(".message.user")
     .filter({ hasText: "Reading note 1\n" })
     .first();
   const before = await recent.boundingBox();
+  const status = scroll(page)
+    .getByRole("status")
+    .filter({ hasText: t("chat.loadingEarlierMessages") });
+  await expect(status).toBeInViewport();
+  const loading = await status.boundingBox();
+  const during = await recent.boundingBox();
+  expect(loading!.y + loading!.height).toBeLessThanOrEqual(during!.y);
+  expect(Math.abs(during!.y - before!.y)).toBeLessThanOrEqual(1);
+  await visual.capture("chat.scroll.loading-earlier");
   await scroll(page).dispatchEvent("wheel", { deltaY: -120 });
   expect(
     await page.evaluate(() => Reflect.get(window, "__historyRequests")),
   ).toBe(1);
   await page.evaluate(() => Reflect.get(window, "__releaseHistory")());
   await expect(page.locator(".message.user")).toHaveCount(30);
+  await expect(status).toHaveCount(0);
   await settled(page);
   const after = await recent.boundingBox();
   expect(Math.abs(after!.y - before!.y)).toBeLessThanOrEqual(1);
@@ -218,7 +230,10 @@ test("scrolling to the top loads older history once and preserves the reading po
     await page.evaluate(() => Reflect.get(window, "__historyRequests")),
   ).toBe(1);
   await expect(
-    page.getByRole("button", { name: "Load earlier messages", exact: true }),
+    page.getByRole("button", {
+      name: t("chat.loadEarlierMessages"),
+      exact: true,
+    }),
   ).toHaveCount(0);
 });
 
@@ -460,6 +475,105 @@ test("the scroll-to-end button works in the onboarding conversation", async ({
   await button.click();
   await atEnd(scroll(page));
   await expect(button).toBeHidden();
+});
+
+test("middle-click opens an AI-linked note and its internal Markdown link in separate tabs", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await openChat(page, false, false, "Keep this draft");
+  await page.evaluate((revision) => {
+    const reference = {
+      kind: "live",
+      workspaceId: "garden",
+      path: "Notes/Reading.md",
+      anchorRevision: revision,
+    };
+    const reading = {
+      path: reference.path,
+      version: { text: "# Reading", revision },
+      html: '<h1>Reading</h1><p><a href="Follow-up.md">Follow-up note</a></p>',
+      issues: [],
+    };
+    const followUp = {
+      path: "Notes/Follow-up.md",
+      version: { text: "# Follow-up", revision },
+      html: "<h1>Follow-up</h1>",
+      issues: [],
+    };
+    const host = Reflect.get(window, "__TAURI_INTERNALS__");
+    const invoke = host.invoke.bind(host);
+    host.invoke = async (
+      command: string,
+      args: {
+        request?: {
+          operation: string;
+          path?: string;
+          href?: string;
+          reference?: typeof reference;
+        };
+      },
+    ) => {
+      const request = args.request;
+      if (command === "files_request" && request) {
+        if (
+          request.reference?.anchorRevision === reference.anchorRevision &&
+          request.reference.path === reference.path
+        ) {
+          if (request.operation === "openExternal")
+            return { status: "ok", document: reading };
+          if (request.operation === "resolveReference")
+            return { status: "ok", reference, document: reading };
+        }
+        if (
+          (request.operation === "read" && request.path === followUp.path) ||
+          (request.operation === "openExternal" &&
+            request.href === "Follow-up.md")
+        )
+          return { status: "ok", document: followUp };
+      }
+      return invoke(command, args);
+    };
+    const state = Reflect.get(window, "__scrollChat").state;
+    state.transcript = [
+      ...state.transcript,
+      {
+        role: "toolResult",
+        toolCallId: "linked-note",
+        toolName: "link_file",
+        content: [],
+        isError: false,
+        timestamp: Date.now(),
+        details: { reference },
+      },
+    ];
+  }, revision);
+
+  await page
+    .getByRole("button", { name: "Open Notes/Reading.md" })
+    .click({ button: "middle" });
+  const reading = page.getByRole("tab", {
+    name: "Reading.md",
+    exact: true,
+    selected: true,
+  });
+  await expect(reading).toBeFocused();
+  await page
+    .getByRole("link", { name: "Follow-up note" })
+    .click({ button: "middle" });
+  await expect(
+    page.getByRole("tab", {
+      name: "Follow-up.md",
+      exact: true,
+      selected: true,
+    }),
+  ).toBeFocused();
+  await expect(page.getByRole("tab")).toHaveCount(3);
+
+  await page.getByRole("tab", { name: "Reading notes", exact: true }).click();
+  await expect(
+    page.getByRole("textbox", { name: "Message", exact: true }),
+  ).toHaveValue("Keep this draft");
 });
 
 test("opens an AI-linked document through its workspace reference", async ({
@@ -731,6 +845,64 @@ test("sending resumes following, but typing and queueing during a response do no
   expect(await scroll(page).evaluate((element) => element.scrollTop)).toBe(150);
 });
 
+test(
+  "the live end stays visible when Working for appears and expands",
+  { tag: "@webkit-smoke" },
+  async ({ page }) => {
+    await page.setViewportSize({ width: 1040, height: 760 });
+    await workspaceFixture(page, shellState, {
+      aiConnection: {
+        provider: "custom",
+        endpoint: "https://model.example.invalid/v1",
+        auth: "api_key",
+      },
+      aiModel: "fixture-model",
+      aiHoldPartialResponse: true,
+      aiResponseText: "",
+    });
+    await page.goto("/");
+    const composer = page.getByRole("textbox", {
+      name: "Message",
+      exact: true,
+    });
+    await composer.fill("Continue the reading notes.\n".repeat(16));
+    await composer.press("Enter");
+    const indicator = page.getByText(/^Working for/u).first();
+    await expect(indicator).toBeVisible();
+    await atEnd(scroll(page));
+
+    await page.evaluate(() => {
+      const fixture = Reflect.get(
+        window,
+        "__nativeConversationFixture",
+      ) as NativeConversationFixture;
+      const record = fixture.getRecord("garden", "legacy");
+      record.messages.push({
+        role: "assistant",
+        content: [
+          {
+            type: "thinking",
+            thinking: "Review the reading notes.\n\n".repeat(8),
+          },
+        ],
+        timestamp: Date.now(),
+        usage: null,
+        stopReason: "toolUse",
+      });
+      fixture.saveRecord("garden", record, { partialMessage: null });
+    });
+    const toggle = page.getByRole("button", { name: /^Working for/u });
+    await expect(toggle).toHaveAttribute("aria-expanded", "false");
+    await atEnd(scroll(page));
+
+    await toggle.click();
+    await expect(toggle).toHaveAttribute("aria-expanded", "true");
+    const detail = page.locator(".history-reasoning");
+    await expect(detail).toBeInViewport({ ratio: 1 });
+    await atEnd(scroll(page));
+  },
+);
+
 test("opening tool details keeps the summary in place until the reader returns to the end", async ({
   page,
 }) => {
@@ -832,6 +1004,21 @@ for (const width of [375, 1280]) {
     ).toBe(true);
   });
 }
+
+test("switching tabs preserves the chat reading position", async ({ page }) => {
+  await openChat(page);
+  await move(scroll(page), 150);
+  await settled(page);
+  await page
+    .getByRole("button", { name: t("layoutUi.newTab"), exact: true })
+    .click();
+  await expect(scroll(page)).toBeHidden();
+  await page.getByRole("tab", { name: "Reading notes", exact: true }).click();
+  await expect(scroll(page)).toBeVisible();
+  await expect
+    .poll(() => scroll(page).evaluate((element) => element.scrollTop))
+    .toBe(150);
+});
 
 test("reopening restores the saved reading position rather than jumping to the end", async ({
   page,

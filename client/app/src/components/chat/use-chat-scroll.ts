@@ -1,6 +1,29 @@
 import { nextTick, ref, watch, type Ref } from "vue";
 
 const endThreshold = 96;
+const endTolerance = 1;
+const minHistoryPrefetchDistance = 160;
+
+function endPosition(element: HTMLElement) {
+  return Math.max(0, element.scrollHeight - element.clientHeight);
+}
+
+function distanceFromEnd(element: HTMLElement) {
+  return endPosition(element) - element.scrollTop;
+}
+
+function pinToEnd(element: HTMLElement) {
+  const end = endPosition(element);
+  if (end - element.scrollTop > endTolerance) element.scrollTop = end;
+}
+
+function withinHistoryPrefetchRange(element: HTMLElement): boolean {
+  const distance = Math.max(
+    minHistoryPrefetchDistance,
+    Math.min(endPosition(element) / 2, element.clientHeight),
+  );
+  return element.scrollTop <= distance;
+}
 
 export function useChatScroll(
   viewport: Readonly<Ref<HTMLElement | null>>,
@@ -19,10 +42,16 @@ export function useChatScroll(
   let width = 0;
   let contentHeight = 0;
   let anchor: { element: HTMLElement; offset: number } | undefined;
+  let inputFrame: number | undefined;
 
-  function remember() {
+  function activeViewport() {
     const element = viewport.value;
-    if (!element) return;
+    return initialized && visible.value && element?.clientHeight
+      ? element
+      : undefined;
+  }
+
+  function remember(element: HTMLElement) {
     top = element.scrollTop;
     height = element.clientHeight;
     width = element.clientWidth;
@@ -40,33 +69,22 @@ export function useChatScroll(
       : undefined;
     changed(restoreTop ?? top);
   }
-  function resize() {
-    const element = viewport.value;
-    if (!element || !initialized || !visible.value || !element.clientHeight)
-      return;
-    const clampedTop = Math.min(
-      top,
-      Math.max(0, element.scrollHeight - element.clientHeight),
-    );
+  function resize(element: HTMLElement) {
+    const clampedTop = Math.min(top, endPosition(element));
     if (element.scrollTop !== clampedTop) {
       restoreTop = undefined;
       // A stream update can move the end before the reader's scroll event arrives.
       const nearPreviousEnd =
         contentHeight - height - element.scrollTop <= endThreshold;
-      following =
-        nearPreviousEnd ||
-        element.scrollHeight - element.clientHeight - element.scrollTop <=
-          endThreshold;
+      following = nearPreviousEnd || distanceFromEnd(element) <= endThreshold;
     }
     if (restoreTop !== undefined) {
       element.scrollTop = restoreTop;
       if (element.scrollTop === restoreTop) {
         restoreTop = undefined;
-        following =
-          element.scrollHeight - element.clientHeight - element.scrollTop <=
-          endThreshold;
+        following = distanceFromEnd(element) <= endThreshold;
       }
-    } else if (following) element.scrollTop = element.scrollHeight;
+    } else if (following) pinToEnd(element);
     else if (anchor && content.value?.contains(anchor.element)) {
       // A resize can arrive before the scroll event for the reader's movement.
       const pendingScrollDelta = element.scrollTop - top;
@@ -78,57 +96,98 @@ export function useChatScroll(
           pendingScrollDelta,
       );
     }
-    remember();
+    remember(element);
   }
+
   function capture() {
-    const element = viewport.value;
-    if (!element || !initialized || !visible.value || !element.clientHeight)
-      return;
+    const element = activeViewport();
+    if (!element) return;
     if (
       height !== element.clientHeight ||
       width !== element.clientWidth ||
       contentHeight !== element.scrollHeight
     ) {
-      resize();
+      resize(element);
       return;
     }
+    if (element.scrollTop === top) return;
     const movingUp = element.scrollTop < top;
-    if (element.scrollTop !== top) {
-      restoreTop = undefined;
-      following =
-        element.scrollHeight - element.clientHeight - element.scrollTop <=
-        endThreshold;
+    const nearEnd = distanceFromEnd(element) <= endThreshold;
+    if (
+      following &&
+      contentHeight - height - top <= endTolerance &&
+      nearEnd &&
+      inputFrame === undefined
+    ) {
+      // The offset can change even when the observed sizes have settled.
+      pinToEnd(element);
+      remember(element);
+      return;
     }
-    remember();
-    if (movingUp && element.scrollTop <= 160) loadOlder?.();
+    restoreTop = undefined;
+    following = nearEnd;
+    remember(element);
+    if (movingUp && withinHistoryPrefetchRange(element)) loadOlder?.();
   }
+
   function follow() {
     restoreTop = undefined;
     following = true;
-    resize();
+    const element = activeViewport();
+    if (!element) return;
+    pinToEnd(element);
+    remember(element);
   }
   function inspect(event: MouseEvent) {
     const summary = (event.target as Element).closest(
       "summary, [data-chat-disclosure]",
     );
     if (!summary || !content.value?.contains(summary)) return;
+    const element = activeViewport();
+    if (!element) return;
     restoreTop = undefined;
     following = false;
-    remember();
+    remember(element);
   }
+
+  function revealFocusedControl(event: FocusEvent) {
+    const element = activeViewport();
+    const target = event.target;
+    if (
+      !following ||
+      !element ||
+      !(target instanceof HTMLElement) ||
+      target === element
+    )
+      return;
+
+    const visibleTop =
+      element.scrollTop +
+      target.getBoundingClientRect().top -
+      element.getBoundingClientRect().top;
+    const gap = endPosition(element) - visibleTop;
+    // A small focus-driven scroll would otherwise be corrected back to the end.
+    if (gap <= endTolerance || gap > endThreshold) return;
+    restoreTop = undefined;
+    following = false;
+    if (element.scrollTop > visibleTop)
+      element.scrollTop = Math.floor(visibleTop);
+    remember(element);
+  }
+
+  function noteScrollInput() {
+    if (!activeViewport() || inputFrame !== undefined) return;
+    inputFrame = requestAnimationFrame(() => {
+      inputFrame = undefined;
+    });
+  }
+
   function wheel(event: WheelEvent) {
-    if (event.deltaY < 0) {
-      restoreTop = undefined;
-      following = false;
-      const element = viewport.value;
-      if (
-        initialized &&
-        visible.value &&
-        element?.clientHeight &&
-        element.scrollTop <= 160
-      )
-        loadOlder?.();
-    }
+    if (event.deltaY === 0 || event.ctrlKey) return;
+    noteScrollInput();
+    const element = activeViewport();
+    if (event.deltaY < 0 && element && withinHistoryPrefetchRange(element))
+      loadOlder?.();
   }
 
   watch(
@@ -141,22 +200,24 @@ export function useChatScroll(
         active = false;
         observer?.disconnect();
         if (frame !== undefined) cancelAnimationFrame(frame);
+        if (inputFrame !== undefined) cancelAnimationFrame(inputFrame);
+        inputFrame = undefined;
       });
       if (!element || !body || !shown) return;
       await nextTick();
       if (!active) return;
       element.scrollTop = following
-        ? element.scrollHeight
+        ? endPosition(element)
         : (restoreTop ?? top);
       initialized = true;
-      if (element.clientHeight) resize();
-      else remember();
+      if (element.clientHeight) resize(element);
+      else remember(element);
       if (typeof ResizeObserver !== "undefined") {
         observer = new ResizeObserver(() => {
           if (!active || frame !== undefined) return;
           frame = requestAnimationFrame(() => {
             frame = undefined;
-            if (active) resize();
+            if (active && element.clientHeight) resize(element);
           });
         });
         observer.observe(element);
@@ -166,5 +227,13 @@ export function useChatScroll(
     { flush: "post" },
   );
 
-  return { awayFromEnd, capture, follow, inspect, wheel };
+  return {
+    awayFromEnd,
+    capture,
+    follow,
+    inspect,
+    noteScrollInput,
+    revealFocusedControl,
+    wheel,
+  };
 }

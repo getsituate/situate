@@ -147,6 +147,7 @@ const definitions = [
       "tabs-single-topic",
       "tabs-multiple-topics",
       "tabs-empty",
+      "tabs-archive-pagination",
       "tabs-no-pins",
       "tabs-all-pins",
       "tabs-new-chat",

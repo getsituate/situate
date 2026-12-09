@@ -1,0 +1,70 @@
+= Read email and draft replies in chat
+:description: Ask Situate to connect your mailbox over IMAP, try a first version, and tell Situate what you want to change.
+
+Suppose a supplier emails about a delivery. You want Situate to find the message and help draft a reply without sending it. Start with one task like this. Once it works, you can build on the same connection for other routines.
+
+[[build-the-connection]]
+== Ask for a first version
+
+Open a chat in a xref:create-a-workspace.adoc#choose-a-folder[workspace]. Ask Situate to build a plugin, or choose *Switch to plugin development* from *Chat actions* before sending your request. See xref:build-a-plugin.adoc#start-development[where to open plugin development]. Describe how you want to use your email rather than choosing an implementation.
+
+[.guide-input]
+.Example build request
+....
+Build me a plugin that connects my email account over IMAP.
+I want to find messages and draft replies in chat. Show me
+replies here so I can review them. Don't send anything.
+....
+
+Tell Situate which email provider you use if it asks. Keep passwords and tokens out of the chat.
+
+[[verify-inbox-access]]
+== See what Situate built, then connect your account
+
+Situate can activate the plugin automatically after its checks pass. Open *Plugins* to see what’s there. The email account access appears under *Connections*; a plugin that uses it can appear under *Your plugins*. An enabled connection doesn’t mean you’re signed in yet. See xref:understand-connections-and-sources.adoc#choose-access[what the connection card tells you about access].
+
+.Example: an enabled email plugin and its connection
+image::assets/email-plugin-overview.png["Email in chat is enabled under Your plugins. Its Email account connection is enabled too, but account access is not verified.",width=1280,height=800]
+
+Follow the sign-in steps Situate gives you. If the connection offers *Settings* on its card, open it to see what it needs. One connection may ask you to enter account details there; another may send you to your provider to sign in or ask you to save a password in your device’s keychain. If your provider requires a step the connection doesn’t support, ask Situate to adapt it rather than changing your provider’s security settings.
+
+[[try-it-in-chat]]
+== Look up one message and draft a reply
+
+Start with a message you recognize and are allowed to share. Text used to find or draft a reply may be sent to your configured AI provider.
+
+[.guide-input]
+.Example message
+....
+Find the latest email about Thursday's delivery. Show me
+who sent it and what they asked. Draft a reply saying I can
+receive the delivery after 2 p.m. Show the draft here.
+Don't send it or change the message in my inbox.
+....
+
+.Example: a delivery reply drafted in chat
+image::assets/email-draft-in-chat.png["The example chat identifies the supplier’s delivery email and shows an unsent reply offering a time after 2 p.m.",width=765,height=560]
+
+Compare the result with your email app. Did Situate use the right message? Does the reply say what you meant? Check that it hasn’t been sent and that the original message is still where you expect it.
+
+[[ask-for-a-change]]
+== Build on your first version
+
+Once the first version works, ask Situate to add something you’d use regularly:
+
+* Search from chat. Find recent messages from a particular sender, or ask which threads are still unread.
+* Send replies from chat. If you want to send as well as draft, ask Situate to add sending. IMAP can access your mailbox but cannot send mail. Sending needs SMTP or another method your provider supports.
+* Archive messages. Give the plugin a way to archive messages you name in chat, so they leave the inbox without being deleted.
+* Add a view. Keep your inbox or a folder you check often open in Situate so you can browse messages without asking in chat each time.
+
+Return to the plugin development chat, or open a new chat and choose *Switch to plugin development*. Tell Situate which plugin to change and what to keep.
+
+[.guide-input]
+.Example change request
+....
+Add a view to my email plugin that shows unread messages
+in my inbox. Keep the existing chat tools. Leave messages
+unread when I open the view.
+....
+
+Once Situate activates the change, open the view and compare it with your inbox. If something doesn’t match, tell Situate what you expected and what you saw. For a recurring routine, xref:build-a-morning-email-briefing.adoc[use the same connection in a morning briefing].

@@ -6,6 +6,7 @@ mod app;
 mod application_logs;
 mod fixtures;
 mod inspection;
+mod log_view;
 mod owned;
 mod process;
 mod publication;

@@ -642,7 +642,7 @@ test.each(["unknown", "account"] as const)(
     wrapper.unmount();
   },
 );
-test("cancel waits for native cleanup and restores the current connection even if a save already finished", async () => {
+test("cancel returns after native cleanup without waiting for the sign-in reply", async () => {
   const original = {
     available: true,
     reason: null,
@@ -659,37 +659,77 @@ test("cancel waits for native cleanup and restores the current connection even i
         finishSignIn = resolve;
       }),
   );
-  api.cancelOpenAiLogin.mockImplementation(async () => {
-    await new Promise<void>((resolve) => {
-      finishCancel = resolve;
-    });
-    finishSignIn(signedIn);
-  });
+  api.cancelOpenAiLogin.mockImplementation(
+    () =>
+      new Promise<void>((resolve) => {
+        finishCancel = resolve;
+      }),
+  );
   const wrapper = await openBrowserLogin();
   await wrapper
     .findAll("button")
     .find((button) => button.text() === "⟦ai.openSignInInBrowser⟧")!
     .trigger("click");
   await flushPromises();
-  await wrapper
-    .findAll("button")
-    .find((button) => button.text() === "⟦ai.cancelSignIn⟧")!
-    .trigger("click");
+  const waiting = wrapper.get("dialog[open][aria-describedby]");
+  expect(waiting.get("h2").text()).toBe("⟦ai.waitingForChatGPT⟧");
+  await waiting.get("button").trigger("click");
   await flushPromises();
   expect(wrapper.get("h1").text()).toBe("⟦ai.signInToOpenAI⟧");
   expect(api.cancelOpenAiLogin).toHaveBeenCalledExactlyOnceWith(
     "one",
     "openai-attempt",
   );
-  expect(wrapper.text()).toContain("⟦ai.cancellingSignIn⟧");
+  expect(waiting.get('[role="status"]').text()).toBe("⟦ai.cancellingSignIn⟧");
+  expect(waiting.get("button").attributes("disabled")).toBeDefined();
+  expect(api.getStatus).toHaveBeenCalledOnce();
   finishCancel();
   await flushPromises();
   expect(wrapper.get("h1").text()).toBe(
     '⟦ai.connectProvider:{"name":"OpenAI"}⟧',
   );
-  expect(wrapper.text()).toContain("⟦ai.currentAccessRetained:");
+  expect(wrapper.find("dialog[open]").exists()).toBe(false);
+  expect(wrapper.text()).toContain(
+    '⟦ai.currentAccessRetained:{"name":"OpenAI"}⟧',
+  );
+  expect(api.getStatus).toHaveBeenCalledTimes(2);
+  finishSignIn(signedIn);
+  await flushPromises();
   expect(wrapper.text()).not.toContain("⟦ai.aiAccessConnected⟧");
+  expect(wrapper.emitted("connected")).toBeUndefined();
   expect(wrapper.emitted("done")).toBeUndefined();
+  wrapper.unmount();
+});
+test("a failed cancellation can be retried from the waiting dialog", async () => {
+  api.waitOpenAiLogin.mockImplementation(() => new Promise(() => {}));
+  api.cancelOpenAiLogin.mockRejectedValueOnce(
+    "native.workspace.session.inactive",
+  );
+  const wrapper = await openBrowserLogin();
+  await wrapper
+    .findAll("button")
+    .find((button) => button.text() === "⟦ai.openSignInInBrowser⟧")!
+    .trigger("click");
+  await flushPromises();
+  const cancel = wrapper.get("dialog[open][aria-describedby] button");
+  await cancel.trigger("click");
+  await flushPromises();
+  const error = wrapper.get("dialog.error-dialog[open]");
+  expect(error.get('[role="alert"]').text()).toBe(
+    "⟦ai.couldNotFinishReturningToAIAccessKeepThis⟧",
+  );
+  await error.get("button").trigger("click");
+  expect(cancel.attributes("disabled")).toBeUndefined();
+  await cancel.trigger("click");
+  await flushPromises();
+  expect(api.cancelOpenAiLogin.mock.calls).toEqual([
+    ["one", "openai-attempt"],
+    ["one", "openai-attempt"],
+  ]);
+  expect(wrapper.find("dialog[open]").exists()).toBe(false);
+  expect(wrapper.get("h1").text()).toBe(
+    '⟦ai.connectProvider:{"name":"OpenAI"}⟧',
+  );
   wrapper.unmount();
 });
 test("changing the interface language updates retained errors without clearing credentials", async () => {

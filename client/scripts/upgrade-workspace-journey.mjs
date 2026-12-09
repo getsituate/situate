@@ -13,6 +13,7 @@ export function upgradeWorkspaceJourney({
   verifyCancellation,
   writable,
   legacyRestartFlow = false,
+  appName = "Situate",
   progress = () => {},
 }) {
   async function step(name, action) {
@@ -26,7 +27,7 @@ export function upgradeWorkspaceJourney({
       throw error;
     }
   }
-  const window = `${upgradeWorkspaceName} — Situate`;
+  const window = `${upgradeWorkspaceName} — ${appName}`;
   const button = (name) => ({ role: "AXButton", name, window });
   const text = (name) => ({ role: "AXStaticText", name, window });
   const editor = { role: "AXTextArea", name: "Markdown source", window };

@@ -78,8 +78,9 @@ const emit = defineEmits<{
   conversationInNewTab: [id: string];
   archive: [id: string, archived: boolean];
   newConversation: [];
+  newConversationInNewTab: [];
   archiveOpen: [open: boolean];
-  moreConversations: [archived: boolean];
+  moreConversations: [archived: boolean, afterLoad?: () => Promise<void>];
   view: [id: string];
   viewInNewTab: [id: string];
   pin: [id: string];
@@ -98,6 +99,34 @@ const activeConversations = computed(() =>
 const archivedConversations = computed(() =>
   (props.conversations ?? []).filter((item) => item.archived),
 );
+const archiveListId = useId();
+const archiveList = useTemplateRef<HTMLUListElement>("archiveList");
+function loadOlderConversations(event: MouseEvent) {
+  if (props.archive?.loading) return;
+  const trigger = event.currentTarget as HTMLButtonElement;
+  const list = archiveList.value;
+  if (!list || trigger !== document.activeElement) {
+    emit("moreConversations", true);
+    return;
+  }
+  const visible = new Set(archivedConversations.value.map((item) => item.id));
+  emit("moreConversations", true, async () => {
+    await nextTick();
+    if (archiveList.value !== list || !props.archive?.open) return;
+    const focused = document.activeElement;
+    if (
+      focused !== trigger &&
+      (trigger.isConnected || focused !== document.body)
+    )
+      return;
+    const firstNew = archivedConversations.value.findIndex(
+      (item) => !visible.has(item.id),
+    );
+    list.children[firstNew]
+      ?.querySelector<HTMLButtonElement>(".conversation-destination")
+      ?.focus();
+  });
+}
 const viewListId = useId();
 const navigation = useTemplateRef<HTMLElement>("navigation");
 const pinnedChoices = computed(() =>
@@ -405,6 +434,7 @@ const views = computed<{ label: string; icon: IconName }[]>(() => [
       >
         <div class="section-heading">
           <h2 class="section-label">{{ t("navigation.conversations") }}</h2>
+          <!-- Chromium on Linux can paste the primary selection on middle-button release. -->
           <SituateIconButton
             icon="plus"
             :label="t('navigation.newChat')"
@@ -414,6 +444,9 @@ const views = computed<{ label: string; icon: IconName }[]>(() => [
               conversationCreating ? undefined : shortcut?.('chat.new')
             "
             @click="emit('newConversation')"
+            @mousedown.middle.prevent
+            @mouseup.middle.prevent
+            @auxclick.middle.prevent="emit('newConversationInNewTab')"
           />
         </div>
         <SituateLoading
@@ -469,7 +502,11 @@ const views = computed<{ label: string; icon: IconName }[]>(() => [
           @update:open="emit('archiveOpen', $event)"
         >
           <SituateLoading
-            v-if="archive?.loading && !archive?.loaded"
+            v-if="
+              archive?.loading &&
+              !archive.loaded &&
+              !archivedConversations.length
+            "
             class="conversation-loading"
             placement="inline"
             pending
@@ -477,6 +514,8 @@ const views = computed<{ label: string; icon: IconName }[]>(() => [
           />
           <ul
             v-if="archive?.open && archivedConversations.length"
+            :id="archiveListId"
+            ref="archiveList"
             class="nav-list"
             :aria-busy="archive?.loading || undefined"
           >
@@ -507,9 +546,13 @@ const views = computed<{ label: string; icon: IconName }[]>(() => [
             v-if="archive?.open && archive.hasMore"
             variant="plain"
             type="button"
-            :disabled="archive.loading"
-            @click="emit('moreConversations', true)"
-            >{{ t("navigation.loadMoreConversations") }}</SituateButton
+            class="archive-more"
+            :aria-controls="
+              archivedConversations.length ? archiveListId : undefined
+            "
+            :aria-disabled="archive.loading || undefined"
+            @click="loadOlderConversations"
+            >{{ t("navigation.loadOlderConversations") }}</SituateButton
           >
         </SituateDisclosure>
         <span class="sr-only" role="status">{{ archiveFeedback }}</span>
@@ -844,6 +887,32 @@ const views = computed<{ label: string; icon: IconName }[]>(() => [
 }
 .conversation-archive .nav-list {
   padding-inline-start: var(--situate-space-3);
+}
+.archive-more {
+  max-inline-size: calc(100% - var(--situate-space-3));
+  min-block-size: var(--situate-target-min);
+  margin-inline-start: var(--situate-space-3);
+  padding: var(--situate-space-2) var(--situate-space-3);
+  border: 0;
+  border-radius: var(--situate-radius-control);
+  background: transparent;
+  color: var(--situate-muted);
+  font-size: var(--situate-text-caption);
+  text-align: start;
+  text-decoration: underline;
+  text-underline-offset: 4px;
+  overflow-wrap: anywhere;
+}
+.archive-more[aria-disabled="true"] {
+  cursor: default;
+}
+.archive-more:active:not([aria-disabled="true"]) {
+  color: var(--situate-ink);
+}
+@media (hover: hover) {
+  .archive-more:hover:not([aria-disabled="true"]) {
+    color: var(--situate-ink);
+  }
 }
 .section-heading {
   display: flex;

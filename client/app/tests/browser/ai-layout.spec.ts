@@ -149,9 +149,8 @@ for (const width of [320, 375, 800, 1280, 1920]) {
         0,
       );
       await visual.capture("ai.setup.openai-browser");
-      await page
-        .getByRole("button", { name: "Cancel sign-in", exact: true })
-        .click();
+      await page.getByRole("button", { name: "Back", exact: true }).click();
+      await expect(account).toBeVisible();
       await page.getByRole("button", { name: "Back", exact: true }).click();
       for (const provider of ["Anthropic", "OpenRouter"]) {
         await list.getByRole("button", { name: provider, exact: true }).click();
@@ -236,9 +235,7 @@ for (const width of [375, 1280]) {
           exact: true,
         }),
       ).toBeVisible();
-      await page
-        .getByRole("button", { name: "Cancel sign-in", exact: true })
-        .click();
+      await page.getByRole("button", { name: "Back", exact: true }).click();
       await expect(page.getByLabel("Connection name (optional)")).toBeVisible();
     },
   );

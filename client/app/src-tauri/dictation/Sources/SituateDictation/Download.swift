@@ -18,6 +18,7 @@ final class ModelDownload: NSObject, URLSessionDataDelegate, @unchecked Sendable
     private let configuration: URLSessionConfiguration
     private let destination: URL
     private let file: ModelFile
+    private let allowsCellularAccess: Bool
     private let progress: @Sendable (Int64) -> Void
     private var handle: FileHandle?
     private var received: Int64 = 0
@@ -28,11 +29,13 @@ final class ModelDownload: NSObject, URLSessionDataDelegate, @unchecked Sendable
 
     init(
         destination: URL, file: ModelFile, configuration: URLSessionConfiguration = .ephemeral,
+        allowsCellularAccess: Bool = false,
         progress: @escaping @Sendable (Int64) -> Void
     ) {
         self.configuration = configuration
         self.destination = destination
         self.file = file
+        self.allowsCellularAccess = allowsCellularAccess
         self.progress = progress
         queue.maxConcurrentOperationCount = 1
     }
@@ -70,8 +73,9 @@ final class ModelDownload: NSObject, URLSessionDataDelegate, @unchecked Sendable
                         if self.received > 0 {
                             request.setValue("bytes=\(self.received)-", forHTTPHeaderField: "Range")
                         }
+                        request.allowsCellularAccess = self.allowsCellularAccess
                         let config = self.configuration
-                        config.allowsCellularAccess = false
+                        config.allowsCellularAccess = self.allowsCellularAccess
                         config.allowsExpensiveNetworkAccess = true
                         config.allowsConstrainedNetworkAccess = true
                         config.urlCache = nil

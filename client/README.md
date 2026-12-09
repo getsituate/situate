@@ -407,7 +407,7 @@ These use disposable test-application directories and the SDK's instrumentation 
 
 ### Install on an iPhone
 
-Use the bundled-frontend mode to install an app that runs without a development server:
+Use an iPhone running iOS 17 or later. Bundled-frontend mode installs an app that runs without a development server:
 
 ```sh
 rustup target add aarch64-apple-ios

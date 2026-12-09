@@ -1,4 +1,6 @@
+import type { InjectionKey, Ref } from "vue";
 import type { ViewTarget } from "../layout/navigation";
+import appLinks from "./app-links.json";
 
 export type GuideTarget = { article?: string; section?: string };
 type GuideText = {
@@ -23,13 +25,19 @@ export type GuideCatalog = {
 };
 
 export const guideViewId = "user-guide";
-export const hasConnectionGuide =
-  import.meta.env.SITUATE_GUIDE_CONNECTION_HELP === true;
+type GuideViewTarget = Extract<ViewTarget, { kind: "view" }> & {
+  viewId: typeof guideViewId;
+};
+export type GuideLinkId = keyof typeof appLinks;
+type GuideNavigation = (target: GuideViewTarget) => Promise<boolean>;
+export const guideNavigationKey: InjectionKey<
+  Ref<GuideNavigation | undefined>
+> = Symbol("guideNavigation");
 
-export function guideTarget({ article, section }: GuideTarget = {}): Extract<
-  ViewTarget,
-  { kind: "view" }
-> {
+export function guideTarget({
+  article,
+  section,
+}: GuideTarget = {}): GuideViewTarget {
   return article
     ? {
         kind: "view",
@@ -39,10 +47,9 @@ export function guideTarget({ article, section }: GuideTarget = {}): Extract<
     : { kind: "view", viewId: guideViewId };
 }
 
-export const connectionGuideTarget = guideTarget({
-  article: "connect-an-ai-provider",
-  section: "connection-troubleshooting",
-});
+export function guideLinkTarget(link: GuideLinkId): GuideViewTarget {
+  return guideTarget(appLinks[link]);
+}
 
 let catalog: Promise<GuideCatalog> | undefined;
 export function loadGuide(): Promise<GuideCatalog> {

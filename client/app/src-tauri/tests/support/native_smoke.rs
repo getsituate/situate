@@ -261,6 +261,7 @@ async fn smoke_window_state(
         windows.sort();
         Ok(serde_json::json!({
             "label": window.label(),
+            "title": window.title().map_err(|error| error.to_string())?,
             "process": std::process::id(),
             "identity": identity,
             "windows": windows,
@@ -359,7 +360,10 @@ pub(crate) fn finish_smoke_test(app: tauri::AppHandle, error: Option<String>) {
 macro_rules! smoke_handler {
     ($($extra:path),* $(,)?) => {
         crate::application_handler![$($extra,)* crate::agent_e2e::mobile::mobile_smoke_info,
-            crate::agent_e2e::mobile::mobile_smoke_prepare, crate::agent_e2e::mobile::mobile_smoke_finish]
+            crate::agent_e2e::mobile::mobile_smoke_prepare, crate::agent_e2e::mobile::mobile_smoke_finish,
+            crate::agent_e2e::mobile::mobile_smoke_shell_close_ready,
+            crate::agent_e2e::mobile::mobile_smoke_progress,
+            crate::agent_e2e::mobile::mobile_smoke_resumed]
     };
 }
 #[cfg(not(target_os = "ios"))]
@@ -562,6 +566,9 @@ pub fn configure(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<tauri::W
                     .expect("load native test wait");
                 #[cfg(target_os = "ios")]
                 {
+                    webview
+                        .eval(include_str!("mobile-onboarding-smoke.js"))
+                        .expect("load native iOS onboarding test");
                     webview
                         .eval(include_str!("mobile-smoke.js"))
                         .expect("load native iOS smoke test");

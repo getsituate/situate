@@ -82,10 +82,29 @@ function focus(): void {
 }
 defineExpose({ focus });
 function fit(): void {
-  if (!field.value) return;
-  field.value.style.height = "44px";
-  field.value.style.height = `${Math.min(field.value.scrollHeight, 160)}px`;
+  const element = field.value;
+  if (!element?.clientWidth) return;
+  element.style.height = "44px";
+  element.style.height = `${Math.min(element.scrollHeight, 160)}px`;
 }
+watch(field, (element, _, cleanup) => {
+  if (!element || typeof ResizeObserver === "undefined") return;
+  let width: number | undefined;
+  let frame = 0;
+  const observer = new ResizeObserver(() => {
+    const next = element.getBoundingClientRect().width;
+    if (next === width) return;
+    width = next;
+    cancelAnimationFrame(frame);
+    // Fitting changes the height of the observed element.
+    if (width) frame = requestAnimationFrame(fit);
+  });
+  observer.observe(element);
+  cleanup(() => {
+    observer.disconnect();
+    cancelAnimationFrame(frame);
+  });
+});
 watch(
   () => props.draft,
   () => {

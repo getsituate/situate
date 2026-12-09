@@ -1,7 +1,21 @@
 (async () => {
   const invoke = window.__TAURI_INTERNALS__.invoke;
-  const wait = (check, message) =>
-    window.nativeSmokeWait.wait(check, message, { timeout: 30000 });
+  const wait = (check, message, timeout = 30000) =>
+    window.nativeSmokeWait.wait(check, message, { timeout });
+  // The controller bounds the deliberate interruption separately from the app assertions.
+  const resumed = async (transition) => {
+    try {
+      return await wait(
+        () => invoke("mobile_smoke_resumed", { transition }),
+        `${transition}-foreground`,
+        60000,
+      );
+    } catch (error) {
+      if (error?.name === "NativeSmokeTimeout")
+        stage = `${transition}-background-timeout`;
+      throw error;
+    }
+  };
   let stage = "bootstrap";
   try {
     const info = await invoke("mobile_smoke_info");
@@ -9,6 +23,11 @@
       await invoke("mobile_smoke_finish", { scope: null, failure: null });
       return;
     }
+    const progress = async (value) => {
+      stage = value;
+      if (info.phase === "exercise")
+        await invoke("mobile_smoke_progress", { stage });
+    };
     const assert = (condition, message) => {
       if (!condition) throw new Error(message);
     };
@@ -16,7 +35,19 @@
       actual &&
       Object.keys(actual).length === Object.keys(expected).length &&
       Object.keys(expected).every((key) => actual[key] === expected[key]);
+    if (info.phase === "onboarding") {
+      const scope = await window.mobileOnboardingSmoke.exercise(
+        info,
+        (value) => {
+          stage = value;
+        },
+      );
+      await invoke("mobile_smoke_finish", { scope, failure: null });
+      return;
+    }
     if (info.phase === "exercise") {
+      stage = "onboarding-reopen";
+      await window.mobileOnboardingSmoke.entered(info.onboardingWorkspace);
       stage = "workspace-parent";
       const parent = await invoke("smoke_parent");
       stage = "workspace-create";
@@ -68,6 +99,118 @@
       invoke("files_request", {
         request: { workspaceId: scope, operation, ...extra },
       });
+    async function verifySchedules() {
+      const listSchedules = (request = { operation: "list" }) =>
+        invoke("plugin_schedules", { scope, request });
+      const plugin = "native-ios-worker";
+      const schedule = "record-run";
+      const rowById = (snapshot, id = schedule) =>
+        snapshot.schedules.find(
+          (row) => row.plugin === plugin && row.id === id,
+        );
+      const completed = (row, manual) =>
+        row?.runs.some(
+          (run) => Boolean(run.manual) === manual && run.status === "completed",
+        );
+      if (info.phase === "exercise") {
+        await progress("schedule-discovery");
+        await wait(async () => {
+          const snapshot = await listSchedules();
+          const recurring = rowById(snapshot);
+          const weekly = rowById(snapshot, "weekly");
+          return (
+            recurring?.runVersion &&
+            recurring.devices.includes(snapshot.currentDevice) &&
+            weekly?.runVersion &&
+            weekly.rule.timeZone &&
+            weekly.next > Date.now()
+          );
+        }, "activities-discovered");
+        await progress("schedule-automatic");
+        await wait(
+          async () => completed(rowById(await listSchedules()), false),
+          "scheduled-export-completed",
+        );
+        const effect = await file("read", { path: "ios-scheduled-run.txt" });
+        assert(
+          effect.status === "ok" &&
+            effect.document.version.text === "Synthetic iOS scheduled effect\n",
+          "scheduled-export-effect",
+        );
+        await progress("schedule-background-selection");
+        const occurrence = await wait(async () => {
+          const { next, rule } = rowById(await listSchedules()) ?? {};
+          return (
+            rule?.kind === "interval" &&
+            next - Date.now() >= 8000 && {
+              due: next,
+              followingDue: next + rule.seconds * 1000,
+            }
+          );
+        }, "upcoming-activity");
+        stage = "schedule-background-checkpoint";
+        assert(
+          (
+            await file("create", {
+              path: "ios-schedule-background.json",
+              text: JSON.stringify(occurrence),
+            })
+          ).status === "saved",
+          "activity-background-checkpoint",
+        );
+        await progress("schedule-background-observe");
+        const { due, foregroundSince } = await resumed("schedule");
+        const interval = occurrence.followingDue - occurrence.due;
+        const lastMissed =
+          due + Math.floor((foregroundSince - 1 - due) / interval) * interval;
+        await wait(async () => {
+          const row = rowById(await listSchedules());
+          const run = row?.runs.find(
+            (entry) => !entry.manual && entry.due === lastMissed,
+          );
+          if (run && run.status !== "skipped") {
+            stage = "schedule-background-ran";
+            throw new Error(
+              "An activity due in the background was not skipped",
+            );
+          }
+          return run?.status === "skipped" && row.runVersion;
+        }, "background-activity-skipped");
+        await progress("schedule-manual");
+        await listSchedules({
+          operation: "pause",
+          plugin,
+          schedule,
+          paused: true,
+        });
+        const row = await wait(async () => {
+          const current = rowById(await listSchedules());
+          return (
+            current?.paused &&
+            current.runVersion &&
+            !current.runningHere &&
+            current
+          );
+        }, "activity-paused");
+        await invoke("plugin_schedule_run_now", {
+          scope,
+          plugin,
+          schedule,
+          expectedVersion: row.runVersion,
+        });
+        await wait(
+          async () => completed(rowById(await listSchedules()), true),
+          "manual-export-completed",
+        );
+      } else {
+        stage = "schedule-retained";
+        const row = rowById(await listSchedules());
+        assert(
+          row?.paused && completed(row, false) && completed(row, true),
+          "activity-history-retained",
+        );
+      }
+    }
     if (info.phase === "exercise") {
       stage = "attachments";
       const text = await invoke("ai_attachment_put", {
@@ -126,25 +269,37 @@
       });
       assert(admitted.actionId, "admission-identity");
     }
-    stage = "native-terminal";
+    if (info.shellWorker && info.phase === "exercise") {
+      await progress("shell-background");
+      await resumed("shell");
+    }
+    await progress("native-terminal");
     const terminal = await wait(async () => {
       const snapshot = await invoke("ai_conversation_snapshot", args);
       return (
         !snapshot.taskActive && snapshot.record.runtime?.runs.length && snapshot
       );
     }, "native-terminal");
+    stage = "native-result";
     assert(
       !terminal.error &&
         terminal.record.version === 2 &&
         terminal.record.runtime.runs.at(-1).state === "completed",
       "native-result",
     );
+    stage = "native-tools";
+    const results = terminal.record.messages.filter(
+      (message) => message.role === "toolResult",
+    );
+    const shellResults = results.filter(
+      (message) => message.toolName === "shell",
+    );
     assert(
-      terminal.record.messages.filter(
-        (message) => message.role === "toolResult",
-      ).length === 3,
+      (shellResults.length === 0 || shellResults.length === 3) &&
+        results.length === 3 + shellResults.length,
       "native-tools",
     );
+    await verifySchedules();
     const executor = (request) => invoke("plugin_executor", { scope, request });
     const descriptor = async () => {
       const snapshot = await executor({ operation: "snapshot" });
@@ -181,13 +336,13 @@
       return { outcome, service };
     }
     if (info.phase === "exercise") {
-      stage = "worker-enter";
+      await progress("worker-enter");
       const { outcome } = await startWorker(
         "hang",
         "ios-worker-running.txt",
         "Synthetic Worker entered\n",
       );
-      stage = "worker-stop";
+      await progress("worker-stop");
       assert(window.nativeIOSCloseTrace, "close-trace-installed");
       window.nativeIOSCloseTrace.start();
       let stopped;
@@ -237,21 +392,52 @@
       pendingToggle.click();
       await wait(() => {
         const pane = document.querySelector(".chat-pane");
+        const draft = pane?.querySelector(".chat-composer textarea");
         const queued = pane?.querySelector(".pending-preview");
         return (
-          pane?.querySelector(".connection-welcome") &&
-          !pane.textContent.includes("written by A") &&
+          draft?.getClientRects().length &&
+          draft.value === retained.record.draft &&
           pane.textContent.includes("Retained synthetic message") &&
           queued?.getClientRects().length &&
           queued.textContent.trim() === "Retained queued input"
         );
       }, "migration-conversation-presentation");
-      stage = "workspace-close";
-      const closing = await startWorker(
-        "hangClose",
-        "ios-worker-closing.txt",
-        "Synthetic closing Worker entered\n",
-      );
+      await progress("workspace-close");
+      const closeArgs = { scope, conversation: `${conversation}-close` };
+      let closing;
+      if (info.shellWorker) {
+        await invoke("ai_create_conversation", {
+          scope,
+          id: closeArgs.conversation,
+          title: "Shell close",
+        });
+        const initial = await invoke("ai_conversation_snapshot", closeArgs);
+        await invoke("ai_conversation_action", {
+          ...closeArgs,
+          generation: initial.generation,
+          actionId: crypto.randomUUID(),
+          action: {
+            version: 1,
+            type: "submit",
+            input: {
+              text: "Synthetic shell workspace close",
+              attachments: [],
+              references: [],
+            },
+            timestamp: Date.now(),
+          },
+        });
+        await wait(
+          () => invoke("mobile_smoke_shell_close_ready"),
+          "close-shell-writing",
+        );
+      } else {
+        closing = await startWorker(
+          "hangClose",
+          "ios-worker-closing.txt",
+          "Synthetic closing Worker entered\n",
+        );
+      }
       const closeDialog = async () => {
         assert(
           !(await invoke("workspace_action", { action: "close", id: scope })),
@@ -265,6 +451,8 @@
           "close-dialog",
         );
       };
+      assert(window.nativeIOSCloseTrace, "close-trace-installed");
+      window.nativeIOSCloseTrace.start();
       stage = "workspace-close-dialog";
       const cancelling = await closeDialog();
       stage = "workspace-close-cancel";
@@ -276,25 +464,30 @@
           ),
         "cancel-close",
       );
-      assert(
-        (await executor({ operation: "activity" })).runningActions > 0,
-        "cancel-kept-worker",
-      );
+      if (!info.shellWorker) {
+        assert(
+          (await executor({ operation: "activity" })).runningActions > 0,
+          "cancel-kept-worker",
+        );
+      }
       stage = "workspace-close-dialog";
       const aborting = await closeDialog();
       stage = "workspace-close-drain";
-      assert(window.nativeIOSCloseTrace, "close-trace-installed");
-      window.nativeIOSCloseTrace.start();
       aborting.querySelectorAll("button")[1].click();
       await wait(
-        async () => !(await invoke("workspace_snapshot")).current,
+        async () =>
+          !(await invoke("workspace_snapshot")).open.some(
+            (entry) => entry.id === scope,
+          ),
         "workspace-closed",
       );
-      const closedWorker = await closing.outcome;
-      assert(
-        closedWorker.rejected || closedWorker.value.outcome !== "completed",
-        "close-drained-worker",
-      );
+      if (closing) {
+        const closedWorker = await closing.outcome;
+        assert(
+          closedWorker.rejected || closedWorker.value.outcome !== "completed",
+          "close-drained-worker",
+        );
+      }
       let refused = false;
       try {
         await invoke("ai_conversation_snapshot", args);
@@ -305,6 +498,14 @@
       stage = "workspace-reopen";
       await invoke("workspace_action", { action: "open", id: scope });
       assert((await opened()).id === scope, "reopened-identity");
+      if (info.shellWorker) {
+        const closed = await invoke("ai_conversation_snapshot", closeArgs);
+        assert(
+          !closed.taskActive &&
+            closed.record.runtime?.runs.at(-1)?.state !== "completed",
+          "close-drained-shell",
+        );
+      }
       const reopened = await invoke("ai_conversation_snapshot", args);
       assert(
         reopened.generation !== terminal.generation &&
@@ -488,6 +689,24 @@
             ?.value.includes(info.referenceText.trim())),
       "reference-navigation",
     );
+    const insetProbe = document.createElement("div");
+    insetProbe.style.cssText =
+      "position: fixed; height: var(--app-safe-area-bottom, env(safe-area-inset-bottom, 0px));";
+    document.body.append(insetProbe);
+    const bottomInset = insetProbe.getBoundingClientRect().height;
+    insetProbe.remove();
+    const documentPane = document.querySelector(".files-pane .document-pane");
+    const appBottom = document
+      .getElementById("app")
+      .getBoundingClientRect().bottom;
+    assert(
+      Math.abs(documentPane.getBoundingClientRect().bottom - appBottom) < 1 &&
+        Math.abs(
+          parseFloat(getComputedStyle(documentPane).borderBlockEndWidth) -
+            bottomInset,
+        ) < 1,
+      "file-surface-bottom-inset",
+    );
     await showConversation();
     stage = "worker-readback";
     const service = await descriptor();
@@ -503,18 +722,21 @@
         readback.value === "Synthetic iOS Worker effect\n",
       "worker-restart",
     );
-    stage = "verify";
+    await progress("verify");
     window.nativeIOSCloseTrace?.stop();
     await invoke("mobile_smoke_finish", {
       scope,
       failure: null,
       ipcTrace: window.nativeIOSCloseTrace?.snapshot(),
     });
-  } catch {
+  } catch (error) {
     window.nativeIOSCloseTrace?.stop();
     await invoke("mobile_smoke_finish", {
       scope: null,
-      failure: stage,
+      failure:
+        stage === "native-terminal" && error?.name === "NativeSmokeTimeout"
+          ? "native-terminal-timeout"
+          : stage,
       ipcTrace: window.nativeIOSCloseTrace?.snapshot(),
     });
   }

@@ -507,11 +507,18 @@ fn native(
 ) -> Result<Option<Location>, String> {
     #[cfg(mobile)]
     {
+        let payload = serde_json::json!({"operation": operation, "location": location, "name": name.unwrap_or("")});
+        #[cfg(target_os = "ios")]
+        let payload = if operation == "createForOnboarding" {
+            let mut payload = payload;
+            payload["initialOnboarding"] = situate_core::onboarding::initial_record_json()?.into();
+            payload
+        } else {
+            payload
+        };
         let response = app
             .state::<tauri_plugin_workspace_access::Access>()
-            .request(
-                serde_json::json!({"operation": operation, "location": location, "name": name.unwrap_or("")}),
-            )?;
+            .request(payload)?;
         serde_json::from_value(
             response
                 .get("location")
@@ -627,7 +634,8 @@ fn entry_window(inner: &mut Inner, app: &tauri::AppHandle) -> Result<(), String>
         config.label = format!("workspace-{}", inner.next);
         crate::windows::build(app, config).map_err(|_| "native.workspace.window.openFailed")?
     };
-    main.show()
+    main.set_title(&app.package_info().name)
+        .and_then(|_| main.show())
         .map_err(|_| "native.workspace.window.entryShowFailed")?;
     main.set_focus()
         .map_err(|_| "native.workspace.window.entryFocusFailed".into())
@@ -698,6 +706,8 @@ fn open_with_accent(
     }
     let onboarding = onboarding_incomplete(app, &location)?;
     #[cfg(desktop)]
+    let title = format!("{} — {}", location.name, app.package_info().name);
+    #[cfg(desktop)]
     let window = if let Some(index) = existing {
         app.get_webview_window(&inner.sessions[index].window)
             .ok_or("native.workspace.window.unavailable")?
@@ -714,7 +724,7 @@ fn open_with_accent(
             app,
             tauri::utils::config::WindowConfig {
                 label,
-                title: format!("{} — Situate", location.name),
+                title: title.clone(),
                 url: tauri::WebviewUrl::App("index.html".into()),
                 width: if cfg!(feature = "native-smoke") {
                     768.
@@ -745,7 +755,7 @@ fn open_with_accent(
     }
     #[cfg(desktop)]
     window
-        .set_title(&format!("{} — Situate", location.name))
+        .set_title(&title)
         .map_err(|_| "native.workspace.window.presentFailed")?;
     let (files, operations, diagnostic_identity, opened_at) = if let Some(index) = existing {
         let session = inner.sessions.remove(index);
@@ -827,19 +837,30 @@ fn close_session(app: &tauri::AppHandle, window: &str, id: &str) -> Result<bool,
         {
             return Err("native.workspace.close.other".into());
         }
-        if let Some(session) = session
-            && crate::plugin_host::prepare_process_close(app, id)?
-        {
-            Some(session.window.clone())
+        if let Some(session) = session {
+            let processes = crate::plugin_host::prepare_process_close(app, id)?;
+            // File operations can be waiting on the shell's mutation lock. Ask before taking their lease.
+            #[cfg(ios_shell_worker)]
+            let waiting = processes || crate::ai::hold_active_conversation_close(app, id)?;
+            #[cfg(not(ios_shell_worker))]
+            let waiting = processes;
+            if waiting {
+                if !processes {
+                    super::files::resume_close(&session.files);
+                }
+                Some((session.window.clone(), processes))
+            } else {
+                None
+            }
         } else {
             None
         }
     };
-    if let Some(window) = process_window {
+    if let Some((window, processes)) = process_window {
         let _ = app.emit_to(
             &window,
             "ai-close-requested",
-            serde_json::json!({"scope":id,"processes":true}),
+            serde_json::json!({"scope":id,"processes":processes}),
         );
         return Ok(false);
     }
@@ -1042,7 +1063,12 @@ pub async fn workspace_parent(app: tauri::AppHandle, pick: bool) -> Result<Optio
         return smoke::smoke_parent(app).await.map(Some);
     }
     tauri::async_runtime::spawn_blocking(move || {
-        let location = native(&app, if pick { "pick" } else { "default" }, None, None)?;
+        let operation = match (pick, cfg!(target_os = "ios")) {
+            (false, _) => "default",
+            (true, true) => "pickLocalParent",
+            (true, false) => "pick",
+        };
+        let location = native(&app, operation, None, None)?;
         let state = app.state::<Workspaces>();
         let mut inner = state
             .inner
@@ -1230,7 +1256,12 @@ fn act(
                 .parents
                 .get(id.ok_or("native.workspace.parent.choose")?)
                 .ok_or("native.workspace.parent.chooseAgain")?;
-            let created = native(app, "create", Some(parent), Some(name))?
+            let operation = if cfg!(target_os = "ios") && parent.kind == "ios-documents" {
+                "createForOnboarding"
+            } else {
+                "create"
+            };
+            let created = native(app, operation, Some(parent), Some(name))?
                 .ok_or("native.workspace.create.none")?;
             let display = created.display.clone();
             let creation_window = is_entry_window(inner, window).then_some(window);
@@ -1290,47 +1321,53 @@ pub fn window_event(window: &tauri::Window, event: &tauri::WindowEvent) {
         api.prevent_close();
         let app = app.clone();
         let label = window.label().to_owned();
+        const CLOSE_PROGRESS: &str = "workspace-window-close-progress";
+        let _ = app.emit_to(&label, CLOSE_PROGRESS, "started");
         std::thread::spawn(move || {
-            let state = app.state::<Workspaces>();
-            let inner = state.inner.lock().unwrap();
-            if !inner.sessions.iter().any(|session| session.window == label) {
-                let has_sessions = !inner.sessions.is_empty();
-                drop(inner);
-                if has_sessions {
-                    if let Some(main) = app.get_webview_window(&label) {
-                        let _ = main.hide();
-                    }
-                } else {
-                    crate::lifecycle::request_quit(&app);
-                }
-            } else {
-                let id = inner
-                    .sessions
-                    .iter()
-                    .find(|s| s.window == label)
-                    .map(|s| s.location.id.clone());
-                drop(inner);
-                if let Some(id) = id
-                    && let Err(message) = close_session(&app, &label, &id)
-                {
-                    let mut inner = state.inner.lock().unwrap();
-                    if let Some(location) = inner
-                        .sessions
-                        .iter()
-                        .find(|s| s.location.id == id)
-                        .map(|s| Entry::from(&s.location))
-                    {
-                        inner.failures.retain(|f| f.location.id != id);
-                        inner.failures.push(Failure { location, message });
-                    }
-                    let _ = entry_window(&mut inner, &app);
-                }
-            }
+            close_window(&app, &label);
+            let _ = app.emit_to(&label, CLOSE_PROGRESS, "settled");
             emit(&app);
         });
     }
     #[cfg(mobile)]
     let _ = (window, event);
+}
+
+#[cfg(desktop)]
+fn close_window(app: &tauri::AppHandle, label: &str) {
+    let state = app.state::<Workspaces>();
+    let Ok(inner) = state.inner.lock() else {
+        return;
+    };
+    let id = inner
+        .sessions
+        .iter()
+        .find(|session| session.window == label)
+        .map(|session| session.location.id.clone());
+    let has_sessions = !inner.sessions.is_empty();
+    drop(inner);
+    if let Some(id) = id {
+        if let Err(message) = close_session(app, label, &id)
+            && let Ok(mut inner) = state.inner.lock()
+        {
+            if let Some(location) = inner
+                .sessions
+                .iter()
+                .find(|session| session.location.id == id)
+                .map(|session| Entry::from(&session.location))
+            {
+                inner.failures.retain(|failure| failure.location.id != id);
+                inner.failures.push(Failure { location, message });
+            }
+            let _ = entry_window(&mut inner, app);
+        }
+    } else if has_sessions {
+        if let Some(window) = app.get_webview_window(label) {
+            let _ = window.hide();
+        }
+    } else {
+        crate::lifecycle::request_quit(app);
+    }
 }
 pub(crate) fn authorization_expired(
     app: &tauri::AppHandle,

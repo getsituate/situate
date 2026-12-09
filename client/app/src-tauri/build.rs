@@ -12,6 +12,83 @@ fn report_native_phase(release: bool, phase: &str, arch: &str, started: Instant)
     }
 }
 
+fn build_ios_dictation() {
+    use std::{path::Path, process::Command};
+
+    let target = std::env::var("TARGET").expect("Rust target is required");
+    let (arch, sdk, suffix) = match target.as_str() {
+        "aarch64-apple-ios" => ("arm64", "iphoneos", ""),
+        "aarch64-apple-ios-sim" => ("arm64", "iphonesimulator", "-simulator"),
+        "x86_64-apple-ios" => ("x86_64", "iphonesimulator", "-simulator"),
+        _ => panic!("Unsupported iOS dictation target: {target}"),
+    };
+    for input in [
+        "tauri.conf.json",
+        "dictation/Package.swift",
+        "dictation/Package.resolved",
+        "dictation/Sources",
+    ] {
+        println!("cargo:rerun-if-changed={input}");
+    }
+    let config: serde_json::Value =
+        serde_json::from_str(include_str!("tauri.conf.json")).expect("Invalid Tauri configuration");
+    let minimum = config["bundle"]["iOS"]["minimumSystemVersion"]
+        .as_str()
+        .expect("iOS minimum system version is required");
+    let triple = format!("{arch}-apple-ios{minimum}{suffix}");
+    let sdk_path = Command::new("xcrun")
+        .args(["--sdk", sdk, "--show-sdk-path"])
+        .output()
+        .expect("An iOS SDK is required");
+    assert!(sdk_path.status.success(), "Could not locate {sdk}");
+    let sdk_path = String::from_utf8(sdk_path.stdout).unwrap();
+    let scratch = format!("dictation/.build/{target}");
+    let args = [
+        "build",
+        "--package-path",
+        "dictation",
+        "--scratch-path",
+        &scratch,
+        "--triple",
+        &triple,
+        "--sdk",
+        sdk_path.trim(),
+        "--disable-automatic-resolution",
+        "-c",
+        "release",
+        "--product",
+        "SituateDictation",
+    ];
+    // SwiftPM compiles the manifest for macOS even when its product targets iOS.
+    let mut swift = Command::new("swift");
+    swift.env_remove("SDKROOT").args(args);
+    let status = swift.status().expect("Swift 6.2 or later is required");
+    assert!(
+        status.success(),
+        "Could not build the iOS dictation runtime"
+    );
+    let output = swift
+        .arg("--show-bin-path")
+        .output()
+        .expect("Could not locate the iOS dictation runtime");
+    assert!(output.status.success());
+    let directory = String::from_utf8(output.stdout).unwrap();
+    let directory = directory.trim();
+    assert!(Path::new(directory).join("libSituateDictation.a").is_file());
+    println!("cargo:rustc-link-search=native={directory}");
+    println!("cargo:rustc-link-lib=static=SituateDictation");
+    println!("cargo:rustc-link-lib=dylib=c++");
+    for framework in [
+        "AVFAudio",
+        "AVFoundation",
+        "CoreML",
+        "Accelerate",
+        "Network",
+    ] {
+        println!("cargo:rustc-link-lib=framework={framework}");
+    }
+}
+
 fn main() {
     google_build::write_config();
     println!("cargo:rerun-if-env-changed=SITUATE_MODELS_DEV_RELEASE_INPUT");
@@ -60,6 +137,53 @@ fn main() {
         );
     }
     let target_os = std::env::var("CARGO_CFG_TARGET_OS");
+    println!(
+        "cargo:rustc-check-cfg=cfg(ios_shell_preview, ios_shell_device_smoke, ios_shell_worker)"
+    );
+    let simulator_shell = std::env::var_os("CARGO_FEATURE_IOS_SHELL_PREVIEW").is_some();
+    let device_shell = std::env::var_os("CARGO_FEATURE_IOS_SHELL_DEVICE_SMOKE").is_some();
+    let worker_shell = std::env::var_os("CARGO_FEATURE_IOS_SHELL_WORKER_PREVIEW").is_some();
+    let beta_shell = std::env::var_os("CARGO_FEATURE_IOS_SHELL_WORKER_BETA").is_some();
+    if target_os.as_deref() == Ok("ios")
+        && (simulator_shell || device_shell || worker_shell || beta_shell)
+    {
+        let abi = std::env::var("CARGO_CFG_TARGET_ABI");
+        let profile = std::env::var("PROFILE");
+        let native_smoke = std::env::var_os("CARGO_FEATURE_NATIVE_SMOKE").is_some();
+        println!("cargo:rerun-if-env-changed=SITUATE_IOS_SHELL_BETA");
+        assert!(
+            simulator_shell as u8 + device_shell as u8 + worker_shell as u8 + beta_shell as u8 == 1
+                && if beta_shell {
+                    profile.as_deref() == Ok("release")
+                        && abi.as_deref() == Ok("")
+                        && !native_smoke
+                        && std::env::var("SITUATE_IOS_SHELL_BETA").as_deref()
+                            == Ok("app-store-connect")
+                } else if device_shell {
+                    profile.as_deref() == Ok("debug") && abi.as_deref() == Ok("") && !native_smoke
+                } else {
+                    profile.as_deref() == Ok("debug") && abi.as_deref() == Ok("sim")
+                },
+            "Select exactly one iOS shell variant for its test or App Store Connect build"
+        );
+        if device_shell {
+            println!("cargo:rustc-cfg=ios_shell_device_smoke");
+        }
+        println!("cargo:rustc-cfg=ios_shell_preview");
+        let bridge = if worker_shell || beta_shell {
+            println!("cargo:rustc-cfg=ios_shell_worker");
+            "ios-shell/worker-host.m"
+        } else {
+            "ios-shell/bridge.m"
+        };
+        println!("cargo:rerun-if-changed={bridge}");
+        println!("cargo:rustc-link-lib=framework=Foundation");
+        cc::Build::new()
+            .file(bridge)
+            .flag("-fobjc-arc")
+            .flag("-fblocks")
+            .compile("situate_ios_shell_bridge");
+    }
     let direct_release = std::env::var("SITUATE_DISTRIBUTION").as_deref() == Ok("direct")
         && std::env::var("PROFILE").as_deref() == Ok("release");
     let direct_macos_release = direct_release && target_os.as_deref() == Ok("macos");
@@ -127,6 +251,9 @@ fn main() {
         .expect("Could not prepare the Tauri build");
     } else {
         tauri_build::build();
+    }
+    if target_os.as_deref() == Ok("ios") {
+        build_ios_dictation();
     }
     if let Some(arch) = dictation_arch {
         println!("cargo:rerun-if-changed=dictation/Package.swift");

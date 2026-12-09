@@ -589,7 +589,7 @@ pub(crate) fn authorize_tool(
     arguments: &Value,
 ) -> Result<ToolAuthorization, String> {
     #[cfg(feature = "native-smoke")]
-    if crate::agent_e2e::enabled() && tool_name == "shell" {
+    if crate::agent_e2e::shell_disabled() && tool_name == "shell" {
         return Err("native.shell.unavailable".into());
     }
     let state = app.state::<Ai>();
@@ -698,15 +698,21 @@ pub(crate) fn local_storage(
     location: &situate_core::workspaces::Location,
 ) -> Result<Storage, String> {
     let access = crate::files::CoordinatedAccess::begin(app, location)?;
-    let path =
-        crate::files::local_root(app, location)?.ok_or("native.ai.access.providerStorage")?;
-    let storage = Storage::open(&path, &location.id)?;
+    let storage = open_workspace_storage(app, location)?;
     if access.needs_release() {
         let releases = app.state::<Ai>().release_operations(&location.id)?;
         Ok(storage.with_access_guard(releases.guard(access)))
     } else {
         Ok(storage)
     }
+}
+fn open_workspace_storage(
+    app: &tauri::AppHandle,
+    location: &situate_core::workspaces::Location,
+) -> Result<Storage, String> {
+    let path =
+        crate::files::local_root(app, location)?.ok_or("native.ai.access.providerStorage")?;
+    Storage::open(&path, &location.id)
 }
 fn storage(
     app: &tauri::AppHandle,
@@ -720,8 +726,22 @@ pub(crate) fn unrecovered_storage(
     app: &tauri::AppHandle,
     location: &situate_core::workspaces::Location,
 ) -> Result<Storage, String> {
+    attach_device_store(app, local_storage(app, location)?)
+}
+fn attach_device_store(app: &tauri::AppHandle, storage: Storage) -> Result<Storage, String> {
     let directory = credential_directory(app)?;
-    local_storage(app, location)?.with_device_store(&directory)
+    #[cfg(target_os = "ios")]
+    {
+        let documents = app
+            .path()
+            .document_dir()
+            .map_err(|_| KEY_ERROR)?
+            .canonicalize()
+            .map_err(|_| KEY_ERROR)?;
+        storage.with_ios_device_store(&directory, &documents)
+    }
+    #[cfg(not(target_os = "ios"))]
+    storage.with_device_store(&directory)
 }
 fn recover_storage(storage: &Storage, keys: &impl KeyStore) -> Result<(), String> {
     if !storage.has_pending_connection_publication()? && !storage.has_connection_key_allocation()? {
@@ -1099,6 +1119,28 @@ pub fn ensure_idle(app: &tauri::AppHandle, scope: &str) -> Result<(), String> {
     }
     app.state::<Ai>().ensure_idle(scope)
 }
+#[cfg(ios_shell_worker)]
+pub(crate) fn hold_active_conversation_close(
+    app: &tauri::AppHandle,
+    scope: &str,
+) -> Result<bool, String> {
+    if !app
+        .state::<conversations::Conversations>()
+        .has_active(scope)?
+    {
+        return Ok(false);
+    }
+    if crate::lifecycle::quit_pending(app) || crate::recovery::admission_held(app, Some(scope)) {
+        return Err("native.workspace.close.quitting".into());
+    }
+    app.state::<Ai>()
+        .closing
+        .lock()
+        .map_err(|_| NETWORK_ERROR)?
+        .insert(scope.into());
+    Ok(true)
+}
+
 pub fn prepare_close(app: &tauri::AppHandle, scope: &str, window: &str) -> Result<bool, String> {
     crate::ai_executor::prepare_close(app, scope)?;
     app.state::<Ai>()

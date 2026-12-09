@@ -812,9 +812,13 @@ export function prepareDistributionProjectSpec(
       "Unexpected generated iOS build phase. Check the pinned Tauri CLI and project.yml.",
     );
   // Rust's static archive still needs libgit2's dynamic system libraries at the final link.
-  source = source.replace(
-    dependencies,
-    "$&\n$1  - sdk: libz.tbd\n$1  - sdk: libiconv.tbd",
+  const libraries = ["libz.tbd", "libiconv.tbd"].filter(
+    (library) => !source.includes(`- sdk: ${library}\n`),
+  );
+  source = source.replace(dependencies, (line, indent) =>
+    [line, ...libraries.map((library) => `${indent}  - sdk: ${library}`)].join(
+      "\n",
+    ),
   );
   source = source.replace(
     /^( +)- path: Externals\n(?:\1 {2}excludes:.*\n)?/m,

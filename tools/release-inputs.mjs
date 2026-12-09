@@ -385,6 +385,17 @@ export function assembleReleaseInputs(
   verifyReleaseInputs(manifest, catalogBytes);
   return { manifest, catalog, catalogBytes, fragmentDigest };
 }
+export function releaseBuildEnvironment(manifest, catalogFile) {
+  return {
+    SITUATE_RELEASE_VERSION: manifest.version,
+    SITUATE_RELEASE_HISTORY_FILE: catalogFile,
+    SITUATE_RELEASE_HISTORY_SHA256: manifest.history.contentSha256,
+    SITUATE_MIGRATION_MINIMUM_VERSIONS: canonical(
+      manifest.migrationMinimumVersions ?? {},
+    ),
+  };
+}
+
 export function writeReleaseInputs(
   directory,
   inputs,
@@ -423,13 +434,6 @@ export function writeReleaseInputs(
     manifestFile,
     catalogFile,
     catalogSha256: inputs.manifest.history.sha256,
-    environment: {
-      SITUATE_RELEASE_VERSION: inputs.manifest.version,
-      SITUATE_RELEASE_HISTORY_FILE: catalogFile,
-      SITUATE_RELEASE_HISTORY_SHA256: inputs.manifest.history.contentSha256,
-      SITUATE_MIGRATION_MINIMUM_VERSIONS: canonical(
-        inputs.manifest.migrationMinimumVersions ?? {},
-      ),
-    },
+    environment: releaseBuildEnvironment(inputs.manifest, catalogFile),
   };
 }

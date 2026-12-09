@@ -1,0 +1,34 @@
+{
+  "schemaVersion": 2,
+  "id": "archive-loading-indicator",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": [
+        {
+          "id": "archive-loading-indicator",
+          "type": "fixed",
+          "platforms": ["macos"],
+          "title": "See archived conversations immediately",
+          "paragraphs": [
+            "Previously loaded conversations appear as soon as you reopen the archive in the sidebar. The archive refreshes in the background without showing a loading indicator. When more conversations are available, use “Load older conversations” at the end of the list."
+          ]
+        }
+      ]
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": [
+        {
+          "id": "archive-loading-indicator",
+          "type": "fixed",
+          "platforms": ["macos"],
+          "title": "Archivierte Gespräche sofort sehen",
+          "paragraphs": [
+            "Wenn du das Archiv in der Seitenleiste erneut öffnest, siehst du bereits geladene Gespräche sofort. Situate aktualisiert die Liste im Hintergrund ohne Ladeanzeige. Weitere Einträge findest du über „Ältere Gespräche laden“ am Listenende."
+          ]
+        }
+      ]
+    }
+  }
+}

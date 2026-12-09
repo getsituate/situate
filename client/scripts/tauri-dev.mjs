@@ -9,7 +9,7 @@ export function tauriDevCommand(
   url,
   args = [],
   env = {},
-  { appDataRoot } = {},
+  { appDataRoot, productName, runner } = {},
 ) {
   if (
     appDataRoot &&
@@ -28,7 +28,8 @@ export function tauriDevCommand(
       "dev",
       "--config",
       JSON.stringify({
-        build: { beforeDevCommand: "", devUrl: url },
+        productName,
+        build: { beforeDevCommand: "", devUrl: url, runner },
         ...(appDataRoot
           ? { app: { appDirectoriesOverride: appDataRoot } }
           : {}),
@@ -48,6 +49,8 @@ export async function runTauriDev({
   args = [],
   env = {},
   appDataRoot,
+  productName,
+  runner,
 }) {
   let child;
   let stopping;
@@ -68,6 +71,8 @@ export async function runTauriDev({
     if (stopping) return 0;
     const command = tauriDevCommand(root, server.url, args, env, {
       appDataRoot,
+      productName,
+      runner,
     });
     console.log(`Development server: ${server.url}`);
     child = launch(command);
@@ -89,13 +94,15 @@ export async function startTauriDev(
   root,
   env = {},
   args = process.argv.slice(2),
-  { appDataRoot } = {},
+  { appDataRoot, productName, runner } = {},
 ) {
   const vite = await import("vite");
   return runTauriDev({
     root,
     env,
     appDataRoot,
+    productName,
+    runner,
     start: () =>
       startBrowserServer(vite, {
         root,

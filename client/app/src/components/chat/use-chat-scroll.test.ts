@@ -109,6 +109,7 @@ async function view(
       ),
   );
   element.addEventListener("click", control.inspect, true);
+  element.addEventListener("focusin", control.revealFocusedControl);
   viewport.value = element;
   content.value = body;
   await flushPromises();
@@ -129,17 +130,26 @@ async function view(
   };
 }
 
-test("approaching the top loads history only while scrolling upward", async () => {
-  const chat = await view();
-  expect(chat.loadOlder).not.toHaveBeenCalled();
-  chat.move(300);
-  expect(chat.loadOlder).not.toHaveBeenCalled();
-  chat.move(150);
-  expect(chat.loadOlder).toHaveBeenCalledTimes(1);
-  chat.move(155);
-  resize();
-  expect(chat.loadOlder).toHaveBeenCalledTimes(1);
-});
+test.each([
+  { height: 600, start: 200 },
+  { height: 300, start: 300 },
+  { height: 120, start: 160 },
+])(
+  "upward scrolling starts loading at $start px from the top in a $height px viewport",
+  async ({ height, start }) => {
+    const chat = await view();
+    chat.dimensions.height = height;
+    resize();
+    expect(chat.loadOlder).not.toHaveBeenCalled();
+    chat.move(start + 1);
+    expect(chat.loadOlder).not.toHaveBeenCalled();
+    chat.move(start);
+    expect(chat.loadOlder).toHaveBeenCalledTimes(1);
+    chat.move(start + 1);
+    resize();
+    expect(chat.loadOlder).toHaveBeenCalledTimes(1);
+  },
+);
 
 test("upward wheel input at the top loads history even when the page is short", async () => {
   const chat = await view(undefined, 200);
@@ -333,6 +343,39 @@ test("a layout-induced scroll event does not cancel following", async () => {
   expect(chat.element.scrollTop).toBe(1400);
 });
 
+test("a scroll offset shifted without input returns to the live end", async () => {
+  const chat = await view();
+  chat.element.scrollTop = 756;
+  chat.control.capture();
+  expect(chat.element.scrollTop).toBe(800);
+});
+
+test.each([768, 800])(
+  "keeps an earlier focused control visible during growth with offset %s",
+  async (initialScrollTop) => {
+    const chat = await view();
+    const control = chat.body.querySelector("summary")!;
+    vi.spyOn(control, "getBoundingClientRect").mockImplementation(
+      () => new DOMRect(0, 768 - chat.element.scrollTop, 200, 44),
+    );
+    chat.element.scrollTop = initialScrollTop;
+    control.dispatchEvent(new FocusEvent("focusin", { bubbles: true }));
+    chat.control.capture();
+    chat.dimensions.contentHeight = 1500;
+    resize();
+    expect(chat.element.scrollTop).toBe(768);
+    expect(control.getBoundingClientRect().top).toBe(0);
+  },
+);
+
+test("an upward gesture without movement still follows when a short chat grows", async () => {
+  const chat = await view(undefined, 200);
+  chat.control.wheel(new WheelEvent("wheel", { deltaY: -120 }));
+  chat.dimensions.contentHeight = 1000;
+  resize();
+  expect(chat.element.scrollTop).toBe(800);
+});
+
 test.each(["summary", "work-history"] as const)(
   "inspecting %s suspends following even if the viewport is still at the end",
   async (target) => {
@@ -354,15 +397,24 @@ test.each(["summary", "work-history"] as const)(
   },
 );
 
-test("upward wheel input cancels a pending resize before the scroll event arrives", async () => {
+test("small upward scrolls can add up to leaving the live end", async () => {
   const chat = await view();
-  chat.control.wheel(new WheelEvent("wheel", { deltaY: -120 }));
+  for (const top of [760, 720, 680]) {
+    chat.control.wheel(new WheelEvent("wheel", { deltaY: -40 }));
+    chat.move(top);
+    expect(chat.element.scrollTop).toBe(top);
+    paint();
+  }
   chat.dimensions.contentHeight = 1500;
   resize();
-  expect(chat.element.scrollTop).toBe(800);
-  chat.move(680);
+  expect(chat.element.scrollTop).toBe(680);
+});
+
+test("returning to the end overrides a movement awaiting its scroll event", async () => {
+  const chat = await view();
+  chat.element.scrollTop = 100;
   chat.control.follow();
-  expect(chat.element.scrollTop).toBe(1300);
+  expect(chat.element.scrollTop).toBe(800);
 });
 
 test.each(["wheel", "touch"])(

@@ -1,14 +1,11 @@
 use crate::local_secret;
 use cap_fs_ext::{FollowSymlinks, OpenOptionsFollowExt};
-use cap_std::{
-    ambient_authority,
-    fs::{Dir, OpenOptions},
-};
+use cap_std::fs::{Dir, OpenOptions};
 use serde::{Deserialize, Serialize};
 use std::{
     fs::TryLockError,
     io::{Read, Write},
-    path::{Component, Path},
+    path::Path,
     sync::Mutex,
     time::{Duration, Instant},
 };
@@ -68,6 +65,7 @@ pub struct Storage {
         >,
     >,
     location: std::path::PathBuf,
+    ios_association: Option<std::path::PathBuf>,
     pub(crate) device: Option<Box<Storage>>,
     access_guard: Option<Box<dyn Send + Sync>>,
     conversation_lock_wait: Mutex<Option<Duration>>,
@@ -84,26 +82,13 @@ impl Drop for StorageLock {
 }
 impl Storage {
     pub fn open(path: &Path, scope: &str) -> Result<Self, String> {
-        let (root, components) = storage_root(path)?;
-        let mut dir = Dir::open_ambient_dir(root, ambient_authority()).map_err(|_| ERROR)?;
-        for component in components.chain([Component::Normal(std::ffi::OsStr::new(".situate"))]) {
-            match component {
-                Component::Normal(name) => {
-                    dir = cap_primitives::fs::open_dir_nofollow(
-                        &dir.into_std_file(),
-                        Path::new(name),
-                    )
-                    .map(Dir::from_std_file)
-                    .map_err(|_| ERROR)?;
-                }
-                _ => return Err(ERROR.into()),
-            }
-        }
+        let dir = crate::durable_storage::open_workspace_marker(path).map_err(|_| ERROR)?;
         Ok(Self {
             dir,
             scope: scope.into(),
             conversation_indexes: Default::default(),
             location: path.to_owned(),
+            ios_association: None,
             device: None,
             access_guard: None,
             conversation_lock_wait: Mutex::default(),
@@ -529,10 +514,6 @@ fn key_id_from(bytes: &[u8]) -> Result<String, String> {
     Ok(envelope.key_id)
 }
 
-fn storage_root(path: &Path) -> Result<(std::path::PathBuf, std::path::Components<'_>), String> {
-    situate_host::fs::storage_root(path).map_err(|_| ERROR.into())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -705,6 +686,8 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn unc_roots_parse_without_accessing_a_network_share() {
+        use situate_host::fs::storage_root;
+
         for (input, expected_root, expected_tail) in [
             (r"\\server\share", r"\\server\share\", ""),
             (r"\\server\share\", r"\\server\share\", ""),

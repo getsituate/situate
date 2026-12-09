@@ -3,6 +3,7 @@ import { t, localizeError } from "@situate/localization";
 import {
   computed,
   defineAsyncComponent,
+  inject,
   nextTick,
   onBeforeUnmount,
   onMounted,
@@ -12,8 +13,7 @@ import {
   useTemplateRef,
   watch,
 } from "vue";
-import { workspaceChat } from "../ai/chat";
-import { listConnections } from "../ai/api";
+import { workspaceChat, workspaceChatConnections } from "../ai/chat";
 import { modelRequestError } from "../ai/request-errors";
 import type { ActionIssue } from "../ai/chat-recovery";
 import { isRetiredSetupQuestion } from "../onboarding/questions";
@@ -25,6 +25,8 @@ import {
 import { filesRequest } from "../files/api";
 import { resolveReference } from "../files/reference-operations";
 import type { PresentationValue, ViewTarget } from "../layout/navigation";
+import { paneVisibility } from "../layout/pane-visibility";
+import { openInNewTabKey } from "../layout/tab-navigation";
 import {
   SituateButton,
   SituateIcon,
@@ -34,6 +36,7 @@ import {
   type ShortcutHint,
 } from "@situate/ui";
 import SituateErrorScreen from "./SituateErrorScreen.vue";
+import GuideLink from "../user-guide/GuideLink.vue";
 import ChatGreeting from "./chat/ChatGreeting.vue";
 import ChatAccessWelcome from "./chat/ChatAccessWelcome.vue";
 import { chooseGreeting } from "./chat/greetings";
@@ -95,6 +98,8 @@ const emit = defineEmits<{
   navigate: [target: ViewTarget, presentation?: PresentationValue];
   investigate: [issue: ActionIssue, workKey: string, split: boolean];
 }>();
+const paneVisible = inject(paneVisibility, undefined);
+const visible = computed(() => paneVisible?.value ?? true);
 const chat = computed(() =>
   props.workspaceScope
     ? workspaceChat(props.workspaceScope, props.conversationId)
@@ -207,9 +212,20 @@ const notice = computed(
   () => chat.value?.state.dictationNotice ?? localNotice.value,
 );
 watch(
-  [notice, confirmation, noticePresentation, () => props.navigationOpen],
+  [
+    notice,
+    confirmation,
+    noticePresentation,
+    visible,
+    () => props.navigationOpen,
+  ],
   () => {
-    if (notice.value && !confirmation.value && !props.navigationOpen) {
+    if (
+      visible.value &&
+      notice.value &&
+      !confirmation.value &&
+      !props.navigationOpen
+    ) {
       if (!noticePresentation.value) noticePresentation.value = noticeId;
     } else if (noticePresentation.value === noticeId)
       noticePresentation.value = null;
@@ -315,61 +331,53 @@ const settings = computed(() =>
       )
     : undefined,
 );
-const connectionInventory = ref<"empty" | "present" | "unreadable">();
-const checkingConnections = ref(false);
+const connections = computed(() =>
+  props.workspaceScope && !props.fixedChatMode
+    ? workspaceChatConnections(props.workspaceScope)
+    : undefined,
+);
+const connectionInventory = computed(() => connections.value?.state.result);
+const checkingConnections = computed(() => connections.value?.state.checking);
+const needsConnectionInventory = computed(() => {
+  const status = aiStatus.value;
+  return (
+    !!connections.value &&
+    !!status &&
+    !status.available &&
+    !status.config &&
+    !status.reason &&
+    status.modelInherited !== false
+  );
+});
 watch(
-  [() => props.workspaceScope, aiStatus, () => props.fixedChatMode],
-  async ([scope, status, fixed], [previousScope], onCleanup) => {
-    if (
-      !scope ||
-      fixed ||
-      !status ||
-      status.available ||
-      status.config ||
-      status.reason ||
-      status.modelInherited === false
-    ) {
-      connectionInventory.value = undefined;
-      checkingConnections.value = false;
-      return;
-    }
-    if (scope !== previousScope || connectionInventory.value !== "unreadable")
-      connectionInventory.value = undefined;
-    checkingConnections.value = true;
-    let current = true;
-    onCleanup(() => (current = false));
-    try {
-      const connections = await listConnections(scope);
-      if (current)
-        connectionInventory.value = connections.length ? "present" : "empty";
-    } catch {
-      if (current) connectionInventory.value = "unreadable";
-    } finally {
-      if (current) checkingConnections.value = false;
-    }
+  [connections, needsConnectionInventory],
+  ([service, needsInventory]) => {
+    if (needsInventory && service && !service.state.result)
+      void service.check();
   },
   { immediate: true },
 );
 const accessNotice = computed(() => {
   const status = aiStatus.value;
   if (
-    props.fixedChatMode ||
+    !connections.value ||
     loadError.value ||
     activeQuestion.value ||
-    !status ||
-    status.available
+    status?.available
   )
     return undefined;
   if (
-    status.config ||
-    status.modelInherited === false ||
-    status.reason === "native.ai.storage.associationRequired"
+    status?.config ||
+    status?.modelInherited === false ||
+    status?.reason === "native.ai.storage.associationRequired"
   )
     return { text: t("chat.checkConnection") };
+  if (needsConnectionInventory.value) {
+    if (connectionInventory.value === "present")
+      return { text: t("chat.selectConnection") };
+  } else if (status || chat.value?.state.error) return undefined;
   if (connectionInventory.value === "empty")
     return { text: t("chat.noConnection"), unconfigured: true };
-  if (connectionInventory.value === "present")
-    return { text: t("chat.selectConnection") };
   return undefined;
 });
 const canShowAccessWelcome = computed(() => {
@@ -377,7 +385,6 @@ const canShowAccessWelcome = computed(() => {
   return (
     state &&
     !props.fixedChatMode &&
-    !development.value &&
     !loadError.value &&
     !activeQuestion.value &&
     !questionActionPending.value &&
@@ -389,6 +396,13 @@ const canShowAccessWelcome = computed(() => {
 });
 const showAccessWelcome = computed(
   () => canShowAccessWelcome.value && accessNotice.value?.unconfigured,
+);
+const awaitingAccess = computed(
+  () =>
+    canShowAccessWelcome.value &&
+    chat.value?.state.ephemeral === false &&
+    ((needsConnectionInventory.value && !connectionInventory.value) ||
+      (!aiStatus.value && !chat.value.state.error)),
 );
 const accessRequested = ref(false);
 watch(chat, () => (accessRequested.value = false));
@@ -405,7 +419,10 @@ const accessReadError = computed(() => {
     return undefined;
   if (state?.error === "ai.aiAccessOrConversationHistoryCouldNotBeRead")
     return state.error;
-  if (connectionInventory.value === "unreadable")
+  if (
+    needsConnectionInventory.value &&
+    connectionInventory.value === "unreadable"
+  )
     return "chat.accessReadFailed";
   if (state?.ephemeral && settings.value?.state.error)
     return "ai.modelChoicesCouldNotBeRead";
@@ -433,18 +450,17 @@ async function retryAccess() {
   retryingAccess.value = true;
   try {
     const owner = chat.value;
+    const inventory = needsConnectionInventory.value
+      ? connections.value?.check()
+      : undefined;
     if (settings.value?.state.error) await settings.value.refresh();
-    await owner?.refresh();
+    await Promise.all([owner?.refresh(), inventory]);
   } finally {
     retryingAccess.value = false;
   }
 }
 function openAiSettings() {
-  emit(
-    "navigate",
-    { kind: "view", viewId: "settings" },
-    { page: "ai", detail: true },
-  );
+  emit("navigate", { kind: "view", viewId: "settings", contentId: "ai" });
 }
 const waiting = computed(
   () =>
@@ -660,6 +676,9 @@ const presentedError = computed(() => {
     return undefined;
   return !unsaved.value && state?.error;
 });
+const providerRejected = computed(
+  () => presentedError.value === "native.ai.protocol.providerRejected",
+);
 watch([chat, presentedError], () => {
   errorDismissed.value = false;
 });
@@ -667,6 +686,7 @@ watch(chat, () => {
   actionError.value = "";
 });
 async function dismissError() {
+  retainProviderErrorDismissal();
   errorDismissed.value = true;
   await nextTick();
   composer.value?.focus();
@@ -677,6 +697,31 @@ const initial =
   !Array.isArray(props.presentation)
     ? (props.presentation as Record<string, PresentationValue>)
     : {};
+const providerErrorWork = computed(() => {
+  const state = chat.value?.state;
+  const work = state?.workBlocks.at(-1);
+  return providerRejected.value &&
+    state &&
+    state.error === presentedError.value &&
+    work?.outcome === "error" &&
+    work.messageCount === state.transcript.length
+    ? work.id
+    : undefined;
+});
+let dismissedProviderWork =
+  typeof initial.dismissedProviderWork === "string"
+    ? initial.dismissedProviderWork
+    : undefined;
+const providerErrorWasDismissed = computed(
+  () =>
+    !!providerErrorWork.value &&
+    providerErrorWork.value === initial.dismissedProviderWork,
+);
+function retainProviderErrorDismissal() {
+  if (!providerErrorWork.value) return;
+  dismissedProviderWork = providerErrorWork.value;
+  publishPresentation();
+}
 const greetingKey = chooseGreeting(initial.greetingKey);
 const greetingSeen = initial.greetingSeen === true;
 const greetingText = computed(
@@ -712,6 +757,7 @@ function publishPresentation(): void {
     selectionDirection,
     greetingKey,
     greetingSeen: true,
+    ...(dismissedProviderWork ? { dismissedProviderWork } : {}),
     ...(developmentPresentation.value !== null
       ? { development: developmentPresentation.value }
       : {}),
@@ -740,7 +786,7 @@ function captureSelection(event: Event): void {
 const chatScroll = useChatScroll(
   scroll,
   transcriptContent,
-  hasHistory,
+  computed(() => visible.value && hasHistory.value),
   Object.hasOwn(initial, "scrollTop") ? scrollTop : undefined,
   (top) => {
     scrollTop = top;
@@ -817,11 +863,14 @@ function attachDroppedFiles(event: CustomEvent<string>) {
   if (!composer.value || loadError.value || props.navigationOpen) return;
   void chat.value?.attachDroppedFiles(event.detail);
 }
+const openInNewTab = inject(openInNewTabKey, undefined);
 let referenceNavigation = 0;
 async function openReference(
   reference: ContentReference,
   useDefaultApplication = false,
+  inNewTab = false,
 ): Promise<void> {
+  if (inNewTab && !openInNewTab) return;
   const scope = props.workspaceScope,
     owner = chat.value;
   const navigation = ++referenceNavigation;
@@ -859,7 +908,12 @@ async function openReference(
         ? { revision: reference.revision }
         : {}),
     };
-    if (reference.kind === "live") emit("navigate", target, { reference });
+    if (inNewTab)
+      openInNewTab?.(
+        target,
+        reference.kind === "live" ? { reference } : undefined,
+      );
+    else if (reference.kind === "live") emit("navigate", target, { reference });
     else emit("navigate", target);
   } catch (error) {
     if (current()) actionError.value = error;
@@ -1065,7 +1119,11 @@ defineExpose({
       <div
         v-if="!awaitingHistory"
         class="empty-chat"
-        :class="{ 'has-history': hasHistory, 'development-chat': development }"
+        :class="{
+          'has-history': hasHistory,
+          'development-chat': development,
+          'has-access-welcome': showAccessWelcome,
+        }"
       >
         <div class="welcome">
           <ChatGreeting
@@ -1081,13 +1139,26 @@ defineExpose({
             class="transcript-scroll"
             :class="{
               'transcript-scroll--faded': chatScroll.awayFromEnd.value,
+              'transcript-scroll--has-earlier': chat.state.historyBefore,
             }"
             tabindex="-1"
             @scroll="captureScroll"
             @wheel.passive="chatScroll.wheel"
+            @keydown.up.down.page-up.page-down.home.end.space.tab="
+              chatScroll.noteScrollInput
+            "
+            @touchmove.passive="chatScroll.noteScrollInput"
+            @pointerdown.self="chatScroll.noteScrollInput"
+            @focusin="chatScroll.revealFocusedControl"
             @click.capture="chatScroll.inspect"
           >
             <div ref="transcriptContent">
+              <SituateLoading
+                placement="inline"
+                :pending="!!chat.state.historyLoading"
+                :label="t('chat.loadingEarlierMessages')"
+                class="earlier-messages-loading"
+              />
               <div
                 v-if="submittedReferences.length"
                 class="content-references submitted-references"
@@ -1101,6 +1172,9 @@ defineExpose({
                   class="reference-open"
                   :aria-label="t('references.open', { path: reference.path })"
                   @click="openReference(reference)"
+                  @mousedown.middle.prevent="
+                    openReference(reference, false, true)
+                  "
                 >
                   <SituateIcon name="notes" />
                   <span data-localization-content="user">{{
@@ -1111,18 +1185,14 @@ defineExpose({
                   }}</span>
                 </SituateButton>
               </div>
-              <SituateLoading
-                v-if="chat.state.historyLoading"
-                placement="inline"
-                pending
-                :label="t('chat.loadingEarlierMessages')"
-                class="earlier-messages-loading"
-              />
               <ChatTranscript
                 :key="`${workspaceScope}:${conversationId ?? ''}`"
                 :messages="displayedTranscript"
                 :message-offset="chat.state.messageOffset"
-                :open-reference="(reference) => openReference(reference, true)"
+                :open-reference="
+                  (reference, inNewTab) =>
+                    openReference(reference, true, inNewTab)
+                "
                 @preview="questionPreview = $event"
                 :questions="questions"
                 :notices="chat.state.pluginNotices"
@@ -1174,7 +1244,7 @@ defineExpose({
           >
             <SituateDialog
               v-if="presentedError && !unsaved && !loadError"
-              :open="!errorDismissed"
+              :open="visible && !errorDismissed && !providerErrorWasDismissed"
               :aria-labelledby="`${titleId}-error-title`"
               :aria-describedby="`${titleId}-error-description`"
               @cancel.prevent="dismissError"
@@ -1185,13 +1255,19 @@ defineExpose({
                     t(
                       accessReadError && presentedError === accessReadError
                         ? "chat.accessReadFailedTitle"
-                        : "chat.actionFailed",
+                        : providerRejected
+                          ? "chat.modelProviderErrorTitle"
+                          : "chat.actionFailed",
                     )
                   }}
                 </h2>
               </template>
               <p :id="`${titleId}-error-description`" role="alert">
-                {{ localizeError(presentedError) }}
+                {{
+                  providerRejected
+                    ? t("chat.modelProviderErrorMessage")
+                    : localizeError(presentedError)
+                }}
               </p>
               <template #actions>
                 <slot name="error-actions" />
@@ -1210,11 +1286,19 @@ defineExpose({
                 >
                   {{ t("settings.ai.dismiss") }}
                 </SituateButton>
+                <GuideLink
+                  v-if="providerRejected"
+                  destination="modelProviderError"
+                  @opening="retainProviderErrorDismissal"
+                  @opened="errorDismissed = true"
+                >
+                  {{ t("userGuide.openHelp") }}
+                </GuideLink>
               </template>
             </SituateDialog>
             <SituateDialog
               v-if="unsaved"
-              :open="unsaved && !saveFailureDismissed"
+              :open="visible && !saveFailureDismissed"
               :aria-labelledby="`${titleId}-save-title`"
               :aria-describedby="`${titleId}-save-description`"
               @cancel.prevent="saveFailureDismissed = true"
@@ -1278,6 +1362,9 @@ defineExpose({
                 class="reference-open"
                 :aria-label="t('references.open', { path: reference.path })"
                 @click="openReference(reference)"
+                @mousedown.middle.prevent="
+                  openReference(reference, false, true)
+                "
               >
                 <span data-localization-content="user">{{
                   reference.path
@@ -1348,7 +1435,12 @@ defineExpose({
                   v-if="showAccessWelcome"
                   ref="accessWelcome"
                   :compact="hasHistory || !!chat?.state.draftAttachments.length"
-                  :covered="navigationOpen || !!notice || !!confirmation"
+                  :covered="
+                    navigationOpen ||
+                    !!notice ||
+                    !!confirmation ||
+                    (!!development && developmentCovered)
+                  "
                   @settings="openAiSettings"
                 />
                 <div v-else-if="accessNotice" class="chat-access">
@@ -1379,7 +1471,8 @@ defineExpose({
                 <ChatComposer
                   v-if="
                     chat &&
-                    (chat.state.draftAttachments.length || !showAccessWelcome)
+                    (chat.state.draftAttachments.length ||
+                      (!showAccessWelcome && !awaitingAccess))
                   "
                   ref="composer"
                   v-model:draft="chat.state.draft"
@@ -1463,6 +1556,9 @@ defineExpose({
                           t('references.open', { path: reference.path })
                         "
                         @click="openReference(reference, true)"
+                        @mousedown.middle.prevent="
+                          openReference(reference, true, true)
+                        "
                       >
                         <ChatAttachmentPreview
                           :scope="workspaceScope"
@@ -1531,7 +1627,7 @@ defineExpose({
     <SituateDialog
       v-if="questionPreview"
       class="question-preview-dialog"
-      :open="true"
+      :open="visible"
       :aria-labelledby="previewTitleId"
       @cancel.prevent="questionPreview = undefined"
     >
@@ -1748,7 +1844,7 @@ defineExpose({
 .development-chat .transcript-scroll :deep(.messages) {
   max-width: 688px;
 }
-.development-chat.has-history .chat-footer {
+.development-chat.has-history:not(.has-access-welcome) .chat-footer {
   max-width: 744px;
   padding: 12px 28px
     max(22px, var(--app-safe-area-bottom, env(safe-area-inset-bottom, 0px)));
@@ -1758,16 +1854,6 @@ defineExpose({
   flex-wrap: wrap;
   gap: var(--situate-space-1-5);
   margin-block: var(--situate-space-2);
-}
-.earlier-messages-loading {
-  position: sticky;
-  inset-block-start: 0;
-  z-index: 1;
-  block-size: 0;
-}
-.earlier-messages-loading:not(:empty) > :deep(span) {
-  align-self: flex-start;
-  background: var(--situate-surface);
 }
 .content-references button,
 .inherit-model {
@@ -1916,6 +2002,20 @@ h1:focus:where(html:not([data-input-modality="pointer"]) *) {
   max-width: 640px;
   margin-inline: auto;
 }
+.has-history .transcript-scroll.transcript-scroll--has-earlier {
+  padding-block-start: 0;
+}
+.transcript-scroll--has-earlier .earlier-messages-loading {
+  /* Reserve the top inset before the delayed status appears. */
+  min-block-size: var(--situate-space-12);
+}
+.transcript-scroll .earlier-messages-loading[data-pending] {
+  align-items: center;
+  justify-content: center;
+  padding-block: var(--situate-space-1);
+  font-size: var(--situate-text-caption);
+  text-align: center;
+}
 .chat-scroll-controls {
   position: relative;
   flex: none;
@@ -2027,7 +2127,7 @@ h1:focus:where(html:not([data-input-modality="pointer"]) *) {
   .development-chat .transcript-scroll {
     padding: var(--situate-space-6) var(--situate-space-4-5);
   }
-  .development-chat.has-history .chat-footer {
+  .development-chat.has-history:not(.has-access-welcome) .chat-footer {
     padding: var(--situate-space-2-5) var(--situate-space-4)
       var(--situate-space-4);
   }

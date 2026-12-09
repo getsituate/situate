@@ -107,6 +107,7 @@ func permittedProviderURL(_ raw: String) -> URL? {
     let paths: [String: Set<String>] = [
         "auth.openai.com": ["/api/accounts/authorize", "/oauth/authorize", "/codex/device"],
         "openrouter.ai": ["/auth"],
+        "accounts.google.com": ["/o/oauth2/v2/auth"],
     ]
     return paths[host]?.contains(parts.percentEncodedPath) == true ? url : nil
 }

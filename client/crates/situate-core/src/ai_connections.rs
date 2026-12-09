@@ -1,5 +1,8 @@
 use super::*;
 
+#[cfg(any(target_os = "ios", test))]
+#[path = "ai_ios_associations.rs"]
+mod ios_associations;
 #[cfg(test)]
 #[path = "ai_connections_tests.rs"]
 mod tests;
@@ -111,21 +114,13 @@ impl Storage {
         if path.starts_with(&self.location) {
             return Err(ERROR.into());
         }
-        let (root, components) = storage_root(path)?;
-        let mut dir = Dir::open_ambient_dir(root, ambient_authority()).map_err(|_| ERROR)?;
-        for component in components {
-            let Component::Normal(name) = component else {
-                return Err(ERROR.into());
-            };
-            dir = cap_primitives::fs::open_dir_nofollow(&dir.into_std_file(), Path::new(name))
-                .map(Dir::from_std_file)
-                .map_err(|_| ERROR)?;
-        }
+        let dir = crate::durable_storage::open_storage_dir(path).map_err(|_| ERROR)?;
         self.device = Some(Box::new(Storage {
             dir,
             scope: String::new(),
             conversation_indexes: Default::default(),
             location: path.to_owned(),
+            ios_association: None,
             device: None,
             access_guard: None,
             conversation_lock_wait: Default::default(),
@@ -135,12 +130,25 @@ impl Storage {
     fn device(&self) -> Result<&Storage, String> {
         self.device.as_deref().ok_or_else(|| ERROR.into())
     }
+    fn association_location(&self) -> &Path {
+        self.ios_association.as_deref().unwrap_or(&self.location)
+    }
+    fn save_bindings(&self, mut bindings: Binding) -> Result<(), String> {
+        if self.ios_association.is_some() {
+            bindings.version = 2;
+        }
+        publish(
+            self.device()?,
+            "associations.json",
+            &serde_json::to_vec(&bindings).map_err(|_| ERROR)?,
+        )
+    }
     fn existing_workspace_identity(&self) -> Result<Option<String>, String> {
         Ok(self
             .bindings()?
             .locations
             .into_iter()
-            .find(|(_, location)| location == &self.location)
+            .find(|(_, location)| location == self.association_location())
             .map(|(id, _)| id))
     }
     fn workspace_identity(&self) -> Result<String, String> {
@@ -152,19 +160,15 @@ impl Storage {
         if let Some((id, _)) = bindings
             .locations
             .iter()
-            .find(|(_, location)| **location == self.location)
+            .find(|(_, location)| *location == self.association_location())
         {
             return Ok(id.clone());
         }
         let identity = id();
         bindings
             .locations
-            .insert(identity.clone(), self.location.clone());
-        publish(
-            self.device()?,
-            "associations.json",
-            &serde_json::to_vec(&bindings).map_err(|_| ERROR)?,
-        )?;
+            .insert(identity.clone(), self.association_location().to_owned());
+        self.save_bindings(bindings)?;
         Ok(identity)
     }
     pub fn connection_manifest(&self) -> Result<Option<Manifest>, String> {
@@ -208,13 +212,29 @@ impl Storage {
             });
         };
         let binding: Binding = serde_json::from_slice(&bytes).map_err(|_| INVALID)?;
-        if binding.version != 1 || binding.locations.keys().any(|id| !valid_id(id)) {
+        if !matches!(binding.version, 1 | 2)
+            || binding.locations.iter().any(|(id, path)| {
+                !valid_id(id)
+                    || !(path.is_absolute()
+                        || (binding.version == 2
+                            && path.starts_with("ios-documents")
+                            && path
+                                .components()
+                                .all(|part| matches!(part, std::path::Component::Normal(_)))))
+            })
+        {
             return Err(INVALID.into());
         }
         Ok(binding)
     }
     fn authorize(&self, manifest: &Manifest) -> Result<(), String> {
-        if self.bindings()?.locations.get(&manifest.workspace_id) != Some(&self.location) {
+        if self
+            .bindings()?
+            .locations
+            .get(&manifest.workspace_id)
+            .map(|location| location.as_path())
+            != Some(self.association_location())
+        {
             return Err(ASSOCIATION_REQUIRED.into());
         }
         Ok(())
@@ -490,14 +510,11 @@ impl Storage {
     fn bind(&self, manifest: &Manifest) -> Result<(), String> {
         let _transaction = self.device()?.lock_named("associations.lock")?;
         let mut bindings = self.bindings()?;
-        bindings
-            .locations
-            .insert(manifest.workspace_id.clone(), self.location.clone());
-        publish(
-            self.device()?,
-            "associations.json",
-            &serde_json::to_vec(&bindings).map_err(|_| ERROR)?,
-        )
+        bindings.locations.insert(
+            manifest.workspace_id.clone(),
+            self.association_location().to_owned(),
+        );
+        self.save_bindings(bindings)
     }
     pub fn new_connection_id() -> String {
         id()

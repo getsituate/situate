@@ -13,6 +13,20 @@ let root = files.temporaryDirectory.appendingPathComponent(
 try files.createDirectory(at: root, withIntermediateDirectories: false)
 defer { try? files.removeItem(at: root) }
 
+let documents = root.appendingPathComponent("Documents", isDirectory: true)
+let child = documents.appendingPathComponent("Subfolder", isDirectory: true)
+let sibling = root.appendingPathComponent("Documents elsewhere", isDirectory: true)
+for folder in [child, sibling] {
+    try files.createDirectory(at: folder, withIntermediateDirectories: true)
+}
+let escape = documents.appendingPathComponent("Escape")
+try files.createSymbolicLink(at: escape, withDestinationURL: sibling)
+precondition(relativeWorkspaceDocumentsPath(documents, root: documents) == "")
+precondition(relativeWorkspaceDocumentsPath(child, root: documents) == "Subfolder")
+for rejected in [root, sibling, escape] {
+    precondition(relativeWorkspaceDocumentsPath(rejected, root: documents) == nil)
+}
+
 let garden = try NewWorkspaceDirectory(parentURL: root, name: "Garden")
 try garden.initialize()
 try garden.requireCurrent()
@@ -21,6 +35,24 @@ let markerContents = try files.contentsOfDirectory(
     atPath: garden.url.appendingPathComponent(".situate").path)
 precondition(contents == [".situate"])
 precondition(markerContents == ["workspace.json"])
+
+let newSetup = try NewWorkspaceDirectory(parentURL: root, name: "New Setup")
+let initialOnboarding = Data("{\"version\":1,\"record\":{\"step\":\"access\"}}\n".utf8)
+try newSetup.initialize(onboarding: initialOnboarding)
+let setupContents = try files.contentsOfDirectory(atPath: newSetup.url.path)
+let setupMarker = newSetup.url.appendingPathComponent(".situate")
+let setupMarkerContents = try files.contentsOfDirectory(atPath: setupMarker.path)
+let persistedOnboarding = try Data(
+    contentsOf: setupMarker.appendingPathComponent("native-onboarding.json"))
+precondition(setupContents == [".situate"])
+precondition(Set(setupMarkerContents) == Set(["workspace.json", "native-onboarding.json"]))
+precondition(persistedOnboarding == initialOnboarding)
+precondition(WorkspaceIdentity.admit(at: newSetup.url) != nil)
+
+let incompleteSetup = try NewWorkspaceDirectory(parentURL: root, name: "Incomplete Setup")
+expectFailure { try incompleteSetup.initialize(onboarding: Data()) }
+precondition(!files.fileExists(atPath: incompleteSetup.url.appendingPathComponent(".situate").path))
+
 let originalIdentity = WorkspaceIdentity.admit(at: garden.url)!
 precondition(WorkspaceIdentity.admit(at: garden.url) == originalIdentity)
 let independent = try NewWorkspaceDirectory(parentURL: root, name: "Independent")

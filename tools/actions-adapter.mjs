@@ -113,14 +113,18 @@ export function matrices(plan) {
 }
 export function verificationNeeds(plan, jobs) {
   const shared = jobs[verifyMacosJob];
+  const iosSelected = plan.workflow === "verify" && plan.iosSimulator === true;
+  if (iosSelected && shared?.outputs?.["ios-simulator-result"] !== "success")
+    throw new Error("The required iOS Simulator smoke test did not pass.");
   if (!shared) return jobs;
-  const selected = plan.lanes.some(({ id }) => verifyMacosLanes.includes(id));
-  if (shared.result !== (selected ? "success" : "skipped"))
+  const runsSharedJob =
+    iosSelected || plan.lanes.some(({ id }) => verifyMacosLanes.includes(id));
+  if (shared.result !== (runsSharedJob ? "success" : "skipped"))
     throw new Error(`Unexpected ${verifyMacosJob} job result.`);
   const needs = { ...jobs };
   for (const id of verifyMacosLanes) {
     needs[id] = {
-      result: selected ? shared.outputs?.[`${id}-result`] : "skipped",
+      result: runsSharedJob ? shared.outputs?.[`${id}-result`] : "skipped",
       outputs: {
         receipt: shared.outputs?.[`${id}-receipt`],
         evidence: shared.outputs?.[`${id}-evidence`],
@@ -686,6 +690,7 @@ export async function main(
           ? {
               plan: encodeVerifyPlan(plan),
               lanes: plan.lanes.map(({ id }) => id),
+              ios_simulator: String(plan.iosSimulator === true),
             }
           : { plan }),
         digest: digest(plan),

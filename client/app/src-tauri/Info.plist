@@ -4,4 +4,5 @@
   <key>UIFileSharingEnabled</key><true/>
   <key>LSSupportsOpeningDocumentsInPlace</key><true/>
   <key>NSLocalNetworkUsageDescription</key><string>Situate connects to model servers on your local network when you choose them.</string>
+  <key>NSMicrophoneUsageDescription</key><string>Situate uses the microphone to turn your speech into an editable chat draft on this device.</string>
 </dict></plist>

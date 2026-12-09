@@ -2,7 +2,11 @@
 
 Write and review Situate's help for people using the product. Start with what the reader wants to do, learn, decide, or fix. Assume readers know their own work and care about how they organize it, but may be new to AI tools. Do not assume technical expertise or familiarity with a particular organizational method.
 
+Keep feature references separate from guides that walk readers through a task. A reference explains what a part of Situate does, where to find it, and what its controls do. A task guide leads to a result the reader can check. When both help, link between them where the reader needs the other kind of answer.
+
 When a guide introduces AI-assisted work, show what the reader decides, what they ask Situate to handle, and how they check the result. Use everyday tasks to show how notes, tasks, and documents can support later work. Explain this through the example where it helps the reader, without adding a product overview to every procedure.
+
+When readers ask Situate to build or adapt something, show how to try a small first version, inspect what Situate built, and request a specific change if it doesn’t fit. Distinguish steps that always apply from choices that depend on the result, the provider, or the reader’s access. Introduce implementation details only when they affect what the reader needs to do.
 
 Follow `AGENTS.md`. Read `design/brand/docs/voice.md` for terminology, tone, and product claims. Use `docs/user-manual/README.md`, when present, for article locations and authoring conventions. Extend an existing article when it already serves the same need. If the audience, target release, or purpose is unclear and changes what you would write, ask a focused question.
 

@@ -43,4 +43,21 @@ export const conversations = [
     archived: true,
   },
 ];
+export const archiveTitles = [
+  "Plan the autumn planting",
+  "Find a sheltered spot for the herbs",
+  "Compare compost options",
+  "Choose photos for the garden journal",
+  "Draft a note to the volunteers",
+  "Make a shopping list for the potluck",
+  "Sort the reading notes",
+  "Check train times for Saturday",
+  "Pick a rain plan for the open day",
+  "Review the workshop agenda",
+  "Sketch the new garden beds",
+  "Plan next month’s reading group",
+  "Notes from the seed swap",
+  "Collect ideas for the community noticeboard",
+  "Look up native wildflowers",
+];
 export const draft = "Help me prepare for the workshop.";

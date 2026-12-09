@@ -1,27 +1,71 @@
 use super::*;
 
 #[tauri::command]
-pub fn smoke_close_window(app: tauri::AppHandle, id: String) -> Result<(), String> {
+pub async fn smoke_close_window(
+    app: tauri::AppHandle,
+    id: String,
+    verify_feedback: Option<bool>,
+) -> Result<(), String> {
     #[cfg(desktop)]
     {
-        let state = app.state::<Workspaces>();
-        let inner = state.inner.lock().unwrap();
-        let session = inner
-            .sessions
-            .iter()
-            .find(|s| s.location.id == id)
-            .ok_or("No open fixture")?;
-        let window = app
-            .get_webview_window(&session.window)
-            .ok_or("No workspace window")?;
-        drop(inner);
-        window.close().map_err(|e| e.to_string())
+        tauri::async_runtime::spawn_blocking(move || {
+            let state = app.state::<Workspaces>();
+            let inner = state.inner.lock().unwrap();
+            let session = inner
+                .sessions
+                .iter()
+                .find(|s| s.location.id == id)
+                .ok_or("No open fixture")?;
+            let window = app
+                .get_webview_window(&session.window)
+                .ok_or("No workspace window")?;
+            drop(inner);
+            let close = || window.close().map_err(|e| e.to_string());
+            if verify_feedback != Some(true) {
+                return close();
+            }
+            state.with_operation(
+                window.label(),
+                &id,
+                false,
+                || crate::lifecycle::quit_pending(&app),
+                |_| {
+                    close()?;
+                    wait_for_close_feedback(&window)
+                },
+            )
+        })
+        .await
+        .map_err(|e| e.to_string())?
     }
     #[cfg(mobile)]
     {
-        let _ = (app, id);
+        let _ = (app, id, verify_feedback);
         Err("Mobile sessions have no individual native windows".into())
     }
+}
+
+#[cfg(desktop)]
+fn wait_for_close_feedback(window: &tauri::WebviewWindow) -> Result<(), String> {
+    use std::{sync::mpsc, time::Duration, time::Instant};
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < deadline {
+        let (sender, receiver) = mpsc::channel();
+        window
+            .eval_with_callback(
+                "Boolean(document.querySelector('.workspace-closing[data-pending]')?.getClientRects().length)",
+                move |visible| {
+                    let _ = sender.send(visible == "true");
+                },
+            )
+            .map_err(|error| error.to_string())?;
+        if receiver.recv_timeout(deadline.saturating_duration_since(Instant::now())) == Ok(true) {
+            return Ok(());
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    Err("Workspace close feedback was not shown while the operation lease was held".into())
 }
 
 #[tauri::command]

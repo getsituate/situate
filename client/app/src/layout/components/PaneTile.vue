@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed } from "vue";
+import { computed, provide, shallowRef, watch } from "vue";
 import { SituateIcon, SituateTooltip } from "@situate/ui";
 import { t } from "@situate/localization";
 import PaneControls from "./PaneControls.vue";
@@ -8,11 +8,13 @@ import { currentEntry, type ViewTarget } from "../navigation";
 import type { ShortcutLookup } from "../shortcuts";
 import type { PaneEdge } from "../tree";
 import { edges, edgeTitle } from "./edges";
+import { paneVisibility } from "../pane-visibility";
 const props = defineProps<{
   pane: Pane;
   tab: TopicTab;
   titleFor: (target: ViewTarget) => string;
   active: boolean;
+  visible: boolean;
   dragging: string | null;
   maximized: boolean;
   compact?: boolean;
@@ -32,6 +34,24 @@ function showOptions(event: Event) {
   emit("options", props.pane.id, event);
 }
 const entry = computed(() => currentEntry(props.pane.navigation));
+const viewKey = computed(() => {
+  const { target, id } = entry.value;
+  // Settings keeps unfinished connection forms while switching categories.
+  return target.kind === "view" && target.viewId === "settings"
+    ? "settings"
+    : `entry:${id}`;
+});
+const visible = computed(() => props.visible);
+provide(paneVisibility, visible);
+const mountedViewKey = shallowRef<string>();
+watch(
+  [viewKey, visible],
+  ([key, shown]) => {
+    if (shown) mountedViewKey.value = key;
+    else if (mountedViewKey.value !== key) mountedViewKey.value = undefined;
+  },
+  { immediate: true },
+);
 const title = computed(() => props.titleFor(entry.value.target));
 const pluginView = computed(() => {
   const { target } = entry.value;
@@ -110,7 +130,8 @@ function activate() {
     </header>
     <div class="pane-body">
       <div
-        :key="entry.id"
+        v-if="mountedViewKey === viewKey"
+        :key="viewKey"
         class="pane-view"
         :class="{ 'plugin-view-scroll': pluginView }"
         :role="pluginView ? 'group' : undefined"
