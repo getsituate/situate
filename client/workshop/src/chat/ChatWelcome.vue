@@ -32,11 +32,13 @@ defineExpose({ focus: () => composer.value?.focus() });
 <template>
   <div class="empty-chat">
     <div class="welcome">
-      <NavigationGreeting
-        :active="active"
-        :covered="covered || ai.dialog === 'model'"
-        :text="greeting"
-      />
+      <slot name="greeting">
+        <NavigationGreeting
+          :active="active"
+          :covered="covered || ai.dialog === 'model'"
+          :text="greeting"
+        />
+      </slot>
       <NavigationComposer
         ref="composer"
         :model-value="draft"

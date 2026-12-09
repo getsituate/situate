@@ -1,10 +1,9 @@
 <script setup lang="ts">
 import { SituateInput, SituateButton } from "../../../ui";
 import copy from "../../../localization/en.setup-finale.json";
-import type { OnboardingAction } from "../../../onboarding/model";
-import { finaleDuration, type FinaleState } from "./score";
+import { finaleDuration, type FinaleAction, type FinaleState } from "./score";
 defineProps<{ state: FinaleState }>();
-const emit = defineEmits<{ action: [action: OnboardingAction] }>();
+const emit = defineEmits<{ action: [action: FinaleAction] }>();
 const c = copy.controls;
 </script>
 <template>

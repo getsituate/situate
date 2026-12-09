@@ -1,15 +1,14 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref, useId, watch } from "vue";
-import { setupCopy } from "../workspaces/setup-content";
-import {
-  accentStyle,
-  type FirstEntryAction,
-  type FirstEntryState,
-} from "../workspaces/first-entry";
+import { accentStyle, type FirstEntryState } from "../workspaces/first-entry";
 import SetupFrame from "../workspaces/SetupFrame.vue";
 import { useSetupTransition } from "../workspaces/use-setup-transition";
 import { useFinalePlayback } from "../workspaces/setup-journey/finale/use-finale-playback";
-import { finaleTiming } from "../workspaces/setup-journey/finale/score";
+import {
+  finaleTiming,
+  type FinaleAction,
+  type FinaleState,
+} from "../workspaces/setup-journey/finale/score";
 import finaleCopy from "../localization/en.setup-finale.json";
 import AppShell from "../components/AppShell.vue";
 import ChatView from "../chat/ChatView.vue";
@@ -35,12 +34,15 @@ const props = defineProps<{
   state: SetupConversationState;
   workspaceName: string;
   mobile: boolean;
-  preparationStep?: 0 | 1;
+  preparationStep?: 0 | 1 | 2 | 3;
+  steps?: readonly string[];
   entry?: FirstEntryState;
+  handoff?: FinaleState;
 }>();
 const emit = defineEmits<{
   action: [action: SetupConversationAction];
-  "entry-action": [action: FirstEntryAction];
+  "handoff-action": [action: FinaleAction];
+  "handoff-time": [milliseconds: number];
   navigate: [feature: "workspace" | "settings" | "plugins"];
 }>();
 const root = ref<HTMLElement>();
@@ -51,13 +53,21 @@ const file = computed(() =>
   importedExamples.find((file) => file.path === props.state.readFile),
 );
 const act = (action: SetupConversationAction) => emit("action", action);
-const celebrating = computed(() => props.state.finale.status === "playing");
+const finaleState = computed(() => props.handoff ?? props.state.finale);
+const celebrating = computed(() => finaleState.value.status === "playing");
+function actFinale(action: FinaleAction) {
+  if (props.handoff) emit("handoff-action", action);
+  else act(action);
+}
 const finale = useFinalePlayback(
   root,
-  () => props.state.finale,
+  () => finaleState.value,
   () => props.state.motionPaused || !!props.entry?.paused,
-  () => act({ type: "finale-finish" }),
+  () => actFinale({ type: "finale-finish" }),
 );
+watch(finale.time, (time) => {
+  if (props.handoff) emit("handoff-time", time);
+});
 const reveal = computed(() => finaleTiming(finale.time.value));
 const transition = useSetupTransition(
   root,
@@ -78,9 +88,14 @@ const opening = computed(() =>
   props.preparationStep === 0 ? transition.opening.value : undefined,
 );
 const shownPreparation = computed(() =>
-  frame.value && !frame.value.incoming && frame.value.from < 2
+  frame.value &&
+  !frame.value.incoming &&
+  (frame.value.from < 2 || (props.steps && props.preparationStep !== undefined))
     ? frame.value.from
     : props.preparationStep,
+);
+const widePreparation = computed(
+  () => shownPreparation.value === 2 && props.entry?.step !== "paused",
 );
 watch(step, (next, before) => transition.start(before, next));
 onMounted(() => {
@@ -175,7 +190,7 @@ watch(
     :data-finalizing="celebrating"
   >
     <div
-      v-if="state.view === 'app' || celebrating"
+      v-if="!handoff && (state.view === 'app' || celebrating)"
       class="app-destination workspace-destination"
       :style="
         celebrating
@@ -359,10 +374,15 @@ watch(
       :class="{
         'with-conversation':
           preparationStep === undefined && state.phase !== 'brief',
+        'with-wide-preparation': widePreparation,
+        'with-context-preparation':
+          shownPreparation === 3 && entry?.step !== 'paused' && !celebrating,
       }"
       continuous
       :workspace="preparationStep === 0 ? undefined : workspaceName"
       :step="frame?.activeStep ?? step"
+      :steps="steps"
+      :wide="widePreparation"
       :progress-reveal="opening?.reveal ?? 1"
       :transition="!celebrating ? frame : undefined"
       :opening="opening"
@@ -370,20 +390,8 @@ watch(
       :blocked="!!state.error || entry?.check === 'failed'"
       :finale-time="celebrating ? finale.time.value : undefined"
     >
-      <template #actions>
+      <template v-if="preparationStep === undefined" #actions>
         <SituateButton
-          v-if="
-            preparationStep !== undefined &&
-            entry?.created &&
-            entry.step !== 'paused'
-          "
-          variant="plain"
-          class="finish-later"
-          @click="emit('entry-action', { type: 'pause-setup' })"
-          >{{ setupCopy.pause }}</SituateButton
-        >
-        <SituateButton
-          v-else-if="preparationStep === undefined"
           variant="secondary"
           :disabled="!state.confirmed"
           @click="act({ type: 'open-app' })"
@@ -394,10 +402,10 @@ watch(
         <SituateButton
           variant="plain"
           class="finale-pause"
-          :aria-pressed="state.finale.paused"
-          @click="act({ type: 'finale-pause' })"
+          :aria-pressed="finaleState.paused"
+          @click="actFinale({ type: 'finale-pause' })"
           >{{
-            state.finale.paused ? finaleCopy.resume : finaleCopy.pause
+            finaleState.paused ? finaleCopy.resume : finaleCopy.pause
           }}</SituateButton
         >
         <SituateButton
@@ -554,22 +562,18 @@ watch(
 .transition-panel {
   min-width: 0;
 }
-.finish-later {
-  min-height: 44px;
-  border: 1px solid var(--situate-control-line);
-  border-radius: 99px;
-  background: var(--situate-surface);
-  color: var(--situate-ink);
-  padding: 10px 20px;
-  font: inherit;
-  cursor: pointer;
-}
 .starting-details {
   display: grid;
   gap: 14px;
 }
-.guided-setup:not(.with-conversation) :deep(.setup-panel) {
+.guided-setup:not(.with-conversation, .with-wide-preparation)
+  :deep(.setup-panel) {
   padding: 28px 32px;
+}
+@media (max-width: 700px) {
+  .with-context-preparation :deep(.frame-art) {
+    display: none;
+  }
 }
 .starting-details :deep(textarea) {
   font-weight: 400;

@@ -81,7 +81,11 @@ watch(empty, () => nextTick(focus));
             })
           "
           @send="emit('action', { type: 'send', id: conversation.id })"
-        />
+        >
+          <template v-if="$slots.greeting" #greeting
+            ><slot name="greeting"
+          /></template>
+        </ChatWelcome>
         <template v-else>
           <div
             class="chat-scroll"

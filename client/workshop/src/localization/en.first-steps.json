@@ -1,0 +1,32 @@
+{
+  "heading": "First steps in Situate",
+  "hide": "Don’t show again",
+  "settingLabel": "Show first steps",
+  "settingHelp": "Show suggestions you haven’t started yet in new conversations.",
+  "groups": {
+    "explore": "Explore Situate",
+    "content": "Use your content"
+  },
+  "items": {
+    "plugins": {
+      "label": "Explore what plugins can do",
+      "prompt": "Explain what Situate plugins can do. Suggest one that might fit the way I work and show me how I could build it with your help. Don’t create or activate anything yet."
+    },
+    "email": {
+      "label": "Connect email",
+      "prompt": "Help me connect my email so I can use relevant messages alongside my notes. Ask which email service I use and explain what access is needed before setting anything up."
+    },
+    "documents": {
+      "label": "Connect documents",
+      "prompt": "Help me use documents I keep elsewhere. Ask where they are and which folders or collections I want to use, then explain my connection options before setting anything up."
+    },
+    "notes": {
+      "label": "Import existing notes",
+      "prompt": "Help me bring some existing notes into this workspace. Ask where they are and what I want to bring over. Explain my options before importing anything, and leave the originals unchanged."
+    },
+    "week": {
+      "label": "Plan my week",
+      "prompt": "Help me plan the coming week. Use the tasks and notes in this workspace, ask about any commitments you’re missing, and suggest what to tackle first."
+    }
+  }
+}

@@ -61,6 +61,7 @@ import {
   type SettingsState,
 } from "./model";
 import AppearanceSettings from "./AppearanceSettings.vue";
+import firstStepsCopy from "../localization/en.first-steps.json";
 import DiagnosticsSettings from "./DiagnosticsSettings.vue";
 import type { DiagnosticsState, DiagnosticsAction } from "./diagnostics";
 import { guideById, type GuideTarget } from "../user-guide/manual";
@@ -90,6 +91,7 @@ const props = defineProps<{
   platform: PlatformId;
   mobile: boolean;
   gmailEnabled?: boolean;
+  showFirstSteps?: boolean;
 }>();
 const emit = defineEmits<{
   "update:state": [state: SettingsState];
@@ -97,6 +99,7 @@ const emit = defineEmits<{
   plugins: [];
   openGuide: [target: GuideTarget, event: MouseEvent];
   gmailToggle: [enabled: boolean];
+  firstStepsChange: [visible: boolean];
   dictationAction: [action: DictationAction];
   updateAction: [action: UpdateAction];
   diagnosticsAction: [action: DiagnosticsAction];
@@ -525,12 +528,29 @@ async function confirmShortcut() {
             :state="diagnostics"
             @action="emit('diagnosticsAction', $event)"
           />
-          <AppearanceSettings
-            v-else-if="state.page === 'appearance'"
-            :accent="state.accent"
-            :workspace-name="workspaceName"
-            @select="set('accent', $event)"
-          />
+          <template v-else-if="state.page === 'appearance'">
+            <AppearanceSettings
+              :accent="state.accent"
+              :workspace-name="workspaceName"
+              @select="set('accent', $event)"
+            />
+            <div v-if="showFirstSteps !== undefined" class="setting-row">
+              <div>
+                <label for="show-first-steps">{{
+                  firstStepsCopy.settingLabel
+                }}</label>
+                <p id="show-first-steps-help">
+                  {{ firstStepsCopy.settingHelp }}
+                </p>
+              </div>
+              <SituateSwitch
+                id="show-first-steps"
+                :model-value="showFirstSteps"
+                aria-describedby="show-first-steps-help"
+                @update:model-value="emit('firstStepsChange', $event)"
+              />
+            </div>
+          </template>
           <div
             v-else-if="state.page === 'ai' && state.setup"
             class="settings-connection"

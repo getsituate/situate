@@ -36,13 +36,14 @@ describe("scenario catalog", () => {
     expect(scenarioForState("plugins-mode-new-chat")).toBe(development);
     expect(scenarioForState("plugins-mode-development")).toBe(development);
   });
-  it("keeps the celebration in the setup conversation and redirects removed onboarding links", () => {
+  it("keeps unlisted setup bookmarks and their aliases working", () => {
     expect(scenarioForState("onboarding-finale").id).toBe(
       "setup-conversation-brief",
     );
-    expect(
-      scenarioCatalog.filter((item) => item.group === "Onboarding"),
-    ).toHaveLength(5);
+    expect(scenarioCatalog).not.toContain(
+      scenarioForState("onboarding-finale"),
+    );
+    expect(matchingScenarios("setup-conversation")).toEqual([]);
     for (const [id, target] of [
       ["onboarding-import", "setup-conversation-import"],
       ["onboarding-import-failed", "setup-conversation-blocked"],
@@ -60,24 +61,33 @@ describe("scenario catalog", () => {
       expect(scenarioForState(id)).toBe(scenarioForState(target));
     }
   });
-  it("redirects every retired onboarding state into the current sequence", () => {
+  it("lists only Welcome and the four setup steps in their order", () => {
     expect(
       scenarioCatalog
         .filter((entry) => entry.group === "Onboarding")
         .map((entry) => entry.label),
     ).toEqual([
-      "01 · Welcome",
-      "02 · Create a workspace",
-      "03 · Connect AI",
-      "04 · Verify a model",
-      "05 · Set up your workspace",
+      "Welcome",
+      "1 · Create a workspace",
+      "2 · Connect AI",
+      "3 · How Situate works",
+      "4 · About you",
     ]);
+    expect(scenarioForState("first-entry-model")).toBe(
+      scenarioForState("first-entry-ai"),
+    );
+    expect(scenarioForState("first-day-plugins")).toBe(
+      scenarioForState("first-day-explanation"),
+    );
+  });
+
+  it("resolves legacy onboarding aliases to valid starting states", () => {
     for (const id of Object.keys(scenarioAliases) as Array<
       keyof typeof scenarioAliases
     >) {
       if (!id.startsWith("onboarding-") && id !== "first-entry-opus") continue;
       const target = canonicalScenario(id);
-      expect(scenarios.some((state) => state.id === target)).toBe(true);
+      expect(isScenario(target)).toBe(true);
       expect(createSimulation(id).scenario).toBe(target);
       expect(scenarioForState(id)).toBe(scenarioForState(target));
     }
@@ -205,7 +215,6 @@ describe("scenario catalog", () => {
       "plugins-create",
     ]);
     expect(matchingScenarios("AI saving").map((s) => s.id)).toEqual([
-      "setup-conversation-brief",
       "chat-work-history",
     ]);
     expect(matchingScenarios("no-such-scenario")).toEqual([]);

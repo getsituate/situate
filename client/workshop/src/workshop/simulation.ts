@@ -20,6 +20,16 @@ import {
   type SetupConversationAction,
 } from "../onboarding/conversation-setup";
 import {
+  availableFirstSteps,
+  createFirstDay,
+  type FirstDayAction,
+  type FirstDayState,
+} from "../onboarding/first-day";
+import firstDayCopy from "../localization/en.first-day.json" with { type: "json" };
+import firstStepsCopy from "../localization/en.first-steps.json" with { type: "json" };
+import tabCopy from "../localization/en.tabs.json" with { type: "json" };
+import { finaleDuration } from "../workspaces/setup-journey/finale/score";
+import {
   createUpdates,
   reduceUpdates,
   updateScenarios,
@@ -79,6 +89,8 @@ import {
 } from "../plugins/model";
 import type { Action, Snapshot, Workspace } from "../workspaces/api";
 import {
+  activeTab,
+  conversationId,
   createConversationTabs,
   createTabsState,
   reduceTabs,
@@ -145,22 +157,15 @@ export const scenarios = [
   ...documentScenarios,
   ...(
     [
-      {
-        id: "first-entry",
-        label: "01 · Welcome",
-      },
-      {
-        id: "first-entry-create",
-        label: "02 · Create a workspace · name, location and color",
-      },
-      { id: "first-entry-ai", label: "03 · Connect AI" },
-      { id: "first-entry-model", label: "04 · Verify a model" },
-      { id: "first-entry-paused", label: "04.1 · Paused setup · resume" },
-      ...conversationSetupStates,
+      { id: "first-entry", label: firstDayCopy.startWelcome },
+      { id: "first-entry-create", label: firstDayCopy.steps[0]! },
+      { id: "first-entry-ai", label: firstDayCopy.startProvider },
+      { id: "first-entry-model", label: firstDayCopy.startModel },
+      { id: "first-day-explanation", label: firstDayCopy.startExplanation },
+      { id: "first-day-plugins", label: firstDayCopy.pluginScreen },
+      { id: "first-day-context", label: firstDayCopy.startContext },
     ] as const
-  )
-    .map((s) => ({ ...s, group: "Onboarding" as const }))
-    .sort((a, b) => Number.parseFloat(a.label) - Number.parseFloat(b.label)),
+  ).map((s) => ({ ...s, group: "Onboarding" as const })),
   ...queueScenarios,
   ...conversationScenarios.map((s) => ({ ...s, group: "Chat" as const })),
   { id: "workspaces", label: "Choose a workspace", group: "Workspaces" },
@@ -234,10 +239,15 @@ export const scenarios = [
     group: "AI access" as const,
   })),
 ] as const;
-type RegisteredScenario = (typeof scenarios)[number]["id"];
+type RegisteredScenario =
+  | (typeof scenarios)[number]["id"]
+  | (typeof conversationSetupStates)[number]["id"];
 export const scenarioAliases = {
   ...conversationAliases,
   "first-entry-opus": "first-entry",
+  "first-entry-paused": "first-entry-ai",
+  "first-day-example": "first-entry-ai",
+  "first-day-ai": "first-entry-ai",
   "onboarding-method": "setup-conversation-brief",
   "onboarding-method-brief": "setup-conversation-keep",
   "onboarding-method-waiting": "setup-conversation-proposal",
@@ -344,6 +354,7 @@ export interface Simulation {
     | "components"
     | "first-entry"
     | "setup-conversation"
+    | "first-day"
     | "workspace"
     | "onboarding"
     | "navigation"
@@ -360,6 +371,7 @@ export interface Simulation {
   documents: DocumentsState;
   documentsByWorkspace: Record<string, DocumentsState>;
   setupConversation: SetupConversationState;
+  firstDay: FirstDayState | null;
   onboarding: OnboardingState;
   onboardingByWorkspace: Record<string, OnboardingState>;
   onboardingEditors: Record<string, EditorState>;
@@ -391,6 +403,7 @@ export type Command =
   | { type: "tabs"; action: TabsAction }
   | { type: "first-entry"; action: FirstEntryAction }
   | { type: "setup-conversation"; action: SetupConversationAction }
+  | { type: "first-day"; action: FirstDayAction }
   | { type: "chat-answer"; response: QuestionResponse }
   | { type: "onboarding"; action: OnboardingAction; workspaceId?: string }
   | { type: "scenario"; scenario: Scenario }
@@ -444,6 +457,7 @@ export type Command =
 export function isScenario(value: string | null): value is Scenario {
   return (
     scenarios.some((scenario) => scenario.id === value) ||
+    conversationSetupStates.some((scenario) => scenario.id === value) ||
     (value !== null && Object.hasOwn(scenarioAliases, value))
   );
 }
@@ -470,6 +484,7 @@ export function createSimulation(
     scenario.startsWith("ai-chat") ||
     scenario.startsWith("chat-") ||
     scenario.startsWith("onboarding-") ||
+    scenario.startsWith("first-day-") ||
     scenario.startsWith("first-entry")
   )
     scenario = canonicalScenario(scenario);
@@ -514,6 +529,12 @@ export function createSimulation(
     setupConversation: createSetupConversation(
       scenario.startsWith("setup-conversation-") ? scenario : undefined,
     ),
+    firstDay:
+      scenario.startsWith("first-day-") ||
+      scenario.startsWith("first-entry") ||
+      ["create", "collision", "create-error"].includes(scenario)
+        ? createFirstDay()
+        : null,
     onboarding: createOnboardingState(scenario),
     onboardingByWorkspace: {},
     onboardingEditors: {},
@@ -728,11 +749,7 @@ export function createSimulation(
     state.onboarding = createOnboardingState();
     state.content = "empty";
     state.draftName = "My workspace";
-    if (
-      ["first-entry-ai", "first-entry-model", "first-entry-paused"].includes(
-        scenario,
-      )
-    ) {
+    if (scenario === "first-entry-ai" || scenario === "first-entry-model") {
       const workspace: Workspace = {
         id: "created-example",
         name: "My workspace",
@@ -746,15 +763,37 @@ export function createSimulation(
       state.firstEntry.created = true;
       state.firstEntry.accent = "sky";
       state.settings.accent = "sky";
-      state.firstEntry.step =
-        scenario === "first-entry-paused" ? "paused" : "ai";
-      state.feature = scenario === "first-entry-paused" ? "first-entry" : "ai";
+      state.firstEntry.step = "ai";
+      state.feature = "ai";
       state.ai = createAiState(
         scenario === "first-entry-model" ? "success" : "providers",
       );
       state.ai.origin = "providers";
       state.ai.mobile = mobile;
     }
+  }
+  if (state.firstDay && scenario.startsWith("first-day-")) {
+    const workspace: Workspace = {
+      id: "first-day-workspace",
+      name: "My workspace",
+      display: "/Example/Workspaces/My workspace",
+    };
+    state.feature = "first-day";
+    state.snapshot.known = [workspace];
+    state.snapshot.open = [workspace];
+    state.snapshot.current = workspace;
+    state.entryVisible = false;
+    state.editor = createEditorState("empty");
+    state.ai = createAiState("success");
+    state.ai.origin = "providers";
+    state.ai.mobile = mobile;
+    Object.assign(state.firstEntry, {
+      created: true,
+      step: "working",
+      check: "verified",
+    });
+    if (scenario === "first-day-plugins") state.firstDay.stage = "plugins";
+    if (scenario === "first-day-context") state.firstDay.stage = "brief";
   }
   if (state.onboarding.support.attempt > 0)
     state.onboarding.support.attempt += epoch * 1000000;
@@ -767,20 +806,24 @@ export function createSimulation(
   return state;
 }
 
+function rememberSetupConnection(state: Simulation) {
+  const connection = currentWorkspace(state.ai).connection;
+  if (connection) {
+    const id = connection.id ?? connection.provider;
+    state.settings.provider = id;
+    state.settings.connections[id] = { ...connection, id };
+    if (!state.settings.connected.includes(id))
+      state.settings.connected.push(id);
+  }
+  state.settings.chatModel = state.firstEntry.modelId || "recommended";
+}
+
 function prepareOnboardingChat(state: Simulation): void {
   state.chat = createChatState("chat-empty");
   if (state.firstEntry.created && state.firstEntry.check === "verified") {
     state.chat.ai = structuredClone(state.ai);
     const current = currentWorkspace(state.chat.ai);
-    const connection = current.connection;
-    if (connection) {
-      const id = connection.id ?? connection.provider;
-      state.settings.provider = id;
-      state.settings.connections[id] = { ...connection, id };
-      if (!state.settings.connected.includes(id))
-        state.settings.connected.push(id);
-    }
-    state.settings.chatModel = state.firstEntry.modelId;
+    rememberSetupConnection(state);
     current.draft = "";
     current.history = [];
     current.response = "idle";
@@ -1002,6 +1045,8 @@ function finish(state: Simulation, ok: boolean): void {
       state.firstEntry.step = action === "create" ? "ai" : "intro";
       state.firstEntry.transitionAvailable = action === "create";
       if (action === "create") {
+        state.firstDay = createFirstDay();
+        state.editor = createEditorState("empty");
         state.onboardingByWorkspace[workspace.id] = createOnboardingState();
         state.ai = createAiState("providers");
         state.ai.origin = "providers";
@@ -1138,6 +1183,106 @@ export function reduceSimulation(
         state.settings.page = "appearance";
       }
       break;
+    case "first-day": {
+      const day = state.firstDay;
+      const action = command.action;
+      const workspace = state.snapshot.current;
+      if (!day) break;
+      if (day.workspaceId) {
+        if (workspace?.id !== day.workspaceId) break;
+        if (day.finale.status === "playing") {
+          switch (action.type) {
+            case "finale-finish":
+              day.finale = {
+                ...day.finale,
+                status: "done",
+                paused: false,
+                timeMs: null,
+              };
+              break;
+            case "finale-pause":
+              day.finale.paused = !day.finale.paused;
+              break;
+            case "finale-time":
+              if (Number.isFinite(action.timeMs))
+                day.finale.timeMs = Math.max(
+                  0,
+                  Math.min(action.timeMs, finaleDuration),
+                );
+              break;
+            case "finale-replay":
+              day.finale = {
+                status: "playing",
+                paused: false,
+                timeMs: null,
+                run: day.finale.run + 1,
+              };
+              break;
+          }
+          break;
+        }
+        if (action.type === "show-suggestions")
+          day.hideFirstSteps = !action.visible;
+        if (
+          action.type === "start-suggestion" &&
+          state.feature === "tabs" &&
+          availableFirstSteps(day).includes(action.suggestion) &&
+          activeTab(state.tabs)?.panes[action.pane]
+        ) {
+          state.tabs = reduceTabs(state.tabs, {
+            type: "new-conversation",
+            id: action.pane,
+          });
+          const pane = activeTab(state.tabs)!.panes[action.pane]!;
+          const id = conversationId(pane);
+          const conversation = state.tabs.conversations[id]!;
+          const suggestion = firstStepsCopy.items[action.suggestion];
+          conversation.title = suggestion.label;
+          conversation.draft = suggestion.prompt;
+          applyConnectionDefaults(
+            conversation.ai,
+            state.settings,
+            undefined,
+            true,
+          );
+          day.started[action.suggestion] = id;
+        }
+        break;
+      }
+      if (
+        state.feature !== "first-day" ||
+        !workspace ||
+        state.firstEntry.check !== "verified"
+      )
+        break;
+      if (action.type === "continue") {
+        if (day.stage === "overview") day.stage = "plugins";
+        else if (day.stage === "plugins") day.stage = "brief";
+      } else if (action.type === "back") {
+        if (day.stage === "brief") day.stage = "plugins";
+        else if (day.stage === "plugins") day.stage = "overview";
+      }
+      if (day.stage === "brief") {
+        if (action.type === "brief") day.brief = action.value;
+        if (action.type === "open") {
+          day.brief = day.brief.trim();
+          day.workspaceId = workspace.id;
+          day.finale.status = "playing";
+          day.finale.run++;
+          rememberSetupConnection(state);
+          const id = "first-day-new";
+          state.tabs = createConversationTabs(id, tabCopy.newConversation);
+          applyConnectionDefaults(
+            state.tabs.conversations[id]!.ai,
+            state.settings,
+            undefined,
+            true,
+          );
+          state.feature = "tabs";
+        }
+      }
+      break;
+    }
     case "setup-conversation":
       if (state.firstEntry.created && state.firstEntry.check !== "verified")
         break;
@@ -1216,9 +1361,10 @@ export function reduceSimulation(
         if (state.firstEntry.step === "ai") state.feature = "ai";
         if (state.firstEntry.step === "paused") state.feature = "first-entry";
         if (state.firstEntry.step === "working") {
-          state.feature = "setup-conversation";
+          state.feature = state.firstDay ? "first-day" : "setup-conversation";
           if (previousStep === "ai") {
-            state.setupConversation = createSetupConversation();
+            if (!state.firstDay)
+              state.setupConversation = createSetupConversation();
             currentWorkspace(state.ai).model.selected =
               state.firstEntry.modelId;
           }
@@ -1427,9 +1573,12 @@ export function reduceSimulation(
       break;
     case "creating":
       if (!command.value && state.firstEntry.created) break;
-      if (command.value && !state.creating)
+      if (command.value && !state.creating) {
         state.firstEntry = createFirstEntry("first-entry");
+        if (!state.firstDay?.workspaceId) state.firstDay = createFirstDay();
+      }
       if (!command.value) {
+        if (!state.firstDay?.workspaceId) state.firstDay = null;
         state.firstEntry = createFirstEntry("first-entry");
         state.feature = "workspace";
         state.entryVisible = true;

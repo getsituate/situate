@@ -4,6 +4,7 @@ import dictationCopy from "../localization/en.dictation.json" with { type: "json
 import componentCopy from "../localization/en.components.json" with { type: "json" };
 import activityCopy from "../localization/en.scheduled-activity.json" with { type: "json" };
 import guideCopy from "../localization/en.user-guide.json" with { type: "json" };
+import firstDayCopy from "../localization/en.first-day.json" with { type: "json" };
 
 export const scenarioBrowser = {
   selected: "Selected scenario",
@@ -42,11 +43,11 @@ export const scenarioBrowser = {
     updates: updateCopy.controls.scenario,
     releaseNotes: updateCopy.controls.notesScenario,
     components: componentCopy.title,
-    onboardingWelcome: "01 · Welcome",
-    onboardingCreate: "02 · Create a workspace",
-    onboardingAi: "03 · Connect AI",
-    onboardingModel: "04 · Verify a model",
-    onboardingConversation: "05 · Set up your workspace",
+    onboardingWelcome: firstDayCopy.startWelcome,
+    onboardingCreate: `1 · ${firstDayCopy.steps[0]}`,
+    onboardingAi: `2 · ${firstDayCopy.steps[1]}`,
+    onboardingExplanation: `3 · ${firstDayCopy.steps[2]}`,
+    onboardingContext: `4 · ${firstDayCopy.steps[3]}`,
     tabs: "Arrange tabs and panes",
     collection: "Document collection",
     reading: "Read a document",
