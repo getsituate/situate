@@ -199,7 +199,6 @@ fn every_operation_family_needs_both_account_permission_and_the_google_grant() {
                 id,
                 permission,
                 "synthetic-desktop-client",
-                99,
             )
             .map(|_| ())
         };
@@ -239,7 +238,6 @@ fn either_workspace_account_can_be_used_without_changing_a_saved_preference() {
             id,
             Permission::Read,
             "synthetic-desktop-client",
-            99,
         )
         .map(|account| account.id)
     };
@@ -253,7 +251,7 @@ fn either_workspace_account_can_be_used_without_changing_a_saved_preference() {
 }
 
 #[test]
-fn a_draft_grant_cannot_send_and_workspace_pause_and_expiry_fail_closed() {
+fn a_draft_grant_cannot_send_and_workspace_pause_or_missing_credentials_fail_closed() {
     let id = Uuid::new_v4();
     let mut workspace = Workspace::default();
     workspace.accounts.insert(
@@ -264,22 +262,32 @@ fn a_draft_grant_cannot_send_and_workspace_pause_and_expiry_fail_closed() {
             &["https://www.googleapis.com/auth/gmail.compose"],
         ),
     );
-    let ask = |enabled, permission, time| {
-        authorize(
-            enabled,
-            Some(&workspace),
-            id,
-            permission,
-            "synthetic-desktop-client",
-            time,
-        )
-        .map(|_| ())
+    let ask = |workspace: &Workspace, enabled, permission, client| {
+        authorize(enabled, Some(workspace), id, permission, client).map(|_| ())
     };
-    assert_eq!(ask(Ok(()), Permission::Send, 99), Err(DENIED.into()));
-    assert_eq!(ask(Ok(()), Permission::Draft, 100), Err(RECONNECT.into()));
+    let client = "synthetic-desktop-client";
     assert_eq!(
-        ask(Err(super::super::PAUSED.into()), Permission::Draft, 99),
+        ask(&workspace, Ok(()), Permission::Send, client),
+        Err(DENIED.into())
+    );
+    assert_eq!(
+        ask(&workspace, Ok(()), Permission::Draft, "new-client"),
+        Err(RECONNECT.into())
+    );
+    assert_eq!(
+        ask(
+            &workspace,
+            Err(super::super::PAUSED.into()),
+            Permission::Draft,
+            client
+        ),
         Err(super::super::PAUSED.into())
+    );
+    assert_eq!(ask(&workspace, Ok(()), Permission::Draft, client), Ok(()));
+    workspace.accounts.get_mut(&id).unwrap().block();
+    assert_eq!(
+        ask(&workspace, Ok(()), Permission::Draft, client),
+        Err(RECONNECT.into())
     );
 }
 

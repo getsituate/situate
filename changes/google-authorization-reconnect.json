@@ -1,0 +1,34 @@
+{
+  "schemaVersion": 2,
+  "id": "google-authorization-reconnect",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": [
+        {
+          "id": "google-authorization-reconnect",
+          "type": "fixed",
+          "platforms": ["macos"],
+          "title": "Reconnect Google accounts when access is lost",
+          "paragraphs": [
+            "Situate no longer asks you to reconnect a Google account after seven days if Google still allows access. Google’s own limits for test accounts still apply."
+          ]
+        }
+      ]
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": [
+        {
+          "id": "google-authorization-reconnect",
+          "type": "fixed",
+          "platforms": ["macos"],
+          "title": "Google-Konten bei verlorenem Zugriff neu verbinden",
+          "paragraphs": [
+            "Solange Google den Zugriff erlaubt, fordert Situate nach sieben Tagen keine neue Anmeldung mehr an. Googles Fristen für Testkonten gelten weiterhin."
+          ]
+        }
+      ]
+    }
+  }
+}
