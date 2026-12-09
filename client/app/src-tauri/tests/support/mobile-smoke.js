@@ -495,6 +495,7 @@
           "close-drained-worker",
         );
       }
+      await progress("workspace-close-authority");
       let refused = false;
       try {
         await invoke("ai_conversation_snapshot", args);

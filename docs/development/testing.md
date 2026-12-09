@@ -446,7 +446,7 @@ A registered run leaves its smoke installation for the next run to clean up. Aft
 
 The full run defaults to 15 minutes. Use `--timeout <seconds>` if a cold build needs more time. Simulator builds use a valid ad-hoc signature without a developer account; unsigned simulator apps cannot exercise Keychain custody correctly.
 
-Filter the log for `ios-smoke-timing` to compare frontend and Xcode builds, simulator boot, installation, and each app launch, report and stop. App checkpoints are printed at the end of the exercise phase, including when its report times out. Use their JSON `timestamp` rather than the time GitHub Actions printed the line to measure time between checkpoints.
+Filter the log for `ios-smoke-timing` to compare frontend and Xcode builds, simulator boot, installation, and each app launch, report and stop. App checkpoints are printed at the end of the exercise phase, including when its report times out. Use their JSON `timestamp` rather than the time GitHub Actions printed the line to measure time between checkpoints. If the exercise stops while closing a workspace, the failure can include an `ipcTrace` showing which close requests were still pending.
 
 The first launch starts with no workspaces. The test drives the visible flow in WKWebView: create a local workspace at the suggested location, save a synthetic API key, check the connection, confirm a working method without importing data, and finish setup. The next launch must open that workspace with its saved connection and instructions, without replaying setup or making another onboarding request. A local HTTP server supplies the model list and responses; the test does not contact a live provider.
 

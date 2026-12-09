@@ -945,6 +945,7 @@ export function nativeFailureStage(stage) {
     "workspace-close-cancel",
     "workspace-close-confirm-dialog",
     "workspace-close-drain",
+    "workspace-close-authority",
     "workspace-reopen",
     "conversation",
     "shell-background",
@@ -1280,8 +1281,21 @@ export async function launchPhase(
     await Promise.allSettled([reportTask, controls]);
     if (phase === "exercise" && (onTiming || phaseError?.nativeFailure)) {
       const checkpoints = appCheckpoints(container, launchId);
-      if (checkpoints.length && phaseError?.nativeFailure)
-        phaseError.nativeFailure.appStage = checkpoints.at(-1).stage;
+      if (phaseError?.nativeFailure) {
+        if (checkpoints.length)
+          phaseError.nativeFailure.appStage = checkpoints.at(-1).stage;
+        if (!phaseError.nativeFailure.ipcTrace) {
+          try {
+            const path = join(container, `.native-ios-smoke-ipc-${launchId}`);
+            const ipcTrace = sanitizeIpcTrace(
+              JSON.parse(regularBytes(path, 8192)),
+            );
+            if (ipcTrace.length) phaseError.nativeFailure.ipcTrace = ipcTrace;
+          } catch {
+            // The exercise can fail before the first IPC checkpoint.
+          }
+        }
+      }
       for (const checkpoint of checkpoints)
         smokeTiming(onTiming, { phase, source: "app", ...checkpoint });
     }

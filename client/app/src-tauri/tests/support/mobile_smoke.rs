@@ -616,6 +616,7 @@ fn failure_stage(stage: Option<&str>) -> &str {
             | "workspace-close-cancel"
             | "workspace-close-confirm-dialog"
             | "workspace-close-drain"
+            | "workspace-close-authority"
             | "workspace-reopen"
             | "conversation"
             | "shell-background"
@@ -753,6 +754,22 @@ fn sanitize_ipc_trace(trace: Option<&Value>) -> Value {
             })
             .collect::<Vec<_>>()
     )
+}
+
+#[tauri::command]
+pub(crate) async fn mobile_smoke_ipc_trace(ipc_trace: Value) -> Result<(), String> {
+    let run = run()?;
+    if run.phase != "exercise" {
+        return Err(INVALID.into());
+    }
+    let path = run
+        .container
+        .join(format!(".native-ios-smoke-ipc-{}", run.launch));
+    let bytes = serde_json::to_vec(&sanitize_ipc_trace(Some(&ipc_trace)))
+        .map_err(|_| INVALID.to_owned())?;
+    tauri::async_runtime::spawn_blocking(move || crate::agent_e2e::write_private(&path, &bytes))
+        .await
+        .map_err(|_| INVALID.to_owned())?
 }
 
 #[tauri::command]

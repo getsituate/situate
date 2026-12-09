@@ -1614,14 +1614,21 @@ test("a missing app report identifies its launch phase without logging the cause
   assert.deepEqual(calls, ["launch", "stop_app_sim"]);
 });
 
-test("a failed stop does not replace the first failure or hide the current launch checkpoint", async (t) => {
+test("a missing report retains the current app checkpoint and pending close IPC", async (t) => {
   const container = directory(t);
   const runId = randomUUID();
   claimContainer(container, runId);
   const timing = [];
+  const previousLaunch = randomUUID();
   writeFileSync(
-    join(container, `.native-ios-smoke-progress-${randomUUID()}`),
+    join(container, `.native-ios-smoke-progress-${previousLaunch}`),
     JSON.stringify([["worker-stop", Date.UTC(2026, 0, 1)]]),
+  );
+  writeFileSync(
+    join(container, `.native-ios-smoke-ipc-${previousLaunch}`),
+    JSON.stringify([
+      { command: "workspace_action", operation: "close", status: "completed" },
+    ]),
   );
   let launchId;
   const apple = {
@@ -1647,6 +1654,18 @@ test("a failed stop does not replace the first failure or hide the current launc
           ["worker-stop", "PRIVATE_TIME"],
         ]),
       );
+      writeFileSync(
+        join(container, `.native-ios-smoke-ipc-${launchId}`),
+        JSON.stringify([
+          {
+            command: "ai_conversations_abort",
+            operation: "abort",
+            status: "pending",
+            scope: "PRIVATE_SCOPE",
+          },
+          { command: "PRIVATE_COMMAND", status: "pending" },
+        ]),
+      );
       throw new DOMException("Private test path", "TimeoutError");
     },
   };
@@ -1669,6 +1688,14 @@ test("a failed stop does not replace the first failure or hide the current launc
         phase: "exercise",
         stage: "app-report",
         appStage: "workspace-close-drain",
+        ipcTrace: [
+          {
+            command: "ai_conversations_abort",
+            operation: "abort",
+            status: "pending",
+            code: null,
+          },
+        ],
         stopFailed: true,
         runId,
         timedOut: true,

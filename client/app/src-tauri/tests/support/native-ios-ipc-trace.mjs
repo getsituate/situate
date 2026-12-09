@@ -44,33 +44,42 @@ export function sanitizeIpcTrace(value) {
   });
 }
 
-export function createIpcTrace(original) {
+export function createIpcTrace(original, onChange) {
   const rows = [];
   let active = false;
+  const snapshot = () => sanitizeIpcTrace(rows);
+  const publish = () => {
+    try {
+      onChange?.(snapshot());
+    } catch {
+      // A diagnostic sink must not change the original IPC call.
+    }
+  };
   return {
     start() {
       rows.length = 0;
       active = true;
+      publish();
     },
     stop() {
       active = false;
     },
-    snapshot() {
-      return sanitizeIpcTrace(rows);
-    },
+    snapshot,
     recordFailure(command, operation, error) {
       if (
         active &&
         rows.length < limit &&
         operations.has(command) &&
         operations.get(command) === operation
-      )
+      ) {
         rows.push({
           command,
           operation,
           status: "rejected",
           code: codes.has(error) ? error : "unclassified",
         });
+        publish();
+      }
     },
     invoke(...args) {
       const [command, parameters] = args;
@@ -92,11 +101,18 @@ export function createIpcTrace(original) {
         operation && operations.get(command) === operation
           ? { command, operation, status: "pending", code: null }
           : null;
-      if (row) rows.push(row);
+      if (row) {
+        rows.push(row);
+        publish();
+      }
+      const publishSettlement = () => {
+        if (active && rows.includes(row)) publish();
+      };
       const rejected = (error) => {
         if (row) {
           row.status = "rejected";
           row.code = codes.has(error) ? error : "unclassified";
+          publishSettlement();
         }
       };
       let result;
@@ -109,6 +125,7 @@ export function createIpcTrace(original) {
       if (row)
         Promise.resolve(result).then(() => {
           row.status = "completed";
+          publishSettlement();
         }, rejected);
       return result;
     },
