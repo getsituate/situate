@@ -29,6 +29,7 @@ const emit = defineEmits<{
   restore: [];
   history: [delta: -1 | 1];
   options: [event: Event];
+  close: [];
 }>();
 const dialogControl =
   useTemplateRef<InstanceType<typeof SituateDialog>>("dialogControl");
@@ -116,7 +117,9 @@ onBeforeUnmount(() => dialog.value?.close());
         :options-id="optionsId"
         :options-open="optionsOpen"
         @history="emit('history', $event)"
+        closable
         @options="emit('options', $event)"
+        @close="emit('close')"
       />
     </div>
     <SituateDialog

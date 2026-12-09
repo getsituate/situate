@@ -132,7 +132,10 @@ test("arranging panes and switching tabs keeps the plugin view and its local inp
   await note.focus();
   await act("Add pane below");
   await expectRetained();
-  await act("Close pane");
+  await page
+    .locator(".pane-tile.active")
+    .getByRole("button", { name: "Close pane", exact: true })
+    .click();
   await expectRetained();
 
   await note.focus();
@@ -162,8 +165,9 @@ test("arranging panes and switching tabs keeps the plugin view and its local inp
   const sibling = page.locator(".pane-tile").filter({
     has: page.locator(".view-chooser"),
   });
-  await sibling.locator(".pane-options-trigger").click();
-  await page.getByRole("menuitem", { name: "Close pane", exact: true }).click();
+  await sibling
+    .getByRole("button", { name: "Close pane", exact: true })
+    .click();
   await expectRetained();
 
   await newTab(page);
@@ -589,7 +593,7 @@ async function compactPaneHeader(page: Page) {
       }));
     expect(geometry.header.height).toBeGreaterThanOrEqual(52);
     expect(geometry.header.height).toBeLessThanOrEqual(56);
-    expect(geometry.controls).toHaveLength(5);
+    expect(geometry.controls).toHaveLength(6);
     for (const control of geometry.controls) {
       expect(control.width).toBeGreaterThanOrEqual(44);
       expect(control.height).toBeGreaterThanOrEqual(44);
@@ -647,7 +651,7 @@ for (const viewport of [
         const iconButtons = page.locator(
           ".pane-tile.active .pane-controls button",
         );
-        await expect(iconButtons).toHaveCount(3);
+        await expect(iconButtons).toHaveCount(4);
         for (const control of await iconButtons.all()) {
           await expect(control).toHaveCSS("width", "44px");
           await expect(control).toHaveCSS("height", "44px");
@@ -1511,6 +1515,9 @@ test("the same pane controls move from the tab strip to each pane after splittin
   const tabHeader = page.locator(".tab-header");
   await expect(page.locator(".pane-toolbar")).toHaveCount(0);
   await expect(controls(tabHeader)).toHaveCount(3);
+  const closePane = (surface: ReturnType<Page["locator"]>) =>
+    surface.getByRole("button", { name: "Close pane", exact: true });
+  await expect(closePane(page.locator(".topic-workarea"))).toHaveCount(0);
   const stripControls = await controls(tabHeader).evaluateAll((buttons) =>
     buttons.map((button) => ({
       icon: button.querySelector("path")?.getAttribute("d"),
@@ -1533,11 +1540,10 @@ test("the same pane controls move from the tab strip to each pane after splittin
       "Forward in this pane",
     );
     await expect(controls(pane).nth(2)).toHaveAccessibleName(/^Pane layout:/);
-    await expect(pane.getByRole("button", { name: "Close pane" })).toHaveCount(
-      0,
-    );
-    for (const [index, control] of (await controls(pane).all()).entries()) {
-      const expected = stripControls[index]!;
+    await expect(controls(pane).nth(3)).toHaveAccessibleName("Close pane");
+    await expect(controls(pane)).toHaveCount(4);
+    for (const [index, expected] of stripControls.entries()) {
+      const control = controls(pane).nth(index);
       await expect(control.locator("path")).toHaveAttribute(
         "d",
         expected.icon!,
@@ -1549,17 +1555,69 @@ test("the same pane controls move from the tab strip to each pane after splittin
 
   const leftTrigger = panes.first().locator(".pane-options-trigger");
   await leftTrigger.click();
-  await expect(menu.getByRole("menuitem")).toHaveCount(5);
+  await expect(
+    menu.getByRole("menuitem", { name: "Close pane", exact: true }),
+  ).toHaveCount(0);
   await leftTrigger.click();
   await expect(menu).not.toBeVisible();
-  await panes.last().locator(".pane-options-trigger").click();
-  await menu.getByRole("menuitem", { name: "Close pane", exact: true }).click();
+  await closePane(panes.last()).press("Enter");
   await expect(panes).toHaveCount(1);
   await expect(composer).toHaveValue("Keep this draft");
-  await expect(
-    panes.getByRole("button", { name: "Close pane", exact: true }),
-  ).toHaveCount(0);
+  await expect(closePane(page.locator(".topic-workarea"))).toHaveCount(0);
+  const selectedTab = page.getByRole("tab", { selected: true });
+  await expect(selectedTab).toBeFocused();
+  const tabId = await selectedTab.getAttribute("id");
+  await paneOptions(page);
+  await menu.getByRole("menuitem", { name: "Close pane", exact: true }).click();
+  await expect(selectedTab).toHaveAttribute("id", tabId!);
+  await expect(page.getByRole("region", { name: "Open a view" })).toBeVisible();
 });
+
+for (const mode of ["maximized", "narrow"] as const) {
+  test(`close the displayed pane in a ${mode} layout`, async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 920 });
+    await workspaceFixture(page, shellState);
+    await page.goto("/");
+    await expect(
+      page.getByRole("textbox", { name: "Message", exact: true }),
+    ).toBeVisible();
+    await (
+      await paneOptions(page)
+    )
+      .getByRole("menuitem", { name: "Add pane to the right" })
+      .click();
+    const panes = page.locator(".pane-tile");
+    await expect(panes).toHaveCount(2);
+    const original = panes.first();
+    const originalId = await original.getAttribute("data-pane");
+    if (mode === "maximized") {
+      await (
+        await paneOptions(page)
+      )
+        .getByRole("menuitem", { name: "Maximize pane", exact: true })
+        .click();
+    } else await page.setViewportSize({ width: 390, height: 920 });
+    const header = page.locator(
+      mode === "maximized" ? ".maximized-pane-header" : ".mobile-pane-header",
+    );
+    await expect(header).toBeVisible();
+    const menu = await paneOptions(page);
+    await expect(menu).toBeVisible();
+    await expect(
+      menu.getByRole("menuitem", { name: "Close pane", exact: true }),
+    ).toHaveCount(0);
+    await page.keyboard.press("Escape");
+    await header
+      .getByRole("button", { name: "Close pane", exact: true })
+      .click();
+    await expect(header).toHaveCount(0);
+    await expect(panes).toHaveCount(1);
+    expect(await panes.first().getAttribute("data-pane")).toBe(originalId);
+    await expect(
+      page.getByRole("button", { name: "Close pane", exact: true }),
+    ).toHaveCount(0);
+  });
+}
 
 test("pane grips move between all four edges with real pointer gestures", async ({
   page,

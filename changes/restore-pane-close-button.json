@@ -1,0 +1,34 @@
+{
+  "schemaVersion": 2,
+  "id": "restore-pane-close-button",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": [
+        {
+          "id": "restore-pane-close-button",
+          "type": "changed",
+          "platforms": ["macos"],
+          "title": "Close a pane directly",
+          "paragraphs": [
+            "When a tab contains more than one pane, use the × next to the pane layout button to close that pane. For a tab with just one pane, use the pane menu to clear the view without closing the tab."
+          ]
+        }
+      ]
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": [
+        {
+          "id": "restore-pane-close-button",
+          "type": "changed",
+          "platforms": ["macos"],
+          "title": "Bereiche direkt schließen",
+          "paragraphs": [
+            "Hat ein Tab mehrere Bereiche, kannst du einen Bereich über das × neben seinem Bereichsmenü schließen. Hat der Tab nur einen Bereich, kannst du die Ansicht über das Bereichsmenü schließen, ohne den Tab zu schließen."
+          ]
+        }
+      ]
+    }
+  }
+}

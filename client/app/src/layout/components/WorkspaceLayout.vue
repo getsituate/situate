@@ -986,6 +986,13 @@ defineExpose({
             })
           "
           @options="togglePaneMenu(focusPane.id, $event)"
+          @close="
+            paneAction({
+              type: 'close-pane',
+              tabId: tab.id,
+              paneId: focusPane.id,
+            })
+          "
         />
         <div
           v-else-if="tab?.id === item.id && narrow && !lonePane && focusPane"
@@ -1026,6 +1033,17 @@ defineExpose({
             @click.prevent="togglePaneMenu(focusPane.id, $event)"
             @keydown.down.exact.prevent="togglePaneMenu(focusPane.id, $event)"
             @keydown.up.exact.prevent="togglePaneMenu(focusPane.id, $event)"
+          />
+          <SituateIconButton
+            icon="close"
+            :label="t('layoutUi.closePane')"
+            @click="
+              paneAction({
+                type: 'close-pane',
+                tabId: tab.id,
+                paneId: focusPane.id,
+              })
+            "
           />
         </div>
         <div v-if="visitedTabs.has(item.id)" class="layout-scroll">
@@ -1131,6 +1149,7 @@ defineExpose({
           }}
         </SituateButton>
         <SituateButton
+          v-if="lonePane"
           variant="plain"
           role="menuitem"
           tabindex="-1"

@@ -875,7 +875,7 @@ describe("workspace layout rendering", () => {
       '[role="menu"][aria-label="⟦layoutUi.paneOptions⟧"]',
     );
     const last = menu.findAll('[role="menuitem"]').at(-1)!;
-    expect(last.text()).toBe("⟦layoutUi.closePane⟧");
+    expect(last.text()).toBe("⟦layoutUi.maximize⟧");
     expect(document.activeElement).toBe(last.element);
 
     await wrapper.setProps({
@@ -1246,9 +1246,8 @@ describe("workspace layout rendering", () => {
     const added = wrapper.props("state").tabs[0]!.panes[1]!;
     expect(added.navigation.entries[0]!.target).toEqual({ kind: "empty" });
     await wrapper
-      .get(`[data-pane="${added.id}"] .pane-options-trigger`)
+      .get(`[data-pane="${added.id}"] [aria-label="⟦layoutUi.closePane⟧"]`)
       .trigger("click");
-    await button(wrapper, "closePane").trigger("click");
     expect(wrapper.findAll(".pane-tile")).toHaveLength(1);
     await wrapper.get(".pane-options-trigger").trigger("click");
     await button(wrapper, "closePane").trigger("click");

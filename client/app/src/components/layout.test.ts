@@ -1777,17 +1777,9 @@ describe("workspace view host", () => {
     conversationRunning = true;
     await chat.refresh();
     await settleViews();
-    const options = wrapper.get(`[data-pane="${other}"] .pane-options-trigger`);
-    vi.spyOn(options.element, "getBoundingClientRect").mockReturnValue(
-      new DOMRect(32, 32, 44, 44),
-    );
-    await options.trigger("click");
-    const closePane = wrapper
-      .get('[role="menu"][aria-label="⟦layoutUi.paneOptions⟧"]')
-      .findAll('[role="menuitem"]')
-      .find((item) => item.text().startsWith("⟦layoutUi.closePane⟧"));
-    expect(closePane).toBeDefined();
-    await closePane!.trigger("click");
+    await wrapper
+      .get(`[data-pane="${other}"] [aria-label="⟦layoutUi.closePane⟧"]`)
+      .trigger("click");
     await settleViews();
     expect(ui.session.state.document!.layout.tabs[0]!.panes).toHaveLength(1);
     expect(workspaceChat("garden", "legacy").state).toBe(shared);
