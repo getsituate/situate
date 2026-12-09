@@ -466,7 +466,7 @@ it("logs a consumed view failure in its workspace and retains the fallback", asy
     expect(diagnostics.emit).toHaveBeenCalledExactlyOnceWith(
       "runtime.failed",
       "ui",
-      { boundary: "view", error_code: "unknown" },
+      { boundary: "view", error_code: "unknown", error_type: "error" },
       undefined,
       "error",
     );

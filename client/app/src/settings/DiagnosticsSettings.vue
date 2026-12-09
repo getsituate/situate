@@ -112,13 +112,34 @@ const factsFor = (incident: DiagnosticIncident) => [
 ];
 const eventsFor = (incident: DiagnosticIncident) =>
   incident.events
-    .map(({ occurredAt, event, component, action, outcome, code }) => ({
-      time: dateTime(occurredAt),
-      label: [event, component, action, outcome, code]
-        .map(safeToken)
-        .filter(Boolean)
-        .join(" · "),
-    }))
+    .map(
+      ({
+        occurredAt,
+        event,
+        component,
+        action,
+        outcome,
+        code,
+        errorType,
+        scriptLine,
+        scriptColumn,
+      }) => {
+        const location = Number.isSafeInteger(scriptLine)
+          ? `app:${scriptLine}${Number.isSafeInteger(scriptColumn) ? `:${scriptColumn}` : ""}`
+          : undefined;
+        return {
+          time: dateTime(occurredAt),
+          label: [
+            ...[event, component, action, outcome, code, errorType].map(
+              safeToken,
+            ),
+            location,
+          ]
+            .filter(Boolean)
+            .join(" · "),
+        };
+      },
+    )
     .filter(({ label }) => label);
 const facts = computed(() => (detail.value ? factsFor(detail.value) : []));
 const events = computed(() => (detail.value ? eventsFor(detail.value) : []));

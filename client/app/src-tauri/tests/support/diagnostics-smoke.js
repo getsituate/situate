@@ -164,8 +164,10 @@ window.runDiagnosticsSmoke = async () => {
           !earlier.has(item.latestOccurrenceId) &&
           !item.latestOccurrenceSeen,
       );
-      if (!incident)
-        throw new Error("The script failure is missing from local incidents");
+      if (!incident?.events.some(({ errorType }) => errorType === "error"))
+        throw new Error(
+          "The script failure type is missing from local incidents",
+        );
       await invoke("diagnostic_incidents_set_indicator", {
         enabled: !reopening,
       });

@@ -46,6 +46,12 @@ pub struct IncidentEvent {
     outcome: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     code: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error_type: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    script_line: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    script_column: Option<u64>,
 }
 
 #[derive(Default)]
@@ -241,6 +247,17 @@ impl StoredRecord {
             component: self.attr("component").map(str::to_owned),
             outcome: self.attr("outcome").map(str::to_owned),
             code: self.attr("error_code").map(str::to_owned),
+            error_type: self.attr("error_type").map(str::to_owned),
+            script_line: self
+                .input
+                .attributes
+                .get("script_line")
+                .and_then(|value| value.as_u64()),
+            script_column: self
+                .input
+                .attributes
+                .get("script_column")
+                .and_then(|value| value.as_u64()),
         }
     }
 }

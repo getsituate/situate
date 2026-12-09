@@ -152,7 +152,9 @@ Third-party integrations need explicit adapters producing approved technical fie
 The optional macOS model failure recording writes directly to a private file in application data, outside the diagnostic collector. It buffers only response bytes for model streams started while recording is on and replaces the previous recording on failure. It is not included in diagnostic log collection or analytics.
 
 The frontend installs Vue, script-error, resource-error and unhandled-rejection handlers before mounting the application. View boundaries that consume Vue errors record the failure before showing their fallback.
-These handlers emit `runtime.failed` with a finite boundary and error code; they do not inspect exception messages, stacks, rejection payloads or component objects. Unknown failures use `unknown`.
+These handlers emit `runtime.failed` with a finite boundary and error code. Where the engine supports a native error brand check, the event can also include a fixed JavaScript error type without reading exception properties. Unknown failures use `unknown`.
+For a browser-reported script error in the application entry module, the event includes bounded line and column numbers when available. Diagnostics and its report draft show these as `app:line:column`, relative to the entry module in the recorded app version. No filename, URL or stack is retained.
+Trusted browser events that mask all script error details record the type `opaque`. A browser notice about deferred ResizeObserver notifications is recorded as a warning without opening error recovery or creating an incident.
 Global callbacks without explicit causal or workspace context emit application-scoped events rather than infer a context from the currently visible pane.
 Overlapping callbacks for the same object in one microtask interval are coalesced with bounded temporary identity tracking. Logging failure does not recursively invoke failure reporting or suppress browser defaults.
 

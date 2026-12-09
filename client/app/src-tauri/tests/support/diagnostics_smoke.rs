@@ -445,7 +445,7 @@ fn script_failure(records: &[Value], session_id: &str) -> bool {
             && record.get("workspace_id").is_none()
             && record.get("context").is_none()
             && record["attributes"]
-                == serde_json::json!({"boundary":"script","error_code":"unknown"})
+                == serde_json::json!({"boundary":"script","error_code":"unknown","error_type":"error"})
     })
 }
 
@@ -559,7 +559,7 @@ mod tests {
         let valid = json!({
             "session_id":session, "origin":"frontend", "event":"runtime.failed",
             "category":"app", "level":"error",
-            "attributes":{"boundary":"script","error_code":"unknown"}
+            "attributes":{"boundary":"script","error_code":"unknown","error_type":"error"}
         });
         assert!(script_failure(std::slice::from_ref(&valid), &session));
         for (field, value) in [
@@ -569,7 +569,7 @@ mod tests {
             ("context", json!({"trace_id":Uuid::new_v4().to_string()})),
             (
                 "attributes",
-                json!({"boundary":"script","error_code":"unknown","message":"PRIVATE_SENTINEL"}),
+                json!({"boundary":"script","error_code":"unknown","error_type":"error","message":"PRIVATE_SENTINEL"}),
             ),
         ] {
             let mut invalid = valid.clone();

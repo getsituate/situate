@@ -93,6 +93,7 @@
     ],
     "error_code": [
       "unknown",
+      "resize_observer_deferred",
       "interrupted",
       "panic",
       "unavailable",
@@ -249,8 +250,11 @@
       "reference_error",
       "syntax_error",
       "string",
+      "opaque",
       "other"
     ],
+    "script_line": { "min": 1, "max": 10000000, "integer": true },
+    "script_column": { "min": 1, "max": 10000000, "integer": true },
     "outcome": ["success", "failure", "cancelled", "rejected", "interrupted"],
     "boundary": [
       "vue",
@@ -417,6 +421,33 @@
     },
     {
       "schema_version": 1,
+      "event": "runtime.failed",
+      "level": "error",
+      "category": "app",
+      "timestamp_ms": 0,
+      "sequence": 0,
+      "attributes": {
+        "boundary": "script",
+        "error_code": "unknown",
+        "error_type": "type_error",
+        "script_line": 104,
+        "script_column": 20
+      }
+    },
+    {
+      "schema_version": 1,
+      "event": "runtime.failed",
+      "level": "warn",
+      "category": "app",
+      "timestamp_ms": 0,
+      "sequence": 0,
+      "attributes": {
+        "boundary": "script",
+        "error_code": "resize_observer_deferred"
+      }
+    },
+    {
+      "schema_version": 1,
       "event": "operation.finished",
       "level": "warn",
       "category": "app",
@@ -533,6 +564,18 @@
       "timestamp_ms": 0,
       "sequence": 0,
       "attributes": { "boundary": "script", "message": "PRIVATE_SENTINEL" }
+    },
+    {
+      "schema_version": 1,
+      "event": "runtime.failed",
+      "level": "error",
+      "category": "app",
+      "timestamp_ms": 0,
+      "sequence": 0,
+      "attributes": {
+        "boundary": "script",
+        "script_line": "/private/script.js"
+      }
     },
     {
       "schema_version": 1,

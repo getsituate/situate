@@ -42,9 +42,9 @@ it("records an actual Vue render failure without exception or component content"
   );
   const previous = vi.fn();
   app.config.errorHandler = previous;
-  const cleanup = installFailureHandlers(app, window, report);
+  const cleanup = installFailureHandlers(app, { report });
   cleanups.push(cleanup);
-  expect(installFailureHandlers(app, window, report)).toBe(cleanup);
+  expect(installFailureHandlers(app, { report })).toBe(cleanup);
   const container = document.createElement("div");
   app.mount(container);
   cleanups.push(() => app.unmount());
@@ -54,7 +54,7 @@ it("records an actual Vue render failure without exception or component content"
     event: "runtime.failed",
     level: "error",
     category: "ui",
-    attributes: { boundary: "vue", error_code: "unknown" },
+    attributes: { boundary: "vue", error_code: "unknown", error_type: "error" },
   });
   expect(previous).toHaveBeenCalledTimes(1);
   expect(JSON.stringify(events)).not.toContain("PRIVATE_SENTINEL");
@@ -69,7 +69,7 @@ it("captures script, resource and rejection events without suppressing defaults"
   cleanups.push(() => frame.remove());
   const target = frame.contentWindow!;
   const app = createApp({ render: () => h("div") });
-  const cleanup = installFailureHandlers(app, target, report);
+  const cleanup = installFailureHandlers(app, { target, report });
   cleanups.push(cleanup);
   const error = new ErrorEvent("error", {
     error: new Error("PRIVATE_SENTINEL"),
@@ -95,6 +95,12 @@ it("captures script, resource and rejection events without suppressing defaults"
     "promise",
   ]);
   expect(events.every((event) => event.level === "error")).toBe(true);
+  expect(events.map((event) => event.attributes.error_type)).toEqual([
+    "error",
+    undefined,
+    "string",
+  ]);
+  expect(events[0]?.attributes).not.toHaveProperty("script_line");
   expect(error.defaultPrevented).toBe(false);
   expect(resourceError.defaultPrevented).toBe(false);
   expect(rejected.defaultPrevented).toBe(false);
@@ -110,7 +116,12 @@ it("never inspects hostile rejection objects and only coalesces overlapping obje
   const inspect = vi.fn(() => {
     throw new Error("PRIVATE_SENTINEL");
   });
-  const hostile = new Proxy({}, { get: inspect, ownKeys: inspect });
+  const hostile = new Proxy(new TypeError(), {
+    get: inspect,
+    getOwnPropertyDescriptor: inspect,
+    getPrototypeOf: inspect,
+    ownKeys: inspect,
+  });
   report("vue", hostile);
   report("script", hostile);
   report("promise", "PRIVATE_SENTINEL");
@@ -159,13 +170,13 @@ it("does not recurse or throw when diagnostic admission fails", () => {
 it("allows cleanup and reinstallation without removing a replacement Vue handler", async () => {
   const { events, report } = recording();
   const app = createApp({ render: () => null });
-  const cleanup = installFailureHandlers(app, window, report);
+  const cleanup = installFailureHandlers(app, { report });
   const replacement = vi.fn();
   app.config.errorHandler = replacement;
   cleanup();
   cleanup();
   expect(app.config.errorHandler).toBe(replacement);
-  cleanups.push(installFailureHandlers(app, window, report));
+  cleanups.push(installFailureHandlers(app, { report }));
   window.dispatchEvent(new ErrorEvent("error", { error: new Error() }));
   await nextTick();
   await vi.advanceTimersByTimeAsync(1000);

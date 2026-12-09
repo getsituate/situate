@@ -5,6 +5,53 @@ import type { Context } from "./contract";
 import type { Producer } from "./producer";
 
 type Boundary = "vue" | "view" | "script" | "resource" | "promise";
+interface ScriptEvidence {
+  error_code?: "resize_observer_deferred";
+  error_type?: "opaque";
+  script_line?: number;
+  script_column?: number;
+}
+const isError = (
+  Error as ErrorConstructor & { isError?(value: unknown): value is Error }
+).isError;
+
+function errorType(failure: unknown) {
+  if (typeof failure === "string") return "string";
+  // The native brand check rejects proxies before any prototype lookup.
+  if (!isError?.(failure)) return undefined;
+  switch (Object.getPrototypeOf(failure)) {
+    case TypeError.prototype:
+      return "type_error";
+    case ReferenceError.prototype:
+      return "reference_error";
+    case SyntaxError.prototype:
+      return "syntax_error";
+    default:
+      return "error";
+  }
+}
+
+const validPosition = (value: number) =>
+  Number.isInteger(value) && value >= 1 && value <= 10_000_000;
+
+function scriptEvidence(event: ErrorEvent, entryUrl?: string): ScriptEvidence {
+  if (!event.isTrusted) return {};
+  if (event.error == null && event.lineno === 0 && event.colno === 0) {
+    if (
+      event.message ===
+      "ResizeObserver loop completed with undelivered notifications."
+    )
+      return { error_code: "resize_observer_deferred" };
+    if (event.message === "Script error." && !event.filename)
+      return { error_type: "opaque" };
+  }
+  if (entryUrl && event.filename === entryUrl && validPosition(event.lineno))
+    return {
+      script_line: event.lineno,
+      ...(validPosition(event.colno) ? { script_column: event.colno } : {}),
+    };
+  return {};
+}
 
 export function createFailureReporter(
   producerFor: (scope?: string) => Producer = diagnosticsFor,
@@ -18,12 +65,12 @@ export function createFailureReporter(
     failure: unknown,
     scope?: string,
     context?: Context,
+    script?: ScriptEvidence,
   ): void => {
     if (reporting) return;
     reporting = true;
     try {
-      // Identity is used only to coalesce overlapping callbacks in one turn.
-      // Never inspect exception properties, rejection objects or their getters.
+      // Coalesce overlapping callbacks for the same object in one turn.
       if (
         (typeof failure === "object" && failure !== null) ||
         typeof failure === "function"
@@ -38,12 +85,18 @@ export function createFailureReporter(
           });
         }
       }
+      const type = errorType(failure);
       producerFor(scope).emit(
         "runtime.failed",
         boundary === "vue" || boundary === "view" ? "ui" : "app",
-        { boundary, error_code: "unknown" },
+        {
+          boundary,
+          error_code: "unknown",
+          ...(type ? { error_type: type } : {}),
+          ...script,
+        },
         context,
-        "error",
+        script?.error_code === "resize_observer_deferred" ? "warn" : "error",
       );
     } catch {
       // Error reporting must not recursively report its own failure.
@@ -59,20 +112,34 @@ export const reportFailure: ReturnType<typeof createFailureReporter> = (
   failure,
   scope,
   context,
+  script,
 ) => {
-  diagnosticFailure(boundary, failure, scope, context);
-  captureIncident(boundary, failure, scope, boundary !== "resource");
+  diagnosticFailure(boundary, failure, scope, context, script);
+  if (script?.error_code !== "resize_observer_deferred")
+    captureIncident(boundary, failure, scope, boundary !== "resource");
 };
 
-type Reporter = ReturnType<typeof createFailureReporter>;
+interface HandlerOptions {
+  target?: Window;
+  report?: typeof reportFailure;
+  entryUrl?: string;
+}
 const installed = new WeakMap<App, () => void>();
 
-export function installWindowFailureHandlers(
-  target: Window = window,
-  report: Reporter = reportFailure,
-): () => void {
+export function installWindowFailureHandlers({
+  target = window,
+  report = reportFailure,
+  entryUrl,
+}: HandlerOptions = {}): () => void {
   const onError = (event: Event) => {
-    if (event instanceof ErrorEvent) report("script", event.error);
+    if (event instanceof ErrorEvent)
+      report(
+        "script",
+        event.error,
+        undefined,
+        undefined,
+        scriptEvidence(event, entryUrl),
+      );
     else report("resource", event);
   };
   const onRejection = (event: PromiseRejectionEvent) => {
@@ -88,11 +155,11 @@ export function installWindowFailureHandlers(
 
 export function installFailureHandlers(
   app: App,
-  target: Window = window,
-  report: Reporter = reportFailure,
+  options?: HandlerOptions,
 ): () => void {
   const existing = installed.get(app);
   if (existing) return existing;
+  const report = options?.report ?? reportFailure;
   const previous = app.config.errorHandler;
   const vueHandler: NonNullable<App["config"]["errorHandler"]> = (
     error,
@@ -103,7 +170,7 @@ export function installFailureHandlers(
     previous?.(error, instance, info);
   };
   app.config.errorHandler = vueHandler;
-  const removeWindowHandlers = installWindowFailureHandlers(target, report);
+  const removeWindowHandlers = installWindowFailureHandlers(options);
   let active = true;
   const cleanup = () => {
     if (!active) return;

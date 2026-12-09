@@ -274,6 +274,11 @@ fn projects_only_safe_fields_from_complete_supported_records() {
     let dir = temp.path().join("diagnostics");
     let mut writer = FileDestination::with_limits(&dir, 4096, 800).unwrap();
     let mut safe = script(1);
+    safe.input.attributes.extend([
+        ("error_type".into(), json!("type_error")),
+        ("script_line".into(), json!(408)),
+        ("script_column".into(), json!(12)),
+    ]);
     safe.identity.app_version = "PRIVATE_VERSION_SENTINEL".into();
     correlate(&mut safe, 110, Some(111));
     safe.bound.workspace_id = Some(id(112));
@@ -299,7 +304,10 @@ fn projects_only_safe_fields_from_complete_supported_records() {
     assert_eq!(view["appVersion"], "unknown");
     assert_eq!(
         view["events"],
-        json!([{ "event": "runtime.failed", "code": "unknown", "occurredAt": 1001 }])
+        json!([{
+            "event": "runtime.failed", "code": "unknown", "occurredAt": 1001,
+            "errorType": "type_error", "scriptLine": 408, "scriptColumn": 12,
+        }])
     );
     let output = view.to_string();
     assert!(!output.contains("PRIVATE_"));
