@@ -620,13 +620,32 @@ test("download controls identify five platforms without linking to unavailable f
 });
 
 test("waitlist CSP matches deployment and keeps script and form restrictions", async () => {
-  const nginx = await readFile(
-    new URL("../infrastructure/website/docker/nginx.conf", import.meta.url),
-    "utf8",
+  for (const service of ["production", "website"]) {
+    const nginx = await readFile(
+      new URL(
+        `../infrastructure/${service}/docker/nginx.conf`,
+        import.meta.url,
+      ),
+      "utf8",
+    );
+    assert.ok(
+      nginx.includes(
+        `Content-Security-Policy "${landingContentSecurityPolicy}"`,
+      ),
+      `${service} must serve the same policy as the website preview`,
+    );
+  }
+  const directives = new Map(
+    landingContentSecurityPolicy.split("; ").map((directive) => {
+      const [name, ...sources] = directive.split(" ");
+      return [name, sources];
+    }),
   );
-  assert.ok(
-    nginx.includes(`Content-Security-Policy "${landingContentSecurityPolicy}"`),
-  );
+  for (const name of ["script-src", "frame-src", "connect-src"])
+    assert.ok(
+      directives.get(name).includes("https://www.recaptcha.net/recaptcha/"),
+      `${name} must allow the reCAPTCHA host used by EmailOctopus`,
+    );
   assert.match(landingContentSecurityPolicy, /form-action 'none'/);
   assert.match(
     landingContentSecurityPolicy,

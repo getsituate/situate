@@ -4,11 +4,14 @@ import { join } from "node:path";
 
 const formId = "45818df2-b1a5-11f1-aa1c-8b3425440a79";
 const endpoint = `https://eocampaign1.com/form/${formId}`;
+const captchaApi = "https://www.recaptcha.net/recaptcha/api.js";
+const captchaFrame = "https://www.recaptcha.net/recaptcha/api2/anchor";
 
 export function providerFixture({
   missingChoices = false,
   changedContract = false,
   delayedCaptcha = false,
+  captchaUrl,
 } = {}) {
   const script = document.querySelector("script[data-form]");
   const id = script.dataset.form;
@@ -93,7 +96,6 @@ export function providerFixture({
       betaGroup.append(item);
     }
   }
-  form.dataset.recaptchaWidgetId = "fixture-widget";
   window.completeCaptcha = () => {
     const token = document.createElement("input");
     token.type = "hidden";
@@ -103,12 +105,22 @@ export function providerFixture({
       new Event("submit", { bubbles: true, cancelable: true }),
     );
   };
-  window.grecaptcha = {
-    execute() {
-      if (!delayedCaptcha) window.completeCaptcha();
-    },
-    reset() {},
-  };
+  function initializeCaptcha() {
+    form.dataset.recaptchaWidgetId = "fixture-widget";
+    window.grecaptcha = {
+      execute() {
+        if (!delayedCaptcha) window.completeCaptcha();
+      },
+      reset() {},
+    };
+  }
+  if (captchaUrl) {
+    const captcha = document.createElement("script");
+    captcha.src = captchaUrl;
+    captcha.addEventListener("load", initializeCaptcha, { once: true });
+    document.head.append(captcha);
+  } else initializeCaptcha();
+
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
     if (!form.querySelector('[name="recaptcha-response"]')) {
@@ -143,8 +155,11 @@ export function providerFixture({
 export function checkWaitlist(browser, origin, proofs) {
   return test("Waitlist form and provider responses", async () => {
     for (const width of [1440, 390, 320]) {
+      const mobile = width < 700;
       const context = await browser.newContext({
         viewport: { width, height: 950 },
+        isMobile: mobile,
+        hasTouch: mobile,
         reducedMotion: "reduce",
       });
       const page = await context.newPage();
@@ -160,7 +175,22 @@ export function checkWaitlist(browser, origin, proofs) {
         if (request.url() === `${endpoint}.js`) {
           await route.fulfill({
             contentType: "text/javascript",
-            body: `(${providerFixture.toString()})()`,
+            body: `(${providerFixture.toString()})({ captchaUrl: ${JSON.stringify(captchaApi)} })`,
+          });
+        } else if (request.url() === captchaApi) {
+          await route.fulfill({
+            contentType: "text/javascript",
+            body: `{
+              const frame = document.createElement("iframe");
+              frame.src = ${JSON.stringify(captchaFrame)};
+              frame.hidden = true;
+              document.body.append(frame);
+            }`,
+          });
+        } else if (request.url() === captchaFrame) {
+          await route.fulfill({
+            contentType: "text/html",
+            body: '<!doctype html><title>reCAPTCHA</title><p id="captcha-ready"></p>',
           });
         } else if (request.url() === endpoint && request.method() === "POST") {
           requests.push(request.postData());
@@ -193,17 +223,24 @@ export function checkWaitlist(browser, origin, proofs) {
         path: join(proofs, `waitlist-closed-${width}.png`),
       });
       await page.locator('[data-waitlist-platform="android"]').click();
-      await page.locator('[data-waitlist-platform="ios"]').click();
+      const ios = page.locator('[data-waitlist-platform="ios"]');
+      if (mobile) await ios.tap();
+      else await ios.click();
       assert.deepEqual(
         external,
         [],
         "platform navigation is not consent to load providers",
       );
-      await page.locator("#load-platform-waitlist").focus();
-      await page.keyboard.press("Enter");
+      const open = page.locator("#load-platform-waitlist");
+      if (mobile) await open.tap();
+      else await open.press("Enter");
       await page
         .getByRole("textbox", { name: "Email address" })
-        .waitFor({ state: "visible" });
+        .waitFor({ state: "visible", timeout: 5000 });
+      await page
+        .frameLocator(`iframe[src="${captchaFrame}"]`)
+        .locator("#captcha-ready")
+        .waitFor({ state: "attached", timeout: 5000 });
       assert.ok(await section.locator("[data-waitlist-captcha]").isVisible());
       assert.ok(await section.locator(".waitlist-entry").isHidden());
       assert.ok(await section.locator("[data-waitlist-help]").isHidden());
