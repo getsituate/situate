@@ -441,8 +441,9 @@ test("cumulative completed release evidence determines app impact independently 
   );
 });
 
-test("lane execution strips production credentials and records every selected suite", async (t) => {
+test("lane execution strips production credentials and logs suite timings", async (t) => {
   const plan = sealPlan({ ...selection(), workflow: "verify" });
+  const events = [];
   const result = await runLane(fixture(t), plan, "tooling", {
     host: "linux",
     assertCheckout: () => {},
@@ -454,6 +455,7 @@ test("lane execution strips production credentials and records every selected su
       OPENAI_API_KEY: "synthetic-provider-key",
     },
     inventory: [{ id: "runner-unit", command: "node", args: [] }],
+    onEvent: (event) => events.push(event),
     runner: async (request, options) => {
       assert.deepEqual(
         request.suites.map((suite) => suite.id),
@@ -463,12 +465,44 @@ test("lane execution strips production credentials and records every selected su
         PATH: "/synthetic/bin",
         HOME: "/synthetic/home",
       });
-      return {
+      const result = {
+        id: "runner-unit",
         status: "passed",
-        results: [{ id: "runner-unit", status: "passed", exitCode: 0 }],
+        exitCode: 0,
+        durationMs: 120,
+        resourceQueueWaitMs: 20,
+        executionDurationMs: 100,
+        preparationDurationMs: 30,
       };
+      options.onStart(request.suites[0]);
+      options.onResult(result);
+      return { status: "passed", results: [result] };
     },
   });
+  assert.deepEqual(
+    events.map(({ timestamp, ...event }) => {
+      assert.equal(new Date(timestamp).toISOString(), timestamp);
+      return event;
+    }),
+    [
+      {
+        type: "suite",
+        lane: "tooling",
+        suite: "runner-unit",
+        status: "running",
+      },
+      {
+        type: "suite",
+        lane: "tooling",
+        suite: "runner-unit",
+        status: "passed",
+        durationMs: 120,
+        resourceQueueWaitMs: 20,
+        executionDurationMs: 100,
+        preparationDurationMs: 30,
+      },
+    ],
+  );
   assert.equal(result.planDigest, plan.authorizationDigest);
   assert.equal(result.status, "passed");
   await assert.rejects(

@@ -400,6 +400,7 @@ test("the simulator builds into the reserved products directory, booting only if
   });
   for (const state of ["Shutdown", "Booted"]) {
     const calls = [];
+    const timing = [];
     const app = await buildSmokeApp(
       {
         async call(name, args) {
@@ -409,8 +410,20 @@ test("the simulator builds into the reserved products directory, booting only if
       },
       simulatorId,
       products,
+      (event) => timing.push(event),
     );
     assert.equal(app, join(products, "Situate Smoke.app"));
+    assert.deepEqual(
+      timing.map(({ stage, status }) => `${stage}:${status}`),
+      [
+        ...(state === "Shutdown"
+          ? ["simulator-boot:running", "simulator-boot:passed"]
+          : []),
+        "xcode-build:running",
+        "xcode-build:passed",
+      ],
+    );
+    assert.ok(timing.at(-1).durationMs >= 0);
     assert.deepEqual(
       calls.map(([name]) => name),
       state === "Shutdown"
@@ -1187,6 +1200,7 @@ test("mobile workspace entries need no kind field and failures retain the static
     if (command === "smoke_parent")
       return { id: "ios-documents:", name: "Documents", display: "Documents" };
     if (command === "smoke_create_fixture") return true;
+    if (command === "mobile_smoke_progress") return;
     if (command === "workspace_snapshot")
       return { ready: true, current: workspace };
     if (command === "mobile_smoke_prepare")
@@ -1215,14 +1229,22 @@ test("mobile workspace entries need no kind field and failures retain the static
     calls.map(([command]) => command),
     [
       "mobile_smoke_info",
+      "mobile_smoke_progress",
       "smoke_parent",
       "smoke_create_fixture",
       "workspace_snapshot",
+      "mobile_smoke_progress",
       "mobile_smoke_prepare",
       "mobile_smoke_finish",
     ],
   );
   assert.equal(calls.at(-1)[1].failure, "workspace-prepare");
+  const { checkpoints } = calls.at(-3)[1];
+  assert.deepEqual(
+    Array.from(checkpoints, ([stage]) => stage),
+    ["onboarding-reopen", "workspace-prepare"],
+  );
+  assert.ok(checkpoints.every(([, time]) => Number.isSafeInteger(time)));
 });
 
 test("opening a migrated queue must remain inactive and retain its draft before new work is admitted", async () => {
@@ -1244,6 +1266,7 @@ test("opening a migrated queue must remain inactive and retain its draft before 
       return;
     if (command === "workspace_snapshot")
       return { ready: true, current: workspace };
+    if (command === "mobile_smoke_progress") return;
     if (command === "ai_conversation_snapshot")
       return {
         taskActive: true,
@@ -1407,6 +1430,7 @@ test("an IPC-capable WebView without the application shell cannot qualify native
     if (
       [
         "smoke_create_fixture",
+        "mobile_smoke_progress",
         "mobile_smoke_prepare",
         "mobile_smoke_finish",
       ].includes(command)
@@ -1594,9 +1618,10 @@ test("a failed stop does not replace the first failure or hide the current launc
   const container = directory(t);
   const runId = randomUUID();
   claimContainer(container, runId);
+  const timing = [];
   writeFileSync(
     join(container, `.native-ios-smoke-progress-${randomUUID()}`),
-    "workspace-close",
+    JSON.stringify([["worker-stop", Date.UTC(2026, 0, 1)]]),
   );
   let launchId;
   const apple = {
@@ -1615,7 +1640,12 @@ test("a failed stop does not replace the first failure or hide the current launc
     async report() {
       writeFileSync(
         join(container, `.native-ios-smoke-progress-${launchId}`),
-        "schedule-background-observe",
+        JSON.stringify([
+          ["schedule-foreground", Date.UTC(2026, 0, 1, 0, 0, 1)],
+          ["PRIVATE_STAGE", Date.UTC(2026, 0, 1)],
+          ["workspace-close-drain", Date.UTC(2026, 0, 1, 0, 0, 2)],
+          ["worker-stop", "PRIVATE_TIME"],
+        ]),
       );
       throw new DOMException("Private test path", "TimeoutError");
     },
@@ -1624,7 +1654,13 @@ test("a failed stop does not replace the first failure or hide the current launc
     launchPhase(
       apple,
       broker,
-      { container, runId, simulatorId: randomUUID(), phase: "exercise" },
+      {
+        container,
+        runId,
+        simulatorId: randomUUID(),
+        phase: "exercise",
+        onTiming: (event) => timing.push(event),
+      },
       AbortSignal.timeout(1000),
     ),
     (error) => {
@@ -1632,7 +1668,7 @@ test("a failed stop does not replace the first failure or hide the current launc
       assert.deepEqual(error.nativeFailure, {
         phase: "exercise",
         stage: "app-report",
-        appStage: "schedule-background-observe",
+        appStage: "workspace-close-drain",
         stopFailed: true,
         runId,
         timedOut: true,
@@ -1640,6 +1676,33 @@ test("a failed stop does not replace the first failure or hide the current launc
       return true;
     },
   );
+  assert.deepEqual(
+    timing.filter(({ source }) => source === "app"),
+    [
+      {
+        type: "ios-smoke-timing",
+        source: "app",
+        phase: "exercise",
+        stage: "schedule-foreground",
+        timestamp: "2026-01-01T00:00:01.000Z",
+      },
+      {
+        type: "ios-smoke-timing",
+        source: "app",
+        phase: "exercise",
+        stage: "workspace-close-drain",
+        timestamp: "2026-01-01T00:00:02.000Z",
+      },
+    ],
+  );
+  assert.ok(
+    timing.some(
+      ({ stage, status }) => stage === "app-report" && status === "failed",
+    ),
+  );
+  assert.equal(timing.at(-1).stage, "app-stop");
+  assert.equal(timing.at(-1).status, "failed");
+  assert.doesNotMatch(JSON.stringify(timing), /PRIVATE|synthetic-token/);
 });
 
 test("the background controller accepts only a future occurrence with a bounded following occurrence", (t) => {
@@ -1786,6 +1849,7 @@ test("launch orchestration addresses only the claimed smoke app and stops after 
   const simulatorId = randomUUID();
   claimContainer(container, runId);
   const calls = [];
+  const timing = [];
   let launched;
   const apple = {
     async launchSmokeApp(id, env) {
@@ -1819,8 +1883,25 @@ test("launch orchestration addresses only the claimed smoke app and stops after 
       simulatorId,
       supervisor: "a".repeat(64),
       phase: "reopen",
+      onTiming: (event) => timing.push(event),
     },
     AbortSignal.timeout(1000),
+  );
+  assert.deepEqual(
+    timing.map(({ phase, stage, status }) => `${phase}:${stage}:${status}`),
+    [
+      "reopen:app-launch:running",
+      "reopen:app-launch:passed",
+      "reopen:app-report:running",
+      "reopen:app-report:passed",
+      "reopen:app-stop:running",
+      "reopen:app-stop:passed",
+    ],
+  );
+  assert.ok(
+    timing
+      .filter(({ status }) => status === "passed")
+      .every(({ durationMs }) => durationMs >= 0),
   );
   assert.deepEqual(calls, [
     ["launch", simulatorId],

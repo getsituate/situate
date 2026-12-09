@@ -609,8 +609,12 @@ fn failure_stage(stage: Option<&str>) -> &str {
             | "references"
             | "presentation"
             | "workspace-close"
+            | "workspace-close-snapshot"
+            | "workspace-close-submit"
+            | "workspace-close-shell-ready"
             | "workspace-close-dialog"
             | "workspace-close-cancel"
+            | "workspace-close-confirm-dialog"
             | "workspace-close-drain"
             | "workspace-reopen"
             | "conversation"
@@ -624,6 +628,7 @@ fn failure_stage(stage: Option<&str>) -> &str {
             | "schedule-automatic"
             | "schedule-background-selection"
             | "schedule-background-checkpoint"
+            | "schedule-foreground"
             | "schedule-background-observe"
             | "schedule-background-timeout"
             | "schedule-background-ran"
@@ -641,16 +646,23 @@ fn failure_stage(stage: Option<&str>) -> &str {
 }
 
 #[tauri::command]
-pub(crate) async fn mobile_smoke_progress(stage: String) -> Result<(), String> {
+pub(crate) async fn mobile_smoke_progress(checkpoints: Vec<(String, u64)>) -> Result<(), String> {
     let run = run()?;
-    if run.phase != "exercise" || failure_stage(Some(&stage)) != stage {
+    if run.phase != "exercise"
+        || checkpoints.is_empty()
+        || checkpoints.len() > 64
+        || checkpoints
+            .iter()
+            .any(|(stage, _)| failure_stage(Some(stage)) != stage.as_str())
+    {
         return Err(INVALID.into());
     }
     let path = run
         .container
         .join(format!(".native-ios-smoke-progress-{}", run.launch));
     tauri::async_runtime::spawn_blocking(move || {
-        crate::agent_e2e::write_private(&path, stage.as_bytes())
+        let bytes = serde_json::to_vec(&checkpoints).map_err(|_| INVALID.to_owned())?;
+        crate::agent_e2e::write_private(&path, &bytes)
     })
     .await
     .map_err(|_| INVALID.to_owned())?

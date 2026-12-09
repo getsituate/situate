@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 2,
+  "id": "ci-smoke-timings",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": []
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": []
+    }
+  },
+  "emptyReason": "Adds timing and timeout diagnostics to CI test tooling."
+}

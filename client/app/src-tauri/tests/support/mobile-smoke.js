@@ -23,10 +23,13 @@
       await invoke("mobile_smoke_finish", { scope: null, failure: null });
       return;
     }
+    const checkpoints = [];
     const progress = async (value) => {
       stage = value;
-      if (info.phase === "exercise")
-        await invoke("mobile_smoke_progress", { stage });
+      if (info.phase === "exercise") {
+        checkpoints.push([stage, Date.now()]);
+        await invoke("mobile_smoke_progress", { checkpoints });
+      }
     };
     const assert = (condition, message) => {
       if (!condition) throw new Error(message);
@@ -46,7 +49,7 @@
       return;
     }
     if (info.phase === "exercise") {
-      stage = "onboarding-reopen";
+      await progress("onboarding-reopen");
       await window.mobileOnboardingSmoke.entered(info.onboardingWorkspace);
       stage = "workspace-parent";
       const parent = await invoke("smoke_parent");
@@ -68,7 +71,7 @@
     stage = "workspace-open";
     const workspace = await opened();
     const scope = workspace.id;
-    stage = "workspace-prepare";
+    await progress("workspace-prepare");
     await invoke("mobile_smoke_prepare", { scope });
     stage = "migration";
     const retained = await invoke("ai_conversation_snapshot", {
@@ -148,7 +151,7 @@
             }
           );
         }, "upcoming-activity");
-        stage = "schedule-background-checkpoint";
+        await progress("schedule-background-checkpoint");
         assert(
           (
             await file("create", {
@@ -158,8 +161,9 @@
           ).status === "saved",
           "activity-background-checkpoint",
         );
-        await progress("schedule-background-observe");
+        await progress("schedule-foreground");
         const { due, foregroundSince } = await resumed("schedule");
+        await progress("schedule-background-observe");
         const interval = occurrence.followingDue - occurrence.due;
         const lastMissed =
           due + Math.floor((foregroundSince - 1 - due) / interval) * interval;
@@ -212,7 +216,7 @@
       }
     }
     if (info.phase === "exercise") {
-      stage = "attachments";
+      await progress("attachments");
       const text = await invoke("ai_attachment_put", {
         scope,
         mimeType: "text/plain",
@@ -245,7 +249,7 @@
           /^[a-f0-9]{40}$/.test(captured.reference.anchorRevision),
         "reference-captured",
       );
-      stage = "conversation";
+      await progress("conversation");
       await invoke("ai_create_conversation", {
         scope,
         id: conversation,
@@ -411,7 +415,9 @@
           id: closeArgs.conversation,
           title: "Shell close",
         });
+        await progress("workspace-close-snapshot");
         const initial = await invoke("ai_conversation_snapshot", closeArgs);
+        await progress("workspace-close-submit");
         await invoke("ai_conversation_action", {
           ...closeArgs,
           generation: initial.generation,
@@ -427,6 +433,7 @@
             timestamp: Date.now(),
           },
         });
+        await progress("workspace-close-shell-ready");
         await wait(
           () => invoke("mobile_smoke_shell_close_ready"),
           "close-shell-writing",
@@ -453,9 +460,9 @@
       };
       assert(window.nativeIOSCloseTrace, "close-trace-installed");
       window.nativeIOSCloseTrace.start();
-      stage = "workspace-close-dialog";
+      await progress("workspace-close-dialog");
       const cancelling = await closeDialog();
-      stage = "workspace-close-cancel";
+      await progress("workspace-close-cancel");
       cancelling.querySelectorAll("button")[0].click();
       await wait(
         () =>
@@ -470,9 +477,9 @@
           "cancel-kept-worker",
         );
       }
-      stage = "workspace-close-dialog";
+      await progress("workspace-close-confirm-dialog");
       const aborting = await closeDialog();
-      stage = "workspace-close-drain";
+      await progress("workspace-close-drain");
       aborting.querySelectorAll("button")[1].click();
       await wait(
         async () =>
@@ -495,7 +502,7 @@
         refused = true;
       }
       assert(refused, "closed-workspace-authority");
-      stage = "workspace-reopen";
+      await progress("workspace-reopen");
       await invoke("workspace_action", { action: "open", id: scope });
       assert((await opened()).id === scope, "reopened-identity");
       if (info.shellWorker) {
