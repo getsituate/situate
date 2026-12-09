@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 2,
+  "id": "cookie-security-update",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": []
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": []
+    }
+  },
+  "emptyReason": "Update the transitive Rust dependency cookie to 0.18.3 for a security fix."
+}
