@@ -41,6 +41,13 @@
     });
   let info;
   let importObservation;
+  let secondaryWaitFailure = "secondary-window-ready";
+  const secondaryStages = {
+    "control-new-chat": "secondary-new-chat",
+    "workspace-chat-ready": "secondary-chat-ready",
+    "composer-ready": "secondary-composer-ready",
+    "control-send-message": "secondary-send-message",
+  };
   const assert = (condition, code) => {
     if (!condition) throw new Error(code);
   };
@@ -68,12 +75,28 @@
     query(".pane-tile.active .chat-composer textarea")?.closest(".pane-tile");
   async function wait(code, check, timeout = 45000) {
     stage = code;
+    if (info?.role === "secondary" && info.journey === "workspace") {
+      const secondaryStage = secondaryStages[code];
+      if (secondaryStage) await invoke("agent_e2e_info", { secondaryStage });
+    }
     return window.nativeSmokeWait.wait(
       async () => {
         if (info?.role === "primary") {
-          await invoke("agent_e2e_info");
-          if (document.visibilityState === "hidden" || !document.hasFocus())
-            return false;
+          const state = await invoke("agent_e2e_info");
+          const hidden = document.visibilityState === "hidden";
+          const focused = document.hasFocus();
+          if (code === "secondary-window-ready") {
+            secondaryWaitFailure = state.readyScopes.some(
+              (scope) => scope !== info.scope,
+            )
+              ? hidden
+                ? "primary-window-hidden"
+                : !focused
+                  ? "primary-window-unfocused"
+                  : code
+              : (state.secondaryStage ?? code);
+          }
+          if (hidden || !focused) return false;
         }
         const warning = document.querySelector("dialog.model-error[open]");
         if (warning && info) {
@@ -2520,12 +2543,14 @@
     await invoke("agent_e2e_checkpoint");
     await invoke("agent_e2e_finish", { stage: "exercise-complete" });
   } catch (error) {
-    const code =
+    const failure =
       typeof error === "string" && /^snapshot-[a-z0-9-]{1,120}$/.test(error)
         ? error
         : error instanceof Error && /^[a-z0-9-]{1,120}$/.test(error.message)
           ? error.message
           : stage;
+    const code =
+      failure === "secondary-window-ready" ? secondaryWaitFailure : failure;
     const state = await window.nativeSmokeWait
       .wait(snapshot, "observation-snapshot-failed", { timeout: 3000 })
       .catch(() => null);

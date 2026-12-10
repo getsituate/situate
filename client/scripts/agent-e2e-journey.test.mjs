@@ -416,6 +416,8 @@ async function run({
   role = "primary",
   journey = "onboarding",
   focusAfter = 1,
+  readyScopes = ["beta"],
+  secondaryStage,
 } = {}) {
   let open = true;
   let probing = false;
@@ -454,7 +456,8 @@ async function run({
           scope: "alpha",
           model: "gpt-4.1-mini",
           journey,
-          readyScopes: ["beta"],
+          readyScopes,
+          secondaryStage,
         };
       case "ai_status":
         if (role === "primary") {
@@ -815,9 +818,21 @@ test("the primary does not exercise controls when native focus never arrives", a
   assert.deepEqual(await run({ focused: false, focusAfter: Infinity }), {
     dismissals: 0,
     loads: 0,
-    failure: "secondary-window-ready",
+    failure: "primary-window-unfocused",
     focusRequests: 5,
   });
+});
+
+test("a primary waiting for Beta reports Beta's last startup checkpoint", async () => {
+  assert.deepEqual(
+    await run({ readyScopes: [], secondaryStage: "secondary-send-message" }),
+    {
+      dismissals: 1,
+      loads: 0,
+      failure: "secondary-send-message",
+      focusRequests: 0,
+    },
+  );
 });
 
 test("an unfocused secondary never requests foreground ownership", async () => {
