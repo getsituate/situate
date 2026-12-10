@@ -274,6 +274,7 @@ pub(crate) fn bootstrap() -> Result<(), String> {
             },
             service: format!("dev.situate.native-ios.{}", run.id),
             ready: Default::default(),
+            secondary_stage: Default::default(),
             keys: Default::default(),
         })
         .map_err(|_| INVALID.to_owned())?;
