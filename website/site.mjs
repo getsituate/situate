@@ -25,7 +25,8 @@ import {
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseEnv } from "node:util";
 import { compileUserGuide } from "../client/scripts/user-guide.mjs";
-import { guideFiles, guideIndex } from "./guides/render.mjs";
+import { guideIndex, renderGuides } from "./guides/render.mjs";
+import { canonicalUrl, sitemap } from "./sitemap.mjs";
 
 import {
   escapeHtml,
@@ -97,6 +98,7 @@ export function render(template, messages, { pathname = "/" } = {}) {
       });
     if (key === "site.footer") return renderFooter(messages, { pathname });
     if (key === "site.repositoryUrl") return escapeHtml(repositoryUrl);
+    if (key === "site.canonicalUrl") return canonicalUrl(pathname);
     if (key === "site.viewer") return renderViewer(messages);
     return text(key);
   });
@@ -128,12 +130,11 @@ async function html(path) {
     readFile(path, "utf8"),
     readFile(resolve(dirname(path), "messages.en.json"), "utf8"),
   ]);
-  const pathname =
-    path === resolve(website, "index.html")
-      ? "/"
-      : `/${relative(website, path)}`;
+  const pathname = pagePath(relative(website, path));
   return render(template, JSON.parse(catalog), { pathname });
 }
+
+const pagePath = (file) => (file === "index.html" ? "/" : `/${file}`);
 
 const contains = (parent, child) => {
   const path = relative(parent, child);
@@ -229,7 +230,7 @@ async function buildGuides() {
   const manual = await compileUserGuide();
   const catalog = await readPublicFile(website, "messages.en.json");
   if (!catalog) throw new Error("Missing website catalog for the guides.");
-  return guideFiles(manual, JSON.parse(catalog));
+  return renderGuides(manual, JSON.parse(catalog));
 }
 
 export function createPreviewServer({
@@ -238,6 +239,7 @@ export function createPreviewServer({
   let guideOutput;
   const loadGuides = () => (guideOutput ??= buildGuides());
   return createServer(async (request, response) => {
+    response.setHeader("X-Robots-Tag", "noindex, nofollow");
     if (!["GET", "HEAD"].includes(request.method)) {
       response.writeHead(405, { Allow: "GET, HEAD" }).end();
       return;
@@ -257,7 +259,7 @@ export function createPreviewServer({
         return;
       }
       if (pathname === "/guides" || pathname.startsWith(guideIndex)) {
-        const files = await loadGuides();
+        const { files } = await loadGuides();
         if (pathname === "/guides") {
           response.writeHead(308, { Location: guideIndex }).end();
           return;
@@ -273,7 +275,6 @@ export function createPreviewServer({
           "Content-Type": mime[extname(file)],
           "Cache-Control": "no-store",
           "X-Content-Type-Options": "nosniff",
-          "X-Robots-Tag": "noindex, nofollow",
           "Content-Security-Policy": landingContentSecurityPolicy,
         });
         response.end(request.method === "HEAD" ? undefined : content);
@@ -509,7 +510,8 @@ export async function build(
 }
 
 async function renderBuild(destination, analyticsToken) {
-  const guides = await buildGuides();
+  const { files: guides, paths: guidePaths } = await buildGuides();
+  const sitePages = ["index.html", "product.html", "principles.html"];
   const analytics = analyticsConfiguration(
     analyticsToken === undefined
       ? await websiteAnalyticsToken()
@@ -534,9 +536,7 @@ async function renderBuild(destination, analyticsToken) {
     }
   }
   for (const file of [
-    "index.html",
-    "product.html",
-    "principles.html",
+    ...sitePages,
     "styles.css",
     "product.css",
     "principles.css",
@@ -569,6 +569,14 @@ async function renderBuild(destination, analyticsToken) {
     await mkdir(dirname(path), { recursive: true });
     await writeFile(path, content);
   }
+  await writeFile(
+    resolve(destination, "sitemap.xml"),
+    sitemap([
+      ...sitePages.map(pagePath),
+      ...legalLinks.map(({ href }) => href),
+      ...guidePaths,
+    ]),
+  );
   await tree(resolve(website, "media"), resolve(destination, "media"));
   await emit(
     resolve(website, "media/provider-icons-license.txt"),

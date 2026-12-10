@@ -5,11 +5,11 @@ import {
   renderHeader,
   translator,
 } from "../components.mjs";
+import { canonicalUrl, sitemap } from "../sitemap.mjs";
 import guideMessages from "./messages.en.json" with { type: "json" };
 
 export const guideIndex = "/guides/";
 const indexPath = guideIndex;
-const siteOrigin = "https://getsituate.com";
 const currentPath = (id) => `${indexPath}${encodeURIComponent(id)}.html`;
 const text = translator(guideMessages);
 
@@ -19,7 +19,7 @@ function renderPage(siteMessages, title, main, pathname, summary) {
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <link rel="canonical" href="${siteOrigin}${pathname}">
+  <link rel="canonical" href="${canonicalUrl(pathname)}">
   <title>${title} | Situate</title>${summary ? `\n  <meta name="description" content="${escapeHtml(summary)}">` : ""}
   <link rel="icon" href="/design/brand/assets/app-icon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/design/brand/tokens.css">
@@ -150,7 +150,7 @@ function renderArticle(article, manual) {
   </main>`;
 }
 
-export function guideFiles(manual, siteMessages) {
+export function renderGuides(manual, siteMessages) {
   const { articles } = manual;
   const navigation = {
     ...manual,
@@ -197,9 +197,6 @@ export function guideFiles(manual, siteMessages) {
     ...[...manual.assets].map(([path, bytes]) => [`guides/${path}`, bytes]),
   ]);
   const paths = [indexPath, ...articles.map(({ id }) => currentPath(id))];
-  files.set(
-    "guides/sitemap.xml",
-    `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${paths.map((path) => `  <url><loc>${siteOrigin}${path}</loc></url>`).join("\n")}\n</urlset>\n`,
-  );
-  return files;
+  files.set("guides/sitemap.xml", sitemap(paths));
+  return { files, paths };
 }

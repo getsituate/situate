@@ -84,6 +84,46 @@ await test("the default website build and source preview expose the same workspa
   );
 });
 
+await test("the root sitemap lists every public page at its canonical URL", async (t) => {
+  const origin = await builtSite(t);
+  const urls = async (path) => {
+    const response = await fetch(origin + path);
+    assert.equal(response.status, 200);
+    assert.match(response.headers.get("content-type"), /^application\/xml/);
+    const xml = await response.text();
+    assert.match(
+      xml,
+      /<urlset xmlns="http:\/\/www\.sitemaps\.org\/schemas\/sitemap\/0\.9">/,
+    );
+    return Array.from(
+      xml.matchAll(/<loc>([^<]+)<\/loc>/g),
+      (match) => match[1],
+    );
+  };
+  const expected = [
+    ...[
+      "/",
+      "/product.html",
+      "/principles.html",
+      "/privacy.html",
+      "/legal-notice.html",
+    ].map((path) => `https://getsituate.com${path}`),
+    ...(await urls("/guides/sitemap.xml")),
+  ];
+  const listed = await urls("/sitemap.xml");
+  assert.deepEqual(new Set(listed), new Set(expected));
+  assert.equal(new Set(listed).size, listed.length);
+  for (const url of listed) {
+    const response = await fetch(origin + new URL(url).pathname, {
+      redirect: "error",
+    });
+    assert.equal(response.status, 200, url);
+    const html = await response.text();
+    assert.ok(html.includes(`rel="canonical" href="${url}"`), url);
+    assert.doesNotMatch(html, /<meta\b[^>]*\bnoindex\b/i, url);
+  }
+});
+
 await test("provider guides have separate pages and link back to model selection", async (t) => {
   const origin = await builtSite(t);
   const overview = await fetch(`${origin}/guides/connect-an-ai-provider.html`);
