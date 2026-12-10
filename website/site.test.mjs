@@ -41,6 +41,7 @@ async function copyWebsiteBuilder(directory) {
   for (const file of [
     "site.mjs",
     "components.mjs",
+    "sitemap.mjs",
     "legal/render.mjs",
     "guides/render.mjs",
     "guides/messages.en.json",
@@ -337,7 +338,12 @@ test("all pages share navigation and footer in preview and static output", async
   ]) {
     const response = await fetch(origin + route);
     assert.equal(response.status, 200);
+    assert.equal(response.headers.get("x-robots-tag"), "noindex, nofollow");
     const content = await response.text();
+    assert.ok(
+      content.includes(`rel="canonical" href="https://getsituate.com${route}"`),
+    );
+    assert.doesNotMatch(content, /<meta\b[^>]*\bnoindex\b/i);
     assert.equal(
       content,
       await readFile(
@@ -389,7 +395,6 @@ test("all pages share navigation and footer in preview and static output", async
         content,
         /src="(?:\.\/)?script.js"|class="motion"|class="page-progress"/,
       );
-      assert.match(content, /name="robots" content="noindex, nofollow"/);
       assert.match(content, /aria-current="page"/);
     }
   }
@@ -518,7 +523,10 @@ test("privacy notice covers production delivery and app processing without a leg
   assert.ok(html.includes('href="https://posthog.com/subprocessors"'));
   assert.doesNotMatch(html, /Contact us for the retention period/);
   assert.match(html, /Apple.*App Store privacy information/);
-  assert.doesNotMatch(html, /href="https:\/\/getsituate\.com\/privacy\.html"/);
+  assert.doesNotMatch(
+    html,
+    /<a\b[^>]*href="https:\/\/getsituate\.com\/privacy\.html"/,
+  );
   assert.doesNotMatch(html, /privacy\.scope\.link|\{\{/);
 });
 

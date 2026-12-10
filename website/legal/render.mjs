@@ -4,6 +4,7 @@ import {
   renderHeader,
   renderFooter,
 } from "../components.mjs";
+import { canonicalUrl } from "../sitemap.mjs";
 
 function link(value) {
   if (!/^(https:\/\/|mailto:|tel:)/i.test(value))
@@ -39,7 +40,7 @@ export function renderLegalPage(page, messages) {
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="robots" content="noindex, nofollow">
+<link rel="canonical" href="${canonicalUrl(page.path)}">
 <title>${title}</title>
 <link rel="icon" href="/design/brand/assets/app-icon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="/design/brand/tokens.css">

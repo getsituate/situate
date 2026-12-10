@@ -129,7 +129,7 @@ test("staging contains localized static output but no source catalogs or private
   await stage(directory);
   const html = readFileSync(join(directory, "site/index.html"), "utf8");
   assert.ok(!html.includes("{{"));
-  assert.match(html, /noindex, nofollow/);
+  assert.match(html, /rel="canonical" href="https:\/\/getsituate\.com\/"/);
   for (const file of [
     ".env",
     "messages.en.json",

@@ -90,19 +90,20 @@ class WebsiteContentTest(unittest.TestCase):
 
     def test_delivery_excludes_app_paths_and_shell_artifacts(self):
         for path in ('../other.html', '/root.html', 'releases/current/update.json',
-                     'healthz/index.html', 'server.py', 'robots.txt', 'sitemap.xml',
+                     'healthz/index.html', 'server.py', 'robots.txt', 'sitemap.XML',
                      'guides/other.xml', 'guides/assets/sitemap.xml', 'guides/sitemap.XML'):
             with self.subTest(path=path), self.assertRaisesRegex(ValueError, 'static website namespace'):
                 delivery.unpack({'index.html': 'eA==', path: b64encode(b'test').decode()}, self.root / 'unpacked')
         self.assertEqual(website.settled(self.site), self.initial)
 
-    def test_guides_public_routes_must_match_the_delivered_bytes(self):
+    def test_public_routes_must_match_the_delivered_bytes_and_allow_indexing(self):
         public = {
             '/': b'initial',
             '/guides/index.html': b'Guide index',
             '/guides/import.html': b'Import files',
             '/guides/assets/import.svg': b'<svg/>',
             '/guides/sitemap.xml': b'<urlset/>',
+            '/sitemap.xml': b'<urlset/>',
         }
         for path, body in public.items():
             if path != '/':
@@ -110,22 +111,34 @@ class WebsiteContentTest(unittest.TestCase):
                 destination.parent.mkdir(parents=True, exist_ok=True)
                 destination.write_bytes(body)
         public['/guides/'] = b'Guide index'
+        public['/robots.txt'] = delivery.ROBOTS
         files = delivery.package(self.build)
-        with patch.object(delivery, 'get', side_effect=lambda path: (200, public[path])) as get:
+
+        def response(path):
+            return 200, public[path], []
+
+        with patch.object(delivery, 'get', side_effect=response) as get:
             self.assertTrue(delivery.check_public(files))
             self.assertEqual({call.args[0] for call in get.call_args_list}, set(public))
 
-        for bad_path, status in (('/guides/', 404), ('/guides/import.html', 200),
-                                 ('/guides/assets/import.svg', 200), ('/guides/sitemap.xml', 200)):
+        for bad_path, bad_response in (
+            ('/guides/', (404, b'', [])),
+            ('/guides/import.html', (200, b'wrong', [])),
+            ('/guides/assets/import.svg', (200, b'wrong', [])),
+            ('/guides/sitemap.xml', (200, b'wrong', [])),
+            ('/sitemap.xml', (200, b'wrong', [])),
+            ('/robots.txt', (200, b'User-agent: *\nDisallow: /\n', [])),
+            ('/', (200, public['/'], ['googlebot: NOINDEX, nofollow'])),
+        ):
             with self.subTest(path=bad_path), patch.object(
-                    delivery, 'get', side_effect=lambda path: (status, b'wrong') if path == bad_path else (200, public[path])):
+                    delivery, 'get', side_effect=lambda path: bad_response if path == bad_path else response(path)):
                 receipts = []
                 delivery.serve(self.site, files, receipts.append, lambda: delivery.check_public(files))
                 self.assertEqual(receipts[-1], {'complete': False})
                 self.assertEqual(website.settled(self.site), self.initial)
 
     def test_package_rejects_other_xml(self):
-        (self.build / 'sitemap.xml').write_bytes(b'<urlset/>')
+        (self.build / 'other.xml').write_bytes(b'<urlset/>')
         with self.assertRaisesRegex(ValueError, 'static website namespace'):
             delivery.package(self.build)
 

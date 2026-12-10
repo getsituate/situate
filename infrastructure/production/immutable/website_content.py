@@ -24,7 +24,8 @@ SSH_TARGET = 'situate-website@getsituate.com'
 KEY_FILE = Path('/var/lib/situate-website/.ssh/authorized_keys')
 LIMIT = 16 * 1024 * 1024
 EXTENSIONS = {'.html', '.css', '.js', '.svg', '.webp', '.png', '.jpg', '.txt'}
-GUIDE_SITEMAP = 'guides/sitemap.xml'
+SITEMAPS = {'sitemap.xml', 'guides/sitemap.xml'}
+ROBOTS = f'User-agent: *\nDisallow:\nSitemap: {ORIGIN}/sitemap.xml\n'.encode('ascii')
 FEEDS = ('/releases/current/download.json', '/releases/current/update.json')
 
 
@@ -46,7 +47,7 @@ def validate_path(name):
     parts = name.split('/')
     if (len(parts) > 12 or any(not website.NAME.fullmatch(part) or len(part) > 120 for part in parts)
             or parts[0] in {'releases', 'robots.txt', 'healthz', 'system'}
-            or (Path(name).suffix not in EXTENSIONS and name != GUIDE_SITEMAP)):
+            or (Path(name).suffix not in EXTENSIONS and name not in SITEMAPS)):
         raise ValueError('The package contains a path outside the static website namespace.')
 
 
@@ -117,32 +118,37 @@ def get(path):
     request = urllib.request.Request(ORIGIN + path, headers={'Cache-Control': 'no-cache'})
     try:
         with opener.open(request, timeout=6) as response:
-            return response.status, response.read(LIMIT + 1)
+            return response.status, response.read(LIMIT + 1), response.headers.get_all('X-Robots-Tag', [])
     except urllib.error.HTTPError as error:
         with error:
-            return error.code, b''
+            return error.code, b'', []
 
 
 def check_public(files):
     paths = {
-        '/' if name == 'index.html' else '/' + name: encoded
+        '/' if name == 'index.html' else '/' + name: b64decode(encoded)
         for name, encoded in files.items()
-        if name.endswith('.html') or name == 'analytics-config.js' or name.startswith('guides/')
+        if name.endswith('.html') or name in {'analytics-config.js', 'sitemap.xml'} or name.startswith('guides/')
     }
     if 'guides/index.html' in files:
-        paths['/guides/'] = files['guides/index.html']
-    for path, encoded in paths.items():
-        status, body = get(path)
+        paths['/guides/'] = paths['/guides/index.html']
+    has_sitemap = 'sitemap.xml' in files
+    if has_sitemap:
+        paths['/robots.txt'] = ROBOTS
+    for path, expected in paths.items():
+        status, body, robots = get(path)
         if status >= 500:
             raise ValueError('Public website verification is inconclusive. Inspect the host.')
-        if status != 200 or body != b64decode(encoded):
+        if status != 200 or body != expected:
+            return False
+        if has_sitemap and any(re.search(r'\b(noindex|none)\b', value, re.I) for value in robots):
             return False
     return True
 
 
 def check_feeds():
     for path in FEEDS:
-        status, body = get(path)
+        status, body, _ = get(path)
         if status != 200 or not isinstance(json.loads(body), dict):
             raise ValueError('App metadata is unavailable. Check the app publication state.')
 
