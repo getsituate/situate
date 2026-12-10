@@ -1014,18 +1014,40 @@ export function nativeCleanupError(code) {
 }
 
 async function pressHome(execute, simulatorId, signal) {
-  await execute(
-    "xcodebuildmcp",
-    [
-      "ui-automation",
-      "button",
-      "--simulator-id",
-      simulatorId,
-      "--button-type",
-      "home",
-    ],
-    { capture: true, signal },
-  );
+  try {
+    await execute(
+      "xcodebuildmcp",
+      [
+        "ui-automation",
+        "button",
+        "--simulator-id",
+        simulatorId,
+        "--button-type",
+        "home",
+      ],
+      { capture: true, signal },
+    );
+  } catch (cause) {
+    if (signal.aborted) throw cause;
+    const output = cause?.commandOutput;
+    const spawnCode = cause?.cause?.code;
+    throw Object.assign(
+      new Error("Could not press the simulator Home button.", { cause }),
+      {
+        homeButton: {
+          exitCode: Number.isInteger(output?.exitCode) ? output.exitCode : null,
+          signal: /^SIG[A-Z0-9]+$/.test(output?.signal ?? "")
+            ? output.signal
+            : null,
+          spawnCode: /^[A-Z][A-Z0-9_]{0,30}$/.test(spawnCode ?? "")
+            ? spawnCode
+            : null,
+          stdout: sanitizeAppleDiagnostic(output?.stdout),
+          stderr: sanitizeAppleDiagnostic(output?.stderr ?? cause?.message),
+        },
+      },
+    );
+  }
 }
 
 async function resumeSameProcess(execute, simulatorId, pid, signal) {
@@ -1186,8 +1208,16 @@ export async function launchPhase(
     phaseEnded.signal,
     AbortSignal.timeout(150000),
   ]);
-  const phaseFailure = (code, stage, cause) =>
-    Object.assign(
+  const phaseFailure = (code, stage, cause) => {
+    if (cause?.homeButton)
+      smokeTiming(onTiming, {
+        phase,
+        source: "controller",
+        stage,
+        status: "failed",
+        homeButton: cause.homeButton,
+      });
+    return Object.assign(
       new Error("Native iOS smoke phase did not complete.", { cause }),
       {
         code,
@@ -1199,6 +1229,7 @@ export async function launchPhase(
             cause?.name === "TimeoutError" ||
             cause?.cause?.name === "TimeoutError" ||
             running.reason?.name === "TimeoutError",
+          ...(cause?.homeButton && { homeButton: cause.homeButton }),
           ...(phase === "exercise" &&
             provider.fixtureEvidence && {
               fixture: provider.fixtureEvidence(),
@@ -1206,6 +1237,7 @@ export async function launchPhase(
         },
       },
     );
+  };
   const reportTask = measure("app-report", async () => {
     const report = await provider.report(launchId, running).catch((cause) => {
       throw phaseFailure("ios-native-report-unavailable", "app-report", cause);

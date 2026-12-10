@@ -44,6 +44,7 @@ import {
   toolData,
   validateSimulator,
 } from "./test-native-ios.mjs";
+import { run } from "./ios-xcode.mjs";
 import {
   SHELL_BETA_BUNDLE,
   SHELL_SMOKE_BUNDLE,
@@ -1760,8 +1761,22 @@ test("a slow Home action uses the first occurrence after backgrounding", () => {
   assert.equal(firstBackgroundDue(occurrence, 30000), 45000);
 });
 
-test("a failed Home action identifies the shell transition even without an app report", async (t) => {
+test("a failed Home action reports both sanitized CLI streams without an app report", async (t) => {
   const container = directory(t);
+  const bin = directory(t);
+  writeFileSync(
+    join(bin, "xcodebuildmcp"),
+    "#!" +
+      process.execPath +
+      "\n" +
+      'console.log("Failed to press Home: HID request rejected");\n' +
+      'console.log("See https://private.invalid/?key=PRIVATE_URL");\n' +
+      'console.error("Simulator bridge disconnected from /Users/PRIVATE_NAME/socket");\n' +
+      'console.error("Authorization: Bearer PRIVATE_TOKEN");\n' +
+      "process.exitCode = 17;\n",
+    { mode: 0o700 },
+  );
+  const timing = [];
   const runId = randomUUID();
   claimContainer(container, runId);
   const root = join(container, "Documents", `Native iOS ${runId}`);
@@ -1804,17 +1819,22 @@ test("a failed Home action identifies the shell transition even without an app r
         supervisor: "a".repeat(64),
         phase: "exercise",
         shellWorker: true,
-        async execute(command, args) {
+        onTiming: (event) => timing.push(event),
+        async execute(command, args, options) {
           assert.equal(command, "xcodebuildmcp");
           assert.equal(args.at(-1), "home");
-          throw new Error("Private test path");
+          return run(command, args, {
+            ...options,
+            env: { PATH: bin + delimiter + process.env.PATH },
+          });
         },
       },
-      AbortSignal.timeout(1000),
+      AbortSignal.timeout(5000),
     ),
     (error) => {
       assert.equal(error.code, "ios-native-background-failed");
-      const { transitions, elapsedMs, ...failure } = error.nativeFailure;
+      const { transitions, elapsedMs, homeButton, ...failure } =
+        error.nativeFailure;
       assert.ok(elapsedMs >= transitions.at(-1).elapsedMs);
       assert.deepEqual(failure, {
         phase: "exercise",
@@ -1823,6 +1843,21 @@ test("a failed Home action identifies the shell transition even without an app r
         timedOut: false,
         fixture,
       });
+      assert.deepEqual(homeButton, {
+        exitCode: 17,
+        signal: null,
+        spawnCode: null,
+        stdout: "Failed to press Home: HID request rejected\nSee [url]",
+        stderr: "Simulator bridge disconnected from [path]\n[redacted]",
+      });
+      const event = timing.find(
+        ({ stage, status }) => stage === "shell-home" && status === "failed",
+      );
+      assert.deepEqual(event?.homeButton, homeButton);
+      assert.doesNotMatch(
+        JSON.stringify({ failure, homeButton, timing }),
+        /PRIVATE/,
+      );
       assert.deepEqual(
         transitions.map(({ stage }) => stage),
         ["shell-home"],
