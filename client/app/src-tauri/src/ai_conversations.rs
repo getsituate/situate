@@ -1096,6 +1096,12 @@ impl Host for NativeHost {
                 }
                 let services = state.services.as_ref().ok_or("native.ai.tool.unavailable")?;
                 ToolOutcome::Completed(services.load_skill(&request.run_id, &request.arguments)?)
+            } else if matches!(name.as_str(), crate::ai_user_guide::SEARCH | crate::ai_user_guide::READ) {
+                if cancel.is_cancelled() {
+                    return Err("native.ai.request.cancelled".into());
+                }
+                self.context.validate()?;
+                ToolOutcome::Completed(ToolResult::json(crate::ai_user_guide::execute(&name, request.arguments)?))
             } else if matches!(name.as_str(), "web_search" | "web_fetch") {
                 let context = self.context.clone();
                 let conversation = self.conversation.clone();

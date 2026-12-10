@@ -1,0 +1,34 @@
+{
+  "schemaVersion": 2,
+  "id": "user-guide-in-chat",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": [
+        {
+          "id": "user-guide-in-chat",
+          "type": "new",
+          "platforms": ["macos"],
+          "title": "Find user guides in chat",
+          "paragraphs": [
+            "Ask how to use Situate in a regular or plugin development chat. Situate can look up the answer in its user guide and link to an article you can open in the app."
+          ]
+        }
+      ]
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": [
+        {
+          "id": "user-guide-in-chat",
+          "type": "new",
+          "platforms": ["macos"],
+          "title": "Anleitungen im Chat finden",
+          "paragraphs": [
+            "Frag im normalen Chat oder im Plugin-Entwicklungs-Chat, wie etwas in Situate funktioniert. Situate kann im Handbuch nachschlagen und die passende Anleitung verlinken. Der Link öffnet die Anleitung direkt in der App."
+          ]
+        }
+      ]
+    }
+  }
+}

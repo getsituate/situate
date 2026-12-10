@@ -20,6 +20,60 @@ async function openSettings(page: Page) {
     .click();
 }
 
+for (const mode of ["chat", "plugin development"] as const) {
+  test(`a guide link opens the article from ${mode}`, async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    const title = "Using Situate";
+    const href = "situate://guide/create-a-workspace";
+    const development = mode === "plugin development";
+    await workspaceFixture(page, shellState, {
+      aiConnection: { provider: "openai", endpoint: null },
+      aiModel: "gpt-5.4",
+      aiConversations: [
+        {
+          id: development ? "44444444-4444-4444-8444-444444444444" : "legacy",
+          title,
+          draft: "",
+          development: development
+            ? { version: 2, originConversationId: "legacy" }
+            : undefined,
+          messages: [
+            {
+              role: "user",
+              content: "How do I set up a workspace?",
+              timestamp: 1,
+            },
+            {
+              role: "assistant",
+              content: [{ type: "text", text: `[${guideTitle}](${href})` }],
+              timestamp: 2,
+              usage: null,
+              stopReason: "stop",
+            },
+          ],
+        },
+      ],
+    });
+    await page.goto("/");
+    const appUrl = page.url();
+    await page.getByRole("button", { name: title, exact: true }).click();
+    if (development)
+      await expect(page.locator(".plugin-development")).toBeVisible();
+    const link = page.getByRole("link", { name: guideTitle, exact: true });
+    await expect(link).toHaveAttribute("href", href);
+    if (development) await link.press("Enter");
+    else await link.click();
+    await expect(
+      page.getByRole("heading", { name: guideTitle, exact: true }),
+    ).toBeVisible();
+    await expect(page).toHaveURL(appUrl);
+    await page
+      .getByRole("button", { name: "Back in this pane", exact: true })
+      .click();
+    await expect(link).toBeVisible();
+  });
+}
+
 test("middle-click opens a guide cross-reference in a new tab", async ({
   page,
 }) => {

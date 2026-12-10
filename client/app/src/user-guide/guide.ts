@@ -47,6 +47,11 @@ export function guideTarget({
     : { kind: "view", viewId: guideViewId };
 }
 
+export function guideTargetFromHref(href: string): GuideViewTarget | undefined {
+  const match = /^situate:\/\/guide\/([a-z][a-z\d-]*)$/.exec(href);
+  return match ? guideTarget({ article: match[1] }) : undefined;
+}
+
 export function guideLinkTarget(link: GuideLinkId): GuideViewTarget {
   return guideTarget(appLinks[link]);
 }
