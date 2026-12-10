@@ -44,7 +44,6 @@ import {
   toolData,
   validateSimulator,
 } from "./test-native-ios.mjs";
-import { run } from "./ios-xcode.mjs";
 import {
   SHELL_BETA_BUNDLE,
   SHELL_SMOKE_BUNDLE,
@@ -636,6 +635,27 @@ test("failed Apple tools report sanitized structured simulator diagnostics", asy
     assert.doesNotMatch(error.diagnostic.stderr, /PRIVATE_PERSON/);
     return true;
   });
+});
+
+test("cancelling an in-flight Home action drains its MCP session", async (t) => {
+  const apple = await fakeApple(
+    t,
+    `let pendingTool;
+    require("node:readline").createInterface({ input: process.stdin }).on("line", (line) => {
+      const { id, method, params } = JSON.parse(line);
+      if (method === "tools/call") pendingTool = params.name;
+      if (method === "test/receipt")
+        console.log(JSON.stringify({ jsonrpc: "2.0", id, result: pendingTool }));
+    });`,
+  );
+  const controller = new AbortController();
+  const pressing = apple.pressHome(controller.signal);
+  const cancelled = assert.rejects(pressing, { name: "TimeoutError" });
+  assert.equal(await apple.rpc("test/receipt"), "button");
+  controller.abort(new DOMException("Home deadline elapsed", "TimeoutError"));
+  await cancelled;
+  assert.notEqual(apple.child.signalCode ?? apple.child.exitCode, null);
+  await assert.rejects(apple.call("list_sims"));
 });
 
 test("RPC output overflow is reported distinctly without increasing the buffer limit", async (t) => {
@@ -1761,20 +1781,21 @@ test("a slow Home action uses the first occurrence after backgrounding", () => {
   assert.equal(firstBackgroundDue(occurrence, 30000), 45000);
 });
 
-test("a failed Home action reports both sanitized CLI streams without an app report", async (t) => {
+test("a failed MCP Home action reports sanitized evidence without an app report", async (t) => {
   const container = directory(t);
-  const bin = directory(t);
-  writeFileSync(
-    join(bin, "xcodebuildmcp"),
-    "#!" +
-      process.execPath +
-      "\n" +
-      'console.log("Failed to press Home: HID request rejected");\n' +
-      'console.log("See https://private.invalid/?key=PRIVATE_URL");\n' +
-      'console.error("Simulator bridge disconnected from /Users/PRIVATE_NAME/socket");\n' +
-      'console.error("Authorization: Bearer PRIVATE_TOKEN");\n' +
-      "process.exitCode = 17;\n",
-    { mode: 0o700 },
+  const mcp = await fakeApple(
+    t,
+    `const assert = require("node:assert/strict");
+    require("node:readline").createInterface({ input: process.stdin }).on("line", (line) => {
+      const { id, method, params } = JSON.parse(line);
+      assert.equal(method, "tools/call");
+      assert.ok(process.env.XCODEBUILDMCP_ENABLED_WORKFLOWS.split(",").includes("ui-automation"));
+      assert.deepEqual(params, { name: "button", arguments: { buttonType: "home" } });
+      console.log(JSON.stringify({ jsonrpc: "2.0", id, result: {
+        isError: true,
+        content: [{ type: "text", text: "Home press rejected by HID bridge at /Users/PRIVATE_NAME/socket" }]
+      } }));
+    });`,
   );
   const timing = [];
   const runId = randomUUID();
@@ -1783,6 +1804,7 @@ test("a failed Home action reports both sanitized CLI streams without an app rep
   mkdirSync(root, { recursive: true });
   writeFileSync(join(root, "ios-shell-timeout.txt"), "entered\n");
   const apple = {
+    pressHome: mcp.pressHome.bind(mcp),
     async launchSmokeApp() {
       return 123;
     },
@@ -1820,13 +1842,8 @@ test("a failed Home action reports both sanitized CLI streams without an app rep
         phase: "exercise",
         shellWorker: true,
         onTiming: (event) => timing.push(event),
-        async execute(command, args, options) {
-          assert.equal(command, "xcodebuildmcp");
-          assert.equal(args.at(-1), "home");
-          return run(command, args, {
-            ...options,
-            env: { PATH: bin + delimiter + process.env.PATH },
-          });
+        async execute(command) {
+          assert.fail(`Unexpected subprocess during Home action: ${command}`);
         },
       },
       AbortSignal.timeout(5000),
@@ -1844,11 +1861,13 @@ test("a failed Home action reports both sanitized CLI streams without an app rep
         fixture,
       });
       assert.deepEqual(homeButton, {
-        exitCode: 17,
+        reason: "tool-error",
+        tool: "button",
+        exitCode: null,
         signal: null,
         spawnCode: null,
-        stdout: "Failed to press Home: HID request rejected\nSee [url]",
-        stderr: "Simulator bridge disconnected from [path]\n[redacted]",
+        bufferedCharacters: null,
+        stderr: "Home press rejected by HID bridge at [path]",
       });
       const event = timing.find(
         ({ stage, status }) => stage === "shell-home" && status === "failed",

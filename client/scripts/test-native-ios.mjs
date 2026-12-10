@@ -230,7 +230,11 @@ export class AppleTools {
     this.stderr = "";
     this.stderrClipped = false;
     this.child = spawn(process.execPath, ["--eval", APPLE_SUPERVISOR], {
-      env: environment,
+      env: {
+        ...environment,
+        XCODEBUILDMCP_ENABLED_WORKFLOWS:
+          "session-management,simulator,ui-automation",
+      },
       detached: true,
       stdio: ["pipe", "pipe", "pipe", "ipc"],
     });
@@ -359,6 +363,27 @@ export class AppleTools {
       });
     }
     return result;
+  }
+  async pressHome(signal) {
+    signal.throwIfAborted();
+    const { promise: cancelled, reject } = Promise.withResolvers();
+    const abort = () => {
+      // Drain the session before cleanup so an in-flight button cannot fire later.
+      void this.close().then(() => reject(signal.reason), reject);
+    };
+    signal.addEventListener("abort", abort, { once: true });
+    try {
+      await Promise.race([
+        this.call("button", { buttonType: "home" }),
+        cancelled,
+      ]);
+    } finally {
+      signal.removeEventListener("abort", abort);
+      if (signal.aborted) {
+        await this.close();
+        signal.throwIfAborted();
+      }
+    }
   }
   async launchSmokeApp(simulatorId, variables, signal, execute = run) {
     simulatorId = validateSimulator(simulatorId);
@@ -1013,43 +1038,6 @@ export function nativeCleanupError(code) {
     : "native.smoke.cleanupFailed";
 }
 
-async function pressHome(execute, simulatorId, signal) {
-  try {
-    await execute(
-      "xcodebuildmcp",
-      [
-        "ui-automation",
-        "button",
-        "--simulator-id",
-        simulatorId,
-        "--button-type",
-        "home",
-      ],
-      { capture: true, signal },
-    );
-  } catch (cause) {
-    if (signal.aborted) throw cause;
-    const output = cause?.commandOutput;
-    const spawnCode = cause?.cause?.code;
-    throw Object.assign(
-      new Error("Could not press the simulator Home button.", { cause }),
-      {
-        homeButton: {
-          exitCode: Number.isInteger(output?.exitCode) ? output.exitCode : null,
-          signal: /^SIG[A-Z0-9]+$/.test(output?.signal ?? "")
-            ? output.signal
-            : null,
-          spawnCode: /^[A-Z][A-Z0-9_]{0,30}$/.test(spawnCode ?? "")
-            ? spawnCode
-            : null,
-          stdout: sanitizeAppleDiagnostic(output?.stdout),
-          stderr: sanitizeAppleDiagnostic(output?.stderr ?? cause?.message),
-        },
-      },
-    );
-  }
-}
-
 async function resumeSameProcess(execute, simulatorId, pid, signal) {
   // The combined launch tool terminates running apps; this must activate the same process.
   const resumed = await execute(
@@ -1083,7 +1071,7 @@ export function firstBackgroundDue({ due, followingDue }, homeAt) {
 }
 
 async function backgroundActivity(
-  { container, runId, launchId, simulatorId, pid, execute },
+  { apple, container, runId, launchId, simulatorId, pid, execute },
   signal,
   setStage,
 ) {
@@ -1101,7 +1089,7 @@ async function backgroundActivity(
     AbortSignal.timeout(60000),
   ]);
   setStage("schedule-home");
-  await pressHome(execute, simulatorId, transitionDeadline);
+  await apple.pressHome(transitionDeadline);
   const due = firstBackgroundDue(occurrence, Date.now());
   setStage("schedule-wait-due");
   await delay(due - Date.now() + 50, undefined, { signal: transitionDeadline });
@@ -1115,7 +1103,7 @@ async function backgroundActivity(
 
 async function backgroundShell(
   provider,
-  { container, runId, launchId, simulatorId, pid, execute },
+  { apple, container, runId, launchId, simulatorId, pid, execute },
   signal,
   setStage,
 ) {
@@ -1128,7 +1116,7 @@ async function backgroundShell(
   )
     await delay(50, undefined, { signal: waitSignal });
   setStage("shell-home");
-  await pressHome(execute, simulatorId, waitSignal);
+  await apple.pressHome(waitSignal);
   setStage("shell-history");
   for (;;) {
     waitSignal.throwIfAborted();
@@ -1209,13 +1197,14 @@ export async function launchPhase(
     AbortSignal.timeout(150000),
   ]);
   const phaseFailure = (code, stage, cause) => {
-    if (cause?.homeButton)
+    const homeButton = stage.endsWith("-home") && cause?.diagnostic;
+    if (homeButton)
       smokeTiming(onTiming, {
         phase,
         source: "controller",
         stage,
         status: "failed",
-        homeButton: cause.homeButton,
+        homeButton,
       });
     return Object.assign(
       new Error("Native iOS smoke phase did not complete.", { cause }),
@@ -1229,7 +1218,7 @@ export async function launchPhase(
             cause?.name === "TimeoutError" ||
             cause?.cause?.name === "TimeoutError" ||
             running.reason?.name === "TimeoutError",
-          ...(cause?.homeButton && { homeButton: cause.homeButton }),
+          ...(homeButton && { homeButton }),
           ...(phase === "exercise" &&
             provider.fixtureEvidence && {
               fixture: provider.fixtureEvidence(),
@@ -1271,7 +1260,15 @@ export async function launchPhase(
   });
   const controls = (async () => {
     if (phase !== "exercise") return;
-    const native = { container, runId, launchId, simulatorId, pid, execute };
+    const native = {
+      apple,
+      container,
+      runId,
+      launchId,
+      simulatorId,
+      pid,
+      execute,
+    };
     if (shellWorker) {
       let stage = "shell-checkpoint";
       try {

@@ -133,11 +133,7 @@ export function run(
     };
     child.once("error", (error) => {
       cleanup();
-      reject(
-        new Error(`Could not start ${command}: ${error.message}`, {
-          cause: error,
-        }),
-      );
+      reject(new Error(`Could not start ${command}: ${error.message}`));
     });
     child.once("close", (code, exitSignal) => {
       if (signal?.aborted) kill("SIGKILL");
@@ -150,15 +146,6 @@ export function run(
             )
           : undefined;
       const failed = signal?.aborted || code !== 0;
-      if (capture && failure && !signal?.aborted)
-        Object.defineProperty(failure, "commandOutput", {
-          value: {
-            exitCode: code,
-            signal: exitSignal,
-            stdout: output,
-            stderr: errors,
-          },
-        });
       if (observationFailure)
         reject(
           failed
