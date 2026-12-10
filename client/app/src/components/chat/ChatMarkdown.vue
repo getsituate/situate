@@ -5,12 +5,9 @@ import type {
   NodeRendererProps,
   PreCodeNodeProps,
 } from "markstream-vue";
-import { h, inject } from "vue";
-import { openInNewTabKey } from "../../layout/tab-navigation";
-import {
-  guideNavigationKey,
-  guideTargetFromHref,
-} from "../../user-guide/guide";
+import { h } from "vue";
+import { guideTargetFromHref } from "../../user-guide/guide";
+import ChatGuideLink from "./ChatGuideLink.vue";
 import { isWebLink } from "./chat-links";
 import "markstream-vue/index.css";
 
@@ -20,27 +17,12 @@ setCustomComponents("situate-chat", {
   code_block: (props: PreCodeNodeProps) => h("pre", h("code", props.node.code)),
   link: (props: LinkNodeProps) => {
     const { href, text } = props.node;
-    if (guideTargetFromHref(href)) return h("a", { href }, text);
+    const target = guideTargetFromHref(href);
+    if (target) return h(ChatGuideLink, { href, text, target });
     if (isWebLink(href)) return h(LinkNode, { ...props, "aria-label": text });
     return h("span", text);
   },
 });
-
-const navigateGuide = inject(guideNavigationKey, undefined);
-const openInNewTab = inject(openInNewTabKey, undefined);
-
-function openGuideLink(event: MouseEvent) {
-  const href =
-    event.target instanceof Element
-      ? event.target.closest("a")?.getAttribute("href")
-      : null;
-  if (!href) return;
-  const target = guideTargetFromHref(href);
-  if (!target) return;
-  event.preventDefault();
-  if (event.button === 1) openInNewTab?.(target);
-  else if (event.button === 0) void navigateGuide?.value?.(target);
-}
 
 const configureMarkdown: NodeRendererProps["customMarkdownIt"] = (md) =>
   md.disable("image").enable("linkify").set({ linkify: true });
@@ -64,8 +46,6 @@ const configureMarkdown: NodeRendererProps["customMarkdownIt"] = (md) =>
           }
         : {}
     "
-    @click="openGuideLink"
-    @auxclick="openGuideLink"
     html-policy="escape"
     :custom-markdown-it="configureMarkdown"
     :fade="false"

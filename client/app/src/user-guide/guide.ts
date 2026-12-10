@@ -25,7 +25,7 @@ export type GuideCatalog = {
 };
 
 export const guideViewId = "user-guide";
-type GuideViewTarget = Extract<ViewTarget, { kind: "view" }> & {
+export type GuideViewTarget = Extract<ViewTarget, { kind: "view" }> & {
   viewId: typeof guideViewId;
 };
 export type GuideLinkId = keyof typeof appLinks;
