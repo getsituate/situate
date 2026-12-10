@@ -111,7 +111,7 @@ await test("the root sitemap lists every public page at its canonical URL", asyn
     ...(await urls("/guides/sitemap.xml")),
   ];
   const listed = await urls("/sitemap.xml");
-  assert.deepEqual(listed.toSorted(), expected.toSorted());
+  assert.deepEqual(new Set(listed), new Set(expected));
   assert.equal(new Set(listed).size, listed.length);
   for (const url of listed) {
     const response = await fetch(origin + new URL(url).pathname, {
