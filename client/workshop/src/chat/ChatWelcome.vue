@@ -46,7 +46,11 @@ defineExpose({ focus: () => composer.value?.focus() });
         :send-unavailable-reason="sendUnavailableReason"
         @update:model-value="$emit('draft', $event)"
         @send="$emit('send')"
-      />
+      >
+        <template v-if="$slots.attachments" #attachments
+          ><slot name="attachments"
+        /></template>
+      </NavigationComposer>
       <ChatModelChoice
         :active="active"
         :state="ai"

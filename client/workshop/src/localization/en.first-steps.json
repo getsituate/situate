@@ -1,8 +1,32 @@
 {
   "heading": "First steps in Situate",
   "hide": "Don’t show again",
+  "more": "More suggestions",
   "settingLabel": "Show first steps",
   "settingHelp": "Show suggestions you haven’t started yet in new conversations.",
+  "workingMethod": {
+    "label": "Teach Situate how you work",
+    "scenario": "Teach Situate how you work",
+    "empty": "No working rules yet",
+    "existing": "One working rule already saved",
+    "introTitle": "Teach Situate a working rule",
+    "introHint": "A working rule tells Situate what to do in future chats, like keeping new ideas in the matching project note. We’ll show you where those rules live, then open a chat where you can add or change one.",
+    "introAction": "Show me",
+    "filesTitle": "Open the file browser",
+    "filesHint": "Select Files in the sidebar.",
+    "navigationTitle": "Open the sidebar",
+    "navigationHint": "Select the menu button to reveal Files.",
+    "findTitle": "Open your working method",
+    "findHint": "Select working-method.md. You can find it by name here whenever you want to check your rules.",
+    "documentTitle": "Your working method",
+    "documentHint": "New chats in this workspace use the rules in this file. Edit it yourself or ask Situate to make a change.",
+    "progress": "{step} of 4",
+    "close": "Close guide",
+    "backToChat": "Back to chat",
+    "draftButton": "Open chat draft",
+    "prompt": "Help me set a working rule for something I do regularly. Ask me how I handle it today. For example, we could decide where to keep new ideas or how to review open tasks. Suggest one concrete rule and save it in .situate/working-method.md only after we agree. Keep other rules and my existing notes and tasks unchanged.",
+    "reviewPrompt": "Help me review my working method. Read .situate/working-method.md and summarize the rules that already apply. Ask what I’d like to change or add. Save only the changes we agree on, and leave the other rules, notes and tasks unchanged."
+  },
   "groups": {
     "explore": "Explore Situate",
     "content": "Use your content"

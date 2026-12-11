@@ -61,7 +61,7 @@ describe("scenario catalog", () => {
       expect(scenarioForState(id)).toBe(scenarioForState(target));
     }
   });
-  it("lists only Welcome and the four setup steps in their order", () => {
+  it("lists the four setup steps after Welcome and the working method guide separately", () => {
     expect(
       scenarioCatalog
         .filter((entry) => entry.group === "Onboarding")
@@ -72,6 +72,7 @@ describe("scenario catalog", () => {
       "2 · Connect AI",
       "3 · How Situate works",
       "4 · About you",
+      "Teach Situate how you work",
     ]);
     expect(scenarioForState("first-entry-model")).toBe(
       scenarioForState("first-entry-ai"),

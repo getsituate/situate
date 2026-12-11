@@ -25,6 +25,10 @@ const draft = (page: Page) =>
     .getByRole("textbox", { name: "Message", exact: true });
 const suggestions = (page: Page) =>
   page.getByRole("region", { name: steps.heading });
+async function showMore(preview: Page) {
+  await suggestions(preview).getByRole("button", { name: steps.more }).click();
+}
+
 async function newConversation(page: Page) {
   const add = page
     .locator(".conversations")
@@ -34,7 +38,231 @@ async function newConversation(page: Page) {
   await add.click();
 }
 
-test("lists Welcome and the four setup steps with direct entry to model verification and plugins", async ({
+async function openWorkingMethod(preview: Page) {
+  const method = steps.workingMethod;
+  await suggestions(preview)
+    .getByRole("button", { name: method.label })
+    .click();
+  await button(preview, method.introAction).click();
+  await button(preview, "Files").click();
+  await button(preview, "working-method.md").click();
+}
+
+test("guides the first rule through Files and hands off to an editable unsent chat", async ({
+  page,
+}, info) => {
+  const method = steps.workingMethod;
+  const preview = await open(page, "first-day-working-method", 1280);
+  await draft(preview).fill("An unrelated draft");
+  await preview.screenshot({ path: info.outputPath("first-steps-entry.png") });
+  await suggestions(preview)
+    .getByRole("button", { name: method.label })
+    .click();
+  const intro = preview.getByRole("region", { name: method.introTitle });
+  await expect(intro).toContainText(method.introHint);
+  await expect(intro.getByRole("heading")).toBeFocused();
+  await expect(intro).toContainText("1 of 4");
+  await expect(preview.locator(".guide-cue")).toHaveCount(0);
+  await preview.screenshot({ path: info.outputPath("guide-intro.png") });
+  await preview.keyboard.press("Shift+Tab");
+  await expect(button(preview, method.introAction)).toBeFocused();
+  await preview.keyboard.press("Enter");
+  const filesGuide = preview.getByRole("region", { name: method.filesTitle });
+  await expect(filesGuide).toContainText("2 of 4");
+  await expect(preview.locator(".guide-cue")).toHaveCSS(
+    "animation-name",
+    "none",
+  );
+  const files = button(preview, "Files");
+  await expect(files).toBeFocused();
+  await expect(files).toHaveAccessibleDescription(method.filesHint);
+  await preview.keyboard.press("Tab");
+  await expect(button(preview, method.close)).toBeFocused();
+  await preview.keyboard.press("Tab");
+  await expect(files).toBeFocused();
+  await preview.screenshot({ path: info.outputPath("guide-files.png") });
+  await files.press("Enter");
+  await expect(
+    preview.getByRole("searchbox", { name: "Filter files by name" }),
+  ).toHaveValue("working-method.md");
+  const file = button(preview, "working-method.md");
+  await expect(file).toBeFocused();
+  await preview.screenshot({ path: info.outputPath("guide-find.png") });
+  await file.press("Enter");
+  await expect(
+    preview.getByRole("heading", { name: method.documentTitle }),
+  ).toBeFocused();
+  const guide = preview.locator(".guide-overlay").getByRole("region", {
+    name: method.documentTitle,
+  });
+  await expect(guide).toContainText(method.documentHint);
+  await preview.screenshot({ path: info.outputPath("guide-document.png") });
+  await guide.getByRole("button", { name: method.draftButton }).click();
+  await expect(guide).toHaveCount(0);
+  await expect(draft(preview)).toBeFocused();
+  await expect(draft(preview)).toHaveValue(method.prompt);
+  await expect(preview.locator(".chat-message.user")).toHaveCount(0);
+  await draft(preview).fill("Help me keep ideas in the right place.");
+  await expect(draft(preview)).toHaveValue(
+    "Help me keep ideas in the right place.",
+  );
+  await button(preview, "Files").click();
+  const filter = preview.getByRole("searchbox", {
+    name: "Filter files by name",
+  });
+  await filter.fill("working-method.md");
+  await file.click();
+  await expect(
+    preview.getByRole("heading", { name: "working-method.md" }),
+  ).toBeVisible();
+  await expect(guide).toHaveCount(0);
+});
+
+test("stray clicks leave the guide and the controls behind it unchanged", async ({
+  page,
+}, info) => {
+  const method = steps.workingMethod;
+  const preview = await open(
+    page,
+    "first-day-working-method",
+    1280,
+    "no-preference",
+  );
+  const entry = button(preview, method.label);
+  await draft(preview).fill("An unrelated draft");
+  await entry.click();
+  const intro = preview.getByRole("region", { name: method.introTitle });
+  await expect(intro).toBeVisible();
+  const newChat = preview.locator(".conversations").getByRole("button", {
+    name: "New conversation",
+    exact: true,
+  });
+  const point = await newChat.boundingBox();
+  expect(point).not.toBeNull();
+  const clickBehindOverlay = () =>
+    preview.mouse.click(
+      point!.x + point!.width / 2,
+      point!.y + point!.height / 2,
+    );
+  await clickBehindOverlay();
+  await expect(intro).toBeVisible();
+  await button(preview, method.introAction).click();
+  const overlay = preview.getByRole("region", { name: method.filesTitle });
+  const cue = preview.locator(".guide-cue");
+  await expect(overlay).toBeVisible();
+  await expect(cue).toHaveCSS("animation-iteration-count", "2");
+  await cue.evaluate((node) => {
+    const animation = node.getAnimations()[0]!;
+    animation.pause();
+    animation.currentTime = 320;
+  });
+  await expect
+    .poll(() => cue.evaluate((node) => Number(getComputedStyle(node).opacity)))
+    .toBeGreaterThan(0.2);
+  await preview.screenshot({ path: info.outputPath("guide-action-cue.png") });
+  await clickBehindOverlay();
+  await expect(overlay).toBeVisible();
+  await expect(button(preview, "Files")).toBeFocused();
+  await button(preview, method.close).click();
+  await expect(overlay).toHaveCount(0);
+  await expect(entry).toBeFocused();
+  await expect(draft(preview)).toHaveValue("An unrelated draft");
+});
+
+test("can close the guide before creating the file in a narrow window", async ({
+  page,
+}, info) => {
+  const method = steps.workingMethod;
+  const preview = await open(page, "first-day-working-method", 440);
+  await suggestions(preview)
+    .getByRole("button", { name: method.label })
+    .click();
+  await button(preview, method.introAction).click();
+  const navigation = preview.getByRole("button", {
+    name: /^Workspace navigation:/,
+  });
+  await expect(navigation).toBeFocused();
+  await navigation.click();
+  const drawer = preview.getByRole("dialog", { name: "Workspace navigation" });
+  await expect(
+    drawer.getByRole("button", { name: "Files", exact: true }),
+  ).toBeFocused();
+  await drawer
+    .getByRole("button", { name: "Files", exact: true })
+    .press("Enter");
+  await expect(button(preview, "working-method.md")).toBeFocused();
+  await preview.screenshot({ path: info.outputPath("guide-narrow.png") });
+  await preview.keyboard.press("Escape");
+  await expect(
+    preview.getByRole("region", { name: method.findTitle }),
+  ).toHaveCount(0);
+  await expect(button(preview, "working-method.md")).toHaveCount(0);
+  await expect(
+    preview.getByRole("searchbox", { name: "Filter files by name" }),
+  ).toBeFocused();
+  await preview
+    .getByRole("button", { name: "Open navigation", exact: true })
+    .click();
+  await button(preview, method.backToChat).click();
+  await expect(
+    suggestions(preview).getByRole("button", { name: method.label }),
+  ).toBeVisible();
+});
+
+test("shows an existing working rule without changing it", async ({ page }) => {
+  const method = steps.workingMethod;
+  const preview = await open(page, "first-day-working-method-existing", 1280);
+  await openWorkingMethod(preview);
+  await expect(
+    preview.getByText(
+      "Keep new ideas for an existing project in its project note.",
+      { exact: true },
+    ),
+  ).toBeVisible();
+  await button(preview, method.draftButton).click();
+  await expect(draft(preview)).toHaveValue(method.reviewPrompt);
+  await button(preview, "Files").click();
+  await expect(
+    preview.getByText(
+      "Keep new ideas for an existing project in its project note.",
+      { exact: true },
+    ),
+  ).toBeVisible();
+});
+
+test("reanchors the guide when the sidebar becomes a drawer", async ({
+  page,
+}, info) => {
+  const method = steps.workingMethod;
+  const preview = await open(page, "first-day-working-method", 1280);
+  await button(preview, method.label).click();
+  await button(preview, method.introAction).click();
+  await expect(button(preview, "Files")).toBeFocused();
+  await preview.setViewportSize({ width: 320, height: 480 });
+  const navigation = preview.getByRole("button", {
+    name: /^Workspace navigation:/,
+  });
+  await expect(navigation).toBeFocused();
+  await expect(
+    preview.getByRole("region", { name: method.navigationTitle }),
+  ).toBeVisible();
+  await navigation.click();
+  const drawer = preview.getByRole("dialog", { name: "Workspace navigation" });
+  await expect(
+    drawer.getByRole("region", { name: method.filesTitle }),
+  ).toBeInViewport({ ratio: 1 });
+  await drawer.getByRole("button", { name: "Files", exact: true }).click();
+  await button(preview, "working-method.md").click();
+  const guide = preview.getByRole("region", { name: method.documentTitle });
+  await expect(guide).toBeInViewport({ ratio: 1 });
+  await preview.screenshot({
+    path: info.outputPath("guide-document-narrow.png"),
+  });
+  await guide.getByRole("button", { name: method.draftButton }).click();
+  await expect(draft(preview)).toHaveValue(method.prompt);
+});
+
+test("lists Welcome, the four setup steps and the working method guide", async ({
   page,
 }) => {
   const preview = await open(page, "first-entry-create", 1280);
@@ -53,6 +281,7 @@ test("lists Welcome and the four setup steps with direct entry to model verifica
     "2 · Connect AI",
     "3 · How Situate works",
     "4 · About you",
+    steps.workingMethod.scenario,
   ]);
   const starting = page.getByRole("combobox", {
     name: "Starting state",
@@ -165,6 +394,9 @@ test("leads from Welcome through the explanation to the first steps in chat", as
     preview.getByRole("heading", { name: steps.heading }),
   ).toBeFocused();
   await expect(draft(preview)).toHaveValue("");
+  await expect(button(preview, steps.workingMethod.label)).toBeVisible();
+  await expect(button(preview, steps.items.week.label)).toHaveCount(0);
+  await showMore(preview);
   await expect(
     suggestions(preview)
       .getByRole("region", { name: steps.groups.explore })
@@ -178,7 +410,7 @@ test("leads from Welcome through the explanation to the first steps in chat", as
   await expect
     .poll(() =>
       suggestions(preview)
-        .locator(".bend")
+        .locator("img")
         .evaluate((image: HTMLImageElement) => image.naturalWidth),
     )
     .toBeGreaterThan(0);
@@ -243,7 +475,8 @@ test("can dismiss the first steps in a narrow workspace without losing a draft",
   });
   await expect(brief).toHaveValue("");
   await button(preview, copy.open).click();
-  await expect(suggestions(preview).getByRole("listitem")).toHaveCount(5);
+  await expect(button(preview, steps.workingMethod.label)).toBeVisible();
+  await expect(suggestions(preview).getByRole("listitem")).toHaveCount(0);
   await expect(draft(preview)).toBeInViewport({ ratio: 1 });
   await preview.screenshot({ path: info.outputPath("first-steps-narrow.png") });
   await preview.setViewportSize({ width: 360, height: 640 });
@@ -252,6 +485,8 @@ test("can dismiss the first steps in a narrow workspace without losing a draft",
       (panel) => panel.scrollWidth <= panel.clientWidth,
     ),
   ).toBe(true);
+  await showMore(preview);
+  await expect(suggestions(preview).getByRole("listitem")).toHaveCount(5);
   const last = button(preview, steps.items.notes.label);
   await last.focus();
   await expect(last).toBeInViewport();
@@ -277,6 +512,7 @@ test("restores unused first steps from Appearance settings", async ({
 }, info) => {
   const preview = await open(page, "first-day-context", 1280);
   await button(preview, copy.open).click();
+  await showMore(preview);
   await button(preview, steps.items.week.label).click();
   await newConversation(preview);
   await button(preview, steps.hide).click();
@@ -294,6 +530,7 @@ test("restores unused first steps from Appearance settings", async ({
     path: info.outputPath("first-steps-setting.png"),
   });
   await newConversation(preview);
+  await showMore(preview);
   await expect(suggestions(preview).getByRole("listitem")).toHaveCount(4);
   await expect(
     suggestions(preview).getByRole("button", {
@@ -303,13 +540,14 @@ test("restores unused first steps from Appearance settings", async ({
   ).toHaveCount(0);
 });
 
-test("opens each suggestion as an unsent draft and falls back to the regular greeting after all five", async ({
+test("opens each suggestion as an unsent draft and restores the greeting when no first steps remain", async ({
   page,
 }, info) => {
   const preview = await open(page, "first-day-context", 1280);
   await button(preview, copy.open).click();
   const entries = Object.values(steps.items);
   for (const [index, item] of entries.entries()) {
+    await showMore(preview);
     await expect(suggestions(preview).getByRole("listitem")).toHaveCount(
       entries.length - index,
     );
@@ -339,6 +577,9 @@ test("opens each suggestion as an unsent draft and falls back to the regular gre
     await newConversation(preview);
     await expect(draft(preview)).toHaveValue("");
   }
+  await openWorkingMethod(preview);
+  await button(preview, steps.workingMethod.draftButton).click();
+  await newConversation(preview);
   await expect(suggestions(preview)).toHaveCount(0);
   await expect(preview.locator(".empty-chat .greeting")).toBeVisible();
   await preview

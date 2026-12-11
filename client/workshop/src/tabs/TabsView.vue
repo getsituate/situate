@@ -463,6 +463,7 @@ defineExpose({ focusPaneHeader });
         v-if="showNavigation || narrow"
         icon="menu"
         :label="`${copy.navigation}: ${workspaceName}`"
+        data-guide-anchor="workspace-navigation"
         :aria-controls="navigationId"
         :aria-expanded="navigationOpen"
         @click="emit('openNavigation', $event)"

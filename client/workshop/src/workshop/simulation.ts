@@ -22,6 +22,8 @@ import {
 import {
   availableFirstSteps,
   createFirstDay,
+  workingMethodFile,
+  workingMethodName,
   type FirstDayAction,
   type FirstDayState,
 } from "../onboarding/first-day";
@@ -118,7 +120,9 @@ import {
   createSettingsState,
   settingsScenarios,
   type SettingsState,
+  type WorkspaceDocument,
 } from "../settings/model";
+import workspaceContextCopy from "../localization/en.workspace-context.json" with { type: "json" };
 import {
   createDiagnostics,
   reduceDiagnostics,
@@ -164,6 +168,14 @@ export const scenarios = [
       { id: "first-day-explanation", label: firstDayCopy.startExplanation },
       { id: "first-day-plugins", label: firstDayCopy.pluginScreen },
       { id: "first-day-context", label: firstDayCopy.startContext },
+      {
+        id: "first-day-working-method",
+        label: firstStepsCopy.workingMethod.empty,
+      },
+      {
+        id: "first-day-working-method-existing",
+        label: firstStepsCopy.workingMethod.existing,
+      },
     ] as const
   ).map((s) => ({ ...s, group: "Onboarding" as const })),
   ...queueScenarios,
@@ -432,6 +444,7 @@ export type Command =
       workspaceId: string;
     }
   | { type: "settings"; state: SettingsState; base?: SettingsState }
+  | { type: "workspace-context-chat"; document: WorkspaceDocument }
   | { type: "diagnostics"; action: DiagnosticsAction }
   | { type: "chat-queue"; action: QueueAction }
   | { type: "chat"; state: ChatState; base?: ChatState }
@@ -497,7 +510,9 @@ export function createSimulation(
     updates: createUpdates(scenario.startsWith("recovery-") ? "" : scenario),
     dictation: createDictation(scenario),
     dictationNavigation: null,
-    firstEntry: createFirstEntry(scenario),
+    firstEntry: createFirstEntry(
+      mobile && scenario === "first-entry" ? "first-entry-create" : scenario,
+    ),
     scenario,
     epoch,
     snapshot: {
@@ -646,6 +661,11 @@ export function createSimulation(
   if (scenario.startsWith("documents-")) state.feature = "documents";
   if (settingsScenarios.some((item) => item.id === scenario))
     state.feature = "settings";
+  if (state.settings.workspaceDocuments)
+    state.tabs = createConversationTabs(
+      "workspace-chat",
+      tabCopy.newConversation,
+    );
   if (scenario.startsWith("plugins-"))
     state.feature = scenario.startsWith("plugins-activity")
       ? "tabs"
@@ -794,6 +814,20 @@ export function createSimulation(
     });
     if (scenario === "first-day-plugins") state.firstDay.stage = "plugins";
     if (scenario === "first-day-context") state.firstDay.stage = "brief";
+    if (
+      scenario === "first-day-working-method" ||
+      scenario === "first-day-working-method-existing"
+    ) {
+      state.firstDay.workspaceId = workspace.id;
+      state.firstDay.finale.status = "done";
+      if (scenario === "first-day-working-method-existing")
+        state.editor.files.push(
+          workingMethodFile(
+            "Keep new ideas for an existing project in its project note.",
+          ),
+        );
+      openFirstDayChat(state);
+    }
   }
   if (state.onboarding.support.attempt > 0)
     state.onboarding.support.attempt += epoch * 1000000;
@@ -804,6 +838,30 @@ export function createSimulation(
     if (state.onboarding.finale.status !== "playing") state.feature = "chat";
   }
   return state;
+}
+
+function openFirstDayChat(state: Simulation) {
+  const id = "first-day-new";
+  rememberSetupConnection(state);
+  state.tabs = createConversationTabs(id, tabCopy.newConversation);
+  applyConnectionDefaults(
+    state.tabs.conversations[id]!.ai,
+    state.settings,
+    undefined,
+    true,
+  );
+  state.feature = "tabs";
+}
+
+function closeWorkingMethodGuide(state: Simulation) {
+  const day = state.firstDay;
+  if (!day?.workingMethod) return;
+  if (
+    (day.workingMethod === "find" || day.workingMethod === "document") &&
+    state.editor.filter === workingMethodName
+  )
+    state.editor.filter = "";
+  day.workingMethod = null;
 }
 
 function rememberSetupConnection(state: Simulation) {
@@ -1043,7 +1101,8 @@ function finish(state: Simulation, ok: boolean): void {
       state.feature = action === "create" ? "ai" : "workspace";
       state.firstEntry.created = action === "create";
       state.firstEntry.step = action === "create" ? "ai" : "intro";
-      state.firstEntry.transitionAvailable = action === "create";
+      state.firstEntry.transitionAvailable =
+        action === "create" && !snapshot.mobile;
       if (action === "create") {
         state.firstDay = createFirstDay();
         state.editor = createEditorState("empty");
@@ -1224,6 +1283,61 @@ export function reduceSimulation(
         if (action.type === "show-suggestions")
           day.hideFirstSteps = !action.visible;
         if (
+          action.type === "teach-method" &&
+          state.feature === "tabs" &&
+          !day.hideFirstSteps &&
+          !day.methodConversation
+        )
+          day.workingMethod = "intro";
+        if (
+          action.type === "show-method-files" &&
+          day.workingMethod === "intro"
+        )
+          day.workingMethod = "files";
+        if (action.type === "find-method" && day.workingMethod === "files") {
+          day.workingMethod = "find";
+          state.feature = "editor";
+          Object.assign(state.editor, {
+            filter: workingMethodName,
+            currentKey: null,
+            treeOpen: true,
+            historyOpen: false,
+            filesOpen: true,
+            activePane: "files",
+          });
+        }
+        if (action.type === "close-method") closeWorkingMethodGuide(state);
+        if (
+          action.type === "draft-method" &&
+          day.workingMethod === "document" &&
+          state.feature === "editor" &&
+          state.editor.currentKey === workingMethodName
+        ) {
+          state.tabs = reduceTabs(state.tabs, { type: "new-conversation" });
+          const tab = activeTab(state.tabs)!;
+          const id = conversationId(tab.panes[tab.active]!);
+          const conversation = state.tabs.conversations[id]!;
+          conversation.title = firstStepsCopy.workingMethod.documentTitle;
+          const hasRules = state.editor.files.some(
+            (file) =>
+              file.key === workingMethodName &&
+              !file.deleted &&
+              file.draft.trim(),
+          );
+          conversation.draft = hasRules
+            ? firstStepsCopy.workingMethod.reviewPrompt
+            : firstStepsCopy.workingMethod.prompt;
+          applyConnectionDefaults(
+            conversation.ai,
+            state.settings,
+            undefined,
+            true,
+          );
+          day.methodConversation = id;
+          closeWorkingMethodGuide(state);
+          state.feature = "tabs";
+        }
+        if (
           action.type === "start-suggestion" &&
           state.feature === "tabs" &&
           availableFirstSteps(day).includes(action.suggestion) &&
@@ -1269,16 +1383,7 @@ export function reduceSimulation(
           day.workspaceId = workspace.id;
           day.finale.status = "playing";
           day.finale.run++;
-          rememberSetupConnection(state);
-          const id = "first-day-new";
-          state.tabs = createConversationTabs(id, tabCopy.newConversation);
-          applyConnectionDefaults(
-            state.tabs.conversations[id]!.ai,
-            state.settings,
-            undefined,
-            true,
-          );
-          state.feature = "tabs";
+          openFirstDayChat(state);
         }
       }
       break;
@@ -1496,6 +1601,24 @@ export function reduceSimulation(
       }
       break;
     }
+    case "workspace-context-chat": {
+      const documents = state.settings.workspaceDocuments;
+      if (!documents || state.feature !== "settings") break;
+      state.tabs = reduceTabs(state.tabs, { type: "new-tab" });
+      state.tabs = reduceTabs(state.tabs, { type: "new-conversation" });
+      const tab = activeTab(state.tabs)!;
+      const conversation =
+        state.tabs.conversations[conversationId(tab.panes[tab.active]!)]!;
+      const { document } = command;
+      const copy = workspaceContextCopy.documents[document];
+      const saved = !!documents[document].trim();
+      tab.name = conversation.title = copy.title;
+      conversation.draft = saved ? copy.prompt : copy.startPrompt;
+      if (saved) conversation.workspaceReference = document;
+      applyConnectionDefaults(conversation.ai, state.settings, undefined, true);
+      state.feature = "tabs";
+      break;
+    }
     case "chat-queue":
       state.chatQueue = reduceQueue(state.chatQueue, command.action);
       break;
@@ -1519,6 +1642,12 @@ export function reduceSimulation(
       break;
     case "editor":
       state.editor = reconcile(command.base, command.state, state.editor);
+      if (
+        state.firstDay?.workspaceId === previousWorkspace &&
+        state.firstDay?.workingMethod === "find" &&
+        state.editor.currentKey === workingMethodName
+      )
+        state.firstDay.workingMethod = "document";
       break;
     case "ai":
       if (
@@ -1561,6 +1690,13 @@ export function reduceSimulation(
       state.snapshot.mobile = command.mobile;
       state.ai.mobile = command.mobile;
       state.chat.ai.mobile = command.mobile;
+      if (
+        command.mobile &&
+        state.firstDay &&
+        state.firstEntry.step === "intro" &&
+        (state.creating || state.feature === "first-entry")
+      )
+        state.firstEntry.step = "create";
       break;
     case "outcome":
       state.nextOutcome = command.outcome;
@@ -1574,7 +1710,9 @@ export function reduceSimulation(
     case "creating":
       if (!command.value && state.firstEntry.created) break;
       if (command.value && !state.creating) {
-        state.firstEntry = createFirstEntry("first-entry");
+        state.firstEntry = createFirstEntry(
+          state.snapshot.mobile ? "first-entry-create" : "first-entry",
+        );
         if (!state.firstDay?.workspaceId) state.firstDay = createFirstDay();
       }
       if (!command.value) {
@@ -1678,6 +1816,18 @@ export function reduceSimulation(
     state.feature = "chat";
   }
   const workspace = state.snapshot.current?.id;
+  const day = state.firstDay;
+  if (
+    day?.workingMethod &&
+    (day.workspaceId !== workspace ||
+      day.hideFirstSteps ||
+      state.entryVisible ||
+      state.feature !==
+        (day.workingMethod === "intro" || day.workingMethod === "files"
+          ? "tabs"
+          : "editor"))
+  )
+    closeWorkingMethodGuide(state);
   if (workspace) ensureDictationWorkspace(state.dictation, workspace);
   if (workspace !== previousWorkspace) {
     state.documents =

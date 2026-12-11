@@ -5,6 +5,7 @@ import componentCopy from "../localization/en.components.json" with { type: "jso
 import activityCopy from "../localization/en.scheduled-activity.json" with { type: "json" };
 import guideCopy from "../localization/en.user-guide.json" with { type: "json" };
 import firstDayCopy from "../localization/en.first-day.json" with { type: "json" };
+import firstStepsCopy from "../localization/en.first-steps.json" with { type: "json" };
 
 export const scenarioBrowser = {
   selected: "Selected scenario",
@@ -48,6 +49,7 @@ export const scenarioBrowser = {
     onboardingAi: `2 · ${firstDayCopy.steps[1]}`,
     onboardingExplanation: `3 · ${firstDayCopy.steps[2]}`,
     onboardingContext: `4 · ${firstDayCopy.steps[3]}`,
+    workingMethod: firstStepsCopy.workingMethod.scenario,
     tabs: "Arrange tabs and panes",
     collection: "Document collection",
     reading: "Read a document",
@@ -70,6 +72,7 @@ export const scenarioBrowser = {
     development: "Develop a plugin",
     appearance: "Workspace appearance",
     formats: "Language and formats",
+    workspaceContext: "Workspace context",
     diagnostics: "Diagnostics",
     models: "AI settings",
     shortcuts: "Keyboard shortcuts",

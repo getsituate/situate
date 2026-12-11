@@ -47,6 +47,7 @@ import {
   targetFolder,
   targetLabel,
   type DraftAttachment,
+  type EditorFile,
   type EditorState,
   type FileReference,
   type ImageAttachment,
@@ -66,6 +67,7 @@ const props = withDefaults(
     navigationId?: string;
     navigationOpen?: boolean;
     showNavigation?: boolean;
+    guidedFile?: EditorFile;
   }>(),
   { navigationOpen: false, showNavigation: true },
 );
@@ -82,6 +84,20 @@ const root = ref<HTMLElement>(),
 const single = ref(false),
   fileCompact = ref(false);
 const file = computed(() => currentFile(state.value));
+const unopenedGuideFile = computed(() => {
+  const suggested = props.guidedFile;
+  if (
+    suggested &&
+    !liveFiles(state.value).some((item) => item.key === suggested.key)
+  )
+    return suggested;
+});
+const treeState = computed(() => {
+  const suggested = unopenedGuideFile.value;
+  return suggested
+    ? { ...state.value, files: [...state.value.files, suggested] }
+    : state.value;
+});
 const versions = computed(() => file.value?.versions || []);
 const differences = computed(() =>
   state.value.historical && file.value
@@ -233,6 +249,7 @@ onMounted(() => {
   single.value = width < 840;
   if (width <= 560) {
     fileCompact.value = true;
+    if (props.guidedFile) return;
     update((next) => {
       next.treeOpen = false;
     });
@@ -291,6 +308,12 @@ function tabKeyboard(event: KeyboardEvent, key: string) {
 }
 function chooseFile(key: string) {
   update((next) => {
+    const suggested = props.guidedFile;
+    if (
+      suggested?.key === key &&
+      !liveFiles(next).some((item) => item.key === key)
+    )
+      next.files.push({ ...suggested, versions: [] });
     selectFile(next, key);
     if (fileCompact.value) next.treeOpen = false;
   });
@@ -607,7 +630,8 @@ function shortcut(event: KeyboardEvent) {
               "
             />
             <FileTree
-              :state="state"
+              :state="treeState"
+              :unopened="unopenedGuideFile?.key"
               @select="chooseFile"
               @toggle="
                 (path) =>
@@ -628,6 +652,7 @@ function shortcut(event: KeyboardEvent) {
           <section
             v-show="!fileCompact || (!state.treeOpen && !state.historyOpen)"
             class="document-pane"
+            :data-document-key="file?.key"
             aria-label="Open document"
           >
             <header class="document-bar">
@@ -651,7 +676,12 @@ function shortcut(event: KeyboardEvent) {
                   <p :title="file?.folder || 'Personal'">
                     {{ file?.folder.split("/").join(" / ") || "Personal" }}
                   </p>
-                  <h3 ref="documentTitle" tabindex="-1" :title="file?.name">
+                  <h3
+                    ref="documentTitle"
+                    tabindex="-1"
+                    data-file-title
+                    :title="file?.name"
+                  >
                     {{ file?.name || "Your files" }}
                   </h3>
                 </div>

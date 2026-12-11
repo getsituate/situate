@@ -1,5 +1,8 @@
 <script setup lang="ts">
-import { computed, nextTick, ref, watch } from "vue";
+import { computed, nextTick, onMounted, ref, watch } from "vue";
+import { SituateButton, SituateIcon, SituateIconButton } from "../ui";
+import workspaceContextCopy from "../localization/en.workspace-context.json" with { type: "json" };
+import type { WorkspaceDocument } from "../settings/model";
 import ChatWelcome from "../chat/ChatWelcome.vue";
 import ChatModeSurface from "../chat/ChatModeSurface.vue";
 import ChatTranscript from "../chat/ChatTranscript.vue";
@@ -9,8 +12,26 @@ import NavigationComposer from "../navigation/NavigationComposer.vue";
 import { chatGuard } from "../ai/model";
 import copy from "../localization/en.tabs.json";
 import type { Conversation, TabsAction } from "./model";
-const props = defineProps<{ conversation: Conversation; active: boolean }>();
-const emit = defineEmits<{ action: [action: TabsAction] }>();
+const props = defineProps<{
+  conversation: Conversation;
+  active: boolean;
+  focusOnMount?: boolean;
+}>();
+const emit = defineEmits<{
+  action: [action: TabsAction];
+  openWorkspaceDocument: [document: WorkspaceDocument];
+}>();
+const referenceName = computed(() => {
+  const document = props.conversation.workspaceReference;
+  return document ? workspaceContextCopy.documents[document].title : "";
+});
+function removeReference() {
+  emit("action", {
+    type: "remove-workspace-reference",
+    id: props.conversation.id,
+  });
+  void nextTick(focus);
+}
 const empty = computed(
   () =>
     !props.conversation.messages.length &&
@@ -32,6 +53,9 @@ function focus() {
   else composer.value?.focus();
 }
 watch(empty, () => nextTick(focus));
+onMounted(() => {
+  if (props.active && props.focusOnMount) focus();
+});
 </script>
 
 <template>
@@ -85,6 +109,39 @@ watch(empty, () => nextTick(focus));
           <template v-if="$slots.greeting" #greeting
             ><slot name="greeting"
           /></template>
+          <template v-if="conversation.workspaceReference" #attachments>
+            <div class="workspace-reference">
+              <SituateButton
+                class="workspace-reference-link"
+                variant="plain"
+                :aria-label="
+                  workspaceContextCopy.openReference.replace(
+                    '{document}',
+                    referenceName,
+                  )
+                "
+                @click="
+                  emit(
+                    'openWorkspaceDocument',
+                    conversation.workspaceReference!,
+                  )
+                "
+              >
+                <SituateIcon name="notes" />
+                {{ referenceName }}
+              </SituateButton>
+              <SituateIconButton
+                icon="close"
+                :label="
+                  workspaceContextCopy.removeReference.replace(
+                    '{document}',
+                    referenceName,
+                  )
+                "
+                @click="removeReference"
+              />
+            </div>
+          </template>
         </ChatWelcome>
         <template v-else>
           <div
@@ -168,3 +225,31 @@ watch(empty, () => nextTick(focus));
 </template>
 
 <style scoped src="../chat/chat.css"></style>
+<style scoped>
+.workspace-reference {
+  display: inline-flex;
+  align-items: stretch;
+  max-width: 100%;
+  margin: var(--situate-space-2) var(--situate-space-2) 0;
+  border: 1px solid var(--situate-line);
+  border-radius: var(--situate-radius-control);
+  background: var(--situate-paper);
+}
+.workspace-reference-link {
+  display: flex;
+  align-items: center;
+  gap: var(--situate-space-2);
+  min-width: 0;
+  padding-inline: var(--situate-space-2);
+  border: 0;
+  border-radius: var(--situate-radius-control);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: var(--situate-text-caption);
+  font-weight: 600;
+}
+.workspace-reference-link:hover {
+  background: var(--situate-accent-soft, var(--situate-lilac));
+}
+</style>

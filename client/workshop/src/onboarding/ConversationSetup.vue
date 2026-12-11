@@ -69,9 +69,11 @@ watch(finale.time, (time) => {
   if (props.handoff) emit("handoff-time", time);
 });
 const reveal = computed(() => finaleTiming(finale.time.value));
+const mobileFirstDay = computed(() => props.mobile && !!props.steps);
 const transition = useSetupTransition(
   root,
   () =>
+    mobileFirstDay.value ||
     props.state.motionPaused ||
     !!props.entry?.paused ||
     props.entry?.step === "paused",
@@ -383,6 +385,7 @@ watch(
       :step="frame?.activeStep ?? step"
       :steps="steps"
       :wide="widePreparation"
+      :without-illustration="mobileFirstDay && !celebrating"
       :progress-reveal="opening?.reveal ?? 1"
       :transition="!celebrating ? frame : undefined"
       :opening="opening"

@@ -62,7 +62,11 @@ import guideCopy from "../localization/en.user-guide.json" with { type: "json" }
 import type { Accent } from "./accents";
 import diagnosticsCopy from "../localization/en.diagnostics.json" with { type: "json" };
 
+import workspaceContextCopy from "../localization/en.workspace-context.json" with { type: "json" };
+
+export type WorkspaceDocument = keyof typeof workspaceContextCopy.documents;
 export type SettingsPage =
+  | "workspace-context"
   | "formats"
   | "appearance"
   | "ai"
@@ -75,6 +79,7 @@ export type SettingsPage =
 export const categories = [
   { id: "appearance", label: appearanceCopy.title, icon: "palette" },
   { id: "formats", label: "Language & formats", icon: "globe" },
+  { id: "workspace-context", label: workspaceContextCopy.title, icon: "notes" },
   { id: "ai", label: "AI & models", icon: "sparkle" },
   { id: "shortcuts", label: shortcutCopy.title, icon: "keyboard" },
   { id: "dictation", label: dictationCopy.title, icon: "mic" },
@@ -84,6 +89,16 @@ export const categories = [
   { id: "experimental", label: "Experimental features", icon: "sparkle" },
 ] as const;
 export const settingsScenarios = [
+  {
+    id: "settings-workspace-context",
+    label: workspaceContextCopy.populated,
+    page: "workspace-context",
+  },
+  {
+    id: "settings-workspace-context-empty",
+    label: workspaceContextCopy.empty,
+    page: "workspace-context",
+  },
   {
     id: "settings-diagnostics",
     label: diagnosticsCopy.workshop.recorded,
@@ -192,6 +207,7 @@ export function initialFormats(
 export type SettingsConnection = Connection & { id?: string; label?: string };
 export interface SettingsState {
   page: SettingsPage;
+  workspaceDocuments?: Record<WorkspaceDocument, string>;
   accent: Accent;
   detail: boolean;
   language: "en" | "de";
@@ -234,10 +250,24 @@ export interface SettingsState {
 export function createSettingsState(
   scenario = "settings-formats",
 ): SettingsState {
+  const page =
+    settingsScenarios.find((s) => s.id === scenario)?.page ?? "formats";
   const state: SettingsState = {
-    page: settingsScenarios.find((s) => s.id === scenario)?.page ?? "formats",
+    page,
+    ...(page === "workspace-context" && {
+      workspaceDocuments:
+        scenario === "settings-workspace-context-empty"
+          ? { about: "", method: "" }
+          : {
+              about:
+                "I coordinate a community garden. This workspace holds meeting notes, planting plans and the volunteer rota.",
+              method:
+                "- Turn decisions from meetings into tasks only when someone has agreed to take them on.\n- Leave observations in the relevant project note.",
+            },
+    }),
     accent: scenario === "settings-appearance-light" ? "lemon" : "violet",
     detail:
+      page === "workspace-context" ||
       scenario.startsWith("settings-appearance") ||
       scenario === "settings-shortcuts" ||
       scenario === "settings-diagnostics-empty" ||

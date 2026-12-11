@@ -13,6 +13,7 @@ const props = defineProps<{
   embedded?: boolean;
   focused?: boolean;
   wide?: boolean;
+  withoutIllustration?: boolean;
   steps?: readonly string[];
   continuous?: boolean;
   transition?: SetupTransitionFrame;
@@ -53,6 +54,7 @@ const uiStyle = computed(() =>
               continuous,
               'focused-chat': focused,
               'wide-panel': wide,
+              'without-illustration': withoutIllustration,
               'finale-frame': !!finale,
               'finale-compact': finale && finale.height < 450,
               'finale-tiny': finale && finale.height < 320,
@@ -119,6 +121,7 @@ const uiStyle = computed(() =>
         }"
       >
         <aside
+          v-if="!withoutIllustration"
           ref="art"
           v-show="!focused && !wide"
           class="frame-art"
@@ -256,7 +259,8 @@ const uiStyle = computed(() =>
   top: 24px;
   margin-top: 16px;
 }
-.wide-panel .frame-stage {
+.wide-panel .frame-stage,
+.without-illustration .frame-stage {
   grid-template-columns: minmax(0, 1fr);
 }
 .wide-panel .setup-panel {

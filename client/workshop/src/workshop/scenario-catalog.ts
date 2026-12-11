@@ -130,6 +130,11 @@ const definitions = [
     states: ["first-day-context"],
   },
   {
+    name: "workingMethod",
+    topic: "Onboarding",
+    states: ["first-day-working-method", "first-day-working-method-existing"],
+  },
+  {
     name: "tabs",
     topic: "Tabs and panes",
     states: [
@@ -341,6 +346,11 @@ const definitions = [
     states: ["settings-appearance", "settings-appearance-light"],
   },
   { name: "formats", topic: "Settings", states: ["settings-formats"] },
+  {
+    name: "workspaceContext",
+    topic: "Settings",
+    states: ["settings-workspace-context", "settings-workspace-context-empty"],
+  },
   {
     name: "diagnostics",
     topic: "Settings",

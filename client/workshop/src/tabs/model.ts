@@ -2,6 +2,7 @@ import copy from "../localization/en.tabs.json" with { type: "json" };
 import { createChatState, type ChatRun } from "../chat/model";
 import { greetings } from "../navigation/greetings";
 import { archiveTitles } from "../navigation/fixtures";
+import type { WorkspaceDocument } from "../settings/model";
 import {
   chatGuard,
   choiceGuard,
@@ -34,6 +35,7 @@ export interface Conversation {
   id: string;
   title: string;
   draft: string;
+  workspaceReference?: WorkspaceDocument;
   activity: "working" | "ready";
   tabIds: string[];
   messages: string[];
@@ -143,6 +145,7 @@ export type TabsAction =
   | { type: "availability"; value: Availability }
   | { type: "conversation-list-loading"; value: boolean }
   | { type: "draft"; id: string; value: string }
+  | { type: "remove-workspace-reference"; id: string }
   | { type: "task"; index: number }
   | { type: "dashboard-task"; index: number }
   | { type: "activity"; id: string; value: Conversation["activity"] };
@@ -603,6 +606,10 @@ export function reduceTabs(previous: TabsState, action: TabsAction): TabsState {
       if (state.conversations[action.id])
         state.conversations[action.id]!.draft = action.value;
       break;
+    case "remove-workspace-reference":
+      if (state.conversations[action.id])
+        delete state.conversations[action.id]!.workspaceReference;
+      break;
     case "activity":
       if (state.conversations[action.id])
         setActivity(state.conversations[action.id]!, action.value);
@@ -638,6 +645,7 @@ export function reduceTabs(previous: TabsState, action: TabsAction): TabsState {
       ) {
         conversation.messages.push(conversation.draft.trim());
         conversation.draft = "";
+        delete conversation.workspaceReference;
         setActivity(conversation, "working");
       }
       break;

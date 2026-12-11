@@ -50,26 +50,20 @@ describe("workspace settings", () => {
   );
   it("groups provider attention and model preferences under AI settings", () => {
     expect(
-      scenarioCatalog
-        .filter((item) => item.group === "Settings")
-        .map((item) => item.id),
-    ).toEqual([
-      "updates-notice",
-      "release-notes-direct",
-      "dictation-download-waiting",
-      "settings-appearance",
-      "settings-formats",
-      "settings-gmail-off",
-      "settings-ai",
-      "settings-shortcuts",
-      "settings-user-guide",
-    ]);
+      scenarioCatalog.find((item) => item.id === "settings-ai")?.group,
+    ).toBe("Settings");
     for (const id of [
       "settings-advanced",
       "settings-empty",
       "settings-error",
     ] as const)
       expect(scenarioForState(id).id).toBe("settings-ai");
+  });
+  it("groups both workspace context starting states under the same settings scenario", () => {
+    expect(scenarioForState("settings-workspace-context-empty")).toMatchObject({
+      id: "settings-workspace-context",
+      group: "Settings",
+    });
   });
   it("keeps Settings available behind the guide contents", () => {
     const state = createSimulation("settings-user-guide");

@@ -16,6 +16,8 @@ describe("screen controls", () => {
       "first-day-explanation",
       "first-day-plugins",
       "first-day-context",
+      "first-day-working-method",
+      "first-day-working-method-existing",
     ]);
   });
   it("preserves direct links to AI setup and the two steps that follow it", () => {

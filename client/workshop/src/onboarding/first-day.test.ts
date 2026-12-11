@@ -6,7 +6,11 @@ import {
   type Simulation,
 } from "../workshop/simulation";
 import copy from "../localization/en.first-steps.json";
-import { availableFirstSteps } from "./first-day";
+import {
+  availableFirstSteps,
+  workingMethodFile,
+  type FirstDayAction,
+} from "./first-day";
 
 function opened() {
   return reduceSimulation(createSimulation("first-day-context"), {
@@ -72,6 +76,42 @@ describe("first steps", () => {
     expect(reduceSimulation(started, command).tabs.conversations).toEqual(
       started.tabs.conversations,
     );
+  });
+
+  it("creates a working method draft without sending, saving rules, or replacing another draft", () => {
+    const initial = createSimulation("first-day-working-method");
+    const id = activeConversation(initial).id;
+    let state = reduceSimulation(initial, {
+      type: "tabs",
+      action: { type: "draft", id, value: "A question of my own" },
+    });
+    function guide(action: FirstDayAction) {
+      state = reduceSimulation(state, { type: "first-day", action });
+    }
+    guide({ type: "teach-method" });
+    expect(state.firstDay?.workingMethod).toBe("intro");
+    guide({ type: "find-method" });
+    expect(state.feature).toBe("tabs");
+    expect(state.firstDay?.workingMethod).toBe("intro");
+    guide({ type: "show-method-files" });
+    guide({ type: "find-method" });
+    expect(state.editor.files).toEqual([]);
+    guide({ type: "draft-method" });
+    expect(activeConversation(state).id).toBe(id);
+    const file = workingMethodFile();
+    state = reduceSimulation(state, {
+      type: "editor",
+      state: { ...state.editor, files: [file], currentKey: file.key },
+    });
+    expect(state.firstDay?.workingMethod).toBe("document");
+    guide({ type: "draft-method" });
+    expect(activeConversation(state)).toMatchObject({
+      draft: copy.workingMethod.prompt,
+      messages: [],
+    });
+    expect(state.firstDay?.workingMethod).toBeNull();
+    expect(state.editor.files).toEqual([file]);
+    expect(state.tabs.conversations[id]?.draft).toBe("A question of my own");
   });
 
   it("does not offer or start a suggestion after dismissal", () => {
