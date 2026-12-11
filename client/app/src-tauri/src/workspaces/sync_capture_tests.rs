@@ -109,6 +109,31 @@ impl Source {
         }
     }
 
+    pub(crate) fn poll_workspace(&self, inspect: impl FnOnce(&Path) -> Result<(), String>) {
+        let id = self.authorization.workspace_id();
+        self.state
+            .with_open_storage_access(WINDOW, id, false, |location, _| {
+                let snapshot =
+                    situate_core::keyboard_shortcuts::snapshot(Path::new(&location.handle))?;
+                assert!(snapshot.revision.is_none());
+                Ok(())
+            })
+            .unwrap();
+        let authorization = self
+            .state
+            .authorization_session(WINDOW, id, false, || false)
+            .unwrap();
+        self.state
+            .with_workspace_inspection(
+                WINDOW,
+                &authorization,
+                || false,
+                |location| Ok(std::path::PathBuf::from(&location.handle)),
+                |root| inspect(root),
+            )
+            .unwrap();
+    }
+
     #[cfg(target_os = "macos")]
     pub(crate) fn with_available_lease(&self, action: impl FnOnce()) {
         self.state
@@ -117,7 +142,7 @@ impl Source {
                 &self.authorization,
                 || false,
                 false,
-                |_| {
+                |_, _| {
                     action();
                     Ok(())
                 },
@@ -126,13 +151,16 @@ impl Source {
     }
 
     #[cfg(target_os = "macos")]
-    pub(crate) fn reopen_session(&self) {
+    pub(crate) fn reopen_session(&self) -> AuthorizationSession {
         self.with_available_lease(|| {
             let mut inner = self.state.inner.lock().unwrap();
             let mut reopened = inner.sessions.remove(0);
-            reopened.operations = Arc::new(Mutex::new(()));
+            reopened.operations = Arc::new(Mutex::new(0));
             inner.sessions.push(reopened);
         });
+        self.state
+            .authorization_session(WINDOW, self.authorization.workspace_id(), false, || false)
+            .unwrap()
     }
 
     fn prepare(
@@ -366,7 +394,7 @@ fn capture_requires_the_selected_window_and_live_session_generation() {
         source.prepare(WINDOW, &source.authorization),
         Err(PrepareError::Session(_))
     ));
-    closed.operations = Arc::new(Mutex::new(()));
+    closed.operations = Arc::new(Mutex::new(0));
     let path = Path::new(&closed.location.handle);
     closed.preparation = Some(Arc::new(
         crate::workspace_preparation::prepare_capture_fixture(path),

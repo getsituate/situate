@@ -223,6 +223,32 @@ async fn account_deletion_sends_once_and_requires_the_original_204() {
             .await
         };
         assert_eq!(actual, expected);
+        let proof = crate::sync_account::deletion_ipc::proof::confirmed;
+        let exact = AccountScope {
+            service: client.http.service_namespace(),
+            account: owner.account,
+        };
+        assert_eq!(
+            proof(&*vault, data.path(), exact),
+            response == Some(NO_CONTENT)
+        );
+        assert!(!proof(&*vault, pki.path(), exact));
+        assert!(!proof(
+            &*vault,
+            data.path(),
+            AccountScope {
+                service: [13; 32],
+                ..exact
+            }
+        ));
+        assert!(!proof(
+            &*vault,
+            data.path(),
+            AccountScope {
+                account: scope.copy,
+                ..exact
+            }
+        ));
         assert_eq!(
             perform(WINDOW, Delete::Confirm { flow }).await,
             Err(Reason::Expired)

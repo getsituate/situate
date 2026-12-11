@@ -93,7 +93,7 @@ semver = "1"
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
 rfd = "0.17"
 ring = "0.17.14"
-situate-sync-protocol = { path = "../../../services/sync/protocol", features = ["client"] }
+situate-sync-protocol = { path = "../../../services/backend/sync-protocol", features = ["client"] }
 zeroize = "=1.9.2"
 
 [dev-dependencies]

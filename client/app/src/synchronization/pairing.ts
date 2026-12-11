@@ -38,6 +38,7 @@ type Reply =
         | "waitingForCode"
         | "awaitingDecision"
         | "waitingForPeer"
+        | "accountBusy"
         | "admitted"
         | "grantSent"
         | "declined"

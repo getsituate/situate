@@ -8,24 +8,29 @@ import {
   useTemplateRef,
 } from "vue";
 import { localizeError, t, type MessageKey } from "@situate/localization";
-import {
-  SituateButton,
-  SituateCheckbox,
-  SituateDialog,
-  SituateInfoButton,
-} from "@situate/ui";
+import { SituateButton, SituateCheckbox, SituateDialog } from "@situate/ui";
 import ErrorDialog from "../errors/ErrorDialog.vue";
+import SyncRecoveryKeyValue from "./SyncRecoveryKeyValue.vue";
 import SyncSignIn from "./SyncSignIn.vue";
 import SyncUploadProgress from "./SyncUploadProgress.vue";
 import { syncStatusLabel } from "./status-label";
-import { workspaceSyncSetup, type SetupStatus, type Transfer } from "./setup";
+import {
+  workspaceSyncSetup,
+  type PreviousConnection,
+  type SetupStatus,
+  type Transfer,
+} from "./setup";
 
 const props = defineProps<{
   scope: string;
   status: SetupStatus;
   transfer: Transfer | null;
+  workspaceDisplay?: string;
+  afterPrevious?: boolean;
 }>();
-const emit = defineEmits<{ status: [status: SetupStatus] }>();
+const emit = defineEmits<{
+  status: [status: SetupStatus, previous?: PreviousConnection];
+}>();
 const id = useId();
 const action = useTemplateRef<InstanceType<typeof SituateButton>>("action");
 const heading = useTemplateRef<HTMLElement>("heading");
@@ -38,9 +43,12 @@ const interrupted = computed(() => props.transfer?.state === "attention");
 const email = ref("");
 let attemptId = "";
 let confirmationId = "";
+const startingAgain = ref(false);
 let active = true;
 
 function begin() {
+  startingAgain.value =
+    props.status === "localAfterPrevious" || !!props.afterPrevious;
   attemptId = crypto.randomUUID();
   step.value = "signIn";
 }
@@ -73,7 +81,7 @@ onBeforeUnmount(() => {
 async function refresh() {
   const reply = await workspaceSyncSetup(props.scope, { action: "status" });
   if (active && reply.kind === "status" && reply.status)
-    emit("status", reply.status);
+    emit("status", reply.status, reply.previous);
 }
 
 async function prepare(address: string) {
@@ -161,6 +169,7 @@ async function dismissError() {
   await nextTick();
   (action.value?.element ?? heading.value)?.focus();
 }
+defineExpose({ focusStatus: () => heading.value?.focus() });
 </script>
 
 <template>
@@ -169,11 +178,7 @@ async function dismissError() {
       <h3 :id="`${id}-status`" ref="heading" tabindex="-1">
         {{ syncStatusLabel({ status, transfer }) }}
       </h3>
-      <SituateInfoButton
-        v-if="interrupted"
-        :label="t('syncSetup.interruptedInfo')"
-        :text="t('syncSetup.interruptedHelp')"
-      />
+      <slot name="help" :interrupted="interrupted" />
     </div>
     <p
       v-if="step === 'prepare' || (step === 'upload' && !transfer)"
@@ -186,8 +191,7 @@ async function dismissError() {
       <p>{{ t("syncSetup.uploadingHelp") }}</p>
     </template>
     <p v-else-if="status === 'published'">{{ t("syncSetup.publishedHelp") }}</p>
-    <p v-else-if="status === 'linked'">{{ t("syncSetup.linkedHelp") }}</p>
-    <template v-else>
+    <template v-else-if="status !== 'linked'">
       <SyncUploadProgress
         v-if="interrupted && transfer?.progress"
         :progress="transfer.progress"
@@ -195,23 +199,29 @@ async function dismissError() {
       />
       <p
         v-if="
-          !interrupted || (transfer?.state === 'attention' && transfer.capacity)
+          (!interrupted && status !== 'local') ||
+          (transfer?.state === 'attention' && transfer.capacity)
         "
       >
         {{
           t(
             interrupted
               ? "syncClose.capacity"
-              : status === "local"
+              : status === "localAfterPrevious"
                 ? "syncSetup.localDescription"
                 : "syncSetup.pendingHelp",
           )
         }}
       </p>
-      <p v-if="status === 'local'">{{ t("syncSetup.benefit") }}</p>
       <SituateButton ref="action" type="button" size="small" @click="begin">
         {{
-          t(status === "local" ? "syncSetup.begin" : "syncSetup.continueSetup")
+          t(
+            status === "localAfterPrevious"
+              ? "syncConnection.setUpAgain"
+              : status === "local"
+                ? "syncSetup.begin"
+                : "syncSetup.continueSetup",
+          )
         }}
       </SituateButton>
     </template>
@@ -235,10 +245,14 @@ async function dismissError() {
     <form :id="id" class="sync-setup-key" @submit.prevent="upload">
       <p>{{ t("syncManagement.account", { email }) }}</p>
       <template v-if="step === 'key'">
+        <p v-if="startingAgain && workspaceDisplay">
+          {{ t("syncConnection.localFolder", { folder: workspaceDisplay }) }}
+        </p>
+        <p v-if="startingAgain">{{ t("syncConnection.setUpAgainEffect") }}</p>
         <p>{{ t("syncSetup.encryption") }}</p>
         <p>{{ t("syncSetup.recoveryAccess") }}</p>
         <p>{{ t("syncSetup.recoveryStorage") }}</p>
-        <code>{{ key }}</code>
+        <SyncRecoveryKeyValue :value="key" />
         <label :for="`${id}-saved`">
           <SituateCheckbox :id="`${id}-saved`" v-model="saved" required />
           {{ t("syncSetup.saved") }}
@@ -278,14 +292,6 @@ async function dismissError() {
 }
 .sync-setup-key p {
   margin: 0;
-}
-.sync-setup-key code {
-  user-select: text;
-  padding: var(--situate-space-3);
-  border-radius: var(--situate-radius-control);
-  background: var(--situate-paper);
-  border: var(--situate-stroke-divider) solid var(--situate-control-line);
-  overflow-wrap: anywhere;
 }
 .sync-setup-key label {
   display: flex;

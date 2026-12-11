@@ -1,4 +1,3 @@
-use sha2::{Digest as _, Sha256};
 use situate_sync_protocol::{GenesisRequest, GenesisSubmission, RestartBinding};
 use uuid::Builder;
 
@@ -160,13 +159,17 @@ impl RestartStage {
             return Err(RestartError::InvalidIntent);
         };
         let mut file = self.journal.open_publication_spool(&pending)?;
-        validate_spool(&mut file, head, genesis.record().epoch).map_err(invalid_intent)?;
+        let units =
+            validate_spool(&mut file, head, genesis.record().epoch).map_err(invalid_intent)?;
+        if units.len() != head.payload().len() + 1 {
+            return Err(RestartError::InvalidIntent);
+        }
         stage_units(
             records,
             file,
             scope,
             genesis.record().epoch,
-            head,
+            (head, units),
             still_authorized,
             |_, _| {},
         )

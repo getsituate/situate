@@ -105,7 +105,7 @@ it("opens an exact text comparison and expands unchanged text without mutation c
   wrapper.unmount();
 });
 
-it("shows exact binary sizes and distinct plugin source revisions", async () => {
+it("shows readable file sizes and leaves revision IDs under technical details", async () => {
   vi.mocked(invoke).mockResolvedValueOnce(offer);
   reply(
     "binary-1",
@@ -133,13 +133,13 @@ it("shows exact binary sizes and distinct plugin source revisions", async () => 
     .get('button[aria-label="Compare versions of Sketch.png"]')
     .trigger("click");
   await flushPromises();
-  expect(wrapper.get("dialog[open]").text()).toContain("Size in bytes: 204");
-  expect(wrapper.get("dialog[open]").text()).toContain(
-    "File revision: first-blob",
-  );
-  expect(wrapper.get("dialog[open]").text()).toContain(
-    "File revision: second-blob",
-  );
+  const binary = wrapper.get("dialog[open]");
+  expect(binary.text()).toContain("204 B");
+  expect(binary.findAll("details[open]")).toHaveLength(0);
+  expect(binary.findAll("details").map((entry) => entry.text())).toEqual([
+    "Technical detailsFile revision: first-blob",
+    "Technical detailsFile revision: second-blob",
+  ]);
   await wrapper
     .get("dialog[open]")
     .findAll("button")
@@ -150,8 +150,12 @@ it("shows exact binary sizes and distinct plugin source revisions", async () => 
     .trigger("click");
   await flushPromises();
   const dialog = wrapper.get("dialog[open]");
-  expect(dialog.text()).toContain("Source revision: left-revision");
-  expect(dialog.text()).toContain("Source revision: right-revision");
+  expect(dialog.text()).toContain("Version: 2.0.0");
+  expect(dialog.findAll("details[open]")).toHaveLength(0);
+  expect(dialog.findAll("details").map((entry) => entry.text())).toEqual([
+    "Technical detailsSource revision: left-revision",
+    "Technical detailsSource revision: right-revision",
+  ]);
   expect(dialog.text()).not.toMatch(/Apply|Activate/);
   wrapper.unmount();
 });

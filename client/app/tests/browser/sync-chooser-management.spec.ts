@@ -4,6 +4,7 @@ import type {
   ChooserSelection,
 } from "../../src/synchronization/chooserManagement";
 import type { ManagementRequest } from "../../src/synchronization/management";
+import { syncName } from "../../src/synchronization/sync-names";
 import type { CopySelection } from "../../src/synchronization/restore";
 import { expect, test } from "./test";
 import { garden, workspaceFixture } from "./workspace-fixture";
@@ -289,7 +290,7 @@ test("chooses between saved accounts without requesting a code or listing the ot
   ).toBeVisible();
   expect(await calls(page)).toEqual([]);
   await picker.getByRole("button", { name: email, exact: true }).click();
-  await expect(button(page, `Copy ${copy}`)).toBeVisible();
+  await expect(button(page, `Manage ${syncName(copy)}`)).toBeVisible();
   expect(await calls(page)).toEqual([
     { action: "catalog", email },
     { action: "checkDeletion", email, owner },
@@ -302,26 +303,27 @@ test("chooser selects an exact opaque copy before revealing eligible devices or 
   await install(page);
   await open(page);
   await signIn(page);
-  await expect(button(page, `Copy ${copy}`)).toBeVisible();
-  await expect(button(page, `Copy ${remaining}`)).toBeVisible();
+  await expect(button(page, `Manage ${syncName(copy)}`)).toBeVisible();
+  await expect(button(page, `Manage ${syncName(remaining)}`)).toBeVisible();
   await expect(
-    page.getByRole("heading", { name: "Devices with sync access" }),
+    page.getByRole("heading", { name: "Connected devices" }),
   ).toHaveCount(0);
   expect((await calls(page)).map(({ action }) => action)).toEqual([
     "catalog",
     "checkDeletion",
   ]);
-  await button(page, `Copy ${copy}`).click();
-  await expect(page.getByText("This device", { exact: true })).toBeVisible();
+  await button(page, `Manage ${syncName(copy)}`).click();
+  await expect(page.getByText("This Mac", { exact: true })).toBeVisible();
   await expect(
-    button(page, `Remove access for device ${owner.device}`),
+    button(page, `Remove access for ${syncName(owner.device)}`),
   ).toHaveCount(0);
-  await button(page, `Remove access for device ${remoteDevice}`).click();
+  await button(page, `Remove access for ${syncName(remoteDevice)}`).click();
   const confirmation = page.getByRole("dialog", {
     name: "Remove device access?",
   });
-  await expect(confirmation).toContainText(copy);
-  await expect(confirmation).toContainText(remoteDevice);
+  await expect(confirmation).toContainText(syncName(copy));
+  await expect(confirmation).toContainText(syncName(remoteDevice));
+  await expect(confirmation).not.toContainText(remoteDevice);
   const prepared = (await calls(page)).at(-1);
   expect(prepared).toEqual({
     action: "manage",
@@ -333,7 +335,7 @@ test("chooser selects an exact opaque copy before revealing eligible devices or 
     .getByRole("button", { name: "Remove access", exact: true })
     .click();
   await expect(
-    page.getByText(`Device ${remoteDevice}`, { exact: true }),
+    page.getByText(syncName(remoteDevice), { exact: true }),
   ).toHaveCount(0);
   await expect(button(page, "Done")).toBeVisible();
 });
@@ -344,8 +346,8 @@ test("download before deletion opens only the selected copy and does not request
   await install(page);
   await open(page);
   await signIn(page);
-  await expect(button(page, `Copy ${remaining}`)).toBeVisible();
-  await button(page, `Copy ${copy}`).click();
+  await expect(button(page, `Manage ${syncName(remaining)}`)).toBeVisible();
+  await button(page, `Manage ${syncName(copy)}`).click();
   await button(page, "Delete synced copy").click();
   const confirmation = page.getByRole("dialog", {
     name: "Delete synced copy?",
@@ -357,13 +359,17 @@ test("download before deletion opens only the selected copy and does not request
     page.getByRole("heading", { name: "Unlock this workspace" }),
   ).toBeVisible();
   await expect(
-    page.getByText("0000 0000 0000 4000 8000 0000 0000 0005", { exact: true }),
+    page
+      .locator(".restore-selection")
+      .getByText(syncName(copy), { exact: true }),
   ).toBeVisible();
   await page
-    .getByRole("combobox", { name: "Approving device reference" })
+    .getByRole("combobox", { name: "Which device already has this workspace?" })
     .click();
-  await expect(page.getByRole("option", { name: "0000 0002" })).toHaveCount(0);
-  await page.getByRole("option", { name: "0000 0007" }).click();
+  await expect(
+    page.getByRole("option", { name: syncName(owner.device) }),
+  ).toHaveCount(0);
+  await page.getByRole("option", { name: syncName(remoteDevice) }).click();
   await button(page, "Use recovery key").click();
   await expect(
     page.getByText("Workspace recovery key", { exact: true }),
@@ -387,12 +393,12 @@ test("chooser reopens an unconfirmed deletion by native receipt without a catalo
   await install(page);
   await open(page);
   await signIn(page);
-  await button(page, `Copy ${copy}`).click();
+  await button(page, `Manage ${syncName(copy)}`).click();
   await button(page, "Delete synced copy").click();
   const confirmation = page.getByRole("dialog", {
     name: "Delete synced copy?",
   });
-  await expect(confirmation).toContainText(copy);
+  await expect(confirmation).toContainText(syncName(copy));
   await confirmation
     .getByRole("button", { name: "Continue to verification" })
     .click();
@@ -412,18 +418,18 @@ test("chooser reopens an unconfirmed deletion by native receipt without a catalo
   await open(page);
   await signIn(page);
   const previous = page.getByRole("region", { name: "Last deletion request" });
-  await expect(button(page, `Copy ${copy}`)).toHaveCount(0);
-  await expect(button(page, `Copy ${remaining}`)).toBeVisible();
-  await expect(previous).toContainText(copy);
+  await expect(button(page, `Manage ${syncName(copy)}`)).toHaveCount(0);
+  await expect(button(page, `Manage ${syncName(remaining)}`)).toBeVisible();
+  await expect(previous).toContainText(syncName(copy));
   await expect(previous.getByRole("status")).toHaveText(
     "Deletion is not confirmed.",
   );
-  await expect(button(page, "Send the same request again")).toHaveCount(0);
+  await expect(button(page, "Retry the change")).toHaveCount(0);
   await signIn(page, otherEmail, "Choose a sign-in");
-  await expect(page.getByText(`Copy ${copy}`, { exact: true })).toHaveCount(0);
+  await expect(button(page, `Manage ${syncName(copy)}`)).toHaveCount(0);
   await expect(previous).toHaveCount(0);
   await signIn(page, email, "Choose a sign-in");
-  await expect(previous).toContainText(copy);
+  await expect(previous).toContainText(syncName(copy));
   await page.evaluate(() =>
     sessionStorage.setItem("fixture-chooser-deletion", "committed"),
   );

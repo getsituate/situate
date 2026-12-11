@@ -70,6 +70,8 @@ pub(crate) enum Reply {
     #[cfg(target_os = "macos")]
     WaitingForPeer,
     #[cfg(target_os = "macos")]
+    AccountBusy,
+    #[cfg(target_os = "macos")]
     Admitted,
     #[cfg(target_os = "macos")]
     Declined,

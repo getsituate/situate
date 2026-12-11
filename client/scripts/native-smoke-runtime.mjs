@@ -16,6 +16,7 @@ export const isSyncSmokeFlag = (arg) =>
   [
     "--sync-workspace",
     "--sync-workspace-ongoing",
+    "--sync-workspace-reconnect",
     "--sync-workspace-quota",
     "--sync-workspace-authorization",
     "--sync-workspace-restart",
@@ -25,7 +26,7 @@ export const isSyncSmokeFlag = (arg) =>
 
 export function parseSmokeOptions(input) {
   const usage =
-    "Usage: test-native.mjs [--release] [--sync-workspace <handoff> | --sync-workspace-ongoing <handoff> | --sync-workspace-quota <handoff> | --sync-workspace-authorization <handoff> | --sync-workspace-restart <handoff> | --sync-workspace-copy-deletion <handoff> | --sync-workspace-account-deletion <handoff> | --legacy-workspace | --document-sources | --diagnostics | --diagnostics-profile disabled|healthy|slow|blocked]";
+    "Usage: test-native.mjs [--release] [--sync-workspace <handoff> | --sync-workspace-ongoing <handoff> | --sync-workspace-reconnect <handoff> | --sync-workspace-quota <handoff> | --sync-workspace-authorization <handoff> | --sync-workspace-restart <handoff> | --sync-workspace-copy-deletion <handoff> | --sync-workspace-account-deletion <handoff> | --legacy-workspace | --document-sources | --diagnostics | --diagnostics-profile disabled|healthy|slow|blocked]";
   if (input.filter((arg) => arg === "--release").length > 1)
     throw new Error(usage);
   const release = input.includes("--release");
@@ -36,6 +37,7 @@ export function parseSmokeOptions(input) {
     return {
       syncWorkspaceOnly: true,
       syncOngoing: args[0] === "--sync-workspace-ongoing",
+      ...(args[0] === "--sync-workspace-reconnect" && { syncReconnect: true }),
       ...(args[0] === "--sync-workspace-quota" && { syncQuota: true }),
       ...(args[0] === "--sync-workspace-authorization" && {
         syncAuthorization: true,

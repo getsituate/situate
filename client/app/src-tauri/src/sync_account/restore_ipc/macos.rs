@@ -1,4 +1,4 @@
-use std::{collections::BTreeMap, io, path::Path};
+use std::{collections::BTreeMap, io, path::Path, sync::Arc};
 
 use ring::rand::{SecureRandom, SystemRandom};
 use situate_core::{
@@ -6,7 +6,7 @@ use situate_core::{
     sync_pin::{Pin, PinStore},
     sync_portable_inventory::{
         InstallError, InstalledAdmission, InstalledWorkspace, NewWorkspaceFolder,
-        retire_unpublished_installation,
+        recover_installation, retire_unpublished_installation,
     },
 };
 use situate_sync_protocol::{
@@ -21,14 +21,21 @@ use super::{Action, Reply, Selection};
 use crate::{
     sync_account::{
         Failure, Service,
-        client::RECORD_VAULT_TIMEOUT,
-        download::DownloadError,
+        client::{RECORD_VAULT_TIMEOUT, Vault},
+        download::{DownloadError, release, stage_verified_revision},
+        pairing::{PairingError, PairingKeys, PairingTarget},
         portable::MAX_STAGED_BYTES,
         recipient_keys,
-        reconstruct::{ReconstructionError, recover_new_folder_installation},
-        records::RecordError,
-        recovery::{RecoveryAttempt, RecoveryError, RecoveryKeys, RecoveryTarget},
-        setup::{binding::attach_restored, exchange::runtime::remember_account},
+        reconstruct::ReconstructionError,
+        records::{RecordError, Records},
+        recovery::{
+            RecoveryAttempt, RecoveryError, RecoveryKeys, RecoveryTarget, confirm_content_key,
+            key_handoff::KEY_VAULT, load_verified_member, verify_installed_baseline,
+        },
+        setup::{
+            binding::attach_restored,
+            exchange::{Integrated, record_installed_baseline, runtime::remember_account},
+        },
     },
     workspaces::{open_sync_restore, sync_restore_parent},
 };
@@ -37,6 +44,8 @@ const UNAVAILABLE: &str = "syncRestore.unavailable";
 const FAILED: &str = "syncRestore.failed";
 const INTERRUPTED: &str = "syncRestore.interrupted";
 const KEY_REJECTED: &str = "syncRestore.keyRejected";
+const SIGN_IN_AGAIN: &str = "syncRestore.signInAgain";
+const APPROVAL_CHECK_FAILED: &str = "syncRestore.approvalCheckFailed";
 const PAGE_SIZE: u8 = 32;
 
 pub(super) async fn restore(app: tauri::AppHandle, request: Action) -> Result<Reply, String> {
@@ -61,8 +70,9 @@ pub(super) async fn restore(app: tauri::AppHandle, request: Action) -> Result<Re
             account,
             device,
         } => {
-            let records = state.records(&data, &email).map_err(|_| FAILED)?;
-            let (records, owner) = records
+            let (records, owner) = state
+                .records(&data, &email)
+                .map_err(|_| FAILED)?
                 .select_session(service)
                 .await
                 .map_err(record_failure)?;
@@ -96,16 +106,16 @@ pub(super) async fn restore(app: tauri::AppHandle, request: Action) -> Result<Re
         }
         Action::Access { email, selected } => {
             let target = target(service, selected)?;
-            let unlocked = progress(&state, &data, &email, target)
-                .await?
-                .has_pinned_key();
-            if unlocked {
-                state
-                    .reopen_recovered_copy(&data, &email, target)
-                    .await
-                    .map_err(recovery_failure)?;
-            }
-            Ok(Reply::Access { unlocked })
+            let records = state.records(&data, &email).map_err(|_| FAILED)?;
+            check_access(records, &data, target, Arc::new(KEY_VAULT), move || {
+                recipient_keys::RecipientKeys::load(
+                    &recipient_keys::VAULT,
+                    target.scope,
+                    target.device,
+                    false,
+                )
+            })
+            .await
         }
         Action::Unlock {
             email,
@@ -113,8 +123,6 @@ pub(super) async fn restore(app: tauri::AppHandle, request: Action) -> Result<Re
             key,
         } => {
             let key = Zeroizing::new(key);
-            let recovery = RecoveryKey::parse(key.trim()).map_err(|_| KEY_REJECTED)?;
-            drop(key);
             let target = target(service, selected)?;
             let records = state
                 .records(&data, &email)
@@ -123,20 +131,28 @@ pub(super) async fn restore(app: tauri::AppHandle, request: Action) -> Result<Re
                 .await
                 .map_err(record_failure)?;
             let storage = data.clone();
-            let (pending, pinned, keys) = tokio::time::timeout(
+            let progress = records
+                .prepare_selected(move || local_progress(&storage, target))
+                .await
+                .map_err(record_failure)?
+                .map_err(|_| FAILED)?;
+            if progress.pending == Some(PendingAdmission::Pairing) {
+                return Ok(Reply::ApprovalPending);
+            }
+            if progress.has_pinned_key() {
+                return Err(FAILED.into());
+            }
+            let recovery = RecoveryKey::parse(key.trim()).map_err(|_| KEY_REJECTED)?;
+            drop(key);
+            let keys = tokio::time::timeout(
                 RECORD_VAULT_TIMEOUT,
                 records.prepare_selected(move || {
-                    let progress = local_progress(&storage, target)?;
-                    if progress.has_pinned_key() {
-                        return Err(io::Error::other("Recovery already complete"));
-                    }
-                    let keys = recipient_keys::RecipientKeys::load(
+                    recipient_keys::RecipientKeys::load(
                         &recipient_keys::VAULT,
                         target.scope,
                         target.device,
-                        !progress.pending && progress.pin.is_none(),
-                    )?;
-                    Ok::<_, io::Error>((progress.pending, progress.pin.is_some(), keys))
+                        progress.pending.is_none() && progress.pin.is_none(),
+                    )
                 }),
             )
             .await
@@ -144,7 +160,7 @@ pub(super) async fn restore(app: tauri::AppHandle, request: Action) -> Result<Re
             .map_err(record_failure)?
             .map_err(|_| FAILED)?;
             drop(records);
-            let attempt = if pending {
+            let attempt = if progress.pending == Some(PendingAdmission::Recovery) {
                 RecoveryAttempt::Retry
             } else {
                 let mut operation = [0; 32];
@@ -158,7 +174,7 @@ pub(super) async fn restore(app: tauri::AppHandle, request: Action) -> Result<Re
                     &data,
                     &email,
                     RecoveryTarget {
-                        returning: pinned,
+                        returning: progress.pin.is_some(),
                         ..target
                     },
                     attempt,
@@ -200,59 +216,101 @@ pub(super) async fn restore(app: tauri::AppHandle, request: Action) -> Result<Re
             let target = target(service, selected)?;
             let parent = sync_restore_parent(&app, &parent)?;
             let target_folder = confirm_destination(&parent, &name, &destination)?;
-            state
-                .reopen_recovered_copy(&data, &email, target)
-                .await
-                .map_err(recovery_failure)?;
             let records = state
                 .records(&data, &email)
                 .map_err(|_| FAILED)?
                 .select_owner(target.scope, target.device)
                 .await
                 .map_err(record_failure)?;
+            let (log, key, authorized) =
+                load_verified_member(&records, Arc::new(KEY_VAULT), &data, target)
+                    .await
+                    .map_err(recovery_failure)?;
+            confirm_content_key(&records, &log, &key.content_key)
+                .await
+                .map_err(recovery_failure)?;
             let storage = data.clone();
-            let saved_email = email.clone();
-            let opening_app = app.clone();
-            let result = records
+            let (target_folder, recovered) = records
                 .prepare_selected(move || {
-                    match recover_new_folder_installation(&storage, target, &target_folder) {
-                        Ok(installed) => {
-                            bind_and_open(
-                                &opening_app,
-                                &storage,
-                                &saved_email,
-                                target,
-                                &installed,
-                            )?;
-                            Ok(None)
-                        }
-                        Err(InstallError::Storage(error))
-                            if error.kind() == io::ErrorKind::NotFound =>
-                        {
-                            situate_core::workspaces::preflight(&parent, &name)?;
-                            Ok(Some(target_folder))
-                        }
-                        Err(InstallError::PinChanged) => {
-                            Err("syncRestore.previousDestination".into())
-                        }
-                        Err(InstallError::Storage(error))
-                            if error.kind() == io::ErrorKind::InvalidData =>
-                        {
-                            Err("syncRestore.previousDestination".into())
-                        }
-                        Err(error) => Err(install_failure(error)),
-                    }
+                    let recovered =
+                        match recover_installation(&storage, &authorized, &target_folder) {
+                            Ok(installed) => Some(installed),
+                            Err(InstallError::NoPreparedInstallation) => {
+                                situate_core::workspaces::preflight(&parent, &name)?;
+                                None
+                            }
+                            Err(InstallError::PinChanged) => {
+                                return Err("syncRestore.previousDestination".into());
+                            }
+                            Err(error) => return Err(install_failure(error)),
+                        };
+                    Ok::<_, String>((target_folder, recovered))
                 })
                 .await
                 .map_err(record_failure)??;
-            drop(records);
-            let Some(target_folder) = result else {
-                return Ok(Reply::Opened);
-            };
-            let staged = state
-                .stage_recovered_copy(&data, &email, target, MAX_STAGED_BYTES)
+            if let Some(installed) = recovered {
+                let baseline = verify_installed_baseline(
+                    &records,
+                    *installed.pin(),
+                    authorized,
+                    &log,
+                    &key.content_key,
+                )
                 .await
-                .map_err(download_failure)?;
+                .map_err(installed_baseline_failure)?;
+                let opening_app = app.clone();
+                records
+                    .prepare_selected(move || {
+                        bind_and_open(
+                            &opening_app,
+                            &data,
+                            &email,
+                            target,
+                            &installed,
+                            &authorized,
+                            baseline,
+                        )
+                    })
+                    .await
+                    .map_err(record_failure)??;
+                return Ok(Reply::Opened);
+            }
+            let stage = stage_verified_revision(
+                &records,
+                &data,
+                &log,
+                authorized,
+                &key.content_key,
+                MAX_STAGED_BYTES,
+            )
+            .await;
+            let staged = match stage {
+                Err(DownloadError::RevisionChanged) => {
+                    let records = state
+                        .records(&data, &email)
+                        .map_err(|_| FAILED)?
+                        .select_owner(target.scope, target.device)
+                        .await
+                        .map_err(record_failure)?;
+                    let (latest, key, pin) =
+                        load_verified_member(&records, Arc::new(KEY_VAULT), &data, target)
+                            .await
+                            .map_err(recovery_failure)?;
+                    stage_verified_revision(
+                        &records,
+                        &data,
+                        &latest,
+                        pin,
+                        &key.content_key,
+                        MAX_STAGED_BYTES,
+                    )
+                    .await
+                }
+                result => result,
+            }
+            .map_err(download_failure)?;
+            let download = staged.lease;
+            drop((records, log, key));
             let storage = data.clone();
             let version = app.package_info().version.to_string();
             let assembled = tauri::async_runtime::spawn_blocking(move || {
@@ -261,26 +319,37 @@ pub(super) async fn restore(app: tauri::AppHandle, request: Action) -> Result<Re
             .await
             .map_err(|_| FAILED)?
             .map_err(reconstruction_failure)?;
-            state
-                .reopen_recovered_copy(&data, &email, target)
-                .await
-                .map_err(recovery_failure)?;
             let records = state
                 .records(&data, &email)
                 .map_err(|_| FAILED)?
                 .select_owner(target.scope, target.device)
                 .await
                 .map_err(record_failure)?;
+            let (log, key, _) = load_verified_member(&records, Arc::new(KEY_VAULT), &data, target)
+                .await
+                .map_err(recovery_failure)?;
+            confirm_content_key(&records, &log, &key.content_key)
+                .await
+                .map_err(recovery_failure)?;
             let opening_app = app.clone();
             records
                 .prepare_selected(move || {
-                    let installed = assembled
+                    let (installed, baseline) = assembled
                         .install_new_folder(target, &target_folder)
                         .map_err(install_failure)?;
-                    bind_and_open(&opening_app, &data, &email, target, &installed)
+                    bind_and_open(
+                        &opening_app,
+                        &data,
+                        &email,
+                        target,
+                        &installed,
+                        installed.pin(),
+                        baseline,
+                    )
                 })
                 .await
                 .map_err(record_failure)??;
+            release(&records, download).await;
             Ok(Reply::Opened)
         }
     }
@@ -311,24 +380,83 @@ fn project_active_copies(
     (copies, approving_devices)
 }
 
-async fn progress(
-    state: &Service,
+pub(in crate::sync_account) async fn check_access(
+    records: Records<'_>,
     data: &Path,
-    email: &str,
     target: RecoveryTarget,
-) -> Result<RecoveryProgress, String> {
-    let records = state
-        .records(data, email)
-        .map_err(|_| FAILED)?
+    vault: Arc<dyn Vault>,
+    load_pairing_keys: impl FnOnce() -> io::Result<recipient_keys::RecipientKeys> + Send + 'static,
+) -> Result<Reply, String> {
+    let records = records
         .select_owner(target.scope, target.device)
         .await
         .map_err(record_failure)?;
     let storage = data.to_owned();
-    records
+    let progress = records
         .prepare_selected(move || local_progress(&storage, target))
         .await
         .map_err(record_failure)?
-        .map_err(|_| FAILED.into())
+        .map_err(|_| FAILED)?;
+    if progress.pending == Some(PendingAdmission::Pairing) {
+        let keys = tokio::time::timeout(
+            RECORD_VAULT_TIMEOUT,
+            records.prepare_selected(load_pairing_keys),
+        )
+        .await
+        .map_err(|_| APPROVAL_CHECK_FAILED)?
+        .map_err(approval_record_failure)?
+        .map_err(|_| APPROVAL_CHECK_FAILED)?;
+        return match pairing_target(target)
+            .lookup_admission(
+                &records,
+                data,
+                &PairingKeys {
+                    scope: target.pin_scope(),
+                    signing: &keys.signing,
+                    hpke: &keys.hpke,
+                },
+                vault,
+            )
+            .await
+        {
+            Ok(_) => Ok(Reply::Access { unlocked: true }),
+            Err(PairingError::Unconfirmed) => Ok(Reply::ApprovalPending),
+            Err(PairingError::Rejected) => Err("syncRestore.approvalRejected".into()),
+            Err(PairingError::Busy) => Err("syncManagement.busy".into()),
+            Err(PairingError::Transport(error)) => Err(approval_record_failure(error).into()),
+            Err(PairingError::Checkpoint(error)) => Err(match *error {
+                RecoveryError::Transport(error) => approval_record_failure(error),
+                _ => APPROVAL_CHECK_FAILED,
+            }
+            .into()),
+            Err(_) => Err(APPROVAL_CHECK_FAILED.into()),
+        };
+    }
+    let unlocked = progress.has_pinned_key();
+    if unlocked {
+        let access_failure = |error| match error {
+            RecoveryError::Transport(error) => record_failure(error),
+            _ => FAILED,
+        };
+        let (log, opened, _) = load_verified_member(&records, vault, data, target)
+            .await
+            .map_err(access_failure)?;
+        confirm_content_key(&records, &log, &opened.content_key)
+            .await
+            .map_err(access_failure)?;
+    }
+    Ok(Reply::Access { unlocked })
+}
+
+fn approval_record_failure(error: RecordError) -> &'static str {
+    match error {
+        RecordError::SessionExpired
+        | RecordError::SessionRetirementFailed
+        | RecordError::Rejected(reqwest::StatusCode::UNAUTHORIZED) => SIGN_IN_AGAIN,
+        RecordError::Rejected(reqwest::StatusCode::FORBIDDEN) => "syncRestore.approvalCheckDenied",
+        RecordError::Busy => "syncManagement.busy",
+        _ => APPROVAL_CHECK_FAILED,
+    }
 }
 
 fn confirm_destination(
@@ -349,10 +477,14 @@ fn bind_and_open(
     email: &str,
     target: RecoveryTarget,
     installed: &InstalledWorkspace,
+    authorized: &Pin,
+    baseline: Integrated,
 ) -> Result<(), String> {
     finish_install(
         installed,
         target,
+        authorized,
+        baseline,
         || remember_account(app, data, email, target.scope, target.device),
         |admission| open_sync_restore(app, admission),
     )
@@ -361,14 +493,23 @@ fn bind_and_open(
 pub(in crate::sync_account) fn finish_install(
     installed: &InstalledWorkspace,
     target: RecoveryTarget,
+    authorized: &Pin,
+    baseline: Integrated,
     remember: impl FnOnce() -> Result<(), Failure>,
     open: impl FnOnce(&InstalledAdmission<'_>) -> Result<(), String>,
 ) -> Result<(), String> {
     installed
-        .with_admission(|admission| {
+        .with_authenticated_admission(authorized, |admission| {
             if admission.pin().scope != target.pin_scope() {
                 return Err("syncRestore.accountChanged".into());
             }
+            record_installed_baseline(admission, baseline).map_err(|error| {
+                if error.kind() == io::ErrorKind::InvalidData {
+                    "syncRestore.installedRevisionChanged"
+                } else {
+                    INTERRUPTED
+                }
+            })?;
             attach_restored(admission).map_err(|_| INTERRUPTED)?;
             let _ = remember();
             open(admission)
@@ -379,24 +520,53 @@ pub(in crate::sync_account) fn finish_install(
         })?
 }
 
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum PendingAdmission {
+    Pairing,
+    Recovery,
+}
+
 struct RecoveryProgress {
-    pending: bool,
+    pending: Option<PendingAdmission>,
     pin: Option<Pin>,
 }
 
 impl RecoveryProgress {
     fn has_pinned_key(&self) -> bool {
-        !self.pending
+        self.pending.is_none()
             && self
                 .pin
                 .is_some_and(|pin| pin.key_ref.is_some() && pin.head_revision.is_some())
     }
 }
 
+fn pairing_target(target: RecoveryTarget) -> PairingTarget {
+    PairingTarget {
+        binding: target.binding,
+        scope: target.scope,
+        device: target.device,
+        returning: target.returning,
+    }
+}
+
 fn local_progress(data: &Path, target: RecoveryTarget) -> io::Result<RecoveryProgress> {
-    let pending = MutationJournal::open(data, target.binding)?
-        .pending()?
-        .is_some();
+    let pending = match MutationJournal::open(data, target.binding)?.pending()? {
+        None => None,
+        Some(pending) => {
+            let key = pending.key();
+            if key == pairing_target(target).mutation_key(key.operation)
+                && pending.sealed_pairing_grant().is_some()
+            {
+                Some(PendingAdmission::Pairing)
+            } else if key == target.mutation_key(key.operation)
+                && pending.sealed_recovery().is_some()
+            {
+                Some(PendingAdmission::Recovery)
+            } else {
+                return Err(io::ErrorKind::InvalidData.into());
+            }
+        }
+    };
     let pin = match PinStore::open(data, target.pin_scope())?.load() {
         Ok(pin) => Some(pin),
         Err(error) if error.kind() == io::ErrorKind::NotFound => None,
@@ -430,11 +600,11 @@ fn uuid(id: UuidV4) -> Uuid {
 
 fn record_failure(error: RecordError) -> &'static str {
     match error {
-        RecordError::SessionExpired => "syncPilot.signInAgain",
-        RecordError::Rejected(status) if status == reqwest::StatusCode::UNAUTHORIZED => {
-            "syncPilot.signInAgain"
+        RecordError::SessionExpired | RecordError::Rejected(reqwest::StatusCode::UNAUTHORIZED) => {
+            SIGN_IN_AGAIN
         }
         RecordError::InvalidInput => "syncRestore.accountChanged",
+        RecordError::Busy => "syncManagement.busy",
         _ => FAILED,
     }
 }
@@ -444,6 +614,16 @@ fn recovery_failure(error: RecoveryError) -> &'static str {
         RecoveryError::Protocol(situate_sync_protocol::Error::Authentication) => KEY_REJECTED,
         RecoveryError::Transport(error) => record_failure(error),
         _ => FAILED,
+    }
+}
+
+fn installed_baseline_failure(error: RecoveryError) -> &'static str {
+    match error {
+        RecoveryError::Transport(
+            RecordError::ReadFailed | RecordError::ReadTimeout | RecordError::ReadConnectionFailed,
+        ) => INTERRUPTED,
+        RecoveryError::Transport(error) => record_failure(error),
+        _ => "syncRestore.installedRevisionChanged",
     }
 }
 
@@ -487,7 +667,17 @@ fn storage_failure(error: &io::Error) -> &'static str {
 fn install_failure(error: InstallError) -> String {
     match error {
         InstallError::DestinationOccupied => "syncRestore.destinationPending",
-        InstallError::Pending => "syncRestore.previousDestination",
+        InstallError::Pending | InstallError::DestinationMismatch => {
+            "syncRestore.previousDestination"
+        }
+        InstallError::PublicationUnconfirmed(error)
+            if matches!(
+                error.kind(),
+                io::ErrorKind::InvalidData | io::ErrorKind::NotFound
+            ) =>
+        {
+            "syncRestore.destinationChanged"
+        }
         InstallError::Storage(error) if error.kind() == io::ErrorKind::AlreadyExists => {
             "native.workspace.folder.exists"
         }
@@ -502,6 +692,48 @@ fn install_failure(error: InstallError) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_interrupted_installation_check_does_not_report_a_revision_mismatch() {
+        assert_eq!(
+            installed_baseline_failure(RecoveryError::Transport(RecordError::ReadTimeout)),
+            INTERRUPTED
+        );
+        assert_eq!(
+            installed_baseline_failure(RecoveryError::PinMismatch),
+            "syncRestore.installedRevisionChanged"
+        );
+    }
+
+    #[test]
+    fn expired_sessions_require_sign_in_but_denied_access_does_not() {
+        use reqwest::StatusCode;
+        assert_eq!(record_failure(RecordError::SessionExpired), SIGN_IN_AGAIN);
+        assert_eq!(
+            record_failure(RecordError::Rejected(StatusCode::UNAUTHORIZED)),
+            SIGN_IN_AGAIN
+        );
+        assert_eq!(
+            record_failure(RecordError::Rejected(StatusCode::FORBIDDEN)),
+            FAILED
+        );
+    }
+
+    #[test]
+    fn an_expired_session_stays_distinct_from_an_approval_check_failure() {
+        assert_eq!(
+            approval_record_failure(RecordError::SessionExpired),
+            SIGN_IN_AGAIN
+        );
+        assert_eq!(
+            approval_record_failure(RecordError::SessionRetirementFailed),
+            SIGN_IN_AGAIN
+        );
+        assert_eq!(
+            approval_record_failure(RecordError::ReadFailed),
+            APPROVAL_CHECK_FAILED
+        );
+    }
 
     #[test]
     fn catalog_lists_only_other_eligible_devices_on_the_exact_active_copy() {
@@ -576,6 +808,34 @@ mod tests {
                 .unwrap()
                 .has_pinned_key()
         );
+    }
+
+    #[test]
+    fn a_recovery_key_admission_does_not_resume_as_device_approval() {
+        use situate_core::sync_mutation_journal::PendingMutation;
+
+        let data = tempfile::tempdir().unwrap();
+        let selected = target(
+            [1; 32],
+            Selection {
+                account: Uuid::new_v4(),
+                device: Uuid::new_v4(),
+                copy: Uuid::new_v4(),
+            },
+        )
+        .unwrap();
+        let pending =
+            PendingMutation::new(selected.binding, selected.mutation_key([2; 32]), vec![1])
+                .unwrap()
+                .with_sealed_recovery(vec![2])
+                .unwrap();
+        MutationJournal::open(data.path(), selected.binding)
+            .unwrap()
+            .prepare(&pending)
+            .unwrap();
+        let progress = local_progress(data.path(), selected).unwrap();
+        assert!(progress.pending == Some(PendingAdmission::Recovery));
+        assert!(!progress.has_pinned_key());
     }
 
     #[test]

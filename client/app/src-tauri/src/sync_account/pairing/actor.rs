@@ -184,6 +184,21 @@ struct Session {
 
 impl Session {
     async fn handle(&mut self, action: Action) -> Result<Status, PairingError> {
+        let result = self.advance(action).await;
+        if matches!(
+            (action, &result),
+            (Action::Poll, Err(PairingError::AccountBusy))
+        ) {
+            return Ok(match self.phase {
+                Phase::WaitingForCode => Status::WaitingForCode,
+                Phase::Comparing => Status::AwaitingDecision,
+                Phase::Confirmed => Status::WaitingForPeer,
+            });
+        }
+        result
+    }
+
+    async fn advance(&mut self, action: Action) -> Result<Status, PairingError> {
         let live = self.attempt.live.as_ref().ok_or(PairingError::Closed)?;
         live.deadline.check()?;
         let role = live.role;

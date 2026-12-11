@@ -10,14 +10,14 @@ use tokio::{sync::OwnedSemaphorePermit, task::JoinSet};
 
 use reqwest::{Method, StatusCode, header};
 use situate_sync_protocol::{
-    AccountScope, CreatorLogPage, DeviceRecord, Digest, EntryReceipt, GenesisReceipt,
-    GenesisRequest, GenesisSubmission, Id, MAX_CREATOR_LOG_PAGE_BYTES, MAX_RECOVERY_LOG_BYTES,
-    MAX_RECOVERY_OPENING_BYTES, MAX_RETAINED_UNIT_RESPONSE_BYTES, OpenRecoveryRequest,
-    ProvisionalLogRequest, PublicationRequest, RECOVERY_CIPHERTEXT_BYTES, RecoveryAdmissionRequest,
-    RecoveryChallenge, RecoveryLogPage, RecoveryLogRequest, RecoveryOpening, RecoveryRecord,
-    RecoveryReplacementRequest, ReservationReceipt, ReservationRequest, ReservationResponse,
-    RetainedUnitRequest, Scope, SessionIdentity, SignedEntry, StagedUnitRequest, Transition,
-    UnitRef, UuidV4,
+    AccountScope, CreatorLogPage, DeviceRecord, Digest, DownloadLeaseRequest, EntryReceipt,
+    GenesisReceipt, GenesisRequest, GenesisSubmission, Id, MAX_CREATOR_LOG_PAGE_BYTES,
+    MAX_RECOVERY_LOG_BYTES, MAX_RECOVERY_OPENING_BYTES, MAX_RETAINED_UNIT_RESPONSE_BYTES,
+    OpenRecoveryRequest, ProvisionalLogRequest, PublicationRequest, RECOVERY_CIPHERTEXT_BYTES,
+    RecoveryAdmissionRequest, RecoveryChallenge, RecoveryLogPage, RecoveryLogRequest,
+    RecoveryOpening, RecoveryRecord, RecoveryReplacementRequest, ReservationReceipt,
+    ReservationRequest, ReservationResponse, RetainedUnitRequest, Scope, SessionIdentity,
+    SignedEntry, StagedUnitRequest, Transition, UnitRef, UuidV4,
 };
 
 use super::{client::RecordSession, local_http::LocalHttp};
@@ -55,6 +55,27 @@ pub(crate) enum RecordError {
     Indeterminate,
 }
 
+#[cfg(target_os = "macos")]
+impl RecordError {
+    pub(super) fn diagnostic(self) -> (&'static str, Option<u16>) {
+        let code = match self {
+            Self::InvalidInput => "invalid_input",
+            Self::Busy => "busy",
+            Self::AdmissionClosed => "cancelled",
+            Self::SessionExpired => "session_expired",
+            Self::SessionRetirementFailed => "session_retirement_failed",
+            Self::LocalStorage => "io",
+            Self::SessionReadTimeout => "key_storage_timeout",
+            Self::Rejected(status) => return ("http_status", Some(status.as_u16())),
+            Self::ReadFailed => "read_failed",
+            Self::ReadTimeout => "timeout",
+            Self::ReadConnectionFailed => "connect",
+            Self::Indeterminate => "outcome_unknown",
+        };
+        (code, None)
+    }
+}
+
 pub(crate) struct PendingRecovery {
     pub received_at: Instant,
     pub challenge: RecoveryChallenge,
@@ -66,6 +87,7 @@ pub(crate) struct Records<'a> {
     http: &'a LocalHttp,
     session: RecordSession,
     selected: Option<tokio::sync::Mutex<Option<Admission>>>,
+    binding_lease: Option<Arc<File>>,
     #[cfg(target_os = "macos")]
     dispatch_allowed: Option<&'a (dyn Fn() -> bool + Sync)>,
 }
@@ -73,6 +95,8 @@ pub(crate) struct Records<'a> {
 struct Admission {
     lock: File,
     bearer: String,
+    // A started blocking write may outlive its cancelled caller.
+    _binding_lease: Option<Arc<File>>,
     permit: OwnedSemaphorePermit,
 }
 
@@ -132,9 +156,16 @@ impl<'a> Records<'a> {
             http,
             session,
             selected: None,
+            binding_lease: None,
             #[cfg(target_os = "macos")]
             dispatch_allowed: None,
         }
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(super) fn with_binding_lease(mut self, lease: Arc<File>) -> Self {
+        self.binding_lease = Some(lease);
+        self
     }
 
     /// Recheck before each HTTPS request, including session identification.
@@ -466,6 +497,25 @@ impl<'a> Records<'a> {
             .await
     }
 
+    pub(crate) async fn download_lease(
+        &self,
+        request: DownloadLeaseRequest,
+    ) -> Result<(), RecordError> {
+        let scope = match request {
+            DownloadLeaseRequest::Protect(lease) | DownloadLeaseRequest::Release(lease) => {
+                lease.scope
+            }
+        };
+        let expected = request.encode();
+        let response = self
+            .post(scope.service, expected.clone(), false, MAX_REFERENCE_BYTES)
+            .await?;
+        if response != expected {
+            return Err(RecordError::ReadFailed);
+        }
+        Ok(())
+    }
+
     /// Reads the exact ciphertext named by an authenticated reference, not plaintext.
     pub(crate) async fn read_retained_unit(
         &self,
@@ -627,6 +677,7 @@ impl<'a> Records<'a> {
             lock,
             bearer,
             permit,
+            _binding_lease: self.binding_lease.clone(),
         })
     }
 
@@ -769,16 +820,21 @@ mod tests {
         runtime.block_on(async {
             let lockfile = tempfile::NamedTempFile::new().unwrap();
             let budget = Arc::new(Semaphore::new(1));
+            let binding_lock = tempfile::NamedTempFile::new().unwrap();
             let admit = || {
+                let binding_lease = binding_lock.reopen().unwrap();
+                binding_lease.try_lock_shared().unwrap();
                 let lock = lockfile.reopen().unwrap();
                 lock.try_lock().unwrap();
                 Admission {
                     lock,
                     bearer: String::new(),
                     permit: Arc::clone(&budget).try_acquire_owned().unwrap(),
+                    _binding_lease: Some(Arc::new(binding_lease)),
                 }
             };
             let probe = lockfile.reopen().unwrap();
+            let retire = binding_lock.reopen().unwrap();
             let (occupied, occupying) = oneshot::channel();
             let (free_thread, wait) = mpsc::channel();
             let blocker = tokio::task::spawn_blocking(move || {
@@ -796,6 +852,8 @@ mod tests {
             // The pool is still occupied: an aborted closure cannot have been drained yet.
             probe.try_lock().unwrap();
             probe.unlock().unwrap();
+            retire.try_lock().unwrap();
+            retire.unlock().unwrap();
             assert!(budget.try_acquire().is_ok());
             free_thread.send(()).unwrap();
             blocker.await.unwrap();
@@ -812,6 +870,7 @@ mod tests {
             }
             drop(active);
             assert!(matches!(probe.try_lock(), Err(TryLockError::WouldBlock)));
+            assert!(matches!(retire.try_lock(), Err(TryLockError::WouldBlock)));
             assert!(budget.try_acquire().is_err());
             finish_write.send(()).unwrap();
             let _permit = timeout(Duration::from_secs(5), budget.acquire())
@@ -819,6 +878,7 @@ mod tests {
                 .unwrap()
                 .unwrap();
             probe.try_lock().unwrap();
+            retire.try_lock().unwrap();
         });
         drop(runtime);
         assert!(!queued_ran.load(Ordering::Relaxed));

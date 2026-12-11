@@ -1,0 +1,9 @@
+{
+  "schemaVersion": 2,
+  "id": "sync-previous-connection",
+  "locales": {
+    "en": { "title": "Changes", "entries": [] },
+    "de": { "title": "Änderungen", "entries": [] }
+  },
+  "emptyReason": "Account settings and unavailable connection recovery are available only in the synchronization pilot."
+}

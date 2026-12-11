@@ -1,0 +1,34 @@
+{
+  "schemaVersion": 2,
+  "id": "resume-device-approval",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": [
+        {
+          "id": "resume-device-approval",
+          "type": "fixed",
+          "platforms": ["macos"],
+          "title": "Check an earlier device approval",
+          "paragraphs": [
+            "If Situate didn’t receive the result of a device approval, select the same synced workspace again to check that approval without sending a new request."
+          ]
+        }
+      ]
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": [
+        {
+          "id": "resume-device-approval",
+          "type": "fixed",
+          "platforms": ["macos"],
+          "title": "Eine frühere Gerätefreigabe prüfen",
+          "paragraphs": [
+            "Wenn Situate keine Antwort auf eine Gerätefreigabe erhalten hat, wähle denselben synchronisierten Arbeitsbereich erneut aus. Situate prüft die Freigabe, ohne eine neue Anfrage zu senden."
+          ]
+        }
+      ]
+    }
+  }
+}

@@ -27,6 +27,8 @@ const props = defineProps<{
   scope?: string;
   choose?: boolean;
   lookupOnly?: boolean;
+  savedEmail?: string;
+  newSignIn?: boolean;
 }>();
 const emit = defineEmits<{
   close: [];
@@ -109,7 +111,14 @@ async function discoverAccounts() {
     if (reply.kind !== "savedAccounts") throw new Error();
     savedAccounts.value = reply.emails;
     const [only] = reply.emails;
-    if (only && reply.emails.length === 1 && !props.choose) {
+    if (props.savedEmail) {
+      if (reply.emails.includes(props.savedEmail))
+        await useAccount(props.savedEmail);
+      else {
+        email.value = props.savedEmail;
+        await show("email");
+      }
+    } else if (only && reply.emails.length === 1 && !props.choose) {
       await useAccount(only);
     } else if (reply.emails.length) {
       await show("accounts");
@@ -132,7 +141,12 @@ async function discoverAccounts() {
   }
 }
 
-onMounted(() => void discoverAccounts());
+onMounted(() => {
+  if (props.newSignIn) {
+    checkingAccounts.value = false;
+    void show("email");
+  } else void discoverAccounts();
+});
 
 async function cancelFlow() {
   if (!flowActive) return;

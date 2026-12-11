@@ -1,6 +1,6 @@
 === Level 2: Selected building blocks
 
-This level refines the <<situate-application,Situate Application>> and the <<situate-synchronization-service,Situate Synchronization Service>>. The AI Router and deferred marketplace retain their Level 1 descriptions.
+This level refines the <<situate-application,Situate Application>> and the <<situate-synchronization-service,synchronization capability of Situate Backend>>. The AI Router and deferred marketplace retain their Level 1 descriptions.
 
 include::application/decomposition.adoc[]
 

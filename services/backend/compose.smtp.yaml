@@ -1,0 +1,11 @@
+services:
+  backend:
+    environment:
+      SITUATE_SYNC_LOCAL_SMTP_FILE: /run/situate-backend/smtp.json
+    volumes:
+      - type: bind
+        source: ${SYNC_STACK_SMTP_FILE:?Start with local-stack.sh}
+        target: /run/situate-backend/smtp.json
+        read_only: true
+        bind:
+          create_host_path: false

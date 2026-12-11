@@ -10,9 +10,9 @@ use std::{collections::btree_map::Entry, fmt, io};
 
 #[path = "conversation_history_portable/addition.rs"]
 mod addition;
-pub(crate) use addition::{Addition, completed_addition};
+pub(crate) use addition::{Addition, conversation_addition};
 #[cfg(target_os = "macos")]
-pub(crate) use addition::{Continuation, completed_continuation, retained_history};
+pub(crate) use addition::{Continuation, history_extension, retained_history};
 
 const MAX_RECORDS: usize = 64;
 const MAX_ENTRIES: usize = 1024;
@@ -206,6 +206,11 @@ fn text(bytes: Vec<u8>) -> io::Result<String> {
     String::from_utf8(bytes).map_err(|_| invalid())
 }
 
+#[cfg(target_os = "macos")]
+#[path = "conversation_history_portable/fork.rs"]
+pub(crate) mod fork;
+#[path = "conversation_history_portable/identities.rs"]
+pub(crate) mod identities;
 #[path = "conversation_history_portable/stream.rs"]
 pub(crate) mod stream;
 #[path = "conversation_history_portable/work_history.rs"]

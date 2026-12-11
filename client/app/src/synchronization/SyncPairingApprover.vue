@@ -11,10 +11,10 @@ import {
 import { localizeError, t } from "@situate/localization";
 import { SituateButton, SituateDialog } from "@situate/ui";
 import ErrorDialog from "../errors/ErrorDialog.vue";
+import SyncIdentity from "./SyncIdentity.vue";
 import SyncPairingCode from "./SyncPairingCode.vue";
-import SyncPairingReferences from "./SyncPairingReferences.vue";
 import SyncSignIn from "./SyncSignIn.vue";
-import { requestReference, shortReference } from "./pairing-references";
+import { pairingRequestId, syncName } from "./sync-names";
 import { syncPairing } from "./pairing";
 import { usePairingAttempt } from "./usePairingAttempt";
 
@@ -68,6 +68,7 @@ watch(
 
 async function inbox(address: string, after: number[] | null = null) {
   if (loading.value) return;
+  const alreadyOpen = open.value;
   if (!after) {
     choices.value = [];
     next.value = null;
@@ -95,23 +96,25 @@ async function inbox(address: string, after: number[] | null = null) {
     );
     next.value = reply.next;
   } catch (cause) {
-    if (alive)
+    if (alive) {
+      if (!alreadyOpen) open.value = false;
       error.value = typeof cause === "string" ? cause : "syncPairing.failed";
+    }
   } finally {
     loading.value = false;
   }
 }
 
-function deviceSuffix(choice: Choice) {
-  return shortReference(
+function deviceName(choice: Choice) {
+  return syncName(
     choice.requester,
     choices.value.map((row) => row.requester),
   );
 }
-function requestSuffix(choice: Choice) {
-  return shortReference(
-    requestReference(choice.offer),
-    choices.value.map((row) => requestReference(row.offer)),
+function requestName(choice: Choice) {
+  return syncName(
+    pairingRequestId(choice.offer),
+    choices.value.map((row) => pairingRequestId(row.offer)),
   );
 }
 
@@ -141,13 +144,36 @@ function close() {
 </script>
 
 <template>
-  <section v-if="enrolled" class="settings-group">
-    <h3>{{ t("syncPairing.referencesTitle") }}</h3>
-    <SyncPairingReferences :copy="enrolled.copy" :device="enrolled.device" />
-    <p>{{ t("syncPairing.shareReferences") }}</p>
-    <SituateButton ref="trigger" variant="secondary" @click="signIn = true">{{
-      t("syncPairing.reviewRequests")
-    }}</SituateButton>
+  <section
+    v-if="enrolled"
+    class="settings-group"
+    :aria-labelledby="`${id}-section`"
+  >
+    <header class="pairing-heading">
+      <h3 :id="`${id}-section`">{{ t("syncPairing.connectTitle") }}</h3>
+      <slot name="help" />
+    </header>
+    <div class="pairing-controls">
+      <div class="pairing-names">
+        <SyncIdentity
+          kind="workspace"
+          :name="syncName(enrolled.copy)"
+          :detail="t('syncIdentity.workspaceName')"
+        />
+        <SyncIdentity
+          kind="device"
+          :name="syncName(enrolled.device)"
+          :detail="t('syncIdentity.thisMac')"
+        />
+      </div>
+      <SituateButton
+        ref="trigger"
+        variant="secondary"
+        size="small"
+        @click="signIn = true"
+        >{{ t("syncPairing.reviewRequests") }}</SituateButton
+      >
+    </div>
   </section>
   <SyncSignIn
     v-if="signIn"
@@ -186,9 +212,10 @@ function close() {
     </template>
     <template v-else-if="selected">
       <p>{{ t("syncPairing.approverDescription", { workspace }) }}</p>
-      <SyncPairingReferences
-        :device="selected.requester"
-        :request="requestReference(selected.offer)"
+      <SyncIdentity
+        kind="device"
+        :name="deviceName(selected)"
+        :detail="t('syncPairing.requestName', { name: requestName(selected) })"
       />
       <template v-if="phase === 'comparing'">
         <p>{{ t("syncPairing.compareGuidance") }}</p>
@@ -209,18 +236,19 @@ function close() {
       <p v-if="choices.length">{{ t("syncPairing.matchRequest") }}</p>
       <ul v-if="choices.length" class="pairing-requests">
         <li v-for="choice in choices" :key="choice.offer.join(',')">
-          <span>{{
-            t("syncPairing.requestFromReference", {
-              device: deviceSuffix(choice),
-              request: requestSuffix(choice),
-            })
-          }}</span>
+          <SyncIdentity
+            kind="device"
+            :name="deviceName(choice)"
+            :detail="
+              t('syncPairing.requestName', { name: requestName(choice) })
+            "
+          />
           <SituateButton
             variant="secondary"
             :aria-label="
               t('syncPairing.reviewDevice', {
-                device: deviceSuffix(choice),
-                request: requestSuffix(choice),
+                device: deviceName(choice),
+                request: requestName(choice),
               })
             "
             :disabled="working"
@@ -229,9 +257,15 @@ function close() {
           >
         </li>
       </ul>
-      <p v-if="!loading && !choices.length && !next && !error">
-        {{ t("syncPairing.noRequests") }}
-      </p>
+      <template v-if="!choices.length && !next">
+        <p v-if="!loading && !error">{{ t("syncPairing.noRequests") }}</p>
+        <SituateButton
+          variant="secondary"
+          :busy="loading"
+          @click="inbox(email)"
+          >{{ t("syncPairing.checkRequests") }}</SituateButton
+        >
+      </template>
       <SituateButton
         v-if="next"
         variant="secondary"
@@ -255,14 +289,39 @@ function close() {
   <ErrorDialog
     :open="!!error"
     :message="error ? localizeError(error) : ''"
-    @dismiss="error = ''"
+    @dismiss="
+      error = '';
+      if (!active && !outcome) selected = undefined;
+    "
   />
 </template>
 
 <style scoped>
+.pairing-heading {
+  display: flex;
+  align-items: center;
+  gap: var(--situate-space-2);
+}
+.pairing-controls {
+  display: grid;
+  justify-items: start;
+  gap: var(--situate-space-4);
+  margin-block-start: var(--situate-space-2);
+}
+.pairing-names {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr));
+  inline-size: 100%;
+  gap: var(--situate-space-4) var(--situate-space-6);
+}
 .pairing-requests {
+  display: grid;
   padding: 0;
+  margin: 0;
   list-style: none;
+}
+.pairing-requests li + li {
+  border-block-start: var(--situate-stroke-divider) solid var(--situate-line);
 }
 .pairing-requests li {
   display: flex;
@@ -270,5 +329,6 @@ function close() {
   align-items: center;
   justify-content: space-between;
   gap: var(--situate-space-2);
+  padding-block: var(--situate-space-3);
 }
 </style>

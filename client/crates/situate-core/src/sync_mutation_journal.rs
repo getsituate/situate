@@ -209,6 +209,32 @@ impl MutationJournal {
         Ok(record)
     }
 
+    /// Hold journal ownership while inspecting an intent without replaying or pruning it.
+    pub fn with_preserved_state<T>(
+        &self,
+        inspect: impl FnOnce(
+            Option<&PendingMutation>,
+            Option<(MutationKey, [u8; 32])>,
+            &ReservationJournalState,
+        ) -> io::Result<T>,
+    ) -> io::Result<T> {
+        let _lock = self.acquire()?;
+        let pending = self.read_pending()?;
+        let completion = self.read_creator_completion()?;
+        let receipt = self.read_reservation()?;
+        let (pending, reservation) = if let Some(receipt) = receipt {
+            (pending, Self::reservation_from_slots(Some(receipt), None))
+        } else {
+            (None, Self::reservation_from_slots(None, pending))
+        };
+        let pending = match &reservation {
+            ReservationJournalState::Pending(original) => Some(original),
+            _ => pending.as_ref(),
+        };
+        self.flush()?;
+        inspect(pending, completion, &reservation)
+    }
+
     /// Do not dispatch until this succeeds. An identical request can be retried;
     /// a different request cannot replace a pending record. Never reuse an operation
     /// ID after terminal resolution.
@@ -288,16 +314,29 @@ impl MutationJournal {
     fn read_reservation_state(&self) -> io::Result<ReservationJournalState> {
         self.recover_stage()?;
         self.discard_stage(&self.reservation_stage)?;
-        Ok(match self.read_reservation()? {
+        let receipt = self.read_reservation()?;
+        let pending = if receipt.is_some() {
+            None
+        } else {
+            self.read_pending()?
+        };
+        Ok(Self::reservation_from_slots(receipt, pending))
+    }
+
+    fn reservation_from_slots(
+        receipt: Option<PendingMutation>,
+        pending: Option<PendingMutation>,
+    ) -> ReservationJournalState {
+        match receipt {
             Some(receipt) => ReservationJournalState::Resolved {
                 key: receipt.key,
                 body: receipt.body,
             },
-            None => self.read_pending()?.map_or(
+            None => pending.map_or(
                 ReservationJournalState::Empty,
                 ReservationJournalState::Pending,
             ),
-        })
+        }
     }
 
     /// Persist the canonical terminal receipt verified against the original request and caller.

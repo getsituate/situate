@@ -5,7 +5,7 @@ pub(crate) struct Addition {
     pub(crate) attachments: Vec<String>,
 }
 
-pub(crate) fn completed_addition(
+pub(crate) fn conversation_addition(
     before: &Storage,
     next: &Storage,
     base_digest: &[u8; 32],
@@ -33,9 +33,6 @@ pub(crate) fn completed_addition(
     }
     let mut budget = usize::try_from(byte_limit).unwrap_or(usize::MAX);
     let record = read_conversation(&incoming_root, id, &mut budget)?;
-    if !record.is_completed_transcript()? {
-        return Ok(None);
-    }
     // The full canonical view without the new conversation must be the exact base,
     // including the attachments referenced by all existing conversations.
     if &stream::view_digest(
@@ -65,7 +62,7 @@ pub(crate) struct Continuation {
 }
 
 #[cfg(target_os = "macos")]
-pub(crate) fn completed_continuation(
+pub(crate) fn history_extension(
     base: &Storage,
     incoming: &Storage,
     limit: u64,
@@ -106,8 +103,7 @@ pub(crate) fn completed_continuation(
             || before.legacy_draft.is_some()
             || after.legacy_draft.is_some()
             || !extends_selected_tip(suffix, &before, &after)?
-            || !settled(base, &id, false)?
-            || !settled(incoming, &id, true)?
+            || has_retained_work(base, &id)?
         {
             return Ok(None);
         }
@@ -140,23 +136,14 @@ fn extends_selected_tip(
 }
 
 #[cfg(target_os = "macos")]
-fn settled(storage: &Storage, id: &str, require_reply: bool) -> io::Result<bool> {
+fn has_retained_work(storage: &Storage, id: &str) -> io::Result<bool> {
     let record = storage
         .read_conversation(id)
         .map_err(io::Error::other)?
         .ok_or_else(invalid)?;
-    let passive = record.runtime.as_ref().is_none_or(|runtime| {
-        runtime.pending.is_empty() && runtime.runs.iter().all(|run| run.state != "running")
-    });
-    let reply = record
-        .messages
-        .as_array()
-        .and_then(|messages| messages.last());
-    Ok(passive
-        && (!require_reply
-            || reply.is_some_and(|message| {
-                message["role"] == "assistant" && message["stopReason"] == "stop"
-            })))
+    Ok(record.runtime.as_ref().is_some_and(|runtime| {
+        !runtime.pending.is_empty() || runtime.runs.iter().any(|run| run.state == "running")
+    }))
 }
 
 #[cfg(target_os = "macos")]
@@ -167,33 +154,4 @@ pub(crate) fn retained_history(storage: &Storage, id: &str, appended: usize) -> 
         return Err(io::ErrorKind::FileTooLarge.into());
     }
     Ok(history)
-}
-
-impl Conversation {
-    fn is_completed_transcript(&self) -> io::Result<bool> {
-        let metadata: ConversationMetadata =
-            serde_json::from_str(&self.metadata).map_err(|_| invalid())?;
-        if metadata.legacy_draft.is_some()
-            || metadata.development.is_some()
-            || metadata.message_count == 0
-        {
-            return Ok(false);
-        }
-        let mut count = 0;
-        let mut last = None;
-        for line in self.history.lines() {
-            let entry: HistoryEntry = serde_json::from_str(line).map_err(|_| invalid())?;
-            if entry.kind != "message" || entry.data.get("input").is_some() {
-                return Ok(false);
-            }
-            count += 1;
-            last = Some(entry);
-        }
-        Ok(count == metadata.message_count
-            && last.is_some_and(|entry| {
-                metadata.selected_entry_id.as_deref() == Some(&entry.id)
-                    && entry.data["message"]["role"] == "assistant"
-                    && entry.data["message"]["stopReason"] == "stop"
-            }))
-    }
 }

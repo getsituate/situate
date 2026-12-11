@@ -7,11 +7,17 @@ digraph SystemBuildingBlocks {
     label="Situate product boundary";
     color="#6a5c70";
     style="rounded";
-    margin=20;
+    margin=42;
     app [label="Situate\nApplication", fillcolor="#eee7f9", color="#6232bc", penwidth=1.8];
-    sync [label="Situate Synchronization Service\nOptional"];
+    subgraph cluster_backend {
+      label="Situate Backend";
+      color="#6a5c70";
+      style="rounded";
+      margin=14;
+      sync [label="Synchronization\nOptional"];
+      marketplace [label="Plugin marketplace\nDeferred", style="rounded,dashed,filled"];
+    }
     router [label="Situate AI Router\nOptional managed access"];
-    marketplace [label="Situate Marketplace\nDeferred", style="rounded,dashed,filled"];
   }
   models [label="Model endpoints\nRemote or local"];
   systems [label="Email, calendar and\ndocument systems"];

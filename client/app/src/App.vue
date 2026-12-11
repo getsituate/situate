@@ -1591,7 +1591,6 @@ onBeforeUnmount(() => {
           : undefined
       "
       :unavailable="pendingSyncClose.kind === 'unavailable'"
-      :ready="pendingSyncClose.ready"
       @choose="syncClose.choose"
     />
     <WorkspaceCloseDialog

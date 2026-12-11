@@ -7,12 +7,14 @@ import {
   SituateField,
   SituateInput,
 } from "@situate/ui";
+import SyncIdentity from "./SyncIdentity.vue";
 import type { ManagementDraft } from "./management";
 
 const props = defineProps<{
   draft: ManagementDraft;
   email: string;
   workspaceName: string;
+  deviceName?: string;
   busy: boolean;
   codeRejected: boolean;
   canDownload?: boolean;
@@ -73,12 +75,10 @@ watch(
     <template #header>
       <h2 :id="`${id}-title`" ref="heading" tabindex="-1">{{ labels[0] }}</h2>
     </template>
-    <p :id="`${id}-scope`" class="sync-management-scope">
-      <strong>{{ workspaceName }}</strong>
-      <template v-if="draft.kind === 'fence'">
-        <br />{{ t("syncManagement.device", { reference: draft.deviceId }) }}
-      </template>
-    </p>
+    <div :id="`${id}-scope`" class="sync-management-scope">
+      <strong data-localization-content="user">{{ workspaceName }}</strong>
+      <SyncIdentity v-if="deviceName" kind="device" :name="deviceName" />
+    </div>
     <form
       v-if="draft.kind === 'code'"
       :id="`${id}-code`"
@@ -153,6 +153,8 @@ watch(
 
 <style scoped>
 .sync-management-scope {
+  display: grid;
+  gap: var(--situate-space-2);
   overflow-wrap: anywhere;
 }
 </style>

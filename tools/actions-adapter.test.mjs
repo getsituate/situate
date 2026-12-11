@@ -126,7 +126,7 @@ test("optional diagnostics separate portable coverage, native coverage and Docke
     (await diagnosticPlan("design", "docker")).suites
       .map(({ id }) => id)
       .sort(),
-    ["client-docker-context", "design-website-hosting", "sync-docker"],
+    ["backend-docker", "client-docker-context", "design-website-hosting"],
   );
   await assert.rejects(diagnosticPlan("provider", "portable"), /selection/);
 });
@@ -687,8 +687,11 @@ test("selected browser jobs must each succeed and return their own receipt", () 
 
 test("sync verification requires passing Rust and Docker lane receipts", () => {
   const lanes = [
-    { id: "tooling", suites: ["sync-format", "sync-clippy", "sync-test"] },
-    { id: "docker-integration", suites: ["sync-docker"] },
+    {
+      id: "tooling",
+      suites: ["backend-format", "backend-clippy", "backend-test"],
+    },
+    { id: "docker-integration", suites: ["backend-docker"] },
   ].map((lane) => ({ ...lane, host: "linux", reasons: ["Sync changes"] }));
   const input = { ...plan, workflow: "verify", lanes };
   const receipts = lanes.map((lane) => ({

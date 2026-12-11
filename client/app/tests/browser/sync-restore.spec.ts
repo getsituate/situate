@@ -11,6 +11,7 @@ const owner = {
 const copy = "f73f286f-a4c5-4470-9c94-4aae1c3d77ff";
 const other = "4fc216a3-4fa2-4e20-b071-c52b5ca3c27b";
 const email = "tester@example.test";
+const alternateEmail = "alternate@example.test";
 const parent = {
   id: "chosen-parent",
   name: "Documents",
@@ -29,6 +30,8 @@ async function start(
   pilot = true,
   available = true,
   pairing = false,
+  firstCatalogError?: "syncManagement.busy" | "syncRestore.signInAgain",
+  savedAccess?: "confirmed" | "busy" | "approvalPending" | "approvalExpired",
 ) {
   await workspaceFixture(
     page,
@@ -51,15 +54,37 @@ async function start(
       pilot,
       available,
       pairing,
+      firstCatalogError,
+      savedAccess,
+      alternateEmail,
       pairingAttempt,
       desktop,
       laptop,
     }) => {
       Reflect.set(window, "__syncPilotPreference", () => pilot);
-      Reflect.set(window, "__syncAccountInvoke", () => ({
-        kind: "session",
-        hasSavedSession: true,
-      }));
+      let hasSavedSession = true;
+      Reflect.set(
+        window,
+        "__syncAccountInvoke",
+        (request: { action: string; challengeId?: string; code?: string }) => {
+          switch (request.action) {
+            case "session":
+              return { kind: "session", hasSavedSession };
+            case "requestCode":
+              return { kind: "codeSent", challengeId: "fresh-challenge" };
+            case "verifyCode":
+              if (
+                request.challengeId !== "fresh-challenge" ||
+                request.code !== "731204"
+              )
+                throw new Error("Expected fresh email proof");
+              hasSavedSession = true;
+              return { kind: "signedIn" };
+            default:
+              throw new Error("Unexpected sync account request");
+          }
+        },
+      );
       let confirmed = false;
       Reflect.set(
         window,
@@ -85,14 +110,31 @@ async function start(
         },
       );
       let downloads = 0;
+      let catalogs = 0;
+      let accessChecks = 0;
       Reflect.set(
         window,
         "__syncRestoreInvoke",
-        (request: { action: string; key?: string }) => {
+        (request: {
+          action: string;
+          key?: string;
+          selected?: { copy: string };
+        }) => {
           switch (request.action) {
             case "availability":
               return { kind: "availability", available };
             case "catalog":
+              if (catalogs++ === 0 && firstCatalogError) {
+                if (firstCatalogError === "syncRestore.signInAgain") {
+                  hasSavedSession = false;
+                  Reflect.set(window, "__syncSavedAccountsInvoke", () => ({
+                    kind: "savedAccounts",
+                    emails: [alternateEmail],
+                  }));
+                }
+                throw firstCatalogError;
+              }
+              if (!hasSavedSession) throw "syncRestore.signInAgain";
               return {
                 kind: "catalog",
                 ...owner,
@@ -105,8 +147,26 @@ async function start(
                     }
                   : {}),
               };
-            case "access":
-              return { kind: "access", unlocked: false };
+            case "access": {
+              const check = accessChecks++;
+              if (savedAccess === "approvalExpired" && check > 0)
+                throw "syncRestore.signInAgain";
+              if (
+                (savedAccess === "approvalPending" ||
+                  savedAccess === "approvalExpired") &&
+                check === 0
+              )
+                return { kind: "approvalPending" };
+              if (
+                (savedAccess === "busy" && check === 0) ||
+                (savedAccess === "approvalPending" && check === 1)
+              )
+                throw "syncManagement.busy";
+              return {
+                kind: "access",
+                unlocked: !!savedAccess && request.selected?.copy === copy,
+              };
+            }
             case "unlock":
               if (request.key === "wrong key") throw "syncRestore.keyRejected";
               return { kind: "access", unlocked: true };
@@ -131,6 +191,9 @@ async function start(
       pilot,
       available,
       pairing,
+      firstCatalogError,
+      savedAccess,
+      alternateEmail,
       pairingAttempt,
       desktop,
       laptop,
@@ -171,6 +234,179 @@ for (const [pilot, available] of [
   });
 }
 
+for (const savedAccess of ["confirmed", "busy"] as const) {
+  test(`continues with saved workspace access after ${savedAccess === "busy" ? "retrying a blocked check" : "selecting the copy"}`, async ({
+    page,
+  }) => {
+    await start(page, true, true, true, undefined, savedAccess);
+    await button(page, /^Bring a workspace from sync/).click();
+    await page.getByLabel("Email address").fill(email);
+    await button(page, "Sign in").click();
+    await button(page, "Continue").click();
+    await button(page, "Select workspace Flora Jade Iris").click();
+    if (savedAccess === "busy") {
+      await expect(page.getByRole("alert")).toContainText(
+        "Another sync action is in progress.",
+      );
+      await expect(button(page, "Send device request")).toHaveCount(0);
+      await button(page, "Dismiss").click();
+      await button(page, "Retry").click();
+    }
+    await expect(
+      page.getByRole("heading", {
+        name: "Choose where to save this workspace",
+      }),
+    ).toBeVisible();
+    await expect(button(page, "Send device request")).toHaveCount(0);
+    await expect(button(page, "Use recovery key")).toHaveCount(0);
+    expect(await requests(page, "sync_pairing")).toEqual([]);
+    expect(
+      (await requests(page)).filter(({ action }) => action === "access"),
+    ).toEqual(
+      Array.from({ length: savedAccess === "busy" ? 2 : 1 }, () => ({
+        action: "access",
+        email,
+        selected: { ...owner, copy },
+      })),
+    );
+  });
+}
+
+test("checks an earlier device approval for the same copy without sending a new request", async ({
+  page,
+}) => {
+  await start(page, true, true, true, undefined, "approvalPending");
+  await button(page, /^Bring a workspace from sync/).click();
+  await page.getByLabel("Email address").fill(email);
+  await button(page, "Sign in").click();
+  await button(page, "Continue").click();
+  await button(page, "Select workspace Flora Jade Iris").click();
+
+  const pending = page.getByRole("heading", {
+    name: "Device approval isn’t confirmed yet",
+  });
+  await expect(pending).toBeVisible();
+  await expect(page.getByText("Flora Jade Iris")).toBeVisible();
+  await expect(button(page, "Send device request")).toHaveCount(0);
+  await expect(button(page, "Use recovery key")).toHaveCount(0);
+  await expect(button(page, "Download and open")).toHaveCount(0);
+  await button(page, "Check approval").click();
+  await expect(page.getByRole("alert")).toContainText(
+    "Another sync action is in progress.",
+  );
+  await button(page, "Dismiss").click();
+  await expect(pending).toBeVisible();
+  await expect(button(page, "Check approval")).toBeFocused();
+  await button(page, "Check approval").click();
+  await expect(
+    page.getByRole("heading", { name: "Choose where to save this workspace" }),
+  ).toBeVisible();
+
+  expect((await requests(page)).slice(1)).toEqual([
+    { action: "catalog", email },
+    ...Array.from({ length: 3 }, () => ({
+      action: "access",
+      email,
+      selected: { ...owner, copy },
+    })),
+  ]);
+  expect(await requests(page, "sync_pairing")).toEqual([]);
+  expect(
+    (await requests(page, "sync_account")).map(({ action }) => action),
+  ).toEqual(["savedAccounts", "session"]);
+});
+
+test("offers sign-in when the session expires while checking an earlier approval", async ({
+  page,
+}) => {
+  await start(page, true, true, true, undefined, "approvalExpired");
+  await button(page, /^Bring a workspace from sync/).click();
+  await page.getByLabel("Email address").fill(email);
+  await button(page, "Sign in").click();
+  await button(page, "Continue").click();
+  await button(page, "Select workspace Flora Jade Iris").click();
+  await button(page, "Check approval").click();
+  await expect(page.getByRole("alert")).toContainText(
+    "Your sign-in is no longer active.",
+  );
+  await expect(button(page, "Sign in to Situate")).toBeVisible();
+  expect(await requests(page, "sync_pairing")).toEqual([]);
+});
+
+test("a blocked catalog can be retried without another sign-in", async ({
+  page,
+}) => {
+  await start(page, true, true, false, "syncManagement.busy");
+  await button(page, /^Bring a workspace from sync/).click();
+  await page.getByLabel("Email address").fill(email);
+  await button(page, "Sign in").click();
+  await button(page, "Continue").click();
+  await expect(page.getByRole("alert")).toContainText(
+    "Another sync action is in progress.",
+  );
+  await expect(button(page, /^Select workspace/)).toHaveCount(0);
+  await expect(button(page, "Sign in to Situate")).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await button(page, "Retry").click();
+  await button(page, "Select workspace Flora Jade Iris").click();
+  await expect(
+    page.getByRole("heading", { name: "Unlock this workspace" }),
+  ).toBeVisible();
+  expect(
+    (await requests(page)).filter(({ action }) => action === "catalog"),
+  ).toEqual([
+    { action: "catalog", email },
+    { action: "catalog", email },
+  ]);
+  expect(
+    (await requests(page, "sync_account")).map(({ action }) => action),
+  ).toEqual(["savedAccounts", "session"]);
+});
+
+test("an expired catalog sign-in can be recovered with a new code", async ({
+  page,
+}) => {
+  await start(page, true, true, false, "syncRestore.signInAgain");
+  await button(page, /^Bring a workspace from sync/).click();
+  await page.getByLabel("Email address").fill(email);
+  await button(page, "Sign in").click();
+  await button(page, "Continue").click();
+
+  await expect(page.getByRole("alert")).toContainText(
+    "Your sign-in is no longer active.",
+  );
+  await expect(button(page, /^Select workspace/)).toHaveCount(0);
+  await button(page, "Sign in to Situate").click();
+  await expect(button(page, alternateEmail)).toBeVisible();
+  expect((await requests(page)).slice(1)).toEqual([
+    { action: "catalog", email },
+  ]);
+  await button(page, "Use another email").click();
+  await page.getByLabel("Email address").fill(email);
+  await button(page, "Sign in").click();
+  await page.getByLabel("Email code").fill("731204");
+  await button(page, "Verify code").click();
+  await button(page, "Continue").click();
+
+  await button(page, "Select workspace Flora Jade Iris").click();
+  await expect(page.getByText("Flora Jade Iris")).toBeVisible();
+  expect((await requests(page)).slice(1)).toEqual([
+    { action: "catalog", email },
+    { action: "catalog", email },
+    { action: "access", email, selected: { ...owner, copy } },
+  ]);
+  expect(
+    (await requests(page, "sync_account")).map(({ action }) => action),
+  ).toEqual([
+    "savedAccounts",
+    "session",
+    "savedAccounts",
+    "session",
+    "requestCode",
+    "verifyCode",
+  ]);
+});
+
 test("restores the selected copy only after explicit download and resumes the same folder", async ({
   page,
 }) => {
@@ -182,15 +418,13 @@ test("restores the selected copy only after explicit download and resumes the sa
   await expect(
     page.getByRole("heading", { name: "Synced workspaces" }),
   ).toBeVisible();
-  await expect(
-    page.getByRole("listitem").getByText(/^[0-9a-f]{4} [0-9a-f]{4}$/u),
-  ).toHaveText(["5ca3 c27b", "1c3d 77ff"]);
-  await button(page, "Select workspace 1c3d 77ff").click();
-  await expect(button(page, "Approve on another device")).toHaveCount(0);
+  await expect(page.locator(".restore-catalog .sync-identity-name")).toHaveText(
+    ["Kiwi Atlas Chai", "Flora Jade Iris"],
+  );
+  await button(page, "Select workspace Flora Jade Iris").click();
+  await expect(button(page, "Send device request")).toHaveCount(0);
   await page.getByText("Can’t unlock this workspace?", { exact: true }).click();
-  await expect(
-    page.getByText(/Signing in doesn’t unlock the workspace/),
-  ).toBeVisible();
+  await expect(page.getByText(/Signing in alone isn’t enough/)).toBeVisible();
   await button(page, "Use recovery key").click();
   const key = page.getByLabel("Workspace recovery key");
   await expect(key).toBeFocused();
@@ -256,22 +490,31 @@ test("pairs only the explicitly selected copy and device before offering a downl
   await page.getByLabel("Email address").fill(email);
   await button(page, "Sign in").click();
   await button(page, "Continue").click();
-  await button(page, "Select workspace 5ca3 c27b").click();
-  await expect(button(page, "Approve on another device")).toHaveCount(0);
+  await button(page, "Select workspace Kiwi Atlas Chai").click();
+  await expect(button(page, "Send device request")).toHaveCount(0);
   await page.getByRole("button", { name: "Back", exact: true }).click();
-  await button(page, "Select workspace 1c3d 77ff").click();
-  await expect(button(page, "Approve on another device")).toBeDisabled();
+  await button(page, "Select workspace Flora Jade Iris").click();
+  await expect(button(page, "Send device request")).toBeDisabled();
   await page
-    .getByRole("combobox", { name: "Approving device reference" })
+    .getByRole("combobox", { name: "Which device already has this workspace?" })
     .click();
   await expect(
-    page.getByRole("option", { name: "111a 88ba 8707" }),
+    page.getByRole("option", { name: "Tala Robin Onyx" }),
   ).toBeVisible();
-  await page.getByRole("option", { name: "f11f 88ba 8707" }).click();
+  await page.getByRole("option", { name: "Mira Dune Amber" }).click();
   await expect(
-    page.getByText("c1c6 bda8 965d 4c85 8113 f11f 88ba 8707", { exact: true }),
+    page.getByRole("combobox", {
+      name: "Which device already has this workspace?",
+    }),
+  ).toContainText("Mira Dune Amber");
+  await expect(page.getByText(/c1c6bda8|c1c6 bda8/)).toHaveCount(0);
+  expect(await requests(page, "sync_pairing")).toEqual([]);
+  await button(page, "Send device request").click();
+  await expect(
+    page
+      .getByRole("status")
+      .filter({ hasText: "On Mira Dune Amber, open Synchronization" }),
   ).toBeVisible();
-  await button(page, "Approve on another device").click();
   await expect(page.getByText("731204", { exact: true })).toBeVisible();
   expect(await requests(page, "sync_pairing")).toEqual([
     { action: "start", email, selected: { ...owner, copy }, approver: laptop },
@@ -288,5 +531,7 @@ test("pairs only the explicitly selected copy and device before offering a downl
   expect((await requests(page)).map(({ action }) => action)).toEqual([
     "availability",
     "catalog",
+    "access",
+    "access",
   ]);
 });

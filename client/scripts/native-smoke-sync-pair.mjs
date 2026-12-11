@@ -1,7 +1,14 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
-import { lstat, readdir, readFile, realpath } from "node:fs/promises";
+import {
+  lstat,
+  readdir,
+  readFile,
+  realpath,
+  rename,
+  writeFile,
+} from "node:fs/promises";
 import { createServer } from "node:net";
 import { dirname, join, relative } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -32,9 +39,12 @@ const taskBytes = (title, id) =>
 const afterResolution = "A new note after the conflict.\n";
 const frostSha256 =
   "c6b153c4a9fac040f6475ae13f4812c7e030c2fadf5049a6e510a64b5b74aacc";
-const afterStop = "This note stays on the publishing device and synced copy.\n";
+const afterStop = "Prune the apple tree this weekend.\n";
+const stoppedEdit = "A new note after the conflict. Check the frost cover.\n";
 const offlineNotePath = "before-closing.md";
 const offlineNote = Buffer.from("Check on the seedlings before the evening.\n");
+const waitClosePath = "water-before-closing.md";
+const waitCloseNote = "Water the seedlings tomorrow morning.\n";
 
 async function verifyNewDirectory(workspace) {
   const root = join(workspace, "greenhouse");
@@ -82,12 +92,15 @@ export async function pairBridge(
   { publisher, receiver },
   {
     authorization,
+    reconnectOnly,
     verifyDenied,
     verifyOffline,
     verifyOfflineClose,
     verifyDirectoryAbsent,
     verifyDirectoryReceived,
     verifyWriteReceived,
+    observeReconnect,
+    observeWaitClose,
   },
 ) {
   const messages = new Map();
@@ -97,6 +110,9 @@ export async function pairBridge(
   const attempt = "[0-9a-f]{64}";
   const request = new RegExp(`^${attempt}$`, "u");
   const offer = new RegExp(`^${reference}:${attempt}$`, "u");
+  const nickname = "[A-Za-z]{2,6}(?: [A-Za-z]{2,6}){2}";
+  const namePair = new RegExp(`^${nickname}:${nickname}$`, "u");
+  const encodedNames = /^(?:[0-9a-f]{2}){17,41}$/u;
   const anchors = /^[0-9a-f]{40}:[0-9a-f]{40}$/u;
   const bindingId = /^[a-f0-9-]{36}$/u;
   const authorizationFields = {
@@ -114,11 +130,18 @@ export async function pairBridge(
   };
   const fields = {
     references: ["publisher", new RegExp(`^${reference}:${reference}$`)],
+    names: ["publisher", encodedNames],
     deniedOffer: ["receiver", offer],
+    deniedOfferNames: ["receiver", encodedNames],
+    offerNames: ["receiver", encodedNames],
     awaitDenial: ["publisher", request],
     denied: ["receiver", request],
     denialSeen: ["publisher", request],
     offer: ["receiver", offer],
+    restoredOffline: ["receiver", /^1$/u],
+    restoredOnline: ["receiver", /^1$/u],
+    restoredUpload: ["receiver", /^[0-9a-f]{40}$/u],
+    restoredReceived: ["publisher", /^1$/u],
     binding: ["receiver", bindingId],
     closeOffline: ["receiver", /^[1-9][0-9]{12}$/u],
     offlineClosed: ["receiver", /^1$/],
@@ -169,11 +192,21 @@ export async function pairBridge(
     stopped: ["receiver", /^1$/],
     last: ["publisher", /^1$/],
     reopenPaused: ["receiver", /^1$/],
+    reconnectCancel: ["receiver", /^1$/],
+    reconnectReady: ["publisher", /^1$/],
+    reconnected: ["receiver", /^1$/],
+    readyToWait: ["publisher", /^1$/],
+    waitCloseOffline: ["receiver", /^[1-9][0-9]{12}$/u],
+    waitCloseOnline: ["receiver", /^1$/],
+    waitCloseDone: ["receiver", /^1$/],
+    unreadableSync: ["receiver", /^1$/],
+    unreadableClosed: ["receiver", /^1$/],
   };
   async function exchange(line) {
     const [role, key, value, ...extra] = line.split(" ");
     if (!["publisher", "receiver"].includes(role) || extra.length) return "!";
     if (key === "authorization" && !value) return authorization ? "1" : "";
+    if (key === "reconnectOnly" && !value) return reconnectOnly ? "1" : "";
     if (Object.hasOwn(authorizationFields, key)) {
       if (!authorization) return "!";
       if (value === undefined) return messages.get(key) ?? "";
@@ -220,6 +253,11 @@ export async function pairBridge(
     if (value === undefined) return messages.get(key) ?? "";
     const [writer, pattern] = fields[key];
     if (role !== writer || !pattern.test(value) || messages.has(key))
+      return "!";
+    if (
+      (key === "names" || key === "deniedOfferNames" || key === "offerNames") &&
+      !namePair.test(Buffer.from(value, "hex").toString("utf8"))
+    )
       return "!";
     if (key === "deniedOffer" || key === "offer") {
       const [requester, id] = value.split(":");
@@ -274,6 +312,11 @@ export async function pairBridge(
       await verifyDirectoryReceived();
     }
     const requires = {
+      restoredOffline: "offer",
+      restoredOnline: "restoredOffline",
+      restoredUpload: "restoredOnline",
+      restoredReceived: "restoredUpload",
+      binding: "restoredReceived",
       closeOffline: "binding",
       offlineClosed: "closeOffline",
       offlineReopen: "offlineClosed",
@@ -286,7 +329,7 @@ export async function pairBridge(
       publisherEdited: "publisherOnline",
       conflictOnline: "publisherEdited",
       resolutionSent: "conflictOnline",
-      continued: "resolutionSent",
+      continued: reconnectOnly ? "binding" : "resolutionSent",
       firstMixOffline: "continued",
       firstMixNote: "firstMixOffline",
       firstMixChat: "firstMixNote",
@@ -314,15 +357,26 @@ export async function pairBridge(
       draftStored: "receiveHead",
       draftNewHead: "draftStored",
       draftUpdated: "draftNewHead",
-      stopped: "draftUpdated",
+      stopped: reconnectOnly ? "continued" : "draftUpdated",
       last: "stopped",
       reopenPaused: "last",
+      reconnectCancel: "reopenPaused",
+      reconnectReady: "reconnectCancel",
+      reconnected: "reconnectReady",
+      readyToWait: "reconnected",
+      waitCloseOffline: "readyToWait",
+      waitCloseOnline: "waitCloseOffline",
+      waitCloseDone: "waitCloseOnline",
+      unreadableSync: "waitCloseDone",
+      unreadableClosed: "unreadableSync",
     };
     if (Object.hasOwn(requires, key) && !messages.has(requires[key]))
       return "!";
-    if (key === "closeOffline" || key === "offline") receiver.setOnline(false);
+    if (["restoredOffline", "closeOffline", "offline"].includes(key))
+      receiver.setOnline(false);
     if (key === "offlineClosed") await verifyOfflineClose();
-    if (key === "offlineReopen") receiver.setOnline(true);
+    if (key === "restoredOnline" || key === "offlineReopen")
+      receiver.setOnline(true);
     if (key === "conflictOffline") {
       await verifyWriteReceived();
       receiver.setOnline(false);
@@ -338,6 +392,39 @@ export async function pairBridge(
       receiver.setOnline(true);
     if (key === "draftReady") publisher.setOnline(false);
     if (key === "draftOnline") publisher.setOnline(true);
+    if ((key === "stopped" && observeReconnect) || key === "reconnectReady") {
+      if (!observeReconnect) return "!";
+      try {
+        await observeReconnect(
+          key,
+          messages.get("binding"),
+          messages.get("references").split(":")[0],
+        );
+      } catch (error) {
+        console.error(`Reconnect checkpoint ${key}: ${error.message}`);
+        return "!";
+      }
+    }
+    if (key === "readyToWait" && !reconnectOnly) return "!";
+    if (
+      [
+        "waitCloseOffline",
+        "waitCloseOnline",
+        "waitCloseDone",
+        "unreadableSync",
+        "unreadableClosed",
+      ].includes(key)
+    ) {
+      if (!reconnectOnly || !observeWaitClose) return "!";
+      try {
+        await observeWaitClose(key, value);
+      } catch (error) {
+        console.error(`Close checkpoint ${key}: ${error.message}`);
+        return "!";
+      }
+      if (key === "waitCloseOffline") receiver.setOnline(false);
+      if (key === "waitCloseOnline") receiver.setOnline(true);
+    }
     messages.set(key, value);
     return "";
   }
@@ -414,6 +501,203 @@ async function receiverWorkspace(root, expectedOpen = true) {
     /^workspace-smoke-[0-9]+\/Paired garden$/,
   );
   return installed;
+}
+
+function reconnectObservations(root) {
+  const source = join(root, "publisher", "Garden");
+  const expectText = async (workspace, path, text) =>
+    assert.equal(await readFile(join(workspace, path), "utf8"), text);
+  const destinations = async () => {
+    const parents = (await readdir(root)).filter((name) =>
+      /^workspace-smoke-[0-9]+$/u.test(name),
+    );
+    return await Promise.all(
+      parents
+        .sort()
+        .map(async (name) => [name, (await readdir(join(root, name))).sort()]),
+    );
+  };
+  const pin = async (role, copy, binding) => {
+    const directory = join(root, role, "sync-pins");
+    const names = (await readdir(directory)).filter((name) =>
+      name.endsWith(".pin"),
+    );
+    assert.equal(names.length, 1, `Expected one ${role} synchronization pin`);
+    if (binding) assert.equal(names[0], `${binding}.pin`);
+    const bytes = await readFile(join(directory, names[0]));
+    assert.equal(bytes.length, 262);
+    assert.ok(bytes.subarray(0, 9).equals(Buffer.from("SITSYNP\0\x01")));
+    // Pin v1 places the copy in the scope and the key reference before the checksum.
+    assert.equal(bytes.subarray(73, 89).toString("hex"), copy);
+    const keyRef = bytes.subarray(-36, -20);
+    assert.ok(
+      keyRef.some((byte) => byte !== 0),
+      "Expected a stored content key reference",
+    );
+    return {
+      bytes,
+      scopeAndGenesis: bytes.subarray(9, 137),
+      counter: bytes.readBigUInt64BE(137),
+      epochAndRecoveryGeneration: bytes.subarray(177, 193),
+      keyRef,
+    };
+  };
+  const folder = async () => {
+    const path = await receiverWorkspace(root);
+    const { dev, ino } = await lstat(path, { bigint: true });
+    return { path, dev, ino };
+  };
+  const cursor = async (role) => {
+    const directory = join(root, role, "sync-integration-v2");
+    const names = (await readdir(directory)).filter((name) =>
+      /^[\da-f-]{36}$/u.test(name),
+    );
+    assert.equal(names.length, 1, `Expected one ${role} integration cursor`);
+    if (role === "receiver") assert.equal(names[0], original.binding);
+    const bytes = await readFile(join(directory, names[0]));
+    const state = JSON.parse(bytes.subarray(32));
+    assert.ok(
+      state.integrated?.head && Number.isSafeInteger(state.integrated_at),
+    );
+    return state;
+  };
+  const preference = join(root, "receiver", "sync-pilot-v1.json");
+  const unreadablePreference = '{"enabled":true}\n';
+  const replacePreference = async (before, after) => {
+    assert.ok((await lstat(preference)).isFile());
+    assert.equal(await readFile(preference, "utf8"), before);
+    const stage = `${preference}.smoke-close`;
+    await writeFile(stage, after, { flag: "wx", mode: 0o600 });
+    await rename(stage, preference);
+  };
+  let original;
+  let beforeWaitedClose;
+  let beforeUnreadableClose;
+  return {
+    async observeWaitClose(stage, value) {
+      const closed = stage === "waitCloseDone" || stage === "unreadableClosed";
+      assert.equal(
+        await receiverWorkspace(root, !closed),
+        original.installed.path,
+      );
+      const current = await cursor("receiver");
+      if (stage === "unreadableSync") {
+        beforeUnreadableClose = current;
+        await replacePreference("true\n", unreadablePreference);
+        return;
+      }
+      if (stage === "unreadableClosed") {
+        assert.equal(
+          current.integrated_at,
+          beforeUnreadableClose.integrated_at,
+        );
+        assert.deepEqual(current.integrated, beforeUnreadableClose.integrated);
+        await expectText(original.installed.path, waitClosePath, waitCloseNote);
+        await replacePreference(unreadablePreference, "true\n");
+        return;
+      }
+      if (stage === "waitCloseOffline") {
+        assert.equal(current.integrated_at, Number(value));
+        beforeWaitedClose = current;
+        return;
+      }
+      await expectText(original.installed.path, waitClosePath, waitCloseNote);
+      if (closed) {
+        assert.ok(current.integrated_at > beforeWaitedClose.integrated_at);
+        assert.notDeepEqual(
+          current.integrated.head,
+          beforeWaitedClose.integrated.head,
+        );
+        await assert.rejects(
+          lstat(
+            join(
+              root,
+              "receiver",
+              "sync-mutation-journal",
+              `${original.binding}.pending`,
+            ),
+          ),
+          { code: "ENOENT" },
+        );
+      } else {
+        assert.equal(current.integrated_at, beforeWaitedClose.integrated_at);
+        assert.deepEqual(current.integrated, beforeWaitedClose.integrated);
+        await assert.rejects(lstat(join(source, waitClosePath)), {
+          code: "ENOENT",
+        });
+      }
+    },
+    async observe(stage, binding, copy) {
+      const installed = await folder();
+      const receiver = await pin("receiver", copy, binding);
+      if (stage === "stopped") {
+        original = {
+          installed,
+          destinations: await destinations(),
+          binding,
+          copy,
+          receiver,
+          publisher: await pin("publisher", copy),
+        };
+        await expectText(installed.path, "continued.md", afterResolution);
+        await assert.rejects(lstat(join(source, "pruning.md")), {
+          code: "ENOENT",
+        });
+      } else {
+        assert.deepEqual(installed, original.installed);
+        assert.ok(
+          receiver.bytes.equals(original.receiver.bytes),
+          "The stopped checkpoint changed",
+        );
+        const publisher = await pin("publisher", copy);
+        assert.equal(
+          publisher.counter,
+          original.publisher.counter + 1n,
+          "Only the publisher should advance the log while the receiver is stopped",
+        );
+        await expectText(installed.path, "continued.md", stoppedEdit);
+        await expectText(source, "pruning.md", afterStop);
+      }
+      await expectText(source, "continued.md", afterResolution);
+      await assert.rejects(lstat(join(installed.path, "pruning.md")), {
+        code: "ENOENT",
+      });
+      await assert.rejects(lstat(join(source, "Gate recovery.md")), {
+        code: "ENOENT",
+      });
+    },
+    async verify() {
+      assert.deepEqual(await folder(), original.installed);
+      assert.deepEqual(await destinations(), original.destinations);
+      const { copy, binding } = original;
+      for (const role of ["publisher", "receiver"]) {
+        const current = await pin(
+          role,
+          copy,
+          role === "receiver" ? binding : undefined,
+        );
+        for (const field of [
+          "scopeAndGenesis",
+          "epochAndRecoveryGeneration",
+          "keyRef",
+        ]) {
+          assert.ok(
+            current[field].equals(original[role][field]),
+            `The ${role} pin changed: ${field}`,
+          );
+        }
+      }
+      for (const workspace of [source, original.installed.path]) {
+        await expectText(workspace, "continued.md", stoppedEdit);
+        await expectText(workspace, "pruning.md", afterStop);
+        await expectText(workspace, waitClosePath, waitCloseNote);
+      }
+      assert.deepEqual(
+        (await cursor("publisher")).integrated,
+        (await cursor("receiver")).integrated,
+      );
+    },
+  };
 }
 
 async function verifyInterruptedReceive(root, { binding, time }) {
@@ -520,7 +804,7 @@ export function authorizationObservations(root) {
 }
 
 export async function runSyncPairSmoke(executable, { syncPair, signal }) {
-  const { root, owner, sync, authorization } = syncPair;
+  const { root, owner, sync, authorization, reconnectOnly } = syncPair;
   validateSyncHandoff(sync);
   const paths = syncSocketPaths(join(root, ".."));
   const resources = [];
@@ -538,12 +822,18 @@ export async function runSyncPairSmoke(executable, { syncPair, signal }) {
     const publisher = await relay(paths.api);
     const receiver = await relay(paths.api);
     const mail = await relay(paths.mail);
+    const reconnect = reconnectObservations(root);
     const bridge = await pairBridge(
       join(dirname(paths.api), "pair.sock"),
       { publisher, receiver },
       {
         authorization: authorization
           ? authorizationObservations(root)
+          : undefined,
+        reconnectOnly,
+        observeReconnect: reconnectOnly ? reconnect.observe : undefined,
+        observeWaitClose: reconnectOnly
+          ? reconnect.observeWaitClose
           : undefined,
         verifyDenied: async () => {
           assert.ok(
@@ -602,6 +892,8 @@ export async function runSyncPairSmoke(executable, { syncPair, signal }) {
         args: [`--sync-workspace-smoke=${role}`],
         env: {
           SITUATE_SMOKE_ROOT: directory,
+          SITUATE_SMOKE_SEED_PAIRED_PLUGIN:
+            role === "publisher" && !authorization ? "1" : "",
           TMPDIR: join(directory, "scratch"),
         },
         phase: `synchronization ${role}`,
@@ -610,7 +902,8 @@ export async function runSyncPairSmoke(executable, { syncPair, signal }) {
         expectedBlockingStage,
       });
     const receive = async () => {
-      if (authorization) return launch("receiver", profiles[1]);
+      if (authorization || reconnectOnly)
+        return launch("receiver", profiles[1]);
       await launch(
         "receiver",
         profiles[1],
@@ -635,6 +928,18 @@ export async function runSyncPairSmoke(executable, { syncPair, signal }) {
       return;
     }
     const source = join(root, "publisher", "Garden");
+    const restoredFile = "after-restore.md";
+    const expected = "Seeds.\n";
+    for (const workspace of [source, await receiverWorkspace(root)]) {
+      assert.equal(
+        await readFile(join(workspace, restoredFile), "utf8"),
+        expected,
+      );
+    }
+    if (reconnectOnly) {
+      await reconnect.verify();
+      return;
+    }
     const installed = await receiverWorkspace(root);
     await verifyPairResolution(source, installed);
     for (const workspace of [source, installed]) {
@@ -716,9 +1021,9 @@ export async function runSyncPairSmoke(executable, { syncPair, signal }) {
     });
     assert.deepEqual(await readdir(join(installed, ".situate/drafts")), []);
     for (const workspace of [source, installed]) {
-      assert.deepEqual(
-        await readFile(join(workspace, "continued.md")),
-        Buffer.from(afterResolution),
+      assert.equal(
+        await readFile(join(workspace, "continued.md"), "utf8"),
+        afterResolution,
       );
       await verifyNewDirectory(workspace);
       const frost = await readFile(join(workspace, "frost.md"));
@@ -727,11 +1032,7 @@ export async function runSyncPairSmoke(executable, { syncPair, signal }) {
         frostSha256,
       );
     }
-    assert.ok(
-      (await readFile(join(source, "pruning.md"))).equals(
-        Buffer.from(afterStop),
-      ),
-    );
+    assert.equal(await readFile(join(source, "pruning.md"), "utf8"), afterStop);
     await assert.rejects(lstat(join(installed, "pruning.md")), {
       code: "ENOENT",
     });

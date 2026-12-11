@@ -220,6 +220,35 @@ fn legacy_state(root: &Path, package: &sources::PackageRevision) {
 }
 
 #[test]
+fn device_migration_can_open_pre_incarnation_state_without_an_intermediate_app() {
+    let root = root();
+    let package = install(root.path(), "sample", &[]);
+    legacy_state(root.path(), &package);
+    let data = tempfile::tempdir().unwrap();
+    let activation =
+        crate::plugins::device_activation::DeviceActivation::prepare(root.path(), data.path())
+            .unwrap();
+    let listing = runtime::list(root.path()).unwrap();
+    assert!(listing.plugins[0].enabled);
+    assert_eq!(
+        listing.plugins[0].revision.as_deref(),
+        Some(package.revision.as_str())
+    );
+    assert!(!root.path().join(".situate/plugin-state.json").exists());
+    assert!(
+        !root
+            .path()
+            .join(".situate/plugins/sample/.runtime/runtime-state.json")
+            .exists()
+    );
+    drop(activation);
+    let _reopened =
+        crate::plugins::device_activation::DeviceActivation::prepare(root.path(), data.path())
+            .unwrap();
+    assert!(runtime::check_enabled(root.path(), "sample").is_ok());
+}
+
+#[test]
 fn migration_external_deletion_reopen_and_fresh_identity_never_resurrect_state() {
     let root = root();
     let package = install(root.path(), "sample", &[]);

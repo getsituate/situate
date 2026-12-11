@@ -25,6 +25,13 @@ This register records known implementation and verification gaps that affect mai
 
 *Owner and follow-up:* The client maintainers should review the remaining upgrade paths when revising desktop release compatibility. Remove the reader and its dependency only after verifying that no supported upgrade needs it, including direct upgrades that skip intermediate releases. The time since the AES-256-GCM rollout alone does not establish that old records have been migrated.
 
+[[debt-legacy-plugin-activation]]
+==== Legacy plugin activation records
+
+*Status:* Open. Older desktop releases store plugin activation and its publication receipts inside the workspace. Upgrades must retain those records on the originating device. Historical synchronization bundles may also contain activation records; clients must read them without authorizing execution or treating an activation difference as a change to portable plugin data.
+
+*Owner and follow-up:* Client maintainers should review the compatibility code no earlier than six months after the last public version that writes the old format was published. Remove only paths that no supported version pair, direct upgrade, interrupted migration, or retained synchronization revision still needs. Keep a safe reader or migration for any older data that must remain recoverable. See link:{architecture-repository-root}/requirements/data/requirements/REQ-0069-preserve-workspace-version-compatibility.md[REQ-0069].
+
 [[debt-ios-bundled-cryptography]]
 ==== Bundled cryptography on iOS
 

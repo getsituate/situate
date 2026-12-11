@@ -18,7 +18,8 @@ import {
 import ErrorDialog from "../errors/ErrorDialog.vue";
 import { syncAccountDeletion } from "./account-deletion";
 import type { RestoreAccount } from "./restore";
-import { fullReference, shortReference } from "./pairing-references";
+import SyncIdentity from "./SyncIdentity.vue";
+import { syncName } from "./sync-names";
 
 const props = defineProps<{ email: string; canDownload: boolean }>();
 const emit = defineEmits<{
@@ -229,8 +230,8 @@ async function confirm() {
           :aria-labelledby="`${id}-copies`"
           class="affected-workspaces"
         >
-          <li v-for="copy in copies" :key="copy" :title="fullReference(copy)">
-            {{ shortReference(copy, copies) }}
+          <li v-for="copy in copies" :key="copy">
+            <SyncIdentity kind="workspace" :name="syncName(copy, copies)" />
           </li>
         </ul>
         <p v-else>{{ t("syncRestore.noCopies") }}</p>

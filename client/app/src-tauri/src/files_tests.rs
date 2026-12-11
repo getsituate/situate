@@ -813,7 +813,11 @@ fn sync_can_capture_a_durable_draft_without_allowing_writes_during_editing() {
     let captured =
         with_capture_store(&session, root.path(), |store| store.drafts().unwrap()).unwrap();
     assert_eq!(captured, vec![draft]);
-    assert!(with_sync_writer(&session, root.path(), |_| ()).is_err());
+    let stamp = sync_capture_stamp(&session).unwrap();
+    assert!(matches!(
+        with_sync_writer(&session, root.path(), &stamp, |_| ()),
+        Err(PrepareError::SourceBusy)
+    ));
 }
 
 #[test]

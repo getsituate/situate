@@ -20,6 +20,7 @@ const id = useId();
 const open = ref(false);
 const attention = computed(
   () =>
+    props.sync.status === "previousUnavailable" ||
     props.sync.transfer?.state === "attention" ||
     (!!props.sync.exchange && exchangeNeedsAttention(props.sync.exchange)),
 );

@@ -47,6 +47,22 @@ test("only publication for the selected workspace closes it within the grace per
   }
 });
 
+test("confirmed publication closes the workspace even after the close prompt appears", () => {
+  const { scope, close, attempt } = start();
+  try {
+    attempt.request("garden", working);
+    vi.advanceTimersByTime(3100);
+    expect(attempt.pending.value?.phase).toBe("choice");
+
+    attempt.published("garden");
+    attempt.published("garden");
+    expect(close).toHaveBeenCalledExactlyOnceWith("garden", false);
+    expect(attempt.pending.value).toBeUndefined();
+  } finally {
+    scope.stop();
+  }
+});
+
 test("a terminal check received before its acknowledgement closes only the bound workspace", async () => {
   const { scope, close, attempt } = start();
   try {
@@ -92,12 +108,15 @@ test("keep open ignores a native check that finishes later", async () => {
           acknowledge = resolve;
         }),
     );
+    vi.advanceTimersByTime(3100);
+    expect(attempt.pending.value?.phase).toBe("choice");
     attempt.choose("keep");
     acknowledge({
       ...exchange,
       phase: "quiet",
       checkId: 8,
       knownPending: false,
+      lastIntegratedAt: 1234,
     });
     await Promise.resolve();
     expect(close).not.toHaveBeenCalled();

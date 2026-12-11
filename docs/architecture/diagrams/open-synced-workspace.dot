@@ -6,7 +6,7 @@ digraph OpenSyncedWorkspace {
   entry [label="Bring a workspace from sync"];
   sign_in [label="Sign in if needed"];
   select [label="Select the workspace"];
-  method [label="How to grant\naccess?", shape=diamond, margin="0.1,0.06"];
+  method [label="Workspace\naccess?", shape=diamond, margin="0.1,0.06"];
   approve [label="Approve on an\nauthorized device"];
   key [label="Enter the workspace\nrecovery key"];
   location [label="Choose the local folder"];
@@ -15,6 +15,7 @@ digraph OpenSyncedWorkspace {
 
   entry -> sign_in -> select -> method;
   method -> approve -> location;
+  method -> location [label=<<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="5"><TR><TD>Already verified</TD></TR></TABLE>>, minlen=2];
   method -> key -> location;
   location -> download;
   download -> open [label=<<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="4"><TR><TD>Local copy ready</TD></TR></TABLE>>];

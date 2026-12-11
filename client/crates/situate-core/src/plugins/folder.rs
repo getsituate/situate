@@ -46,12 +46,29 @@ pub(super) fn replace(dir: &Dir, name: &str, bytes: &[u8]) -> Result<bool, Strin
     Ok(sync_directory(dir).is_ok())
 }
 
+pub(super) fn read_identity(marker: &Dir) -> Result<Option<String>, String> {
+    read(marker, "identity")?
+        .map(|bytes| {
+            let id = String::from_utf8(bytes).map_err(|_| INVALID)?;
+            uuid::Uuid::parse_str(&id).map_err(|_| INVALID)?;
+            Ok(id)
+        })
+        .transpose()
+}
+
+pub(super) fn existing_incarnation(root: &Path, id: &str) -> Result<Option<String>, String> {
+    let plugin = plugin(root, id)?;
+    optional_child(&plugin, ".runtime")
+        .map_err(|error| error.to_string())?
+        .map(|marker| read_identity(&marker))
+        .transpose()
+        .map(Option::flatten)
+}
+
 pub fn incarnation(root: &Path, id: &str) -> Result<String, String> {
     let dir = plugin(root, id)?;
     let marker = metadata(&dir)?;
-    if let Some(bytes) = read(&marker, "identity")? {
-        let id = String::from_utf8(bytes).map_err(|_| INVALID)?;
-        uuid::Uuid::parse_str(&id).map_err(|_| INVALID)?;
+    if let Some(id) = read_identity(&marker)? {
         return Ok(id);
     }
     if read(&marker, STATE)?.is_some() {
@@ -72,10 +89,7 @@ pub fn incarnation(root: &Path, id: &str) -> Result<String, String> {
             Ok(id)
         }
         Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
-            let bytes = read(&marker, "identity")?.ok_or(INVALID)?;
-            let id = String::from_utf8(bytes).map_err(|_| INVALID)?;
-            uuid::Uuid::parse_str(&id).map_err(|_| INVALID)?;
-            Ok(id)
+            read_identity(&marker)?.ok_or_else(|| INVALID.into())
         }
         Err(_) => Err(INVALID.into()),
     }
@@ -141,9 +155,13 @@ pub(super) fn records(root: &Path) -> Result<Vec<(String, Dir)>, String> {
     let Some(inventory) = inventory(root).map_err(|e| e.to_string())? else {
         return Ok(vec![]);
     };
+    records_in(&inventory)
+}
+
+pub(super) fn records_in(inventory: &Dir) -> Result<Vec<(String, Dir)>, String> {
     let mut records = vec![];
-    for id in directory_names(&inventory, valid_id).map_err(|e| e.to_string())? {
-        let plugin = child(&inventory, &id).map_err(|e| e.to_string())?;
+    for id in directory_names(inventory, valid_id).map_err(|e| e.to_string())? {
+        let plugin = child(inventory, &id).map_err(|e| e.to_string())?;
         if let Some(marker) = optional_child(&plugin, ".runtime").map_err(|e| e.to_string())? {
             if records.len() == MAX_PACKAGES {
                 return Err(PluginError::TooLarge.to_string());

@@ -20,13 +20,13 @@ const MAX_BYTES: usize = 12 * 1024 * 1024;
 const MAX_INFLATED: usize = 64 * 1024 * 1024;
 const MAX_FILE: u64 = 2 * MAX_TEXT;
 
-#[derive(Serialize, PartialEq, Eq)]
+#[derive(Clone, Serialize, PartialEq, Eq)]
 struct Entry {
     path: String,
     bytes: Option<Vec<u8>>,
 }
 
-#[derive(Serialize, PartialEq, Eq)]
+#[derive(Clone, Serialize, PartialEq, Eq)]
 #[serde(transparent)]
 pub(crate) struct Records(Vec<Entry>);
 
@@ -170,6 +170,13 @@ fn publication_attempt(name: &str) -> Option<&str> {
 }
 
 impl Records {
+    pub(crate) fn without_activation(mut self) -> Self {
+        self.0.retain(|entry| {
+            !classify(&entry.path, entry.bytes.is_none()).is_ok_and(|kind| kind == Kind::Activation)
+        });
+        self
+    }
+
     pub(crate) fn added_inactive_package(&self, before: &Records) -> io::Result<Option<String>> {
         let local: BTreeMap<_, _> = before
             .0
@@ -368,7 +375,7 @@ impl Records {
         check(dir, &format!("plugins/{id}"), &paths)
     }
 
-    pub(crate) fn capture(root: &Path) -> io::Result<Self> {
+    pub(crate) fn capture(root: &Path, include_activation: bool) -> io::Result<Self> {
         let root = storage::workspace(&std::path::absolute(root)?).map_err(io::Error::other)?;
         let marker = root.open_dir_nofollow(".situate")?;
         let mut plugins = false;
@@ -410,6 +417,7 @@ impl Records {
                 &mut records.0,
                 &mut remaining,
                 &mut deleted,
+                include_activation,
             )?;
             records.0.sort_unstable_by(|a, b| a.path.cmp(&b.path));
             if !deleted.is_empty() {
@@ -729,6 +737,7 @@ fn scan(
     records: &mut Vec<Entry>,
     remaining: &mut usize,
     deleted: &mut HashSet<String>,
+    include_activation: bool,
 ) -> io::Result<()> {
     for entry in dir.entries()? {
         let entry = entry?;
@@ -757,6 +766,7 @@ fn scan(
             continue;
         }
         match classify(&path, metadata.is_dir())? {
+            Kind::Activation if !include_activation => continue,
             Kind::Local if name == "credentials.json" => continue,
             Kind::Local => {
                 if read(dir, name, 8)? != b"complete" {
@@ -788,6 +798,7 @@ fn scan(
                 records,
                 remaining,
                 deleted,
+                include_activation,
             )?;
         } else {
             #[cfg(unix)]

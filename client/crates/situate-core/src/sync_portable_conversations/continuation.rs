@@ -8,8 +8,10 @@ use super::{
     *,
 };
 use crate::{
-    conversation_history::portable::{Continuation, completed_continuation, retained_history},
-    durable_storage::{exchange_directories, sync_directory},
+    conversation_history::portable::{
+        Continuation, history_extension, identities, retained_history,
+    },
+    durable_storage::{exchange_directory_names, sync_directory},
 };
 
 pub enum ConversationChange<'a> {
@@ -38,7 +40,7 @@ impl StagedConversations {
         }
         let local = open_records(base, "portable-validation")?;
         let remote = open_records(self, "portable-validation")?;
-        let Some(changes) = completed_continuation(&local, &remote, limit)? else {
+        let Some(changes) = history_extension(&local, &remote, limit)? else {
             return Ok(None);
         };
         if stream::digest(&local, limit)? != before || stream::digest(&remote, limit)? != after {
@@ -86,8 +88,10 @@ impl ConversationContinuation<'_> {
             .conversations_directory(false)
             .map_err(io::Error::other)?
             .ok_or_else(invalid_bundle)?;
-        let id = self.changes.id;
-        let current = directory.open_dir_nofollow(&id)?;
+        let identities = identities::for_directory(&directory)?;
+        let wire = self.changes.id;
+        let id = identities.physical(&wire);
+        let current = directory.open_dir_nofollow(id)?;
         for entry in current.entries()? {
             let entry = entry?;
             if !entry.file_type()?.is_file()
@@ -99,10 +103,11 @@ impl ConversationContinuation<'_> {
                 return Err(io::ErrorKind::Unsupported.into());
             }
         }
-        let history = retained_history(destination, &id, self.changes.suffix.len())?;
+        let history = retained_history(destination, id, self.changes.suffix.len())?;
         let stage = open_records(self.stage, "portable-validation")?;
         let source = stage.dir.open_dir_nofollow("conversations")?;
-        let replacement = source.open_dir_nofollow(&id)?;
+        let replacement = source.open_dir_nofollow(&wire)?;
+        identities::localize(&replacement, &identities)?;
         let mut options = OpenOptions::new();
         options
             .write(true)
@@ -115,7 +120,7 @@ impl ConversationContinuation<'_> {
         sync_directory(&replacement)?;
         publish_attachments(&stage.dir, &destination.dir, &self.changes.attachments)?;
         // Metadata and its selected history must become visible together.
-        exchange_directories(&source, &directory, &id)?;
+        exchange_directory_names(&source, &wire, &directory, id)?;
         sync_directory(&directory)?;
         sync_directory(&source)?;
         if stream::digest(destination, self.limit)? != self.after {

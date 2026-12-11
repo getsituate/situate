@@ -707,6 +707,37 @@ fn failures_do_not_expose_partial_groups_and_uncertain_switch_is_not_replayed() 
     }
 }
 #[test]
+fn an_uncertain_device_local_switch_is_retained_across_reopen() {
+    let root = root();
+    let data = tempfile::tempdir().unwrap();
+    let original = package(root.path(), "sample", &[]);
+    let activation =
+        device_activation::DeviceActivation::prepare(root.path(), data.path()).unwrap();
+    let committed = activate(root.path(), std::slice::from_ref(&original));
+    assert_eq!(current(root.path()).unwrap(), Some(committed));
+    assert!(runtime::load(root.path(), "sample").is_ok());
+    let selected = [edit(root.path(), "sample", "export const value = 2;")];
+    let checked = checked_closure(root.path(), &selected).unwrap();
+    inject_failure("after-switch");
+    let uncertain = publish(root.path(), &selected, &checked, &[]).unwrap();
+    assert_eq!(uncertain.status, PublicationStatus::OutcomeUnknown);
+    assert!(
+        !root
+            .path()
+            .join(".situate/plugins/sample/.runtime/runtime-state.json")
+            .exists()
+    );
+    drop(activation);
+
+    let _reopened = device_activation::DeviceActivation::prepare(root.path(), data.path()).unwrap();
+    assert_eq!(current(root.path()).unwrap(), Some(uncertain.clone()));
+    assert_eq!(status(root.path(), &uncertain.attempt).unwrap(), uncertain);
+    assert!(runtime::load(root.path(), "sample").is_err());
+    assert!(publish(root.path(), &selected, &checked, &[]).is_err());
+    assert!(sources::at_revision(root.path(), &original).is_ok());
+}
+
+#[test]
 fn shared_writes_pin_enabled_legacy_before_changing_source() {
     let root = root();
     let original = package(root.path(), "legacy", &[]);

@@ -195,16 +195,16 @@ impl Service {
     }
 
     #[cfg(all(feature = "native-smoke", target_os = "macos"))]
-    pub(crate) fn hold_legacy_sign_in_for_smoke(
+    pub(crate) fn hold_account_for_smoke(
         &self,
         data: &std::path::Path,
-        email: &str,
+        hide_email: Option<&str>,
     ) -> Result<Option<std::fs::File>, Failure> {
         if !crate::native_smoke::sync::active() {
             return Err(Reason::Unavailable.into());
         }
         let client = self.client.as_deref().ok_or(Reason::Unavailable)?;
-        Ok(client.hold_legacy_sign_in_for_smoke(data, email)?)
+        Ok(client.hold_account_for_smoke(data, hide_email)?)
     }
 
     /// Each exchange checks the current saved session and holds the account lock through its reply.

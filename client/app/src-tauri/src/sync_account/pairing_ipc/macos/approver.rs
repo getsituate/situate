@@ -5,7 +5,7 @@ use situate_sync_protocol::{Id, Scope, UuidV4};
 use tauri::{AppHandle, Manager};
 use uuid::Uuid;
 
-use super::{CLOSED, Check, FAILED, Reply, Sessions, pairing_failure, run_start};
+use super::{CLOSED, Check, FAILED, Reply, Sessions, pairing_failure, report_failure, run_start};
 use crate::{
     sync_account::{
         Service,
@@ -179,6 +179,7 @@ impl Approver {
             returning: true,
         };
         let gate = held.clone();
+        let lease = Arc::new(held.linked.dispatch_lease().map_err(|_| CLOSED)?);
         let check: Check = Arc::new(move || {
             gate.linked.recheck().is_ok()
                 && workspaces::with_authorized_control(
@@ -190,7 +191,7 @@ impl Approver {
                 .is_ok()
         });
         let pairing = service
-            .workspace_pairing(held.linked.data(), email, target, check.clone())
+            .workspace_pairing(held.linked.data(), email, target, check.clone(), lease)
             .map_err(pairing_failure)?;
         Ok((pairing, target, check))
     }
@@ -202,7 +203,10 @@ impl Approver {
         after: Option<Id>,
     ) -> Result<Reply, String> {
         let (pairing, _, check) = self.context(service, email)?;
-        let offers = pairing.inbox(after, PAGE).await.map_err(pairing_failure)?;
+        let offers = pairing
+            .inbox(after, PAGE)
+            .await
+            .map_err(|error| report_failure(&self.held.app, "pairing_inbox", error))?;
         if !check() {
             return Err(CLOSED.into());
         }

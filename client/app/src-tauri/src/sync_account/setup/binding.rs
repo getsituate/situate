@@ -15,7 +15,9 @@ use cap_std::{
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use situate_core::{
-    sync_mutation_journal::{MutationJournal, ReservationJournalState},
+    sync_mutation_journal::{
+        MutationJournal, MutationKey, PendingMutation, ReservationJournalState,
+    },
     sync_pin::{Pin, PinScope, PinStore},
     sync_portable_inventory::InstalledAdmission,
     workspace_identity,
@@ -31,9 +33,11 @@ use super::creator::CreatorTarget;
 use crate::sync_account::reservation::ReservationOwner;
 
 mod open_linked;
+mod retirement;
 #[cfg(target_os = "macos")]
 pub(in crate::sync_account) use open_linked::OpenBindingCandidate;
 pub(in crate::sync_account) use open_linked::OpenLinkedBinding;
+pub(super) use retirement::PreviousBinding;
 
 const MAX_RECORD_BYTES: u64 = 4096;
 const BINDINGS: &str = "sync-bindings-v1";
@@ -156,20 +160,35 @@ impl BindingStore {
     }
 
     pub(super) fn load(&self) -> io::Result<Option<Binding>> {
+        let binding = self.read_active()?;
+        if binding
+            .as_ref()
+            .is_some_and(|binding| binding.service != self.service)
+        {
+            return Err(invalid());
+        }
+        Ok(binding)
+    }
+
+    fn read_active(&self) -> io::Result<Option<Binding>> {
         let dir = match self.directory(false) {
             Ok(dir) => dir,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(error),
         };
+        self.read_record(&dir, &self.file)
+    }
+
+    fn read_record(&self, dir: &Dir, name: &str) -> io::Result<Option<Binding>> {
         let mut options = OpenOptions::new();
         options
             .read(true)
             .follow(FollowSymlinks::No)
             .custom_flags(libc::O_NONBLOCK);
-        let file = match dir.open_with(&self.file, &options) {
+        let file = match dir.open_with(name, &options) {
             Ok(file) => file.into_std(),
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                self.flush_current(&dir)?;
+                self.flush_current(dir)?;
                 return Ok(None);
             }
             Err(error) => return Err(error),
@@ -181,7 +200,7 @@ impl BindingStore {
         (&file).take(MAX_RECORD_BYTES + 1).read_to_end(&mut bytes)?;
         let after = file.metadata()?;
         validate_record(&after)?;
-        let current = dir.open_with(&self.file, &options)?.into_std();
+        let current = dir.open_with(name, &options)?.into_std();
         let named = current.metadata()?;
         if bytes.len() as u64 > MAX_RECORD_BYTES
             || before.len() != after.len()
@@ -192,7 +211,7 @@ impl BindingStore {
         }
         let binding: Binding = serde_json::from_slice(&bytes)?;
         if !binding.source.matches(&self.source)
-            || binding.service != self.service
+            || binding.service == [0; 32]
             || UuidV4::from_bytes(*binding.id.as_bytes()).is_err()
             || match binding.origin {
                 Origin::Creator { reservation } => reservation == [0; 32],
@@ -208,7 +227,7 @@ impl BindingStore {
             return Err(invalid());
         }
         binding.owner()?;
-        self.flush_current(&dir)?;
+        self.flush_current(dir)?;
         Ok(Some(binding))
     }
 
@@ -446,31 +465,46 @@ impl Binding {
             return Err(invalid());
         }
         let journal = MutationJournal::open(data, self.id)?;
+        self.creator_phase(
+            data,
+            load,
+            journal.pending()?.as_ref(),
+            journal.creator_completion()?,
+            &journal.reservation_state()?,
+        )
+    }
+
+    fn creator_phase(
+        &self,
+        data: &Path,
+        load: impl FnOnce(&PinStore) -> io::Result<Pin>,
+        pending: Option<&PendingMutation>,
+        complete: Option<(MutationKey, Id)>,
+        state: &ReservationJournalState,
+    ) -> io::Result<Phase> {
         let owner = self.owner()?;
         let reservation = self.reservation()?;
         let expected = owner.key(reservation);
-        let pending = journal.pending()?;
-        let complete = journal.creator_completion()?;
-        let copy = match journal.reservation_state()? {
+        let copy = match state {
             ReservationJournalState::Empty if pending.is_none() && complete.is_none() => {
                 return Ok(Phase::Reserve);
             }
             ReservationJournalState::Pending(original)
                 if original.key() == expected
-                    && pending.as_ref() == Some(&original)
+                    && pending == Some(original)
                     && complete.is_none() =>
             {
                 return Ok(Phase::Reserve);
             }
-            ReservationJournalState::Resolved { key, body } if key == expected => {
+            ReservationJournalState::Resolved { key, body } if *key == expected => {
                 let request = owner.request(reservation);
-                if pending.as_ref().is_some_and(|packet| {
+                if pending.is_some_and(|packet| {
                     packet.key() == expected && packet.body() == request.encode()
                 }) && complete.is_none()
                 {
                     return Ok(Phase::Reserve);
                 }
-                match ReservationResponse::decode(request, &body) {
+                match ReservationResponse::decode(request, body) {
                     Ok(ReservationResponse::Receipt(ReservationReceipt::Committed { copy })) => {
                         copy
                     }
@@ -542,9 +576,7 @@ impl Binding {
                 }
                 (packet, 1.., Some(_))
                     if pin.key_ref.is_some()
-                        && packet
-                            .as_ref()
-                            .is_none_or(|packet| matches_scope(packet.key(), scope)) =>
+                        && packet.is_none_or(|packet| matches_scope(packet.key(), scope)) =>
                 {
                     Ok(Phase::Published)
                 }
@@ -590,6 +622,7 @@ mod tests {
         workspaces,
     };
 
+    use crate::sync_account::setup_ipc::PreviousReason::{AccessUnknown, ServiceChanged};
     use ring::signature::{Ed25519KeyPair, KeyPair};
     use situate_sync_protocol::{EntryBody, Head, Transition, UnitRef};
 
@@ -642,6 +675,269 @@ mod tests {
         assert_eq!(replacement.source.workspace, reopened.source.workspace);
         assert_ne!(replacement.source.directory, reopened.source.directory);
         assert!(replacement.load().is_err());
+    }
+
+    #[test]
+    fn retirement_preserves_the_linked_checkpoint_and_rejects_old_tickets_after_new_setup() {
+        let temp = tempfile::tempdir().unwrap();
+        let data = temp.path().canonicalize().unwrap();
+        let root = workspace(&data.join("workspace"));
+        let source = Source::read(&root).unwrap();
+        let other = [91; 32];
+        let owner = owner();
+        let open =
+            |service| BindingStore::new(&data, "path:test", source.clone(), service).unwrap();
+        let original = open(owner.service);
+        let binding = Binding {
+            source: source.clone(),
+            id: Uuid::new_v4(),
+            service: owner.service,
+            account: Uuid::from_bytes(*owner.identity.account.as_bytes()),
+            device: Uuid::from_bytes(*owner.identity.device.as_bytes()),
+            origin: Origin::Restored {
+                copy: Uuid::new_v4(),
+                installed: None,
+            },
+        };
+        original.persist(&binding).unwrap();
+        let Origin::Restored { copy, .. } = binding.origin else {
+            unreachable!()
+        };
+        let scope = PinScope {
+            binding: binding.id(),
+            service: owner.service,
+            account: binding.account,
+            device: binding.device,
+            copy,
+        };
+        let pin = Pin {
+            scope,
+            genesis_key: [4; 32],
+            counter: 1,
+            entry_hash: [5; 32],
+            epoch: NonZeroU64::MIN,
+            recovery_generation: NonZeroU64::MIN,
+            head_revision: Some([6; 32]),
+            key_ref: KeyRef::new(Uuid::new_v4()),
+        };
+        let pins = PinStore::open(&data, scope).unwrap();
+        pins.initialize_new(&pin).unwrap();
+        use crate::sync_account::setup::exchange::cursor::{ExactHead, Integrated, Store};
+        let cursor = Store::acquire(&data, scope).unwrap();
+        cursor
+            .record_installed(
+                &pin,
+                Integrated {
+                    head: ExactHead::new(
+                        1,
+                        &Head::new([6; 32], UnitRef::new([2; 32], 96, [3; 32]).unwrap(), vec![])
+                            .unwrap(),
+                    ),
+                    domains: Default::default(),
+                },
+            )
+            .unwrap();
+        let prior_cursor = cursor.load().unwrap();
+        drop(cursor);
+        let journal = MutationJournal::open(&data, binding.id()).unwrap();
+        let intent = PendingMutation::new(
+            binding.id(),
+            MutationKey {
+                action: 4,
+                operation: [7; 32],
+                service: owner.service,
+                account: binding.account,
+                device: binding.device,
+                copy: Some(copy),
+            },
+            vec![8],
+        )
+        .unwrap();
+        journal.prepare(&intent).unwrap();
+        fs::write(root.join("Note.md"), "local edits").unwrap();
+        let original_bytes = fs::read(data.join(BINDINGS).join(&original.file)).unwrap();
+        let stale_runtime =
+            OpenLinkedBinding::load(&data, "path:test", &root, owner.service).unwrap();
+        let foreign = open(other);
+        assert!(foreign.load().is_err());
+        assert!(
+            matches!(foreign.previous_binding().unwrap(), PreviousBinding::OtherService(id) if id == binding.id())
+        );
+        let retire_foreign =
+            || foreign.use_local(&data, &root, binding.id(), ServiceChanged, || false);
+        assert!(
+            original
+                .use_local(&data, &root, binding.id(), AccessUnknown, || false)
+                .is_err()
+        );
+        assert!(
+            original
+                .use_local(&data, &root, binding.id(), ServiceChanged, || true)
+                .is_err()
+        );
+        assert!(
+            foreign
+                .use_local(&data, &root, binding.id(), AccessUnknown, || true)
+                .is_err()
+        );
+        assert!(
+            foreign
+                .use_local(&data, &root, Uuid::new_v4(), ServiceChanged, || false)
+                .is_err()
+        );
+        let dispatch = stale_runtime.dispatch_lease().unwrap();
+        assert_eq!(
+            retire_foreign().unwrap_err().kind(),
+            io::ErrorKind::WouldBlock
+        );
+        drop(dispatch);
+        let journal_lock = File::open(
+            data.join("sync-mutation-journal")
+                .join(format!("{}.lock", binding.id())),
+        )
+        .unwrap();
+        journal_lock.lock().unwrap();
+        assert_eq!(
+            retire_foreign().unwrap_err().kind(),
+            io::ErrorKind::WouldBlock
+        );
+        drop(journal_lock);
+        let cursor_lock = Store::acquire(&data, scope).unwrap();
+        assert_eq!(
+            retire_foreign().unwrap_err().kind(),
+            io::ErrorKind::WouldBlock
+        );
+        drop(cursor_lock);
+
+        original
+            .use_local(&data, &root, binding.id(), AccessUnknown, || true)
+            .unwrap();
+        assert!(stale_runtime.dispatch_lease().is_err());
+        for namespace in [owner.service, other] {
+            let reopened = open(namespace);
+            assert!(reopened.load().unwrap().is_none());
+            assert!(matches!(
+                reopened.previous_binding().unwrap(),
+                PreviousBinding::Retired
+            ));
+            reopened
+                .use_local(&data, &root, binding.id(), AccessUnknown, || false)
+                .unwrap();
+        }
+        assert!(pins.load().unwrap() == pin);
+        assert_eq!(
+            Store::acquire(&data, scope).unwrap().load().unwrap(),
+            prior_cursor
+        );
+        assert!(journal.pending().unwrap().as_ref() == Some(&intent));
+        assert_eq!(
+            fs::read_to_string(root.join("Note.md")).unwrap(),
+            "local edits"
+        );
+        let archives = fs::read_dir(data.join(BINDINGS))
+            .unwrap()
+            .map(|entry| entry.unwrap())
+            .filter(|entry| {
+                entry
+                    .file_name()
+                    .to_str()
+                    .unwrap()
+                    .starts_with(".previous-")
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(archives.len(), 1);
+        assert_eq!(fs::read(archives[0].path()).unwrap(), original_bytes);
+        let next = foreign
+            .create(
+                ReservationOwner {
+                    service: other,
+                    ..owner
+                },
+                [9; 32],
+            )
+            .unwrap();
+        assert_ne!(next.id(), binding.id());
+        assert!(retire_foreign().is_err());
+        assert_eq!(foreign.load().unwrap(), Some(next));
+    }
+
+    #[test]
+    fn retirement_rejects_invalid_source_metadata_and_an_existing_archive() {
+        let temp = tempfile::tempdir().unwrap();
+        let data = temp.path().canonicalize().unwrap();
+        let root = workspace(&data.join("workspace"));
+        let owner = owner();
+        let source = Source::read(&root).unwrap();
+        let store = BindingStore::new(&data, "path:test", source.clone(), owner.service).unwrap();
+        let foreign = BindingStore::new(&data, "path:test", source, [93; 32]).unwrap();
+        let binding = store.create(owner, [3; 32]).unwrap();
+        let active = data.join(BINDINGS).join(&store.file);
+        let archive =
+            data.join(BINDINGS)
+                .join(format!(".previous-{}-{}", store.file, binding.id()));
+        fs::write(&archive, "untouched").unwrap();
+        let retire = || foreign.use_local(&data, &root, binding.id(), ServiceChanged, || false);
+        assert_eq!(retire().unwrap_err().kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(fs::read_to_string(&archive).unwrap(), "untouched");
+        assert_eq!(store.load().unwrap().as_ref(), Some(&binding));
+        fs::remove_file(archive).unwrap();
+        let staged = root.join("original");
+        fs::rename(root.join(".situate"), &staged).unwrap();
+        fs::create_dir(root.join(".situate")).unwrap();
+        fs::copy(
+            staged.join("workspace.json"),
+            root.join(".situate/workspace.json"),
+        )
+        .unwrap();
+        assert!(retire().is_err());
+        let wrong_source =
+            BindingStore::new(&data, "path:test", Source::read(&root).unwrap(), [93; 32]).unwrap();
+        assert!(wrong_source.previous_binding().is_err());
+        fs::remove_dir_all(root.join(".situate")).unwrap();
+        fs::rename(staged, root.join(".situate")).unwrap();
+        fs::write(&active, "corrupt").unwrap();
+        assert!(foreign.previous_binding().is_err());
+        assert!(retire().is_err());
+        assert_eq!(fs::read_to_string(&active).unwrap(), "corrupt");
+    }
+
+    #[test]
+    fn reopening_after_the_archive_rename_never_restores_the_active_binding() {
+        let temp = tempfile::tempdir().unwrap();
+        let data = temp.path().canonicalize().unwrap();
+        let root = workspace(&data.join("workspace"));
+        let owner = owner();
+        let open = || {
+            BindingStore::new(
+                &data,
+                "path:test",
+                Source::read(&root).unwrap(),
+                owner.service,
+            )
+            .unwrap()
+        };
+        let original = open();
+        let binding = original.create(owner, [3; 32]).unwrap();
+        let directory = data.join(BINDINGS);
+        fs::rename(
+            directory.join(&original.file),
+            directory.join(format!(".previous-{}-{}", original.file, binding.id())),
+        )
+        .unwrap();
+        drop(original);
+
+        let reopened = open();
+        assert!(reopened.load().unwrap().is_none());
+        assert!(matches!(
+            reopened.previous_binding().unwrap(),
+            PreviousBinding::Retired
+        ));
+        reopened
+            .use_local(&data, &root, binding.id(), AccessUnknown, || {
+                panic!("completed retirement must not need runtime proof")
+            })
+            .unwrap();
+        assert!(reopened.load().unwrap().is_none());
     }
 
     #[test]

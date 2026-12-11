@@ -1469,6 +1469,10 @@ const sidebarActions = {
                 "
                 :shortcuts="ui.shortcuts"
                 :workspace-name="workspaceName"
+                :workspace-display="
+                  openWorkspaces?.find(({ id }) => id === currentWorkspaceId)
+                    ?.display
+                "
                 :appearance="appearance"
                 :accent="accent"
                 :appearance-loading="appearanceLoading"

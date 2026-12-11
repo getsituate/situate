@@ -1,0 +1,9 @@
+{
+  "schemaVersion": 2,
+  "id": "sync-restore-catalog-contention",
+  "locales": {
+    "en": { "title": "Changes", "entries": [] },
+    "de": { "title": "Änderungen", "entries": [] }
+  },
+  "emptyReason": "Handle a busy workspace list and explain when a saved sign-in has expired during restore in the unreleased synchronization pilot."
+}

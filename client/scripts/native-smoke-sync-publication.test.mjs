@@ -59,7 +59,11 @@ test("waits for the matching native event and closed modal before the single dur
   await observe({
     ...sample.options,
     readDialog: () => ({ confirmationOpen: open }),
-    wait: async (probe) => {
+    wait: async (probe, message) => {
+      if (message === "First upload was not confirmed") {
+        assert.equal(await probe(), true);
+        return;
+      }
       sample.emit("unrelated");
       assert.equal(await probe(), false);
       sample.emit("source");
@@ -75,6 +79,30 @@ test("waits for the matching native event and closed modal before the single dur
     "waiting-event-confirmation-open",
     "published-event-confirmation-open",
     "published-event-no-dialog",
+    "status-published",
+  ]);
+});
+
+test("a publication event followed by a busy status read waits for confirmation", async () => {
+  const sample = fixture();
+  let status = "pending";
+  await observe({
+    ...sample.options,
+    readStatus: async () => ({ kind: "status", status }),
+    wait: async (probe, message) => {
+      if (message === "First upload did not complete") {
+        sample.emit("source");
+        assert.equal(await probe(), true);
+        return;
+      }
+      assert.equal(await probe(), false);
+      status = "published";
+      assert.equal(await probe(), true);
+    },
+  });
+  assert.deepEqual(sample.stages, [
+    "published-event-no-dialog",
+    "status-pending",
     "status-published",
   ]);
 });
@@ -113,7 +141,11 @@ test("a completion event cannot replace durable published status and status fail
     await assert.rejects(
       observe({
         ...sample.options,
-        wait: async (probe) => {
+        wait: async (probe, message) => {
+          if (message === "First upload was not confirmed") {
+            assert.equal(await probe(), false);
+            throw new Error(message);
+          }
           sample.emit("source");
           assert.equal(await probe(), true);
         },

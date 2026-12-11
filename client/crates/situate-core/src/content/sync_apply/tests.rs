@@ -260,6 +260,47 @@ fn adds_incoming_files_with_original_anchors_without_touching_local_files_or_dra
 }
 
 #[test]
+fn receives_the_latest_version_of_a_file_created_and_edited_between_exchanges() {
+    let mut copies = Copies::new();
+    let path = "new-note.md";
+    copies.other.create_text(path, "").unwrap();
+    let created = tip(&copies.other).to_string();
+    let base = copies.other.read_text(path).unwrap();
+    copies.other.save(path, &base, "Seed").unwrap();
+    let first_edit = tip(&copies.other).to_string();
+    let base = copies.other.read_text(path).unwrap();
+    copies.other.save(path, &base, "Seeds.\n").unwrap();
+    let anchor = copies
+        .other
+        .capture_reference("synthetic", path, None)
+        .unwrap();
+
+    let local = copies.local_selection();
+    let (incoming, roots) = copies.stage_incoming();
+    prepare_copy(&local, &incoming, &roots)
+        .unwrap()
+        .apply(&mut copies.writer)
+        .unwrap();
+
+    drop(copies.writer);
+    let root = copies.local.path();
+    let reopened = ContentStore::open(root).unwrap();
+    assert_eq!(tip(&reopened), roots.active);
+    assert_eq!(fs::read(root.join(path)).unwrap(), b"Seeds.\n");
+    assert_eq!(reopened.read_revision(path, &created).unwrap(), b"");
+    assert_eq!(reopened.read_revision(path, &first_edit).unwrap(), b"Seed");
+    assert_eq!(
+        reopened.resolve_reference_path(&anchor).unwrap().as_deref(),
+        Some(path)
+    );
+    assert!(
+        !root
+            .join(".situate/history.git/sync-retained-files-v1")
+            .exists()
+    );
+}
+
+#[test]
 fn publishes_a_complete_new_directory_with_the_original_nested_anchor() {
     let mut copies = Copies::new();
     copies.add_incoming_directory();

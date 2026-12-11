@@ -1,6 +1,6 @@
 import { computed, onBeforeUnmount, ref } from "vue";
 import { syncPairing, type PairingStart } from "./pairing";
-import { requestReference } from "./pairing-references";
+import { pairingRequestId } from "./sync-names";
 
 type Done = "admitted" | "grantSent";
 type Phase = "idle" | "waitingForCode" | "comparing" | "waitingForPeer";
@@ -10,7 +10,7 @@ export function usePairingAttempt(
   complete: (result: Done | "declined") => void,
 ) {
   const attempt = ref("");
-  const reference = ref("");
+  const requestId = ref("");
   const phase = ref<Phase>("idle");
   const code = ref("");
   const busy = ref(false);
@@ -25,7 +25,7 @@ export function usePairingAttempt(
     clearTimeout(timer);
     stop(attempt.value);
     attempt.value = "";
-    reference.value = "";
+    requestId.value = "";
     code.value = "";
     phase.value = "idle";
   }
@@ -56,7 +56,7 @@ export function usePairingAttempt(
         return;
       }
       attempt.value = reply.attempt;
-      reference.value = requestReference(reply.request);
+      requestId.value = pairingRequestId(reply.request);
       phase.value = "waitingForCode";
       poll();
     } catch (cause) {
@@ -69,11 +69,13 @@ export function usePairingAttempt(
     if (!attempt.value || busy.value) return;
     clearTimeout(timer);
     busy.value = true;
-    if (action !== "poll") code.value = "";
     try {
       const reply = await syncPairing({ action, attempt: attempt.value });
       if (!alive) return;
-      if (reply.kind === success || reply.kind === "declined") {
+      if (reply.kind === "accountBusy") {
+        error.value = "syncManagement.busy";
+        poll();
+      } else if (reply.kind === success || reply.kind === "declined") {
         attempt.value = "";
         reset();
         complete(reply.kind);
@@ -81,12 +83,19 @@ export function usePairingAttempt(
         reply.kind === "waitingForCode" ||
         reply.kind === "waitingForPeer"
       ) {
+        code.value = "";
         phase.value = reply.kind;
         poll();
       } else if (reply.kind === "comparing") {
         phase.value = reply.kind;
         code.value = reply.code;
-      } else throw new Error();
+      } else if (
+        action !== "poll" ||
+        reply.kind !== "awaitingDecision" ||
+        phase.value !== "comparing"
+      ) {
+        throw new Error();
+      }
     } catch (cause) {
       if (alive) fail(cause);
     } finally {
@@ -95,7 +104,7 @@ export function usePairingAttempt(
   }
   return {
     phase,
-    reference,
+    requestId,
     code,
     busy,
     error,

@@ -8,11 +8,17 @@ use crate::{
         ACTIVE_REF, CapturedGitHistory, GitHistoryRoots, RESOLVED_ADDITIONS, allows_retained_ref,
         resolved_projection, retained_source,
     },
-    sync_pack::{export_staging, export_verified_ordinary_objects},
+    sync_pack::{
+        LocalPack, NETWORK_PREFLIGHT_CAPS, export_selected_objects, export_staging,
+        export_verified_ordinary_objects,
+    },
 };
 use git2::{ObjectType, Odb, Tree};
 use sha1collisiondetection::Sha1CD;
-use std::collections::{BTreeMap, HashSet};
+use std::{
+    collections::{BTreeMap, HashSet},
+    sync::Arc,
+};
 
 mod additions;
 pub(crate) use additions::ResolvedAdditions;
@@ -66,9 +72,11 @@ impl ContentStore {
         private_staging: &Path,
         max_pack_bytes: u64,
     ) -> Result<CapturedGitHistory> {
-        let selection = self.select_history(workspace_root, private_staging)?;
-        let pack = selection.export(max_pack_bytes)?;
-        if !self.matches_capture(&selection)? {
+        let source = self.history_source();
+        let selection =
+            source.select_history(workspace_root, private_staging, Arc::new(self.binding()?))?;
+        let pack = selection.export_bound_history(max_pack_bytes)?;
+        if !source.matches_capture(&selection)? {
             return Err(invalid());
         }
         Ok(pack)
@@ -82,108 +90,333 @@ impl ContentStore {
         workspace: &Path,
         private_staging: &Path,
     ) -> Result<GitHistorySelection> {
-        self.check_capture_binding(workspace)?;
-        self.select_history(workspace, private_staging)
+        let binding = self.binding()?;
+        binding.check(workspace)?;
+        let selection =
+            self.history_source()
+                .select_history(workspace, private_staging, Arc::new(binding))?;
+        selection.binding.check(workspace)?;
+        Ok(selection)
     }
 
+    /// Checks the expected roots, their closure and the working files without
+    /// selecting a pack or taking ownership of any other workspace store.
+    pub fn verify_sync_history(
+        &self,
+        workspace: &Path,
+        expected_roots: impl FnOnce(&GitHistoryRoots) -> bool,
+    ) -> Result<bool> {
+        let binding = self.binding()?;
+        binding.check(workspace)?;
+        let repo = binding.open_repo(self.repo.path())?;
+        let source = HistorySource {
+            repo: &repo,
+            ..self.history_source()
+        };
+        super::sync_apply::require_no_interrupted_apply(source.history)?;
+        let roots = read_roots(source.repo, source.history)?;
+        if !expected_roots(&roots) {
+            return Ok(false);
+        }
+        let mut deleted = DeletedPreimages::new();
+        validate_closure(source.repo, &roots, Some(&mut deleted))?;
+        source.validate_active_size(&roots)?;
+        let current = source.matches_history(&roots, &deleted)?;
+        binding.check_repo(source.repo)?;
+        binding.check(workspace)?;
+        Ok(current)
+    }
+
+    pub fn git_selection_is_current(&self, selection: &GitHistorySelection) -> Result<bool> {
+        let binding = self.binding()?;
+        binding.check(&selection.workspace)?;
+        let current =
+            binding == *selection.binding && self.history_source().matches_capture(selection)?;
+        binding.check(&selection.workspace)?;
+        Ok(current)
+    }
+
+    /// Checks only the source binding, Git roots and interrupted-apply intent.
+    /// Use after exact validation, under the caller's final commit guard. This
+    /// cannot detect unobserved file changes or validate retained files.
+    pub fn git_selection_roots_match(&self, selection: &GitHistorySelection) -> Result<bool> {
+        let binding = self.binding()?;
+        binding.check(&selection.workspace)?;
+        let current =
+            binding == *selection.binding && self.history_source().roots_match(selection)?;
+        binding.check(&selection.workspace)?;
+        Ok(current)
+    }
+
+    pub(super) fn check_capture_binding(&self, workspace: &Path) -> Result<()> {
+        self.binding()?.check(workspace)
+    }
+
+    fn binding(&self) -> Result<CaptureBinding> {
+        CaptureBinding::new(
+            &self.root,
+            &self.marker,
+            &self.history_dir,
+            &self.drafts,
+            self._ownership.0.try_clone()?,
+        )
+    }
+
+    fn history_source(&self) -> HistorySource<'_> {
+        HistorySource {
+            root: &self.root,
+            marker: &self.marker,
+            history: &self.history_dir,
+            repo: &self.repo,
+        }
+    }
+}
+
+/// Optimistic Git reads from an already admitted local workspace. The caller
+/// must validate workspace compatibility and gate use of the result against
+/// concurrent changes. This does not acquire writer ownership or admit a workspace.
+pub struct GitHistoryReader {
+    workspace: PathBuf,
+    root: Dir,
+    marker: Dir,
+    history: Dir,
+    binding: Arc<CaptureBinding>,
+}
+
+impl GitHistoryReader {
+    /// Opens existing normal history without initializing, observing or repairing it.
+    pub fn open(workspace: &Path) -> Result<Self> {
+        let (root, marker, history) = open_history_dirs(workspace)?;
+        let binding = Arc::new(CaptureBinding::read(&root, &marker, &history)?);
+        let reader = Self {
+            workspace: workspace.to_path_buf(),
+            root,
+            marker,
+            history,
+            binding,
+        };
+        reader.with_source(|source| {
+            let roots = read_roots(source.repo, source.history)?;
+            source.repo.find_commit(roots.active)?.tree()?;
+            Ok(())
+        })?;
+        Ok(reader)
+    }
+
+    pub fn select_git_history(&self, private_staging: &Path) -> Result<GitHistorySelection> {
+        self.with_source(|source| {
+            source.select_history(&self.workspace, private_staging, Arc::clone(&self.binding))
+        })
+    }
+
+    pub fn git_selection_is_current(&self, selection: &GitHistorySelection) -> Result<bool> {
+        self.with_source(|source| {
+            if self.binding != selection.binding {
+                return Ok(false);
+            }
+            self.binding.check(&selection.workspace)?;
+            let current = source.matches_capture(selection)?;
+            self.binding.check(&selection.workspace)?;
+            Ok(current)
+        })
+    }
+
+    fn with_source<T>(&self, read: impl FnOnce(HistorySource<'_>) -> Result<T>) -> Result<T> {
+        self.binding.check(&self.workspace)?;
+        super::sync_apply::require_no_interrupted_apply(&self.history)?;
+        reject_links(&self.history)?;
+        let path = self.workspace.join(".situate/history.git").canonicalize()?;
+        let repo = self.binding.open_repo(&path)?;
+        let value = read(HistorySource {
+            root: &self.root,
+            marker: &self.marker,
+            history: &self.history,
+            repo: &repo,
+        })?;
+        super::sync_apply::require_no_interrupted_apply(&self.history)?;
+        self.binding.check_repo(&repo)?;
+        self.binding.check(&self.workspace)?;
+        Ok(value)
+    }
+}
+
+struct HistorySource<'a> {
+    root: &'a Dir,
+    marker: &'a Dir,
+    history: &'a Dir,
+    repo: &'a Repository,
+}
+
+impl HistorySource<'_> {
     fn select_history(
         &self,
         workspace: &Path,
         private_staging: &Path,
+        binding: Arc<CaptureBinding>,
     ) -> Result<GitHistorySelection> {
-        super::sync_apply::require_no_interrupted_apply(&self.history_dir)?;
-        let repo = Repository::open_bare(self.repo.path())?;
+        super::sync_apply::require_no_interrupted_apply(self.history)?;
+        let repo = binding.open_repo(self.repo.path())?;
         let staging = export_staging(&repo, workspace, private_staging)?;
-        let root_id = dir_identity(&self.root)?;
         for ancestor in staging.ancestors() {
-            if same_file::Handle::from_path(ancestor)? == root_id {
+            if same_file::Handle::from_path(ancestor)? == binding.root {
                 return Err(invalid());
             }
         }
-        let roots = read_roots(&self.repo, &self.history_dir)?;
+        let roots = read_roots(self.repo, self.history)?;
         let mut deleted = DeletedPreimages::new();
-        let mut objects: Vec<_> = validate_closure(&self.repo, &roots, Some(&mut deleted))?
+        let mut objects: Vec<_> = validate_closure(self.repo, &roots, Some(&mut deleted))?
             .0
             .into_keys()
             .collect();
         objects.sort_unstable();
         let selection = GitHistorySelection {
             workspace: workspace.to_path_buf(),
-            root_id,
-            history_id: dir_identity(&self.history_dir)?,
+            binding,
             repo,
             roots,
             deleted,
             objects,
             staging,
         };
-        let tree = self.repo.find_commit(selection.roots.active)?.tree()?;
-        validate_active_tree_size(&self.repo, &tree, &mut { MAX_EXPANDED_BYTES })?;
+        self.validate_active_size(&selection.roots)?;
         if !self.matches_capture(&selection)? {
             return Err(invalid());
         }
         Ok(selection)
     }
 
-    pub fn git_selection_is_current(&self, selection: &GitHistorySelection) -> Result<bool> {
-        self.check_capture_binding(&selection.workspace)?;
-        self.matches_capture(selection)
+    fn roots_match(&self, selection: &GitHistorySelection) -> Result<bool> {
+        super::sync_apply::require_no_interrupted_apply(self.history)?;
+        selection.binding.check_repo(self.repo)?;
+        Ok(selection.roots == read_roots(self.repo, self.history)?)
+    }
+
+    fn validate_active_size(&self, roots: &GitHistoryRoots) -> Result<()> {
+        let tree = self.repo.find_commit(roots.active)?.tree()?;
+        validate_active_tree_size(self.repo, &tree, &mut { MAX_EXPANDED_BYTES })
     }
 
     fn matches_capture(&self, selection: &GitHistorySelection) -> Result<bool> {
-        super::sync_apply::require_no_interrupted_apply(&self.history_dir)?;
-        super::sync_apply::verify_retained_files(&self.history_dir, &self.repo)?;
-        if selection.root_id != dir_identity(&self.root)?
-            || selection.history_id != dir_identity(&self.history_dir)?
-            || selection.roots != read_roots(&self.repo, &self.history_dir)?
-        {
-            return Ok(false);
-        }
-        let tree = self.repo.find_commit(selection.roots.active)?.tree()?;
-        match_working_tree(
-            &self.root,
-            Some(&tree),
-            &self.repo,
-            TreeLocation::Root(".situate"),
-        )?;
-        validate_retained_deletes(&self.marker, &selection.deleted)?;
-        Ok(selection.roots == read_roots(&self.repo, &self.history_dir)?)
+        selection.binding.check_repo(self.repo)?;
+        let matches = self.matches_history(&selection.roots, &selection.deleted)?;
+        selection.binding.check_repo(self.repo)?;
+        Ok(matches)
     }
 
-    pub(super) fn check_capture_binding(&self, workspace: &Path) -> Result<()> {
-        let root = Dir::open_ambient_dir(workspace, ambient_authority())?;
-        let marker = child_dir(&root, ".situate")?;
-        let history = child_dir(&marker, "history.git")?;
-        let drafts = child_dir(&marker, "drafts")?;
+    fn matches_history(&self, roots: &GitHistoryRoots, deleted: &DeletedPreimages) -> Result<bool> {
+        super::sync_apply::require_no_interrupted_apply(self.history)?;
+        let roots_match = roots == &read_roots(self.repo, self.history)?;
+        super::sync_apply::verify_retained_files(self.history, self.repo)?;
+        if !roots_match {
+            return Ok(false);
+        }
+        let tree = self.repo.find_commit(roots.active)?.tree()?;
+        match_working_tree(
+            self.root,
+            Some(&tree),
+            self.repo,
+            TreeLocation::Root(".situate"),
+        )?;
+        validate_retained_deletes(self.marker, deleted)?;
+        super::sync_apply::require_no_interrupted_apply(self.history)?;
+        Ok(roots == &read_roots(self.repo, self.history)?)
+    }
+}
+
+#[derive(PartialEq, Eq)]
+struct CaptureBinding {
+    root: same_file::Handle,
+    marker: same_file::Handle,
+    history: same_file::Handle,
+    drafts: same_file::Handle,
+    lock: same_file::Handle,
+}
+
+impl CaptureBinding {
+    fn new(
+        root: &Dir,
+        marker: &Dir,
+        history: &Dir,
+        drafts: &Dir,
+        lock: std::fs::File,
+    ) -> Result<Self> {
+        if !lock.metadata()?.is_file() {
+            return Err(invalid());
+        }
+        Ok(Self {
+            root: dir_identity(root)?,
+            marker: dir_identity(marker)?,
+            history: dir_identity(history)?,
+            drafts: dir_identity(drafts)?,
+            lock: same_file::Handle::from_file(lock)?,
+        })
+    }
+
+    fn read(root: &Dir, marker: &Dir, history: &Dir) -> Result<Self> {
+        let drafts = child_dir(marker, "drafts")?;
         let mut options = OpenOptions::new();
         options.read(true).follow(FollowSymlinks::No);
         situate_host::fs::nonblocking_file_options(&mut options);
-        let lock = marker.open_with("content.lock", &options)?.into_std();
-        if dir_identity(&root)? != dir_identity(&self.root)?
-            || dir_identity(&marker)? != dir_identity(&self.marker)?
-            || dir_identity(&history)? != dir_identity(&self.history_dir)?
-            || dir_identity(&drafts)? != dir_identity(&self.drafts)?
-            || !lock.metadata()?.is_file()
-            || same_file::Handle::from_file(lock)?
-                != same_file::Handle::from_file(self._ownership.0.try_clone()?)?
-        {
+        Self::new(
+            root,
+            marker,
+            history,
+            &drafts,
+            marker.open_with("content.lock", &options)?.into_std(),
+        )
+    }
+
+    fn check(&self, workspace: &Path) -> Result<()> {
+        let (root, marker, history) = open_history_dirs(workspace)?;
+        if *self != Self::read(&root, &marker, &history)? {
+            return Err(invalid());
+        }
+        Ok(())
+    }
+
+    fn open_repo(&self, path: &Path) -> Result<Repository> {
+        self.check_history_path(path)?;
+        let repo = Repository::open_bare(path)?;
+        self.check_repo(&repo)?;
+        Ok(repo)
+    }
+
+    fn check_repo(&self, repo: &Repository) -> Result<()> {
+        self.check_history_path(repo.path())?;
+        self.check_history_path(repo.commondir())
+    }
+
+    fn check_history_path(&self, path: &Path) -> Result<()> {
+        if self.history != same_file::Handle::from_path(path)? {
             return Err(invalid());
         }
         Ok(())
     }
 }
 
-/// A read-only selection from an owning ContentStore. The caller must revalidate
-/// the source and reject a stale selection; observing the tree is not a filesystem snapshot.
+fn open_history_dirs(workspace: &Path) -> Result<(Dir, Dir, Dir)> {
+    let root = Dir::open_ambient_dir(workspace, ambient_authority())?;
+    let marker = child_dir(&root, ".situate")?;
+    let history = child_dir(&marker, "history.git")?;
+    Ok((root, marker, history))
+}
+
+/// A read-only history selection. The caller must reject a stale selection;
+/// observing the tree is not a filesystem snapshot.
 pub struct GitHistorySelection {
     pub(super) workspace: PathBuf,
-    root_id: same_file::Handle,
-    history_id: same_file::Handle,
+    binding: Arc<CaptureBinding>,
     repo: Repository,
     roots: GitHistoryRoots,
     deleted: DeletedPreimages,
     objects: Vec<Oid>,
     staging: PathBuf,
+}
+
+pub enum GitPackExtension {
+    NeedsFullPack,
+    SameObjects,
+    AddedObjects(LocalPack),
 }
 
 impl GitHistorySelection {
@@ -193,6 +426,67 @@ impl GitHistorySelection {
 
     /// Packs the selected objects without re-reading working files or selecting new refs.
     pub fn export(&self, max_pack_bytes: u64) -> Result<CapturedGitHistory> {
+        self.binding.check(&self.workspace)?;
+        let pack = self.export_bound_history(max_pack_bytes)?;
+        self.binding.check(&self.workspace)?;
+        Ok(pack)
+    }
+
+    /// Reuse is possible only when the predecessor's complete closure is a subset
+    /// of the selected closure, including all retained roots.
+    pub fn export_after(
+        &self,
+        predecessor: &GitHistoryRoots,
+        max_pack_bytes: u64,
+    ) -> Result<GitPackExtension> {
+        self.binding.check(&self.workspace)?;
+        self.binding.check_repo(&self.repo)?;
+        let Ok((base, _)) = validate_closure(&self.repo, predecessor, None) else {
+            return Ok(GitPackExtension::NeedsFullPack);
+        };
+        if base
+            .keys()
+            .any(|id| self.objects.binary_search(id).is_err())
+        {
+            return Ok(GitPackExtension::NeedsFullPack);
+        }
+        let added: Vec<_> = self
+            .objects
+            .iter()
+            .copied()
+            .filter(|id| !base.contains_key(id))
+            .collect();
+        let extension = if added.is_empty() {
+            GitPackExtension::SameObjects
+        } else {
+            let database = self.repo.odb()?;
+            let limits = NETWORK_PREFLIGHT_CAPS;
+            let byte_limit = || io::Error::from(io::ErrorKind::FileTooLarge);
+            if self.objects.len() > limits.objects as usize {
+                return Err(byte_limit().into());
+            }
+            let mut remaining = limits.inflated_bytes;
+            for id in &self.objects {
+                let size = database.read_header(*id)?.0 as u64;
+                if size > limits.object_bytes {
+                    return Err(byte_limit().into());
+                }
+                remaining = remaining.checked_sub(size).ok_or_else(byte_limit)?;
+            }
+            GitPackExtension::AddedObjects(export_selected_objects(
+                &self.repo,
+                &added,
+                &self.staging,
+                max_pack_bytes,
+            )?)
+        };
+        self.binding.check(&self.workspace)?;
+        self.binding.check_repo(&self.repo)?;
+        Ok(extension)
+    }
+
+    fn export_bound_history(&self, max_pack_bytes: u64) -> Result<CapturedGitHistory> {
+        self.binding.check_repo(&self.repo)?;
         let ids = self
             .roots
             .commit_ids()
@@ -205,6 +499,7 @@ impl GitHistorySelection {
             &self.staging,
             max_pack_bytes,
         )?;
+        self.binding.check_repo(&self.repo)?;
         Ok(CapturedGitHistory {
             roots: self.roots.clone(),
             pack,
@@ -323,6 +618,24 @@ fn read_loose_refs(
         }
     }
     Ok(())
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn replace_staged_refs(
+    repo: &Repository,
+    previous: &GitHistoryRoots,
+    roots: &GitHistoryRoots,
+) -> Result<ResolvedAdditions> {
+    let dir = Dir::open_ambient_dir(repo.path(), ambient_authority())?;
+    if &read_roots(repo, &dir)? != previous {
+        return Err(invalid());
+    }
+    repo.find_reference(ACTIVE_REF)?.delete()?;
+    for (name, _) in &previous.retained {
+        let name = std::str::from_utf8(name).map_err(|_| invalid())?;
+        repo.find_reference(name)?.delete()?;
+    }
+    install_staged_refs(repo, roots)
 }
 
 pub(crate) fn install_staged_refs(

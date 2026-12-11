@@ -329,7 +329,15 @@ const workspaceSyncStatus = computed<SyncIndicatorState | undefined>(() => {
   const id = current?.snapshot.current?.id;
   if (!current || !id || !synchronizationAvailable.value) return undefined;
   const item = linkedRemote(current.sync, id);
-  if (!item) return undefined;
+  if (!item) {
+    const unavailable = current.sync.unavailableBindings[id];
+    return unavailable && !unavailable.localOnly
+      ? {
+          status: "connection-unavailable",
+          lastSyncedAt: unavailable.lastSyncedAt,
+        }
+      : undefined;
+  }
   const signedIn = current.sync.accounts.includes(item.account);
   return {
     status: signedIn ? (current.sync.statuses[id] ?? "idle") : "signed-out",
@@ -400,6 +408,11 @@ function chooseSyncClose(choice: "wait" | "close" | "cancel"): void {
 }
 
 function closeSynchronization(): void {
+  const page = state.value?.synchronization;
+  if (page?.mode === "account" && page.step !== "account-settings") {
+    dispatch({ type: "sync-action", action: { type: "cancel-setup" } });
+    return;
+  }
   if (requesterWorkspaceStep.value || managementDetail.value) {
     dispatch({ type: "sync-action", action: { type: "back" } });
     return;
@@ -1233,9 +1246,12 @@ function openImport() {
                   :label="
                     managementDetail
                       ? synchronizationCopy.backToSynchronization
-                      : requesterWorkspaceStep
-                        ? 'Back'
-                        : 'Back to workspaces'
+                      : state.synchronization.mode === 'account' &&
+                          state.synchronization.step !== 'account-settings'
+                        ? synchronizationCopy.backToAccount
+                        : requesterWorkspaceStep
+                          ? 'Back'
+                          : 'Back to workspaces'
                   "
                   @click="closeSynchronization"
                 />
@@ -1248,7 +1264,9 @@ function openImport() {
                     managedWorkspace?.name ??
                     (state.synchronization.mode === "bring"
                       ? "Bring a workspace from sync"
-                      : "Synchronization")
+                      : state.synchronization.mode === "account"
+                        ? synchronizationCopy.accountTitle
+                        : "Synchronization")
                   }}
                 </h2>
               </header>

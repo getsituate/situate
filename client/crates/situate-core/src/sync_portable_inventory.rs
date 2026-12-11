@@ -183,6 +183,21 @@ impl StagedWorkspaceHeader {
     }
 }
 
+fn decode_header(bytes: &[u8], recipient_app: &str) -> io::Result<(WorkspaceHeader, String)> {
+    if bytes.len() > MAX_HEADER_BYTES {
+        return Err(invalid("Workspace header exceeds byte limit"));
+    }
+    let header: WorkspaceHeader =
+        serde_json::from_slice(bytes).map_err(|_| invalid("Invalid workspace header"))?;
+    let scope = header.validate(Some(recipient_app))?;
+    Ok((header, scope))
+}
+
+#[cfg(target_os = "macos")]
+pub fn validate_header_identity(bytes: &[u8], recipient_app: &str) -> io::Result<String> {
+    decode_header(bytes, recipient_app).map(|(_, scope)| scope)
+}
+
 /// Restores only the identity, compatibility and onboarding records. The remaining domains
 /// must be validated and installed before publishing the workspace marker.
 pub fn stage_header(
@@ -190,12 +205,7 @@ pub fn stage_header(
     private_staging: &Path,
     recipient_app: &str,
 ) -> io::Result<StagedWorkspaceHeader> {
-    if bytes.len() > MAX_HEADER_BYTES {
-        return Err(invalid("Workspace header exceeds byte limit"));
-    }
-    let header: WorkspaceHeader =
-        serde_json::from_slice(bytes).map_err(|_| invalid("Invalid workspace header"))?;
-    let scope = header.validate(Some(recipient_app))?;
+    let (header, scope) = decode_header(bytes, recipient_app)?;
     let stage = create_stage(private_staging)?;
     let root = open_root(stage.path())?;
     root.create_dir(STAGED_MARKER)?;

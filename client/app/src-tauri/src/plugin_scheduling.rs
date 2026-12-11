@@ -253,6 +253,24 @@ fn location<T>(
         )
     }
 }
+fn scheduled_activity<T>(
+    context: &Context,
+    admit: bool,
+    operation: impl FnOnce(&Path, &mut dyn FnMut()) -> Result<T>,
+) -> Result<T> {
+    crate::workspaces::with_workspace_activity(
+        &context.app,
+        &context.window,
+        &context.authorization,
+        admit,
+        |location, record_write| {
+            let _access = crate::files::CoordinatedAccess::begin(&context.app, location)?;
+            let root = crate::files::local_root(&context.app, location)?.ok_or(UNAVAILABLE)?;
+            operation(&root, record_write)
+        },
+    )
+}
+
 fn changed(context: &Context) {
     let _ = context.app.emit(EVENT, &context.scope);
 }
@@ -386,7 +404,7 @@ fn claim(
     let mut known = KnownSchedules::new();
     let mut updated = false;
     let stream = Stream::scheduled(device.id);
-    location(context, true, |root| {
+    scheduled_activity(context, true, |root, record_write| {
         let mut active = state.active.lock().map_err(|_| UNAVAILABLE)?;
         let at = available_through.unwrap_or_else(now);
         for captured in tools.schedule_definitions() {
@@ -410,6 +428,7 @@ fn claim(
             });
             match reconcile(&mut schedules, definitions, origin.as_ref(), at) {
                 Ok(true) => {
+                    record_write();
                     if store::save_schedules(root, plugin, &schedules).is_err() {
                         continue;
                     }
@@ -443,6 +462,7 @@ fn claim(
                 };
                 remember(&mut known);
                 if recover_interrupted(&mut progress) {
+                    record_write();
                     if store::save_progress(root, plugin, &key.schedule, stream, &progress).is_err()
                     {
                         continue;
@@ -480,6 +500,7 @@ fn claim(
                     None
                 };
                 progress.advance(schedule.epoch, run.clone());
+                record_write();
                 if store::save_progress(root, plugin, &key.schedule, stream, &progress).is_err() {
                     continue;
                 }
@@ -595,7 +616,8 @@ async fn scan(context: Context, opened: Arc<AtomicI64>) -> Result<()> {
     let registration = context.clone();
     let device = tauri::async_runtime::spawn_blocking(move || {
         let device = local_device(&registration.app)?;
-        location(&registration, false, |root| {
+        // Device registration is excluded from portable schedules.
+        scheduled_activity(&registration, false, |root, _| {
             store::register_device(root, &device)
         })?;
         Ok::<_, String>(device)

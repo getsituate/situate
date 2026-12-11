@@ -1,0 +1,18 @@
+digraph DownloadRetention {
+  graph [rankdir=LR, bgcolor="#ffffff", fontname="Arial", pad=0.16, nodesep=0.45, ranksep=0.68];
+  node [shape=box, style="rounded,filled", fillcolor="#f4f7fb", color="#4a5e76", margin="0.16,0.10", fontname="Arial"];
+  edge [color="#4a5e76", fontname="Arial", fontsize=10];
+
+  latest [label="Current revision"];
+  lease [label="Active download\nof the previous revision"];
+  fresh [label="New payload"];
+  shared [label="Shared payload"];
+  obsolete [label="Superseded payload"];
+
+  { rank=same; latest; lease; }
+  { rank=same; fresh; shared; obsolete; }
+  latest -> fresh;
+  latest -> shared;
+  lease -> shared;
+  lease -> obsolete [label="keep until release or expiry"];
+}

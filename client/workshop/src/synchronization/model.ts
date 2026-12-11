@@ -18,6 +18,16 @@ export const synchronizationScenarios = [
   { id: "sync-settings-signed-in", label: "Settings, signed in, sync off" },
   { id: "sync-settings-disconnected-copy", label: "Local copy, disconnected" },
   {
+    id: "sync-settings-service-changed",
+    label: "Previous sync service unavailable",
+  },
+  { id: "sync-settings-account-changed", label: "New account, same email" },
+  { id: "sync-settings-account-deleted", label: "Account deletion confirmed" },
+  {
+    id: "sync-settings-access-unknown",
+    label: "Access to the synced copy unconfirmed",
+  },
+  {
     id: "sync-settings-two-accounts",
     label: "Settings, work and personal accounts",
   },
@@ -37,10 +47,10 @@ export function isSynchronizationScenario(id: string | undefined): boolean {
   return synchronizationScenarios.some((scenario) => scenario.id === id);
 }
 
-export type SyncMode = "settings" | "bring" | "manage";
+export type SyncMode = "settings" | "bring" | "manage" | "account";
 export type SyncStatus = "idle" | "sending" | "offline" | "conflict" | "limit";
 export type SyncIntent =
-  "setup" | "resume" | "reconnect" | "replace" | "restart";
+  "setup" | "resume" | "reconnect" | "replace" | "restart" | "account";
 export type SyncStep =
   | "overview"
   | "account"
@@ -68,7 +78,7 @@ export type SyncStep =
   | "conflicts";
 
 type OtherConfirmation =
-  | { kind: "stop" | "sign-out" | "delete-account" }
+  | { kind: "stop" | "sign-out" | "delete-account" | "use-local" }
   | { kind: "revoke"; device: string; remoteId: string };
 
 type Confirmation =
@@ -93,7 +103,8 @@ export type SyncProblem =
   | "key-replacement-failed"
   | "key-replacement-unconfirmed"
   | "restart-verification-expired"
-  | "copy-needs-reconciliation";
+  | "copy-needs-reconciliation"
+  | "previous-copy-unconfirmed";
 export type KeyReplacementOutcome = "confirmed" | "failed" | "unconfirmed";
 
 export type PairingRequest = {
@@ -124,6 +135,7 @@ export type SyncPage = {
   downloadFromManagement?: boolean;
   recoveryKeyReplaced?: boolean;
   replacementKey?: number;
+  deletedAccount?: string;
   restart?: {
     key: number;
     oldCopy: string;
@@ -166,11 +178,23 @@ export type SyncRemote = {
   ready: boolean;
   upload?: UploadProgress;
 };
+export type UnavailableBinding = {
+  cause:
+    | "service-changed"
+    | "account-changed"
+    | "account-deleted"
+    | "access-unknown";
+  previous: SyncRemote;
+  lastSyncedAt?: number;
+  localOnly: boolean;
+};
+
 export type SyncStore = {
   accounts: string[];
   registered: string[];
   remotes: SyncRemote[];
   links: Record<string, string>;
+  unavailableBindings: Partial<Record<string, UnavailableBinding>>;
   supersededCopies: string[];
   statuses: Record<string, SyncStatus>;
   lastSyncedAt: Record<string, number>;
@@ -196,14 +220,40 @@ export function createSyncStore(scenario: string): SyncStore {
       : scenario === "sync-working-conflict"
         ? exampleSyncConflicts()
         : null;
+  const unavailableExamples: Partial<
+    Record<string, UnavailableBinding["cause"]>
+  > = {
+    "sync-settings-service-changed": "service-changed",
+    "sync-settings-account-changed": "account-changed",
+    "sync-settings-account-deleted": "account-deleted",
+    "sync-settings-access-unknown": "access-unknown",
+  };
+  const unavailable = unavailableExamples[scenario];
+  const previous = {
+    id: "previous-field-notes",
+    sourceId: "sample-1",
+    name: "Field notes",
+    account: personalAccount,
+    devices: ["Home Mac", "This device"],
+    key: 1,
+    ready: true,
+  };
   return {
     accounts:
-      signedInWithoutSync || scenario === "sync-settings-disconnected-copy"
+      signedInWithoutSync ||
+      scenario === "sync-settings-disconnected-copy" ||
+      unavailable === "account-changed" ||
+      unavailable === "access-unknown"
         ? [personalAccount]
         : scenario.endsWith("-two-accounts") || working
           ? [personalAccount, workAccount]
           : [],
-    registered: [personalAccount, workAccount],
+    registered:
+      unavailable === "service-changed"
+        ? []
+        : unavailable === "account-deleted"
+          ? [workAccount]
+          : [personalAccount, workAccount],
     remotes: [
       {
         id: "sample-1",
@@ -240,12 +290,23 @@ export function createSyncStore(scenario: string): SyncStore {
         key: 2,
         ready: true,
       },
-    ].filter(
-      (item) =>
-        item.id !== "sample-1" ||
-        (!signedInWithoutSync && scenario !== "sync-settings-signed-out"),
+    ].filter((item) =>
+      !unavailable
+        ? item.id !== "sample-1" ||
+          (!signedInWithoutSync && scenario !== "sync-settings-signed-out")
+        : unavailable !== "service-changed" && item.account !== personalAccount,
     ),
     links: linked ? { "sample-1": "sample-1", "sample-2": "sample-2" } : {},
+    unavailableBindings: unavailable
+      ? {
+          "sample-1": {
+            cause: unavailable,
+            previous,
+            lastSyncedAt: Date.UTC(2026, 9, 14, 9, 18),
+            localOnly: false,
+          },
+        }
+      : {},
     supersededCopies: [],
     statuses: working
       ? {
@@ -336,8 +397,13 @@ export function openSyncPage(
     workspaceId,
     remoteId: null,
     account: mode !== "settings" && accounts.length === 1 ? accounts[0]! : null,
-    step: mode !== "settings" && !accounts.length ? "sign-in" : "overview",
-    intent: "setup",
+    step:
+      mode === "account"
+        ? "account-settings"
+        : mode !== "settings" && !accounts.length
+          ? "sign-in"
+          : "overview",
+    intent: mode === "account" ? "account" : "setup",
     email: null,
     confirmation: null,
     approvalDevice: false,
@@ -365,7 +431,13 @@ export type SyncAction =
       email: string;
     }
   | {
-      type: "add-account" | "create-account" | "account-settings" | "conflicts";
+      type:
+        | "add-account"
+        | "create-account"
+        | "account-settings"
+        | "open-account"
+        | "conflicts"
+        | "check-previous-copy";
     }
   | {
       type: "resolve-conflict";
@@ -446,6 +518,7 @@ export function applySyncAction(
   known: readonly Workspace[],
 ): Workspace | undefined {
   const local = known.find(({ id }) => id === page.workspaceId);
+  const unavailable = local && store.unavailableBindings[local.id];
   const remote =
     store.remotes.find(({ id }) => id === page.remoteId) ??
     linkedRemote(store, page.workspaceId ?? undefined);
@@ -511,7 +584,10 @@ export function applySyncAction(
     if (!store.accounts.includes(page.email)) store.accounts.push(page.email);
     page.account = page.email;
     page.email = null;
-    if (page.intent === "resume") overview(page);
+    if (page.intent === "account") {
+      delete page.deletedAccount;
+      page.step = "account-settings";
+    } else if (page.intent === "resume") overview(page);
     else page.step = page.mode === "settings" ? "account" : "overview";
   }
   function refuseUnreconciledCopy() {
@@ -570,9 +646,23 @@ export function applySyncAction(
     }
   }
   switch (action.type) {
+    case "check-previous-copy":
+      if (
+        page.mode === "settings" &&
+        page.step === "overview" &&
+        unavailable?.cause === "access-unknown" &&
+        !unavailable.localOnly
+      )
+        page.problem = "previous-copy-unconfirmed";
+      break;
     case "setup":
     case "reconnect":
       if (page.mode !== "settings" || !local || linkedRemote(store, local.id))
+        break;
+      if (
+        unavailable &&
+        (!unavailable.localOnly || action.type === "reconnect")
+      )
         break;
       if (action.type === "setup" && refuseUnreconciledCopy()) break;
       page.intent = action.type;
@@ -967,6 +1057,8 @@ export function applySyncAction(
         page.mode === "settings" &&
         page.intent === "setup" &&
         page.step === "next" &&
+        (!unavailable || unavailable.localOnly) &&
+        !linkedRemote(store, local.id) &&
         !refuseUnreconciledCopy()
       ) {
         const key = store.nextKey++;
@@ -986,6 +1078,8 @@ export function applySyncAction(
       overview(page);
       break;
     }
+    case "open-account":
+      break;
     case "account-settings":
       page.account ??= remote?.account ?? null;
       if (page.account && store.accounts.includes(page.account))
@@ -1090,6 +1184,15 @@ export function applySyncAction(
       if (!confirmation || page.problem === "deletion-unconfirmed") break;
       page.confirmation = null;
       switch (confirmation.kind) {
+        case "use-local":
+          if (
+            page.mode === "settings" &&
+            page.step === "overview" &&
+            unavailable &&
+            !remote
+          )
+            unavailable.localOnly = true;
+          break;
         case "stop":
           if (
             local &&
@@ -1148,10 +1251,28 @@ export function applySyncAction(
             store.registered = store.registered.filter(
               (address) => address !== page.account,
             );
+            page.deletedAccount = page.account;
             for (const item of store.remotes.filter(
               (item) => item.account === page.account,
-            ))
+            )) {
+              for (const [localId, remoteId] of Object.entries(store.links)) {
+                if (remoteId !== item.id) continue;
+                store.unavailableBindings[localId] = {
+                  cause: "account-deleted",
+                  previous: item,
+                  lastSyncedAt: store.lastSyncedAt[localId],
+                  localOnly: false,
+                };
+              }
               removeRemote(item.id);
+            }
+          }
+          if (page.intent === "account") {
+            page.account =
+              store.accounts.length === 1 ? store.accounts[0]! : null;
+            page.email = null;
+            page.deleteVerified = false;
+            break;
           }
           page.account = null;
           overview(page);
@@ -1183,7 +1304,10 @@ export function applySyncAction(
       break;
     }
     case "cancel-setup":
-      overview(page);
+      if (page.intent === "account") {
+        page.email = null;
+        page.step = "account-settings";
+      } else overview(page);
       break;
     case "back":
       switch (page.step) {
@@ -1236,7 +1360,10 @@ export function applySyncAction(
           else overview(page);
           break;
         case "sign-in":
-          if (
+          if (page.intent === "account") {
+            page.email = null;
+            page.step = "account-settings";
+          } else if (
             page.mode === "settings" &&
             page.intent !== "resume" &&
             store.accounts.length

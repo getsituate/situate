@@ -1,5 +1,7 @@
 use std::{
-    fmt, io,
+    fmt,
+    fs::File,
+    io,
     ops::ControlFlow,
     path::Path,
     sync::{Arc, Mutex},
@@ -116,6 +118,10 @@ impl From<io::Error> for ReservationError {
 type Preparation = ControlFlow<Result<ReservationState, ReservationError>>;
 
 trait ReservationTransport {
+    fn binding_lease(&self) -> Option<Arc<File>> {
+        None
+    }
+
     /// Run preparation only after identifying the selected owner, and send only on `Continue`.
     async fn start(
         &self,
@@ -142,6 +148,7 @@ impl Service {
         binding: Uuid,
         owner: ReservationOwner,
         attempt: ReservationAttempt,
+        lease: Arc<File>,
     ) -> Result<ReservationState, ReservationError> {
         let client = self
             .client
@@ -159,6 +166,7 @@ impl Service {
                 client,
                 data,
                 email,
+                lease,
             },
         )
         .await
@@ -169,6 +177,7 @@ struct NativeTransport<'a> {
     client: &'a Client,
     data: &'a Path,
     email: &'a str,
+    lease: Arc<File>,
 }
 
 impl NativeTransport<'_> {
@@ -197,6 +206,10 @@ impl NativeTransport<'_> {
 }
 
 impl ReservationTransport for NativeTransport<'_> {
+    fn binding_lease(&self) -> Option<Arc<File>> {
+        Some(self.lease.clone())
+    }
+
     async fn start(
         &self,
         owner: ReservationOwner,
@@ -292,7 +305,10 @@ async fn coordinate(
     transport: &impl ReservationTransport,
 ) -> Result<ReservationState, ReservationError> {
     let data = data.to_owned();
+    let lease = transport.binding_lease();
+    let load_lease = lease.clone();
     let (journal, step) = tokio::task::spawn_blocking(move || {
+        let _lease = load_lease;
         let journal = MutationJournal::open(&data, binding)?;
         let step = plan(
             &journal,
@@ -312,10 +328,14 @@ async fn coordinate(
             let original = Arc::new(original);
             let preparation = Arc::clone(&original);
             let pending = Arc::clone(&journal);
-            let prepare = move || match prepare_new(&pending, &preparation, binding, owner) {
-                Ok(None) => ControlFlow::Continue(()),
-                Ok(Some(state)) => ControlFlow::Break(Ok(state)),
-                Err(error) => ControlFlow::Break(Err(error)),
+            let setup_lease = lease.clone();
+            let prepare = move || {
+                let _lease = setup_lease;
+                match prepare_new(&pending, &preparation, binding, owner) {
+                    Ok(None) => ControlFlow::Continue(()),
+                    Ok(Some(state)) => ControlFlow::Break(Ok(state)),
+                    Err(error) => ControlFlow::Break(Err(error)),
+                }
             };
             match transport.start(owner, operation, prepare).await? {
                 ControlFlow::Continue(receipt) => (original, receipt),
@@ -340,6 +360,7 @@ async fn coordinate(
     let operation = original.key().operation;
     if receipt == ReservationReceipt::NotRecorded {
         return tokio::task::spawn_blocking(move || {
+            let _lease = lease;
             // Another caller may have recorded a terminal outcome while this lookup was in flight.
             match plan(
                 &journal,
@@ -358,9 +379,12 @@ async fn coordinate(
     let canonical = ReservationResponse::Receipt(receipt)
         .encode(owner.request(operation))
         .map_err(|_| ReservationError::InvalidRecord)?;
-    tokio::task::spawn_blocking(move || journal.record_reservation_receipt(&original, &canonical))
-        .await
-        .map_err(|_| ReservationError::Worker)??;
+    tokio::task::spawn_blocking(move || {
+        let _lease = lease;
+        journal.record_reservation_receipt(&original, &canonical)
+    })
+    .await
+    .map_err(|_| ReservationError::Worker)??;
     Ok(ReservationState::Resolved { operation, receipt })
 }
 

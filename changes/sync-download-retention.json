@@ -1,0 +1,9 @@
+{
+  "schemaVersion": 2,
+  "id": "sync-download-retention",
+  "locales": {
+    "en": { "title": "Changes", "entries": [] },
+    "de": { "title": "Änderungen", "entries": [] }
+  },
+  "emptyReason": "Download leases and ciphertext collection apply only to the experimental synchronization pilot."
+}

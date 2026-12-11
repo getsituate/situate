@@ -38,7 +38,9 @@ fn unhex(hex: &str) -> Vec<u8> {
 
 fn vector(name: &str) -> &'static str {
     fixture(
-        include_str!("../../../../../../../../services/sync/protocol/tests/vectors/log_v1.txt"),
+        include_str!(
+            "../../../../../../../../services/backend/sync-protocol/tests/vectors/log_v1.txt"
+        ),
         name,
     )
 }
@@ -189,7 +191,7 @@ async fn transports_bound_recovery_records_without_retrying_an_admission() {
     let wire = |name| {
         fixture(
             include_str!(
-                "../../../../../../../../services/sync/protocol/tests/vectors/recovery_wire_v1.txt"
+                "../../../../../../../../services/backend/sync-protocol/tests/vectors/recovery_wire_v1.txt"
             ),
             name,
         )
@@ -228,7 +230,7 @@ async fn transports_bound_recovery_records_without_retrying_an_admission() {
     let admission = |name| {
         fixture(
             include_str!(
-                "../../../../../../../../services/sync/protocol/tests/vectors/recovery_admission_v1.txt"
+                "../../../../../../../../services/backend/sync-protocol/tests/vectors/recovery_admission_v1.txt"
             ),
             name,
         )

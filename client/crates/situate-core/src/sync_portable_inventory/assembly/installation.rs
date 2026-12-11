@@ -14,6 +14,8 @@ const RECEIPT_LIMIT: u64 = 16 * 1024;
 pub enum InstallError {
     Storage(io::Error),
     PinChanged,
+    NoPreparedInstallation,
+    DestinationMismatch,
     Pending,
     /// The atomic rename found an existing destination and did not publish.
     DestinationOccupied,
@@ -57,10 +59,23 @@ impl InstalledWorkspace {
         &self.recovery_root
     }
 
-    /// Admit only the original installed revision, under a stable pin and the
-    /// same private receipt. Recovering a published folder is not admission.
+    pub fn pin(&self) -> &Pin {
+        &self.pin
+    }
+
     pub fn with_admission<T>(
         &self,
+        admit: impl FnOnce(&InstalledAdmission<'_>) -> T,
+    ) -> std::result::Result<T, InstallError> {
+        self.with_authenticated_admission(&self.pin, admit)
+    }
+
+    /// The caller must authenticate `authorized` and, if it differs from the
+    /// receipt's pin, verify that the signed log contains the receipt checkpoint.
+    /// Admission still describes the original installation, not that newer pin.
+    pub fn with_authenticated_admission<T>(
+        &self,
+        authorized: &Pin,
         admit: impl FnOnce(&InstalledAdmission<'_>) -> T,
     ) -> std::result::Result<T, InstallError> {
         let namespace = NamespaceLease::acquire(&self.app_data, false)?;
@@ -69,11 +84,19 @@ impl InstalledWorkspace {
         }
         let bundle = bundle_name(self.pin.scope);
         let (pending, receipt, original) = read_bundle(&namespace, &bundle, self.pin.scope)?;
-        if original != self.pin {
+        if original != self.pin
+            || authorized.scope != original.scope
+            || authorized.genesis_key != original.genesis_key
+            || authorized.epoch != original.epoch
+            || authorized.key_ref != original.key_ref
+            || authorized.recovery_generation < original.recovery_generation
+            || authorized.head_revision.is_none()
+            || (*authorized != original && authorized.counter <= original.counter)
+        {
             return Err(InstallError::PinChanged);
         }
         PinStore::open_in(&namespace.app_root, self.pin.scope)?.with_stable_pin(|current| {
-            if current != original {
+            if current != *authorized {
                 return Err(InstallError::PinChanged);
             }
             verify_child(&namespace.dir, &bundle, &pending)?;
@@ -304,25 +327,21 @@ impl CompleteWorkspace {
 /// An unrelated or missing destination is never treated as proof of publication.
 pub fn recover_installation(
     app_data: &Path,
-    scope: PinScope,
+    authorized: &Pin,
     target: &NewWorkspaceFolder,
 ) -> std::result::Result<InstalledWorkspace, InstallError> {
-    let namespace = NamespaceLease::acquire(app_data, false)?;
+    let namespace = NamespaceLease::acquire_if_present(app_data, false)?
+        .ok_or(InstallError::NoPreparedInstallation)?;
+    let scope = authorized.scope;
     let bundle = bundle_name(scope);
     let (pending, receipt, original) = read_bundle(&namespace, &bundle, scope)?;
     if receipt.parent != target.parent
         || receipt.name != target.name
         || receipt.parent_id != DirectoryId::read(&target.directory)?
     {
-        return Err(invalid("Installation destination does not match the receipt").into());
+        return Err(InstallError::DestinationMismatch);
     }
     PinStore::open_in(&namespace.app_root, scope)?.with_stable_pin(|current| {
-        if current.genesis_key != original.genesis_key
-            || current.counter < original.counter
-            || (current.counter == original.counter && current != original)
-        {
-            return Err(InstallError::PinChanged);
-        }
         finish(
             &namespace,
             &bundle,
@@ -330,7 +349,7 @@ pub fn recover_installation(
             &receipt,
             target,
             &original,
-            current == original,
+            current == original && current == *authorized,
         )
     })
 }
@@ -373,9 +392,14 @@ fn read_bundle(
     namespace: &NamespaceLease,
     bundle: &str,
     scope: PinScope,
-) -> io::Result<(Dir, Receipt, Pin)> {
+) -> std::result::Result<(Dir, Receipt, Pin), InstallError> {
     namespace.verify()?;
-    let pending = namespace.dir.open_dir_nofollow(bundle)?;
+    let pending = match namespace.dir.open_dir_nofollow(bundle) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            return Err(InstallError::NoPreparedInstallation);
+        }
+        result => result?,
+    };
     require_private_directory(&pending.try_clone()?.into_std_file().metadata()?)?;
     let file = host::history_file_for_sync(&pending, RECEIPT.as_ref())?;
     let metadata = file.metadata()?;
@@ -385,7 +409,7 @@ fn read_bundle(
         || metadata.nlink() != 1
         || metadata.len() > RECEIPT_LIMIT
     {
-        return Err(invalid("Invalid installation receipt"));
+        return Err(invalid("Invalid installation receipt").into());
     }
     let mut bytes = Vec::new();
     file.take(RECEIPT_LIMIT + 1).read_to_end(&mut bytes)?;
@@ -531,6 +555,9 @@ pub(super) fn verified_parent(
         let Component::Normal(name) = component else {
             return Err(io::ErrorKind::InvalidInput.into());
         };
+        if durable_storage::is_git_metadata_component(name) {
+            return Err(invalid("Workspace storage cannot be inside Git metadata"));
+        }
         dir = dir.open_dir_nofollow(name)?;
         let file = dir.try_clone()?.into_std_file();
         let metadata = file.metadata()?;
@@ -547,9 +574,10 @@ pub(super) fn verified_parent(
                 "Workspace destination is inside application storage",
             ));
         }
-        for control in [MARKER, ".git", "HEAD", PRIVATE_STAGE] {
-            require_absent(&dir, control)?;
+        if durable_storage::is_sync_storage_boundary(|name| dir.symlink_metadata(name))? {
+            return Err(io::ErrorKind::AlreadyExists.into());
         }
+        require_absent(&dir, PRIVATE_STAGE)?;
     }
     let file = dir.try_clone()?.into_std_file();
     if file.metadata()?.uid() != uid {

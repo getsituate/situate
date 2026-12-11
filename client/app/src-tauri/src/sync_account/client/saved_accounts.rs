@@ -46,21 +46,23 @@ impl Client {
     }
 
     #[cfg(all(feature = "native-smoke", target_os = "macos"))]
-    pub(in crate::sync_account) fn hold_legacy_sign_in_for_smoke(
+    pub(in crate::sync_account) fn hold_account_for_smoke(
         &self,
         data: &Path,
-        email: &str,
+        hide_email: Option<&str>,
     ) -> Result<Option<std::fs::File>, Reason> {
         let lease = match self.lock(data) {
             Ok(lease) => lease,
             Err(Reason::Busy) => return Ok(None),
             Err(error) => return Err(error),
         };
-        let email = canonical_email(email)?;
-        if self.saved_accounts(data, &super::VAULT, None)? != [email.as_str()] {
-            return Err(Reason::InvalidInput);
+        if let Some(email) = hide_email {
+            let email = canonical_email(email)?;
+            if self.saved_accounts(data, &super::VAULT, None)? != [email.as_str()] {
+                return Err(Reason::InvalidInput);
+            }
+            self.forget_email(data, &email)?;
         }
-        self.forget_email(data, &email)?;
         Ok(Some(lease))
     }
 

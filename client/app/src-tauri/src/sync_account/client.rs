@@ -159,7 +159,7 @@ impl Client {
             }
             return Ok(Reply::Session { has_saved_session });
         }
-        let _lock = self.lock(data)?;
+        let _lock = wait_for_lease(|| self.lock(data)).await?;
 
         match request {
             Action::Availability
@@ -333,7 +333,10 @@ impl Client {
             return Err(Reason::Cancelled.into());
         }
         let email = canonical_email(email)?;
-        let _lock = self.lock(data)?;
+        let _lock = tokio::select! {
+            _ = token.cancelled() => return Err(Reason::Cancelled.into()),
+            lease = wait_for_lease(|| self.lock(data)) => lease?,
+        };
         let deadline = Instant::now() + LIFETIME;
         let request = self
             .post("/v1/account/email-code")
@@ -409,6 +412,17 @@ fn lock_account(path: &Path) -> Result<File, Reason> {
     Ok(file)
 }
 
+async fn wait_for_lease<T>(acquire: impl Fn() -> Result<T, Reason>) -> Result<T, Reason> {
+    // Wait only on local contention, before reading credentials or dispatching a request.
+    for delay in [50, 150, 550] {
+        match acquire() {
+            Err(Reason::Busy) => tokio::time::sleep(Duration::from_millis(delay)).await,
+            result => return result,
+        }
+    }
+    acquire()
+}
+
 pub(super) struct RecordSession {
     lock_path: PathBuf,
     markers: SessionMarkers,
@@ -419,14 +433,18 @@ pub(super) struct RecordSession {
 
 impl RecordSession {
     pub(super) async fn admit(&self) -> Result<(File, String, OwnedSemaphorePermit), RecordError> {
-        let lock = lock_account(&self.lock_path).map_err(|error| match error {
+        let (lock, permit) = wait_for_lease(|| {
+            let lock = lock_account(&self.lock_path)?;
+            let permit = Arc::clone(&self.worker)
+                .try_acquire_owned()
+                .map_err(|_| Reason::Busy)?;
+            Ok((lock, permit))
+        })
+        .await
+        .map_err(|error| match error {
             Reason::Busy => RecordError::Busy,
             _ => RecordError::LocalStorage,
         })?;
-
-        let permit = Arc::clone(&self.worker)
-            .try_acquire_owned()
-            .map_err(|_| RecordError::Busy)?;
         let markers = self.markers.clone();
         let key = self.bearer_key.clone();
         let vault = Arc::clone(&self.vault);

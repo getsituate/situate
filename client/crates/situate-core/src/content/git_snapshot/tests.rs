@@ -35,6 +35,130 @@ fn reader(staged: &StagedPack, files: &[(&str, &str)]) -> (tempfile::TempDir, Co
 }
 
 #[test]
+fn independent_reader_selects_and_revalidates_while_writer_is_held() {
+    let (workspace, store) = fixture(&[("note.md", "original")]);
+    let staging = tempfile::tempdir().unwrap();
+    let reader = GitHistoryReader::open(workspace.path()).unwrap();
+    let selection = reader.select_git_history(staging.path()).unwrap();
+    let expected = store.repo.head().unwrap().target().unwrap();
+    assert_eq!(selection.roots().active, expected);
+    assert!(reader.git_selection_is_current(&selection).unwrap());
+    assert!(store.git_selection_is_current(&selection).unwrap());
+    assert!(store.git_selection_roots_match(&selection).unwrap());
+    let staged =
+        stage_local_history(selection.export(LIMIT).unwrap(), staging.path(), LIMIT).unwrap();
+    assert_eq!(staged.repository().head().unwrap().target(), Some(expected));
+}
+
+#[test]
+fn independent_reader_rejects_unobserved_changes_and_old_git_roots() {
+    let (workspace, mut store) = fixture(&[("note.md", "original")]);
+    let staging = tempfile::tempdir().unwrap();
+    let reader = GitHistoryReader::open(workspace.path()).unwrap();
+    let selection = reader.select_git_history(staging.path()).unwrap();
+    let previous = selection.roots().active;
+
+    fs::write(workspace.path().join("note.md"), "unobserved").unwrap();
+    assert!(reader.select_git_history(staging.path()).is_err());
+    assert!(reader.git_selection_is_current(&selection).is_err());
+    assert!(store.git_selection_is_current(&selection).is_err());
+    assert!(store.git_selection_roots_match(&selection).unwrap());
+    assert_eq!(store.repo.head().unwrap().target(), Some(previous));
+
+    store.record_external_changes().unwrap();
+    assert!(!reader.git_selection_is_current(&selection).unwrap());
+    assert!(!store.git_selection_roots_match(&selection).unwrap());
+    let current = reader.select_git_history(staging.path()).unwrap();
+    assert_ne!(current.roots().active, previous);
+    assert!(store.git_selection_roots_match(&current).unwrap());
+}
+
+#[test]
+fn roots_check_includes_retained_refs_even_when_head_is_unchanged() {
+    let (workspace, store) = fixture(&[("plugin.json", "old")]);
+    let staging = tempfile::tempdir().unwrap();
+    let reader = GitHistoryReader::open(workspace.path()).unwrap();
+    let selection = reader.select_git_history(staging.path()).unwrap();
+    let original = selection.roots().active;
+
+    store
+        .retain_revision_edit(
+            &original.to_string(),
+            "plugin.json",
+            b"migrated",
+            &format!("refs/situate/migrations/plugin-manifests/{original}"),
+        )
+        .unwrap();
+    assert_eq!(store.repo.head().unwrap().target(), Some(original));
+    assert!(!reader.git_selection_is_current(&selection).unwrap());
+    assert!(!store.git_selection_roots_match(&selection).unwrap());
+}
+
+#[test]
+fn independent_reader_and_roots_check_reject_interrupted_apply() {
+    let (workspace, store) = fixture(&[]);
+    let staging = tempfile::tempdir().unwrap();
+    let reader = GitHistoryReader::open(workspace.path()).unwrap();
+    let selection = reader.select_git_history(staging.path()).unwrap();
+    let intent = store.repo.path().join("sync-apply-v1");
+    fs::write(&intent, b"interrupted").unwrap();
+
+    assert!(GitHistoryReader::open(workspace.path()).is_err());
+    assert!(reader.select_git_history(staging.path()).is_err());
+    assert!(reader.git_selection_is_current(&selection).is_err());
+    assert!(store.git_selection_roots_match(&selection).is_err());
+    assert_eq!(fs::read(intent).unwrap(), b"interrupted");
+}
+
+#[test]
+fn independent_reader_rejects_replaced_drafts_directory_with_unchanged_refs() {
+    let (workspace, store) = fixture(&[]);
+    let staging = tempfile::tempdir().unwrap();
+    let reader = GitHistoryReader::open(workspace.path()).unwrap();
+    let selection = reader.select_git_history(staging.path()).unwrap();
+    let drafts = workspace.path().join(".situate/drafts");
+    fs::rename(&drafts, drafts.with_file_name("original-drafts")).unwrap();
+    fs::create_dir(&drafts).unwrap();
+
+    assert!(reader.select_git_history(staging.path()).is_err());
+    assert!(reader.git_selection_is_current(&selection).is_err());
+    assert!(selection.export(LIMIT).is_err());
+    assert!(store.git_selection_roots_match(&selection).is_err());
+
+    let reopened = GitHistoryReader::open(workspace.path()).unwrap();
+    assert!(!reopened.git_selection_is_current(&selection).unwrap());
+}
+
+#[cfg(unix)]
+#[test]
+fn independent_reader_rejects_a_link_added_inside_history_after_open() {
+    let (workspace, store) = fixture(&[]);
+    let staging = tempfile::tempdir().unwrap();
+    let reader = GitHistoryReader::open(workspace.path()).unwrap();
+    let selection = reader.select_git_history(staging.path()).unwrap();
+    std::os::unix::fs::symlink(staging.path(), store.repo.path().join("linked")).unwrap();
+
+    assert!(reader.select_git_history(staging.path()).is_err());
+    assert!(reader.git_selection_is_current(&selection).is_err());
+}
+
+#[test]
+fn independent_reader_does_not_initialize_or_repair_history() {
+    let empty = tempfile::tempdir().unwrap();
+    let marker = empty.path().join(".situate");
+    fs::create_dir(&marker).unwrap();
+    assert!(GitHistoryReader::open(empty.path()).is_err());
+    assert_eq!(fs::read_dir(marker).unwrap().count(), 0);
+
+    let (workspace, store) = fixture(&[]);
+    let head = store.repo.path().join("HEAD");
+    drop(store);
+    fs::write(&head, b"ref: refs/heads/not-present\n").unwrap();
+    assert!(GitHistoryReader::open(workspace.path()).is_err());
+    assert_eq!(fs::read(head).unwrap(), b"ref: refs/heads/not-present\n");
+}
+
+#[test]
 fn move_then_edit_keeps_live_and_historical_anchors_in_a_separate_repository() {
     let (source, mut store) = fixture(&[("note.md", "original")]);
     let anchor = store
@@ -117,6 +241,8 @@ fn retained_delete_directory_requires_exact_original_contents() {
     ));
     let staging = tempfile::tempdir().unwrap();
     stage(source.path(), &store, staging.path());
+    let reader = GitHistoryReader::open(source.path()).unwrap();
+    let selection = reader.select_git_history(staging.path()).unwrap();
 
     let retained = retained_delete(source.path()).join("note.md");
     fs::write(&retained, b"retained bytes").unwrap();
@@ -127,6 +253,9 @@ fn retained_delete_directory_requires_exact_original_contents() {
             .is_err()
     );
     assert_eq!(store.repo.head().unwrap().target(), tip);
+    assert!(reader.select_git_history(staging.path()).is_err());
+    assert!(reader.git_selection_is_current(&selection).is_err());
+    assert!(store.git_selection_roots_match(&selection).unwrap());
     assert_eq!(fs::read(retained).unwrap(), b"retained bytes");
     assert!(!work.exists());
 }
@@ -542,6 +671,11 @@ fn staging_rejects_a_pack_with_a_corrupt_ancestor_fact_even_if_the_tip_is_valid(
     assert!(
         store
             .capture_git_history(source.path(), st.path(), LIMIT)
+            .is_err()
+    );
+    assert!(
+        store
+            .verify_sync_history(source.path(), |roots| roots.active == current)
             .is_err()
     );
     let pack = export_commits(repo, source.path(), &[current], st.path(), LIMIT).unwrap();

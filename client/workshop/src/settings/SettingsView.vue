@@ -403,7 +403,9 @@ async function confirmShortcut() {
               (item.id !== 'dictation' || dictation) &&
               (item.id !== 'workspace-context' || state.workspaceDocuments) &&
               (item.id !== 'experimental' || gmailEnabled !== undefined) &&
-              (item.id !== 'synchronization' || synchronizationAvailable) &&
+              ((item.id !== 'synchronization' &&
+                item.id !== 'situate-account') ||
+                synchronizationAvailable) &&
               (item.id !== 'updates' ||
                 (updates?.enabled && updates.channel === 'direct')),
           )"
@@ -423,6 +425,7 @@ async function confirmShortcut() {
               item.id === 'about' ||
               item.id === 'workspace-context' ||
               item.id === 'diagnostics' ||
+              item.id === 'situate-account' ||
               item.id === 'synchronization'
             "
             :name="item.icon"
@@ -526,7 +529,10 @@ async function confirmShortcut() {
           </p>
 
           <slot
-            v-if="state.page === 'synchronization'"
+            v-if="
+              state.page === 'synchronization' ||
+              state.page === 'situate-account'
+            "
             name="synchronization"
           />
           <UpdateSettings

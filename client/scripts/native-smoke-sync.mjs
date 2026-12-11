@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readdirSync } from "node:fs";
 import {
   lstat,
   mkdir,
@@ -11,7 +12,7 @@ import { createServer, createConnection } from "node:net";
 import { once } from "node:events";
 import { join, relative } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { createHash, X509Certificate } from "node:crypto";
+import { createHash, randomBytes, X509Certificate } from "node:crypto";
 import { request as httpsRequest } from "node:https";
 import {
   syncSocketPaths,
@@ -24,6 +25,8 @@ export async function loopbackRelay(path) {
   const connections = new Set();
   let online = true;
   let remaining = null;
+  let startCounting;
+  let stayOnline;
   let truncated = false;
   const disconnect = () => {
     for (const socket of connections) socket.destroy();
@@ -48,16 +51,20 @@ export async function loopbackRelay(path) {
     } else {
       client.on("drain", () => upstream.resume());
       upstream.on("data", (chunk) => {
-        if (!online) return;
-        if (chunk.length >= remaining) {
-          truncated = true;
-          online = false;
-          if (remaining > 0) client.write(chunk.subarray(0, remaining));
-          disconnect();
-        } else {
+        if (!online || remaining === null) return;
+        if (startCounting?.()) startCounting = undefined;
+        if (!startCounting) {
+          if (chunk.length >= remaining) {
+            truncated = true;
+            online = stayOnline;
+            if (remaining > 0) client.write(chunk.subarray(0, remaining));
+            remaining = null;
+            disconnect();
+            return;
+          }
           remaining -= chunk.length;
-          if (!client.write(chunk)) upstream.pause();
         }
+        if (!client.write(chunk)) upstream.pause();
       });
     }
   });
@@ -70,9 +77,11 @@ export async function loopbackRelay(path) {
       online = value;
       if (!online) disconnect();
     },
-    truncateAfter(bytes) {
+    truncateAfter(bytes, { when, once = false } = {}) {
       disconnect();
       remaining = bytes;
+      startCounting = when;
+      stayOnline = once;
       truncated = false;
       online = true;
     },
@@ -149,7 +158,14 @@ export function syncWorkspaceSteps({
   }
   return restart
     ? ["restart", "restart-restore"]
-    : ["setup", "resume-setup", "replace-key", "restore", "returning"];
+    : [
+        "setup",
+        "resume-setup",
+        "replace-key",
+        "restore",
+        "resume-restore",
+        "returning",
+      ];
 }
 
 async function interruptedFirstOffer(root) {
@@ -187,7 +203,7 @@ async function verifyResumedFirstOffer({ cursor, pending, spool, offer }) {
   );
 }
 
-async function soleCursor(root) {
+async function soleCursorBytes(root) {
   const directory = join(root, "sync-integration-v2");
   const names = (await readdir(directory)).filter((name) =>
     /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/u.test(name),
@@ -197,7 +213,11 @@ async function soleCursor(root) {
     1,
     "Expected exactly one synchronization checkpoint",
   );
-  return JSON.parse((await readFile(join(directory, names[0]))).subarray(32));
+  return readFile(join(directory, names[0]));
+}
+
+async function soleCursor(root) {
+  return JSON.parse((await soleCursorBytes(root)).subarray(32));
 }
 
 async function checkGardenBytes(workspace) {
@@ -205,6 +225,33 @@ async function checkGardenBytes(workspace) {
     await readFile(join(workspace, "gate.md")),
     Buffer.from("The garden gate opens at ten.\n"),
   );
+}
+
+async function quotaProfileState(root, workspace) {
+  const journal = join(root, "sync-mutation-journal");
+  const names = await readdir(journal).catch((error) => {
+    if (error.code !== "ENOENT") throw error;
+    return [];
+  });
+  const mutations = await Promise.all(
+    names
+      .filter((name) => /\.(?:pending|publication)$/u.test(name))
+      .sort()
+      .map(async (name) => [
+        name,
+        createHash("sha256")
+          .update(await readFile(join(journal, name)))
+          .digest("hex"),
+      ]),
+  );
+  return {
+    cursor: await soleCursor(root),
+    mutations,
+    tip: await readFile(
+      join(workspace, ".situate/history.git/refs/heads/main"),
+    ),
+    note: await readFile(join(workspace, "gate.md")),
+  };
 }
 
 export async function runSyncWorkspaceSmoke(
@@ -227,6 +274,14 @@ export async function runSyncWorkspaceSmoke(
       "account-deletion",
     ].includes(step),
   );
+  const workingTree = next === "restore" ? join(isolated.root, ".git") : null;
+  const outerHead = "ref: refs/heads/main\n";
+  if (workingTree) {
+    await mkdir(workingTree, { mode: 0o700 });
+    await mkdir(join(workingTree, "objects"));
+    await mkdir(join(workingTree, "refs"));
+    await writeFile(join(workingTree, "HEAD"), outerHead, { flag: "wx" });
+  }
   const paths = syncSocketPaths(join(isolated.root, ".."));
   const relays = [];
   try {
@@ -234,7 +289,7 @@ export async function runSyncWorkspaceSmoke(
       relays.push(await loopbackRelay(path));
     const [api, mail] = relays;
     await checkTls(api.port, sync.ca);
-    const runStep = (step, directory, interrupt = false) =>
+    const runStep = (step, directory, interrupt = false, quotaPhase = "") =>
       phase(executable, {
         ...options,
         args: [`--sync-workspace-smoke=${step}`],
@@ -243,8 +298,9 @@ export async function runSyncWorkspaceSmoke(
           SITUATE_SMOKE_ROOT: directory,
           TMPDIR: join(directory, "scratch"),
           SITUATE_SMOKE_INTERRUPT_UPLOAD: interrupt ? "1" : "",
+          SITUATE_SMOKE_QUOTA_PHASE: quotaPhase,
         },
-        phase: `synchronization ${step}`,
+        phase: `synchronization ${quotaPhase || step}`,
         timeout: 170000,
         expectedBlockingStage: interrupt ? "sync-first-unit-staged" : undefined,
       });
@@ -258,13 +314,32 @@ export async function runSyncWorkspaceSmoke(
         step === "resume-setup" ||
         step === "quota-check"
           ? setupDirectory
-          : await createSyncProfile(isolated, step, api, mail, sync);
-      if (step === next) {
+          : step === "resume-restore"
+            ? join(isolated.root, "restore")
+            : await createSyncProfile(isolated, step, api, mail, sync);
+      if (step === next && step !== "restore") {
         // Requesting another code for the same address has a 60-second cooldown.
         await delay(61000, undefined, { signal: options.signal });
       }
       const interrupt = step === "setup" && resumeFirstUpload;
+      if (step === "resume-restore") {
+        // Staging starts after manifest authentication. The client authenticates and appends
+        // each unit before requesting the next; 9 MiB exceeds one 8 MiB unit plus framing.
+        api.truncateAfter(9 * 1024 * 1024, {
+          when: () =>
+            readdirSync(directory, { withFileTypes: true }).some(
+              (entry) =>
+                entry.isDirectory() && entry.name.startsWith(".sync-download-"),
+            ),
+          once: true,
+        });
+      }
       await runStep(step, directory, interrupt);
+      if (step === "resume-restore")
+        assert.ok(
+          api.truncated,
+          "The owned relay did not interrupt the download",
+        );
       if (step === "quota-setup") quotaBaseline = await soleCursor(directory);
       if (step === "quota-check") {
         assert.ok(quotaBaseline?.integrated && quotaBaseline.integrated_at > 0);
@@ -289,6 +364,7 @@ export async function runSyncWorkspaceSmoke(
     if (journey.deletion === "account-deletion") return;
     const preserving = journey.deletion === "copy-deletion";
     const restoredRoot = join(isolated.root, next);
+    if (preserving) await runStep("copy-deletion-reopen", restoredRoot);
     const { known, restore } = JSON.parse(
       await readFile(join(restoredRoot, "workspaces-v1.json"), "utf8"),
     );
@@ -300,18 +376,43 @@ export async function runSyncWorkspaceSmoke(
     assert.deepEqual(restore, preserving ? [] : known);
     const installed = await realpath(known[0].handle);
     const name = preserving ? "Preserved garden" : "Restored garden";
+    const namePattern = workingTree
+      ? "Workspace [0-9a-f]{4} [0-9a-f]{4}"
+      : name;
     assert.match(
       relative(isolated.root, installed),
-      new RegExp(`^workspace-smoke-[0-9]+/${name}$`, "u"),
+      new RegExp(`^workspace-smoke-[0-9]+/${namePattern}$`, "u"),
       "Install did not use an isolated workspace folder outside app data",
     );
-    assert.equal(known[0].name, name);
+    assert.match(known[0].name, new RegExp(`^${namePattern}$`, "u"));
+    if (workingTree) {
+      assert.equal(
+        await readFile(join(workingTree, "HEAD"), "utf8"),
+        outerHead,
+      );
+      assert.deepEqual((await readdir(workingTree)).sort(), [
+        "HEAD",
+        "objects",
+        "refs",
+      ]);
+    }
     await checkGardenBytes(installed);
-    if (preserving)
+    if (next === "restore") {
+      assert.equal(
+        installed,
+        await readFile(join(restoredRoot, "interrupted-destination"), "utf8"),
+        "Resume did not install at the original destination",
+      );
+    }
+    if (next === "restore" || preserving) {
+      const expected = (await soleCursor(setupDirectory)).integrated;
+      assert.ok(expected?.head, "Expected a confirmed source revision");
       assert.deepEqual(
         (await soleCursor(restoredRoot)).integrated,
-        (await soleCursor(setupDirectory)).integrated,
+        expected,
+        "The restored revision differs from the confirmed source revision",
       );
+    }
     if (journey.quota) {
       await assert.rejects(lstat(join(installed, "large-note.bin")), {
         code: "ENOENT",
@@ -323,6 +424,28 @@ export async function runSyncWorkspaceSmoke(
       console.log(
         "The restored revision matches the predecessor of the rejected upload.",
       );
+      const beforePublisher = await quotaProfileState(setupDirectory, source);
+      const beforeReceiver = await quotaProfileState(restoredRoot, installed);
+      const localNote = join(source, "large-note.bin");
+      const unpublished = await readFile(localNote);
+      assert.deepEqual(beforeReceiver.mutations, []);
+      for (const reason of ["localStorageFull", "snapshotTooLarge"]) {
+        await runStep("quota-local", restoredRoot, false, reason);
+        assert.deepEqual(
+          await quotaProfileState(setupDirectory, source),
+          beforePublisher,
+          `${reason} changed the publisher's checkpoint, journal, Git tip or note`,
+        );
+        assert.deepEqual(
+          await quotaProfileState(restoredRoot, installed),
+          beforeReceiver,
+          `${reason} changed the receiver's checkpoint, journal, Git tip or note`,
+        );
+        assert.deepEqual(await readFile(localNote), unpublished);
+        await assert.rejects(lstat(join(installed, "large-note.bin")), {
+          code: "ENOENT",
+        });
+      }
     }
     if (creator === "setup") {
       const records = ".situate/conversations";
@@ -430,11 +553,60 @@ export async function runSyncWorkspaceSmoke(
       console.log("Restored workspace matches the source's portable records.");
       // Allow the metadata checks but not another snapshot download on the publisher.
       api.truncateAfter(256 * 1024);
-      await runStep("returning", join(isolated.root, creator));
+      await runStep("returning", setupDirectory);
       assert.equal(
         api.truncated,
         false,
         "The returning publisher requested snapshot payloads.",
+      );
+      const bindings = join(setupDirectory, "sync-bindings-v1");
+      const records = (await readdir(bindings)).filter((name) =>
+        /^[0-9a-f]{64}\.json$/u.test(name),
+      );
+      assert.equal(records.length, 1, "Expected one active source binding");
+      const [record] = records;
+      const originalBinding = await readFile(join(bindings, record));
+      const originalCursor = await soleCursorBytes(setupDirectory);
+      const handoff = join(setupDirectory, "sync-smoke.json");
+      const original = await readFile(handoff);
+      const note = join(source, "local-only.md");
+      const local = Buffer.from("An edit that was never published.\n");
+      await writeFile(note, local, { flag: "wx" });
+
+      api.setOnline(false);
+      mail.setOnline(false);
+      try {
+        await writeFile(
+          handoff,
+          JSON.stringify({
+            ...JSON.parse(original),
+            namespace: randomBytes(32).toString("hex"),
+          }),
+        );
+        await runStep("previous-connection", setupDirectory);
+      } finally {
+        await writeFile(handoff, original);
+        api.setOnline(true);
+        mail.setOnline(true);
+      }
+      await runStep("local-after-previous", setupDirectory);
+      await assert.rejects(lstat(join(bindings, record)), { code: "ENOENT" });
+      const archived = (await readdir(bindings)).filter((name) =>
+        name.startsWith(`.previous-${record}-`),
+      );
+      assert.equal(
+        archived.length,
+        1,
+        "Expected the original archived binding",
+      );
+      assert.deepEqual(
+        await readFile(join(bindings, archived[0])),
+        originalBinding,
+      );
+      assert.deepEqual(await soleCursorBytes(setupDirectory), originalCursor);
+      assert.deepEqual(await readFile(note), local);
+      console.log(
+        "The unavailable connection was retired offline; the original checkpoint and unsynced file survived.",
       );
     }
   } finally {

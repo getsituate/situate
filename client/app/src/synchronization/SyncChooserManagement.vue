@@ -10,6 +10,7 @@ import {
 import { localizeError, t, type MessageKey } from "@situate/localization";
 import { SituateButton } from "@situate/ui";
 import ErrorDialog from "../errors/ErrorDialog.vue";
+import SyncIdentity from "./SyncIdentity.vue";
 import SyncManagementSettings from "./SyncManagementSettings.vue";
 import SyncSignIn from "./SyncSignIn.vue";
 import {
@@ -18,6 +19,7 @@ import {
   type ChooserOwner,
 } from "./chooserManagement";
 import type { RestoreCopy } from "./restore";
+import { syncName } from "./sync-names";
 
 const emit = defineEmits<{ close: []; download: [copy: RestoreCopy] }>();
 const id = useId();
@@ -183,7 +185,7 @@ async function acknowledge() {
       v-if="owner && selection"
       :key="selection"
       :chooser="{ owner, copyId: selection, email }"
-      :workspace-name="t('syncChooser.copyReference', { reference: selection })"
+      :workspace-name="syncName(selection, copies)"
       @deleted="removeCopy(selection)"
       @download="emit('download', $event)"
     />
@@ -213,9 +215,10 @@ async function acknowledge() {
         :aria-labelledby="`${id}-deletion`"
       >
         <h3 :id="`${id}-deletion`">{{ t("syncChooser.deletionTitle") }}</h3>
-        <p>
-          {{ t("syncChooser.copyReference", { reference: recovery.copyId }) }}
-        </p>
+        <SyncIdentity
+          kind="workspace"
+          :name="syncName(recovery.copyId, copies)"
+        />
         <p v-if="recovery.outcome.kind === 'pending'" role="status">
           {{ t("syncManagement.pendingDeletion") }}
         </p>
@@ -251,14 +254,19 @@ async function acknowledge() {
         <p v-if="copies.length">{{ t("syncRestore.identifyCopy") }}</p>
         <ul v-if="copies.length" class="sync-chooser-copies">
           <li v-for="copy in copies" :key="copy">
+            <SyncIdentity kind="workspace" :name="syncName(copy, copies)" />
             <SituateButton
               variant="secondary"
               size="small"
+              :aria-label="
+                t('syncChooser.manageWorkspace', {
+                  name: syncName(copy, copies),
+                })
+              "
               :disabled="busy"
               @click="select(copy, $event)"
+              >{{ t("syncChooser.manage") }}</SituateButton
             >
-              {{ t("syncChooser.copyReference", { reference: copy }) }}
-            </SituateButton>
           </li>
         </ul>
         <p v-else-if="!next">{{ t("syncChooser.noCopies") }}</p>
@@ -303,7 +311,7 @@ async function acknowledge() {
   overflow-wrap: anywhere;
 }
 .sync-chooser-actions,
-.sync-chooser-copies {
+.sync-chooser-copies li {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -314,9 +322,11 @@ async function acknowledge() {
   padding: 0;
   margin: 0;
 }
-.sync-chooser-copies button {
-  white-space: normal;
-  overflow-wrap: anywhere;
-  text-align: start;
+.sync-chooser-copies li {
+  justify-content: space-between;
+  padding-block: var(--situate-space-2);
+}
+.sync-chooser-copies li + li {
+  border-block-start: var(--situate-stroke-divider) solid var(--situate-line);
 }
 </style>

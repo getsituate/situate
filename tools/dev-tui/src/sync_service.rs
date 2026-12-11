@@ -36,19 +36,24 @@ pub struct Endpoints {
     pub mailpit: String,
 }
 
-pub fn prepare(root: &Path) -> io::Result<CommandSpec> {
+pub fn prepare(root: &Path, fresh: bool) -> io::Result<CommandSpec> {
     let root = root.canonicalize()?;
     let ready_dir = tempfile::Builder::new()
         .prefix("situate-sync-")
         .rand_bytes(24)
         .permissions(Permissions::from_mode(0o700))
         .tempdir()?;
-    let digest = Sha256::digest(ready_dir.path().as_os_str().as_bytes());
+    let (prefix, scope) = if fresh {
+        ("situate-sync-dev-", ready_dir.path())
+    } else {
+        ("situate-sync-dev-db-", root.as_path())
+    };
+    let digest = Sha256::digest(scope.as_os_str().as_bytes());
     let slug: String = digest[..16]
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect();
-    let project = format!("situate-sync-dev-{slug}");
+    let project = format!("{prefix}{slug}");
     let launch = Launch {
         ready_dir: Arc::new(ready_dir),
     };
@@ -57,18 +62,22 @@ pub fn prepare(root: &Path) -> io::Result<CommandSpec> {
         .to_str()
         .filter(|path| !path.chars().any(char::is_control))
         .ok_or_else(|| io::Error::other(text::SYNC_INVALID_PATH))?;
-    let mut spec = CommandSpec::new(
-        "bash",
-        &[
-            "services/sync/local-stack.sh",
-            "--disposable",
-            "--project",
-            &project,
-            "--ready-file",
-            ready_arg,
-        ],
-        &root,
-    );
+    let mut args = vec![
+        "services/backend/local-stack.sh",
+        if fresh {
+            "--disposable"
+        } else {
+            "--reuse-image"
+        },
+    ];
+    args.extend([
+        "--debug-logs",
+        "--project",
+        &project,
+        "--ready-file",
+        ready_arg,
+    ]);
+    let mut spec = CommandSpec::new("bash", &args, &root);
     spec.sync_service = Some(launch);
     Ok(spec)
 }
@@ -156,9 +165,34 @@ mod tests {
     use super::*;
 
     #[test]
+    fn retained_project_uses_the_canonical_worktree_not_the_readiness_path() {
+        let worktrees = tempfile::tempdir().unwrap();
+        let first = worktrees.path().join("first");
+        let alias = worktrees.path().join("alias");
+        let other = worktrees.path().join("other");
+        fs::create_dir(&first).unwrap();
+        fs::create_dir(&other).unwrap();
+        std::os::unix::fs::symlink(&first, &alias).unwrap();
+        let launch = prepare(&first, false).unwrap();
+        let restarted = prepare(&alias, false).unwrap();
+        let separate_worktree = prepare(&other, false).unwrap();
+        let project = &launch.args[4];
+        assert_eq!(launch.args[1], "--reuse-image");
+        assert_eq!(launch.args[3], "--project");
+        assert_eq!(project, &restarted.args[4]);
+        assert_ne!(project, &separate_worktree.args[4]);
+        assert_ne!(launch.args[6], restarted.args[6]);
+        assert!(!Path::new(&restarted.args[6]).exists());
+        let fresh = prepare(&first, true).unwrap();
+        assert_eq!(fresh.args[1], "--disposable");
+        assert_ne!(fresh.args[4], *project);
+        assert_ne!(fresh.args[4], prepare(&first, true).unwrap().args[4]);
+    }
+
+    #[test]
     fn receipt_requires_exact_origins_and_canonical_ca_and_namespace() {
         let root = tempfile::tempdir().unwrap();
-        let launch = prepare(root.path()).unwrap().sync_service.unwrap();
+        let launch = prepare(root.path(), false).unwrap().sync_service.unwrap();
         assert!(launch.endpoints().unwrap().is_none());
 
         let api = "https://127.0.0.1:41231";

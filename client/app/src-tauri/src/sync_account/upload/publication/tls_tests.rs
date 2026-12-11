@@ -15,7 +15,9 @@ use uuid::Uuid;
 use super::*;
 use crate::sync_account::upload::{
     ConversationExport, SealContext, WorkspaceRecords,
-    publication::{NewPublication, PublicationAttempt, PublicationError, coordinate},
+    publication::{
+        NewPublication, PublicationAttempt, PublicationError, coordinate, validate_spool,
+    },
     seal_revision,
 };
 
@@ -294,12 +296,18 @@ async fn first_publication_reopens_exact_spool_and_confirms_lost_commit() {
         let pending = journal.pending().unwrap().unwrap();
         assert_eq!(pending.body(), submit.encode());
         let mut ciphertext = Vec::new();
-        use std::io::Read;
-        journal
-            .open_publication_spool(&pending)
-            .unwrap()
-            .read_to_end(&mut ciphertext)
-            .unwrap();
+        let mut spool = journal.open_publication_spool(&pending).unwrap();
+        let head = match &submit.entry().unwrap().body().transition {
+            Transition::Publication { head, .. } => head,
+            _ => panic!("expected publication"),
+        };
+        let new_units = validate_spool(&mut spool, head, s.pin.epoch).unwrap();
+        assert!(
+            new_units
+                .iter()
+                .eq(units.iter().map(|(reference, _)| reference))
+        );
+        std::io::Read::read_to_end(&mut spool, &mut ciphertext).unwrap();
         assert_eq!(
             ciphertext,
             units

@@ -129,6 +129,7 @@ export async function runNative(
     legacyWorkspaceOnly,
     syncWorkspaceOnly,
     syncOngoing,
+    syncReconnect,
     syncQuota,
     syncAuthorization,
     syncRestart,
@@ -182,17 +183,20 @@ export async function runNative(
       signal: signal,
       timeout: profile ? 120000 : 105000,
     };
-    if (syncOngoing || syncAuthorization) {
+    if (syncOngoing || syncReconnect || syncAuthorization) {
       return phase(executable, {
         ...options,
         phase: syncAuthorization
           ? "synchronization authorization"
-          : "ongoing synchronization",
+          : syncReconnect
+            ? "reconnect a local copy"
+            : "ongoing synchronization",
         syncPair: {
           root: isolated.root,
           owner: isolated.owner,
           sync,
           authorization: syncAuthorization,
+          reconnectOnly: syncReconnect,
         },
       });
     }

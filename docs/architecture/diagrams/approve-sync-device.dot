@@ -3,8 +3,8 @@ digraph ApproveSyncDevice {
   node [shape=box, style="rounded,filled", fillcolor="#f6f3ee", color="#6a5c70", fontcolor="#30203e", fontname="Helvetica", fontsize=15, margin="0.18,0.12", penwidth=1.2];
   edge [color="#6a5c70", fontcolor="#30203e", fontname="Helvetica", fontsize=12, arrowsize=0.75];
 
-  request [label="Match workspace and device references,\nthen request access on the new computer"];
-  review [label="Review the matching request\non the authorized computer"];
+  request [label="Choose the workspace and computer by name,\nthen send a request from the new computer"];
+  review [label="Review the named request\non the connected computer"];
   compare [label="Do the codes\nmatch?", shape=diamond, margin="0.1,0.06"];
   approve [label="Confirm on both computers"];
   ready [label="Choose how to open the workspace\non the new computer", fillcolor="#eee7f9", color="#6232bc"];

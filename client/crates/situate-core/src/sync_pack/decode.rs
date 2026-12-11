@@ -20,7 +20,7 @@ pub struct DecodedPack {
     objects: Vec<ObjectRecord>,
     inflated_bytes: u64,
     #[cfg(target_os = "macos")]
-    _slot: macos::Slot,
+    _slot: std::sync::Arc<macos::Slot>,
 }
 
 impl fmt::Debug for DecodedPack {
@@ -108,11 +108,31 @@ pub fn decode_authenticated_pack(
 ) -> io::Result<DecodedPack> {
     #[cfg(target_os = "macos")]
     {
-        macos::decode(pack, limits, private_staging)
+        let mut packs = macos::decode_many(vec![pack], limits, private_staging)?;
+        Ok(packs.pop().expect("one authenticated pack"))
     }
     #[cfg(not(target_os = "macos"))]
     {
         let _ = (pack, limits, private_staging);
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "Git pack decoding is unavailable on this platform",
+        ))
+    }
+}
+
+pub(crate) fn decode_authenticated_packs(
+    packs: Vec<AuthenticatedPack>,
+    limits: PackPreflightLimits,
+    private_staging: &Path,
+) -> io::Result<Vec<DecodedPack>> {
+    #[cfg(target_os = "macos")]
+    {
+        macos::decode_many(packs, limits, private_staging)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (packs, limits, private_staging);
         Err(io::Error::new(
             io::ErrorKind::Unsupported,
             "Git pack decoding is unavailable on this platform",

@@ -15,7 +15,7 @@ const LOST: &[u8] = b"";
 fn verification_vector(name: &str) -> &'static str {
     fixture(
         include_str!(
-            "../../../../../../../../../services/sync/protocol/tests/vectors/restart_verification_v1.txt"
+            "../../../../../../../../../services/backend/sync-protocol/tests/vectors/restart_verification_v1.txt"
         ),
         name,
     )

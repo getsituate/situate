@@ -120,7 +120,7 @@ impl MutationJournal {
         Ok(record)
     }
 
-    fn read_creator_completion(&self) -> io::Result<Option<(MutationKey, EntryHash)>> {
+    pub(super) fn read_creator_completion(&self) -> io::Result<Option<(MutationKey, EntryHash)>> {
         self.read_record(&self.creator_slot("creator-completed"), COMPLETED_MAGIC, 32)?
             .map(|saved| {
                 let hash: EntryHash = saved

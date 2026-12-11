@@ -129,6 +129,7 @@ pub(super) async fn dispatch<R: tauri::Runtime>(
             io::ErrorKind::NotFound | io::ErrorKind::InvalidData => Failure::Unavailable,
             _ => Failure::Storage,
         })?;
+    let _lease = binding.dispatch_lease().map_err(|_| Failure::Inactive)?;
     let held = Authorized {
         app: &app,
         window,

@@ -67,7 +67,7 @@ window.syncSmokeRestart = async ({
     { timeout: 60000, interval: 150 },
   );
   await mark("restart-original-binding");
-  await heading("Pairing references");
+  await heading("Connect another device");
   const old = await references();
   const oldBinding = initial.bindingId;
   await mark("restart-review-folder");

@@ -1,8 +1,15 @@
 use situate_core::workspaces::Location;
 use situate_migrations::{MigrationError, MigrationErrorKind, WorkspaceLease};
+#[cfg(desktop)]
+use tauri::Manager;
 
 pub(crate) struct PreparedWorkspace {
+    #[cfg(desktop)]
+    _activation: Option<situate_core::plugins::device_activation::DeviceActivation>,
     // Drop the OS lock before releasing the native access grant.
+    #[cfg(not(target_os = "ios"))]
+    _lease: WorkspaceLease,
+    #[cfg(target_os = "ios")]
     lease: std::sync::OnceLock<WorkspaceLease>,
     #[cfg(target_os = "ios")]
     provider: bool,
@@ -18,11 +25,14 @@ impl PreparedWorkspace {
         if self.provider {
             return self.with_provider(false, &[], |_, _| Ok(()));
         }
-        self.lease
+        #[cfg(target_os = "ios")]
+        let lease = self
+            .lease
             .get()
-            .ok_or("native.workspace.migration.unavailable")?
-            .validate()
-            .map_err(localized_error)
+            .ok_or("native.workspace.migration.unavailable")?;
+        #[cfg(not(target_os = "ios"))]
+        let lease = &self._lease;
+        lease.validate().map_err(localized_error)
     }
 
     #[cfg(target_os = "ios")]
@@ -48,6 +58,24 @@ impl PreparedWorkspace {
             }
             operation(root, reason)
         })
+    }
+
+    #[cfg(desktop)]
+    pub(crate) fn with_device_activation(
+        mut self,
+        app: &tauri::AppHandle,
+        root: &std::path::Path,
+    ) -> Result<Self, String> {
+        self.validate()?;
+        let data = app
+            .path()
+            .app_local_data_dir()
+            .map_err(|_| "native.plugins.stateInvalid")?;
+        std::fs::create_dir_all(&data).map_err(|_| "native.plugins.stateSaveFailed")?;
+        self._activation =
+            Some(situate_core::plugins::device_activation::DeviceActivation::prepare(root, &data)?);
+        self.validate()?;
+        Ok(self)
     }
 
     #[cfg(target_os = "macos")]
@@ -103,7 +131,11 @@ pub(crate) fn prepare(
     {
         let root = crate::files::local_root(app, location)?
             .ok_or("native.workspace.migration.unavailable")?;
-        prepare_local(&root)
+        let preparation = prepare_local(&root)?;
+        #[cfg(desktop)]
+        return preparation.with_device_activation(app, &root);
+        #[cfg(not(desktop))]
+        Ok(preparation)
     }
 }
 
@@ -112,6 +144,7 @@ pub(crate) fn prepare_installation(
     installed: &situate_core::sync_portable_inventory::InstalledAdmission<'_>,
 ) -> Result<PreparedWorkspace, String> {
     Ok(PreparedWorkspace {
+        _activation: None,
         _lease: situate_migrations::prepare_opened_with_plugin_history(
             installed.path(),
             installed.root(),
@@ -125,6 +158,7 @@ pub(crate) fn prepare_installation(
 #[cfg(all(test, unix, desktop))]
 pub(crate) fn prepare_capture_fixture(root: &std::path::Path) -> PreparedWorkspace {
     PreparedWorkspace {
+        _activation: None,
         _lease: situate_migrations::prepare(root).unwrap(),
     }
 }
@@ -132,7 +166,9 @@ pub(crate) fn prepare_capture_fixture(root: &std::path::Path) -> PreparedWorkspa
 #[cfg(not(target_os = "ios"))]
 pub(crate) fn prepare_local(root: &std::path::Path) -> Result<PreparedWorkspace, String> {
     Ok(PreparedWorkspace {
-        lease: std::sync::OnceLock::from(prepare_root(root)?),
+        #[cfg(desktop)]
+        _activation: None,
+        _lease: prepare_root(root)?,
     })
 }
 

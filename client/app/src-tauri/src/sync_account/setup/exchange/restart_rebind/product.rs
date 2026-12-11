@@ -61,6 +61,7 @@ impl RestartSource<'_> {
         session: &mut Session,
         request: Request,
     ) -> Result<Reply, RebindError> {
+        let lease = std::sync::Arc::new(self.binding.dispatch_lease()?);
         if matches!(request, Request::Preview) {
             self.with_live(|| Ok(()))?;
             let id = Uuid::new_v4();
@@ -98,7 +99,11 @@ impl RestartSource<'_> {
             return Err(RestartError::InvalidIntent.into());
         }
         let check = || self.current();
-        let owner = || records().map_err(|_| RestartError::VerificationUnavailable);
+        let owner = || {
+            records()
+                .map(|records| records.with_binding_lease(lease.clone()))
+                .map_err(|_| RestartError::VerificationUnavailable)
+        };
         let old_scope = self.binding.scope();
         let actor = self.binding.actor();
         let data = self.data();

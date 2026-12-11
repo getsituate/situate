@@ -1916,6 +1916,16 @@ export function reduceSimulation(
       const route =
         mode === "settings" && pane ? settingsDestination(pane.target) : null;
       if (
+        command.action.type === "open-account" &&
+        route?.page === "synchronization"
+      ) {
+        state.tabs = reduceTabs(state.tabs, {
+          type: "navigate",
+          view: settingsTarget("situate-account"),
+        });
+        break;
+      }
+      if (
         command.action.type === "account-settings" &&
         route?.page === "synchronization"
       ) {

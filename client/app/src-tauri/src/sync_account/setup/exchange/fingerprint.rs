@@ -13,18 +13,22 @@ pub(super) fn capture(capture: &OpenWorkspaceCapture) -> OwnerStates {
 pub(super) fn with_roots(capture: &OpenWorkspaceCapture, roots: &GitHistoryRoots) -> OwnerStates {
     let [header, conversations, plugins, drafts] = capture.records.digests();
     OwnerStates {
-        files: history(
-            roots.active.as_bytes(),
-            roots
-                .retained
-                .iter()
-                .map(|(name, oid)| (name.as_slice(), oid.as_bytes())),
-        ),
+        files: file_history(roots),
         header,
         conversations,
         plugins,
         drafts,
     }
+}
+
+pub(super) fn file_history(roots: &GitHistoryRoots) -> Digest {
+    history(
+        roots.active.as_bytes(),
+        roots
+            .retained
+            .iter()
+            .map(|(name, oid)| (name.as_slice(), oid.as_bytes())),
+    )
 }
 
 pub(in crate::sync_account) fn manifest(manifest: &Manifest) -> io::Result<OwnerStates> {

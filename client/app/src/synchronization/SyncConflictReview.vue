@@ -10,9 +10,14 @@ import {
   useTemplateRef,
   watch,
 } from "vue";
-import { t } from "@situate/localization";
+import { formatNumber, t } from "@situate/localization";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-import { SituateButton, SituateDialog, SituateIconButton } from "@situate/ui";
+import {
+  SituateButton,
+  SituateDialog,
+  SituateDisclosure,
+  SituateIconButton,
+} from "@situate/ui";
 import ErrorDialog from "../errors/ErrorDialog.vue";
 import SyncConflictText from "./SyncConflictText.vue";
 import {
@@ -166,6 +171,18 @@ function close() {
   review.value = undefined;
   restoreFocus();
 }
+function fileSize(bytes: number) {
+  const [size, unit] =
+    bytes >= 1e6
+      ? [bytes / 1e6, "MB"]
+      : bytes >= 1e3
+        ? [bytes / 1e3, "kB"]
+        : [bytes, "B"];
+  return t("syncConflict.fileSize", {
+    size: formatNumber(Number(size), undefined, { maximumFractionDigits: 1 }),
+    unit,
+  });
+}
 function dismissError() {
   failed.value = false;
   restoreFocus();
@@ -237,41 +254,46 @@ function dismissError() {
         <p v-if="'path' in side.value && side.value.path">
           {{ side.value.path }}
         </p>
-        <template v-if="side.value.kind === 'binary'">
-          <p>{{ t("syncConflict.bytes", { count: side.value.byteLength }) }}</p>
-          <p>
-            {{
-              t("syncConflict.fileRevision", { revision: side.value.revision })
-            }}
+        <template
+          v-if="
+            side.value.kind === 'binary' ||
+            side.value.kind === 'previewUnavailable'
+          "
+        >
+          <p data-localization-content="user">
+            {{ fileSize(side.value.byteLength) }}
           </p>
+          <p>{{ t("syncConflict.previewUnavailable") }}</p>
         </template>
-        <template v-else-if="side.value.kind === 'plugin'">
-          <p>
-            {{
-              t("syncConflict.pluginVersion", { version: side.value.version })
-            }}
-          </p>
-          <p>
-            {{
-              t("syncConflict.pluginRevision", {
-                revision: side.value.revision,
-              })
-            }}
-          </p>
-        </template>
+        <p v-else-if="side.value.kind === 'plugin'">
+          {{ t("syncConflict.pluginVersion", { version: side.value.version }) }}
+        </p>
         <p v-else-if="side.value.kind === 'absent'">
           {{ t("syncConflict.absent") }}
         </p>
         <p v-else-if="side.value.kind === 'unproven'">
           {{ t("syncConflict.unproven") }}
         </p>
-        <template v-else-if="side.value.kind === 'previewUnavailable'">
-          <p>{{ t("syncConflict.bytes", { count: side.value.byteLength }) }}</p>
-          <p>{{ t("syncConflict.previewUnavailable") }}</p>
-        </template>
         <pre v-else-if="side.value.kind === 'text'" data-dialog-document>{{
           side.value.text
         }}</pre>
+        <SituateDisclosure
+          v-if="side.value.kind === 'binary' || side.value.kind === 'plugin'"
+          :label="t('syncConflict.details')"
+        >
+          <p>
+            {{
+              t(
+                side.value.kind === "binary"
+                  ? "syncConflict.fileRevision"
+                  : "syncConflict.pluginRevision",
+                {
+                  revision: side.value.revision,
+                },
+              )
+            }}
+          </p>
+        </SituateDisclosure>
       </section>
     </div>
     <template #actions>

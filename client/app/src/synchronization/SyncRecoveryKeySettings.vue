@@ -10,6 +10,7 @@ import {
 import { localizeError, t, type MessageKey } from "@situate/localization";
 import { SituateButton, SituateCheckbox, SituateDialog } from "@situate/ui";
 import ErrorDialog from "../errors/ErrorDialog.vue";
+import SyncRecoveryKeyValue from "./SyncRecoveryKeyValue.vue";
 import SyncSignIn from "./SyncSignIn.vue";
 import {
   workspaceSyncReplacement,
@@ -183,14 +184,19 @@ function dismissError() {
 <template>
   <section
     v-if="status"
-    class="settings-group"
+    class="settings-group sync-utility"
     :aria-labelledby="`${id}-heading`"
   >
-    <h3 :id="`${id}-heading`" ref="heading" tabindex="-1">
-      {{ t("syncReplacement.title") }}
-    </h3>
+    <header class="sync-utility-heading">
+      <h4 :id="`${id}-heading`" ref="heading" tabindex="-1">
+        {{ t("syncReplacement.title") }}
+      </h4>
+      <slot name="help" />
+    </header>
     <template v-if="status.kind === 'pending'">
-      <p role="status">{{ t("syncReplacement.keepBoth") }}</p>
+      <p class="sync-utility-state" role="status">
+        {{ t("syncReplacement.keepBoth") }}
+      </p>
       <div class="replacement-actions">
         <SituateButton
           ref="action"
@@ -213,10 +219,12 @@ function dismissError() {
       </div>
     </template>
     <template v-else>
-      <p v-if="changed" role="status">{{ t("syncReplacement.changed") }}</p>
-      <p v-else>{{ t("syncReplacement.help") }}</p>
+      <p v-if="changed" class="sync-utility-state" role="status">
+        {{ t("syncReplacement.changed") }}
+      </p>
       <SituateButton
         ref="action"
+        variant="secondary"
         type="button"
         size="small"
         :disabled="busy"
@@ -225,7 +233,9 @@ function dismissError() {
         {{ t("syncReplacement.replace") }}
       </SituateButton>
     </template>
-    <p v-if="busy" role="status">{{ t("syncReplacement.working") }}</p>
+    <p v-if="busy" class="sync-utility-state" role="status">
+      {{ t("syncReplacement.working") }}
+    </p>
   </section>
   <SyncSignIn
     v-if="step === 'signIn'"
@@ -248,7 +258,7 @@ function dismissError() {
     </template>
     <form :id="id" class="replacement-key" @submit.prevent="confirmSaved">
       <p :id="`${id}-description`">{{ t("syncReplacement.saveHelp") }}</p>
-      <code tabindex="0">{{ key }}</code>
+      <SyncRecoveryKeyValue :value="key" />
       <label :for="`${id}-saved`">
         <SituateCheckbox :id="`${id}-saved`" v-model="saved" required />
         {{ t("syncSetup.saved") }}
@@ -277,14 +287,6 @@ function dismissError() {
 }
 .replacement-key p {
   margin: 0;
-}
-.replacement-key code {
-  user-select: text;
-  padding: var(--situate-space-3);
-  border-radius: var(--situate-radius-control);
-  background: var(--situate-paper);
-  border: var(--situate-stroke-divider) solid var(--situate-control-line);
-  overflow-wrap: anywhere;
 }
 .replacement-key label,
 .replacement-actions {

@@ -98,7 +98,7 @@ const reconnect = (request: object) => ({
   args: { scope: garden.id, request },
 });
 
-test("reconnects a paused workspace only after reviewing its exact folder and reference", async ({
+test("reconnects a paused workspace only after reviewing its exact folder and synced workspace", async ({
   page,
 }) => {
   await settings(page, "verified");
@@ -106,7 +106,7 @@ test("reconnects a paused workspace only after reviewing its exact folder and re
   const dialog = page.getByRole("dialog", { name: "Reconnect this copy" });
   await expect(dialog.getByText(folder, { exact: true })).toBeVisible();
   await expect(
-    dialog.getByText("f73f 286f a4c5 4470 9c94 4aae 1c3d 77ff", {
+    dialog.getByText("Flora Jade Iris", {
       exact: true,
     }),
   ).toBeVisible();

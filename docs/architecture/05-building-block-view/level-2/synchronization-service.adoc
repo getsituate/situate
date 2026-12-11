@@ -6,13 +6,13 @@ ifndef::architecture-diagrams-root[]
 endif::[]
 
 [[synchronization-service-building-blocks]]
-==== Situate Synchronization Service
+==== Synchronization in Situate Backend
 
-.Implemented responsibilities on either side of the official service boundary
+.Implemented responsibilities on either side of the official synchronization boundary
 image::{architecture-diagrams-root}/synchronization-building-blocks.svg["On the device, the native sync coordinator uses workspace owners to capture and apply Git and portable records, and device-private storage to track keys and exchange state. The Rust API receives sessions, signed records and ciphertext. PostgreSQL holds grants, the signed log, receipts and ciphertext, but no usable workspace keys."]
 
-This view expands the <<situate-synchronization-service,service at Level 1>> and its client boundary. In the macOS client, the link:{architecture-repository-root}/client/app/src-tauri/src/sync_account[native sync coordinator] owns the exchange. Core workspace stores own portable formats, Git identity, reconciliation and durable local writes. Device-private state includes OS-protected credentials, the verified-log pin, the pending operation journal and the integration cursor. It is not part of a portable workspace.
+This view expands the <<situate-synchronization-service,synchronization capability at Level 1>> and its client boundary. In the macOS client, the link:{architecture-repository-root}/client/app/src-tauri/src/sync_account[native sync coordinator] owns the exchange. Core workspace stores own portable formats, Git identity, reconciliation and durable local writes. Device-private state includes OS-protected credentials, the verified-log pin, the pending operation journal and the integration cursor. It is not part of a portable workspace.
 
-The link:{architecture-repository-root}/services/sync/src/http/reservations.rs[Rust records API] authenticates account sessions and routes workspace operations. Workspace access, publication and ciphertext storage are responsibilities of one service and one PostgreSQL database, not independent services. Service transactions can check the grant, current signed tip and staged units before retaining units, advancing the head and saving the outcome. The service checks signed metadata but cannot inspect the encrypted manifest, interpret Git history or choose a merge.
+The link:{architecture-repository-root}/services/backend/src/http/reservations.rs[Rust records API] authenticates account sessions and routes workspace operations. Workspace access, publication and ciphertext storage are responsibilities of the synchronization capability within one backend and one PostgreSQL database. The marketplace can share the backend deployment without gaining access to workspace data or inheriting synchronization grants. Service transactions can check the grant, current signed tip and staged units before retaining units, advancing the head and saving the outcome. The service checks signed metadata but cannot inspect the encrypted manifest, interpret Git history or choose a merge.
 
 The <<building-block-interfaces,Sync Transport interface>> describes the core's ownership boundary for other transports as well. The official v1 protocol applies only to official synchronization; local-only workspaces need neither an account nor a recovery key. See <<synchronization-service-deployment,placement>>, <<authorizing-a-synchronization-device,admission>> and <<synchronizing-an-open-workspace,exchange>>.

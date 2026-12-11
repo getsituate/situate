@@ -280,13 +280,14 @@ impl Ui {
         let inner = block.inner(area);
         frame.render_widget(block, area);
         let inner = if let Some(endpoints) = &run.sync_endpoints {
-            let rows = Layout::vertical([Constraint::Length(2), Constraint::Min(0)]).split(inner);
+            let rows = Layout::vertical([Constraint::Length(3), Constraint::Min(0)]).split(inner);
             let labels = format!(
-                "{} {}\n{} {}",
+                "{} {}\n{} {}\n{}",
                 text::SYNC_API,
                 endpoints.api.url,
                 text::SYNC_MAILPIT,
-                endpoints.mailpit
+                endpoints.mailpit,
+                text::SYNC_RESTART_CLIENTS
             );
             frame.render_widget(Paragraph::new(labels), rows[0]);
             rows[1]

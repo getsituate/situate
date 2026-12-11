@@ -1,0 +1,9 @@
+{
+  "schemaVersion": 2,
+  "id": "device-local-plugin-activation",
+  "locales": {
+    "en": { "title": "Changes", "entries": [] },
+    "de": { "title": "Änderungen", "entries": [] }
+  },
+  "emptyReason": "Upgrades retain existing plugin activation choices; cross-device behavior is limited to the experimental synchronization pilot."
+}

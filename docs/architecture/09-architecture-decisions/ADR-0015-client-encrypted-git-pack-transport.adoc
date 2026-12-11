@@ -61,7 +61,7 @@ The trade-off is ownership of encrypted manifests, dependency handling and a sec
 
 The decision scope is transport representation only, not a finalized cryptographic suite, key hierarchy, enrollment/recovery protocol, conversation reconciliation rule, hosting stack or network encoding.
 It does not establish service API compatibility, pricing, capacity, availability or recovery-time commitments, and does not imply ordinary Git remote-helper compatibility. See <<adr-0028>> for the selected hosting environment and <<adr-0029>> for the separate selection of cryptographic building blocks.
-The proposed conversation-tree model remains a separate open design question.
+Conversation reconciliation is defined separately in the encrypted synchronization concept.
 
 == Related design and verification
 

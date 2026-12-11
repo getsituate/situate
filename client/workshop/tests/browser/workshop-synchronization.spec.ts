@@ -61,6 +61,119 @@ async function signIn(surface: Page | Locator, address: string) {
   await surface.getByRole("button", { name: "Verify code" }).click();
 }
 
+test("a new sign-in leaves an unavailable connection unchanged until local use and setup are confirmed", async ({
+  page,
+}, info) => {
+  const preview = await open(page, "sync-settings-service-changed");
+  await preview.setViewportSize({ width: 1040, height: 700 });
+  const status = overview(preview);
+  const heading = status.getByRole("heading");
+  await expect(heading).toHaveText("Previous synchronization unavailable");
+  await expect(status).toContainText(
+    "Previously connected account: private@example.com",
+  );
+  await preview.screenshot({
+    path: info.outputPath("previous-sync-service.png"),
+  });
+
+  await status.getByRole("button", { name: "Situate account" }).click();
+  const signInView = preview.getByRole("region", { name: "Situate account" });
+  await expect(signInView).toContainText("Not signed in");
+  await expect(status).toHaveCount(0);
+  await signInView
+    .getByRole("button", { name: "Sign in", exact: true })
+    .click();
+  const signInDialog = preview.getByRole("dialog");
+  await signIn(signInDialog, "private@example.com");
+  await expect(signInDialog).toHaveAccessibleName("Create a Situate account");
+  await signInDialog.getByRole("button", { name: "Create account" }).click();
+  await expect(signInView).toContainText("Signed in as");
+  await expect(signInView).toContainText("private@example.com");
+  await expect(signInView).toContainText("Email code");
+  await preview.screenshot({
+    path: info.outputPath("separate-situate-account.png"),
+  });
+  await preview
+    .getByRole("button", { name: "Synchronization", exact: true })
+    .click();
+  await expect(heading).toHaveText("Previous synchronization unavailable");
+  await expect(
+    status.getByRole("button", { name: "Set up synchronization again" }),
+  ).toHaveCount(0);
+
+  const stayLocal = status.getByRole("button", {
+    name: "Keep working locally",
+  });
+  const confirmation = preview.getByRole("dialog", {
+    name: "Use this workspace locally?",
+  });
+  await stayLocal.click();
+  await expect(confirmation).toContainText("Field notes");
+  await confirmation.getByRole("button", { name: "Cancel" }).click();
+  await expect(heading).toHaveText("Previous synchronization unavailable");
+  await stayLocal.click();
+  await confirmation
+    .getByRole("button", { name: "Keep working locally" })
+    .click();
+  await expect(heading).toHaveText("Only on this device");
+  await expect(heading).toBeFocused();
+
+  await status
+    .getByRole("button", { name: "Set up synchronization again" })
+    .click();
+  const setup = preview.getByRole("dialog", { name: "Choose an account" });
+  await setup.getByRole("button", { name: "Continue" }).click();
+  const key = preview.getByRole("dialog", { name: "Save a recovery key" });
+  await expect(key).toContainText("Sync to: private@example.com");
+  await expect(key).toContainText(
+    "Local folder: /Example/Workspaces/Field notes",
+  );
+  await expect(key).toContainText("This creates a new synced copy.");
+  await key
+    .getByRole("checkbox", { name: "I saved this recovery key" })
+    .check();
+  await key.getByRole("button", { name: "Start synchronization" }).click();
+  await expectSyncStatus(preview, "private@example.com");
+});
+
+test("uncertain access still offers the local exit after an unsuccessful check", async ({
+  page,
+}) => {
+  const preview = await open(page, "sync-settings-access-unknown");
+  await preview.setViewportSize({ width: 720, height: 700 });
+  const status = overview(preview);
+  await status.getByRole("button", { name: "Check again" }).click();
+  const error = preview.getByRole("dialog", {
+    name: "Previous synchronization unavailable",
+  });
+  await expect(error).toContainText("couldn’t verify access");
+  await error.getByRole("button", { name: "Close" }).click();
+  await expect(
+    status.getByRole("button", { name: "Keep working locally" }),
+  ).toBeVisible();
+  await expect(status).not.toContainText("was deleted");
+});
+
+test("the chooser exposes sign-in separately from synced workspaces", async ({
+  page,
+}) => {
+  const preview = await open(page, "sync-no-open-workspace-two-accounts");
+  await preview.setViewportSize({ width: 920, height: 700 });
+  await applicationActions(preview).click();
+  await preview.getByRole("menuitem", { name: "Situate account" }).click();
+  const settings = preview.getByRole("region", { name: "Situate account" });
+  await selectOption(
+    settings.getByRole("combobox", { name: "Manage sign-in for" }),
+    "work@example.com",
+  );
+  await expect(settings).toContainText("Email code");
+  await expect(
+    preview.getByRole("button", { name: /View devices for/ }),
+  ).toHaveCount(0);
+  await preview.getByRole("button", { name: "Back to workspaces" }).click();
+  await expect(applicationActions(preview)).toBeFocused();
+});
+
 test("signed-out setup is scoped to the current workspace", async ({
   page,
 }, info) => {

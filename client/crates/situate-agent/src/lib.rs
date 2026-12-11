@@ -20,6 +20,7 @@ use tokio_util::sync::CancellationToken;
 mod context;
 mod persistence;
 mod projection;
+mod retained;
 mod transcript;
 #[derive(Clone, Debug, Serialize)]
 pub struct ToolResult {
@@ -197,99 +198,11 @@ impl<H: Host> Owner<H> {
     pub async fn open(host: Arc<H>) -> Result<Arc<Self>, String> {
         host.validate_session()?;
         let context = host.load().await?;
-        let (mut record, message_entry_ids) = persistence::project(&context)?;
-        if let Some(runtime) = &mut record.runtime {
-            for event in &mut runtime.events {
-                if let Some(id) = event.data["resultEntryId"].as_str() {
-                    let original = host
-                        .entry(id.to_owned())
-                        .await?
-                        .ok_or("native.ai.conversation.versionInvalid")?;
-                    event.data["result"] = persistence::tool_result(&original.data["message"]);
-                }
-            }
-        }
-        let saved = record.clone();
-        if record.version != 2 {
-            return Err("native.ai.conversation.versionInvalid".into());
-        }
-        let mut interrupted = false;
-        if let Some(runtime) = &mut record.runtime {
-            for run in &mut runtime.runs {
-                if run.state == "running" {
-                    run.state = "interrupted".into();
-                    interrupted = true;
-                }
-            }
-        }
-        let receipts = record
-            .runtime
-            .as_ref()
-            .map(|r| {
-                r.events
-                    .iter()
-                    .filter(|e| e.kind == "action_accepted")
-                    .map(|e| (e.run_id.clone(), e.data["action"].clone()))
-                    .collect()
-            })
-            .unwrap_or_default();
+        let (state, interrupted) = retained::load_state(host.as_ref(), context).await?;
+        let receipts = retained::receipts(&state.snapshot.record).collect();
         let owner = Arc::new(Self {
             host,
-            state: Mutex::new(State {
-                snapshot: Snapshot {
-                    context_estimate: None,
-                    phase: if record
-                        .runtime
-                        .as_ref()
-                        .and_then(|r| r.runs.last())
-                        .is_some_and(|run| run.state != "completed")
-                    {
-                        Phase::Interrupted
-                    } else {
-                        Phase::Idle
-                    },
-                    action_id: record
-                        .runtime
-                        .as_ref()
-                        .and_then(|r| r.runs.last())
-                        .map(|run| run.id.clone()),
-                    message_entry_ids,
-                    selected_entry_id: context.metadata.selected_entry_id.clone(),
-                    history_before: context.next_before.clone(),
-                    message_offset: context.message_offset,
-                    event_offset: context.event_offset,
-                    has_history: context.metadata.message_count > 0,
-                    record,
-                    error: None,
-                    task_active: false,
-                    position: 0,
-                    partial_message: None,
-                    activity_comment: String::new(),
-                    question_busy: false,
-                },
-                cancel: CancellationToken::new(),
-                pending: None,
-                deferred: None,
-                cleanup_required: false,
-                title_epoch: 0,
-                older: context::OlderContext::from_projection(&context)?,
-                metadata: context.metadata,
-                saved,
-                batch: None,
-                resolved_inputs: Default::default(),
-                input_entry_ids: context
-                    .entries
-                    .iter()
-                    .chain(context.active_entries.iter())
-                    .filter_map(|entry| {
-                        entry.data["input"]["id"]
-                            .as_str()
-                            .map(|id| (id.to_owned(), entry.id.clone()))
-                    })
-                    .collect(),
-                active_inputs: vec![],
-                draft_receipts: Default::default(),
-            }),
+            state: Mutex::new(state),
             actions: Mutex::new(()),
             pending_mutations: AtomicUsize::new(0),
             changed: Notify::new(),
@@ -323,21 +236,23 @@ impl<H: Host> Owner<H> {
     /// IPC callers must be authorized separately before obtaining this handle.
     pub async fn quiescence(&self) -> QuiescenceSnapshot {
         let state = self.state.lock().await;
-        let status =
-            if state.snapshot.task_active || self.pending_mutations.load(Ordering::SeqCst) != 0 {
-                Quiescence::Active
-            } else if state.cleanup_required {
-                Quiescence::CleanupRequired
-            } else if state.snapshot.phase == Phase::PersistenceFailed {
-                Quiescence::PersistenceFailed
-            } else if state.snapshot.question_busy || state.snapshot.phase == Phase::Running {
-                Quiescence::Active
-            } else {
-                Quiescence::Idle
-            };
         QuiescenceSnapshot {
-            status,
+            status: self.quiescence_for(&state),
             action_id: state.snapshot.action_id.clone(),
+        }
+    }
+
+    fn quiescence_for(&self, state: &State) -> Quiescence {
+        if state.snapshot.task_active || self.pending_mutations.load(Ordering::SeqCst) != 0 {
+            Quiescence::Active
+        } else if state.cleanup_required {
+            Quiescence::CleanupRequired
+        } else if state.snapshot.phase == Phase::PersistenceFailed {
+            Quiescence::PersistenceFailed
+        } else if state.snapshot.question_busy || state.snapshot.phase == Phase::Running {
+            Quiescence::Active
+        } else {
+            Quiescence::Idle
         }
     }
 

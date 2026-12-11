@@ -5,7 +5,11 @@ use std::{
     sync::{Arc, Mutex, OnceLock},
 };
 
-use situate_core::sync_pin::PinStore;
+use serde_json::json;
+use situate_core::{
+    diagnostics::{EventInput, Level},
+    sync_pin::PinStore,
+};
 use situate_sync_protocol::UuidV4;
 use tauri::Manager;
 use tokio_util::sync::CancellationToken;
@@ -20,6 +24,7 @@ use crate::sync_account::{
         actor::{Action, AttemptActor, DeviceKeys, Owner, Status, View},
     },
     recipient_keys,
+    records::RecordError,
 };
 
 mod approver;
@@ -110,6 +115,21 @@ pub(super) async fn dispatch(
         sessions.remove(window, Some(attempt));
         return Ok(Reply::Closed);
     }
+    if matches!(request, Request::Start { .. }) {
+        crate::diagnostics::application_event(
+            app,
+            crate::diagnostics::event(
+                "sync.started",
+                "sync",
+                Level::Info,
+                0,
+                None,
+                [("stage".into(), json!("pairing_start"))]
+                    .into_iter()
+                    .collect(),
+            ),
+        );
+    }
     let service = app.state::<Service>();
     let namespace = service
         .local_http()
@@ -146,15 +166,15 @@ pub(super) async fn dispatch(
                 view: View::Chooser(attempt),
                 binding: target.pin_scope(),
             };
-            let app = app.clone();
+            let chooser = app.clone();
             let window = window.to_owned();
-            let check = Arc::new(move || crate::workspaces::is_sync_chooser(&app, &window));
+            let check = Arc::new(move || crate::workspaces::is_sync_chooser(&chooser, &window));
             return run_start(
                 &sessions,
                 owner.clone(),
                 attempt,
                 check,
-                start(&service, &data, &email, target, approver, &owner),
+                start(app, &service, &data, &email, target, approver, &owner),
             )
             .await;
         }
@@ -212,6 +232,7 @@ pub(super) async fn dispatch(
         Ok(Status::Admitted) => Reply::Admitted,
         Ok(Status::Declined) => Reply::Declined,
         Ok(Status::GrantSent) => Reply::GrantSent,
+        Err(PairingError::AccountBusy) => Reply::AccountBusy,
         Err(error) => {
             if !matches!(error, PairingError::Busy | PairingError::NotCompared) {
                 sessions.remove(window, Some(attempt));
@@ -254,6 +275,7 @@ async fn run_start(
 }
 
 async fn start(
+    app: &tauri::AppHandle,
     service: &Service,
     data: &Path,
     email: &str,
@@ -263,10 +285,10 @@ async fn start(
 ) -> Result<AttemptActor, &'static str> {
     let records = service
         .records(data, email)
-        .map_err(|_| FAILED)?
+        .map_err(|_| report_failure(app, "pairing_session", PairingError::Unavailable))?
         .select_owner(selection.scope, selection.device)
         .await
-        .map_err(|_| FAILED)?;
+        .map_err(|error| report_failure(app, "pairing_session", error.into()))?;
     let directory = data.to_owned();
     let (returning, device) = tokio::time::timeout(
         RECORD_VAULT_TIMEOUT,
@@ -287,9 +309,15 @@ async fn start(
         }),
     )
     .await
-    .map_err(|_| FAILED)?
-    .map_err(|_| FAILED)?
-    .map_err(|_| FAILED)?;
+    .map_err(|_| {
+        report_failure(
+            app,
+            "pairing_keys",
+            io::Error::from(io::ErrorKind::TimedOut).into(),
+        )
+    })?
+    .map_err(|error| report_failure(app, "pairing_keys", error.into()))?
+    .map_err(|error| report_failure(app, "pairing_keys", error.into()))?;
     drop(records);
     let target = PairingTarget {
         binding: selection.binding,
@@ -305,7 +333,7 @@ async fn start(
     let attempt = service
         .request_pairing(data, email, target, approver, &keys)
         .await
-        .map_err(pairing_failure)?;
+        .map_err(|error| report_failure(app, "pairing_start", error))?;
     AttemptActor::spawn(
         owner.clone(),
         attempt,
@@ -317,9 +345,41 @@ async fn start(
     .map_err(pairing_failure)
 }
 
+fn report_failure(
+    app: &tauri::AppHandle,
+    stage: &'static str,
+    error: PairingError,
+) -> &'static str {
+    crate::diagnostics::application_event(app, failure_event(stage, &error));
+    pairing_failure(error)
+}
+
+fn failure_event(stage: &'static str, error: &PairingError) -> EventInput {
+    let (code, status) = match error {
+        PairingError::Transport(error) => error.diagnostic(),
+        PairingError::InvalidReply | PairingError::ScopeMismatch => ("invalid_response", None),
+        PairingError::Storage(error) if error.kind() == io::ErrorKind::TimedOut => {
+            ("timeout", None)
+        }
+        PairingError::Storage(_) => ("io", None),
+        PairingError::Busy => ("busy", None),
+        _ => ("unavailable", None),
+    };
+    let mut attributes = serde_json::Map::from_iter([
+        ("stage".into(), json!(stage)),
+        ("outcome".into(), json!("failure")),
+        ("error_code".into(), json!(code)),
+    ]);
+    if let Some(status) = status {
+        attributes.insert("http_status".into(), json!(status));
+    }
+    crate::diagnostics::event("sync.finished", "sync", Level::Warn, 0, None, attributes)
+}
+
 fn pairing_failure(error: PairingError) -> &'static str {
     match error {
         PairingError::Busy => "syncPairing.busy",
+        PairingError::Transport(RecordError::Busy) => "syncManagement.busy",
         PairingError::Expired => "syncPairing.expired",
         PairingError::Closed => CLOSED,
         PairingError::Unavailable => UNAVAILABLE,

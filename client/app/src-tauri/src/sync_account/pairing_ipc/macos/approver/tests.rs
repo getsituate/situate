@@ -7,7 +7,10 @@ use situate_core::{
 
 use super::*;
 use crate::{
-    sync_account::{recovery::RecoveryTarget, setup::exchange::create_fixture_binding},
+    sync_account::{
+        pairing::PairingError, records::RecordError, recovery::RecoveryTarget,
+        setup::exchange::create_fixture_binding,
+    },
     workspaces::sync_capture_tests::{Source, WINDOW},
 };
 
@@ -104,6 +107,24 @@ impl Published {
             wait,
         )
     }
+}
+
+#[test]
+fn an_inbox_failure_records_its_stage_and_status_without_request_data() {
+    let event = super::super::failure_event(
+        "pairing_inbox",
+        &PairingError::Transport(RecordError::Rejected(reqwest::StatusCode::FORBIDDEN)),
+    );
+    assert!(event.is_valid());
+    assert_eq!(
+        serde_json::json!(event.attributes),
+        serde_json::json!({
+            "stage": "pairing_inbox",
+            "outcome": "failure",
+            "error_code": "http_status",
+            "http_status": 403,
+        })
+    );
 }
 
 #[test]

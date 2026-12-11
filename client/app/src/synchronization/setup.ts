@@ -1,10 +1,24 @@
 import { invoke } from "@tauri-apps/api/core";
 import type { ExchangeStatus } from "./exchange-status";
+import type { PreviousReason } from "./previous-connection";
 
-export type SetupStatus = "local" | "pending" | "published" | "linked";
+export type SetupStatus =
+  | "local"
+  | "pending"
+  | "published"
+  | "linked"
+  | "previousUnavailable"
+  | "localAfterPrevious";
+
+export type PreviousConnection = {
+  bindingId: string;
+  reason: PreviousReason;
+  email?: string;
+};
 
 type SetupRequest =
   | { action: "status" }
+  | { action: "useLocal"; bindingId: string; reason: PreviousReason }
   | { action: "cancel"; attemptId: string }
   | {
       action: "prepare" | "resumeUpload";
@@ -19,7 +33,12 @@ type SetupRequest =
     };
 
 type SetupReply =
-  | { kind: "status"; status: SetupStatus | null; transfer?: Transfer }
+  | {
+      kind: "status";
+      status: SetupStatus | null;
+      transfer?: Transfer;
+      previous?: PreviousConnection;
+    }
   | { kind: "key"; key: string; confirmationId: string }
   | { kind: "resume" | "published" | "cancelled" };
 
@@ -32,6 +51,7 @@ export type SetupSnapshot = {
   status: SetupStatus;
   transfer: Transfer | null;
   exchange?: ExchangeStatus | null;
+  previous?: PreviousConnection;
 };
 
 export function workspaceSyncSetup(scope: string, request: SetupRequest) {

@@ -3,6 +3,7 @@ import type {
   ManagementOperation,
   ManagementRequest,
 } from "../../src/synchronization/management";
+import { syncName } from "../../src/synchronization/sync-names";
 import { expect, test } from "./test";
 import { shellState, workspaceFixture } from "./workspace-fixture";
 
@@ -16,7 +17,7 @@ const button = (page: Page, name: string) =>
   page.getByRole("button", { name, exact: true });
 const errorDialog = (page: Page) =>
   page.getByRole("dialog", { name: "Action could not be completed" });
-const revokeLabel = `Remove access for device ${other}`;
+const revokeLabel = `Remove access for ${syncName(other)}`;
 
 test.use({ localizationMode: "real" });
 
@@ -197,7 +198,7 @@ async function manage(page: Page) {
   await button(page, "Sign in").click();
   await button(page, "Continue").click();
   await expect(
-    page.getByRole("heading", { name: "Devices with sync access" }),
+    page.getByRole("heading", { name: "Connected devices" }),
   ).toBeVisible();
 }
 
@@ -250,7 +251,7 @@ test("opens copy management with the linked sign-in after the window reloads", a
     }
     await button(page, "Manage synced copy").click();
     await expect(
-      page.getByRole("heading", { name: "Devices with sync access" }),
+      page.getByRole("heading", { name: "Connected devices" }),
     ).toBeVisible();
     await expect(
       page.getByRole("textbox", { name: "Email address" }),
@@ -296,7 +297,7 @@ test("a busy saved sign-in check can be retried without asking for an email code
     .click();
   await button(page, "Check again").click();
   await expect(
-    page.getByRole("heading", { name: "Devices with sync access" }),
+    page.getByRole("heading", { name: "Connected devices" }),
   ).toBeVisible();
 });
 
@@ -305,15 +306,18 @@ test("an exact remote device can be removed only after confirmation, never the c
 }) => {
   await settings(page);
   await manage(page);
-  const self = page.getByRole("listitem").filter({ hasText: current });
-  await expect(self.getByText("This device", { exact: true })).toBeVisible();
+  const self = page
+    .getByRole("listitem")
+    .filter({ hasText: syncName(current) });
+  await expect(self.getByText("This Mac", { exact: true })).toBeVisible();
   await expect(self.getByRole("button")).toHaveCount(0);
   const revoke = button(page, revokeLabel);
   await revoke.click();
   const confirmation = page.getByRole("dialog", {
     name: "Remove device access?",
   });
-  await expect(confirmation).toContainText(other);
+  await expect(confirmation).toContainText(syncName(other));
+  await expect(confirmation).not.toContainText(other);
   expect(
     (await requests(page)).filter(({ action }) => action === "confirmFence"),
   ).toHaveLength(0);
@@ -325,10 +329,8 @@ test("an exact remote device can be removed only after confirmation, never the c
   await confirmation
     .getByRole("button", { name: "Remove access", exact: true })
     .click();
-  await expect(page.getByText(`Device ${other}`, { exact: true })).toHaveCount(
-    0,
-  );
-  await expect(page.getByText("This device", { exact: true })).toBeVisible();
+  await expect(page.getByText(syncName(other), { exact: true })).toHaveCount(0);
+  await expect(page.getByText("This Mac", { exact: true })).toBeVisible();
   await button(page, "Done").click();
   await expect(button(page, "Done")).toHaveCount(0);
   expect((await requests(page)).slice(-3)).toEqual([
@@ -432,7 +434,7 @@ test("an uncertain removal uses the standard error dialog and never blindly rese
   await button(page, "Check outcome").click();
   await expect(
     page.getByRole("status").filter({
-      hasText: `Removal of sync access for device ${other} is not confirmed.`,
+      hasText: `Couldn’t confirm that ${syncName(other)} lost access.`,
     }),
   ).toBeVisible();
   expect((await requests(page)).map(({ action }) => action)).toEqual([
@@ -442,7 +444,7 @@ test("an uncertain removal uses the standard error dialog and never blindly rese
     "confirmFence",
     "lookup",
   ]);
-  await button(page, "Send the same request again").click();
+  await button(page, "Retry the change").click();
   await expect(button(page, "Done")).toBeVisible();
   expect((await requests(page)).at(-1)).toEqual({
     action: "retryOriginal",

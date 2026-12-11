@@ -13,13 +13,13 @@ use situate_core::{
     sync_pack::StagedPack,
     sync_pin::{Pin, PinStore},
 };
-use situate_sync_protocol::{Id, ReservationRejection};
+use situate_sync_protocol::{Id, RecoveryLogRequest, ReservationRejection, SessionIdentity};
 
 use super::{binding::OpenLinkedBinding, creator::lookup_creator_device_keys};
 use crate::{
     sync_account::{
         client::Vault,
-        download::{DownloadError, open_inventory, read_manifest_unit, stage_inventory},
+        download::{DownloadError, open_inventory, read_manifest_unit, release, stage_inventory},
         portable::{MAX_STAGED_BYTES, PACK_LIMITS},
         recipient_keys,
         reconstruct::{DetachedWorkspace, ReconstructionError},
@@ -36,7 +36,8 @@ use crate::{
 };
 
 mod apply;
-mod cursor;
+pub(super) mod cursor;
+mod file_history;
 pub(in crate::sync_account) mod fingerprint;
 pub(crate) mod runtime;
 mod verified;
@@ -110,6 +111,8 @@ pub(crate) enum ExchangeError {
     SigningKey,
     RemoteHeadMissing,
     WorkspaceMismatch,
+    AccountChanged,
+    AccessUnknown(RecordError),
     Storage(io::Error),
     Capture(PrepareError),
     Apply(ApplyError),
@@ -139,6 +142,7 @@ impl From<RecordError> for ExchangeError {
 
 pub(crate) enum Exchange {
     Unchanged,
+    RemoteCurrent,
     /// Acknowledges exactly one capture, not edits made after that capture.
     Published,
     Integrated,
@@ -185,9 +189,16 @@ pub(crate) struct Reconciliation {
     pub(in crate::sync_account) identical_owner_exports: bool,
 }
 
+#[derive(Default)]
+struct Caches {
+    log: Option<verified::Cache>,
+    files: Option<file_history::Basis>,
+}
+
 struct Poll<'a> {
-    cache: &'a mut Option<verified::Cache>,
+    cache: &'a mut Caches,
     account_locator: Id,
+    remote_only: bool,
     pending_work: &'a (dyn Fn() + Sync),
 }
 
@@ -252,8 +263,9 @@ fn load_signing(
 #[cfg(test)]
 #[derive(Default)]
 pub(in crate::sync_account) struct TestPoll {
-    cache: Option<verified::Cache>,
+    cache: Caches,
     pub account_locator: Id,
+    pub remote_only: bool,
 }
 
 #[cfg(test)]
@@ -299,6 +311,7 @@ pub(in crate::sync_account) async fn exchange_with_poll(
         Poll {
             cache: &mut tick.cache,
             account_locator: tick.account_locator,
+            remote_only: tick.remote_only,
             pending_work: &|| {},
         },
     )
@@ -314,7 +327,6 @@ async fn exchange_bound(
     signing: impl FnOnce(Pin, RecoveryTarget, bool) -> Result<Ed25519KeyPair, ExchangeError>,
     poll: Poll<'_>,
 ) -> Result<Exchange, ExchangeError> {
-    let previous_cache = poll.cache.take();
     let data = binding.data();
     let target = target(binding);
     let check = || recheck_binding(binding).is_ok() && session.admits();
@@ -331,10 +343,11 @@ async fn exchange_bound(
     {
         return Ok(Exchange::PendingMutation);
     }
-    let records = records
+    let (records, identity) = records
         .with_dispatch_check(&check)?
-        .select_owner(target.scope, target.device)
+        .select_session(target.scope.service)
         .await?;
+    check_owner(target, identity)?;
     if pending.is_some() {
         return publish(
             &records,
@@ -347,6 +360,13 @@ async fn exchange_bound(
         .await;
     }
 
+    if poll.remote_only && remote_unchanged(&records, data, target, state).await? {
+        if !check() {
+            return Err(ExchangeError::Closed);
+        }
+        return Ok(Exchange::RemoteCurrent);
+    }
+    let previous_cache = poll.cache.log.take();
     let owner = verified::Owner {
         binding: target.pin_scope(),
         authorization: session.authorization.identity(),
@@ -356,10 +376,7 @@ async fn exchange_bound(
     let seed = previous_cache.and_then(|cache| cache.take(&owner));
     let (member, key) = load_exchange_member(&records, vault, data, target, seed)
         .await
-        .map_err(|error| match error {
-            RecoveryError::Transport(RecordError::AdmissionClosed) => ExchangeError::Closed,
-            error => ExchangeError::Recovery(error),
-        })?;
+        .map_err(member_access_error)?;
     let pin = member.pin;
     let log = &member.log;
     let context = log
@@ -372,14 +389,56 @@ async fn exchange_bound(
         .map_err(download_error)?;
     let inventory = open_inventory(&context, &key.content_key, &bytes, MAX_STAGED_BYTES)
         .map_err(ExchangeError::Download)?;
-    let incoming = Integrated {
+    let mut incoming = Integrated {
         head: remote,
         domains: fingerprint::manifest(inventory.manifest())?,
     };
     let capture = session.capture().map_err(apply::capture_error)?;
     let local = fingerprint::capture(&capture.snapshot);
+    let source = session
+        .authorization
+        .sync_capture_root()
+        .map_err(apply::capture_error)?;
+    let before_projection = state;
+    if let Some(legacy) = situate_core::plugins::device_activation::legacy_projection(&source)
+        .map_err(io::Error::other)?
+    {
+        state.project_plugins(legacy);
+    }
+    let wire = incoming.domains.plugins;
+    let mut staged = None;
+    // The local capture is already in portable v1 form. Exact equality needs
+    // no extra download, even for an old manifest that used the same bytes.
+    if wire != local.plugins {
+        let projection = match state.plugin_projection.filter(|known| known.wire == wire) {
+            Some(known) => known,
+            None => {
+                let pending =
+                    stage_inventory(&records, data, log, pin, &inventory, MAX_STAGED_BYTES)
+                        .await
+                        .map_err(download_error)?;
+                let (pending, projection) = records
+                    .prepare_selected(move || {
+                        let mut pending = pending;
+                        let projection = pending
+                            .plugin_projection()
+                            .map_err(ExchangeError::Reconstruction)?;
+                        Ok::<_, ExchangeError>((pending, projection))
+                    })
+                    .await??;
+                staged = Some(pending);
+                projection
+            }
+        };
+        state.project_plugins(projection);
+        state.plugin_projection = Some(projection);
+        incoming.domains.plugins = projection.portable;
+    }
     if !check() {
         return Err(ExchangeError::Closed);
+    }
+    if state != before_projection {
+        cursor.save(state)?;
     }
     // Capture rejects a partially applied workspace before this exact preimage check.
     if state.discard_unapplied_resolution(local) {
@@ -402,7 +461,18 @@ async fn exchange_bound(
             // Confirm the installed owner without acknowledging a superseded revision.
             intent.partial_base = Some(intent.partial_base.unwrap_or(intent.predecessor.domains));
         }
-        return apply::resume_portable(&session, binding, checkpoint(), &capture.snapshot, intent);
+        let result = apply::resume_portable(&session, binding, checkpoint(), &capture, intent)?;
+        if cursor
+            .load()
+            .is_ok_and(|state| state.integrated == Some(incoming))
+        {
+            release(
+                &records,
+                staged.as_ref().and_then(|revision| revision.lease),
+            )
+            .await;
+        }
+        return Ok(result);
     }
     if state
         .receiving
@@ -415,16 +485,91 @@ async fn exchange_bound(
     }
     if state.integrated != Some(incoming) && !state.can_publish_resolution(incoming, local) {
         let same_history = local.files == incoming.domains.files;
-        let staged = stage_inventory(&records, data, log, pin, &inventory, MAX_STAGED_BYTES)
-            .await
-            .map_err(download_error)?;
+        if !same_history
+            && staged.is_none()
+            && wire == local.plugins
+            && state.receiving.is_none()
+            && state.resolution.is_none()
+            && state.offered.is_none()
+            && let Some(base) = state.integrated
+            && base.domains == local
+            && base.head.precedes(incoming.head, log)
+            && (situate_core::sync_reconciliation::OwnerStates {
+                files: local.files,
+                ..incoming.domains
+            }) == local
+        {
+            if situate_core::sync_portable_inventory::validate_header_identity(
+                &capture.snapshot.records.header,
+                recipient_app,
+            )? != binding.workspace_identity()
+            {
+                return Err(ExchangeError::WorkspaceMismatch);
+            }
+            let (stage, lease) = file_history::stage(
+                &records,
+                data,
+                log,
+                &inventory,
+                base.head,
+                poll.cache.files.take(),
+            )
+            .await?;
+            match prepare_fast_forward(&capture.snapshot.git, &stage.history) {
+                Ok(plan) => {
+                    let intent =
+                        fingerprint::receive_steps(base.domains, local, incoming, incoming.domains)
+                            .next()
+                            .expect("only the file owner changed");
+                    apply::install_fast_forward(
+                        &session,
+                        binding,
+                        checkpoint(),
+                        &capture,
+                        intent,
+                        plan,
+                    )?;
+                    poll.cache.files = file_history::Basis::retain(
+                        incoming.head,
+                        &inventory.manifest().packs,
+                        stage,
+                    );
+                    release(&records, Some(lease)).await;
+                    return Ok(Exchange::Integrated);
+                }
+                Err(ApplyError::Unsupported | ApplyError::Stale) => {
+                    release(&records, Some(lease)).await
+                }
+                Err(error) => return Err(apply::apply_error(error)),
+            }
+        }
+        let staged = match staged {
+            Some(staged) => staged,
+            None => stage_inventory(&records, data, log, pin, &inventory, MAX_STAGED_BYTES)
+                .await
+                .map_err(download_error)?,
+        };
+        let lease = staged.lease;
+        let completed = async |result| {
+            if cursor
+                .load()
+                .is_ok_and(|state| state.integrated == Some(incoming))
+            {
+                release(&records, lease).await;
+            }
+            Ok(result)
+        };
         let recipient_app = recipient_app.to_owned();
-        let (incoming_workspace, identical_owner_exports, capture) = records
+        let identical_owner_exports = (situate_core::sync_reconciliation::OwnerStates {
+            files: local.files,
+            ..incoming.domains
+        }) == local;
+        let (incoming_workspace, capture) = records
             .prepare_selected(move || {
-                let (incoming_workspace, identical) = staged
+                let (incoming_workspace, _) = staged
                     .reconstruct_for_comparison(&recipient_app, capture.snapshot.records.digests())
                     .map_err(ExchangeError::Reconstruction)?;
-                Ok::<_, ExchangeError>((incoming_workspace, identical, capture))
+                Ok::<_, ExchangeError>((incoming_workspace, capture))
             })
             .await??;
         if incoming_workspace.header.workspace_identity()? != binding.workspace_identity() {
@@ -440,17 +585,50 @@ async fn exchange_bound(
             let base = state
                 .receiving
                 .map_or(base.domains, |progress| progress.base);
-            if let Some(merged) = base.reconcile(local, incoming.domains) {
-                if merged == local {
-                    apply::integrate(
+            if local.conversations != incoming.domains.conversations
+                && local.conversations != base.conversations
+                && incoming.domains.conversations != base.conversations
+            {
+                let conversations = &capture.snapshot.records.conversations;
+                let before = conversations.stage(capture.staging.path())?;
+                if let Some(fork) = incoming_workspace.conversations.plan_fork(
+                    before,
+                    local.conversations,
+                    incoming.domains.conversations,
+                    MAX_STAGED_BYTES,
+                )? {
+                    let intent = LocalResolution {
+                        predecessor: incoming,
+                        before: local,
+                        after: situate_core::sync_reconciliation::OwnerStates {
+                            conversations: fork.digest(),
+                            ..local
+                        },
+                        kind: ResolutionKind::ConversationAddition,
+                        partial_base: Some(situate_core::sync_reconciliation::OwnerStates {
+                            conversations: incoming.domains.conversations,
+                            ..base
+                        }),
+                    };
+                    apply::install_portable(
                         &session,
                         binding,
                         checkpoint(),
-                        incoming,
-                        &capture.snapshot,
-                        None,
+                        &capture,
+                        intent,
+                        |root, id| {
+                            let storage = situate_core::ai_storage::Storage::open(root, id)
+                                .map_err(io::Error::other)?;
+                            fork.install(&storage)
+                        },
                     )?;
-                    return Ok(Exchange::Unchanged);
+                    return completed(Exchange::ConversationIntegrated).await;
+                }
+            }
+            if let Some(merged) = base.reconcile(local, incoming.domains) {
+                if merged == local {
+                    apply::integrate(&session, binding, checkpoint(), incoming, &capture, None)?;
+                    return completed(Exchange::Unchanged).await;
                 }
                 for intent in fingerprint::receive_steps(base, local, incoming, merged) {
                     let result = match intent.kind {
@@ -470,7 +648,7 @@ async fn exchange_bound(
                                 &session,
                                 binding,
                                 checkpoint(),
-                                &capture.snapshot,
+                                &capture,
                                 intent,
                                 |root, id| {
                                     let storage = situate_core::ai_storage::Storage::open(root, id)
@@ -492,7 +670,7 @@ async fn exchange_bound(
                                 &session,
                                 binding,
                                 checkpoint(),
-                                &capture.snapshot,
+                                &capture,
                                 intent,
                                 |root, _| plan.install(root),
                             )?;
@@ -501,7 +679,7 @@ async fn exchange_bound(
                         ResolutionKind::PluginAddition => {
                             let Some(plan) = incoming_workspace
                                 .plugins
-                                .plan_change(&capture.snapshot.records.plugins)?
+                                .plan_portable_change(&source, &capture.snapshot.records.plugins)?
                             else {
                                 continue;
                             };
@@ -510,7 +688,7 @@ async fn exchange_bound(
                                 &session,
                                 binding,
                                 checkpoint(),
-                                &capture.snapshot,
+                                &capture,
                                 intent,
                                 |root, _| plan.install(root),
                             )?;
@@ -529,7 +707,7 @@ async fn exchange_bound(
                                 &session,
                                 binding,
                                 checkpoint(),
-                                &capture.snapshot,
+                                &capture,
                                 intent,
                                 |root, _| plan.install(root).map_err(io::Error::other),
                             )?;
@@ -548,7 +726,7 @@ async fn exchange_bound(
                                 &session,
                                 binding,
                                 checkpoint(),
-                                &capture.snapshot,
+                                &capture,
                                 intent,
                                 plan,
                             )?;
@@ -556,21 +734,14 @@ async fn exchange_bound(
                         }
                         ResolutionKind::Files => unreachable!(),
                     };
-                    return Ok(result);
+                    return completed(result).await;
                 }
             }
         }
         if identical_owner_exports && state.receiving.is_none() {
             if same_history {
-                apply::integrate(
-                    &session,
-                    binding,
-                    checkpoint(),
-                    incoming,
-                    &capture.snapshot,
-                    None,
-                )?;
-                return Ok(Exchange::Unchanged);
+                apply::integrate(&session, binding, checkpoint(), incoming, &capture, None)?;
+                return completed(Exchange::Unchanged).await;
             }
             if state.integrated.is_some_and(|base| base.domains == local) {
                 match prepare_fast_forward(&capture.snapshot.git, &incoming_workspace.history) {
@@ -580,10 +751,10 @@ async fn exchange_bound(
                             binding,
                             checkpoint(),
                             incoming,
-                            &capture.snapshot,
+                            &capture,
                             Some(plan),
                         )?;
-                        return Ok(Exchange::Integrated);
+                        return completed(Exchange::Integrated).await;
                     }
                     Err(ApplyError::Unsupported | ApplyError::Stale) => (),
                     Err(error) => return Err(apply::apply_error(error)),
@@ -597,10 +768,10 @@ async fn exchange_bound(
                         binding,
                         checkpoint(),
                         incoming,
-                        &capture.snapshot,
+                        &capture,
                         Some(plan),
                     )?;
-                    return Ok(Exchange::Resolved(files));
+                    return completed(Exchange::Resolved(files)).await;
                 }
                 Err(ApplyError::Unsupported | ApplyError::Stale) => (),
                 Err(error) => return Err(apply::apply_error(error)),
@@ -673,7 +844,12 @@ async fn exchange_bound(
                         .ok_or(ExchangeError::Apply(ApplyError::Stale))?;
                     let files = preserved_files(proof);
                     apply::resolve_locally(
-                        &session, binding, checkpoint, capture, plan, resolution,
+                        &session,
+                        binding,
+                        checkpoint,
+                        &inputs.local_capture,
+                        plan,
+                        resolution,
                     )?;
                     return Ok(Exchange::Resolved(files));
                 }
@@ -686,6 +862,9 @@ async fn exchange_bound(
         return Ok(Exchange::Reconcile(inputs));
     }
     if local == incoming.domains {
+        if state.integrated == Some(incoming) {
+            release(&records, staged.and_then(|revision| revision.lease)).await;
+        }
         if let Some(cache) = verified::Cache::retain(
             verified::Owner {
                 cursor: state,
@@ -699,7 +878,7 @@ async fn exchange_bound(
             if !check() {
                 return Err(ExchangeError::Closed);
             }
-            *poll.cache = Some(cache);
+            poll.cache.log = Some(cache);
         }
         return Ok(Exchange::Unchanged);
     }
@@ -709,10 +888,11 @@ async fn exchange_bound(
     let revision = random_id()?;
     let prepared = {
         let data = data.to_owned();
+        let previous = inventory.manifest().clone();
         let context = (pin.epoch, key.content_key, target.scope);
         records
             .prepare_selected(move || {
-                capture.seal(
+                capture.seal_after(
                     SealContext {
                         scope: context.2,
                         epoch: context.0,
@@ -721,7 +901,7 @@ async fn exchange_bound(
                         parent: Some(remote.revision),
                     },
                     &data,
-                    MAX_STAGED_BYTES,
+                    &previous,
                 )
             })
             .await?
@@ -835,6 +1015,56 @@ async fn publish(
             | PublicationError::Transport(RecordError::AdmissionClosed),
         ) => Err(ExchangeError::Closed),
         Err(error) => Err(ExchangeError::Publication(error)),
+    }
+}
+
+fn check_owner(target: RecoveryTarget, identity: SessionIdentity) -> Result<(), ExchangeError> {
+    if identity.account != target.scope.account {
+        return Err(ExchangeError::AccountChanged);
+    }
+    if identity.device != target.device {
+        return Err(ExchangeError::Records(RecordError::InvalidInput));
+    }
+    Ok(())
+}
+
+async fn remote_unchanged(
+    records: &Records<'_>,
+    data: &Path,
+    target: RecoveryTarget,
+    cursor: cursor::Cursor,
+) -> Result<bool, ExchangeError> {
+    let Some(integrated) = cursor.integrated else {
+        return Ok(false);
+    };
+    if cursor.offered.is_some() || cursor.receiving.is_some() || cursor.resolution.is_some() {
+        return Ok(false);
+    }
+    let pins = PinStore::open(data, target.pin_scope())?;
+    let saved = pins.load()?;
+    if !integrated.head.matches_pin(saved) || saved.key_ref.is_none() {
+        return Ok(false);
+    }
+    // This probe cannot advance a pin or confirm local work. New or inconsistent
+    // log evidence goes through normal signed replay and exact comparison.
+    let request = RecoveryLogRequest::new(target.scope, Some(saved.entry_hash), 1, None)
+        .map_err(|error| member_access_error(error.into()))?;
+    let page = records
+        .read_recovery_log(request, None)
+        .await
+        .map_err(|error| member_access_error(error.into()))?;
+    Ok(page.tip == saved.entry_hash && page.entries.is_empty() && pins.load()? == saved)
+}
+
+fn member_access_error(error: RecoveryError) -> ExchangeError {
+    match error {
+        RecoveryError::Transport(RecordError::AdmissionClosed) => ExchangeError::Closed,
+        RecoveryError::Transport(
+            reason @ RecordError::Rejected(
+                reqwest::StatusCode::FORBIDDEN | reqwest::StatusCode::NOT_FOUND,
+            ),
+        ) => ExchangeError::AccessUnknown(reason),
+        error => ExchangeError::Recovery(error),
     }
 }
 

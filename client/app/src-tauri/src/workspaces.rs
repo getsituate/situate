@@ -103,7 +103,7 @@ struct Session {
     diagnostic_identity: Option<String>,
     window: String,
     files: Arc<super::files::Session>,
-    operations: Arc<Mutex<()>>,
+    operations: Arc<Mutex<u64>>,
     model_check: Arc<Mutex<Option<String>>>,
     preparation: Option<Arc<crate::workspace_preparation::PreparedWorkspace>>,
     opened_at: i64,
@@ -111,6 +111,13 @@ struct Session {
 }
 #[derive(Clone)]
 pub(crate) struct AuthorizationSession(Session);
+
+#[cfg(desktop)]
+#[derive(PartialEq, Eq)]
+pub(crate) struct SyncCaptureStamp {
+    operations: u64,
+    pub(crate) files: super::files::FileCaptureStamp,
+}
 
 impl AuthorizationSession {
     pub(crate) fn identity(&self) -> usize {
@@ -144,6 +151,29 @@ impl AuthorizationSession {
 
     pub(crate) fn file_context(&self) -> (Location, Arc<super::files::Session>) {
         (self.0.location.clone(), self.0.files.clone())
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn note_sync_change(&self) {
+        self.sync_change().notify_one();
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn sync_change(&self) -> &tokio::sync::Notify {
+        &self.0.files.sync_dirty
+    }
+
+    #[cfg(desktop)]
+    pub(crate) fn sync_capture_root(&self) -> Result<PathBuf, PrepareError> {
+        let session = &self.0;
+        session
+            .preparation
+            .as_ref()
+            .filter(|_| session.location.kind == "path")
+            .ok_or_else(|| PrepareError::Session("native.workspace.migration.unavailable".into()))?
+            .validate_for_capture()
+            .map_err(PrepareError::Migration)?;
+        Ok(Path::new(&session.location.handle).canonicalize()?)
     }
 
     #[cfg(target_os = "macos")]
@@ -200,7 +230,7 @@ impl AuthorizationSession {
             diagnostic_identity: None,
             window: "main".into(),
             files: Arc::new(super::files::Session::default()),
-            operations: Arc::new(Mutex::new(())),
+            operations: Arc::new(Mutex::new(0)),
             model_check: Default::default(),
             preparation: None,
             opened_at: 0,
@@ -274,7 +304,17 @@ impl Workspaces {
         operation: impl FnOnce(&Location) -> Result<T, String>,
     ) -> Result<T, String> {
         let candidate = self.current_session(window, expected, mobile)?;
-        self.with_operation_candidate(window, expected, mobile, candidate, quit_pending, operation)
+        self.with_operation_candidate(
+            window,
+            expected,
+            mobile,
+            candidate,
+            quit_pending,
+            |location, revision| {
+                *revision = revision.wrapping_add(1);
+                operation(location)
+            },
+        )
     }
 
     fn with_operation_candidate<T>(
@@ -284,11 +324,11 @@ impl Workspaces {
         mobile: bool,
         candidate: Session,
         quit_pending: impl FnOnce() -> bool,
-        operation: impl FnOnce(&Location) -> Result<T, String>,
+        operation: impl FnOnce(&Location, &mut u64) -> Result<T, String>,
     ) -> Result<T, String> {
         // Never wait for a workspace lease while holding the registry. Revalidate after waiting:
         // the same workspace ID may now belong to a newly opened session.
-        let _lease = candidate
+        let mut lease = candidate
             .operations
             .lock()
             .map_err(|_| "native.workspace.operations.unavailable")?;
@@ -304,7 +344,7 @@ impl Workspaces {
             }
             current.location.clone()
         };
-        operation(&location)
+        operation(&location, &mut lease)
     }
 
     fn with_open_storage_operation<T>(
@@ -313,6 +353,19 @@ impl Workspaces {
         expected: &str,
         mobile: bool,
         operation: impl FnOnce(&Location) -> Result<T, String>,
+    ) -> Result<T, String> {
+        self.with_open_storage_access(window, expected, mobile, |location, revision| {
+            *revision = revision.wrapping_add(1);
+            operation(location)
+        })
+    }
+
+    fn with_open_storage_access<T>(
+        &self,
+        window: &str,
+        expected: &str,
+        mobile: bool,
+        operation: impl FnOnce(&Location, &mut u64) -> Result<T, String>,
     ) -> Result<T, String> {
         let candidate = {
             let inner = self
@@ -330,9 +383,9 @@ impl Workspaces {
         expected: &str,
         mobile: bool,
         candidate: Session,
-        operation: impl FnOnce(&Location) -> Result<T, String>,
+        operation: impl FnOnce(&Location, &mut u64) -> Result<T, String>,
     ) -> Result<T, String> {
-        let _lease = candidate
+        let mut lease = candidate
             .operations
             .lock()
             .map_err(|_| "native.workspace.operations.unavailable")?;
@@ -348,7 +401,7 @@ impl Workspaces {
             }
             current.location.clone()
         };
-        operation(&location)
+        operation(&location, &mut lease)
     }
 
     fn authorization_session(
@@ -379,7 +432,7 @@ impl Workspaces {
             mobile,
             candidate.clone(),
             quit_pending,
-            |_| Ok(AuthorizationSession(candidate)),
+            |_, _| Ok(AuthorizationSession(candidate)),
         )
     }
 
@@ -390,7 +443,16 @@ impl Workspaces {
         quit_pending: impl FnOnce() -> bool,
         operation: impl FnOnce(&Location) -> Result<T, String>,
     ) -> Result<T, String> {
-        self.with_authorization_lease(window, authorization, quit_pending, true, operation)
+        self.with_authorization_lease(
+            window,
+            authorization,
+            quit_pending,
+            true,
+            |location, revision| {
+                *revision = revision.wrapping_add(1);
+                operation(location)
+            },
+        )
     }
 
     fn with_authorization_lease<T>(
@@ -399,13 +461,13 @@ impl Workspaces {
         authorization: &AuthorizationSession,
         quit_pending: impl FnOnce() -> bool,
         wait: bool,
-        operation: impl FnOnce(&Location) -> Result<T, String>,
+        operation: impl FnOnce(&Location, &mut u64) -> Result<T, String>,
     ) -> Result<T, String> {
         let candidate = &authorization.0;
         if candidate.window != window {
             return Err("native.workspace.session.inactive".into());
         }
-        let _lease = if wait {
+        let mut lease = if wait {
             candidate
                 .operations
                 .lock()
@@ -434,7 +496,45 @@ impl Workspaces {
             }
             current.location.clone()
         };
-        operation(&location)
+        operation(&location, &mut lease)
+    }
+
+    #[cfg(desktop)]
+    fn try_sync_admission<'a>(
+        &self,
+        window: &str,
+        authorization: &'a AuthorizationSession,
+        quit_pending: impl FnOnce() -> bool,
+    ) -> Result<std::sync::MutexGuard<'a, u64>, PrepareError> {
+        let lease = authorization
+            .0
+            .operations
+            .try_lock()
+            .map_err(|error| match error {
+                std::sync::TryLockError::WouldBlock => PrepareError::SourceBusy,
+                std::sync::TryLockError::Poisoned(_) => {
+                    PrepareError::Session("native.workspace.operations.unavailable".into())
+                }
+            })?;
+        self.with_authorized_control(window, authorization, quit_pending, || {
+            authorization.check_sync_capture_open()
+        })
+        .map_err(PrepareError::Session)?;
+        Ok(lease)
+    }
+
+    #[cfg(desktop)]
+    pub(crate) fn sync_capture_stamp(
+        &self,
+        window: &str,
+        authorization: &AuthorizationSession,
+        quit_pending: impl FnOnce() -> bool,
+    ) -> Result<SyncCaptureStamp, PrepareError> {
+        let lease = self.try_sync_admission(window, authorization, quit_pending)?;
+        Ok(SyncCaptureStamp {
+            operations: *lease,
+            files: super::files::sync_capture_stamp(&authorization.0.files)?,
+        })
     }
 
     #[cfg(desktop)]
@@ -467,13 +567,14 @@ impl Workspaces {
                 Ok(root) => root,
                 Err(error) => return Ok(Err(error.into())),
             };
-            super::files::with_capture_store(&session.files, &root, |store| {
+            let captured = super::files::with_capture_store(&session.files, &root, |store| {
                 let captured = capture(&root, &location.id, store)?;
                 preparation
                     .validate_for_capture()
                     .map_err(PrepareError::Migration)?;
                 Ok(captured)
-            })
+            });
+            Ok(captured.flatten())
         })
         .map_err(PrepareError::Session)?
     }
@@ -484,27 +585,18 @@ impl Workspaces {
         window: &str,
         authorization: &AuthorizationSession,
         quit_pending: impl FnOnce() -> bool,
+        expected: &SyncCaptureStamp,
         apply: impl FnOnce(&Path, &str, &mut situate_core::content::ContentStore) -> T,
     ) -> Result<T, PrepareError> {
-        let session = &authorization.0;
-        self.with_authorization_lease(window, authorization, quit_pending, false, |location| {
-            authorization.check_sync_capture_open()?;
-            let preparation = session
-                .preparation
-                .as_ref()
-                .filter(|_| location.kind == "path")
-                .ok_or("native.workspace.migration.unavailable")?;
-            let root = Path::new(&location.handle)
-                .canonicalize()
-                .map_err(|_| "native.files.workspace.folderUnavailable")?;
-            super::files::with_sync_writer(&session.files, &root, |store| {
-                preparation
-                    .validate_for_capture()
-                    .map_err(PrepareError::Migration)?;
-                Ok(apply(&root, &location.id, store))
-            })
+        let mut operations = self.try_sync_admission(window, authorization, quit_pending)?;
+        if *operations != expected.operations {
+            return Err(PrepareError::SourceChanged);
+        }
+        let root = authorization.sync_capture_root()?;
+        super::files::with_sync_writer(&authorization.0.files, &root, &expected.files, |store| {
+            *operations = operations.wrapping_add(1);
+            apply(&root, authorization.workspace_id(), store)
         })
-        .map_err(PrepareError::Session)?
     }
 
     fn with_authorized_read<P, T>(
@@ -515,11 +607,30 @@ impl Workspaces {
         prepare: impl FnOnce(&Location) -> Result<P, String>,
         read: impl FnOnce(&P) -> Result<T, String>,
     ) -> Result<T, String> {
-        // Long reads must not block Stop; retain prepared guards through the final generation check.
+        // Some callers can still prepare legacy state while opening a reader.
         let prepared =
             self.with_authorization_session(window, authorization, &quit_pending, prepare)?;
         let result = read(&prepared);
         self.with_authorization_session(window, authorization, quit_pending, |_| result)
+    }
+
+    fn with_workspace_inspection<P, T>(
+        &self,
+        window: &str,
+        authorization: &AuthorizationSession,
+        quit_pending: impl Fn() -> bool,
+        prepare: impl FnOnce(&Location) -> Result<P, String>,
+        read: impl FnOnce(&P) -> Result<T, String>,
+    ) -> Result<T, String> {
+        let prepared = self.with_authorization_lease(
+            window,
+            authorization,
+            &quit_pending,
+            true,
+            |location, _| prepare(location),
+        )?;
+        let result = read(&prepared);
+        self.with_authorization_lease(window, authorization, quit_pending, true, |_, _| result)
     }
 
     fn with_close_session<T>(
@@ -934,7 +1045,9 @@ fn open_selected(
         }
         #[cfg(target_os = "macos")]
         OpenMode::Restored(installed) => {
-            crate::workspace_preparation::prepare_installation(installed).map(Arc::new)
+            crate::workspace_preparation::prepare_installation(installed)?
+                .with_device_activation(app, installed.path())
+                .map(Arc::new)
         }
     })?;
     #[cfg(target_os = "macos")]
@@ -1029,7 +1142,7 @@ fn open_selected(
         } else {
             (
                 Arc::new(super::files::Session::default()),
-                Arc::new(Mutex::new(())),
+                Arc::new(Mutex::new(0)),
                 Default::default(),
                 match mode {
                     OpenMode::Local { .. } => {
@@ -1960,7 +2073,7 @@ pub(crate) fn reopen_recovery(
     crate::plugin_disable::invalidate_scope(app, scope);
     crate::plugin_actions::invalidate_scope(app, scope);
     session.files = Arc::new(super::files::Session::default());
-    session.operations = Arc::new(Mutex::new(()));
+    session.operations = Arc::new(Mutex::new(0));
     session.ai_setup = onboarding;
     super::localization::initialize(app, &location);
     Ok(())
@@ -2087,6 +2200,25 @@ pub(crate) fn with_open_storage_root<T>(
     })
 }
 
+pub(crate) fn read_open_storage_root<T>(
+    app: &tauri::AppHandle,
+    window: &str,
+    workspace_id: &str,
+    read: impl FnOnce(&Path) -> Result<T, String>,
+) -> Result<T, String> {
+    app.state::<Workspaces>().with_open_storage_access(
+        window,
+        workspace_id,
+        cfg!(mobile),
+        |location, _| {
+            let _access = crate::files::CoordinatedAccess::begin(app, location)?;
+            let root = crate::files::local_root(app, location)?
+                .ok_or("native.files.documents.unavailable")?;
+            read(&root)
+        },
+    )
+}
+
 fn storage_session<'a>(
     sessions: &'a [Session],
     window: &str,
@@ -2134,7 +2266,7 @@ pub(crate) fn storage_authorization_session<R: tauri::Runtime>(
     if candidate.window != window {
         return Err("native.workspace.session.inactive".into());
     }
-    state.with_storage_candidate(window, scope, cfg!(mobile), candidate.clone(), |_| {
+    state.with_storage_candidate(window, scope, cfg!(mobile), candidate.clone(), |_, _| {
         Ok(AuthorizationSession(candidate))
     })
 }
@@ -2218,6 +2350,27 @@ pub(crate) fn prepare_sync_revision<R: tauri::Runtime>(
     )
 }
 
+/// Call the write marker before changing portable state, including writes that may fail partway.
+pub(crate) fn with_workspace_activity<R: tauri::Runtime, T>(
+    app: &tauri::AppHandle<R>,
+    window: &str,
+    session: &AuthorizationSession,
+    admit: bool,
+    operation: impl FnOnce(&Location, &mut dyn FnMut()) -> Result<T, String>,
+) -> Result<T, String> {
+    app.state::<Workspaces>().with_authorization_lease(
+        window,
+        session,
+        || {
+            admit
+                && (crate::lifecycle::quit_pending(app)
+                    || crate::recovery::admission_held(app, Some(session.workspace_id())))
+        },
+        true,
+        |location, revision| operation(location, &mut || *revision = revision.wrapping_add(1)),
+    )
+}
+
 /// Continues native-held authorization after a workspace switch, but never after its session closes.
 /// The callback holds the originating operation lease and must not acquire another session lease.
 pub(crate) fn with_authorization_session<R: tauri::Runtime, T>(
@@ -2272,6 +2425,28 @@ pub(crate) fn with_authorized_read<P, T>(
         || crate::lifecycle::quit_pending(app),
         prepare,
         read,
+    )
+}
+
+pub(super) fn inspect_workspace_plugins<T>(
+    app: &tauri::AppHandle,
+    window: &str,
+    authorization: &AuthorizationSession,
+    admit: bool,
+    inspect: impl FnOnce(&Path) -> Result<T, String>,
+) -> Result<T, String> {
+    app.state::<Workspaces>().with_workspace_inspection(
+        window,
+        authorization,
+        || {
+            admit
+                && (crate::lifecycle::quit_pending(app)
+                    || crate::recovery::admission_held(app, Some(authorization.workspace_id())))
+        },
+        |location| {
+            crate::files::local_root(app, location)?.ok_or("native.plugins.unavailable".into())
+        },
+        |root| inspect(root),
     )
 }
 
@@ -2334,7 +2509,7 @@ pub(crate) fn test_workspaces(sessions: &[(&str, Location)]) -> Workspaces {
                     diagnostic_identity: None,
                     window: (*window).to_owned(),
                     files: Arc::new(crate::files::Session::default()),
-                    operations: Arc::new(Mutex::new(())),
+                    operations: Arc::new(Mutex::new(0)),
                     model_check: Default::default(),
                     preparation: None,
                     opened_at: 0,
@@ -2378,7 +2553,7 @@ pub(crate) fn with_test_authorized_root<T>(
                 .retain(|session| session.location.id != scope);
             if matches!(change, TestSessionChange::Reopen) {
                 let mut reopened = session.unwrap().clone();
-                reopened.operations = Arc::new(Mutex::new(()));
+                reopened.operations = Arc::new(Mutex::new(0));
                 reopened.files = Arc::new(crate::files::Session::default());
                 inner.sessions.push(reopened);
             }
@@ -2584,7 +2759,7 @@ mod scope_tests {
             ai_setup: false,
             opened_at: 0,
             files: Arc::new(crate::files::Session::default()),
-            operations: Arc::new(Mutex::new(())),
+            operations: Arc::new(Mutex::new(0)),
             model_check: Default::default(),
             preparation: None,
         }
@@ -2798,7 +2973,7 @@ mod scope_tests {
                 .is_err()
         );
         let mut reopened = original;
-        reopened.operations = Arc::new(Mutex::new(()));
+        reopened.operations = Arc::new(Mutex::new(0));
         state.inner.lock().unwrap().sessions.insert(0, reopened);
         assert!(
             state
@@ -2860,7 +3035,7 @@ mod scope_tests {
                 .authorization_expired("workspace-1", &authorization)
                 .unwrap()
         );
-        closed.operations = Arc::new(Mutex::new(()));
+        closed.operations = Arc::new(Mutex::new(0));
         state.inner.lock().unwrap().sessions.insert(0, closed);
         assert!(
             state
@@ -2965,7 +3140,7 @@ mod scope_tests {
                                     .unwrap();
                                 let mut closed = inner.sessions.remove(index);
                                 if outcome == "reopen" {
-                                    closed.operations = Arc::new(Mutex::new(()));
+                                    closed.operations = Arc::new(Mutex::new(0));
                                     closed.files = Arc::new(crate::files::Session::default());
                                     inner.sessions.push(closed);
                                 }
@@ -3261,9 +3436,13 @@ mod scope_tests {
         state.inner.lock().unwrap().sessions.push(reopened);
         assert!(
             state
-                .with_storage_candidate("main", "one", true, original, |_| -> Result<(), String> {
-                    panic!("stale continuation ran")
-                })
+                .with_storage_candidate(
+                    "main",
+                    "one",
+                    true,
+                    original,
+                    |_, _| -> Result<(), String> { panic!("stale continuation ran") }
+                )
                 .is_err()
         );
     }
@@ -3288,10 +3467,10 @@ mod scope_tests {
             session.window = "main".into();
         }
         let stale = state.inner.lock().unwrap().sessions[0].clone();
-        state.inner.lock().unwrap().sessions[0].operations = Arc::new(Mutex::new(()));
+        state.inner.lock().unwrap().sessions[0].operations = Arc::new(Mutex::new(0));
         assert!(
             state
-                .with_storage_candidate("main", "one", true, stale, |_| -> Result<(), String> {
+                .with_storage_candidate("main", "one", true, stale, |_, _| -> Result<(), String> {
                     panic!("stale operation ran")
                 })
                 .is_err()
@@ -3459,7 +3638,7 @@ mod scope_tests {
             _ = std::future::ready(()) => {}
         }
         control_authorization_session(app.handle(), "workspace-1", "one").unwrap();
-        state.inner.lock().unwrap().sessions[0].operations = Arc::new(Mutex::new(()));
+        state.inner.lock().unwrap().sessions[0].operations = Arc::new(Mutex::new(0));
         release.send(()).unwrap();
         worker.join().unwrap();
         assert!(admission.await.is_err());
@@ -3479,7 +3658,7 @@ mod scope_tests {
             })
             .unwrap();
         let mut reopened = candidate.clone();
-        reopened.operations = Arc::new(Mutex::new(()));
+        reopened.operations = Arc::new(Mutex::new(0));
         state.inner.lock().unwrap().sessions.push(reopened);
         let stale = state.with_operation_candidate(
             "workspace-1",
@@ -3487,7 +3666,7 @@ mod scope_tests {
             false,
             candidate,
             || false,
-            |location| {
+            |location, _| {
                 save_messages(&storage(location)?, serde_json::json!([{"role":"user","content":"stale conversation","timestamp":1}]))
             },
         );
@@ -3527,7 +3706,7 @@ mod scope_tests {
                 false,
                 candidate,
                 || false,
-                |location| {
+                |location, _| {
                     save_messages(&storage(location)?, serde_json::json!([{"role":"user","content":"saved after cancellation","timestamp":1}]))
                 },
             )
@@ -3611,7 +3790,7 @@ mod scope_tests {
                     true,
                     candidate,
                     || false,
-                    |location| save_messages(&storage(location)?, serde_json::json!([{"role":"user","content":"stale mobile write","timestamp":1}]))
+                    |location, _| save_messages(&storage(location)?, serde_json::json!([{"role":"user","content":"stale mobile write","timestamp":1}]))
                 )
                 .is_err()
         );
@@ -3741,7 +3920,7 @@ mod scope_tests {
                 }));
                 waiting.recv_timeout(Duration::from_secs(5)).unwrap();
                 let mut reopened = current.clone();
-                reopened.operations = Arc::new(Mutex::new(()));
+                reopened.operations = Arc::new(Mutex::new(0));
                 let mut inner = state.inner.lock().unwrap();
                 close_record(&mut inner, "one")?;
                 inner.sessions.push(reopened);

@@ -152,6 +152,7 @@ pub(super) async fn dispatch<R: tauri::Runtime>(
             io::ErrorKind::NotFound | io::ErrorKind::InvalidData => Failure::NotBound,
             _ => Failure::Storage,
         })?;
+    let _lease = binding.dispatch_lease().map_err(|_| Failure::Inactive)?;
     let held = Held {
         app: &app,
         window,
@@ -230,12 +231,7 @@ pub(in crate::sync_account) async fn drive(
     let records = |email: &str| checked_records(service, data, email, &check);
     let request = match request {
         Request::List { email } => {
-            let devices = retry_busy_read(async || {
-                eligible_devices(records(&email)?, selection)
-                    .await
-                    .map_err(Failure::from)
-            })
-            .await?;
+            let devices = eligible_devices(records(&email)?, selection).await?;
             recheck()?;
             return Ok(Reply::Devices {
                 copy_id: to_uuid(selection.scope.copy),
@@ -244,12 +240,8 @@ pub(in crate::sync_account) async fn drive(
             });
         }
         Request::Lookup { email } => {
-            let state = retry_busy_read(async || {
-                manage_copy(records(&email)?, data, selection, ManagementAttempt::Lookup)
-                    .await
-                    .map_err(Failure::from)
-            })
-            .await?;
+            let state =
+                manage_copy(records(&email)?, data, selection, ManagementAttempt::Lookup).await?;
             recheck()?;
             return Ok(state.into());
         }
@@ -416,18 +408,6 @@ pub(in crate::sync_account) async fn drive(
     }
 }
 
-// Opening a copy can hold the account lease while validating the incoming snapshot.
-// A read can wait for that lease without repeating a confirmation or a mutation.
-async fn retry_busy_read<T>(read: impl AsyncFn() -> Result<T, Failure>) -> Result<T, Failure> {
-    for delay_ms in [100, 200, 400, 800, 1600, 2000, 2000] {
-        match read().await {
-            Err(Failure::Busy) => tokio::time::sleep(Duration::from_millis(delay_ms)).await,
-            result => return result,
-        }
-    }
-    read().await
-}
-
 pub(in crate::sync_account) fn checked_records<'a>(
     service: &'a Service,
     data: &Path,
@@ -522,48 +502,5 @@ impl From<RecordError> for Failure {
             | RecordError::ReadConnectionFailed
             | RecordError::Indeterminate => Self::Unconfirmed,
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use std::cell::Cell;
-
-    use super::*;
-
-    #[tokio::test(start_paused = true)]
-    async fn a_busy_management_read_can_finish_after_the_exchange_releases_its_lease() {
-        let reads = Cell::new(0);
-        let result = retry_busy_read(async || {
-            reads.set(reads.get() + 1);
-            if reads.get() < 4 {
-                Err(Failure::Busy)
-            } else {
-                Ok("device list")
-            }
-        })
-        .await;
-        assert!(matches!(result, Ok("device list")));
-        assert_eq!(reads.get(), 4);
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_management_read_does_not_retry_a_rejected_session() {
-        let reads = Cell::new(0);
-        let result = retry_busy_read::<()>(async || {
-            reads.set(reads.get() + 1);
-            Err(Failure::SessionExpired)
-        })
-        .await;
-        assert!(matches!(result, Err(Failure::SessionExpired)));
-        assert_eq!(reads.get(), 1);
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_management_read_reports_a_lease_that_stays_busy() {
-        let started = tokio::time::Instant::now();
-        let result = retry_busy_read::<()>(async || Err(Failure::Busy)).await;
-        assert!(matches!(result, Err(Failure::Busy)));
-        assert!(started.elapsed() < Duration::from_secs(8));
     }
 }

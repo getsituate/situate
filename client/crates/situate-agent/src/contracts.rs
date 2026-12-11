@@ -115,6 +115,15 @@ pub trait Host: Send + Sync + 'static {
     fn activity_changed(&self) {}
     fn now_ms(&self) -> u64;
     fn load(&self) -> impl Future<Output = Result<ConversationContext, String>> + Send;
+    fn load_after(
+        &self,
+        revision: u64,
+    ) -> impl Future<Output = Result<Option<ConversationContext>, String>> + Send {
+        async move {
+            let context = self.load().await?;
+            Ok((context.metadata.revision > revision).then_some(context))
+        }
+    }
     fn append(
         &self,
         expected_revision: u64,

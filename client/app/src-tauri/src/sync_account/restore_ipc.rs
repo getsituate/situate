@@ -63,6 +63,8 @@ pub(crate) enum Reply {
         unlocked: bool,
     },
     #[cfg(target_os = "macos")]
+    ApprovalPending,
+    #[cfg(target_os = "macos")]
     Opened,
     #[cfg(target_os = "macos")]
     Retired,
@@ -110,6 +112,8 @@ pub(crate) async fn sync_restore(app: tauri::AppHandle, request: Action) -> Resu
 
 #[cfg(target_os = "macos")]
 mod macos;
+#[cfg(all(test, target_os = "macos"))]
+pub(super) use macos::check_access;
 #[cfg(all(test, target_os = "macos"))]
 pub(super) use macos::finish_install;
 

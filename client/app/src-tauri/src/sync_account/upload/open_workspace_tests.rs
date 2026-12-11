@@ -1,6 +1,16 @@
-use std::fs;
+use std::{cell::RefCell, fs};
 
 use super::*;
+
+thread_local! {
+    static BEFORE_RECORDS: RefCell<Option<Box<dyn FnOnce()>>> = const { RefCell::new(None) };
+}
+
+pub(super) fn before_records() {
+    if let Some(action) = BEFORE_RECORDS.take() {
+        action();
+    }
+}
 
 const IDENTITY: &[u8] = br#"{"version":1,"id":"1d44dd21-3194-42cc-bb00-a2a8e77456ca"}"#;
 const COMPATIBILITY: &[u8] = br#"{"minimumAppVersion":"2026.11.27","lastAppliedMigration":3}"#;
@@ -34,6 +44,182 @@ fn rechecks_working_files_before_packing_only_the_selected_git_objects() {
     fs::write(&note, "An edit after close").unwrap();
     capture.git.export(1024 * 1024).unwrap();
     assert_eq!(fs::read(note).unwrap(), b"An edit after close");
+}
+
+#[test]
+fn reading_and_saving_do_not_wait_for_paused_capture() {
+    use crate::workspaces::sync_capture_tests::{Source, WINDOW};
+    use std::{sync::mpsc::channel, thread, time::Duration};
+
+    let source = Source::new();
+    let (_, files) = source.authorization.file_context();
+    let capture = || {
+        capture_open_workspace(
+            &source.state,
+            WINDOW,
+            &source.authorization,
+            || false,
+            source.data.path(),
+        )
+    };
+    thread::scope(|scope| {
+        let (entered, paused) = channel();
+        let (resume, wait) = channel();
+        let running = scope.spawn(|| {
+            BEFORE_RECORDS.set(Some(Box::new(move || {
+                entered.send(()).unwrap();
+                wait.recv().unwrap();
+            })));
+            capture()
+        });
+        paused.recv_timeout(Duration::from_secs(5)).unwrap();
+        let (saved, finished) = channel();
+        let files = files.clone();
+        scope.spawn(move || {
+            crate::files::test_editor_store(&files, |store| {
+                let base = store.read_text("Garden.md").unwrap();
+                assert_eq!(base.text, "Keep this note");
+                store
+                    .save("Garden.md", &base, "Save while syncing")
+                    .unwrap();
+            });
+            saved.send(()).unwrap();
+        });
+        let result = finished.recv_timeout(Duration::from_secs(2));
+        resume.send(()).unwrap();
+        assert!(result.is_ok(), "an editor operation waited for capture");
+        assert!(matches!(
+            running.join().unwrap(),
+            Err(PrepareError::SourceChanged)
+        ));
+    });
+    let updated = capture().unwrap();
+    assert_eq!(
+        fs::read(source.root.path().join("Garden.md")).unwrap(),
+        b"Save while syncing"
+    );
+    #[cfg(target_os = "macos")]
+    {
+        crate::files::test_editor_store(&files, |store| {
+            store.create_text("Later.md", "A later local edit").unwrap();
+        });
+        assert!(matches!(
+            source.state.with_sync_writer(
+                WINDOW,
+                &source.authorization,
+                || false,
+                &updated.stamp,
+                |_, _, _| panic!("stale revision admitted for write"),
+            ),
+            Err(PrepareError::SourceChanged)
+        ));
+    }
+    assert!(updated.snapshot.git.export(1024 * 1024).is_ok());
+}
+
+#[test]
+fn periodic_workspace_reads_do_not_invalidate_a_paused_capture() {
+    use crate::workspaces::sync_capture_tests::{Source, WINDOW};
+
+    let source = Source::new();
+    let state = &source.state;
+    let canonical = source.root.path().canonicalize().unwrap();
+    let root = canonical.as_path();
+    let code = root.join(".situate/plugins/sample/code");
+    fs::create_dir_all(&code).unwrap();
+    fs::write(code.join("plugin.json"), br#"{"schemaVersion":3,"id":"sample","name":"Sample","description":"Synthetic plugin","serviceEntry":"entry.js","skills":["skill.md"]}"#).unwrap();
+    fs::write(code.join("entry.js"), b"throw new Error('never execute');").unwrap();
+    fs::write(code.join("skill.md"), b"# Sample skill").unwrap();
+    let revision = situate_core::plugins::runtime::list(root).unwrap().revision;
+    situate_core::plugins::runtime::set_enabled(root, "sample", true, revision.as_deref()).unwrap();
+    let prepared = situate_core::plugins::runtime::prepare(root).unwrap();
+    let pinned = prepared.plugins[0].revision.as_deref().unwrap();
+    let stamp = || {
+        state
+            .sync_capture_stamp(WINDOW, &source.authorization, || false)
+            .unwrap()
+    };
+    let before = stamp();
+    let reads = || {
+        for _ in 0..5 {
+            source.poll_workspace(|root| {
+                let listing = crate::plugin_runtime::listing_or_prepare(root, || {
+                    panic!("an unchanged inventory entered write preparation")
+                })?;
+                assert!(listing.plugins[0].enabled);
+                assert_eq!(listing.plugins[0].revision.as_deref(), Some(pinned));
+                assert!(
+                    before == stamp(),
+                    "polling changed the workspace or held its writer"
+                );
+                Ok(())
+            });
+        }
+    };
+    std::thread::scope(|scope| {
+        let (entered, paused) = std::sync::mpsc::channel();
+        let (resume, wait) = std::sync::mpsc::channel();
+        let capture = scope.spawn(|| {
+            BEFORE_RECORDS.set(Some(Box::new(move || {
+                entered.send(()).unwrap();
+                wait.recv().unwrap();
+            })));
+            capture_open_workspace(
+                state,
+                WINDOW,
+                &source.authorization,
+                || false,
+                source.data.path(),
+            )
+        });
+        paused
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .unwrap();
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(reads));
+        resume.send(()).unwrap();
+        result.unwrap();
+        assert!(
+            capture
+                .join()
+                .unwrap()
+                .unwrap()
+                .snapshot
+                .git
+                .export(1024 * 1024)
+                .is_ok()
+        );
+    });
+}
+
+#[test]
+fn an_external_write_invalidates_an_optimistic_capture_without_changing_the_editor_version() {
+    use crate::workspaces::sync_capture_tests::{Source, WINDOW};
+
+    let source = Source::new();
+    let file = source.root.path().join("Garden.md");
+    let stamp = || {
+        source
+            .state
+            .sync_capture_stamp(WINDOW, &source.authorization, || false)
+            .unwrap()
+    };
+    let before = stamp();
+    let changed = file.clone();
+    BEFORE_RECORDS.set(Some(Box::new(move || {
+        fs::write(changed, "Saved by another editor").unwrap();
+    })));
+    assert!(matches!(
+        capture_open_workspace(
+            &source.state,
+            WINDOW,
+            &source.authorization,
+            || false,
+            source.data.path(),
+        ),
+        Err(PrepareError::Content(_))
+    ));
+    assert!(before == stamp());
+    assert_eq!(fs::read(file).unwrap(), b"Saved by another editor");
 }
 
 #[test]

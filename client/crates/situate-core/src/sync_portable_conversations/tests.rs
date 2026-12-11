@@ -197,33 +197,39 @@ fn process_exit_keeps_the_old_snapshot_or_the_complete_transcript() {
 }
 
 #[test]
-fn live_addition_requires_a_complete_turn_and_an_unchanged_destination() {
+fn live_addition_accepts_a_saved_partial_turn_but_requires_an_unchanged_destination() {
     let destination = Fixture::new();
     let storage = destination.storage();
     let (before, before_digest) = snapshot(&storage);
     let stage = tempfile::tempdir().unwrap();
     let base = reconstruct_stream(before.as_slice(), stage.path(), STREAM_LIMIT).unwrap();
-    for completed in [false, true] {
-        let source = Fixture::new();
-        add_transcript(&source.storage(), completed);
-        let (incoming, expected) = snapshot(&source.storage());
-        let staged = reconstruct_stream(incoming.as_slice(), stage.path(), STREAM_LIMIT).unwrap();
-        let plan = staged
-            .plan_addition(&base, before_digest, expected, STREAM_LIMIT)
-            .unwrap();
-        if completed {
-            storage
-                .create_conversation("different-chat", "Local conversation")
-                .unwrap();
-            assert_eq!(
-                plan.unwrap().install(&storage).unwrap_err().kind(),
-                io::ErrorKind::WouldBlock
-            );
-        } else {
-            assert!(plan.is_none());
-        }
-        assert!(!destination.marker.join("conversations/new-garden").exists());
-    }
+    let source = Fixture::new();
+    add_transcript(&source.storage(), false);
+    let (incoming, expected) = snapshot(&source.storage());
+    let staged = reconstruct_stream(incoming.as_slice(), stage.path(), STREAM_LIMIT).unwrap();
+    staged
+        .plan_addition(&base, before_digest, expected, STREAM_LIMIT)
+        .unwrap()
+        .expect("a saved partial turn is readable on another device")
+        .install(&storage)
+        .unwrap();
+    assert_eq!(snapshot(&storage).0, incoming);
+
+    let other = Fixture::new();
+    let changed = other.storage();
+    changed
+        .create_conversation("different-chat", "Local conversation")
+        .unwrap();
+    let staged = reconstruct_stream(incoming.as_slice(), stage.path(), STREAM_LIMIT).unwrap();
+    let plan = staged
+        .plan_addition(&base, before_digest, expected, STREAM_LIMIT)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        plan.install(&changed).unwrap_err().kind(),
+        io::ErrorKind::WouldBlock
+    );
+    assert!(!other.marker.join("conversations/new-garden").exists());
 }
 
 #[test]
@@ -319,8 +325,151 @@ fn installs_a_completed_continuation_without_removing_local_provider_details() {
     );
 }
 
+#[cfg(target_os = "macos")]
 #[test]
-fn restores_tool_history_with_links_and_visible_results_but_no_provider_or_tool_payloads() {
+fn forks_divergent_turns_without_retargeting_local_conversations() {
+    use crate::conversation_history::HistoryEntry;
+
+    let publisher = Fixture::new();
+    let receiver = Fixture::new();
+    let p = publisher.storage();
+    let r = receiver.storage();
+    let parent = tempfile::tempdir().unwrap();
+    let create = |storage: &Storage| {
+        let chat = storage.create_conversation("trip", "Trip plans").unwrap();
+        let start = HistoryEntry::new(
+            "start",
+            None,
+            "message",
+            json!({
+                "message": {"role":"user", "timestamp":1, "content":"Plan a trip"}
+            }),
+        );
+        storage
+            .append_conversation_entries("trip", chat.revision, &[start], Some("start"))
+            .unwrap();
+    };
+    create(&p);
+    create(&r);
+    let append = |storage: &Storage, chat: &str, parent: &str, id: &str, text: &str| {
+        let metadata = storage.read_conversation_metadata(chat).unwrap().unwrap();
+        let entry = HistoryEntry::new(
+            id,
+            Some(parent.into()),
+            "message",
+            json!({
+                "message": {"role":"user", "timestamp":2, "content":text}
+            }),
+        );
+        storage
+            .append_conversation_entries(chat, metadata.revision, &[entry], Some(id))
+            .unwrap();
+    };
+    append(&p, "trip", "start", "trains", "Compare trains");
+    append(&r, "trip", "start", "hotels", "Compare hotels");
+    let file = receiver.marker.join("conversations/trip/history.jsonl");
+    let original_history = fs::read(&file).unwrap();
+    let (a, a_digest) = snapshot(&p);
+    let (b, b_digest) = snapshot(&r);
+    let stage = |bytes: &[u8]| reconstruct_stream(bytes, parent.path(), STREAM_LIMIT).unwrap();
+    let plan = || {
+        stage(&a)
+            .plan_fork(stage(&b), b_digest, a_digest, STREAM_LIMIT)
+            .unwrap()
+            .unwrap()
+    };
+    let fork = plan();
+    let expected = fork.digest();
+    let interruption = fork.install_after_prepare(&r, || Err(io::ErrorKind::Interrupted.into()));
+    assert_eq!(interruption.unwrap_err().kind(), io::ErrorKind::Interrupted);
+    assert_eq!(snapshot(&receiver.storage()).0, b);
+    assert!(confirm_conversation_addition(&r, expected, STREAM_LIMIT).is_err());
+    plan().install(&r).unwrap();
+    assert_eq!(fs::read(&file).unwrap(), original_history);
+    let (combined, combined_digest) = snapshot(&r);
+    assert_eq!(expected, combined_digest);
+    confirm_conversation_addition(&r, expected, STREAM_LIMIT).unwrap();
+    stage(&combined)
+        .plan_addition(&stage(&a), a_digest, combined_digest, STREAM_LIMIT)
+        .unwrap()
+        .unwrap()
+        .install(&p)
+        .unwrap();
+    assert_eq!(snapshot(&p).0, combined);
+
+    let alternate = p
+        .list_conversations_for_navigation()
+        .unwrap()
+        .into_iter()
+        .find(|row| row.id != "retained" && row.id != "trip")
+        .unwrap()
+        .id;
+    let read = |s: &Storage, id: &str| s.read_conversation(id).unwrap().unwrap().messages;
+    for (storage, trains, hotels) in [
+        (&p, "trip", alternate.as_str()),
+        (&r, alternate.as_str(), "trip"),
+    ] {
+        for (id, text) in [(trains, "Compare trains"), (hotels, "Compare hotels")] {
+            let messages = read(storage, id);
+            assert_eq!(messages.as_array().unwrap().len(), 2);
+            assert_eq!(messages[0]["content"], "Plan a trip");
+            assert_eq!(messages[1]["content"], text);
+        }
+        assert_eq!(
+            storage.list_conversations_for_navigation().unwrap().len(),
+            3
+        );
+    }
+
+    append(&r, "trip", "hotels", "book", "Book near the station");
+    let (continued, continued_digest) = snapshot(&r);
+    stage(&continued)
+        .plan_live_change(
+            &stage(&combined),
+            combined_digest,
+            continued_digest,
+            STREAM_LIMIT,
+        )
+        .unwrap()
+        .unwrap()
+        .install(&p)
+        .unwrap();
+    assert_eq!(read(&p, &alternate)[2]["content"], "Book near the station");
+    assert_eq!(snapshot(&p).0, continued);
+
+    append(&p, &alternate, "book", "budget", "Check the price");
+    let (continued_again, final_digest) = snapshot(&p);
+    stage(&continued_again)
+        .plan_live_change(
+            &stage(&continued),
+            continued_digest,
+            final_digest,
+            STREAM_LIMIT,
+        )
+        .unwrap()
+        .unwrap()
+        .install(&r)
+        .unwrap();
+    assert_eq!(read(&r, "trip")[3]["content"], "Check the price");
+    assert_eq!(snapshot(&r).0, continued_again);
+
+    let restored = stage(&continued_again);
+    let third = open_records(&restored, "third").unwrap();
+    assert_eq!(read(&third, "trip")[1]["content"], "Compare trains");
+    assert_eq!(read(&third, &alternate)[3]["content"], "Check the price");
+    r.delete_conversation(&alternate).unwrap();
+    let (remaining, _) = snapshot(&r);
+    let remaining_stage = stage(&remaining);
+    let remaining = open_records(&remaining_stage, "third").unwrap();
+    assert!(remaining.read_conversation("trip").unwrap().is_none());
+    assert_eq!(
+        read(&remaining, &alternate)[3]["content"],
+        "Check the price"
+    );
+}
+
+#[test]
+fn receives_tool_history_with_links_and_visible_results_but_no_provider_or_tool_payloads() {
     let source = Fixture::new();
     let secret = "keep-local-synthetic-value";
     let append = |id, parent, kind, data| {
@@ -355,8 +504,22 @@ fn restores_tool_history_with_links_and_visible_results_but_no_provider_or_tool_
             .windows(secret.len())
             .any(|bytes| bytes == secret.as_bytes())
     );
-    let staged = reconstruct_stream(wire.as_slice(), parent.path(), 64 << 10).unwrap();
-    let storage = open_records(&staged, "recipient").unwrap();
+    let staged = reconstruct_stream(wire.as_slice(), parent.path(), STREAM_LIMIT).unwrap();
+    let target = tempfile::tempdir().unwrap();
+    fs::create_dir(target.path().join(".situate")).unwrap();
+    let storage = Storage::open(&target.path().canonicalize().unwrap(), "recipient").unwrap();
+    let (before, before_digest) = snapshot(&storage);
+    let base = reconstruct_stream(before.as_slice(), parent.path(), STREAM_LIMIT).unwrap();
+    let incoming_digest = ring::digest::digest(&ring::digest::SHA256, &wire)
+        .as_ref()
+        .try_into()
+        .unwrap();
+    staged
+        .plan_addition(&base, before_digest, incoming_digest, STREAM_LIMIT)
+        .unwrap()
+        .expect("historical tool results do not require the tool on the receiver")
+        .install(&storage)
+        .unwrap();
     let context = storage
         .read_conversation_context("retained")
         .unwrap()
@@ -397,7 +560,7 @@ fn restores_tool_history_with_links_and_visible_results_but_no_provider_or_tool_
     }
     forged.push(b'E');
     assert!(reconstruct_stream(forged.as_slice(), parent.path(), 64 << 10).is_err());
-    assert_eq!(parent.path().read_dir().unwrap().count(), 1);
+    assert_eq!(parent.path().read_dir().unwrap().count(), 2);
 }
 
 #[test]

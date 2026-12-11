@@ -1,5 +1,6 @@
 use std::{
     collections::HashMap,
+    fs::File,
     io,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
@@ -25,15 +26,18 @@ use crate::{
     workspaces::{self, AuthorizationSession},
 };
 
-use crate::sync_account::setup_ipc::{Progress, Reply, Request, Status, Transfer};
+use crate::sync_account::setup_ipc::{
+    Previous, PreviousReason, Progress, Reply, Request, Status, Transfer,
+};
 
 use super::{
     ConfirmedSetup, ShownSetup,
-    binding::{Binding, BindingStore, Phase, Source},
+    binding::{Binding, BindingStore, Phase, PreviousBinding, Source},
     creator::{CreatorTarget, GenesisAttempt, GenesisError, GenesisState},
 };
 
 const FAILED: &str = "syncSetup.prepareFailed";
+const USE_LOCAL_FAILED: &str = "syncSetup.useLocalFailed";
 const BUSY: &str = "syncSetup.workspaceBusy";
 const CAPACITY: &str = "syncSetup.capacity";
 const OTHER_ACCOUNT: &str = "syncSetup.otherAccount";
@@ -144,40 +148,61 @@ pub(in crate::sync_account) async fn dispatch<R: tauri::Runtime>(
     request: Request,
 ) -> Result<Reply, String> {
     let status = matches!(request, Request::Status);
+    let failure = if matches!(request, Request::UseLocal { .. }) {
+        USE_LOCAL_FAILED
+    } else {
+        FAILED
+    };
     let service = app.state::<Service>();
     let Some(http) = service.local_http().filter(|http| http.is_https()) else {
         return if status {
             Ok(Reply::Status {
                 status: None,
                 transfer: None,
+                previous: None,
             })
         } else {
-            Err(FAILED.into())
+            Err(failure.into())
         };
     };
-    let data = app.path().app_local_data_dir().map_err(|_| FAILED)?;
+    let data = app.path().app_local_data_dir().map_err(|_| failure)?;
     let dir = data.clone();
     if !matches!(request, Request::Cancel { .. })
-        && !local_io(move || crate::sync_pilot::preference(&dir, None)).await?
+        && !local_io(move || crate::sync_pilot::preference(&dir, None))
+            .await
+            .map_err(|_| failure)?
     {
         return if status {
             Ok(Reply::Status {
                 status: None,
                 transfer: None,
+                previous: None,
             })
         } else {
-            Err(FAILED.into())
+            Err(failure.into())
         };
     }
     let authorization = Arc::new(workspaces::authorization_session(&app, window, scope)?);
-    let data = local_io(move || private_data_root(&data)).await?;
-    let source = read_source(&app, window, authorization.clone()).await?;
+    let data = local_io(move || private_data_root(&data))
+        .await
+        .map_err(|_| failure)?;
+    let source = read_source(&app, window, authorization.clone())
+        .await
+        .map_err(|error| {
+            if error == FAILED {
+                failure.into()
+            } else {
+                error
+            }
+        })?;
     let store = {
         let data = data.clone();
         let scope = scope.to_owned();
         let source = source.clone();
         let namespace = http.service_namespace();
-        local_io(move || BindingStore::new(&data, &scope, source, namespace)).await?
+        local_io(move || BindingStore::new(&data, &scope, source, namespace))
+            .await
+            .map_err(|_| failure)?
     };
     let native = Workspace {
         app: app.clone(),
@@ -189,11 +214,13 @@ pub(in crate::sync_account) async fn dispatch<R: tauri::Runtime>(
     };
     if status {
         let data = native.data.clone();
-        let (status, binding) = local_io(move || Ok(binding_status(&store, &data))).await?;
+        let (status, binding, previous) =
+            local_io(move || Ok(binding_status(&store, &data))).await?;
         if matches!(status, Status::Local) && native.check_portable_header().await.is_err() {
             return Ok(Reply::Status {
                 status: None,
                 transfer: None,
+                previous: None,
             });
         }
         native.recheck_source().await?;
@@ -205,11 +232,15 @@ pub(in crate::sync_account) async fn dispatch<R: tauri::Runtime>(
         return Ok(Reply::Status {
             status: Some(status),
             transfer,
+            previous,
         });
     }
     let session = workspaces::with_authorized_control(&app, window, &native.session, || {
         app.state::<Sessions>().select(scope)
     })?;
+    if let Request::UseLocal { binding_id, reason } = request {
+        return use_local(native, store, session, binding_id, reason).await;
+    }
     let result = tokio::select! {
         biased;
         _ = session.stopped.cancelled() => Err(FAILED.into()),
@@ -229,19 +260,183 @@ fn interrupted() -> Transfer {
     }
 }
 
-fn binding_status(store: &BindingStore, data: &Path) -> (Status, Option<(Uuid, bool)>) {
-    match store.load() {
-        Ok(None) => (Status::Local, None),
-        Ok(Some(binding)) => match binding.phase(data) {
-            Ok(Phase::Published) => (Status::Published, None),
-            Ok(Phase::Linked) => (Status::Linked, None),
+fn binding_status(
+    store: &BindingStore,
+    data: &Path,
+) -> (Status, Option<(Uuid, bool)>, Option<Previous>) {
+    match store.previous_binding() {
+        Ok(PreviousBinding::None) => (Status::Local, None, None),
+        Ok(PreviousBinding::Retired) => (Status::LocalAfterPrevious, None, None),
+        Ok(PreviousBinding::OtherService(binding_id)) => (
+            Status::PreviousUnavailable,
+            None,
+            Some(Previous {
+                binding_id,
+                reason: PreviousReason::ServiceChanged,
+            }),
+        ),
+        Ok(PreviousBinding::Current(binding)) => match binding.phase(data) {
+            Ok(Phase::Published) => (Status::Published, None, None),
+            Ok(Phase::Linked) => (Status::Linked, None, None),
             Ok(Phase::Genesis(..) | Phase::FirstUpload(_) | Phase::ResumeUpload(_)) => {
-                (Status::Pending, Some((binding.id(), true)))
+                (Status::Pending, Some((binding.id(), true)), None)
             }
-            Ok(Phase::ShowKey(_)) => (Status::Pending, Some((binding.id(), false))),
-            _ => (Status::Pending, None),
+            Ok(Phase::ShowKey(_)) => (Status::Pending, Some((binding.id(), false)), None),
+            _ => (Status::Pending, None, None),
         },
-        Err(_) => (Status::Pending, None),
+        Err(_) => (Status::Pending, None, None),
+    }
+}
+
+async fn use_local<R: tauri::Runtime>(
+    native: Workspace<R>,
+    store: BindingStore,
+    session: Arc<SetupSession>,
+    binding_id: Uuid,
+    reason: PreviousReason,
+) -> Result<Reply, String> {
+    use super::exchange::runtime;
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut draft = session.draft.try_lock().map_err(|_| BUSY)?;
+        let Workspace {
+            app,
+            window,
+            scope,
+            session: authorization,
+            data,
+            ..
+        } = native;
+        workspaces::with_authorization_session(&app, &window, &authorization, |location| {
+            authorization.check_sync_capture_open()?;
+            if session.stopped.is_cancelled() || location.kind != "path" {
+                return Err(USE_LOCAL_FAILED.into());
+            }
+            store
+                .use_local(
+                    &data,
+                    Path::new(&location.handle),
+                    binding_id,
+                    reason,
+                    || {
+                        runtime::access_blocked(
+                            &app,
+                            &window,
+                            &scope,
+                            &authorization,
+                            binding_id,
+                            reason,
+                        )
+                    },
+                )
+                .map_err(|error| retirement_error(&error))?;
+            runtime::retired(&app, &scope, binding_id);
+            draft.take();
+            if let Ok(mut transfer) = session.transfer.lock() {
+                *transfer = None;
+            }
+            let _ = app.emit_to(&window, "workspace-sync-connection-changed", &scope);
+            Ok(Reply::Status {
+                status: Some(Status::LocalAfterPrevious),
+                transfer: None,
+                previous: None,
+            })
+        })
+    })
+    .await
+    .map_err(|_| USE_LOCAL_FAILED)?
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn foreign_binding_status_names_the_service_change_until_explicit_local_choice() {
+    use crate::workspaces::sync_capture_tests::{Source as Fixture, WINDOW};
+    use situate_sync_protocol::{SessionIdentity, UuidV4};
+    use tauri::Listener;
+
+    let fixture = Fixture::new();
+    let (location, _) = fixture.authorization.file_context();
+    let data = fixture.data.path().canonicalize().unwrap();
+    let workspace = Path::new(&location.handle);
+    let source = Source::read(workspace).unwrap();
+    let owner = ReservationOwner {
+        service: [2; 32],
+        identity: SessionIdentity {
+            account: UuidV4::from_bytes(*Uuid::new_v4().as_bytes()).unwrap(),
+            device: UuidV4::from_bytes(*Uuid::new_v4().as_bytes()).unwrap(),
+        },
+    };
+    let old = BindingStore::new(&data, &location.id, source.clone(), owner.service).unwrap();
+    let current = BindingStore::new(&data, &location.id, source, [3; 32]).unwrap();
+    let binding = old.create(owner, [4; 32]).unwrap();
+    let status_json = |store: &BindingStore| {
+        let (status, transfer, previous) = binding_status(store, &data);
+        assert!(transfer.is_none());
+        serde_json::to_value(Reply::Status {
+            status: Some(status),
+            transfer: None,
+            previous,
+        })
+        .unwrap()
+    };
+    assert_eq!(
+        status_json(&current),
+        serde_json::json!({
+            "kind": "status", "status": "previousUnavailable",
+            "previous": { "bindingId": binding.id(), "reason": "serviceChanged" }
+        })
+    );
+    let app = tauri::test::mock_builder()
+        .manage(fixture.state)
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
+        .unwrap();
+    assert!(close_without_exchange(app.handle(), &data, &location, [3; 32]).is_err());
+    let (emitted, received) = std::sync::mpsc::channel();
+    app.listen_any("workspace-sync-connection-changed", move |event| {
+        emitted
+            .send(serde_json::from_str::<String>(event.payload()).unwrap())
+            .unwrap();
+    });
+    let native = Workspace {
+        app: app.handle().clone(),
+        window: WINDOW.into(),
+        scope: location.id.clone(),
+        session: Arc::new(fixture.authorization),
+        data: data.clone(),
+        source: Source::read(workspace).unwrap(),
+    };
+    let reply = use_local(
+        native,
+        current,
+        Arc::default(),
+        binding.id(),
+        PreviousReason::ServiceChanged,
+    )
+    .await
+    .unwrap();
+    let expected = serde_json::json!({ "kind": "status", "status": "localAfterPrevious" });
+    assert_eq!(serde_json::to_value(reply).unwrap(), expected);
+    assert_eq!(received.try_recv().unwrap(), location.id);
+    for namespace in [[3; 32], owner.service] {
+        let store = BindingStore::new(
+            &data,
+            &location.id,
+            Source::read(workspace).unwrap(),
+            namespace,
+        )
+        .unwrap();
+        assert_eq!(status_json(&store), expected);
+        assert!(
+            close_without_exchange(app.handle(), &data, &location, namespace)
+                .unwrap()
+                .is_none()
+        );
+    }
+}
+
+fn retirement_error(error: &io::Error) -> &'static str {
+    match error.kind() {
+        io::ErrorKind::WouldBlock => BUSY,
+        _ => USE_LOCAL_FAILED,
     }
 }
 
@@ -276,6 +471,7 @@ struct Reporter<'a, R: tauri::Runtime> {
     native: &'a Workspace<R>,
     session: &'a SetupSession,
     binding: Uuid,
+    lease: &'a Arc<File>,
 }
 
 impl<R: tauri::Runtime> Reporter<'_, R> {
@@ -354,6 +550,12 @@ async fn change<R: tauri::Runtime>(
         return Err(BUSY.into());
     }
     native.reauthorize()?;
+    let (store, existing, lease) = local_io(move || {
+        let lease = Arc::new(store.dispatch_lease()?);
+        let existing = store.load()?;
+        Ok((store, existing, lease))
+    })
+    .await?;
     let data = &native.data;
     let identity = service
         .records(data, email)
@@ -367,24 +569,24 @@ async fn change<R: tauri::Runtime>(
     };
     native.reauthorize()?;
     let preparing = matches!(request, Request::Prepare { .. });
-    let (store, existing) = local_io(move || {
-        let existing = store.load()?;
-        Ok((store, existing))
-    })
-    .await?;
     let binding = match existing {
         Some(binding) => binding,
         None if preparing => {
             native.check_portable_header().await?;
             native.recheck_source().await?;
-            local_io(move || store.create(owner, random_id()?)).await?
+            let lease = lease.clone();
+            local_io(move || {
+                let _lease = lease;
+                store.create(owner, random_id()?)
+            })
+            .await?
         }
         None => return Err(FAILED.into()),
     };
     if binding.owner().map_err(|_| FAILED)?.identity != identity {
         return Err(OTHER_ACCOUNT.into());
     }
-    let (binding, mut phase) = inspect(data, binding).await?;
+    let (binding, mut phase) = inspect(data, binding, lease.clone()).await?;
     let binding_id = binding.id();
     if preparing && matches!(phase, Phase::Reserve) {
         native.recheck_source().await?;
@@ -395,30 +597,46 @@ async fn change<R: tauri::Runtime>(
                 binding.id(),
                 owner,
                 ReservationAttempt::Start(binding.reservation().map_err(|_| FAILED)?),
+                lease.clone(),
             )
             .await
             .map_err(|_| FAILED)?;
         if matches!(state, ReservationState::Pending(_)) {
             native.reauthorize()?;
             let lookup = service
-                .reserve_copy(data, email, binding.id(), owner, ReservationAttempt::Lookup)
+                .reserve_copy(
+                    data,
+                    email,
+                    binding.id(),
+                    owner,
+                    ReservationAttempt::Lookup,
+                    lease.clone(),
+                )
                 .await
                 .map_err(|_| FAILED)?;
             if matches!(lookup, ReservationState::Pending(_)) {
                 native.reauthorize()?;
                 service
-                    .reserve_copy(data, email, binding.id(), owner, ReservationAttempt::Resend)
+                    .reserve_copy(
+                        data,
+                        email,
+                        binding.id(),
+                        owner,
+                        ReservationAttempt::Resend,
+                        lease.clone(),
+                    )
                     .await
                     .map_err(|_| FAILED)?;
             }
         }
-        phase = inspect(data, binding).await?.1;
+        phase = inspect(data, binding, lease.clone()).await?.1;
     }
     native.reauthorize()?;
     let reporter = Reporter {
         native,
         session,
         binding: binding_id,
+        lease: &lease,
     };
     #[cfg(feature = "native-smoke")]
     if matches!(request, Request::StartUpload { .. }) {
@@ -433,7 +651,13 @@ async fn change<R: tauri::Runtime>(
         (_, Phase::ReservationRejected(reason)) => Err(rejected(reason)),
         (Request::Prepare { .. }, Phase::ShowKey(target)) if slot.is_none() => {
             let draft = service
-                .prepare_creator_setup(data, email, target, random_id().map_err(|_| FAILED)?)
+                .prepare_creator_setup(
+                    data,
+                    email,
+                    target,
+                    random_id().map_err(|_| FAILED)?,
+                    lease.clone(),
+                )
                 .await
                 .map_err(genesis_error)?;
             native.reauthorize()?;
@@ -554,7 +778,7 @@ async fn first_upload<R: tauri::Runtime>(
     #[cfg(feature = "native-smoke")]
     crate::native_smoke::sync::publication_trace("sync-genesis-started");
     let mut state = service
-        .creator_genesis(&native.data, email, target, attempt)
+        .creator_genesis(&native.data, email, target, attempt, reporter.lease.clone())
         .await
         .map_err(first_upload_genesis_error)?;
     if let GenesisState::Pending(operation) = state {
@@ -565,7 +789,13 @@ async fn first_upload<R: tauri::Runtime>(
         }
         native.reauthorize()?;
         state = service
-            .creator_genesis(&native.data, email, target, GenesisAttempt::Retry)
+            .creator_genesis(
+                &native.data,
+                email,
+                target,
+                GenesisAttempt::Retry,
+                reporter.lease.clone(),
+            )
             .await
             .map_err(first_upload_genesis_error)?;
     }
@@ -585,7 +815,9 @@ async fn first_upload<R: tauri::Runtime>(
     let window = native.window.clone();
     let session = native.session.clone();
     let data = native.data.clone();
+    let lease = reporter.lease.clone();
     let (creator, prepared) = tauri::async_runtime::spawn_blocking(move || {
+        let _lease = lease;
         let prepared = workspaces::prepare_sync_revision(
             &app,
             &window,
@@ -610,6 +842,7 @@ async fn first_upload<R: tauri::Runtime>(
                     }),
                     other => serde_json::json!({"kind": match other {
                         PrepareError::Capacity => "capacity",
+                        PrepareError::SourceBusy => "source-busy",
                         PrepareError::SourceChanged => "source-changed",
                         PrepareError::Session(_) => "session",
                         PrepareError::Protocol(_) => "protocol",
@@ -624,7 +857,9 @@ async fn first_upload<R: tauri::Runtime>(
             }
             match error {
                 PrepareError::Capacity => CAPACITY,
-                PrepareError::SourceChanged | PrepareError::Session(_) => BUSY,
+                PrepareError::SourceBusy
+                | PrepareError::SourceChanged
+                | PrepareError::Session(_) => BUSY,
                 PrepareError::Content(_) => "syncSetup.fileHistoryUnavailable",
                 PrepareError::Migration(_) => "syncSetup.workspacePreparationFailed",
                 PrepareError::Storage(error)
@@ -683,7 +918,10 @@ async fn publish<R: tauri::Runtime>(
     .await?;
     native.recheck_source().await?;
     super::exchange::publish_first(
-        service.records(&native.data, email).map_err(|_| FAILED)?,
+        service
+            .records(&native.data, email)
+            .map_err(|_| FAILED)?
+            .with_binding_lease(reporter.lease.clone()),
         &native.data,
         target,
         attempt,
@@ -714,9 +952,14 @@ async fn local_io<T: Send + 'static>(
         .map_err(|_| FAILED.into())
 }
 
-async fn inspect(data: &Path, binding: Binding) -> Result<(Binding, Phase), String> {
+async fn inspect(
+    data: &Path,
+    binding: Binding,
+    lease: Arc<File>,
+) -> Result<(Binding, Phase), String> {
     let data = data.to_owned();
     local_io(move || {
+        let _lease = lease;
         let phase = binding.phase(&data);
         #[cfg(feature = "native-smoke")]
         if let Err(error) = &phase {

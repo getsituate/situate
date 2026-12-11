@@ -7,6 +7,7 @@ use std::{
 };
 
 use ring::signature::Ed25519KeyPair;
+use sha2::{Digest, Sha256};
 use situate_core::{
     sync_mutation_journal::{MutationJournal, MutationKey, PendingMutation, Resolution},
     sync_pin::{Pin, PinScope, PinStore},
@@ -188,13 +189,13 @@ pub(in crate::sync_account) async fn coordinate_selected(
     }
     let (journal, pending) =
         if submit && looked_up == EntryReceipt::NotRecorded && saved.counter == predecessor {
-            let (journal, pending, file) = records
+            let (journal, pending, file, units) = records
                 .prepare_selected({
                     let head = head.clone();
                     move || {
                         let mut file = journal.open_publication_spool(&pending)?;
-                        validate_spool(&mut file, &head, saved.epoch)?;
-                        Ok::<_, PublicationError>((journal, pending, file))
+                        let units = validate_spool(&mut file, &head, saved.epoch)?;
+                        Ok::<_, PublicationError>((journal, pending, file, units))
                     }
                 })
                 .await??;
@@ -203,7 +204,7 @@ pub(in crate::sync_account) async fn coordinate_selected(
                 file,
                 scope,
                 saved.epoch,
-                head,
+                (head, units),
                 &still_authorized,
                 progress,
             )
@@ -298,6 +299,18 @@ fn sign_publication(
     {
         return Err(PublicationError::InvalidIntent);
     }
+    let new_units: BTreeMap<_, _> = prepared
+        .units
+        .iter()
+        .map(|unit| (unit.reference.id, unit.reference))
+        .collect();
+    let expected_units: BTreeMap<_, _> = unit_refs(&prepared.head)
+        .filter(|reference| predecessor.payload_origin(reference).is_none())
+        .map(|reference| (reference.id, reference))
+        .collect();
+    if new_units.len() != prepared.units.len() || new_units != expected_units {
+        return Err(PublicationError::InvalidIntent);
+    }
     let counter = saved
         .counter
         .checked_add(1)
@@ -350,21 +363,43 @@ fn write_units(file: &mut File, prepared: PreparedRevision) -> io::Result<()> {
         .into_iter()
         .map(|unit| (unit.reference.id, unit))
         .collect();
-    if units.len() != num_units || units.len() != prepared.head.payload().len() + 1 {
+    let head = &prepared.head;
+    if units.len() != num_units || !units.contains_key(&head.manifest().id) {
         return Err(io::ErrorKind::InvalidData.into());
     }
-    for reference in unit_refs(&prepared.head) {
-        let mut unit = units
-            .remove(&reference.id)
-            .filter(|unit| unit.reference == reference)
-            .ok_or(io::ErrorKind::InvalidData)?;
+    let flags: Vec<u8> = unit_refs(head)
+        .map(|reference| u8::from(units.contains_key(&reference.id)))
+        .collect();
+    file.write_all(&spool_checksum(head, &flags))?;
+    file.write_all(&flags)?;
+    for reference in unit_refs(head) {
+        let Some(mut unit) = units.remove(&reference.id) else {
+            continue;
+        };
+        if unit.reference != reference {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
         let bytes = unit.read().map_err(|error| match error {
             super::PrepareError::Storage(error) => error,
             _ => io::ErrorKind::InvalidData.into(),
         })?;
         file.write_all(&bytes)?;
     }
+    if !units.is_empty() {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
     Ok(())
+}
+
+fn spool_checksum(head: &Head, flags: &[u8]) -> [u8; 32] {
+    let mut hash = Sha256::new()
+        .chain_update(b"situate-publication-spool-v2")
+        .chain_update(head.revision());
+    for (reference, flag) in unit_refs(head).zip(flags) {
+        hash.update(reference.encode());
+        hash.update([*flag]);
+    }
+    hash.finalize().into()
 }
 
 fn read_unit(
@@ -386,18 +421,38 @@ fn read_unit(
     Ok(bytes)
 }
 
-fn validate_spool(file: &mut File, head: &Head, epoch: NonZeroU64) -> Result<(), PublicationError> {
-    let length = unit_refs(head)
-        .map(|reference| reference.byte_length() as u64)
-        .sum::<u64>();
-    if length > MAX_STAGED_BYTES || file.metadata()?.len() != length {
+pub(in crate::sync_account) fn validate_spool(
+    file: &mut File,
+    head: &Head,
+    epoch: NonZeroU64,
+) -> Result<Vec<UnitRef>, PublicationError> {
+    let mut checksum = [0; 32];
+    let mut flags = vec![0; head.payload().len() + 1];
+    file.read_exact(&mut checksum)?;
+    file.read_exact(&mut flags)?;
+    if flags[0] != 1
+        || flags.iter().any(|&value| value > 1)
+        || checksum != spool_checksum(head, &flags)
+    {
         return Err(PublicationError::InvalidIntent);
     }
-    for reference in unit_refs(head) {
+    let start = file.stream_position()?;
+    let units: Vec<_> = unit_refs(head)
+        .zip(flags)
+        .filter_map(|(reference, value)| (value == 1).then_some(reference))
+        .collect();
+    let length = units
+        .iter()
+        .map(|reference| reference.byte_length() as u64)
+        .sum::<u64>();
+    if length > MAX_STAGED_BYTES || file.metadata()?.len() != start + length {
+        return Err(PublicationError::InvalidIntent);
+    }
+    for &reference in &units {
         read_unit(file, head, epoch, reference)?;
     }
-    file.rewind()?;
-    Ok(())
+    file.seek(std::io::SeekFrom::Start(start))?;
+    Ok(units)
 }
 
 async fn stage_units(
@@ -405,16 +460,17 @@ async fn stage_units(
     mut file: File,
     scope: Scope,
     epoch: NonZeroU64,
-    head: &Head,
+    (head, units): (&Head, Vec<UnitRef>),
     still_authorized: &impl Fn() -> bool,
     progress: impl Fn(u64, u64),
 ) -> Result<(), PublicationError> {
-    let total = unit_refs(head)
+    let total = units
+        .iter()
         .map(|reference| reference.byte_length() as u64)
         .sum();
     let mut uploaded = 0;
     progress(uploaded, total);
-    for reference in unit_refs(head) {
+    for reference in units {
         if !still_authorized() {
             return Err(PublicationError::AdmissionClosed);
         }

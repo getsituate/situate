@@ -118,6 +118,7 @@ async function temporary(t, path = tmpdir()) {
 const syncFlags = [
   "--sync-workspace",
   "--sync-workspace-ongoing",
+  "--sync-workspace-reconnect",
   "--sync-workspace-quota",
   "--sync-workspace-authorization",
   "--sync-workspace-restart",
@@ -140,6 +141,7 @@ test("deletion journeys have independent setup profiles and do not replace resto
     "resume-setup",
     "replace-key",
     "restore",
+    "resume-restore",
     "returning",
   ]);
   assert.deepEqual(syncWorkspaceSteps({ restart: true }), [
@@ -399,16 +401,56 @@ test("the guest relay reaches the owned Unix socket through an ephemeral loopbac
   }
 });
 
-for (const [matches, authorization] of [
-  [true, false],
-  [false, false],
-  [true, true],
+test("a gated relay cut ignores earlier traffic and allows the next request", async (t) => {
+  const path = join(await temporary(t, "/tmp"), "restore.sock");
+  const upstream = createServer((client) => client.pipe(client));
+  upstream.listen(path);
+  await once(upstream, "listening");
+  t.after(() => upstream.close());
+  const relay = await loopbackRelay(path);
+  const connect = () => createConnection(relay.port, "127.0.0.1");
+  const echo = async (socket, input) => {
+    socket.write(input);
+    assert.equal((await once(socket, "data"))[0].toString(), input);
+  };
+  let staging = false;
+  relay.truncateAfter(5, { when: () => staging, once: true });
+  try {
+    const client = connect();
+    await echo(client, "catalog and manifest");
+    assert.equal(relay.truncated, false);
+    staging = true;
+    await echo(client, "1234");
+    assert.equal(relay.truncated, false);
+    let received = 0;
+    client.on("data", (chunk) => (received += chunk.length));
+    const closed = once(client, "close");
+    client.write("next response");
+    await closed;
+    assert.equal(relay.truncated, true);
+    assert.ok(
+      received <= 1,
+      "The in-flight response exceeded the relay budget",
+    );
+    await echo(connect(), "retry receives the complete response");
+  } finally {
+    await relay.close();
+  }
+});
+
+for (const [matches, authorization, reconnectOnly] of [
+  [true, false, false],
+  [false, false, false],
+  [true, true, false],
+  [true, false, true],
 ]) {
   const scenario = authorization
     ? "enabling only authorization checkpoints"
-    : matches
-      ? "accepting identical fresh code displays"
-      : "rejecting different fresh code displays";
+    : reconnectOnly
+      ? "reconnecting a stopped copy without the crash journey"
+      : matches
+        ? "accepting identical fresh code displays"
+        : "rejecting different fresh code displays";
   test(`pair bridge requires a denied request before ${scenario}`, async (t) => {
     const path = join(await temporary(t, "/tmp"), "pair.sock");
     const gate = [];
@@ -417,6 +459,8 @@ for (const [matches, authorization] of [
     let directoryBytesVerified = false;
     let writeBytesVerified = false;
     let offlineBytesVerified = false;
+    const reconnectStages = [];
+    const waitCloseStages = [];
     const bridge = await pairBridge(
       path,
       {
@@ -433,6 +477,7 @@ for (const [matches, authorization] of [
         authorization: authorization
           ? async (stage) => checkpoints.push(stage)
           : undefined,
+        reconnectOnly,
         verifyDenied: async () => assert.ok(restoreAbsent),
         verifyOffline: async () => gate.push("checked"),
         verifyOfflineClose: async () => {
@@ -447,6 +492,12 @@ for (const [matches, authorization] of [
         verifyWriteReceived: async () => {
           assert.ok(writeBytesVerified);
           gate.push("write verified");
+        },
+        observeReconnect: async (stage, binding, copy) => {
+          reconnectStages.push([stage, binding, copy]);
+        },
+        observeWaitClose: async (stage, value) => {
+          waitCloseStages.push([stage, value]);
         },
       },
     );
@@ -466,6 +517,14 @@ for (const [matches, authorization] of [
       const fresh = "98".repeat(32);
       const code = "12AB-CD34";
       assert.equal(await send(`publisher references ${copy}:${approver}`), "");
+      if (reconnectOnly) {
+        const labels = Buffer.from("Flora Jade Iris:Mira Dune Amber").toString(
+          "hex",
+        );
+        assert.equal(await send(`receiver names ${labels}`), "!");
+        assert.equal(await send(`publisher names ${labels}`), "");
+        assert.equal(await send("receiver names"), labels);
+      }
       assert.equal(await send(`receiver offer ${requester}:${fresh}`), "!");
       assert.equal(
         await send(`receiver deniedOffer ${approver}:${denied}`),
@@ -558,6 +617,67 @@ for (const [matches, authorization] of [
           "peerBlocked",
         ]);
         assert.deepEqual(gate, []);
+        return;
+      }
+      assert.equal(
+        await send("receiver reconnectOnly"),
+        reconnectOnly ? "1" : "",
+      );
+      const restoredAnchor = "34".repeat(20);
+      assert.equal(await send(`receiver binding ${peerBinding}`), "!");
+      assert.equal(await send("publisher restoredReceived 1"), "!");
+      assert.equal(
+        await send(`publisher restoredUpload ${restoredAnchor}`),
+        "!",
+      );
+      assert.equal(
+        await send(`receiver restoredUpload ${restoredAnchor}`),
+        "!",
+      );
+      assert.equal(await send("receiver restoredOnline 1"), "!");
+      assert.equal(await send("publisher restoredOffline 1"), "!");
+      assert.equal(await send("receiver restoredOffline 1"), "");
+      assert.equal(await send("receiver restoredOnline 1"), "");
+      assert.deepEqual(gate.splice(0), [false, true]);
+      assert.equal(await send(`receiver restoredUpload ${restoredAnchor}`), "");
+      assert.equal(await send("publisher restoredUpload"), restoredAnchor);
+      assert.equal(await send("receiver restoredReceived 1"), "!");
+      assert.equal(await send("publisher restoredReceived 1"), "");
+      if (reconnectOnly) {
+        assert.equal(await send(`receiver binding ${peerBinding}`), "");
+        assert.equal(await send("receiver stopped 1"), "!");
+        assert.equal(await send("publisher continued 1"), "");
+        assert.equal(await send("receiver stopped 1"), "");
+        assert.equal(await send("publisher last 1"), "");
+        assert.equal(await send("receiver reconnected 1"), "!");
+        assert.equal(await send("receiver reopenPaused 1"), "");
+        assert.equal(await send("receiver reconnectCancel 1"), "");
+        assert.equal(await send("publisher reconnectReady 1"), "");
+        assert.equal(await send("receiver reconnected 1"), "");
+        assert.deepEqual(reconnectStages, [
+          ["stopped", peerBinding, copy],
+          ["reconnectReady", peerBinding, copy],
+        ]);
+        assert.equal(
+          await send("receiver waitCloseOffline 1796620000000"),
+          "!",
+        );
+        assert.equal(await send("publisher readyToWait 1"), "");
+        assert.equal(await send("receiver waitCloseOffline 1796620000000"), "");
+        assert.equal(await send("receiver waitCloseDone 1"), "!");
+        assert.equal(await send("receiver waitCloseOnline 1"), "");
+        assert.equal(await send("receiver waitCloseDone 1"), "");
+        assert.equal(await send("receiver unreadableClosed 1"), "!");
+        assert.equal(await send("receiver unreadableSync 1"), "");
+        assert.equal(await send("receiver unreadableClosed 1"), "");
+        assert.deepEqual(waitCloseStages, [
+          ["waitCloseOffline", "1796620000000"],
+          ["waitCloseOnline", "1"],
+          ["waitCloseDone", "1"],
+          ["unreadableSync", "1"],
+          ["unreadableClosed", "1"],
+        ]);
+        assert.deepEqual(gate, [false, true]);
         return;
       }
       assert.equal(await send(`publisher ownerBase ${ownerBinding}`), "!");
@@ -677,7 +797,20 @@ for (const [matches, authorization] of [
       assert.equal(await send("receiver stopped 1"), "");
       assert.equal(await send("receiver reopenPaused 1"), "!");
       assert.equal(await send("publisher last 1"), "");
+      assert.equal(await send("receiver reconnectCancel 1"), "!");
       assert.equal(await send("receiver reopenPaused 1"), "");
+      assert.equal(await send("publisher reconnectReady 1"), "!");
+      assert.equal(await send("receiver reconnected 1"), "!");
+      assert.equal(await send("receiver reconnectCancel 1"), "");
+      assert.equal(await send("receiver reconnectReady 1"), "!");
+      assert.equal(await send("publisher reconnectReady 1"), "");
+      assert.equal(await send("publisher reconnected 1"), "!");
+      assert.equal(await send("receiver reconnected 1"), "");
+      const binding = "83901d28-121a-4f08-a0c5-406aad7c7c17";
+      assert.deepEqual(reconnectStages, [
+        ["stopped", binding, copy],
+        ["reconnectReady", binding, copy],
+      ]);
       assert.deepEqual(gate.slice(7), [
         "directory absent",
         "directory verified",

@@ -61,6 +61,7 @@ import dictationCopy from "../localization/en.dictation.json" with { type: "json
 import guideCopy from "../localization/en.user-guide.json" with { type: "json" };
 import type { Accent } from "./accents";
 import diagnosticsCopy from "../localization/en.diagnostics.json" with { type: "json" };
+import syncCopy from "../localization/en.synchronization.json" with { type: "json" };
 
 import workspaceContextCopy from "../localization/en.workspace-context.json" with { type: "json" };
 
@@ -70,6 +71,7 @@ export type SettingsPage =
   | "formats"
   | "appearance"
   | "synchronization"
+  | "situate-account"
   | "ai"
   | "shortcuts"
   | "dictation"
@@ -82,6 +84,7 @@ export const categories = [
   { id: "formats", label: "Language & formats", icon: "globe" },
   { id: "workspace-context", label: workspaceContextCopy.title, icon: "notes" },
   { id: "ai", label: "AI & models", icon: "sparkle" },
+  { id: "situate-account", label: syncCopy.accountTitle, icon: "account" },
   { id: "synchronization", label: "Synchronization", icon: "update" },
   { id: "shortcuts", label: shortcutCopy.title, icon: "keyboard" },
   { id: "dictation", label: dictationCopy.title, icon: "mic" },
