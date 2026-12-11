@@ -485,6 +485,15 @@ def resume_host(server, work, private):
     return host
 
 
+def require_rehearsal_primary_ips(rows, servers):
+    expected = {(server['public_net'][kind]['id'], server['id'], kind)
+                for server in servers for kind in ('ipv4', 'ipv6')}
+    observed = {(row['id'], row['assignee_id'], row['type']) for row in rows
+                if row.get('assignee_type') == 'server' and row.get('auto_delete') is True}
+    require(observed == expected and len(rows) == len(expected),
+            'Unexpected test project inventory (primary_ips); no recovery mutation was attempted.')
+
+
 def resume_api_handoff(cloud, work, revision, mode):
     names = {
         'servers': {f'{cloud.scope}-old', f'{cloud.scope}-new'},
@@ -496,10 +505,13 @@ def resume_api_handoff(cloud, work, revision, mode):
     by_name = {}
     for kind in cloud.collections:
         rows = cloud.list(kind)
+        if kind == 'primary_ips':
+            require_rehearsal_primary_ips(rows, [by_name[name] for name in names['servers']])
+            continue
         identifiers = [row.get('name') or row.get('description') for row in rows]
         require(set(identifiers) == names.get(kind, set()) and len(identifiers) == len(set(identifiers)) and
                 all(row.get('labels', {}).get('rehearsal') == cloud.scope for row in rows),
-                'Unexpected test project inventory; no recovery mutation was attempted.')
+                f'Unexpected test project inventory ({kind}); no recovery mutation was attempted.')
         by_name.update(zip(identifiers, rows))
     private, _ = checkpoint_key(work)
     firewall = by_name[f'{cloud.scope}-runtime']

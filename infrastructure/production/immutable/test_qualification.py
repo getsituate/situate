@@ -164,6 +164,18 @@ class QualificationTest(unittest.TestCase):
                 rehearsal.execute_checkpoint(cloud, revision, 'finish')
                 self.assertFalse(output.exists())
 
+    def test_resume_allows_only_provider_owned_ips_of_the_enrolled_servers(self):
+        servers = [{'id': i, 'public_net': {'ipv4': {'id': i * 10 + 4}, 'ipv6': {'id': i * 10 + 6}}}
+                   for i in (1, 2)]
+        rows = [{'id': server['public_net'][kind]['id'], 'assignee_id': server['id'], 'type': kind,
+                 'assignee_type': 'server', 'auto_delete': True}
+                for server in servers for kind in ('ipv4', 'ipv6')]
+        rehearsal.require_rehearsal_primary_ips(rows, servers)
+        for malformed in (rows[:-1], [*rows, rows[0]], [{**rows[0], 'auto_delete': False}, *rows[1:]],
+                          [{**rows[0], 'assignee_id': 3}, *rows[1:]]):
+            with self.assertRaisesRegex(rehearsal.RehearsalError, 'inventory \\(primary_ips\\)'):
+                rehearsal.require_rehearsal_primary_ips(malformed, servers)
+
     def test_resume_rejects_foreign_resources_before_opening_the_runner_firewall(self):
         cloud = rehearsal.Cloud('unused', 'sit-ci-42-1')
         with patch.object(cloud, 'list', return_value=[{'name': 'production'}]), patch.object(cloud, 'action') as mutate:
