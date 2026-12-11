@@ -274,6 +274,11 @@ fn projects_only_safe_fields_from_complete_supported_records() {
     let dir = temp.path().join("diagnostics");
     let mut writer = FileDestination::with_limits(&dir, 4096, 800).unwrap();
     let mut safe = script(1);
+    safe.input.attributes.extend([
+        ("error_type".into(), json!("type_error")),
+        ("script_line".into(), json!(408)),
+        ("script_column".into(), json!(12)),
+    ]);
     safe.identity.app_version = "PRIVATE_VERSION_SENTINEL".into();
     correlate(&mut safe, 110, Some(111));
     safe.bound.workspace_id = Some(id(112));
@@ -299,7 +304,10 @@ fn projects_only_safe_fields_from_complete_supported_records() {
     assert_eq!(view["appVersion"], "unknown");
     assert_eq!(
         view["events"],
-        json!([{ "event": "runtime.failed", "code": "unknown", "occurredAt": 1001 }])
+        json!([{
+            "event": "runtime.failed", "code": "unknown", "occurredAt": 1001,
+            "errorType": "type_error", "scriptLine": 408, "scriptColumn": 12,
+        }])
     );
     let output = view.to_string();
     assert!(!output.contains("PRIVATE_"));
@@ -313,6 +321,26 @@ fn projects_only_safe_fields_from_complete_supported_records() {
         reader.snapshot(&dir).unwrap().incidents[0].occurred_at,
         1005
     );
+}
+
+#[test]
+fn masked_script_failures_are_incidents_but_layout_warnings_are_not() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().join("diagnostics");
+    let mut writer = FileDestination::open(&dir).unwrap();
+    let mut masked = script(1);
+    masked.input.attributes["error_code"] = json!("script_details_unavailable");
+    writer.write(&line(&masked)).unwrap();
+    let mut warning = script(2);
+    warning.input.level = Level::Warn;
+    warning.input.attributes["error_code"] = json!("resize_observer_deferred");
+    writer.write(&line(&warning)).unwrap();
+
+    let mut reader = IncidentReader::default();
+    let history = reader.snapshot(&dir).unwrap();
+    assert_eq!(history.incidents.len(), 1);
+    assert_eq!(history.incidents[0].source, "script");
+    assert_eq!(history.incidents[0].code, "script_details_unavailable");
 }
 
 #[test]

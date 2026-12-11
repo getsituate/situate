@@ -1,6 +1,10 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createApp, defineComponent, h, nextTick } from "vue";
-import { createFailureReporter, installFailureHandlers } from "./failures";
+import {
+  createFailureReporter,
+  installFailureHandlers,
+  scriptEvidence,
+} from "./failures";
 import { createDiagnostics, noopProducer } from "./producer";
 import type { EventInput } from "./contract";
 
@@ -42,9 +46,9 @@ it("records an actual Vue render failure without exception or component content"
   );
   const previous = vi.fn();
   app.config.errorHandler = previous;
-  const cleanup = installFailureHandlers(app, window, report);
+  const cleanup = installFailureHandlers(app, { report });
   cleanups.push(cleanup);
-  expect(installFailureHandlers(app, window, report)).toBe(cleanup);
+  expect(installFailureHandlers(app, { report })).toBe(cleanup);
   const container = document.createElement("div");
   app.mount(container);
   cleanups.push(() => app.unmount());
@@ -54,7 +58,7 @@ it("records an actual Vue render failure without exception or component content"
     event: "runtime.failed",
     level: "error",
     category: "ui",
-    attributes: { boundary: "vue", error_code: "unknown" },
+    attributes: { boundary: "vue", error_code: "unknown", error_type: "error" },
   });
   expect(previous).toHaveBeenCalledTimes(1);
   expect(JSON.stringify(events)).not.toContain("PRIVATE_SENTINEL");
@@ -69,7 +73,7 @@ it("captures script, resource and rejection events without suppressing defaults"
   cleanups.push(() => frame.remove());
   const target = frame.contentWindow!;
   const app = createApp({ render: () => h("div") });
-  const cleanup = installFailureHandlers(app, target, report);
+  const cleanup = installFailureHandlers(app, { target, report });
   cleanups.push(cleanup);
   const error = new ErrorEvent("error", {
     error: new Error("PRIVATE_SENTINEL"),
@@ -95,6 +99,12 @@ it("captures script, resource and rejection events without suppressing defaults"
     "promise",
   ]);
   expect(events.every((event) => event.level === "error")).toBe(true);
+  expect(events.map((event) => event.attributes.error_type)).toEqual([
+    "error",
+    undefined,
+    "string",
+  ]);
+  expect(events[0]?.attributes).not.toHaveProperty("script_line");
   expect(error.defaultPrevented).toBe(false);
   expect(resourceError.defaultPrevented).toBe(false);
   expect(rejected.defaultPrevented).toBe(false);
@@ -105,12 +115,84 @@ it("captures script, resource and rejection events without suppressing defaults"
   expect(events).toHaveLength(3);
 });
 
+it("distinguishes browser notices from script errors with the same message", () => {
+  const notice = {
+    isTrusted: true,
+    error: null,
+    message: "ResizeObserver loop completed with undelivered notifications.",
+    filename: "https://app.example.invalid/",
+    lineno: 0,
+    colno: 0,
+  };
+  expect(scriptEvidence(notice)).toEqual({
+    error_code: "resize_observer_deferred",
+  });
+  expect(scriptEvidence({ ...notice, isTrusted: false })).toEqual({});
+  expect(
+    scriptEvidence({ ...notice, error: new Error(notice.message) }),
+  ).toEqual({});
+  expect(
+    scriptEvidence({ ...notice, message: "Script error.", filename: "" }),
+  ).toEqual({
+    error_code: "script_details_unavailable",
+  });
+  expect(scriptEvidence({ ...notice, message: "Script error." })).toEqual({});
+});
+
+it("retains only valid positions from the application entry module", () => {
+  const entryUrl = "https://app.example.invalid/assets/app.js";
+  const event = {
+    isTrusted: true,
+    error: new TypeError("PRIVATE_SENTINEL"),
+    message: "PRIVATE_SENTINEL",
+    filename: entryUrl,
+    lineno: 200,
+    colno: 14,
+  };
+  expect(scriptEvidence(event, entryUrl)).toEqual({
+    script_line: 200,
+    script_column: 14,
+  });
+  expect(scriptEvidence({ ...event, colno: 0 }, entryUrl)).toEqual({
+    script_line: 200,
+  });
+  expect(scriptEvidence({ ...event, lineno: 10_000_001 }, entryUrl)).toEqual(
+    {},
+  );
+  expect(
+    scriptEvidence(
+      { ...event, filename: `${entryUrl}?PRIVATE_SENTINEL` },
+      entryUrl,
+    ),
+  ).toEqual({});
+  expect(scriptEvidence({ ...event, isTrusted: false }, entryUrl)).toEqual({});
+});
+
+it("records built-in JavaScript error types without exception text", async () => {
+  const { events, report } = recording();
+  report("promise", new TypeError("PRIVATE_SENTINEL"));
+  report("promise", new ReferenceError("PRIVATE_SENTINEL"));
+  report("promise", new SyntaxError("PRIVATE_SENTINEL"));
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(events.map((event) => event.attributes.error_type)).toEqual([
+    "type_error",
+    "reference_error",
+    "syntax_error",
+  ]);
+  expect(JSON.stringify(events)).not.toContain("PRIVATE_SENTINEL");
+});
+
 it("never inspects hostile rejection objects and only coalesces overlapping object callbacks", async () => {
   const { events, report } = recording();
   const inspect = vi.fn(() => {
     throw new Error("PRIVATE_SENTINEL");
   });
-  const hostile = new Proxy({}, { get: inspect, ownKeys: inspect });
+  const hostile = new Proxy(new TypeError(), {
+    get: inspect,
+    getOwnPropertyDescriptor: inspect,
+    getPrototypeOf: inspect,
+    ownKeys: inspect,
+  });
   report("vue", hostile);
   report("script", hostile);
   report("promise", "PRIVATE_SENTINEL");
@@ -159,13 +241,13 @@ it("does not recurse or throw when diagnostic admission fails", () => {
 it("allows cleanup and reinstallation without removing a replacement Vue handler", async () => {
   const { events, report } = recording();
   const app = createApp({ render: () => null });
-  const cleanup = installFailureHandlers(app, window, report);
+  const cleanup = installFailureHandlers(app, { report });
   const replacement = vi.fn();
   app.config.errorHandler = replacement;
   cleanup();
   cleanup();
   expect(app.config.errorHandler).toBe(replacement);
-  cleanups.push(installFailureHandlers(app, window, report));
+  cleanups.push(installFailureHandlers(app, { report }));
   window.dispatchEvent(new ErrorEvent("error", { error: new Error() }));
   await nextTick();
   await vi.advanceTimersByTimeAsync(1000);

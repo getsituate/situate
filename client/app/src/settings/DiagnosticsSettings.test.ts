@@ -166,6 +166,36 @@ test("reviews a grouped occurrence, focuses its detail, and returns focus to its
   expect(view.get("li button").element).toBe(document.activeElement);
 });
 
+test("includes the error type and app script position in the report draft", async () => {
+  const requested: DiagnosticIncident = {
+    ...incident,
+    source: "script",
+    code: "unknown",
+    count: 1,
+    events: [
+      {
+        occurredAt,
+        event: "runtime.failed",
+        code: "unknown",
+        errorType: "type_error",
+        scriptLine: 408,
+        scriptColumn: 12,
+      },
+    ],
+  };
+  invoke.mockResolvedValue({
+    indicatorEnabled: false,
+    truncated: false,
+    incidents: [requested],
+  });
+  const { view, button } = render(requested);
+  await flushPromises();
+  const evidence = "runtime.failed · unknown · type_error · app:408:12";
+  expect(view.get(".incident-events").text()).toContain(evidence);
+  await button("Report a problem").trigger("click");
+  expect(view.get("pre").text()).toContain(evidence);
+});
+
 test("opens a requested incident even if it is no longer in history", async () => {
   const requested = { ...incident, count: 1, source: "task", events: [] };
   invoke.mockImplementation(async (command: string) =>

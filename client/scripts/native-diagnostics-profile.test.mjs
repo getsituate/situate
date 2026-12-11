@@ -65,6 +65,7 @@ function profileHarness(hideDuringIdle = false, preferenceProbe) {
               code: "unknown",
               latestOccurrenceId: id,
               latestOccurrenceSeen: seen.has(id),
+              events: [{ event: "runtime.failed", errorType: "error" }],
             })),
           };
         }

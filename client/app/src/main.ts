@@ -36,7 +36,8 @@ if (import.meta.env.VITE_NATIVE_SMOKE === "1") {
 }
 
 startDiagnostics();
-let removeFailureHandlers = installWindowFailureHandlers();
+const failureOptions = { entryUrl: import.meta.url };
+let removeFailureHandlers = installWindowFailureHandlers(failureOptions);
 let stopPresentation: (() => void) | undefined;
 window.addEventListener(
   "pagehide",
@@ -53,7 +54,7 @@ function mount(component: typeof App | typeof StartupFailure) {
   const app = createApp(component);
   application = app;
   removeFailureHandlers();
-  removeFailureHandlers = installFailureHandlers(app);
+  removeFailureHandlers = installFailureHandlers(app, failureOptions);
   app.mount("#app");
 }
 let starting: Promise<void> | undefined;

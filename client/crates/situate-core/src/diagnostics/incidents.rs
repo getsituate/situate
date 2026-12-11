@@ -46,6 +46,12 @@ pub struct IncidentEvent {
     outcome: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     code: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error_type: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    script_line: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    script_column: Option<u64>,
 }
 
 #[derive(Default)]
@@ -241,6 +247,17 @@ impl StoredRecord {
             component: self.attr("component").map(str::to_owned),
             outcome: self.attr("outcome").map(str::to_owned),
             code: self.attr("error_code").map(str::to_owned),
+            error_type: self.attr("error_type").map(str::to_owned),
+            script_line: self
+                .input
+                .attributes
+                .get("script_line")
+                .and_then(|value| value.as_u64()),
+            script_column: self
+                .input
+                .attributes
+                .get("script_column")
+                .and_then(|value| value.as_u64()),
         }
     }
 }
@@ -261,16 +278,18 @@ fn classify(record: &StoredRecord) -> Option<Classification> {
         record.input.event.as_str(),
         record.input.category.as_str(),
     ) {
-        (Origin::Frontend, "runtime.failed", category) if code == "unknown" => {
-            let source = match (category, record.attr("boundary")?) {
-                ("ui", "vue") => "vue",
-                ("ui", "view") => "view",
-                ("app", "script") => "script",
-                ("app", "resource") => "resource",
-                ("app", "promise") => "promise",
+        (Origin::Frontend, "runtime.failed", category) => {
+            match (category, record.attr("boundary")?, code) {
+                ("ui", "vue", "unknown") => ("vue", "unknown", None),
+                ("ui", "view", "unknown") => ("view", "unknown", None),
+                ("app", "script", "unknown") => ("script", "unknown", None),
+                ("app", "script", "script_details_unavailable") => {
+                    ("script", "script_details_unavailable", None)
+                }
+                ("app", "resource", "unknown") => ("resource", "unknown", None),
+                ("app", "promise", "unknown") => ("promise", "unknown", None),
                 _ => return None,
-            };
-            (source, "unknown", None)
+            }
         }
         (Origin::Native, "runtime.failed", "app") => match (record.attr("boundary")?, code) {
             ("command", "io") => ("command", "io", None),

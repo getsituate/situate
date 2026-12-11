@@ -15,6 +15,9 @@ export interface DiagnosticEvent {
   component?: string;
   outcome?: string;
   code?: string;
+  errorType?: string;
+  scriptLine?: number;
+  scriptColumn?: number;
 }
 
 export interface DiagnosticIncident {

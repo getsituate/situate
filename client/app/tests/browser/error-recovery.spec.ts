@@ -1,6 +1,109 @@
 import { expect, test } from "./test";
 import { shellState, workspaceFixture } from "./workspace-fixture";
 test.use({ localizationMode: "real", locale: "en-US" });
+
+test("logs a browser layout warning without interrupting work and identifies an actual script error", async ({
+  page,
+}) => {
+  await workspaceFixture(page, shellState);
+  await page.route("**/src/main.ts", async (route) => {
+    const response = await route.fetch();
+    const source = await response.text();
+    await route.fulfill({
+      response,
+      body: `${source}
+const fixtureInvoke = window.__TAURI_INTERNALS__.invoke;
+window.__TAURI_INTERNALS__.invoke = (command, args) =>
+  command === "diagnostics_register"
+    ? Promise.resolve({ producer_id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa" })
+    : fixtureInvoke(command, args);
+window.addEventListener("fixture-script-error", () => {
+  throw new TypeError("PRIVATE_EXCEPTION_MARKER /private/path token=private");
+});`,
+    });
+  });
+  await page.goto("/");
+  const composer = page.getByRole("textbox", { name: "Message", exact: true });
+  await composer.fill("Unsent draft");
+  const failures = () =>
+    page.evaluate(() =>
+      Reflect.get(window, "__ipcCalls")
+        .filter(
+          ({ command }: { command: string }) => command === "diagnostics_emit",
+        )
+        .flatMap(
+          ({ args }: { args: Uint8Array }) =>
+            JSON.parse(new TextDecoder().decode(args)).events,
+        )
+        .filter(({ event }: { event: string }) => event === "runtime.failed"),
+    );
+  await page.evaluate(() => {
+    const box = document.body.appendChild(document.createElement("div"));
+    const observer = new ResizeObserver(() => {
+      box.style.height = "100px";
+    });
+    observer.observe(box);
+    window.addEventListener(
+      "error",
+      () => {
+        observer.disconnect();
+        box.remove();
+      },
+      { once: true },
+    );
+  });
+  await expect.poll(failures).toHaveLength(1);
+  const dialog = page.getByRole("dialog", {
+    name: "Oops. Something went wrong.",
+  });
+  await expect(dialog).toHaveCount(0);
+  expect(await failures()).toMatchObject([
+    {
+      level: "warn",
+      attributes: {
+        boundary: "script",
+        error_code: "resize_observer_deferred",
+      },
+    },
+  ]);
+  await expect(composer).toHaveValue("Unsent draft");
+
+  await page.evaluate(() =>
+    window.dispatchEvent(new Event("fixture-script-error")),
+  );
+  await expect(dialog).toBeVisible();
+  await expect.poll(failures).toHaveLength(2);
+  const [, failure] = await failures();
+  expect(failure).toMatchObject({
+    level: "error",
+    attributes: {
+      boundary: "script",
+      error_type: "type_error",
+      script_line: expect.any(Number),
+      script_column: expect.any(Number),
+    },
+  });
+  expect(JSON.stringify(failure)).not.toMatch(
+    /PRIVATE_EXCEPTION_MARKER|\/private\/path|token=private|main\.ts/,
+  );
+
+  const maskedScript = "https://example.invalid/fixture.js";
+  await page.route(maskedScript, (route) =>
+    route.fulfill({
+      contentType: "application/javascript",
+      body: 'throw new Error("CROSS_ORIGIN_SENTINEL");',
+    }),
+  );
+  await page.addScriptTag({ url: maskedScript });
+  await expect.poll(failures).toHaveLength(3);
+  const [, , masked] = await failures();
+  expect(masked.level).toBe("error");
+  expect(masked.attributes).toEqual({
+    boundary: "script",
+    error_code: "script_details_unavailable",
+  });
+});
+
 for (const width of [1440, 390]) {
   test(
     `unexpected failure preserves work and offers a private report at ${width}px`,

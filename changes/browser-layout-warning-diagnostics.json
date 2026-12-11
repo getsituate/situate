@@ -1,0 +1,34 @@
+{
+  "schemaVersion": 2,
+  "id": "browser-layout-warning-diagnostics",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": [
+        {
+          "id": "browser-layout-warning-diagnostics",
+          "type": "fixed",
+          "platforms": ["macos"],
+          "title": "Fewer unexpected error dialogs",
+          "paragraphs": [
+            "A layout warning no longer interrupts your work with an error dialog. Unexpected script errors include more technical detail in Diagnostics when available."
+          ]
+        }
+      ]
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": [
+        {
+          "id": "browser-layout-warning-diagnostics",
+          "type": "fixed",
+          "platforms": ["macos"],
+          "title": "Weniger unerwartete Fehlerdialoge",
+          "paragraphs": [
+            "Eine Warnung beim Seitenlayout unterbricht deine Arbeit nicht mehr mit einem Fehlerdialog. Bei unerwarteten Skriptfehlern zeigt die Diagnose mehr technische Details an, sofern sie verfügbar sind."
+          ]
+        }
+      ]
+    }
+  }
+}
