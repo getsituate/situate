@@ -21,7 +21,7 @@ Device-local AI settings and provider credentials are excluded from transfer.
 
 An ordinary Git smart server needs access to repository objects to construct fetch packs. A service unable to inspect plaintext cannot perform that negotiation and pack construction in the ordinary way.
 Repeated complete snapshots can retransmit unchanged content and history, while copying live mutable internals does not itself produce a consistent snapshot.
-Implementation and operational complexity must fit one developer and operator, with macOS as the only active product target and iOS deferred.
+Implementation and operational complexity must fit one developer and operator. The transport is not available in either the macOS app or the iOS beta.
 
 == Proposed decision
 

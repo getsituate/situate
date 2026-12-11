@@ -30,11 +30,11 @@ A failed marker flush fails the open rather than acknowledging completed initial
 See link:{architecture-repository-root}/client/crates/situate-core/src/durable_storage.rs[directory flushing], link:{architecture-repository-root}/client/crates/situate-core/src/content/git_storage.rs[Git object and reference publication] and link:{architecture-repository-root}/client/crates/situate-core/src/content/mod.rs[history file flushing].
 
 These are implementation mechanisms, not formal power-loss qualification or a guarantee against physical storage damage.
-Native macOS verification must cover the active storage paths. iOS qualification is deferred. Read-only provider access does not gain write support from these mechanisms.
+Verify the affected macOS filesystem and iOS app-owned storage paths natively. Read-only provider access does not gain write support from these mechanisms.
 
 ==== Deferred-platform constraints
 
-Windows, Linux desktop and Android remain deferred product targets.
+Windows is the next desktop delivery target. Linux desktop and Android remain deferred.
 Their existing implementations have additional handle and filesystem constraints; shared tests do not qualify these platforms.
 Linux directory capabilities opened with `O_PATH` are reopened relative to the held handle before `fsync`.
 Windows directory flushes also acquire a writable handle relative to the held capability; open and flush errors remain failures.

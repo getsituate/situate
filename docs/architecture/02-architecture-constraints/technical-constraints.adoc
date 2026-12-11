@@ -9,8 +9,8 @@ endif::[]
 |===
 |Constraint and source |Scope |Architectural consequence
 |Platform availability and distribution; link:{architecture-repository-root}/requirements/data/requirements/REQ-0012-platform-availability.md[REQ-0012]
-|The MVP targets macOS only, through a website DMG and the direct-install updater. iOS, Windows, Linux desktop and Android are deferred. Mobile app-store distribution remains a longer-term constraint, not a current delivery gate.
-|Technology and plugin execution choices must support macOS. Deferred-platform compatibility is not an MVP development or acceptance constraint. Package-manager channels are deferred. Supported OS versions, additional channels and deferred-platform sequencing remain open.
+|macOS is publicly available through a website DMG and the direct-install updater. iOS 26 or later is supported through internal TestFlight. Windows is the next desktop delivery target; Linux desktop and Android remain deferred. Public mobile distribution requires an app store.
+|Technology and plugin execution choices must account for macOS and the iOS beta's operating-system restrictions. Deferred-platform compatibility is not a release gate. Package-manager channels remain deferred.
 |Local reading and manual editing; link:{architecture-repository-root}/requirements/data/requirements/REQ-0008-local-content-availability.md[REQ-0008]
 |Locally stored content remains readable and manually editable without internet, AI or Situate services. Initial synchronization replicates the complete current collection and full version history, including previous attachments, to every connected device.
 |AI cannot be the only editing interface. Changes must persist locally for synchronization when configured. Selective document download is deferred; connected external sources need not be copied in full. Offline external-service access is not required; local model use relies on user-configured compatible endpoints rather than a bundled model runtime.

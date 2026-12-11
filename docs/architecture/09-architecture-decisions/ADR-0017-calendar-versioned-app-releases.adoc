@@ -18,7 +18,7 @@ Implementation:: Planned; existing product-version semantics and manual version 
 
 == Context
 
-The link:{architecture-repository-root}/requirements/data/foundations.md#app-version-numbers-and-release-communication[release policy] selects continuous macOS delivery as the only current product delivery path.
+The link:{architecture-repository-root}/requirements/data/foundations.md#app-version-numbers-and-release-communication[release policy] selected continuous direct macOS delivery when this decision was made.
 Classifying each small app delivery as a product major, minor or patch is unnecessary when its purpose is to identify an installed software state.
 Product communication can explain a substantial capability without reserving a special technical version number.
 
@@ -50,8 +50,8 @@ Allocation month does not promise availability on every channel.
 * Published package bytes are immutable. A changed public package requires a higher version.
 * Explicitly set Apple's `CFBundleVersion` separately from `CFBundleShortVersionString`; Tauri otherwise copies the public version. Build-number mapping remains open and must respect existing published values and platform limits.
 
-This decision does not add iOS, Windows, Android, Linux or package-manager releases to the macOS-only MVP.
-If those channels return, preserve CalVer as the public product identity and qualify any required package-version mapping.
+This decision selects calendar versioning for the direct macOS release. The internal iOS beta uses the shared release version with a separate Apple build number; see link:{architecture-repository-root}/docs/development/release-preparation.md#ios-beta-archive[iOS beta delivery].
+Future channels must preserve CalVer as the public product identity and qualify any required package-version mapping.
 Windows MSI cannot use a four-digit year directly because its first field is limited to 255; Android's visible version name and bounded, increasing version code are separate identifiers.
 
 == Alternatives

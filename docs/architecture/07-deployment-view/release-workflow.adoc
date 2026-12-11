@@ -11,13 +11,12 @@ ifndef::architecture-diagrams-root[]
 :architecture-diagrams-root: ../diagrams
 endif::[]
 
-This is the selected delivery design, not an operational pipeline.
-The current link:{architecture-repository-root}/docs/development/testing.md#ci-gates[CI gates], link:{architecture-repository-root}/docs/development/release-preparation.md[release preparation] and link:{architecture-repository-root}/client/README.md#apple-distribution[Apple distribution commands] remain the implementation references until the transition is qualified.
-GitHub Actions currently runs quality and tooling workflows; Apple app builds and publication remain operator-invoked.
+This section describes the macOS delivery design.
+See the link:{architecture-repository-root}/docs/development/testing.md#ci-gates[CI gates], link:{architecture-repository-root}/docs/development/release-preparation.md[release preparation] and link:{architecture-repository-root}/client/README.md#apple-distribution[Apple distribution commands] for the operational workflow.
 
 The target is automatic creation of qualified macOS GitHub Releases followed by a separate host-publication workflow, with no additional routine release approval after a protected merge.
 The host publisher consumes the exact GitHub Release assets; GitHub Release completion and website/update availability are distinct outcomes.
-The pipeline builds and delivers macOS only. iOS and all other product platforms are deferred; no mobile candidates, store submissions or device gates are included.
+The release workflow also signs the internal iOS beta and uploads it to App Store Connect. The IPA is not included in the public GitHub Release or the host publication. See link:{architecture-repository-root}/docs/development/release-preparation.md#ios-beta-archive[iOS beta delivery].
 User-controlled installation remains asynchronous.
 link:{architecture-repository-root}/requirements/data/requirements/REQ-0069-preserve-workspace-version-compatibility.md[REQ-0069] and link:{architecture-repository-root}/requirements/data/requirements/REQ-0070-preserve-plugin-api-compatibility.md[REQ-0070] govern mixed-version use; a shared release date cannot replace compatibility.
 
@@ -60,7 +59,7 @@ After merge, determine affected checks and app-release impact before scheduling 
 Pure developer-tool or documentation changes run their relevant checks without starting client verification or an app release.
 An app-release candidate still requires the complete macOS verification plan, including relevant shared suites, for its exact integrated inputs.
 Under the link:{architecture-repository-root}/requirements/data/foundations.md#platform-specific-verification[platform-specific verification constraint], target platform, execution host and test profile are separate inputs.
-macOS is the only active product target; its component suites report individual results.
+The macOS release plan reports its component results separately from the native iOS Simulator check. A signed TestFlight upload does not establish physical-device workflow qualification.
 A Linux-hosted shared check contributes to that plan without becoming Linux product qualification, and missing native macOS execution cannot produce a complete passing result.
 
 Failed shared or macOS qualification blocks publication.

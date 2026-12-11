@@ -4,9 +4,9 @@ endif::[]
 
 === Product environments
 
-macOS is the released product platform, delivered through the website DMG and direct updater.
-Windows is the next delivery target and is not yet released.
-iOS, Linux desktop and Android remain deferred.
+macOS is publicly available through the website DMG and direct updater.
+iOS 26 or later is supported through internal TestFlight; public App Store delivery is separate.
+Windows is the next desktop delivery target. Linux desktop and Android remain deferred.
 See link:{architecture-repository-root}/requirements/data/foundations.md#mvp-platform-scope[platform scope] and link:{architecture-repository-root}/requirements/data/foundations.md#distribution[distribution constraints].
 
 ==== Software placement and control
@@ -19,12 +19,12 @@ Optional service rows describe required boundaries, not an operational service i
 |Software or dependency |Execution location |Control and communication boundary
 
 |Situate Application: UI, Application Core and Agent Integration
-|The user's macOS device. Vue views run in the application webview; the native host owns conversation execution, storage access and platform integration.
+|The user's macOS or iOS device. Vue views run in the application webview; the native host owns conversation execution, storage access and platform integration.
 |The application uses operating-system permissions for local access. Manual local work requires neither an AI endpoint nor a synchronization service. Platform scope does not imply qualification of every feature.
 
 |Installed plugins
 |Execution contexts on the user's device, within the owning open workspace's lifecycle.
-|Plugins are trusted code, not sandboxed adversaries. They can call external email, calendar and document APIs through configured access. A closed workspace has no always-running service. Mobile suspension remains a deferred-platform consideration.
+|Plugins are trusted code, not sandboxed adversaries. They can call external email, calendar and document APIs through configured access. A closed workspace has no always-running service. On iOS, system suspension can interrupt workspace execution.
 
 |User-configured model endpoints
 |A local process, self-hosted system or remote provider selected for that workspace on that device.

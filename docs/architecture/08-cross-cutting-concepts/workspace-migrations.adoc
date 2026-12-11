@@ -9,7 +9,7 @@ endif::[]
 === Workspace compatibility and migrations
 
 Status: accepted design, implemented by the native opening gate and the independent link:{architecture-repository-root}/client/crates/situate-migrations[situate-migrations package].
-Exact published-binary provenance and native macOS release qualification remain separate verification requirements. iOS qualification is deferred.
+Exact published-binary provenance and native validation remain separate verification requirements. Check affected iOS beta upgrade paths independently of the direct macOS updater journey.
 See the link:{architecture-repository-root}/docs/development/testing.md#workspace-migration-checks[testing guide] for migration checks.
 
 The workspace core is one compatibility unit: either it opens after migration or it remains closed.

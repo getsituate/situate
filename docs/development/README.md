@@ -16,7 +16,7 @@ Follow the [client setup guide](../../client/README.md) for native prerequisites
 - Python 3 for coordinated test and dependency commands.
 - [sccache](https://github.com/mozilla/sccache) is recommended for reusing Rust compilation results across local builds.
 
-Develop and verify the released macOS client with Xcode. Windows is the next delivery target; work on Windows-native features requires the relevant Windows toolchain and verification. iOS, Linux desktop and Android remain deferred and do not require compatibility work, SDK setup, simulators or store provisioning. Linux-hosted shared CI tooling remains useful, but does not establish Linux product support. See the [platform scope](../../requirements/data/foundations.md#mvp-platform-scope) and [test tiers](testing.md#profiles-and-change-selection).
+Develop and verify the public macOS client with Xcode. iOS is supported through internal TestFlight; for changes that affect the beta, use the [native iOS journey](testing.md#native-ios-application-journey) and the [iOS development setup](../../client/README.md#develop-in-xcode). Windows is the next desktop delivery target. Linux desktop and Android remain deferred; Linux-hosted CI does not qualify the Linux client. See the [platform scope](../../requirements/data/foundations.md#mvp-platform-scope) and [test tiers](testing.md#profiles-and-change-selection).
 
 ## Install Volta
 
@@ -360,7 +360,7 @@ Tests use the repository-local pinned Pi package. To deliberately test another i
 
 ## Mobile prototype toolchains on macOS
 
-The retained instructions below are deferred mobile reference material, not current macOS setup. Do not install iOS runtimes, Android SDKs, simulators or emulators for routine macOS work. Install requested host tools once rather than separately in every worktree; framework dependencies belong to the individual prototype.
+These commands are for the historical mobile prototypes. They are not prerequisites for routine macOS work or for the [iOS TestFlight client](../../client/README.md#develop-in-xcode). Install prototype tools only when working on a prototype.
 
 Only for explicitly requested mobile work, install Xcode from Apple, complete its first-launch setup, and install an iOS simulator runtime. Keep the separate Command Line Tools current through Software Update as well; Homebrew may reject source builds when they are older than the installed OS.
 

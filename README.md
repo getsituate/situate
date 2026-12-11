@@ -5,7 +5,7 @@
   </picture>
 </h1>
 
-<p align="center">An open-source macOS app for organizing your notes and tasks with AI.</p>
+<p align="center">An open-source app for organizing your notes and tasks with AI.</p>
 
 <p align="center">Work with your own context, carry out organizational tasks, and build tools for the way you work.</p>
 
@@ -35,7 +35,7 @@ The [Product Capability Catalog](docs/product-capability-catalog/README.md) reco
 
 ## Status and direction
 
-Situate is available on **macOS**. Windows is the next platform in development and is not yet available. iOS, Linux desktop and Android remain deferred.
+Situate is publicly available on **macOS** and supported on **iOS 26 or later** through an internal **TestFlight beta**. Windows is the next desktop target and is not yet available publicly. Linux desktop and Android remain deferred.
 
 Notes and tasks live in local workspace files. AI features require configured access to a supported model provider; provider charges may apply, and workspace content used for AI requests can be sent to that provider. See [AI access and supported authentication](client/README.md#workspace-ai-access-and-chat).
 
@@ -60,7 +60,7 @@ This starts the local development app. Pi, Herdr, an AI subscription and model c
 
 ## Contributing
 
-Bug reports, usability feedback, documentation fixes and code contributions are welcome. [Open an issue](https://github.com/getsituate/situate/issues) with the app and macOS versions, steps to reproduce the problem, and what you expected to happen. Use synthetic examples and remove personal content, credentials and private paths from screenshots and logs.
+Bug reports, usability feedback, documentation fixes and code contributions are welcome. [Open an issue](https://github.com/getsituate/situate/issues) with the app version and build number, operating system version, steps to reproduce the problem, and what you expected to happen. Use synthetic examples and remove personal content, credentials and private paths from screenshots and logs.
 
 For code changes, start with the [developer setup](docs/development/README.md), follow the [repository guidelines](AGENTS.md), and run focused checks for the behavior you change. The [test guide](docs/development/testing.md) explains test selection and prerequisites; the [Verify workflow](https://github.com/getsituate/situate/actions/workflows/verify.yml) runs the broader PR verification plan. Discuss substantial feature or architecture changes in an issue before implementation.
 

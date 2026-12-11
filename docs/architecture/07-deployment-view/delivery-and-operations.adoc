@@ -42,8 +42,8 @@ If the previous VM cannot serve the latest committed state, keep traffic paused 
 
 link:{architecture-repository-root}/docs/architecture/09-architecture-decisions/ADR-0011-build-time-distribution-variants.adoc[ADR-0011] selects build-time distribution variants instead of runtime installation-origin detection.
 The Apple release builder embeds `SITUATE_DISTRIBUTION=direct|external` before signing; only an explicit macOS direct build enables the native updater.
-The current MVP covers macOS direct distribution only. iOS App Store delivery is deferred and is not a current build, submission or release gate.
-Homebrew and other package-manager channels remain deferred, not prerequisites for either release.
+macOS uses direct distribution. The release workflow also signs and uploads the internal iOS beta to TestFlight; public App Store release is separate.
+Homebrew and other package-manager channels remain deferred.
 The authoritative behavior is recorded in link:{architecture-repository-root}/requirements/data/requirements/REQ-0068-update-direct-desktop-installations.md[REQ-0068] and link:{architecture-repository-root}/requirements/data/requirements/REQ-0071-support-desktop-package-managers.md[REQ-0071].
 
 A distribution variant is a release configuration of the same application source and build pipeline, not a separate product platform or source fork.
@@ -74,17 +74,17 @@ The concrete replacement workflow remains open.
 |Build a separate Homebrew variant from the same source and pipeline; sign and notarize its own payload. The cask references that artifact, not the website DMG. No Homebrew build is introduced until the channel is selected for delivery.
 |Homebrew; no built-in checks, downloads or update promotion.
 
-|iOS App Store and TestFlight (deferred)
-|Retained build/export tooling is reference material only; no iOS delivery pipeline is selected for the current scope.
-|Apple's distribution services; no built-in updater.
+|iOS TestFlight (internal beta)
+|Sign the iOS 26+ archive and upload it to App Store Connect. Do not publish the IPA as a GitHub Release asset.
+|TestFlight; no built-in updater.
 
 |Mac App Store (optional, not selected)
 |Reuse application source with a store-specific export, signing and required sandbox configuration. Store eligibility of plugin execution and local process access needs separate assessment.
 |App Store; no built-in updater.
 
-|Windows website installer (deferred)
+|Windows website installer (planned)
 |Build the Windows direct variant and package it in the selected installer and direct-update format.
-|Situate's built-in updater when Windows returns to active scope.
+|Situate's built-in updater for the direct variant.
 
 |Windows package manager or Microsoft Store (not selected, deferred)
 |Use an externally managed variant. Store/MSIX packaging may also require a separate wrapper and signing profile. Which managers can share an external variant remains open.

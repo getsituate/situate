@@ -10,7 +10,7 @@ To run the full supported host suite explicitly, use the repository root with [V
 node tools/test.mjs
 ```
 
-Without options, this runs supported suites available on the current host. Portable checks run in the digest-pinned Linux tool container locally and in CI. macOS adds native filesystem, terminal, Swift/host and application journeys. Linux results cannot complete macOS release qualification. iOS, Windows, Linux desktop and Android remain unsupported product targets.
+Without options, this runs supported suites available on the current host. Portable checks run in the digest-pinned Linux tool container locally and in CI. macOS adds native filesystem, terminal, Swift/host and application journeys. Linux results cannot complete macOS release qualification. The internal iOS TestFlight beta has a [separate native Simulator journey](#native-ios-application-journey) that the default host plan does not run. Windows is the next desktop delivery target; Android and Linux desktop remain deferred.
 
 Quick checks, help and selection previews do not start Docker. Docker-steering integration tests run on the host; ordinary test containers have no Docker socket or privileged nested daemon.
 
@@ -134,7 +134,7 @@ node tools/migration-history.mjs --published-revision FULL_PUBLISHED_COMMIT --re
 
 The check requires local commit objects and ancestry, byte-identical released implementation files, and unchanged typed registry and module-declaration prefixes. The sole exception accepts the exact original blob of `m0002_conversation_history.rs` changing to the exact validation-corrected blob at the same path, never the reverse. Appending entries is allowed; unsupported declaration syntax fails. Migration-bearing distribution builds fail without the baseline. Legacy/no-migration builds remain valid without it; after publishing migrations, always supply it, including when qualifying a candidate that removes all migrations. No release record or artifact schema changes are required.
 
-History verification does not establish unchanged shared-helper behavior or replace released-format fixtures, minimum compatibility periods, mixed-version checks, or native macOS qualification. iOS qualification is deferred.
+History verification does not establish unchanged shared-helper behavior or replace compatibility fixtures, mixed-version checks, or native verification of affected macOS and iOS storage paths.
 
 ## Categories
 
@@ -177,7 +177,7 @@ The registry also checks the Git-visible JavaScript/TypeScript test-file invento
 ## Prerequisites
 
 - Install and configure Volta first; `node` and `npm` must resolve through its shims. The shared runner needs Git, Python 3 and a running Linux Docker engine on the host. Portable suites install their project dependencies inside the tool container; host `node_modules` are not mounted.
-- The image supplies the tools pinned in `tools/toolchain.quality.json`, including Swift source lint/format tools. Install those tools on the host only when using direct quality commands. `node tools/quality.mjs` reports the available checks; each rejects missing or mismatched tools. The locked Cargo-deny policy check covers licenses, bans and sources. It may download the locked project dependencies when the runtime cache is empty; it does not check changing advisories. Run `node tools/quality.mjs rust-audit` separately for current Rust advisories and `node tools/quality.mjs audit` for npm vulnerabilities; both need network access. The retained target graph in `client/deny.toml` checks macOS and iOS dependencies regardless of the CI host. The iOS entries are extra dependency-policy coverage, not active platform qualification or a requirement to install mobile SDKs. Shared vulnerabilities are not suppressed. Before activating any deferred platform, review its audit targets and findings; `--extended` does not widen the dependency policy.
+- The image supplies the tools pinned in `tools/toolchain.quality.json`, including Swift source lint/format tools. Install those tools on the host only when using direct quality commands. `node tools/quality.mjs` reports the available checks; each rejects missing or mismatched tools. The locked Cargo-deny policy check covers licenses, bans and sources. It may download the locked project dependencies when the runtime cache is empty; it does not check changing advisories. Run `node tools/quality.mjs rust-audit` separately for current Rust advisories and `node tools/quality.mjs audit` for npm vulnerabilities; both need network access. The target graph in `client/deny.toml` checks macOS and iOS dependencies regardless of the CI host. This dependency-policy coverage does not qualify native iOS behavior or require the iOS SDK. Shared vulnerabilities are not suppressed. Before activating any deferred platform, review its audit targets and findings; `--extended` does not widen the dependency policy.
 - Selected npm-dependent suites automatically run `npm ci --include=dev --no-audit --no-fund` in the repository root (runner/Pi and lint/format checks), `client/`, or `requirements/` when npm's installation receipt or required tool entry points are missing. This uses the existing lockfile and honors npm's lifecycle-script policy. Prepared installations are reused; after changing manifests or lockfiles, run `node tools/npm-ci.mjs`, `node tools/npm-ci.mjs client`, or `node tools/npm-ci.mjs requirements` from the repository root to synchronize versions. These commands wait for checks in the same worktree before reinstalling. Shared or dangling `node_modules` symlinks are rejected before installation.
 - Portable suites download each selected workspace's pinned browsers inside the container. For direct host browser commands, install Chromium and WebKit with `npx playwright install chromium webkit` from `client/`; install Chromium from `requirements/` too if its Playwright version differs.
 - The development terminal's portable suites use the image's Rust **1.98.1** toolchain, rustfmt and Clippy. Running the terminal itself or its macOS-only tests needs that toolchain on the host. Its suites run from `tools/dev-tui/` so rustup uses the crate's pin.
@@ -428,7 +428,7 @@ The [Diagnostics workflow](../../.github/workflows/diagnostics.yml) offers the p
 
 ## Native iOS application journey
 
-For changes to shared app or iOS build inputs, **iOS Simulator smoke** must pass for [PR verification](../../.github/workflows/verify.yml) to succeed. The shared ARM64 macOS job uses the `xcode-27` runner, Xcode 27.2 and an iPad (A16) simulator running iOS 27.2. The shell runs in a separate worker process. A passing run does not establish iOS product support.
+For changes to shared app or iOS build inputs, **iOS Simulator smoke** must pass for [PR verification](../../.github/workflows/verify.yml) to succeed. The shared ARM64 macOS job uses the `xcode-27` runner, Xcode 27.2 and an iPad (A16) simulator running iOS 27.2. The shell runs in a separate worker process. This tests the debug Simulator build, not the signed TestFlight build.
 
 The journey builds and runs the actual application, not a platform library harness. It requires macOS, Xcode, XcodeBuildMCP, XcodeGen, CocoaPods, an available iOS Simulator runtime and the `aarch64-apple-ios-sim` Rust target. Use the pinned Volta toolchain.
 
@@ -448,7 +448,7 @@ The full run defaults to 15 minutes. Use `--timeout <seconds>` if a cold build n
 
 Filter the log for `ios-smoke-timing` to compare frontend and Xcode builds, simulator boot, installation, and each app launch, report and stop. App checkpoints are printed at the end of the exercise phase, including when its report times out. Use their JSON `timestamp` rather than the time GitHub Actions printed the line to measure time between checkpoints. If the exercise stops while closing a workspace, the failure can include an `ipcTrace` showing which close requests were still pending.
 
-The first launch starts with no workspaces. The test drives the visible flow in WKWebView: create a local workspace at the suggested location, save a synthetic API key, check the connection, confirm a working method without importing data, and finish setup. The next launch must open that workspace with its saved connection and instructions, without replaying setup or making another onboarding request. A local HTTP server supplies the model list and responses; the test does not contact a live provider.
+The first launch starts with no workspaces. The test drives the current iOS guided setup in WKWebView: create an app-owned workspace, save a synthetic API key, check the connection, confirm a working method without importing data, and finish setup. It does not exercise the new macOS first-day sequence. The next launch must open that workspace with its saved connection and instructions, without replaying setup or making another onboarding request. A local HTTP server supplies the model list and responses; the test does not contact a live provider.
 
 The second launch exercises native files and Workers in a separate workspace through four fixture requests. It briefly sends the app to the background without terminating it and verifies that a schedule set to skip missed runs records the missed occurrence without running it. The third launch verifies unchanged conversation state and deletion of the run's exact credential accounts. Other simulator applications and credentials are outside the journey's authority.
 
@@ -574,9 +574,9 @@ When changing an image input, [build and publish the image locally](../../client
 
 <a id="mobile-ci-disabled"></a>
 
-### Deferred platforms
+### iOS beta and deferred platforms
 
-There is no product packaging or release qualification for iOS, Android or Linux desktop. The [iOS simulator journey](#native-ios-application-journey) runs as a separate Verify check; Android and Linux desktop have no active native jobs. Shared or historical tests do not establish platform support.
+The [iOS Simulator journey](#native-ios-application-journey) runs as a separate Verify check. Release creation also signs and uploads the [internal iOS beta](release-preparation.md#ios-beta-archive). Neither step establishes physical-device workflow qualification. Android and Linux desktop have no active native jobs or product packaging.
 
 ## Localization checks
 
