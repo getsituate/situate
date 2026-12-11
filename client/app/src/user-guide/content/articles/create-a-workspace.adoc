@@ -1,5 +1,5 @@
 = Set up your first workspace
-:description: Create a workspace, connect an AI provider, and choose how to organize your work without importing any files.
+:description: Create a workspace, check your AI connection, and start your first chat.
 
 A workspace is a folder where Situate keeps your notes and tasks. You can use the same workspace to keep track of a bike tune-up you need to book, your plans for the balcony, and the books you want to read. Start with one empty workspace, called _My workspace_ in this guide.
 
@@ -8,7 +8,9 @@ A workspace is a folder where Situate keeps your notes and tasks. You can use th
 
 Open Situate. If you haven’t installed it yet, check the Download section at `getsituate.com` for availability and system requirements.
 
-You’ll need access to an AI model to finish setup. Your provider may charge for the model check and the setup conversation.
+You’ll need access to an AI model to finish setup. Your provider may charge for the model check.
+
+The steps below are for macOS. On the iOS TestFlight beta, create your workspace in *Documents — Situate*, connect an AI provider, and check your model. Then follow the working-method conversation in the app. *How Situate works*, *About you*, and *First steps* aren’t part of iOS setup.
 
 [[choose-a-folder]]
 == Create a workspace
@@ -29,29 +31,31 @@ If Situate says the folder already exists, choose another name or location. If t
 +
 image::assets/workspace-choose-provider.webp["Provider picker showing Anthropic, OpenAI, OpenRouter, and an OpenAI-compatible server",width=650,height=505]
 . Choose *Recommended* if it’s available. Otherwise, select a model from your provider.
-. Select *Check and continue*. If the model replies, Situate opens the next screen, A system shaped around you.
+. Select *Check and continue*. Situate sends a short test request through your connection without sending workspace content. When the model replies, *How Situate works* opens.
 
-See xref:connect-an-ai-provider.adoc[Connect an AI provider] if you’re unsure how to sign in or the model check fails.
+See xref:connect-an-ai-provider.adoc[Connect an AI provider] if you’re unsure how to sign in or the model check fails. You can close Situate and reopen the same workspace to resume setup. If you resume on another device, check the model using a connection on that device.
 
 [[finish-setup]]
-== Tell Situate how you’d like to work
+== Open your workspace
 
-Situate sends your answers to the model you chose. You can try the example below without sharing personal details.
+. On *How Situate works*, see how Situate can turn a note or task into an email draft and use context from a plugin.
+. In *About you*, you can describe what you work on, such as “I use this workspace for home projects and everyday tasks.” You can leave this blank or edit it later in *Settings* → *Workspace context*. What you save gives Situate context; it doesn’t set xref:change-your-working-method.adoc[rules for how it should work].
+. Select *Open workspace* to start a chat. You don’t need to import anything or choose a working method first.
 
-. Select *Start without bringing existing content*.
-. Under Your way of working, choose *Help me find a suitable approach*.
-. In *Anything else Situate should know?*, describe what you want to do. For example:
-+
-[.guide-input]
-.Example answer
-....
-I want one place for everyday tasks, projects at home, and notes I want to keep. I’d like to jot things down quickly and, when I sit down to plan my week, see what still needs doing.
-....
-. Select *Start setting up my workspace*. If Situate asks a question, answer it in chat.
-. Read the proposed working method. Does it say where you want Situate to save new ideas or tasks? If you already have a preference and it’s missing, tell Situate in chat.
-. Select *Adopt working method* to save it as guidance for Situate. You can xref:change-your-working-method.adoc[refine it later] as you use your workspace.
-. Select *Finish setup* to open your workspace. You can finish without adding any optional tools.
+[[first-steps]]
+== Try a first step in chat
 
-You can reopen the setup conversation from the conversation list.
+In *First steps*, you can start with *Import existing notes* or *Teach Situate how you work*. To bring your notes over first, choose *Import existing notes* and send the draft to discuss what to bring over. The working-method suggestion stays available. To start with your xref:change-your-working-method.adoc[working rules], choose *Teach Situate how you work*, then *Open chat draft*.
 
-Once your workspace is ready, xref:capture-an-idea-in-chat.adoc[learn to research and save findings in chat].
+You can also try *Create a task* or *Design your own theme*. To create a task, write or dictate your own request in chat. Once your workspace contains a saved task, *Build your own task view* opens an unsent draft for a plugin that shows the open tasks for a project or area you choose.
+
+Open *More suggestions* to try a different step. To remove an individual suggestion without starting it, select the close button beside it. Edit any draft before sending it, or leave it unsent.
+
+Use *Settings* → *Appearance* to hide or show the remaining suggestions. The workspace remembers your progress and which suggestions you dismissed when reopened, copied, or synced.
+
+You can also xref:capture-an-idea-in-chat.adoc[research and save findings in chat].
+
+[[older-workspaces]]
+== Reopen a workspace from an earlier version
+
+If you previously finished setup or entered the workspace, open it as usual. If you neither finished setup nor entered the workspace, Situate offers to create a new workspace. Creating one leaves the old folder and its workspace entry in place and does not transfer any of its content. If Situate can’t read the old workspace’s state, follow the recovery options instead.

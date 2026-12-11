@@ -533,6 +533,12 @@ const nativeStages = new Set([
   "conversation-save-error",
   "assistant-stream-error",
   "observation-snapshot-failed",
+  "workspace-context-open",
+  "workspace-context-save",
+  "workspace-context-description-not-saved",
+  "workspace-context-draft",
+  "workspace-context-reference",
+  "workspace-context-reference-draft-not-retained",
   ...["chat", "model"].flatMap((origin) =>
     [
       "history-read",

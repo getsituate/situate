@@ -18,7 +18,7 @@
   "onboarding.access.modelTitle": "Wähle ein Modell",
   "onboarding.access.modelDetail": "Wähle das KI-Modell, das dir beim Einrichten hilft. Du kannst es später ändern.",
   "onboarding.access.modelLabel": "Modell",
-  "onboarding.access.checkDetail": "Wir bitten um eine kurze Antwort, um die Verbindung zu prüfen. Inhalte aus deinem Arbeitsbereich werden nicht geteilt. Dein Anbieter kann dafür Kosten berechnen.",
+  "onboarding.access.checkDetail": "Für die Modellprüfung senden wir keine Arbeitsbereichsinhalte. Dein Anbieter kann die Anfrage berechnen.",
   "onboarding.access.checking": "Warte auf eine Antwort deines Modells…",
   "onboarding.access.success": "Dein Modell hat geantwortet. Wir können beginnen.",
   "onboarding.access.failure": "Wir konnten keine Antwort bestätigen. Versuche es erneut, wähle ein anderes Modell oder ändere die Verbindung.",

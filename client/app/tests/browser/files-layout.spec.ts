@@ -646,7 +646,7 @@ for (const viewport of [
       await enterFiles(page);
       await page.evaluate(() => {
         window.__filesTest.setSnapshotFailure(true);
-        window.__filesTest.holdCloseRequest("snapshot");
+        window.__filesTest.holdFileRequest("snapshot");
       });
       const navigation = page.getByRole("button", { name: "Open navigation" });
       const workspaceMenu = page.getByRole("button", {
@@ -670,7 +670,7 @@ for (const viewport of [
       await page.mouse.move(0, 0);
       await visual.capture("workspace.close.pending");
 
-      await page.evaluate(() => window.__filesTest.releaseCloseRequest());
+      await page.evaluate(() => window.__filesTest.releaseFileRequest());
       const dialog = page.getByRole("dialog");
       await expect(
         dialog.getByRole("heading", { name: "Close this workspace?" }),
@@ -708,7 +708,7 @@ for (const viewport of [
       ).toBe(false);
       await page.emulateMedia({ reducedMotion: "reduce" });
       await page.evaluate(() => {
-        window.__filesTest.holdCloseRequest("detach");
+        window.__filesTest.holdFileRequest("detach");
         window.__filesTest.emit("files-close-requested", "garden");
       });
       await expect(
@@ -731,7 +731,7 @@ for (const viewport of [
         "none",
       );
 
-      await page.evaluate(() => window.__filesTest.releaseCloseRequest());
+      await page.evaluate(() => window.__filesTest.releaseFileRequest());
       await expect(page.locator(".workspace-entry")).toBeVisible();
       await expect(closing).not.toBeVisible();
       expect(

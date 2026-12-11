@@ -8,6 +8,11 @@ import {
   type LayoutFixtureOptions,
 } from "./layout-fixture";
 import type { Snapshot } from "../../src/workspaces/api";
+import type {
+  FirstDayRecord,
+  FirstDaySnapshot,
+  FirstStepChoice,
+} from "../../src/onboarding/first-day";
 import type { Config, ModelCatalog } from "../../src/ai/api";
 import inventory from "../../src/ai/catalog.generated.json" with { type: "json" };
 import recommendations from "../../src/ai/model-recommendations.json" with { type: "json" };
@@ -155,6 +160,7 @@ export const shellState: Snapshot = {
   error: null,
 };
 interface FixtureOptions {
+  firstSteps?: Record<string, FirstDayRecord>;
   diagnostics?: {
     incidents: DiagnosticIncident[];
     unavailable?: boolean;
@@ -1625,6 +1631,117 @@ export async function workspaceFixture(
             args: Record<string, unknown> = {},
           ) => {
             calls.push({ command, args });
+            if (command === "first_day_has_tasks") return false;
+            if (command === "workspace_context_chat_draft") {
+              const scope = String(args.scope);
+              const countKey = `fixture-context-chat-count:${scope}`;
+              const sequence = Number(localStorage.getItem(countKey) ?? 0) + 1;
+              localStorage.setItem(countKey, String(sequence));
+              const id = `0380a293-d571-4c90-9bb9-${sequence.toString(16).padStart(12, "0")}`;
+              const reference = args.fixtureReference as
+                ContentReference | undefined;
+              nativeFixture.saveRecord(scope, {
+                version: 2,
+                id,
+                revision: 1,
+                title: String(args.title),
+                draft: "",
+                messages: [],
+                runtime: {
+                  draftAttachments: [],
+                  draftReferences: reference ? [reference] : [],
+                  pending: [],
+                  events: [],
+                  runs: [],
+                },
+              });
+              return id;
+            }
+            if (
+              command === "first_day_load" ||
+              command === "first_day_update" ||
+              command === "first_day_start_suggestion"
+            ) {
+              const scope = String(args.scope);
+              const storageKey = `fixture-first-steps:${scope}`;
+              const saved = localStorage.getItem(storageKey);
+              const record = options.firstSteps?.[scope];
+              const firstDay: FirstDaySnapshot = saved
+                ? JSON.parse(saved)
+                : { record: record ?? null, revision: record ? "0" : null };
+              if (command === "first_day_load")
+                return structuredClone(firstDay);
+              if (firstDay.record?.stage !== "complete")
+                throw new Error("First Steps unavailable");
+              function persistFirstDay() {
+                firstDay.revision = String(Number(firstDay.revision) + 1);
+                localStorage.setItem(storageKey, JSON.stringify(firstDay));
+                return structuredClone(firstDay);
+              }
+              if (command === "first_day_update") {
+                if (args.expectedRevision !== firstDay.revision)
+                  throw new Error("First Steps conflict");
+                const action = args.action as
+                  | { type: "context"; context: string }
+                  | { type: "showSuggestions"; visible: boolean }
+                  | {
+                      type: "dismissSuggestion";
+                      suggestion: FirstStepChoice;
+                    };
+                if (action.type === "context")
+                  firstDay.record.context = action.context;
+                else if (action.type === "showSuggestions")
+                  firstDay.record.showSuggestions = action.visible;
+                else if (action.type === "dismissSuggestion")
+                  firstDay.record.dismissed = [
+                    ...new Set([
+                      ...(firstDay.record.dismissed ?? []),
+                      action.suggestion,
+                    ]),
+                  ];
+                else throw new Error("Unexpected First Steps update");
+                return persistFirstDay();
+              }
+              const suggestion = String(args.suggestion);
+              const existing = firstDay.record.started[suggestion];
+              if (existing)
+                return {
+                  snapshot: structuredClone(firstDay),
+                  conversationId: existing,
+                };
+              if (
+                !firstDay.record.showSuggestions ||
+                firstDay.record.dismissed?.includes(suggestion)
+              )
+                throw new Error("First Steps hidden");
+              const conversationId = crypto.randomUUID();
+              const reference = args.fixtureReference as
+                ContentReference | undefined;
+              nativeFixture.saveRecord(scope, {
+                version: 2,
+                id: conversationId,
+                ...(reference
+                  ? {
+                      runtime: {
+                        draftAttachments: [],
+                        draftReferences: [reference],
+                        pending: [],
+                        events: [],
+                        runs: [],
+                      },
+                    }
+                  : {}),
+                ...(["theme", "plugins", "taskView"].includes(suggestion)
+                  ? { development: { version: 2 as const } }
+                  : {}),
+                title: String(args.title),
+                draft: String(args.prompt),
+                messages: [],
+                revision: 1,
+              });
+              firstDay.record.started[suggestion] = conversationId;
+              return { snapshot: persistFirstDay(), conversationId };
+            }
             if (command === "recovery_register")
               return "fixture-recovery-registration";
             if (command === "recovery_open_email") return false;

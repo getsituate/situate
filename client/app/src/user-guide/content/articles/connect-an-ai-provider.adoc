@@ -34,12 +34,12 @@ What you can use still depends on your provider and account. If you pick a model
 . On the Choose a model screen, choose *Recommended* if it’s available. Otherwise, select a model from your provider.
 . Select *Check and continue*. Situate asks for a short reply without sending any workspace content.
 
-If the check succeeds, continue xref:create-a-workspace.adoc#finish-setup[setting up your workspace].
+When the model replies, continue to xref:create-a-workspace.adoc#finish-setup[How Situate works].
 
 [[check-in-an-existing-workspace]]
 === In an existing workspace
 
-This test uses a regular chat. Even a short test message can send your workspace’s working method to the AI provider. If you don’t want to share it, use a workspace with sample content instead.
+This test uses a regular chat. Even a short test message can send workspace context, such as your saved *About you* description or working rules, to the AI provider. If you don’t want to share that context, use a workspace with sample content instead.
 
 . In *Settings*, open *AI & models*.
 . Select your connection under *Default connection for chats*.

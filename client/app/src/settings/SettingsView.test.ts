@@ -170,12 +170,10 @@ it("opens AI settings from its decorated category and manages connections inline
     props: { ...props, workspaceScope: "garden" },
   });
   const symbols = wrapper.findAll(".settings-categories .category-symbol");
-  expect(symbols.slice(0, 3).map((symbol) => symbol.text())).toEqual([
-    "Aa",
-    "◐",
-    "✦",
-  ]);
-  expect(symbols).toHaveLength(8);
+  const aiCategory = wrapper
+    .findAll(".settings-categories button")
+    .find((button) => button.text().includes("AI & models"))!;
+  expect(aiCategory.get(".category-symbol").text()).toBe("✦");
   expect(
     wrapper
       .findAll(".settings-categories button")
@@ -192,9 +190,7 @@ it("opens AI settings from its decorated category and manages connections inline
   expect(
     symbols.every((symbol) => symbol.attributes("aria-hidden") === "true"),
   ).toBe(true);
-  await wrapper
-    .get(".settings-categories button:nth-of-type(3)")
-    .trigger("click");
+  await aiCategory.trigger("click");
   expect(wrapper.emitted("navigate")).toEqual([
     [{ kind: "view", viewId: "settings", contentId: "ai" }],
   ]);

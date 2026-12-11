@@ -12,6 +12,7 @@ pub use conversation_store::{ConversationRecord, ConversationSummary};
 pub mod appearance;
 pub mod diagnostics;
 mod durable_storage;
+pub mod first_day;
 mod ignored_files;
 pub mod keyboard_shortcuts;
 pub mod layout_storage;

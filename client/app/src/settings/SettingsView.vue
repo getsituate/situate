@@ -25,6 +25,12 @@ import {
 } from "@situate/localization";
 import { SituateSelect } from "@situate/ui";
 import AppearanceSettings from "./AppearanceSettings.vue";
+import WorkspaceContextSettings from "../onboarding/WorkspaceContextSettings.vue";
+import {
+  workspaceDocuments,
+  type WorkspaceContextChat,
+  type WorkspaceDocument,
+} from "./workspace-context";
 import ExperimentalSettings from "./ExperimentalSettings.vue";
 import DictationSettings from "../dictation/DictationSettings.vue";
 import { dictation } from "../dictation/runtime";
@@ -54,6 +60,7 @@ const props = defineProps<{
   workspaceScope?: string;
   plugins?: Promise<PluginRuntime | undefined>;
   onMigrateGmail?: (assignment: string) => Promise<void>;
+  onWorkspaceContextChat?: (request: WorkspaceContextChat) => Promise<void>;
   shortcuts?: WorkspaceShortcuts;
   workspaceName?: string;
   appearance?: AppearanceSnapshot | null;
@@ -89,9 +96,21 @@ const emit = defineEmits<{
   incidentReviewed: [];
 }>();
 const id = useId();
+const hasWorkspaceContext = computed(
+  () => !!props.workspaceScope && !props.mobile,
+);
+const focusWorkspaceDocument = computed(() => {
+  const value = props.presentation;
+  if (!value || typeof value !== "object" || !("workspaceDocument" in value))
+    return;
+  return workspaceDocuments.find(
+    (kind): kind is WorkspaceDocument => kind === value.workspaceDocument,
+  );
+});
 const headings = computed(() => ({
   formats: t("settings.formats.title"),
   appearance: t("settings.appearance.title"),
+  context: t("firstSteps.contextTitle"),
   shortcuts: t("shortcuts.title"),
   ai: t("settings.ai.title"),
   dictation: t("dictation.title"),
@@ -114,6 +133,7 @@ const selectedPage = computed(() => {
   );
   if (
     !value ||
+    (value === "context" && !hasWorkspaceContext.value) ||
     (value === "shortcuts" && (props.mobile || !props.shortcuts?.platform)) ||
     (value === "updates" && !updates.supported) ||
     (value === "dictation" && !dictation.supported) ||
@@ -207,6 +227,10 @@ const aboutCategoryControl = useTemplateRef<InstanceType<typeof SituateButton>>(
   "aboutCategoryControl",
 );
 const aboutCategory = computed(() => aboutCategoryControl.value?.element);
+const contextCategoryControl = useTemplateRef<
+  InstanceType<typeof SituateButton>
+>("contextCategoryControl");
+const contextCategory = computed(() => contextCategoryControl.value?.element);
 function openPage(value: SettingsPage) {
   if (detail.value && props.contentId === value) {
     title.value?.focus();
@@ -226,6 +250,7 @@ watch(
     const selected = {
       formats: category,
       appearance: appearanceCategory,
+      context: contextCategory,
       shortcuts: shortcutCategory,
       ai: aiCategory,
       dictation: dictationCategory,
@@ -311,6 +336,18 @@ function change(field: "language" | keyof Formats, event: Event): void {
             t("settings.appearance.symbol")
           }}</span>
           <span>{{ t("settings.appearance.title") }}</span>
+          <span class="category-arrow" aria-hidden="true">›</span>
+        </SituateButton>
+        <SituateButton
+          v-if="hasWorkspaceContext"
+          ref="contextCategoryControl"
+          variant="plain"
+          type="button"
+          :aria-current="page === 'context' ? 'page' : undefined"
+          @click="openPage('context')"
+        >
+          <SituateIcon name="notes" class="category-symbol" />
+          <span>{{ t("firstSteps.contextTitle") }}</span>
           <span class="category-arrow" aria-hidden="true">›</span>
         </SituateButton>
         <SituateButton
@@ -500,8 +537,18 @@ function change(field: "language" | keyof Formats, event: Event): void {
             :on-migrate-gmail="onMigrateGmail"
           />
           <DictationSettings v-if="page === 'dictation'" />
+          <WorkspaceContextSettings
+            v-if="page === 'context' && workspaceScope"
+            :key="workspaceScope"
+            :scope="workspaceScope"
+            :focus-document="focusWorkspaceDocument"
+            :start-chat="onWorkspaceContextChat"
+            @navigate="emit('navigate', $event)"
+          />
           <AppearanceSettings
             v-if="page === 'appearance'"
+            :key="workspaceScope"
+            :workspace-scope="workspaceScope"
             :accent="accent ?? 'violet'"
             :workspace-name="workspaceName ?? ''"
             :available="!!appearance"

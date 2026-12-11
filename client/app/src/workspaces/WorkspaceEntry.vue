@@ -4,6 +4,7 @@ import {
   computed,
   defineAsyncComponent,
   nextTick,
+  onMounted,
   ref,
   shallowRef,
   useId,
@@ -43,12 +44,14 @@ const props = defineProps<{
   busy: boolean;
   error: unknown;
   inert?: boolean;
+  beginCreation?: boolean;
 }>();
 const emit = defineEmits<{
   back: [];
   opened: [];
   accent: [accent: Accent];
   analytics: [];
+  "creation-started": [];
 }>();
 const creating = ref(false);
 const welcome = ref(false);
@@ -246,6 +249,11 @@ function back(): boolean {
   }
   return false;
 }
+onMounted(async () => {
+  if (!props.beginCreation) return;
+  await showCreation();
+  emit("creation-started");
+});
 defineExpose({ back });
 </script>
 
@@ -270,6 +278,7 @@ defineExpose({ back });
       <SetupFrame
         v-else
         class="setup-entry-destination"
+        :first-day="!state.mobile"
         @vue:mounted="focusCreation"
         continuous
         :step="0"
@@ -819,6 +828,11 @@ defineExpose({ back });
   .setup-entry-destination :deep(.setup-steps) {
     margin-top: var(--situate-space-3);
     padding-bottom: 0;
+  }
+}
+@container (max-width: 700px) and (max-height: 500px) {
+  .setup-create :deep(.creation h1) {
+    font-size: var(--situate-text-lead);
   }
 }
 @container (max-width: 700px) and (max-height: 600px) {

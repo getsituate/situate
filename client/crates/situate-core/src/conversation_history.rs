@@ -459,6 +459,21 @@ impl Storage {
         Ok(())
     }
 
+    pub(crate) fn confirm_conversation_creation(&self, id: &str) -> Result<(), String> {
+        let _lock = self.lock_conversation(false)?;
+        let root = self.conversations_directory(false)?.ok_or(CONFLICT)?;
+        let dir = self.conversation_dir(id, false)?.ok_or(CONFLICT)?;
+        if metadata(&dir, id)?.is_none() {
+            return Err(CONFLICT.into());
+        }
+        crate::durable_storage::sync_directory(&dir).map_err(|_| DURABILITY)?;
+        crate::durable_storage::sync_directory(&root).map_err(|_| DURABILITY)?;
+        if !self.sync_directory() {
+            return Err(DURABILITY.into());
+        }
+        Ok(())
+    }
+
     pub fn create_conversation_metadata(
         &self,
         value: &ConversationMetadata,

@@ -10,11 +10,9 @@ goals: [GOAL-0001, GOAL-0003]
 
 ## Description
 
-Import is available in ordinary conversations, including a new conversation after setup, rather than confined to onboarding. It is agent-assisted rather than limited to a fixed catalog of prebuilt importers. The user explains where notes, tasks and documents currently live; the agent clarifies the source structure and desired transfer and writes suitable importers for the source technology as needed. Access remains subject to available APIs, export capabilities and permissions; this is not a guarantee of access to every system.
+Users request import in ordinary chat after setup. It is agent-assisted rather than limited to a fixed catalog of prebuilt importers. The user explains where notes, tasks and documents currently live; the agent clarifies the source structure and desired transfer and writes suitable importers for the source technology as needed. Access remains subject to available APIs, export capabilities and permissions; this is not a guarantee of access to every system.
 
-During onboarding, the initial source description and source inspection inform the working-method discussion in one retained conversation. Actual import starts only after explicit confirmation of the current working method and workspace instructions. This confirmation includes the import request already supplied in the starting brief; no repeated source interview, additional import approval, confirmation dialog or mandatory approval summary is required. The agent clarifies genuine uncertainties about scope, access or interpretation in that conversation. This does not waive source-preservation rules, credential consent or task-scope rules.
-
-For a partial or failed import, that same chat explains what has been transferred and what remains missing or blocked. Successful copies remain usable. The user can ask questions, request another attempt or continue onboarding without importing the rest. A separate partial-result approval is not required, and continuing does not imply that remaining work succeeded.
+The agent clarifies uncertainties about scope, access or interpretation in the conversation where the import was requested. Source inspection does not authorize changes to originals. For a partial or failed import, the same chat explains what was transferred and what remains missing or blocked. Successful copies remain usable. The user can ask questions, request another attempt or leave the remaining content unimported.
 
 Import leaves source data unchanged and brings copies into the workspace. Within the workspace, imported notes and tasks must be converted into Situate's Markdown representation rather than merely copied without normalization. PDF, image and other document files remain ordinary files; importing them does not universally require conversion to Markdown.
 
@@ -40,15 +38,13 @@ Private import clarification; date not recorded, not publicly available. Generic
 
 Private file-reference and import decision, 2026-11-03; not publicly available. File UUIDs are removed, task-copy identity preparation remains native, and general publication supports import in later conversations.
 
-Private onboarding import clarification; date not recorded, transcript not publicly available. Method-before-import ordering, contextual authorization without extra approval and conversational handling of partial results with optional continuation were confirmed.
+Private onboarding import clarification; date not recorded, transcript not publicly available. Partial results are explained in the import conversation, and users may leave the remaining content unimported.
 
 ## Acceptance criteria
 
 - Starting from the user's description of the source, the agent establishes the source structure and desired transfer, asking questions where these are unclear before importing.
-- Source inspection may precede working-method agreement, but actual onboarding import follows explicitly confirmed working instructions. The retained source brief and confirmation authorize the requested import without another source interview or approval step.
-- After working-method confirmation, **Finish setup** ends guidance without cancelling an active import or labeling it complete. The same conversation, draft, substantive questions and imported results remain available in ordinary chat, with no return to a guided setup state.
-- A partial or failed import is explained in the source chat with known transferred and missing scope. Successful copies remain usable, and the user can request another attempt or continue onboarding without resolving all missing content.
-- Import remains available in a later ordinary chat, including a new conversation, without an active setup role or a separate import-only publication tool.
+- A partial or failed import is explained in the source chat with known transferred and missing scope. Successful copies remain usable, and the user can request another attempt or leave the remaining content unimported.
+- Users can request import in ordinary chat, including a new conversation, without a separate import-only publication tool.
 - A source is not excluded merely because it lacks a prebuilt importer; the agent can write an appropriate importer where available interfaces and permissions permit access.
 - Unavailable access or insufficient permissions are surfaced rather than presented as guaranteed import support.
 - Import leaves source data unchanged and creates copies in the workspace; normalization and conversion apply to those copies, not the source.

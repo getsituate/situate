@@ -3,7 +3,7 @@
 
 You’ve got a sunny balcony and a planter, but you don’t know which herbs will grow well together. Save what you already know, then ask Situate to look up suitable herbs and turn the findings into a care plan you can use when you plant them.
 
-Start in a workspace you’ve already xref:create-a-workspace.adoc[set up]. Your AI provider processes the chat, including your workspace’s working method. Web searches send queries to external services.
+Start in a workspace you’ve already xref:create-a-workspace.adoc[set up]. Your AI provider processes the chat, which can include your saved *About you* description and working rules. Web searches send queries to external services.
 
 [[save-an-idea]]
 == Save what you know

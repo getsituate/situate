@@ -18,7 +18,7 @@
   "onboarding.access.modelTitle": "Choose a model",
   "onboarding.access.modelDetail": "Choose the AI model to help set up your workspace. You can change it later.",
   "onboarding.access.modelLabel": "Model",
-  "onboarding.access.checkDetail": "We’ll ask for a short reply to check the connection. No workspace content is shared. Your provider may charge for this check.",
+  "onboarding.access.checkDetail": "The model check sends no workspace content. Your provider may charge for the request.",
   "onboarding.access.checking": "Waiting for a reply from your model…",
   "onboarding.access.success": "Your model replied. Ready to begin.",
   "onboarding.access.failure": "We couldn’t confirm a reply. Try again, choose another model, or change your connection.",

@@ -1,12 +1,14 @@
 = Change your working method
 :description: Ask Situate to save a rule about how you want it to organize your notes and tasks in this workspace.
 
-“Add this idea to my balcony note” is an instruction for one idea. “Keep new ideas for an existing project in its project note” is a rule Situate can use in future chats. Save the second kind of instruction in the working method you chose when you xref:create-a-workspace.adoc[set up your workspace].
+“Add this idea to my balcony note” is an instruction for one idea. “Keep new ideas for an existing project in its project note” is a rule Situate can use in future chats. Save the second kind of instruction in your working method. You can start with one rule; you don’t have to choose an organizational system. Unlike *About you* during xref:create-a-workspace.adoc#finish-setup[workspace setup], a working rule tells Situate what to do.
+
+On macOS, use *Settings* → *Workspace context* as described below. That section isn’t available in the iOS TestFlight beta.
 
 [[save-a-rule]]
 == Ask Situate to save one rule
 
-Start with something you already find yourself repeating. In a chat, ask Situate to update your working method. For example:
+Start with something you already find yourself repeating. Open *Settings* → *Workspace context*, then choose *Edit in chat* beside *Working method*. If you have no saved rules yet, choose *Write in chat*. Describe the change in your own words. For example:
 
 [.guide-input]
 .Example message
@@ -19,10 +21,8 @@ Say what should change from now on and what should stay as it is. Updating the r
 [[check-the-saved-rule]]
 == Check the saved rule
 
-Open *Files*, type `working-method.md` in *Find a file…*, and open the result. Check that the new rule says what you meant and that the other rules you want to keep are still there.
+Return to *Settings* → *Workspace context*. Under *Working method*, check that the new rule says what you meant and that the other rules you want to keep are still there.
 
-image::assets/working-method-example.webp["The working method shows the new rule for project notes alongside an existing rule about reviewing tasks",width=482,height=212]
-
-If the change is missing or doesn’t match what you asked for, ask Situate in chat to save or revise the rule.
+To change a rule yourself, select *Edit source*. Situate saves your changes as you type. Select *Read* to see the formatted result. Choose *Edit in chat* if you want Situate to help revise the rule.
 
 Try the rule in a new chat the next time you have an idea to keep. Name the project and check where Situate put the idea.

@@ -17,7 +17,18 @@ import type { SetupTransitionFrame } from "./setup-transition";
 const props = defineProps<{
   step: number;
   transition?: SetupTransitionFrame;
+  firstDay?: boolean;
 }>();
+const steps = computed(() =>
+  props.firstDay
+    ? [
+        t("workspace.createAWorkspace"),
+        t("onboarding.steps.access"),
+        t("firstDay.steps.explanation"),
+        t("firstDay.steps.about"),
+      ]
+    : c.value.steps,
+);
 const completed = (i: number) =>
   i < props.step ||
   !!(
@@ -31,10 +42,14 @@ const activation = (i: number) =>
     : 1;
 </script>
 <template>
-  <nav :aria-label="c.progress" class="setup-steps">
+  <nav
+    :aria-label="c.progress"
+    class="setup-steps"
+    :class="{ 'first-day-steps': firstDay }"
+  >
     <ol>
       <li
-        v-for="(label, i) in c.steps"
+        v-for="(label, i) in steps"
         :key="label"
         :class="{ active: i === step, done: completed(i) }"
         :aria-current="i === step ? 'step' : undefined"
@@ -100,6 +115,9 @@ const activation = (i: number) =>
         >
       </li>
     </ol>
+    <p v-if="firstDay" class="compact-step" aria-hidden="true">
+      {{ steps[step] }}
+    </p>
   </nav>
 </template>
 <style scoped>
@@ -123,6 +141,9 @@ li {
   font-size: var(--situate-text-caption);
   line-height: var(--situate-leading-compact);
   color: var(--situate-muted);
+}
+.compact-step {
+  display: none;
 }
 .step-label {
   display: grid;
@@ -207,6 +228,9 @@ li {
     grid-template-columns: repeat(5, minmax(0, 1fr));
     gap: var(--situate-space-4);
   }
+  .first-day-steps ol {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
   li {
     flex-direction: column;
     gap: var(--situate-space-2);
@@ -231,12 +255,20 @@ li {
     overflow: hidden;
     clip-path: inset(50%);
   }
-  .active .step-label {
+  .setup-steps:not(.first-day-steps) .active .step-label {
     position: static;
     width: auto;
     height: auto;
     overflow: visible;
     clip-path: none;
+  }
+  .compact-step {
+    display: block;
+    margin: var(--situate-space-2) 0 0;
+    text-align: center;
+    font-size: var(--situate-text-small);
+    font-weight: var(--situate-weight-emphasis);
+    line-height: var(--situate-leading-compact);
   }
 }
 @media (max-width: 500px) {

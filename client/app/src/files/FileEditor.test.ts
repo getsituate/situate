@@ -322,16 +322,21 @@ describe("file panes", () => {
     expect(button(editor, "Notes").attributes("aria-expanded")).toBe("false");
     expect(editor.findAll(".file-entry")).toHaveLength(0);
   });
-  it("keeps files with intentionally hidden parent directories accessible", async () => {
+  it("hides workspace context documents from browsing without blocking existing links", async () => {
+    const method = ".situate/working-method.md";
+    const about = ".situate-context-37eefda8-07a1-4ab9-a59c-101796c0d0dd.md";
     const { wrapper, session } = await setup(true, [
-      { path: ".situate/working-method.md", isDirectory: false },
+      { path: method, isDirectory: false },
+      { path: about, isDirectory: false },
     ]);
     wrapper.unmount();
-    const editor = await pane(session.id, "", { treeOpen: true });
-    expect(editor.findAll(".file-entry").map((entry) => entry.text())).toEqual([
+    const editor = await pane(session.id, method, { treeOpen: true });
+    expect(editor.get(".document-location h3").text()).toBe(
       "working-method.md",
-    ]);
-    expect(button(editor, "Notes").attributes("aria-expanded")).toBe("false");
+    );
+    expect(editor.findAll(".file-entry")).toHaveLength(0);
+    await editor.get('input[type="search"]').setValue("situate");
+    expect(editor.findAll(".file-entry")).toHaveLength(0);
   });
   it("retains open and closed folders when a file click remounts the pane", async () => {
     const { wrapper, session } = await setup(true, [

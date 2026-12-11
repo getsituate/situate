@@ -76,9 +76,18 @@ pub struct Snapshot {
     current: Option<Entry>,
     ai_setup: bool,
     onboarding: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    onboarding_flow: Option<OnboardingFlow>,
     failures: Vec<Failure>,
     error: Option<String>,
 }
+#[derive(Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+enum OnboardingFlow {
+    FirstDay,
+    Legacy,
+}
+
 #[derive(Clone)]
 struct Session {
     location: Location,
@@ -86,6 +95,7 @@ struct Session {
     window: String,
     files: Arc<super::files::Session>,
     operations: Arc<Mutex<()>>,
+    model_check: Arc<Mutex<Option<String>>>,
     preparation: Option<Arc<crate::workspace_preparation::PreparedWorkspace>>,
     opened_at: i64,
     ai_setup: bool,
@@ -104,6 +114,10 @@ impl AuthorizationSession {
 
     pub(crate) fn opened_at(&self) -> i64 {
         self.0.opened_at
+    }
+
+    pub(crate) fn model_check(&self) -> &Mutex<Option<String>> {
+        &self.0.model_check
     }
 
     pub(crate) fn file_context(&self) -> (Location, Arc<super::files::Session>) {
@@ -126,6 +140,7 @@ impl AuthorizationSession {
             window: "main".into(),
             files: Arc::new(super::files::Session::default()),
             operations: Arc::new(Mutex::new(())),
+            model_check: Default::default(),
             preparation: None,
             opened_at: 0,
             ai_setup: false,
@@ -553,7 +568,7 @@ fn native(
                 .transpose(),
             "inspect" => fs::inspect(path()?).map(Some),
             "create" => {
-                fs::create_for_onboarding(path()?, name.ok_or("native.workspace.name.required")?)
+                fs::create_for_first_day(path()?, name.ok_or("native.workspace.name.required")?)
                     .map(Some)
             }
             _ => Err("native.workspace.operation.unknownFolder".into()),
@@ -757,27 +772,31 @@ fn open_with_accent(
     window
         .set_title(&title)
         .map_err(|_| "native.workspace.window.presentFailed")?;
-    let (files, operations, diagnostic_identity, opened_at) = if let Some(index) = existing {
-        let session = inner.sessions.remove(index);
-        (
-            session.files,
-            session.operations,
-            session.diagnostic_identity,
-            session.opened_at,
-        )
-    } else {
-        (
-            Arc::new(super::files::Session::default()),
-            Arc::new(Mutex::new(())),
-            admit_diagnostic_identity(app, &location),
-            crate::plugin_scheduling::now(),
-        )
-    };
+    let (files, operations, model_check, diagnostic_identity, opened_at) =
+        if let Some(index) = existing {
+            let session = inner.sessions.remove(index);
+            (
+                session.files,
+                session.operations,
+                session.model_check,
+                session.diagnostic_identity,
+                session.opened_at,
+            )
+        } else {
+            (
+                Arc::new(super::files::Session::default()),
+                Arc::new(Mutex::new(())),
+                Default::default(),
+                admit_diagnostic_identity(app, &location),
+                crate::plugin_scheduling::now(),
+            )
+        };
     super::localization::initialize(app, &location);
     inner.sessions.push(Session {
         diagnostic_identity,
         files,
         operations,
+        model_check,
         preparation,
         location,
         opened_at,
@@ -988,22 +1007,42 @@ pub fn setup(app: &tauri::AppHandle) -> Result<(), Box<dyn std::error::Error>> {
     });
     Ok(())
 }
+fn stored_onboarding_flow(root: &Path, scope: &str) -> Result<Option<OnboardingFlow>, String> {
+    use situate_core::{
+        ai_storage::Storage,
+        first_day::{FirstDay, Stage},
+        onboarding,
+    };
+    let storage = Storage::open(root, scope).map_err(|_| "native.onboarding.storage.failed")?;
+    if cfg!(desktop)
+        && let Some(stage) = FirstDay(&storage).stage()?
+    {
+        return Ok((stage != Stage::Complete).then_some(OnboardingFlow::FirstDay));
+    }
+    Ok(onboarding::OnboardingStorage::from_storage(storage)
+        .load()?
+        .record
+        .filter(|record| !record.entered && record.step != onboarding::Step::Complete)
+        .map(|_| OnboardingFlow::Legacy))
+}
+
+#[cfg(test)]
 fn stored_onboarding_incomplete(root: &Path, scope: &str) -> Result<bool, String> {
-    Ok(
-        situate_core::onboarding::OnboardingStorage::open(root, scope)?
-            .load()?
-            .record
-            .is_some_and(|record| {
-                !record.entered && record.step != situate_core::onboarding::Step::Complete
-            }),
-    )
+    stored_onboarding_flow(root, scope).map(|flow| flow.is_some())
+}
+
+fn onboarding_flow(
+    app: &tauri::AppHandle,
+    location: &Location,
+) -> Result<Option<OnboardingFlow>, String> {
+    match crate::files::local_root(app, location)? {
+        Some(root) => stored_onboarding_flow(&root, &location.id),
+        None => Ok(None),
+    }
 }
 
 fn onboarding_incomplete(app: &tauri::AppHandle, location: &Location) -> Result<bool, String> {
-    match crate::files::local_root(app, location)? {
-        Some(root) => stored_onboarding_incomplete(&root, &location.id),
-        None => Ok(false),
-    }
+    onboarding_flow(app, location).map(|flow| flow.is_some())
 }
 
 fn restore(inner: &mut Inner, app: &tauri::AppHandle) {
@@ -1034,6 +1073,20 @@ pub async fn workspace_snapshot(
         } else {
             inner.sessions.iter().find(|s| s.window == window.label())
         };
+        let flow = current.map_or(Ok(None), |session| onboarding_flow(&app, &session.location));
+        let onboarding = flow.as_ref().map_or(true, Option::is_some);
+        let onboarding_flow = if cfg!(desktop) {
+            flow.ok().flatten()
+        } else {
+            None
+        };
+        #[cfg(all(feature = "native-smoke", desktop))]
+        let onboarding_flow = onboarding_flow.filter(|flow| {
+            *flow != OnboardingFlow::Legacy
+                || !current.is_some_and(|session| {
+                    crate::agent_e2e::uses_legacy_onboarding_fixture(&session.location)
+                })
+        });
         Ok(Snapshot {
             ready: inner.ready,
             mobile: cfg!(mobile),
@@ -1046,8 +1099,8 @@ pub async fn workspace_snapshot(
                 .collect(),
             current: current.map(|s| Entry::from(&s.location)),
             ai_setup: current.is_some_and(|s| s.ai_setup),
-            onboarding: current
-                .is_some_and(|s| onboarding_incomplete(&app, &s.location).unwrap_or(true)),
+            onboarding,
+            onboarding_flow,
             failures: inner.failures.clone(),
             error: inner.error.clone(),
         })
@@ -1820,6 +1873,7 @@ pub(crate) fn test_workspaces(sessions: &[(&str, Location)]) -> Workspaces {
                     window: (*window).to_owned(),
                     files: Arc::new(crate::files::Session::default()),
                     operations: Arc::new(Mutex::new(())),
+                    model_check: Default::default(),
                     preparation: None,
                     opened_at: 0,
                     ai_setup: false,
@@ -1963,6 +2017,53 @@ mod scope_tests {
     ) -> Result<&'a Location, String> {
         scoped_session(sessions, window, expected, mobile).map(|session| &session.location)
     }
+    #[cfg(desktop)]
+    #[test]
+    fn desktop_reports_first_day_only_for_unfinished_new_workspaces() {
+        use situate_core::{
+            ai_storage::Storage,
+            first_day::{Action, FirstDay, Stage},
+        };
+        let parent = tempfile::tempdir().unwrap();
+        let workspace =
+            situate_core::workspaces::create_for_first_day(parent.path(), "New").unwrap();
+        let root = Path::new(&workspace.handle);
+        assert_eq!(
+            serde_json::to_value(stored_onboarding_flow(root, &workspace.id).unwrap()).unwrap(),
+            "firstDay"
+        );
+        let storage = Storage::open(root, &workspace.id).unwrap();
+        let first_day = FirstDay(&storage);
+        let mut snapshot = first_day.load(false).unwrap();
+        for action in [
+            Action::Verified,
+            Action::Navigate {
+                stage: Stage::Plugins,
+            },
+            Action::Navigate {
+                stage: Stage::About,
+            },
+            Action::Complete {
+                context: String::new(),
+            },
+        ] {
+            snapshot = first_day.update(snapshot.revision, action, true).unwrap();
+        }
+        assert!(
+            stored_onboarding_flow(root, &workspace.id)
+                .unwrap()
+                .is_none()
+        );
+        let legacy = situate_core::workspaces::create_for_onboarding(parent.path(), "Old").unwrap();
+        assert_eq!(
+            serde_json::to_value(
+                stored_onboarding_flow(Path::new(&legacy.handle), &legacy.id).unwrap()
+            )
+            .unwrap(),
+            "legacy"
+        );
+    }
+
     fn session(id: &str, window: &str) -> Session {
         Session {
             diagnostic_identity: None,
@@ -1978,6 +2079,7 @@ mod scope_tests {
             opened_at: 0,
             files: Arc::new(crate::files::Session::default()),
             operations: Arc::new(Mutex::new(())),
+            model_check: Default::default(),
             preparation: None,
         }
     }

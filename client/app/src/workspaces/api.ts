@@ -20,6 +20,7 @@ export interface Snapshot {
   current: Workspace | null;
   aiSetup?: boolean;
   onboarding?: boolean;
+  onboardingFlow?: "firstDay" | "legacy";
   failures: { location: Workspace; message: string }[];
   error: string | null;
 }

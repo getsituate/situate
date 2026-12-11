@@ -293,6 +293,17 @@ pub(crate) fn uses_discovered_fixture() -> bool {
         .is_some_and(|env| env.config.journey == "onboarding" && env.config.mode == "fixture")
 }
 
+#[cfg(desktop)]
+pub(crate) fn uses_legacy_onboarding_fixture(
+    location: &situate_core::workspaces::Location,
+) -> bool {
+    ENVIRONMENT.get().is_some_and(|env| {
+        env.config.journey == "onboarding"
+            && location.kind == "path"
+            && Path::new(&location.handle) == env.config.workspace_root.join("workspaces/Alpha")
+    })
+}
+
 pub(crate) fn enabled() -> bool {
     ENVIRONMENT.get().is_some()
 }

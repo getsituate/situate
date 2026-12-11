@@ -6,6 +6,11 @@ import { closeChats, refreshWorkspaceChats, type ChatState } from "../ai/chat";
 import type { ContentReference } from "../files/content-reference";
 import ChatPane from "./ChatPane.vue";
 import { onboardingSession, retainOnboarding } from "../onboarding/session";
+import {
+  closeFirstDay,
+  loadFirstDay,
+  startFirstStepKey,
+} from "../onboarding/first-day";
 import { newOnboardingRecord } from "../onboarding/types";
 import { setupQuestion } from "../onboarding/questions";
 import { dictation, noticePresentation } from "../dictation/runtime";
@@ -30,6 +35,7 @@ enableAutoUnmount(afterEach);
 afterEach(() => {
   vi.unstubAllGlobals();
   closeChats([]);
+  closeFirstDay([]);
   retainOnboarding([]);
 });
 const services = new Map<string, ReturnType<typeof service>>();
@@ -406,6 +412,77 @@ test.each([false, true])(
     wrapper.unmount();
   },
 );
+
+test("offers First Steps only in ready ordinary chats without history", async () => {
+  const chat = service();
+  chat.state.transcript = [];
+  mocks.chat.mockReturnValue(chat);
+  const record = {
+    stage: "complete",
+    context: "",
+    showSuggestions: true,
+    started: { email: "email-draft" },
+  };
+  let firstDay = () => ({ revision: "first", record });
+  mocks.invoke.mockImplementation(async (command: string) => {
+    if (command === "first_day_load") return firstDay();
+    if (command === "first_day_has_tasks") return null;
+    return { files: [] };
+  });
+  await loadFirstDay("one");
+  const wrapper = mount(ChatPane, {
+    props: { workspaceScope: "one", conversationId: "topic", embedded: true },
+    global: { provide: { [startFirstStepKey]: vi.fn() } },
+  });
+  const firstSteps = () => wrapper.find(".first-steps");
+  expect(firstSteps().exists()).toBe(true);
+  expect(
+    firstSteps()
+      .findAll(".recommendations [data-first-step]")
+      .map((button) => button.attributes("data-first-step")),
+  ).toEqual(["workingMethod", "notes"]);
+  expect(firstSteps().findAll('[data-first-step="notes"]')).toHaveLength(1);
+  expect(firstSteps().get(".more").attributes("aria-expanded")).toBe("false");
+  await wrapper.setProps({ conversationId: "email-draft" });
+  expect(firstSteps().exists()).toBe(false);
+  await wrapper.setProps({ conversationId: "topic" });
+  chat.state.development = { version: 2 };
+  await nextTick();
+  expect(firstSteps().exists()).toBe(false);
+  chat.state.development = undefined;
+  const status = chat.state.status;
+  chat.state.status = null;
+  await nextTick();
+  expect(firstSteps().exists()).toBe(false);
+  chat.state.status = status;
+  chat.state.transcript = [
+    { role: "user", content: "An earlier message", timestamp: 1 },
+  ];
+  await nextTick();
+  expect(firstSteps().exists()).toBe(false);
+  chat.state.transcript = [];
+  firstDay = () => ({
+    revision: "last",
+    record: {
+      ...record,
+      started: {
+        email: "email-draft",
+        plugins: "p",
+        theme: "t",
+        workingMethod: "m",
+        taskView: "v",
+        documents: "d",
+        notes: "n",
+        week: "w",
+      },
+    },
+  });
+  await loadFirstDay("one");
+  await nextTick();
+  expect(firstSteps().exists()).toBe(false);
+  expect(wrapper.findComponent({ name: "ChatGreeting" }).exists()).toBe(true);
+  expect(wrapper.get("textarea").element.value).toBe("Shared draft");
+});
 
 function pane(props: Record<string, unknown> = {}, stubTranscript = true) {
   const wrapper = mount(ChatPane, {

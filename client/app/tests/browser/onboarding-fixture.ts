@@ -46,6 +46,9 @@ export async function onboardingFixture(
     files?: { path: string; text: string; html: string }[];
     instructionHtml?: string;
     failFirstLoad?: boolean;
+    flow?: "firstDay" | "legacy";
+    failFirstModelCheck?: boolean;
+    german?: boolean;
   } = {},
 ) {
   await workspaceFixture(
@@ -75,6 +78,13 @@ export async function onboardingFixture(
           }),
       aiHoldResponse: options.holdResponse,
       aiResponseText: "The requested work is available in this conversation.",
+      ...(options.german && {
+        localization: {
+          language: "de",
+          formats: { time: "24", date: "dmy-dot", number: "comma-dot" },
+          writable: true,
+        },
+      }),
     },
   );
   await page.addInitScript(
@@ -93,6 +103,40 @@ export async function onboardingFixture(
       let serial = Number(sessionStorage.getItem("setup-revision") ?? 1);
       let failProgressSave = false;
       let failLoad = options.failFirstLoad ?? false;
+      let failCheck = options.failFirstModelCheck ?? false;
+      let verified =
+        options.flow === "firstDay" &&
+        sessionStorage.getItem("first-day-verified") === "true";
+      let flow = options.flow;
+      let firstDay = JSON.parse(
+        sessionStorage.getItem("first-day-progress") ?? "null",
+      ) ?? {
+        stage: "access",
+        context: "",
+        showSuggestions: true,
+        started: {},
+      };
+      let firstDayRevision = Number(
+        sessionStorage.getItem("first-day-revision") ?? 1,
+      );
+      function firstDaySnapshot() {
+        return {
+          record: flow === "firstDay" ? structuredClone(firstDay) : null,
+          revision:
+            flow === "firstDay"
+              ? firstDayRevision.toString(16).padStart(40, "0")
+              : null,
+          verified,
+        };
+      }
+      function saveFirstDay() {
+        sessionStorage.setItem("first-day-progress", JSON.stringify(firstDay));
+        sessionStorage.setItem(
+          "first-day-revision",
+          String(++firstDayRevision),
+        );
+        return firstDaySnapshot();
+      }
       let importHeld = false;
       const files = new Map<string, string>(
         JSON.parse(sessionStorage.getItem("setup-files") ?? "null") ?? [
@@ -802,9 +846,81 @@ export async function onboardingFixture(
         if (command === "workspace_snapshot")
           return {
             ...((await original(command, args)) as object),
-            onboarding: !record.entered && record.step !== "complete",
-            aiSetup: !record.entered && record.step !== "complete",
+            onboarding:
+              !record.entered &&
+              record.step !== "complete" &&
+              firstDay.stage !== "complete",
+            aiSetup:
+              !record.entered &&
+              record.step !== "complete" &&
+              firstDay.stage !== "complete",
+            onboardingFlow:
+              record.entered ||
+              record.step === "complete" ||
+              firstDay.stage === "complete"
+                ? undefined
+                : flow,
           };
+        if (command === "first_day_load") return firstDaySnapshot();
+        if (command === "first_day_update") {
+          if (
+            flow !== "firstDay" ||
+            args.expectedRevision !== firstDaySnapshot().revision
+          )
+            throw "native.onboarding.storage.conflict";
+          const change = args.action as {
+            type: string;
+            stage?: string;
+            context?: string;
+            visible?: boolean;
+            suggestion?: string;
+          };
+          if (change.type === "verified") {
+            if (!verified) throw "onboarding.accessRequired";
+            if (firstDay.stage === "access") firstDay.stage = "overview";
+          } else if (change.type === "navigate") firstDay.stage = change.stage;
+          else if (change.type === "context") firstDay.context = change.context;
+          else if (change.type === "complete") {
+            firstDay.stage = "complete";
+            firstDay.context = change.context?.trim() ?? "";
+          } else if (change.type === "showSuggestions")
+            firstDay.showSuggestions = change.visible;
+          else if (change.type === "dismissSuggestion")
+            firstDay.dismissed = [
+              ...new Set([...(firstDay.dismissed ?? []), change.suggestion]),
+            ];
+          else throw new Error("Unexpected First Day action");
+          return saveFirstDay();
+        }
+        if (command === "first_day_start_suggestion") {
+          const suggestion = String(args.suggestion);
+          const existing = firstDay.started[suggestion];
+          if (existing)
+            return { snapshot: firstDaySnapshot(), conversationId: existing };
+          const id = crypto.randomUUID();
+          firstDay.started[suggestion] = id;
+          native.saveRecord(String(args.scope), {
+            version: 2,
+            id,
+            revision: 1,
+            ...(["theme", "plugins", "taskView"].includes(suggestion)
+              ? { development: { version: 2 as const } }
+              : {}),
+            title: String(args.title),
+            draft: String(args.prompt),
+            messages: [],
+          });
+          return { snapshot: saveFirstDay(), conversationId: id };
+        }
+        if (
+          command === "workspace_action" &&
+          args.action === "create" &&
+          flow === "legacy"
+        ) {
+          const created = await original(command, args);
+          if (created) flow = "firstDay";
+          return created;
+        }
         if (command === "onboarding_load") {
           if (failLoad) {
             failLoad = false;
@@ -834,7 +950,8 @@ export async function onboardingFixture(
           command === "workspace_action" &&
           args.action === "ai-setup-done" &&
           !record.entered &&
-          record.step !== "complete"
+          record.step !== "complete" &&
+          firstDay.stage !== "complete"
         )
           throw "native.onboarding.storage.incomplete";
         if (command === "files_request") {
@@ -939,6 +1056,14 @@ export async function onboardingFixture(
         }
         if (command === "ai_model_check") {
           turns.push({ conversation: "", stage: "check", context: {} });
+          if (failCheck) {
+            failCheck = false;
+            throw "onboarding.modelCheckFailed";
+          }
+          if (flow === "firstDay") {
+            verified = true;
+            sessionStorage.setItem("first-day-verified", "true");
+          }
           return;
         }
         if (command === "ai_model_check_cancel") return;
