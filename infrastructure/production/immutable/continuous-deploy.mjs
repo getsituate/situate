@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { setTimeout as wait } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { childEnvironment, configuration } from "../../website/config.mjs";
-import { rollOut } from "../continuous-rollout.mjs";
+import { rollOut, rolloutSteps } from "../continuous-rollout.mjs";
 import { deploymentGate } from "../hosting-deployment.mjs";
 import {
   discoverProduction,
@@ -503,10 +503,13 @@ async function main() {
     console.log("The verified host already matches the hosting inputs.");
     return;
   }
-  ensure(
-    env.HOSTING_DIRECT_API_ENABLED === "true",
-    "Approve the direct Hetzner cutover and disable all previous write paths before setting HOSTING_DIRECT_API_ENABLED.",
-  );
+  if (env.HOSTING_DIRECT_API_ENABLED !== "true") {
+    console.error(
+      "Approve the direct Hetzner cutover and disable previous write paths before setting HOSTING_DIRECT_API_ENABLED.",
+    );
+    process.exitCode = 1;
+    return;
+  }
   const directory = mkdtempSync(join(tmpdir(), "situate-hosting-"));
   try {
     await deploy(directory, env, revision, gate);
@@ -561,7 +564,16 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   try {
     await main();
   } catch (error) {
-    console.error(error.message);
+    const step = rolloutSteps.find(
+      (name) =>
+        error instanceof Error &&
+        error.message.startsWith(`Deployment stopped at ${name}:`),
+    );
+    console.error(
+      step
+        ? `Production deployment stopped at ${step}.`
+        : "Production deployment stopped.",
+    );
     console.error(
       "Inspect the GitHub deployment record, Hetzner and DNS before retrying or clearing the gate.",
     );

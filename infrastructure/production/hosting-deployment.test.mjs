@@ -493,6 +493,6 @@ test("deployment CLI reports a fixed diagnostic when authorization is absent", (
   assert.equal(result.status, 1);
   assert.equal(
     result.stderr,
-    "Production deployment requires an authorized run on protected main.\nInspect the GitHub deployment record, Hetzner and DNS before retrying or clearing the gate.\n",
+    "Production deployment stopped.\nInspect the GitHub deployment record, Hetzner and DNS before retrying or clearing the gate.\n",
   );
 });
