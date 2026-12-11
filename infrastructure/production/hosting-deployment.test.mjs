@@ -9,6 +9,7 @@ import {
 import { probeReleaseHost } from "../releases/hosting-readiness.mjs";
 import {
   deploymentGate,
+  deploymentRequestDiagnostic,
   hostingReadiness,
   HostingReadUnavailable,
   observeHostingProducer,
@@ -214,6 +215,56 @@ test("retries a transient GitHub read failure but never retries a write", async 
   });
   await assert.rejects(gate.begin(), /request failed \(503\)/);
   assert.deepEqual(methods, ["GET", "GET", "POST"]);
+});
+
+test("a connection failure retries one read but does not replay a deployment write", async () => {
+  const calls = [];
+  const gate = deploymentGate({
+    token: "fixture",
+    revision,
+    runId: "123",
+    fetchImpl: async (_url, { method }) => {
+      calls.push(method);
+      if (calls.length === 2) return Response.json([]);
+      throw new Error("Untrusted transport detail");
+    },
+  });
+  await assert.rejects(
+    gate.begin(),
+    (error) =>
+      deploymentRequestDiagnostic(error) ===
+      "GitHub: Create hosting operation did not complete.",
+  );
+  assert.deepEqual(calls, ["GET", "GET", "POST"]);
+});
+
+test("gate diagnostics report which operation GitHub rejected without logging its response body", async () => {
+  for (const [failPath, expected] of [
+    ["deployments", "GitHub: Create hosting operation returned HTTP 403."],
+    ["statuses", "GitHub: Update hosting operation status returned HTTP 403."],
+  ]) {
+    const gate = deploymentGate({
+      token: "fixture",
+      revision,
+      runId: "123",
+      fetchImpl: async (url, { method }) => {
+        if (method === "GET") return Response.json([]);
+        if (url.pathname.endsWith(failPath))
+          return Response.json(
+            { message: "Untrusted error detail" },
+            { status: 403 },
+          );
+        return Response.json(verified);
+      },
+    });
+    await assert.rejects(
+      gate.begin(),
+      (error) =>
+        deploymentRequestDiagnostic(
+          new Error("Rollout wrapper", { cause: error }),
+        ) === expected,
+    );
+  }
 });
 
 test("readiness distinguishes transient deployment reads from permission errors", async () => {

@@ -57,7 +57,8 @@ test("failed qualification and rehearsal never create a production deployment re
 test("an unresolved deployment or failed stage leaves the old host alone", async () => {
   for (const failure of ["begin", "stage", "prepare"]) {
     const { calls, run } = fixture(failure);
-    await assert.rejects(run(), /stopped at (stage|prepare)/);
+    const stoppedAt = failure === "begin" ? "open-deployment" : failure;
+    await assert.rejects(run(), new RegExp(`stopped at ${stoppedAt}`));
     assert.ok(!calls.includes("fence") && !calls.includes("success"));
     assert.equal(calls.includes("stage"), failure !== "begin");
   }
