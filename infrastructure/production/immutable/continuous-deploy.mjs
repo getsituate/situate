@@ -8,7 +8,10 @@ import { setTimeout as wait } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { childEnvironment, configuration } from "../../website/config.mjs";
 import { rollOut, rolloutSteps } from "../continuous-rollout.mjs";
-import { deploymentGate } from "../hosting-deployment.mjs";
+import {
+  deploymentGate,
+  deploymentRequestDiagnostic,
+} from "../hosting-deployment.mjs";
 import {
   discoverProduction,
   hetzner,
@@ -557,7 +560,7 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   try {
     await main();
   } catch (error) {
-    const step = rolloutSteps.find(
+    const step = ["open-deployment", ...rolloutSteps].find(
       (name) =>
         error instanceof Error &&
         error.message.startsWith(`Deployment stopped at ${name}:`),
@@ -567,6 +570,8 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
         ? `Production deployment stopped at ${step}.`
         : "Production deployment stopped.",
     );
+    const requestDiagnostic = deploymentRequestDiagnostic(error);
+    if (requestDiagnostic) console.error(requestDiagnostic);
     console.error(
       "Inspect the GitHub deployment record, Hetzner and DNS before retrying or clearing the gate.",
     );

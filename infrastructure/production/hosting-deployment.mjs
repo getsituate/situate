@@ -5,7 +5,40 @@ const environment = "hosting-production-operation";
 const collection = `https://api.github.com/repos/${repo}/deployments`;
 const validDeploymentId = (id) => Number.isSafeInteger(id) && id > 0;
 
-export class HostingReadUnavailable extends Error {}
+const deploymentActions = {
+  find: "Read hosting operation",
+  statuses: "Read hosting operation statuses",
+  open: "Create hosting operation",
+  transition: "Update hosting operation status",
+};
+
+class HostingDeploymentRequestError extends Error {
+  constructor(message, action, status) {
+    super(message);
+    this.action = action;
+    this.status = status;
+  }
+}
+
+export class HostingReadUnavailable extends HostingDeploymentRequestError {}
+
+export function deploymentRequestDiagnostic(error) {
+  const request =
+    error instanceof HostingDeploymentRequestError ? error : error?.cause;
+  if (
+    !(request instanceof HostingDeploymentRequestError) ||
+    !Object.hasOwn(deploymentActions, request.action)
+  )
+    return null;
+  const action = deploymentActions[request.action];
+  if (
+    Number.isInteger(request.status) &&
+    request.status >= 100 &&
+    request.status <= 599
+  )
+    return `GitHub: ${action} returned HTTP ${request.status}.`;
+  return `GitHub: ${action} did not complete.`;
+}
 
 const retryableRead = ({ status, headers }) =>
   [429, 500, 502, 503, 504].includes(status) ||
@@ -28,6 +61,13 @@ function deploymentsApi(token, fetchImpl) {
         url.searchParams.set("environment", environment);
       url.searchParams.set("per_page", "1");
     }
+    const action = body
+      ? deploymentId === undefined
+        ? "open"
+        : "transition"
+      : deploymentId === undefined
+        ? "find"
+        : "statuses";
     for (let attempt = 0; ; attempt += 1) {
       let response;
       try {
@@ -44,23 +84,34 @@ function deploymentsApi(token, fetchImpl) {
           signal: AbortSignal.timeout(15_000),
         });
       } catch {
-        const ErrorType = body ? Error : HostingReadUnavailable;
+        if (!body && attempt === 0) continue;
+        const ErrorType = body
+          ? HostingDeploymentRequestError
+          : HostingReadUnavailable;
         throw new ErrorType(
           "GitHub deployment status request did not complete.",
+          action,
         );
       }
       if (response.ok) {
         try {
           return await response.json();
         } catch {
-          throw new Error("GitHub returned invalid deployment status data.");
+          throw new HostingDeploymentRequestError(
+            "GitHub returned invalid deployment status data.",
+            action,
+          );
         }
       }
       if (body || attempt === 1 || ![502, 503, 504].includes(response.status)) {
         const ErrorType =
-          !body && retryableRead(response) ? HostingReadUnavailable : Error;
+          !body && retryableRead(response)
+            ? HostingReadUnavailable
+            : HostingDeploymentRequestError;
         throw new ErrorType(
           `GitHub deployment status request failed (${response.status}).`,
+          action,
+          response.status,
         );
       }
     }
