@@ -299,12 +299,10 @@ sudo -n rm -rf -- "$HOME/build"
 
 
 def boot_data(operator, publisher, token):
-    text = (HERE.parent / 'terraform/immutable-cloud-init.yaml.tftpl').read_text()
-    text = re.sub(r'^%\{[^\n]+\}\n', '', text, flags=re.MULTILINE)
-    for label, value in {'operator_public_key': operator, 'ssh_public_key': publisher, 'enrollment_token': token}.items():
-        text = text.replace('${jsonencode(' + label + ')}', json.dumps(value))
-    require('${' not in text and '%{' not in text, 'Unrendered candidate bootstrap template.')
-    return text
+    text = (HERE / 'cloud-init.yaml.tmpl').read_text()
+    values = {'OPERATOR': operator, 'PUBLISHER': publisher, 'ENROLLMENT': token}
+    return re.sub(r'\b(OPERATOR|PUBLISHER|ENROLLMENT)_VALUE\b',
+                  lambda match: json.dumps(values[match[1]]), text)
 
 
 def firewall_rules(client, ports, offline=False):
@@ -721,7 +719,7 @@ def checkpoint_scope(ref, mode, origin, run_id, attempt, production):
     if mode == 'full':
         require(not origin, 'Full rehearsal cannot target a previous run.')
         return f'sit-prod-{run_id}-{attempt}' if production else f'sit-ci-{run_id}-{attempt}'
-    require(not production and ref == 'refs/heads/hosting-api-rollout',
+    require(not production and ref == 'refs/heads/immutable-infrastructure',
             'Checkpoints are restricted to the isolated API rehearsal branch.')
     if mode == 'start':
         require(not origin and attempt == '1', 'Start a new checkpoint rehearsal in a fresh workflow run.')
@@ -757,14 +755,14 @@ def main():
     if production:
         authorized = ref == 'refs/heads/main' and event in {'push', 'workflow_dispatch'}
     else:
-        authorized = ((ref == 'refs/heads/immutable-infrastructure' and event in {'push', 'workflow_dispatch'}) or
-                      (ref == 'refs/heads/hosting-api-rollout' and event == 'workflow_dispatch'))
+        authorized = ref == 'refs/heads/immutable-infrastructure' and event in {'push', 'workflow_dispatch'}
     require(authorized and os.environ.get('GITHUB_REPOSITORY') == 'getsituate/situate',
             'Unexpected qualification repository or ref.')
     run_id = os.environ.get('GITHUB_RUN_ID', '')
     attempt = os.environ.get('GITHUB_RUN_ATTEMPT', '')
     require(re.fullmatch('[0-9]{1,16}', run_id) and re.fullmatch('[0-9]{1,3}', attempt), 'Invalid GitHub run identity.')
     mode = os.environ.get('REHEARSAL_HANDOFF') or 'full'
+    require(mode == 'full' or event == 'workflow_dispatch', 'Checkpoint actions require a manual rehearsal dispatch.')
     scope = checkpoint_scope(ref, mode, os.environ.get('REHEARSAL_ORIGIN', ''), run_id, attempt, production)
     cloud = Cloud(os.environ.get('HCLOUD_TOKEN' if production else 'HCLOUD_REHEARSAL_TOKEN'), scope)
     if args == ['cleanup']:
@@ -777,7 +775,7 @@ def main():
         execute_checkpoint(cloud, revision, mode)
     else:
         qualify(cloud, revision, Path(args[1]) if production else None,
-                api_handoff=ref == 'refs/heads/hosting-api-rollout')
+                api_handoff=not production)
 
 
 if __name__ == '__main__':

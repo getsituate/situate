@@ -197,7 +197,7 @@ test("retired preview DNS commands reject operations without invoking Terraform"
     );
     assert.equal(result.status, 1);
     assert.match(result.stderr, /retired/);
-    assert.match(result.stderr, /infrastructure\/production\/terraform\.mjs/);
+    assert.match(result.stderr, /Manage the existing reboot CNAME in Hetzner/);
   }
   assert.equal(existsSync(marker), false);
   assert.match(

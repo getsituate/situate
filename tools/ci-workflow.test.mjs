@@ -126,7 +126,6 @@ const workflowActions = new Map([
     "deploy-architecture",
     ["actions/upload-pages-artifact", "actions/deploy-pages"],
   ],
-  ["deploy-hosting", ["hashicorp/setup-terraform"]],
   ["deploy-website", ["actions/upload-artifact"]],
   ["publish-macos", ["./.github/workflows/slack-notify.yml"]],
   [
@@ -140,7 +139,6 @@ const workflowActions = new Map([
   ],
   ["sonarcloud", ["SonarSource/sonarqube-scan-action"]],
   ["verify", ["actions/upload-artifact", "actions/attest-build-provenance"]],
-  ["verify-hosting", ["hashicorp/setup-terraform"]],
 ]);
 
 function isAllowedAction(workflow, reference) {
@@ -220,12 +218,10 @@ test("workflows use the shared CLI and pinned actions", () => {
           ? /^(?:node infrastructure\/production\/immutable\/continuous-deploy\.mjs|(?:timeout --signal=TERM --kill-after=30s 24m )?python3 -B infrastructure\/production\/immutable\/github-rehearsal\.py(?: cleanup)?)$/
           : name === "deploy-website"
             ? /^(?:node tools\/wait-for-hosting\.mjs(?: --check)?|python3 tools\/pipeline-bootstrap\.py|node tools\/npm-ci\.mjs client|node website\/site\.mjs --build|python3 tools\/pipeline-container\.py website prepared website\/dist|python3 infrastructure\/production\/immutable\/website_content\.py deploy website\/dist "\$WEBSITE_SOURCE_REVISION")$/
-            : name === "verify-hosting" && match[1].startsWith("terraform ")
-              ? /^terraform -chdir=infrastructure\/production\/terraform (?:init -backend=false -input=false -lockfile=readonly|validate)$/
-              : ["verify", "release-macos"].includes(name) &&
-                  match[1].endsWith(".ps1")
-                ? /^\.\/tools\/(?:build-windows-installer-preview|probe-windows-webview2|test-windows(?:-release)?-arm64)\.ps1$/
-                : /^(?:python tools\/pipeline-bootstrap\.py|python3 tools\/pipeline-(?:bootstrap|container)\.py|node tools\/[a-z-]+\.mjs)(?: [a-z-]+)*(?: --[a-z-]+(?: [a-z-]+)?)*$/,
+            : ["verify", "release-macos"].includes(name) &&
+                match[1].endsWith(".ps1")
+              ? /^\.\/tools\/(?:build-windows-installer-preview|probe-windows-webview2|test-windows(?:-release)?-arm64)\.ps1$/
+              : /^(?:python tools\/pipeline-bootstrap\.py|python3 tools\/pipeline-(?:bootstrap|container)\.py|node tools\/[a-z-]+\.mjs)(?: [a-z-]+)*(?: --[a-z-]+(?: [a-z-]+)?)*$/,
       );
     }
     assert.match(workflow, /persist-credentials: false/);
@@ -832,6 +828,23 @@ test("paused releases skip planning and source work", () => {
     assert.match(job(workflow, id), /needs\.plan\.outputs\.enabled == 'true'/);
     assert.doesNotMatch(job(workflow, id), /concurrency:/);
   }
+});
+
+test("hosting CD uses the separately enabled provider workflow without Terraform credentials", () => {
+  const deploy = read("deploy-hosting");
+  const verify = read("verify-hosting");
+  const production = deploy.split("\n  production:\n")[1];
+  assert.match(production, /environment: hosting-production/);
+  assert.match(
+    production,
+    /HOSTING_DIRECT_API_ENABLED: \$\{\{ vars\.HOSTING_DIRECT_API_ENABLED \}\}/,
+  );
+  assert.match(production, /HCLOUD_TOKEN: \$\{\{ secrets\.HCLOUD_TOKEN \}\}/);
+  assert.match(production, /inputs\.handoff == 'full' && !inputs\.origin/);
+  assert.doesNotMatch(
+    deploy + verify,
+    /setup-terraform|TF_CLOUD_ORGANIZATION|SITUATE_HCP_WORKSPACE_ID|TF_TOKEN_app_terraform_io/,
+  );
 });
 
 test("hosting waiters can read producer runs without production write permissions", () => {

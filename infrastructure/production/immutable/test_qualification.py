@@ -111,28 +111,29 @@ class QualificationTest(unittest.TestCase):
         self.assertEqual([entry['id'] for entry in resources['images']], [3, 4])
 
     def test_experimental_dispatch_uses_only_the_rehearsal_project(self):
-        env = {'GITHUB_REPOSITORY': 'getsituate/situate', 'GITHUB_REF': 'refs/heads/hosting-api-rollout',
+        env = {'GITHUB_REPOSITORY': 'getsituate/situate', 'GITHUB_REF': 'refs/heads/immutable-infrastructure',
+               'REHEARSAL_HANDOFF': 'start', 'GITHUB_OUTPUT': '/fixture/output',
                'GITHUB_EVENT_NAME': 'workflow_dispatch', 'GITHUB_RUN_ID': '42', 'GITHUB_RUN_ATTEMPT': '1',
                'GITHUB_SHA': 'a' * 40, 'HCLOUD_REHEARSAL_TOKEN': 'test-token', 'HCLOUD_TOKEN': 'unused'}
         with patch.dict(rehearsal.os.environ, env, clear=True), patch.object(
                 rehearsal.sys, 'argv', ['github-rehearsal.py']), patch.object(
                 rehearsal, 'run', return_value=Mock(stdout=b'a' * 40)), patch.object(
                 rehearsal, 'Cloud', return_value=Mock()) as cloud, patch.object(
-                rehearsal, 'qualify') as qualify:
+                rehearsal, 'execute_checkpoint') as execute_checkpoint:
             rehearsal.main()
             cloud.assert_called_once_with('test-token', 'sit-ci-42-1')
-            qualify.assert_called_once_with(cloud.return_value, 'a' * 40, None, api_handoff=True)
+            execute_checkpoint.assert_called_once_with(cloud.return_value, 'a' * 40, 'start')
 
         for event, args in (('push', []), ('workflow_dispatch', ['qualify-production', 'unused'])):
             with self.subTest(event=event, args=args), patch.dict(
                     rehearsal.os.environ, {**env, 'GITHUB_EVENT_NAME': event}, clear=True), patch.object(
                     rehearsal.sys, 'argv', ['github-rehearsal.py', *args]), patch.object(rehearsal, 'Cloud') as cloud:
-                with self.assertRaisesRegex(rehearsal.RehearsalError, 'Unexpected qualification repository or ref'):
+                with self.assertRaisesRegex(rehearsal.RehearsalError, 'manual rehearsal dispatch|Unexpected qualification repository or ref'):
                     rehearsal.main()
                 cloud.assert_not_called()
 
     def test_checkpoint_can_only_resume_a_different_isolated_first_attempt(self):
-        branch = 'refs/heads/hosting-api-rollout'
+        branch = 'refs/heads/immutable-infrastructure'
         for mode in ('advance', 'finish', 'cleanup'):
             self.assertEqual(rehearsal.checkpoint_scope(branch, mode, '42', '43', '1', False), 'sit-ci-42-1')
             for ref, origin, production in (

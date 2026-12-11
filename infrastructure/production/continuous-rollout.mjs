@@ -10,8 +10,6 @@ export const rolloutSteps = [
   "route",
   "verifyPublic",
   "resume",
-  "unprotect",
-  "retire",
 ];
 
 export async function rollOut(files, driver, gate) {
@@ -19,7 +17,7 @@ export async function rollOut(files, driver, gate) {
   const run = { completed: {} };
   for (const step of rolloutSteps) {
     try {
-      if (step === "stage") await gate.begin();
+      if (step === "stage") run.operationId = await gate.begin();
       const evidence = await driver.perform(step, run, files);
       if (evidence == null) throw new Error("Missing verification result.");
       run.completed[step] = evidence;

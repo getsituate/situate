@@ -168,7 +168,7 @@ test("the macOS probe requires baked provenance and private HTTPS on the verifie
   );
 });
 
-test("an app-only main revision can use the previously verified host with no HCP calls", async () => {
+test("an app-only main revision can use the previously verified host without a provider call", async () => {
   const { read, requests } = observe();
   assert.deepEqual(await read(), {
     ready: true,
@@ -493,6 +493,6 @@ test("deployment CLI reports a fixed diagnostic when authorization is absent", (
   assert.equal(result.status, 1);
   assert.equal(
     result.stderr,
-    "Production deployment stopped. Inspect the GitHub deployment gate, Terraform, Hetzner and DNS before retrying or clearing the gate.\n",
+    "Production deployment requires an authorized run on protected main.\nInspect the GitHub deployment record, Hetzner and DNS before retrying or clearing the gate.\n",
   );
 });

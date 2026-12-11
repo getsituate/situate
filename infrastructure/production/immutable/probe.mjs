@@ -87,7 +87,7 @@ export async function observeHost(expected, { token, fetcher = fetch } = {}) {
     server.status ===
       "running", "Hetzner server does not match the expected running image and generation.");
   const ipv4 = server.public_net?.ipv4?.ip;
-  // Hetzner returns a network, not the serving IPv6 address selected by Terraform.
+  // Hetzner returns the assigned IPv6 network rather than the address used by the apex.
   const assigned = server.public_net?.ipv6?.ip;
   const network =
     typeof assigned === "string" && /^([\da-f:]+)\/(\d{1,3})$/i.exec(assigned);

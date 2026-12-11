@@ -8,24 +8,18 @@ endif::[]
 The link:{architecture-repository-root}/docs/architecture/index.adoc#release-workflow[continuous release workflow] describes the selected target automation.
 The tools and operator gates below remain current until that automation and its native qualification are enabled.
 
-==== Infrastructure state and execution
+==== Infrastructure ownership and execution
 
-link:{architecture-repository-root}/docs/architecture/09-architecture-decisions/ADR-0014-host-production-state-in-hcp-terraform.adoc[ADR-0014] selects HCP Terraform for authoritative infrastructure state, separate from the Hetzner application host and developer disk.
-The production workspace uses Local execution: Terraform runs on the operator's machine, while HCP stores state versions and coordinates locking.
-The target GitHub Actions runner uses the same workspace, not a second state backend. Infrastructure CI applies are not enabled today.
-
-The production wrapper checks the organization, immutable workspace ID, execution mode and current state version before adoption.
-Plans are bound to that identity and their exact bytes; local inspection plans cannot be reused.
-Workspace setup, resource ownership handoff and restore verification remain operator gates, not consequences of adding configuration.
-Keep independent encrypted state exports and recoverable HCP account access; hosted history is not protection against account loss or workspace deletion.
-The link:{architecture-repository-root}/infrastructure/production/README.md[production runbook] describes credentials, operation boundaries and recovery.
+<<adr-0027,ADR-0027>> selects the Hetzner API for live server, attachment and DNS inventory. No independent infrastructure state file is needed.
+The protected GitHub workflow is the only automated writer. Its operation record blocks other hosting and publication runs until recovery is settled.
+The first direct API write requires explicit activation after the former write path has been disabled.
 
 [[immutable-production-host]]
-==== Immutable production hosting (target)
+==== Immutable production hosting
 
-link:{architecture-repository-root}/docs/architecture/09-architecture-decisions/ADR-0019-replace-production-hosts-from-versioned-images.adoc[ADR-0019] defines the replacement lifecycle for the Hetzner VM that serves the website and direct releases.
-The existing host remains authoritative until a separately approved cutover. The current checkout no longer exposes the in-place deployment commands.
-The link:{architecture-repository-root}/infrastructure/production/immutable/README.md[immutable hosting runbook] covers image qualification and the separately reviewed Terraform stages.
+<<adr-0019,ADR-0019>> defines replacement of the Hetzner VM that serves the website and direct releases.
+The current host remains authoritative until the replacement holds the same volume, serves the expected bytes and is verified through public DNS.
+The link:{architecture-repository-root}/infrastructure/production/immutable/README.md[immutable hosting runbook] covers qualification, cutover and recovery.
 
 [cols="2,3",options="header"]
 |===
@@ -38,8 +32,8 @@ The link:{architecture-repository-root}/infrastructure/production/immutable/READ
 |Apex A and AAAA records select the serving host. Fence the previous host before moving storage so clients with cached DNS cannot receive stale data. The domain, redirect behavior and public release URLs stay the same.
 |===
 
-After the one-time migration and explicit activation, changes to production infrastructure inputs merged to protected `main` trigger deployment automatically. Website-only, app-only and documentation-only changes do not trigger host replacement.
-The link:{architecture-repository-root}/docs/architecture/diagrams/immutable-production-host-cutover.svg[cutover diagram] shows the order of checks, traffic switch, and retirement.
+After explicit activation, changes to host image inputs on protected `main` trigger deployment automatically. Retire the fenced predecessor separately before another host replacement. Website-only, app-only and documentation-only changes do not trigger host replacement.
+The link:{architecture-repository-root}/docs/architecture/diagrams/immutable-production-host-cutover.svg[cutover diagram] shows the order of checks and the traffic switch. Its dashed final step requires separate retirement approval.
 The GitHub-hosted job stops on failure. The isolated image rehearsal finishes before the job opens the production recovery record, as described in <<adr-0023,ADR-0023>>.
 Once production staging starts, the operator must restore a consistent topology before clearing an unresolved record under <<adr-0020,ADR-0020>>.
 If the previous VM cannot serve the latest committed state, keep traffic paused rather than restore a stale snapshot; see <<production-publication-handoff-risk>>.

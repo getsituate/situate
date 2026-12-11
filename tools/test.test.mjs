@@ -656,7 +656,9 @@ test("affected projects include shared brand and browser dependencies", () => {
     "design",
   ]);
   assert.deepEqual(
-    affectedProjects(["infrastructure/production/inspect.mjs"]),
+    affectedProjects([
+      "infrastructure/production/immutable/hosting-inventory.mjs",
+    ]),
     ["design"],
   );
   assert.deepEqual(affectedProjects(["infrastructure/releases/remote.py"]), [

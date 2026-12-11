@@ -13,8 +13,8 @@ A read-only infrastructure failure could therefore block publication to a health
 
 == Decision
 
-Compare the Git tree of the desired Terraform topology and immutable runtime inputs with the most recent successful production operation's source.
-Equal inputs do not require Terraform setup or a host replacement.
+Compare the desired immutable image and bootstrap inputs with the most recent successful production operation's source.
+Equal inputs do not require a host replacement.
 Using the last verified operation, rather than the preceding commit, keeps an undeployed hosting change visible after subsequent app or website merges.
 
 Website and macOS delivery require this same match but do not wait for a hosting workflow to finish for each commit.
