@@ -9,6 +9,7 @@ tauri::ios_plugin_binding!(init_plugin_executor_platform);
 struct Platform {
     plugin: PluginHandle<Wry>,
     events: Channel<Value>,
+    scheduling_request: Arc<tokio::sync::Semaphore>,
 }
 
 pub(super) fn setup(
@@ -41,6 +42,7 @@ pub(super) fn setup(
     app.manage(Platform {
         plugin: api.register_ios_plugin(init_plugin_executor_platform)?,
         events,
+        scheduling_request: Arc::new(tokio::sync::Semaphore::new(1)),
     });
     Ok(())
 }
@@ -109,16 +111,29 @@ struct SchedulingReply {
 
 pub async fn scheduling_window(app: &AppHandle<Wry>) -> Option<SchedulingWindow> {
     let platform = app.state::<Platform>();
-    tokio::time::timeout(
-        DISPATCH_DEADLINE,
-        platform
-            .plugin
-            .run_mobile_plugin_async::<SchedulingReply>("schedulingWindow", Value::Null),
-    )
+    tokio::time::timeout(DISPATCH_DEADLINE, async {
+        let permit = platform
+            .scheduling_request
+            .clone()
+            .acquire_owned()
+            .await
+            .ok()?;
+        let plugin = platform.plugin.clone();
+        // Tauri panics on a late iOS reply if its receiver has been dropped.
+        let reply = tauri::async_runtime::spawn(async move {
+            let _permit = permit;
+            plugin
+                .run_mobile_plugin_async::<SchedulingReply>("schedulingWindow", Value::Null)
+                .await
+        })
+        .await
+        .ok()?
+        .ok()?;
+        reply.window
+    })
     .await
-    .ok()?
-    .ok()?
-    .window
+    .ok()
+    .flatten()
 }
 
 #[derive(Deserialize)]

@@ -411,6 +411,7 @@ export async function runLane(
           lane: laneId,
           suite: suite.id,
           status: "running",
+          timestamp: new Date().toISOString(),
         }),
       onResult: (result) =>
         onEvent({
@@ -418,6 +419,11 @@ export async function runLane(
           lane: laneId,
           suite: result.id,
           status: result.status,
+          timestamp: new Date().toISOString(),
+          durationMs: result.durationMs,
+          resourceQueueWaitMs: result.resourceQueueWaitMs,
+          executionDurationMs: result.executionDurationMs,
+          preparationDurationMs: result.preparationDurationMs,
         }),
     },
   );

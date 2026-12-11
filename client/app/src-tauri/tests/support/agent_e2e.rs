@@ -104,10 +104,21 @@ pub(crate) fn timeout() -> std::time::Duration {
             .map_or(45_000, |env| env.config.timeout_ms),
     )
 }
+#[derive(Clone, Copy, Deserialize, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub(crate) enum SecondaryStage {
+    SecondaryWorkspaceReady,
+    SecondaryNewChat,
+    SecondaryChatReady,
+    SecondaryComposerReady,
+    SecondarySendMessage,
+}
+
 struct Environment {
     config: Config,
     service: String,
     ready: Mutex<BTreeSet<String>>,
+    secondary_stage: Mutex<Option<SecondaryStage>>,
     keys: Mutex<()>,
 }
 static ENVIRONMENT: OnceLock<Environment> = OnceLock::new();
@@ -244,6 +255,7 @@ fn load_config(path: &Path) -> Result<Environment, String> {
         config,
         service: format!("dev.situate.agent-e2e.{owner}"),
         ready: Mutex::default(),
+        secondary_stage: Mutex::default(),
         keys: Mutex::new(()),
     })
 }
@@ -522,6 +534,7 @@ fn ready(env: &Environment) -> Result<Vec<String>, String> {
 pub(crate) async fn agent_e2e_info(
     app: tauri::AppHandle,
     window: tauri::WebviewWindow,
+    secondary_stage: Option<SecondaryStage>,
 ) -> Result<Value, String> {
     tauri::async_runtime::spawn_blocking(move || {
     let env = environment()?;
@@ -530,6 +543,13 @@ pub(crate) async fn agent_e2e_info(
         Some("Alpha") => "primary",
         Some("Beta") => "secondary",
         _ => "controller",
+    };
+    let secondary_stage = {
+        let mut stage = env.secondary_stage.lock().map_err(|_| ERROR)?;
+        if role == "secondary" && env.config.journey == "workspace" {
+            *stage = secondary_stage.or(*stage).or(Some(SecondaryStage::SecondaryWorkspaceReady));
+        }
+        *stage
     };
     if role == "primary" && ready(env)?.iter().any(|scope| Some(scope) != location.as_ref().map(|location| &location.id)) {
         #[cfg(target_os = "macos")]
@@ -545,7 +565,7 @@ pub(crate) async fn agent_e2e_info(
         None
     };
     Ok(
-        json!({"mode":env.config.mode,"phase":env.config.phase,"journey":env.config.journey,"role":role,"scope":location.map(|l|l.id),"model":env.config.model,"readyScopes":ready(env)?,"checkpoint":checkpoint}),
+        json!({"mode":env.config.mode,"phase":env.config.phase,"journey":env.config.journey,"role":role,"scope":location.map(|l|l.id),"model":env.config.model,"readyScopes":ready(env)?,"secondaryStage":secondary_stage,"checkpoint":checkpoint}),
     )
     })
     .await
@@ -1150,6 +1170,7 @@ mod tests {
             },
             service: "synthetic".into(),
             ready: Mutex::default(),
+            secondary_stage: Mutex::default(),
             keys: Mutex::new(()),
         };
         let path = temp.path().join("smoke-restart.json");

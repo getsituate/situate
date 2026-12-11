@@ -22,10 +22,14 @@ test("the close trace preserves original promises, arguments, options, and failu
   ];
   const gates = commands.map(gate);
   const calls = [];
-  const trace = createIpcTrace((...args) => {
-    calls.push(args);
-    return gates[commands.indexOf(args[0])].promise;
-  });
+  const snapshots = [];
+  const trace = createIpcTrace(
+    (...args) => {
+      calls.push(args);
+      return gates[commands.indexOf(args[0])].promise;
+    },
+    (snapshot) => snapshots.push(snapshot),
+  );
   trace.start();
   const parameters = {
     scope: "PRIVATE",
@@ -39,6 +43,10 @@ test("the close trace preserves original promises, arguments, options, and failu
     assert.equal(calls[index][2], options);
     return promise;
   });
+  assert.deepEqual(
+    snapshots.at(-1).map(({ command, status }) => [command, status]),
+    commands.map((command) => [command, "pending"]),
+  );
   gates[0].resolve({ runningActions: 0 });
   gates[1].resolve();
   await Promise.all(promises.slice(0, 2));
@@ -71,7 +79,26 @@ test("the close trace preserves original promises, arguments, options, and failu
       code: "native.ai.turn.inactive",
     },
   ]);
-  assert.ok(!JSON.stringify(trace.snapshot()).match(/PRIVATE|SECRET/));
+  assert.deepEqual(snapshots.at(-1), trace.snapshot());
+  assert.doesNotMatch(JSON.stringify(snapshots), /PRIVATE|SECRET/);
+});
+
+test("restarting a trace ignores settlement of calls from the previous observation", async () => {
+  const operation = gate();
+  const snapshots = [];
+  const trace = createIpcTrace(
+    () => operation.promise,
+    (snapshot) => snapshots.push(snapshot),
+  );
+  trace.start();
+  const result = trace.invoke("workspace_action", { action: "close" });
+  trace.stop();
+  trace.start();
+  const count = snapshots.length;
+  operation.resolve();
+  await result;
+  assert.equal(snapshots.length, count);
+  assert.deepEqual(snapshots.at(-1), []);
 });
 
 test("the close trace records only selected operations during its observation interval", async () => {

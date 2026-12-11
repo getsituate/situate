@@ -230,7 +230,11 @@ export class AppleTools {
     this.stderr = "";
     this.stderrClipped = false;
     this.child = spawn(process.execPath, ["--eval", APPLE_SUPERVISOR], {
-      env: environment,
+      env: {
+        ...environment,
+        XCODEBUILDMCP_ENABLED_WORKFLOWS:
+          "session-management,simulator,ui-automation",
+      },
       detached: true,
       stdio: ["pipe", "pipe", "pipe", "ipc"],
     });
@@ -359,6 +363,27 @@ export class AppleTools {
       });
     }
     return result;
+  }
+  async pressHome(signal) {
+    signal.throwIfAborted();
+    const { promise: cancelled, reject } = Promise.withResolvers();
+    const abort = () => {
+      // Drain the session before cleanup so an in-flight button cannot fire later.
+      void this.close().then(() => reject(signal.reason), reject);
+    };
+    signal.addEventListener("abort", abort, { once: true });
+    try {
+      await Promise.race([
+        this.call("button", { buttonType: "home" }),
+        cancelled,
+      ]);
+    } finally {
+      signal.removeEventListener("abort", abort);
+      if (signal.aborted) {
+        await this.close();
+        signal.throwIfAborted();
+      }
+    }
   }
   async launchSmokeApp(simulatorId, variables, signal, execute = run) {
     simulatorId = validateSimulator(simulatorId);
@@ -892,6 +917,33 @@ export function isolatedEnvironment(environment) {
   );
 }
 
+function smokeTiming(onTiming, fields) {
+  onTiming?.({
+    type: "ios-smoke-timing",
+    timestamp: new Date().toISOString(),
+    ...fields,
+  });
+}
+
+async function measureSmokeStep(onTiming, stage, operation, fields) {
+  if (!onTiming) return operation();
+  const started = performance.now();
+  smokeTiming(onTiming, { ...fields, stage, status: "running" });
+  let status = "failed";
+  try {
+    const result = await operation();
+    status = "passed";
+    return result;
+  } finally {
+    smokeTiming(onTiming, {
+      ...fields,
+      stage,
+      status,
+      durationMs: Math.round(performance.now() - started),
+    });
+  }
+}
+
 export function nativeFailureStage(stage) {
   return [
     "bootstrap",
@@ -911,9 +963,14 @@ export function nativeFailureStage(stage) {
     "references",
     "presentation",
     "workspace-close",
+    "workspace-close-snapshot",
+    "workspace-close-submit",
+    "workspace-close-shell-ready",
     "workspace-close-dialog",
     "workspace-close-cancel",
+    "workspace-close-confirm-dialog",
     "workspace-close-drain",
+    "workspace-close-authority",
     "workspace-reopen",
     "conversation",
     "shell-background",
@@ -926,6 +983,7 @@ export function nativeFailureStage(stage) {
     "schedule-automatic",
     "schedule-background-selection",
     "schedule-background-checkpoint",
+    "schedule-foreground",
     "schedule-background-observe",
     "schedule-background-timeout",
     "schedule-background-ran",
@@ -945,6 +1003,28 @@ export function nativeFailureStage(stage) {
     : "verification";
 }
 
+function appCheckpoints(container, launchId) {
+  try {
+    const path = join(container, `.native-ios-smoke-progress-${launchId}`);
+    const rows = JSON.parse(regularBytes(path, 4096));
+    if (!Array.isArray(rows) || rows.length > 64) return [];
+    return rows.flatMap((row) => {
+      if (!Array.isArray(row) || row.length !== 2) return [];
+      const [stage, time] = row;
+      if (
+        nativeFailureStage(stage) === "verification" ||
+        !Number.isSafeInteger(time) ||
+        time <= 0 ||
+        time > 8.64e15
+      )
+        return [];
+      return [{ stage, timestamp: new Date(time).toISOString() }];
+    });
+  } catch {
+    return [];
+  }
+}
+
 export function nativeCleanupError(code) {
   if (code == null) return null;
   return [
@@ -956,21 +1036,6 @@ export function nativeCleanupError(code) {
   ].includes(code)
     ? code
     : "native.smoke.cleanupFailed";
-}
-
-async function pressHome(execute, simulatorId, signal) {
-  await execute(
-    "xcodebuildmcp",
-    [
-      "ui-automation",
-      "button",
-      "--simulator-id",
-      simulatorId,
-      "--button-type",
-      "home",
-    ],
-    { capture: true, signal },
-  );
 }
 
 async function resumeSameProcess(execute, simulatorId, pid, signal) {
@@ -1006,7 +1071,7 @@ export function firstBackgroundDue({ due, followingDue }, homeAt) {
 }
 
 async function backgroundActivity(
-  { container, runId, launchId, simulatorId, pid, execute },
+  { apple, container, runId, launchId, simulatorId, pid, execute },
   signal,
   setStage,
 ) {
@@ -1024,7 +1089,7 @@ async function backgroundActivity(
     AbortSignal.timeout(60000),
   ]);
   setStage("schedule-home");
-  await pressHome(execute, simulatorId, transitionDeadline);
+  await apple.pressHome(transitionDeadline);
   const due = firstBackgroundDue(occurrence, Date.now());
   setStage("schedule-wait-due");
   await delay(due - Date.now() + 50, undefined, { signal: transitionDeadline });
@@ -1038,7 +1103,7 @@ async function backgroundActivity(
 
 async function backgroundShell(
   provider,
-  { container, runId, launchId, simulatorId, pid, execute },
+  { apple, container, runId, launchId, simulatorId, pid, execute },
   signal,
   setStage,
 ) {
@@ -1051,7 +1116,7 @@ async function backgroundShell(
   )
     await delay(50, undefined, { signal: waitSignal });
   setStage("shell-home");
-  await pressHome(execute, simulatorId, waitSignal);
+  await apple.pressHome(waitSignal);
   setStage("shell-history");
   for (;;) {
     waitSignal.throwIfAborted();
@@ -1092,39 +1157,56 @@ export async function launchPhase(
     phase,
     shellWorker = false,
     execute = run,
+    onTiming,
   },
   signal,
 ) {
   assertOwned(container, runId);
   const launchId = randomUUID();
-  const pid = await apple.launchSmokeApp(
-    simulatorId,
-    {
-      SITUATE_NATIVE_IOS_RUN_ID: runId,
-      SITUATE_NATIVE_IOS_LAUNCH_ID: launchId,
-      SITUATE_NATIVE_IOS_PHASE: phase,
-      SITUATE_NATIVE_IOS_PROVIDER: provider.url,
-      SITUATE_NATIVE_IOS_TOKEN: provider.token,
-      SITUATE_NATIVE_IOS_SUPERVISOR: supervisor,
-      NO_PROXY: "127.0.0.1",
-    },
-    signal,
+  const measure = (stage, operation) =>
+    measureSmokeStep(onTiming, stage, operation, { phase });
+  const pid = await measure("app-launch", () =>
+    apple.launchSmokeApp(
+      simulatorId,
+      {
+        SITUATE_NATIVE_IOS_RUN_ID: runId,
+        SITUATE_NATIVE_IOS_LAUNCH_ID: launchId,
+        SITUATE_NATIVE_IOS_PHASE: phase,
+        SITUATE_NATIVE_IOS_PROVIDER: provider.url,
+        SITUATE_NATIVE_IOS_TOKEN: provider.token,
+        SITUATE_NATIVE_IOS_SUPERVISOR: supervisor,
+        NO_PROXY: "127.0.0.1",
+      },
+      signal,
+    ),
   );
   const phaseEnded = new AbortController();
   const started = performance.now();
   const transitions = [];
-  const setStage = (stage) =>
-    transitions.push({
+  const setStage = (stage) => {
+    const transition = {
       stage,
       elapsedMs: Math.round(performance.now() - started),
-    });
+    };
+    transitions.push(transition);
+    smokeTiming(onTiming, { phase, source: "controller", ...transition });
+  };
   const running = AbortSignal.any([
     signal,
     phaseEnded.signal,
     AbortSignal.timeout(150000),
   ]);
-  const phaseFailure = (code, stage, cause) =>
-    Object.assign(
+  const phaseFailure = (code, stage, cause) => {
+    const homeButton = stage.endsWith("-home") && cause?.diagnostic;
+    if (homeButton)
+      smokeTiming(onTiming, {
+        phase,
+        source: "controller",
+        stage,
+        status: "failed",
+        homeButton,
+      });
+    return Object.assign(
       new Error("Native iOS smoke phase did not complete.", { cause }),
       {
         code,
@@ -1136,6 +1218,7 @@ export async function launchPhase(
             cause?.name === "TimeoutError" ||
             cause?.cause?.name === "TimeoutError" ||
             running.reason?.name === "TimeoutError",
+          ...(homeButton && { homeButton }),
           ...(phase === "exercise" &&
             provider.fixtureEvidence && {
               fixture: provider.fixtureEvidence(),
@@ -1143,7 +1226,8 @@ export async function launchPhase(
         },
       },
     );
-  const reportTask = (async () => {
+  };
+  const reportTask = measure("app-report", async () => {
     const report = await provider.report(launchId, running).catch((cause) => {
       throw phaseFailure("ios-native-report-unavailable", "app-report", cause);
     });
@@ -1173,10 +1257,18 @@ export async function launchPhase(
         },
       });
     return report;
-  })();
+  });
   const controls = (async () => {
     if (phase !== "exercise") return;
-    const native = { container, runId, launchId, simulatorId, pid, execute };
+    const native = {
+      apple,
+      container,
+      runId,
+      launchId,
+      simulatorId,
+      pid,
+      execute,
+    };
     if (shellWorker) {
       let stage = "shell-checkpoint";
       try {
@@ -1203,28 +1295,43 @@ export async function launchPhase(
     [report] = await Promise.all([reportTask, controls]);
   } catch (error) {
     phaseError = error;
-    if (phase === "exercise" && phaseError.nativeFailure) {
-      let appStage;
-      try {
-        const path = join(container, `.native-ios-smoke-progress-${launchId}`);
-        appStage = nativeFailureStage(regularBytes(path, 64).toString());
-      } catch {
-        // A launch may fail before it records a checkpoint.
-      }
-      if (appStage && appStage !== "verification")
-        phaseError.nativeFailure.appStage = appStage;
-      if (transitions.length) {
-        phaseError.nativeFailure.transitions = transitions;
-        phaseError.nativeFailure.elapsedMs = Math.round(
-          performance.now() - started,
-        );
-      }
+    if (
+      phase === "exercise" &&
+      phaseError.nativeFailure &&
+      transitions.length
+    ) {
+      phaseError.nativeFailure.transitions = transitions;
+      phaseError.nativeFailure.elapsedMs = Math.round(
+        performance.now() - started,
+      );
     }
   } finally {
     phaseEnded.abort();
     await Promise.allSettled([reportTask, controls]);
+    if (phase === "exercise" && (onTiming || phaseError?.nativeFailure)) {
+      const checkpoints = appCheckpoints(container, launchId);
+      if (phaseError?.nativeFailure) {
+        if (checkpoints.length)
+          phaseError.nativeFailure.appStage = checkpoints.at(-1).stage;
+        if (!phaseError.nativeFailure.ipcTrace) {
+          try {
+            const path = join(container, `.native-ios-smoke-ipc-${launchId}`);
+            const ipcTrace = sanitizeIpcTrace(
+              JSON.parse(regularBytes(path, 8192)),
+            );
+            if (ipcTrace.length) phaseError.nativeFailure.ipcTrace = ipcTrace;
+          } catch {
+            // The exercise can fail before the first IPC checkpoint.
+          }
+        }
+      }
+      for (const checkpoint of checkpoints)
+        smokeTiming(onTiming, { phase, source: "app", ...checkpoint });
+    }
     try {
-      await apple.call("stop_app_sim", { bundleId: BUNDLE, simulatorId });
+      await measure("app-stop", () =>
+        apple.call("stop_app_sim", { bundleId: BUNDLE, simulatorId }),
+      );
     } catch (error) {
       if (phaseError?.nativeFailure) phaseError.nativeFailure.stopFailed = true;
       phaseError ??= error;
@@ -1330,24 +1437,28 @@ export function smokeProjectSpec(source, paths, shellKit, shellWorker = false) {
     '$1"CODE_SIGNING_ALLOWED[sdk=iphonesimulator*]": YES',
   );
 }
-export async function buildSmokeApp(apple, simulatorId, products) {
+export async function buildSmokeApp(apple, simulatorId, products, onTiming) {
   const selected = requireSimulator(
     await apple.call("list_sims", { enabled: true }),
     simulatorId,
   );
   if (selected.state === "Shutdown")
-    await apple.call("boot_sim", { simulatorId });
-  await apple.call("build_sim", {
-    extraArgs: [
-      "CODE_SIGNING_ALLOWED=YES",
-      "CODE_SIGNING_REQUIRED=YES",
-      "CODE_SIGN_IDENTITY=-",
-      "AD_HOC_CODE_SIGNING_ALLOWED=YES",
-      "CODE_SIGN_STYLE=Manual",
-      "DEVELOPMENT_TEAM=",
-      `CONFIGURATION_BUILD_DIR=${products}`,
-    ],
-  });
+    await measureSmokeStep(onTiming, "simulator-boot", () =>
+      apple.call("boot_sim", { simulatorId }),
+    );
+  await measureSmokeStep(onTiming, "xcode-build", () =>
+    apple.call("build_sim", {
+      extraArgs: [
+        "CODE_SIGNING_ALLOWED=YES",
+        "CODE_SIGNING_REQUIRED=YES",
+        "CODE_SIGN_IDENTITY=-",
+        "AD_HOC_CODE_SIGNING_ALLOWED=YES",
+        "CODE_SIGN_STYLE=Manual",
+        "DEVELOPMENT_TEAM=",
+        `CONFIGURATION_BUILD_DIR=${products}`,
+      ],
+    }),
+  );
   return join(products, `${SMOKE_IDENTITY.productName}.app`);
 }
 export function releaseSmokeSession({
@@ -1568,6 +1679,7 @@ export async function nativeIos(
     timeoutMs = smokeTimeoutMs(),
     execute = run,
     appleFactory = (environment, signal) => new AppleTools(environment, signal),
+    onTiming,
   },
 ) {
   simulatorId = validateSimulator(simulatorId);
@@ -1577,11 +1689,11 @@ export async function nativeIos(
   const environment = simulatorEnvironment();
   const managed = registeredSimulator() === simulatorId;
   const journal = managed ? simulatorJournal(simulatorId) : null;
-  const { env } = await checkPrerequisites(paths, {
-    environment,
-    execute,
-    signal,
-  });
+  const measure = (stage, operation) =>
+    measureSmokeStep(onTiming, stage, operation);
+  const { env } = await measure("prerequisites", () =>
+    checkPrerequisites(paths, { environment, execute, signal }),
+  );
   const unlock = acquireSession(paths, false, () => {
     throw Object.assign(new Error("The guarded iOS build lock remains."), {
       code: "ios-build-lock-retained",
@@ -1656,13 +1768,17 @@ export async function nativeIos(
     controllerStage = "prepare-project";
     assertLocalPath(paths.root, paths.apple);
     if (!existsSync(join(paths.apple, "project.yml")))
-      await execute(process.execPath, smokeInitArgs(paths), appOptions);
-    await execute("npm", smokeFrontendBuildArgs(paths), {
-      cwd: paths.root,
-      env,
-      signal,
-      capture: true,
-    });
+      await measure("tauri-project-init", () =>
+        execute(process.execPath, smokeInitArgs(paths), appOptions),
+      );
+    await measure("frontend-build", () =>
+      execute("npm", smokeFrontendBuildArgs(paths), {
+        cwd: paths.root,
+        env,
+        signal,
+        capture: true,
+      }),
+    );
     supervisor = createHash("sha256")
       .update(
         regularBytes(
@@ -1682,7 +1798,9 @@ export async function nativeIos(
         shellWorker,
       ),
     );
-    await execute("xcodegen", ["generate", "--spec", spec], appOptions);
+    await measure("xcode-project-generate", () =>
+      execute("xcodegen", ["generate", "--spec", spec], appOptions),
+    );
     syncAppIcons(paths);
     const optionsFile = join(paths.apple, ".tauri/cli-options-server.json");
     const before = existsSync(optionsFile)
@@ -1704,7 +1822,9 @@ export async function nativeIos(
       .finally(() => {
         sessionEnded = true;
       });
-    await cliReady(optionsFile, before, () => sessionEnded, signal);
+    await measure("tauri-build-session", () =>
+      cliReady(optionsFile, before, () => sessionEnded, signal),
+    );
     const defaults = {
       projectPath: join(paths.apple, "situate-client.xcodeproj"),
       scheme: "situate-client_iOS",
@@ -1726,7 +1846,7 @@ export async function nativeIos(
     // Reserve a fresh output directory so only this build's bundle can be installed.
     controllerStage = "build-app";
     products = mkdtempSync(join(paths.output, "native-smoke-products-"));
-    const appPath = await buildSmokeApp(apple, simulatorId, products);
+    const appPath = await buildSmokeApp(apple, simulatorId, products, onTiming);
     assertLocalPath(paths.root, appPath);
     if (!existsSync(appPath) || !lstatSync(appPath).isDirectory())
       fail("The iOS smoke bundle is missing from the reserved build output.");
@@ -1755,7 +1875,9 @@ export async function nativeIos(
       journal.write(runRecord);
     }
     controllerStage = "install-app";
-    await apple.call("install_app_sim", { appPath, simulatorId });
+    await measure("app-install", () =>
+      apple.call("install_app_sim", { appPath, simulatorId }),
+    );
     installed = true;
     const containers = await inspect();
     const identities = identifyContainers(containers);
@@ -1770,7 +1892,14 @@ export async function nativeIos(
     const onboarding = await launchPhase(
       apple,
       provider,
-      { container, runId, simulatorId, supervisor, phase: "onboarding" },
+      {
+        container,
+        runId,
+        simulatorId,
+        supervisor,
+        phase: "onboarding",
+        onTiming,
+      },
       signal,
     );
     if (
@@ -1794,6 +1923,7 @@ export async function nativeIos(
           phase,
           shellWorker,
           execute,
+          onTiming,
         },
         signal,
       );
@@ -1874,7 +2004,14 @@ export async function nativeIos(
           const report = await launchPhase(
             apple,
             provider,
-            { container, runId, simulatorId, supervisor, phase: "cleanup" },
+            {
+              container,
+              runId,
+              simulatorId,
+              supervisor,
+              phase: "cleanup",
+              onTiming,
+            },
             AbortSignal.timeout(30000),
           );
           if (!report.keysDeleted) cleanupFailed = true;
@@ -2008,6 +2145,7 @@ if (
               shellKit: values["shell-kit"],
               shellWorker: values["shell-worker"],
               timeoutMs,
+              onTiming: (event) => console.error(JSON.stringify(event)),
               signal: AbortSignal.any([
                 controller.signal,
                 AbortSignal.timeout(timeoutMs),
