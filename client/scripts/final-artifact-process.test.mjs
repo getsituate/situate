@@ -74,10 +74,16 @@ test("a real launcher exit is observable before a descendant closes captured str
   assert.equal(existsSync(exited), true);
 });
 
-test("the Finder install helper uses the bounded accessibility command", async () => {
+test("Finder installation has a separate deadline from Swift accessibility reads", async () => {
   const events = [];
+  const budgets = [];
   const execute = createQualificationProcess({
+    getPhase: () => "update",
     progress: (...event) => events.push(event),
+    deadline: (ms) => {
+      budgets.push(ms);
+      return new AbortController().signal;
+    },
     execute: async () => "moved",
   });
   const args = [
@@ -86,9 +92,18 @@ test("the Finder install helper uses the bounded accessibility command", async (
     "/destination",
   ];
   assert.equal(await execute("/usr/bin/swift", args), "moved");
+  await execute("/usr/bin/swift", [
+    "/fixture/qualification-ax-text.swift",
+    "123",
+    "text",
+    "window",
+  ]);
+  assert.deepEqual(budgets, [120_000, 30_000]);
   assert.deepEqual(
     events.map((event) => event.slice(1, 3)),
     [
+      ["started", "finder_install"],
+      ["completed", "finder_install"],
       ["started", "accessibility"],
       ["completed", "accessibility"],
     ],

@@ -28,6 +28,7 @@ const phases = new Set([
 const commands = new Set([
   "none",
   "accessibility",
+  "finder_install",
   "process",
   "route",
   "mount",
@@ -335,6 +336,15 @@ export function observeQualificationProgress(
         if (event.phase !== "desktop" && event.command === "none")
           lastPhase = event;
         if (event.command !== "none") lastCommand = event;
+        // A failed accessibility poll can succeed on the next read.
+        if (
+          failure?.command === "accessibility" &&
+          failure.status === "nonzero" &&
+          event.phase === failure.phase &&
+          event.command === "accessibility" &&
+          event.status === "completed"
+        )
+          failure = undefined;
         if (
           (["journey_step", "upgrade_step"].includes(event.command) &&
             event.status.endsWith(":failed") &&

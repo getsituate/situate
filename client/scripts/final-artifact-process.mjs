@@ -9,6 +9,8 @@ import {
 
 export const qualificationCommandTimeouts = Object.freeze({
   accessibility: 30_000,
+  // Swift may need to build AppKit modules before the Finder move starts.
+  finder_install: 120_000,
   process: 10_000,
   route: 10_000,
   mount: 120_000,
@@ -30,12 +32,15 @@ function category(command, args) {
     case "osascript":
       return "accessibility";
     case "swift":
+      if (command !== "/usr/bin/swift") break;
       if (
-        command === "/usr/bin/swift" &&
-        ((args.length === 4 &&
-          basename(args[0]) === "qualification-ax-text.swift") ||
-          (args.length === 3 &&
-            basename(args[0]) === "qualification-finder-install.swift"))
+        args.length === 3 &&
+        basename(args[0]) === "qualification-finder-install.swift"
+      )
+        return "finder_install";
+      if (
+        args.length === 4 &&
+        basename(args[0]) === "qualification-ax-text.swift"
       )
         return "accessibility";
       break;

@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 2,
+  "id": "finder-install-deadline",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": []
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": []
+    }
+  },
+  "emptyReason": "Allow time for Swift to load AppKit during macOS upgrade qualification and report Finder installation failures separately."
+}
