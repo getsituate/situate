@@ -7,6 +7,7 @@ mod ai_executor;
 mod ai_onboarding;
 mod ai_plugin_tools;
 mod ai_protocol;
+mod ai_user_guide;
 mod analytics;
 mod appearance;
 mod auth_callback;

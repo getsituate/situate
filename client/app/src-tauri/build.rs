@@ -89,8 +89,46 @@ fn build_ios_dictation() {
     }
 }
 
+fn embed_user_guides() {
+    use std::{fmt::Write, fs, path::PathBuf};
+
+    let root = "../src/user-guide/content";
+    for input in ["catalog.json", "articles", "de"] {
+        println!("cargo:rerun-if-changed={root}/{input}");
+    }
+    let catalog: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(format!("{root}/catalog.json")).unwrap())
+            .expect("Invalid user guide catalog");
+    let mut articles = String::from("&[\n");
+    for chapter in catalog["chapters"].as_array().unwrap() {
+        for group in chapter["groups"].as_array().unwrap() {
+            for id in group["articles"].as_array().unwrap() {
+                let id = id.as_str().unwrap();
+                assert!(
+                    id.starts_with(|c: char| c.is_ascii_lowercase())
+                        && id
+                            .bytes()
+                            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-'),
+                    "Invalid user guide ID: {id}"
+                );
+                for (language, directory) in [("en", "articles"), ("de", "de")] {
+                    let path = format!("{root}/{directory}/{id}.adoc");
+                    if language == "de" && !fs::exists(&path).unwrap() {
+                        continue;
+                    }
+                    writeln!(articles, "({id:?}, {language:?}, include_str!(concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/\", {path:?}))),").unwrap();
+                }
+            }
+        }
+    }
+    articles.push(']');
+    let out = PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
+    fs::write(out.join("user_guides.rs"), articles).expect("Could not embed user guides");
+}
+
 fn main() {
     google_build::write_config();
+    embed_user_guides();
     println!("cargo:rerun-if-env-changed=SITUATE_MODELS_DEV_RELEASE_INPUT");
     println!("cargo:rerun-if-env-changed=SITUATE_POSTHOG_TOKEN");
     if let Ok(token) = std::env::var("SITUATE_POSTHOG_TOKEN") {

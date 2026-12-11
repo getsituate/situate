@@ -3,6 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { localizeError, t } from "@situate/localization";
 import { ref } from "vue";
 import ErrorDialog from "../../errors/ErrorDialog.vue";
+import { guideTargetFromHref } from "../../user-guide/guide";
 import { isWebLink, splitWebLinks } from "./chat-links";
 import type { RetainedQuestion } from "../../ai/question";
 import type { HistoryEntry } from "./work-history";
@@ -29,7 +30,7 @@ async function followLink(event: MouseEvent): Promise<void> {
     event.target instanceof Element
       ? event.target.closest("a")?.getAttribute("href")
       : null;
-  if (!href) return;
+  if (!href || guideTargetFromHref(href)) return;
   event.preventDefault();
   if (event.button > 1 || !isWebLink(href)) return;
   try {

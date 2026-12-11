@@ -47,9 +47,17 @@ export type ConversationEntry = HistoryEntry | HistoryPeriod;
 export function toolCategory(call: ToolView): ToolCategory {
   if (call.name === "load_plugin_skill") return "skill";
   if (call.name === "web_fetch") return "web";
-  return ["read", "read_revision", "read_image"].includes(call.name)
+  return ["read", "read_revision", "read_image", "read_user_guide"].includes(
+    call.name,
+  )
     ? "read"
-    : ["find", "grep", "search_content", "web_search"].includes(call.name)
+    : [
+          "find",
+          "grep",
+          "search_content",
+          "web_search",
+          "search_user_guide",
+        ].includes(call.name)
       ? "search"
       : "other";
 }
@@ -90,7 +98,13 @@ export function toolCaption(call: ToolView): string {
     path
   )
     return path;
-  if (["find", "grep", "search_content", "web_search"].includes(call.name)) {
+  if (call.name === "read_user_guide")
+    return (
+      text(fields(fields(call.result?.details).article).title) ??
+      text(args.id) ??
+      call.name
+    );
+  if (toolCategory(call) === "search") {
     const query = text(args.query);
     if (query) return path ? `${query} · ${path}` : query;
     if (path) return path;

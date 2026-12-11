@@ -79,6 +79,40 @@ describe("work history projection", () => {
     expect(toolCategory(fetch)).toBe("web");
     expect(toolCaption(fetch)).toBe("example.com/guide");
   });
+  it("labels guide searches with the query and article reads with the guide title", () => {
+    const search = {
+      key: "search",
+      id: "search",
+      name: "search_user_guide",
+      state: "complete",
+      args: { query: "first note" },
+    };
+    const read = {
+      key: "read",
+      id: "read",
+      name: "read_user_guide",
+      state: "complete",
+      args: { id: "write-your-first-note" },
+    };
+    expect(toolCategory(search)).toBe("search");
+    expect(toolCaption(search)).toBe("first note");
+    expect(toolCategory(read)).toBe("read");
+    expect(toolCaption(read)).toBe("write-your-first-note");
+    expect(
+      toolCaption({
+        ...read,
+        result: {
+          role: "toolResult",
+          toolCallId: "read",
+          toolName: "read_user_guide",
+          content: [],
+          timestamp: 2,
+          isError: false,
+          details: { article: { title: "Write your first note" } },
+        },
+      }),
+    ).toBe("Write your first note");
+  });
   it("keeps all text visible regardless of phase without changing replay", () => {
     const messages = [
       user,

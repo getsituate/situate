@@ -4,6 +4,9 @@ import ChatTranscript from "./ChatTranscript.vue";
 import ChatSystemAnnouncement from "./ChatSystemAnnouncement.vue";
 import type { PluginNotice } from "../../ai/plugin-notices";
 import type { AssistantMessage } from "../../ai/contracts";
+import { shallowRef } from "vue";
+import { openInNewTabKey } from "../../layout/tab-navigation";
+import { guideNavigationKey } from "../../user-guide/guide";
 
 const invoke = vi.hoisted(() => vi.fn());
 vi.mock("@tauri-apps/api/core", () => ({ invoke }));
@@ -145,6 +148,47 @@ test("imported files open their original references and stay outside activity", 
   expect(openReference).toHaveBeenCalledExactlyOnceWith(files.at(-1));
   await wrapper.setProps({ scope: "unrelated" });
   expect(wrapper.find(".imported-files").exists()).toBe(false);
+});
+
+test("guide links open in this pane or in a new tab without opening a web link", async () => {
+  const navigate = vi.fn().mockResolvedValue(true);
+  const openInNewTab = vi.fn();
+  const href = "situate://guide/write-your-first-note";
+  const target = {
+    kind: "view",
+    viewId: "user-guide",
+    contentId: "write-your-first-note",
+  };
+  const wrapper = mount(ChatTranscript, {
+    props: {
+      messages: [
+        response(`[Write your first note](${href}) [Invalid](${href}/extra)`),
+      ],
+      activity: [],
+      running: false,
+      scope: "workspace",
+    },
+    global: {
+      provide: {
+        [guideNavigationKey]: shallowRef(navigate),
+        [openInNewTabKey]: openInNewTab,
+      },
+    },
+  });
+  const links = wrapper.findAll(".message.assistant a");
+  expect(links.map((link) => link.attributes("href"))).toEqual([href]);
+  expect(navigate).not.toHaveBeenCalled();
+
+  const event = new MouseEvent("click", { bubbles: true, cancelable: true });
+  links[0].element.dispatchEvent(event);
+  expect(event.defaultPrevented).toBe(true);
+  expect(navigate).toHaveBeenCalledExactlyOnceWith(target);
+  expect(openInNewTab).not.toHaveBeenCalled();
+
+  await links[0].trigger("auxclick", { button: 1 });
+  expect(openInNewTab).toHaveBeenCalledExactlyOnceWith(target);
+  expect(navigate).toHaveBeenCalledTimes(1);
+  expect(invoke).not.toHaveBeenCalled();
 });
 
 test("opens only activated web links and reports a failed handoff", async () => {

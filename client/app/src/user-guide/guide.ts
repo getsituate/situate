@@ -25,7 +25,7 @@ export type GuideCatalog = {
 };
 
 export const guideViewId = "user-guide";
-type GuideViewTarget = Extract<ViewTarget, { kind: "view" }> & {
+export type GuideViewTarget = Extract<ViewTarget, { kind: "view" }> & {
   viewId: typeof guideViewId;
 };
 export type GuideLinkId = keyof typeof appLinks;
@@ -45,6 +45,11 @@ export function guideTarget({
         contentId: section ? `${article}#${section}` : article,
       }
     : { kind: "view", viewId: guideViewId };
+}
+
+export function guideTargetFromHref(href: string): GuideViewTarget | undefined {
+  const match = /^situate:\/\/guide\/([a-z][a-z\d-]*)$/.exec(href);
+  return match ? guideTarget({ article: match[1] }) : undefined;
 }
 
 export function guideLinkTarget(link: GuideLinkId): GuideViewTarget {

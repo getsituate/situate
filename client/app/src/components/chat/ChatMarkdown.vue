@@ -6,6 +6,8 @@ import type {
   PreCodeNodeProps,
 } from "markstream-vue";
 import { h } from "vue";
+import { guideTargetFromHref } from "../../user-guide/guide";
+import ChatGuideLink from "./ChatGuideLink.vue";
 import { isWebLink } from "./chat-links";
 import "markstream-vue/index.css";
 
@@ -13,10 +15,13 @@ defineProps<{ content: string; final: boolean; eager?: boolean }>();
 
 setCustomComponents("situate-chat", {
   code_block: (props: PreCodeNodeProps) => h("pre", h("code", props.node.code)),
-  link: (props: LinkNodeProps) =>
-    isWebLink(props.node.href)
-      ? h(LinkNode, { ...props, "aria-label": props.node.text })
-      : h("span", props.node.text),
+  link: (props: LinkNodeProps) => {
+    const { href, text } = props.node;
+    const target = guideTargetFromHref(href);
+    if (target) return h(ChatGuideLink, { href, text, target });
+    if (isWebLink(href)) return h(LinkNode, { ...props, "aria-label": text });
+    return h("span", text);
+  },
 });
 
 const configureMarkdown: NodeRendererProps["customMarkdownIt"] = (md) =>
