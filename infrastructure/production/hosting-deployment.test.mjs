@@ -129,6 +129,7 @@ test("the input digest tracks installed files and ignores rollout scripts", () =
     [
       "100644 blob pinned\tinfrastructure/production/immutable/bake.sh",
       `100644 blob ${runner}\tinfrastructure/production/immutable/continuous-deploy.mjs`,
+      `100644 blob ${runner}\tinfrastructure/production/immutable/api_rollout.py`,
       `100644 blob ${runtime}\tinfrastructure/production/immutable/qualification-nginx.conf`,
     ].join("\n");
   const a = hostingDigest(revision, tree("old", "old"));

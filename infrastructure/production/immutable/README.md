@@ -147,6 +147,12 @@ After the initial migration, restrict the `hosting-production` GitHub environmen
 
 Establish the first immutable host's SSH host CA trust during migration. Configure release publishers to connect to `deploy@getsituate.com` and trust that same host CA. The `deploy` account can forward to `127.0.0.1:24443` for private release qualification. That listener uses the existing production certificate but serves only the candidate view; it never falls back to the public feed. SSH enrollment authenticates each new host before it receives a certificate; the CA private key stays off the web hosts.
 
+### Rehearse a direct Hetzner API handoff
+
+Dispatch **Deploy hosting** from `hosting-api-rollout` after allowing that exact branch in the `hosting-rehearsal` environment. Use the existing `HCLOUD_REHEARSAL_TOKEN` for an empty test project, never a production token. The rehearsal creates a run-scoped, undelegated zone under `example.com` and uses only synthetic publication data. The initial candidate is enrolled and checked against the exact qualified snapshot before the old host is fenced.
+
+Within one workflow run, the rehearsal reloads one private handoff receipt after detach, attach and the IPv4 DNS write. The next step follows the live volume attachment and both apex record sets. Candidate startup still requires the expected publication digests; an unsettled API action or an unexpected attachment or route stops the handoff. The DNS check covers the Hetzner record sets, not DNS propagation; HTTPS uses a test CA and a host override. The normal rehearsal cleanup removes the temporary zone and hosts. This path does not change production deployment, resume production publishers or retire a production host.
+
 ### Recover an interrupted deployment
 
 Do not rerun an interrupted production change. GitHub serializes production jobs. After the isolated rehearsal succeeds and before Terraform stages the replacement, the job opens a GitHub record in `hosting-production-operation`. If production staging or a later step stops, the unresolved record blocks subsequent deployments. Use the logs to locate the step, then verify the HCP workspace and lock, the running servers and their delete protection, the volume attachment and mounts in Hetzner, the authoritative A and AAAA records, and live HTTPS. The logs are not a recovery point.

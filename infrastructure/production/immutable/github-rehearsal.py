@@ -14,6 +14,8 @@ import time
 import urllib.error
 import urllib.request
 
+from api_rollout import (DIGEST_KEYS, RECORD_TYPES, Handoff, HandoffError, HetznerHandoff,
+                         Observation, server_addresses)
 from rehearsal_fixture import fixtures, seed, update, receipt, transfer
 from website_content import line, send_line
 
@@ -187,6 +189,16 @@ class Cloud:
                     self.drop(kind, row['id'])
                 except (OSError, RehearsalError):
                     problems.append(kind)
+        if not production:
+            for zone in self.list('zones', scoped=True):
+                if (zone.get('name') != f'{self.scope}.example.com' or
+                        zone.get('labels', {}).get('rehearsal') != self.scope):
+                    problems.append('zones')
+                    continue
+                try:
+                    self.drop('zones', zone['id'])
+                except (OSError, RehearsalError):
+                    problems.append('zones')
         leftovers = [kind for kind in self.collections
                      if any(row['id'] not in keep_ids.get(kind, ())
                             for row in self.list(kind, scoped=production))]
@@ -360,7 +372,50 @@ def acceptance(host, ca, fixture, version, site):
 
 
 
-def exercise(cloud, work, revision):
+def exercise_api_handoff(cloud, work, old, replacement, publication, image, frozen, fence, accept):
+    old_addresses, new_addresses = (
+        server_addresses(cloud.call('GET', f'servers/{host.id}')['server'])
+        for host in (old, replacement)
+    )
+    zone = cloud.create('zones', {'name': f'{cloud.scope}.example.com', 'mode': 'primary',
+                                 'rrsets': [{'name': '@', 'type': kind, 'ttl': 60,
+                                             'records': [{'value': value}]}
+                                            for kind, value in zip(RECORD_TYPES, old_addresses)]})['id']
+    proof_path = work / 'handoff.json'
+    proof = Handoff(cloud.scope, old.id, replacement.id, publication, zone, image,
+                    old_addresses, new_addresses, tuple(frozen[key] for key in DIGEST_KEYS))
+    require(HetznerHandoff(cloud, proof).observe() == Observation(old.id, old_addresses),
+            'The rehearsal does not start with the old host and both old routes.')
+    proof.save(proof_path)
+    fence(old)
+
+    def verify_fenced():
+        old.ssh(f'{STATE} fenced')
+
+    def verify_candidate(expected):
+        # Only a completely unmounted candidate can be prepared after an interrupted attach.
+        if replacement.ssh(f'{STATE} fenced', allowed=(0, 1)).returncode == 0:
+            replacement.ssh(f'{STATE} mount {publication}')
+            activate(replacement, expected)
+        actual = receipt(replacement, True)
+        require(all(actual[key] == value for key, value in expected.items()),
+                'Candidate does not contain the frozen publication.')
+        accept(replacement)
+
+    def verify_routed(routes):
+        # The test zone is deliberately undelegated. Check the RRSet targets and probe the host with test TLS.
+        require(routes == new_addresses, 'Rehearsal does not route both records to the candidate.')
+        accept(replacement)
+
+    for step in ('detached', 'attached', 'routed-A', 'routed-AAAA', 'complete'):
+        # Discard in-memory progress between provider mutations.
+        handoff = HetznerHandoff(cloud, Handoff.load(proof_path))
+        require(handoff.advance(verify_fenced, verify_candidate, verify_routed) == step,
+                'Rehearsal did not resume at the expected handoff step.')
+    print('Direct API handoff resumed from live volume and both apex records.', flush=True)
+
+
+def exercise(cloud, work, revision, *, api_handoff=False):
     public_ip = run(['curl', '-q', '-4fsS', '--max-time', '10', 'https://api.ipify.org']).stdout.decode().strip()
     client = ipaddress.IPv4Address(public_ip)
     require(client.is_global, 'Expected a public runner IPv4 address.')
@@ -409,12 +464,19 @@ def exercise(cloud, work, revision):
     acceptance(old, ca, fixture, '1.2.3', 'site')
     replacement = candidate('new')
     require(old.known.read_text().split()[2] != replacement.known.read_text().split()[2], 'SSH identity was cloned.')
-    fence(old)
-    cloud.action('volumes', publication, 'detach')
-    attach(publication, replacement)
-    replacement.ssh(f'{STATE} mount {publication}')
-    activate(replacement, first)
-    acceptance(replacement, ca, fixture, '1.2.3', 'site')
+    if api_handoff:
+        old.ssh(f'{STATE} freeze')
+        first = receipt(old, True)
+        acceptance(old, ca, fixture, '1.2.3', 'site')
+        exercise_api_handoff(cloud, work, old, replacement, publication, image, first, fence,
+                             lambda host: acceptance(host, ca, fixture, '1.2.3', 'site'))
+    else:
+        fence(old)
+        cloud.action('volumes', publication, 'detach')
+        attach(publication, replacement)
+        replacement.ssh(f'{STATE} mount {publication}')
+        activate(replacement, first)
+        acceptance(replacement, ca, fixture, '1.2.3', 'site')
     replacement.ssh(f'{STATE} enable --confirm-publication')
     qualification = (f"curl -q -sS --noproxy '*' --max-time 10 --cacert /dev/stdin "
                      f"--connect-to {APEX}:443:127.0.0.1:24443")
@@ -479,13 +541,14 @@ def exercise(cloud, work, revision):
     return image
 
 
-def qualify(cloud, revision, receipt_path=None):
+def qualify(cloud, revision, receipt_path=None, *, api_handoff=False):
     production = receipt_path is not None
+    require(not (production and api_handoff), 'Direct API handoffs require the isolated rehearsal.')
     cloud.preflight(production=production)
     image = None
     try:
         with tempfile.TemporaryDirectory(prefix='situate-hosting-') as directory:
-            image = exercise(cloud, Path(directory), revision)
+            image = exercise(cloud, Path(directory), revision, api_handoff=api_handoff)
     finally:
         interrupted = sys.exc_info()[0] is not None
         try:
@@ -510,10 +573,15 @@ def main():
     args = sys.argv[1:]
     production = len(args) == 2 and args[0] == 'qualify-production'
     require(production or args in ([], ['cleanup']), 'Expected no arguments, cleanup, or qualify-production RECEIPT.')
-    branch = 'main' if production else 'immutable-infrastructure'
-    require(os.environ.get('GITHUB_REPOSITORY') == 'getsituate/situate' and
-            os.environ.get('GITHUB_REF') == f'refs/heads/{branch}' and
-            os.environ.get('GITHUB_EVENT_NAME') in {'push', 'workflow_dispatch'}, 'Unexpected qualification repository or ref.')
+    ref = os.environ.get('GITHUB_REF')
+    event = os.environ.get('GITHUB_EVENT_NAME')
+    if production:
+        authorized = ref == 'refs/heads/main' and event in {'push', 'workflow_dispatch'}
+    else:
+        authorized = ((ref == 'refs/heads/immutable-infrastructure' and event in {'push', 'workflow_dispatch'}) or
+                      (ref == 'refs/heads/hosting-api-rollout' and event == 'workflow_dispatch'))
+    require(authorized and os.environ.get('GITHUB_REPOSITORY') == 'getsituate/situate',
+            'Unexpected qualification repository or ref.')
     run_id = os.environ.get('GITHUB_RUN_ID', '')
     attempt = os.environ.get('GITHUB_RUN_ATTEMPT', '')
     require(re.fullmatch('[0-9]{1,16}', run_id) and re.fullmatch('[0-9]{1,3}', attempt), 'Invalid GitHub run identity.')
@@ -524,12 +592,14 @@ def main():
         return
     revision = os.environ.get('GITHUB_SHA', '')
     require(re.fullmatch('[a-f0-9]{40}', revision) and run(['git', 'rev-parse', 'HEAD']).stdout.decode().strip() == revision, 'Checkout does not match GitHub revision.')
-    qualify(cloud, revision, Path(args[1]) if production else None)
+    qualify(cloud, revision, Path(args[1]) if production else None,
+            api_handoff=ref == 'refs/heads/hosting-api-rollout')
 
 
 if __name__ == '__main__':
     try:
         main()
     except (RehearsalError, OSError, ValueError, subprocess.TimeoutExpired) as error:
-        print(str(error) if isinstance(error, RehearsalError) else f'Rehearsal stopped: {type(error).__name__}.', file=sys.stderr)
+        detail = str(error) if isinstance(error, (RehearsalError, HandoffError)) else f'Rehearsal stopped: {type(error).__name__}.'
+        print(detail, file=sys.stderr)
         sys.exit(1)

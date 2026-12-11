@@ -14,7 +14,7 @@ const inputs = [
   "infrastructure/releases/remote.py",
 ];
 const runnerOnly =
-  /\/(?:[^/]+\.(?:test\.mjs|md|example)|test_[^/]+\.py|(?:continuous-deploy|enrollment|hosting-inventory|probe)\.mjs|github-rehearsal\.py|rehearsal_fixture\.py)$/;
+  /\/(?:[^/]+\.(?:test\.mjs|md|example)|test_[^/]+\.py|(?:continuous-deploy|enrollment|hosting-inventory|probe)\.mjs|(?:api_rollout|github-rehearsal|rehearsal_fixture)\.py)$/;
 
 export function hostingDigest(revision, git = execFileSync) {
   if (!revisionPattern.test(revision ?? ""))

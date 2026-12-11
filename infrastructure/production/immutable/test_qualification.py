@@ -108,6 +108,46 @@ class QualificationTest(unittest.TestCase):
         self.assertEqual(removed, [('servers', 2)])
         self.assertEqual([entry['id'] for entry in resources['images']], [3, 4])
 
+    def test_experimental_dispatch_uses_only_the_rehearsal_project(self):
+        env = {'GITHUB_REPOSITORY': 'getsituate/situate', 'GITHUB_REF': 'refs/heads/hosting-api-rollout',
+               'GITHUB_EVENT_NAME': 'workflow_dispatch', 'GITHUB_RUN_ID': '42', 'GITHUB_RUN_ATTEMPT': '1',
+               'GITHUB_SHA': 'a' * 40, 'HCLOUD_REHEARSAL_TOKEN': 'test-token', 'HCLOUD_TOKEN': 'unused'}
+        with patch.dict(rehearsal.os.environ, env, clear=True), patch.object(
+                rehearsal.sys, 'argv', ['github-rehearsal.py']), patch.object(
+                rehearsal, 'run', return_value=Mock(stdout=b'a' * 40)), patch.object(
+                rehearsal, 'Cloud', return_value=Mock()) as cloud, patch.object(
+                rehearsal, 'qualify') as qualify:
+            rehearsal.main()
+            cloud.assert_called_once_with('test-token', 'sit-ci-42-1')
+            qualify.assert_called_once_with(cloud.return_value, 'a' * 40, None, api_handoff=True)
+
+        for event, args in (('push', []), ('workflow_dispatch', ['qualify-production', 'unused'])):
+            with self.subTest(event=event, args=args), patch.dict(
+                    rehearsal.os.environ, {**env, 'GITHUB_EVENT_NAME': event}, clear=True), patch.object(
+                    rehearsal.sys, 'argv', ['github-rehearsal.py', *args]), patch.object(rehearsal, 'Cloud') as cloud:
+                with self.assertRaisesRegex(rehearsal.RehearsalError, 'Unexpected qualification repository or ref'):
+                    rehearsal.main()
+                cloud.assert_not_called()
+
+    def test_isolated_cleanup_deletes_only_the_exact_rehearsal_zone(self):
+        scope = 'sit-ci-42-1'
+        zone = {'id': 42, 'name': f'{scope}.example.com', 'labels': {'rehearsal': scope}}
+        foreign = {'id': 43, 'name': 'getsituate.com', 'labels': {'rehearsal': scope}}
+        zones = [zone, foreign]
+
+        def inventory(kind, scoped=False):
+            return zones[:] if kind == 'zones' else []
+
+        def drop(kind, identity):
+            if kind == 'zones' and identity == 42:
+                zones.remove(zone)
+
+        cloud = rehearsal.Cloud('unused', scope)
+        with patch.object(cloud, 'list', side_effect=inventory), patch.object(cloud, 'drop', side_effect=drop) as remove:
+            with self.assertRaisesRegex(rehearsal.RehearsalError, 'cleanup is incomplete'):
+                cloud.cleanup()
+            remove.assert_called_once_with('zones', 42)
+
     def test_failed_exercise_does_not_write_a_receipt_or_keep_an_image(self):
         cloud = rehearsal.Cloud('unused', 'sit-prod-42-1')
         with tempfile.TemporaryDirectory() as directory:
