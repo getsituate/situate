@@ -1,6 +1,8 @@
 import importlib.util
 import io
 from contextlib import redirect_stderr
+from email.message import Message
+from urllib.error import HTTPError
 from pathlib import Path
 import tempfile
 import unittest
@@ -129,9 +131,27 @@ class QualificationTest(unittest.TestCase):
                     rehearsal.main()
                 cloud.assert_not_called()
 
+    def test_rehearsal_zone_requires_an_authoritative_registry_not_found(self):
+        scope = 'sit-ci-42-1'
+        zone = f'situate-{scope}.net'
+        url = f'https://rdap.verisign.com/net/v1/domain/{zone}'
+        opener = Mock()
+        with patch.object(rehearsal.urllib.request, 'build_opener', return_value=opener):
+            headers = Message()
+            headers['Content-Type'] = 'application/rdap+json'
+            opener.open.side_effect = HTTPError(url, 404, 'Not found', headers, io.BytesIO())
+            self.assertEqual(rehearsal.unregistered_rehearsal_zone(scope), zone)
+            opener.open.assert_called_once_with(url, timeout=10)
+            for status, content_type in ((404, 'text/html'), (429, 'application/rdap+json')):
+                with self.subTest(status=status, content_type=content_type):
+                    headers.replace_header('Content-Type', content_type)
+                    opener.open.side_effect = HTTPError(url, status, 'Failed', headers, io.BytesIO())
+                    with self.assertRaisesRegex(rehearsal.RehearsalError, 'did not confirm'):
+                        rehearsal.unregistered_rehearsal_zone(scope)
+
     def test_isolated_cleanup_deletes_only_the_exact_rehearsal_zone(self):
         scope = 'sit-ci-42-1'
-        zone = {'id': 42, 'name': f'{scope}.example.com', 'labels': {'rehearsal': scope}}
+        zone = {'id': 42, 'name': f'situate-{scope}.net', 'labels': {'rehearsal': scope}}
         foreign = {'id': 43, 'name': 'getsituate.com', 'labels': {'rehearsal': scope}}
         zones = [zone, foreign]
 

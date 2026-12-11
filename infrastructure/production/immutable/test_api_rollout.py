@@ -12,8 +12,8 @@ OLD = ('192.0.2.10', '2001:db8:10::1')
 NEW = ('192.0.2.20', '2001:db8:20::1')
 VOLUME = 'volumes/30'
 ZONE = 'zones/40'
-A = f'{ZONE}/rrsets/%40/A'
-AAAA = f'{ZONE}/rrsets/%40/AAAA'
+A = f'{ZONE}/rrsets/@/A'
+AAAA = f'{ZONE}/rrsets/@/AAAA'
 WRITES = [
     (f'{VOLUME}/actions/detach', {}),
     (f'{VOLUME}/actions/attach', {'server': 20, 'automount': False}),
@@ -32,7 +32,7 @@ class Cloud:
         self.writes = []
         self.image = 50
         self.volume_label = SCOPE
-        self.zone_name = f'{SCOPE}.example.com'
+        self.zone_name = f'situate-{SCOPE}.net'
         self.lose_reply = False
         self.no_effect = False
 
@@ -52,7 +52,7 @@ class Cloud:
             return {'action': {'id': index + 1}}
         if method != 'GET':
             raise AssertionError(method)
-        if path == 'actions?status=running&per_page=1':
+        if path in {f'{kind}/actions?status=running&per_page=1' for kind in ('servers', 'volumes', 'zones')}:
             return {'actions': self.running}
         if path == VOLUME:
             return {'volume': {'id': 30, 'name': f'{SCOPE}-publication', 'server': self.attached,

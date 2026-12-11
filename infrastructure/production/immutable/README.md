@@ -149,7 +149,7 @@ Establish the first immutable host's SSH host CA trust during migration. Configu
 
 ### Rehearse a direct Hetzner API handoff
 
-Dispatch **Deploy hosting** from `hosting-api-rollout` after allowing that exact branch in the `hosting-rehearsal` environment. Use the existing `HCLOUD_REHEARSAL_TOKEN` for an empty test project, never a production token. The rehearsal creates a run-scoped, undelegated zone under `example.com` and uses only synthetic publication data. The initial candidate is enrolled and checked against the exact qualified snapshot before the old host is fenced.
+Dispatch **Deploy hosting** from `hosting-api-rollout` after allowing that exact branch in the `hosting-rehearsal` environment. Use the existing `HCLOUD_REHEARSAL_TOKEN` for an empty test project, never a production token. The rehearsal creates a run-scoped, undelegated `.net` zone only after the registry confirms that the name is unregistered. It uses only synthetic publication data and does not register a domain. The initial candidate is enrolled and checked against the exact qualified snapshot before the old host is fenced.
 
 Within one workflow run, the rehearsal reloads one private handoff receipt after detach, attach and the IPv4 DNS write. The next step follows the live volume attachment and both apex record sets. Candidate startup still requires the expected publication digests; an unsettled API action or an unexpected attachment or route stops the handoff. The DNS check covers the Hetzner record sets, not DNS propagation; HTTPS uses a test CA and a host override. The normal rehearsal cleanup removes the temporary zone and hosts. This path does not change production deployment, resume production publishers or retire a production host.
 

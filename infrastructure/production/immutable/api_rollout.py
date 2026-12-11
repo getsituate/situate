@@ -7,6 +7,7 @@ import re
 
 
 RECORD_TYPES = ('A', 'AAAA')
+SCOPE = re.compile(r'sit-ci-[0-9]{1,16}-[0-9]{1,3}')
 DIGEST_KEYS = ('siteSha256', 'downloadSha256', 'updateSha256')
 
 
@@ -17,6 +18,11 @@ class HandoffError(ValueError):
 def require(condition, message):
     if not condition:
         raise HandoffError(message)
+
+
+def rehearsal_zone(scope):
+    require(isinstance(scope, str) and SCOPE.fullmatch(scope), 'Expected a run-scoped isolated Hetzner project.')
+    return f'situate-{scope}.net'
 
 
 def resource_id(value):
@@ -40,7 +46,7 @@ class Handoff:
     digests: tuple
 
     def __post_init__(self):
-        require(isinstance(self.scope, str) and re.fullmatch(r'sit-ci-[0-9]{1,16}-[0-9]{1,3}', self.scope),
+        require(isinstance(self.scope, str) and SCOPE.fullmatch(self.scope),
                 'Expected a run-scoped isolated Hetzner project.')
         require(all(map(resource_id, (self.old, self.candidate, self.volume, self.zone, self.image))) and
                 self.old != self.candidate, 'Invalid handoff resource identities.')
@@ -99,12 +105,13 @@ class HetznerHandoff:
         return resource
 
     def rrset(self, record_type):
-        return f'zones/{self.proof.zone}/rrsets/%40/{record_type}'
+        return f'zones/{self.proof.zone}/rrsets/@/{record_type}'
 
     def settled(self):
-        result = self.cloud.call('GET', 'actions?status=running&per_page=1')
-        require(result['actions'] == [] and not result.get('meta', {}).get('pagination', {}).get('next_page'),
-                'Hetzner has an unsettled action; no mutation was attempted.')
+        for kind in ('servers', 'volumes', 'zones'):
+            result = self.cloud.call('GET', f'{kind}/actions?status=running&per_page=1')
+            require(result['actions'] == [] and not result.get('meta', {}).get('pagination', {}).get('next_page'),
+                    'Hetzner has an unsettled action; no mutation was attempted.')
 
     def observe(self):
         proof = self.proof
@@ -117,7 +124,7 @@ class HetznerHandoff:
                 require(host.get('image', {}).get('id') == proof.image and host['status'] == 'running',
                         'The candidate is not running the qualified image.')
         volume = self.resource('volumes', proof.volume, f'{proof.scope}-publication')
-        zone = self.resource('zones', proof.zone, f'{proof.scope}.example.com')
+        zone = self.resource('zones', proof.zone, rehearsal_zone(proof.scope))
         require(zone['mode'] == 'primary', 'Expected a primary rehearsal zone.')
         routes = []
         for record_type in RECORD_TYPES:

@@ -15,7 +15,7 @@ import urllib.error
 import urllib.request
 
 from api_rollout import (DIGEST_KEYS, RECORD_TYPES, Handoff, HandoffError, HetznerHandoff,
-                         Observation, server_addresses)
+                         Observation, rehearsal_zone, server_addresses)
 from rehearsal_fixture import fixtures, seed, update, receipt, transfer
 from website_content import line, send_line
 
@@ -191,7 +191,7 @@ class Cloud:
                     problems.append(kind)
         if not production:
             for zone in self.list('zones', scoped=True):
-                if (zone.get('name') != f'{self.scope}.example.com' or
+                if (zone.get('name') != rehearsal_zone(self.scope) or
                         zone.get('labels', {}).get('rehearsal') != self.scope):
                     problems.append('zones')
                     continue
@@ -372,12 +372,25 @@ def acceptance(host, ca, fixture, version, site):
 
 
 
+def unregistered_rehearsal_zone(scope):
+    name = rehearsal_zone(scope)
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
+    try:
+        with opener.open(f'https://rdap.verisign.com/net/v1/domain/{name}', timeout=10):
+            pass
+    except urllib.error.HTTPError as error:
+        with error:
+            if error.code == 404 and error.headers.get_content_type() == 'application/rdap+json':
+                return name
+    raise RehearsalError('The registry did not confirm an unregistered rehearsal zone.')
+
+
 def exercise_api_handoff(cloud, work, old, replacement, publication, image, frozen, fence, accept):
     old_addresses, new_addresses = (
         server_addresses(cloud.call('GET', f'servers/{host.id}')['server'])
         for host in (old, replacement)
     )
-    zone = cloud.create('zones', {'name': f'{cloud.scope}.example.com', 'mode': 'primary',
+    zone = cloud.create('zones', {'name': unregistered_rehearsal_zone(cloud.scope), 'mode': 'primary',
                                  'rrsets': [{'name': '@', 'type': kind, 'ttl': 60,
                                              'records': [{'value': value}]}
                                             for kind, value in zip(RECORD_TYPES, old_addresses)]})['id']
