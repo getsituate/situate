@@ -35,15 +35,19 @@ window.syncSmokePair = (() => {
   const publisherTitle = "Plan spring beds";
   const receiverTitle = "Plan winter beds";
   const afterResolution = "A new note after the conflict.\n";
-  const afterStop =
-    "This note stays on the publishing device and synced copy.\n";
+  const afterStop = "Prune the apple tree this weekend.\n";
+  const stoppedEdit = "A new note after the conflict. Check the frost cover.\n";
   const mixedNote = "beds.md";
   const firstMixedNote = "Prepare the beds on Tuesday.\n";
   const nextMixedNote = "Prepare the beds on Tuesday and Friday.\n";
   const firstMixedChat = "first-mixed-chat";
   const nextMixedChat = "next-mixed-chat";
+  const restoredNotePath = "after-restore.md";
+  const restoredNote = "Seeds.\n";
   const offlineNotePath = "before-closing.md";
   const offlineNote = "Check on the seedlings before the evening.\n";
+  const waitClosePath = "water-before-closing.md";
+  const waitCloseNote = "Water the seedlings tomorrow morning.\n";
   const laterNote =
     "The publisher added this while the other device was closed.\n";
   const require = (condition) => {
@@ -71,13 +75,24 @@ window.syncSmokePair = (() => {
     const node = root.querySelector(selector);
     return node?.getClientRects().length && node.textContent.trim();
   };
-  const reference = (label, root = document) => {
-    const term = [...root.querySelectorAll(".pairing-references dt")].find(
-      (element) =>
-        element.textContent.trim() === label && element.getClientRects().length,
+  const aliases = (root) =>
+    [...root.querySelectorAll(".sync-identity-name")].map((node) =>
+      node.textContent.trim(),
     );
-    return term && displayed("code", term.nextElementSibling);
-  };
+  const toHex = (bytes) =>
+    Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
+  const packNames = (...names) =>
+    toHex(new TextEncoder().encode(names.join(":")));
+  const unpackNames = (value) =>
+    new TextDecoder()
+      .decode(
+        Uint8Array.from(value.match(/../gu), (byte) =>
+          Number.parseInt(byte, 16),
+        ),
+      )
+      .split(":");
+  const requestLabel = (root) =>
+    displayed(".sync-identity-detail", root)?.replace(/^Request: /u, "");
   const compare = async (channel, request, root = document) => {
     const code = await wait(
       () => displayed(".pairing-code", root),
@@ -102,6 +117,15 @@ window.syncSmokePair = (() => {
       require(reply.scope === scope && reply.status);
       return reply.status;
     };
+  const verifyDeviceActivation = async (scope, enabled) => {
+    const { plugins } = await invoke("plugin_runtime", {
+      scope,
+      request: { operation: "list" },
+    });
+    const plugin = plugins.find(({ id }) => id === "garden-notes");
+    require(plugin?.enabled === enabled && !plugin.error);
+    require(enabled ? Boolean(plugin.revision) : plugin.revision === undefined);
+  };
   const quiet = (sync, test = () => true) =>
     wait(
       async () => {
@@ -143,10 +167,13 @@ window.syncSmokePair = (() => {
       limit: 10,
     });
     require(
-      page.metadata.selectedEntryId === "assistant-1" &&
-        page.entries.length === 2,
+      page.metadata.selectedEntryId === "garden-finished" &&
+        page.entries.length === 5,
     );
-    const [user, assistant] = page.entries;
+    const [user, call, result, assistant, run] = page.entries;
+    require(call.data.message.content[0].name === "garden_inventory");
+    require(result.data.message.content[0].text === "There are two seedlings.");
+    require(run.type === "run" && run.data.state === "completed");
     require(
       user.id === "user-1" &&
         user.data.message.content[0].text === "Check the beds.",
@@ -313,12 +340,13 @@ window.syncSmokePair = (() => {
     }
     return id;
   };
-  const publishFile = async (scope, path, contents) => {
+  const publishFile = async (scope, path, contents, markBackground) => {
     const sync = runtime(scope);
     const before = await quiet(sync);
+    await markBackground?.("save-file-for-background-sync");
     require((await file(scope, "create", path, contents)).status === "saved");
-    await sync("syncNow");
-    await quiet(
+    if (!markBackground) await sync("syncNow");
+    return quiet(
       sync,
       (status) => status.lastIntegratedAt > (before.lastIntegratedAt ?? 0),
     );
@@ -349,7 +377,7 @@ window.syncSmokePair = (() => {
   const phaseOf = (status) =>
     exchangePhases.includes(status?.phase) ? status.phase : "no-observed-phase";
   const pausedLabel = "Sync stopped on this device";
-  const linkedLabel = "Linked to a synced copy";
+  const linkedLabel = "Synchronization is on";
   const pendingSetupLabel = "Setup incomplete";
 
   function stoppedSurface() {
@@ -465,34 +493,165 @@ window.syncSmokePair = (() => {
   async function publisher({ state, mark, heading, click, fixture, signIn }) {
     const scope = state.current.id;
     const channel = wire(fixture);
-    await mark("approver-references");
-    await heading("Pairing references");
-    const copy = compact(reference("Workspace reference"));
-    const device = compact(reference("Device reference"));
+    await mark("approver-names");
+    await heading("Connect another device");
+    const enrolled = await invoke("sync_pairing", {
+      request: { action: "references", scope },
+    });
+    require(enrolled.kind === "references");
+    const [copy, device] = [compact(enrolled.copy), compact(enrolled.device)];
+    const [workspaceName, deviceName] = aliases(
+      document.querySelector(".pairing-names"),
+    );
+    require(
+      workspaceName &&
+        deviceName &&
+        !workspaceName.includes(copy) &&
+        !deviceName.includes(device),
+    );
+    await mark("approver-inbox-with-occupied-account");
+    await wait(async () => (await fixture("holdPairingAccount")) === "held");
+    try {
+      await click("Review device requests");
+      const dialog = await wait(() =>
+        document.querySelector("dialog.error-dialog[open]"),
+      );
+      const message = displayed("[role=alert]", dialog);
+      if (
+        message ===
+        "Couldn’t continue device approval. Try again or use the workspace recovery key."
+      ) {
+        await mark("approver-inbox-reported-generic-error");
+      }
+      require(
+        message ===
+          "Another sync action is in progress. Try again when it’s finished.",
+      );
+      await click("Dismiss", dialog);
+    } finally {
+      await fixture("releasePairingAccount");
+    }
+    await mark("approver-empty-inbox-with-saved-account");
+    await click("Review device requests");
+    await heading("Device requests");
+    const inbox = document.querySelector("dialog[open]");
+    await wait(() => inbox.textContent.includes("No device requests."));
+    await click("Close", inbox);
     await channel.publish("references", `${copy}:${device}`);
+    await channel.publish("names", packNames(workspaceName, deviceName));
     const review = async (field, timeout) => {
-      const [requester, request] = (await channel.take(field, timeout)).split(
-        ":",
+      const [, request] = (await channel.take(field, timeout)).split(":");
+      const [requesterName, requestName] = unpackNames(
+        await channel.take(`${field}Names`, timeout),
       );
       await mark(`approver-review-${field}`);
       await click("Review device requests");
       await heading("Device requests");
-      const group = (value) => value.match(/.{4}/gu).join(" ");
       const candidate = await wait(
         () =>
           [...document.querySelectorAll(".pairing-requests button")].find(
             (button) =>
               button.getAttribute("aria-label") ===
-              `Review device ${group(requester.slice(-8))}, request ${group(request.slice(-8))}`,
+              `Review request from ${requesterName}: ${requestName}`,
           ),
         "Matching device request not listed",
       );
-      candidate.click();
-      await heading("Approve device access");
-      const dialog = document.querySelector("dialog[open]");
-      require(compact(reference("Device reference", dialog)) === requester);
-      require(compact(reference("Request reference", dialog)) === request);
-      await compare(channel, request, dialog);
+      const probe = field === "deniedOffer";
+      const send = window.fetch;
+      let firstPoll;
+      if (probe) {
+        const endpoint = window.__TAURI_INTERNALS__.convertFileSrc(
+          "sync_pairing",
+          "ipc",
+        );
+        window.fetch = async (url, options) => {
+          if (
+            url !== endpoint ||
+            JSON.parse(options.body).request.action !== "poll"
+          )
+            return send.call(window, url, options);
+          window.fetch = send;
+          await wait(
+            async () => (await fixture("holdPairingAccount")) === "held",
+          );
+          try {
+            await mark("approver-poll-with-occupied-account");
+            const response = await send.call(window, url, options);
+            firstPoll = {
+              status: response.headers.get("Tauri-Response"),
+              reply: await response.clone().json(),
+            };
+            return response;
+          } finally {
+            await fixture("releasePairingAccount");
+          }
+        };
+      }
+      let dialog;
+      try {
+        candidate.click();
+        await heading("Approve device access");
+        dialog = document.querySelector("dialog[open]");
+        require(aliases(dialog)[0] === requesterName);
+        require(requestLabel(dialog) === requestName);
+        if (probe) {
+          await wait(
+            () => firstPoll,
+            "The approver did not poll under the lease",
+          );
+          if (firstPoll.reply === "syncManagement.busy")
+            await mark("approver-poll-discarded-comparison");
+          require(
+            firstPoll.status === "ok" &&
+              firstPoll.reply.kind === "waitingForCode",
+          );
+        }
+        await compare(channel, request, dialog);
+      } finally {
+        if (probe) window.fetch = send;
+      }
+      if (probe) {
+        await mark("approver-confirm-with-occupied-account");
+        const code = displayed(".pairing-code", dialog);
+        await wait(
+          async () => (await fixture("holdPairingAccount")) === "held",
+        );
+        const endpoint = window.__TAURI_INTERNALS__.convertFileSrc(
+          "sync_pairing",
+          "ipc",
+        );
+        let pendingDecision;
+        window.fetch = async (url, options) => {
+          const response = await send.call(window, url, options);
+          if (
+            url === endpoint &&
+            JSON.parse(options.body).request.action === "poll"
+          ) {
+            pendingDecision = (await response.clone().json()).kind;
+          }
+          return response;
+        };
+        try {
+          try {
+            await click("Approve: codes match", dialog);
+            const error = await wait(() =>
+              document.querySelector("dialog.error-dialog[open]"),
+            );
+            require(
+              displayed("[role=alert]", error) ===
+                "Another sync action is in progress. Try again when it’s finished.",
+            );
+            await click("Dismiss", error);
+          } finally {
+            await fixture("releasePairingAccount");
+          }
+          await wait(() => pendingDecision === "awaitingDecision");
+          await wait(() => displayed(".pairing-code", dialog) === code);
+          require(requestLabel(dialog) === requestName);
+        } finally {
+          window.fetch = send;
+        }
+      }
       await click("Approve: codes match", dialog);
       return { request, dialog };
     };
@@ -517,6 +676,8 @@ window.syncSmokePair = (() => {
     require((await channel.take("denied")) === denied.request);
     await channel.publish("denialSeen", denied.request);
 
+    const syncRestored = runtime(scope);
+    const beforeRestored = await quiet(syncRestored);
     const approved = await review("offer", 60000);
     await wait(
       () => status(approved.dialog) === grantSent,
@@ -528,6 +689,51 @@ window.syncSmokePair = (() => {
         { state, mark, heading, click, fixture, signIn },
         "publisher",
       );
+      return;
+    }
+
+    await mark("await-new-file-from-restored-copy");
+    const anchor = await channel.take("restoredUpload", 90000);
+    await mark("integrate-new-file-from-restored-copy");
+    let observedPhase;
+    let lastFileCheck = beforeRestored.lastIntegratedAt;
+    await wait(
+      async () => {
+        const { phase, knownPending, lastIntegratedAt } = await syncRestored();
+        if (phase !== observedPhase) {
+          observedPhase = phase;
+          await mark(`receive-restored-file-${phase}`);
+        }
+        if (
+          phase !== "quiet" ||
+          knownPending ||
+          lastIntegratedAt <= lastFileCheck
+        )
+          return false;
+        lastFileCheck = lastIntegratedAt;
+        const result = await invoke("files_request", {
+          request: { workspaceId: scope, operation: "snapshot" },
+        });
+        return (
+          result.status === "ok" &&
+          result.snapshot.entries.some(({ path }) => path === restoredNotePath)
+        );
+      },
+      "The publisher did not integrate the restored copy's new file",
+      { timeout: 90000, interval: 250 },
+    );
+    await read(scope, restoredNotePath, restoredNote);
+    require((await capture(scope, restoredNotePath)).anchorRevision === anchor);
+    await verifyDeviceActivation(scope, true);
+    await mark("verified-restored-file-on-publisher");
+    await channel.publish("restoredReceived");
+
+    if (await channel.request("reconnectOnly")) {
+      await channel.take("binding");
+      await publishFile(scope, "continued.md", afterResolution, mark);
+      await mark("file-published-by-background-sync");
+      await channel.publish("continued");
+      await publisherReconnect(scope, channel, mark);
       return;
     }
 
@@ -657,6 +863,30 @@ window.syncSmokePair = (() => {
     });
     await mixedSettled(sync, beforeSettings);
     const settingsSent = await quiet(sync);
+    await mark("open-conversation-before-peer-continues-it");
+    await verifyMixedSidebar("garden-00", "Earlier garden work");
+    [
+      ...document.querySelectorAll(
+        '[data-conversation-id="garden-00"] .conversation-title',
+      ),
+    ]
+      .find(visible)
+      .click();
+    const textVisible = (pane, role, text) =>
+      [...pane.querySelectorAll(`.messages .message.${role}`)].some(
+        (message) => visible(message) && message.textContent.includes(text),
+      );
+    const openChat = await wait(
+      () =>
+        [...document.querySelectorAll(".chat-pane")].find(
+          (pane) =>
+            visible(pane) && textVisible(pane, "user", "Count the seedlings."),
+        ),
+      "The receiving client did not show the original conversation",
+    );
+    require(
+      !textVisible(openChat, "assistant", "Water the seedlings on Friday."),
+    );
     await channel.publish("settingsHead");
     await channel.take("settingsApplied");
 
@@ -664,6 +894,16 @@ window.syncSmokePair = (() => {
     await channel.take("continuedChat");
     await mixedSettled(sync, settingsSent);
     await verifyGardenContinuation(scope);
+    await mark("show-received-continuation-in-the-open-conversation");
+    await wait(
+      () =>
+        openChat.isConnected &&
+        visible(openChat) &&
+        textVisible(openChat, "user", "When should I water the seedlings?") &&
+        textVisible(openChat, "assistant", "Water the seedlings on Friday."),
+      "The synchronized turn did not appear in the conversation that was already open",
+      { timeout: 8000, interval: 100 },
+    );
     const beforePlugin = await quiet(sync);
     await channel.publish("chatApplied");
 
@@ -764,6 +1004,36 @@ window.syncSmokePair = (() => {
     await channel.publish("last");
   }
 
+  async function publisherReconnect(scope, channel, mark) {
+    await channel.take("stopped");
+    const sync = runtime(scope);
+    const published = await publishFile(scope, "pruning.md", afterStop);
+    await channel.publish("last");
+    await channel.take("reconnectCancel");
+    await mark("check-publisher-while-peer-stopped");
+    const check = await sync("syncNow");
+    require(Number.isSafeInteger(check.checkId));
+    const isolated = await quiet(
+      sync,
+      (status) => status.checkId === check.checkId,
+    );
+    require(isolated.lastIntegratedAt === published.lastIntegratedAt);
+    await read(scope, "continued.md", afterResolution);
+    await channel.publish("reconnectReady");
+    await mark("await-reconnected-peer-publication");
+    const [, reconnected] = await Promise.all([
+      channel.take("reconnected"),
+      mixedSettled(sync, isolated),
+    ]);
+    await read(scope, "continued.md", stoppedEdit);
+    await read(scope, "pruning.md", afterStop);
+    await mark("verify-publication-before-waited-close");
+    await channel.publish("readyToWait");
+    await channel.take("waitCloseDone", 120000);
+    await mixedSettled(sync, reconnected);
+    await read(scope, waitClosePath, waitCloseNote);
+  }
+
   async function chooser({
     mark,
     heading,
@@ -771,53 +1041,90 @@ window.syncSmokePair = (() => {
     fixture,
     openCatalog,
     download,
+    observeSyncIpc,
   }) {
     const channel = wire(fixture);
-    await mark("await-publisher-references");
+    await mark("await-publisher-names");
     const [copy, device] = (await channel.take("references", 75000)).split(":");
-    // The same address cannot request another sign-in code for 60 seconds.
-    await new Promise((resolve) => {
-      setTimeout(resolve, 61000);
-    });
-    await openCatalog();
+    const [workspaceName, deviceName] = unpackNames(
+      await channel.take("names"),
+    );
+    await openCatalog({ allowCooldown: true });
     const catalogCopy = await wait(
       () =>
         [...document.querySelectorAll(".restore-catalog li")].find(
-          (row) =>
-            compact(row.querySelector("span").textContent) === copy.slice(-8),
+          (row) => aliases(row)[0] === workspaceName,
         ),
-      "No copy with the published reference",
+      "No workspace with the name shown on the other device",
     );
-    catalogCopy.querySelector("button").click();
+    const access = await observeSyncIpc("sync_restore", "access", () =>
+      catalogCopy.querySelector("button").click(),
+    );
+    require(compact(access.request.selected.copy) === copy);
     await heading("Unlock this workspace");
-    require(compact(displayed(".restore > p > code")) === copy);
-    await click("Choose a device reference");
+    require(
+      displayed(".restore-selection .sync-identity-name") === workspaceName,
+    );
+    await click("Choose a device");
     const approver = await wait(
       () =>
         [...document.querySelectorAll('dialog[open] [role="option"]')].find(
-          (option) => compact(option.textContent) === device.slice(-8),
+          (option) => option.textContent.trim() === deviceName,
         ),
-      "No approving option matched the displayed device reference",
+      "No approving option matched the name shown on the other device",
     );
     approver.click();
+    await mark("requester-start-with-occupied-account");
+    await wait(async () => (await fixture("holdPairingAccount")) === "held");
+    try {
+      await click("Send device request");
+      const dialog = await wait(() =>
+        document.querySelector("dialog.error-dialog[open]"),
+      );
+      const message = displayed("[role=alert]", dialog);
+      if (
+        message ===
+        "Couldn’t continue device approval. Try again or use the workspace recovery key."
+      ) {
+        await mark("requester-start-reported-generic-error");
+      }
+      require(
+        message ===
+          "Another sync action is in progress. Try again when it’s finished.",
+      );
+      require(!requestLabel(document.querySelector(".pairing-chooser")));
+      await click("Dismiss", dialog);
+    } finally {
+      await fixture("releasePairingAccount");
+    }
     const requestAccess = async (field) => {
-      await wait(
-        () =>
-          compact(displayed(".pairing-chooser form p code") || "") === device,
-        "Selected approver reference did not match",
+      const chooser = document.querySelector(".pairing-chooser");
+      require(
+        displayed(".pairing-device [role=combobox]", chooser) === deviceName,
       );
-      require(compact(displayed(".restore > p > code")) === copy);
       await mark(`requester-${field}`);
-      await click("Approve on another device");
-      const request = compact(
-        await wait(
-          () => reference("Request reference"),
-          "No request reference displayed",
-        ),
+      const started = await observeSyncIpc("sync_pairing", "start", () =>
+        click("Send device request"),
       );
-      const requester = compact(reference("Device reference"));
-      require(requester !== device);
+      require(
+        started.reply.kind === "started" &&
+          compact(started.request.approver) === device,
+      );
+      const requester = compact(started.request.selected.device);
+      const request = toHex(started.reply.request);
+      const requestName = await wait(
+        () => requestLabel(chooser),
+        "No request name displayed",
+      );
+      const [requesterName] = aliases(chooser);
+      require(
+        requester !== device && requesterName !== deviceName && requestName,
+      );
       await channel.publish(field, `${requester}:${request}`);
+      await channel.publish(
+        `${field}Names`,
+        packNames(requesterName, requestName),
+      );
       await compare(channel, request);
       return request;
     };
@@ -828,10 +1135,13 @@ window.syncSmokePair = (() => {
     await click("Codes don’t match");
     await wait(() => {
       require(!document.querySelector("dialog.error-dialog[open]"));
-      return displayed(".pairing-chooser form p code");
+      return displayed(".pairing-device [role=combobox]");
     }, "The locked workspace did not offer a fresh request after rejection");
     await heading("Unlock this workspace");
-    require(!reference("Request reference") && !displayed(".pairing-code"));
+    require(
+      !requestLabel(document.querySelector(".pairing-chooser")) &&
+        !displayed(".pairing-code"),
+    );
     const snapshot = await invoke("workspace_snapshot");
     require(
       snapshot.ready &&
@@ -852,7 +1162,7 @@ window.syncSmokePair = (() => {
       await mark("sign-out-on-all-devices");
       require(await invoke("workspace_action", { action: "entry" }));
       await click("Application actions");
-      await click("Sign in to Situate");
+      await click("Situate account");
       await heading("Situate account");
       await click("Sign out on all devices");
       await heading("Sign out on all devices");
@@ -867,8 +1177,13 @@ window.syncSmokePair = (() => {
     }
 
     await reopenAfterClose(fixture, mark, "binding");
-    await reopenAfterClose(fixture, mark, "closeOffline");
+    if (!(await channel.request("reconnectOnly")))
+      await reopenAfterClose(fixture, mark, "closeOffline");
     await reopenAfterClose(fixture, mark, "reopenPaused");
+    if (await channel.request("reconnectOnly")) {
+      await reopenAfterClose(fixture, mark, "waitCloseOnline");
+      await reopenAfterClose(fixture, mark, "unreadableSync");
+    }
   }
 
   async function authorization(
@@ -882,11 +1197,28 @@ window.syncSmokePair = (() => {
     const [copy, publisher] = (await channel.take("references")).split(":");
     const [peer] = (await channel.take("offer")).split(":");
     const device = owner ? publisher : peer;
+    const [workspaceName, publisherName] = unpackNames(
+      await channel.take("names"),
+    );
+    const [peerName] = unpackNames(await channel.take("offerNames"));
     if (!owner) await settings();
     const checkIdentity = async () => {
-      await heading("Pairing references");
-      require(compact(reference("Workspace reference")) === copy);
-      require(compact(reference("Device reference")) === device);
+      await heading("Connect another device");
+      const identity = await invoke("sync_pairing", {
+        request: { action: "references", scope },
+      });
+      require(
+        identity.kind === "references" &&
+          compact(identity.copy) === copy &&
+          compact(identity.device) === device,
+      );
+      const [localWorkspace, localDevice] = aliases(
+        document.querySelector(".pairing-names"),
+      );
+      require(
+        localWorkspace === workspaceName &&
+          localDevice === (owner ? publisherName : peerName),
+      );
       require((await invoke("workspace_snapshot")).current?.id === scope);
     };
     await mark("authorization-baseline");
@@ -916,7 +1248,9 @@ window.syncSmokePair = (() => {
     );
 
     // Both profiles use the same address, so each new code needs its own resend interval.
-    await new Promise((resolve) => setTimeout(resolve, 61000));
+    await new Promise((resolve) => {
+      setTimeout(resolve, 61000);
+    });
     await mark("authorization-reauthenticate");
     await invoke("smoke_window_state", { focus: true });
     await click("Sign in to Situate");
@@ -932,9 +1266,6 @@ window.syncSmokePair = (() => {
     if (owner) {
       await channel.take("peerRenewed", 155000);
       await mark("authorization-fence-peer");
-      const uuid = (id) =>
-        id.replace(/^(........)(....)(....)(....)/u, "$1-$2-$3-$4-");
-      const peerId = uuid(peer);
       await click("Manage synced copy");
       const rows = await wait(() => {
         const entries = [
@@ -944,22 +1275,17 @@ window.syncSmokePair = (() => {
       }, "The original devices were not listed");
       require(rows.length === 2);
       const self = rows.find(
-        (row) =>
-          row.querySelector("strong")?.textContent.trim() === "This device",
+        (row) => displayed(".sync-identity-detail", row) === "This Mac",
       );
-      require(self?.textContent.includes(`Device ${uuid(device)}`));
-      await click(`Remove access for device ${peerId}`);
+      require(self && aliases(self)[0] === publisherName);
+      await click(`Remove access for ${peerName}`);
       await heading("Remove device access?");
       const dialog = document.querySelector("dialog[open]");
       require(
         dialog.querySelector(".sync-management-scope strong").textContent ===
           name,
       );
-      require(
-        dialog
-          .querySelector(".sync-management-scope")
-          .textContent.includes(`Device ${peerId}`),
-      );
+      require(aliases(dialog)[0] === peerName);
       await click("Remove access", dialog);
       await wait(
         () =>
@@ -969,7 +1295,7 @@ window.syncSmokePair = (() => {
             (node) =>
               visible(node) &&
               node.textContent.trim() ===
-                `Sync access removed for device ${peerId}.`,
+                `${peerName} can no longer sync this workspace.`,
           ),
         "The exact peer fence was not confirmed",
       );
@@ -1021,15 +1347,29 @@ window.syncSmokePair = (() => {
   }
 
   async function reopenAfterClose(fixture, mark, stage) {
+    const channel = wire(fixture);
+    if (stage === "binding") {
+      await mark("await-restored-copy-publication-before-close");
+      await channel.take("restoredUpload", 90000);
+      await mark("await-original-copy-integration-before-close");
+      await channel.take("restoredReceived", 90000);
+    }
     await mark(
       stage === "binding"
         ? "reopen-linked"
         : stage === "closeOffline"
           ? "reopen-after-offline-close"
-          : "reopen-stopped",
+          : stage === "waitCloseOnline"
+            ? "reopen-after-waited-close"
+            : stage === "unreadableSync"
+              ? "reopen-after-unavailable-close-check"
+              : "reopen-stopped",
     );
-    const channel = wire(fixture);
-    await channel.take(stage, stage === "reopenPaused" ? 210000 : 30000);
+    const waiting = stage === "waitCloseOnline" || stage === "unreadableSync";
+    await channel.take(
+      stage,
+      stage === "reopenPaused" || waiting ? 210000 : 30000,
+    );
     const location = await wait(
       async () => {
         const snapshot = await invoke("workspace_snapshot");
@@ -1041,34 +1381,124 @@ window.syncSmokePair = (() => {
         );
       },
       "Closed workspace was not retained",
-      { timeout: 30000, interval: 100 },
+      { timeout: waiting ? 60000 : 30000, interval: 100 },
     );
     require(location.name === "Paired garden");
     if (stage === "closeOffline") await channel.publish("offlineClosed");
+    if (stage === "waitCloseOnline") await channel.publish("waitCloseDone");
+    if (stage === "unreadableSync") await channel.publish("unreadableClosed");
     require(
       await invoke("workspace_action", { action: "open", id: location.id }),
     );
   }
 
+  async function openPendingClose(
+    heading,
+    click,
+    title = "Some changes haven’t synced yet",
+  ) {
+    const navigation = document.querySelector(
+      'button[aria-label="Open navigation"]',
+    );
+    if (navigation?.getBoundingClientRect().width) navigation.click();
+    await click("Workspace menu");
+    await click("Close workspace");
+    await heading(title);
+    return document.querySelector("dialog[open]");
+  }
+
   async function closeWithPendingNote(heading, click, scope) {
-    const openClose = async () => {
-      const navigation = document.querySelector(
-        'button[aria-label="Open navigation"]',
-      );
-      if (navigation?.getBoundingClientRect().width) navigation.click();
-      await click("Workspace menu");
-      await click("Close workspace");
-      await heading("Some changes haven’t synced yet");
-      return document.querySelector("dialog[open]");
-    };
-    const dialog = await openClose();
+    const dialog = await openPendingClose(heading, click);
     await click("Keep open", dialog);
     await wait(
       () => !dialog.open,
       "Keeping the workspace open did not dismiss the close dialog",
     );
     await read(scope, offlineNotePath, offlineNote);
-    await click("Close now", await openClose());
+    await click("Close now", await openPendingClose(heading, click));
+  }
+
+  async function waitForSyncBeforeClose(
+    scope,
+    sync,
+    channel,
+    mark,
+    heading,
+    click,
+  ) {
+    await channel.take("readyToWait");
+    const current = await quiet(sync);
+    require(Number.isSafeInteger(current.lastIntegratedAt));
+    await channel.publish("waitCloseOffline", String(current.lastIntegratedAt));
+    require(
+      (await file(scope, "create", waitClosePath, waitCloseNote)).status ===
+        "saved",
+    );
+    await mark("keep-waiting-while-offline");
+    await click("Keep waiting", await openPendingClose(heading, click));
+    await heading("Closing when synchronization finishes");
+    require((await sync()).lastIntegratedAt === current.lastIntegratedAt);
+    await read(scope, waitClosePath, waitCloseNote);
+    await channel.publish("waitCloseOnline");
+  }
+
+  async function reconnectStoppedCopy({
+    state,
+    mark,
+    heading,
+    click,
+    channel,
+    sync,
+    binding,
+  }) {
+    const { id: scope, display } = state.current;
+    const [workspaceName] = unpackNames(await channel.take("names"));
+    const review = async () => {
+      await click("Reconnect this copy");
+      const dialog = await wait(() => {
+        if (document.querySelector("dialog.error-dialog[open]"))
+          throw new Error(
+            "Could not prepare reconnection of the registered folder",
+          );
+        return document.querySelector("dialog[open]:has(.reconnect-folder)");
+      }, "Reconnect review did not open with the saved account");
+      await heading("Reconnect this copy");
+      require(displayed(".reconnect-folder dd", dialog) === display);
+      require(aliases(dialog)[0] === workspaceName);
+      return dialog;
+    };
+    const assertPaused = async () => {
+      const status = await sync();
+      require(
+        status.bindingId === binding &&
+          status.phase === "paused" &&
+          status.checkId === null,
+      );
+      await read(scope, "continued.md", stoppedEdit);
+    };
+
+    await mark("cancel-reconnect-review");
+    const dialog = await review();
+    await assertPaused();
+    await click("Cancel", dialog);
+    await wait(() => !dialog.open, "Reconnect review did not close on cancel");
+    await heading(pausedLabel);
+    await assertPaused();
+    await channel.publish("reconnectCancel");
+    await channel.take("reconnectReady");
+
+    await mark("confirm-reconnect-review");
+    const confirmed = await review();
+    await assertPaused();
+    await click("Resume synchronization", confirmed);
+    await heading("Up to date", 60000);
+    await quiet(
+      sync,
+      (status) => status.bindingId === binding && status.lastIntegratedAt > 0,
+    );
+    await read(scope, "continued.md", stoppedEdit);
+    await read(scope, "pruning.md", afterStop);
+    await channel.publish("reconnected");
   }
 
   async function receiver({
@@ -1091,20 +1521,172 @@ window.syncSmokePair = (() => {
     };
     await mark("paired-workspace");
     await settings();
-    const link = await invoke("workspace_sync_setup", {
-      scope,
-      request: { action: "status" },
-    });
-    require(link.kind === "status" && link.status === "linked");
+    await mark("verify-paired-setup-status");
+    await wait(async () => {
+      const link = await invoke("workspace_sync_setup", {
+        scope,
+        request: { action: "status" },
+      });
+      require(link.kind === "status" && link.status !== "local");
+      return link.status === "linked";
+    }, "The opened workspace did not report its verified link");
     const binding = await channel.request("binding");
     if (!binding) {
       const installed = await quiet(sync);
       await read(scope, "gate.md", seed);
+      await channel.publish("restoredOffline");
+      await mark("create-and-edit-file-in-restored-workspace");
+      require(
+        (await file(scope, "create", restoredNotePath, "")).status === "saved",
+      );
+      await edit(scope, restoredNotePath, "Seed");
+      await edit(scope, restoredNotePath, restoredNote);
+      require((await fixture("capturePolls", "arm")) === "armed");
+      await channel.publish("restoredOnline");
+      await mark("poll-open-workspace-during-capture");
+      await wait(
+        async () => (await fixture("capturePolls", "status")) === "paused",
+        "No open-workspace capture paused for the inventory reads",
+        { timeout: 45000, interval: 250 },
+      );
+      for (let poll = 0; poll < 3; poll += 1) {
+        const [shortcuts, inventory] = await Promise.all([
+          invoke("keyboard_shortcuts_snapshot", { scope }),
+          invoke("plugin_runtime", { scope, request: { operation: "list" } }),
+        ]);
+        require(shortcuts.bindings && Array.isArray(inventory.plugins));
+        // Span multiple normal inventory polling intervals while the same capture is open.
+        await new Promise((resolve) => {
+          setTimeout(resolve, 2100);
+        });
+      }
+      require((await fixture("capturePolls", "release")) === "released");
+      await wait(
+        async () => (await fixture("capturePolls", "status")) === "captured",
+        "Polling invalidated the capture that was open during the reads",
+      );
+      await mark("publish-file-from-restored-workspace");
+      let observedPhase;
+      await wait(
+        async () => {
+          const status = await sync();
+          if (status.phase !== observedPhase) {
+            observedPhase = status.phase;
+            await mark(`publish-restored-file-${observedPhase}`);
+          }
+          return (
+            status.phase === "quiet" &&
+            !status.knownPending &&
+            status.lastIntegratedAt > installed.lastIntegratedAt
+          );
+        },
+        "The restored device did not publish its edits",
+        { timeout: 60000, interval: 250 },
+      );
+      await channel.publish(
+        "restoredUpload",
+        (await capture(scope, restoredNotePath)).anchorRevision,
+      );
+      await mark("await-original-client-file-integration");
+      await channel.take("restoredReceived", 95000);
+      await verifyDeviceActivation(scope, false);
       await channel.publish("binding", installed.bindingId);
       close();
       return;
     }
-    const reopened = await sync();
+    await mark("verify-reopened-runtime-binding");
+    const reopened = await wait(async () => {
+      const reply = await invoke("workspace_sync_runtime", {
+        scope,
+        request: { action: "status" },
+      });
+      require(reply.scope === scope);
+      if (reply.status) require(reply.status.bindingId === binding);
+      return reply.status;
+    }, "The reopened workspace did not report its synchronization binding");
+    if (await channel.request("reconnectOnly")) {
+      if (await channel.request("waitCloseDone")) {
+        await mark("verify-waited-close-on-reopen");
+        require(reopened.bindingId === binding);
+        await read(scope, waitClosePath, waitCloseNote);
+        if (await channel.request("unreadableClosed")) {
+          await invoke("finish_smoke_test", { error: null });
+          return;
+        }
+        await channel.publish("unreadableSync");
+        await mark("close-with-unreadable-sync-state");
+        const dialog = await openPendingClose(
+          heading,
+          click,
+          "Couldn’t check synchronization",
+        );
+        await click("Keep open", dialog);
+        await wait(
+          () => !dialog.open,
+          "The unavailable check dialog did not dismiss",
+        );
+        await read(scope, waitClosePath, waitCloseNote);
+        await click(
+          "Close now",
+          await openPendingClose(
+            heading,
+            click,
+            "Couldn’t check synchronization",
+          ),
+        );
+        return;
+      }
+      if (await channel.request("reopenPaused")) {
+        await reconnectStoppedCopy({
+          state,
+          mark,
+          heading,
+          click,
+          channel,
+          sync,
+          binding,
+        });
+        await waitForSyncBeforeClose(
+          scope,
+          sync,
+          channel,
+          mark,
+          heading,
+          click,
+        );
+        return;
+      }
+      await mark("await-reconnect-baseline-note");
+      await channel.take("continued");
+      await wait(
+        async () => {
+          const result = await invoke("files_request", {
+            request: { workspaceId: scope, operation: "snapshot" },
+          });
+          return (
+            result.status === "ok" &&
+            result.snapshot.entries.some(({ path }) => path === "continued.md")
+          );
+        },
+        "The peer's baseline note was not available",
+        { timeout: 60000, interval: 300 },
+      );
+      await quiet(sync);
+      await read(scope, "continued.md", afterResolution);
+      await mark("stop-before-editing-the-registered-copy");
+      await click("Stop syncing on this device");
+      await heading("Stop syncing on this device?");
+      await click("Stop syncing", document.querySelector("dialog[open]"));
+      await heading("Sync stopped on this device");
+      require((await sync()).phase === "paused");
+      await channel.publish("stopped");
+      await edit(scope, "continued.md", stoppedEdit);
+      await read(scope, "continued.md", stoppedEdit);
+      await channel.take("last");
+      await channel.publish("reopenPaused");
+      close();
+      return;
+    }
     if (resumed && !(await channel.request("reopenPaused"))) {
       await mark("resume-receive-after-process-exit");
       require(reopened.bindingId === binding);
@@ -1340,7 +1922,9 @@ window.syncSmokePair = (() => {
 
     await mark("receive-inactive-plugin-with-schedule");
     await channel.take("pluginHead");
+    await mark("check-received-plugin-revision");
     const pluginReceived = await mixedSettled(sync, continuationSent);
+    await mark("verify-received-plugin-is-inactive");
     const listing = await invoke("plugin_runtime", {
       scope,
       request: { operation: "list" },
@@ -1473,6 +2057,7 @@ window.syncSmokePair = (() => {
     await click("Stop syncing", document.querySelector("dialog[open]"));
     await heading("Sync stopped on this device");
     require((await sync()).phase === "paused");
+    await channel.publish("stopped");
 
     await mark("save-received-draft-as-new-file");
     await invoke("smoke_window_state", { focus: true });
@@ -1522,7 +2107,6 @@ window.syncSmokePair = (() => {
     await mark("verify-received-draft-copy");
     await read(scope, gate, mergedGate);
     await read(scope, "Gate recovery.md", text);
-    await channel.publish("stopped");
     await channel.take("last");
     require((await sync()).phase === "paused");
     await channel.publish("reopenPaused");

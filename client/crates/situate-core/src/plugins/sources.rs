@@ -109,13 +109,23 @@ pub fn head(root: &Path, id: &str) -> Result<PackageRevision, String> {
     })
 }
 
-fn open_history(root: &Path, id: &str) -> Result<ContentStore, String> {
+fn history_path(root: &Path, id: &str) -> Result<std::path::PathBuf, String> {
     let plugin = plugin_dir(root, id)?;
     child(&plugin, "code").map_err(|e| e.to_string())?;
     let marker = child(&plugin, ".situate").map_err(|e| e.to_string())?;
     child(&marker, "history.git").map_err(|e| e.to_string())?;
-    let plugin_path = root.join(".situate/plugins").join(id);
-    ContentStore::open_existing_history(&plugin_path.join("code"), &plugin_path.join(".situate"))
+    Ok(root.join(".situate/plugins").join(id))
+}
+
+fn open_history(root: &Path, id: &str) -> Result<ContentStore, String> {
+    let path = history_path(root, id)?;
+    ContentStore::open_existing_history(&path.join("code"), &path.join(".situate"))
+        .map_err(|e| e.to_string())
+}
+
+fn read_history(root: &Path, id: &str) -> Result<crate::content::RevisionReader, String> {
+    let path = history_path(root, id)?;
+    crate::content::RevisionReader::open(&path.join("code"), &path.join(".situate"))
         .map_err(|e| e.to_string())
 }
 
@@ -312,25 +322,23 @@ pub(super) fn manifest_at_revision(
     if !valid_revision(revision) {
         return Err(PluginError::InvalidPath.to_string());
     }
-    let bytes = open_history(root, id)?
-        .read_revision_bounded("plugin.json", revision, MAX_MANIFEST)
+    let bytes = read_history(root, id)?
+        .read("plugin.json", revision, MAX_MANIFEST)
         .map_err(|error| error.to_string())?;
     parse_manifest(id, &bytes).map_err(|error| error.to_string())
 }
 
 pub fn at_revision(root: &Path, package: &PackageRevision) -> Result<runtime::Sources, String> {
     if let Some(expected) = &package.incarnation
-        && folder::incarnation(root, &package.plugin_id)? != *expected
+        && folder::existing_incarnation(root, &package.plugin_id)?.as_ref() != Some(expected)
     {
         return Err("native.plugins.stateConflict".into());
     }
     if !valid_revision(&package.revision) {
         return Err(PluginError::InvalidPath.to_string());
     }
-    let store = open_history(root, &package.plugin_id)?;
-    let entries = store
-        .list_revision(&package.revision)
-        .map_err(|e| e.to_string())?;
+    let store = read_history(root, &package.plugin_id)?;
+    let entries = store.list(&package.revision).map_err(|e| e.to_string())?;
     if entries.len() > MAX_FILES {
         return Err(PluginError::TooLarge.to_string());
     }
@@ -339,7 +347,7 @@ pub fn at_revision(root: &Path, package: &PackageRevision) -> Result<runtime::So
         source_path(&entry.path).map_err(|e| e.to_string())?;
         if !entry.is_directory {
             let bytes = store
-                .read_revision_bounded(&entry.path, &package.revision, MAX_TEXT.min(remaining))
+                .read(&entry.path, &package.revision, MAX_TEXT.min(remaining))
                 .map_err(|e| e.to_string())?;
             if bytes.len() as u64 > MAX_TEXT.min(remaining) {
                 return Err(PluginError::TooLarge.to_string());
@@ -349,7 +357,7 @@ pub fn at_revision(root: &Path, package: &PackageRevision) -> Result<runtime::So
     }
     let read = |path: &str, limit: u64| {
         let bytes = store
-            .read_revision_bounded(path, &package.revision, limit)
+            .read(path, &package.revision, limit)
             .map_err(|_| PluginError::ReadFailed)?;
         if bytes.len() as u64 > limit {
             return Err(PluginError::TooLarge);

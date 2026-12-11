@@ -17,12 +17,12 @@ digraph SynchronizationBuildingBlocks {
   }
 
   subgraph cluster_service {
-    label="Service operator · no usable workspace keys";
+    label="Situate Backend · no usable workspace keys";
     labelloc=b;
     style=rounded;
     color="#8c7a97";
     margin=18;
-    api [label="Rust synchronization API", fillcolor="#eee7f9"];
+    api [label="Synchronization API", fillcolor="#eee7f9"];
     db [label="PostgreSQL\nGrants, signed log, receipts, ciphertext", shape=cylinder];
     api -> db [label=<<TABLE BORDER="0" CELLBORDER="0" CELLSPACING="0" CELLPADDING="5"><TR><TD>Authorize, retain and publish</TD></TR></TABLE>>];
   }

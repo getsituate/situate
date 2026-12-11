@@ -50,6 +50,10 @@ struct NamespaceLease {
 
 impl NamespaceLease {
     fn acquire(app_data: &Path, create: bool) -> io::Result<Self> {
+        Self::acquire_if_present(app_data, create)?.ok_or_else(|| io::ErrorKind::NotFound.into())
+    }
+
+    fn acquire_if_present(app_data: &Path, create: bool) -> io::Result<Option<Self>> {
         let app_data = app_data.canonicalize()?;
         let app_root = installation::verified_parent(&app_data, None)?;
         if create {
@@ -59,7 +63,10 @@ impl NamespaceLease {
                 Err(error) => return Err(error),
             }
         }
-        let dir = app_root.open_dir_nofollow(STAGING)?;
+        let dir = match app_root.open_dir_nofollow(STAGING) {
+            Err(error) if !create && error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            result => result?,
+        };
         let lock = dir.try_clone()?.into_std_file();
         require_private_directory(&lock.metadata()?)?;
         if installation::has_acl_grant(&lock)? {
@@ -74,7 +81,7 @@ impl NamespaceLease {
         };
         lease.verify()?;
         mark_private(&lease.dir, create)?;
-        Ok(lease)
+        Ok(Some(lease))
     }
 
     fn verify(&self) -> io::Result<()> {

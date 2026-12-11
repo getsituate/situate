@@ -11,9 +11,10 @@ import {
 } from "@situate/ui";
 import ErrorDialog from "../errors/ErrorDialog.vue";
 import { chooseParent, nameError, type Workspace } from "../workspaces/api";
+import SyncIdentity from "./SyncIdentity.vue";
 import SyncPairingChooser from "./SyncPairingChooser.vue";
 import SyncSignIn from "./SyncSignIn.vue";
-import { fullReference, shortReference } from "./pairing-references";
+import { syncName } from "./sync-names";
 import {
   syncRestore,
   type Catalog,
@@ -22,7 +23,14 @@ import {
   type RestoreCopy,
 } from "./restore";
 
-type Step = "catalog" | "access" | "key" | "destination" | "paused";
+type Step =
+  | "catalog"
+  | "checkingAccess"
+  | "approvalPending"
+  | "access"
+  | "key"
+  | "destination"
+  | "paused";
 const props = defineProps<{ initialAccount?: RestoreAccount | RestoreCopy }>();
 const emit = defineEmits<{ close: []; opened: [] }>();
 const id = useId();
@@ -32,11 +40,13 @@ const folderButton =
   useTemplateRef<InstanceType<typeof SituateButton>>("folderButton");
 const resumeButton =
   useTemplateRef<InstanceType<typeof SituateButton>>("resumeButton");
+const checkAccessButton =
+  useTemplateRef<InstanceType<typeof SituateButton>>("checkAccessButton");
 const signIn = ref(!props.initialAccount);
 let initialAccount = props.initialAccount;
 const initialCopy =
   initialAccount && "copy" in initialAccount ? initialAccount : undefined;
-const step = ref<Step>(initialCopy ? "access" : "catalog");
+const step = ref<Step>(initialCopy ? "checkingAccess" : "catalog");
 const busy = ref(false);
 const downloading = ref(false);
 const canRetire = ref(false);
@@ -62,8 +72,8 @@ onMounted(() => {
   } else if (initialAccount) void loadCatalog(initialAccount.email);
 });
 
-function copyReference(copy: string) {
-  return shortReference(copy, catalog.value?.copies ?? []);
+function copyName(copy: string) {
+  return syncName(copy, catalog.value?.copies);
 }
 const path = computed(() =>
   parent.value && name.value && !nameError(name.value)
@@ -135,10 +145,10 @@ async function openCopy(selection: CopySelection) {
   selected.value = selection;
   parent.value = null;
   name.value = t("syncRestore.suggestedFolder", {
-    id: copyReference(selection.copy),
+    id: syncName(selection.copy),
   });
   invalidName.value = false;
-  await show("access");
+  await access(false);
 }
 
 async function chooseFolder(pick: boolean) {
@@ -161,6 +171,8 @@ async function access(useKey: boolean) {
   busy.value = true;
   invalidKey.value = false;
   try {
+    if (!useKey && step.value !== "approvalPending")
+      await show("checkingAccess");
     const args = { email: email.value, selected: selected.value };
     const request = syncRestore(
       useKey
@@ -169,12 +181,23 @@ async function access(useKey: boolean) {
     );
     key.value = "";
     const reply = await request;
-    if (reply.kind !== "access" || (useKey && !reply.unlocked))
-      throw new Error();
-    await show(reply.unlocked ? "destination" : "key");
+    if (reply.kind === "approvalPending") await show("approvalPending");
+    else if (reply.kind === "access" && (!useKey || reply.unlocked)) {
+      await show(reply.unlocked ? "destination" : "access");
+    } else throw new Error();
   } catch (cause) {
     if (useKey && cause === "syncRestore.keyRejected") invalidKey.value = true;
-    else report(cause);
+    else {
+      if (
+        cause === "syncRestore.approvalCheckFailed" ||
+        cause === "syncRestore.approvalCheckDenied"
+      ) {
+        await show("approvalPending", false);
+      } else if (cause === "syncRestore.approvalRejected") {
+        await show("checkingAccess", false);
+      }
+      report(cause);
+    }
   } finally {
     busy.value = false;
   }
@@ -239,13 +262,16 @@ async function dismissError() {
   error.value = "";
   await nextTick();
   if (step.value === "paused") resumeButton.value?.focus();
+  if (step.value === "checkingAccess" || step.value === "approvalPending") {
+    checkAccessButton.value?.focus();
+  }
 }
 
 async function back() {
   if (busy.value || signIn.value || error.value) return;
-  if (step.value === "catalog" || (initialCopy && step.value === "access"))
+  if (step.value === "catalog" || (initialCopy && step.value !== "key"))
     emit("close");
-  else if (step.value === "key" || initialCopy) await show("access");
+  else if (step.value === "key") await show("access");
   else {
     await show("catalog");
     selectionTrigger?.focus();
@@ -281,19 +307,23 @@ defineExpose({ back });
       </h1>
     </header>
     <p class="restore-account" data-localization-content="user">{{ email }}</p>
+    <SyncIdentity
+      v-if="selected && step !== 'catalog'"
+      class="restore-selection"
+      kind="workspace"
+      :name="copyName(selected.copy)"
+    />
     <template v-if="step === 'catalog'">
       <h2>{{ t("syncRestore.syncedWorkspaces") }}</h2>
       <p v-if="catalog?.copies.length">{{ t("syncRestore.identifyCopy") }}</p>
       <ul v-if="catalog?.copies.length" class="restore-catalog">
         <li v-for="copy in catalog.copies" :key="copy">
-          <span data-localization-content="user">{{
-            copyReference(copy)
-          }}</span>
+          <SyncIdentity kind="workspace" :name="copyName(copy)" />
           <SituateButton
             variant="secondary"
             size="small"
             :aria-label="
-              t('syncRestore.selectNamedCopy', { id: copyReference(copy) })
+              t('syncRestore.selectNamedCopy', { id: copyName(copy) })
             "
             :disabled="busy"
             @click="selectCopy(copy, $event)"
@@ -327,14 +357,28 @@ defineExpose({ back });
         >
       </div>
     </template>
+    <template
+      v-else-if="step === 'checkingAccess' || step === 'approvalPending'"
+    >
+      <template v-if="step === 'approvalPending'">
+        <h2>{{ t("syncRestore.approvalPending") }}</h2>
+        <p>{{ t("syncRestore.approvalPendingHelp") }}</p>
+      </template>
+      <SituateButton
+        v-if="!busy"
+        ref="checkAccessButton"
+        @click="access(false)"
+        >{{
+          t(
+            step === "approvalPending"
+              ? "syncRestore.checkApproval"
+              : "navigation.retry",
+          )
+        }}</SituateButton
+      >
+    </template>
     <template v-else-if="step === 'access'">
       <h2>{{ t("syncRestore.unlockTitle") }}</h2>
-      <p v-if="selected">
-        {{ t("syncPairing.copyReference") }}
-        <code dir="ltr" data-localization-content="user">{{
-          fullReference(selected.copy)
-        }}</code>
-      </p>
       <SyncPairingChooser
         v-if="selected && approvingDevices?.length"
         :key="selected.copy"
@@ -343,9 +387,12 @@ defineExpose({ back });
         :devices="approvingDevices"
         @admitted="admitted"
       />
-      <SituateButton :disabled="busy" @click="access(false)">{{
-        t("syncRestore.useKey")
-      }}</SituateButton>
+      <SituateButton
+        :variant="approvingDevices?.length ? 'secondary' : 'primary'"
+        :disabled="busy"
+        @click="show('key')"
+        >{{ t("syncRestore.useKey") }}</SituateButton
+      >
       <SituateDisclosure
         class="restore-help"
         :label="t('syncRestore.cantUnlock')"
@@ -462,7 +509,7 @@ defineExpose({ back });
   >
     <template
       v-if="
-        error === 'syncPilot.signInAgain' ||
+        error === 'syncRestore.signInAgain' ||
         error === 'syncRestore.accountChanged'
       "
       #actions
@@ -480,6 +527,9 @@ defineExpose({ back });
 </template>
 
 <style scoped>
+.restore-selection {
+  margin-block-end: var(--situate-space-2);
+}
 .restore {
   padding: clamp(var(--situate-space-4), 5vw, var(--situate-space-8));
   inline-size: min(100%, 42rem);

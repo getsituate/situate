@@ -148,12 +148,12 @@ test("replacing recovery requires confirmation and retries the original after an
     ),
   ).toBeVisible();
   await expect(button(page, "Replace recovery key")).toHaveCount(0);
-  await useAccount(page, "Check recovery key status");
+  await useAccount(page, "Check which key works");
   await button(page, "Dismiss").click();
   await expect(page.getByText(key, { exact: true })).toHaveCount(0);
-  await useAccount(page, "Retry original replacement");
+  await useAccount(page, "Retry replacing the key");
   await expect(
-    page.getByText("Your recovery key replacement was confirmed.", {
+    page.getByText("The new recovery key is ready to use.", {
       exact: true,
     }),
   ).toBeVisible();
@@ -179,11 +179,11 @@ test("a pending replacement remains accessible without a setup status", async ({
   page,
 }) => {
   await openSettings(page, true);
-  await expect(button(page, "Check recovery key status")).toBeVisible();
+  await expect(button(page, "Check which key works")).toBeVisible();
   await expect(button(page, "Replace recovery key")).toHaveCount(0);
-  await useAccount(page, "Retry original replacement");
+  await useAccount(page, "Retry replacing the key");
   await expect(
-    page.getByText("Your recovery key replacement was confirmed.", {
+    page.getByText("The new recovery key is ready to use.", {
       exact: true,
     }),
   ).toBeVisible();

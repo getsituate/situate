@@ -18,7 +18,7 @@
 mod file_kind;
 pub(crate) mod git_snapshot;
 pub use file_kind::{FileContent, classify_file};
-pub use git_snapshot::GitHistorySelection;
+pub use git_snapshot::{GitHistoryReader, GitHistorySelection, GitPackExtension};
 mod import_batch;
 pub(crate) use import_batch::read_direct_source;
 pub use import_batch::{CreateBatchOutcome, CreatedFile, PreparedFile, is_batch_manifest_path};
@@ -198,7 +198,16 @@ struct ContentOwnership(File);
 
 impl ContentOwnership {
     fn acquire(file: File) -> Result<Self> {
-        file.try_lock().map_err(|error| match error {
+        Self::lock(file, false)
+    }
+
+    fn lock(file: File, shared: bool) -> Result<Self> {
+        let locked = if shared {
+            file.try_lock_shared()
+        } else {
+            file.try_lock()
+        };
+        locked.map_err(|error| match error {
             std::fs::TryLockError::WouldBlock => ContentError::Busy,
             std::fs::TryLockError::Error(error) => ContentError::Io(error),
         })?;
@@ -224,6 +233,29 @@ pub struct ContentStore {
     observations: observation::ObservationCache,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum HistoryAccess {
+    Observe,
+    Existing,
+    ReadOnly,
+}
+
+pub(crate) struct RevisionReader(ContentStore);
+
+impl RevisionReader {
+    pub(crate) fn open(path: &Path, marker: &Path) -> Result<Self> {
+        ContentStore::open_separate_history(path, marker, HistoryAccess::ReadOnly).map(Self)
+    }
+
+    pub(crate) fn list(&self, revision: &str) -> Result<Vec<ContentEntry>> {
+        self.0.list_revision(revision)
+    }
+
+    pub(crate) fn read(&self, path: &str, revision: &str, limit: u64) -> Result<Vec<u8>> {
+        self.0.read_revision_bounded(path, revision, limit)
+    }
+}
+
 impl ContentStore {
     /// Initializes history only inside an existing real `.situate` directory.
     /// Existing but unusable history is never reset or replaced. Opening records
@@ -231,22 +263,26 @@ impl ContentStore {
     pub fn open(path: &Path) -> Result<Self> {
         let root = Dir::open_ambient_dir(path, ambient_authority())?;
         let marker = child_dir(&root, ".situate")?;
-        Self::open_store(root, marker, &path.join(".situate"), true)
+        Self::open_store(root, marker, &path.join(".situate"), HistoryAccess::Observe)
     }
 
     /// Keeps code history stable when an installed code directory is replaced.
     /// Callers validate both paths and serialize publication with history recording.
     pub(crate) fn open_with_history(path: &Path, marker_path: &Path) -> Result<Self> {
-        Self::open_separate_history(path, marker_path, true)
+        Self::open_separate_history(path, marker_path, HistoryAccess::Observe)
     }
 
     /// Opens existing history under normal ownership without initializing metadata,
     /// changing Git configuration, or observing current source contents.
     pub fn open_existing_history(path: &Path, marker_path: &Path) -> Result<Self> {
-        Self::open_separate_history(path, marker_path, false)
+        Self::open_separate_history(path, marker_path, HistoryAccess::Existing)
     }
 
-    fn open_separate_history(path: &Path, marker_path: &Path, observe: bool) -> Result<Self> {
+    fn open_separate_history(
+        path: &Path,
+        marker_path: &Path,
+        access: HistoryAccess,
+    ) -> Result<Self> {
         let root = Dir::open_ambient_dir(path, ambient_authority())?;
         let marker_parent = Dir::open_ambient_dir(
             marker_path
@@ -261,20 +297,27 @@ impl ContentStore {
                 .and_then(|name| name.to_str())
                 .ok_or_else(|| io::Error::other("native.content.path.unsafe"))?,
         )?;
-        Self::open_store(root, marker, marker_path, observe)
+        Self::open_store(root, marker, marker_path, access)
     }
 
-    fn open_store(root: Dir, marker: Dir, marker_path: &Path, observe: bool) -> Result<Self> {
+    fn open_store(
+        root: Dir,
+        marker: Dir,
+        marker_path: &Path,
+        access: HistoryAccess,
+    ) -> Result<Self> {
+        let observe = access == HistoryAccess::Observe;
+        let shared = access == HistoryAccess::ReadOnly;
         let mut opts = OpenOptions::new();
         opts.read(true)
-            .write(true)
+            .write(!shared)
             .create(observe)
             .follow(FollowSymlinks::No);
         let ownership = marker.open_with("content.lock", &opts)?.into_std();
         if !observe && !ownership.metadata()?.is_file() {
             return Err(ContentError::InvalidPath);
         }
-        let ownership = ContentOwnership::acquire(ownership)?;
+        let ownership = ContentOwnership::lock(ownership, shared)?;
         let history_path = marker_path.canonicalize()?.join("history.git");
         let exists = match marker.symlink_metadata("history.git") {
             Ok(m) if m.is_dir() && !m.is_symlink() => true,

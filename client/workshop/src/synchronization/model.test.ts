@@ -49,6 +49,60 @@ function copyDeletionCode(page: SyncPage) {
   return verification.code;
 }
 
+describe("unavailable previous connection", () => {
+  it("keeps the previous copy evidence and starts a distinct copy only after explicit setup", () => {
+    const { page, store, send } = example("sync-settings-account-changed");
+    const previous = structuredClone(store.unavailableBindings[fieldNotes.id]);
+    send({ type: "setup" });
+    expect(page.step).toBe("overview");
+    send({ type: "confirm", confirmation: { kind: "use-local" } });
+    send({ type: "dismiss-confirm" });
+    expect(store.unavailableBindings[fieldNotes.id]).toEqual(previous);
+    expect(linkedRemote(store, fieldNotes.id)).toBeUndefined();
+
+    send({ type: "confirm", confirmation: { kind: "use-local" } });
+    send({ type: "accept-confirm" });
+    expect(linkedRemote(store, fieldNotes.id)).toBeUndefined();
+    send({ type: "setup" });
+    send({ type: "continue" });
+    send({ type: "cancel-setup" });
+    expect(linkedRemote(store, fieldNotes.id)).toBeUndefined();
+    send({ type: "setup" });
+    send({ type: "continue" });
+    send({ type: "key-saved" });
+    const copy = linkedRemote(store, fieldNotes.id);
+    expect(copy).toMatchObject({ account: personalAccount, ready: false });
+    expect(copy?.id).not.toBe(previous?.previous.id);
+    expect(copy?.key).not.toBe(previous?.previous.key);
+    expect(store.unavailableBindings[fieldNotes.id]).toEqual({
+      ...previous,
+      localOnly: true,
+    });
+  });
+
+  it("archives only the confirmed deleted account's links", () => {
+    const { page, store, send } = example("sync-settings-two-accounts");
+    const previous = structuredClone(linkedRemote(store, fieldNotes.id));
+    page.intent = "account";
+    page.step = "account-settings";
+    page.account = personalAccount;
+    send({ type: "confirm", confirmation: { kind: "delete-account" } });
+    send({ type: "accept-confirm" });
+    send({ type: "verify-code", code: emailCode });
+    expect(linkedRemote(store, fieldNotes.id)).toEqual(previous);
+    send({ type: "accept-confirm" });
+    expect(page.deletedAccount).toBe(personalAccount);
+    expect(store.accounts).toEqual([workAccount]);
+    expect(linkedRemote(store, fieldNotes.id)).toBeUndefined();
+    expect(store.unavailableBindings[fieldNotes.id]).toMatchObject({
+      cause: "account-deleted",
+      previous,
+      localOnly: false,
+    });
+    expect(linkedRemote(store, "sample-2")?.account).toBe(workAccount);
+  });
+});
+
 describe("conflict review", () => {
   it("keeps sync paused until every current conflict has an applied choice", () => {
     const { store, page, send } = example("sync-working-conflict");

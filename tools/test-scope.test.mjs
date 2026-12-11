@@ -269,9 +269,9 @@ test("Docker integration is isolated from container-executed tooling", () => {
 
 test("sync uses pinned Rust in the tool container and Docker on the host", () => {
   for (const [id, args] of [
-    ["sync-format", ["fmt", "--all", "--", "--check"]],
+    ["backend-format", ["fmt", "--all", "--", "--check"]],
     [
-      "sync-clippy",
+      "backend-clippy",
       [
         "clippy",
         "--all-targets",
@@ -284,21 +284,21 @@ test("sync uses pinned Rust in the tool container and Docker on the host", () =>
       ],
     ],
     [
-      "sync-test",
+      "backend-test",
       ["test", "--locked", "--target-dir", "../../test-results/sync-target"],
     ],
   ]) {
     const suite = find(id);
     assert.equal(suiteHost(suite), "linux");
     assert.equal(suiteExecution(suite), "container");
-    assert.equal(suite.cwd, "services/sync");
+    assert.equal(suite.cwd, "services/backend");
     assert.equal(suite.command, "cargo");
     assert.deepEqual(suite.args, args);
     assert.equal(suiteEnvironment(suite, root, {}).RUSTUP_TOOLCHAIN, "1.98.1");
   }
-  const docker = find("sync-docker");
+  const docker = find("backend-docker");
   assert.equal(suiteExecution(docker), "host-docker");
-  assert.equal(docker.cwd, "services/sync");
+  assert.equal(docker.cwd, "services/backend");
   assert.equal(docker.command, "bash");
   assert.deepEqual(docker.args, ["docker-smoke.sh"]);
 });

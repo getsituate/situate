@@ -5,6 +5,7 @@ import {
   SituateDialog,
   SituateIconButton,
   SituateInput,
+  SituateSelect,
 } from "../ui";
 import SyncCodeForm from "./SyncCodeForm.vue";
 import copy from "../localization/en.synchronization.json";
@@ -17,6 +18,7 @@ const props = defineProps<{
 }>();
 const emit = defineEmits<{ action: [action: SyncAction] }>();
 const id = useId();
+const signIns = useId();
 const heading = ref<HTMLHeadingElement>();
 const dialogHeading = ref<HTMLHeadingElement>();
 const changeEmailButton = ref<InstanceType<typeof SituateButton>>();
@@ -24,7 +26,11 @@ const emailInput = ref<InstanceType<typeof SituateInput>>();
 const email = ref("");
 const inUse = ref(false);
 const taskOpen = computed(
-  () => props.page.step !== "account-settings" && !!props.page.account,
+  () =>
+    !!props.page.account &&
+    ["change-email", "verify-email", "delete-account-code"].includes(
+      props.page.step,
+    ),
 );
 const taskTitle = computed(() => {
   switch (props.page.step) {
@@ -79,20 +85,65 @@ async function cancelTask() {
 
 <template>
   <section class="sync-account-view" aria-label="Situate account">
-    <h3 ref="heading" tabindex="-1">Situate account</h3>
+    <h3 ref="heading" tabindex="-1">
+      {{
+        page.intent === "account"
+          ? copy.accountSignInHeading
+          : copy.accountTitle
+      }}
+    </h3>
+    <p v-if="page.deletedAccount" role="status">
+      {{
+        copy.accountDeletionConfirmed.replace("{account}", page.deletedAccount)
+      }}
+    </p>
+    <div
+      v-if="page.intent === 'account' && store.accounts.length > 1"
+      class="setting-row sync-account-email"
+    >
+      <label :for="signIns">{{ copy.manageSignInFor }}</label>
+      <SituateSelect
+        :id="signIns"
+        :value="page.account ?? ''"
+        @change="
+          emit('action', {
+            type: 'choose-account',
+            email: ($event.target as HTMLSelectElement).value,
+          })
+        "
+      >
+        <option value="" disabled>{{ copy.chooseSavedSignIn }}</option>
+        <option
+          v-for="address in store.accounts"
+          :key="address"
+          :value="address"
+        >
+          {{ address }}
+        </option>
+      </SituateSelect>
+    </div>
     <template v-if="page.account">
       <div class="setting-row sync-account-email">
         <div>
-          <strong>{{ copy.accountEmailLabel }}</strong>
+          <strong>{{
+            page.intent === "account" ? copy.signedInAs : copy.accountEmailLabel
+          }}</strong>
           <p>{{ page.account }}</p>
         </div>
         <SituateButton
+          v-if="page.intent !== 'account'"
           ref="changeEmailButton"
           variant="secondary"
           size="small"
           @click="changeEmail"
           >{{ copy.changeEmail }}</SituateButton
         >
+      </div>
+      <div class="setting-row sync-account-email">
+        <div>
+          <strong>{{ copy.signInMethod }}</strong>
+          <p>{{ copy.emailCodeMethod }}</p>
+        </div>
       </div>
       <div class="sync-account-actions">
         <SituateButton
@@ -109,7 +160,18 @@ async function cancelTask() {
         >
       </div>
     </template>
-    <p v-else>{{ copy.accountUnavailable }}</p>
+    <p v-else-if="page.intent !== 'account'">{{ copy.accountUnavailable }}</p>
+    <p v-else-if="!store.accounts.length">{{ copy.notSignedIn }}</p>
+    <SituateButton
+      v-if="page.intent === 'account'"
+      class="sync-sign-in-action"
+      :variant="store.accounts.length ? 'secondary' : 'primary'"
+      size="small"
+      @click="emit('action', { type: 'add-account' })"
+      >{{
+        store.accounts.length ? copy.addSignIn : copy.signInAction
+      }}</SituateButton
+    >
     <SituateDialog
       :open="taskOpen"
       :aria-labelledby="`${id}-title`"
@@ -181,6 +243,9 @@ async function cancelTask() {
 </template>
 
 <style scoped>
+.sync-sign-in-action {
+  justify-self: start;
+}
 .sync-account-view {
   display: grid;
   justify-items: start;

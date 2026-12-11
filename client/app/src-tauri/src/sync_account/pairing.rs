@@ -60,6 +60,7 @@ pub(crate) struct PairingKeys<'a> {
 pub(crate) enum PairingError {
     Unavailable,
     Busy,
+    AccountBusy,
     Closed,
     Expired,
     ScopeMismatch,
@@ -132,7 +133,14 @@ struct Selection {
     target: PairingTarget,
     key_vault: Arc<dyn Vault>,
     #[cfg(target_os = "macos")]
-    dispatch: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
+    dispatch: Option<WorkspaceDispatch>,
+}
+
+#[cfg(target_os = "macos")]
+#[derive(Clone)]
+struct WorkspaceDispatch {
+    allowed: Arc<dyn Fn() -> bool + Send + Sync>,
+    lease: Arc<std::fs::File>,
 }
 
 impl Selection {
@@ -143,7 +151,9 @@ impl Selection {
             .map_err(|_| PairingError::Unavailable)?;
         #[cfg(target_os = "macos")]
         let records = match &self.dispatch {
-            Some(check) => records.with_dispatch_check(check.as_ref())?,
+            Some(dispatch) => records
+                .with_binding_lease(dispatch.lease.clone())
+                .with_dispatch_check(dispatch.allowed.as_ref())?,
             None => records,
         };
         Ok(records
@@ -199,10 +209,11 @@ impl Service {
         data: &Path,
         email: &str,
         target: PairingTarget,
-        dispatch: Arc<dyn Fn() -> bool + Send + Sync>,
+        allowed: Arc<dyn Fn() -> bool + Send + Sync>,
+        lease: Arc<std::fs::File>,
     ) -> Result<WorkspacePairing, PairingError> {
         let mut selection = self.pairing_selection(data, email, target)?;
-        selection.dispatch = Some(dispatch);
+        selection.dispatch = Some(WorkspaceDispatch { allowed, lease });
         Ok(WorkspacePairing(selection))
     }
 
@@ -384,18 +395,13 @@ pub(crate) struct PairingAttempt {
 }
 
 impl PairingAttempt {
-    /// A pending phase is polled only when asked. Network failure terminates the
-    /// local interaction; it never starts a fresh comparison automatically.
+    /// A pending phase is polled only when asked. A failed mailbox exchange
+    /// terminates the local interaction; it never starts a fresh comparison.
     pub(crate) async fn poll_comparison(&mut self) -> Result<Option<ComparisonCode>, PairingError> {
-        let mut live = self.live.take().ok_or(PairingError::Closed)?;
+        let live = self.live.take().ok_or(PairingError::Closed)?;
+        let (mut live, records) = admit_action(live, &mut self.live, &self.selection).await?;
         let view = self.view;
-        let result = live
-            .deadline
-            .run(async {
-                let records = self.selection.records().await?;
-                live.poll(&records, &view).await
-            })
-            .await?;
+        let result = live.deadline.run(live.poll(&records, &view)).await?;
         self.live = Some(live);
         Ok(result)
     }
@@ -408,25 +414,29 @@ impl PairingAttempt {
         if matches!(decision, ComparisonDecision::DoesNotMatch) {
             return self.cancel().await;
         }
-        let mut live = self.live.take().ok_or(PairingError::Closed)?;
+        let live = self.live.take().ok_or(PairingError::Closed)?;
         let view = self.view;
+        live.deadline.check()?;
+        let expected = match live.role {
+            PairingRole::Approver => view.context.approver,
+            PairingRole::Recipient => view.context.recipient,
+        };
+        if self.selection.target.local_device(keys)? != expected {
+            return Err(PairingError::ScopeMismatch);
+        }
+        if !matches!(live.confirmed, Confirmation::None) {
+            return Err(PairingError::Closed);
+        }
+        if live.transcript.comparison().is_none() {
+            return Err(PairingError::NotCompared);
+        }
+        let (mut live, records) = admit_action(live, &mut self.live, &self.selection).await?;
         live.deadline
             .run(async {
-                let expected = match live.role {
-                    PairingRole::Approver => view.context.approver,
-                    PairingRole::Recipient => view.context.recipient,
-                };
-                if self.selection.target.local_device(keys)? != expected {
-                    return Err(PairingError::ScopeMismatch);
-                }
-                if !matches!(live.confirmed, Confirmation::None) {
-                    return Err(PairingError::Closed);
-                }
                 let comparison = live
                     .transcript
                     .comparison()
                     .ok_or(PairingError::NotCompared)?;
-                let records = self.selection.records().await?;
                 live.deadline.check()?;
                 live.confirmed = match live.role {
                     PairingRole::Approver => {
@@ -462,18 +472,19 @@ impl PairingAttempt {
         &mut self,
         keys: &PairingKeys<'_>,
     ) -> Result<bool, PairingError> {
-        let mut live = self.live.take().ok_or(PairingError::Closed)?;
+        let live = self.live.take().ok_or(PairingError::Closed)?;
         let view = self.view;
+        live.deadline.check()?;
+        if self.selection.target.local_device(keys)? != view.context.approver {
+            return Err(PairingError::ScopeMismatch);
+        }
+        if !matches!(live.confirmed, Confirmation::Approver(_)) {
+            return Err(PairingError::NotCompared);
+        }
+        let (mut live, records) = admit_action(live, &mut self.live, &self.selection).await?;
         let sent = live
             .deadline
             .run(async {
-                if self.selection.target.local_device(keys)? != view.context.approver {
-                    return Err(PairingError::ScopeMismatch);
-                }
-                if !matches!(live.confirmed, Confirmation::Approver(_)) {
-                    return Err(PairingError::NotCompared);
-                }
-                let records = self.selection.records().await?;
                 let Some(PairingValue::Confirmation(signature)) =
                     read(&records, &view, PairingPhase::Confirmation).await?
                 else {
@@ -538,26 +549,26 @@ impl PairingAttempt {
         if target.local_device(keys)? != view.context.recipient {
             return Err(PairingError::ScopeMismatch);
         }
-        let Confirmation::Recipient(sent) = &live.confirmed else {
+        let Confirmation::Recipient(sent) = live.confirmed else {
             return Err(PairingError::NotCompared);
         };
-        let (records, prepared) = live
+        let (live, records) = admit_action(live, &mut self.live, &self.selection).await?;
+        let prepared = live
             .deadline
             .run(async {
-                let records = self.selection.records().await?;
                 let Some(PairingValue::Grant(grant)) =
                     read(&records, &view, PairingPhase::Grant).await?
                 else {
-                    return Ok((records, None));
+                    return Ok(None);
                 };
                 let comparison = live
                     .transcript
                     .comparison()
                     .ok_or(PairingError::NotCompared)?;
-                let candidate = open_pairing_candidate(&comparison, sent, keys.hpke, &grant)?;
-                let prepared =
-                    admission::prepare(&self.selection, &records, keys, candidate, &grant).await?;
-                Ok((records, Some(prepared)))
+                let candidate = open_pairing_candidate(&comparison, &sent, keys.hpke, &grant)?;
+                Ok(Some(
+                    admission::prepare(&self.selection, &records, keys, candidate, &grant).await?,
+                ))
             })
             .await?;
         let Some(prepared) = prepared else {
@@ -578,8 +589,9 @@ impl PairingAttempt {
     /// Stops locally before sending cancellation. Never cancels an already
     /// journaled admission; its outcome needs exact receipt resolution.
     pub(crate) async fn cancel(&mut self) -> Result<(), PairingError> {
-        let Live { _claim, .. } = self.live.take().ok_or(PairingError::Closed)?;
-        let records = self.selection.records().await?;
+        let live = self.live.take().ok_or(PairingError::Closed)?;
+        let (Live { _claim, .. }, records) =
+            admit_action(live, &mut self.live, &self.selection).await?;
         let record =
             cancellation::confirm(&self.selection, &records, Some(self.view.context.attempt))
                 .await?;
@@ -589,6 +601,22 @@ impl PairingAttempt {
             .prepare_selected(move || cancellation::resolve(&data, target, &record))
             .await??;
         Ok(())
+    }
+}
+
+async fn admit_action<'a>(
+    state: Live,
+    live: &mut Option<Live>,
+    selection: &'a Selection,
+) -> Result<(Live, Records<'a>), PairingError> {
+    match state.deadline.run(selection.records()).await {
+        Ok(records) => Ok((state, records)),
+        Err(PairingError::Transport(RecordError::Busy)) => {
+            // No mailbox packet was dispatched, so the exact comparison can continue.
+            *live = Some(state);
+            Err(PairingError::AccountBusy)
+        }
+        Err(error) => Err(error),
     }
 }
 

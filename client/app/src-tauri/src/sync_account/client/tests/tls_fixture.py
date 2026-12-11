@@ -2,10 +2,12 @@ import base64
 import hashlib
 import json
 from pathlib import Path
+from queue import Empty, Queue
 import socket
 import ssl
 import subprocess
 import sys
+from threading import Thread
 
 
 ADDRESS = "Person+sync@example.test"
@@ -43,7 +45,7 @@ def authority(name):
     return context, base64.b64encode(openssl("x509", "-in", ca, "-outform", "DER")).decode("ascii")
 
 
-def serve(raw, context, action, args, original):
+def serve(raw, context, mode, command, commands, original, protected):
     if context is None:
         incoming = raw.recv(4096)
         raw.sendall(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
@@ -61,6 +63,27 @@ def serve(raw, context, action, args, original):
             name, value = line.split(b":", 1)
             headers[name.lower()] = value.strip()
         body = reader.read(int(headers.get(b"content-length", b"0")))
+        if route == b"/v1/sync/records" and lease_action(body):
+            assert headers[b"authorization"] == b"Bearer " + b"ab" * 32
+            assert headers[b"content-type"] == b"application/vnd.situate.sync+cbor"
+            binding = body[:71] + body[73:]
+            action = lease_action(body)
+            if action == 57 and b"supersede" in protected:
+                protected.remove(b"supersede")
+                connection.sendall(b"HTTP/1.1 409 Conflict\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                return None, original
+            if action == 57:
+                protected.add(binding)
+            else:
+                assert binding in protected
+                protected.remove(binding)
+            connection.sendall(
+                f"HTTP/1.1 200 OK\r\nContent-Type: application/vnd.situate.sync+cbor\r\nContent-Length: {len(body)}\r\n"
+                "Connection: close\r\n\r\n".encode("ascii") + body
+            )
+            return None, original
+        expected_mode, action, *args = command or commands.get(timeout=8)
+        assert expected_mode == mode
         if action == "signout":
             assert route == b"/v1/account/sign-out-all"
             assert headers[b"authorization"] == b"Bearer " + b"ab" * 32
@@ -78,7 +101,7 @@ def serve(raw, context, action, args, original):
             if expected == "?":
                 assert response == "hold"
                 print(json.dumps({"body": body.hex()}))
-                release, response = sys.stdin.readline().split()
+                release, response = commands.get(timeout=8)
                 assert release == "release"
             else:
                 held = {"held": True}
@@ -89,8 +112,11 @@ def serve(raw, context, action, args, original):
                     assert body == bytes.fromhex(expected)
                 if response == "hold" or response.startswith("hold:"):
                     print(json.dumps(held))
-                    assert sys.stdin.readline().strip() == "release"
+                    assert commands.get(timeout=8) == ["release"]
                     response = response.partition(":")[2]
+            if response.startswith("supersede:"):
+                protected.add(b"supersede")
+                response = response.partition(":")[2]
             if response and response != "-":
                 connection.sendall(bytes.fromhex(response))
             return {"recordRequest": True}, original
@@ -126,22 +152,57 @@ def serve(raw, context, action, args, original):
         return result, original
 
 
+def lease_action(body):
+    if len(body) == 142 and body[:5] == b"\x84\x01\x83\x58\x20" and body[71] == 24:
+        return body[72] if body[72] in (57, 58) else None
+    return None
+
+
+def read_commands(commands):
+    for line in sys.stdin:
+        commands.put(line.split())
+    commands.put([])
+
+
 def main():
     contexts = {name: authority(name) for name in ("a", "b")}
     continuity = None
+    protected = set()
+    commands = Queue()
+    Thread(target=read_commands, args=(commands,), daemon=True).start()
     with socket.socket() as listener:
         listener.bind(("127.0.0.1", 0))
         listener.listen()
-        listener.settimeout(8)
+        listener.settimeout(0.05)
         print(json.dumps({"port": listener.getsockname()[1], **{name: ca for name, (_, ca) in contexts.items()}}))
-        for command in sys.stdin:
-            mode, action, *args = command.split()
-            context = None if mode == "plain" else contexts[mode][0]
-            raw, _ = listener.accept()
+        command = None
+        while True:
+            if command is None:
+                try:
+                    command = commands.get_nowait()
+                except Empty:
+                    pass
+                if command == []:
+                    return
+            try:
+                raw, _ = listener.accept()
+            except TimeoutError:
+                continue
             with raw:
+                if command is None:
+                    try:
+                        command = commands.get(timeout=0.1)
+                    except Empty:
+                        pass
+                    if command == []:
+                        return
+                mode = command[0] if command else "a"
+                context = None if mode == "plain" else contexts[mode][0]
                 raw.settimeout(4)
-                result, continuity = serve(raw, context, action, args, continuity)
-            print(json.dumps(result))
+                result, continuity = serve(raw, context, mode, command, commands, continuity, protected)
+            if result is not None:
+                command = None
+                print(json.dumps(result))
 
 
 if __name__ == "__main__":

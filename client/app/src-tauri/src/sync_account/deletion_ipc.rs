@@ -77,6 +77,8 @@ pub(crate) async fn sync_account_deletion(
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(target_os = "macos")]
+pub(super) mod proof;
+#[cfg(target_os = "macos")]
 pub(super) use macos::Flow;
 
 #[cfg(test)]

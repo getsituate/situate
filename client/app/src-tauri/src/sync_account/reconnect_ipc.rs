@@ -195,6 +195,7 @@ async fn run(
             let candidate = sessions
                 .take(&scope, &window, confirmation_id)?
                 .ok_or(UNVERIFIED)?;
+            let _lease = candidate.binding.dispatch_lease().map_err(|_| UNVERIFIED)?;
             let pin = candidate.verify(app, &scope).await?;
             let target = candidate.target();
             runtime::remember_account(

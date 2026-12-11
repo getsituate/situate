@@ -19,6 +19,7 @@ pub enum Task {
     Requirements,
     ScreenshotReview,
     SyncService,
+    FreshSyncService,
 }
 
 #[derive(Clone, Debug)]
@@ -81,7 +82,11 @@ impl Task {
             Self::Requirements => text::REQUIREMENTS,
             Self::ScreenshotReview => text::SCREENSHOT_REVIEW,
             Self::SyncService => text::SYNC_SERVICE,
+            Self::FreshSyncService => text::FRESH_SYNC_SERVICE,
         }
+    }
+    pub fn is_sync_service(self) -> bool {
+        matches!(self, Self::SyncService | Self::FreshSyncService)
     }
     pub fn is_test(self) -> bool {
         matches!(self, Self::Unit | Self::Quick | Self::Full)
@@ -98,7 +103,9 @@ impl Task {
     pub fn command(self, root: &Path) -> CommandSpec {
         match self {
             Self::Workflow(action) => crate::release::command(root, action, &[]),
-            Self::SyncService => unreachable!("synchronization requires per-run preparation"),
+            Self::SyncService | Self::FreshSyncService => {
+                unreachable!("synchronization requires per-run preparation")
+            }
             Self::Desktop => CommandSpec::new(
                 "npm",
                 // The run's CA is a launch argument, not console or npm log output.

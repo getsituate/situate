@@ -5,6 +5,7 @@ import AppShell from "./AppShell.vue";
 import WorkspaceEntry from "../workspaces/WorkspaceEntry.vue";
 import type { RunAction, Snapshot, Workspace } from "../workspaces/api";
 import type { SyncIndicatorState } from "../synchronization/indicator";
+import type { SyncMode } from "../synchronization/model";
 
 defineProps<{
   state: Snapshot | null;
@@ -27,7 +28,7 @@ const emit = defineEmits<{
   workspaces: [];
   retry: [];
   settings: [];
-  synchronization: [mode: "bring" | "manage", trigger: HTMLElement];
+  synchronization: [mode: Exclude<SyncMode, "settings">, trigger: HTMLElement];
   syncSettings: [];
   plugins: [];
 }>();

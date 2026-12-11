@@ -142,7 +142,7 @@ impl Flow {
             return Err(Reason::Unavailable);
         }
         let (records, owner) = client
-            .records(data, vault, &selection.email)?
+            .records(data, vault.clone(), &selection.email)?
             .with_dispatch_check(allowed)
             .map_err(record_failure)?
             .select_session(service)
@@ -188,6 +188,16 @@ impl Flow {
                     .account_deletion(DeletionRequest::Confirm, request)
                     .await?;
                 drop(records);
+                let scope = AccountScope {
+                    service,
+                    account: owner.account,
+                };
+                let profile = data.to_owned();
+                // Losing the local observation does not undo the confirmed server deletion.
+                let _ = tokio::task::spawn_blocking(move || {
+                    super::proof::record(&*vault, &profile, scope)
+                })
+                .await;
                 let metadata_cleanup_pending =
                     client.forget_saved_account(data, &selection.email).is_err();
                 Ok(Reply::Deleted {

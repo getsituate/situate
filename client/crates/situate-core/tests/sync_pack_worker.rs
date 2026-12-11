@@ -189,6 +189,7 @@ mod macos {
         assert!(fs::read_dir(stage.path()).unwrap().next().is_none());
         verify_export_round_trip(stage.path());
         verify_snapshot_round_trip(stage.path());
+        verify_history_extension(stage.path());
         println!("Authenticated pack preflight, decode and bare repository round trips passed");
     }
 
@@ -403,6 +404,93 @@ mod macos {
         assert!(repository.references().unwrap().next().is_none());
     }
 
+    fn verify_history_extension(stage: &Path) {
+        use situate_core::{
+            content::{ContentStore, GitPackExtension},
+            sync_git_snapshot::{extend_authenticated_history, stage_authenticated_history},
+        };
+        let source = tempfile::tempdir().unwrap();
+        fs::create_dir(source.path().join(".situate")).unwrap();
+        fs::write(source.path().join("note.md"), "previous note").unwrap();
+        let mut store = ContentStore::open(source.path()).unwrap();
+        let base = store
+            .capture_git_history(source.path(), stage, TEST_PACK_LIMIT)
+            .unwrap();
+        let root = base.roots.active.as_bytes().try_into().unwrap();
+        let mut before = Vec::new();
+        base.pack
+            .take(TEST_PACK_LIMIT)
+            .read_to_end(&mut before)
+            .unwrap();
+        let rev = store.read_text("note.md").unwrap();
+        store.save("note.md", &rev, "updated note").unwrap();
+        let selection = store.select_git_history(source.path(), stage).unwrap();
+        let GitPackExtension::AddedObjects(mut added) = selection
+            .export_after(&base.roots, TEST_PACK_LIMIT)
+            .unwrap()
+        else {
+            panic!("a new revision requires an ordinary pack suffix");
+        };
+        let mut after = Vec::new();
+        added.read_to_end(&mut after).unwrap();
+        let active = selection.roots().active.as_bytes().try_into().unwrap();
+        let limits = PackPreflightLimits {
+            pack_bytes: (before.len() + after.len()) as u64,
+            objects: 32,
+            object_bytes: 32 * 1024,
+            inflated_bytes: 256 * 1024,
+        };
+        let basis = || {
+            stage_authenticated_history(
+                authenticate_with_root(&before, stage, root),
+                &base.roots,
+                limits,
+                stage,
+            )
+            .unwrap()
+        };
+        let extend = |basis, limits| {
+            extend_authenticated_history(
+                basis,
+                vec![authenticate_with_root(&after, stage, active)],
+                selection.roots(),
+                limits,
+            )
+        };
+        assert!(
+            extend(
+                basis(),
+                PackPreflightLimits {
+                    pack_bytes: limits.pack_bytes - 1,
+                    ..limits
+                }
+            )
+            .is_err()
+        );
+        let valid = extend(basis(), limits).unwrap();
+        let repo = git2::Repository::open_bare(valid.path()).unwrap();
+        let newest = repo.head().unwrap().peel_to_commit().unwrap();
+        assert!(
+            repo.graph_descendant_of(newest.id(), base.roots.active)
+                .unwrap()
+        );
+        let id = newest.tree().unwrap().get_name("note.md").unwrap().id();
+        assert_eq!(repo.find_blob(id).unwrap().content(), b"updated note");
+        drop(valid);
+        let corrupt = basis();
+        let id = base.roots.active.to_string();
+        let object = corrupt.path().join("objects").join(&id[..2]).join(&id[2..]);
+        let mut bytes = fs::read(&object).unwrap();
+        let last = bytes.len() - 1;
+        bytes[last] ^= 1;
+        fs::write(object, bytes).unwrap();
+        assert!(extend(corrupt, limits).is_err());
+        assert_eq!(
+            fs::read(source.path().join("note.md")).unwrap(),
+            b"updated note"
+        );
+    }
+
     fn authenticate(bytes: &[u8], stage: &Path) -> AuthenticatedPack {
         authenticate_with_root(bytes, stage, [5; 20])
     }
@@ -435,6 +523,7 @@ mod macos {
                 chunks: vec![Chunk {
                     origin: REVISION,
                     unit: unit.reference,
+                    segment: None,
                 }],
             }],
             exports: vec![],
@@ -475,12 +564,13 @@ mod macos {
     }
 
     fn fixture(name: &str) -> Vec<u8> {
-        let encoded =
-            include_str!("../../../../services/sync/protocol/tests/vectors/manifest_v1.txt")
-                .lines()
-                .filter_map(|line| line.split_once(' '))
-                .find_map(|(key, value)| (key == name).then_some(value))
-                .unwrap();
+        let encoded = include_str!(
+            "../../../../services/backend/sync-protocol/tests/vectors/manifest_v1.txt"
+        )
+        .lines()
+        .filter_map(|line| line.split_once(' '))
+        .find_map(|(key, value)| (key == name).then_some(value))
+        .unwrap();
         let (pairs, remainder) = encoded.as_bytes().as_chunks::<2>();
         assert!(remainder.is_empty());
         pairs

@@ -1,0 +1,137 @@
+use cap_fs_ext::DirExt;
+
+use crate::{
+    conversation_history::portable::{
+        Addition,
+        fork::{records, stage_fork, write_alias},
+        identities::{self, ALIASES, PENDING},
+    },
+    durable_storage::{exchange_directories, rename_noreplace, sync_directory},
+};
+
+use super::{addition::existing, *};
+
+pub struct ConversationFork {
+    stage: StagedConversations,
+    before: [u8; 32],
+    after: [u8; 32],
+    limit: u64,
+    previous: String,
+    addition: Addition,
+}
+
+impl StagedConversations {
+    /// Both stages are canonical exports. The caller verifies their provenance.
+    pub fn plan_fork(
+        &self,
+        local: StagedConversations,
+        before: [u8; 32],
+        remote: [u8; 32],
+        limit: u64,
+    ) -> io::Result<Option<ConversationFork>> {
+        let destination = open_records(&local, "portable-validation")?;
+        let source = open_records(self, "portable-validation")?;
+        if stream::digest(&destination, limit)? != before
+            || stream::digest(&source, limit)? != remote
+        {
+            return Ok(None);
+        }
+        let Some(fork) = stage_fork(&destination, &source, limit)? else {
+            return Ok(None);
+        };
+        for entry in source.dir.entries()? {
+            let name = entry?.file_name();
+            if let Some(name) = name.to_str().filter(|name| name.starts_with("attachment-"))
+                && let Some(local) = existing(&destination.dir, name)?
+                && existing(&source.dir, name)?.as_ref() != Some(&local)
+            {
+                return Ok(None);
+            }
+        }
+        let after = stream::digest(&destination, limit)?;
+        Ok(Some(ConversationFork {
+            stage: local,
+            before,
+            after,
+            limit,
+            previous: fork.previous,
+            addition: Addition {
+                id: fork.id,
+                attachments: fork.attachments,
+            },
+        }))
+    }
+}
+
+impl ConversationFork {
+    pub fn digest(&self) -> [u8; 32] {
+        self.after
+    }
+
+    pub fn install(self, destination: &Storage) -> io::Result<()> {
+        self.install_after_prepare(destination, || Ok(()))
+    }
+
+    pub(super) fn install_after_prepare(
+        self,
+        destination: &Storage,
+        before_publish: impl FnOnce() -> io::Result<()>,
+    ) -> io::Result<()> {
+        super::ConversationAddition {
+            stage: &self.stage,
+            before: self.before,
+            after: self.after,
+            byte_limit: self.limit,
+            addition: self.addition,
+            previous: Some(self.previous),
+        }
+        .install_after_attachments(destination, before_publish)
+    }
+}
+
+pub(super) fn publish(
+    source: &Dir,
+    target: &Dir,
+    fork: &str,
+    wire: &str,
+    before_publish: impl FnOnce() -> io::Result<()>,
+) -> io::Result<()> {
+    let identities = identities::for_directory(target)?;
+    let source_records = records(source)?;
+    let staged = source_records.open_dir_nofollow(fork)?;
+    write_alias(&staged, identities.physical(wire), wire)?;
+    rename_noreplace(source, fork, &staged, PENDING)?;
+    sync_directory(&staged)?;
+    sync_directory(&source_records)?;
+    sync_directory(source)?;
+    let destination_records = records(target)?;
+    match rename_noreplace(&source_records, fork, &destination_records, fork) {
+        Ok(()) => (),
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+            let old = destination_records.open_dir_nofollow(fork)?;
+            // An installed identity is never replaced, including after chat deletion.
+            old.open_dir_nofollow(PENDING)?;
+            exchange_directories(&source_records, &destination_records, fork)?;
+        }
+        Err(error) => return Err(error),
+    }
+    sync_directory(&destination_records)?;
+    sync_directory(&source_records)?;
+    let candidate = destination_records.open_dir_nofollow(fork)?;
+    before_publish()?;
+    rename_noreplace(&candidate, PENDING, target, fork)?;
+    sync_directory(target)?;
+    sync_directory(&candidate)
+}
+
+pub(super) fn confirm(target: &Dir) -> io::Result<()> {
+    let aliases = match target.open_dir_nofollow(ALIASES) {
+        Ok(aliases) => aliases,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error),
+    };
+    for entry in aliases.entries()? {
+        sync_directory(&aliases.open_dir_nofollow(entry?.file_name())?)?;
+    }
+    sync_directory(&aliases)
+}

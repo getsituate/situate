@@ -227,12 +227,31 @@ pub(crate) fn capture_host(
 pub(crate) fn capture_revisions(
     app: &tauri::AppHandle,
     scope: &str,
-    root: &std::path::Path,
+    listing: &situate_core::plugins::runtime::Listing,
     plugin: &str,
-) -> Result<Revisions, String> {
-    active_revisions(root, plugin, |id| {
-        crate::plugin_recovery::blocked(app, scope, id)
-    })
+) -> Result<(Revisions, Incarnations), String> {
+    let enabled = |id: &str| {
+        listing
+            .plugins
+            .iter()
+            .find(|entry| entry.id == id && entry.enabled)
+            .ok_or("native.plugins.stateConflict")
+    };
+    let required = required_closure(plugin, |id| {
+        if crate::plugin_recovery::blocked(app, scope, id) {
+            return Err("native.plugins.recoveryBlocked".into());
+        }
+        let manifest = enabled(id)?.manifest.as_ref().ok_or(UNAVAILABLE)?;
+        serde_json::to_value(manifest).map_err(|_| UNAVAILABLE.into())
+    })?;
+    let mut revisions = Revisions::new();
+    let mut incarnations = Incarnations::new();
+    for id in required {
+        let entry = enabled(&id)?;
+        revisions.insert(id.clone(), Some(entry.revision.clone().ok_or(UNAVAILABLE)?));
+        incarnations.insert(id, entry.incarnation.clone().ok_or(UNAVAILABLE)?);
+    }
+    Ok((revisions, incarnations))
 }
 
 pub(crate) struct ActionLease {

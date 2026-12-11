@@ -1,0 +1,38 @@
+[package]
+name = "situate-backend"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.98.1"
+publish = false
+
+[features]
+postgres-tests = []
+
+[dependencies]
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "matched-path", "tokio"] }
+getrandom = "0.4.3"
+hex = "0.4.3"
+hmac = "0.13.0"
+httparse = "1.10.1"
+lettre = { version = "0.11", default-features = false, features = ["builder", "ring", "rustls", "smtp-transport", "webpki-roots"] }
+postgres = "0.19"
+ring = "0.17"
+rustls-pki-types = { version = "=1.15.1", features = ["std"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.11.0"
+situate-sync-protocol = { path = "sync-protocol", default-features = false, features = ["verify"] }
+tempfile = "3.27.0"
+thiserror = "2.0.21"
+tokio = { version = "1", features = ["macros", "net", "rt", "sync", "time"] }
+tokio-rustls = { version = "=0.26.6", default-features = false, features = ["ring", "tls12"] }
+tower-http = { version = "0.6", features = ["limit", "set-header", "timeout"] }
+tracing = { version = "0.1", default-features = false, features = ["std"] }
+tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "json"] }
+uuid = { version = "1.29.0", features = ["v4"] }
+
+[dev-dependencies]
+rcgen = { version = "0.13", default-features = false, features = ["ring"] }
+situate-sync-protocol = { path = "sync-protocol", default-features = false, features = ["client"] }
+tokio = { version = "1", features = ["test-util"] }
+tower = { version = "0.5", features = ["util"] }

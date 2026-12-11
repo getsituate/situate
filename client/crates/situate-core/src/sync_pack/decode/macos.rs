@@ -3,7 +3,10 @@ use std::{
     io::{self, Read, Write},
     os::unix::fs::MetadataExt,
     path::Path,
-    sync::atomic::{AtomicBool, Ordering},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -38,13 +41,11 @@ impl Drop for Slot {
     }
 }
 
-pub(super) fn decode(
-    pack: AuthenticatedPack,
+pub(super) fn decode_many(
+    packs: Vec<AuthenticatedPack>,
     limits: PackPreflightLimits,
     private_staging: &Path,
-) -> io::Result<DecodedPack> {
-    let byte_length = pack.byte_length();
-    let (pack, limits) = bind_ordinary_pack(pack, byte_length, clamp_network_limits(limits))?;
+) -> io::Result<Vec<DecodedPack>> {
     let metadata = fs::symlink_metadata(private_staging)?;
     if !metadata.is_dir()
         || metadata.mode() & 0o077 != 0
@@ -55,14 +56,26 @@ pub(super) fn decode(
             "Pack output requires private staging",
         ));
     }
-    let slot = Slot::acquire()?;
-    decode_to_file(
-        pack,
-        limits,
-        staging_file(private_staging)?,
-        Instant::now() + DECODE_TIME,
-        slot,
-    )
+    let slot = Arc::new(Slot::acquire()?);
+    let deadline = Instant::now() + DECODE_TIME;
+    let mut remaining = clamp_network_limits(limits);
+    let mut decoded = Vec::with_capacity(packs.len());
+    for pack in packs {
+        let byte_length = pack.byte_length();
+        let (pack, limits) = bind_ordinary_pack(pack, byte_length, remaining)?;
+        let item = decode_to_file(
+            pack,
+            limits,
+            staging_file(private_staging)?,
+            deadline,
+            slot.clone(),
+        )?;
+        remaining.pack_bytes -= byte_length;
+        remaining.objects -= item.object_count() as u32;
+        remaining.inflated_bytes -= item.inflated_bytes();
+        decoded.push(item);
+    }
+    Ok(decoded)
 }
 
 fn decode_to_file(
@@ -70,7 +83,7 @@ fn decode_to_file(
     limits: PackPreflightLimits,
     file: File,
     deadline: Instant,
-    slot: Slot,
+    slot: Arc<Slot>,
 ) -> io::Result<DecodedPack> {
     let mut sink = LooseObjects {
         file,
@@ -158,7 +171,7 @@ fn expired_decode_discards_staging_and_releases_slot() {
         crate::sync_pack::NETWORK_PREFLIGHT_CAPS,
         staging_file(private.path()).unwrap(),
         Instant::now(),
-        Slot::acquire().unwrap(),
+        Arc::new(Slot::acquire().unwrap()),
     )
     .unwrap_err();
     assert_eq!(error.kind(), io::ErrorKind::TimedOut);

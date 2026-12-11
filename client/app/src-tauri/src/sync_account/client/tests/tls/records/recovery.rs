@@ -28,7 +28,7 @@ const STAGING_LIMIT: u64 = 128;
 fn wire(name: &str) -> &'static str {
     fixture(
         include_str!(
-            "../../../../../../../../../services/sync/protocol/tests/vectors/recovery_wire_v1.txt"
+            "../../../../../../../../../services/backend/sync-protocol/tests/vectors/recovery_wire_v1.txt"
         ),
         name,
     )
@@ -37,7 +37,7 @@ fn wire(name: &str) -> &'static str {
 fn challenge_vector(name: &str) -> Vec<u8> {
     unhex(fixture(
         include_str!(
-            "../../../../../../../../../services/sync/protocol/tests/vectors/recovery_challenge_v1.txt"
+            "../../../../../../../../../services/backend/sync-protocol/tests/vectors/recovery_challenge_v1.txt"
         ),
         name,
     ))
@@ -116,6 +116,7 @@ impl Scenario {
                     .map(|unit| Chunk {
                         origin: revision,
                         unit: unit.reference,
+                        segment: None,
                     })
                     .collect(),
             }
@@ -952,12 +953,7 @@ async fn downloaded_revision_exposes_only_complete_authenticated_payloads() {
             .await;
         },
     );
-    assert!(matches!(
-        result,
-        Err(DownloadError::Transport(RecordError::Rejected(
-            reqwest::StatusCode::NOT_FOUND
-        )))
-    ));
+    assert!(matches!(result, Err(DownloadError::RevisionChanged)));
     assert_eq!(stage_count(), 0);
 
     let (result, ()) = tokio::join!(

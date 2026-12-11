@@ -42,29 +42,17 @@ impl Failure {
     }
 
     fn record(stage: &'static str, error: RecordError) -> Self {
-        let (code, retryable) = match error {
-            RecordError::Busy => ("busy", true),
-            RecordError::ReadTimeout => ("timeout", true),
-            RecordError::ReadConnectionFailed => ("connect", true),
-            RecordError::ReadFailed => ("read_failed", false),
-            RecordError::Rejected(status) => (
-                "http_status",
-                status == reqwest::StatusCode::SERVICE_UNAVAILABLE,
-            ),
-            RecordError::AdmissionClosed => ("cancelled", false),
-            RecordError::SessionExpired => ("session_expired", false),
-            RecordError::SessionRetirementFailed => ("session_retirement_failed", false),
-            RecordError::InvalidInput => ("invalid_input", false),
-            RecordError::LocalStorage => ("io", false),
-            RecordError::SessionReadTimeout => ("key_storage_timeout", true),
-            RecordError::Indeterminate => ("outcome_unknown", false),
-        };
+        let (code, http_status) = error.diagnostic();
+        let retryable = matches!(
+            error,
+            RecordError::ReadTimeout
+                | RecordError::ReadConnectionFailed
+                | RecordError::SessionReadTimeout
+                | RecordError::Rejected(reqwest::StatusCode::SERVICE_UNAVAILABLE)
+        );
         Self {
             retryable,
-            http_status: match error {
-                RecordError::Rejected(status) => Some(status.as_u16()),
-                _ => None,
-            },
+            http_status,
             ..Self::new(stage, code)
         }
     }
@@ -72,6 +60,8 @@ impl Failure {
     pub(super) fn exchange(error: &ExchangeError) -> Self {
         match error {
             ExchangeError::Records(error) => Self::record("sync_session", *error),
+            ExchangeError::AccountChanged => Self::new("sync_session", "client_mismatch"),
+            ExchangeError::AccessUnknown(error) => Self::record("sync_log", *error),
             ExchangeError::Recovery(RecoveryError::Transport(error)) => {
                 Self::record("sync_log", *error)
             }
@@ -90,6 +80,9 @@ impl Failure {
                 PrepareError::Storage(error)
                 | PrepareError::Content(super::ContentError::Io(error)),
             ) => Self::io("sync_capture", error.kind()),
+            ExchangeError::Capture(PrepareError::SourceBusy) => {
+                Self::io("sync_capture", ErrorKind::WouldBlock)
+            }
             ExchangeError::Capture(PrepareError::SourceChanged) => Self {
                 retryable: true,
                 ..Self::new("sync_capture", "changed")
@@ -108,6 +101,10 @@ impl Failure {
                     error,
                 )),
             ) => Self::io("sync_download", error.kind()),
+            ExchangeError::Download(DownloadError::RevisionChanged) => Self {
+                retryable: true,
+                ..Self::new("sync_download", "changed")
+            },
             ExchangeError::Download(_) => Self::new("sync_download", "response_invalid"),
             ExchangeError::Reconstruction(_) => Self::new("sync_reconstruct", "preparation"),
             ExchangeError::Publication(error) => Self {
@@ -194,6 +191,37 @@ fn event(failure: Option<Failure>, duration: Duration, attempt: u8, retrying: bo
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_busy_editor_keeps_synchronization_checking() {
+        use crate::sync_account::upload::capture_open_workspace;
+        use crate::workspaces::sync_capture_tests::{Source, WINDOW};
+
+        let source = Source::new();
+        let capture = || {
+            capture_open_workspace(
+                &source.state,
+                WINDOW,
+                &source.authorization,
+                || false,
+                source.data.path(),
+            )
+        };
+        let (_, files) = source.authorization.file_context();
+        let failure = crate::files::with_test_editor_lock(&files, || capture().err().unwrap());
+        let error = ExchangeError::Capture(failure);
+        let failure = Failure::exchange(&error);
+        let record = event(Some(failure), Duration::ZERO, 1, true);
+        assert!(record.is_valid());
+        assert_eq!(record.attributes["stage"], "sync_capture");
+        assert_eq!(record.attributes["error_code"], "contention");
+        assert!(failure.retryable);
+        assert!(matches!(
+            super::super::classify(&error),
+            super::super::Phase::Checking
+        ));
+        assert!(capture().is_ok());
+    }
 
     #[test]
     fn retry_event_contains_only_the_admitted_failure_category() {

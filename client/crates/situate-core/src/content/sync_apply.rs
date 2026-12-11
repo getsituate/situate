@@ -231,14 +231,7 @@ fn prove_changes(repo: &Repository, base: Oid, tip: Oid, writes: bool) -> ApplyR
                     changes.previous.insert(path, entry.id());
                 }
             } else {
-                collect_additions(
-                    repo,
-                    &before,
-                    &after,
-                    "",
-                    &mut changes.additions,
-                    &mut budget,
-                )?;
+                collect_additions(repo, &before, &after, "", &mut changes, &mut budget)?;
             }
         }
         if parent.id() == base {
@@ -315,7 +308,7 @@ fn collect_additions(
     before: &Tree<'_>,
     after: &Tree<'_>,
     prefix: &str,
-    additions: &mut BTreeMap<String, Addition>,
+    changes: &mut Changes,
     budget: &mut usize,
 ) -> ApplyResult<()> {
     *budget = budget
@@ -340,7 +333,7 @@ fn collect_additions(
             &repo.find_tree(entry.id())?,
             &repo.find_tree(next.id())?,
             &format!("{prefix}{name}/"),
-            additions,
+            changes,
             budget,
         )?;
     }
@@ -356,15 +349,23 @@ fn collect_additions(
                 _ => return Err(ApplyError::Unsupported),
             };
             let path = format!("{prefix}{name}");
+            if let Some(previous) = changes.previous.remove(&path) {
+                if !matches!(addition, Addition::File(blob) if blob == previous) {
+                    return Err(ApplyError::Unsupported);
+                }
+                // Keep the latest blob; the receiving workspace has no preimage to retain.
+                continue;
+            }
             // Earlier commits can have added the directory that holds a later addition.
-            if additions
+            if changes
+                .additions
                 .keys()
                 .any(|other| below(other, &path) || below(&path, other))
             {
                 return Err(ApplyError::Unsupported);
             }
-            additions.insert(path, addition);
-            if additions.len() > MAX_PINNED_TREE_ENTRIES {
+            changes.additions.insert(path, addition);
+            if changes.additions.len() > MAX_PINNED_TREE_ENTRIES {
                 return Err(ApplyError::Unsupported);
             }
         }

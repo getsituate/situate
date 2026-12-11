@@ -321,8 +321,10 @@
       "text": "Required explanatory text."
     },
     "events": {},
-    "slots": {},
-    "usage": "Place beside a heading or label. Keep essential instructions visible and use Popover for links or actions."
+    "slots": {
+      "actions": "Optional follow-up help, such as a guide link. Scope: {close}; dismisses the popover."
+    },
+    "usage": "Place beside a heading or label. Keep essential instructions visible and use Popover for workflow controls."
   },
   "SituateProgress": {
     "purpose": "Measured or indeterminate progress.",

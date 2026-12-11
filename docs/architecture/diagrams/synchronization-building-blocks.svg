@@ -17,7 +17,7 @@
 <g id="clust3" class="cluster">
 <title>cluster_service</title>
 <path fill="#fffefa" stroke="#8c7a97" d="M392,-8C392,-8 686,-8 686,-8 692,-8 698,-14 698,-20 698,-20 698,-228.82 698,-228.82 698,-234.82 692,-240.82 686,-240.82 686,-240.82 392,-240.82 392,-240.82 386,-240.82 380,-234.82 380,-228.82 380,-228.82 380,-20 380,-20 380,-14 386,-8 392,-8"/>
-<text xml:space="preserve" text-anchor="middle" x="539" y="-13.7" font-family="Helvetica,sans-Serif" font-size="14.00" fill="#30203e">Service operator · no usable workspace keys</text>
+<text xml:space="preserve" text-anchor="middle" x="539" y="-13.7" font-family="Helvetica,sans-Serif" font-size="14.00" fill="#30203e">Situate Backend · no usable workspace keys</text>
 </g>
 <!-- core -->
 <g id="node1" class="node">
@@ -57,8 +57,8 @@
 <!-- api -->
 <g id="node4" class="node">
 <title>api</title>
-<path fill="#eee7f9" stroke="#6a5c70" d="M601.49,-222.82C601.49,-222.82 434.51,-222.82 434.51,-222.82 428.51,-222.82 422.51,-216.82 422.51,-210.82 422.51,-210.82 422.51,-198.82 422.51,-198.82 422.51,-192.82 428.51,-186.82 434.51,-186.82 434.51,-186.82 601.49,-186.82 601.49,-186.82 607.49,-186.82 613.49,-192.82 613.49,-198.82 613.49,-198.82 613.49,-210.82 613.49,-210.82 613.49,-216.82 607.49,-222.82 601.49,-222.82"/>
-<text xml:space="preserve" text-anchor="middle" x="518" y="-198.45" font-family="Helvetica,sans-Serif" font-size="15.00" fill="#30203e">Rust synchronization API</text>
+<path fill="#eee7f9" stroke="#6a5c70" d="M584.99,-222.82C584.99,-222.82 451.01,-222.82 451.01,-222.82 445.01,-222.82 439.01,-216.82 439.01,-210.82 439.01,-210.82 439.01,-198.82 439.01,-198.82 439.01,-192.82 445.01,-186.82 451.01,-186.82 451.01,-186.82 584.99,-186.82 584.99,-186.82 590.99,-186.82 596.99,-192.82 596.99,-198.82 596.99,-198.82 596.99,-210.82 596.99,-210.82 596.99,-216.82 590.99,-222.82 584.99,-222.82"/>
+<text xml:space="preserve" text-anchor="middle" x="518" y="-198.45" font-family="Helvetica,sans-Serif" font-size="15.00" fill="#30203e">Synchronization API</text>
 </g>
 <!-- transport&#45;&gt;api -->
 <g id="edge4" class="edge">

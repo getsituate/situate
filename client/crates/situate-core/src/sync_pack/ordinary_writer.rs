@@ -59,6 +59,19 @@ pub(crate) fn export_verified_ordinary_objects(
     write_pack(&database, objects, private_staging, limits)
 }
 
+pub(crate) fn export_selected_objects(
+    source: &Repository,
+    objects: &[Oid],
+    private_staging: &Path,
+    max_pack_bytes: u64,
+) -> io::Result<LocalPack> {
+    let limits = PackPreflightLimits {
+        pack_bytes: max_pack_bytes.min(NETWORK_PREFLIGHT_CAPS.pack_bytes),
+        ..NETWORK_PREFLIGHT_CAPS
+    };
+    write_pack(&source.odb().map_err(io::Error::other)?, objects, private_staging, limits)
+}
+
 fn write_pack(
     database: &Odb<'_>,
     objects: &[Oid],

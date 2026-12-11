@@ -34,7 +34,9 @@ pub(in crate::sync_account) fn workspace_pairing_with_vault(
     target: PairingTarget,
     account_vault: Arc<dyn Vault>,
     dispatch: Arc<dyn Fn() -> bool + Send + Sync>,
+    lease: std::fs::File,
 ) -> WorkspacePairing {
+    lease.try_lock_shared().unwrap();
     WorkspacePairing(Selection {
         client,
         data: data.to_owned(),
@@ -42,7 +44,10 @@ pub(in crate::sync_account) fn workspace_pairing_with_vault(
         target,
         key_vault: account_vault.clone(),
         account_vault,
-        dispatch: Some(dispatch),
+        dispatch: Some(WorkspaceDispatch {
+            allowed: dispatch,
+            lease: Arc::new(lease),
+        }),
     })
 }
 

@@ -15,10 +15,21 @@ const requesters = [
 const button = (page: Page, name: string) =>
   page.getByRole("button", { name, exact: true });
 
-async function review(page: Page, hasOffers: boolean) {
+async function review(
+  page: Page,
+  hasOffers: boolean,
+  busyOnFirstConfirmation = false,
+) {
   await workspaceFixture(page, shellState);
   await page.addInitScript(
-    ({ hasOffers, first, second, attempt, requesters }) => {
+    ({
+      hasOffers,
+      first,
+      second,
+      attempt,
+      requesters,
+      busyOnFirstConfirmation,
+    }) => {
       Reflect.set(window, "__syncPilotPreference", () => true);
       Reflect.set(window, "__syncSetupInvoke", () => ({
         kind: "status",
@@ -29,7 +40,9 @@ async function review(page: Page, hasOffers: boolean) {
         kind: "session",
         hasSavedSession: true,
       }));
+      let compared = false;
       let confirmed = false;
+      let busy = busyOnFirstConfirmation;
       Reflect.set(
         window,
         "__syncPairingInvoke",
@@ -55,10 +68,15 @@ async function review(page: Page, hasOffers: boolean) {
             case "join":
               return { kind: "started", attempt, request: second };
             case "poll":
-              return confirmed
-                ? { kind: "grantSent" }
-                : { kind: "comparing", code: "731204" };
+              if (confirmed) return { kind: "grantSent" };
+              if (compared) return { kind: "awaitingDecision" };
+              compared = true;
+              return { kind: "comparing", code: "731204" };
             case "confirmMatch":
+              if (busy) {
+                busy = false;
+                return { kind: "accountBusy" };
+              }
               confirmed = true;
               return { kind: "waitingForPeer" };
             case "decline":
@@ -69,17 +87,23 @@ async function review(page: Page, hasOffers: boolean) {
         },
       );
     },
-    { hasOffers, first, second, attempt, requesters },
+    { hasOffers, first, second, attempt, requesters, busyOnFirstConfirmation },
   );
   await page.goto("/");
+  if ((page.viewportSize()?.width ?? 0) <= 540)
+    await button(page, "Open navigation").click();
   await button(page, "Settings").click();
   await button(page, "Synchronization").click();
   await expect(
-    page.getByText("f73f 286f a4c5 4470 9c94 4aae 1c3d 77ff", { exact: true }),
+    page.getByText("Flora Jade Iris", { exact: true }),
   ).toBeVisible();
   await expect(
-    page.getByText("c1c6 bda8 965d 4c85 8113 f11f 88ba 8707", { exact: true }),
+    page.getByText("Mira Dune Amber", { exact: true }),
   ).toBeVisible();
+  await expect(page.getByText("This Mac", { exact: true })).toBeVisible();
+  await expect(
+    page.getByText(/f73f286f|c1c6bda8|f73f 286f|c1c6 bda8/),
+  ).toHaveCount(0);
   await button(page, "Review device requests").click();
   await page
     .getByRole("textbox", { name: "Email address", exact: true })
@@ -104,7 +128,7 @@ function requests(page: Page) {
   );
 }
 
-test("shows enrolled references before any device has requested access", async ({
+test("shows workspace and Mac names before any device has requested access", async ({
   page,
 }) => {
   await review(page, false);
@@ -114,32 +138,81 @@ test("shows enrolled references before any device has requested access", async (
     { action: "references", scope: garden.id },
     { action: "inbox", email, scope: garden.id, after: null },
   ]);
+  await button(page, "Check for requests").click();
+  await expect(page.getByText("No device requests.")).toBeVisible();
+  expect((await requests(page)).slice(2)).toEqual([
+    { action: "inbox", email, scope: garden.id, after: null },
+  ]);
+});
+
+test("retains the exact comparison while a blocked confirmation awaits another click", async ({
+  page,
+}) => {
+  await review(page, true, true);
+  await button(
+    page,
+    "Review request from Terra Cedar Gaia: Aurora Poppy Sora",
+  ).click();
+  const dialog = page.getByRole("dialog", { name: "Approve device access" });
+  const code = dialog.getByText("731204", { exact: true });
+  await expect(code).toBeVisible();
+  await button(page, "Approve: codes match").click();
+  await expect(page.getByRole("alert")).toContainText(
+    "Another sync action is in progress.",
+  );
+  await button(page, "Dismiss").click();
+  await expect
+    .poll(async () => (await requests(page)).slice(4))
+    .toEqual([
+      { action: "confirmMatch", attempt },
+      { action: "poll", attempt },
+    ]);
+  await expect(code).toBeVisible();
+  await button(page, "Approve: codes match").click();
+  await expect(dialog.getByRole("status")).toContainText("Approval sent");
+  expect((await requests(page)).slice(4)).toEqual([
+    { action: "confirmMatch", attempt },
+    { action: "poll", attempt },
+    { action: "confirmMatch", attempt },
+    { action: "poll", attempt },
+  ]);
 });
 
 for (const matches of [true, false]) {
   test(`on the approving device, ${matches ? "matching" : "different"} codes affect only the reviewed request`, async ({
     page,
   }) => {
+    if (!matches) await page.setViewportSize({ width: 540, height: 680 });
     await review(page, true);
     await expect(
-      button(page, "Review device e00e 668c 673a, request 0b0b 0b0b"),
+      button(page, "Review request from Flora Lima Aster: Aurora Dalia Echo"),
     ).toBeVisible();
     await button(
       page,
-      "Review device 5510 668c 673a, request 0c0c 0c0c",
+      "Review request from Terra Cedar Gaia: Aurora Poppy Sora",
     ).click();
     const dialog = page.getByRole("dialog", { name: "Approve device access" });
     await expect(
       dialog.getByText(`A device is requesting access to ${garden.name}.`),
     ).toBeVisible();
     await expect(dialog.getByText("731204", { exact: true })).toBeVisible();
+    await expect(dialog.getByRole("heading")).toBeFocused();
+    expect(
+      await dialog.evaluate(
+        (element) => element.scrollWidth <= element.clientWidth,
+      ),
+    ).toBe(true);
     expect(await requests(page)).toEqual([
       { action: "references", scope: garden.id },
       { action: "inbox", email, scope: garden.id, after: null },
       { action: "join", email, scope: garden.id, offer: second, after: null },
       { action: "poll", attempt },
     ]);
-    await button(page, matches ? "Approve: codes match" : "Decline").click();
+    if (matches) await button(page, "Approve: codes match").click();
+    else {
+      await button(page, "Decline").focus();
+      await page.keyboard.press("Enter");
+    }
     await expect(dialog.getByText("731204", { exact: true })).toHaveCount(0);
     await expect(dialog.getByRole("status")).toContainText(
       matches ? "Approval sent" : "The request was declined",

@@ -8,7 +8,7 @@ use situate_core::{
         ContentError,
         portable_drafts::{StagedDraftRecovery, stage_recovery},
     },
-    sync_git_snapshot::{GitHistoryRoots, ValidatedGitHistory, stage_authenticated_history},
+    sync_git_snapshot::{GitHistoryRoots, ValidatedGitHistory, stage_authenticated_history_packs},
     sync_portable_conversations::{self, StagedConversations},
     sync_portable_inventory::{StagedWorkspaceHeader, stage_header},
     sync_portable_plugins::{self, StagedPlugins},
@@ -18,7 +18,7 @@ use situate_core::{
     sync_pin::Pin,
     sync_portable_inventory::{
         CompleteWorkspace, InstallError, InstalledWorkspace, NewWorkspaceFolder,
-        WorkspaceReservation, recover_installation,
+        WorkspaceReservation,
     },
 };
 use situate_sync_protocol::{Digest, assembly::PayloadReader};
@@ -28,11 +28,17 @@ use zeroize::Zeroizing;
 
 #[cfg(not(target_os = "macos"))]
 use super::portable::staging_dir;
-#[cfg(target_os = "macos")]
-use super::recovery::RecoveryTarget;
 use super::{
     download::StagedRevision,
     portable::{PACK_LIMITS, fits_domain_limits, lists_every_domain},
+};
+#[cfg(target_os = "macos")]
+use super::{
+    download::{DownloadError, open_inventory, read_manifest_unit},
+    portable::MAX_STAGED_BYTES,
+    records::Records,
+    recovery::{RecoveryError, RecoveryTarget},
+    setup::exchange::{ExactHead, Integrated, fingerprint},
 };
 
 #[derive(Debug)]
@@ -81,7 +87,7 @@ pub(crate) struct DetachedWorkspace {
 #[cfg(target_os = "macos")]
 pub(crate) struct AssembledRevision {
     pin: Pin,
-    integrated: super::setup::exchange::Integrated,
+    integrated: Integrated,
     workspace: CompleteWorkspace,
 }
 
@@ -91,25 +97,36 @@ impl AssembledRevision {
         self,
         binding: RecoveryTarget,
         destination: &NewWorkspaceFolder,
-    ) -> Result<InstalledWorkspace, InstallError> {
+    ) -> Result<(InstalledWorkspace, Integrated), InstallError> {
         if self.pin.scope != binding.pin_scope() {
             return Err(InstallError::PinChanged);
         }
         let installed = self.workspace.install(destination, &self.pin)?;
-        installed.with_admission(|admission| {
-            super::setup::exchange::record_installed_baseline(admission, self.integrated)
-        })??;
-        Ok(installed)
+        Ok((installed, self.integrated))
     }
 }
 
 #[cfg(target_os = "macos")]
-pub(crate) fn recover_new_folder_installation(
-    app_data: &Path,
-    binding: RecoveryTarget,
-    destination: &NewWorkspaceFolder,
-) -> Result<InstalledWorkspace, InstallError> {
-    recover_installation(app_data, binding.pin_scope(), destination)
+pub(super) async fn read_installed_baseline(
+    records: &Records<'_>,
+    log: &situate_sync_protocol::VerifiedLog,
+    key: &[u8; 32],
+) -> Result<Integrated, RecoveryError> {
+    let context = log.manifest_head().ok_or(RecoveryError::Unconfirmed)?;
+    let head = log.head().ok_or(RecoveryError::Unconfirmed)?;
+    let bytes = read_manifest_unit(records, log)
+        .await
+        .map_err(|error| match error {
+            DownloadError::Transport(error) => RecoveryError::Transport(error),
+            DownloadError::Recovery(error) => error,
+            _ => RecoveryError::Unconfirmed,
+        })?;
+    let inventory = open_inventory(&context, key, &bytes, MAX_STAGED_BYTES)
+        .map_err(|_| RecoveryError::Unconfirmed)?;
+    Ok(Integrated {
+        head: ExactHead::new(log.record().epoch.get(), head),
+        domains: fingerprint::manifest(inventory.manifest())?,
+    })
 }
 
 #[cfg(target_os = "macos")]
@@ -143,6 +160,28 @@ impl StagedRevision {
     }
 
     #[cfg(target_os = "macos")]
+    pub(super) fn plugin_projection(
+        &mut self,
+    ) -> Result<sync_portable_plugins::PluginProjection, ReconstructionError> {
+        let export = self
+            .manifest
+            .exports
+            .get(2)
+            .ok_or(ReconstructionError::Inventory)?;
+        let reader = self
+            .exports
+            .get_mut(2)
+            .ok_or(ReconstructionError::Inventory)?;
+        let bytes = read_owner(&mut *reader, export.payload.byte_length)?;
+        reader.rewind()?;
+        let projection = sync_portable_plugins::projection_digests(&bytes)?;
+        if projection.wire != export.payload.digest {
+            return Err(ReconstructionError::Inventory);
+        }
+        Ok(projection)
+    }
+
+    #[cfg(target_os = "macos")]
     pub(super) fn reconstruct_for_comparison(
         self,
         recipient_app: &str,
@@ -166,7 +205,7 @@ impl StagedRevision {
     ) -> Result<(DetachedWorkspace, bool), ReconstructionError> {
         if !lists_every_domain(&self.manifest)
             || !fits_domain_limits(&self.manifest)
-            || self.packs.len() != 1
+            || self.packs.len() != self.manifest.packs.len()
             || self.exports.len() != 4
         {
             return Err(ReconstructionError::Inventory);
@@ -214,9 +253,12 @@ impl StagedRevision {
                 .iter()
                 .map(|root| (root.name.clone(), root.commit)),
         )?;
-        let pack = self.packs.pop().ok_or(ReconstructionError::Inventory)?;
-        let history =
-            stage_authenticated_history(pack, &roots, PACK_LIMITS, &history_staging(app_data)?)?;
+        let history = stage_authenticated_history_packs(
+            self.packs,
+            &roots,
+            PACK_LIMITS,
+            &history_staging(app_data)?,
+        )?;
         history.validate_checkout_paths()?;
         Ok((
             DetachedWorkspace {
@@ -249,7 +291,7 @@ impl StagedRevision {
 }
 
 fn read_owner(
-    mut reader: PayloadReader,
+    mut reader: impl Read,
     length: u64,
 ) -> Result<Zeroizing<Vec<u8>>, ReconstructionError> {
     let mut bytes = Zeroizing::new(Vec::new());

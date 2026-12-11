@@ -53,7 +53,9 @@ const canGoBack = computed(
       step.value,
     ) &&
     (step.value !== "sign-in" ||
-      (props.store.accounts.length > 0 && props.page.intent !== "resume")),
+      (props.store.accounts.length > 0 &&
+        props.page.intent !== "resume" &&
+        props.page.intent !== "account")),
 );
 const reconnecting = computed(
   () => props.page.intent === "reconnect" || props.page.intent === "restart",
@@ -67,6 +69,11 @@ const matching = computed(() =>
   ),
 );
 const keyStep = computed(() => step.value === "next" && !reconnecting.value);
+const settingUpAgain = computed(
+  () =>
+    props.page.intent === "setup" &&
+    props.store.unavailableBindings[props.workspace.id]?.localOnly,
+);
 const primary = computed(() => {
   if (step.value === "sign-in") return "Send code";
   if (step.value === "verify") return "Verify code";
@@ -151,7 +158,9 @@ function advance() {
         :label="
           page.intent === 'replace'
             ? copy.closeRecoveryKeyDialog
-            : 'Close setup'
+            : page.intent === 'account'
+              ? copy.closeSignIn
+              : 'Close setup'
         "
         @click="dismiss"
       />
@@ -219,7 +228,18 @@ function advance() {
         Create an account for {{ page.email }}?
       </p>
       <template v-else-if="keyStep">
-        <p data-dialog-help>
+        <div v-if="settingUpAgain" data-dialog-help>
+          <p>
+            {{ copy.setUpAgainSource.replace("{folder}", workspace.display) }}
+          </p>
+          <p>
+            {{
+              copy.setUpAgainAccount.replace("{account}", page.account ?? "")
+            }}
+          </p>
+          <p>{{ copy.setUpAgainEffect }}</p>
+        </div>
+        <p v-else data-dialog-help>
           {{ page.intent === "replace" ? workspace.name : page.account }}
         </p>
         <SyncRecoveryKey

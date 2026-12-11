@@ -23,7 +23,6 @@ use zeroize::Zeroizing;
 use super::{
     Service,
     client::{RECORD_VAULT_TIMEOUT, VAULT, Vault},
-    download::{DownloadError, StagedRevision, stage_member_revision},
     records::{RecordError, Records},
 };
 
@@ -121,41 +120,6 @@ impl Service {
         .await
     }
 
-    /// Reopen a completed handoff using the current authorized log and the scoped vault item.
-    /// A stored key or checkpoint alone is not authorization.
-    pub(crate) async fn reopen_recovered_copy(
-        &self,
-        data: &Path,
-        email: &str,
-        target: RecoveryTarget,
-    ) -> Result<ConfirmedRecovery, RecoveryError> {
-        reopen_member(
-            self.recovery_records(data, email)?,
-            Arc::new(key_handoff::KEY_VAULT),
-            data,
-            target,
-        )
-        .await
-    }
-
-    /// Stage one fully authenticated inventory without registering or opening a workspace.
-    pub(crate) async fn stage_recovered_copy(
-        &self,
-        data: &Path,
-        email: &str,
-        target: RecoveryTarget,
-        max_staged_bytes: u64,
-    ) -> Result<StagedRevision, DownloadError> {
-        stage_member_revision(
-            self.recovery_records(data, email)?,
-            Arc::new(key_handoff::KEY_VAULT),
-            data,
-            target,
-            max_staged_bytes,
-        )
-        .await
-    }
-
     fn recovery_records(&self, data: &Path, email: &str) -> Result<Records<'_>, RecoveryError> {
         self.client
             .as_deref()
@@ -176,7 +140,7 @@ impl RecoveryTarget {
         }
     }
 
-    fn mutation_key(self, operation: Id) -> MutationKey {
+    pub(super) fn mutation_key(self, operation: Id) -> MutationKey {
         let scope = self.pin_scope();
         MutationKey {
             action: 2,
@@ -414,6 +378,7 @@ pub(super) async fn coordinate(
     Ok(ConfirmedRecovery { log, opened })
 }
 
+#[cfg(test)]
 pub(super) async fn reopen_member(
     records: Records<'_>,
     key_vault: Arc<dyn Vault>,
@@ -487,16 +452,16 @@ async fn load_member(
         .await??;
     let start = seed
         .filter(|seed| seed.matches(target.scope, saved))
-        .map_or(ReplayStart::genesis(measure), |seed| ReplayStart {
+        .map_or(ReplayStart::genesis(None, measure), |seed| ReplayStart {
             log: Some(seed.log),
             measured_bytes: seed.measured_bytes,
+            ..ReplayStart::genesis(None, measure)
         });
     let (log, measured_bytes) = replay_log(
         records,
         target.scope,
         saved.genesis_key,
         Some(&saved),
-        None,
         None,
         start,
     )
@@ -665,25 +630,94 @@ pub(super) async fn verify_log(
         genesis,
         saved,
         challenge,
-        exact_entry,
-        ReplayStart::genesis(false),
+        ReplayStart::genesis(exact_entry, false),
     )
     .await
     .map(|(log, _)| log)
 }
 
-const MAX_CACHED_FOLLOWING_BYTES: usize = 16 * 1024 * 1024;
-
-struct ReplayStart {
-    log: Option<VerifiedLog>,
-    measured_bytes: Option<usize>,
+#[cfg(target_os = "macos")]
+pub(super) async fn verify_installed_baseline(
+    records: &Records<'_>,
+    original: Pin,
+    current: Pin,
+    log: &VerifiedLog,
+    key: &[u8; 32],
+) -> Result<super::setup::exchange::Integrated, RecoveryError> {
+    if pin_for_log(
+        current.scope,
+        log.creator().signing_key,
+        log,
+        current.key_ref,
+    ) != current
+    {
+        return Err(RecoveryError::PinMismatch);
+    }
+    if original == current {
+        return super::reconstruct::read_installed_baseline(records, log, key).await;
+    }
+    if original.scope != current.scope
+        || original.genesis_key != current.genesis_key
+        || original.epoch != current.epoch
+        || original.key_ref != current.key_ref
+        || original.counter >= current.counter
+    {
+        return Err(RecoveryError::PinMismatch);
+    }
+    let mut baseline = None;
+    let (verified, _) = replay_log(
+        records,
+        *log.scope(),
+        current.genesis_key,
+        Some(&original),
+        None,
+        ReplayStart {
+            installed: Some(InstalledReplay {
+                current,
+                key,
+                baseline: &mut baseline,
+            }),
+            ..ReplayStart::genesis(None, false)
+        },
+    )
+    .await?;
+    if pin_for_log(
+        current.scope,
+        current.genesis_key,
+        &verified,
+        current.key_ref,
+    ) != current
+    {
+        return Err(RecoveryError::PinMismatch);
+    }
+    baseline.ok_or(RecoveryError::Unconfirmed)
 }
 
-impl ReplayStart {
-    fn genesis(measure: bool) -> Self {
+#[cfg(target_os = "macos")]
+struct InstalledReplay<'a> {
+    current: Pin,
+    key: &'a [u8; 32],
+    baseline: &'a mut Option<super::setup::exchange::Integrated>,
+}
+
+const MAX_CACHED_FOLLOWING_BYTES: usize = 16 * 1024 * 1024;
+
+struct ReplayStart<'a> {
+    log: Option<VerifiedLog>,
+    measured_bytes: Option<usize>,
+    exact_entry: Option<&'a SignedEntry>,
+    #[cfg(target_os = "macos")]
+    installed: Option<InstalledReplay<'a>>,
+}
+
+impl<'a> ReplayStart<'a> {
+    fn genesis(exact_entry: Option<&'a SignedEntry>, measure: bool) -> Self {
         Self {
             log: None,
             measured_bytes: measure.then_some(0),
+            exact_entry,
+            #[cfg(target_os = "macos")]
+            installed: None,
         }
     }
 }
@@ -694,13 +728,15 @@ async fn replay_log(
     genesis: [u8; 32],
     saved: Option<&Pin>,
     challenge: Option<(Id, Digest)>,
-    exact_entry: Option<&SignedEntry>,
-    start: ReplayStart,
+    start: ReplayStart<'_>,
 ) -> Result<(VerifiedLog, Option<usize>), RecoveryError> {
     check_genesis(saved, genesis)?;
     let ReplayStart {
         mut log,
         mut measured_bytes,
+        exact_entry,
+        #[cfg(target_os = "macos")]
+        mut installed,
     } = start;
     let mut anchor = log.as_ref().map(|base| base.tip().1);
     let seeded = anchor.is_some();
@@ -708,6 +744,10 @@ async fn replay_log(
         return Err(RecoveryError::InvalidPacket);
     }
     let mut tip = challenge.map(|(_, tip)| tip);
+    #[cfg(target_os = "macos")]
+    if let Some(install) = &installed {
+        tip = Some(install.current.entry_hash);
+    }
     let mut pin_matched = saved.is_none() || seeded;
     let mut entry_matched = exact_entry.is_none();
     loop {
@@ -764,6 +804,17 @@ async fn replay_log(
                     return Err(RecoveryError::PinMismatch);
                 }
                 pin_matched = true;
+                #[cfg(target_os = "macos")]
+                if let Some(install) = &mut installed {
+                    *install.baseline = Some(
+                        super::reconstruct::read_installed_baseline(
+                            records,
+                            projection,
+                            install.key,
+                        )
+                        .await?,
+                    );
+                }
             }
             entry_matched |= exact_entry == Some(&entry);
             if hash == target {

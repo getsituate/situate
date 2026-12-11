@@ -12,15 +12,20 @@ use super::*;
 const KEY: [u8; 32] = [9; 32];
 const REVISION: Id = [10; 32];
 
+#[cfg(target_os = "macos")]
+#[path = "incremental_tests.rs"]
+mod incremental;
+
 fn fixture(name: &str) -> Vec<u8> {
-    let hex =
-        include_str!("../../../../../../services/sync/protocol/tests/vectors/manifest_v1.txt")
-            .lines()
-            .find_map(|line| {
-                let (field, hex) = line.split_once(' ')?;
-                (field == name).then_some(hex)
-            })
-            .unwrap();
+    let hex = include_str!(
+        "../../../../../../services/backend/sync-protocol/tests/vectors/manifest_v1.txt"
+    )
+    .lines()
+    .find_map(|line| {
+        let (field, hex) = line.split_once(' ')?;
+        (field == name).then_some(hex)
+    })
+    .unwrap();
     let (pairs, remainder) = hex.as_bytes().as_chunks::<2>();
     assert!(remainder.is_empty());
     pairs
@@ -65,6 +70,58 @@ fn context(scope: Scope) -> SealContext<'static> {
         revision: REVISION,
         parent: None,
     }
+}
+
+#[test]
+fn conversation_stream_hashes_the_canonical_bytes_even_on_short_writes() {
+    struct ShortWrites(Vec<u8>);
+
+    impl Write for ShortWrites {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.0.write(&bytes[..bytes.len().min(3)])
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let source = tempfile::tempdir().unwrap();
+    let root = source.path().canonicalize().unwrap();
+    fs::create_dir(root.join(".situate")).unwrap();
+    let storage = Storage::open(&root, "test-workspace").unwrap();
+    let mut output = ShortWrites(Vec::new());
+    let digest = stream_conversations(&storage, &mut output, MAX_STAGED_BYTES).unwrap();
+    assert_eq!(output.0, b"SITUCNV2\0E");
+    assert_eq!(digest, <Digest>::from(Sha256::digest(b"SITUCNV2\0E")));
+}
+
+#[test]
+fn conversation_stream_limits_are_distinct_from_file_size_errors() {
+    struct FileSizeError;
+
+    impl Write for FileSizeError {
+        fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+            Err(io::ErrorKind::FileTooLarge.into())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let source = tempfile::tempdir().unwrap();
+    let workspace = source.path().canonicalize().unwrap();
+    fs::create_dir(workspace.join(".situate")).unwrap();
+    let storage = Storage::open(&workspace, "test-workspace").unwrap();
+    assert!(matches!(
+        stream_conversations(&storage, io::sink(), 1),
+        Err(PrepareError::Capacity)
+    ));
+    assert!(matches!(
+        stream_conversations(&storage, FileSizeError, MAX_STAGED_BYTES),
+        Err(PrepareError::Storage(error)) if error.kind() == io::ErrorKind::FileTooLarge
+    ));
 }
 
 #[test]
@@ -214,12 +271,11 @@ fn reconstruct_example(
     source: &Path,
 ) {
     use crate::sync_account::{
-        download::StagedRevision, reconstruct::recover_new_folder_installation,
-        recovery::RecoveryTarget, setup::binding::attach_restored,
+        download::StagedRevision, recovery::RecoveryTarget, setup::binding::attach_restored,
     };
     use situate_core::{
         sync_pin::{KeyRef, Pin, PinStore},
-        sync_portable_inventory::{InstallError, NewWorkspaceFolder},
+        sync_portable_inventory::{InstallError, NewWorkspaceFolder, recover_installation},
     };
     use situate_sync_protocol::LogPin;
     use std::sync::Arc;
@@ -303,6 +359,7 @@ fn reconstruct_example(
         packs: vec![pack],
         exports,
         _staging: staging,
+        lease: None,
     };
     let expected = WorkspaceRecords::capture(
         &source.canonicalize().unwrap(),
@@ -348,19 +405,15 @@ fn reconstruct_example(
     let parent = tempfile::tempdir().unwrap();
     let parent_path = parent.path().canonicalize().unwrap();
     let destination = NewWorkspaceFolder::select(&parent_path, "Restored").unwrap();
-    let installed = detached
+    let (installed, baseline) = detached
         .assemble()
         .unwrap()
         .install_new_folder(binding, &destination)
         .unwrap();
     let restored = installed.path();
     assert_eq!(restored, parent_path.join("Restored"));
-    let baseline =
-        crate::sync_account::setup::exchange::read_integrated(receiver.path(), pin.scope)
-            .unwrap()
-            .unwrap();
-    assert_eq!(baseline.head.revision, log.head().unwrap().revision());
-    assert_eq!(baseline.domains.conversations, expected.digests()[1]);
+    use crate::sync_account::setup::exchange::read_integrated;
+    assert_eq!(read_integrated(receiver.path(), pin.scope).unwrap(), None);
     assert!(!restored.join(".situate/unknown.json").exists());
     assert_eq!(
         fs::read_dir(restored.join(".situate/conversations"))
@@ -394,9 +447,13 @@ fn reconstruct_example(
         binding: Uuid::new_v4(),
         ..binding
     };
-    assert!(recover_new_folder_installation(receiver.path(), other_binding, &destination).is_err());
+    let other_pin = Pin {
+        scope: other_binding.pin_scope(),
+        ..pin
+    };
+    assert!(recover_installation(receiver.path(), &other_pin, &destination).is_err());
     assert_eq!(
-        recover_new_folder_installation(receiver.path(), binding, &destination)
+        recover_installation(receiver.path(), &pin, &destination)
             .unwrap()
             .path(),
         restored
@@ -434,6 +491,8 @@ fn reconstruct_example(
         finish_install(
             &installed,
             other_binding,
+            &pin,
+            baseline,
             || panic!("wrong binding locator"),
             |_| panic!("wrong binding open")
         )
@@ -444,6 +503,8 @@ fn reconstruct_example(
     finish_install(
         &installed,
         binding,
+        &pin,
+        baseline,
         || {
             assert!(receiver.path().join("sync-bindings-v1").exists());
             remembered.set(true);
@@ -466,6 +527,11 @@ fn reconstruct_example(
     )
     .unwrap();
     installed.with_admission(attach_restored).unwrap().unwrap();
+    let recorded = read_integrated(receiver.path(), pin.scope)
+        .unwrap()
+        .unwrap();
+    assert_eq!(recorded.head.revision, log.head().unwrap().revision());
+    assert_eq!(recorded.domains.conversations, expected.digests()[1]);
     let record = fs::read_dir(receiver.path().join("sync-bindings-v1"))
         .unwrap()
         .next()
@@ -490,8 +556,7 @@ fn reconstruct_example(
         .unwrap()
         .compare_and_replace(&pin, &advanced)
         .unwrap();
-    let recovered =
-        recover_new_folder_installation(receiver.path(), binding, &destination).unwrap();
+    let recovered = recover_installation(receiver.path(), &advanced, &destination).unwrap();
     assert!(matches!(
         recovered.with_admission(attach_restored),
         Err(InstallError::PinChanged)

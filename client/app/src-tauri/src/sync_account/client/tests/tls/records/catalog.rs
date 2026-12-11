@@ -20,7 +20,7 @@ async fn transports_bound_catalog_pages_and_fails_closed() {
     let wire = |name| {
         fixture(
             include_str!(
-                "../../../../../../../../../services/sync/protocol/tests/vectors/copy_catalog_v1.txt"
+                "../../../../../../../../../services/backend/sync-protocol/tests/vectors/copy_catalog_v1.txt"
             ),
             name,
         )

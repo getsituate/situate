@@ -1218,10 +1218,13 @@ export function createPluginRuntime(options: PluginRuntimeOptions) {
         await refresh(undefined, true);
     } catch (cause) {
       if (current() && turn === generation) {
+        const error = safeError(cause, "plugins.loadFailed");
+        if (state.status === "ready" && error === "native.plugins.stateBusy")
+          return;
         for (const id of loaded.keys()) block(id);
         listed = false;
         state.status = "failed";
-        state.error = safeError(cause, "plugins.loadFailed");
+        state.error = error;
       }
       throw sanitizedError(cause, "plugins.loadFailed");
     } finally {

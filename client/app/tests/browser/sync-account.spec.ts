@@ -1,4 +1,5 @@
 import type { Page } from "@playwright/test";
+import { syncName } from "../../src/synchronization/sync-names";
 import { expect, test } from "./test";
 import { workspaceFixture } from "./workspace-fixture";
 
@@ -169,8 +170,9 @@ for (const outcome of ["deleted", "sessionExpired"] as const) {
     const review = dialog(page, "Delete Situate account?");
     await expect(review).toContainText(email);
     await expect(
-      review.getByRole("list", { name: "Affected synced workspaces" }),
-    ).toContainText("c2d2 e2f2");
+      review.getByRole("list", { name: "Workspaces that will stop syncing" }),
+    ).toContainText(syncName(deletionCopy));
+    await expect(review).not.toContainText(deletionCopy);
     await expect(review).toContainText(
       "Local workspace folders and changes stay",
     );
@@ -237,7 +239,7 @@ async function experimental(page: Page) {
 
 async function signIn(page: Page) {
   await menu(page).click();
-  await page.getByRole("menuitem", { name: "Sign in to Situate" }).click();
+  await page.getByRole("menuitem", { name: "Situate account" }).click();
   const field = page.getByLabel("Email address");
   await expect(field).toHaveAccessibleDescription(
     "We’ll email you a code if you aren’t already signed in on this device.",
@@ -261,15 +263,14 @@ test(
     await start(page, true);
     await menu(page).click();
     await expect(
-      page.getByRole("menuitem", { name: "Sign in to Situate" }),
+      page.getByRole("menuitem", { name: "Situate account" }),
     ).toHaveCount(0);
     await page.getByRole("menuitem", { name: "Experimental Features" }).click();
     const features = dialog(page, "Experimental Features");
     await expect(
-      features.getByText(
-        "Server copies may be reset or deleted during the pilot.",
-        { exact: false },
-      ),
+      features.getByText("During the pilot, synced copies may be deleted.", {
+        exact: false,
+      }),
     ).toBeVisible();
     await expect(button(page, "Enable on this device")).toBeEnabled();
     await visual.capture("workspaces.sync-pilot-off");
@@ -284,7 +285,7 @@ test(
     await expect(menu(page)).toBeFocused();
     await menu(page).click();
     await expect(
-      page.getByRole("menuitem", { name: "Sign in to Situate" }),
+      page.getByRole("menuitem", { name: "Situate account" }),
     ).toBeVisible();
     expect(await requests(page)).toEqual([]);
   },
@@ -300,7 +301,7 @@ test("enables the pilot without a configured service and explains why sign-in ca
   await signIn(page);
   await button(page, "Sign in").click();
   await expect(page.getByRole("alert")).toHaveText(
-    "Start the local sync service, then open a new client from the development console.",
+    "Synchronization is unavailable on this device.",
   );
   await page.keyboard.press("Escape");
   await dialog(page, "Sign in to Situate")
@@ -322,7 +323,7 @@ test("hides the pilot without native capability and leaves local actions availab
     page.getByRole("menuitem", { name: "Experimental Features" }),
   ).toHaveCount(0);
   await expect(
-    page.getByRole("menuitem", { name: "Sign in to Situate" }),
+    page.getByRole("menuitem", { name: "Situate account" }),
   ).toHaveCount(0);
   await page.keyboard.press("Escape");
   await expect(
@@ -379,7 +380,7 @@ test("keeps opt-in off when the device preference cannot be written", async ({
   await button(page, "Close").click();
   await menu(page).click();
   await expect(
-    page.getByRole("menuitem", { name: "Sign in to Situate" }),
+    page.getByRole("menuitem", { name: "Situate account" }),
   ).toHaveCount(0);
 });
 

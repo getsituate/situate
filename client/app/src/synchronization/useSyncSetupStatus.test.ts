@@ -177,6 +177,77 @@ test("a runtime observation cannot stand in for the first-upload publication eve
   }
 });
 
+test("ignores late runtime events from a connection no longer in use", async () => {
+  const { event, scope, sync } = start();
+  const previous = { bindingId: paused.bindingId, reason: "serviceChanged" };
+  try {
+    native.invoke
+      .mockResolvedValueOnce({
+        kind: "status",
+        status: "previousUnavailable",
+        previous,
+      })
+      .mockResolvedValueOnce({ scope: "first", status: paused });
+    await flushPromises();
+    expect(sync.value).toEqual({
+      status: "previousUnavailable",
+      transfer: null,
+      previous,
+    });
+
+    native.invoke.mockResolvedValueOnce({
+      kind: "status",
+      status: "localAfterPrevious",
+    });
+    event("workspace-sync-connection-changed", "first");
+    await flushPromises();
+    event(exchangeChanged, { scope: "first", status: paused });
+    event("workspace-sync-published", "first");
+    expect(sync.value).toEqual({
+      status: "localAfterPrevious",
+      transfer: null,
+      previous,
+    });
+
+    const newStatus = {
+      ...paused,
+      bindingId: "new-binding",
+      phase: "checking",
+    };
+    event(exchangeChanged, { scope: "first", status: newStatus });
+    expect(sync.value).toMatchObject({ status: "linked", exchange: newStatus });
+  } finally {
+    scope.stop();
+  }
+});
+
+test("keeps a successor connection over a late local-use status for its predecessor", async () => {
+  const { event, scope, sync } = start();
+  try {
+    native.invoke
+      .mockResolvedValueOnce({
+        kind: "status",
+        status: "previousUnavailable",
+        previous: { bindingId: paused.bindingId, reason: "serviceChanged" },
+      })
+      .mockResolvedValueOnce({ scope: "first", status: null });
+    await flushPromises();
+
+    const retired = deferred();
+    native.invoke.mockReturnValueOnce(retired.promise);
+    event("workspace-sync-connection-changed", "first");
+    const successor = { ...paused, bindingId: "successor", phase: "quiet" };
+    event(exchangeChanged, { scope: "first", status: successor });
+    retired.resolve({ kind: "status", status: "localAfterPrevious" });
+    await flushPromises();
+    event(exchangeChanged, { scope: "first", status: paused });
+
+    expect(sync.value).toMatchObject({ status: "linked", exchange: successor });
+  } finally {
+    scope.stop();
+  }
+});
+
 test("a workspace switch and opt-out discard prior status", async () => {
   const { enabled, event, scope, sync, workspace } = start();
   try {

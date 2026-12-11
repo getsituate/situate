@@ -29,10 +29,29 @@ fn filename(attempt: &str) -> Result<String, String> {
     Ok(format!("plugin-publication-{attempt}.json"))
 }
 
+pub(super) fn is_record(name: &str) -> bool {
+    name.strip_prefix("plugin-publication-")
+        .and_then(|value| value.strip_suffix(".json"))
+        .is_some_and(canonical_uuid)
+}
+
+fn evidence_owners(root: &Path, create: bool) -> Result<Vec<(String, Dir)>, String> {
+    let mut owners = Vec::new();
+    for (id, marker) in folder::records(root)? {
+        let incarnation = folder::read_identity(&marker)?;
+        if let Some(evidence) =
+            device_activation::records_root(root, &id, &marker, incarnation.as_deref(), create)?
+        {
+            owners.push((id, evidence));
+        }
+    }
+    Ok(owners)
+}
+
 pub fn status(root: &Path, attempt: &str) -> Result<Publication, String> {
     let name = filename(attempt)?;
     let mut result: Option<Publication> = None;
-    for (_, marker) in folder::records(root)? {
+    for (_, marker) in evidence_owners(root, false)? {
         let Some(bytes) = folder::read(&marker, &name)? else {
             continue;
         };
@@ -56,7 +75,7 @@ pub fn current(root: &Path) -> Result<Option<Publication>, String> {
     let store = runtime::storage(root)?.ok_or(INVALID)?;
     runtime::read_state(root, &store)?;
     let mut current = None;
-    for (_, marker) in folder::records(root)? {
+    for (_, marker) in evidence_owners(root, false)? {
         let (state, _) = runtime::decode(folder::read(&marker, folder::STATE)?.as_deref())?;
         if let Some(attempt) = state.publication {
             let record = status(root, &attempt)?;
@@ -411,7 +430,7 @@ fn publish_inner(
     {
         return Err("native.plugins.stateConflict".into());
     }
-    let evidence = folder::records(root)?;
+    let evidence = evidence_owners(root, true)?;
     let mut publication = Publication {
         attempt: uuid::Uuid::new_v4().to_string(),
         status: PublicationStatus::NotPublished,

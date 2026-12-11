@@ -62,15 +62,17 @@ const capabilityCatalog =
 const rust =
   /^client\/(crates|src-tauri|native|contracts)\/|^client\/app\/src-tauri\//;
 const tools = /^tools\/(?!dev-tui\/)/;
-const sync = (file) => file.startsWith("services/sync/");
-const syncProtocol = (file) => file.startsWith("services/sync/protocol/");
-const syncProtocolSource = /^services\/sync\/protocol\/(?:src\/|Cargo\.toml$)/;
+const backend = (file) => file.startsWith("services/backend/");
+const syncProtocol = (file) =>
+  file.startsWith("services/backend/sync-protocol/");
+const syncProtocolSource =
+  /^services\/backend\/sync-protocol\/(?:src\/|Cargo\.toml$)/;
 const syncNativeFixture =
-  /^services\/sync\/protocol\/tests\/vectors\/(?:log|manifest|recovery_wire|recovery_admission)_v1\.txt$/;
-const syncBackend = (file) =>
-  sync(file) && (!syncProtocol(file) || syncProtocolSource.test(file));
-const syncPreflight = (file) => file.startsWith("infrastructure/sync/");
-const syncRustSuites = ["sync-format", "sync-clippy", "sync-test"];
+  /^services\/backend\/sync-protocol\/tests\/vectors\/(?:log|manifest|recovery_wire|recovery_admission)_v1\.txt$/;
+const backendSource = (file) =>
+  backend(file) && (!syncProtocol(file) || syncProtocolSource.test(file));
+const backendPreflight = (file) => file.startsWith("infrastructure/backend/");
+const backendRustSuites = ["backend-format", "backend-clippy", "backend-test"];
 const syncRunnerInput =
   /^(?:\.github\/workflows\/verify\.yml|tools\/(?:test(?:-inputs|-scope)?|actions-adapter|pipeline-(?:plan|setup|state))\.mjs)$/;
 const ciRuntime = (file) =>
@@ -292,12 +294,13 @@ const rules = {
   "client-docker-context": (file) =>
     /^client\/docker\//.test(file) ||
     file === "client/scripts/test-docker-context.mjs",
-  ...Object.fromEntries(syncRustSuites.map((id) => [id, syncBackend])),
+  ...Object.fromEntries(backendRustSuites.map((id) => [id, backendSource])),
   "sync-protocol": (file) =>
-    syncProtocol(file) || file === "services/sync/rust-toolchain.toml",
-  "sync-docker": syncBackend,
-  "sync-preflight": (file) =>
-    syncPreflight(file) || file === ".github/workflows/publish-sync-image.yml",
+    syncProtocol(file) || file === "services/backend/rust-toolchain.toml",
+  "backend-docker": backendSource,
+  "backend-preflight": (file) =>
+    backendPreflight(file) ||
+    file === ".github/workflows/publish-backend-image.yml",
   "dev-tui-unit": dev,
   "dev-tui-macos": dev,
   "dev-tui-format": (file) => file.startsWith("tools/dev-tui/"),
@@ -379,8 +382,8 @@ function knownInput(file) {
     productionInfrastructure.test(file) ||
     releaseInputs(file) ||
     tools.test(file) ||
-    sync(file) ||
-    syncPreflight(file) ||
+    backend(file) ||
+    backendPreflight(file) ||
     clientConfig.test(file) ||
     appConfig.test(file) ||
     declarations.test(file) ||
@@ -422,17 +425,17 @@ export function suiteAffectedFiles(suite, files) {
         (id === "root-lint" && rule(file))
       );
     if (
-      (syncRustSuites.includes(id) ||
-        id === "sync-preflight" ||
+      (backendRustSuites.includes(id) ||
+        id === "backend-preflight" ||
         id === "sync-protocol") &&
       ciRuntime(file)
     )
       return true;
     if (
-      (id === "sync-docker" ||
-        id === "sync-preflight" ||
+      (id === "backend-docker" ||
+        id === "backend-preflight" ||
         id === "sync-protocol" ||
-        syncRustSuites.includes(id)) &&
+        backendRustSuites.includes(id)) &&
       syncRunnerInput.test(file)
     )
       return true;

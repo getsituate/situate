@@ -5,13 +5,21 @@ endif::[]
 [[encrypted-git-synchronization]]
 === Encrypted Git synchronization
 
-<<adr-0015,ADR-0015>> selects client-encrypted Git packs and encrypted revision manifests for the official transport. Incremental pack transfer is the design direction; the current capture path exports one pack for the selected history roots and their required objects. It does not negotiate missing Git objects with the service. See the link:{architecture-repository-root}/client/crates/situate-core/src/content/git_snapshot.rs[Git history selection] and link:{architecture-repository-root}/client/app/src-tauri/src/sync_account/upload.rs[revision sealing].
+<<adr-0015,ADR-0015>> selects client-encrypted Git packs and encrypted revision manifests for the official transport. An update can reference ciphertext already published in the same workspace and key epoch. Its manifest still lists everything needed to restore the current workspace and retained history without contacting another device.
 
 The <<synchronization-service-building-blocks,building blocks>> show ownership. The <<synchronizing-an-open-workspace,runtime scenarios>> show when capture, publication and adoption become authoritative.
 
 ==== Transfer model and protection boundaries
 
-An encrypted manifest binds the required repository roots and supported state exports into one _synchronization revision_. This is a transfer-consistent selection, not one global Git commit or proof that all component states are semantically consistent.
+image::{architecture-diagrams-root}/sync-incremental-revision.svg["After a note edit, the next revision references the same existing ciphertext and adds a pack containing only new Git objects.",width=680]
+
+An encrypted manifest binds the required repository roots and supported state exports into one _synchronization revision_. This is a transfer-consistent selection, not one global Git commit or proof that all component states are semantically consistent. Reused units keep their original encryption context. The client verifies each reference and its origin against the signed predecessor chain; the service checks availability and retains new ciphertext with the publication receipt. The upload journal needs only the new units and the exact signed request.
+
+A Git update adds an ordinary pack without external delta bases when the predecessor's object closure is a subset of the new closure. The receiver checks the union against the active and retained roots under a shared resource budget. If reuse cannot represent the exact closure or would exceed the pack budget, the publisher can write a new complete pack. The official service does not negotiate plaintext Git object IDs.
+
+Unchanged owner exports keep their existing units. A changed conversation export can reuse identical segments even when bytes earlier in the stream were inserted. New segments are compressed before encryption when compression saves bytes. The receiver limits expansion to the declared segment size and checks the full portable export digest before opening it. On macOS a bounded, device-local ciphertext cache can avoid downloading reused units again. A cache miss or damaged entry does not prevent a restore from the service.
+
+Replacing a pack set can make old payload bytes eligible for collection. The new pack set must still reconstruct the exact current workspace and its retained history. Signed manifests stay available for ancestry and installation verification. See the <<synchronization-service-contract,service retention contract>> for downloads that still depend on superseded ciphertext.
 
 Each workspace store exports only records it recognizes. Files in `.situate` that belong to no store are left on the source device; their presence does not stop capture. A malformed record at a managed path, pending migration recovery, or an unsupported managed format can still prevent capture. The workspace header carries appearance and per-platform keyboard overrides into a newly restored copy, alongside the workspace identity, compatibility, onboarding and regional preferences. Layout, locks and device-local records stay on the device. Live settings adoption uses the settings writers and does not replace the identity, compatibility or onboarding records.
 The _synchronization head_ identifies the service's currently published revision, not a device's working files or its currently displayed conversation branch.
@@ -45,30 +53,29 @@ Finder metadata in the loose Git reference directories is not a history root. Sy
 |Keep received drafts separate from active editor drafts. Replacing a received draft requires the exact prior draft, the same recorded file revision and no active draft at that path. Users can save the received text under an unused name without removing the retained draft.
 
 |Conversations and attachments
-|Stable conversation IDs, archive state, completed history, retained drafts and queued inputs, and referenced attachment bytes and portable selectors. Preserve tool names, outcomes, and the text and images displayed in the conversation. Exclude provider attribution, continuation data, opaque tool arguments and result metadata, selected access, and local execution ownership.
-|Validate history and attachment dependencies before exposing a conversation. The conversation stream stages one conversation or binary attachment at a time. A reader needs the complete verified export before opening the workspace. Do not start a run, dispatch a queued input or repeat an external action as a side effect of receipt. Preserve unknown portable fields through supported mixed-version writes.
+|Stable conversation IDs, archive state, saved history including interrupted turns, retained drafts and queued inputs, and referenced attachment bytes and portable selectors. Preserve tool names, outcomes, and the text and images displayed in the conversation. Exclude provider attribution, continuation data, opaque tool arguments and result metadata, selected access, and local execution ownership.
+|Validate history and attachment dependencies before exposing a conversation. The conversation stream stages one conversation or binary attachment at a time. A reader needs the complete verified export before opening the workspace. Read saved tool calls and results without requiring the original tool or plugin. Do not start a run, dispatch a queued input or repeat an external action as a side effect of receipt. Preserve unknown portable fields through supported mixed-version writes.
 
 |Workspace metadata and settings
 |Workspace identity, compatibility marker, working method and portable settings that their owners define as part of the workspace. A local path or the diagnostic identifier is not an account or service binding.
 |Run the existing compatibility and opening gate before installing records. During live exchange, apply supported changes to appearance, regional formats and shortcuts one record at a time through the settings writers. Do not replace identity, compatibility or onboarding records in an open workspace.
 
 |Plugins
-|Code, portable configuration and data with their separate histories, retained versions and drafts. Exclude OS credentials, runtime processes and device-local resolution of plugin dependencies. Device registrations stay in the local folder. Saved schedules, assignment IDs, and supported run records travel with the plug-in. Restoring those records does not assign a new device or activate the plug-in.
+|Code, portable configuration and data with their separate histories, retained versions and drafts. Exclude OS credentials, runtime processes, activation choices and receipts, and device-local resolution of plugin dependencies. Activation is scoped to the local workspace installation and package identity. Device registrations stay in the local folder. Saved schedules, assignment IDs, and supported run records travel with the plugin. Restoring those records does not assign a new device or activate the plugin. Historical exports containing activation records are verified as written; only the portable records participate in comparison.
 |Live exchange can add an inactive package, adopt a verified successor of an inactive package's committed text sources, or update supported schedule controls. It retains a displaced source directory locally so an editor with an open handle can still save to it. Receiving code does not activate a plugin, run its schedules or perform migrations for an active plugin.
 |===
 
 Device-local window layout, workspace registry, provider and plugin credentials, sync pins and pending receipts, diagnostic records, locks, recovery PDFs and incomplete writes are outside the reconstruction inventory. External document references do not imply that their original files are stored in the workspace. Producers must prove both inclusion of required portable state and exclusion of device-local state for each supported format. Unclassified or unsupported required records block installation; they do not justify rewriting a workspace from a partial projection.
 
-==== Conversation-tree reconciliation candidate
+==== Independent conversation continuations
 
-A candidate model for independently continued conversations is to retain both continuations as branches of one conversation tree, rather than overwrite one or invent a sequential order between them.
-The same representation could support deliberate branching from an earlier conversation point under link:{architecture-repository-root}/requirements/data/requirements/REQ-0022-explain-note-changes.md[REQ-0022].
+image::{architecture-diagrams-root}/sync-conversation-fork.svg["Two devices continue a shared trip-planning conversation in different ways. Both devices retain separate conversations for planning trains and hotels.",width=730]
 
-For example, two devices might continue a shared travel-planning conversation by independently comparing trains and hotels. Both paths would retain their common prefix and their own subsequent messages and recorded actions.
-Choosing a conversation branch would select conversational context, not restore a separate workspace snapshot. File changes remain shared workspace changes, and already performed external effects cannot be deduplicated or undone merely by combining conversation records.
+Prove the shared prefix using retained entries and their parent links, not local record revisions or timestamps. When one ordinary conversation has two distinct linear continuations, preserve both as separate conversations. Each keeps the common history; neither includes the other's continuation. A conversation remains a view of its history, not a separate snapshot of the workspace or a way to undo external effects.
 
-This is not yet a selected reconciliation algorithm or a completed UI decision. Stable branch ancestry, divergence detection, draft and queued-input handling, active-run ownership, branch presentation and interaction with the workspace-wide conflict pause remain open.
-Local numeric record revisions alone do not establish shared ancestry. The current requirement to continue on another device at a completed turn does not require live run migration or simultaneous processing of one conversation under link:{architecture-repository-root}/requirements/data/requirements/REQ-0011-work-on-topics-in-parallel.md[REQ-0011].
+The published continuation retains its synchronization ID. The other gets a stable synchronization ID derived from the original ID and the first divergent entry. The receiving copy keeps its existing local conversation ID, so open panes, saved drafts and running work retain their original target. A local identity record maps the two installed IDs to the published IDs. This record survives local deletion and is not part of the transfer format; a newly restored copy opens both conversations directly under the published IDs.
+
+The split requires verifiable histories and unchanged unrelated conversation records. Cases such as concurrent changes to several conversations, ambiguous ancestry, or plugin-development conversations with linked state are not automatically split. Deliberate branching from an earlier point is separate. Receiving a saved state does not migrate a running agent under link:{architecture-repository-root}/requirements/data/requirements/REQ-0011-work-on-topics-in-parallel.md[REQ-0011].
 
 ==== Limits and qualification
 

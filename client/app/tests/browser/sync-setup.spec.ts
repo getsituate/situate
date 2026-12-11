@@ -226,7 +226,7 @@ for (const outcome of ["available", "closed", "busy"] as const) {
       );
     }, outcome);
     const references = page.getByRole("heading", {
-      name: "Pairing references",
+      name: "Connect another device",
     });
     await expect(references).toHaveCount(0);
     await finish(page, true);
@@ -246,7 +246,9 @@ for (const outcome of ["available", "closed", "busy"] as const) {
       .toEqual([{ action: "references", scope: garden.id }]);
     if (outcome === "busy") {
       await expect(
-        page.getByRole("alert").filter({ hasText: "Synchronization is busy." }),
+        page
+          .getByRole("alert")
+          .filter({ hasText: "Couldn’t load the names yet." }),
       ).toBeVisible();
       await button(page, "Dismiss").click();
     }
@@ -388,7 +390,7 @@ test("storage blocks mark synchronization but only the requested check opens an 
   const reply = () =>
     page.evaluate(() => Reflect.get(window, "__replyToCheck")());
   await settings(page, true, true, "linked");
-  const indicator = button(page, "Synchronization: Synchronization blocked");
+  const indicator = button(page, "Synchronization: Sync couldn’t finish");
   await expect(indicator).not.toHaveAttribute("aria-haspopup");
   await indicator.click();
   const check = button(page, "Check again");
@@ -407,9 +409,7 @@ test("storage blocks mark synchronization but only the requested check opens an 
   await expect(indicator).toBeVisible();
   await expect(error).toHaveCount(0);
   await reply();
-  await expect(error).toContainText(
-    "A storage limit on the synchronization service",
-  );
+  await expect(error).toContainText("Your sync storage is full.");
   await error.getByRole("button").click();
   await report("serviceStorageFull", 1);
   await expect(error).toHaveCount(0);
@@ -432,7 +432,7 @@ test("storage blocks mark synchronization but only the requested check opens an 
   await expect(error).toHaveCount(0);
 });
 
-test("ongoing close waits for its own native check and shows only a durable sync time", async ({
+test("an open close prompt closes automatically when its own native check finishes", async ({
   page,
 }) => {
   const initial: ExchangeStatus = {
@@ -492,14 +492,21 @@ test("ongoing close waits for its own native check and shows only a durable sync
   await page.clock.install();
   await requestClose(page);
   await page.clock.fastForward(3100);
-  await button(page, "Keep waiting").click();
-  await update({ phase: "quiet", checkId: 6, knownPending: false });
+  const prompt = page.getByRole("dialog", {
+    name: "Some changes haven’t synced yet",
+  });
   await expect(
-    page.getByRole("dialog", { name: "Closing when synchronization finishes" }),
+    prompt.getByRole("button", { name: "Keep waiting" }),
   ).toBeVisible();
+  await update({ phase: "quiet", checkId: 6, knownPending: false });
+  await expect(prompt).toBeVisible();
   expect(await closes(page)).toEqual([]);
   await update({ phase: "quiet", checkId: 7, knownPending: false });
   await expect.poll(() => closes(page)).toEqual([false]);
+  await expect(prompt).toBeHidden();
+  await expect(
+    page.getByRole("dialog", { name: "Ready to close" }),
+  ).toHaveCount(0);
 });
 
 test("preserved conflict versions are listed without pausing synchronization", async ({
@@ -718,7 +725,7 @@ test("an attached copy is not offered a second setup", async ({ page }) => {
   await settings(page, true, true, "linked");
   await button(page, "Synchronization").click();
   await expect(
-    page.getByRole("heading", { name: "Linked to a synced copy" }),
+    page.getByRole("heading", { name: "Synchronization is on" }),
   ).toBeVisible();
   await expect(button(page, "Set up synchronization")).toHaveCount(0);
   await expect(button(page, "Continue setup")).toHaveCount(0);

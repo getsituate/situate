@@ -460,7 +460,7 @@ defineExpose({ back });
               aria-haspopup="dialog"
               @click="openAppDialog('sync')"
             >
-              {{ t("syncPilot.signIn") }}
+              {{ t("syncPilot.account") }}
             </SituateButton>
             <SituateButton
               v-if="restoreAvailable && !restoring"

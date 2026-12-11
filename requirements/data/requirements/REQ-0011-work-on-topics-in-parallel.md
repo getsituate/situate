@@ -96,6 +96,8 @@ Private multi-device AI configuration clarification; date not recorded, not publ
 - New configured plugin runs can start after reopening without resuming an interrupted conversation; missed triggers follow the plugin's policy.
 - After synchronization of a completed turn, the user can continue the conversation on another device using its locally selected AI access and model. Synchronized content carries no per-message provider/model attribution and does not overwrite that selection.
 - A device without usable local AI access can read synchronized conversations and retain drafts, but submission remains blocked until access is set up and selected; there is no silent provider or managed-service fallback.
+- Saved messages and available tool outcomes remain readable without the original provider, model or plugin, including in an interrupted conversation. Receiving a history does not resume a run, submit a queued input or repeat a tool call.
+- When two devices independently continue the same conversation from shared history, each continuation appears separately with the shared beginning. Synchronization does not interleave the turns, move an open pane or draft to the other continuation, or create more copies on later checks.
 
 ## Open questions
 

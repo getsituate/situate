@@ -1,19 +1,21 @@
 use std::{io, path::Path};
 
-use situate_core::{sync_mutation_journal::MutationJournal, sync_pin::PinScope};
+use situate_core::{
+    sync_mutation_journal::MutationJournal, sync_pin::PinScope,
+    sync_portable_inventory::validate_workspace_inventory, sync_reconciliation::OwnerStates,
+};
 use tauri::{AppHandle, Emitter, Manager, Runtime};
 
 use super::{Phase, Reply, Status, current_task};
 use crate::{
     sync_account::{
         Service,
-        portable::staging_dir,
         setup::{
             exchange::{cursor::Store, fingerprint},
             product,
         },
         setup_ipc::Transfer,
-        upload::OpenWorkspaceCapture,
+        upload::{PrepareError, WorkspaceRecords},
     },
     workspaces::AuthorizationSession,
 };
@@ -141,24 +143,31 @@ fn probe(
         return Ok(LocalState::Pending);
     }
     let integrated = cursor.load()?.integrated.ok_or(io::ErrorKind::NotFound)?;
-    let actual = capture_domains(data, authorization)?;
-    Ok(if actual == integrated.domains {
+    Ok(if matches_confirmed(authorization, integrated.domains)? {
         LocalState::Clean
     } else {
         LocalState::Pending
     })
 }
 
-fn capture_domains(
-    data: &Path,
+fn matches_confirmed(
     authorization: &AuthorizationSession,
-) -> io::Result<situate_core::sync_reconciliation::OwnerStates> {
-    let staging = staging_dir(data, ".sync-capture-")?;
+    expected: OwnerStates,
+) -> io::Result<bool> {
     authorization
         .capture_at_close(|root, workspace, store| {
-            let snapshot = OpenWorkspaceCapture::observe(root, workspace, store, staging.path())?;
-            snapshot.verify(root, workspace, store)?;
-            Ok(fingerprint::capture(&snapshot))
+            validate_workspace_inventory(root)?;
+            if !WorkspaceRecords::matches_confirmed(root, workspace, &expected)? {
+                return Ok(false);
+            }
+            // Working files may have changed outside Situate without advancing any device-local counter.
+            let current = store
+                .verify_sync_history(root, |roots| {
+                    fingerprint::file_history(roots) == expected.files
+                })
+                .map_err(PrepareError::Content)?;
+            validate_workspace_inventory(root)?;
+            Ok(current)
         })
         .map_err(|_| io::ErrorKind::InvalidData.into())
 }
@@ -238,6 +247,57 @@ mod tests {
     }
 
     #[test]
+    fn confirmed_close_does_not_need_writable_export_storage() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let source = Source::new();
+        let scope = scope();
+        let data = source.data.path();
+        integrate(&source, scope);
+        MutationJournal::open(data, scope.binding)
+            .unwrap()
+            .pending()
+            .unwrap();
+        let (_, files) = source.authorization.file_context();
+        files.close_ready.store(true, Ordering::Release);
+
+        let original = fs::metadata(data).unwrap().permissions();
+        fs::set_permissions(data, fs::Permissions::from_mode(0o500)).unwrap();
+        let staging = crate::sync_account::portable::staging_dir(data, ".sync-capture-");
+        let result = probe(data, scope, &source.authorization);
+        fs::set_permissions(data, original).unwrap();
+        assert_eq!(staging.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+        assert_eq!(result.unwrap(), LocalState::Clean);
+    }
+
+    #[test]
+    fn a_changed_chat_requires_synchronization_even_when_file_history_is_current() {
+        let source = Source::new();
+        let scope = scope();
+        let data = source.data.path();
+        integrate(&source, scope);
+        let (location, files) = source.authorization.file_context();
+        let storage =
+            situate_core::ai_storage::Storage::open(Path::new(&location.handle), &location.id)
+                .unwrap();
+        storage
+            .create_conversation("after-confirmation", "A saved conversation")
+            .unwrap();
+        files.close_ready.store(true, Ordering::Release);
+
+        assert_eq!(
+            probe(data, scope, &source.authorization).unwrap(),
+            LocalState::Pending
+        );
+        assert!(
+            storage
+                .read_conversation("after-confirmation")
+                .unwrap()
+                .is_some()
+        );
+    }
+
+    #[test]
     fn final_close_rechecks_after_flushed_draft_and_again_after_exchange() {
         let source = Source::new();
         let scope = scope();
@@ -249,12 +309,17 @@ mod tests {
         assert_eq!(check(), LocalState::Clean);
 
         crate::files::resume_close(&files);
+        let stamp = source
+            .state
+            .sync_capture_stamp(WINDOW, &source.authorization, || false)
+            .unwrap();
         source
             .state
             .with_sync_writer(
                 WINDOW,
                 &source.authorization,
                 || false,
+                &stamp,
                 |_, _, store| {
                     store
                         .stage_draft(&Draft {
@@ -271,12 +336,17 @@ mod tests {
 
         crate::files::resume_close(&files);
         integrate(&source, scope);
+        let stamp = source
+            .state
+            .sync_capture_stamp(WINDOW, &source.authorization, || false)
+            .unwrap();
         source
             .state
             .with_sync_writer(
                 WINDOW,
                 &source.authorization,
                 || false,
+                &stamp,
                 |_, _, store| {
                     store
                         .create_text("New.md", "Saved after the check")
@@ -345,6 +415,7 @@ mod tests {
         let old = Status {
             binding_id: Uuid::new_v4(),
             phase: Phase::Quiet,
+            reason: None,
             check_id: Some(12),
             last_integrated_at: Some(100),
             known_pending: false,

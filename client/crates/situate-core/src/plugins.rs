@@ -9,6 +9,7 @@
 pub mod action_store;
 pub mod activation;
 pub mod credentials;
+pub mod device_activation;
 pub mod drafts;
 pub mod folder;
 pub(crate) mod portable;

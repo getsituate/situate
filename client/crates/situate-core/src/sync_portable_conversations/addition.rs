@@ -6,20 +6,22 @@ use cap_std::fs::OpenOptions;
 use super::*;
 use crate::{
     attachment::MAX_ATTACHMENT_BYTES,
-    conversation_history::portable::{Addition, completed_addition},
+    conversation_history::portable::{Addition, conversation_addition},
     durable_storage::{rename_noreplace, sync_directory},
 };
 
 pub struct ConversationAddition<'a> {
-    stage: &'a StagedConversations,
-    before: [u8; 32],
-    after: [u8; 32],
-    byte_limit: u64,
-    addition: Addition,
+    pub(super) stage: &'a StagedConversations,
+    pub(super) before: [u8; 32],
+    pub(super) after: [u8; 32],
+    pub(super) byte_limit: u64,
+    pub(super) addition: Addition,
+    #[cfg(target_os = "macos")]
+    pub(super) previous: Option<String>,
 }
 
 impl StagedConversations {
-    /// Plans an additional completed transcript between two verified stream snapshots.
+    /// Plans a new conversation between two verified stream snapshots.
     /// The caller verifies the provenance of the staged records and their digests.
     pub fn plan_addition(
         &self,
@@ -31,13 +33,15 @@ impl StagedConversations {
         let base = open_records(base, "portable-validation")?;
         let incoming = open_records(self, "portable-validation")?;
         Ok(
-            completed_addition(&base, &incoming, &before, &after, byte_limit)?.map(|addition| {
+            conversation_addition(&base, &incoming, &before, &after, byte_limit)?.map(|addition| {
                 ConversationAddition {
                     stage: self,
                     before,
                     after,
                     byte_limit,
                     addition,
+                    #[cfg(target_os = "macos")]
+                    previous: None,
                 }
             }),
         )
@@ -73,6 +77,25 @@ impl ConversationAddition<'_> {
                 }
             }
         }
+        #[cfg(target_os = "macos")]
+        if let Some(wire) = &self.previous {
+            let chats = destination_chats.as_ref().ok_or_else(invalid_bundle)?;
+            publish_attachments(&source, &destination.dir, &self.addition.attachments)?;
+            super::fork::publish(
+                &source_chats,
+                chats,
+                &self.addition.id,
+                wire,
+                before_publish,
+            )?;
+            return verify_install(destination, self.byte_limit, self.after);
+        }
+        #[cfg(target_os = "macos")]
+        if let Some(chats) = &destination_chats {
+            use crate::conversation_history::portable::identities;
+            let next = source_chats.open_dir_nofollow(&self.addition.id)?;
+            identities::localize(&next, &identities::for_directory(chats)?)?;
+        }
         publish_attachments(&source, &destination.dir, &self.addition.attachments)?;
         before_publish()?;
         if let Some(chats) = destination_chats {
@@ -82,11 +105,15 @@ impl ConversationAddition<'_> {
             rename_noreplace(&source, "conversations", &destination.dir, "conversations")?;
             sync_directory(&destination.dir)?;
         }
-        if stream::digest(destination, self.byte_limit)? != self.after {
-            return Err(io::ErrorKind::WouldBlock.into());
-        }
-        Ok(())
+        verify_install(destination, self.byte_limit, self.after)
     }
+}
+
+fn verify_install(destination: &Storage, limit: u64, expected: [u8; 32]) -> io::Result<()> {
+    if stream::digest(destination, limit)? != expected {
+        return Err(io::ErrorKind::WouldBlock.into());
+    }
+    Ok(())
 }
 
 /// Confirms the exact postimage when the rename may have completed before its checkpoint.
@@ -105,7 +132,10 @@ pub fn confirm_conversation_addition(
         .map_err(io::Error::other)?
         .ok_or_else(invalid_bundle)?;
     sync_directory(&storage.dir)?;
-    sync_directory(&chats)
+    sync_directory(&chats)?;
+    #[cfg(target_os = "macos")]
+    super::fork::confirm(&chats)?;
+    Ok(())
 }
 
 pub(super) fn publish_attachments(

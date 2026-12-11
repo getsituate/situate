@@ -59,6 +59,26 @@ const local = computed(() =>
   props.known.find(({ id }) => id === props.page.workspaceId),
 );
 const bound = computed(() => linkedRemote(props.store, props.workspace?.id));
+const unavailable = computed(() =>
+  props.workspace && !bound.value
+    ? props.store.unavailableBindings[props.workspace.id]
+    : undefined,
+);
+const unavailableReason = {
+  "service-changed": copy.previousServiceUnavailable,
+  "account-changed": copy.previousAccountChanged,
+  "account-deleted": copy.previousAccountDeleted,
+  "access-unknown": copy.previousCopyUnconfirmed,
+};
+watch(
+  () => unavailable.value?.localOnly,
+  async (localOnly, previous) => {
+    if (localOnly && previous === false) {
+      await nextTick();
+      overviewHeading.value?.focus();
+    }
+  },
+);
 const needsReconciliation = computed(
   () =>
     !!props.workspace &&
@@ -160,8 +180,23 @@ watch(
     v-if="page.mode === 'settings' && workspace"
     class="settings-group sync-settings"
   >
+    <template v-if="page.intent === 'account'">
+      <SyncAccountView
+        :page="page"
+        :store="store"
+        :active="active ?? true"
+        @action="emit('action', $event)"
+      />
+      <SyncSetupDialog
+        v-if="signingIn"
+        :workspace="workspace"
+        :store="store"
+        :page="page"
+        @action="emit('action', $event)"
+      />
+    </template>
     <SyncAccountView
-      v-if="accountDetail"
+      v-else-if="accountDetail"
       :page="page"
       :store="store"
       :active="active ?? true"
@@ -188,7 +223,71 @@ watch(
     </template>
     <template v-else>
       <section
-        v-if="!bound"
+        v-if="unavailable"
+        class="sync-overview"
+        aria-label="Synchronization status"
+      >
+        <h3 ref="overviewHeading" tabindex="-1" aria-live="polite">
+          {{ unavailable.localOnly ? copy.localStatus : copy.connectionReview }}
+        </h3>
+        <p v-if="unavailable.localOnly" class="sync-overview-copy">
+          {{ copy.localDescription }}
+        </p>
+        <template v-else>
+          <p class="sync-overview-copy">
+            {{
+              unavailableReason[unavailable.cause].replace(
+                "{workspace}",
+                workspace.name,
+              )
+            }}
+          </p>
+          <p class="sync-overview-copy">
+            <strong>{{ copy.previousAccount }}:</strong>
+            {{ unavailable.previous.account }}
+          </p>
+        </template>
+        <div class="sync-actions">
+          <SituateButton
+            v-if="unavailable.localOnly"
+            size="small"
+            @click="openSetup('setup', $event)"
+          >
+            {{ copy.setUpAgain }}
+          </SituateButton>
+          <template v-else>
+            <SituateButton
+              size="small"
+              @click="
+                emit('action', {
+                  type: 'confirm',
+                  confirmation: { kind: 'use-local' },
+                })
+              "
+            >
+              {{ copy.keepLocalAction }}
+            </SituateButton>
+            <SituateButton
+              v-if="unavailable.cause === 'access-unknown'"
+              variant="secondary"
+              size="small"
+              @click="emit('action', { type: 'check-previous-copy' })"
+            >
+              {{ copy.checkPreviousCopy }}
+            </SituateButton>
+            <SituateButton
+              v-else
+              variant="secondary"
+              size="small"
+              @click="emit('action', { type: 'open-account' })"
+            >
+              {{ copy.accountTitle }}
+            </SituateButton>
+          </template>
+        </div>
+      </section>
+      <section
+        v-else-if="!bound"
         class="sync-overview"
         aria-label="Synchronization status"
       >
@@ -339,6 +438,7 @@ watch(
       :page="page"
       :store="store"
       :remote="bound"
+      :workspace-name="workspace.name"
       :status="status"
       @action="emit('action', $event)"
     />

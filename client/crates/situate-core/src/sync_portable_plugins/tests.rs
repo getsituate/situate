@@ -56,6 +56,43 @@ fn edit_source(root: &Path, text: &str) -> sources::PackageRevision {
 
 #[cfg(target_os = "macos")]
 #[test]
+fn a_portable_successor_does_not_replace_a_locally_running_revision() {
+    let (local, remote, base) = fork_sources();
+    let data = temp();
+    let _activation =
+        plugins::device_activation::DeviceActivation::prepare(local.path(), data.path()).unwrap();
+    let next = edit_source(remote.path(), "Revised notes\n");
+    let stage = temp();
+    let staged = reconstruct(&capture_portable(remote.path()).unwrap(), stage.path()).unwrap();
+    let before = capture_portable(local.path()).unwrap();
+    assert!(!runtime::list(local.path()).unwrap().plugins[0].enabled);
+    assert!(
+        staged
+            .plan_portable_change(local.path(), &before)
+            .unwrap()
+            .is_some()
+    );
+
+    let listing = runtime::list(local.path()).unwrap();
+    runtime::set_enabled(local.path(), ID, true, listing.revision.as_deref()).unwrap();
+    runtime::prepare(local.path()).unwrap();
+    assert_eq!(capture_portable(local.path()).unwrap(), before);
+    assert!(
+        staged
+            .plan_portable_change(local.path(), &before)
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        runtime::load(local.path(), ID).unwrap().skills[0].text,
+        "Before\n"
+    );
+    assert_eq!(sources::head(local.path(), ID).unwrap(), base);
+    assert_ne!(base.revision, next.revision);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
 fn an_inactive_plugin_adopts_a_successor_without_discarding_local_files() {
     let (local, remote, _) = fork_sources();
     let before = capture(local.path()).unwrap();
@@ -292,6 +329,12 @@ fn release_shaped_storage_reopens_without_applying_activation() {
 
     let parent = temp();
     let original_bundle = capture(root.path()).unwrap();
+    let portable = capture_portable(root.path()).unwrap();
+    assert_ne!(portable, original_bundle);
+    assert_eq!(portable_projection(&original_bundle).unwrap(), portable);
+    assert_eq!(portable_projection(&portable).unwrap(), portable);
+    let portable_stage = reconstruct(&portable, parent.path()).unwrap();
+    assert!(!portable_stage.path().join("activation").exists());
     let staged = reconstruct(&original_bundle, parent.path()).unwrap();
     let empty = capture(workspace().path()).unwrap();
     assert!(staged.plan_change(&empty).unwrap().is_none());

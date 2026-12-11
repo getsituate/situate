@@ -108,8 +108,12 @@ fn exact_revision_reopens_in_an_independent_workspace_without_activating_recover
     )
     .unwrap();
 
-    let receiver = tempfile::tempdir().unwrap();
-    let destination_tree = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let git = home.path().join(".git");
+    fs::create_dir(&git).unwrap();
+    fs::write(git.join("HEAD"), b"ref: refs/heads/main\n").unwrap();
+    let receiver = tempfile::tempdir_in(home.path()).unwrap();
+    let destination_tree = tempfile::tempdir_in(home.path()).unwrap();
     let destination = destination_tree
         .path()
         .canonicalize()
@@ -267,7 +271,7 @@ fn exact_revision_reopens_in_an_independent_workspace_without_activating_recover
     assert!(!attempt.exists());
 
     assert!(matches!(
-        recover_installation(receiver.path(), pin.scope, &target),
+        recover_installation(receiver.path(), &later, &target),
         Err(InstallError::PinChanged)
     ));
     let original_parent = destination.with_file_name("original-parent");
@@ -309,7 +313,7 @@ fn exact_revision_reopens_in_an_independent_workspace_without_activating_recover
     fs::create_dir(&unrelated).unwrap();
     fs::write(unrelated.join("preserve"), b"unrelated").unwrap();
     let held = WorkspaceReservation::reserve(receiver.path()).unwrap();
-    assert!(recover_installation(receiver.path(), pin.scope, &target).is_err());
+    assert!(recover_installation(receiver.path(), &later, &target).is_err());
     assert!(retire_unpublished_installation(receiver.path(), pin.scope).is_err());
     drop(held);
 
@@ -325,17 +329,26 @@ fn exact_revision_reopens_in_an_independent_workspace_without_activating_recover
     fs::rename(&destination, &original_parent).unwrap();
     fs::create_dir(&destination).unwrap();
     let replacement_parent = NewWorkspaceFolder::select(&destination, "Restored").unwrap();
-    assert!(recover_installation(receiver.path(), pin.scope, &target).is_err());
-    assert!(recover_installation(receiver.path(), pin.scope, &replacement_parent).is_err());
+    assert!(recover_installation(receiver.path(), &later, &target).is_err());
+    assert!(matches!(
+        recover_installation(receiver.path(), &later, &replacement_parent),
+        Err(InstallError::DestinationMismatch)
+    ));
     assert!(!restored.exists());
     assert!(!original_parent.join("Restored").exists());
     fs::remove_dir(&destination).unwrap();
     fs::rename(&original_parent, &destination).unwrap();
 
+    assert!(matches!(
+        recover_installation(receiver.path(), &pin, &target),
+        Err(InstallError::PinChanged)
+    ));
+    assert!(!restored.exists());
+
     // Create a competing directory after the install was durably prepared.
     fs::create_dir(restored).unwrap();
     assert!(matches!(
-        recover_installation(receiver.path(), pin.scope, &target),
+        recover_installation(receiver.path(), &later, &target),
         Err(InstallError::DestinationOccupied)
     ));
     assert_eq!(fs::read_dir(restored).unwrap().count(), 0);
@@ -344,7 +357,7 @@ fn exact_revision_reopens_in_an_independent_workspace_without_activating_recover
     let recording = testing::start();
     recording.fail_after(2);
     assert!(matches!(
-        recover_installation(receiver.path(), pin.scope, &target),
+        recover_installation(receiver.path(), &later, &target),
         Err(InstallError::PublicationUnconfirmed(_))
     ));
     drop(recording);
@@ -354,20 +367,31 @@ fn exact_revision_reopens_in_an_independent_workspace_without_activating_recover
         Err(InstallError::PublicationUnconfirmed(_))
     ));
     let wrong = NewWorkspaceFolder::select(&destination, "Other").unwrap();
-    assert!(recover_installation(receiver.path(), pin.scope, &wrong).is_err());
-    let wrong_scope = PinScope {
-        device: uuid::Uuid::new_v4(),
-        ..pin.scope
+    assert!(matches!(
+        recover_installation(receiver.path(), &later, &wrong),
+        Err(InstallError::DestinationMismatch)
+    ));
+    let wrong_device = Pin {
+        scope: PinScope {
+            device: uuid::Uuid::new_v4(),
+            ..pin.scope
+        },
+        ..later
     };
-    assert!(recover_installation(receiver.path(), wrong_scope, &target).is_err());
+    assert!(recover_installation(receiver.path(), &wrong_device, &target).is_err());
     let advanced = Pin {
         counter: 3,
         entry_hash: [10; 32],
         ..later
     };
     pins.compare_and_replace(&later, &advanced).unwrap();
-    let receipt = recover_installation(receiver.path(), pin.scope, &target).unwrap();
+    let receipt = recover_installation(receiver.path(), &advanced, &target).unwrap();
     assert_eq!(receipt.path(), restored);
+    assert!(*receipt.pin() == later);
+    assert!(matches!(
+        receipt.with_admission(|_| panic!("a stale pin cannot admit the workspace")),
+        Err(InstallError::PinChanged)
+    ));
     assert_eq!(fs::read(unrelated.join("preserve")).unwrap(), b"unrelated");
     assert_eq!(
         fs::read(
@@ -503,12 +527,41 @@ fn exact_revision_reopens_in_an_independent_workspace_without_activating_recover
     fs::create_dir_all(restored.join(MARKER)).unwrap();
     fs::write(restored.join("existing"), b"Replacement").unwrap();
     assert!(matches!(
-        recover_installation(receiver.path(), pin.scope, &target),
+        recover_installation(receiver.path(), &advanced, &target),
         Err(InstallError::PublicationUnconfirmed(_))
     ));
     assert_eq!(fs::read(restored.join("existing")).unwrap(), b"Replacement");
     assert!(moved.join(MARKER).is_dir());
     assert_eq!(fs::read(prior.join("note.md")).unwrap(), b"Prior copy");
+}
+
+#[test]
+fn restores_beside_git_metadata_but_not_inside_it() {
+    let home = tempfile::tempdir().unwrap();
+    let home = home.path().canonicalize().unwrap();
+    let git_objects = home.join(".git/objects");
+    let documents = home.join("Documents");
+    let app_data = home.join("AppData");
+    for directory in [&git_objects, &documents, &app_data] {
+        fs::create_dir_all(directory).unwrap();
+    }
+
+    NewWorkspaceFolder::select(&documents, "Restored").unwrap();
+    let reserved = WorkspaceReservation::reserve(&app_data).unwrap();
+    assert!(reserved.path().starts_with(&app_data));
+    assert!(git_objects.read_dir().unwrap().next().is_none());
+
+    assert!(NewWorkspaceFolder::select(&git_objects, "Restored").is_err());
+    assert!(WorkspaceReservation::reserve(&git_objects).is_err());
+    assert!(crate::sync_git_snapshot::staging_parent(&git_objects).is_err());
+    let bare = home.join("bare");
+    fs::create_dir(&bare).unwrap();
+    fs::write(bare.join("HEAD"), b"ref: refs/heads/main\n").unwrap();
+    NewWorkspaceFolder::select(&bare, "Restored").unwrap();
+    crate::sync_git_snapshot::staging_parent(&bare).unwrap();
+    fs::create_dir(bare.join("objects")).unwrap();
+    assert!(NewWorkspaceFolder::select(&bare, "Restored").is_err());
+    assert!(crate::sync_git_snapshot::staging_parent(&bare).is_err());
 }
 
 #[test]
@@ -656,6 +709,7 @@ fn history(capture: CapturedGitHistory, stage: &Path) -> ValidatedGitHistory {
             chunks: vec![Chunk {
                 origin: revision,
                 unit: unit.reference,
+                segment: None,
             }],
         }],
         exports: vec![],
@@ -748,12 +802,13 @@ fn ordinary_pack(repo: &git2::Repository) -> Vec<u8> {
 }
 
 fn fixture(name: &str) -> Vec<u8> {
-    let encoded =
-        include_str!("../../../../../../services/sync/protocol/tests/vectors/manifest_v1.txt")
-            .lines()
-            .filter_map(|line| line.split_once(' '))
-            .find_map(|(key, value)| (key == name).then_some(value))
-            .unwrap();
+    let encoded = include_str!(
+        "../../../../../../services/backend/sync-protocol/tests/vectors/manifest_v1.txt"
+    )
+    .lines()
+    .filter_map(|line| line.split_once(' '))
+    .find_map(|(key, value)| (key == name).then_some(value))
+    .unwrap();
     let (pairs, remainder) = encoded.as_bytes().as_chunks::<2>();
     assert!(remainder.is_empty());
     pairs

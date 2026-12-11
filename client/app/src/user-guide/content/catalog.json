@@ -7,7 +7,7 @@
         {
           "id": "workspaces",
           "title": "Workspaces",
-          "articles": ["create-a-workspace"]
+          "articles": ["create-a-workspace", "synchronize-a-workspace"]
         },
         {
           "id": "work-in-chat",

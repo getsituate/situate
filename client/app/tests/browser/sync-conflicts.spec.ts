@@ -89,7 +89,7 @@ test("inspects staged text from synchronization settings without applying either
     review.getByRole("columnheader", { name: "This device" }),
   ).toBeVisible();
   await expect(
-    review.getByRole("columnheader", { name: "Incoming version" }),
+    review.getByRole("columnheader", { name: "From sync" }),
   ).toBeVisible();
   await expect(review.getByText("Water on Friday")).toBeVisible();
   await expect(review.getByText("Water on Sunday")).toBeVisible();

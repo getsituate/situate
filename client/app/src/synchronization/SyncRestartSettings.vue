@@ -16,6 +16,7 @@ import {
   SituateInput,
 } from "@situate/ui";
 import ErrorDialog from "../errors/ErrorDialog.vue";
+import SyncRecoveryKeyValue from "./SyncRecoveryKeyValue.vue";
 import SyncSignIn from "./SyncSignIn.vue";
 import {
   workspaceSyncRestart,
@@ -269,12 +270,20 @@ function replace() {
 </script>
 
 <template>
-  <section class="settings-group" :aria-labelledby="`${id}-section`">
-    <h3 :id="`${id}-section`" ref="sectionHeading" tabindex="-1">
-      {{ t("syncRestart.heading") }}
-    </h3>
+  <section
+    class="settings-group sync-utility"
+    :aria-labelledby="`${id}-section`"
+  >
+    <header class="sync-utility-heading">
+      <h4 :id="`${id}-section`" ref="sectionHeading" tabindex="-1">
+        {{ t("syncRestart.heading") }}
+      </h4>
+      <slot name="help" />
+    </header>
     <template v-if="step === 'uncertain'">
-      <p role="status">{{ t("syncRestart.pendingHelp") }}</p>
+      <p class="sync-utility-state" role="status">
+        {{ t("syncRestart.pendingHelp") }}
+      </p>
       <div class="restart-actions">
         <SituateButton
           ref="action"
@@ -295,7 +304,7 @@ function replace() {
       </div>
     </template>
     <template v-else-if="step === 'upload'">
-      <p role="status">
+      <p class="sync-utility-state" role="status">
         {{ t(busy ? "syncRestart.uploading" : "syncRestart.uploadPaused") }}
       </p>
       <div v-if="!busy" class="restart-actions">
@@ -318,7 +327,9 @@ function replace() {
       </div>
     </template>
     <template v-else-if="step === 'ready'">
-      <p role="status">{{ t("syncRestart.uploadReady") }}</p>
+      <p class="sync-utility-state" role="status">
+        {{ t("syncRestart.uploadReady") }}
+      </p>
       <div class="restart-actions">
         <SituateButton
           ref="action"
@@ -338,24 +349,28 @@ function replace() {
         >
       </div>
     </template>
-    <p v-else-if="step === 'rebound'" role="status">
+    <p v-else-if="step === 'rebound'" class="sync-utility-state" role="status">
       {{ t("syncRestart.rebound") }}
     </p>
     <template v-else>
-      <p v-if="step === 'retained'" role="status">
+      <p v-if="step === 'retained'" class="sync-utility-state" role="status">
         {{ t("syncRestart.originalRetained") }}
       </p>
-      <p v-else>{{ t("syncRestart.help") }}</p>
       <SituateButton
         ref="action"
         type="button"
         size="small"
+        variant="secondary"
         :disabled="busy || !!title || !!signIn"
         @click="begin"
         >{{ t("syncRestart.action") }}</SituateButton
       >
     </template>
-    <p v-if="busy && step !== 'upload' && !title" role="status">
+    <p
+      v-if="busy && step !== 'upload' && !title"
+      class="sync-utility-state"
+      role="status"
+    >
       {{ t("workspace.working") }}
     </p>
   </section>
@@ -393,7 +408,7 @@ function replace() {
       @submit.prevent="upload"
     >
       <p>{{ t("syncReplacement.saveHelp") }}</p>
-      <code tabindex="0">{{ key }}</code>
+      <SyncRecoveryKeyValue :value="key" />
       <label :for="`${id}-saved`">
         <SituateCheckbox :id="`${id}-saved`" v-model="saved" required />
         {{ t("syncSetup.saved") }}
@@ -490,14 +505,6 @@ function replace() {
 }
 .restart-key p {
   margin: 0;
-}
-.restart-key code {
-  user-select: text;
-  padding: var(--situate-space-3);
-  border-radius: var(--situate-radius-control);
-  background: var(--situate-paper);
-  border: var(--situate-stroke-divider) solid var(--situate-control-line);
-  overflow-wrap: anywhere;
 }
 .restart-key label {
   min-block-size: var(--situate-target-min);

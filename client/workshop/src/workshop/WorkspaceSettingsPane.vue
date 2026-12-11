@@ -29,7 +29,11 @@ const settings = computed(() => ({
   ...(props.active ? {} : { dialog: null, setup: null, notice: "" }),
 }));
 const synchronization = computed(() => {
-  if (!workspace.value || destination.value?.page !== "synchronization")
+  if (
+    !workspace.value ||
+    (destination.value?.page !== "synchronization" &&
+      destination.value?.page !== "situate-account")
+  )
     return null;
   if (props.active && props.state.synchronization?.mode === "settings")
     return props.state.synchronization;

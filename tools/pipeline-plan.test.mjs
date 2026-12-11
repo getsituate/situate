@@ -21,6 +21,8 @@ import {
 } from "./test.mjs";
 
 const suites = (plan) => plan.lanes.flatMap((lane) => lane.suites);
+const isBackendSuite = (id) =>
+  id.startsWith("backend-") || id === "sync-protocol";
 
 test("developer-only inputs and required declarations do not activate app lanes", () => {
   for (const path of [
@@ -133,17 +135,17 @@ test("Verify selects the iOS Simulator for shared and iOS build inputs only", ()
 
 test("sync input selects only service suites and shared policy", () => {
   for (const path of [
-    "services/sync/src/main.rs",
-    "services/sync/Cargo.toml",
-    "services/sync/Cargo.lock",
-    "services/sync/rust-toolchain.toml",
-    "services/sync/Dockerfile",
-    "services/sync/.dockerignore",
-    "services/sync/docker-smoke.sh",
-    "services/sync/compose.yaml",
-    "services/sync/local-stack.sh",
-    "services/sync/stack-common.sh",
-    "services/sync/docker-command.py",
+    "services/backend/src/main.rs",
+    "services/backend/Cargo.toml",
+    "services/backend/Cargo.lock",
+    "services/backend/rust-toolchain.toml",
+    "services/backend/Dockerfile",
+    "services/backend/.dockerignore",
+    "services/backend/docker-smoke.sh",
+    "services/backend/compose.yaml",
+    "services/backend/local-stack.sh",
+    "services/backend/stack-common.sh",
+    "services/backend/docker-command.py",
   ]) {
     const plan = planPaths([path]);
     assert.equal(plan.appImpact, false, path);
@@ -154,29 +156,29 @@ test("sync input selects only service suites and shared policy", () => {
       path,
     );
     assert.deepEqual(plan.lanes[1].suites, [
-      "sync-format",
-      "sync-clippy",
-      "sync-test",
+      "backend-format",
+      "backend-clippy",
+      "backend-test",
       ...(path.endsWith("/rust-toolchain.toml") ? ["sync-protocol"] : []),
     ]);
-    assert.deepEqual(plan.lanes[2].suites, ["sync-docker"]);
+    assert.deepEqual(plan.lanes[2].suites, ["backend-docker"]);
     assert.equal(plan.lanes[2].execution, "host-docker");
     const release = planPaths([path], { mode: "release" });
     assert.equal(release.appImpact, false, path);
-    assert.ok(!suites(release).some((id) => id.startsWith("sync-")));
+    assert.ok(!suites(release).some(isBackendSuite));
   }
 });
 
 test("sync wire code is a shared service and native client build input", () => {
-  const path = "services/sync/protocol/src/unit.rs";
+  const path = "services/backend/sync-protocol/src/unit.rs";
   const code = planPaths([path]);
   assert.equal(code.appImpact, true);
   for (const id of [
-    "sync-format",
-    "sync-clippy",
-    "sync-test",
+    "backend-format",
+    "backend-clippy",
+    "backend-test",
     "sync-protocol",
-    "sync-docker",
+    "backend-docker",
     "client-host",
     "client-native",
     "client-windows-build",
@@ -186,7 +188,9 @@ test("sync wire code is a shared service and native client build input", () => {
   }
   assert.equal(planPaths([path], { mode: "release" }).appImpact, true);
 
-  const vectors = planPaths(["services/sync/protocol/tests/vectors/v1.txt"]);
+  const vectors = planPaths([
+    "services/backend/sync-protocol/tests/vectors/v1.txt",
+  ]);
   assert.equal(vectors.appImpact, false);
   assert.deepEqual(
     vectors.lanes.map(({ id }) => id),
@@ -200,31 +204,33 @@ test("sync wire code is a shared service and native client build input", () => {
     "recovery_wire",
     "recovery_admission",
   ]) {
-    const embedded = `services/sync/protocol/tests/vectors/${name}_v1.txt`;
+    const embedded = `services/backend/sync-protocol/tests/vectors/${name}_v1.txt`;
     const fixture = planPaths([embedded]);
     assert.equal(fixture.appImpact, false);
     assert.deepEqual(suiteAffectedFiles("client-host", [embedded]), [embedded]);
     assert.ok(suites(fixture).includes("client-host"));
     assert.ok(suites(fixture).includes("sync-protocol"));
-    assert.ok(!suites(fixture).includes("sync-docker"));
+    assert.ok(!suites(fixture).includes("backend-docker"));
   }
 });
 
 test("sync preflight changes verify rollout evidence without building or releasing the app", () => {
-  const path = "infrastructure/sync/preflight.py";
+  const path = "infrastructure/backend/preflight.py";
   const plan = planPaths([path]);
   assert.equal(plan.appImpact, false);
   assert.deepEqual(
     plan.lanes.map(({ id }) => id),
     ["policy", "tooling"],
   );
-  assert.deepEqual(plan.lanes[1].suites, ["sync-preflight"]);
+  assert.deepEqual(plan.lanes[1].suites, ["backend-preflight"]);
   assert.ok(
-    !suites(planPaths([path], { mode: "release" })).includes("sync-preflight"),
+    !suites(planPaths([path], { mode: "release" })).includes(
+      "backend-preflight",
+    ),
   );
   assert.ok(
-    suites(planPaths([".github/workflows/publish-sync-image.yml"])).includes(
-      "sync-preflight",
+    suites(planPaths([".github/workflows/publish-backend-image.yml"])).includes(
+      "backend-preflight",
     ),
   );
 });
@@ -240,26 +246,25 @@ test("tool image and container runtime inputs verify portable sync tools, not th
     "tools/pipeline-environment.mjs",
   ];
   for (const id of [
-    "sync-format",
-    "sync-clippy",
-    "sync-test",
+    "backend-format",
+    "backend-clippy",
+    "backend-test",
     "sync-protocol",
-    "sync-preflight",
+    "backend-preflight",
   ])
     assert.deepEqual(suiteAffectedFiles(id, inputs), inputs);
-  assert.deepEqual(suiteAffectedFiles("sync-docker", inputs), ["package.json"]);
+  assert.deepEqual(suiteAffectedFiles("backend-docker", inputs), [
+    "package.json",
+  ]);
   const plan = planPaths(["tools/ci-image.lock.json"]);
   assert.equal(plan.appImpact, false);
-  assert.deepEqual(
-    suites(plan).filter((id) => id.startsWith("sync-")),
-    [
-      "sync-format",
-      "sync-clippy",
-      "sync-test",
-      "sync-protocol",
-      "sync-preflight",
-    ],
-  );
+  assert.deepEqual(suites(plan).filter(isBackendSuite), [
+    "backend-format",
+    "backend-clippy",
+    "backend-test",
+    "sync-protocol",
+    "backend-preflight",
+  ]);
 });
 
 test("Verify reruns sync suites when their runner or workflow changes", () => {
@@ -275,14 +280,14 @@ test("Verify reruns sync suites when their runner or workflow changes", () => {
   ]) {
     const plan = planPaths([path]);
     assert.deepEqual(
-      suites(plan).filter((id) => id.startsWith("sync-")),
+      suites(plan).filter(isBackendSuite),
       [
-        "sync-format",
-        "sync-clippy",
-        "sync-test",
+        "backend-format",
+        "backend-clippy",
+        "backend-test",
         "sync-protocol",
-        "sync-preflight",
-        "sync-docker",
+        "backend-preflight",
+        "backend-docker",
       ],
       path,
     );
@@ -292,12 +297,12 @@ test("Verify reruns sync suites when their runner or workflow changes", () => {
 test("lane validation fails if a declared sync suite is absent or not supported", () => {
   const inventory = suiteInventory(sourceFiles(root), "darwin");
   for (const id of [
-    "sync-format",
-    "sync-clippy",
-    "sync-test",
+    "backend-format",
+    "backend-clippy",
+    "backend-test",
     "sync-protocol",
-    "sync-preflight",
-    "sync-docker",
+    "backend-preflight",
+    "backend-docker",
   ]) {
     assert.throws(
       () => validateLaneInventory(inventory.filter((suite) => suite.id !== id)),
@@ -308,10 +313,10 @@ test("lane validation fails if a declared sync suite is absent or not supported"
     () =>
       validateLaneInventory(
         inventory.map((suite) =>
-          suite.id === "sync-test" ? { ...suite, kind: "coverage" } : suite,
+          suite.id === "backend-test" ? { ...suite, kind: "coverage" } : suite,
         ),
       ),
-    /Expected supported suite missing from inventory: sync-test/,
+    /Expected supported suite missing from inventory: backend-test/,
   );
   assert.throws(
     () =>
@@ -325,16 +330,16 @@ test("lane validation fails if a declared sync suite is absent or not supported"
 
 test("mixed sync and client changes preserve client verification and release selection", () => {
   const client = "client/app/src-tauri/src/lib.rs";
-  const sync = "services/sync/src/main.rs";
+  const sync = "services/backend/src/main.rs";
   for (const mode of ["verify", "release"]) {
     const mixed = planPaths([sync, client], { mode });
     const standalone = planPaths([client], { mode });
     assert.equal(mixed.appImpact, true);
     assert.deepEqual(
-      suites(mixed).filter((id) => !id.startsWith("sync-")),
+      suites(mixed).filter((id) => !isBackendSuite(id)),
       suites(standalone),
     );
-    assert.equal(suites(mixed).includes("sync-docker"), mode === "verify");
+    assert.equal(suites(mixed).includes("backend-docker"), mode === "verify");
   }
 });
 
@@ -850,14 +855,14 @@ test("exact source planning includes rename/deletion and ignores dirty checkout 
 
 test("deleting the sync crate does not skip its required lane checks", async (t) => {
   const repo = repository(t);
-  repo.write("services/sync/Cargo.toml");
+  repo.write("services/backend/Cargo.toml");
   const base = repo.commit();
-  repo.git("rm", "services/sync/Cargo.toml");
+  repo.git("rm", "services/backend/Cargo.toml");
   const source = repo.commit();
   const plan = await createPlan({ root: repo.directory, source, base });
   assert.equal(plan.appImpact, false);
-  assert.ok(suites(plan).includes("sync-test"));
-  assert.ok(suites(plan).includes("sync-docker"));
+  assert.ok(suites(plan).includes("backend-test"));
+  assert.ok(suites(plan).includes("backend-docker"));
 });
 
 test("release impact accumulates undelivered changes across tool-only commits", async (t) => {

@@ -314,7 +314,7 @@ async fn two_native_sessions_publish_and_restore_a_workspace() {
         "Restored garden",
     )
     .unwrap();
-    let restored = ready.install_new_folder(target, &destination).unwrap();
+    let (restored, _) = ready.install_new_folder(target, &destination).unwrap();
     let latest = PinStore::open(b, b_pin).unwrap().load().unwrap();
     assert_eq!(
         (latest.counter, latest.head_revision),

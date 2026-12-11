@@ -43,7 +43,7 @@ type Reply =
   | { kind: "availability"; available: boolean }
   | Catalog
   | { kind: "access"; unlocked: boolean }
-  | { kind: "opened" | "retired" };
+  | { kind: "approvalPending" | "opened" | "retired" };
 
 export function syncRestore(request: Request) {
   return invoke<Reply>("sync_restore", { request });

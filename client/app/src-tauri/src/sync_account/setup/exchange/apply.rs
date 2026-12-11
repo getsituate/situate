@@ -21,7 +21,7 @@ use super::{
 };
 use crate::sync_account::{
     portable::MAX_STAGED_BYTES,
-    upload::{OpenWorkspaceCapture, PrepareError},
+    upload::{PrepareError, WorkspaceCapture},
 };
 
 const INTERRUPTED: &str = "native.content.history.syncApplyInterrupted";
@@ -62,7 +62,7 @@ pub(super) fn integrate(
     binding: &OpenLinkedBinding,
     checkpoint: Checkpoint<'_>,
     incoming: Integrated,
-    capture: &OpenWorkspaceCapture,
+    capture: &WorkspaceCapture,
     plan: Option<FileIntegration<'_>>,
 ) -> Result<(), ExchangeError> {
     with_current(session, binding, &checkpoint, capture, |_, _, store| {
@@ -87,7 +87,7 @@ pub(super) fn install_portable(
     session: &OpenSession<'_>,
     binding: &OpenLinkedBinding,
     checkpoint: Checkpoint<'_>,
-    capture: &OpenWorkspaceCapture,
+    capture: &WorkspaceCapture,
     resolution: LocalResolution,
     install: impl FnOnce(&Path, &str) -> std::io::Result<()>,
 ) -> Result<(), ExchangeError> {
@@ -112,7 +112,7 @@ pub(super) fn install_fast_forward(
     session: &OpenSession<'_>,
     binding: &OpenLinkedBinding,
     checkpoint: Checkpoint<'_>,
-    capture: &OpenWorkspaceCapture,
+    capture: &WorkspaceCapture,
     resolution: LocalResolution,
     plan: FileIntegration<'_>,
 ) -> Result<(), ExchangeError> {
@@ -139,7 +139,7 @@ pub(super) fn resume_portable(
     session: &OpenSession<'_>,
     binding: &OpenLinkedBinding,
     checkpoint: Checkpoint<'_>,
-    capture: &OpenWorkspaceCapture,
+    capture: &WorkspaceCapture,
     resolution: LocalResolution,
 ) -> Result<super::Exchange, ExchangeError> {
     with_current(session, binding, &checkpoint, capture, |root, id, _| {
@@ -148,13 +148,13 @@ pub(super) fn resume_portable(
                 let storage = Storage::open(root, id).map_err(std::io::Error::other)?;
                 confirm_conversation_addition(
                     &storage,
-                    capture.records.conversations.digest,
+                    capture.snapshot.records.conversations.digest,
                     MAX_STAGED_BYTES,
                 )?;
                 super::Exchange::ConversationIntegrated
             }
             ResolutionKind::Settings => {
-                confirm_settings(root, &capture.records.header)?;
+                confirm_settings(root, &capture.snapshot.records.header)?;
                 super::Exchange::SettingsIntegrated
             }
             ResolutionKind::PluginAddition => {
@@ -179,7 +179,7 @@ pub(super) fn resolve_locally(
     session: &OpenSession<'_>,
     binding: &OpenLinkedBinding,
     checkpoint: Checkpoint<'_>,
-    capture: &OpenWorkspaceCapture,
+    capture: &WorkspaceCapture,
     plan: FileIntegration<'_>,
     resolution: LocalResolution,
 ) -> Result<(), ExchangeError> {
@@ -203,17 +203,37 @@ fn with_current<T>(
     session: &OpenSession<'_>,
     binding: &OpenLinkedBinding,
     checkpoint: &Checkpoint<'_>,
-    capture: &OpenWorkspaceCapture,
+    capture: &WorkspaceCapture,
     action: impl FnOnce(&Path, &str, &mut ContentStore) -> Result<T, ExchangeError>,
 ) -> Result<T, ExchangeError> {
     let Checkpoint { cursor, old, pin } = *checkpoint;
+    let stamp = session
+        .workspaces
+        .sync_capture_stamp(session.window, session.authorization, session.quit_pending)
+        .map_err(capture_error)?;
+    if stamp.files != capture.stamp.files {
+        return Err(capture_error(PrepareError::SourceChanged));
+    }
+    let source = session
+        .authorization
+        .sync_capture_root()
+        .map_err(capture_error)?;
     session
         .workspaces
         .with_sync_writer(
             session.window,
             session.authorization,
             session.quit_pending,
+            &stamp,
             |root, workspace_id, store| {
+                if root != source
+                    || !store
+                        .git_selection_roots_match(&capture.snapshot.git)
+                        .map_err(PrepareError::Content)
+                        .map_err(capture_error)?
+                {
+                    return Err(capture_error(PrepareError::SourceChanged));
+                }
                 if cursor.load()? != old
                     || MutationJournal::open(binding.data(), binding.id())?
                         .pending()?
@@ -221,8 +241,9 @@ fn with_current<T>(
                 {
                     return Err(ExchangeError::Apply(ApplyError::Stale));
                 }
-                // Rechecking the exact selection also rejects any interrupted core apply marker.
+                // Portable owners and external editors do not all use the session version.
                 capture
+                    .snapshot
                     .verify(root, workspace_id, store)
                     .map_err(capture_error)?;
                 if (session.quit_pending)()

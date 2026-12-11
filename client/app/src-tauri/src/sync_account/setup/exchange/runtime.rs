@@ -1,5 +1,6 @@
 use std::{
     collections::HashMap,
+    fs::File,
     io::{self, ErrorKind},
     sync::{
         Arc, Mutex,
@@ -13,24 +14,26 @@ use situate_core::{
     content::{ContentError, sync_apply::ApplyError},
     sync_mutation_journal::MutationJournal,
 };
-use situate_sync_protocol::{ReservationRejection, assembly::AssemblyError};
+use situate_sync_protocol::{AccountScope, ReservationRejection, assembly::AssemblyError};
 use tauri::{AppHandle, Emitter, Manager, Runtime, WebviewWindow};
 use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use super::{
-    Exchange, ExchangeError, OpenLinkedBinding, OpenSession, Poll, PreservedFiles, Store, run,
-    target, verified::Cache,
+    Caches, Exchange, ExchangeError, OpenLinkedBinding, OpenSession, Poll, PreservedFiles, Store,
+    run, target,
 };
 use crate::{
     sync_account::{
         Service,
         client::VAULT,
+        deletion_ipc::proof,
         download::DownloadError,
         reconstruct::ReconstructionError,
         records::{RecordError, Records},
         recovery::RecoveryError,
+        setup_ipc::PreviousReason,
         upload::{PrepareError, publication::PublicationError},
     },
     workspaces::{self, AuthorizationSession, Workspaces},
@@ -47,6 +50,8 @@ use diagnostics::Failure;
 
 const EVENT: &str = "workspace-sync-runtime-changed";
 const QUIET_INTERVAL: Duration = Duration::from_secs(15);
+const REMOTE_INTERVAL: Duration = Duration::from_secs(3);
+const LOCAL_SETTLE: Duration = Duration::from_millis(250);
 const QUICK_RETRY_DELAY: Duration = Duration::from_millis(750);
 const RETRY_INTERVAL: Duration = Duration::from_secs(30);
 static NEXT_CHECK: AtomicU64 = AtomicU64::new(1);
@@ -71,9 +76,19 @@ pub(crate) enum Phase {
 pub(crate) struct Status {
     pub(crate) binding_id: Uuid,
     pub(crate) phase: Phase,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) reason: Option<PreviousReason>,
     pub(crate) check_id: Option<u64>,
     pub(crate) last_integrated_at: Option<u64>,
     pub(crate) known_pending: bool,
+}
+
+impl Status {
+    fn allows_retirement(self, reason: PreviousReason) -> bool {
+        self.phase == Phase::Unavailable
+            && reason != PreviousReason::ServiceChanged
+            && self.reason == Some(reason)
+    }
 }
 
 #[derive(Clone, Serialize)]
@@ -121,6 +136,7 @@ impl State {
                 } else {
                     Phase::Checking
                 },
+                reason: None,
                 check_id: None,
                 last_integrated_at: None,
                 known_pending: false,
@@ -159,6 +175,7 @@ impl State {
         self.paused = pause;
         self.requested = (!pause).then_some(self.generation);
         self.status.check_id = self.requested;
+        self.status.reason = None;
         self.status.phase = if pause {
             Phase::Paused
         } else if self.interrupted {
@@ -186,6 +203,7 @@ impl State {
             return None;
         }
         self.status.phase = Phase::Checking;
+        self.status.reason = None;
         self.status.check_id = check.ticket;
         Some(self.status)
     }
@@ -200,6 +218,7 @@ impl State {
         }
         if outcome.interrupted {
             self.interrupted = true;
+            self.status.reason = None;
             if !self.paused {
                 self.status.phase = Phase::ReconciliationRequired;
             }
@@ -223,9 +242,11 @@ impl State {
         if outcome.interval.is_zero() && !check.follow_up {
             self.follow_up = true;
             self.status.phase = Phase::Checking;
+            self.status.reason = None;
             return (old != self.status || resolved).then_some(self.status);
         }
         self.status.phase = outcome.phase;
+        self.status.reason = outcome.reason;
         if outcome.phase == Phase::Quiet {
             self.status.known_pending = false;
         }
@@ -290,6 +311,41 @@ fn current_task<R: Runtime>(app: &AppHandle<R>, scope: &str) -> Option<Arc<Task>
         .cloned()
 }
 
+pub(in crate::sync_account::setup) fn access_blocked<R: Runtime>(
+    app: &AppHandle<R>,
+    window: &str,
+    scope: &str,
+    authorization: &AuthorizationSession,
+    binding: Uuid,
+    reason: PreviousReason,
+) -> bool {
+    current_task(app, scope).is_some_and(|task| {
+        task.window == window
+            && task.authorization.identity() == authorization.identity()
+            && task.binding.id() == binding
+            && !task.cancel.is_cancelled()
+            && task
+                .status()
+                .is_some_and(|status| status.allows_retirement(reason))
+    })
+}
+
+pub(in crate::sync_account::setup) fn retired<R: Runtime>(
+    app: &AppHandle<R>,
+    scope: &str,
+    binding: Uuid,
+) {
+    if let Some(sessions) = app.try_state::<Sessions>()
+        && let Ok(mut tasks) = sessions.0.lock()
+        && tasks
+            .get(scope)
+            .is_some_and(|task| task.binding.id() == binding)
+        && let Some(task) = tasks.remove(scope)
+    {
+        task.cancel.cancel();
+    }
+}
+
 pub(crate) fn start<R: Runtime>(app: &AppHandle<R>, window: &str, scope: &str) {
     let (app, window, scope) = (app.clone(), window.to_owned(), scope.to_owned());
     tauri::async_runtime::spawn_blocking(move || {
@@ -331,6 +387,7 @@ fn ensure<R: Runtime>(
             .cloned()
         && task.authorization.identity() == authorization.identity()
         && !task.cancel.is_cancelled()
+        && task.binding.recheck().is_ok()
     {
         return Ok(Some(task));
     }
@@ -402,11 +459,15 @@ pub(crate) async fn workspace_sync_runtime(
                 preserved_files: vec![],
             });
         };
-        if let Request::Resume { email: Some(email) } = &request {
-            handle.block_on(select_sign_in(&app, &task, email))?;
-        }
         if matches!(request, Request::Status) {
             return Ok(task.reply());
+        }
+        let _lease = task
+            .binding
+            .dispatch_lease()
+            .map_err(|_| "native.unavailable")?;
+        if let Request::Resume { email: Some(email) } = &request {
+            handle.block_on(select_sign_in(&app, &task, email))?;
         }
         let (status, retired_offer) =
             workspaces::with_authorized_control(&app, &window, &task.authorization, || {
@@ -455,6 +516,10 @@ pub(crate) fn resume_confirmed<R: Runtime>(
     {
         return Err("native.unavailable".into());
     }
+    let _lease = task
+        .binding
+        .dispatch_lease()
+        .map_err(|_| "native.unavailable")?;
     let status = workspaces::with_authorized_control(app, window, authorization, || {
         authorization.check_sync_capture_open()?;
         if task.cancel.is_cancelled() {
@@ -517,7 +582,9 @@ fn emit<R: Runtime>(app: &AppHandle<R>, task: &Task, status: Status) {
 }
 
 async fn drive<R: Runtime>(app: AppHandle<R>, task: Arc<Task>) {
-    let mut cache = None;
+    let mut cache = Caches::default();
+    let mut local_checked = None;
+    let mut probe_remote = false;
     loop {
         if task.cancel.is_cancelled()
             || app
@@ -527,20 +594,39 @@ async fn drive<R: Runtime>(app: AppHandle<R>, task: Arc<Task>) {
         {
             break;
         }
-        let check = if admits(&app, &task, true) {
-            task.state.lock().ok().and_then(|mut state| state.begin())
+        let admitted = if admits(&app, &task, true) {
+            let worker = task.clone();
+            tauri::async_runtime::spawn_blocking(move || {
+                let Ok(lease) = worker.binding.dispatch_lease() else {
+                    if worker.binding.is_retired() {
+                        worker.cancel.cancel();
+                    }
+                    return None;
+                };
+                let check = worker.state.lock().ok()?.begin()?;
+                Some((lease, check))
+            })
+            .await
+            .ok()
+            .flatten()
         } else {
             None
         };
-        let interval = if let Some(check) = check {
+        let interval = if let Some((lease, check)) = admitted {
+            let lease = Arc::new(lease);
+            let worker_lease = lease.clone();
             let (worker_app, worker_task) = (app.clone(), Arc::clone(&task));
             let runtime = tauri::async_runtime::handle();
-            let mut checked_out = cache.take();
+            let mut checked_out = std::mem::take(&mut cache);
+            let remote_only = probe_remote
+                && check.ticket.is_none()
+                && !check.follow_up
+                && local_check_remaining(local_checked) > Duration::ZERO;
             let outcome = tauri::async_runtime::spawn_blocking(move || {
                 runtime.block_on(async {
                     let result = tokio::select! { biased;
                         _ = worker_task.cancel.cancelled() => None,
-                        value = check_cycle(&worker_app, &worker_task, &mut checked_out, check) => Some(value),
+                        value = check_cycle(&worker_app, &worker_task, &mut checked_out, check, worker_lease, remote_only) => Some(value),
                     };
                     result.map(|value| (value, checked_out))
                 })
@@ -564,7 +650,7 @@ async fn drive<R: Runtime>(app: AppHandle<R>, task: Arc<Task>) {
                         1,
                         false,
                     );
-                    (Outcome::new(Phase::Unavailable), None)
+                    (Outcome::new(Phase::Unavailable), Caches::default())
                 }
             };
             if task.cancel.is_cancelled() {
@@ -578,6 +664,7 @@ async fn drive<R: Runtime>(app: AppHandle<R>, task: Arc<Task>) {
             } else {
                 outcome.interval
             };
+            let checked_local = outcome.checked_local;
             let (snapshot, offer_changed, retired_offer, unused_offer, keep_cache) = {
                 let Ok(mut state) = task.state.lock() else {
                     break;
@@ -596,7 +683,13 @@ async fn drive<R: Runtime>(app: AppHandle<R>, task: Arc<Task>) {
                     keep_cache,
                 )
             };
-            cache = candidate.filter(|_| keep_cache);
+            cache = candidate;
+            if !keep_cache {
+                cache.log = None;
+                local_checked = None;
+            } else if checked_local {
+                local_checked = Some(Instant::now());
+            }
             if let Some(status) = snapshot {
                 emit(&app, &task, status);
             }
@@ -606,17 +699,34 @@ async fn drive<R: Runtime>(app: AppHandle<R>, task: Arc<Task>) {
             if retired_offer.is_some() || unused_offer.is_some() {
                 tauri::async_runtime::spawn_blocking(move || drop((retired_offer, unused_offer)));
             }
-            interval
+            if local_checked.is_some() {
+                REMOTE_INTERVAL.min(local_check_remaining(local_checked))
+            } else {
+                interval
+            }
         } else {
-            cache = None;
+            cache.log = None;
+            local_checked = None;
             RETRY_INTERVAL
         };
-        tokio::select! { biased;
+        let wake_on_save = task
+            .status()
+            .is_some_and(|status| matches!(status.phase, Phase::Quiet | Phase::Checking));
+        probe_remote = tokio::select! { biased;
             _ = task.cancel.cancelled() => break,
-            _ = task.wake.notified() => (),
-            _ = tokio::time::sleep(interval) => (),
-        }
+            _ = task.wake.notified() => false,
+            _ = task.authorization.sync_change().notified(), if wake_on_save => {
+                tokio::select! { biased;
+                    _ = task.cancel.cancelled() => break,
+                    _ = task.wake.notified() => (),
+                    _ = tokio::time::sleep(LOCAL_SETTLE) => (),
+                }
+                false
+            },
+            _ = tokio::time::sleep(interval) => local_checked.is_some(),
+        };
     }
+    tauri::async_runtime::spawn_blocking(move || drop(cache));
     if let Some(offer) = task
         .state
         .lock()
@@ -635,18 +745,27 @@ async fn drive<R: Runtime>(app: AppHandle<R>, task: Arc<Task>) {
     }
 }
 
+fn local_check_remaining(last: Option<Instant>) -> Duration {
+    last.map_or(Duration::ZERO, |last| {
+        QUIET_INTERVAL.saturating_sub(last.elapsed())
+    })
+}
+
 async fn check_cycle<R: Runtime>(
     app: &AppHandle<R>,
     task: &Task,
-    cache: &mut Option<Cache>,
+    cache: &mut Caches,
     check: Check,
+    lease: Arc<File>,
+    remote_only: bool,
 ) -> Outcome {
     let started = Instant::now();
-    let first = cycle(app, task, cache).await;
+    let first = cycle(app, task, cache, lease.clone(), remote_only).await;
     let Some(failure) = first.failure else {
         return first;
     };
-    let retrying = (first.phase == Phase::Unavailable && failure.retryable)
+    let retrying = (matches!(first.phase, Phase::Unavailable | Phase::Checking)
+        && failure.retryable)
         .then(|| task.state.lock().ok()?.retrying(check))
         .flatten();
     diagnostics::record(app, Some(failure), started.elapsed(), 1, retrying.is_some());
@@ -657,13 +776,15 @@ async fn check_cycle<R: Runtime>(
         return first;
     }
     let started = Instant::now();
-    let second = cycle(app, task, cache).await;
+    let second = cycle(app, task, cache, lease, false).await;
     diagnostics::record(app, second.failure, started.elapsed(), 2, false);
     second
 }
 
 struct Outcome {
     phase: Phase,
+    checked_local: bool,
+    reason: Option<PreviousReason>,
     failure: Option<Failure>,
     at: Option<u64>,
     cursor_checked: bool,
@@ -678,6 +799,8 @@ impl Outcome {
     fn new(phase: Phase) -> Self {
         Self {
             phase,
+            checked_local: false,
+            reason: None,
             failure: None,
             at: None,
             cursor_checked: false,
@@ -685,7 +808,7 @@ impl Outcome {
             interrupted: false,
             offer: None,
             preserved_files: vec![],
-            interval: if phase == Phase::Quiet {
+            interval: if matches!(phase, Phase::Quiet | Phase::Checking) {
                 QUIET_INTERVAL
             } else {
                 RETRY_INTERVAL
@@ -731,11 +854,32 @@ impl Outcome {
     }
 }
 
-async fn cycle<R: Runtime>(app: &AppHandle<R>, task: &Task, cache: &mut Option<Cache>) -> Outcome {
+async fn cycle<R: Runtime>(
+    app: &AppHandle<R>,
+    task: &Task,
+    cache: &mut Caches,
+    lease: Arc<File>,
+    remote_only: bool,
+) -> Outcome {
     let data = task.binding.data();
     if let Err(failure) = check_admission(app, task) {
-        *cache = None;
+        *cache = Caches::default();
         return Outcome::failed(Phase::Unavailable, failure);
+    }
+    let scope = task.binding.scope();
+    if proof::confirmed(
+        &VAULT,
+        data,
+        AccountScope {
+            service: scope.service,
+            account: scope.account,
+        },
+    ) {
+        *cache = Caches::default();
+        return Outcome {
+            reason: Some(PreviousReason::AccountDeleted),
+            ..Outcome::new(Phase::Unavailable)
+        };
     }
     let contact = contact(app, task);
     let result = match contact {
@@ -748,7 +892,7 @@ async fn cycle<R: Runtime>(app: &AppHandle<R>, task: &Task, cache: &mut Option<C
                     || crate::recovery::admission_held(app, Some(&task.scope))
             };
             run(
-                records,
+                records.with_binding_lease(lease),
                 &task.binding,
                 OpenSession {
                     workspaces: &workspaces,
@@ -760,6 +904,7 @@ async fn cycle<R: Runtime>(app: &AppHandle<R>, task: &Task, cache: &mut Option<C
                 Poll {
                     cache,
                     account_locator,
+                    remote_only,
                     pending_work: &|| {
                         let snapshot = task.state.lock().ok().and_then(|mut state| {
                             if state.status.known_pending {
@@ -778,17 +923,21 @@ async fn cycle<R: Runtime>(app: &AppHandle<R>, task: &Task, cache: &mut Option<C
             .map_err(|error| {
                 #[cfg(feature = "native-smoke")]
                 trace_returning_exchange_error(&error);
-                (
-                    classify(&error),
-                    Failure::exchange(&error),
-                    matches!(error, ExchangeError::ApplyInterrupted),
-                )
+                Outcome {
+                    reason: access_reason(&error),
+                    interrupted: matches!(error, ExchangeError::ApplyInterrupted),
+                    ..Outcome::failed(classify(&error), Failure::exchange(&error))
+                }
             })
         }
-        Err((phase, failure)) => Err((phase, failure, false)),
+        Err((phase, failure)) => Err(Outcome::failed(phase, failure)),
     };
     let mut outcome = match result {
-        Ok(Exchange::Unchanged) => Outcome::new(Phase::Quiet),
+        Ok(Exchange::Unchanged) => Outcome {
+            checked_local: true,
+            ..Outcome::new(Phase::Quiet)
+        },
+        Ok(Exchange::RemoteCurrent) => Outcome::new(Phase::Quiet),
         Ok(Exchange::Reconcile(inputs)) => Outcome {
             offer: Offer::stage(task, inputs),
             ..Outcome::new(Phase::ReconciliationRequired)
@@ -801,6 +950,8 @@ async fn cycle<R: Runtime>(app: &AppHandle<R>, task: &Task, cache: &mut Option<C
         },
         Ok(Exchange::ConversationIntegrated) => {
             if admits(app, task, false) {
+                app.state::<crate::ai_conversations::Conversations>()
+                    .retained_histories_changed(&task.authorization);
                 let _ = app.emit_to(
                     task.window.as_str(),
                     "ai-conversations-changed",
@@ -847,17 +998,14 @@ async fn cycle<R: Runtime>(app: &AppHandle<R>, task: &Task, cache: &mut Option<C
             interval: Duration::ZERO,
             ..Outcome::new(Phase::Pending)
         },
-        Err((phase, failure, interrupted)) => Outcome {
-            interrupted,
-            ..Outcome::failed(phase, failure)
-        },
+        Err(outcome) => outcome,
     };
     let target = target(&task.binding);
     let pending = MutationJournal::open(data, target.binding)
         .and_then(|journal| journal.pending())
         .map(|pending| pending.is_some());
     let cursor = Store::acquire(data, target.pin_scope()).and_then(|store| store.load());
-    if cache.as_ref().is_some_and(|cache| {
+    if cache.log.as_ref().is_some_and(|cache| {
         cursor
             .as_ref()
             .is_ok_and(|state| !cache.matches_cursor(*state))
@@ -869,7 +1017,7 @@ async fn cycle<R: Runtime>(app: &AppHandle<R>, task: &Task, cache: &mut Option<C
     }
     outcome.observe_durable_state(pending, cursor.map(|state| state.integrated_at));
     if outcome.phase != Phase::Quiet {
-        *cache = None;
+        cache.log = None;
     }
     outcome
 }
@@ -913,6 +1061,10 @@ fn trace_returning_exchange_error(error: &ExchangeError) {
     let stage = match error {
         _ if classify(error) == Phase::LocalStorageFull => "sync-returning-exchange-storage-full",
         ExchangeError::Storage(_) => "sync-returning-exchange-storage",
+        ExchangeError::Capture(PrepareError::SourceBusy) => "sync-returning-exchange-source-busy",
+        ExchangeError::Capture(PrepareError::SourceChanged) => {
+            "sync-returning-exchange-source-changed"
+        }
         ExchangeError::Capture(_) => "sync-returning-exchange-capture",
         ExchangeError::Records(RecordError::Busy) => "sync-returning-exchange-busy",
         ExchangeError::Records(_) => "sync-returning-exchange-records",
@@ -949,6 +1101,14 @@ fn is_storage_full(error: &io::Error) -> bool {
     error.kind() == ErrorKind::StorageFull
 }
 
+fn access_reason(error: &ExchangeError) -> Option<PreviousReason> {
+    match error {
+        ExchangeError::AccountChanged => Some(PreviousReason::AccountChanged),
+        ExchangeError::AccessUnknown(_) => Some(PreviousReason::AccessUnknown),
+        _ => None,
+    }
+}
+
 fn classify(error: &ExchangeError) -> Phase {
     match error {
         ExchangeError::Records(error)
@@ -968,6 +1128,8 @@ fn classify(error: &ExchangeError) -> Phase {
         ExchangeError::Publication(PublicationError::Rejected(ReservationRejection::Capacity)) => {
             Phase::ServiceStorageFull
         }
+        ExchangeError::Capture(PrepareError::SourceBusy | PrepareError::SourceChanged)
+        | ExchangeError::Download(DownloadError::RevisionChanged) => Phase::Checking,
         ExchangeError::Capture(PrepareError::Capacity) => Phase::SnapshotTooLarge,
         ExchangeError::Storage(error)
         | ExchangeError::Apply(ApplyError::Content(ContentError::Io(error)))
@@ -994,6 +1156,138 @@ fn classify(error: &ExchangeError) -> Phase {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn typed_access_reasons_require_owner_or_copy_access_evidence() {
+        use super::super::{check_owner, member_access_error};
+        use crate::sync_account::recovery::RecoveryTarget;
+        use reqwest::StatusCode;
+        use situate_sync_protocol::{Scope, SessionIdentity, UuidV4};
+
+        let id = || UuidV4::from_bytes(*Uuid::new_v4().as_bytes()).unwrap();
+        let owner = SessionIdentity {
+            account: id(),
+            device: id(),
+        };
+        let target = RecoveryTarget {
+            binding: Uuid::new_v4(),
+            scope: Scope {
+                service: [2; 32],
+                account: owner.account,
+                copy: id(),
+            },
+            device: owner.device,
+            returning: true,
+        };
+        assert!(check_owner(target, owner).is_ok());
+        let other_account = check_owner(
+            target,
+            SessionIdentity {
+                account: id(),
+                ..owner
+            },
+        )
+        .unwrap_err();
+        assert_eq!(
+            access_reason(&other_account),
+            Some(PreviousReason::AccountChanged)
+        );
+        let other_device = check_owner(
+            target,
+            SessionIdentity {
+                device: id(),
+                ..owner
+            },
+        )
+        .unwrap_err();
+        assert_eq!(access_reason(&other_device), None);
+
+        for status in [StatusCode::FORBIDDEN, StatusCode::NOT_FOUND] {
+            let rejected = RecordError::Rejected(status);
+            let access = member_access_error(RecoveryError::Transport(rejected));
+            assert_eq!(access_reason(&access), Some(PreviousReason::AccessUnknown));
+            assert_eq!(access_reason(&ExchangeError::Records(rejected)), None);
+        }
+        for (error, phase) in [
+            (RecordError::Busy, Phase::Unavailable),
+            (RecordError::ReadFailed, Phase::Unavailable),
+            (RecordError::ReadTimeout, Phase::Unavailable),
+            (
+                RecordError::Rejected(StatusCode::UNAUTHORIZED),
+                Phase::SignInRequired,
+            ),
+        ] {
+            let access = member_access_error(RecoveryError::Transport(error));
+            assert_eq!(access_reason(&access), None);
+            assert!(classify(&access) == phase);
+        }
+    }
+
+    #[test]
+    fn retirement_requires_the_current_typed_reason_not_a_stale_or_generic_block() {
+        use PreviousReason::{AccessUnknown, AccountChanged, AccountDeleted, ServiceChanged};
+
+        let mut state = State::new(Uuid::new_v4(), false);
+        assert!(!state.status.allows_retirement(AccessUnknown));
+        let check = state.begin().unwrap();
+        state
+            .finish(
+                check,
+                Outcome {
+                    reason: Some(AccessUnknown),
+                    ..Outcome::new(Phase::Unavailable)
+                },
+            )
+            .unwrap();
+        assert!(state.status.allows_retirement(AccessUnknown));
+        assert!(!state.status.allows_retirement(ServiceChanged));
+        assert!(!state.status.allows_retirement(AccountChanged));
+        for phase in [Phase::Unavailable, Phase::SignInRequired] {
+            let check = state.begin().unwrap();
+            state.finish(check, Outcome::new(phase)).unwrap();
+            assert!(!state.status.allows_retirement(AccessUnknown));
+        }
+        let check = state.begin().unwrap();
+        state
+            .finish(
+                check,
+                Outcome {
+                    reason: Some(AccountDeleted),
+                    ..Outcome::new(Phase::Unavailable)
+                },
+            )
+            .unwrap();
+        assert!(!state.status.allows_retirement(AccessUnknown));
+        assert!(state.status.allows_retirement(AccountDeleted));
+    }
+
+    #[test]
+    fn an_explicit_check_can_clear_a_typed_access_block_without_rebinding() {
+        let binding = Uuid::new_v4();
+        let mut state = State::new(binding, false);
+        let check = state.begin().unwrap();
+        let blocked = state
+            .finish(
+                check,
+                Outcome {
+                    reason: Some(PreviousReason::AccessUnknown),
+                    ..Outcome::new(Phase::Unavailable)
+                },
+            )
+            .unwrap();
+        let json = serde_json::to_value(blocked).unwrap();
+        assert_eq!(json["bindingId"], serde_json::json!(binding));
+        assert_eq!(json["phase"], "unavailable");
+        assert_eq!(json["reason"], "accessUnknown");
+        let requested = state.request(false, false).unwrap();
+        assert!(requested.phase == Phase::Checking && requested.reason.is_none());
+        let check = state.begin().unwrap();
+        let linked = state.finish(check, Outcome::new(Phase::Quiet)).unwrap();
+        let json = serde_json::to_value(linked).unwrap();
+        assert_eq!(json["bindingId"], serde_json::json!(binding));
+        assert_eq!(json["phase"], "quiet");
+        assert!(json.get("reason").is_none());
+    }
 
     #[test]
     fn only_proven_capacity_errors_mark_the_exchange_as_storage_blocked() {
@@ -1075,6 +1369,21 @@ mod tests {
         state.request(true, false).unwrap();
         assert!(state.retrying(check).is_none());
         assert!(state.status.phase == Phase::Paused);
+    }
+
+    #[test]
+    fn continued_capture_contention_does_not_finish_a_requested_check() {
+        let mut state = State::new(Uuid::new_v4(), false);
+        state.status.last_integrated_at = Some(111);
+        state.status.known_pending = true;
+        let ticket = state.request(false, false).unwrap().check_id;
+        let check = state.begin().unwrap();
+        let phase = classify(&ExchangeError::Capture(PrepareError::SourceBusy));
+        let status = state.finish(check, Outcome::new(phase)).unwrap();
+        assert!(status.phase == Phase::Checking);
+        assert!(status.known_pending);
+        assert_eq!(status.last_integrated_at, Some(111));
+        assert_eq!(state.begin().unwrap().ticket, ticket);
     }
 
     #[test]

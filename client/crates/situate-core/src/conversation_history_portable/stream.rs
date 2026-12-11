@@ -67,8 +67,20 @@ fn write_view(
     let mut attachments = Attachments::new();
     if let Some((root, ids)) = root.zip(ids) {
         let mut read_budget = usize::try_from(byte_limit).unwrap_or(usize::MAX);
-        for id in ids {
-            let mut chat = read_conversation(root, id, &mut read_budget)?;
+        let identities = super::identities::Identities::read(root, ids)?;
+        let mut order = ids
+            .iter()
+            .map(|id| (identities.wire(id), id))
+            .collect::<Vec<_>>();
+        order.sort_unstable();
+        for (id, physical) in order {
+            let mut chat = read_conversation(root, physical, &mut read_budget)?;
+            if identities.is_mapped() {
+                chat.id = id.to_owned();
+                super::identities::reidentify(&mut chat.metadata, |id| {
+                    identities.wire(id).to_owned()
+                })?;
+            }
             chat.history = super::work_history::project(&chat.history)?;
             chat.validate_profile(&mut attachments, true)?;
             if attachments.len() > MAX_ATTACHMENTS {
@@ -240,9 +252,23 @@ impl<W: Write> Write for BoundedWriter<W> {
     }
 }
 
+#[derive(Debug)]
+struct StreamLimitExceeded;
+
+impl std::fmt::Display for StreamLimitExceeded {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("Portable conversation stream exceeds its limits")
+    }
+}
+
+impl std::error::Error for StreamLimitExceeded {}
+
+pub(crate) fn is_limit_error(error: &io::Error) -> bool {
+    error
+        .get_ref()
+        .is_some_and(|source| source.is::<StreamLimitExceeded>())
+}
+
 fn too_large() -> io::Error {
-    io::Error::new(
-        io::ErrorKind::FileTooLarge,
-        "Portable conversation stream exceeds its limits",
-    )
+    io::Error::new(io::ErrorKind::FileTooLarge, StreamLimitExceeded)
 }

@@ -34,7 +34,7 @@ export type View =
 export type SettingsTarget =
   | "settings"
   | `settings:${SettingsPage}`
-  | `settings:synchronization/account/${string}`
+  | `settings:situate-account/${string}`
   | "settings:synchronization/conflicts";
 export type ViewTarget = View | `conversation:${string}` | SettingsTarget;
 export interface Conversation {

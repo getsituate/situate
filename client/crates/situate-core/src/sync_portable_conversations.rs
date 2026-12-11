@@ -17,7 +17,11 @@ const MAX_WIRE_BYTES: usize = 64 * 1024 * 1024;
 mod addition;
 #[cfg(target_os = "macos")]
 mod continuation;
+#[cfg(target_os = "macos")]
+mod fork;
 pub use addition::{ConversationAddition, confirm_conversation_addition};
+#[cfg(target_os = "macos")]
+pub use fork::ConversationFork;
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -94,6 +98,11 @@ pub fn reconstruct(bytes: &[u8], private_staging: &Path) -> io::Result<StagedCon
 /// Keep the source quiescent and discard partial output if capture fails.
 pub fn capture_stream(source: &Storage, out: impl Write, byte_limit: u64) -> io::Result<()> {
     stream::capture(source, out, byte_limit)
+}
+
+/// Distinguishes a stream limit from a file-size error returned by the filesystem.
+pub fn is_stream_limit_error(error: &io::Error) -> bool {
+    stream::is_limit_error(error)
 }
 
 /// Validates a version-2 stream in an unregistered private stage. The caller must

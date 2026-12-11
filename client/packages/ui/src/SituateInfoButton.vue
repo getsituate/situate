@@ -7,6 +7,9 @@ defineProps<{ label: string; text: string }>();
 const id = useId();
 const trigger = ref<InstanceType<typeof SituateIconButton>>();
 const open = ref(false);
+function close() {
+  open.value = false;
+}
 </script>
 
 <template>
@@ -32,9 +35,12 @@ const open = ref(false);
     :anchor="trigger?.element"
     :label="label"
     :aria-describedby="`${id}-text`"
-    @close="open = false"
+    @close="close"
   >
     <p :id="`${id}-text`">{{ text }}</p>
+    <div v-if="$slots.actions" class="situate-info-actions">
+      <slot name="actions" :close="close" />
+    </div>
   </SituatePopover>
 </template>
 
@@ -62,5 +68,8 @@ const open = ref(false);
 }
 .situate-info-popover p {
   margin: 0;
+}
+.situate-info-actions {
+  margin-block-start: var(--situate-space-2);
 }
 </style>

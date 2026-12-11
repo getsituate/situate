@@ -15,6 +15,7 @@ const props = defineProps<{
   page: SyncPage;
   store: SyncStore;
   remote?: SyncRemote;
+  workspaceName?: string;
   status?: SyncStatus;
   canDownloadCopy?: boolean;
 }>();
@@ -58,6 +59,7 @@ const device = computed(() =>
 );
 const labels = {
   stop: [copy.stopSyncTitle, copy.stopSyncAction],
+  "use-local": [copy.keepLocalTitle, copy.keepLocalAction],
   "delete-copy": [copy.deleteSyncCopyTitle, copy.deleteSyncCopy],
   "sign-out": [copy.signOutEverywhereTitle, copy.signOutEverywhere],
   "delete-account": [copy.deleteAccountTitle, copy.deleteAccount],
@@ -76,6 +78,11 @@ const actionIssue = computed(() => {
     return {
       title: copy.reconnectNeedsReconciliationTitle,
       body: copy.reconnectNeedsReconciliationBody,
+    };
+  if (props.page.problem === "previous-copy-unconfirmed")
+    return {
+      title: copy.connectionReview,
+      body: copy.previousCopyUnconfirmed,
     };
   if (props.page.problem === "key-replacement-failed")
     return {
@@ -169,6 +176,12 @@ const destructive = computed(() => isDeletion.value && deleteVerified.value);
           {{ copy.stopSyncPending }}
         </p>
       </div>
+    </template>
+    <template v-else-if="kind === 'use-local'">
+      <p :id="scope">
+        <strong>{{ workspaceName }}</strong>
+      </p>
+      <p :id="effect">{{ copy.keepLocalEffect }}</p>
     </template>
     <template v-else-if="kind === 'revoke'">
       <p :id="scope">

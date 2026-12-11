@@ -14,6 +14,7 @@ pub(super) const PLUGINS: u64 = 3;
 pub(super) const FILE_DRAFTS: u64 = 4;
 pub(super) const SINGLETON_EXPORT_ID: [u8; 32] = [0; 32];
 pub(super) const EXPORT_BYTE_LIMITS: [u64; 4] = [24 << 20, MAX_STAGED_BYTES, 64 << 20, 32 << 20];
+pub(super) const MAX_GIT_PACKS: usize = 128;
 pub(super) const PACK_LIMITS: PackPreflightLimits = PackPreflightLimits {
     pack_bytes: 64 << 20,
     objects: 100_000,
@@ -41,7 +42,7 @@ pub(super) fn manifest_policy(max_payload_bytes: u64) -> ManifestPolicy<'static>
 /// Absence is explicit in the owner record, not an omitted export. Otherwise a
 /// signed but partial inventory could be mistaken for an empty domain.
 pub(super) fn lists_every_domain(manifest: &Manifest) -> bool {
-    manifest.packs.len() == 1
+    (1..=MAX_GIT_PACKS).contains(&manifest.packs.len())
         && manifest.exports.len() == EXPORTS.len()
         && manifest
             .exports
@@ -56,7 +57,8 @@ pub(super) fn fits_domain_limits(manifest: &Manifest) -> bool {
     manifest
         .packs
         .iter()
-        .all(|pack| pack.byte_length <= PACK_LIMITS.pack_bytes)
+        .try_fold(0_u64, |total, pack| total.checked_add(pack.byte_length))
+        .is_some_and(|total| total <= PACK_LIMITS.pack_bytes)
         && manifest
             .exports
             .iter()

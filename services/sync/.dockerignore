@@ -1,9 +1,0 @@
-**
-!Cargo.toml
-!Cargo.lock
-!src/
-!src/**
-!protocol/
-!protocol/Cargo.toml
-!protocol/src/
-!protocol/src/**

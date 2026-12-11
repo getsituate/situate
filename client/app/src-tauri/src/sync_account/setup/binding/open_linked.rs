@@ -159,6 +159,19 @@ impl OpenLinkedBinding {
         })
     }
 
+    pub(in crate::sync_account::setup) fn is_retired(&self) -> bool {
+        self.candidate
+            .store
+            .is_retired(&self.candidate.binding)
+            .unwrap_or(false)
+    }
+
+    pub(in crate::sync_account) fn dispatch_lease(&self) -> io::Result<File> {
+        let lease = self.candidate.store.dispatch_lease()?;
+        self.recheck()?;
+        Ok(lease)
+    }
+
     pub(in crate::sync_account) fn recheck(&self) -> io::Result<()> {
         self.candidate.recheck()
     }

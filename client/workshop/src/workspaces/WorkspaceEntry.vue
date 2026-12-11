@@ -8,6 +8,8 @@ import bend from "../brand/bend/svg/wave-welcome.svg";
 import WorkspaceCreateForm from "./WorkspaceCreateForm.vue";
 import WorkspaceRow from "./WorkspaceRow.vue";
 import type { RunAction, Snapshot, Workspace } from "./api";
+import type { SyncMode } from "../synchronization/model";
+import syncCopy from "../localization/en.synchronization.json";
 import "./workspace-entry.css";
 
 const props = defineProps<{
@@ -20,7 +22,7 @@ const props = defineProps<{
 const emit = defineEmits<{
   back: [];
   opened: [];
-  synchronization: [mode: "bring" | "manage", trigger: HTMLElement];
+  synchronization: [mode: Exclude<SyncMode, "settings">, trigger: HTMLElement];
 }>();
 const creating = defineModel<boolean>("creating", { default: false });
 const removing = defineModel<Workspace | null>("removing", { default: null });
@@ -34,10 +36,10 @@ const appTrigger =
 const appMenuOpen = ref(false);
 const appMenuId = useId();
 const appInitialFocus = ref<"first" | "last">("first");
-function openSynchronization() {
+function openSynchronization(mode: "manage" | "account") {
   appMenuOpen.value = false;
   if (appTrigger.value?.element)
-    emit("synchronization", "manage", appTrigger.value.element);
+    emit("synchronization", mode, appTrigger.value.element);
 }
 function showAppMenu(last = false) {
   appInitialFocus.value = last ? "last" : "first";
@@ -202,10 +204,19 @@ defineExpose({ back });
                 role="menuitem"
                 tabindex="-1"
                 :disabled="busy"
-                @click="openSynchronization"
+                @click="openSynchronization('manage')"
               >
                 Synchronization
               </SituateButton>
+              <SituateButton
+                v-if="synchronizationAvailable && !creating"
+                variant="plain"
+                role="menuitem"
+                tabindex="-1"
+                :disabled="busy"
+                @click="openSynchronization('account')"
+                >{{ syncCopy.accountTitle }}</SituateButton
+              >
               <SituateButton
                 variant="plain"
                 role="menuitem"

@@ -7,7 +7,7 @@ digraph LocalSynchronizationStack {
   inbox [label="Browser"];
   subgraph cluster_stack {
     graph [label="Local Docker Compose project", labelloc=b, style=rounded, color="#6a5c70", fontname="Helvetica", fontsize=15, margin=18];
-    api [label="Rust synchronization service", fillcolor="#eee7f9", color="#6232bc"];
+    api [label="Situate Backend\nSynchronization API", fillcolor="#eee7f9", color="#6232bc"];
     postgres [label="PostgreSQL\nNamed data volume", shape=cylinder];
     mailpit [label="Mailpit"];
     api -> postgres [label="Transactions"];

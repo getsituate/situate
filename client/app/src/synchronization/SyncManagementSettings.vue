@@ -11,6 +11,7 @@ import {
 import { localizeError, t, type MessageKey } from "@situate/localization";
 import { SituateButton } from "@situate/ui";
 import ErrorDialog from "../errors/ErrorDialog.vue";
+import SyncIdentity from "./SyncIdentity.vue";
 import SyncManagementConfirmation from "./SyncManagementConfirmation.vue";
 import SyncSignIn from "./SyncSignIn.vue";
 import { manageChooserCopy, type ChooserSelection } from "./chooserManagement";
@@ -23,6 +24,7 @@ import {
   type ManagementResult,
 } from "./management";
 import type { RestoreCopy } from "./restore";
+import { syncName } from "./sync-names";
 
 const props = defineProps<
   | { scope: string; workspaceName: string; chooser?: never }
@@ -53,6 +55,10 @@ const canChange = computed(
 );
 let active = true;
 let returnTo: HTMLElement | null = null;
+
+function deviceName(device: string) {
+  return syncName(device, devices.value?.devices);
+}
 
 function requestManagement(request: ManagementRequest) {
   if (props.chooser) {
@@ -147,13 +153,15 @@ function showOutcome(reply: ManagementReply) {
     emit("deleted");
   } else {
     const removed = reply.operation.intent.deviceId;
+    announcement.value = t("syncManagement.revoked", {
+      name: deviceName(removed),
+    });
     if (devices.value) {
       devices.value = {
         ...devices.value,
         devices: devices.value.devices.filter((id) => id !== removed),
       };
     }
-    announcement.value = t("syncManagement.revoked", { reference: removed });
   }
 }
 
@@ -350,11 +358,21 @@ function dismissError() {
 <template>
   <section
     class="settings-group sync-management"
+    :class="{ 'sync-utility': !chooser }"
     :aria-labelledby="`${id}-title`"
   >
-    <h3 :id="`${id}-title`" ref="heading" tabindex="-1">
-      {{ t("syncManagement.title") }}
-    </h3>
+    <header class="sync-utility-heading">
+      <component
+        :is="chooser ? 'h3' : 'h4'"
+        :id="`${id}-title`"
+        ref="heading"
+        tabindex="-1"
+      >
+        {{ t("syncManagement.title") }}
+      </component>
+      <slot name="help" />
+    </header>
+    <SyncIdentity v-if="chooser" kind="workspace" :name="workspaceName" />
     <p v-if="deleted" role="status">{{ t("syncManagement.deleted") }}</p>
     <SituateButton
       v-if="!email"
@@ -364,28 +382,32 @@ function dismissError() {
       @click="signingIn = true"
       >{{ t("syncManagement.open") }}</SituateButton
     >
-    <template v-else>
+    <div v-else class="sync-utility-state">
       <p class="sync-management-reference">
         {{ t("syncManagement.account", { email }) }}
       </p>
       <p v-if="busy" role="status">{{ t("workspace.working") }}</p>
       <section v-if="devices && !deleted" :aria-labelledby="`${id}-devices`">
-        <h4 :id="`${id}-devices`">{{ t("syncManagement.devices") }}</h4>
+        <component :is="chooser ? 'h4' : 'h5'" :id="`${id}-devices`">{{
+          t("syncManagement.devices")
+        }}</component>
         <ul v-if="devices.devices.length" class="sync-management-devices">
           <li v-for="device in devices.devices" :key="device">
-            <span class="sync-management-reference">
-              <template v-if="device === devices.currentDeviceId">
-                <strong>{{ t("syncManagement.thisDevice") }}</strong
-                ><br />
-              </template>
-              {{ t("syncManagement.device", { reference: device }) }}
-            </span>
+            <SyncIdentity
+              kind="device"
+              :name="deviceName(device)"
+              :detail="
+                device === devices.currentDeviceId
+                  ? t('syncIdentity.thisMac')
+                  : undefined
+              "
+            />
             <SituateButton
               v-if="device !== devices.currentDeviceId && canChange"
               variant="ghost"
               size="small"
               :aria-label="
-                t('syncManagement.revokeDevice', { reference: device })
+                t('syncManagement.revokeDevice', { name: deviceName(device) })
               "
               :disabled="busy"
               @click="prepareFence(device, $event)"
@@ -404,7 +426,7 @@ function dismissError() {
           outcome.operation.intent.kind === "delete"
             ? t("syncManagement.pendingDeletion")
             : t("syncManagement.pendingFence", {
-                reference: outcome.operation.intent.deviceId,
+                name: deviceName(outcome.operation.intent.deviceId),
               })
         }}
       </p>
@@ -462,7 +484,7 @@ function dismissError() {
         >
       </div>
       <span class="sr-only" role="status">{{ announcement }}</span>
-    </template>
+    </div>
   </section>
   <SyncSignIn
     v-if="signingIn"
@@ -479,6 +501,9 @@ function dismissError() {
     v-if="draft && !error"
     :draft="draft"
     :workspace-name="workspaceName"
+    :device-name="
+      draft.kind === 'fence' ? deviceName(draft.deviceId) : undefined
+    "
     :email="email"
     :busy="busy"
     :code-rejected="codeRejected"
@@ -511,6 +536,9 @@ function dismissError() {
 .sync-management-devices li {
   justify-content: space-between;
   padding-block: var(--situate-space-2);
+}
+.sync-management-devices li + li {
+  border-block-start: var(--situate-stroke-divider) solid var(--situate-line);
 }
 .sync-management-reference {
   min-inline-size: 0;

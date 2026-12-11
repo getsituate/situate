@@ -49,7 +49,7 @@ export const projects = [
   "design",
   "pi",
   "dev-tui",
-  "sync",
+  "backend",
 ];
 
 function git(directory, args) {
@@ -108,10 +108,10 @@ export function affectedProjects(files) {
       continue;
     }
     if (
-      file.startsWith("services/sync/") ||
-      file.startsWith("infrastructure/sync/")
+      file.startsWith("services/backend/") ||
+      file.startsWith("infrastructure/backend/")
     ) {
-      affected.add("sync");
+      affected.add("backend");
       continue;
     }
     if (file.startsWith("tools/")) return [...projects];
@@ -300,37 +300,46 @@ export function suiteInventory(files, host = process.platform) {
       "warnings",
     ]);
   }
-  const syncCargo = (id, kind, args) =>
-    add(id, "sync", kind, "services/sync", "cargo", args);
-  const syncTarget = ["--target-dir", "../../test-results/sync-target"];
-  syncCargo("sync-format", "check", ["fmt", "--all", "--", "--check"]);
-  syncCargo("sync-clippy", "check", [
+  const backendCargo = (id, kind, args) =>
+    add(id, "backend", kind, "services/backend", "cargo", args);
+  const backendTarget = ["--target-dir", "../../test-results/sync-target"];
+  backendCargo("backend-format", "check", ["fmt", "--all", "--", "--check"]);
+  backendCargo("backend-clippy", "check", [
     "clippy",
     "--all-targets",
     "--locked",
-    ...syncTarget,
+    ...backendTarget,
     "--",
     "-D",
     "warnings",
   ]);
-  syncCargo("sync-test", "unit", ["test", "--locked", ...syncTarget]);
-  add("sync-protocol", "sync", "unit", "services/sync/protocol", "cargo", [
-    "test",
-    "--locked",
-    "--features",
-    "client",
-    "--target-dir",
-    "../../../test-results/sync-protocol-target",
-  ]);
-  add("sync-docker", "sync", "integration", "services/sync", "bash", [
+  backendCargo("backend-test", "unit", ["test", "--locked", ...backendTarget]);
+  add(
+    "sync-protocol",
+    "backend",
+    "unit",
+    "services/backend/sync-protocol",
+    "cargo",
+    [
+      "test",
+      "--locked",
+      "--features",
+      "client",
+      "--target-dir",
+      "../../../test-results/sync-protocol-target",
+    ],
+  );
+  add("backend-docker", "backend", "integration", "services/backend", "bash", [
     "docker-smoke.sh",
   ]);
-  add("sync-preflight", "sync", "unit", "infrastructure/sync", "python3", [
-    "-B",
-    "-m",
-    "unittest",
-    "test_preflight",
-  ]);
+  add(
+    "backend-preflight",
+    "backend",
+    "unit",
+    "infrastructure/backend",
+    "python3",
+    ["-B", "-m", "unittest", "test_preflight"],
+  );
   const npm = (script) =>
     host === "win32"
       ? ["cmd.exe", ["/d", "/s", "/c", `npm run ${script}`]]
@@ -1087,7 +1096,7 @@ export function suiteEnvironment(
     ...(cacheRust ? compilerCacheEnvironment(cargo) : cargo),
     CI: "true",
   };
-  if (suite.project === "sync" && suite.command === "cargo")
+  if (suite.project === "backend" && suite.command === "cargo")
     env.RUSTUP_TOOLCHAIN = "1.98.1";
   if (suite.id === "client-native-compatibility") {
     env.SITUATE_ONBOARDING_HANDOFF_ONLY = "1";

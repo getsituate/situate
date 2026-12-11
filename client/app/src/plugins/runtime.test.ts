@@ -895,6 +895,19 @@ describe("plugin UI runtime", () => {
     expect(runtime.getToolDescriptors()).toEqual([descriptor]);
   });
 
+  it("does not invalidate loaded plugins while a source writer holds the history", async () => {
+    const { runtime } = setup();
+    await runtime.ready;
+    const inventory = runtime.state.plugins;
+    mocks.invoke.mockRejectedValueOnce("native.plugins.stateBusy");
+
+    await runtime.synchronizeInventory();
+
+    expect(runtime.state.status).toBe("ready");
+    expect(runtime.state.plugins).toBe(inventory);
+    expect(runtime.getToolDescriptors()).toEqual([descriptor]);
+  });
+
   it("retains confirmed inventory on read failure and reconciles on retry", async () => {
     const { runtime } = setup();
     await runtime.ready;

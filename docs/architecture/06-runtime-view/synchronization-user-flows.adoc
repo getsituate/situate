@@ -62,30 +62,30 @@ See link:{architecture-repository-root}/requirements/data/requirements/REQ-0013-
 
 The first upload has completed. The user wants to open the same workspace on a device that does not have a local copy. The workspace entry window offers *Bring a workspace from sync* alongside the actions for creating a workspace or opening a local folder.
 
-image::{architecture-diagrams-root}/open-synced-workspace.svg["The user signs in if needed, selects a workspace, and gets access by approving the request on an authorized device or entering the workspace recovery key. They confirm a local folder, download the workspace, and open it once the download is ready."]
+image::{architecture-diagrams-root}/open-synced-workspace.svg["After sign-in and workspace selection, the user confirms a local folder if access is already verified. Otherwise they first get approval on an authorized device or use the workspace recovery key. The workspace opens once the local copy is ready."]
 
 ===== Get access to the workspace
 
-After signing in, the user selects the workspace. The app shows *Approve on another device* first and keeps *Use recovery key* visible on the same screen. The user can choose the recovery key directly without first sending an approval request. A device that already has access to this workspace can approve a verified request; the recovery key for a different workspace cannot unlock it. See <<approve-sync-on-a-second-desktop,desktop pairing>> for the verification interaction and <<authorizing-a-synchronization-device>> for the technical flow.
+After signing in, the user selects the workspace. If this device already has verified access, Situate opens the destination choice. Otherwise it shows *Send device request* first and keeps *Use recovery key* visible on the same screen. The user can choose the recovery key directly without first sending an approval request. A device that already has access to this workspace can approve a verified request; the recovery key for a different workspace cannot unlock it. See <<approve-sync-on-a-second-desktop,desktop pairing>> for the verification interaction and <<authorizing-a-synchronization-device>> for the technical flow.
 
-If the request is rejected or expires, the app explains that access was not granted. The user can try again or use the workspace recovery key. *Can’t unlock this workspace?* explains why the workspace remains locked if neither method is available. The download flow does not offer a sync restart from a local folder.
+If the new device receives approval but cannot confirm access, the user can select the same workspace to check that approval again. Situate does not send a new request while the original result remains unknown. If access was denied, the user can try again or use the workspace recovery key. *Can’t unlock this workspace?* explains why the workspace remains locked if neither method is available. The download flow does not offer a sync restart from a local folder.
 
 [[approve-sync-on-a-second-desktop]]
 ===== Approve a second desktop device
 
-On a computer that already has access, the workspace's *Synchronization* settings show its workspace and device references. The user matches those references in the chooser on the new computer and requests access. On the authorized computer, the user chooses *Review device requests* and selects the request by the device and request references shown on the new computer. The service does not receive workspace or device names for this selection.
+image::{architecture-diagrams-root}/approve-sync-device.svg["On the new computer, choose the workspace and another computer by name and send a request. Review the named request on the connected computer. Confirm on both computers only if the codes match. A mismatch leaves the workspace locked."]
 
-Both computers show a short verification code. The user confirms on both computers only if the codes match. A matching reference identifies what to review; only code comparison verifies the pairing. Closing the dialog without confirming leaves the requester without access. This flow requires neither a camera nor a phone.
+The *Connect another device* section in *Synchronization* settings shows the names to look for on the new computer. The client derives these names from existing identifiers; it does not send local workspace names or computer names to the service.
 
-image::{architecture-diagrams-root}/approve-sync-device.svg["The user matches workspace and device references on the new computer and requests access. On an authorized computer they review the matching request. If the codes match, the user confirms on both computers. A mismatch leaves the workspace locked."]
+The names help users find the right request. Only the code comparison verifies it. Closing the dialog without confirming leaves the requester without access. Neither a camera nor a phone is needed.
 
-If the request fails, expires, or is rejected, the workspace stays locked on the new device. The user can start a new request or use the workspace recovery key. The verification code is for this pairing attempt; it is not the email sign-in code or the workspace recovery key. Pairing verification must be independent of the service. In <<synchronization-key-protocol-v1,the proposed v1 protocol>>, the user confirms the comparison on both devices. See also <<adr-0029>>.
+If another sync action temporarily blocks confirmation before it is sent, the same comparison remains available for another click. A rejected or expired request leaves the workspace locked. The verification code is for this pairing attempt; it is not the email sign-in code or the workspace recovery key. Pairing verification must be independent of the service. In <<synchronization-key-protocol-v1,the proposed v1 protocol>>, the user confirms the comparison on both devices. See also <<adr-0029>>.
 
 A future authorized mobile device could scan a pairing QR code shown on the new computer. The code would identify the pairing attempt, not contain a usable workspace key or a recovery key. QR-assisted approval does not replace a camera-free route on desktop.
 
 ===== Download and open
 
-Situate proposes a location and shows the full destination path. The user can choose another location from the *Save in* row. Only *Download and open* starts the transfer. If it is interrupted, the user can resume it to the same destination; Situate opens the workspace only after the local copy is ready. Device-local AI settings and credentials are not copied.
+Situate proposes a location and shows the full destination path. The user can choose another location from the *Save in* row. Only *Download and open* starts the transfer. If interrupted, the user can resume to the same destination. If Situate already installed the folder but did not open it, retry finishes opening that original folder from its verified installation record. Any newer changes are integrated by normal synchronization. Device-local AI settings and credentials are not copied.
 
 If a matching local copy already exists, the user can <<reconnect-an-existing-local-copy,reconnect it>> or choose another folder to download a separate copy. The separate download does not modify the existing folder or include its unsynced changes.
 
@@ -111,7 +111,9 @@ Situate reconciles the local and synced changes before uploading a new shared st
 [[sign-in-for-synchronization]]
 ==== Sign in or create an account for synchronization
 
-Account setup and sign-in take place in the app. The initial service asks for an email address but no name or other profile details. It has no browser-based account flows.
+Account setup and sign-in take place in the app. Open *Situate account* in Settings or from the workspace chooser to see the saved sign-in. *Synchronization* in workspace settings shows the connection for that workspace. A saved sign-in does not replace a workspace connection, even if the addresses match.
+
+The initial service asks for an email address but no name or other profile details. It has no browser-based account flows.
 
 image::{architecture-diagrams-root}/sign-in-for-sync.svg["A sync task can reuse a usable saved session. Without one, the user verifies their sign-in inbox with an email code before continuing, or cancels."]
 
@@ -220,7 +222,7 @@ Users can manage devices for the open workspace in its <<synchronization-setting
 
 image::{architecture-diagrams-root}/manage-synced-workspace-devices.svg["The user signs in if needed, selects a workspace on the Synchronization page and sees which devices have access. They select a device and confirm revocation without having to unlock the workspace. Cancelling leaves access unchanged. Confirming revocation stops the device from syncing this workspace."]
 
-The overview lists the workspaces connected to the official service. For each workspace, it shows which devices can synchronize it. The list identifies each device and marks the current one when present. Workspace content remains in the workspace itself; the overview does not display notes, files or chats. After signing in, the user can see the workspace and device lists and revoke device access even on a new device that has not unlocked any workspace. This lets the user remove a lost device without opening workspace content. The pilot identifies workspaces and devices by opaque references rather than sending their names to the service. Reading the synchronized content still requires <<authorizing-a-synchronization-device,authorizing the new device for the workspace>>.
+The overview lists the workspaces connected to the official service. For each workspace, it shows which devices can synchronize it. The list identifies each device and marks the current one when present. Workspace content remains in the workspace itself; the overview does not display notes, files or chats. After signing in, the user can see the workspace and device lists and revoke device access even on a new device that has not unlocked any workspace. This lets the user remove a lost device without opening workspace content. The client displays names derived from the service's opaque identifiers, without sending workspace names or computer names to the service. Reading the synchronized content still requires <<authorizing-a-synchronization-device,authorizing the new device for the workspace>>.
 
 The user revokes access for one device in one workspace at a time. Before revoking access, Situate identifies the workspace and device and explains the effect: that device can no longer upload or download changes for this workspace through the service. This does not sign the device out of the account, change its access to other workspaces, or erase content already on it. The workspace and its copies remain intact. Situate reports revocation only once the service confirms it; if the result is unclear, it does not show the device as removed.
 
@@ -274,6 +276,17 @@ The user wants to keep a workspace on this device without sending or receiving f
 image::{architecture-diagrams-root}/use-workspace-locally.svg["The user selects the workspace and chooses to stop syncing on this device. Cancelling leaves synchronization unchanged. Confirming keeps the local copy and stops synchronization here without affecting other devices."]
 
 Before confirming, the user sees which workspace and device are affected and whether local changes are still pending. Confirming keeps the workspace folder and all local changes. It does not remove the copy held by the service, stop synchronization on other devices, or sign the user out. Cancelling leaves the connection unchanged. The user can <<reconnect-an-existing-local-copy,reconnect the local copy>> later.
+
+[[previous-sync-connection-unavailable]]
+==== Keep working when the previous sync connection is unavailable
+
+image::{architecture-diagrams-root}/sync-unavailable-connection.svg["Keep working locally preserves the folder and stops using the previous connection on this device. A separate setup reviews the current account and folder, requires a new recovery key, and uploads a new synced copy."]
+
+When a workspace is linked to a different sync service or the saved sign-in belongs to a different account, *Synchronization* explains why the previous connection is unavailable. Signing in to the current service does not resume a connection to another service.
+
+If the service cannot verify access to the copy for the linked account, *Check access* retries the existing connection without replacing it. This result does not establish that the account or copy was deleted. Situate reports account deletion only when this device recorded the service’s confirmation for the linked account. If the existing connection only needs a new session, signing in again with the linked account remains available.
+
+*Keep working locally* needs no sign-in or service request. It retires only this device’s connection and preserves its records, the workspace folder, and unsynced changes. It does not delete the synced copy or change access on another device. *Set up synchronization again* creates a separate copy from local content; it neither replaces the previous copy nor retrieves changes that exist only there. Other devices use the normal <<authorizing-a-synchronization-device,device authorization flow>> to join the new copy.
 
 [[delete-a-workspace-from-sync]]
 ==== Delete a workspace from the synchronization service

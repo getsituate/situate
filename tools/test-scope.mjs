@@ -65,9 +65,11 @@ export function suiteHost(suite) {
 
 export function suiteExecution(suite) {
   if (
-    ["client-docker-context", "design-website-hosting", "sync-docker"].includes(
-      suite.id,
-    )
+    [
+      "client-docker-context",
+      "design-website-hosting",
+      "backend-docker",
+    ].includes(suite.id)
   )
     return "host-docker";
   return suiteHost(suite) === "linux" ? "container" : "native";

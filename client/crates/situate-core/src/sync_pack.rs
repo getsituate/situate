@@ -14,11 +14,13 @@ mod ordinary_writer;
 mod preflight;
 mod worker;
 
+pub(crate) use decode::decode_authenticated_packs;
 pub use decode::{DecodedPack, DecodedPackObject, decode_authenticated_pack};
+pub(crate) use materialize::materialize_decoded_packs;
 pub use materialize::{MaterializedPack, materialize_decoded_pack};
 mod graph;
 
-pub(crate) use ordinary_writer::export_verified_ordinary_objects;
+pub(crate) use ordinary_writer::{export_selected_objects, export_verified_ordinary_objects};
 pub use preflight::{PackObjectKind, PackPreflight, PackPreflightLimits, preflight_ordinary_pack};
 pub use worker::{preflight_authenticated_pack_isolated, run_pack_preflight_worker};
 
@@ -33,7 +35,7 @@ fn write_loose_header(mut output: impl Write, kind: PackObjectKind, bytes: u64) 
 
 const MAX_PACK_OBJECTS: usize = 1_000_000;
 const PACK_V2: &[u8; 8] = b"PACK\0\0\0\x02";
-const NETWORK_PREFLIGHT_CAPS: PackPreflightLimits = PackPreflightLimits {
+pub(crate) const NETWORK_PREFLIGHT_CAPS: PackPreflightLimits = PackPreflightLimits {
     pack_bytes: 64 * 1024 * 1024,
     objects: 100_000,
     object_bytes: 64 * 1024 * 1024,
@@ -41,7 +43,7 @@ const NETWORK_PREFLIGHT_CAPS: PackPreflightLimits = PackPreflightLimits {
 };
 
 #[cfg(target_os = "macos")]
-fn clamp_network_limits(limits: PackPreflightLimits) -> PackPreflightLimits {
+pub(crate) fn clamp_network_limits(limits: PackPreflightLimits) -> PackPreflightLimits {
     PackPreflightLimits {
         pack_bytes: limits.pack_bytes.min(NETWORK_PREFLIGHT_CAPS.pack_bytes),
         objects: limits.objects.min(NETWORK_PREFLIGHT_CAPS.objects),

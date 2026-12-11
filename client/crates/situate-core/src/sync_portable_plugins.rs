@@ -5,7 +5,7 @@ use crate::plugins::portable::{ExistingPluginChange, Records};
 use cap_fs_ext::DirExt;
 use cap_std::{ambient_authority, fs::Dir};
 use serde::{Deserialize, Serialize};
-use std::{io, path::Path};
+use std::{borrow::Cow, io, path::Path};
 
 mod source_ancestry;
 pub use source_ancestry::{
@@ -27,11 +27,52 @@ struct Bundle {
 /// Unrecognized or incomplete state blocks the entire capture. Only bounded,
 /// single-branch loose histories and recognized package formats are supported.
 pub fn capture(root: &Path) -> io::Result<Vec<u8>> {
-    let records = Records::capture(root)?;
-    if records != Records::capture(root)? {
+    capture_records(root, true)
+}
+
+pub fn capture_portable(root: &Path) -> io::Result<Vec<u8>> {
+    capture_records(root, false)
+}
+
+fn capture_records(root: &Path, include_activation: bool) -> io::Result<Vec<u8>> {
+    let records = Records::capture(root, include_activation)?;
+    if records != Records::capture(root, include_activation)? {
         return Err(io::Error::other("Plugin records changed during capture"));
     }
     records.validate()?;
+    encode(records)
+}
+
+/// Accepts the historical v1 bundle without interpreting its device's activation
+/// as part of the comparable plugin state. The original bundle is still needed
+/// to verify its signed payload digest or to retain detached receipts on restore.
+pub fn portable_projection(verified_bundle: &[u8]) -> io::Result<Vec<u8>> {
+    let bundle = decode(verified_bundle)?;
+    bundle.records.validate()?;
+    encode(bundle.records.without_activation())
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Deserialize, Serialize, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct PluginProjection {
+    pub wire: [u8; 32],
+    pub portable: [u8; 32],
+}
+
+pub fn projection_digests(bytes: &[u8]) -> io::Result<PluginProjection> {
+    use ring::digest::{SHA256, digest};
+    fn sha256(bytes: &[u8]) -> [u8; 32] {
+        let hash = digest(&SHA256, bytes);
+        hash.as_ref().try_into().expect("SHA256 digest length")
+    }
+    let projected = zeroize::Zeroizing::new(portable_projection(bytes)?);
+    Ok(PluginProjection {
+        wire: sha256(bytes),
+        portable: sha256(&projected),
+    })
+}
+
+fn encode(records: Records) -> io::Result<Vec<u8>> {
     let bytes = serde_json::to_vec(&Bundle {
         version: 1,
         records,
@@ -111,6 +152,7 @@ pub struct PluginChange<'a> {
     id: String,
     original: &'a [u8],
     operation: PluginInstall,
+    target: Cow<'a, Records>,
 }
 
 enum PluginInstall {
@@ -125,9 +167,36 @@ enum PluginInstall {
 
 impl StagedPlugins {
     pub fn plan_change<'a>(&'a self, original: &'a [u8]) -> io::Result<Option<PluginChange<'a>>> {
+        self.records
+            .as_ref()
+            .map(|records| self.plan(original, Cow::Borrowed(records)))
+            .transpose()
+            .map(Option::flatten)
+    }
+
+    pub fn plan_portable_change<'a>(
+        &'a self,
+        root: &Path,
+        original: &'a [u8],
+    ) -> io::Result<Option<PluginChange<'a>>> {
         let Some(records) = &self.records else {
             return Ok(None);
         };
+        let Some(change) = self.plan(original, Cow::Owned(records.clone().without_activation()))?
+        else {
+            return Ok(None);
+        };
+        if change.blocked_by_activation(root)? {
+            return Ok(None);
+        }
+        Ok(Some(change))
+    }
+
+    fn plan<'a>(
+        &'a self,
+        original: &'a [u8],
+        records: Cow<'a, Records>,
+    ) -> io::Result<Option<PluginChange<'a>>> {
         let before = decode(original)?;
         let (id, operation) = if let Some(id) = records.added_inactive_package(&before.records)? {
             (id, PluginInstall::Add)
@@ -148,6 +217,7 @@ impl StagedPlugins {
             id,
             operation,
             original,
+            target: records,
         }))
     }
 }
@@ -157,6 +227,17 @@ impl PluginChange<'_> {
         &self.id
     }
 
+    fn includes_activation(&self) -> bool {
+        matches!(self.target, Cow::Borrowed(_))
+    }
+
+    fn blocked_by_activation(&self, root: &Path) -> io::Result<bool> {
+        if self.includes_activation() || matches!(self.operation, PluginInstall::Add) {
+            return Ok(false);
+        }
+        crate::plugins::runtime::may_be_active(root, &self.id).map_err(io::Error::other)
+    }
+
     /// The caller holds the workspace operation lease, including scheduling and plugin writers.
     pub fn install(self, root: &Path) -> io::Result<()> {
         let storage = crate::ai_storage::Storage::open(root, "portable-plugin-install")
@@ -164,7 +245,10 @@ impl PluginChange<'_> {
         let _lock = storage
             .lock_named("plugin-state.lock")
             .map_err(io::Error::other)?;
-        if capture(root)? != self.original {
+        let include_activation = self.includes_activation();
+        if self.blocked_by_activation(root)?
+            || capture_records(root, include_activation)? != self.original
+        {
             return Err(io::ErrorKind::WouldBlock.into());
         }
         let marker = open_workspace_marker(root)?;
@@ -192,8 +276,8 @@ impl PluginChange<'_> {
             }
         }
         confirm_plugin_addition(root)?;
-        let installed = Records::capture(root)?;
-        if Some(&installed) != self.stage.records.as_ref() {
+        let installed = Records::capture(root, include_activation)?;
+        if installed != *self.target {
             return Err(io::ErrorKind::WouldBlock.into());
         }
         Ok(())

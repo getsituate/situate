@@ -156,6 +156,15 @@ impl PinStore {
         decide(self.load_locked()?)
     }
 
+    /// Inspect the installed pin without discarding a staged replacement.
+    pub fn try_load_preserved(&self) -> io::Result<Pin> {
+        let lock = self.lock_file()?;
+        lock.try_lock().map_err(io::Error::from)?;
+        let pin = self.read_pin()?.ok_or(io::ErrorKind::NotFound)?;
+        self.flush()?;
+        Ok(pin)
+    }
+
     fn load_locked(&self) -> io::Result<Pin> {
         let pin = self.read_pin()?.ok_or(io::ErrorKind::NotFound)?;
         self.discard_stage()?;

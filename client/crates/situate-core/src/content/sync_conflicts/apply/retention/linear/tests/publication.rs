@@ -58,6 +58,7 @@ fn publish(capture: CapturedGitHistory, stage: &Path) -> ValidatedGitHistory {
             chunks: vec![Chunk {
                 origin: revision,
                 unit: unit.reference,
+                segment: None,
             }],
         }],
         exports: vec![],
@@ -129,7 +130,7 @@ fn publish(capture: CapturedGitHistory, stage: &Path) -> ValidatedGitHistory {
 fn fixture(name: &str) -> Vec<u8> {
     include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../../../services/sync/protocol/tests/vectors/manifest_v1.txt"
+        "/../../../services/backend/sync-protocol/tests/vectors/manifest_v1.txt"
     ))
     .lines()
     .filter_map(|line| line.split_once(' '))

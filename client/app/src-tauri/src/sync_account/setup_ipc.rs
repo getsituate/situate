@@ -12,6 +12,10 @@ use zeroize::Zeroizing;
 )]
 pub(crate) enum Request {
     Status,
+    UseLocal {
+        binding_id: Uuid,
+        reason: PreviousReason,
+    },
     Prepare {
         email: String,
         attempt_id: Uuid,
@@ -38,6 +42,9 @@ pub(crate) enum Reply {
         #[cfg(target_os = "macos")]
         #[serde(skip_serializing_if = "Option::is_none")]
         transfer: Option<Transfer>,
+        #[cfg(target_os = "macos")]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        previous: Option<Previous>,
     },
     #[cfg(target_os = "macos")]
     Key {
@@ -70,6 +77,27 @@ pub(crate) enum Status {
     Published,
     #[cfg(target_os = "macos")]
     Linked,
+    #[cfg(target_os = "macos")]
+    PreviousUnavailable,
+    #[cfg(target_os = "macos")]
+    LocalAfterPrevious,
+}
+
+#[cfg(target_os = "macos")]
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Previous {
+    pub binding_id: Uuid,
+    pub reason: PreviousReason,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum PreviousReason {
+    ServiceChanged,
+    AccountChanged,
+    AccessUnknown,
+    AccountDeleted,
 }
 
 #[cfg(target_os = "macos")]
@@ -136,6 +164,10 @@ pub(crate) async fn workspace_sync_setup<R: tauri::Runtime>(
         let _ = (webview, scope);
         match request {
             Request::Status => Ok(Reply::Status { status: None }),
+            Request::UseLocal { binding_id, reason } => {
+                let _ = (binding_id, reason);
+                Err("syncSetup.useLocalFailed".into())
+            }
             Request::Prepare { email, attempt_id }
             | Request::ResumeUpload { email, attempt_id } => {
                 let _ = (email, attempt_id);
@@ -200,6 +232,42 @@ mod tests {
             .unwrap();
         assert_eq!(status, json!({ "kind": "status", "status": null }));
         let attempt = Uuid::new_v4();
+        assert_eq!(
+            invoke(
+                json!({ "action": "useLocal", "bindingId": attempt, "reason": "serviceChanged" })
+            )
+            .err()
+            .unwrap(),
+            json!("syncSetup.useLocalFailed")
+        );
+        let no_reason = invoke(json!({ "action": "useLocal", "bindingId": attempt }));
+        assert!(
+            no_reason
+                .err()
+                .unwrap()
+                .as_str()
+                .unwrap()
+                .contains("reason")
+        );
+        let generic =
+            invoke(json!({ "action": "useLocal", "bindingId": attempt, "reason": "unavailable" }));
+        assert!(
+            generic
+                .err()
+                .unwrap()
+                .as_str()
+                .unwrap()
+                .contains("unavailable")
+        );
+        let no_ticket = invoke(json!({ "action": "useLocal", "reason": "serviceChanged" }));
+        assert!(
+            no_ticket
+                .err()
+                .unwrap()
+                .as_str()
+                .unwrap()
+                .contains("bindingId")
+        );
         let prepared = invoke(
             json!({ "action": "prepare", "email": "tester@example.test", "attemptId": attempt }),
         );

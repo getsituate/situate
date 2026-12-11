@@ -32,6 +32,62 @@ const BEARER: &str = "b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1
 const ADDRESS: &str = "  Person+sync@EXAMPLE.TEST  ";
 const OTHER_ADDRESS: &str = "person+sync@example.test";
 
+#[tokio::test(start_paused = true)]
+async fn record_admission_uses_the_current_session_after_a_busy_lease() {
+    for signing_out in [false, true] {
+        let data = tempfile::tempdir().unwrap();
+        let vault_dir = tempfile::tempdir().unwrap();
+        let vault = Arc::new(TestVault(vault_dir.path().to_owned()));
+        vault.write("fixture-bearer", &[42; 32]).unwrap();
+        let session = RecordSession {
+            lock_path: data.path().join("sync-account-local-v1/account.lock"),
+            markers: SessionMarkers::new(data.path(), "fixture"),
+            bearer_key: "fixture-bearer".into(),
+            vault,
+            worker: Arc::new(Semaphore::new(1)),
+        };
+        let lease = lock_account(&session.lock_path).unwrap();
+        let mut admission = Box::pin(session.admit());
+        tokio::select! {
+            biased;
+            _ = &mut admission => panic!("Admission finished while the account was occupied"),
+            _ = tokio::task::yield_now() => (),
+        }
+        if signing_out {
+            session.markers.begin_sign_out().unwrap();
+        }
+        drop(lease);
+        let result = admission.await;
+        if signing_out {
+            assert!(matches!(result, Err(RecordError::SessionExpired)));
+        } else {
+            let (held, bearer, _worker) = result.unwrap();
+            assert_eq!(bearer, "2a".repeat(32));
+            assert!(matches!(
+                lock_account(&session.lock_path),
+                Err(Reason::Busy)
+            ));
+            drop(held);
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_lease_that_stays_occupied_reports_busy_within_the_admission_budget() {
+    let data = tempfile::tempdir().unwrap();
+    let session = RecordSession {
+        lock_path: data.path().join("account.lock"),
+        markers: SessionMarkers::new(data.path(), "fixture"),
+        bearer_key: "fixture-bearer".into(),
+        vault: Arc::new(TestVault(data.path().to_owned())),
+        worker: Arc::new(Semaphore::new(1)),
+    };
+    let _lease = lock_account(&session.lock_path).unwrap();
+    let started = tokio::time::Instant::now();
+    assert!(matches!(session.admit().await, Err(RecordError::Busy)));
+    assert!(started.elapsed() < Duration::from_secs(1));
+}
+
 #[tokio::test]
 async fn looking_for_saved_sign_ins_does_not_create_account_storage() {
     let data = tempfile::tempdir().unwrap();

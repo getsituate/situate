@@ -25,6 +25,48 @@ static STEP: OnceLock<&str> = OnceLock::new();
 static VAULT: OnceLock<Mutex<SecKeychain>> = OnceLock::new();
 static NO_DIALOGS: OnceLock<KeychainUserInteractionLock> = OnceLock::new();
 static LEGACY_SIGN_IN_LEASE: Mutex<Option<fs::File>> = Mutex::new(None);
+static QUOTA_CAPTURE_FAULT: Mutex<Option<QuotaCaptureFault>> = Mutex::new(None);
+static CAPTURE_POLLS: Mutex<&str> = Mutex::new("idle");
+static POLLS_FINISHED: std::sync::Condvar = std::sync::Condvar::new();
+
+pub(crate) fn pause_for_capture_polls() -> bool {
+    if STEP.get() != Some(&"receiver") {
+        return false;
+    }
+    let mut phase = CAPTURE_POLLS.lock().expect("capture poll lock");
+    if *phase != "armed" {
+        return false;
+    }
+    *phase = "paused";
+    let (mut phase, _) = POLLS_FINISHED
+        .wait_timeout_while(phase, Duration::from_secs(20), |phase| *phase == "paused")
+        .expect("capture poll wait");
+    if *phase != "released" {
+        *phase = "timedOut";
+        return false;
+    }
+    true
+}
+
+pub(crate) fn complete_capture_polls() {
+    *CAPTURE_POLLS.lock().expect("capture poll lock") = "captured";
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum QuotaCaptureFault {
+    StorageFull,
+    SnapshotLimit,
+}
+
+pub(crate) fn quota_capture_fault(staging: &Path) -> Option<QuotaCaptureFault> {
+    if STEP.get() == Some(&"quota-local")
+        && staging.parent() == Some(std::env::temp_dir().as_path())
+    {
+        *QUOTA_CAPTURE_FAULT.lock().expect("quota fault lock")
+    } else {
+        None
+    }
+}
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -39,7 +81,18 @@ struct Handoff {
 pub(crate) fn reuses_profile() -> bool {
     matches!(
         STEP.get().copied(),
-        Some("returning" | "replace-key" | "receiver-resume" | "resume-setup" | "quota-check")
+        Some(
+            "returning"
+                | "previous-connection"
+                | "local-after-previous"
+                | "replace-key"
+                | "receiver-resume"
+                | "resume-setup"
+                | "resume-restore"
+                | "quota-check"
+                | "quota-local"
+                | "copy-deletion-reopen"
+        )
     )
 }
 
@@ -76,7 +129,10 @@ pub(crate) fn after_first_staged_unit(uploaded: u64, total: u64) {
 }
 
 pub(crate) fn returning_trace(stage: &'static str) {
-    if STEP.get() == Some(&"returning") {
+    if matches!(
+        STEP.get().copied(),
+        Some("returning" | "publisher" | "receiver" | "receiver-resume")
+    ) {
         super::progress("", stage, serde_json::Value::Null);
     }
 }
@@ -116,14 +172,19 @@ pub(crate) fn prepare_context(
         "setup" => "setup",
         "resume-setup" => "resume-setup",
         "returning" => "returning",
+        "previous-connection" => "previous-connection",
+        "local-after-previous" => "local-after-previous",
         "replace-key" => "replace-key",
         "quota-setup" => "quota-setup",
         "quota-check" => "quota-check",
+        "quota-local" => "quota-local",
         "quota-restore" => "quota-restore",
         "restore" => "restore",
+        "resume-restore" => "resume-restore",
         "restart" => "restart",
         "restart-restore" => "restart-restore",
         "copy-deletion" => "copy-deletion",
+        "copy-deletion-reopen" => "copy-deletion-reopen",
         "account-deletion" => "account-deletion",
         "publisher" => "publisher",
         "receiver" => "receiver",
@@ -136,9 +197,16 @@ pub(crate) fn prepare_context(
     };
     let owner = std::env::var("SITUATE_SMOKE_OWNER").map_err(|_| INVALID)?;
     let root = parent.join(match step {
-        "returning" | "replace-key" | "resume-setup" => "setup",
+        "returning"
+        | "previous-connection"
+        | "local-after-previous"
+        | "replace-key"
+        | "resume-setup" => "setup",
+        "resume-restore" => "restore",
         "quota-check" => "quota-setup",
+        "quota-local" => "quota-restore",
         "receiver-resume" => "receiver",
+        "copy-deletion-reopen" => "copy-deletion",
         _ => step,
     });
     if !cfg!(debug_assertions)
@@ -239,7 +307,14 @@ pub(super) fn service(
             .create(&keychain)?;
         if matches!(
             STEP.get().copied(),
-            Some("setup" | "receiver" | "quota-setup")
+            Some(
+                "setup"
+                    | "receiver"
+                    | "restore"
+                    | "quota-setup"
+                    | "quota-restore"
+                    | "copy-deletion"
+            )
         ) {
             write_private(&password_file, &password)?;
         }
@@ -268,7 +343,7 @@ pub(super) fn service(
             }
             let conversations = situate_core::ai_storage::Storage::open(path, &location.id)?;
             seed_conversations(&conversations)?;
-            seed_plugin_history(path)?;
+            seed_plugin_history(path, "garden-review")?;
             let marker = path.join(".situate");
             fs::write(
                 marker.join("appearance.json"),
@@ -288,9 +363,13 @@ pub(super) fn service(
         }
         if publisher() {
             use situate_core::content::{OperationOutcome, SaveOutcome};
+            seed_legacy_device_activation(path)?;
             let conversations = situate_core::ai_storage::Storage::open(path, &location.id)?;
             conversations.create_conversation("garden-00", "Earlier garden work")?;
             seed_work_history(&conversations)?;
+            if std::env::var("SITUATE_SMOKE_SEED_PAIRED_PLUGIN").as_deref() == Ok("1") {
+                seed_plugin_history(path, "initial-garden-review")?;
+            }
             if !matches!(
                 files.create_folder("seed-bed")?,
                 OperationOutcome::Complete { .. }
@@ -391,18 +470,39 @@ fn seed_work_history(storage: &situate_core::ai_storage::Storage) -> Result<(), 
     Ok(())
 }
 
-fn seed_plugin_history(path: &Path) -> Result<(), String> {
-    use situate_core::plugins::{
-        scheduling::{Action, CatchUp, Definition, Rule, store},
-        sources,
-    };
-    let id = "garden-review";
+fn seed_legacy_device_activation(path: &Path) -> Result<(), String> {
+    use situate_core::plugins::{runtime, sources};
+    let id = "garden-notes";
     sources::create(path, id)?;
     sources::write(
         path,
         id,
         "plugin.json",
-        r#"{"id":"garden-review","schemaVersion":3,"name":"Garden Review","description":"Synthetic garden review","skills":["SKILL.md"]}"#,
+        r#"{"id":"garden-notes","schemaVersion":3,"name":"Garden Notes","description":"Garden notes skill","skills":["SKILL.md"]}"#,
+        None,
+    )?;
+    sources::write(path, id, "SKILL.md", "Keep a list of seedlings.\n", None)?;
+    let listing = runtime::list(path)?;
+    runtime::set_enabled(path, id, true, listing.revision.as_deref())?;
+    runtime::prepare(path)?;
+    Ok(())
+}
+
+fn seed_plugin_history(path: &Path, id: &str) -> Result<(), String> {
+    use situate_core::plugins::{
+        scheduling::{Action, CatchUp, Definition, Rule, store},
+        sources,
+    };
+    sources::create(path, id)?;
+    sources::write(
+        path,
+        id,
+        "plugin.json",
+        &serde_json::json!({
+            "id": id, "schemaVersion": 3, "name": "Garden Review",
+            "description": "Review garden notes", "skills": ["SKILL.md"]
+        })
+        .to_string(),
         None,
     )?;
     sources::write(path, id, "SKILL.md", "Review the garden notes.\n", None)?;
@@ -476,6 +576,15 @@ async fn code(
     expected: usize,
     subject: Option<&str>,
 ) -> Result<String, &'static str> {
+    code_for(handoff, &handoff.email, expected, subject).await
+}
+
+async fn code_for(
+    handoff: &Handoff,
+    email: &str,
+    expected: usize,
+    subject: Option<&str>,
+) -> Result<String, &'static str> {
     let origin = format!("http://127.0.0.1:{}", handoff.mail_port);
     let http = reqwest::Client::builder()
         .no_proxy()
@@ -508,7 +617,7 @@ async fn code(
                     .as_array()
                     .into_iter()
                     .flatten()
-                    .any(|address| address["Address"] == handoff.email)
+                    .any(|address| address["Address"] == email)
                     && subject.is_none_or(|subject| message["Subject"] == subject)
             })
             .collect();
@@ -602,6 +711,102 @@ fn write_private(path: &Path, contents: &str) -> Result<String, &'static str> {
     Ok(String::new())
 }
 
+fn deletion_journal(data: &Path) -> Result<String, &'static str> {
+    use sha2::{Digest, Sha256};
+    use situate_core::sync_mutation_journal::MutationJournal;
+    use situate_sync_protocol::CopyManagementAction;
+
+    let mut pending = None;
+    for entry in fs::read_dir(data.join("sync-mutation-journal")).map_err(|_| INVALID)? {
+        let path = entry.map_err(|_| INVALID)?.path();
+        if path.extension().and_then(|value| value.to_str()) != Some("pending") {
+            continue;
+        }
+        if pending.replace(path).is_some() {
+            return Err(INVALID);
+        }
+    }
+    let path = pending.ok_or(INVALID)?;
+    let binding = path
+        .file_stem()
+        .and_then(|value| value.to_str())
+        .ok_or(INVALID)?;
+    let binding = uuid::Uuid::parse_str(binding).map_err(|_| INVALID)?;
+    let record = MutationJournal::open(data, binding)
+        .and_then(|journal| journal.pending())
+        .map_err(|_| INVALID)?
+        .ok_or(INVALID)?;
+    let key = record.key();
+    if key.action != CopyManagementAction::Delete as u8 {
+        return Err(INVALID);
+    }
+    Ok(serde_json::json!({
+        "account": key.account,
+        "device": key.device,
+        "copy": key.copy.ok_or(INVALID)?,
+        "operationId": key.operation,
+        "digest": format!("{:x}", Sha256::digest(fs::read(path).map_err(|_| INVALID)?)),
+    })
+    .to_string())
+}
+
+fn preserved_folder_digest(root: &Path) -> std::io::Result<String> {
+    use sha2::{Digest, Sha256};
+
+    fn hash_tree(path: &Path, hash: &mut Sha256) -> std::io::Result<()> {
+        let mut entries = fs::read_dir(path)?.collect::<Result<Vec<_>, _>>()?;
+        entries.sort_by_key(|entry| entry.file_name());
+        for entry in entries {
+            let name = entry.file_name();
+            let name = name.as_encoded_bytes();
+            hash.update((name.len() as u64).to_le_bytes());
+            hash.update(name);
+            let kind = entry.file_type()?;
+            if kind.is_dir() {
+                hash.update(b"d");
+                hash_tree(&entry.path(), hash)?;
+            } else if kind.is_file() {
+                hash.update(b"f");
+                let mut file = fs::File::open(entry.path())?;
+                let mut content = Sha256::new();
+                std::io::copy(&mut file, &mut content)?;
+                hash.update(content.finalize());
+            } else {
+                return Err(std::io::ErrorKind::InvalidData.into());
+            }
+        }
+        hash.update(0u64.to_le_bytes());
+        Ok(())
+    }
+
+    let registry =
+        situate_core::workspace_registry::Registry::load(&root.join("workspaces-v1.json"))
+            .map_err(|_| std::io::ErrorKind::InvalidData)?;
+    let [workspace] = registry.known.as_slice() else {
+        return Err(std::io::ErrorKind::InvalidData.into());
+    };
+    let folder = Path::new(&workspace.handle).canonicalize()?;
+    let isolated = root.parent().ok_or(std::io::ErrorKind::InvalidData)?;
+    let parent = folder.parent().ok_or(std::io::ErrorKind::InvalidData)?;
+    if !registry.restore.is_empty()
+        || workspace.name != "Preserved garden"
+        || folder.file_name().and_then(|name| name.to_str()) != Some("Preserved garden")
+        || parent.parent() != Some(isolated)
+        || !parent
+            .file_name()
+            .and_then(|name| name.to_str())
+            .and_then(|name| name.strip_prefix("workspace-smoke-"))
+            .is_some_and(|id| id.parse::<u64>().is_ok())
+    {
+        return Err(std::io::ErrorKind::InvalidData.into());
+    }
+    let mut hash = Sha256::new();
+    hash.update(workspace.id.as_bytes());
+    hash.update(folder.as_os_str().as_encoded_bytes());
+    hash_tree(&folder, &mut hash)?;
+    Ok(format!("{:x}", hash.finalize()))
+}
+
 fn save_mixed_conversation(
     app: &tauri::AppHandle,
     window: &str,
@@ -630,18 +835,38 @@ fn save_mixed_conversation(
                 {"type": "image", "mimeType": "image/png", "data": format!("attachment:{}", attachment.id)}
             ]}}),
         );
-        let reply = HistoryEntry::new(
-            "assistant-1",
+        let tool_call = HistoryEntry::new(
+            "tool-call",
             Some("user-1".into()),
             "message",
-            json!({"message": {"role": "assistant", "timestamp": 2, "usage": null,
+            json!({"message": {"role":"assistant", "timestamp":2, "usage":null,
+                "stopReason":"toolUse", "content":[{"type":"toolCall", "id":"count", "name":"garden_inventory", "arguments":{}}]}}),
+        );
+        let tool_result = HistoryEntry::new(
+            "tool-result",
+            Some("tool-call".into()),
+            "message",
+            json!({"message": {"role":"toolResult", "timestamp":3, "toolCallId":"count", "toolName":"garden_inventory", "isError":false,
+                "content":[{"type":"text", "text":"There are two seedlings."}]}}),
+        );
+        let reply = HistoryEntry::new(
+            "assistant-1",
+            Some("tool-result".into()),
+            "message",
+            json!({"message": {"role": "assistant", "timestamp": 4, "usage": null,
                 "stopReason": "stop", "content": [{"type": "text", "text": "Check the soil."}]}}),
+        );
+        let run = HistoryEntry::new(
+            "garden-finished",
+            Some("assistant-1".into()),
+            "run",
+            json!({"id":"garden", "state":"completed", "startedAt":1, "endedAt":4, "references":[]}),
         );
         storage.append_conversation_entries(
             id,
             chat.revision,
-            &[user, reply],
-            Some("assistant-1"),
+            &[user, tool_call, tool_result, reply, run],
+            Some("garden-finished"),
         )?;
         Ok(())
     })
@@ -776,8 +1001,14 @@ pub(super) async fn invoke(
                 }
             }
         }
-        (Some("setup" | "resume-setup"), label, "holdLegacySignIn")
-            if label.starts_with("workspace-") =>
+        (Some(step), label, "holdLegacySignIn" | "holdPairingAccount")
+            if (action == "holdLegacySignIn"
+                && ((step == "restore" && label == "main")
+                    || (matches!(step, "setup" | "resume-setup")
+                        && label.starts_with("workspace-"))))
+                || (action == "holdPairingAccount"
+                    && ((step == "publisher" && label.starts_with("workspace-"))
+                        || (step == "receiver" && label == "main"))) =>
         {
             let data = app.path().app_local_data_dir().map_err(|_| INVALID)?;
             if data != root {
@@ -789,18 +1020,47 @@ pub(super) async fn invoke(
             }
             *slot = app
                 .state::<Service>()
-                .hold_legacy_sign_in_for_smoke(&data, &handoff.email)
+                .hold_account_for_smoke(
+                    &data,
+                    (action == "holdLegacySignIn").then_some(handoff.email.as_str()),
+                )
                 .map_err(|_| INVALID)?;
             Ok(if slot.is_some() { "held" } else { "busy" }.into())
         }
-        (Some("setup" | "resume-setup"), label, "releaseLegacySignIn")
-            if label.starts_with("workspace-") =>
+        (Some(step), label, "releaseLegacySignIn" | "releasePairingAccount")
+            if (action == "releaseLegacySignIn"
+                && ((step == "restore" && label == "main")
+                    || (matches!(step, "setup" | "resume-setup")
+                        && label.starts_with("workspace-"))))
+                || (action == "releasePairingAccount"
+                    && ((step == "publisher" && label.starts_with("workspace-"))
+                        || (step == "receiver" && label == "main"))) =>
         {
             LEGACY_SIGN_IN_LEASE
                 .lock()
                 .map_err(|_| INVALID)?
                 .take()
                 .ok_or(INVALID)?;
+            if step == "restore" {
+                use crate::sync_account::{Action, Reply, sync_account};
+                let session = sync_account(
+                    app.clone(),
+                    window.clone(),
+                    Action::Session {
+                        email: handoff.email.clone(),
+                    },
+                )
+                .await
+                .map_err(|_| INVALID)?;
+                if !matches!(
+                    session,
+                    Reply::Session {
+                        has_saved_session: true
+                    }
+                ) {
+                    return Err(INVALID);
+                }
+            }
             Ok(String::new())
         }
         (
@@ -822,6 +1082,48 @@ pub(super) async fn invoke(
             code(&handoff, expected, Some(SIGN_IN_SUBJECT))
                 .await
                 .map(|_| String::new())
+        }
+        (Some("restore" | "resume-restore"), "main", "assertSignInCount") => {
+            code(&handoff, 2, Some(SIGN_IN_SUBJECT))
+                .await
+                .map(|_| String::new())
+        }
+        (Some("receiver"), label, "capturePolls") if label.starts_with("workspace-") => {
+            let mut phase = CAPTURE_POLLS.lock().map_err(|_| INVALID)?;
+            match (key.as_deref(), *phase) {
+                (Some("arm"), "idle") => *phase = "armed",
+                (Some("release"), "paused") => {
+                    *phase = "released";
+                    POLLS_FINISHED.notify_one();
+                }
+                (Some("status"), _) => (),
+                _ => return Err(INVALID),
+            }
+            Ok((*phase).to_owned())
+        }
+        (Some("quota-local"), label, "armQuotaCaptureFault") if label.starts_with("workspace-") => {
+            let phase = std::env::var("SITUATE_SMOKE_QUOTA_PHASE").map_err(|_| INVALID)?;
+            let fault = match phase.as_str() {
+                "localStorageFull" => QuotaCaptureFault::StorageFull,
+                "snapshotTooLarge" => QuotaCaptureFault::SnapshotLimit,
+                _ => return Err(INVALID),
+            };
+            let mut active = QUOTA_CAPTURE_FAULT.lock().map_err(|_| INVALID)?;
+            if active.is_some() {
+                return Err(INVALID);
+            }
+            *active = Some(fault);
+            Ok(phase)
+        }
+        (Some("quota-local"), label, "clearQuotaCaptureFault")
+            if label.starts_with("workspace-") =>
+        {
+            QUOTA_CAPTURE_FAULT
+                .lock()
+                .map_err(|_| INVALID)?
+                .take()
+                .ok_or(INVALID)?;
+            Ok(String::new())
         }
         (Some("quota-check"), label, "createLargeNote") if label.starts_with("workspace-") => {
             use std::io::Write;
@@ -916,7 +1218,7 @@ pub(super) async fn invoke(
                 app,
                 label,
                 key.as_deref().ok_or(INVALID)?,
-                |location| seed_plugin_history(Path::new(&location.handle)),
+                |location| seed_plugin_history(Path::new(&location.handle), "garden-review"),
             )
             .map_err(|_| INVALID)?;
             Ok(String::new())
@@ -947,7 +1249,95 @@ pub(super) async fn invoke(
             )
             .await
         }
-        (Some("copy-deletion" | "account-deletion"), "main", "email") => Ok(handoff.email.clone()),
+        (Some("copy-deletion" | "copy-deletion-reopen" | "account-deletion"), "main", "email") => {
+            Ok(handoff.email.clone())
+        }
+        (Some(step @ ("copy-deletion" | "copy-deletion-reopen")), "main", "deletionPhase") => {
+            Ok(step.into())
+        }
+        (
+            Some("copy-deletion" | "copy-deletion-reopen"),
+            "main",
+            action @ ("rememberDeletionJournal" | "checkDeletionJournal"),
+        ) => {
+            let data = app.path().app_local_data_dir().map_err(|_| INVALID)?;
+            let observed = deletion_journal(&data)?;
+            let checkpoint = root.join("deletion-journal-checkpoint");
+            if action == "rememberDeletionJournal" {
+                write_private(&checkpoint, &observed)?;
+            } else if read_private(&checkpoint, 1024)? != observed {
+                return Err(INVALID);
+            }
+            Ok(observed)
+        }
+        (
+            Some(step @ ("copy-deletion" | "copy-deletion-reopen")),
+            "main",
+            action @ ("rememberDeletionFolder" | "checkDeletionFolder"),
+        ) => {
+            let observed = tokio::task::spawn_blocking({
+                let root = root.clone();
+                move || preserved_folder_digest(&root)
+            })
+            .await
+            .map_err(|_| INVALID)?;
+            let observed = observed.map_err(|_| INVALID)?;
+            let checkpoint = root.join("deletion-folder-checkpoint");
+            if action == "rememberDeletionFolder" && step == "copy-deletion" {
+                write_private(&checkpoint, &observed)
+            } else if action == "checkDeletionFolder" && read_private(&checkpoint, 64)? == observed
+            {
+                Ok(String::new())
+            } else {
+                Err(INVALID)
+            }
+        }
+        (
+            Some("copy-deletion" | "copy-deletion-reopen"),
+            "main",
+            action @ ("checkMemberAccess" | "checkMemberDenied"),
+        ) => {
+            use crate::sync_account::records::RecordError;
+            use situate_sync_protocol::{RecoveryLogRequest, Scope, UuidV4};
+
+            #[derive(Deserialize)]
+            struct Selection {
+                account: uuid::Uuid,
+                device: uuid::Uuid,
+                copy: uuid::Uuid,
+            }
+            let selected: Selection =
+                serde_json::from_str(key.as_deref().ok_or(INVALID)?).map_err(|_| INVALID)?;
+            let v4 = |id: uuid::Uuid| UuidV4::from_bytes(*id.as_bytes()).map_err(|_| INVALID);
+            let mut namespace = [0; 32];
+            for (index, byte) in namespace.iter_mut().enumerate() {
+                *byte = u8::from_str_radix(&handoff.namespace[index * 2..index * 2 + 2], 16)
+                    .map_err(|_| INVALID)?;
+            }
+            let scope = Scope {
+                service: namespace,
+                account: v4(selected.account)?,
+                copy: v4(selected.copy)?,
+            };
+            let data = app.path().app_local_data_dir().map_err(|_| INVALID)?;
+            let service = app.state::<Service>();
+            let records = service
+                .records(&data, &handoff.email)
+                .map_err(|_| INVALID)?;
+            let identity = records.identify().await.map_err(|_| INVALID)?;
+            if identity.account != scope.account || identity.device != v4(selected.device)? {
+                return Err(INVALID);
+            }
+            let request = RecoveryLogRequest::new(scope, None, 1, None).map_err(|_| INVALID)?;
+            match (action, records.read_recovery_log(request, None).await) {
+                ("checkMemberAccess", Ok(page)) if !page.entries.is_empty() => Ok(String::new()),
+                (
+                    "checkMemberDenied",
+                    Err(RecordError::Rejected(reqwest::StatusCode::FORBIDDEN)),
+                ) => Ok(String::new()),
+                _ => Err(INVALID),
+            }
+        }
         (Some("copy-deletion" | "account-deletion"), "main", "code") => {
             code(&handoff, 2, Some(SIGN_IN_SUBJECT)).await
         }
@@ -957,10 +1347,44 @@ pub(super) async fn invoke(
         (Some("account-deletion"), "main", "deletionCode") => {
             code(&handoff, 1, Some(ACCOUNT_DELETION_SUBJECT)).await
         }
-        (Some("restore" | "restart-restore" | "quota-restore"), "main", "email") => {
-            Ok(handoff.email.clone())
-        }
+        (
+            Some("restore" | "resume-restore" | "restart-restore" | "quota-restore"),
+            "main",
+            "email",
+        ) => Ok(handoff.email.clone()),
         (Some("restore" | "quota-restore"), "main", "code") => code(&handoff, 2, None).await,
+        (
+            Some("restore"),
+            "main",
+            "otherEmail" | "otherCode" | "otherFreshCode" | "expireOtherSession",
+        ) if key.is_none() => {
+            let email = format!("restore-{}", handoff.email);
+            match action {
+                "otherEmail" => Ok(email),
+                "otherCode" => code_for(&handoff, &email, 1, Some(SIGN_IN_SUBJECT)).await,
+                "otherFreshCode" => code_for(&handoff, &email, 2, Some(SIGN_IN_SUBJECT)).await,
+                "expireOtherSession" => {
+                    use crate::sync_account::{Action, Reply, sync_account};
+                    if app.path().app_local_data_dir().map_err(|_| INVALID)? != root {
+                        return Err(INVALID);
+                    }
+                    let result =
+                        sync_account(app.clone(), window.clone(), Action::SignOutAll { email })
+                            .await;
+                    if matches!(
+                        result,
+                        Ok(Reply::SignedOutAll {
+                            credential_cleanup_pending: false
+                        })
+                    ) {
+                        Ok(String::new())
+                    } else {
+                        Err(INVALID)
+                    }
+                }
+                _ => Err(INVALID),
+            }
+        }
         (Some("restart-restore"), "main", "code") => code(&handoff, 2, Some(SIGN_IN_SUBJECT)).await,
         (Some("restart-restore"), "main", "restartCopy") => {
             read_private(&exchange.join("restart-copy"), 36)
@@ -972,6 +1396,60 @@ pub(super) async fn invoke(
                 return Err(INVALID);
             }
             write_private(&exchange.join("replacement-key"), &key)
+        }
+        (Some("restore"), "main", "rememberRestoreCopy") => {
+            let copy =
+                uuid::Uuid::try_parse(key.as_deref().ok_or(INVALID)?).map_err(|_| INVALID)?;
+            write_private(&root.join("restore-copy"), &copy.simple().to_string())
+        }
+        (Some("resume-restore"), "main", "restoreCopy") => {
+            read_private(&root.join("restore-copy"), 32)
+        }
+        (Some("resume-restore"), "main", "verifyInterruptedDownload") => {
+            let destination = PathBuf::from(key.ok_or(INVALID)?);
+            let parent = destination.parent().ok_or(INVALID)?;
+            let name = destination
+                .file_name()
+                .and_then(|name| name.to_str())
+                .ok_or(INVALID)?;
+            let (left, right) = name
+                .strip_prefix("Workspace ")
+                .and_then(|suffix| suffix.split_once(' '))
+                .ok_or(INVALID)?;
+            let parent_id = parent
+                .file_name()
+                .and_then(|name| name.to_str())
+                .and_then(|name| name.strip_prefix("workspace-smoke-"))
+                .ok_or(INVALID)?;
+            if parent_id.is_empty()
+                || !parent_id.bytes().all(|byte| byte.is_ascii_digit())
+                || [left, right].into_iter().any(|group| {
+                    group.len() != 4
+                        || !group
+                            .bytes()
+                            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+                })
+                || !parent.symlink_metadata().map_err(|_| INVALID)?.is_dir()
+            {
+                return Err(INVALID);
+            }
+            let parent = parent.canonicalize().map_err(|_| INVALID)?;
+            if parent.parent() != Some(exchange.canonicalize().map_err(|_| INVALID)?.as_path())
+                || parent.read_dir().map_err(|_| INVALID)?.next().is_some()
+            {
+                return Err(INVALID);
+            }
+            let registry =
+                situate_core::workspace_registry::Registry::load(&root.join("workspaces-v1.json"))
+                    .map_err(|_| INVALID)?;
+            if !registry.known.is_empty() || !registry.restore.is_empty() {
+                return Err(INVALID);
+            }
+            let destination = parent.join(name);
+            write_private(
+                &root.join("interrupted-destination"),
+                destination.to_str().ok_or(INVALID)?,
+            )
         }
         (Some("restore"), "main", "readOldKey") => {
             let key = read_private(&recovery, 128)?;
@@ -1001,19 +1479,29 @@ pub(super) fn inject(webview: &tauri::Webview<tauri::Wry>) -> tauri::Result<()> 
         (Some("setup"), label) if label.starts_with("workspace-") => "setup",
         (Some("quota-setup"), label) if label.starts_with("workspace-") => "quota-setup",
         (Some("quota-check"), "main") => "quota-check-chooser",
+        (Some("quota-local"), "main") => "quota-local-chooser",
         (Some("quota-check"), label) if label.starts_with("workspace-") => "quota-check",
+        (Some("quota-local"), label) if label.starts_with("workspace-") => "quota-local",
         (Some("quota-restore"), "main") => "quota-restore",
-        (Some("returning" | "replace-key"), "main") => "returning-chooser",
-        (Some("returning"), label) if label.starts_with("workspace-") => "returning",
+        (
+            Some("returning" | "previous-connection" | "local-after-previous" | "replace-key"),
+            "main",
+        ) => "returning-chooser",
+        (Some(step @ ("returning" | "previous-connection" | "local-after-previous")), label)
+            if label.starts_with("workspace-") =>
+        {
+            step
+        }
         (Some("replace-key"), label) if label.starts_with("workspace-") => "replace-key",
         (Some("restore"), "main") => "restore",
+        (Some("resume-restore"), "main") => "resume-restore",
         (Some("restart-restore"), "main") => "restart-restore",
-        (Some("copy-deletion"), "main") => "copy-deletion",
+        (Some("copy-deletion" | "copy-deletion-reopen"), "main") => "copy-deletion",
         (Some("copy-deletion"), label) if label.starts_with("workspace-") => {
             "copy-deletion-restored"
         }
         (Some("account-deletion"), "main") => "account-deletion",
-        (Some("restore" | "restart-restore" | "quota-restore"), label)
+        (Some("resume-restore" | "restart-restore" | "quota-restore"), label)
             if label.starts_with("workspace-") =>
         {
             "restored"

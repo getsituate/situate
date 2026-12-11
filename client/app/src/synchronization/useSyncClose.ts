@@ -5,9 +5,8 @@ import type { Transfer } from "./setup";
 type PendingClose = {
   scope: string;
   phase: "checking" | "choice" | "waiting";
-  ready: boolean;
 } & (
-  | { kind: "setup"; transfer: Transfer | null }
+  | { kind: "setup"; transfer: Transfer }
   | { kind: "exchange"; exchange: ExchangeStatus }
   | { kind: "unavailable" }
 );
@@ -39,13 +38,9 @@ export function useSyncClose(close: (scope: string, pending: boolean) => void) {
     return true;
   }
 
-  function ready(attempt: PendingClose) {
-    if (attempt.phase === "choice") {
-      pending.value = { ...attempt, ready: true };
-      return;
-    }
+  function finish(scope: string) {
     cancel();
-    close(attempt.scope, false);
+    close(scope, false);
   }
 
   function exchangeChanged(scope: string, exchange: ExchangeStatus | null) {
@@ -60,16 +55,17 @@ export function useSyncClose(close: (scope: string, pending: boolean) => void) {
         exchange.checkId < attempt.exchange.checkId)
     )
       return;
-    const updated = { ...attempt, exchange, ready: false };
-    pending.value = updated;
     if (
       ticket !== null &&
       exchange.checkId === ticket &&
       exchange.phase === "quiet" &&
       !exchange.knownPending &&
       integratedTime(exchange) !== null
-    )
-      ready(updated);
+    ) {
+      finish(scope);
+    } else {
+      pending.value = { ...attempt, exchange };
+    }
   }
 
   return {
@@ -80,11 +76,10 @@ export function useSyncClose(close: (scope: string, pending: boolean) => void) {
         kind: "setup",
         transfer,
         phase: "checking",
-        ready: false,
       });
     },
     requestUnavailable(scope: string) {
-      start({ scope, kind: "unavailable", phase: "choice", ready: false });
+      start({ scope, kind: "unavailable", phase: "choice" });
     },
     requestExchange(
       scope: string,
@@ -97,7 +92,6 @@ export function useSyncClose(close: (scope: string, pending: boolean) => void) {
           kind: "exchange",
           exchange,
           phase: "checking",
-          ready: false,
         })
       )
         return;
@@ -127,8 +121,7 @@ export function useSyncClose(close: (scope: string, pending: boolean) => void) {
       if (
         transfer &&
         pending.value?.kind === "setup" &&
-        pending.value.scope === scope &&
-        !pending.value.ready
+        pending.value.scope === scope
       )
         pending.value = { ...pending.value, transfer };
     },
@@ -136,18 +129,17 @@ export function useSyncClose(close: (scope: string, pending: boolean) => void) {
     published(scope: string) {
       const attempt = pending.value;
       if (attempt?.kind !== "setup" || attempt.scope !== scope) return;
-      ready({ ...attempt, transfer: null });
+      finish(scope);
     },
     choose(choice: "wait" | "keep" | "close") {
       const attempt = pending.value;
       if (!attempt) return;
-      if (choice === "wait" && !attempt.ready) {
+      if (choice === "wait") {
         pending.value = { ...attempt, phase: "waiting" };
         return;
       }
       cancel();
-      if (choice !== "keep")
-        close(attempt.scope, choice === "close" && !attempt.ready);
+      if (choice === "close") close(attempt.scope, true);
     },
     cancel,
   };

@@ -10,6 +10,7 @@ use std::{
 };
 
 use flate2::{Compression, write::ZlibEncoder};
+use ring::digest::{Context, Digest, SHA256};
 
 use super::{DecodedPack, MaterializedPack};
 use crate::sync_pack::{
@@ -24,69 +25,195 @@ const HEAD: &[u8] = b"ref: refs/heads/main\n";
 const CONFIG: &[u8] = b"[core]\n\trepositoryformatversion = 0\n\tbare = true\n";
 
 pub(super) fn materialize(
-    mut pack: DecodedPack,
+    packs: Vec<DecodedPack>,
     roots: &[[u8; 20]],
     private_staging: &Path,
 ) -> io::Result<MaterializedPack> {
-    let deadline = Instant::now() + DEADLINE;
-    let mut graph = Graph::new(pack.object_count(), deadline);
-    for ordinal in 0..pack.object_count() {
-        let object = pack.object(ordinal)?.ok_or(io::ErrorKind::InvalidData)?;
-        let size = object.byte_length();
-        graph.add(object.id(), object.kind(), size, || {
-            let mut body = Vec::with_capacity(size as usize);
-            object.take(size + 1).read_to_end(&mut body)?;
-            Ok(body)
-        })?;
-    }
-    graph.verify(roots)?;
     let stage = Stage::create(private_staging)?;
     let path = &stage.path;
-    let objects = path.join("objects");
-    fs::create_dir(&objects)?;
+    fs::create_dir(path.join("objects"))?;
     fs::create_dir(path.join("refs"))?;
     fs::create_dir(path.join("refs/heads"))?;
     new_file(&path.join("HEAD"))?.write_all(HEAD)?;
     new_file(&path.join("config"))?.write_all(CONFIG)?;
-
-    let mut remaining = MAX_LOOSE_BYTES;
-    let mut fanout = [false; 256];
-    let mut buffer = [0; 16 * 1024];
-    for ordinal in 0..pack.object_count() {
-        check_deadline(deadline)?;
-        let mut object = pack.object(ordinal)?.ok_or(io::ErrorKind::InvalidData)?;
-        let id = object.id();
-        let hex = lowercase_hex(id);
-        let prefix = objects.join(&hex[..2]);
-        let existed = &mut fanout[usize::from(id[0])];
-        if !*existed {
-            fs::create_dir(&prefix)?;
-            *existed = true;
-        }
-        let file = new_file(&prefix.join(&hex[2..]))?;
-        let mut loose = ZlibEncoder::new(
-            DiskBudget {
-                file,
-                remaining: &mut remaining,
-            },
-            Compression::fast(),
-        );
-        write_loose_header(&mut loose, object.kind(), object.byte_length())?;
-        loop {
-            check_deadline(deadline)?;
-            let count = object.read(&mut buffer)?;
-            if count == 0 {
-                break;
-            }
-            loose.write_all(&buffer[..count])?;
-        }
-        loose.finish()?;
-    }
-    check_deadline(deadline)?;
+    let mut basis = Basis {
+        graph: Graph::new(
+            packs.iter().map(DecodedPack::object_count).sum(),
+            Instant::now(),
+        ),
+        files: Vec::new(),
+        inflated: 0,
+        disk_remaining: MAX_LOOSE_BYTES,
+        fanout: [false; 256],
+    };
+    basis.extend(&stage, packs, roots)?;
     Ok(MaterializedPack {
         path: stage.path.clone(),
-        _stage: stage,
+        stage,
+        basis: Box::new(basis),
     })
+}
+
+pub(super) struct Basis {
+    graph: Graph,
+    files: Vec<LooseFile>,
+    inflated: u64,
+    disk_remaining: u64,
+    fanout: [bool; 256],
+}
+
+struct LooseFile {
+    id: [u8; 20],
+    bytes: u64,
+    digest: Digest,
+}
+
+impl Basis {
+    pub(super) fn object_count(&self) -> u32 {
+        self.files.len() as u32
+    }
+
+    pub(super) fn inflated_bytes(&self) -> u64 {
+        self.inflated
+    }
+
+    pub(super) fn extend(
+        &mut self,
+        stage: &Stage,
+        mut packs: Vec<DecodedPack>,
+        roots: &[[u8; 20]],
+    ) -> io::Result<()> {
+        let deadline = Instant::now() + DEADLINE;
+        self.graph.restart_deadline(deadline);
+        let path = &stage.path;
+        let objects = path.join("objects");
+        if !owned_directory(&fs::symlink_metadata(path)?)
+            || !fs::symlink_metadata(&objects)?.is_dir()
+            || !record_matches(&path.join("config"), CONFIG)?
+            || !record_matches(&path.join("HEAD"), HEAD)?
+        {
+            return Err(not_private());
+        }
+        for (byte, populated) in self.fanout.iter().enumerate() {
+            if *populated && !fs::symlink_metadata(objects.join(format!("{byte:02x}")))?.is_dir() {
+                return Err(not_private());
+            }
+        }
+        let mut buffer = [0; 16 * 1024];
+        for prior in &self.files {
+            let file = OpenOptions::new()
+                .read(true)
+                .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+                .open(loose_path(&objects, prior.id))?;
+            let metadata = file.metadata()?;
+            if !metadata.is_file() || metadata.nlink() != 1 || metadata.len() != prior.bytes {
+                return Err(not_private());
+            }
+            let mut reader = file.take(prior.bytes + 1);
+            let mut hash = Context::new(&SHA256);
+            loop {
+                check_deadline(deadline)?;
+                let len = reader.read(&mut buffer)?;
+                if len == 0 {
+                    break;
+                }
+                hash.update(&buffer[..len]);
+            }
+            if reader.limit() != 1 || hash.finish().as_ref() != prior.digest.as_ref() {
+                return Err(io::ErrorKind::InvalidData.into());
+            }
+        }
+        for pack in &mut packs {
+            for ordinal in 0..pack.object_count() {
+                let object = pack.object(ordinal)?.ok_or(io::ErrorKind::InvalidData)?;
+                let size = object.byte_length();
+                self.graph.add(object.id(), object.kind(), size, || {
+                    let mut body = Vec::with_capacity(size as usize);
+                    object.take(size + 1).read_to_end(&mut body)?;
+                    Ok(body)
+                })?;
+            }
+        }
+        self.graph.verify(roots)?;
+        for mut pack in packs {
+            self.inflated += pack.inflated_bytes();
+            for ordinal in 0..pack.object_count() {
+                check_deadline(deadline)?;
+                let mut object = pack.object(ordinal)?.ok_or(io::ErrorKind::InvalidData)?;
+                let id = object.id();
+                let hex = lowercase_hex(id);
+                let prefix = objects.join(&hex[..2]);
+                let existed = &mut self.fanout[usize::from(id[0])];
+                if !*existed {
+                    fs::create_dir(&prefix)?;
+                    *existed = true;
+                }
+                let file = new_file(&prefix.join(&hex[2..]))?;
+                let mut loose = ZlibEncoder::new(
+                    Fingerprinted {
+                        out: DiskBudget {
+                            file,
+                            remaining: &mut self.disk_remaining,
+                        },
+                        hash: Context::new(&SHA256),
+                        bytes: 0,
+                    },
+                    Compression::fast(),
+                );
+                write_loose_header(&mut loose, object.kind(), object.byte_length())?;
+                loop {
+                    check_deadline(deadline)?;
+                    let count = object.read(&mut buffer)?;
+                    if count == 0 {
+                        break;
+                    }
+                    loose.write_all(&buffer[..count])?;
+                }
+                let out = loose.finish()?;
+                self.files.push(LooseFile {
+                    id,
+                    bytes: out.bytes,
+                    digest: out.hash.finish(),
+                });
+            }
+        }
+        check_deadline(deadline)
+    }
+}
+
+fn record_matches(path: &Path, expected: &[u8]) -> io::Result<bool> {
+    let mut bytes = Vec::new();
+    OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)?
+        .take(expected.len() as u64 + 1)
+        .read_to_end(&mut bytes)?;
+    Ok(bytes == expected)
+}
+
+fn loose_path(objects: &Path, id: [u8; 20]) -> PathBuf {
+    let hex = lowercase_hex(id);
+    objects.join(&hex[..2]).join(&hex[2..])
+}
+
+struct Fingerprinted<W> {
+    out: W,
+    hash: Context,
+    bytes: u64,
+}
+
+impl<W: Write> Write for Fingerprinted<W> {
+    fn write(&mut self, input: &[u8]) -> io::Result<usize> {
+        let count = self.out.write(input)?;
+        self.hash.update(&input[..count]);
+        self.bytes += count as u64;
+        Ok(count)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.out.flush()
+    }
 }
 
 pub(super) struct Stage {
@@ -100,14 +227,8 @@ impl Stage {
             return Err(not_private());
         }
         let private = private.canonicalize()?;
-        for ancestor in private.ancestors() {
-            for marker in [".git", ".situate", "HEAD"] {
-                match ancestor.join(marker).symlink_metadata() {
-                    Ok(_) => return Err(not_private()),
-                    Err(error) if error.kind() == io::ErrorKind::NotFound => (),
-                    Err(error) => return Err(error),
-                }
-            }
+        if !crate::durable_storage::git_staging_is_independent(&private)? {
+            return Err(not_private());
         }
         // Lock the stable parent so cleanup cannot unlink another process's lock.
         let lock = File::open(&private)?;

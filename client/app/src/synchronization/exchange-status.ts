@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { t } from "@situate/localization";
+import type { PreviousReason } from "./previous-connection";
 
 export type ExchangePhase =
   | "checking"
@@ -27,6 +28,7 @@ export function isStorageBlocked(
 export type ExchangeStatus = {
   bindingId: string;
   phase: ExchangePhase;
+  reason?: PreviousReason;
   checkId: number | null;
   lastIntegratedAt: number | null;
   knownPending: boolean;
@@ -74,7 +76,11 @@ export function exchangeLabel(status: ExchangeStatus) {
     case "paused":
       return t("syncExchange.paused");
     case "unavailable":
-      return t("syncExchange.unavailable");
+      return t(
+        status.reason
+          ? "syncConnection.unavailable"
+          : "syncExchange.unavailable",
+      );
     case "signInRequired":
       return t("syncExchange.signInRequired");
     case "reconciliationRequired":
@@ -84,6 +90,7 @@ export function exchangeLabel(status: ExchangeStatus) {
 
 export function exchangeNeedsAttention(status: ExchangeStatus) {
   return (
+    !!status.reason ||
     status.phase === "signInRequired" ||
     status.phase === "reconciliationRequired" ||
     isStorageBlocked(status.phase)

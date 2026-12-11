@@ -9,8 +9,45 @@ import {
 } from "node:fs";
 import { basename, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { readPrivateDotenv } from "./private-dotenv.mjs";
 
 const runnerPath = fileURLToPath(import.meta.url);
+const identityVariable = "SITUATE_MACOS_DEV_SIGNING_IDENTITY";
+
+function signingIdentity(root, environment) {
+  const value = Object.hasOwn(environment, identityVariable)
+    ? environment[identityVariable]
+    : environment.CI
+      ? undefined
+      : readPrivateDotenv(resolve(root, "../../.env"), [identityVariable])[
+          identityVariable
+        ];
+  if (!value) return undefined;
+  if (value.length !== 40 || !/^[0-9a-f]{40}$/iu.test(value))
+    throw new Error(
+      `${identityVariable} must be a SHA-1 certificate fingerprint.`,
+    );
+  return value;
+}
+
+function signBundle(bundle, identity, env) {
+  try {
+    execFileSync(
+      "/usr/bin/codesign",
+      ["--force", "--deep", "--sign", identity, "--timestamp=none", bundle],
+      { env, stdio: "pipe" },
+    );
+    execFileSync(
+      "/usr/bin/codesign",
+      ["--verify", "--deep", "--strict", bundle],
+      { env, stdio: "pipe" },
+    );
+  } catch {
+    throw new Error(
+      `Could not sign and verify the macOS development app. Check that ${identityVariable} selects an installed development certificate and that its keychain is unlocked.`,
+    );
+  }
+}
 
 export function macosDesktopDevRunner(root, productName, sync = {}) {
   const command = [
@@ -29,7 +66,13 @@ export function macosDesktopDevRunner(root, productName, sync = {}) {
   };
 }
 
-function bundleExecutable(root, productName, binary, { profile, version }) {
+function bundleExecutable(
+  root,
+  productName,
+  binary,
+  { profile, version },
+  env,
+) {
   const target = resolve(root, "../target/desktop-dev", profile ?? "");
   const debug = join(target, "debug");
   const stagedBinary = join(debug, basename(binary));
@@ -65,32 +108,33 @@ function bundleExecutable(root, productName, binary, { profile, version }) {
       ],
       {
         cwd: root,
-        env: { ...process.env, CARGO_TARGET_DIR: target },
+        env: { ...env, CARGO_TARGET_DIR: target },
         stdio: "inherit",
       },
     );
   } finally {
     rmSync(stagedBinary, { force: true });
   }
-  return join(
-    debug,
-    "bundle",
-    "macos",
-    `${bundleName}.app`,
-    "Contents",
-    "MacOS",
-    basename(binary),
-  );
+  return join(debug, "bundle", "macos", `${bundleName}.app`);
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === runnerPath) {
   const [root, productName, sync, binary, ...args] = process.argv.slice(2);
-  const executable = bundleExecutable(
+  const identity = signingIdentity(root, process.env);
+  const environment = { ...process.env };
+  delete environment[identityVariable];
+  const bundle = bundleExecutable(
     root,
     productName,
     binary,
     JSON.parse(sync),
+    environment,
   );
+  if (identity) {
+    signBundle(bundle, identity, environment);
+    console.log("Signed the macOS development app.");
+  }
+  const executable = join(bundle, "Contents", "MacOS", basename(binary));
   // Cargo must keep owning the app process so Tauri can stop it on rebuild.
-  process.execve(executable, [executable, ...args], process.env);
+  process.execve(executable, [executable, ...args], environment);
 }

@@ -358,6 +358,169 @@ fn reads_never_initialize_and_dropped_sources_are_disabled() {
 }
 
 #[test]
+fn inspection_leaves_legacy_preparation_to_the_writer_and_shares_pinned_history_reads() {
+    let fixture = fixture();
+    let root = fixture.path();
+    let package = root.join(".situate/plugins/sample");
+    assert!(inspect(root).unwrap().is_none());
+    assert!(!package.join(".runtime").exists());
+
+    set_enabled(
+        root,
+        "sample",
+        true,
+        list(root).unwrap().revision.as_deref(),
+    )
+    .unwrap();
+    let state = package.join(".runtime/runtime-state.json");
+    let legacy = fs::read(&state).unwrap();
+    assert!(inspect(root).unwrap().is_none());
+    assert_eq!(fs::read(&state).unwrap(), legacy);
+    assert!(!package.join(".situate/history.git").exists());
+
+    let listing =
+        prepare_with_write_marker(root, || assert_eq!(fs::read(&state).unwrap(), legacy)).unwrap();
+    let revision = listing.plugins[0].revision.as_deref().unwrap();
+    let state_bytes = fs::read(&state).unwrap();
+    let history =
+        crate::content::RevisionReader::open(&package.join("code"), &package.join(".situate"))
+            .unwrap();
+    let observed = inspect(root).unwrap().unwrap();
+    assert!(observed.plugins[0].enabled);
+    assert_eq!(observed.plugins[0].revision.as_deref(), Some(revision));
+    assert_eq!(
+        history.read("skill.md", revision, 128).unwrap(),
+        b"# Sample skill"
+    );
+    assert_eq!(fs::read(&state).unwrap(), state_bytes);
+    prepare_with_write_marker(root, || panic!("a prepared inventory marked a write")).unwrap();
+    drop(history);
+    let writer = crate::content::ContentStore::open_existing_history(
+        &package.join("code"),
+        &package.join(".situate"),
+    )
+    .unwrap();
+    assert_eq!(inspect(root).unwrap_err(), "native.plugins.stateBusy");
+    drop(writer);
+    assert!(inspect(root).unwrap().unwrap().plugins[0].enabled);
+}
+
+// Version 1 package state and publication receipt as written by v2026.12.25.
+fn released_activation(root: &Path) -> (String, Vec<u8>, Vec<u8>) {
+    let checked = sources::snapshot(root, "sample").unwrap();
+    let marker = root.join(".situate/plugins/sample/.runtime");
+    let attempt = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    let state = json!({
+        "version": 1,
+        "generation": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+        "plugins": [{
+            "id": "sample", "enabled": true, "incarnation": checked.incarnation,
+            "revision": checked.revision,
+        }],
+        "publication": attempt,
+    })
+    .to_string()
+    .into_bytes();
+    let receipt = json!({"attempt":attempt,"status":"published"})
+        .to_string()
+        .into_bytes();
+    fs::write(marker.join(folder::STATE), &state).unwrap();
+    fs::write(
+        marker.join(format!("plugin-publication-{attempt}.json")),
+        &receipt,
+    )
+    .unwrap();
+    (attempt.into(), state, receipt)
+}
+
+#[test]
+fn device_activation_resumes_migration_without_copying_execution_to_another_profile() {
+    let workspace = fixture();
+    let root = workspace.path();
+    let first = temporary();
+    let second = temporary();
+    let (attempt, state, receipt) = released_activation(root);
+    let source = root.join(".situate/plugins/sample/.runtime");
+    let portable = crate::sync_portable_plugins::capture_portable(root).unwrap();
+
+    publication::inject_failure("activation-before-retire");
+    assert_eq!(
+        device_activation::DeviceActivation::prepare(root, first.path())
+            .err()
+            .unwrap(),
+        "native.plugins.stateOutcomeUnknown"
+    );
+    assert_eq!(fs::read(source.join(folder::STATE)).unwrap(), state);
+    assert_eq!(
+        fs::read(source.join(format!("plugin-publication-{attempt}.json"))).unwrap(),
+        receipt
+    );
+
+    let activation = device_activation::DeviceActivation::prepare(root, first.path()).unwrap();
+    assert!(check_enabled(root, "sample").is_ok());
+    assert_eq!(
+        publication::status(root, &attempt).unwrap().status,
+        publication::PublicationStatus::Published
+    );
+    assert!(!source.join(folder::STATE).exists());
+    assert!(
+        !source
+            .join(format!("plugin-publication-{attempt}.json"))
+            .exists()
+    );
+    assert_eq!(
+        crate::sync_portable_plugins::capture(root).unwrap(),
+        portable
+    );
+    drop(activation);
+
+    let other = device_activation::DeviceActivation::prepare(root, second.path()).unwrap();
+    assert_eq!(
+        check_enabled(root, "sample").unwrap_err(),
+        "native.plugins.disabled"
+    );
+    assert!(publication::current(root).unwrap().is_none());
+    drop(other);
+
+    let _reopened = device_activation::DeviceActivation::prepare(root, first.path()).unwrap();
+    assert!(check_enabled(root, "sample").is_ok());
+    let listing = list(root).unwrap();
+    set_enabled(root, "sample", false, listing.revision.as_deref()).unwrap();
+    assert_eq!(
+        check_enabled(root, "sample").unwrap_err(),
+        "native.plugins.disabled"
+    );
+    assert_eq!(
+        crate::sync_portable_plugins::capture_portable(root).unwrap(),
+        portable
+    );
+}
+
+#[test]
+fn migration_preserves_both_versions_if_legacy_bytes_changed_after_copy() {
+    let workspace = fixture();
+    let root = workspace.path();
+    let data = temporary();
+    let (_, state, _) = released_activation(root);
+    publication::inject_failure("activation-before-retire");
+    assert!(device_activation::DeviceActivation::prepare(root, data.path()).is_err());
+    let path = root
+        .join(".situate/plugins/sample/.runtime")
+        .join(folder::STATE);
+    let mut changed: serde_json::Value = serde_json::from_slice(&state).unwrap();
+    changed["plugins"][0]["enabled"] = json!(false);
+    let changed = changed.to_string().into_bytes();
+    fs::write(&path, &changed).unwrap();
+    assert_eq!(
+        device_activation::DeviceActivation::prepare(root, data.path())
+            .err()
+            .unwrap(),
+        CONFLICT
+    );
+    assert_eq!(fs::read(path).unwrap(), changed);
+}
+
+#[test]
 fn persistence_isolation_stale_revisions_and_deleted_folder_absence() {
     let root = fixture();
     let other = fixture();

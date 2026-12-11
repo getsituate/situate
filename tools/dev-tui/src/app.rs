@@ -138,7 +138,7 @@ impl Run {
             }
         }
         self.raw_report = outcome.report;
-        self.status = if self.task == Task::SyncService && outcome.cancelled {
+        self.status = if self.task.is_sync_service() && outcome.cancelled {
             if has_error {
                 Status::Failed
             } else {
@@ -232,12 +232,15 @@ impl App {
             || self
                 .runs
                 .iter()
-                .any(|run| run.task == Task::SyncService && run.status.active())
+                .any(|run| run.task.is_sync_service() && run.status.active())
     }
     pub fn conflict(&self, task: Task) -> Option<&'static str> {
         for run in self.runs.iter().filter(|r| r.status.active()) {
             if run.task == task && task != Task::Desktop {
                 return Some(text::DUPLICATE);
+            }
+            if run.task.is_sync_service() && task.is_sync_service() {
+                return Some(text::SYNC_ALREADY_RUNNING);
             }
             if (run.task.is_release() && (task.is_client() || task.is_test() || task.is_release()))
                 || (task.is_release() && (run.task.is_client() || run.task.is_test()))
@@ -293,8 +296,8 @@ impl App {
             self.notice = reason.into();
             return;
         }
-        let mut spec = if task == Task::SyncService {
-            match crate::sync_service::prepare(&self.root) {
+        let mut spec = if task.is_sync_service() {
+            match crate::sync_service::prepare(&self.root, task == Task::FreshSyncService) {
                 Ok(spec) => spec,
                 Err(error) => {
                     self.notice = format!("{}: {error}", text::SYNC_PREPARE_FAILED);
@@ -321,7 +324,7 @@ impl App {
                 }
             }
             desktop.desktop_sync = self.runs.iter().find_map(|run| {
-                if run.task != Task::SyncService || run.status != Status::Ready {
+                if !run.task.is_sync_service() || run.status != Status::Ready {
                     return None;
                 }
                 let endpoints = run.sync_endpoints.as_ref()?;
@@ -393,7 +396,7 @@ impl App {
         self.runs.push(Run {
             id,
             task,
-            status: if task == Task::SyncService {
+            status: if task.is_sync_service() {
                 Status::Starting
             } else {
                 Status::Running
@@ -490,8 +493,7 @@ impl App {
             }
             Event::Finished(id, outcome) => {
                 if let Some(run) = self.runs.iter_mut().find(|r| r.id == id) {
-                    if run.task == Task::SyncService
-                        && outcome.sync_shutdown_confirmed == Some(false)
+                    if run.task.is_sync_service() && outcome.sync_shutdown_confirmed == Some(false)
                     {
                         self.sync_shutdown_unconfirmed = true;
                     }
@@ -682,6 +684,7 @@ impl App {
             KeyCode::Char('t') => self.dialog = Some(Dialog::Tests),
             KeyCode::Char('f') => self.open_fixtures(),
             KeyCode::Char('S') => self.launch(Task::SyncService),
+            KeyCode::Char('B') => self.launch(Task::FreshSyncService),
             KeyCode::Char('a') => self.launch(Task::Docs),
             KeyCode::Char('?') => self.dialog = Some(Dialog::Help),
             KeyCode::Tab => self.output_focus = !self.output_focus,
@@ -696,6 +699,7 @@ impl App {
                     7 => self.open_fixtures(),
                     8 => self.launch(Task::ScreenshotReview),
                     9 => self.launch(Task::SyncService),
+                    10 => self.launch(Task::FreshSyncService),
                     _ => {
                         self.notice.clear();
                         self.dialog = Some(Dialog::Releases);
@@ -827,6 +831,8 @@ pub(crate) mod tests {
             (4, 'w', Task::Website),
             (5, 'r', Task::Requirements),
             (8, 'v', Task::ScreenshotReview),
+            (9, 'S', Task::SyncService),
+            (10, 'B', Task::FreshSyncService),
         ] {
             let mut app = app();
             app.runs.push(fake_run(task));

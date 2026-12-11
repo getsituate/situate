@@ -291,9 +291,9 @@ test("an unverified folder never offers a restart", async ({ page }) => {
   await settings(page, "previewRejected");
   await button(page, start).click();
   await expect(
-    page
-      .getByRole("alert")
-      .filter({ hasText: "Couldn’t verify the synced copy for this folder." }),
+    page.getByRole("alert").filter({
+      hasText: "Couldn’t check which synced workspace belongs to this folder.",
+    }),
   ).toBeVisible();
   expect(await requests(page)).toEqual([scoped({ action: "preview" })]);
 });
@@ -364,7 +364,7 @@ test("an uncertain replacement offers a result check separately from retrying th
     "confirmReplacement",
     "resume",
   ]);
-  await button(page, "Retry original replacement").click();
+  await button(page, "Retry replacing the synced copy").click();
   await signIn(page);
   await expect(
     page

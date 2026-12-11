@@ -1,0 +1,16 @@
+digraph IncrementalRevision {
+  graph [rankdir=LR, bgcolor="#ffffff", fontname="Arial", pad=0.16, nodesep=0.36, ranksep=0.70];
+  node [shape=box, style="rounded,filled", fillcolor="#f4f7fb", color="#4a5e76", margin="0.16,0.10", fontname="Arial"];
+  edge [color="#4a5e76", fontname="Arial", fontsize=10];
+
+  previous [label="Previous revision"];
+  next [label="Revision after a note edit"];
+  base [label="Existing ciphertext\nGit packs and unchanged exports"];
+  extra [label="Pack with new Git objects"];
+
+  { rank=same; previous; next; }
+  { rank=same; base; extra; }
+  previous -> base;
+  next -> base [label="same unit references"];
+  next -> extra [label="new upload"];
+}

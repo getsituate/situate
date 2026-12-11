@@ -1,0 +1,9 @@
+{
+  "schemaVersion": 2,
+  "id": "situate-backend-name",
+  "locales": {
+    "en": { "title": "Changes", "entries": [] },
+    "de": { "title": "Änderungen", "entries": [] }
+  },
+  "emptyReason": "The backend rename changes build paths and developer tooling, not released client behavior."
+}

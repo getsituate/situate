@@ -59,18 +59,18 @@ const families = [
       "dev-tui-unit",
       "dev-tui-format",
       "dev-tui-clippy",
-      "sync-format",
-      "sync-clippy",
-      "sync-test",
+      "backend-format",
+      "backend-clippy",
+      "backend-test",
       "sync-protocol",
-      "sync-preflight",
+      "backend-preflight",
     ],
   ],
   ["tooling-macos", "macos", ["dev-tui-macos"]],
   [
     "docker-integration",
     "linux",
-    ["client-docker-context", "design-website-hosting", "sync-docker"],
+    ["client-docker-context", "design-website-hosting", "backend-docker"],
     "host-docker",
   ],
   [
@@ -211,7 +211,7 @@ function select(paths, { mode, inventory, appImpact }) {
     if (
       mode === "release" &&
       (suiteHost(suite) === "windows" ||
-        suite.project === "sync" ||
+        suite.project === "backend" ||
         suite.id === "client-visual")
     )
       return [];

@@ -2,6 +2,7 @@
 import {
   computed,
   defineAsyncComponent,
+  nextTick,
   ref,
   useId,
   useTemplateRef,
@@ -50,7 +51,14 @@ import { analyticsPreference } from "../analytics/runtime";
 import UpdateSymbol from "../updates/UpdateSymbol.vue";
 import { useSyncPilot } from "../synchronization/pilot";
 import { workspaceSyncReplacement } from "../synchronization/replacement";
-import type { SetupSnapshot, SetupStatus } from "../synchronization/setup";
+import type {
+  PreviousConnection,
+  SetupSnapshot,
+  SetupStatus,
+} from "../synchronization/setup";
+import SyncLocalOnly from "../synchronization/SyncLocalOnly.vue";
+import SyncSettingsHelp from "../synchronization/SyncSettingsHelp.vue";
+import { previousConnectionDescription } from "../synchronization/previous-connection";
 import type { Accent, AppearanceSnapshot } from "./accents";
 import type { WorkspaceTheme } from "./theme-tokens";
 import type { WorkspaceAiSettings } from "../ai/settings";
@@ -67,6 +75,9 @@ const SyncManagementSettings = defineAsyncComponent(
 );
 const SyncExchangeSettings = defineAsyncComponent(
   () => import("../synchronization/SyncExchangeSettings.vue"),
+);
+const SyncAccountSettings = defineAsyncComponent(
+  () => import("../synchronization/SyncAccountSettings.vue"),
 );
 const SyncSetupSettings = defineAsyncComponent(
   () => import("../synchronization/SyncSetupSettings.vue"),
@@ -85,6 +96,7 @@ const props = defineProps<{
   onWorkspaceContextChat?: (request: WorkspaceContextChat) => Promise<void>;
   shortcuts?: WorkspaceShortcuts;
   workspaceName?: string;
+  workspaceDisplay?: string;
   appearance?: AppearanceSnapshot | null;
   accent?: Accent;
   appearanceLoading?: boolean;
@@ -117,7 +129,11 @@ const emit = defineEmits<{
   overview: [];
   presentation: [value: PresentationValue];
   incidentReviewed: [];
-  syncStatus: [scope: string, status: SetupStatus];
+  syncStatus: [
+    scope: string,
+    status: SetupStatus,
+    previous?: PreviousConnection,
+  ];
 }>();
 const id = useId();
 const hasWorkspaceContext = computed(
@@ -138,6 +154,7 @@ const headings = computed(() => ({
   appearance: t("settings.appearance.title"),
   context: t("firstSteps.contextTitle"),
   shortcuts: t("shortcuts.title"),
+  "situate-account": t("syncPilot.account"),
   sync: t("syncSetup.title"),
   ai: t("settings.ai.title"),
   dictation: t("dictation.title"),
@@ -162,6 +179,7 @@ const selectedPage = computed(() => {
     !value ||
     (value === "context" && !hasWorkspaceContext.value) ||
     (value === "sync" && !syncAvailable.value) ||
+    (value === "situate-account" && !syncEnabled.value) ||
     (value === "shortcuts" && (props.mobile || !props.shortcuts?.platform)) ||
     (value === "updates" && !updates.supported) ||
     (value === "dictation" && !dictation.supported) ||
@@ -204,6 +222,22 @@ const { enabled: syncEnabled } = useSyncPilot(
   () => !props.mobile && !!props.workspaceScope,
 );
 const replacementAvailable = ref(false);
+const linked = computed(
+  () =>
+    !props.sync?.exchange?.reason &&
+    (props.sync?.status === "published" || props.sync?.status === "linked"),
+);
+const recoveryAvailable = computed(() => {
+  const status = props.sync?.status;
+  return (
+    linked.value ||
+    (!props.sync?.previous &&
+      !props.sync?.exchange?.reason &&
+      status !== "localAfterPrevious" &&
+      status !== "previousUnavailable" &&
+      replacementAvailable.value)
+  );
+});
 const syncAvailable = computed(
   () => !!props.workspaceScope && (!!props.sync || replacementAvailable.value),
 );
@@ -225,9 +259,6 @@ watch(
   },
   { immediate: true },
 );
-watch([syncAvailable, syncEnabled], ([available, enabled]) => {
-  if (!available && !enabled && page.value === "sync") void openPage("formats");
-});
 watch(
   [page, () => props.workspaceScope],
   ([value, scope], previous) => {
@@ -303,6 +334,26 @@ function back() {
   returnFocus = page.value;
   emit("overview");
 }
+
+const accountCategoryControl = useTemplateRef<
+  InstanceType<typeof SituateButton>
+>("accountCategoryControl");
+const accountCategory = computed(() => accountCategoryControl.value?.element);
+const connectionDescription = computed(() =>
+  previousConnectionDescription(
+    props.sync?.previous?.reason,
+    props.workspaceName || t("syncManagement.thisWorkspace"),
+  ),
+);
+const setupSettings =
+  useTemplateRef<InstanceType<typeof SyncSetupSettings>>("setupSettings");
+async function useLocal(previous: PreviousConnection) {
+  if (!props.workspaceScope) return;
+  emit("syncStatus", props.workspaceScope, "localAfterPrevious", previous);
+  await nextTick();
+  if (setupSettings.value) setupSettings.value.focusStatus();
+  else title.value?.focus();
+}
 watch(
   detail,
   (open) => {
@@ -311,6 +362,7 @@ watch(
       formats: category,
       appearance: appearanceCategory,
       context: contextCategory,
+      "situate-account": accountCategory,
       sync: syncCategory,
       shortcuts: shortcutCategory,
       ai: aiCategory,
@@ -420,6 +472,17 @@ function change(field: "language" | keyof Formats, event: Event): void {
         >
           <SituateIcon name="keyboard" class="category-symbol" />
           <span>{{ t("shortcuts.title") }}</span>
+          <span class="category-arrow" aria-hidden="true">›</span>
+        </SituateButton>
+        <SituateButton
+          v-if="syncEnabled"
+          ref="accountCategoryControl"
+          variant="plain"
+          :aria-current="page === 'situate-account' ? 'page' : undefined"
+          @click="openPage('situate-account')"
+        >
+          <SituateIcon name="account" class="category-symbol" />
+          <span>{{ t("syncPilot.account") }}</span>
           <span class="category-arrow" aria-hidden="true">›</span>
         </SituateButton>
         <SituateButton
@@ -557,7 +620,10 @@ function change(field: "language" | keyof Formats, event: Event): void {
           </SituateButton>
           <header
             class="settings-page-heading"
-            :class="{ 'shortcut-heading': page === 'shortcuts' }"
+            :class="{
+              'shortcut-heading': page === 'shortcuts',
+              'sync-heading': page === 'sync',
+            }"
           >
             <h2 ref="title" tabindex="-1">{{ headings[page] }}</h2>
             <SituateInfoButton
@@ -589,72 +655,157 @@ function change(field: "language" | keyof Formats, event: Event): void {
             :mobile="mobile"
             @reviewed="emit('incidentReviewed')"
           />
-          <SyncExchangeSettings
-            v-if="
-              page === 'sync' &&
-              workspaceScope &&
-              sync?.exchange &&
-              !sync.transfer
-            "
-            :key="workspaceScope"
-            :scope="workspaceScope"
-            :workspace-name="workspaceName || t('syncManagement.thisWorkspace')"
-            :exchange="sync.exchange"
+          <SyncAccountSettings
+            v-if="page === 'situate-account' && syncEnabled"
           />
-          <SyncSetupSettings
-            v-else-if="page === 'sync' && workspaceScope && sync"
-            :key="workspaceScope"
-            :scope="workspaceScope"
-            :status="sync.status"
-            :transfer="sync.transfer"
-            @status="emit('syncStatus', workspaceScope, $event)"
-          />
-          <SyncPairingApprover
-            v-if="
-              page === 'sync' &&
-              !mobile &&
-              workspaceScope &&
-              workspaceName &&
-              (sync?.status === 'published' || sync?.status === 'linked')
-            "
-            :key="`pairing:${workspaceScope}`"
-            :scope="workspaceScope"
-            :workspace="workspaceName"
-          />
-          <SyncRecoveryKeySettings
-            v-if="
-              page === 'sync' &&
-              workspaceScope &&
-              (replacementAvailable ||
-                sync?.status === 'published' ||
-                sync?.status === 'linked')
-            "
-            :key="`recovery-${workspaceScope}`"
-            :scope="workspaceScope"
-          />
-          <SyncManagementSettings
-            v-if="
-              page === 'sync' &&
-              !mobile &&
-              workspaceScope &&
-              (replacementAvailable ||
-                sync?.status === 'linked' ||
-                sync?.status === 'published')
-            "
-            :key="`management:${workspaceScope}`"
-            :scope="workspaceScope"
-            :workspace-name="workspaceName || t('syncManagement.thisWorkspace')"
-          />
-          <SyncRestartSettings
-            v-if="
-              page === 'sync' &&
-              !mobile &&
-              workspaceScope &&
-              (sync?.status === 'published' || sync?.status === 'linked')
-            "
-            :key="`restart:${workspaceScope}`"
-            :scope="workspaceScope"
-          />
+          <div v-if="page === 'sync' && workspaceScope" class="sync-settings">
+            <div v-if="sync" class="sync-status-card">
+              <section
+                v-if="sync.status === 'previousUnavailable'"
+                class="settings-group"
+                :aria-labelledby="`${id}-connection`"
+              >
+                <header class="sync-utility-heading">
+                  <h3 :id="`${id}-connection`">
+                    {{ t("syncConnection.unavailable") }}
+                  </h3>
+                  <SyncSettingsHelp
+                    topic="management"
+                    @navigate="emit('navigate', $event)"
+                  />
+                </header>
+                <p>{{ connectionDescription }}</p>
+                <p v-if="sync.previous?.email">
+                  {{
+                    t("syncConnection.previousAccount", {
+                      email: sync.previous.email,
+                    })
+                  }}
+                </p>
+                <div class="sync-recovery-actions">
+                  <SyncLocalOnly
+                    v-if="sync.previous"
+                    :key="sync.previous.bindingId"
+                    :scope="workspaceScope"
+                    :name="workspaceName || t('syncManagement.thisWorkspace')"
+                    :folder="workspaceDisplay"
+                    :binding-id="sync.previous.bindingId"
+                    :reason="sync.previous.reason"
+                    primary
+                    @local="useLocal"
+                  />
+                  <SituateButton
+                    variant="secondary"
+                    size="small"
+                    @click="openPage('situate-account')"
+                    >{{ t("syncPilot.account") }}</SituateButton
+                  >
+                </div>
+              </section>
+              <SyncExchangeSettings
+                v-else-if="sync.exchange && !sync.transfer"
+                :key="workspaceScope"
+                :scope="workspaceScope"
+                :workspace-name="
+                  workspaceName || t('syncManagement.thisWorkspace')
+                "
+                :exchange="sync.exchange"
+                :workspace-display="workspaceDisplay"
+                @local="useLocal"
+                @account="openPage('situate-account')"
+              >
+                <template #help>
+                  <SyncSettingsHelp
+                    topic="activity"
+                    @navigate="emit('navigate', $event)"
+                  />
+                </template>
+              </SyncExchangeSettings>
+              <SyncSetupSettings
+                v-else
+                ref="setupSettings"
+                :key="workspaceScope"
+                :scope="workspaceScope"
+                :status="sync.status"
+                :workspace-display="workspaceDisplay"
+                :after-previous="!!sync.previous"
+                :transfer="sync.transfer"
+                @status="
+                  (status, previous) =>
+                    emit('syncStatus', workspaceScope!, status, previous)
+                "
+              >
+                <template #help="{ interrupted }">
+                  <SyncSettingsHelp
+                    :topic="interrupted ? 'interrupted' : 'overview'"
+                    @navigate="emit('navigate', $event)"
+                  />
+                </template>
+              </SyncSetupSettings>
+            </div>
+            <SyncPairingApprover
+              v-if="!mobile && workspaceName && linked"
+              :key="`pairing:${workspaceScope}`"
+              :scope="workspaceScope"
+              :workspace="workspaceName"
+            >
+              <template #help>
+                <SyncSettingsHelp
+                  topic="devices"
+                  @navigate="emit('navigate', $event)"
+                />
+              </template>
+            </SyncPairingApprover>
+            <section
+              v-if="recoveryAvailable"
+              class="sync-utilities"
+              :aria-labelledby="`${id}-utilities`"
+            >
+              <h3 :id="`${id}-utilities`">
+                {{ t("syncHelp.recoveryAndAccess") }}
+              </h3>
+              <div class="sync-utility-list">
+                <SyncRecoveryKeySettings
+                  :key="`recovery-${workspaceScope}`"
+                  :scope="workspaceScope"
+                >
+                  <template #help>
+                    <SyncSettingsHelp
+                      topic="recovery"
+                      @navigate="emit('navigate', $event)"
+                    />
+                  </template>
+                </SyncRecoveryKeySettings>
+                <SyncManagementSettings
+                  v-if="!mobile"
+                  :key="`management:${workspaceScope}`"
+                  :scope="workspaceScope"
+                  :workspace-name="
+                    workspaceName || t('syncManagement.thisWorkspace')
+                  "
+                >
+                  <template #help>
+                    <SyncSettingsHelp
+                      topic="management"
+                      @navigate="emit('navigate', $event)"
+                    />
+                  </template>
+                </SyncManagementSettings>
+                <SyncRestartSettings
+                  v-if="!mobile && linked"
+                  :key="`restart:${workspaceScope}`"
+                  :scope="workspaceScope"
+                >
+                  <template #help>
+                    <SyncSettingsHelp
+                      topic="restart"
+                      @navigate="emit('navigate', $event)"
+                    />
+                  </template>
+                </SyncRestartSettings>
+              </div>
+            </section>
+          </div>
           <UpdateSettings v-if="page === 'updates' && updates.supported" />
           <AboutSituate v-if="page === 'about'" />
           <section
@@ -827,6 +978,91 @@ function change(field: "language" | keyof Formats, event: Event): void {
 </template>
 
 <style scoped>
+.sync-heading {
+  margin-block-end: var(--situate-space-6);
+}
+.sync-heading h2 {
+  margin: 0;
+}
+.sync-settings {
+  display: grid;
+  gap: var(--situate-space-8);
+  overflow-wrap: anywhere;
+}
+.sync-settings :deep(.settings-group) {
+  margin: 0;
+}
+.sync-utilities > h3,
+.sync-settings :deep(.pairing-heading > h3) {
+  font-size: var(--situate-text-subheading);
+  line-height: var(--situate-leading-compact);
+}
+.sync-status-card {
+  padding: var(--situate-space-4) var(--situate-space-5);
+  border: var(--situate-stroke-divider) solid var(--situate-line);
+  border-radius: var(--situate-radius-inset);
+  background: var(--situate-paper);
+}
+.sync-status-card :deep(.settings-group) {
+  display: grid;
+  justify-items: start;
+  gap: var(--situate-space-3);
+}
+.sync-status-card :deep(.settings-group > p) {
+  margin: 0;
+}
+.sync-status-card :deep(h3) {
+  font-size: var(--situate-text-lead);
+}
+.sync-status-card :deep(.sync-time) {
+  font-size: var(--situate-text-small);
+}
+.sync-utility-list {
+  margin-block-start: var(--situate-space-2);
+}
+.sync-settings :deep(.sync-utility-heading) {
+  display: flex;
+  align-items: center;
+  gap: var(--situate-space-1);
+  min-inline-size: 0;
+}
+.sync-utility-list :deep(.sync-utility) {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: var(--situate-space-2) var(--situate-space-5);
+  padding-block: var(--situate-space-3);
+}
+.sync-utility-list :deep(.sync-utility ~ .sync-utility) {
+  border-block-start: var(--situate-stroke-divider) solid var(--situate-line);
+}
+.sync-utility-list :deep(.sync-utility-heading > h4) {
+  margin: 0;
+  min-inline-size: 0;
+  font-size: var(--situate-text-body);
+  font-weight: var(--situate-weight-emphasis);
+  line-height: var(--situate-leading-compact);
+}
+@container settings (max-width: 480px) {
+  .sync-settings {
+    gap: var(--situate-space-6);
+  }
+  .sync-status-card {
+    padding-inline: var(--situate-space-4);
+  }
+}
+.sync-utility-list :deep(.sync-utility-state) {
+  flex-basis: 100%;
+}
+.sync-utility-list :deep(p.sync-utility-state) {
+  margin: 0;
+}
+.sync-recovery-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--situate-space-2);
+}
 .update-category-badge {
   width: 7px;
   height: 7px;

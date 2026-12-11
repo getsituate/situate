@@ -1,0 +1,9 @@
+{
+  "schemaVersion": 2,
+  "id": "sync-restore-git-working-tree",
+  "locales": {
+    "en": { "title": "Changes", "entries": [] },
+    "de": { "title": "Änderungen", "entries": [] }
+  },
+  "emptyReason": "Allow a separate restored workspace under a Git working tree in the unreleased synchronization pilot without allowing installation into Git metadata."
+}

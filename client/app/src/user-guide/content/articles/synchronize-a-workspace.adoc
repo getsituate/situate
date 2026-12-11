@@ -1,0 +1,67 @@
+= Synchronize a workspace
+:description: Set up synchronization in the macOS pilot, open the same workspace on another Mac, and manage access and recovery.
+
+Use the opt-in macOS synchronization pilot to work in the same Situate workspace on your own Macs. You choose which workspaces to sync.
+
+WARNING: During the pilot, synced copies may be reset or deleted. Your local folders and changes stay on your Macs, but anything available only in the synced copy may be lost. Keep a separate backup of work you need to keep.
+
+[[what-sync-covers]]
+== What sync covers
+
+Sync carries the files stored in the workspace, including notes and documents, along with file history, saved chats and their attachments, and workspace preferences such as your working method. It can also carry plugins and their workspace data. A reference to a file stored elsewhere doesn’t bring the original file with it.
+
+Your window and tab layout, AI connections, and provider or plugin credentials stay on each Mac. Set up any connections you need on the other Mac. Synced plugin code isn’t activated by the transfer, and a saved chat doesn’t move a running AI task to the other Mac.
+
+Situate encrypts the synced workspace so the sync service can’t read or unlock it. This is separate from the information sent to an AI model when you use it in chat.
+
+[[turn-on-sync]]
+== Turn on sync
+
+. In the workspace chooser on your Mac, open *Application actions → Experimental Features* and select *Enable on this device*. You’ll need an email address eligible for the pilot and access to its inbox. Enabling the pilot or signing in doesn’t upload anything from your workspace.
+. Open the workspace you want to sync. Go to *Settings → Synchronization* and select *Set up synchronization*. Choose your Situate account or sign in if prompted. If you receive a sign-in code by email, enter it in Situate and confirm account creation if asked.
+. Save the workspace’s xref:#recovery-key[recovery key] outside the workspace. Select *I saved this recovery key*, then *Start upload*.
+. Keep the workspace open and online. You can keep working during the upload. Once you see *First upload complete*, you can open the workspace on another Mac. Newer edits may still be waiting to sync. For an interrupted first upload, reopen the workspace and use *Continue setup* and then *Resume upload* when offered.
+
+[[connect-another-device]]
+== Open the workspace on another Mac
+
+Keep the workspace open on the first Mac if you’ll use it to approve the second. In *Settings → Synchronization*, note the names shown for the workspace on other devices and for this Mac. Situate supplies these names so you can find the right entries without using your local folder name or the Mac’s name in macOS.
+
+. Enable the pilot on your second Mac. In the workspace chooser, choose *Bring a workspace from sync*, use the same Situate account, and select the workspace by the name shown on the first Mac.
+. If the second Mac needs access, choose the first Mac by its displayed name and select *Send device request*. You can instead choose *Use recovery key* and unlock the workspace with its saved key.
+. On the first Mac, choose *Review device requests* in *Synchronization*. Choose *Review request* for the device and request name shown on the second Mac.
+. Compare the verification code shown on both Macs. Only if the codes match, select *Codes match* on the second Mac and *Approve: codes match* on the first. If they differ, select *Codes don’t match* or *Decline*. The readable workspace, device, and request names help you pick the right entries; they don’t verify the request. The verification code is for this request, not the email sign-in code or the recovery key.
+. On the second Mac, choose where to save the new workspace folder and select *Download and open*. When it opens, check for a note or file you know has already synced. The download does not overwrite your existing workspace folders.
+
+If approval is unconfirmed, select the same workspace and use *Check approval* when offered before sending a new request. If the download is interrupted, use *Resume download* to continue at the same location.
+
+[[recovery-key]]
+== Keep a recovery key for this workspace
+
+Store the key somewhere you can reach without the workspace or the original Mac, such as a password manager. Situate doesn’t show it again. With your Situate account and the key, you can unlock this workspace even if no connected Mac is available. Signing in alone is not enough. Keep the key out of chats and don’t share it.
+
+If you lose the key, open the workspace on a Mac that still has sync access and choose *Replace recovery key*. Save the new key before confirming. Once replacement is confirmed, the old key can no longer unlock the synced copy. If the result is unclear, keep any copies of both keys and use *Check which key works* before discarding either.
+
+[[check-sync-status]]
+== Check for pending changes before switching Macs
+
+Situate syncs while the workspace is open and online. Before switching Macs, check the synchronization indicator. Wait for *Up to date* on the Mac where you made changes, then open the workspace on the other Mac and wait for it to catch up. *Changes pending* means some changes haven’t synced yet, even if *Last synced* shows a recent time. If you see *Changes need review*, open synchronization settings to see what needs attention before you continue editing on the other Mac.
+
+When you close the workspace, Situate tries to finish syncing. Once sync finishes, the workspace closes without another confirmation, even if the close dialog has already appeared. Choose *Keep open* to cancel closing, or *Close now* to leave without waiting. Changes that haven’t synced stay on that Mac and can sync when you reopen the workspace.
+
+[[manage-synchronization]]
+== Manage synchronization
+
+* To pause syncing on this Mac, choose *Stop syncing on this device*. Local files and pending changes stay here. Other Macs can still sync. To use the same folder again, choose *Reconnect this copy* when offered. Situate checks for changes on both sides before uploading.
+* To take away another Mac’s sync access to this workspace, choose *Manage synced copy*, then *Remove access* next to that device. This doesn’t erase files already on that Mac or change its access to other workspaces.
+* To end sync for this workspace on all Macs, choose *Manage synced copy*, then *Delete synced copy*. Before deleting, check that you have a local copy with everything you want to keep. You can also manage the synced copy from *Application actions → Synchronization* in the workspace chooser, even if you don’t have a local folder. Use *Download a copy first* when offered. Your local folders and unsynced changes stay on their Macs, but content that exists only in the synced copy will no longer be available. Verify the deletion with a fresh email code and confirm it separately. If the result is unclear, use *Check outcome* before trying again.
+
+[[recover-synchronization]]
+== If you can’t continue syncing
+
+* If sync is unavailable, check your connection and choose *Check again* when offered. If Situate says the Mac is out of space, free up space before retrying. Your saved local changes are still available.
+* If Situate needs you to sign in again, use the account linked to the workspace. If access to the previous connection can’t be checked, use *Check access* when offered. A failed check doesn’t mean the synced copy was deleted.
+* If the previous connection is unavailable, *Keep working locally* keeps this folder and its unsynced changes without deleting the synced copy. *Set up synchronization again* creates a separate synced copy from this folder; it doesn’t bring back changes that exist only in the previous one.
+* If no connected Mac or key can unlock the synced copy, but you still have a usable local copy, open it and use *Restart sync from a local copy* when offered in synchronization settings. Check the source folder first. You’ll save a new key, verify the restart with a fresh email code, and confirm replacement. This replaces the old synced copy with what’s in the chosen folder. It can’t recover changes that exist only in the old synced copy.
+
+Without a way to unlock the synced workspace or a usable local copy, Situate can’t recover the content for you.

@@ -1,0 +1,9 @@
+{
+  "schemaVersion": 2,
+  "id": "sync-incremental-transfer",
+  "locales": {
+    "en": { "title": "Changes", "entries": [] },
+    "de": { "title": "Änderungen", "entries": [] }
+  },
+  "emptyReason": "The incremental transfer format is used only by the experimental synchronization pilot."
+}

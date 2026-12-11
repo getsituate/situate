@@ -32,7 +32,7 @@ pub async fn keyboard_shortcuts_snapshot(
         if Platform::current().is_none() {
             return Err("native.shortcuts.unavailable".into());
         }
-        super::workspaces::with_open_storage_root(&app, window.label(), &scope, core::snapshot)
+        super::workspaces::read_open_storage_root(&app, window.label(), &scope, core::snapshot)
     })
     .await
     .map_err(|_| "native.shortcuts.storage")?

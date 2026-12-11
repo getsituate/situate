@@ -5,7 +5,7 @@ endif::[]
 [[synchronization-service-contract]]
 === Synchronization service contract
 
-The official client uses the bearer-authenticated CBOR records endpoint, `POST /v1/sync/records`. Email-code sign-in uses separate account routes. The service derives the account and device from the session; client-supplied scope is not proof of identity. The records endpoint is distinct from the separate JSON and opaque byte transfer routes in the local service. See the link:{architecture-repository-root}/services/sync/src/http.rs[account routes], link:{architecture-repository-root}/services/sync/src/http/reservations.rs[records dispatcher] and link:{architecture-repository-root}/services/sync/protocol[protocol code] for the implemented interface; <<synchronization-key-protocol-v1>> describes the design.
+The official client uses the bearer-authenticated CBOR records endpoint, `POST /v1/sync/records`. Email-code sign-in uses separate account routes. The service derives the account and device from the session; client-supplied scope is not proof of identity. The records endpoint is distinct from the separate JSON and opaque byte transfer routes in the local service. See the link:{architecture-repository-root}/services/backend/src/http.rs[account routes], link:{architecture-repository-root}/services/backend/src/http/reservations.rs[records dispatcher] and link:{architecture-repository-root}/services/backend/sync-protocol[protocol code] for the implemented interface; <<synchronization-key-protocol-v1>> describes the design.
 
 [cols="1,3",options="header"]
 |===
@@ -21,13 +21,21 @@ The official client uses the bearer-authenticated CBOR records endpoint, `POST /
 |A live reservation or an eligible device can stage complete immutable ciphertext units. The service checks unit framing, identifiers, lengths and digests, not the encrypted plaintext. Exact retries reuse matching units without a second charge. Account and staging limits are enforced transactionally; expired unpublished bytes can be cleaned up without dropping retained units or permitting different bytes under the same binding.
 
 |Publish and check outcome
-|The service verifies a signed transition against the exact predecessor tip and current authorization, and checks that all declared units are available. It retains the required units and records the new head and publication outcome together. Operation receipts are scoped to the original action and caller. A changed request cannot reuse the same operation. An unrecorded result does not prove that the request is no longer in flight.
+|The service verifies a signed transition against the exact predecessor tip and current authorization, and checks that all declared units are available. An ancestor unit can be referenced again within the same copy without staging or charging it again. The transaction retains the required units and records the new head and publication outcome together. The transaction also records which ciphertext payloads the new revision no longer references. Operation receipts are scoped to the original action and caller. A changed request cannot reuse the same operation. An unrecorded result does not prove that the request is no longer in flight.
 
-|Read retained data
-|An unfenced workspace member can read retained ciphertext. An account session, pending pairing envelope or live recovery challenge alone does not permit payload reads. The client must authenticate the signed chain, check the encrypted inventory and verify its local installation.
+|Read and protect a download
+|An unfenced workspace member can read the current revision and request a download lease for it. The lease protects the exact revision's units across later publications. An older revision cannot acquire a new lease; a reader can renew its existing unexpired lease. An account session, pending pairing envelope or live recovery challenge alone does not permit payload reads. The client must authenticate the signed chain, check the encrypted inventory and verify its local installation.
 
 |Revoke, delete or replace
 |A service fence denies later operations, including publication of previously staged ciphertext. Deletion requires fresh email verification scoped to the action and target, and separate confirmation. An explicit restart reserves a successor with new keys; authenticated cutover makes the old copy unavailable in the same transaction that publishes the successor. Until then the old copy remains current. Neither deletion nor cutover erases a device's local files.
 |===
 
-See link:{architecture-repository-root}/services/sync/src/v1_staging.rs[staging], link:{architecture-repository-root}/services/sync/src/v1_publication.rs[publication] and link:{architecture-repository-root}/services/sync/src/v1_restart/cutover.rs[restart cutover]. The link:{architecture-repository-root}/services/sync/src/http/tests/reservations[service tests] cover scoped admission and management, retained data and competing or interrupted operations. Service outcomes do not establish <<synchronizing-an-open-workspace,local adoption>>.
+==== Superseded ciphertext
+
+image::{architecture-diagrams-root}/sync-download-retention.svg["The current revision keeps its new and shared payloads. An active download keeps superseded payloads until release or expiry.",width=720]
+
+Publication, download lease changes and collection share a transaction lock. The collector releases only payload bytes no longer referenced by the current revision and not protected by an unexpired lease. It keeps signed log records, manifests, operation receipts and exact unit identities. Current payloads remain restorable without another device. An administrative copy deletion or restart still follows its separate access and retention contract.
+
+A client can release its own lease after durably integrating the exact revision. If it disconnects, the lease expires after 15 minutes without renewal. After expiry the client checks the current signed revision again. An already installed folder can still be confirmed against its original signed manifest. Collection does not change local workspace state or require offline devices to acknowledge a revision.
+
+See link:{architecture-repository-root}/services/backend/src/v1_staging.rs[staging], link:{architecture-repository-root}/services/backend/src/v1_publication.rs[publication] and link:{architecture-repository-root}/services/backend/src/v1_restart/cutover.rs[restart cutover]. The link:{architecture-repository-root}/services/backend/src/http/tests/reservations[service tests] cover scoped admission and management, retained data and competing or interrupted operations. Service outcomes do not establish <<synchronizing-an-open-workspace,local adoption>>.

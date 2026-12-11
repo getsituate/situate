@@ -7,6 +7,8 @@ pub mod smoke;
 mod tests;
 
 use crate::external_links::web_url as remote_url;
+#[cfg(desktop)]
+use crate::sync_account::upload::PrepareError;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde::Deserialize;
 #[path = "files_contract.rs"]
@@ -35,6 +37,8 @@ pub struct Session {
     inner: Mutex<ContentSession>,
     pub detached: AtomicBool,
     pub close_ready: AtomicBool,
+    #[cfg(target_os = "macos")]
+    pub(crate) sync_dirty: tokio::sync::Notify,
 }
 #[derive(Default)]
 struct ContentSession {
@@ -43,7 +47,15 @@ struct ContentSession {
     reviews: HashMap<String, ReviewInfo>,
     paused: Option<String>,
     pending_paths: HashSet<String>,
+    revision: u64,
 }
+
+impl ContentSession {
+    fn record_write(&mut self) {
+        self.revision = self.revision.wrapping_add(1);
+    }
+}
+
 struct ReviewInfo {
     path: String,
     editor_revision: String,
@@ -254,6 +266,25 @@ fn diagnostic_outcome(
 }
 
 impl Operation {
+    fn writes_content(self) -> bool {
+        matches!(
+            self,
+            Self::Stage
+                | Self::Save
+                | Self::Resolve
+                | Self::Discard
+                | Self::Create
+                | Self::Mkdir
+                | Self::Rename
+                | Self::Copy
+                | Self::HistoricalCopy
+                | Self::Delete
+                | Self::Restore
+                | Self::Revert
+                | Self::RecoverDraftCopy
+        )
+    }
+
     fn diagnostic_action(self) -> &'static str {
         match self {
             Self::Stage => "stage",
@@ -315,11 +346,23 @@ async fn execute_request(
             crate::diagnostics::smoke::FileStage::DispatchQueue,
             queued.elapsed(),
         );
+        #[cfg(target_os = "macos")]
+        let persisted = request.operation.writes_content() && request.operation != Operation::Stage;
         let result = (|| {
             let operation = request.operation;
             let value = dispatch(&app, window.label(), request, authorization)?;
             replies::Reply::validate(&operation, value)
         })();
+        #[cfg(target_os = "macos")]
+        if persisted
+            && matches!(
+                &result,
+                Ok(replies::Reply::Saved { .. } | replies::Reply::Ok { .. })
+            )
+            && let Some(session) = &_ownership
+        {
+            session.note_sync_change();
+        }
         #[cfg(feature = "native-smoke")]
         crate::diagnostics::smoke::record_file_stage(
             crate::diagnostics::smoke::FileStage::Execution,
@@ -372,6 +415,9 @@ fn dispatch(
     }
     let mut content = session.inner.lock().map_err(err)?;
     require_active(&session, &content)?;
+    if request.operation.writes_content() {
+        content.record_write();
+    }
     if let Some(plugin_id) = &request.plugin_id {
         let root = local_root(app, &location)?.ok_or("native.plugins.unavailable")?;
         let _coordination = CoordinatedAccess::begin(app, &location)?;
@@ -1368,6 +1414,7 @@ fn execute_process(
     if !content.pending_paths.is_empty() {
         return Err("native.content.store.busy".into());
     }
+    content.record_write();
     let store = content
         .store
         .as_mut()
@@ -1421,33 +1468,33 @@ pub(crate) fn with_capture_store<T>(
     session: &Session,
     root: &Path,
     capture: impl FnOnce(&ContentStore) -> T,
-) -> Result<T, String> {
+) -> Result<T, PrepareError> {
     let content = active_sync_content(session)?;
     if let Some(store) = &content.store {
         // A stored draft is a complete portable record even while its editor is open.
         if !content.pending_paths.is_empty() {
-            let drafts = store.drafts().map_err(err)?;
+            let drafts = store.drafts().map_err(PrepareError::Content)?;
             if content
                 .pending_paths
                 .iter()
                 .any(|path| !drafts.iter().any(|draft| &draft.path == path))
             {
-                return Err("native.content.store.busy".into());
+                return Err(PrepareError::SourceBusy);
             }
         }
         return Ok(capture(store));
     }
     if !content.pending_paths.is_empty() {
-        return Err("native.content.store.busy".into());
+        return Err(PrepareError::SourceBusy);
     }
     let marker = root.join(".situate");
     // Opening existing history for capture must not record unobserved edits.
     let store = match marker.join("history.git").symlink_metadata() {
         Ok(_) => ContentStore::open_existing_history(root, &marker),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => ContentStore::open(root),
-        Err(error) => return Err(err(error)),
+        Err(error) => return Err(error.into()),
     }
-    .map_err(err)?;
+    .map_err(PrepareError::Content)?;
     Ok(capture(&store))
 }
 
@@ -1475,16 +1522,34 @@ pub(crate) fn with_close_capture<T>(
     Ok(capture(&store))
 }
 
+#[derive(PartialEq, Eq)]
+#[cfg(desktop)]
+pub(crate) struct FileCaptureStamp {
+    revision: u64,
+    pub(crate) pending_paths: HashSet<String>,
+}
+
+#[cfg(desktop)]
+pub(crate) fn sync_capture_stamp(session: &Session) -> Result<FileCaptureStamp, PrepareError> {
+    let content = active_sync_content(session)?;
+    Ok(FileCaptureStamp {
+        revision: content.revision,
+        pending_paths: content.pending_paths.clone(),
+    })
+}
+
 #[cfg(desktop)]
 fn active_sync_content(
     session: &Session,
-) -> Result<std::sync::MutexGuard<'_, ContentSession>, String> {
+) -> Result<std::sync::MutexGuard<'_, ContentSession>, PrepareError> {
     // A file operation may be waiting for a shell command; do not wait under the workspace lease.
-    let content = session
-        .inner
-        .try_lock()
-        .map_err(|_| "native.content.store.busy")?;
-    require_active(session, &content)?;
+    let content = session.inner.try_lock().map_err(|error| match error {
+        std::sync::TryLockError::WouldBlock => PrepareError::SourceBusy,
+        std::sync::TryLockError::Poisoned(_) => {
+            PrepareError::Session("native.files.operation.failed".into())
+        }
+    })?;
+    require_active(session, &content).map_err(PrepareError::Session)?;
     Ok(content)
 }
 
@@ -1492,17 +1557,22 @@ fn active_sync_content(
 pub(crate) fn with_sync_writer<T>(
     session: &Session,
     root: &Path,
+    expected: &FileCaptureStamp,
     apply: impl FnOnce(&mut ContentStore) -> T,
-) -> Result<T, String> {
+) -> Result<T, PrepareError> {
     let mut content = active_sync_content(session)?;
-    if !content.pending_paths.is_empty() {
-        return Err("native.content.store.busy".into());
+    if content.revision != expected.revision || content.pending_paths != expected.pending_paths {
+        return Err(PrepareError::SourceChanged);
     }
+    if !content.pending_paths.is_empty() {
+        return Err(PrepareError::SourceBusy);
+    }
+    content.record_write();
     if let Some(store) = &mut content.store {
         return Ok(apply(store));
     }
-    let mut store =
-        ContentStore::open_existing_history(root, &root.join(".situate")).map_err(err)?;
+    let mut store = ContentStore::open_existing_history(root, &root.join(".situate"))
+        .map_err(PrepareError::Content)?;
     Ok(apply(&mut store))
 }
 
@@ -1517,6 +1587,22 @@ pub(crate) fn test_content_session(store: ContentStore) -> Session {
     }
 }
 
+#[cfg(all(test, target_os = "macos"))]
+pub(crate) fn with_test_editor_lock<T>(session: &Session, operation: impl FnOnce() -> T) -> T {
+    let _guard = session.inner.lock().unwrap();
+    operation()
+}
+
+#[cfg(all(test, unix, desktop))]
+pub(crate) fn test_editor_store<T>(
+    session: &Session,
+    operation: impl FnOnce(&mut ContentStore) -> T,
+) -> T {
+    let mut content = session.inner.lock().unwrap();
+    content.record_write();
+    operation(content.store.as_mut().unwrap())
+}
+
 pub(crate) fn with_content_store<T>(
     app: &tauri::AppHandle,
     (location, session): &(Location, Arc<Session>),
@@ -1524,6 +1610,7 @@ pub(crate) fn with_content_store<T>(
 ) -> Result<T, String> {
     let mut content = session.inner.lock().map_err(err)?;
     require_active(session, &content)?;
+    content.record_write();
     let root = local_root(app, location)?.ok_or("native.files.workspace.folderUnavailable")?;
     let _coordination = CoordinatedAccess::begin(app, location)?;
     content.root = Some(root.clone());
@@ -1565,6 +1652,12 @@ pub(crate) fn agent_request(
 ) -> Result<Value, String> {
     let mut content = session.inner.lock().map_err(err)?;
     require_active(&session, &content)?;
+    if matches!(
+        request.operation.as_str(),
+        "move" | "copy" | "create_batch" | "write" | "edit"
+    ) {
+        content.record_write();
+    }
     let check_cancelled = || {
         if token.as_ref().is_some_and(|t| t.is_cancelled()) {
             Err("native.ai.request.cancelled".to_owned())

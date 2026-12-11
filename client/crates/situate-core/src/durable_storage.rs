@@ -3,6 +3,7 @@ use cap_std::{ambient_authority, fs::Dir};
 use situate_host::fs::HostFs;
 use situate_host_api::fs::FilesystemHost;
 use std::{
+    ffi::OsStr,
     io,
     path::{Component, Path},
 };
@@ -18,6 +19,40 @@ pub(crate) fn open_storage_dir(path: &Path) -> io::Result<Dir> {
 
 pub(crate) fn open_workspace_marker(path: &Path) -> io::Result<Dir> {
     open_storage_dir(path)?.open_dir_nofollow(".situate")
+}
+
+pub(crate) fn is_git_metadata_component(name: &OsStr) -> bool {
+    name.as_encoded_bytes().eq_ignore_ascii_case(b".git")
+}
+
+pub(crate) fn git_staging_is_independent(canonical: &Path) -> io::Result<bool> {
+    if canonical
+        .components()
+        .any(|component| is_git_metadata_component(component.as_os_str()))
+    {
+        return Ok(false);
+    }
+    for ancestor in canonical.ancestors() {
+        if is_sync_storage_boundary(|name| ancestor.join(name).symlink_metadata())? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+pub(crate) fn is_sync_storage_boundary<T>(
+    mut metadata: impl FnMut(&str) -> io::Result<T>,
+) -> io::Result<bool> {
+    let mut present = |name| match metadata(name) {
+        Ok(_) => Ok(true),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error),
+    };
+    if present(".situate")? {
+        return Ok(true);
+    }
+    // HEAD alone can be an ordinary file; Git metadata also has refs, objects or a common directory.
+    Ok(present("HEAD")? && (present("refs")? || present("objects")? || present("commondir")?))
 }
 
 fn open_beneath_storage_anchor<'a>(

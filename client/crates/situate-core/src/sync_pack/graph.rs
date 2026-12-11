@@ -119,7 +119,12 @@ impl Graph {
         Ok(())
     }
 
-    pub(super) fn verify(self, roots: &[Id]) -> io::Result<()> {
+    #[cfg(target_os = "macos")]
+    pub(super) fn restart_deadline(&mut self, deadline: Instant) {
+        self.deadline = deadline;
+    }
+
+    pub(super) fn verify(&self, roots: &[Id]) -> io::Result<()> {
         if roots.is_empty() || roots.len() > MAX_COMMITS {
             return Err(invalid_pack("Invalid Git commit root count"));
         }

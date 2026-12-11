@@ -143,14 +143,27 @@ impl Service {
         email: &str,
         target: CreatorTarget,
         operation: Id,
+        lease: Arc<std::fs::File>,
     ) -> Result<SetupDraft, GenesisError> {
-        prepare_draft(self.creator_records(data, email)?, data, target, operation).await
+        prepare_draft(
+            self.creator_records(data, email, lease)?,
+            data,
+            target,
+            operation,
+        )
+        .await
     }
 
-    fn creator_records(&self, data: &Path, email: &str) -> Result<Records<'_>, GenesisError> {
+    fn creator_records(
+        &self,
+        data: &Path,
+        email: &str,
+        lease: Arc<std::fs::File>,
+    ) -> Result<Records<'_>, GenesisError> {
         let client = self.client.as_deref().ok_or(GenesisError::Unavailable)?;
         client
             .records(data, Arc::new(VAULT), email)
+            .map(|records| records.with_binding_lease(lease))
             .map_err(|_| GenesisError::Unavailable)
     }
 
@@ -160,9 +173,10 @@ impl Service {
         email: &str,
         target: CreatorTarget,
         attempt: GenesisAttempt,
+        lease: Arc<std::fs::File>,
     ) -> Result<GenesisState, GenesisError> {
         coordinate(
-            self.creator_records(data, email)?,
+            self.creator_records(data, email, lease)?,
             data,
             target,
             attempt,

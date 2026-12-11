@@ -11,12 +11,12 @@ import {
 import { linkedRemote, openSyncPage, type SyncStore } from "./model";
 
 const syncOverview = "settings:synchronization";
-const accountPrefix = "settings:synchronization/account/";
+const accountPrefix = "settings:situate-account/";
 
 type SettingsDestination =
   | { page: SettingsPage | null; section: "overview" }
   | { page: "synchronization"; section: "conflicts" }
-  | { page: "synchronization"; section: "account"; remoteId: string };
+  | { page: "situate-account"; section: "account"; remoteId: string };
 
 export function settingsDestination(
   target: ViewTarget,
@@ -24,7 +24,7 @@ export function settingsDestination(
   if (target === "settings") return { page: null, section: "overview" };
   if (target.startsWith(accountPrefix))
     return {
-      page: "synchronization",
+      page: "situate-account",
       section: "account",
       remoteId: target.slice(accountPrefix.length),
     };
@@ -43,7 +43,7 @@ export function settingsTarget(page: SettingsPage | null): SettingsTarget {
 }
 
 export function syncAccountTarget(remoteId: string): SettingsTarget {
-  return `settings:synchronization/account/${remoteId}`;
+  return `settings:situate-account/${remoteId}`;
 }
 
 export function activeSyncPane(tabs: TabsState) {
@@ -57,7 +57,19 @@ export function syncPageForTarget(
   store: SyncStore,
 ) {
   const destination = settingsDestination(target);
-  if (destination?.page !== "synchronization") return null;
+  if (
+    destination?.page === "situate-account" &&
+    destination.section === "overview"
+  )
+    return {
+      ...openSyncPage("account", workspaceId, store.accounts),
+      mode: "settings" as const,
+    };
+  if (
+    destination?.page !== "synchronization" &&
+    destination?.page !== "situate-account"
+  )
+    return null;
   const page = openSyncPage("settings", workspaceId, store.accounts);
   if (destination.section === "account") {
     const remote = linkedRemote(store, workspaceId);

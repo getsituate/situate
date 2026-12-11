@@ -3,9 +3,9 @@ import { ref, useId, useTemplateRef, watch } from "vue";
 import { localizeError, t } from "@situate/localization";
 import { SituateButton, SituateSelect } from "@situate/ui";
 import ErrorDialog from "../errors/ErrorDialog.vue";
+import SyncIdentity from "./SyncIdentity.vue";
 import SyncPairingCode from "./SyncPairingCode.vue";
-import SyncPairingReferences from "./SyncPairingReferences.vue";
-import { fullReference, shortReference } from "./pairing-references";
+import { syncName } from "./sync-names";
 import { usePairingAttempt } from "./usePairingAttempt";
 import type { CopySelection } from "./restore";
 
@@ -18,7 +18,7 @@ const emit = defineEmits<{ admitted: [] }>();
 const id = useId();
 const codeHeading = useTemplateRef<HTMLElement>("codeHeading");
 const approver = ref("");
-const { phase, code, reference, busy, error, begin, advance } =
+const { phase, code, requestId, busy, error, begin, advance } =
   usePairingAttempt("admitted", (result) => {
     if (result === "admitted") emit("admitted");
   });
@@ -43,11 +43,15 @@ function start() {
 
 <template>
   <div class="pairing-chooser">
-    <p>{{ t("syncPairing.matchReferences") }}</p>
-    <SyncPairingReferences :device="selected.device" :request="reference" />
-    <form v-if="phase === 'idle'" @submit.prevent="start">
+    <SyncIdentity
+      v-if="requestId"
+      kind="device"
+      :name="syncName(selected.device)"
+      :detail="t('syncPairing.requestName', { name: syncName(requestId) })"
+    />
+    <div v-if="phase === 'idle'" class="pairing-device">
       <label :for="id">{{ t("syncPairing.approvingDevice") }}</label>
-      <SituateSelect :id="id" v-model="approver" required :disabled="busy">
+      <SituateSelect :id="id" v-model="approver" :disabled="busy">
         <option value="" disabled>{{ t("syncPairing.chooseDevice") }}</option>
         <option
           v-for="device in devices"
@@ -55,19 +59,13 @@ function start() {
           :value="device"
           data-localization-content="user"
         >
-          {{ shortReference(device, devices) }}
+          {{ syncName(device, devices) }}
         </option>
       </SituateSelect>
-      <p v-if="approver">
-        {{ t("syncPairing.selectedDeviceReference") }}
-        <code dir="ltr" data-localization-content="user">{{
-          fullReference(approver)
-        }}</code>
-      </p>
-      <SituateButton type="submit" :disabled="busy || !approver">{{
-        t("syncPairing.approveOnDevice")
+      <SituateButton :busy="busy" :disabled="!approver" @click="start">{{
+        t(busy ? "syncPairing.sendingRequest" : "syncPairing.sendRequest")
       }}</SituateButton>
-    </form>
+    </div>
     <template v-else-if="phase === 'comparing'">
       <h3 ref="codeHeading" tabindex="-1">
         {{ t("syncPairing.compareTitle") }}
@@ -89,11 +87,9 @@ function start() {
     <template v-else>
       <p role="status">
         {{
-          t(
-            phase === "waitingForCode"
-              ? "syncPairing.waitingForDevice"
-              : "syncPairing.waitingForApproval",
-          )
+          phase === "waitingForCode"
+            ? t("syncPairing.requestSent", { device: syncName(approver) })
+            : t("syncPairing.waitingForApproval")
         }}
       </p>
       <SituateButton
@@ -113,9 +109,15 @@ function start() {
 
 <style scoped>
 .pairing-chooser {
+  display: grid;
+  justify-items: start;
+  gap: var(--situate-space-3);
   margin-block-end: var(--situate-space-4);
 }
-.pairing-chooser form {
+.pairing-chooser :is(h3, p) {
+  margin: 0;
+}
+.pairing-device {
   display: grid;
   justify-items: start;
   gap: var(--situate-space-2);
@@ -124,6 +126,5 @@ function start() {
   display: flex;
   flex-wrap: wrap;
   gap: var(--situate-space-2);
-  margin-block-start: var(--situate-space-3);
 }
 </style>

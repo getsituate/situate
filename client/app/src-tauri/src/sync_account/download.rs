@@ -1,25 +1,41 @@
-use std::{io, path::Path, sync::Arc};
+use std::{
+    io,
+    path::Path,
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
+use ring::rand::{SecureRandom, SystemRandom};
 
 use situate_core::sync_pin::Pin;
 use situate_sync_protocol::{
-    AuthenticatedPack, LogPin, Scope, VerifiedLog, VerifiedManifestHead,
+    AuthenticatedPack, DownloadLease, DownloadLeaseRequest, LogPin, Scope, VerifiedLog,
+    VerifiedManifestHead,
     assembly::{
         AssembledPayload, AssemblyError, AuthenticatedInventory, Descriptor, PayloadReader,
     },
     manifest::{Manifest, ManifestError},
 };
 
+#[cfg(test)]
 use super::{
     client::Vault,
+    recovery::{RecoveryTarget, load_verified_member},
+};
+use super::{
     portable::{
         MAX_STAGED_BYTES, fits_domain_limits, lists_every_domain, manifest_policy, staging_dir,
     },
     records::{RecordError, Records},
-    recovery::{RecoveryError, RecoveryTarget, load_verified_member},
+    recovery::RecoveryError,
 };
+
+#[cfg(target_os = "macos")]
+mod cache;
 
 #[derive(Debug)]
 pub(crate) enum DownloadError {
+    RevisionChanged,
     Recovery(RecoveryError),
     Transport(RecordError),
     Manifest(ManifestError),
@@ -59,8 +75,71 @@ pub(crate) struct StagedRevision {
     pub(super) packs: Vec<AuthenticatedPack>,
     pub(super) exports: Vec<PayloadReader>,
     pub(super) _staging: Arc<tempfile::TempDir>,
+    #[cfg(target_os = "macos")]
+    pub(super) lease: Option<DownloadLease>,
 }
 
+struct Protection {
+    lease: DownloadLease,
+    renewed: Instant,
+}
+
+impl Protection {
+    async fn acquire(
+        records: &Records<'_>,
+        scope: Scope,
+        revision: [u8; 32],
+    ) -> Result<Self, DownloadError> {
+        let mut id = [0; 32];
+        SystemRandom::new().fill(&mut id).map_err(|_| {
+            DownloadError::Staging(io::Error::other("Synchronization identifier unavailable"))
+        })?;
+        let lease = DownloadLease {
+            scope,
+            id,
+            revision,
+        };
+        let renewed = Self::protect(records, lease).await?;
+        Ok(Self { lease, renewed })
+    }
+
+    async fn renew(&mut self, records: &Records<'_>) -> Result<(), DownloadError> {
+        if self.renewed.elapsed() >= Duration::from_secs(60) {
+            self.renewed = Self::protect(records, self.lease).await?;
+        }
+        Ok(())
+    }
+
+    async fn protect(
+        records: &Records<'_>,
+        lease: DownloadLease,
+    ) -> Result<Instant, DownloadError> {
+        let started = Instant::now();
+        match records
+            .download_lease(DownloadLeaseRequest::Protect(lease))
+            .await
+        {
+            Ok(()) => Ok(started),
+            Err(RecordError::Rejected(reqwest::StatusCode::CONFLICT)) => {
+                Err(DownloadError::RevisionChanged)
+            }
+            Err(error) => Err(error.into()),
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+pub(super) async fn release(records: &Records<'_>, lease: Option<DownloadLease>) {
+    if let Some(lease) = lease {
+        let _ = tokio::time::timeout(
+            Duration::from_secs(2),
+            records.download_lease(DownloadLeaseRequest::Release(lease)),
+        )
+        .await;
+    }
+}
+
+#[cfg(test)]
 pub(super) async fn stage_member_revision(
     records: Records<'_>,
     key_vault: Arc<dyn Vault>,
@@ -70,10 +149,29 @@ pub(super) async fn stage_member_revision(
 ) -> Result<StagedRevision, DownloadError> {
     let records = records.select_owner(target.scope, target.device).await?;
     let (log, key, pin) = load_verified_member(&records, key_vault, data, target).await?;
+    stage_verified_revision(
+        &records,
+        data,
+        &log,
+        pin,
+        &key.content_key,
+        max_staged_bytes,
+    )
+    .await
+}
+
+pub(super) async fn stage_verified_revision(
+    records: &Records<'_>,
+    data: &Path,
+    log: &VerifiedLog,
+    pin: Pin,
+    key: &[u8; 32],
+    max_staged_bytes: u64,
+) -> Result<StagedRevision, DownloadError> {
     let context = log.manifest_head().ok_or(RecoveryError::Unconfirmed)?;
-    let bytes = read_manifest_unit(&records, &log).await?;
-    let inventory = open_inventory(&context, &key.content_key, &bytes, max_staged_bytes)?;
-    stage_inventory(&records, data, &log, pin, &inventory, max_staged_bytes).await
+    let bytes = read_manifest_unit(records, log).await?;
+    let inventory = open_inventory(&context, key, &bytes, max_staged_bytes)?;
+    stage_inventory(records, data, log, pin, &inventory, max_staged_bytes).await
 }
 
 pub(in crate::sync_account) async fn read_manifest_unit(
@@ -105,6 +203,108 @@ pub(in crate::sync_account) fn open_inventory<'a>(
     Ok(inventory)
 }
 
+struct DownloadStage {
+    protection: Protection,
+    budget: u64,
+    staging: Arc<tempfile::TempDir>,
+    #[cfg(target_os = "macos")]
+    cache: Option<Arc<cache::UnitCache>>,
+}
+
+impl DownloadStage {
+    async fn open(
+        records: &Records<'_>,
+        data: &Path,
+        log: &VerifiedLog,
+        inventory: &AuthenticatedInventory<'_>,
+        max_staged_bytes: u64,
+    ) -> Result<Self, DownloadError> {
+        let protection =
+            Protection::acquire(records, *log.scope(), inventory.manifest().revision).await?;
+        let data = data.to_owned();
+        #[cfg(target_os = "macos")]
+        let cache = {
+            let data = data.clone();
+            records
+                .prepare_selected(move || cache::UnitCache::open(&data).ok().map(Arc::new))
+                .await?
+        };
+        let staging = Arc::new(
+            records
+                .prepare_selected(move || staging_dir(&data, ".sync-download-"))
+                .await?
+                .map_err(DownloadError::Staging)?,
+        );
+        Ok(Self {
+            protection,
+            budget: max_staged_bytes.min(MAX_STAGED_BYTES),
+            staging,
+            #[cfg(target_os = "macos")]
+            cache,
+        })
+    }
+
+    async fn payload(
+        &mut self,
+        records: &Records<'_>,
+        log: &VerifiedLog,
+        inventory: &AuthenticatedInventory<'_>,
+        descriptor: Descriptor,
+        byte_length: u64,
+    ) -> Result<AssembledPayload, DownloadError> {
+        let plan = inventory.plan(descriptor, self.budget)?;
+        let payload = assemble(
+            records,
+            *log.scope(),
+            log.record().epoch,
+            &self.staging,
+            plan,
+            &mut self.protection,
+            #[cfg(target_os = "macos")]
+            self.cache.as_ref(),
+        )
+        .await?;
+        self.budget -= byte_length;
+        Ok(payload)
+    }
+
+    async fn packs(
+        &mut self,
+        records: &Records<'_>,
+        log: &VerifiedLog,
+        inventory: &AuthenticatedInventory<'_>,
+        start: usize,
+    ) -> Result<Vec<AuthenticatedPack>, DownloadError> {
+        let mut packs = Vec::new();
+        for (index, pack) in inventory.manifest().packs.iter().enumerate().skip(start) {
+            let payload = self
+                .payload(
+                    records,
+                    log,
+                    inventory,
+                    Descriptor::Pack(index),
+                    pack.byte_length,
+                )
+                .await?;
+            packs.push(inventory.open_assembled_pack(index, payload)?);
+        }
+        Ok(packs)
+    }
+}
+
+#[cfg(target_os = "macos")]
+pub(super) async fn stage_git_packs(
+    records: &Records<'_>,
+    data: &Path,
+    log: &VerifiedLog,
+    inventory: &AuthenticatedInventory<'_>,
+    start: usize,
+) -> Result<(Vec<AuthenticatedPack>, DownloadLease), DownloadError> {
+    let mut stage = DownloadStage::open(records, data, log, inventory, MAX_STAGED_BYTES).await?;
+    let packs = stage.packs(records, log, inventory, start).await?;
+    Ok((packs, stage.protection.lease))
+}
+
 pub(in crate::sync_account) async fn stage_inventory(
     records: &Records<'_>,
     data: &Path,
@@ -114,34 +314,25 @@ pub(in crate::sync_account) async fn stage_inventory(
     max_staged_bytes: u64,
 ) -> Result<StagedRevision, DownloadError> {
     let manifest = inventory.manifest();
-    let scope = *log.scope();
-    let epoch = log.record().epoch;
-    let mut budget = max_staged_bytes.min(MAX_STAGED_BYTES);
-    let data = data.to_owned();
-    let staging = Arc::new(
-        records
-            .prepare_selected(move || staging_dir(&data, ".sync-download-"))
-            .await?
-            .map_err(DownloadError::Staging)?,
-    );
-    let mut packs = Vec::with_capacity(manifest.packs.len());
+    let mut stage = DownloadStage::open(records, data, log, inventory, max_staged_bytes).await?;
+    let packs = stage.packs(records, log, inventory, 0).await?;
     let mut exports = Vec::with_capacity(manifest.exports.len());
-    for (index, pack) in manifest.packs.iter().enumerate() {
-        let plan = inventory.plan(Descriptor::Pack(index), budget)?;
-        let assembled = assemble(records, scope, epoch, &staging, plan).await?;
-        packs.push(inventory.open_assembled_pack(index, assembled)?);
-        budget -= pack.byte_length;
-    }
     for (index, export) in manifest.exports.iter().enumerate() {
         let descriptor = Descriptor::Export(index);
-        let plan = inventory.plan(descriptor, budget)?;
-        let assembled = assemble(records, scope, epoch, &staging, plan).await?;
-        exports.push(inventory.open_assembled(descriptor, assembled)?);
-        budget -= export.payload.byte_length;
+        let payload = stage
+            .payload(
+                records,
+                log,
+                inventory,
+                descriptor,
+                export.payload.byte_length,
+            )
+            .await?;
+        exports.push(inventory.open_assembled(descriptor, payload)?);
     }
     let (counter, hash) = log.tip();
     Ok(StagedRevision {
-        scope,
+        scope: *log.scope(),
         checkpoint: LogPin { counter, hash },
         #[cfg(target_os = "macos")]
         pin: _pin,
@@ -153,7 +344,9 @@ pub(in crate::sync_account) async fn stage_inventory(
         manifest: manifest.clone(),
         packs,
         exports,
-        _staging: staging,
+        _staging: stage.staging,
+        #[cfg(target_os = "macos")]
+        lease: Some(stage.protection.lease),
     })
 }
 
@@ -163,15 +356,48 @@ async fn assemble(
     epoch: std::num::NonZeroU64,
     staging: &Arc<tempfile::TempDir>,
     plan: situate_sync_protocol::assembly::PayloadPlan,
+    protection: &mut Protection,
+    #[cfg(target_os = "macos")] cache: Option<&Arc<cache::UnitCache>>,
 ) -> Result<AssembledPayload, DownloadError> {
     let directory = Arc::clone(staging);
     let mut assembly = records
         .prepare_selected(move || plan.begin(directory.path()))
         .await??;
-    while let Some(reference) = assembly.next_unit() {
-        let sealed = records.read_retained_unit(scope, epoch, reference).await?;
+    while let Some(&reference) = assembly.next_unit() {
+        protection.renew(records).await?;
+        #[cfg(target_os = "macos")]
+        if let Some(cache) = cache.filter(|_| assembly.next_reuses_unit()) {
+            let cache = cache.clone();
+            if let Some(sealed) = records
+                .prepare_selected(move || cache.read(epoch, reference))
+                .await?
+            {
+                assembly = records
+                    .prepare_selected(move || assembly.append(&sealed))
+                    .await??;
+                continue;
+            }
+        }
+        let sealed = records
+            .read_retained_unit(scope, epoch, &reference)
+            .await
+            .map_err(|error| match error {
+                RecordError::Rejected(reqwest::StatusCode::NOT_FOUND) => {
+                    DownloadError::RevisionChanged
+                }
+                _ => error.into(),
+            })?;
+        #[cfg(target_os = "macos")]
+        let cache = cache.cloned();
         assembly = records
-            .prepare_selected(move || assembly.append(&sealed))
+            .prepare_selected(move || {
+                let joined = assembly.append(&sealed)?;
+                #[cfg(target_os = "macos")]
+                if let Some(cache) = cache {
+                    let _ = cache.remember(reference, &sealed);
+                }
+                Ok::<_, AssemblyError>(joined)
+            })
             .await??;
     }
     Ok(records

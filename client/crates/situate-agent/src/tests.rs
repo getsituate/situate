@@ -1532,6 +1532,7 @@ async fn every_content_returning_action_rejects_an_invalidated_session_even_when
     let owner = Owner::open(host.clone()).await.unwrap();
     host.live.store(false, Ordering::SeqCst);
     assert!(owner.snapshot().await.is_err());
+    assert!(owner.refresh_retained().await.is_err());
     assert!(owner.retry_persistence().await.is_err());
     assert!(owner.edit_draft("", "New".into()).await.is_err());
     assert!(
@@ -1615,6 +1616,111 @@ async fn completed_native_text_and_tool_history_can_continue_without_losing_mess
     assert_eq!(durable.messages.as_array().unwrap().len(), 6);
     assert_eq!(durable.messages[2]["toolCallId"], "call-1");
     assert_eq!(host.effects.load(Ordering::SeqCst), 1);
+}
+
+fn install_received_turn(host: &Fixture) -> u64 {
+    let chat = host
+        .storage
+        .read_conversation_metadata(&host.conversation)
+        .unwrap()
+        .unwrap();
+    let entries = [
+        HistoryEntry::new(
+            "peer-question",
+            chat.selected_entry_id,
+            "message",
+            json!({
+                "message":{"role":"user","timestamp":21,"content":"When should I water the seedlings?"}
+            }),
+        ),
+        HistoryEntry::new(
+            "peer-answer",
+            Some("peer-question".into()),
+            "message",
+            json!({"message":turn(false)}),
+        ),
+        HistoryEntry::new(
+            "peer-run",
+            Some("peer-answer".into()),
+            "run",
+            json!({
+                "id":"peer","state":"running","startedAt":21,"endedAt":null,"references":[]
+            }),
+        ),
+    ];
+    host.storage
+        .append_conversation_entries(
+            &host.conversation,
+            chat.revision,
+            &entries,
+            Some("peer-run"),
+        )
+        .unwrap()
+        .revision
+}
+
+#[tokio::test]
+async fn retained_history_refresh_updates_the_existing_subscription_and_keeps_the_local_draft() {
+    let host = Fixture::new();
+    let owner = Owner::open(host.clone()).await.unwrap();
+    owner.edit_draft("", "A local draft".into()).await.unwrap();
+    let (old, mut updates) = owner.subscribe().await.unwrap();
+    let revision = install_received_turn(&host);
+    assert!(old.record.revision < revision);
+
+    owner.refresh_retained().await.unwrap();
+    let Update::Snapshot { position, snapshot } =
+        tokio::time::timeout(std::time::Duration::from_secs(2), updates.recv())
+            .await
+            .unwrap()
+            .unwrap()
+    else {
+        panic!("expected a conversation snapshot")
+    };
+    assert_eq!(position, old.position + 1);
+    assert_eq!(snapshot.record.revision, revision);
+    assert_eq!(
+        snapshot.record.messages[0]["content"],
+        "When should I water the seedlings?"
+    );
+    assert_eq!(
+        snapshot.record.messages[1]["content"][0]["text"],
+        "Finished"
+    );
+    assert_eq!(snapshot.record.draft, "A local draft");
+    assert_eq!(snapshot.phase, Phase::Interrupted);
+    assert!(!snapshot.task_active);
+    let stored = host.durable();
+    assert_eq!(stored.revision, revision);
+    assert!(stored.draft.is_empty());
+    assert_eq!(stored.runtime.unwrap().runs[0].state, "running");
+    assert_eq!(host.models.load(Ordering::SeqCst), 0);
+    assert_eq!(host.effects.load(Ordering::SeqCst), 0);
+    owner.refresh_retained().await.unwrap();
+    assert_eq!(owner.snapshot().await.unwrap().position, position);
+}
+
+#[tokio::test]
+async fn retained_history_refresh_does_not_discard_a_failed_local_checkpoint() {
+    let host = Fixture::new();
+    host.fail_at("input", false);
+    let owner = Owner::open(host.clone()).await.unwrap();
+    assert!(
+        owner
+            .submit("local".into(), "Retain my message".into(), 10)
+            .await
+            .is_err()
+    );
+    let failed = owner.snapshot().await.unwrap();
+    assert_eq!(failed.phase, Phase::PersistenceFailed);
+    assert!(install_received_turn(&host) > failed.record.revision);
+
+    owner.refresh_retained().await.unwrap();
+    let retained = owner.snapshot().await.unwrap();
+    assert_eq!(retained.phase, Phase::PersistenceFailed);
+    assert_eq!(retained.position, failed.position);
+    assert_eq!(retained.record.messages, failed.record.messages);
+    assert_eq!(host.models.load(Ordering::SeqCst), 0);
 }
 
 #[tokio::test]

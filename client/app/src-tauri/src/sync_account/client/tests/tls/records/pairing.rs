@@ -5,7 +5,7 @@ use super::*;
 fn wire(name: &str) -> &'static str {
     fixture(
         include_str!(
-            "../../../../../../../../../services/sync/protocol/tests/vectors/pairing_admission_v1.txt"
+            "../../../../../../../../../services/backend/sync-protocol/tests/vectors/pairing_admission_v1.txt"
         ),
         name,
     )
@@ -209,6 +209,7 @@ async fn workspace_approver_selects_an_exact_offer_and_stops_dispatch_after_clos
     })
     .encode(identify)
     .unwrap();
+    let binding_lock = tempfile::NamedTempFile::new_in(data.path()).unwrap();
     let selected = workspace_pairing_with_vault(
         client.clone(),
         data.path(),
@@ -216,6 +217,7 @@ async fn workspace_approver_selects_an_exact_offer_and_stops_dispatch_after_clos
         target,
         vault.clone(),
         Arc::new(|| true),
+        binding_lock.reopen().unwrap(),
     );
     for id in [[b'B'; 32], [b'X'; 32]] {
         let (offer, ()) = tokio::join!(selected.select_offer(None, 32, id), async {
@@ -229,6 +231,36 @@ async fn workspace_approver_selects_an_exact_offer_and_stops_dispatch_after_clos
         }
     }
 
+    let (records, ()) = tokio::join!(selected.records(), async {
+        respond(&mut tls, &identify.encode(), &record_reply(&identity)).await;
+    });
+    let records = records.unwrap();
+    let (started, running) = tokio::sync::oneshot::channel();
+    let (finish, wait) = std::sync::mpsc::channel();
+    let mut write = Box::pin(records.prepare_selected(move || {
+        started.send(()).unwrap();
+        let _ = wait.recv();
+    }));
+    tokio::select! {
+        ready = tokio::time::timeout(std::time::Duration::from_secs(5), running) => ready.unwrap().unwrap(),
+        _ = &mut write => panic!("blocking write finished before cancellation"),
+    }
+    drop(write);
+    drop(records);
+    drop(selected);
+    let retirement = binding_lock.reopen().unwrap();
+    let attempted = retirement.try_lock();
+    finish.send(()).unwrap();
+    assert!(matches!(attempted, Err(std::fs::TryLockError::WouldBlock)));
+    tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        tokio::task::spawn_blocking(move || retirement.lock()),
+    )
+    .await
+    .unwrap()
+    .unwrap()
+    .unwrap();
+
     let checks = AtomicUsize::new(0);
     let closed = workspace_pairing_with_vault(
         client,
@@ -237,6 +269,7 @@ async fn workspace_approver_selects_an_exact_offer_and_stops_dispatch_after_clos
         target,
         vault,
         Arc::new(move || checks.fetch_add(1, Ordering::SeqCst) == 0),
+        binding_lock.reopen().unwrap(),
     );
     let (result, ()) = tokio::join!(closed.inbox(None, 32), async {
         respond(&mut tls, &identify.encode(), &record_reply(&identity)).await;
@@ -702,6 +735,24 @@ async fn pairing_resume_pins_a_key_only_after_authentication_of_the_current_sign
     })
     .encode(identify)
     .unwrap();
+    #[cfg(target_os = "macos")]
+    let original = journal.pending().unwrap().unwrap();
+    let (result, ()) = tokio::join!(
+        async {
+            let records = client
+                .records(data.path(), vault.clone(), ADDRESS)
+                .unwrap()
+                .select_owner(scope, target.device)
+                .await
+                .unwrap();
+            records.post_pairing_admission(&submit, &exact).await
+        },
+        async {
+            respond(&mut tls, &identify.encode(), &record_reply(&identity)).await;
+            respond(&mut tls, &exact, &[]).await;
+        },
+    );
+    assert_eq!(result, Err(RecordError::Indeterminate));
     let absent = receipt
         .encode_response(&PairingResponse::Admission(EntryReceipt::NotRecorded))
         .unwrap();
@@ -877,5 +928,133 @@ async fn pairing_resume_pins_a_key_only_after_authentication_of_the_current_sign
     let address = crate::sync_account::recovery::key_handoff::address(&pin, key);
     assert_eq!(key_vault.read(&address).unwrap(), Some([b'W'; 32]));
     assert!(journal.pending().unwrap().is_none());
+
+    #[cfg(target_os = "macos")]
+    {
+        use crate::sync_account::{
+            recipient_keys::RecipientKeys,
+            recovery::RecoveryTarget,
+            restore_ipc::{Reply, check_access},
+        };
+
+        let target = RecoveryTarget {
+            binding,
+            scope,
+            device: target.device,
+            returning: true,
+        };
+        let reopened = fixture_client(&launch, "a", NAMESPACE);
+        let access = |load_keys: fn() -> std::io::Result<RecipientKeys>| {
+            check_access(
+                reopened
+                    .records(data.path(), vault.clone(), ADDRESS)
+                    .unwrap(),
+                data.path(),
+                target,
+                key_vault.clone(),
+                load_keys,
+            )
+        };
+        let saved_device = || {
+            Ok(RecipientKeys {
+                signing: Ed25519KeyPair::from_seed_unchecked(&[b'B'; 32]).unwrap(),
+                hpke: [b'b'; 32].into(),
+            })
+        };
+        // Model reopening after the scoped key and pin were saved, but before journal removal.
+        journal.prepare(&original).unwrap();
+        let (result, ()) = tokio::join!(access(saved_device), async {
+            respond(&mut tls, &identify.encode(), &record_reply(&identity)).await;
+            respond(&mut tls, &receipt.encode().unwrap(), &[]).await;
+        });
+        assert_eq!(
+            result.err().as_deref(),
+            Some("syncRestore.approvalCheckFailed")
+        );
+        let (result, ()) = tokio::join!(access(saved_device), async {
+            respond(&mut tls, &identify.encode(), &record_reply(&identity)).await;
+            respond(&mut tls, &receipt.encode().unwrap(), &record_reply(&absent)).await;
+        });
+        assert!(matches!(result, Ok(Reply::ApprovalPending)));
+        let (result, ()) = tokio::join!(access(saved_device), async {
+            respond(&mut tls, &identify.encode(), &record_reply(&identity)).await;
+            respond(
+                &mut tls,
+                &receipt.encode().unwrap(),
+                b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            )
+            .await;
+        });
+        assert_eq!(
+            result.err().as_deref(),
+            Some("syncRestore.approvalCheckDenied")
+        );
+        assert_eq!(journal.pending().unwrap().unwrap().body(), exact);
+        assert!(pins.load().unwrap().key_ref == Some(key));
+
+        let verify_saved = async |tls: &mut TlsFixture| {
+            respond(
+                tls,
+                &member.encode(),
+                &record_reply(&page.encode(member).unwrap()),
+            )
+            .await;
+            respond(
+                tls,
+                &good_unit.encode(),
+                &record_reply(&good_unit.encode_unit(&good.bytes).unwrap()),
+            )
+            .await;
+        };
+        let (result, ()) = tokio::join!(access(saved_device), async {
+            respond(&mut tls, &identify.encode(), &record_reply(&identity)).await;
+            respond(
+                &mut tls,
+                &receipt.encode().unwrap(),
+                &record_reply(&committed),
+            )
+            .await;
+            verify_saved(&mut tls).await;
+        });
+        assert!(matches!(result, Ok(Reply::Access { unlocked: true })));
+        assert!(journal.pending().unwrap().is_none());
+        assert!(pins.load().unwrap().key_ref == Some(key));
+        assert_eq!(std::fs::read_dir(key_dir.path()).unwrap().count(), 1);
+        assert_eq!(key_vault.read(&address).unwrap(), Some([b'W'; 32]));
+
+        let (result, ()) = tokio::join!(
+            access(|| panic!("Saved access needs no pairing keys")),
+            async {
+                respond(&mut tls, &identify.encode(), &record_reply(&identity)).await;
+                verify_saved(&mut tls).await;
+            }
+        );
+        assert!(matches!(result, Ok(Reply::Access { unlocked: true })));
+        assert!(pins.load().unwrap().key_ref == Some(key));
+
+        journal.prepare(&original).unwrap();
+        let (result, ()) = tokio::join!(access(saved_device), async {
+            respond(&mut tls, &identify.encode(), &record_reply(&identity)).await;
+            respond(
+                &mut tls,
+                &receipt.encode().unwrap(),
+                &record_reply(&committed),
+            )
+            .await;
+            respond(
+                &mut tls,
+                &member.encode(),
+                b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            )
+            .await;
+        });
+        assert_eq!(result.err().as_deref(), Some("syncRestore.signInAgain"));
+        assert_eq!(journal.pending().unwrap().unwrap().body(), exact);
+        assert!(pins.load().unwrap().key_ref == Some(key));
+        assert_eq!(
+            access(saved_device).await.err().as_deref(),
+            Some("syncRestore.signInAgain")
+        );
+    }
     tls.stop().await;
 }
