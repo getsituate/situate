@@ -131,6 +131,14 @@ class ApiHandoffTest(unittest.TestCase):
             self.advance()
         self.assertEqual(self.cloud.writes, WRITES[:2])
 
+    def test_unexpected_requested_phase_stops_before_candidate_start_or_dns_writes(self):
+        self.cloud.attached = 20
+        handoff = HetznerHandoff(self.cloud, Handoff.load(self.path))
+        with self.assertRaisesRegex(ValueError, 'outside the requested'):
+            handoff.advance(self.fenced, self.candidate, self.routed, allowed=('routed-AAAA', 'complete'))
+        self.candidate.assert_not_called()
+        self.assertEqual(self.cloud.writes, [])
+
     def test_requires_routed_probe_before_completion_without_repeating_dns_writes(self):
         for result in ('detached', 'attached', 'routed-A', 'routed-AAAA'):
             self.assertEqual(self.advance(), result)

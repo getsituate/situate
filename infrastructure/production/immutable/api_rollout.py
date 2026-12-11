@@ -135,7 +135,7 @@ class HetznerHandoff:
         self.settled()
         return Observation(volume['server'], tuple(routes))
 
-    def advance(self, verify_fenced, verify_candidate, verify_routed):
+    def advance(self, verify_fenced, verify_candidate, verify_routed, *, allowed=None):
         """Make at most one provider mutation, or verify the observed handoff."""
         proof = self.proof
         old, new = addresses(proof.old_addresses), addresses(proof.candidate_addresses)
@@ -149,8 +149,9 @@ class HetznerHandoff:
             payload = {'server': proof.candidate, 'automount': False}
             expected = Observation(proof.candidate, old)
         elif current.attached == proof.candidate and current.routes in (old, (new[0], old[1]), new):
-            verify_candidate(dict(zip(DIGEST_KEYS, proof.digests)))
             if current.routes == new:
+                require(allowed is None or 'complete' in allowed, 'Observed handoff is already complete.')
+                verify_candidate(dict(zip(DIGEST_KEYS, proof.digests)))
                 verify_routed(new)
                 require(self.observe() == current, 'Handoff changed during final verification.')
                 return 'complete'
@@ -162,6 +163,9 @@ class HetznerHandoff:
         else:
             raise HandoffError('Live volume and DNS do not match a safe handoff step.')
 
+        require(allowed is None or outcome in allowed, 'Observed state is outside the requested rehearsal steps.')
+        if outcome.startswith('routed-'):
+            verify_candidate(dict(zip(DIGEST_KEYS, proof.digests)))
         require(self.observe() == current, 'Handoff changed before the mutation.')
         result = self.cloud.call('POST', path, payload)
         self.cloud.wait_action(result['action'])

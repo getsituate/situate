@@ -153,6 +153,17 @@ Dispatch **Deploy hosting** from `hosting-api-rollout` after allowing that exact
 
 Within one workflow run, the rehearsal reloads one private handoff receipt after detach, attach and the IPv4 DNS write. The next step follows the live volume attachment and both apex record sets. Candidate startup still requires the expected publication digests; an unsettled API action or an unexpected attachment or route stops the handoff. The DNS check covers the Hetzner record sets, not DNS propagation; HTTPS uses a test CA and a host override. The normal rehearsal cleanup removes the temporary zone and hosts. This path does not change production deployment, resume production publishers or retire a production host.
 
+To test recovery on a fresh runner, configure a dedicated short-lived Ed25519 operator key as `HOSTING_REHEARSAL_CHECKPOINT_KEY` in `hosting-rehearsal`. Dispatch the following modes on the **same commit** of `hosting-api-rollout`:
+
+| Mode      | `origin` input | Expected result                                      |
+| --------- | -------------- | ---------------------------------------------------- |
+| `start`   | Empty          | Detach the volume and stop at the checkpoint.        |
+| `advance` | `start` run ID | Attach the volume and stop at the checkpoint.        |
+| `advance` | `start` run ID | Update the A record and stop at the checkpoint.      |
+| `finish`  | `start` run ID | Update AAAA, verify HTTPS and remove test resources. |
+
+A verified checkpoint exits with status 75 and retains the resources for the next run. Do not retry the same GitHub run. The next runner reads the receipt and test CA from the fenced host's boot disk using the pinned SSH identity. It reads the live attachment and routes to select the next step. If abandoning the test, dispatch `cleanup` with the `start` run ID and confirm that the test project is empty. Remove the operator key secret after cleanup. This exercise does not cover recovery after losing the fenced host's boot disk.
+
 ### Recover an interrupted deployment
 
 Do not rerun an interrupted production change. GitHub serializes production jobs. After the isolated rehearsal succeeds and before Terraform stages the replacement, the job opens a GitHub record in `hosting-production-operation`. If production staging or a later step stops, the unresolved record blocks subsequent deployments. Use the logs to locate the step, then verify the HCP workspace and lock, the running servers and their delete protection, the volume attachment and mounts in Hetzner, the authoritative A and AAAA records, and live HTTPS. The logs are not a recovery point.

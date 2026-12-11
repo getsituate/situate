@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
 """Qualify an immutable snapshot using temporary hosts and synthetic data."""
+import base64
+from dataclasses import asdict
+import hashlib
 import http.client
 import ipaddress
 import json
@@ -16,7 +19,7 @@ import urllib.request
 
 from api_rollout import (DIGEST_KEYS, RECORD_TYPES, Handoff, HandoffError, HetznerHandoff,
                          Observation, rehearsal_zone, server_addresses)
-from rehearsal_fixture import fixtures, seed, update, receipt, transfer
+from rehearsal_fixture import fixtures, make_release, seed, update, receipt, transfer
 from website_content import line, send_line
 
 
@@ -28,11 +31,16 @@ HERE = Path(__file__).resolve().parent
 STATE = 'sudo -n /usr/local/lib/situate/state.sh'
 SERVICE = 'situate-serving.service'
 MOUNT = '/srv/situate-state'
+CHECKPOINT_FILE = '/var/lib/situate-rehearsal-handoff.json'
 MIN_ENV = {key: os.environ[key] for key in ('HOME', 'TMPDIR') if key in os.environ}
 MIN_ENV['PATH'] = '/usr/bin:/bin:/usr/sbin:/sbin'
 
 
 class RehearsalError(Exception):
+    pass
+
+
+class CheckpointReached(Exception):
     pass
 
 
@@ -299,12 +307,17 @@ def boot_data(operator, publisher, token):
     return text
 
 
-def make_firewall(cloud, part, client, ports, offline=False):
+def firewall_rules(client, ports, offline=False):
     rules = [{'direction': 'in', 'protocol': 'tcp', 'port': str(port), 'source_ips': [client]} for port in ports]
     if offline:
         # Offline guests need only the provider's link-local metadata endpoint.
         rules += [{'direction': 'out', 'protocol': 'tcp', 'port': '80', 'destination_ips': ['169.254.169.254/32']}]
-    return cloud.create('firewalls', {'name': f'{cloud.scope}-{part}', 'rules': rules})['id']
+    return rules
+
+
+def make_firewall(cloud, part, client, ports, offline=False):
+    return cloud.create('firewalls', {'name': f'{cloud.scope}-{part}',
+                                      'rules': firewall_rules(client, ports, offline)})['id']
 
 
 def make_server(cloud, part, image, firewall, data):
@@ -385,7 +398,7 @@ def unregistered_rehearsal_zone(scope):
     raise RehearsalError('The registry did not confirm an unregistered rehearsal zone.')
 
 
-def exercise_api_handoff(cloud, work, old, replacement, publication, image, frozen, fence, accept):
+def prepare_api_handoff(cloud, old, replacement, publication, image, frozen):
     old_addresses, new_addresses = (
         server_addresses(cloud.call('GET', f'servers/{host.id}')['server'])
         for host in (old, replacement)
@@ -394,21 +407,21 @@ def exercise_api_handoff(cloud, work, old, replacement, publication, image, froz
                                  'rrsets': [{'name': '@', 'type': kind, 'ttl': 60,
                                              'records': [{'value': value}]}
                                             for kind, value in zip(RECORD_TYPES, old_addresses)]})['id']
-    proof_path = work / 'handoff.json'
     proof = Handoff(cloud.scope, old.id, replacement.id, publication, zone, image,
                     old_addresses, new_addresses, tuple(frozen[key] for key in DIGEST_KEYS))
     require(HetznerHandoff(cloud, proof).observe() == Observation(old.id, old_addresses),
             'The rehearsal does not start with the old host and both old routes.')
-    proof.save(proof_path)
-    fence(old)
+    return proof
 
+
+def advance_handoff(cloud, old, replacement, proof, accept, allowed):
     def verify_fenced():
         old.ssh(f'{STATE} fenced')
 
     def verify_candidate(expected):
         # Only a completely unmounted candidate can be prepared after an interrupted attach.
         if replacement.ssh(f'{STATE} fenced', allowed=(0, 1)).returncode == 0:
-            replacement.ssh(f'{STATE} mount {publication}')
+            replacement.ssh(f'{STATE} mount {proof.volume}')
             activate(replacement, expected)
         actual = receipt(replacement, True)
         require(all(actual[key] == value for key, value in expected.items()),
@@ -417,24 +430,110 @@ def exercise_api_handoff(cloud, work, old, replacement, publication, image, froz
 
     def verify_routed(routes):
         # The test zone is deliberately undelegated. Check the RRSet targets and probe the host with test TLS.
-        require(routes == new_addresses, 'Rehearsal does not route both records to the candidate.')
+        require(routes == tuple(proof.candidate_addresses), 'Rehearsal does not route both records to the candidate.')
         accept(replacement)
 
-    for step in ('detached', 'attached', 'routed-A', 'routed-AAAA', 'complete'):
-        # Discard in-memory progress between provider mutations.
-        handoff = HetznerHandoff(cloud, Handoff.load(proof_path))
-        require(handoff.advance(verify_fenced, verify_candidate, verify_routed) == step,
-                'Rehearsal did not resume at the expected handoff step.')
-    print('Direct API handoff resumed from live volume and both apex records.', flush=True)
+    step = HetznerHandoff(cloud, proof).advance(verify_fenced, verify_candidate, verify_routed, allowed=allowed)
+    print(f'Direct API handoff: {step}.', flush=True)
+    return step
 
 
-def exercise(cloud, work, revision, *, api_handoff=False):
+def runner_ipv4():
     public_ip = run(['curl', '-q', '-4fsS', '--max-time', '10', 'https://api.ipify.org']).stdout.decode().strip()
     client = ipaddress.IPv4Address(public_ip)
     require(client.is_global, 'Expected a public runner IPv4 address.')
-    builder_fw = make_firewall(cloud, 'builder', f'{client}/32', [22])
-    runtime_fw = make_firewall(cloud, 'runtime', f'{client}/32', [22, 80, 443], offline=True)
-    operator_key, operator = key(work, 'operator')
+    return f'{client}/32'
+
+
+def checkpoint_key(work):
+    private = work / 'checkpoint-operator'
+    stored = os.environ.get('HOSTING_REHEARSAL_CHECKPOINT_KEY', '').strip()
+    require(stored.startswith('-----BEGIN OPENSSH PRIVATE KEY-----\n') and
+            stored.endswith('\n-----END OPENSSH PRIVATE KEY-----') and len(stored) <= 8192,
+            'Configure the dedicated rehearsal operator key.')
+    private.write_text(stored + '\n')
+    private.chmod(0o600)
+    public = run(['ssh-keygen', '-y', '-P', '', '-f', str(private)]).stdout.decode().strip()
+    require(public.startswith('ssh-ed25519 '), 'Expected a dedicated Ed25519 rehearsal operator key.')
+    return private, public
+
+
+def identity_tag(public_key):
+    kind, key = public_key.split()
+    require(kind == 'ssh-ed25519', 'Expected a verified Ed25519 host key.')
+    return base64.urlsafe_b64encode(hashlib.sha256(base64.b64decode(key, validate=True)).digest()).decode().rstrip('=')
+
+
+def retain_handoff(cloud, old, replacement, proof, revision, ca):
+    for host in (old, replacement):
+        public = ' '.join(host.known.read_text().split()[1:])
+        cloud.call('PUT', f'servers/{host.id}', {'labels': {'rehearsal': cloud.scope, 'identity': identity_tag(public)}})
+    bundle = json.dumps({'proof': asdict(proof), 'revision': revision, 'ca': ca.read_text()}).encode()
+    old.ssh(f"sudo -n sh -ec 'umask 077; set -C; cat > {CHECKPOINT_FILE}; sync -f {CHECKPOINT_FILE}'", data=bundle)
+
+
+def resume_host(server, work, private):
+    host = Host(server, work, private, 'situate-ops')
+    expected = server['labels'].get('identity')
+    require(isinstance(expected, str) and re.fullmatch(r'[A-Za-z0-9_-]{43}', expected), 'Missing verified host key fingerprint.')
+    result = run(['ssh-keyscan', '-T', '5', '-t', 'ed25519', host.ip], seconds=8).stdout.decode().splitlines()
+    peers = [line.split() for line in result if line and not line.startswith('#')]
+    require(len(peers) == 1 and len(peers[0]) == 3 and peers[0][0] == host.ip, 'Unexpected SSH host identity.')
+    public = ' '.join(peers[0][1:])
+    require(secrets.compare_digest(identity_tag(public), expected), 'The host key differs from the enrolled identity.')
+    host.pin(public)
+    return host
+
+
+def resume_api_handoff(cloud, work, revision, mode):
+    names = {
+        'servers': {f'{cloud.scope}-old', f'{cloud.scope}-new'},
+        'volumes': {f'{cloud.scope}-publication'},
+        'zones': {rehearsal_zone(cloud.scope)},
+        'firewalls': {f'{cloud.scope}-builder', f'{cloud.scope}-runtime'},
+        'images': {f'{cloud.scope}-image'},
+    }
+    by_name = {}
+    for kind in cloud.collections:
+        rows = cloud.list(kind)
+        identifiers = [row.get('name') or row.get('description') for row in rows]
+        require(set(identifiers) == names.get(kind, set()) and len(identifiers) == len(set(identifiers)) and
+                all(row.get('labels', {}).get('rehearsal') == cloud.scope for row in rows),
+                'Unexpected test project inventory; no recovery mutation was attempted.')
+        by_name.update(zip(identifiers, rows))
+    private, _ = checkpoint_key(work)
+    firewall = by_name[f'{cloud.scope}-runtime']
+    cloud.action('firewalls', firewall['id'], 'set_rules', {'rules': firewall_rules(runner_ipv4(), [22, 80, 443], offline=True)})
+    old, replacement = (resume_host(by_name[f'{cloud.scope}-{part}'], work, private) for part in ('old', 'new'))
+    raw = old.ssh(f'sudo -n head -c 8193 {CHECKPOINT_FILE}').stdout
+    require(len(raw) <= 8192, 'Oversized rehearsal handoff receipt.')
+    bundle = json.loads(raw)
+    proof = Handoff(**bundle['proof'])
+    require(proof.old == old.id and proof.candidate == replacement.id and bundle['revision'] == revision,
+            'The handoff receipt does not match the reviewed revision and the enrolled hosts.')
+    ca = work / 'ca.crt'
+    ca.write_text(bundle['ca'])
+    fixture = work / 'fixtures'
+    (fixture / 'site').mkdir(parents=True)
+    (fixture / 'site' / 'index.html').write_text('<html><body>Rehearsal site</body></html>\n')
+    make_release(fixture / '1.2.3', '1.2.3')
+
+    def accept(host):
+        acceptance(host, ca, fixture, '1.2.3', 'site')
+
+    if mode == 'advance':
+        advance_handoff(cloud, old, replacement, proof, accept, ('attached', 'routed-A'))
+    else:
+        step = advance_handoff(cloud, old, replacement, proof, accept, ('routed-AAAA', 'complete'))
+        if step == 'routed-AAAA':
+            advance_handoff(cloud, old, replacement, proof, accept, ('complete',))
+
+
+def exercise(cloud, work, revision, *, api_handoff=False, retain=False):
+    operator_key, operator = checkpoint_key(work) if retain else key(work, 'operator')
+    client = runner_ipv4()
+    builder_fw = make_firewall(cloud, 'builder', client, [22])
+    runtime_fw = make_firewall(cloud, 'runtime', client, [22, 80, 443], offline=True)
     publisher_key, publisher = key(work, 'publisher')
     website_key, website_public = key(work, 'website')
     print('Build pinned serving stack and capture a snapshot.', flush=True)
@@ -481,8 +580,22 @@ def exercise(cloud, work, revision, *, api_handoff=False):
         old.ssh(f'{STATE} freeze')
         first = receipt(old, True)
         acceptance(old, ca, fixture, '1.2.3', 'site')
-        exercise_api_handoff(cloud, work, old, replacement, publication, image, first, fence,
-                             lambda host: acceptance(host, ca, fixture, '1.2.3', 'site'))
+        proof = prepare_api_handoff(cloud, old, replacement, publication, image, first)
+        proof_path = work / 'handoff.json'
+        proof.save(proof_path)
+        if retain:
+            retain_handoff(cloud, old, replacement, proof, revision, ca)
+        fence(old)
+
+        def accept(host):
+            acceptance(host, ca, fixture, '1.2.3', 'site')
+
+        remaining = ('detached',) if retain else ('detached', 'attached', 'routed-A', 'routed-AAAA', 'complete')
+        for step in remaining:
+            advance_handoff(cloud, old, replacement, Handoff.load(proof_path), accept, (step,))
+        if retain:
+            return image
+        print('Direct API handoff resumed from live volume and both apex records.', flush=True)
     else:
         fence(old)
         cloud.action('volumes', publication, 'detach')
@@ -581,6 +694,37 @@ def qualify(cloud, revision, receipt_path=None, *, api_handoff=False):
     print('Snapshot boot, volume handoff, failback, restore and predecessor retirement verified.', flush=True)
 
 
+def checkpoint_scope(ref, mode, origin, run_id, attempt, production):
+    require(mode in {'full', 'start', 'advance', 'finish', 'cleanup'}, 'Unknown rehearsal handoff mode.')
+    if mode == 'full':
+        require(not origin, 'Full rehearsal cannot target a previous run.')
+        return f'sit-prod-{run_id}-{attempt}' if production else f'sit-ci-{run_id}-{attempt}'
+    require(not production and ref == 'refs/heads/hosting-api-rollout',
+            'Checkpoints are restricted to the isolated API rehearsal branch.')
+    if mode == 'start':
+        require(not origin and attempt == '1', 'Start a new checkpoint rehearsal in a fresh workflow run.')
+        return f'sit-ci-{run_id}-1'
+    require(re.fullmatch(r'[1-9][0-9]{0,15}', origin) and origin != run_id,
+            'Supply the originating run ID from the isolated checkpoint rehearsal.')
+    return f'sit-ci-{origin}-1'
+
+
+def execute_checkpoint(cloud, revision, mode):
+    output = os.environ.get('GITHUB_OUTPUT')
+    require(mode == 'finish' or output, 'Missing GitHub checkpoint step output.')
+    with tempfile.TemporaryDirectory(prefix='situate-checkpoint-') as directory:
+        work = Path(directory)
+        if mode == 'start':
+            cloud.preflight()
+            exercise(cloud, work, revision, api_handoff=True, retain=True)
+        else:
+            resume_api_handoff(cloud, work, revision, mode)
+    if mode != 'finish':
+        with open(output, 'a', encoding='utf-8') as stream:
+            stream.write('retained=true\n')
+        raise CheckpointReached
+
+
 def main():
     os.umask(0o077)
     args = sys.argv[1:]
@@ -598,20 +742,28 @@ def main():
     run_id = os.environ.get('GITHUB_RUN_ID', '')
     attempt = os.environ.get('GITHUB_RUN_ATTEMPT', '')
     require(re.fullmatch('[0-9]{1,16}', run_id) and re.fullmatch('[0-9]{1,3}', attempt), 'Invalid GitHub run identity.')
-    scope = f'sit-prod-{run_id}-{attempt}' if production else f'sit-ci-{run_id}-{attempt}'
+    mode = os.environ.get('REHEARSAL_HANDOFF') or 'full'
+    scope = checkpoint_scope(ref, mode, os.environ.get('REHEARSAL_ORIGIN', ''), run_id, attempt, production)
     cloud = Cloud(os.environ.get('HCLOUD_TOKEN' if production else 'HCLOUD_REHEARSAL_TOKEN'), scope)
     if args == ['cleanup']:
         cloud.cleanup()
         return
     revision = os.environ.get('GITHUB_SHA', '')
     require(re.fullmatch('[a-f0-9]{40}', revision) and run(['git', 'rev-parse', 'HEAD']).stdout.decode().strip() == revision, 'Checkout does not match GitHub revision.')
-    qualify(cloud, revision, Path(args[1]) if production else None,
-            api_handoff=ref == 'refs/heads/hosting-api-rollout')
+    if mode != 'full':
+        require(mode != 'cleanup', 'Use the explicit cleanup step.')
+        execute_checkpoint(cloud, revision, mode)
+    else:
+        qualify(cloud, revision, Path(args[1]) if production else None,
+                api_handoff=ref == 'refs/heads/hosting-api-rollout')
 
 
 if __name__ == '__main__':
     try:
         main()
+    except CheckpointReached:
+        print('Rehearsal stopped at a verified checkpoint; resume from a separate workflow run.', flush=True)
+        sys.exit(75)
     except (RehearsalError, OSError, ValueError, subprocess.TimeoutExpired) as error:
         detail = str(error) if isinstance(error, (RehearsalError, HandoffError)) else f'Rehearsal stopped: {type(error).__name__}.'
         print(detail, file=sys.stderr)

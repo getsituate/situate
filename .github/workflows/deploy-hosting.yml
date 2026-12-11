@@ -4,6 +4,16 @@ on:
   push:
     branches: [main, immutable-infrastructure]
   workflow_dispatch:
+    inputs:
+      handoff:
+        description: Isolated API rehearsal mode
+        type: choice
+        default: full
+        options: [full, start, advance, finish, cleanup]
+      origin:
+        description: Run ID of the start checkpoint
+        type: string
+        required: false
 
 permissions:
   contents: read
@@ -42,18 +52,29 @@ jobs:
           ref: ${{ github.sha }}
           persist-credentials: false
       - run: python3 tools/pipeline-bootstrap.py
-      - name: Build the snapshot and verify the real Hetzner handoff
+      - name: Rehearse the Hetzner handoff
+        id: handoff
+        if: inputs.handoff != 'cleanup'
         env:
           HCLOUD_REHEARSAL_TOKEN: ${{ secrets.HCLOUD_REHEARSAL_TOKEN }}
+          HOSTING_REHEARSAL_CHECKPOINT_KEY: ${{ github.ref == 'refs/heads/hosting-api-rollout' && inputs.handoff != 'full' && secrets.HOSTING_REHEARSAL_CHECKPOINT_KEY || '' }}
+          REHEARSAL_HANDOFF: ${{ inputs.handoff }}
+          REHEARSAL_ORIGIN: ${{ inputs.origin }}
         run: timeout --signal=TERM --kill-after=30s 24m python3 -B infrastructure/production/immutable/github-rehearsal.py
-      - name: Confirm cleanup after success, failure or cancellation
-        if: always()
+      - name: Confirm cleanup of the isolated rehearsal
+        if: always() && steps.handoff.outputs.retained != 'true'
         env:
           HCLOUD_REHEARSAL_TOKEN: ${{ secrets.HCLOUD_REHEARSAL_TOKEN }}
+          REHEARSAL_HANDOFF: ${{ inputs.handoff }}
+          REHEARSAL_ORIGIN: ${{ inputs.origin }}
         run: python3 -B infrastructure/production/immutable/github-rehearsal.py cleanup
 
   production:
-    if: github.repository == 'getsituate/situate' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && vars.HOSTING_PRODUCTION_ENABLED == 'true'
+    if: >-
+      github.repository == 'getsituate/situate' && github.ref == 'refs/heads/main' &&
+      (github.event_name == 'push' ||
+       (github.event_name == 'workflow_dispatch' && inputs.handoff == 'full' && !inputs.origin)) &&
+      vars.HOSTING_PRODUCTION_ENABLED == 'true'
     runs-on: ubuntu-24.04
     environment: hosting-production
     permissions:

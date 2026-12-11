@@ -131,6 +131,46 @@ class QualificationTest(unittest.TestCase):
                     rehearsal.main()
                 cloud.assert_not_called()
 
+    def test_checkpoint_can_only_resume_a_different_isolated_first_attempt(self):
+        branch = 'refs/heads/hosting-api-rollout'
+        for mode in ('advance', 'finish', 'cleanup'):
+            self.assertEqual(rehearsal.checkpoint_scope(branch, mode, '42', '43', '1', False), 'sit-ci-42-1')
+            for ref, origin, production in (
+                    (branch, '43', False), (branch, 'sit-prod-42-1', False),
+                    ('refs/heads/main', '42', False), (branch, '42', True)):
+                with self.subTest(mode=mode, ref=ref, origin=origin, production=production):
+                    with self.assertRaises(rehearsal.RehearsalError):
+                        rehearsal.checkpoint_scope(ref, mode, origin, '43', '1', production)
+        with self.assertRaisesRegex(rehearsal.RehearsalError, 'fresh workflow run'):
+            rehearsal.checkpoint_scope(branch, 'start', '', '42', '2', False)
+
+    def test_only_a_verified_checkpoint_is_retained_between_workflows(self):
+        cloud = Mock()
+        revision = 'a' * 40
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / 'output'
+            with patch.dict(rehearsal.os.environ, {'GITHUB_OUTPUT': str(output)}), patch.object(
+                    rehearsal, 'resume_api_handoff', side_effect=rehearsal.RehearsalError('uncertain')):
+                with self.assertRaisesRegex(rehearsal.RehearsalError, 'uncertain'):
+                    rehearsal.execute_checkpoint(cloud, revision, 'advance')
+            self.assertFalse(output.exists())
+            with patch.dict(rehearsal.os.environ, {'GITHUB_OUTPUT': str(output)}), patch.object(
+                    rehearsal, 'resume_api_handoff') as resume:
+                with self.assertRaises(rehearsal.CheckpointReached):
+                    rehearsal.execute_checkpoint(cloud, revision, 'advance')
+                self.assertEqual(output.read_text(), 'retained=true\n')
+                self.assertEqual(resume.call_args.args[3], 'advance')
+                output.unlink()
+                rehearsal.execute_checkpoint(cloud, revision, 'finish')
+                self.assertFalse(output.exists())
+
+    def test_resume_rejects_foreign_resources_before_opening_the_runner_firewall(self):
+        cloud = rehearsal.Cloud('unused', 'sit-ci-42-1')
+        with patch.object(cloud, 'list', return_value=[{'name': 'production'}]), patch.object(cloud, 'action') as mutate:
+            with self.assertRaisesRegex(rehearsal.RehearsalError, 'Unexpected test project inventory'):
+                rehearsal.resume_api_handoff(cloud, Path('/fixture'), 'a' * 40, 'advance')
+            mutate.assert_not_called()
+
     def test_rehearsal_zone_requires_an_authoritative_registry_not_found(self):
         scope = 'sit-ci-42-1'
         zone = f'situate-{scope}.net'
