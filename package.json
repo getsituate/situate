@@ -22,6 +22,7 @@
     "test:quality": "node --test tools/quality.test.mjs"
   },
   "overrides": {
+    "cross-spawn": "7.1.2",
     "@earendil-works/pi-coding-agent": {
       "undici": "8.12.3",
       "minimatch": "11.0.8"
