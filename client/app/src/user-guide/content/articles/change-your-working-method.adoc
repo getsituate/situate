@@ -1,14 +1,30 @@
 = Change your working method
 :description: Ask Situate to save a rule about how you want it to organize your notes and tasks in this workspace.
 
-“Add this idea to my balcony note” is an instruction for one idea. “Keep new ideas for an existing project in its project note” is a rule Situate can use in future chats. Save the second kind of instruction in your working method. You can start with one rule; you don’t have to choose an organizational system. Unlike *About you* during xref:create-a-workspace.adoc#finish-setup[workspace setup], a working rule tells Situate what to do.
+“Add this idea to my balcony note” is an instruction for one idea. “Keep new ideas for an existing project in its project note” is a rule Situate can use in future chats. Start with one rule you’d like to stop repeating. You don’t have to choose an organizational system.
 
-On macOS, use *Settings* → *Workspace context* as described below. That section isn’t available in the iOS TestFlight beta.
+These steps are for macOS. In the iOS TestFlight beta, you review your working method during xref:create-a-workspace.adoc#install-situate[workspace setup]. The suggestions and *Workspace context* settings below aren’t available there.
+
+[[guided-start]]
+== Talk through how you work
+
+If you’re not sure which rule would help, start in a new chat. If you already know the rule, xref:#save-a-rule[ask for it directly].
+
+. Under First steps in Situate, choose *Teach Situate how you work*.
+. Select *Show me*. Situate opens *Workspace context* so you can see your current rules, if any.
+. Select *Open chat draft*. The message asks Situate to find out what works for you, suggest a method, and save it once you agree. If you already have rules, the draft asks to review them instead.
++
+image::assets/working-method-draft.webp["Unsent message asking Situate to discuss how you work before proposing a method",width=675,height=200]
+. Edit the draft if you like, then select *Send message*. If you leave it unsent, nothing changes in your working method.
+
+For example, if ideas for the same project end up scattered across notes, explain where you’d like to find them instead. Once you’re happy with a proposal, ask Situate to save the rule and xref:#check-the-saved-rule[check the result].
 
 [[save-a-rule]]
 == Ask Situate to save one rule
 
-Start with something you already find yourself repeating. Open *Settings* → *Workspace context*, then choose *Edit in chat* beside *Working method*. If you have no saved rules yet, choose *Write in chat*. Describe the change in your own words. For example:
+You can start here even if you’ve dismissed the suggestion. Open *Settings* → *Workspace context*. Under *Working method*, choose *Write in chat* to start from scratch or *Edit in chat* to open a chat with a reference to your existing rules.
+
+Enter a request like this one, then select *Send message*:
 
 [.guide-input]
 .Example message
@@ -16,13 +32,15 @@ Start with something you already find yourself repeating. Open *Settings* → *W
 Update my working method: Keep new ideas for an existing project in its project note. Leave my current notes where they are.
 ....
 
-Say what should change from now on and what should stay as it is. Updating the rule and reorganizing your existing notes are separate requests.
+Saving a rule doesn’t reorganize existing notes. If you want to move them, ask separately.
 
 [[check-the-saved-rule]]
 == Check the saved rule
 
-Return to *Settings* → *Workspace context*. Under *Working method*, check that the new rule says what you meant and that the other rules you want to keep are still there.
+A proposal in chat doesn’t mean the rule was saved. Return to *Settings* → *Workspace context*. Under *Working method*, check that the new rule says what you meant and that the other rules you want to keep are still there.
 
-To change a rule yourself, select *Edit source*. Situate saves your changes as you type. Select *Read* to see the formatted result. Choose *Edit in chat* if you want Situate to help revise the rule.
+image::assets/workspace-context.webp["Workspace context showing a description under About you and the project note rule under Working method",width=730,height=383]
+
+If the rule is missing or needs a correction, you can enter it yourself. Choose *Create* if there’s no working method yet, or *Edit source* to change an existing one. Situate saves as you type. Select *Read* to see the formatted result.
 
 Try the rule in a new chat the next time you have an idea to keep. Name the project and check where Situate put the idea.
