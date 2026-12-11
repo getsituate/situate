@@ -176,6 +176,16 @@ class QualificationTest(unittest.TestCase):
             with self.assertRaisesRegex(rehearsal.RehearsalError, 'inventory \\(primary_ips\\)'):
                 rehearsal.require_rehearsal_primary_ips(malformed, servers)
 
+    def test_resume_waits_for_each_firewall_action(self):
+        cloud = Mock()
+        cloud.call.return_value = {'actions': [{'id': 42}, {'id': 43}]}
+        rehearsal.allow_rehearsal_runner(cloud, 21, '192.0.2.1/32')
+        method, path, body = cloud.call.call_args.args
+        self.assertEqual((method, path), ('POST', 'firewalls/21/actions/set_rules'))
+        self.assertEqual([rule['source_ips'] for rule in body['rules'] if rule['direction'] == 'in'],
+                         [['192.0.2.1/32']] * 3)
+        self.assertEqual([wait.args for wait in cloud.wait_action.call_args_list], [({'id': 42},), ({'id': 43},)])
+
     def test_resume_rejects_foreign_resources_before_opening_the_runner_firewall(self):
         cloud = rehearsal.Cloud('unused', 'sit-ci-42-1')
         with patch.object(cloud, 'list', return_value=[{'name': 'production'}]), patch.object(cloud, 'action') as mutate:

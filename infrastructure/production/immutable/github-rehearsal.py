@@ -494,6 +494,14 @@ def require_rehearsal_primary_ips(rows, servers):
             'Unexpected test project inventory (primary_ips); no recovery mutation was attempted.')
 
 
+def allow_rehearsal_runner(cloud, firewall_id, client):
+    rules = firewall_rules(client, [22, 80, 443], offline=True)
+    response = cloud.call('POST', f'firewalls/{firewall_id}/actions/set_rules', {'rules': rules})
+    require(isinstance(response.get('actions'), list), 'Missing firewall action acknowledgment.')
+    for action in response['actions']:
+        cloud.wait_action(action)
+
+
 def resume_api_handoff(cloud, work, revision, mode):
     names = {
         'servers': {f'{cloud.scope}-old', f'{cloud.scope}-new'},
@@ -515,8 +523,10 @@ def resume_api_handoff(cloud, work, revision, mode):
         by_name.update(zip(identifiers, rows))
     private, _ = checkpoint_key(work)
     firewall = by_name[f'{cloud.scope}-runtime']
-    cloud.action('firewalls', firewall['id'], 'set_rules', {'rules': firewall_rules(runner_ipv4(), [22, 80, 443], offline=True)})
-    old, replacement = (resume_host(by_name[f'{cloud.scope}-{part}'], work, private) for part in ('old', 'new'))
+    allow_rehearsal_runner(cloud, firewall['id'], runner_ipv4())
+    old, replacement = (retry(lambda: resume_host(by_name[f'{cloud.scope}-{part}'], work, private),
+                              'the enrolled host on the isolated firewall', attempts=5)
+                        for part in ('old', 'new'))
     raw = old.ssh(f'sudo -n head -c 8193 {CHECKPOINT_FILE}').stdout
     require(len(raw) <= 8192, 'Oversized rehearsal handoff receipt.')
     bundle = json.loads(raw)
