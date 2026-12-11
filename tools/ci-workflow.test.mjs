@@ -830,15 +830,12 @@ test("paused releases skip planning and source work", () => {
   }
 });
 
-test("hosting CD uses the separately enabled provider workflow without Terraform credentials", () => {
+test("hosting CD uses the provider from the protected production environment", () => {
   const deploy = read("deploy-hosting");
   const verify = read("verify-hosting");
   const production = deploy.split("\n  production:\n")[1];
   assert.match(production, /environment: hosting-production/);
-  assert.match(
-    production,
-    /HOSTING_DIRECT_API_ENABLED: \$\{\{ vars\.HOSTING_DIRECT_API_ENABLED \}\}/,
-  );
+  assert.match(production, /vars\.HOSTING_PRODUCTION_ENABLED == 'true'/);
   assert.match(production, /HCLOUD_TOKEN: \$\{\{ secrets\.HCLOUD_TOKEN \}\}/);
   assert.match(production, /inputs\.handoff == 'full' && !inputs\.origin/);
   assert.doesNotMatch(

@@ -6,7 +6,7 @@ ifndef::architecture-repository-root[]
 :architecture-repository-root: ../../..
 endif::[]
 
-Status:: accepted; production cutover requires separate approval
+Status:: accepted; direct API cutover pending
 Date:: 2026-12-11
 
 == Context

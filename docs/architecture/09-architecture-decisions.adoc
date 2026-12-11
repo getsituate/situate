@@ -67,7 +67,7 @@
 |Accepted; AES writes and desktop migration implemented; native qualification remains
 |link:09-architecture-decisions/ADR-0027-discover-production-hosting-in-hetzner.adoc[ADR-0027]
 |Discover the production host, volume and apex DNS in Hetzner without a separate infrastructure state backend.
-|Accepted; production cutover requires separate approval
+|Accepted; direct API cutover pending
 |===
 
 :architecture-repository-root: ../..

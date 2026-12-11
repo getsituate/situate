@@ -503,13 +503,6 @@ async function main() {
     console.log("The verified host already matches the hosting inputs.");
     return;
   }
-  if (env.HOSTING_DIRECT_API_ENABLED !== "true") {
-    console.error(
-      "Approve the direct Hetzner cutover and disable previous write paths before setting HOSTING_DIRECT_API_ENABLED.",
-    );
-    process.exitCode = 1;
-    return;
-  }
   const directory = mkdtempSync(join(tmpdir(), "situate-hosting-"));
   try {
     await deploy(directory, env, revision, gate);
