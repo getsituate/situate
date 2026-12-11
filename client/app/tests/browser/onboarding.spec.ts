@@ -600,8 +600,9 @@ for (const viewport of [
           exact: true,
         }),
       ).toBeInViewport({ ratio: 1 });
+      // WebKit can round the scroll boundary by a fraction of a CSS pixel.
       if (viewport.height !== 600)
-        await expect(explanation).toBeInViewport({ ratio: 1 });
+        await expect(explanation).toBeInViewport({ ratio: 0.999 });
       await visual.capture("onboarding.conversation.proposal");
       if (viewport.height === 600) {
         await dock(page)

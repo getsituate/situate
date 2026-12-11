@@ -16,6 +16,8 @@ function withoutBackgroundActivity<T extends { command: string }>(
         "diagnostics_emit",
         "diagnostics_release",
         "ai_conversation_prefetch",
+        "first_day_load",
+        "first_day_has_tasks",
       ].includes(call.command),
   );
 }
