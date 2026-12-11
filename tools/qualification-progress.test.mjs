@@ -99,6 +99,26 @@ test("private live progress distinguishes waiting, acquisition, native timeout a
   observer.close();
 });
 
+test("a recovered UI read does not mask a Finder install timeout", (t) => {
+  const path = fixture(t);
+  const emit = qualificationProgressWriter(path);
+  const observer = observeQualificationProgress(path, {
+    output: { write() {} },
+  });
+  emit("journeys", "nonzero", "accessibility");
+  emit("journeys", "completed", "accessibility");
+  emit("journeys", "completed");
+  emit("update", "started", "finder_install");
+  emit("update", "timeout", "finder_install", 120_000);
+  emit("update", "updater_unavailable", "updater");
+  emit("update", "failed");
+  emit("cleanup", "failed");
+  const { failure } = observer.summary("failed");
+  observer.close();
+  assert.equal(failure.command, "finder_install");
+  assert.equal(failure.status, "timeout");
+});
+
 test("launch observations are restricted and cannot replace a native timeout", (t) => {
   const path = fixture(t);
   const emit = qualificationProgressWriter(path);
