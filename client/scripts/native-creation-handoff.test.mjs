@@ -46,6 +46,16 @@ async function journey({
     dispatchEvent() {},
   };
   const element = { closest: () => null, dataset: {}, inert: false };
+  const quitFeedback = {
+    open: false,
+    querySelector(selector) {
+      if (selector === '[role="alert"]')
+        return { textContent: "Close the workspace before quitting." };
+      if (selector === "button")
+        return { click: () => (quitFeedback.open = false) };
+      return null;
+    },
+  };
   const button = (text, click) => ({
     disabled: false,
     click,
@@ -87,6 +97,8 @@ async function journey({
         return {
           ready: true,
           current,
+          onboarding: !!current,
+          onboardingFlow: current ? "firstDay" : null,
           open: current
             ? [
                 current,
@@ -135,6 +147,16 @@ async function journey({
         return;
       case "appearance_snapshot":
         return { accent, revision: "saved", writable: true };
+      case "first_day_load":
+        return {
+          record: { stage: "access" },
+          revision: "first-day-revision",
+          verified: false,
+        };
+      case "first_day_update":
+        assert.equal(args.expectedRevision, "first-day-revision");
+        assert.equal(args.action.type, "verified");
+        return Promise.reject("onboarding.modelCheckFailed");
       case "onboarding_load":
         return { record: { step: "access", entered: false } };
       case "files_request":
@@ -150,6 +172,7 @@ async function journey({
         }
         return;
       case "smoke_failure_cases":
+        quitFeedback.open = true;
         return;
       case "smoke_close_window":
         childClosed = true;
@@ -200,10 +223,16 @@ async function journey({
           },
         },
       },
-      querySelectorAll: () =>
-        ({ entry: [create], create: [confirm], providers: [provider] })[
-          screen
-        ] ?? [],
+      querySelectorAll: (selector) => {
+        if (selector === "dialog[open]")
+          return quitFeedback.open ? [quitFeedback] : [];
+        assert.equal(selector, "button");
+        return (
+          { entry: [create], create: [confirm], providers: [provider] }[
+            screen
+          ] ?? []
+        );
+      },
       querySelector: (selector) => {
         if (selector === "#workspace-name")
           return screen === "create" ? name : null;

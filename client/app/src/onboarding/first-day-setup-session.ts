@@ -61,11 +61,14 @@ export function firstDaySetupSession(
   function flush(): Promise<void> {
     clearTimeout(timer);
     return (saving ??= (async () => {
-      while (
-        active &&
-        snapshot.value?.record?.stage === "about" &&
-        context.value !== snapshot.value.record.context
-      ) {
+      for (;;) {
+        const record = snapshot.value?.record;
+        if (
+          !active ||
+          record?.stage !== "about" ||
+          context.value === record.context
+        )
+          return;
         const submitted = context.value;
         const next = await update({ type: "context", context: submitted });
         if (active && next.record && context.value === submitted)

@@ -10,6 +10,7 @@ import {
   watch,
 } from "vue";
 import { SituateButton, SituateIconButton } from "@situate/ui";
+import SituateTopLayer from "@situate/ui/components/SituateTopLayer";
 import { placeGuide, spotlight, type Rectangle } from "./guide-placement";
 
 export interface GuideAnchor {
@@ -37,7 +38,6 @@ const props = defineProps<{
 const emit = defineEmits<{ close: []; advance: [] }>();
 const titleId = useId();
 const helpId = useId();
-const root = ref<HTMLElement>();
 const safeArea = ref<HTMLElement>();
 const panel = ref<HTMLElement>();
 const heading = ref<HTMLElement>();
@@ -79,8 +79,7 @@ function findAnchor() {
 }
 
 function layout() {
-  if (!root.value || !safeArea.value || !panel.value) return;
-  if (!root.value.matches(":popover-open")) root.value.showPopover();
+  if (!safeArea.value || !panel.value) return;
   const safe = safeArea.value.getBoundingClientRect();
   const view = window.visualViewport;
   const bounds = {
@@ -227,84 +226,82 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <Teleport :to="host">
-    <div ref="root" class="guide-overlay" popover="manual">
-      <div ref="safeArea" class="guide-safe-area" aria-hidden="true" />
-      <svg
-        v-if="scene"
-        class="guide-veil"
-        aria-hidden="true"
-        @pointerdown.prevent
-        @click.stop
-      >
-        <rect
-          v-if="step.action && scene.hole"
-          width="100%"
-          height="100%"
-          fill="transparent"
+  <SituateTopLayer :host="host" class="guide-overlay">
+    <div ref="safeArea" class="guide-safe-area" aria-hidden="true" />
+    <svg
+      v-if="scene"
+      class="guide-veil"
+      aria-hidden="true"
+      @pointerdown.prevent
+      @click.stop
+    >
+      <rect
+        v-if="step.action && scene.hole"
+        width="100%"
+        height="100%"
+        fill="transparent"
+      />
+      <path class="guide-mask" :d="mask" fill-rule="evenodd" />
+      <path
+        class="guide-ring"
+        :class="{ 'guide-ring-action': !step.action }"
+        :d="aperture"
+      />
+      <path
+        v-if="!step.action && scene.hole"
+        :key="`${step.id}:${choice?.selector}`"
+        class="guide-cue"
+        :d="aperture"
+      />
+    </svg>
+    <section
+      ref="panel"
+      class="guide-panel"
+      :aria-labelledby="titleId"
+      :style="
+        scene
+          ? {
+              left: `${scene.x}px`,
+              top: `${scene.y}px`,
+              width: `${scene.width}px`,
+              maxHeight: `${scene.maxHeight}px`,
+            }
+          : { visibility: 'hidden' }
+      "
+    >
+      <header>
+        <h2
+          :id="titleId"
+          ref="heading"
+          tabindex="-1"
+          :aria-describedby="helpId"
+        >
+          {{ title }}
+        </h2>
+        <SituateIconButton
+          icon="close"
+          :label="closeLabel"
+          @click="$emit('close')"
         />
-        <path class="guide-mask" :d="mask" fill-rule="evenodd" />
-        <path
-          class="guide-ring"
-          :class="{ 'guide-ring-action': !step.action }"
-          :d="aperture"
-        />
-        <path
-          v-if="!step.action && scene.hole"
-          :key="`${step.id}:${choice?.selector}`"
-          class="guide-cue"
-          :d="aperture"
-        />
-      </svg>
-      <section
-        ref="panel"
-        class="guide-panel"
-        :aria-labelledby="titleId"
-        :style="
-          scene
-            ? {
-                left: `${scene.x}px`,
-                top: `${scene.y}px`,
-                width: `${scene.width}px`,
-                maxHeight: `${scene.maxHeight}px`,
-              }
-            : { visibility: 'hidden' }
-        "
-      >
-        <header>
-          <h2
-            :id="titleId"
-            ref="heading"
-            tabindex="-1"
-            :aria-describedby="helpId"
-          >
-            {{ title }}
-          </h2>
-          <SituateIconButton
-            icon="close"
-            :label="closeLabel"
-            @click="$emit('close')"
-          />
-        </header>
-        <p :id="helpId">{{ text }}</p>
-        <footer v-if="step.progress || step.action">
-          <span v-if="step.progress">{{ step.progress }}</span>
-          <SituateButton
-            v-if="step.action"
-            variant="secondary"
-            size="small"
-            :busy="busy"
-            @click="$emit('advance')"
-            >{{ step.action }}</SituateButton
-          >
-        </footer>
-      </section>
-    </div>
-  </Teleport>
+      </header>
+      <p :id="helpId">{{ text }}</p>
+      <footer v-if="step.progress || step.action">
+        <span v-if="step.progress">{{ step.progress }}</span>
+        <SituateButton
+          v-if="step.action"
+          variant="secondary"
+          size="small"
+          :busy="busy"
+          @click="$emit('advance')"
+          >{{ step.action }}</SituateButton
+        >
+      </footer>
+    </section>
+  </SituateTopLayer>
 </template>
 
 <style scoped>
-.guide-overlay {
+:global(.guide-overlay) {
   position: fixed;
   inset: 0;
   width: 100%;

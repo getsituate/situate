@@ -619,6 +619,10 @@ async function runOrdinary({
   const instructions = { revision: "instructions" };
   const after = { tasks: [{ id: "previous-task" }] };
   const baseline = { conversationId: "setup" };
+  const aboutPath = ".situate-context-00000000-0000-4000-8000-000000000001.md";
+  const revision = "saved-context";
+  const reference = { path: aboutPath };
+  let savedContext;
   const messages = [
     {
       role: "toolResult",
@@ -638,8 +642,40 @@ async function runOrdinary({
     instructions,
     after,
     baseline,
-    info: { mode: "fixture" },
+    info: { mode: "fixture", scope: "workspace" },
+    stage: "",
     assert: assertJourney,
+    invoke: async (command, args) => {
+      assert.equal(args.scope, "workspace");
+      switch (command) {
+        case "workspace_context_document":
+          return aboutPath;
+        case "workspace_context_chat_draft":
+          assert.equal(args.document, "about");
+          assert.equal(args.expectedRevision, revision);
+          return "context-chat";
+        case "ai_conversation_read":
+          assert.equal(args.conversation, "context-chat");
+          return {
+            draft: "",
+            messages: [],
+            runtime: { draftReferences: [reference] },
+          };
+        default:
+          throw new Error(`Unexpected command: ${command}`);
+      }
+    },
+    files: async (operation, args) => {
+      if (operation === "read" && args.path === aboutPath)
+        return { status: "deleted" };
+      if (operation === "create" && args.path === aboutPath) {
+        savedContext = { document: { version: { text: args.text, revision } } };
+        return savedContext;
+      }
+      if (operation === "resolveReference" && args.reference === reference)
+        return savedContext;
+      throw new Error(`Unexpected file operation: ${operation}`);
+    },
     navigation: async () => controls.push("navigation"),
     click: async (label) => controls.push(label),
     send: async (text) => {

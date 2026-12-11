@@ -289,12 +289,13 @@ const onboardingChat = ref<InstanceType<typeof ChatView>>();
 const firstDayStep = computed(() => {
   if (firstDayHandoff.value) return 3;
   const s = state.value;
-  if (!s?.firstDay || s.firstDay.workspaceId) return;
+  if (!s?.firstDay || s.firstDay.workspaceId) return undefined;
   if (
     s.feature === "first-day" ||
     (s.firstEntry.step === "paused" && s.firstEntry.resume === "working")
   )
     return s.firstDay.stage === "brief" ? 3 : 2;
+  return undefined;
 });
 const firstSteps = computed(() =>
   firstDayWorkspace.value ? availableFirstSteps(firstDayWorkspace.value) : [],
@@ -361,6 +362,8 @@ const methodGuide = computed<GuideStep | undefined>(() => {
         progress: methodCopy.progress.replace("{step}", "4"),
         action: methodCopy.draftButton,
       };
+    default:
+      return undefined;
   }
 });
 function showFirstSteps(id: string) {

@@ -75,7 +75,7 @@ async function load() {
     documents.value = { about, method };
     loadFailed.value = false;
     if (firstLoad && props.focusDocument)
-      void nextTick(() => focusDocument(props.focusDocument));
+      void nextTick(() => focusDocumentHeading(props.focusDocument));
   } catch (reason) {
     if (live && pending === loadSequence) {
       loadFailed.value = true;
@@ -92,13 +92,13 @@ watch(
   },
   { immediate: true },
 );
-function focusDocument(kind: WorkspaceDocument | undefined) {
+function focusDocumentHeading(kind: WorkspaceDocument | undefined) {
   if (kind)
     document.getElementById(`${id}-${kind}`)?.focus({ preventScroll: true });
 }
 watch(
   () => props.focusDocument,
-  (kind) => void nextTick(() => focusDocument(kind)),
+  (kind) => void nextTick(() => focusDocumentHeading(kind)),
   { immediate: true },
 );
 function canEditSource(kind: WorkspaceDocument) {

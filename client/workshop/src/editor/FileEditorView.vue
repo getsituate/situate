@@ -91,6 +91,7 @@ const unopenedGuideFile = computed(() => {
     !liveFiles(state.value).some((item) => item.key === suggested.key)
   )
     return suggested;
+  return undefined;
 });
 const treeState = computed(() => {
   const suggested = unopenedGuideFile.value;

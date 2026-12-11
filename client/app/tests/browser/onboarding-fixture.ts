@@ -108,7 +108,7 @@ export async function onboardingFixture(
         options.flow === "firstDay" &&
         sessionStorage.getItem("first-day-verified") === "true";
       let flow = options.flow;
-      let firstDay = JSON.parse(
+      const firstDay = JSON.parse(
         sessionStorage.getItem("first-day-progress") ?? "null",
       ) ?? {
         stage: "access",

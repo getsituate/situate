@@ -11,7 +11,7 @@ const emit = defineEmits<{
   save: [document: WorkspaceDocument, text: string];
   chat: [document: WorkspaceDocument];
 }>();
-const documents: readonly WorkspaceDocument[] = ["about", "method"];
+const documentKinds: readonly WorkspaceDocument[] = ["about", "method"];
 const editing = ref<WorkspaceDocument>();
 const source = ref("");
 const id = useId();
@@ -34,7 +34,7 @@ defineExpose({
 <template>
   <div class="workspace-documents">
     <section
-      v-for="document in documents"
+      v-for="document in documentKinds"
       :key="document"
       :aria-labelledby="`${id}-${document}`"
     >
