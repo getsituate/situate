@@ -28,7 +28,7 @@
 |Accepted; complete Pi replacement with Rig selected; native owner and product adapters integrated; no production Pi fallback; aggregate and release qualification remain
 |link:09-architecture-decisions/ADR-0014-host-production-state-in-hcp-terraform.adoc[ADR-0014]
 |HCP Terraform hosts production infrastructure state; local execution, remote locking and independently recoverable exports.
-|Accepted; HCP backend and eleven-resource adoption verified without infrastructure changes; independent export restoration and replacement-machine recovery remain
+|Superseded by ADR-0027
 |link:09-architecture-decisions/ADR-0015-client-encrypted-git-pack-transport.adoc[ADR-0015]
 |Client-encrypted incremental Git packs for the official synchronization transport; candidate mechanisms and open verification in <<encrypted-git-synchronization>>.
 |Proposed; not implemented or security-verified
@@ -43,7 +43,7 @@
 |Accepted; CI validates declarations and release assembly collects them.
 |link:09-architecture-decisions/ADR-0019-replace-production-hosts-from-versioned-images.adoc[ADR-0019]
 |Replace the production VM from versioned images while keeping website deployments and app publication independent.
-|Accepted; recovery revised by ADR-0020; production cutover remains pending
+|Accepted; recovery revised by ADR-0020 and provider ownership revised by ADR-0027
 |link:09-architecture-decisions/ADR-0020-stop-failed-hosting-deployments.adoc[ADR-0020]
 |GitHub-hosted production deployments stop on failure and block further runs until operator recovery.
 |Accepted; recovery boundary refined by ADR-0023
@@ -54,10 +54,10 @@
 |Serve private macOS candidates through the existing TLS proxy on host loopback.
 |Accepted; production rollout pending
 |link:09-architecture-decisions/ADR-0023-open-hosting-recovery-at-production-staging.adoc[ADR-0023]
-|Open production recovery after the isolated image rehearsal and before Terraform staging.
+|Open production recovery after the isolated image rehearsal and before staging.
 |Accepted
 |link:09-architecture-decisions/ADR-0024-gate-delivery-on-verified-hosting.adoc[ADR-0024]
-|Gate delivery on the verified serving generation, without running Terraform for unchanged hosting inputs.
+|Gate delivery on the verified serving generation, without replacing the host for unchanged image inputs.
 |Accepted; live workflow verification pending
 |link:09-architecture-decisions/ADR-0025-run-macos-delivery-as-fresh-attempts.adoc[ADR-0025]
 |Start new macOS release attempts without resuming interrupted builds.
@@ -65,6 +65,9 @@
 |link:09-architecture-decisions/ADR-0026-standardize-local-secret-encryption.adoc[ADR-0026]
 |Shared AES-256-GCM for local secrets, data-preserving desktop upgrades and a first iOS submission without the legacy cipher.
 |Accepted; AES writes and desktop migration implemented; native qualification remains
+|link:09-architecture-decisions/ADR-0027-discover-production-hosting-in-hetzner.adoc[ADR-0027]
+|Discover the production host, volume and apex DNS in Hetzner without a separate infrastructure state backend.
+|Accepted; direct API cutover pending
 |===
 
 :architecture-repository-root: ../..
@@ -111,6 +114,8 @@ include::09-architecture-decisions/ADR-0024-gate-delivery-on-verified-hosting.ad
 include::09-architecture-decisions/ADR-0025-run-macos-delivery-as-fresh-attempts.adoc[leveloffset=+2]
 
 include::09-architecture-decisions/ADR-0026-standardize-local-secret-encryption.adoc[leveloffset=+2]
+
+include::09-architecture-decisions/ADR-0027-discover-production-hosting-in-hetzner.adoc[leveloffset=+2]
 
 :!architecture-repository-root:
 :!architecture-docs-root:

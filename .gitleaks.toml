@@ -15,6 +15,16 @@ paths = [
 ]
 
 [[rules]]
+id = "private-key"
+
+[[rules.allowlists]]
+description = "OpenSSH armor marker in the rehearsal key format check"
+condition = "AND"
+paths = ['''^infrastructure/production/immutable/github-rehearsal\.py$''']
+regexTarget = "match"
+regexes = ['''^-----BEGIN OPENSSH PRIVATE KEY-----\\n'\) and\r?\n[ \t]*stored\.endswith\('\\n-----END OPENSSH PRIVATE KEY-----$''']
+
+[[rules]]
 id = "generic-api-key"
 
 [[rules.allowlists]]

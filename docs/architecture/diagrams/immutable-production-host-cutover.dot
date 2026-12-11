@@ -11,9 +11,10 @@ digraph ImmutableProductionHostCutover {
   state [shape=cylinder, style=filled, label="Publication volume\nWebsite, app releases, feed and TLS", fillcolor="#fff4db"];
   verify [label="Verify HTTPS, redirects and release bytes\nSwitch apex DNS after checks pass"];
   resume [label="Verify public endpoints\nResume publishers"];
-  retire [label="Retire the previous VM", fillcolor="#e5effa"];
+  retire [label="Separately approve and retire the fenced VM", fillcolor="#e5effa"];
 
-  merge -> image -> stage -> fence -> handoff -> verify -> resume -> retire;
+  merge -> image -> stage -> fence -> handoff -> verify -> resume;
+  resume -> retire [style=dashed];
   { rank=same; handoff; state; }
   handoff -> state [dir=none, style=dashed, constraint=false];
 }

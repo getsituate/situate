@@ -1,62 +1,25 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { runHostingTerraform } from "./continuous-deploy.mjs";
+import { bootstrapData } from "./continuous-deploy.mjs";
 
-function failingCommand(stderr, code) {
-  return () => ({
-    status: code ? null : 1,
-    error: code
-      ? Object.assign(new Error("private command arguments"), { code })
-      : undefined,
-    stderr,
-    stdout: "private Terraform state",
-  });
-}
+const operator = `ssh-ed25519 ${"A".repeat(68)}`;
+const publisher = `ssh-ed25519 ${"B".repeat(68)}`;
 
-test("reports the failed Terraform operation and only an approved diagnostic", () => {
-  for (const [operation, diagnostic] of [
-    ["status", "HCP Terraform inspection failed: HTTP 401."],
-    ["init", "Terraform init failed (exit 1)."],
-    ["export", "HCP Terraform state download did not complete."],
-    ["export", "HCP Terraform state download failed: HTTP 503."],
-  ]) {
-    assert.throws(
-      () =>
-        runHostingTerraform(
-          {},
-          [operation],
-          failingCommand(`private output\n${diagnostic}\n`),
-        ),
-      { message: `Hosting Terraform ${operation} failed: ${diagnostic}` },
-    );
-  }
-});
-
-test("does not log unexpected subprocess output or private paths", () => {
+test("boot data contains only separate public keys and the per-host enrollment capability", () => {
+  const capability = "a".repeat(64);
+  const data = bootstrapData(operator, publisher, capability);
+  assert.ok(data.startsWith("#cloud-config\n"));
+  assert.ok(data.includes(`content: ${JSON.stringify(capability)}`));
+  assert.ok(data.includes(JSON.stringify(operator)));
+  assert.ok(data.includes(JSON.stringify(publisher)));
+  assert.match(data, /ssh_pwauth: false/);
+  assert.doesNotMatch(data, /_VALUE|TF_TOKEN|PRIVATE KEY/);
   assert.throws(
-    () =>
-      runHostingTerraform(
-        {},
-        ["export", "/private/state.tfstate"],
-        failingCommand(
-          "HCP Terraform inspection failed: HTTP 401. private data",
-        ),
-      ),
-    {
-      message:
-        "Hosting Terraform export failed: Inspect live state before making further changes.",
-    },
+    () => bootstrapData(operator, operator, capability),
+    /Invalid bootstrap identities/,
   );
-});
-
-test("reports a Terraform wrapper timeout without logging its output", () => {
   assert.throws(
-    () =>
-      runHostingTerraform(
-        {},
-        ["status"],
-        failingCommand("private output", "ETIMEDOUT"),
-      ),
-    { message: "Hosting Terraform status failed: The command timed out." },
+    () => bootstrapData(operator, publisher, "invalid"),
+    /Invalid bootstrap identities/,
   );
 });

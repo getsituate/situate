@@ -6,14 +6,9 @@ const scripts = ["bake", "state", "verify-boot", "website-ssh"].map(
   (name) => `${immutable}/${name}.sh`,
 );
 const tests = [
-  ...[
-    "continuous-rollout",
-    "hosting-deployment",
-    "immutable-plan",
-    "rollout-journal",
-    "rollout-reconcile",
-    "terraform",
-  ].map((name) => `${hosting}/${name}.test.mjs`),
+  ...["continuous-rollout", "hosting-deployment"].map(
+    (name) => `${hosting}/${name}.test.mjs`,
+  ),
   ...["continuous-deploy", "enrollment", "hosting-inventory", "probe"].map(
     (name) => `${immutable}/${name}.test.mjs`,
   ),

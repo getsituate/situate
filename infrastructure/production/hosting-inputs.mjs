@@ -5,16 +5,14 @@ import { fileURLToPath } from "node:url";
 const repository = fileURLToPath(new URL("../../", import.meta.url));
 export const revisionPattern = /^[a-f0-9]{40}$/;
 
-// Include the Terraform topology, image build and installed runtime. Changes to
-// the runner's orchestration, rehearsal or diagnostics do not change the host.
+// The image and bootstrap inputs require a new host; runner-only changes do not.
 const inputs = [
-  "infrastructure/production/terraform",
   "infrastructure/production/docker/nginx.conf",
   "infrastructure/production/immutable",
   "infrastructure/releases/remote.py",
 ];
 const runnerOnly =
-  /\/(?:[^/]+\.(?:test\.mjs|md|example)|test_[^/]+\.py|(?:continuous-deploy|enrollment|hosting-inventory|probe)\.mjs|github-rehearsal\.py|rehearsal_fixture\.py)$/;
+  /\/(?:[^/]+\.(?:test\.mjs|md|example)|test_[^/]+\.py|(?:continuous-deploy|enrollment|hosting-inventory|probe)\.mjs|(?:api_rollout|github-rehearsal|rehearsal_fixture)\.py)$/;
 
 export function hostingDigest(revision, git = execFileSync) {
   if (!revisionPattern.test(revision ?? ""))

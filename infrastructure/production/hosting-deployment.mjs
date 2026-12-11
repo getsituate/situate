@@ -238,7 +238,7 @@ export function deploymentGate({
     const record = await latest(request);
     if (record && !["success", "inactive"].includes(record.status?.state))
       throw new Error(
-        `Deployment ${record.deployment.id} is unresolved. Inspect Terraform, Hetzner and DNS before clearing it manually.`,
+        `Deployment ${record.deployment.id} is unresolved. Inspect Hetzner, the serving hosts and DNS before clearing it manually.`,
       );
     return readiness(record, revision, digest);
   }
@@ -272,6 +272,7 @@ export function deploymentGate({
       if (started.state !== "in_progress")
         throw new Error("GitHub did not confirm the deployment start.");
       console.log(`GitHub deployment ${id} started.`);
+      return id;
     },
     async succeed() {
       if (!id) throw new Error("Missing started deployment.");

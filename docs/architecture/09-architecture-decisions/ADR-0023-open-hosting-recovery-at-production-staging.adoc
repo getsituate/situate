@@ -18,7 +18,7 @@ Opening the production recovery record before that rehearsal made a test capacit
 
 Keep the existing deployment check at the beginning of the job.
 Run the image rehearsal and verify its receipt before creating a new recovery record.
-Create the record before Terraform stages any production resources, so a lost response to the first apply still requires inspection.
+Create the record before staging any production resources, so a lost response to the first write still requires inspection.
 The remaining production recovery rules in <<adr-0020,ADR-0020>> are unchanged.
 
 A failed rehearsal stops its run without opening a production recovery record.

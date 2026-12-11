@@ -29,7 +29,7 @@ function fixture(failure) {
   return { calls, run: () => rollOut("unused", driver, gate) };
 }
 
-test("the gate precedes staging and success follows verified retirement", async () => {
+test("the gate precedes staging and success follows final verification", async () => {
   const { calls, run } = fixture();
   await run();
   assert.deepEqual(calls, [
@@ -63,7 +63,7 @@ test("an unresolved deployment or failed stage leaves the old host alone", async
   }
 });
 
-test("a failed handoff or public check stops without resume or retirement", async () => {
+test("a failed handoff or public check stops before publication resumes", async () => {
   for (const failure of [
     "detach",
     "attach",
@@ -74,11 +74,6 @@ test("a failed handoff or public check stops without resume or retirement", asyn
     const { calls, run } = fixture(failure);
     await assert.rejects(run(), new RegExp(`stopped at ${failure}`));
     assert.equal(calls.at(-1), failure);
-    assert.ok(
-      !calls.includes("resume") &&
-        !calls.includes("unprotect") &&
-        !calls.includes("retire") &&
-        !calls.includes("success"),
-    );
+    assert.ok(!calls.includes("resume") && !calls.includes("success"));
   }
 });

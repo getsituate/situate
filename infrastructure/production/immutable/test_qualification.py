@@ -1,6 +1,8 @@
 import importlib.util
 import io
 from contextlib import redirect_stderr
+from email.message import Message
+from urllib.error import HTTPError
 from pathlib import Path
 import tempfile
 import unittest
@@ -107,6 +109,127 @@ class QualificationTest(unittest.TestCase):
             cloud.cleanup(production=True, keep_image=4)
         self.assertEqual(removed, [('servers', 2)])
         self.assertEqual([entry['id'] for entry in resources['images']], [3, 4])
+
+    def test_experimental_dispatch_uses_only_the_rehearsal_project(self):
+        env = {'GITHUB_REPOSITORY': 'getsituate/situate', 'GITHUB_REF': 'refs/heads/immutable-infrastructure',
+               'REHEARSAL_HANDOFF': 'start', 'GITHUB_OUTPUT': '/fixture/output',
+               'GITHUB_EVENT_NAME': 'workflow_dispatch', 'GITHUB_RUN_ID': '42', 'GITHUB_RUN_ATTEMPT': '1',
+               'GITHUB_SHA': 'a' * 40, 'HCLOUD_REHEARSAL_TOKEN': 'test-token', 'HCLOUD_TOKEN': 'unused'}
+        with patch.dict(rehearsal.os.environ, env, clear=True), patch.object(
+                rehearsal.sys, 'argv', ['github-rehearsal.py']), patch.object(
+                rehearsal, 'run', return_value=Mock(stdout=b'a' * 40)), patch.object(
+                rehearsal, 'Cloud', return_value=Mock()) as cloud, patch.object(
+                rehearsal, 'execute_checkpoint') as execute_checkpoint:
+            rehearsal.main()
+            cloud.assert_called_once_with('test-token', 'sit-ci-42-1')
+            execute_checkpoint.assert_called_once_with(cloud.return_value, 'a' * 40, 'start')
+
+        for event, args in (('push', []), ('workflow_dispatch', ['qualify-production', 'unused'])):
+            with self.subTest(event=event, args=args), patch.dict(
+                    rehearsal.os.environ, {**env, 'GITHUB_EVENT_NAME': event}, clear=True), patch.object(
+                    rehearsal.sys, 'argv', ['github-rehearsal.py', *args]), patch.object(rehearsal, 'Cloud') as cloud:
+                with self.assertRaisesRegex(rehearsal.RehearsalError, 'manual rehearsal dispatch|Unexpected qualification repository or ref'):
+                    rehearsal.main()
+                cloud.assert_not_called()
+
+    def test_checkpoint_can_only_resume_a_different_isolated_first_attempt(self):
+        branch = 'refs/heads/immutable-infrastructure'
+        for mode in ('advance', 'finish', 'cleanup'):
+            self.assertEqual(rehearsal.checkpoint_scope(branch, mode, '42', '43', '1', False), 'sit-ci-42-1')
+            for ref, origin, production in (
+                    (branch, '43', False), (branch, 'sit-prod-42-1', False),
+                    ('refs/heads/main', '42', False), (branch, '42', True)):
+                with self.subTest(mode=mode, ref=ref, origin=origin, production=production):
+                    with self.assertRaises(rehearsal.RehearsalError):
+                        rehearsal.checkpoint_scope(ref, mode, origin, '43', '1', production)
+        with self.assertRaisesRegex(rehearsal.RehearsalError, 'fresh workflow run'):
+            rehearsal.checkpoint_scope(branch, 'start', '', '42', '2', False)
+
+    def test_only_a_verified_checkpoint_is_retained_between_workflows(self):
+        cloud = Mock()
+        revision = 'a' * 40
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / 'output'
+            with patch.dict(rehearsal.os.environ, {'GITHUB_OUTPUT': str(output)}), patch.object(
+                    rehearsal, 'resume_api_handoff', side_effect=rehearsal.RehearsalError('uncertain')):
+                with self.assertRaisesRegex(rehearsal.RehearsalError, 'uncertain'):
+                    rehearsal.execute_checkpoint(cloud, revision, 'advance')
+            self.assertFalse(output.exists())
+            with patch.dict(rehearsal.os.environ, {'GITHUB_OUTPUT': str(output)}), patch.object(
+                    rehearsal, 'resume_api_handoff') as resume:
+                with self.assertRaises(rehearsal.CheckpointReached):
+                    rehearsal.execute_checkpoint(cloud, revision, 'advance')
+                self.assertEqual(output.read_text(), 'retained=true\n')
+                self.assertEqual(resume.call_args.args[3], 'advance')
+                output.unlink()
+                rehearsal.execute_checkpoint(cloud, revision, 'finish')
+                self.assertFalse(output.exists())
+
+    def test_resume_allows_only_provider_owned_ips_of_the_enrolled_servers(self):
+        servers = [{'id': i, 'public_net': {'ipv4': {'id': i * 10 + 4}, 'ipv6': {'id': i * 10 + 6}}}
+                   for i in (1, 2)]
+        rows = [{'id': server['public_net'][kind]['id'], 'assignee_id': server['id'], 'type': kind,
+                 'assignee_type': 'server', 'auto_delete': True}
+                for server in servers for kind in ('ipv4', 'ipv6')]
+        rehearsal.require_rehearsal_primary_ips(rows, servers)
+        for malformed in (rows[:-1], [*rows, rows[0]], [{**rows[0], 'auto_delete': False}, *rows[1:]],
+                          [{**rows[0], 'assignee_id': 3}, *rows[1:]]):
+            with self.assertRaisesRegex(rehearsal.RehearsalError, 'inventory \\(primary_ips\\)'):
+                rehearsal.require_rehearsal_primary_ips(malformed, servers)
+
+    def test_resume_waits_for_each_firewall_action(self):
+        cloud = Mock()
+        cloud.call.return_value = {'actions': [{'id': 42}, {'id': 43}]}
+        rehearsal.allow_rehearsal_runner(cloud, 21, '192.0.2.1/32')
+        method, path, body = cloud.call.call_args.args
+        self.assertEqual((method, path), ('POST', 'firewalls/21/actions/set_rules'))
+        self.assertEqual([rule['source_ips'] for rule in body['rules'] if rule['direction'] == 'in'],
+                         [['192.0.2.1/32']] * 3)
+        self.assertEqual([wait.args for wait in cloud.wait_action.call_args_list], [({'id': 42},), ({'id': 43},)])
+
+    def test_resume_rejects_foreign_resources_before_opening_the_runner_firewall(self):
+        cloud = rehearsal.Cloud('unused', 'sit-ci-42-1')
+        with patch.object(cloud, 'list', return_value=[{'name': 'production'}]), patch.object(cloud, 'action') as mutate:
+            with self.assertRaisesRegex(rehearsal.RehearsalError, 'Unexpected test project inventory'):
+                rehearsal.resume_api_handoff(cloud, Path('/fixture'), 'a' * 40, 'advance')
+            mutate.assert_not_called()
+
+    def test_rehearsal_zone_requires_an_authoritative_registry_not_found(self):
+        scope = 'sit-ci-42-1'
+        zone = f'situate-{scope}.net'
+        url = f'https://rdap.verisign.com/net/v1/domain/{zone}'
+        opener = Mock()
+        with patch.object(rehearsal.urllib.request, 'build_opener', return_value=opener):
+            headers = Message()
+            headers['Content-Type'] = 'application/rdap+json'
+            opener.open.side_effect = HTTPError(url, 404, 'Not found', headers, io.BytesIO())
+            self.assertEqual(rehearsal.unregistered_rehearsal_zone(scope), zone)
+            opener.open.assert_called_once_with(url, timeout=10)
+            for status, content_type in ((404, 'text/html'), (429, 'application/rdap+json')):
+                with self.subTest(status=status, content_type=content_type):
+                    headers.replace_header('Content-Type', content_type)
+                    opener.open.side_effect = HTTPError(url, status, 'Failed', headers, io.BytesIO())
+                    with self.assertRaisesRegex(rehearsal.RehearsalError, 'did not confirm'):
+                        rehearsal.unregistered_rehearsal_zone(scope)
+
+    def test_isolated_cleanup_deletes_only_the_exact_rehearsal_zone(self):
+        scope = 'sit-ci-42-1'
+        zone = {'id': 42, 'name': f'situate-{scope}.net', 'labels': {'rehearsal': scope}}
+        foreign = {'id': 43, 'name': 'getsituate.com', 'labels': {'rehearsal': scope}}
+        zones = [zone, foreign]
+
+        def inventory(kind, scoped=False):
+            return zones[:] if kind == 'zones' else []
+
+        def drop(kind, identity):
+            if kind == 'zones' and identity == 42:
+                zones.remove(zone)
+
+        cloud = rehearsal.Cloud('unused', scope)
+        with patch.object(cloud, 'list', side_effect=inventory), patch.object(cloud, 'drop', side_effect=drop) as remove:
+            with self.assertRaisesRegex(rehearsal.RehearsalError, 'cleanup is incomplete'):
+                cloud.cleanup()
+            remove.assert_called_once_with('zones', 42)
 
     def test_failed_exercise_does_not_write_a_receipt_or_keep_an_image(self):
         cloud = rehearsal.Cloud('unused', 'sit-prod-42-1')

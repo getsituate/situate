@@ -7,41 +7,28 @@ import { tmpdir } from "node:os";
 import { setTimeout as wait } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { childEnvironment, configuration } from "../../website/config.mjs";
-import { rollOut } from "../continuous-rollout.mjs";
+import { rollOut, rolloutSteps } from "../continuous-rollout.mjs";
 import { deploymentGate } from "../hosting-deployment.mjs";
-import { main as terraformMain, systemPath } from "../terraform.mjs";
-import { inventoryFromState } from "./hosting-inventory.mjs";
+import {
+  discoverProduction,
+  hetzner,
+  productionHandoff,
+} from "./hosting-inventory.mjs";
 import { observeHost, observeHttps } from "./probe.mjs";
 import { verifiedHostKey } from "./enrollment.mjs";
 
 const repository = fileURLToPath(new URL("../../../", import.meta.url));
-const terraform = fileURLToPath(new URL("../terraform.mjs", import.meta.url));
+const systemPath = "/usr/bin:/bin:/usr/sbin:/sbin";
 const domain = "getsituate.com";
 const stateTool = "sudo -n /usr/local/lib/situate/state.sh";
 const enrollUnits = "situate-enrollment.path situate-enrollment.service";
 const hostingService = "situate-serving.service";
-const phaseName = {
-  route: "traffic",
-  stage: "stage",
-  detach: "detach",
-  attach: "attach",
-  unprotect: "unprotect",
-  retire: "retire",
-};
 const id = /^[1-9][0-9]{0,14}$/;
 const sha = /^[a-f0-9]{64}$/;
-const name = /^[a-z][a-z0-9-]{0,19}$/;
 const hash = (bytes) => createHash("sha256").update(bytes).digest("hex");
 const ensure = (condition, detail) => {
   if (!condition) throw new Error(detail);
 };
-const json = (path) => JSON.parse(readFileSync(path, "utf8"));
-const write = (path, value) =>
-  writeFileSync(path, `${JSON.stringify(value)}\n`, {
-    mode: 0o600,
-    flag: "wx",
-    flush: true,
-  });
 
 function execute(
   command,
@@ -69,55 +56,6 @@ function execute(
   }
 }
 
-const terraformDiagnostics = [
-  /^HCP Terraform inspection failed; no retry was attempted\.$/,
-  /^HCP Terraform inspection failed: HTTP [45][0-9]{2}\.$/,
-  /^HCP Terraform returned (?:invalid JSON|an unexpected workspace|an incomplete or invalid state version)\.$/,
-  /^The HCP token must be able to read this workspace's state versions\.$/,
-  /^Set the HCP workspace execution mode to Local before continuing\.$/,
-  /^The HCP workspace is locked; inspect its owner before continuing\.$/,
-  /^The HCP workspace changed during initialization; inspect it before continuing\.$/,
-  /^The HCP workspace has no state to export\.$/,
-  /^HCP Terraform did not provide a trusted state download URL\.$/,
-  /^HCP Terraform state download (?:did not complete|is missing or too large|returned invalid JSON)\.$/,
-  /^HCP Terraform state download failed: HTTP [45][0-9]{2}\.$/,
-  /^The exported state does not match the inspected HCP state version\.$/,
-  /^The HCP state changed during export; inspect it before continuing\.$/,
-  /^Terraform init timed out during (?:provider initialization|HCP backend initialization|before reporting an initialization phase)\.$/,
-  /^Terraform init failed \((?:exit [0-9]+|signal SIG[A-Z0-9]+|could not start)\)\.$/,
-];
-
-class HostingTerraformError extends Error {}
-
-export function runHostingTerraform(env, args, run = spawnSync) {
-  const [operation] = args;
-  const result = run(process.execPath, [terraform, ...args], {
-    cwd: repository,
-    env,
-    timeout: operation === "init" ? 330_000 : 180_000,
-    encoding: "utf8",
-    stdio: ["ignore", "pipe", "pipe"],
-    maxBuffer: 8 * 1024 * 1024,
-  });
-  if (!result.error && result.status === 0) return result.stdout.trim();
-  const diagnostic = (result.stderr ?? "").trimEnd().split(/\r?\n/).at(-1);
-  const detail =
-    result.error?.code === "ETIMEDOUT"
-      ? "The command timed out."
-      : result.error?.code === "ENOBUFS"
-        ? "The command exceeded its output limit."
-        : terraformDiagnostics.some((pattern) => pattern.test(diagnostic))
-          ? diagnostic
-          : "Inspect live state before making further changes.";
-  throw new HostingTerraformError(
-    `Hosting Terraform ${operation} failed: ${detail}`,
-  );
-}
-
-function terraformCommand(env, ...args) {
-  return runHostingTerraform(env, args);
-}
-
 function keyFile(root, value, name) {
   ensure(
     typeof value === "string" && value.trim(),
@@ -130,6 +68,18 @@ function keyFile(root, value, name) {
 
 function git(...args) {
   return execute("/usr/bin/git", args);
+}
+
+function requireCurrentMain(revision) {
+  const latest = git(
+    "ls-remote",
+    "https://github.com/getsituate/situate.git",
+    "refs/heads/main",
+  ).split(/\s+/)[0];
+  ensure(
+    latest === revision,
+    "This is no longer the latest main revision. The newer workflow owns rollout selection.",
+  );
 }
 
 async function retryObservation(observe, repeats = 18, interval = 5000) {
@@ -186,11 +136,33 @@ function qualifyImage(root, revision, token, event) {
   return { value, hash: hash(bytes) };
 }
 
-function liveDriver(root, revision, inventory, credentials, event) {
-  const old = inventory.traffic_host;
-  const generation = `g${revision.slice(0, 15)}`;
-  const disks = inventory.publication_volumes;
-  const volume = inventory.publication_volume;
+export function bootstrapData(operator, publisher, enrollment) {
+  ensure(
+    [operator, publisher].every((key) =>
+      /^ssh-ed25519 [A-Za-z0-9+/]{68}$/.test(key),
+    ) &&
+      operator !== publisher &&
+      /^[0-9a-f]{64}$/.test(enrollment),
+    "Invalid bootstrap identities.",
+  );
+  const template = readFileSync(
+    new URL("cloud-init.yaml.tmpl", import.meta.url),
+    "utf8",
+  );
+  const values = {
+    OPERATOR: operator,
+    PUBLISHER: publisher,
+    ENROLLMENT: enrollment,
+  };
+  return template.replace(
+    /\b(OPERATOR|PUBLISHER|ENROLLMENT)_VALUE\b/g,
+    (_, key) => JSON.stringify(values[key]),
+  );
+}
+
+function liveDriver(root, revision, inventory, credentials, event, api) {
+  const { host: previous } = inventory;
+  const handoff = productionHandoff(api, previous);
   const operatorKey = credentials.operatorKey;
   const publisherKey = credentials.publisherKey;
   const ca = credentials.ca;
@@ -207,24 +179,13 @@ function liveDriver(root, revision, inventory, credentials, event) {
     .slice(0, 2)
     .join(" ");
   ensure(
-    inventory.ssh_public_key.split(/\s+/).slice(0, 2).join(" ") ===
-      publisherPublic,
-    "Publisher identity differs from the infrastructure inventory.",
+    inventory.publisherPublic === publisherPublic &&
+      publicKey !== publisherPublic &&
+      (!credentials.websiteKey ||
+        ![publicKey, publisherPublic].includes(credentials.websiteKey)),
+    "Publisher, operator and website identities must match the configured separate keys.",
   );
-  ensure(
-    name.test(old) &&
-      old !== generation &&
-      old !== "legacy" &&
-      old === inventory.publication_host &&
-      Array.isArray(disks) &&
-      disks.includes(volume) &&
-      Object.keys(inventory.qualified_hosts).length === 1 &&
-      inventory.qualified_hosts[old]?.operator_public_key === publicKey &&
-      !inventory.retiring_generation &&
-      !Object.hasOwn(inventory, "enrollment_tokens"),
-    "The runner needs the settled immutable production inventory and both installed identities.",
-  );
-  const tf = (...args) => terraformCommand(credentials.env, ...args);
+  const enrollment = randomBytes(32).toString("hex");
   const caPublic = execute("/usr/bin/ssh-keygen", ["-y", "-f", ca])
     .split(/\s+/)
     .slice(0, 2)
@@ -310,163 +271,6 @@ function liveDriver(root, revision, inventory, credentials, event) {
     );
   }
 
-  function readState(directory) {
-    const state = join(
-      directory,
-      `state-${randomBytes(8).toString("hex")}.tfstate`,
-    );
-    tf("export", state);
-    return json(state).resources;
-  }
-
-  function snapshot(files, generation) {
-    const resources = readState(files);
-    const server = resources
-      .find(
-        (row) =>
-          row.type === "hcloud_server" &&
-          row.name === "immutable" &&
-          !row.module,
-      )
-      ?.instances.find((row) => row.index_key === generation)?.attributes;
-    const disk = resources
-      .find(
-        (row) =>
-          row.type === "hcloud_volume" &&
-          row.name === "publication" &&
-          !row.module,
-      )
-      ?.instances.find((row) => row.index_key === volume)?.attributes;
-    ensure(
-      server &&
-        disk &&
-        id.test(String(server.id)) &&
-        id.test(String(server.image)) &&
-        id.test(String(disk.id)) &&
-        isIP(server.ipv4_address) === 4 &&
-        isIP(server.ipv6_address) === 6,
-      "HCP does not confirm the selected host and volume identities.",
-    );
-    return {
-      generation,
-      sourceRevision: server.labels.source_revision,
-      serverId: String(server.id),
-      imageId: String(server.image),
-      ipv4: server.ipv4_address,
-      ipv6: server.ipv6_address,
-      volumeId: String(disk.id),
-    };
-  }
-
-  function provider(path) {
-    return fetch(`https://api.hetzner.cloud/v1/${path}`, {
-      headers: { Authorization: `Bearer ${credentials.env.HCLOUD_TOKEN}` },
-      redirect: "error",
-      signal: AbortSignal.timeout(15000),
-    });
-  }
-
-  async function attachment(host) {
-    const response = await provider(`volumes/${host.volumeId}`);
-    ensure(response.ok, "Hetzner did not confirm the publication volume.");
-    return (await response.json()).volume.server;
-  }
-
-  function variables(step, j) {
-    const qualification = j.completed.rehearse;
-    const stage = step === "stage";
-    const candidate = {
-      image_id: qualification.value.imageId,
-      source_revision: revision,
-      qualification_sha256: qualification.hash,
-      operator_public_key: publicKey,
-    };
-    const next = {
-      ...inventory,
-      qualified_hosts: {
-        ...inventory.qualified_hosts,
-        [generation]: candidate,
-      },
-    };
-    if (stage)
-      next.enrollment_tokens = {
-        [generation]: randomBytes(32).toString("hex"),
-      };
-    if (step === "detach")
-      next.publication_host = next.publication_volume = null;
-    if (["attach", "route", "unprotect", "retire"].includes(step))
-      next.publication_host = generation;
-    if (["route", "unprotect", "retire"].includes(step))
-      next.traffic_host = generation;
-    if (step === "unprotect") next.retiring_generation = old;
-    if (step === "retire") delete next.qualified_hosts[old];
-    ensure(
-      !j.completed.stage ||
-        j.completed.stage.candidate.imageId === candidate.image_id,
-      "Qualification changed during rollout.",
-    );
-    return next;
-  }
-
-  async function phase(step, j, files) {
-    const phase = phaseName[step];
-    const vars = join(files, `${phase}.tfvars.json`);
-    const next = variables(step, j);
-    write(vars, next);
-    const plan = join(files, `${phase}.tfplan`);
-    const previous = j.completed.qualify.previous;
-    const deployment = {
-      previous: old,
-      previousId: previous.serverId,
-      candidate: generation,
-      candidateId: j.completed.stage?.candidate.serverId,
-      volumeId: previous.volumeId,
-      imageId: j.completed.rehearse.value.imageId,
-      sourceRevision: revision,
-      deletedFirewallMembers: j.completed.qualify.deletedFirewallMembers,
-    };
-    const evidence =
-      step === "stage" ? [join(files, "qualification.json")] : [];
-    const options = { deployment, environment: credentials.env };
-    await terraformMain(
-      ["immutable-plan", phase, vars, plan, ...evidence],
-      options,
-    );
-    await terraformMain(
-      [
-        "immutable-apply",
-        phase,
-        plan,
-        "--confirm-immutable-change",
-        ...evidence,
-      ],
-      options,
-    );
-    return phaseResult(step, files, next);
-  }
-
-  async function phaseResult(step, files, next) {
-    if (step === "stage") return { candidate: snapshot(files, generation) };
-    if (step === "detach") {
-      const host = snapshot(files, generation);
-      await retryObservation(async () =>
-        ensure(
-          (await attachment(host)) === null,
-          "Hetzner has not confirmed volume detachment.",
-        ),
-      );
-      return { volumeDetached: true };
-    }
-    if (step === "attach") {
-      const host = snapshot(files, generation);
-      await retryObservation(async () =>
-        observeHost(host, { token: credentials.env.HCLOUD_TOKEN }),
-      );
-    }
-    if (step === "retire") return { inventory: next };
-    return { applied: true };
-  }
-
   async function enroll(candidate, token, files) {
     const key = await retryObservation(async () => {
       const response = await fetch(
@@ -547,84 +351,79 @@ function liveDriver(root, revision, inventory, credentials, event) {
 
   return {
     async preflight() {
-      const status = JSON.parse(tf("status"));
-      ensure(
-        status.workspaceId === credentials.workspaceId &&
-          !status.locked &&
-          status.stateVersion,
-        "Production state does not match the runner's provisioned workspace.",
-      );
       writeFileSync(caHosts, `@cert-authority ${domain} ${caPublic}\n`, {
         mode: 0o600,
         flag: "wx",
       });
     },
     async perform(step, j, files) {
-      const previous = j.completed.qualify?.previous;
       const candidate = j.completed.stage?.candidate;
       const runNew = (command) => ssh(candidate.ipv4, command);
       if (step === "qualify") {
-        const previous = snapshot(files, old);
         await observeHost(previous, { token: credentials.env.HCLOUD_TOKEN });
         ssh(previous.ipv4, `${stateTool} writable`);
-        const firewall = readState(files).find(
-          (row) =>
-            row.type === "hcloud_firewall" &&
-            row.name === "production" &&
-            !row.module,
-        )?.instances[0]?.attributes;
-        ensure(
-          Array.isArray(firewall?.apply_to),
-          "Terraform state is missing the production firewall membership.",
-        );
-        const deletedFirewallMembers = firewall.apply_to
-          .filter(({ server }) => String(server) !== previous.serverId)
-          .map(({ server }) => String(server));
-        for (const member of deletedFirewallMembers) {
-          ensure(
-            id.test(member) &&
-              (await provider(`servers/${member}`)).status === 404,
-            "Unexpected live server in the production firewall membership.",
-          );
-        }
-        return { previous, deletedFirewallMembers };
+        ssh(previous.ipv4, "true", { key: publisherKey, login: "deploy" });
+        return { previous };
       }
-      if (step === "rehearse")
-        return qualifyImage(
+      if (step === "rehearse") {
+        const qualification = qualifyImage(
           files,
           revision,
           credentials.env.HCLOUD_TOKEN,
           event,
         );
-      if (phaseName[step]) return phase(step, j, files);
+        requireCurrentMain(revision);
+        return qualification;
+      }
+      if (step === "stage") {
+        const qualification = j.completed.rehearse;
+        const candidate = await handoff.stage({
+          revision,
+          imageId: qualification.value.imageId,
+          digest: qualification.hash,
+          qualificationScope: `sit-prod-${event.GITHUB_RUN_ID}-${event.GITHUB_RUN_ATTEMPT}`,
+          userData: bootstrapData(publicKey, publisherPublic, enrollment),
+        });
+        return { candidate };
+      }
       if (step === "prepare") {
-        const token = json(join(files, "stage.tfvars.json")).enrollment_tokens[
-          generation
-        ];
         const hostOnly = { ...candidate };
         delete hostOnly.volumeId;
         await observeHost(hostOnly, { token: credentials.env.HCLOUD_TOKEN });
-        await enroll(candidate, token, files);
+        await enroll(candidate, enrollment, files);
         return { ready: true };
       }
       if (step === "fence") {
-        ensure(
-          String(await attachment(previous)) === previous.serverId,
-          "The old host no longer has the volume.",
-        );
+        await observeHost(previous, { token: credentials.env.HCLOUD_TOKEN });
         ssh(previous.ipv4, `${stateTool} freeze`);
         const proof = JSON.parse(ssh(previous.ipv4, `${stateTool} evidence`));
         await verifyHttps(previous, proof, candidate, true);
+        const receipt = JSON.stringify({
+          schemaVersion: 1,
+          operationId: j.operationId,
+          previous,
+          candidate,
+          proof,
+        });
+        const path = `/var/lib/situate-handoffs/${revision}.json`;
+        ssh(
+          previous.ipv4,
+          `sudo -n install -d -m 0700 /var/lib/situate-handoffs && sudo -n sh -ec 'umask 077; set -C; cat > "${path}"; sync -f "${path}"'`,
+          { input: `${receipt}\n` },
+        );
         ssh(
           previous.ipv4,
           `sudo -n systemctl stop ${hostingService} && ${stateTool} unmount && ${stateTool} fenced`,
         );
-        return {
-          proof,
-          replacementReady: j.completed.prepare.ready,
-          publishersSettled: true,
-          oldHostFenced: true,
-        };
+        return { proof };
+      }
+      if (step === "detach") {
+        ssh(previous.ipv4, `${stateTool} fenced`);
+        return handoff.detach();
+      }
+      if (step === "attach") {
+        ssh(previous.ipv4, `${stateTool} fenced`);
+        return handoff.attach(candidate);
       }
       if (step === "verifyCandidate") {
         const proof = j.completed.fence.proof;
@@ -649,6 +448,11 @@ function liveDriver(root, revision, inventory, credentials, event) {
         );
         return { volumeVerified: true, candidateHttpsVerified: true };
       }
+      if (step === "route") {
+        ssh(previous.ipv4, `${stateTool} fenced`);
+        await verifyHttps(candidate, j.completed.fence.proof, previous);
+        return handoff.route(candidate);
+      }
       if (step === "verifyPublic") {
         await retryObservation(
           () => verifyHttps(candidate, j.completed.fence.proof, previous, true),
@@ -659,26 +463,18 @@ function liveDriver(root, revision, inventory, credentials, event) {
         return { publicEndpointsVerified: true, publisherTargetVerified: true };
       }
       if (step === "resume") {
+        await observeHost(candidate, { token: credentials.env.HCLOUD_TOKEN });
+        await handoff.verify(candidate);
+        ssh(previous.ipv4, `${stateTool} fenced`);
         runNew(`${stateTool} enable --confirm-publication`);
         runNew(`${stateTool} writable`);
         return j.completed.verifyPublic;
       }
       throw new Error("Unknown production rollout step.");
     },
-    async finish(j, files) {
-      const response = await provider(
-        `servers/${j.completed.qualify.previous.serverId}`,
-      );
-      ensure(
-        response.status === 404,
-        "Hetzner did not confirm the predecessor's deletion.",
-      );
-      const fresh = snapshot(files, generation);
-      ensure(
-        fresh.serverId === j.completed.stage.candidate.serverId &&
-          Number(fresh.serverId) === (await attachment(fresh)),
-        "The candidate is no longer the recorded volume owner.",
-      );
+    async finish(j) {
+      await handoff.verify(j.completed.stage.candidate);
+      ssh(previous.ipv4, `${stateTool} fenced`);
     },
   };
 }
@@ -716,17 +512,9 @@ async function main() {
 }
 
 async function deploy(root, env, revision, gate) {
-  const creds = configuration([
-    "HCLOUD_TOKEN",
-    "TF_CLOUD_ORGANIZATION",
-    "TF_TOKEN_app_terraform_io",
-  ]);
-  ensure(
-    Object.values(creds).every(
-      (value) => typeof value === "string" && value.trim(),
-    ) && /^ws-[A-Za-z0-9]+$/.test(env.SITUATE_HCP_WORKSPACE_ID),
-    "Provision the production cloud credentials and pin the HCP workspace ID.",
-  );
+  const { HCLOUD_TOKEN } = configuration(["HCLOUD_TOKEN"]);
+  const api = hetzner(HCLOUD_TOKEN);
+  const inventory = await discoverProduction(api);
   const websiteKey = env.WEBSITE_CONTENT_PUBLIC_KEY?.trim();
   ensure(
     (!websiteKey && env.WEBSITE_DEPLOY_ENABLED !== "true") ||
@@ -735,53 +523,10 @@ async function deploy(root, env, revision, gate) {
   );
   const credentials = {
     websiteKey,
-    env: {
-      ...childEnvironment(env),
-      ...creds,
-      PATH: systemPath,
-      CI: "true",
-      GITHUB_ACTIONS: env.GITHUB_ACTIONS,
-      RUNNER_TEMP: env.RUNNER_TEMP,
-    },
-    workspaceId: env.SITUATE_HCP_WORKSPACE_ID,
+    env: { HCLOUD_TOKEN },
+    operatorKey: keyFile(root, env.HOSTING_OPERATOR_KEY, "operator"),
   };
-  const tf = (...args) => terraformCommand(credentials.env, ...args);
-  const status = JSON.parse(tf("status"));
-  ensure(
-    status.workspaceId === credentials.workspaceId &&
-      !status.locked &&
-      status.stateVersion,
-    "Production state does not match the configured HCP workspace.",
-  );
-  tf("init");
-  const exportFile = join(root, "preflight.tfstate");
-  tf("export", exportFile);
-  credentials.operatorKey = keyFile(root, env.HOSTING_OPERATOR_KEY, "operator");
-  const operatorPublic = execute("/usr/bin/ssh-keygen", [
-    "-y",
-    "-f",
-    credentials.operatorKey,
-  ])
-    .split(/\s+/)
-    .slice(0, 2)
-    .join(" ");
-  const inventory = inventoryFromState(json(exportFile), operatorPublic);
-  ensure(
-    !websiteKey ||
-      (websiteKey !== operatorPublic &&
-        websiteKey !==
-          inventory.ssh_public_key.split(/\s+/).slice(0, 2).join(" ")),
-    "Website publication requires its own SSH key.",
-  );
-  const latest = git(
-    "ls-remote",
-    "https://github.com/getsituate/situate.git",
-    "refs/heads/main",
-  ).split(/\s+/)[0];
-  ensure(
-    latest === revision,
-    "This is no longer the latest main revision. The newer workflow owns rollout selection.",
-  );
+  requireCurrentMain(revision);
   const event = Object.fromEntries(
     [
       "GITHUB_REPOSITORY",
@@ -800,20 +545,30 @@ async function deploy(root, env, revision, gate) {
   credentials.ca = keyFile(root, env.HOSTING_HOST_CA_KEY, "host-ca");
   await rollOut(
     root,
-    liveDriver(root, revision, inventory, credentials, event),
+    liveDriver(root, revision, inventory, credentials, event, api),
     gate,
   );
-  console.log("Production replacement verified and predecessor retired.");
+  console.log(
+    "Production replacement verified; the fenced predecessor remains protected.",
+  );
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   try {
     await main();
   } catch (error) {
+    const step = rolloutSteps.find(
+      (name) =>
+        error instanceof Error &&
+        error.message.startsWith(`Deployment stopped at ${name}:`),
+    );
     console.error(
-      error instanceof HostingTerraformError
-        ? error.message
-        : "Production deployment stopped. Inspect the GitHub deployment gate, Terraform, Hetzner and DNS before retrying or clearing the gate.",
+      step
+        ? `Production deployment stopped at ${step}.`
+        : "Production deployment stopped.",
+    );
+    console.error(
+      "Inspect the GitHub deployment record, Hetzner and DNS before retrying or clearing the gate.",
     );
     process.exitCode = 1;
   }

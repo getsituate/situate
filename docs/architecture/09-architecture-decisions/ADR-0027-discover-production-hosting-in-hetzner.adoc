@@ -1,0 +1,33 @@
+[[adr-0027]]
+= ADR-0027: Discover production hosting in Hetzner
+:lang: en
+
+ifndef::architecture-repository-root[]
+:architecture-repository-root: ../../..
+endif::[]
+
+Status:: accepted; direct API cutover pending
+Date:: 2026-12-11
+
+== Context
+
+Hosted Terraform state was required even though Hetzner already records the identities and volume attachment of the immutable publishing host. When the backend became unavailable, hosting changes stopped while the live services kept serving. The topology has one active VM, one publication volume and two mutable apex address records.
+
+== Decision
+
+Use the Hetzner API as the authority for host and volume identity, attachment, and apex DNS. Validate that both address records resolve to the one settled, protected production host before staging its replacement. Keep the existing zone, mail records, firewall, keys and volume outside the automated replacement's write scope.
+
+Keep the serialized GitHub workflow and its blocking operation record. Qualify an exact image before staging; stop the old writer and retain an immutable, root-only handoff receipt with identity and publication digests before detaching the volume. The receipt is not a copy of the infrastructure inventory. After verifying the candidate and then public IPv4 and IPv6, resume publication. Leave the old VM fenced and protected until separately authorized retirement. Interruptions stop the production workflow pending operator reconciliation; the isolated checkpoint workflow cannot resume production.
+
+This supersedes link:{architecture-repository-root}/docs/architecture/09-architecture-decisions/ADR-0014-host-production-state-in-hcp-terraform.adoc[ADR-0014] and changes the provider operations in <<adr-0019,ADR-0019>>. The recovery gate in <<adr-0023,ADR-0023>> still opens before staging.
+
+== Alternatives
+
+* A local or object-store Terraform backend would preserve the plan/apply model and resource mapping, but would still duplicate a small live inventory and require state ownership, locking and recovery.
+* Whole-project reconciliation against the API would also discover live state. It would add unnecessary mutation scope: DNS mail, firewall rules and other durable resources are not part of host replacement.
+
+== Consequences and verification
+
+The provider API replaces state and plan reads, not locking, host-level mount checks or publication evidence. A and AAAA are separate writes. A successful provider action does not prove that the correct bytes are served. The pinned project resources and exact publication checks limit what can change; there is no general-purpose infrastructure apply.
+
+An isolated rehearsal restarted separate runners after detach, attach and A. A production read-only comparison confirmed attachment and both public address families. These checks do not qualify a production write or recovery after losing the predecessor's boot disk. The link:{architecture-repository-root}/infrastructure/production/immutable/README.md[hosting runbook] covers the one-writer cutover, recovery and independent backups.

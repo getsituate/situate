@@ -129,6 +129,7 @@ test("the input digest tracks installed files and ignores rollout scripts", () =
     [
       "100644 blob pinned\tinfrastructure/production/immutable/bake.sh",
       `100644 blob ${runner}\tinfrastructure/production/immutable/continuous-deploy.mjs`,
+      `100644 blob ${runner}\tinfrastructure/production/immutable/api_rollout.py`,
       `100644 blob ${runtime}\tinfrastructure/production/immutable/qualification-nginx.conf`,
     ].join("\n");
   const a = hostingDigest(revision, tree("old", "old"));
@@ -167,7 +168,7 @@ test("the macOS probe requires baked provenance and private HTTPS on the verifie
   );
 });
 
-test("an app-only main revision can use the previously verified host with no HCP calls", async () => {
+test("an app-only main revision can use the previously verified host without a provider call", async () => {
   const { read, requests } = observe();
   assert.deepEqual(await read(), {
     ready: true,
@@ -492,6 +493,6 @@ test("deployment CLI reports a fixed diagnostic when authorization is absent", (
   assert.equal(result.status, 1);
   assert.equal(
     result.stderr,
-    "Production deployment stopped. Inspect the GitHub deployment gate, Terraform, Hetzner and DNS before retrying or clearing the gate.\n",
+    "Production deployment stopped.\nInspect the GitHub deployment record, Hetzner and DNS before retrying or clearing the gate.\n",
   );
 });

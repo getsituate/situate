@@ -25,4 +25,4 @@ Repeating publication of identical bytes verifies the existing release; the publ
 A failed attempt may leave a version gap, an unfinished GitHub draft, or a notarization record at Apple.
 Building a successor costs more than restoring a checkpoint but removes checkpoint restoration from ordinary delivery.
 The macOS app still needs signing, notarization, exact-artifact qualification, and publication checks.
-This decision does not change recovery for host replacement or Terraform writes (<<adr-0020,ADR-0020>>).
+This decision does not change recovery for provider writes during host replacement (<<adr-0020,ADR-0020>>).

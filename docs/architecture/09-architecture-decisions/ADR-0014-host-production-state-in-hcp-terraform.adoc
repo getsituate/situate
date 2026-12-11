@@ -5,7 +5,7 @@ ifndef::architecture-repository-root[]
 :architecture-repository-root: ../../..
 endif::[]
 
-Status:: accepted
+Status:: superseded by <<adr-0027,ADR-0027>>
 Date:: 2026-11-06
 Implementation:: HCP backend initialization, adoption of eleven existing resources and a subsequent no-change plan verified; independent encrypted export restoration and replacement-machine recovery remain unverified
 

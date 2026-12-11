@@ -38,9 +38,3 @@ jobs:
           persist-credentials: false
       - run: python3 tools/pipeline-bootstrap.py
       - run: node tools/hosting-checks.mjs
-      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e
-        with:
-          terraform_version: "1.12.2"
-          terraform_wrapper: false
-      - run: terraform -chdir=infrastructure/production/terraform init -backend=false -input=false -lockfile=readonly
-      - run: terraform -chdir=infrastructure/production/terraform validate
