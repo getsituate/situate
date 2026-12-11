@@ -144,7 +144,7 @@ async function closeEdit() {
   edit.value = undefined;
   await load();
   await nextTick();
-  if (live && !edit.value) focusDocument(kind);
+  if (live && !edit.value) focusDocumentHeading(kind);
 }
 function navigateFromEditor(target: FilePaneNavigation) {
   if (!target.revision && target.contentId === edit.value?.path) {
