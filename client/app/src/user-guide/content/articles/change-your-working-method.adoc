@@ -3,8 +3,6 @@
 
 “Add this idea to my balcony note” is an instruction for one idea. “Keep new ideas for an existing project in its project note” is a rule Situate can use in future chats. Start with one rule you’d like to stop repeating. You don’t have to choose an organizational system.
 
-These steps are for macOS. In the iOS TestFlight beta, you review your working method during xref:create-a-workspace.adoc#install-situate[workspace setup]. The suggestions and *Workspace context* settings below aren’t available there.
-
 [[guided-start]]
 == Talk through how you work
 

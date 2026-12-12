@@ -36,7 +36,7 @@ What you can use still depends on your provider and account. If you pick a model
 . On the Choose a model screen, choose *Recommended* if it’s available. Otherwise, select a model from your provider.
 . Select *Check and continue*. Situate asks for a short reply without sending any workspace content.
 
-On macOS, a successful check takes you to xref:create-a-workspace.adoc#finish-setup[How Situate works]. In the iOS TestFlight beta, continue with the working-method conversation instead.
+In a new workspace, a successful check takes you to xref:create-a-workspace.adoc#finish-setup[How Situate works].
 
 [[check-in-an-existing-workspace]]
 === In an existing workspace

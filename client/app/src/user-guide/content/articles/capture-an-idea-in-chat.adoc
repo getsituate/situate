@@ -9,7 +9,7 @@ Start in a workspace you’ve already xref:create-a-workspace.adoc[set up]. Your
 == Save what you know
 
 . If you already have an empty chat open after setup, use it. Otherwise, select the plus button (*New chat*) next to Conversations. You can enter your own message without choosing a suggestion.
-. Enter the request below. You can type or dictate it.
+. Enter the request below.
 +
 [.guide-input]
 .Example message
@@ -17,7 +17,7 @@ Start in a workspace you’ve already xref:create-a-workspace.adoc[set up]. Your
 My balcony gets direct sun most of the afternoon. I have a deep planter and want to grow two herbs for cooking. Save this in a note called Plan the balcony.
 ....
 +
-TIP: To speak your request, select the microphone button (*Dictate text*), then *Stop recording and transcribe* when you’re done. Check the draft before sending. If the microphone isn’t ready, you can type the request. *Settings* → *Dictation* shows whether speech recognition is ready.
+TIP: On a Mac with Apple silicon, you can speak your request. Select the microphone button (*Dictate text*), then *Stop recording and transcribe* when you’re done. Check the draft before sending. If the microphone isn’t ready, you can type the request. *Settings* → *Dictation* shows whether speech recognition is ready.
 . Select *Send message*. If Situate asks where to save the note, tell it which folder to use.
 . Open *Files* and look for `Plan the balcony.md`. Check that it mentions both the afternoon sun and the planter. If the details appear only in chat, ask Situate to save them in the note or xref:write-your-first-note.adoc[create the note yourself].
 

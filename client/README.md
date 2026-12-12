@@ -215,7 +215,7 @@ On macOS, add **Tasks** through the view chooser to list identified tasks, filte
 
 ## Workspace AI access and chat
 
-New macOS workspaces require a connected AI provider and a successful model check before **How Situate works** and the optional **About you** step. Setup then opens a regular chat. Read or edit the description and working rules in **Settings → Workspace context**. The iOS TestFlight client still uses the earlier guided setup for new app-owned workspaces: connect AI, check the model, and review the working method in the setup conversation. The new first-day screen sequence, **First steps** and **Workspace context** in Settings are not yet available on iOS.
+New macOS workspaces and workspaces created in **Documents — Situate** on iOS require a connected AI provider and a successful model check before **How Situate works** and the optional **About you** step. Setup then opens a regular chat. Read or edit the description and working rules in **Settings → Workspace context**. On both platforms, **First steps** offers optional suggestions in new chats. Workspaces with unfinished setup from an earlier iOS beta resume the original guided conversation on iOS.
 
 Reopening does not send interrupted requests automatically. Established workspaces remain readable and manually editable without AI.
 
