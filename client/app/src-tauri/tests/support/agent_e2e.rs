@@ -294,14 +294,20 @@ pub(crate) fn uses_discovered_fixture() -> bool {
 }
 
 #[cfg(desktop)]
-pub(crate) fn uses_legacy_onboarding_fixture(
-    location: &situate_core::workspaces::Location,
-) -> bool {
-    ENVIRONMENT.get().is_some_and(|env| {
-        env.config.journey == "onboarding"
-            && location.kind == "path"
-            && Path::new(&location.handle) == env.config.workspace_root.join("workspaces/Alpha")
-    })
+impl Config {
+    fn uses_legacy_onboarding(&self, path: &Path) -> bool {
+        matches!(self.journey.as_str(), "workspace" | "onboarding")
+            && path == self.workspace_root.join("workspaces/Alpha")
+    }
+}
+
+#[cfg(desktop)]
+pub(crate) fn uses_legacy_onboarding_fixture(location: &Location) -> bool {
+    location.kind == "path"
+        && ENVIRONMENT.get().is_some_and(|env| {
+            env.config
+                .uses_legacy_onboarding(Path::new(&location.handle))
+        })
 }
 
 pub(crate) fn enabled() -> bool {
@@ -430,7 +436,10 @@ pub(crate) fn bootstrap(app: &tauri::AppHandle) -> Result<(), String> {
         for name in ["Alpha", "Beta"] {
             bootstrap_step("bootstrap-workspace-create");
             #[cfg(target_os = "macos")]
-            let create = if name == "Alpha" && env.config.journey != "plugins" {
+            let create = if env
+                .config
+                .uses_legacy_onboarding(&root.join("workspaces").join(name))
+            {
                 situate_core::workspaces::create_for_onboarding
             } else {
                 situate_core::workspaces::create
@@ -1171,6 +1180,22 @@ mod tests {
             timeout_ms: 30_000,
         }
     }
+    #[cfg(desktop)]
+    #[test]
+    fn only_guided_primary_fixtures_resume_legacy_setup() {
+        let mut config = fixture_config();
+        let workspaces = config.workspace_root.join("workspaces");
+        let primary = workspaces.join("Alpha");
+        for journey in ["workspace", "onboarding"] {
+            config.journey = journey.into();
+            assert!(config.uses_legacy_onboarding(&primary));
+            assert!(!config.uses_legacy_onboarding(&workspaces.join("Beta")));
+            assert!(!config.uses_legacy_onboarding(&config.workspace_root.join("Alpha")));
+        }
+        config.journey = "plugins".into();
+        assert!(!config.uses_legacy_onboarding(&primary));
+    }
+
     #[test]
     fn restart_baseline_is_bounded_and_does_not_follow_nonfiles() {
         let temp = tempfile::tempdir().unwrap();
