@@ -461,6 +461,8 @@
       assert(window.nativeIOSCloseTrace, "close-trace-installed");
       window.nativeIOSCloseTrace.start();
       await progress("workspace-close-dialog");
+      const workspaceShell = document.querySelector(".app-shell");
+      assert(workspaceShell, "close-workspace-visible");
       const cancelling = await closeDialog();
       await progress("workspace-close-cancel");
       cancelling.querySelectorAll("button")[0].click();
@@ -480,9 +482,12 @@
       await progress("workspace-close-confirm-dialog");
       const aborting = await closeDialog();
       await progress("workspace-close-drain");
+      assert(workspaceShell.isConnected, "cancel-kept-workspace");
       aborting.querySelectorAll("button")[1].click();
+      // A native snapshot takes the registry lock needed by the abort commands.
       await wait(
         async () =>
+          !workspaceShell.isConnected &&
           !(await invoke("workspace_snapshot")).open.some(
             (entry) => entry.id === scope,
           ),
