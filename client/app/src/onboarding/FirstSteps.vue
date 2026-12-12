@@ -1,10 +1,12 @@
 <script setup lang="ts">
-import { computed, ref, useId, useTemplateRef } from "vue";
+import { computed, inject, ref, useId, useTemplateRef } from "vue";
 import { SituateButton, SituateIcon, SituateIconButton } from "@situate/ui";
 import { t } from "@situate/localization";
 import bend from "../../../../design/brand/bend/svg/carry-welcome.svg";
 import { firstStepLabel, type FirstStepChoice } from "./first-day";
+import { mobileOnboarding } from "./platform";
 
+const mobile = inject(mobileOnboarding, undefined);
 const props = defineProps<{
   suggestions: readonly FirstStepChoice[];
   recommended: readonly FirstStepChoice[];
@@ -63,11 +65,11 @@ const groups = computed(() =>
     :aria-labelledby="title"
     :aria-busy="starting"
   >
-    <header class="intro">
+    <header class="intro" :class="{ 'with-companion': !mobile }">
       <h2 :id="title" data-first-steps-heading tabindex="-1">
         {{ t("firstSteps.heading") }}
       </h2>
-      <img :src="bend" alt="" />
+      <img v-if="!mobile" :src="bend" alt="" />
     </header>
     <div class="recommendations">
       <div
@@ -178,10 +180,12 @@ const groups = computed(() =>
 }
 .intro {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
   gap: var(--situate-space-4);
   align-items: center;
   margin-block-end: var(--situate-space-6);
+}
+.intro.with-companion {
+  grid-template-columns: minmax(0, 1fr) auto;
 }
 .intro img {
   display: block;

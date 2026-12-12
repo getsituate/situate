@@ -10,6 +10,88 @@ const step = (page: Page) => page.locator('.setup-steps [aria-current="step"]');
 
 test.use({ localizationMode: "real" });
 
+test.describe("iOS Documents", () => {
+  test.use({
+    userAgent:
+      "Mozilla/5.0 (iPhone; CPU iPhone OS 26_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148",
+    isMobile: true,
+    hasTouch: true,
+    viewport: { width: 320, height: 680 },
+  });
+  test("resumes guided setup when no flow is supplied", async ({ page }) => {
+    await onboardingFixture(page, {
+      ios: true,
+      record: {
+        ...newOnboardingRecord(),
+        step: "method",
+        sourceDescription: "Garden journals",
+      },
+    });
+    await page.goto("/");
+    await expect(
+      page.getByRole("textbox", { name: "Where are your notes and tasks?" }),
+    ).toHaveValue("Garden journals");
+  });
+
+  for (const reducedMotion of ["reduce", "no-preference"] as const) {
+    test(`quiet creation and optional About you with motion: ${reducedMotion}`, async ({
+      page,
+    }) => {
+      await onboardingFixture(page, {
+        ios: true,
+        startAtEntry: true,
+        flow: "firstDay",
+      });
+      await page.emulateMedia({ reducedMotion });
+      await page.goto("/");
+      await page.getByRole("button", { name: /^Create a workspace/ }).click();
+      await expect(page.locator(".setup-steps li")).toHaveCount(4);
+      await expect(page.locator(".frame-art")).toHaveCount(0);
+      await page.locator("#workspace-name").fill("Garden notes");
+      await button(page, "Create workspace").click();
+      await button(page, "OpenAI").click();
+      await button(page, "API key").click();
+      await page
+        .getByLabel("API key or token", { exact: true })
+        .fill("fixture-key");
+      await button(page, "Save AI access").click();
+      await button(page, "Check and continue").click();
+      await expect(step(page)).toContainText("How Situate works");
+      await button(page, "Continue").click();
+      await button(page, "Continue").click();
+      await expect(about(page)).toHaveValue("");
+      if (reducedMotion === "reduce") {
+        await about(page).fill("Garden journals");
+        await setKeyboardHeight(page, 308);
+        await expect(about(page)).toBeInViewport({ ratio: 1 });
+        await expect(button(page, "Open workspace")).toBeInViewport({
+          ratio: 1,
+        });
+        await setKeyboardHeight(page, null);
+        await button(page, "Back").click();
+        await button(page, "Continue").click();
+        await expect(about(page)).toHaveValue("Garden journals");
+      }
+      await expect(page.locator(".frame-art")).toHaveCount(0);
+      await button(page, "Open workspace").click();
+      if (reducedMotion === "no-preference") {
+        await expect(
+          page.locator(".finale-frame .art-canvas"),
+        ).toHaveJSProperty("clientWidth", 320);
+        await expect(
+          page.locator(".finale-frame .art-canvas"),
+        ).toHaveJSProperty("clientHeight", 680);
+        await page.getByRole("button", { name: /Go to workspace/ }).click();
+      }
+      await expect(page.locator(".setup-finale-overlay")).toHaveCount(0);
+      await expect(
+        page.getByRole("heading", { name: "First steps in Situate" }),
+      ).toBeVisible();
+      await expect(page.locator(".first-steps .intro img")).toHaveCount(0);
+    });
+  }
+});
+
 const setupCopy = {
   en: {
     create: "Create a workspace",

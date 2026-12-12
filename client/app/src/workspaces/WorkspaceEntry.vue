@@ -53,6 +53,13 @@ const emit = defineEmits<{
   analytics: [];
   "creation-started": [];
 }>();
+const iosCreation = computed(
+  () =>
+    props.state.mobile &&
+    (/iPhone|iPad|iPod/iu.test(navigator.userAgent) ||
+      (/Macintosh/iu.test(navigator.userAgent) &&
+        navigator.maxTouchPoints > 1)),
+);
 const creating = ref(false);
 const welcome = ref(false);
 const motionPaused = ref(false);
@@ -159,7 +166,7 @@ let removeOrigin: string | null = null;
 async function showCreation(): Promise<void> {
   await loadSetupFrame();
   creating.value = true;
-  welcome.value = true;
+  welcome.value = !iosCreation.value;
   motionPaused.value = false;
   creationAccent.value = "violet";
   await nextTick();
@@ -278,7 +285,7 @@ defineExpose({ back });
       <SetupFrame
         v-else
         class="setup-entry-destination"
-        :first-day="!state.mobile"
+        :first-day="!state.mobile || iosCreation"
         @vue:mounted="focusCreation"
         continuous
         :step="0"
@@ -808,7 +815,7 @@ defineExpose({ back });
   outline-offset: var(--situate-focus-offset);
 }
 @media (max-width: 700px) {
-  .setup-entry-destination :deep(.frame-stage) {
+  .setup-entry-destination :deep(.frame-stage:where(:not(.quiet-stage))) {
     grid-template-rows: auto minmax(0, 1fr);
   }
   .setup-entry-destination :deep(.frame-art) {

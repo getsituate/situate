@@ -145,6 +145,16 @@ export const garden = {
   name: "Garden notes",
   display: "/Documents/Garden notes",
 };
+export const iosDocuments = {
+  id: "ios-documents:",
+  name: "Documents — Situate",
+  display: "Documents — Situate",
+};
+export const iosGarden = {
+  ...garden,
+  id: iosDocuments.id + garden.name,
+  display: iosDocuments.display + "/" + garden.name,
+};
 export const reading = {
   id: "reading",
   name: "Reading room",
@@ -158,6 +168,13 @@ export const shellState: Snapshot = {
   current: garden,
   failures: [],
   error: null,
+};
+export const iosShellState = {
+  ...shellState,
+  mobile: true,
+  known: [iosGarden],
+  open: [iosGarden],
+  current: iosGarden,
 };
 interface FixtureOptions {
   firstSteps?: Record<string, FirstDayRecord>;
@@ -3332,7 +3349,10 @@ export async function workspaceFixture(
               if (args.action === "create") {
                 if (options.createError) throw options.createError;
                 const w = {
-                  id: String(args.name),
+                  id:
+                    parent.id === "ios-documents:"
+                      ? parent.id + args.name
+                      : String(args.name),
                   name: String(args.name),
                   display: parent.display + "/" + args.name,
                 };

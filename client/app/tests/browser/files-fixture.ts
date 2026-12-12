@@ -1,7 +1,11 @@
 import type { Page } from "@playwright/test";
 import { legacyChatLayout, type LayoutFixtureOptions } from "./layout-fixture";
 import type { FilesReply, FilesRequest } from "../../src/files/api";
-import { workspaceFixture, shellState } from "./workspace-fixture";
+import {
+  workspaceFixture,
+  shellState,
+  iosShellState,
+} from "./workspace-fixture";
 
 declare global {
   interface Window {
@@ -39,37 +43,24 @@ export async function filesFixture(
     writable?: boolean;
     failSave?: boolean;
     mobile?: boolean;
+    ios?: boolean;
     historyMessage?: string;
     extraFiles?: Record<string, string>;
     language?: "en" | "de";
     failCreate?: boolean;
   } = {},
 ): Promise<void> {
-  await workspaceFixture(
-    page,
-    { ...shellState, mobile: options.mobile ?? false },
-    {
-      ...workspace,
-      layout: options.layout ??
-        workspace?.layout ?? { records: { garden: legacyChatLayout() } },
-    },
-  );
+  const initial = options.ios
+    ? iosShellState
+    : { ...shellState, mobile: options.mobile ?? false };
+  const scope = initial.current!.id;
+  await workspaceFixture(page, initial, {
+    ...workspace,
+    layout: options.layout ??
+      workspace?.layout ?? { records: { [scope]: legacyChatLayout() } },
+  });
   await page.addInitScript(
-    ({ options, workspaceAboutPath, seedContext }) => {
-      const workspace = {
-        id: "garden",
-        name: "Garden notes",
-        display: "/Documents/Garden notes",
-      };
-      const state = {
-        ready: true,
-        mobile: options.mobile ?? false,
-        known: [workspace],
-        open: [workspace],
-        current: workspace as typeof workspace | null,
-        failures: [],
-        error: null,
-      };
+    ({ options, workspaceAboutPath, seedContext, state }) => {
       const original =
         "---\nsituate-id: 90c830ce-e6b7-4e27-a6bf-754587491492\ncustom-field: untouched\n---\n\n# A small garden\n\nLeave room for the unexpected.\n\n- [ ] Plant lavender\n- [x] Water the herbs\n\n## This week\n\nChoose a quiet corner for reading.\n";
       const files: Record<string, string> = {
@@ -326,7 +317,7 @@ export async function filesFixture(
                 status: "ok",
                 snapshot: {
                   writable: options.writable ?? true,
-                  canExport: !options.mobile,
+                  canExport: !state.mobile,
                   reason:
                     options.writable === false
                       ? "native.files.provider.readOnly"
@@ -589,7 +580,8 @@ export async function filesFixture(
     {
       options,
       workspaceAboutPath: workspaceAboutFixturePath,
-      seedContext: workspace?.firstSteps?.garden?.context,
+      state: initial,
+      seedContext: workspace?.firstSteps?.[scope]?.context,
     },
   );
 }

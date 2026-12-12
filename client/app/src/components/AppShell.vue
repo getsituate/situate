@@ -83,6 +83,7 @@ import {
   startFirstStepKey,
   type FirstStep,
 } from "../onboarding/first-day";
+import { supportsFirstDay } from "../onboarding/platform";
 import GuideOverlay from "../onboarding/GuideOverlay.vue";
 import {
   methodGuideStep,
@@ -452,7 +453,7 @@ watch(
   () => props.currentWorkspaceId,
   (scope) => {
     ++workspaceGeneration;
-    if (scope && !props.mobile)
+    if (scope && supportsFirstDay(scope, props.mobile))
       void ensureFirstDayLoaded(scope).catch(() => undefined);
     composerFocus.value = undefined;
     investigationFocus.value = undefined;

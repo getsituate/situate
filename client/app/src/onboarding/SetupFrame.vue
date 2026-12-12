@@ -22,6 +22,7 @@ import SetupIllustration from "./SetupIllustration.vue";
 import type { SetupTransitionFrame } from "./setup-transition";
 import type { OpeningFrame } from "./setup-journey/opening";
 import { useSetupTransition } from "./use-setup-transition";
+import { mobileOnboarding } from "./platform";
 import { creationTransition } from "./creation-transition";
 const c = computed(() => ({ eyebrow: t("onboarding.frame.eyebrow") }));
 const props = defineProps<{
@@ -44,6 +45,8 @@ const props = defineProps<{
 const root = ref<HTMLElement>(),
   art = ref<HTMLElement>(),
   panel = ref<HTMLElement>();
+const mobile = inject(mobileOnboarding, undefined);
+const quiet = computed(() => props.firstDay && mobile?.value);
 const creation = inject(creationTransition, undefined);
 const restoreTaskFocus = creation?.restoreFocus ?? ref(false);
 function taskBlur(event: FocusEvent) {
@@ -56,7 +59,11 @@ function taskBlur(event: FocusEvent) {
 const headingId = `finale-heading-${useId()}`;
 const clock = useSetupTransition(
   root,
-  () => !!props.paused || !!props.blocked || props.finaleTime !== undefined,
+  () =>
+    !!quiet.value ||
+    !!props.paused ||
+    !!props.blocked ||
+    props.finaleTime !== undefined,
   () => null,
 );
 const visualTransition = computed(
@@ -252,9 +259,11 @@ const uiStyle = computed(() =>
         :class="{
           'with-progress': step !== undefined,
           'managed-progress': progressReveal !== undefined,
+          'quiet-stage': quiet && !finale,
         }"
       >
         <aside
+          v-if="!quiet || finale"
           ref="art"
           v-show="!focused"
           class="frame-art"
@@ -559,6 +568,11 @@ html[data-workspace-accent]:not([data-workspace-accent="violet"]) .setup-frame {
       display: none;
     }
   }
+}
+.frame-stage.quiet-stage {
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  max-width: 760px;
 }
 .finale-frame {
   background: transparent;

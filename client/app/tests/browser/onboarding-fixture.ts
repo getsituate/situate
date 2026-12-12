@@ -3,6 +3,8 @@ import "@situate/localization/onboarding";
 import { t } from "@situate/localization";
 import questionCopy from "../../../packages/localization/src/catalogs/en.onboarding-agent.json" with { type: "json" };
 import {
+  iosDocuments,
+  iosShellState,
   shellState,
   workspaceFixture,
   type NativeConversationFixture,
@@ -23,6 +25,7 @@ export async function onboardingFixture(
   options: {
     record?: OnboardingRecord;
     startAtEntry?: boolean;
+    ios?: boolean;
     connected?: boolean;
     modelProvider?: "custom" | "openai";
     importResult?: boolean;
@@ -54,12 +57,13 @@ export async function onboardingFixture(
   await workspaceFixture(
     page,
     {
-      ...shellState,
+      ...(options.ios ? iosShellState : shellState),
       ...(options.startAtEntry ? { current: null, known: [], open: [] } : {}),
       aiSetup: true,
       onboarding: true,
     },
     {
+      ...(options.ios && { parent: iosDocuments }),
       ...(options.connected === false
         ? {}
         : {

@@ -25,6 +25,7 @@ import {
 } from "@situate/localization";
 import { SituateSelect } from "@situate/ui";
 import AppearanceSettings from "./AppearanceSettings.vue";
+import { supportsFirstDay } from "../onboarding/platform";
 import WorkspaceContextSettings from "../onboarding/WorkspaceContextSettings.vue";
 import {
   workspaceDocuments,
@@ -97,7 +98,9 @@ const emit = defineEmits<{
 }>();
 const id = useId();
 const hasWorkspaceContext = computed(
-  () => !!props.workspaceScope && !props.mobile,
+  () =>
+    !!props.workspaceScope &&
+    supportsFirstDay(props.workspaceScope, props.mobile),
 );
 const focusWorkspaceDocument = computed(() => {
   const value = props.presentation;

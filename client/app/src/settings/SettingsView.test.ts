@@ -142,10 +142,33 @@ it("routes workspace context actions and returns focus to the category on Back",
   }
 });
 
+it("opens Workspace context for an iOS Documents workspace", () => {
+  const wrapper = mount(SettingsView, {
+    props: {
+      ...props,
+      mobile: true,
+      workspaceScope: "ios-documents:Garden",
+      contentId: "context",
+    },
+    global: { stubs: { WorkspaceContextSettings: true } },
+  });
+  try {
+    expect(wrapper.getComponent(WorkspaceContextSettings).props("scope")).toBe(
+      "ios-documents:Garden",
+    );
+    expect(wrapper.get(".settings-page-heading").text()).toBe(
+      "Workspace context",
+    );
+  } finally {
+    wrapper.unmount();
+  }
+});
+
 it.each([
-  { mobile: true, workspaceScope: "garden" },
+  { mobile: true, workspaceScope: "android-documents:Garden" },
+  { mobile: true, workspaceScope: "ios:/external" },
   { mobile: false, workspaceScope: undefined },
-])("rejects workspace context outside a desktop workspace: %j", (options) => {
+])("rejects workspace context outside a supported workspace: %j", (options) => {
   const wrapper = mount(SettingsView, {
     props: { ...props, ...options, contentId: "context" },
   });

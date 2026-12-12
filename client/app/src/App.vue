@@ -92,6 +92,7 @@ const OnboardingHost = defineAsyncComponent(loadOnboardingHost);
 const SetupFinale = defineAsyncComponent(
   () => import("./onboarding/SetupFinale.vue"),
 );
+import { mobileOnboarding } from "./onboarding/platform";
 import { creationTransition } from "./onboarding/creation-transition";
 import { useSetupTransition } from "./onboarding/use-setup-transition";
 import { panelExit, panelHandoff } from "./onboarding/setup-transition";
@@ -155,7 +156,9 @@ watch(
       );
   },
 );
-provide(selectEnvironment, { mobile: computed(() => !!state.value?.mobile) });
+const mobile = computed(() => !!state.value?.mobile);
+provide(selectEnvironment, { mobile });
+provide(mobileOnboarding, mobile);
 const busy = ref(false);
 const closingAction = ref(false);
 const closingLogin = ref(false);
@@ -821,6 +824,7 @@ const run: RunAction = async (command, id, name, accent) => {
       changed &&
       creationPending.value &&
       state.value?.onboarding &&
+      !(state.value.mobile && state.value.onboardingFlow === "firstDay") &&
       state.value.current?.id !== creationSource
     )
       await leaveCreation();

@@ -167,7 +167,7 @@ async function shell(
   };
 }
 
-test("loads progress only on desktop and allows pane focus after a load failure", async () => {
+test("loads desktop and iOS Documents progress and allows pane focus after a load failure", async () => {
   vi.mocked(ensureFirstDayLoaded).mockRejectedValueOnce(new Error("offline"));
   const { wrapper } = await shell();
   expect(ensureFirstDayLoaded).toHaveBeenCalledWith("garden");
@@ -175,9 +175,16 @@ test("loads progress only on desktop and allows pane focus after a load failure"
   expect(document.activeElement).toBe(
     wrapper.get("[data-first-steps-heading]").element,
   );
-  await wrapper.setProps({ currentWorkspaceId: "other", mobile: true });
-  await flushPromises();
+  await wrapper.setProps({
+    currentWorkspaceId: "android-documents:Garden",
+    mobile: true,
+  });
+  await wrapper.setProps({ currentWorkspaceId: "ios:/external" });
   expect(ensureFirstDayLoaded).toHaveBeenCalledTimes(1);
+  await wrapper.setProps({ currentWorkspaceId: "ios-documents:Notes/Garden" });
+  expect(ensureFirstDayLoaded).toHaveBeenLastCalledWith(
+    "ios-documents:Notes/Garden",
+  );
 });
 
 test.each(["conversation", "new-conversation"] as const)(

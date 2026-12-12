@@ -2,6 +2,7 @@ import { expect, test, type Page } from "./test";
 import { filesFixture, workspaceAboutFixturePath } from "./files-fixture";
 import {
   garden,
+  iosGarden,
   nativeRequests,
   shellState,
   workspaceFixture,
@@ -17,12 +18,14 @@ async function openWorkspace(
   files?: Parameters<typeof filesFixture>[1],
   started: Record<string, string> = {},
 ) {
-  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.setViewportSize(
+    files?.ios ? { width: 320, height: 680 } : { width: 1440, height: 900 },
+  );
   const workspace = {
     aiConnection: { provider: "openai", endpoint: null },
     aiModel: "gpt-5.4",
     firstSteps: {
-      [garden.id]: {
+      [files?.ios ? iosGarden.id : garden.id]: {
         stage: "complete" as const,
         context: "I keep notes about the garden.",
         showSuggestions: true,
@@ -493,6 +496,51 @@ test("in German the guide revisits saved rules without writing and drafts in Ger
   await expect(
     page.getByRole("textbox", { name: "Nachricht", exact: true }),
   ).toHaveValue(/^Welche Regeln gelten hier gerade für meine Arbeitsweise/);
+  expect(await methodWrites(page)).toEqual([]);
+  expect(await nativeRequests(page)).toEqual([]);
+});
+
+test("iOS Documents edits About you from the navigation drawer", async ({
+  page,
+}) => {
+  await openWorkspace(page, { ios: true });
+  await pick(page, "Open navigation").click();
+  await openSettings(page, "Workspace context");
+  await pick(page, "Edit source: About you").click();
+  const source = page.getByRole("textbox", { name: "Markdown source" });
+  await expect(source).toHaveValue("I keep notes about the garden.");
+  await source.fill("I track **seed orders**.");
+  await pick(page, "Back to Workspace context").click();
+  await expect(page.locator(".workspace-document-body strong")).toHaveText(
+    "seed orders",
+  );
+  await expect(
+    page.getByRole("heading", { name: "About you", exact: true }),
+  ).toBeFocused();
+});
+
+test("iOS Documents reopens suggestions from Appearance and guides through Workspace context", async ({
+  page,
+}) => {
+  await openWorkspace(page, { ios: true });
+  await expect(page.locator(".first-steps .intro img")).toHaveCount(0);
+  await pick(page, "Don’t show again").click();
+  await expect(heading(page)).toHaveCount(0);
+  await pick(page, "Open navigation").click();
+  await openSettings(page, "Appearance");
+  const toggle = page.getByRole("switch", { name: "Show first steps" });
+  await expect(toggle).not.toBeChecked();
+  await toggle.check();
+  await expect(toggle).toBeChecked();
+  await pick(page, "Open navigation").click();
+  await page.getByLabel("New chat", { exact: true }).click();
+  await pick(page, "Teach Situate how you work").click();
+  await pick(page, "Show me").click();
+  await expect(workspaceContext(page)).toBeVisible();
+  await expect(pick(page, "Open chat draft")).toBeInViewport({ ratio: 1 });
+  await expect(guide(page).locator(".guide-ring")).toBeVisible();
+  await pick(page, "Open chat draft").click();
+  await expect(composer(page)).toHaveValue(/^Help me define a working method/);
   expect(await methodWrites(page)).toEqual([]);
   expect(await nativeRequests(page)).toEqual([]);
 });
