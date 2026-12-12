@@ -206,10 +206,11 @@ for (const mobile of [false, true]) {
         ).toBeFocused();
         await expect(step(page)).toContainText(copy.explain);
         await expect(next).toBeInViewport({ ratio: 1 });
-        await expect(page.getByText(copy.pluginReply)).toBeInViewport({
-          ratio: 1,
-        });
         await visual.capture("onboarding.first-day.plugin-example");
+        const reply = page.getByText(copy.pluginReply);
+        await reply.scrollIntoViewIfNeeded();
+        await expect(reply).toBeInViewport({ ratio: 1 });
+        await expect(next).toBeInViewport({ ratio: 1 });
         if (mobile) {
           for (const viewport of [
             { width: 320, height: 568 },
@@ -306,6 +307,25 @@ test(
     await button(page, "Continue").click();
     await expect(about(page)).toHaveValue("");
     await page.emulateMedia({ reducedMotion: "no-preference" });
+    await page.evaluate(() => {
+      const host = Reflect.get(window, "__TAURI_INTERNALS__");
+      const invoke = host.invoke;
+      let listStarted!: () => void;
+      const loading = new Promise<void>((resolve) => {
+        listStarted = resolve;
+      });
+      const pending = new Promise<void>((resolve) => {
+        Reflect.set(window, "__releaseList", resolve);
+      });
+      host.invoke = async (command: string, args: unknown) => {
+        if (command === "layout_load") await loading;
+        if (command === "ai_conversations") {
+          listStarted();
+          await pending;
+        }
+        return invoke(command, args);
+      };
+    });
     await button(page, "Open workspace").click();
     await expect(
       page.getByRole("heading", { name: "Make yourself at home." }),
@@ -323,6 +343,7 @@ test(
     await expect(
       page.getByRole("heading", { name: "First steps in Situate" }),
     ).toBeVisible();
+    await page.evaluate(() => Reflect.get(window, "__releaseList")());
     await page.reload();
     await expect(page.locator(".setup-finale-overlay")).toHaveCount(0);
     await expect(page.locator(".setup-frame")).toHaveCount(0);

@@ -44,7 +44,7 @@ See xref:connect-an-ai-provider.adoc[Connect an AI provider] if you’re unsure 
 . In *About you*, you can describe what you use the workspace for, such as “I use this workspace for home projects and everyday tasks.” Your AI provider may receive this description in future chats. Leave it blank if you prefer.
 +
 image::assets/workspace-about-you.webp["Optional workspace description about home projects and everyday tasks above Open workspace",width=650,height=500]
-. Select *Open workspace*. If you see *New tab* instead of a chat, select *New chat* next to Conversations.
+. Select *Open workspace* to start your first chat.
 
 You can change your description later in *Settings* → *Workspace context*. Use *About you* for background and *Working method* for instructions you want Situate to follow in future chats.
 

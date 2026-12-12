@@ -47,11 +47,23 @@ test.describe("touch viewport", () => {
       page.getByRole("heading", { name: "Choose a model" }),
     ).toBeVisible();
     const cdp = await page.context().newCDPSession(page);
-    await cdp.send("Input.synthesizePinchGesture", {
-      x: 195,
-      y: 422,
-      scaleFactor: 2,
-      gestureSourceType: "touch",
+    const fingers = (distance: number) => [
+      { x: 195 - distance, y: 422, id: 1 },
+      { x: 195 + distance, y: 422, id: 2 },
+    ];
+    await cdp.send("Input.dispatchTouchEvent", {
+      type: "touchStart",
+      touchPoints: fingers(32),
+    });
+    for (const distance of [48, 64, 80, 96, 112, 128]) {
+      await cdp.send("Input.dispatchTouchEvent", {
+        type: "touchMove",
+        touchPoints: fingers(distance),
+      });
+    }
+    await cdp.send("Input.dispatchTouchEvent", {
+      type: "touchEnd",
+      touchPoints: [],
     });
     await expect
       .poll(() => page.evaluate(() => window.visualViewport?.scale ?? 0))

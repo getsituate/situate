@@ -522,7 +522,7 @@ export function workspaceConversations(scope: string) {
       return owner.sessions.get(id)?.state.ephemeral === true;
     },
     async create(): Promise<string | undefined> {
-      if (owner.state.creating || owner.state.loading) return;
+      if (owner.state.creating) return;
       const id = crypto.randomUUID();
       workspaceChat(scope, id).state.ephemeral = true;
       return id;
