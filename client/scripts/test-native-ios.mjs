@@ -485,6 +485,8 @@ export function checkDefaults(result, expected) {
     fail("Apple build defaults do not match the smoke session.");
 }
 
+const onboardingPhases = ["onboarding", "resume", "guided"];
+
 export async function startProvider(
   runId,
   supervisor,
@@ -525,7 +527,10 @@ export async function startProvider(
       }
       if (request.method === "GET" && request.url === "/v1/models") {
         modelLists++;
-        if (phase !== "onboarding" || modelLists !== 1) {
+        if (
+          modelLists !== { onboarding: 1, guided: 2 }[phase] ||
+          (phase === "guided" && onboardingRequests !== 2)
+        ) {
           response.writeHead(400).end();
           return;
         }
@@ -552,7 +557,7 @@ export async function startProvider(
           body.version !== 1 ||
           body.runId !== runId ||
           !UUID.test(body.launchId) ||
-          !["onboarding", "exercise", "reopen", "cleanup"].includes(
+          ![...onboardingPhases, "exercise", "reopen", "cleanup"].includes(
             body.phase,
           ) ||
           body.qualification !== "debug" ||
@@ -576,9 +581,12 @@ export async function startProvider(
         response.writeHead(200).end();
         return;
       }
+      const setup = onboardingPhases.includes(phase);
+      if (request.url === "/v1/responses" && body.model === onboardingModel)
+        onboardingRequests++;
       if (
         request.url !== "/v1/responses" ||
-        body.model !== (phase === "onboarding" ? onboardingModel : MODEL) ||
+        body.model !== (setup ? onboardingModel : MODEL) ||
         body.stream !== true
       )
         fail("Invalid native provider endpoint or model.");
@@ -588,8 +596,22 @@ export async function startProvider(
       const kind = request.headers["x-situate-test-kind"];
       if (!Object.hasOwn(dispatchCounts, kind))
         fail("The native request kind is missing.");
-      if (phase === "onboarding") {
-        if (modelLists !== 1 || ++onboardingRequests > 12)
+      if (setup) {
+        const guided = phase === "guided";
+        if (
+          modelLists !== (guided ? 2 : 1) ||
+          onboardingRequests > (guided ? 14 : phase === "resume" ? 2 : 1) ||
+          (!guided &&
+            (kind !== "main" ||
+              tools.length ||
+              input.length !== 2 ||
+              input[0].content !==
+                "Verify that this connection can answer. Reply briefly. Do not use tools or initiate other work." ||
+              input[1].role !== "user" ||
+              input[1].content?.length !== 1 ||
+              input[1].content[0].text !==
+                "Reply briefly to confirm that this connection can answer."))
+        )
           fail("Unexpected iOS onboarding provider request.");
         const { item } = fixtureTurn(body, kind);
         response.writeHead(200, { "content-type": "text/event-stream" });
@@ -948,6 +970,12 @@ export function nativeFailureStage(stage) {
   return [
     "bootstrap",
     "onboarding-create",
+    "onboarding-access",
+    "onboarding-resume",
+    "onboarding-overview",
+    "onboarding-about",
+    "onboarding-chat",
+    "onboarding-guided",
     "onboarding-connect",
     "onboarding-check",
     "onboarding-method",
@@ -1245,7 +1273,7 @@ export async function launchPhase(
           keysDeleted: report.keysDeleted === true,
           phase,
           runId,
-          ...(phase === "onboarding" && {
+          ...(onboardingPhases.includes(phase) && {
             modelLists: report.modelLists,
             providerRequests: report.onboardingRequests,
           }),
@@ -1887,27 +1915,25 @@ export async function nativeIos(
     if (journal)
       journal.write({ ...runRecord, phase: "running", containers: identities });
     provider = await startProvider(runId, supervisor, !!shellKit, shellWorker);
-    controllerStage = "onboarding";
-    provider.startPhase("onboarding");
-    const onboarding = await launchPhase(
-      apple,
-      provider,
-      {
-        container,
-        runId,
-        simulatorId,
-        supervisor,
-        phase: "onboarding",
-        onTiming,
-      },
-      signal,
-    );
-    if (
-      onboarding.modelLists !== 1 ||
-      onboarding.onboardingRequests < 3 ||
-      onboarding.providerRequests !== 0
-    )
-      rejectPhaseEvidence("onboarding", onboarding);
+    let onboarding;
+    for (const phase of onboardingPhases) {
+      controllerStage = phase;
+      provider.startPhase(phase);
+      onboarding = await launchPhase(
+        apple,
+        provider,
+        { container, runId, simulatorId, supervisor, phase, onTiming },
+        signal,
+      );
+      if (
+        onboarding.providerRequests !== 0 ||
+        onboarding.modelLists !== (phase === "guided" ? 2 : 1) ||
+        (phase === "guided"
+          ? onboarding.onboardingRequests < 5
+          : onboarding.onboardingRequests !== (phase === "resume" ? 2 : 1))
+      )
+        rejectPhaseEvidence(phase, onboarding);
+    }
     let previousRequests;
     for (const phase of ["exercise", "reopen"]) {
       controllerStage = phase;
@@ -1957,7 +1983,7 @@ export async function nativeIos(
       runId,
       passed: true,
       qualification: "debug",
-      launches: 3,
+      launches: onboardingPhases.length + 2,
       supervisorSha256: supervisor,
       providerRequests: previousRequests,
       onboarding: {

@@ -153,6 +153,9 @@ fn workspace_name(run: &Run) -> String {
 fn onboarding_workspace(run: &Run) -> String {
     format!("Native iOS setup {}", run.id)
 }
+fn guided_workspace(run: &Run) -> String {
+    format!("Native iOS guided {}", run.id)
+}
 fn conversation(run: &Run) -> String {
     format!("native-ios-{}", run.id)
 }
@@ -171,7 +174,7 @@ pub(crate) fn guard(app: &tauri::AppHandle) -> Result<(), String> {
         || !uuid(&launch)
         || !matches!(
             phase.as_str(),
-            "onboarding" | "exercise" | "reopen" | "cleanup"
+            "onboarding" | "resume" | "guided" | "exercise" | "reopen" | "cleanup"
         )
         || token.len() != 64
         || !token.bytes().all(|b| b.is_ascii_hexdigit())
@@ -222,6 +225,12 @@ pub(crate) fn guard(app: &tauri::AppHandle) -> Result<(), String> {
     }
     match phase.as_str() {
         "onboarding" if root.join("workspaces-v1.json").exists() => return Err(INVALID.into()),
+        "resume" if marker(&root.join("mobile-about.json"))?["runId"] != id => {
+            return Err(INVALID.into());
+        }
+        "guided" if marker(&root.join("mobile-first-day.json"))?["runId"] != id => {
+            return Err(INVALID.into());
+        }
         "exercise" if marker(&root.join("mobile-onboarding-complete.json"))?["runId"] != id => {
             return Err(INVALID.into());
         }
@@ -260,7 +269,7 @@ pub(crate) fn bootstrap() -> Result<(), String> {
                 workspace_root: run.root.clone(),
                 provider_base_url: run.provider.clone(),
                 provider_token: run.token.clone(),
-                model: if run.phase == "onboarding" {
+                model: if matches!(run.phase.as_str(), "onboarding" | "resume" | "guided") {
                     "gpt-4o-mini".into()
                 } else {
                     "gpt-4.1-mini".into()
@@ -280,7 +289,10 @@ pub(crate) fn bootstrap() -> Result<(), String> {
         .map_err(|_| INVALID.to_owned())?;
     crate::ai::setup_model_metadata(&run.app);
     crate::agent_e2e::RESTART_PENDING.store(
-        matches!(run.phase.as_str(), "onboarding" | "exercise"),
+        matches!(
+            run.phase.as_str(),
+            "onboarding" | "resume" | "guided" | "exercise"
+        ),
         std::sync::atomic::Ordering::Release,
     );
     Ok(())
@@ -291,7 +303,7 @@ pub(crate) fn model_discovery_endpoint(
     secret: &str,
 ) -> Result<reqwest::Url, String> {
     let run = run()?;
-    if run.phase != "onboarding"
+    if !matches!(run.phase.as_str(), "onboarding" | "guided")
         || endpoint.as_str() != "https://api.openai.com/v1/models"
         || secret != run.token
     {
@@ -327,6 +339,11 @@ fn owned_workspace(
 pub(crate) fn seed_workspace(app: &tauri::AppHandle, location: &Location) -> Result<(), String> {
     use std::io::Write;
     let run = run()?;
+    if run.phase == "guided" {
+        let root = owned_workspace(app, location, &guided_workspace(run))?;
+        situate_core::onboarding::OnboardingStorage::open(&root, &location.id)?.initialize()?;
+        return Ok(());
+    }
     let root = owned_workspace(app, location, &workspace_name(run))?;
     let managed = root.join(".situate");
     let info = fs::symlink_metadata(&managed).map_err(|_| INVALID)?;
@@ -468,7 +485,7 @@ fn verify_migration(root: &std::path::Path, storage: &Storage) -> Result<(), Str
 pub(crate) fn mobile_smoke_info() -> Result<Value, String> {
     let run = run()?;
     Ok(
-        json!({"runId":run.id,"phase":run.phase,"workspaceName":workspace_name(run),"onboardingWorkspace":onboarding_workspace(run),"onboardingToken":(run.phase == "onboarding").then_some(&run.token),"conversation":conversation(run),"shellWorker":cfg!(ios_shell_worker),"textAttachment":ATTACHED_TEXT,"referenceText":REFERENCE_TEXT,"imageBase64":IMAGE}),
+        json!({"runId":run.id,"phase":run.phase,"workspaceName":workspace_name(run),"onboardingWorkspace":onboarding_workspace(run),"guidedWorkspace":guided_workspace(run),"onboardingToken":matches!(run.phase.as_str(), "onboarding" | "guided").then_some(&run.token),"conversation":conversation(run),"shellWorker":cfg!(ios_shell_worker),"textAttachment":ATTACHED_TEXT,"referenceText":REFERENCE_TEXT,"imageBase64":IMAGE}),
     )
 }
 
@@ -595,6 +612,12 @@ fn failure_stage(stage: Option<&str>) -> &str {
         Some(
             stage @ ("bootstrap"
             | "onboarding-create"
+            | "onboarding-access"
+            | "onboarding-resume"
+            | "onboarding-overview"
+            | "onboarding-about"
+            | "onboarding-chat"
+            | "onboarding-guided"
             | "onboarding-connect"
             | "onboarding-check"
             | "onboarding-method"
@@ -789,8 +812,25 @@ pub(crate) async fn mobile_smoke_finish(
         tauri::async_runtime::spawn_blocking(move || {
             let run = run()?;
             crate::workspaces::with_open_storage(&verify_app, window.label(), &scope, |location| {
-                if run.phase == "onboarding" {
+                if matches!(run.phase.as_str(), "onboarding" | "resume") {
+                    use situate_core::first_day::{FirstDay, Stage};
                     let root = owned_workspace(&verify_app, location, &onboarding_workspace(run))?;
+                    let storage = Storage::open(&root, &scope)?;
+                    let (expected, checkpoint) = if run.phase == "onboarding" {
+                        (Stage::About, "mobile-about.json")
+                    } else {
+                        (Stage::Complete, "mobile-first-day.json")
+                    };
+                    if FirstDay(&storage).stage()? != Some(expected) {
+                        return Err(INVALID.into());
+                    }
+                    return crate::agent_e2e::write_private(
+                        &run.root.join(checkpoint),
+                        &serde_json::to_vec(&json!({"runId": run.id})).map_err(|_| INVALID)?,
+                    );
+                }
+                if run.phase == "guided" {
+                    let root = owned_workspace(&verify_app, location, &guided_workspace(run))?;
                     let storage = situate_core::onboarding::OnboardingStorage::open(&root, &scope)?;
                     let record = storage.load()?.record.ok_or(INVALID)?;
                     if !record.entered || record.step != situate_core::onboarding::Step::Complete {

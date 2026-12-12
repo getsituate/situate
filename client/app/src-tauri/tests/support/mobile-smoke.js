@@ -38,7 +38,7 @@
       actual &&
       Object.keys(actual).length === Object.keys(expected).length &&
       Object.keys(expected).every((key) => actual[key] === expected[key]);
-    if (info.phase === "onboarding") {
+    if (["onboarding", "resume", "guided"].includes(info.phase)) {
       const scope = await window.mobileOnboardingSmoke.exercise(
         info,
         (value) => {
@@ -50,7 +50,7 @@
     }
     if (info.phase === "exercise") {
       await progress("onboarding-reopen");
-      await window.mobileOnboardingSmoke.entered(info.onboardingWorkspace);
+      await window.mobileOnboardingSmoke.entered(info.guidedWorkspace);
       stage = "workspace-parent";
       const parent = await invoke("smoke_parent");
       stage = "workspace-create";
