@@ -408,7 +408,7 @@
       }, "migration-conversation-presentation");
       await progress("workspace-close");
       const closeArgs = { scope, conversation: `${conversation}-close` };
-      let closing;
+      let closing, pendingList;
       if (info.shellWorker) {
         await invoke("ai_create_conversation", {
           scope,
@@ -437,6 +437,11 @@
         await wait(
           () => invoke("mobile_smoke_shell_close_ready"),
           "close-shell-writing",
+        );
+        // The list refresh waits for coordinated storage until the shell releases its write.
+        pendingList = invoke("ai_conversations", { scope }).then(
+          (rows) => rows.some((row) => row.id === closeArgs.conversation),
+          () => false,
         );
       } else {
         closing = await startWorker(
@@ -473,12 +478,13 @@
           ),
         "cancel-close",
       );
-      if (!info.shellWorker) {
-        assert(
-          (await executor({ operation: "activity" })).runningActions > 0,
-          "cancel-kept-worker",
-        );
-      }
+      const activity = await window.nativeSmokeWait.invoke("plugin_executor", {
+        scope,
+        request: { operation: "activity" },
+      });
+      if (info.shellWorker)
+        assert(activity.runningActions === 0, "shell-is-not-a-plugin-worker");
+      else assert(activity.runningActions > 0, "cancel-kept-worker");
       await progress("workspace-close-confirm-dialog");
       const aborting = await closeDialog();
       await progress("workspace-close-drain");
@@ -493,6 +499,7 @@
           ),
         "workspace-closed",
       );
+      if (pendingList) assert(await pendingList, "close-list-refreshed");
       if (closing) {
         const closedWorker = await closing.outcome;
         assert(
