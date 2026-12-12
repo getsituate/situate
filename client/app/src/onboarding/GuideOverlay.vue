@@ -11,7 +11,7 @@ import {
 } from "vue";
 import { SituateButton, SituateIconButton } from "@situate/ui";
 import SituateTopLayer from "@situate/ui/components/SituateTopLayer";
-import { placeGuide, spotlight, type Rectangle } from "./guide-placement";
+import { placeGuide, visibleSpotlight } from "./guide-placement";
 
 export interface GuideAnchor {
   selector: string;
@@ -41,117 +41,104 @@ const helpId = useId();
 const safeArea = ref<HTMLElement>();
 const panel = ref<HTMLElement>();
 const heading = ref<HTMLElement>();
-const target = shallowRef<HTMLElement>();
-const choice = shallowRef<GuideAnchor>();
+const anchor = shallowRef<{ node: HTMLElement; choice: GuideAnchor }>();
+const target = computed(() => anchor.value?.node);
+const choice = computed(() => anchor.value?.choice);
 // A modal drawer makes even top-layer popovers outside it inert.
 const host = computed(
   () => target.value?.closest<HTMLElement>("dialog[open]") ?? props.scope,
 );
 const title = computed(() => choice.value?.title ?? props.step.title);
 const text = computed(() => choice.value?.text ?? props.step.text);
-const scene = shallowRef<{
-  hole: Rectangle | null;
-  x: number;
-  y: number;
-  width: number;
-  maxHeight: number;
-}>();
-let frame = 0;
-let resize: ResizeObserver;
-let changes: MutationObserver;
+const scene = shallowRef<ReturnType<typeof measurePanel>>();
 
-function findAnchor() {
-  for (const candidate of props.step.anchors) {
-    const element = Array.from(
-      props.scope.querySelectorAll<HTMLElement>(candidate.selector),
-    ).find(
-      (node) =>
-        !!node.getClientRects().length && !node.closest("dialog:not([open])"),
-    );
-    if (element) {
-      choice.value = candidate;
-      target.value = element;
-      return;
+function visibleAnchor() {
+  for (const choice of props.step.anchors) {
+    for (const node of props.scope.querySelectorAll<HTMLElement>(
+      choice.selector,
+    )) {
+      if (node.getClientRects().length && !node.closest("dialog:not([open])"))
+        return { choice, node };
     }
   }
-  choice.value = undefined;
-  target.value = undefined;
 }
 
-function layout() {
-  if (!safeArea.value || !panel.value) return;
-  const safe = safeArea.value.getBoundingClientRect();
+function measurePanel(area: HTMLElement, element: HTMLElement) {
+  const safe = area.getBoundingClientRect();
   const view = window.visualViewport;
+  const x = view?.offsetLeft ?? 0;
+  const y = view?.offsetTop ?? 0;
   const bounds = {
-    left: Math.max(safe.left, view?.offsetLeft ?? 0),
-    top: Math.max(safe.top, view?.offsetTop ?? 0),
-    right: Math.min(
-      safe.right,
-      (view?.offsetLeft ?? 0) + (view?.width ?? window.innerWidth),
-    ),
-    bottom: Math.min(
-      safe.bottom,
-      (view?.offsetTop ?? 0) + (view?.height ?? window.innerHeight),
-    ),
+    left: Math.max(safe.left, x),
+    top: Math.max(safe.top, y),
+    right: Math.min(safe.right, x + (view?.width ?? window.innerWidth)),
+    bottom: Math.min(safe.bottom, y + (view?.height ?? window.innerHeight)),
   };
   const width = Math.max(1, Math.min(336, bounds.right - bounds.left - 24));
-  panel.value.style.width = `${width}px`;
-  const rect = target.value?.getBoundingClientRect();
-  const hole =
-    rect &&
-    rect.right > bounds.left &&
-    rect.left < bounds.right &&
-    rect.bottom > bounds.top &&
-    rect.top < bounds.bottom
-      ? spotlight(bounds, rect, choice.value?.padding)
-      : null;
-  const placement = placeGuide(
+  element.style.width = `${width}px`;
+  const hole = visibleSpotlight(
     bounds,
-    hole,
-    { width, height: panel.value.scrollHeight + 2 },
-    !!props.step.action,
+    target.value?.getBoundingClientRect(),
+    choice.value?.padding,
   );
-  scene.value = { ...placement, width, hole };
+  const size = { width, height: element.scrollHeight + 2 };
+  return {
+    ...placeGuide(bounds, hole, size, !!props.step.action),
+    width,
+    hole,
+  };
 }
 
+let frame = 0;
 function schedule() {
-  if (!frame)
-    frame = requestAnimationFrame(() => {
-      frame = 0;
-      findAnchor();
-      layout();
-    });
+  if (frame) return;
+  frame = requestAnimationFrame(() => {
+    frame = 0;
+    const next = visibleAnchor();
+    if (next?.node !== target.value || next?.choice !== choice.value)
+      anchor.value = next;
+    if (safeArea.value && panel.value)
+      scene.value = measurePanel(safeArea.value, panel.value);
+  });
 }
 
 watch(() => props.step, schedule, { flush: "post" });
 watch(
+  [target, panel],
+  ([node, element], _, cleanup) => {
+    const resize = new ResizeObserver(schedule);
+    if (node) resize.observe(node);
+    if (element) resize.observe(element);
+    cleanup(() => resize.disconnect());
+    if (safeArea.value && element)
+      scene.value = measurePanel(safeArea.value, element);
+    schedule();
+  },
+  { flush: "post" },
+);
+
+watch(
   [target, host, () => props.step.id, panel],
-  (_next, _previous, cleanup) => {
-    const anchor = target.value;
-    resize?.disconnect();
-    if (panel.value) resize?.observe(panel.value);
-    if (anchor) resize?.observe(anchor);
-    layout();
-    if (anchor && !props.step.action) {
-      const description = anchor.getAttribute("aria-describedby");
-      anchor.setAttribute(
-        "aria-describedby",
-        [description, helpId].filter(Boolean).join(" "),
-      );
-      anchor.scrollIntoView({ block: "nearest", inline: "nearest" });
-      anchor.focus({ preventScroll: true });
-      cleanup(() => {
-        if (description === null) anchor.removeAttribute("aria-describedby");
-        else anchor.setAttribute("aria-describedby", description);
-      });
-    } else {
+  ([node], _, cleanup) => {
+    if (!node || props.step.action) {
       const step = props.step.id;
       void nextTick(() => {
         if (props.step.id === step && (props.step.action || !target.value))
           heading.value?.focus({ preventScroll: true });
       });
+      return;
     }
-    schedule();
+    const description = node.getAttribute("aria-describedby");
+    node.setAttribute(
+      "aria-describedby",
+      description ? `${description} ${helpId}` : helpId,
+    );
+    node.scrollIntoView({ block: "nearest", inline: "nearest" });
+    node.focus({ preventScroll: true });
+    cleanup(() => {
+      if (description === null) node.removeAttribute("aria-describedby");
+      else node.setAttribute("aria-describedby", description);
+    });
   },
   { flush: "post" },
 );
@@ -174,54 +161,47 @@ function keydown(event: KeyboardEvent) {
     event.preventDefault();
     event.stopPropagation();
     emit("close");
-  } else if (event.key === "Tab" && panel.value) {
-    const buttons = Array.from(
-      panel.value.querySelectorAll<HTMLElement>("button:not([disabled])"),
-    );
-    const controls =
-      target.value && !props.step.action && !target.value.matches(":disabled")
-        ? [target.value, ...buttons]
-        : buttons;
-    if (!controls.length) return;
-    const index = controls.indexOf(document.activeElement as HTMLElement);
-    const next =
-      index < 0
-        ? event.shiftKey
-          ? controls.length - 1
-          : 0
-        : (index + (event.shiftKey ? -1 : 1) + controls.length) %
-          controls.length;
-    event.preventDefault();
-    controls[next]?.focus();
+    return;
   }
+  if (event.key !== "Tab" || !panel.value) return;
+  const controls = Array.from(
+    panel.value.querySelectorAll<HTMLElement>("button:enabled"),
+  );
+  const node = target.value;
+  if (node && !props.step.action && !node.matches(":disabled"))
+    controls.unshift(node);
+  if (!controls.length) return;
+  const index = controls.findIndex(
+    (control) => control === document.activeElement,
+  );
+  const next = event.shiftKey
+    ? (index <= 0 ? controls.length : index) - 1
+    : (index + 1) % controls.length;
+  event.preventDefault();
+  controls[next]?.focus();
 }
 
+const listeners = new AbortController();
+const changes = new MutationObserver(schedule);
 onMounted(() => {
-  resize = new ResizeObserver(schedule);
-  changes = new MutationObserver(schedule);
+  const { signal } = listeners;
   changes.observe(props.scope, {
-    childList: true,
     subtree: true,
-    attributes: true,
+    childList: true,
     attributeFilter: ["open", "hidden"],
   });
-  window.addEventListener("scroll", schedule, true);
-  window.addEventListener("resize", schedule);
-  window.visualViewport?.addEventListener("resize", schedule);
-  window.visualViewport?.addEventListener("scroll", schedule);
-  document.addEventListener("keydown", keydown, true);
-  findAnchor();
+  window.addEventListener("scroll", schedule, { capture: true, signal });
+  window.addEventListener("resize", schedule, { signal });
+  window.visualViewport?.addEventListener("resize", schedule, { signal });
+  window.visualViewport?.addEventListener("scroll", schedule, { signal });
+  document.addEventListener("keydown", keydown, { capture: true, signal });
+  anchor.value = visibleAnchor();
   schedule();
 });
 onUnmounted(() => {
-  cancelAnimationFrame(frame);
+  listeners.abort();
   changes.disconnect();
-  resize.disconnect();
-  window.removeEventListener("scroll", schedule, true);
-  window.removeEventListener("resize", schedule);
-  window.visualViewport?.removeEventListener("resize", schedule);
-  window.visualViewport?.removeEventListener("scroll", schedule);
-  document.removeEventListener("keydown", keydown, true);
+  cancelAnimationFrame(frame);
 });
 </script>
 

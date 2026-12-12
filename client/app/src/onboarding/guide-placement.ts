@@ -25,6 +25,22 @@ export function spotlight(
   };
 }
 
+export function visibleSpotlight(
+  bounds: Rectangle,
+  anchor?: Rectangle,
+  padding?: number,
+) {
+  if (
+    !anchor ||
+    anchor.right <= bounds.left ||
+    anchor.left >= bounds.right ||
+    anchor.bottom <= bounds.top ||
+    anchor.top >= bounds.bottom
+  )
+    return null;
+  return spotlight(bounds, anchor, padding);
+}
+
 export function placeGuide(
   bounds: Rectangle,
   anchor: Rectangle | null,
