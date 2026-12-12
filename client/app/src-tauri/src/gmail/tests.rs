@@ -105,7 +105,6 @@ pub(super) fn account(id: Uuid, requested: BTreeSet<Permission>, scopes: &[&str]
         requested,
         scopes: scopes.iter().map(|s| (*s).to_owned()).collect(),
         token: Some("synthetic-refresh-token".into()),
-        expires: 100,
     }
 }
 
@@ -159,7 +158,6 @@ fn an_update_requires_the_same_google_subject_and_applies_only_granted_permissio
         email: "inbox@example.test".into(),
         token: "synthetic-new-token".into(),
         scopes: BTreeSet::from(["https://www.googleapis.com/auth/gmail.metadata".into()]),
-        expires: None,
     };
     let wrong = apply_grant(
         &mut workspace,
@@ -167,7 +165,6 @@ fn an_update_requires_the_same_google_subject_and_applies_only_granted_permissio
         "synthetic-desktop-client".into(),
         requested.clone(),
         grant("another-subject"),
-        200,
     );
     assert_eq!(wrong.err().as_deref(), Some("native.gmail.wrongAccount"));
     assert_eq!(
@@ -180,13 +177,17 @@ fn an_update_requires_the_same_google_subject_and_applies_only_granted_permissio
         "synthetic-desktop-client".into(),
         requested,
         grant(&subject),
-        200,
     )
     .unwrap();
     assert_eq!(updated.id, id);
     assert_eq!(updated.permissions, BTreeSet::from([Permission::Metadata]));
     assert_eq!(updated.missing, BTreeSet::from([Permission::Send]));
-    assert_eq!(workspace.accounts[&id].expires, 605_000);
+    assert!(!updated.reconnect);
+    assert!(
+        workspace.accounts[&id]
+            .snapshot(Some("new-client"))
+            .reconnect
+    );
 }
 
 #[derive(Default)]
@@ -267,7 +268,7 @@ fn published_gmail_credentials_survive_interruption_before_old_key_retirement() 
 }
 
 #[test]
-fn credentials_and_selection_reopen_without_exposing_the_refresh_token() {
+fn credentials_with_an_elapsed_legacy_deadline_reopen_without_reconnect() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().canonicalize().unwrap();
     let state = path.join(".situate");
@@ -275,7 +276,8 @@ fn credentials_and_selection_reopen_without_exposing_the_refresh_token() {
     let keys = MemoryKeys::default();
     let id = Uuid::new_v4();
     let storage = Storage::open(&path, "gmail-test").unwrap();
-    with_store(&storage, &keys, |device| {
+    {
+        let mut device = Device::default();
         let workspace = device.workspaces.entry("one".into()).or_default();
         workspace.accounts.insert(
             id,
@@ -287,9 +289,12 @@ fn credentials_and_selection_reopen_without_exposing_the_refresh_token() {
         );
         workspace.selections.insert("consumer:one".into(), id);
         workspace.selections.insert("other:one".into(), id);
-        Ok(((), true))
-    })
-    .unwrap();
+        let mut legacy = serde_json::to_value(device).unwrap();
+        legacy["workspaces"]["one"]["accounts"][id.to_string()]["expires"] = serde_json::json!(100);
+        storage
+            .save(&keys, &serde_json::to_vec(&legacy).unwrap())
+            .unwrap();
+    }
     drop(storage);
     for entry in state.read_dir().unwrap() {
         let bytes = std::fs::read(entry.unwrap().path()).unwrap();
@@ -301,7 +306,8 @@ fn credentials_and_selection_reopen_without_exposing_the_refresh_token() {
         assert_eq!(workspace.selected("consumer:one").unwrap().id, id);
         assert_eq!(workspace.selected("other:one").unwrap().id, id);
         assert!(workspace.selected("consumer:replacement").is_none());
-        let view = serde_json::to_value(workspace.accounts[&id].snapshot()).unwrap();
+        let view = serde_json::to_value(workspace.accounts[&id].snapshot(None)).unwrap();
+        assert_eq!(view["reconnect"], false);
         assert_eq!(view["permissions"], serde_json::json!(["metadata"]));
         assert_eq!(view["partial"], true);
         assert!(!view.to_string().contains("synthetic-refresh-token"));
@@ -314,6 +320,15 @@ fn credentials_and_selection_reopen_without_exposing_the_refresh_token() {
                 .is_none()
         );
         Ok(((), true))
+    })
+    .unwrap();
+    drop(reopened);
+    let reopened = Storage::open(&path, "gmail-test").unwrap();
+    with_store(&reopened, &keys, |device| {
+        let selected = device.workspaces["one"].selected("consumer:one").unwrap();
+        assert_eq!(selected.id, id);
+        assert!(selected.snapshot(None).reconnect);
+        Ok(((), false))
     })
     .unwrap();
 }

@@ -1,5 +1,5 @@
 use super::failure::{Failure, Kind, failure, rejected};
-use super::{Account, CANCELLED, Owner, Permission, UNAVAILABLE, Workspace, calendar, now, oauth};
+use super::{Account, CANCELLED, Owner, Permission, UNAVAILABLE, Workspace, calendar, oauth};
 use reqwest::{Method, Url};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -497,7 +497,6 @@ pub(super) async fn invoke(
                 id,
                 access,
                 &client_id,
-                now(),
             )?;
             Ok((
                 (
@@ -550,7 +549,7 @@ pub(super) async fn invoke(
                 .workspaces
                 .get_mut(scope)
                 .and_then(|workspace| workspace.accounts.get_mut(&id))
-                .filter(|a| a.version == version && a.expires > now())
+                .filter(|a| a.version == version)
                 .ok_or(UNAVAILABLE)?;
             let mut changed = false;
             if let Some(scope) = scopes.filter(|scope| *scope != account.scopes) {
@@ -579,14 +578,13 @@ fn authorize<'a>(
     id: Uuid,
     access: impl Into<Access>,
     client: &str,
-    time: u64,
 ) -> Result<&'a Account, String> {
     enabled?;
     let account = workspace
         .and_then(|workspace| workspace.accounts.get(&id))
         .ok_or(UNAVAILABLE)?;
     access.into().check(account)?;
-    if account.token.is_none() || account.expires <= time || account.client != client {
+    if account.requires_reconnect(Some(client)) {
         return Err(RECONNECT.into());
     }
     Ok(account)

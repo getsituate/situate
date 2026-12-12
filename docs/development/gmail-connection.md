@@ -17,7 +17,7 @@ The values are embedded in the native executable. Testers do not need a `.env` o
 
 For a new connection, install **Google** under **Settings → Experimental features**. The standalone Gmail connection is no longer available for new installations. Existing installations and their dependent plugins keep working. In a workspace that already contains Gmail, expand **Gmail on this device** on the Gmail card under **Plugins → Connections**. On another device, enable Gmail there and choose **Activate Gmail on this device** before connecting the account again. **Update Gmail settings**, when offered, updates the installed connection without changing accounts or account selections or overwriting local source edits.
 
-Use synthetic mailboxes for tests. Google test access expires after seven days. Reducing permissions revokes the previous Google grant before the next authorization; revocation can also affect the same Google account connected in other workspaces. Check access in the Google Account if Google does not confirm revocation.
+Use synthetic mailboxes for tests. Google expires refresh tokens issued by the external OAuth project in Testing after seven days. Situate asks users to reconnect when Google rejects the refresh token, not on a local schedule. Reducing permissions revokes the previous Google grant before the next authorization; revocation can also affect the same Google account connected in other workspaces. Check access in the Google Account if Google does not confirm revocation.
 
 ## Google Calendar test access
 

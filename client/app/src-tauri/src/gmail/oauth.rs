@@ -88,7 +88,6 @@ pub(super) struct Grant {
     pub email: String,
     pub token: String,
     pub scopes: BTreeSet<String>,
-    pub expires: Option<u64>,
 }
 
 pub(super) fn client() -> Result<Client, String> {
@@ -170,7 +169,6 @@ fn callback_at(raw: &str, redirect: &str, state: &str) -> Result<String, String>
 struct Token {
     access_token: String,
     refresh_token: Option<String>,
-    refresh_token_expires_in: Option<u64>,
     scope: Option<String>,
     token_type: String,
 }
@@ -319,7 +317,6 @@ pub(super) async fn authorize(
         email: identity.email,
         token: refresh,
         scopes,
-        expires: token.refresh_token_expires_in,
     })
 }
 

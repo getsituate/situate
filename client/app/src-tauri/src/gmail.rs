@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 use situate_core::ai_storage::{KeyStore, Storage};
 use std::{
     collections::{BTreeMap, BTreeSet},
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::Duration,
 };
 use tauri::Manager;
 use tokio_util::sync::CancellationToken;
@@ -53,7 +53,6 @@ const PAUSED: &str = "native.gmail.paused";
 const UNAVAILABLE: &str = "native.gmail.accountUnavailable";
 const CANCELLED: &str = "native.gmail.cancelled";
 const FULL: &str = "https://mail.google.com/";
-const TEST_LIFETIME: u64 = 7 * 24 * 60 * 60;
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, Debug)]
 #[serde(rename_all = "camelCase")]
@@ -144,13 +143,6 @@ pub(crate) fn google_error(error: String) -> String {
     }
 }
 
-fn now() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs()
-}
-
 #[derive(Serialize, Deserialize)]
 struct Account {
     id: Uuid,
@@ -161,10 +153,9 @@ struct Account {
     requested: BTreeSet<Permission>,
     scopes: BTreeSet<String>,
     token: Option<String>,
-    expires: u64,
 }
 impl Account {
-    fn snapshot(&self) -> AccountSnapshot {
+    fn snapshot(&self, client: Option<&str>) -> AccountSnapshot {
         let permissions: BTreeSet<_> = self
             .requested
             .iter()
@@ -177,9 +168,13 @@ impl Account {
             missing: self.requested.difference(&permissions).copied().collect(),
             partial: permissions != self.requested,
             permissions,
-            reconnect: self.token.is_none() || self.expires <= now(),
+            reconnect: self.requires_reconnect(client),
         }
     }
+    fn requires_reconnect(&self, client: Option<&str>) -> bool {
+        self.token.is_none() || client.is_some_and(|id| id != self.client)
+    }
+
     fn block(&mut self) {
         self.version = Uuid::new_v4();
         self.token = None;
@@ -432,6 +427,7 @@ async fn selected_account(
         return Err(CANCELLED.into());
     }
     let gate = owner.clone();
+    let client = oauth::Config::load().ok().map(|config| config.id);
     owner
         .store(move |device, scope| {
             gate.enabled()?;
@@ -439,9 +435,8 @@ async fn selected_account(
                 .workspaces
                 .get(scope)
                 .and_then(|w| w.selected(&consumer));
-            let snapshot =
-                serde_json::to_value(account.map(Account::snapshot)).map_err(|_| STORAGE)?;
-            Ok((snapshot, false))
+            let snapshot = account.map(|account| account.snapshot(client.as_deref()));
+            Ok((serde_json::to_value(snapshot).map_err(|_| STORAGE)?, false))
         })
         .await
 }
@@ -585,6 +580,7 @@ async fn accounts(
     cancel: CancellationToken,
 ) -> Result<Vec<AccountSnapshot>, String> {
     let gate = owner.clone();
+    let client = oauth::Config::load().ok().map(|config| config.id);
     owner
         .store(move |device, scope| {
             if cancel.is_cancelled() {
@@ -598,7 +594,8 @@ async fn accounts(
                     .workspaces
                     .get(scope)
                     .into_iter()
-                    .flat_map(|w| w.accounts.values().map(Account::snapshot))
+                    .flat_map(|w| w.accounts.values())
+                    .map(|account| account.snapshot(client.as_deref()))
                     .collect(),
                 false,
             ))
@@ -755,7 +752,7 @@ async fn authorize(
             let replacing = previous.as_ref().and_then(|(version, subject, _)| {
                 account_id.map(|id| (id, *version, subject.as_str()))
             });
-            let snapshot = apply_grant(workspace, replacing, config.id, permissions, grant, now())?;
+            let snapshot = apply_grant(workspace, replacing, config.id, permissions, grant)?;
             Ok((snapshot, true))
         })
         .await?;
@@ -771,7 +768,6 @@ fn apply_grant(
     client: String,
     permissions: BTreeSet<Permission>,
     grant: oauth::Grant,
-    time: u64,
 ) -> Result<AccountSnapshot, String> {
     let id = if let Some((id, version, subject)) = previous {
         if subject != grant.subject {
@@ -804,9 +800,8 @@ fn apply_grant(
         requested: permissions,
         scopes: grant.scopes,
         token: Some(grant.token),
-        expires: time.saturating_add(grant.expires.unwrap_or(TEST_LIFETIME).min(TEST_LIFETIME)),
     };
-    let snapshot = account.snapshot();
+    let snapshot = account.snapshot(None);
     workspace.accounts.insert(id, account);
     Ok(snapshot)
 }
