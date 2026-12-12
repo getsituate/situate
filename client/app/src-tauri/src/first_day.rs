@@ -2,7 +2,7 @@ use serde::Deserialize;
 use situate_core::{
     content,
     conversation_runtime::{ContentReference, Runtime},
-    first_day::{Action, FirstDay, Snapshot, Stage, Started, Suggestion},
+    first_day::{Action, FirstDay, Snapshot, Started, Suggestion},
 };
 use tauri::Emitter;
 use uuid::Uuid;
@@ -23,7 +23,7 @@ async fn authorized<T: Send + 'static>(
     + Send
     + 'static,
 ) -> Result<T, String> {
-    if !cfg!(desktop) {
+    if !cfg!(any(desktop, target_os = "ios")) {
         return Err("native.onboarding.storage.unsupported".into());
     }
     use crate::workspaces;
@@ -33,7 +33,12 @@ async fn authorized<T: Send + 'static>(
         workspaces::authorization_session(&app, &label, &scope)?
     };
     tauri::async_runtime::spawn_blocking(move || {
-        let write = |location: &_| operation(&app, &label, &session, location);
+        let write = |location: &situate_core::workspaces::Location| {
+            if cfg!(target_os = "ios") && location.kind != "ios-documents" {
+                return Err("native.onboarding.storage.unsupported".into());
+            }
+            operation(&app, &label, &session, location)
+        };
         if saving_context {
             workspaces::with_retained_session(&app, &label, &session, write)
         } else {
@@ -56,17 +61,12 @@ pub(crate) async fn first_day_load(
         scope,
         false,
         |app, label, session, location| {
-            let storage = crate::ai::local_storage(app, location)?;
-            let first_day = FirstDay(&storage);
-            if matches!(first_day.stage()?, None | Some(Stage::Complete)) {
-                return first_day.load(false);
-            }
             crate::ai_conversations::with_first_day_verification(
                 app,
                 label,
                 session,
                 location,
-                |verified| first_day.load(verified),
+                |first_day, verified| first_day.load(verified),
             )
         },
     )
@@ -91,17 +91,12 @@ pub(crate) async fn first_day_update(
             if !saving_context {
                 crate::updates::ensure_mutation_admitted(app)?;
             }
-            let storage = crate::ai::local_storage(app, location)?;
-            let first_day = FirstDay(&storage);
-            if matches!(first_day.stage()?, None | Some(Stage::Complete)) {
-                return first_day.update(expected_revision, action, false);
-            }
             crate::ai_conversations::with_first_day_verification(
                 app,
                 label,
                 session,
                 location,
-                |verified| first_day.update(expected_revision, action, verified),
+                |first_day, verified| first_day.update(expected_revision, action, verified),
             )
         },
     )
@@ -121,14 +116,17 @@ pub(crate) async fn workspace_context_document(
         true,
         |app, _, session, location| {
             crate::updates::ensure_mutation_admitted(app)?;
-            let root = crate::files::local_root(app, location)?.ok_or(FAILED)?;
-            situate_core::workspace_identity::admit(&root).ok_or(FAILED)?;
-            let path = content::workspace_context_path(&root).ok_or(FAILED)?;
-            let storage = crate::ai::local_storage(app, location)?;
-            let first_day = FirstDay(&storage);
-            if first_day.has_workspace_context_seed()? {
+            let (root, path, has_seed) = {
+                let storage = crate::ai::local_storage(app, location)?;
+                let root = crate::files::local_root(app, location)?.ok_or(FAILED)?;
+                situate_core::workspace_identity::admit(&root).ok_or(FAILED)?;
+                let path = content::workspace_context_path(&root).ok_or(FAILED)?;
+                (root, path, FirstDay(&storage).has_workspace_context_seed()?)
+            };
+            if has_seed {
                 crate::files::with_content_store(app, &session.file_context(), |store| {
-                    first_day.migrate_workspace_context(&root, store)
+                    let storage = situate_core::ai_storage::Storage::open(&root, &location.id)?;
+                    FirstDay(&storage).migrate_workspace_context(&root, store)
                 })?;
             }
             Ok(path)
@@ -149,7 +147,10 @@ pub(crate) async fn first_day_has_tasks(
         scope,
         false,
         |app, _, _, location| match crate::files::local_root(app, location)? {
-            Some(root) => situate_core::content::has_saved_task(&root).map_err(|_| FAILED.into()),
+            Some(root) => {
+                let _access = crate::files::CoordinatedAccess::begin(app, location)?;
+                situate_core::content::has_saved_task(&root).map_err(|_| FAILED.into())
+            }
             None => Ok(None),
         },
     )
@@ -245,17 +246,18 @@ pub(crate) async fn first_day_start_suggestion(
         false,
         move |app, _, session, location| {
             crate::updates::ensure_mutation_admitted(app)?;
+            let reference = if suggestion == Suggestion::WorkingMethod {
+                document_reference(
+                    app,
+                    session,
+                    content::WORKING_METHOD_PATH,
+                    expected_revision.as_deref(),
+                )?
+            } else {
+                None
+            };
             let storage = crate::ai::local_storage(app, location)?;
             let first_day = FirstDay(&storage);
-            if suggestion != Suggestion::WorkingMethod || expected_revision.is_none() {
-                return first_day.start_suggestion(suggestion, &title, prompt);
-            }
-            let reference = document_reference(
-                app,
-                session,
-                content::WORKING_METHOD_PATH,
-                expected_revision.as_deref(),
-            )?;
             first_day.start_suggestion_with_reference(suggestion, &title, prompt, reference)
         },
     )

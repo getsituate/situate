@@ -3375,15 +3375,20 @@ pub(crate) fn with_first_day_verification<T>(
     label: &str,
     authorization: &crate::workspaces::AuthorizationSession,
     location: &situate_core::workspaces::Location,
-    operation: impl FnOnce(bool) -> Result<T, String>,
+    operation: impl FnOnce(situate_core::first_day::FirstDay<'_>, bool) -> Result<T, String>,
 ) -> Result<T, String> {
+    use situate_core::first_day::{FirstDay, Stage};
+    let local = local_storage(app, location)?;
+    if matches!(FirstDay(&local).stage()?, None | Some(Stage::Complete)) {
+        return operation(FirstDay(&local), false);
+    }
     let proof = authorization
         .model_check()
         .lock()
         .map_err(|_| NETWORK_ERROR)?
         .clone();
     let Some(proof) = proof else {
-        return operation(false);
+        return operation(FirstDay(&local), false);
     };
     let context = Context::new(
         app.clone(),
@@ -3392,18 +3397,23 @@ pub(crate) fn with_first_day_verification<T>(
         authorization.clone(),
     );
     // Keep a checked selection stable until the first-day update has committed.
-    let Ok(storage) = storage(app, location) else {
-        return operation(false);
+    // A second coordinated write to the same iOS directory would wait for this one.
+    let Ok(storage) = attach_device_store(app, local) else {
+        return operation(FirstDay(&local_storage(app, location)?), false);
     };
+    let first_day = FirstDay(&storage);
+    if recover_storage(&storage, &OsKeys(app.clone())).is_err() {
+        return operation(first_day, false);
+    }
     let Ok(_credentials) = storage.lock_credentials() else {
-        return operation(false);
+        return operation(first_day, false);
     };
     let Ok(_preferences) = storage.lock_preferences() else {
-        return operation(false);
+        return operation(first_day, false);
     };
     let verified =
         model_check_choice(&context, &storage).is_ok_and(|(_, current)| current == proof);
-    operation(verified)
+    operation(first_day, verified)
 }
 
 fn model_check_choice(

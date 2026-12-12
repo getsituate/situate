@@ -126,10 +126,7 @@ pub struct Started {
     pub conversation_id: Uuid,
 }
 
-pub(crate) fn initialize_marker(marker: &cap_std::fs::Dir) -> std::io::Result<()> {
-    use cap_fs_ext::{FollowSymlinks, OpenOptionsFollowExt};
-    use std::io::Write;
-
+pub fn initial_record_json() -> Result<String, String> {
     let initial = Envelope {
         version: 1,
         revision: Uuid::new_v4(),
@@ -144,6 +141,14 @@ pub(crate) fn initialize_marker(marker: &cap_std::fs::Dir) -> std::io::Result<()
         pending: BTreeMap::new(),
         extra: BTreeMap::new(),
     };
+    serde_json::to_string(&initial).map_err(|_| INVALID.into())
+}
+
+pub(crate) fn initialize_marker(marker: &cap_std::fs::Dir) -> std::io::Result<()> {
+    use cap_fs_ext::{FollowSymlinks, OpenOptionsFollowExt};
+    use std::io::Write;
+
+    let json = initial_record_json().map_err(std::io::Error::other)?;
     let mut options = cap_std::fs::OpenOptions::new();
     options
         .write(true)
@@ -151,7 +156,7 @@ pub(crate) fn initialize_marker(marker: &cap_std::fs::Dir) -> std::io::Result<()
         .follow(FollowSymlinks::No);
     situate_host::fs::private_file_options(&mut options);
     let mut file = marker.open_with(FILE, &options)?;
-    file.write_all(&serde_json::to_vec(&initial)?)?;
+    file.write_all(json.as_bytes())?;
     file.sync_all()
 }
 

@@ -527,6 +527,7 @@ fn native(
         let payload = if operation == "createForOnboarding" {
             let mut payload = payload;
             payload["initialOnboarding"] = situate_core::onboarding::initial_record_json()?.into();
+            payload["initialFirstDay"] = situate_core::first_day::initial_record_json()?.into();
             payload
         } else {
             payload
@@ -1014,7 +1015,7 @@ fn stored_onboarding_flow(root: &Path, scope: &str) -> Result<Option<OnboardingF
         onboarding,
     };
     let storage = Storage::open(root, scope).map_err(|_| "native.onboarding.storage.failed")?;
-    if cfg!(desktop)
+    if cfg!(any(desktop, target_os = "ios"))
         && let Some(stage) = FirstDay(&storage).stage()?
     {
         return Ok((stage != Stage::Complete).then_some(OnboardingFlow::FirstDay));
@@ -1039,6 +1040,18 @@ fn onboarding_flow(
         Some(root) => stored_onboarding_flow(&root, &location.id),
         None => Ok(None),
     }
+}
+
+fn snapshot_onboarding(
+    flow: Result<Option<OnboardingFlow>, String>,
+    mobile: bool,
+) -> (bool, Option<OnboardingFlow>) {
+    let required = flow.as_ref().map_or(true, Option::is_some);
+    let visible = flow
+        .ok()
+        .flatten()
+        .filter(|flow| !mobile || *flow == OnboardingFlow::FirstDay);
+    (required, visible)
 }
 
 fn onboarding_incomplete(app: &tauri::AppHandle, location: &Location) -> Result<bool, String> {
@@ -1074,12 +1087,7 @@ pub async fn workspace_snapshot(
             inner.sessions.iter().find(|s| s.window == window.label())
         };
         let flow = current.map_or(Ok(None), |session| onboarding_flow(&app, &session.location));
-        let onboarding = flow.as_ref().map_or(true, Option::is_some);
-        let onboarding_flow = if cfg!(desktop) {
-            flow.ok().flatten()
-        } else {
-            None
-        };
+        let (onboarding, onboarding_flow) = snapshot_onboarding(flow, cfg!(mobile));
         #[cfg(all(feature = "native-smoke", desktop))]
         let onboarding_flow = onboarding_flow.filter(|flow| {
             *flow != OnboardingFlow::Legacy
@@ -2062,6 +2070,47 @@ mod scope_tests {
             .unwrap(),
             "legacy"
         );
+    }
+
+    #[cfg(any(desktop, target_os = "ios"))]
+    #[test]
+    fn mobile_only_names_first_day_and_keeps_unfinished_beta_setup_required() {
+        let parent = tempfile::tempdir().unwrap();
+        let root = parent.path().canonicalize().unwrap();
+        let marker = root.join(".situate");
+        std::fs::create_dir(&marker).unwrap();
+        let scope = "ios-documents:Garden";
+        let snapshot = || {
+            let stored = stored_onboarding_flow(&root, scope).unwrap();
+            let (required, flow) = snapshot_onboarding(Ok(stored), true);
+            (required, serde_json::to_value(flow).unwrap())
+        };
+        assert_eq!(snapshot(), (false, serde_json::Value::Null));
+        let native = marker.join("native-onboarding.json");
+        let initial = situate_core::onboarding::initial_record_json().unwrap();
+        let mut beta: serde_json::Value = serde_json::from_str(&initial).unwrap();
+        beta["record"]["step"] = serde_json::json!("method");
+        beta["record"]["description"] = serde_json::json!("Organize the garden");
+        let progress = serde_json::to_vec(&beta).unwrap();
+        std::fs::write(&native, &progress).unwrap();
+        assert_eq!(snapshot(), (true, serde_json::Value::Null));
+        assert_eq!(std::fs::read(&native).unwrap(), progress);
+        assert!(!marker.join("first-day.json").exists());
+        beta["record"]["step"] = serde_json::json!("complete");
+        std::fs::write(&native, serde_json::to_vec(&beta).unwrap()).unwrap();
+        assert_eq!(snapshot(), (false, serde_json::Value::Null));
+
+        std::fs::write(&native, initial).unwrap();
+        let first_day = marker.join("first-day.json");
+        std::fs::write(
+            &first_day,
+            situate_core::first_day::initial_record_json().unwrap(),
+        )
+        .unwrap();
+        assert_eq!(snapshot(), (true, serde_json::json!("firstDay")));
+        std::fs::write(first_day, "invalid").unwrap();
+        let (required, flow) = snapshot_onboarding(stored_onboarding_flow(&root, scope), true);
+        assert!(required && flow.is_none());
     }
 
     fn session(id: &str, window: &str) -> Session {
