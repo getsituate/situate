@@ -12,8 +12,6 @@ test.use({ localizationMode: "real" });
 
 test.describe("iOS Documents", () => {
   test.use({
-    userAgent:
-      "Mozilla/5.0 (iPhone; CPU iPhone OS 26_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148",
     isMobile: true,
     hasTouch: true,
     viewport: { width: 320, height: 680 },
@@ -34,8 +32,10 @@ test.describe("iOS Documents", () => {
   });
 
   for (const reducedMotion of ["reduce", "no-preference"] as const) {
-    test(`quiet creation and optional About you with motion: ${reducedMotion}`, async ({
+    const tag = reducedMotion === "reduce" ? " @visual-mobile" : "";
+    test(`quiet creation and optional About you with motion: ${reducedMotion}${tag}`, async ({
       page,
+      visual,
     }) => {
       await onboardingFixture(page, {
         ios: true,
@@ -48,6 +48,8 @@ test.describe("iOS Documents", () => {
       await expect(page.locator(".setup-steps li")).toHaveCount(4);
       await expect(page.locator(".frame-art")).toHaveCount(0);
       await page.locator("#workspace-name").fill("Garden notes");
+      if (reducedMotion === "reduce")
+        await visual.capture("onboarding.ios.creation");
       await button(page, "Create workspace").click();
       await button(page, "OpenAI").click();
       await button(page, "API key").click();
@@ -57,10 +59,13 @@ test.describe("iOS Documents", () => {
       await button(page, "Save AI access").click();
       await button(page, "Check and continue").click();
       await expect(step(page)).toContainText("How Situate works");
+      if (reducedMotion === "reduce")
+        await visual.capture("onboarding.ios.context-example");
       await button(page, "Continue").click();
       await button(page, "Continue").click();
       await expect(about(page)).toHaveValue("");
       if (reducedMotion === "reduce") {
+        await visual.capture("onboarding.ios.about-you");
         await about(page).fill("Garden journals");
         await setKeyboardHeight(page, 308);
         await expect(about(page)).toBeInViewport({ ratio: 1 });

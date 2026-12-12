@@ -71,6 +71,7 @@ pub struct Failure {
 pub struct Snapshot {
     ready: bool,
     mobile: bool,
+    first_day_creation: bool,
     known: Vec<Entry>,
     open: Vec<Entry>,
     current: Option<Entry>,
@@ -1098,6 +1099,7 @@ pub async fn workspace_snapshot(
         Ok(Snapshot {
             ready: inner.ready,
             mobile: cfg!(mobile),
+            first_day_creation: cfg!(any(desktop, target_os = "ios")),
             known: inner.registry.known.iter().map(Entry::from).collect(),
             open: inner
                 .sessions

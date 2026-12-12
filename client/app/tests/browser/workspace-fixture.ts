@@ -172,6 +172,7 @@ export const shellState: Snapshot = {
 export const iosShellState = {
   ...shellState,
   mobile: true,
+  firstDayCreation: true,
   known: [iosGarden],
   open: [iosGarden],
   current: iosGarden,

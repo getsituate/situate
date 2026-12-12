@@ -145,16 +145,32 @@ window.mobileOnboardingSmoke = (() => {
     if (info.phase === "guided") {
       stage("onboarding-reopen");
       await firstChat(info);
+      query('[data-first-step="workingMethod"]').click();
+      await click("Show me");
+      await wait(
+        () =>
+          visible(query("[data-working-method-document]")) &&
+          query(".workspace-document-body")?.textContent.includes(context),
+        "onboarding-workspace-context",
+      );
+      await click("Open chat draft");
+      await wait(
+        () =>
+          editable(query(".chat-composer textarea"))?.value?.startsWith(
+            "Help me define a working method",
+          ),
+        "onboarding-unsent-draft",
+      );
       return guided(info, stage);
     }
     if (info.phase === "onboarding") {
       stage("onboarding-create");
       await click("Create a workspace");
-      await wait(() => {
-        const skip = query(".unfolding-place button.skip");
-        if (editable(skip)) skip.click();
-        return query("#workspace-parent")?.value;
-      }, "onboarding-default-location");
+      await wait(
+        () => query("#workspace-parent")?.value,
+        "onboarding-default-location",
+      );
+      assert(!query(".unfolding-place, .frame-art"), "onboarding-intro");
       await fill("#workspace-name", info.onboardingWorkspace);
       await click("Create workspace");
     }

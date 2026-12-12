@@ -53,12 +53,8 @@ const emit = defineEmits<{
   analytics: [];
   "creation-started": [];
 }>();
-const iosCreation = computed(
-  () =>
-    props.state.mobile &&
-    (/iPhone|iPad|iPod/iu.test(navigator.userAgent) ||
-      (/Macintosh/iu.test(navigator.userAgent) &&
-        navigator.maxTouchPoints > 1)),
+const firstDayCreation = computed(
+  () => props.state.firstDayCreation ?? !props.state.mobile,
 );
 const creating = ref(false);
 const welcome = ref(false);
@@ -166,7 +162,7 @@ let removeOrigin: string | null = null;
 async function showCreation(): Promise<void> {
   await loadSetupFrame();
   creating.value = true;
-  welcome.value = !iosCreation.value;
+  welcome.value = !(props.state.mobile && firstDayCreation.value);
   motionPaused.value = false;
   creationAccent.value = "violet";
   await nextTick();
@@ -285,7 +281,7 @@ defineExpose({ back });
       <SetupFrame
         v-else
         class="setup-entry-destination"
-        :first-day="!state.mobile || iosCreation"
+        :first-day="firstDayCreation"
         @vue:mounted="focusCreation"
         continuous
         :step="0"

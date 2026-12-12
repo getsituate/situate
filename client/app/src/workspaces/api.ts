@@ -15,6 +15,7 @@ export function displayWorkspaceName(workspace: Workspace): string {
 export interface Snapshot {
   ready: boolean;
   mobile: boolean;
+  firstDayCreation?: boolean;
   known: Workspace[];
   open: Workspace[];
   current: Workspace | null;

@@ -519,11 +519,14 @@ test("iOS Documents edits About you from the navigation drawer", async ({
   ).toBeFocused();
 });
 
-test("iOS Documents reopens suggestions from Appearance and guides through Workspace context", async ({
+test("iOS Documents reopens suggestions from Appearance and guides through Workspace context @visual-mobile", async ({
   page,
+  visual,
 }) => {
   await openWorkspace(page, { ios: true });
+  await expect(heading(page)).toBeVisible();
   await expect(page.locator(".first-steps .intro img")).toHaveCount(0);
+  await visual.capture("onboarding.ios.first-steps");
   await pick(page, "Don’t show again").click();
   await expect(heading(page)).toHaveCount(0);
   await pick(page, "Open navigation").click();
@@ -539,6 +542,7 @@ test("iOS Documents reopens suggestions from Appearance and guides through Works
   await expect(workspaceContext(page)).toBeVisible();
   await expect(pick(page, "Open chat draft")).toBeInViewport({ ratio: 1 });
   await expect(guide(page).locator(".guide-ring")).toBeVisible();
+  await visual.capture("onboarding.ios.working-method");
   await pick(page, "Open chat draft").click();
   await expect(composer(page)).toHaveValue(/^Help me define a working method/);
   expect(await methodWrites(page)).toEqual([]);
