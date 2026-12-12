@@ -239,7 +239,8 @@ const fileCount = computed(
     (session.value.snapshot?.entries ?? []).filter(
       (entry) =>
         !entry.isDirectory &&
-        (props.pluginId || !workspaceDocumentKind(entry.path)),
+        (props.pluginId ||
+          !workspaceDocumentKind(entry.path, session.value.aboutPath)),
     ).length,
 );
 const isMarkdown = computed(() =>
@@ -306,7 +307,11 @@ const entries = computed(() => {
     .map((file) => ({ path: file.path, isDirectory: false }));
   return [...stored, ...drafts]
     .filter((entry) => {
-      if (!props.pluginId && workspaceDocumentKind(entry.path)) return false;
+      if (
+        !props.pluginId &&
+        workspaceDocumentKind(entry.path, session.value.aboutPath)
+      )
+        return false;
       if (query.value)
         return entry.path
           .toLocaleLowerCase()
@@ -373,7 +378,11 @@ const documentClosing = ref(false);
 const descriptionTooLong = computed(
   () =>
     !!file.value?.dirty &&
-    workspaceDescriptionTooLong(file.value.path, file.value.text),
+    workspaceDescriptionTooLong(
+      file.value.path,
+      file.value.text,
+      session.value.aboutPath,
+    ),
 );
 const writeFailure = computed(() =>
   file.value?.dirty &&

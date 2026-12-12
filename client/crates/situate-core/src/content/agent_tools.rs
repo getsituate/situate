@@ -63,6 +63,13 @@ impl ContentStore {
         if text.len() > 1_048_576 {
             return Err(io::Error::other("native.files.read.tooLarge").into());
         }
+        if text.len() > crate::first_day::MAX_CONTEXT
+            && path.starts_with(".situate-context-")
+            && crate::workspace_identity::read_marker(&self.marker)?
+                .is_some_and(|id| workspace_context_filename(&id) == path)
+        {
+            return Err(io::Error::other("native.onboarding.storage.tooLarge").into());
+        }
         if self.drafts()?.iter().any(|draft| draft.path == path) {
             return Err(ContentError::Busy);
         }

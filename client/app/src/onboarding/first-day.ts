@@ -91,7 +91,8 @@ function createWorkspaceState() {
     needsRead: false,
     queue: Promise.resolve() as Promise<unknown>,
     loading: undefined as Promise<FirstDaySnapshot> | undefined,
-    probingTasks: undefined as Promise<boolean | null> | undefined,
+    probingTasks: undefined as
+      { revision: number; result: Promise<boolean | null> } | undefined,
     visibilityWrite: undefined as Promise<void> | undefined,
   };
 }
@@ -107,17 +108,23 @@ function workspace(scope: string) {
 export function firstDayState(scope: string) {
   return workspace(scope).view;
 }
-export function firstDayHasTasks(scope: string): Promise<boolean | null> {
+export function firstDayHasTasks(
+  scope: string,
+  revision = 0,
+): Promise<boolean | null> {
   const owner = workspace(scope);
-  owner.probingTasks ??= invoke<unknown>("first_day_has_tasks", { scope })
+  if (owner.probingTasks?.revision === revision)
+    return owner.probingTasks.result;
+  const result = invoke<unknown>("first_day_has_tasks", { scope })
     .then(
       (result) => (typeof result === "boolean" ? result : null),
       () => null,
     )
     .finally(() => {
-      owner.probingTasks = undefined;
+      if (owner.probingTasks?.result === result) owner.probingTasks = undefined;
     });
-  return owner.probingTasks;
+  owner.probingTasks = { revision, result };
+  return result;
 }
 
 export function closeFirstDay(retained: readonly string[]) {
@@ -186,6 +193,15 @@ export function updateFirstDay(
     write(scope, owner, expectedRevision, action),
   );
 }
+// Opening Settings or starting a chat can move the setup text into its own file and advance the revision.
+function suggestionProgress(
+  scope: string,
+  owner: ReturnType<typeof workspace>,
+) {
+  return owner.needsRead || owner.state.snapshot?.record?.context
+    ? read(scope, owner)
+    : owner.state.snapshot;
+}
 export function setFirstStepsVisible(
   scope: string,
   visible: boolean,
@@ -198,9 +214,7 @@ export function setFirstStepsVisible(
       const target = owner.state.desiredVisibility;
       try {
         await serial(scope, async () => {
-          const current = owner.needsRead
-            ? await read(scope, owner)
-            : owner.state.snapshot;
+          const current = await suggestionProgress(scope, owner);
           if (current?.record?.stage !== "complete")
             throw new Error("firstSteps.visibilityFailed");
           if (current.record.showSuggestions !== target)
@@ -237,9 +251,7 @@ export async function dismissFirstStep(
   owner.state.dismissing.add(suggestion);
   try {
     await serial(scope, async () => {
-      const current = owner.needsRead
-        ? await read(scope, owner)
-        : owner.state.snapshot;
+      const current = await suggestionProgress(scope, owner);
       if (current?.record?.stage !== "complete")
         throw new Error("firstSteps.dismissFailed");
       if (firstStepHandled(current.record, suggestion)) return;

@@ -72,6 +72,8 @@ pub struct Snapshot {
     ready: bool,
     mobile: bool,
     first_day_creation: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    workspace_context_path: Option<String>,
     known: Vec<Entry>,
     open: Vec<Entry>,
     current: Option<Entry>,
@@ -1100,6 +1102,10 @@ pub async fn workspace_snapshot(
             ready: inner.ready,
             mobile: cfg!(mobile),
             first_day_creation: cfg!(any(desktop, target_os = "ios")),
+            workspace_context_path: current
+                .filter(|s| cfg!(desktop) || s.location.kind == "ios-documents")
+                .and_then(|s| s.diagnostic_identity.as_deref())
+                .map(situate_core::content::workspace_context_filename),
             known: inner.registry.known.iter().map(Entry::from).collect(),
             open: inner
                 .sessions

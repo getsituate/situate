@@ -35,9 +35,9 @@ it("labels only workspace documents and resolves the workspace-specific descript
   expect(invoke).toHaveBeenCalledExactlyOnceWith("workspace_context_document", {
     scope: "garden",
   });
-  expect(workspaceReferenceLabel(about)).toBe("About you");
-  expect(workspaceReferenceLabel(method)).toBe("Working method");
-  expect(workspaceReferenceLabel("notes/working-method.md")).toBe(
+  expect(workspaceReferenceLabel(about, about)).toBe("About you");
+  expect(workspaceReferenceLabel(method, about)).toBe("Working method");
+  expect(workspaceReferenceLabel("notes/working-method.md", about)).toBe(
     "notes/working-method.md",
   );
 });

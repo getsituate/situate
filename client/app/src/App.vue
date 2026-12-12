@@ -25,7 +25,11 @@ import { trackDailyActivity } from "./analytics/runtime";
 import AnalyticsSettings from "./analytics/AnalyticsSettings.vue";
 import { captureIncident, retainIncidentScopes } from "./errors/runtime";
 import { installRecoveryLifecycle, recoveryPreparing } from "./errors/native";
-import { retainedWorkspaces, releaseWorkspace } from "./files/sessions";
+import {
+  retainedWorkspaces,
+  releaseWorkspace,
+  workspaceSession,
+} from "./files/sessions";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { listenInWindow } from "./window-events";
 import { onBackButtonPress } from "@tauri-apps/api/app";
@@ -690,6 +694,9 @@ async function readWorkspaceSnapshot(request: number): Promise<void> {
       void progress?.load().catch((cause) => {
         if (alive && setupProgress.value === progress) error.value = cause;
       });
+      if (value.current && value.workspaceContextPath)
+        workspaceSession(value.current.id).aboutPath =
+          value.workspaceContextPath;
       state.value = value;
       if (value.current && !value.onboarding)
         void checkPendingDevelopments(value.current.id);
@@ -998,6 +1005,13 @@ onMounted(async () => {
           const active = state.value?.current?.id;
           if (active && (!scope || active === scope))
             void refreshWorkspaceChats(active);
+        },
+      ],
+      [
+        "workspace-content-changed",
+        (scope: string) => {
+          if (state.value?.open.some((workspace) => workspace.id === scope))
+            workspaceSession(scope).contentRevision++;
         },
       ],
       [

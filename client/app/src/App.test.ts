@@ -296,6 +296,29 @@ it.each([false, true])(
   },
 );
 
+it("binds the description and native file changes to the open workspace", async () => {
+  const initial = await snapshot();
+  const path = ".situate-context-37eefda8-07a1-4ab9-a59c-101796c0d0dd.md";
+  vi.mocked(snapshot).mockResolvedValue({
+    ...initial,
+    mobile: false,
+    workspaceContextPath: path,
+  });
+  mount(App, { attachTo: document.body });
+  await settleViews();
+  const session = workspaceSession("garden");
+  expect(session.aboutPath).toBe(path);
+  const event = "workspace-content-changed";
+  const changed = vi
+    .mocked(listen)
+    .mock.calls.find(([name]) => name === event)![1];
+  changed({ event, id: 1, payload: "closed" });
+  expect(retainedWorkspaces().some(({ id }) => id === "closed")).toBe(false);
+  expect(session.contentRevision).toBe(0);
+  changed({ event, id: 2, payload: "garden" });
+  expect(session.contentRevision).toBe(1);
+});
+
 it("routes update preparation and cancellation through the shared lifecycle and removes its listeners", async () => {
   const prepare = vi
     .spyOn(LifecycleCoordinator.prototype, "prepareUpdate")

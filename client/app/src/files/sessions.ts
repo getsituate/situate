@@ -29,6 +29,8 @@ export interface FileSession {
 export interface WorkspaceSession {
   id: string;
   pluginId?: string;
+  aboutPath?: string;
+  contentRevision: number;
   snapshot: FilesSnapshot | null;
   files: Record<string, FileSession>;
   selected: string;
@@ -67,6 +69,7 @@ export function workspaceSession(
     session = reactive({
       id,
       ...(pluginId ? { pluginId } : {}),
+      contentRevision: 0,
       snapshot: null,
       files: {},
       selected: "",
@@ -81,7 +84,7 @@ export function workspaceSession(
 export function retainedWorkspaces(): WorkspaceSession[] {
   return [...workspaces.values()];
 }
-function sendRequest(
+async function sendRequest(
   session: WorkspaceSession,
   input: DistributiveOmit<FilesRequest, "workspaceId" | "pluginId">,
   diagnostic?: Context,
@@ -96,7 +99,26 @@ function sendRequest(
     workspaceId: session.id,
     ...(session.pluginId ? { pluginId: session.pluginId } : {}),
   };
-  return diagnostic ? filesRequest(payload, diagnostic) : filesRequest(payload);
+  const reply = await (diagnostic
+    ? filesRequest(payload, diagnostic)
+    : filesRequest(payload));
+  if (
+    reply.status === "saved" ||
+    reply.status === "savedHistoryFailed" ||
+    reply.status === "savedDraftCleanupFailed" ||
+    reply.status === "partialFailure" ||
+    (reply.status === "ok" &&
+      [
+        "delete",
+        "rename",
+        "copy",
+        "restore",
+        "historicalCopy",
+        "revert",
+      ].includes(input.operation))
+  )
+    session.contentRevision++;
+  return reply;
 }
 export function request(
   session: WorkspaceSession,
@@ -470,7 +492,7 @@ export async function saveFile(
         : text;
     if (
       options.choice !== "external" &&
-      workspaceDescriptionTooLong(file.path, submittedText)
+      workspaceDescriptionTooLong(file.path, submittedText, session.aboutPath)
     ) {
       file.error = "native.onboarding.storage.tooLarge";
       return false;

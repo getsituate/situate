@@ -325,18 +325,23 @@ describe("file panes", () => {
   it("hides workspace context documents from browsing without blocking existing links", async () => {
     const method = ".situate/working-method.md";
     const about = ".situate-context-37eefda8-07a1-4ab9-a59c-101796c0d0dd.md";
+    const foreign = ".situate-context-12345678-1234-4234-8234-123456789abc.md";
     const { wrapper, session } = await setup(true, [
       { path: method, isDirectory: false },
       { path: about, isDirectory: false },
+      { path: foreign, isDirectory: false },
     ]);
+    session.aboutPath = about;
     wrapper.unmount();
     const editor = await pane(session.id, method, { treeOpen: true });
     expect(editor.get(".document-location h3").text()).toBe(
       "working-method.md",
     );
-    expect(editor.findAll(".file-entry")).toHaveLength(0);
+    const entries = () =>
+      editor.findAll(".file-entry").map((entry) => entry.text());
+    expect(entries()).toEqual([foreign]);
     await editor.get('input[type="search"]').setValue("situate");
-    expect(editor.findAll(".file-entry")).toHaveLength(0);
+    expect(entries()).toEqual([foreign]);
   });
   it("retains open and closed folders when a file click remounts the pane", async () => {
     const { wrapper, session } = await setup(true, [

@@ -289,6 +289,7 @@ describe("retained file sessions", () => {
   it("retains an oversized workspace description as a draft until it fits the byte limit", async () => {
     const { session } = await setup();
     const path = ".situate-context-37eefda8-07a1-4ab9-a59c-101796c0d0dd.md";
+    session.aboutPath = path;
     const file = (await openFile(session, path, false))!;
     const tooLong = "ä".repeat(8193);
     editFile(session, file, tooLong);

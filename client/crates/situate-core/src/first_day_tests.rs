@@ -494,6 +494,146 @@ fn description_moves_to_a_portable_document_and_remains_referable() {
 }
 
 #[test]
+fn a_replaced_then_deleted_description_does_not_restore_setup_text() {
+    let (root, storage) = fixture();
+    let first_day = FirstDay(&storage);
+    crate::workspace_identity::admit(root.path()).unwrap();
+    let path = content::workspace_context_path(root.path()).unwrap();
+    complete(&first_day);
+    let mut store = ContentStore::open(root.path()).unwrap();
+    store.agent_write(&path, None, "Updated in chat").unwrap();
+    first_day
+        .migrate_workspace_context(root.path(), &mut store)
+        .unwrap();
+    assert_eq!(store.read_text(&path).unwrap().text, "Updated in chat");
+    store.delete_entry(&path).unwrap();
+    drop(store);
+    let mut store = ContentStore::open(root.path()).unwrap();
+    assert_eq!(
+        first_day
+            .context_for_conversation("chat", false, Some(root.path()))
+            .unwrap(),
+        None
+    );
+    first_day
+        .migrate_workspace_context(root.path(), &mut store)
+        .unwrap();
+    assert!(!root.path().join(path).exists());
+}
+
+#[test]
+fn deletion_before_the_first_migration_suppresses_the_seed_after_reopening() {
+    let (root, storage) = fixture();
+    let first_day = FirstDay(&storage);
+    crate::workspace_identity::admit(root.path()).unwrap();
+    let path = content::workspace_context_path(root.path()).unwrap();
+    complete(&first_day);
+    let mut store = ContentStore::open(root.path()).unwrap();
+    store
+        .agent_write(&path, None, "Changed before opening Settings")
+        .unwrap();
+    store.delete_entry(&path).unwrap();
+    drop(store);
+    let mut store = ContentStore::open(root.path()).unwrap();
+    first_day
+        .migrate_workspace_context(root.path(), &mut store)
+        .unwrap();
+    assert!(!root.path().join(path).exists());
+    assert_eq!(
+        first_day
+            .context_for_conversation("chat", false, Some(root.path()))
+            .unwrap(),
+        None
+    );
+}
+
+#[test]
+fn interrupted_description_creation_resumes_only_the_exact_seed_draft() {
+    for (text, matches_seed) in [("Review notes on Friday", true), ("Unsaved changes", false)] {
+        let (root, storage) = fixture();
+        let first_day = FirstDay(&storage);
+        crate::workspace_identity::admit(root.path()).unwrap();
+        let path = content::workspace_context_path(root.path()).unwrap();
+        complete(&first_day);
+        let draft = content::Draft {
+            path: path.clone(),
+            base: None,
+            text: text.into(),
+        };
+        ContentStore::open(root.path())
+            .unwrap()
+            .stage_draft(&draft)
+            .unwrap();
+        let mut store = ContentStore::open(root.path()).unwrap();
+        let result = first_day.migrate_workspace_context(root.path(), &mut store);
+        if matches_seed {
+            result.unwrap();
+            assert_eq!(store.read_text(&path).unwrap().text, text);
+            assert!(store.drafts().unwrap().is_empty());
+            assert!(!first_day.has_workspace_context_seed().unwrap());
+        } else {
+            assert!(result.is_err());
+            assert!(!root.path().join(path).exists());
+            assert_eq!(store.drafts().unwrap(), [draft]);
+            assert!(first_day.has_workspace_context_seed().unwrap());
+        }
+    }
+}
+
+#[test]
+fn oversized_descriptions_are_not_sent_or_replaced_with_setup_text() {
+    let (root, storage) = fixture();
+    let first_day = FirstDay(&storage);
+    crate::workspace_identity::admit(root.path()).unwrap();
+    let path = content::workspace_context_path(root.path()).unwrap();
+    complete(&first_day);
+    let large = "é".repeat(8193);
+    fs::write(root.path().join(&path), &large).unwrap();
+    assert_eq!(
+        first_day
+            .context_for_conversation("chat", false, Some(root.path()))
+            .unwrap(),
+        None
+    );
+    let mut store = ContentStore::open(root.path()).unwrap();
+    first_day
+        .migrate_workspace_context(root.path(), &mut store)
+        .unwrap();
+    let original = store.read_text(&path).unwrap();
+    assert_eq!(original.text, large);
+    store.save(&path, &original, "Short description").unwrap();
+    assert_eq!(
+        first_day
+            .context_for_conversation("chat", false, Some(root.path()))
+            .unwrap()
+            .as_deref(),
+        Some("Short description")
+    );
+}
+
+#[test]
+fn agent_description_writes_enforce_the_byte_limit_only_for_the_current_workspace() {
+    let (root, _storage) = fixture();
+    crate::workspace_identity::admit(root.path()).unwrap();
+    let path = content::workspace_context_path(root.path()).unwrap();
+    let mut store = ContentStore::open(root.path()).unwrap();
+    let large = "é".repeat(8193);
+    let foreign = ".situate-context-37eefda8-07a1-4ab9-a59c-101796c0d0dd.md";
+    store.agent_write(foreign, None, &large).unwrap();
+    assert!(store.agent_write(&path, None, &large).is_err());
+    assert!(!root.path().join(&path).exists());
+    store.agent_write(&path, None, &"é".repeat(8192)).unwrap();
+    let saved = store.read_text(&path).unwrap();
+    assert!(
+        store
+            .agent_write(&path, Some(&saved.revision), &large)
+            .is_err()
+    );
+    assert_eq!(store.read_text(&path).unwrap(), saved);
+    assert!(store.drafts().unwrap().is_empty());
+}
+
+#[test]
 fn migration_preserves_the_seed_if_creation_cannot_finish_and_can_resume_after_publication() {
     let (root, storage) = fixture();
     let first_day = FirstDay(&storage);
@@ -687,6 +827,13 @@ fn task_probe_requires_a_saved_workspace_task_with_an_identity() {
         crate::content::has_saved_task(root.path()).unwrap(),
         Some(true)
     );
+}
+
+#[test]
+fn task_probe_accepts_yaml_escapes_in_a_saved_task_key() {
+    let (root, _storage) = fixture();
+    fs::write(root.path().join("Tasks.md"), r#"- [ ] Call the venue <!-- {"situate\u002dtask-id": 'b5c1a21b-b1b4-4957-b1da-2a6d92cad63a'} -->"#).unwrap();
+    assert_eq!(content::has_saved_task(root.path()).unwrap(), Some(true));
 }
 
 #[test]

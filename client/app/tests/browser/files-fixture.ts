@@ -580,7 +580,7 @@ export async function filesFixture(
     {
       options,
       workspaceAboutPath: workspaceAboutFixturePath,
-      state: initial,
+      state: { ...initial, workspaceContextPath: workspaceAboutFixturePath },
       seedContext: workspace?.firstSteps?.[scope]?.context,
     },
   );

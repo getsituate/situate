@@ -35,7 +35,7 @@ function stored(
     revision,
     record: {
       stage: "complete",
-      context: "Garden notes",
+      context: "",
       started: {},
       showSuggestions: true,
       ...patch,
@@ -147,6 +147,20 @@ it("accepts progress from another version without offering suggestions it does n
   ]);
 });
 
+it("dismisses a suggestion after a chat migrated the setup text", async () => {
+  ipc
+    .mockResolvedValueOnce(stored("setup", { context: "Garden notes" }))
+    .mockResolvedValueOnce(stored("migrated"))
+    .mockResolvedValueOnce(stored("done", { dismissed: ["notes"] }));
+  await loadFirstDay(scope);
+  await dismissFirstStep(scope, "notes");
+  expect(ipc).toHaveBeenLastCalledWith("first_day_update", {
+    scope,
+    expectedRevision: "migrated",
+    action: { type: "dismissSuggestion", suggestion: "notes" },
+  });
+});
+
 it("serializes individual dismissals without starting or replacing conversations", async () => {
   const record = { started: { workingMethod: "existing-draft" } };
   const first = deferred<FirstDaySnapshot>();
@@ -216,7 +230,7 @@ it("updates the host and chat cache with the same snapshot, without making legac
   ipc
     .mockResolvedValueOnce({ record: null, revision: null })
     .mockResolvedValueOnce(stored("before", { stage: "about" }))
-    .mockResolvedValueOnce(stored("after"));
+    .mockResolvedValueOnce(stored("after", { context: "Garden notes" }));
   expect(await loadFirstDay("legacy")).toEqual({
     record: null,
     revision: null,
@@ -227,7 +241,7 @@ it("updates the host and chat cache with the same snapshot, without making legac
     type: "complete",
     context: "Garden notes",
   });
-  expect(cached.snapshot).toEqual(stored("after"));
+  expect(cached.snapshot).toEqual(stored("after", { context: "Garden notes" }));
   expect(firstDayState("legacy").snapshot?.record).toBeNull();
 });
 

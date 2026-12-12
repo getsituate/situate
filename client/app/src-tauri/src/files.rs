@@ -28,7 +28,7 @@ use std::{
         atomic::{AtomicBool, Ordering},
     },
 };
-use tauri::Manager;
+use tauri::{Emitter, Manager};
 
 #[derive(Default)]
 pub struct Session {
@@ -1403,6 +1403,25 @@ pub(crate) fn with_content_store<T>(
             .as_mut()
             .ok_or("native.files.provider.readOnly")?,
     )
+}
+
+pub(crate) fn agent_request_in_window(
+    app: &tauri::AppHandle,
+    window: &str,
+    session: (Location, Arc<Session>),
+    request: crate::file_tool::ToolRequest,
+    token: Option<tokio_util::sync::CancellationToken>,
+) -> Result<Value, String> {
+    let mutation = matches!(
+        request.operation.as_str(),
+        "write" | "edit" | "move" | "copy" | "create_batch" | "shell"
+    );
+    let scope = session.0.id.clone();
+    let result = agent_request(app, session, request, token);
+    if mutation && result.is_ok() {
+        let _ = app.emit_to(window, "workspace-content-changed", scope);
+    }
+    result
 }
 
 pub(crate) fn agent_request(

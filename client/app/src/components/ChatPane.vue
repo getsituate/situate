@@ -35,6 +35,7 @@ import {
   type ContentReference,
 } from "../files/content-reference";
 import { filesRequest } from "../files/api";
+import { workspaceSession } from "../files/sessions";
 import { resolveReference } from "../files/reference-operations";
 import {
   workspaceContextTarget,
@@ -740,6 +741,12 @@ const eligibleForFirstSteps = computed(() => {
     return false;
   return firstDayRecord?.stage === "complete";
 });
+const files = computed(() =>
+  props.workspaceScope ? workspaceSession(props.workspaceScope) : undefined,
+);
+function referenceLabel(path: string) {
+  return workspaceReferenceLabel(path, files.value?.aboutPath);
+}
 const hasSavedTasks = ref<boolean | null>(null);
 watch(
   [
@@ -749,15 +756,16 @@ watch(
       visible.value &&
       eligibleForFirstSteps.value &&
       !firstDay.value?.snapshot?.record?.started.taskView,
+    () => files.value?.contentRevision,
   ],
-  ([scope, , probe], _, cleanup) => {
+  ([scope, , probe, revision], _, cleanup) => {
     hasSavedTasks.value = null;
     if (!scope || !probe) return;
     let active = true;
     cleanup(() => {
       active = false;
     });
-    void firstDayHasTasks(scope).then((hasTasks) => {
+    void firstDayHasTasks(scope, revision).then((hasTasks) => {
       if (active) hasSavedTasks.value = hasTasks;
     });
   },
@@ -1039,7 +1047,10 @@ async function openReference(
   try {
     let path = reference.path;
     if (reference.kind === "live") {
-      if (useDefaultApplication && !workspaceDocumentKind(reference.path)) {
+      if (
+        useDefaultApplication &&
+        !workspaceDocumentKind(reference.path, files.value?.aboutPath)
+      ) {
         const reply = await filesRequest({
           workspaceId: scope,
           operation: "openExternal",
@@ -1055,7 +1066,8 @@ async function openReference(
     }
     if (!current()) return;
     const workspaceDocument =
-      reference.kind === "live" && workspaceDocumentKind(path);
+      reference.kind === "live" &&
+      workspaceDocumentKind(path, files.value?.aboutPath);
     if (workspaceDocument) {
       const presentation = { workspaceDocument };
       if (inNewTab) openInNewTab?.(workspaceContextTarget, presentation);
@@ -1728,7 +1740,7 @@ defineExpose({
                         class="reference-open"
                         :aria-label="
                           t('references.open', {
-                            path: workspaceReferenceLabel(reference.path),
+                            path: referenceLabel(reference.path),
                           })
                         "
                         @click="openReference(reference, true)"
@@ -1741,15 +1753,14 @@ defineExpose({
                           :enabled="mayHaveImagePreview(reference.path)"
                           :target="{ kind: 'reference', reference }"
                           :name="
-                            workspaceReferenceLabel(reference.path)
-                              .split('/')
-                              .at(-1) ?? reference.path
+                            referenceLabel(reference.path).split('/').at(-1) ??
+                            reference.path
                           "
                         >
                           <span class="draft-file">
                             <SituateIcon name="notes" />
                             <span data-localization-content="user">{{
-                              workspaceReferenceLabel(reference.path)
+                              referenceLabel(reference.path)
                             }}</span>
                             <span v-if="reference.kind === 'historical'">{{
                               t("references.historical")
@@ -1762,7 +1773,7 @@ defineExpose({
                         icon="close"
                         :label="
                           t('references.remove', {
-                            path: workspaceReferenceLabel(reference.path),
+                            path: referenceLabel(reference.path),
                           })
                         "
                         @click="removeReference(reference)"

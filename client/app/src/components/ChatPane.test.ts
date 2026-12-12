@@ -4,6 +4,7 @@ import { enableAutoUnmount, flushPromises, mount } from "@vue/test-utils";
 import { nextTick, shallowReactive, shallowRef } from "vue";
 import { closeChats, refreshWorkspaceChats, type ChatState } from "../ai/chat";
 import type { ContentReference } from "../files/content-reference";
+import { request, workspaceSession, releaseWorkspace } from "../files/sessions";
 import ChatPane from "./ChatPane.vue";
 import { onboardingSession, retainOnboarding } from "../onboarding/session";
 import {
@@ -38,6 +39,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
   closeChats([]);
   closeFirstDay([]);
+  releaseWorkspace(workspaceSession("one"));
   retainOnboarding([]);
 });
 const services = new Map<string, ReturnType<typeof service>>();
@@ -547,6 +549,40 @@ test.each([
     expect(wrapper.get("textarea").element.value).toBe("Shared draft");
   },
 );
+
+test("a visible chat follows saved task changes even when an older check finishes last", async () => {
+  let finish!: (value: boolean) => void;
+  const pending = new Promise<boolean>((resolve) => {
+    finish = resolve;
+  });
+  const { wrapper } = await suggestionPane({
+    started: { workingMethod: "method" },
+    hasTasks: pending,
+  });
+  const session = workspaceSession("one");
+  const path = "Notes.md";
+  const text =
+    "- [ ] Read <!-- situate-task-id: b5c1a21b-b1b4-4957-b1da-2a6d92cad63a -->";
+  const offered = (id: string) =>
+    wrapper.find(`[data-first-step="${id}"]`).exists();
+  mocks.invoke.mockResolvedValueOnce(true);
+  mocks.files.mockResolvedValueOnce({
+    status: "saved",
+    document: { path, version: { text, revision: "saved" } },
+  });
+  await request(session, { operation: "create", path, text });
+  await flushPromises();
+  expect(offered("taskView")).toBe(true);
+  finish(false);
+  await flushPromises();
+  expect(offered("taskView")).toBe(true);
+  mocks.invoke.mockResolvedValueOnce(false);
+  mocks.files.mockResolvedValueOnce({ status: "ok" });
+  await request(session, { operation: "delete", path });
+  await flushPromises();
+  expect(offered("taskView")).toBe(false);
+  expect(offered("captureTask")).toBe(true);
+});
 
 test("ignores a task probe completed after switching workspaces", async () => {
   let finish!: (value: boolean) => void;
@@ -2053,6 +2089,8 @@ test.each([
 ])(
   "labels and opens the %s reference in workspace context instead of an external application",
   async (kind, path) => {
+    workspaceSession("one").aboutPath =
+      ".situate-context-12345678-1234-4234-8234-123456789abc.md";
     const reference = { ...live, path };
     const chat = service();
     chat.state.draftReferences = [reference];
@@ -2089,6 +2127,28 @@ test.each([
     expect(chat.removeReference).toHaveBeenCalledWith(reference);
   },
 );
+
+test("a description from another workspace opens as the referenced file", async () => {
+  const wrapper = pane();
+  workspaceSession("one").aboutPath =
+    ".situate-context-12345678-1234-4234-8234-123456789abc.md";
+  const path = ".situate-context-37eefda8-07a1-4ab9-a59c-101796c0d0dd.md";
+  const reference = { ...live, path };
+  services.get("one:topic")!.state.draftReferences = [reference];
+  mocks.files.mockResolvedValue({
+    status: "ok",
+    reference,
+    document: { path },
+  });
+  await flushPromises();
+  const chip = wrapper.get(".draft-references .reference-open");
+  expect(chip.text()).toContain(path);
+  await chip.trigger("click");
+  await flushPromises();
+  expect(wrapper.emitted("navigate")).toEqual([
+    [{ kind: "view", viewId: "files", contentId: path }, { reference }],
+  ]);
+});
 
 test("an unresolved reference cannot navigate to a replacement at its old path", async () => {
   const wrapper = pane();

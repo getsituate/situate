@@ -129,12 +129,14 @@ window.mobileOnboardingSmoke = (() => {
         (await progress(scope))?.step === "complete",
       "onboarding-first-day-not-retained",
     );
+    const { workspaceContextPath } = await snapshot();
     const path = await invoke("workspace_context_document", { scope });
     const reply = await invoke("files_request", {
       request: { workspaceId: scope, operation: "read", path },
     });
     assert(
-      path.startsWith(".situate-context-") &&
+      path === workspaceContextPath &&
+        path.startsWith(".situate-context-") &&
         reply.status === "ok" &&
         reply.document.version.text === context,
       "onboarding-workspace-context-not-retained",

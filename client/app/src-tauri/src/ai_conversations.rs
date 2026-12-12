@@ -232,6 +232,45 @@ impl Context {
             |session| crate::files::with_content_store(&self.app, session, operation),
         )
     }
+    fn workspace_description(
+        &self,
+        conversation: &str,
+        developing: bool,
+    ) -> Result<(Option<String>, Option<String>), String> {
+        use situate_core::first_day::FirstDay;
+        self.with_location(|location| {
+            let storage = local_storage(&self.app, location)?;
+            let root = crate::files::local_root(&self.app, location)?;
+            let path = root
+                .as_deref()
+                .and_then(situate_core::content::workspace_context_path);
+            let description = if let Some(root) = root.as_deref()
+                && path.is_some()
+                && FirstDay(&storage).has_workspace_context_seed()?
+            {
+                // Release iOS coordinated storage before acquiring the content store.
+                drop(storage);
+                crate::files::with_content_store(
+                    &self.app,
+                    &self.authorization.file_context(),
+                    |store| {
+                        let storage = situate_core::ai_storage::Storage::open(root, &location.id)?;
+                        let first_day = FirstDay(&storage);
+                        first_day.migrate_workspace_context(root, store)?;
+                        first_day.context_for_conversation(conversation, developing, Some(root))
+                    },
+                )?
+            } else {
+                FirstDay(&storage).context_for_conversation(
+                    conversation,
+                    developing,
+                    root.as_deref(),
+                )?
+            };
+            Ok((description, if developing { None } else { path }))
+        })
+    }
+
     fn file(
         &self,
         operation: &str,
@@ -244,7 +283,15 @@ impl Context {
             &self.window,
             &self.authorization,
             |_| crate::workspaces::file_session(&self.app, &self.window, &self.scope),
-            |session| crate::files::agent_request(&self.app, session.clone(), parsed, cancel),
+            |session| {
+                crate::files::agent_request_in_window(
+                    &self.app,
+                    &self.window,
+                    session.clone(),
+                    parsed,
+                    cancel,
+                )
+            },
         )
     }
 }
@@ -360,19 +407,7 @@ impl NativeHost {
                     .to_owned();
                 let setup = context.onboarding(&conversation)?.instructions()?;
                 let (workspace_context, context_path) = if setup.is_empty() {
-                    context.with_location(|location| {
-                        let storage = local_storage(&context.app, location)?;
-                        let root = crate::files::local_root(&context.app, location)?;
-                        let description = situate_core::first_day::FirstDay(&storage)
-                            .context_for_conversation(&conversation, developing, root.as_deref())?;
-                        let path = if developing {
-                            None
-                        } else {
-                            root.as_deref()
-                                .and_then(situate_core::content::workspace_context_path)
-                        };
-                        Ok((description, path))
-                    })?
+                    context.workspace_description(&conversation, developing)?
                 } else {
                     (None, None)
                 };

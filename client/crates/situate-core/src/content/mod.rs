@@ -505,6 +505,42 @@ impl ContentStore {
             base: None,
             text: text.into(),
         })?;
+        self.publish_staged_text(path, text, dir, name)
+    }
+
+    pub(crate) fn seed_workspace_context(&mut self, path: &str, text: &str) -> Result<()> {
+        let outcome = match read_file(&self.drafts, &draft_name(path)?) {
+            Ok((bytes, _)) => {
+                let draft = decode_draft(&bytes)?;
+                if draft.base.is_some() || draft.path != path || draft.text != text {
+                    return Err(io::Error::other("native.content.draft.exists").into());
+                }
+                let (dir, name) = self.parent(path)?;
+                require_absent(&dir, &name, "native.content.destination.occupied")?;
+                self.publish_staged_text(path, text, dir, name)?
+            }
+            Err(ContentError::Io(error)) if error.kind() == io::ErrorKind::NotFound => {
+                // A deletion before the setup record was cleared supersedes the seed.
+                if !self.file_history(path)?.is_empty() {
+                    return Ok(());
+                }
+                self.create_text(path, text)?
+            }
+            Err(error) => return Err(error),
+        };
+        match outcome {
+            SaveOutcome::Saved { .. } => Ok(()),
+            _ => Err(io::Error::other("native.onboarding.storage.durability").into()),
+        }
+    }
+
+    fn publish_staged_text(
+        &mut self,
+        path: &str,
+        text: &str,
+        dir: Dir,
+        name: String,
+    ) -> Result<SaveOutcome> {
         self.reviews.retain(|_, review| review.path != path);
         self.record_external_changes()?;
         let temp = temporary_file(&dir, text.as_bytes())?;
@@ -817,18 +853,33 @@ pub fn discard_recovery_draft(root: &Path, path: &str) -> Result<()> {
 
 // This is an ordinary portable path so older clients also retain it in Git snapshots.
 pub fn workspace_context_path(root: &Path) -> Option<String> {
-    crate::workspace_identity::read(root).map(|id| format!(".situate-context-{id}.md"))
+    crate::workspace_identity::read(root).map(|id| workspace_context_filename(&id))
+}
+
+pub fn workspace_context_filename(id: &str) -> String {
+    format!(".situate-context-{id}.md")
+}
+
+pub(crate) enum WorkspaceContext {
+    Missing,
+    Oversized,
+    Text(String),
 }
 
 pub(crate) fn read_workspace_context(
     root: &Path,
     path: &str,
     limit: u64,
-) -> Result<Option<TextVersion>> {
+) -> Result<WorkspaceContext> {
     let dir = Dir::open_ambient_dir(root, ambient_authority())?;
     match read_file_bounded(&dir, path, limit) {
-        Ok((bytes, _)) => text_version(bytes).map(Some),
-        Err(ContentError::Io(error)) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Ok((bytes, _)) => Ok(WorkspaceContext::Text(text_version(bytes)?.text)),
+        Err(ContentError::Io(error)) if error.kind() == io::ErrorKind::NotFound => {
+            Ok(WorkspaceContext::Missing)
+        }
+        Err(ContentError::Io(error)) if error.kind() == io::ErrorKind::FileTooLarge => {
+            Ok(WorkspaceContext::Oversized)
+        }
         Err(error) => Err(error),
     }
 }
@@ -916,7 +967,7 @@ pub fn has_saved_task(root: &Path) -> Result<Option<bool>> {
         let Ok(text) = std::str::from_utf8(&bytes) else {
             continue;
         };
-        if text.contains("situate-task-id")
+        if text.contains("<!--")
             && crate::metadata::inspect_tasks(text).is_ok_and(|tasks| !tasks.is_empty())
         {
             return Ok(Some(true));
@@ -1056,7 +1107,9 @@ fn read_file_bounded(dir: &Dir, name: &str, limit: u64) -> Result<(Vec<u8>, same
     let mut bytes = Vec::new();
     file.take(limit.saturating_add(1)).read_to_end(&mut bytes)?;
     if bytes.len() as u64 > limit {
-        return Err(io::Error::other("native.files.read.tooLarge").into());
+        return Err(
+            io::Error::new(io::ErrorKind::FileTooLarge, "native.files.read.tooLarge").into(),
+        );
     }
     Ok((bytes, identity))
 }

@@ -64,6 +64,7 @@ async function load() {
   try {
     paths.about ||= await resolveWorkspaceContextPath(props.scope);
     if (!live || pending !== loadSequence) return;
+    session.aboutPath = paths.about;
     await loadWorkspace(session);
     if (session.error) throw session.error;
     const [about, method] = await Promise.all([

@@ -1,6 +1,6 @@
 use crate::{
     ai_storage::Storage,
-    content::{self, ContentStore, SaveOutcome},
+    content::{self, ContentStore, WorkspaceContext},
     conversation_runtime::{ContentReference, Runtime},
     conversation_store::Development,
     onboarding,
@@ -14,7 +14,7 @@ use uuid::Uuid;
 
 const FILE: &str = "first-day.json";
 const MAX_BYTES: u64 = 128 * 1024;
-const MAX_CONTEXT: usize = 16 * 1024;
+pub(crate) const MAX_CONTEXT: usize = 16 * 1024;
 const INVALID: &str = "native.onboarding.storage.invalid";
 const FAILED: &str = "native.onboarding.storage.failed";
 const CONFLICT: &str = "native.onboarding.storage.conflict";
@@ -249,21 +249,15 @@ impl FirstDay<'_> {
         match content::read_workspace_context(root, &path, MAX_CONTEXT as u64)
             .map_err(|error| error.to_string())?
         {
-            Some(file) if &file.text != source => return Ok(()),
-            Some(_) => {
+            WorkspaceContext::Text(_) | WorkspaceContext::Oversized => {
                 store
                     .record_external_changes()
                     .map_err(|error| error.to_string())?;
             }
-            None => {
-                if !matches!(
-                    store
-                        .create_text(&path, source)
-                        .map_err(|error| error.to_string())?,
-                    SaveOutcome::Saved { .. }
-                ) {
-                    return Err(DURABILITY.into());
-                }
+            WorkspaceContext::Missing => {
+                store
+                    .seed_workspace_context(&path, source)
+                    .map_err(|error| error.to_string())?;
             }
         }
         state.record.stage = Stage::Complete;
@@ -307,10 +301,16 @@ impl FirstDay<'_> {
         }
         if let Some(root) = root
             && let Some(path) = content::workspace_context_path(root)
-            && let Some(file) = content::read_workspace_context(root, &path, MAX_CONTEXT as u64)
-                .map_err(|error| error.to_string())?
         {
-            return Ok((!file.text.trim().is_empty()).then_some(file.text));
+            match content::read_workspace_context(root, &path, MAX_CONTEXT as u64)
+                .map_err(|error| error.to_string())?
+            {
+                WorkspaceContext::Text(text) => {
+                    return Ok((!text.trim().is_empty()).then_some(text));
+                }
+                WorkspaceContext::Oversized => return Ok(None),
+                WorkspaceContext::Missing => {}
+            }
         }
         Ok(state
             .map(|state| state.record.context)

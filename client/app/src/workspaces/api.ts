@@ -16,6 +16,7 @@ export interface Snapshot {
   ready: boolean;
   mobile: boolean;
   firstDayCreation?: boolean;
+  workspaceContextPath?: string;
   known: Workspace[];
   open: Workspace[];
   current: Workspace | null;

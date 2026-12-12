@@ -25,8 +25,11 @@ export function workspaceDocumentTitle(document: WorkspaceDocument): string {
     document === "about" ? "workspaceContext.about" : "workspaceContext.method",
   );
 }
-export function workspaceReferenceLabel(path: string): string {
-  const document = workspaceDocumentKind(path);
+export function workspaceReferenceLabel(
+  path: string,
+  aboutPath: string | undefined,
+): string {
+  const document = workspaceDocumentKind(path, aboutPath);
   return document ? workspaceDocumentTitle(document) : path;
 }
 
@@ -34,7 +37,12 @@ export async function resolveWorkspaceContextPath(
   scope: string,
 ): Promise<string> {
   const path = await invoke<unknown>("workspace_context_document", { scope });
-  if (typeof path !== "string" || workspaceDocumentKind(path) !== "about")
+  if (
+    typeof path !== "string" ||
+    !/^\.situate-context-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.md$/.test(
+      path,
+    )
+  )
     throw new Error("workspaceContext.openFailed");
   return path;
 }
