@@ -10,7 +10,7 @@
 <p align="center">Work with your own context, carry out organizational tasks, and build tools for the way you work.</p>
 
 <p align="center">
-  <a href="https://getsituate.com/#download">Download for macOS</a> ·
+  <a href="https://getsituate.com/#download">Download for macOS or Windows</a> ·
   <a href="#documentation">Documentation</a> ·
   <a href="#contributing">Contributing</a>
 </p>
@@ -35,7 +35,9 @@ The [Product Capability Catalog](docs/product-capability-catalog/README.md) reco
 
 ## Status and direction
 
-Situate is publicly available on **macOS** and supported on **iOS 26 or later** through an internal **TestFlight beta**. Windows is the next desktop target and is not yet available publicly. Linux desktop and Android remain deferred.
+Situate is publicly available for **macOS** and **Windows 10 (22H2) or later**. [Download](https://getsituate.com/#download) the universal Mac disk image or the Windows installer for x64 or ARM64. Both desktop apps include an updater.
+
+Internal testers can install the beta through **TestFlight** on **iOS 26 or later**. Linux desktop and Android remain deferred.
 
 Notes and tasks live in local workspace files. AI features require configured access to a supported model provider; provider charges may apply, and workspace content used for AI requests can be sent to that provider. See [AI access and supported authentication](client/README.md#workspace-ai-access-and-chat).
 
@@ -45,7 +47,9 @@ Document management is not yet supported. The [product direction](docs/product-c
 
 ## Build from source
 
-Development requires macOS, Git, Python 3, [Volta](https://volta.sh/), Rust through rustup, and Xcode with its Command Line Tools. Volta selects the repository-pinned Node.js and npm versions; the client pins its Rust toolchain. Follow the [setup guide](docs/development/README.md) and [native prerequisites](client/README.md#prerequisites) before running:
+For a native Windows build, see the [Windows prerequisites](client/README.md#prerequisites) and [installer instructions](docs/development/testing.md#windows-installer-preview).
+
+The following macOS setup requires Git, Python 3, [Volta](https://volta.sh/), Rust through rustup, and Xcode with its Command Line Tools. Volta selects the repository-pinned Node.js and npm versions; the client pins its Rust toolchain. Follow the [setup guide](docs/development/README.md) and [native prerequisites](client/README.md#prerequisites) before running:
 
 ```sh
 git clone https://github.com/getsituate/situate.git

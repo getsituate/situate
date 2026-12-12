@@ -48,5 +48,5 @@ Pull-request feedback compares coverage with a measured `main` revision and iden
 An unavailable baseline must be shown as unavailable, not as zero coverage; a decrease informs review without imposing a universal percentage gate.
 Test failures remain failures independently of the coverage percentage.
 
-macOS is publicly available. iOS is supported through internal TestFlight. Windows is the next desktop delivery target; Linux desktop and Android remain deferred.
+macOS and Windows are publicly available. iOS 26 or later is available to internal testers through TestFlight. Linux desktop and Android remain deferred.
 Verify runs the link:{architecture-docs-root}/development/testing.md#native-ios-application-journey[native iOS Simulator journey] for affected inputs. Simulator results and signed TestFlight uploads do not establish physical-device workflow qualification.

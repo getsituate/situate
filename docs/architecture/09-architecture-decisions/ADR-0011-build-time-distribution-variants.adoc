@@ -10,7 +10,7 @@ endif::[]
 
 Status:: accepted
 Date:: 2026-10-30
-Current platform scope:: public macOS direct distribution and internal iOS TestFlight under link:{architecture-repository-root}/requirements/data/requirements/REQ-0012-platform-availability.md[REQ-0012]
+Current platform scope:: public downloads for macOS and Windows; internal TestFlight for iOS under link:{architecture-repository-root}/requirements/data/requirements/REQ-0012-platform-availability.md[REQ-0012]
 Implementation:: Apple build-time update policy implemented; signed native installation and relaunch qualification remain open; Homebrew delivery remains deferred
 
 == Context
@@ -27,7 +27,7 @@ The product has one developer and operator; maintaining additional release artif
 
 Use explicit build-time distribution variants from the same application source and shared release pipeline.
 Embed distribution identity before signing and derive update authority from that identity in the native host.
-The website macOS variant enables Situate's updater; a future Homebrew variant disables it, including automatic and manual checks, downloads and update promotion.
+The direct macOS and Windows variants enable Situate's updater; a future Homebrew variant disables it, including automatic and manual checks, downloads and update promotion.
 
 Do not use runtime acquisition-channel heuristics or external installation markers to choose update authority.
 Missing or unknown release configuration must not default to self-updating.
@@ -66,6 +66,6 @@ The channel-replacement workflow remains open; the implemented build configurati
 
 At acceptance, this decision selected no updater library or feed host. The link:{architecture-docs-root}/index.adoc#delivery-and-operations[delivery and operations view] records subsequent updater and hosting choices; no automatic rollback mechanism is selected.
 
-The link:{architecture-repository-root}/client/scripts/apple-release.mjs[Apple release builder] now embeds `SITUATE_DISTRIBUTION=direct|external` before signing. The native link:{architecture-repository-root}/client/app/src-tauri/src/updates/policy.rs[update policy] enables the updater only for an explicit macOS direct variant. Missing, unknown and external values do not enable it. This implements the build-time policy, not Homebrew delivery or a qualified signed update journey. Signed native installation, relaunch and lifecycle verification remain release gates.
+The link:{architecture-repository-root}/client/scripts/apple-release.mjs[Apple release builder] now embeds `SITUATE_DISTRIBUTION=direct|external` before signing. The native link:{architecture-repository-root}/client/app/src-tauri/src/updates/policy.rs[update policy] enables the updater only for explicit direct builds on macOS and Windows. Missing, unknown and external values do not enable it. This implements the build-time policy, not Homebrew delivery or a qualified signed update journey. Signed native installation, relaunch and lifecycle verification remain release gates.
 Acceptance does not establish store eligibility or native verification.
 The link:{architecture-docs-root}/index.adoc#delivery-and-operations[delivery and operations view] describes channel examples and required checks.

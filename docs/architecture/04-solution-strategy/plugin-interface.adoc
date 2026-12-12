@@ -38,10 +38,10 @@ A shared Vue runtime avoids each plugin requiring its own host framework copy, b
 Public SDK and shared-component contracts follow the internal minimum six-month compatibility window from each app version's publication under link:{strategy-requirements-root}/data/requirements/REQ-0070-preserve-plugin-api-compatibility.md[REQ-0070], with a long-term objective of never breaking them.
 This is not an automatic expiry policy or a promise to support arbitrary third-party framework versions. A plugin using newer capabilities can require a newer app without an older-version fallback; unsupported devices disable that plugin locally before execution and show the required app version.
 Mixed-version workspace data must also remain usable under link:{strategy-requirements-root}/data/requirements/REQ-0069-preserve-workspace-version-compatibility.md[REQ-0069]; a plugin's minimum version alone does not make the whole workspace incompatible.
-The current macOS host exposes declared function exports through `dependencies.invoke`; the link:{architecture-repository-root}/client/README.md#plugin-runtime[client guide] lists its Vue and runtime services. A separate Vue component export format and broader compatibility verification remain design work.
+The macOS and Windows hosts expose declared function exports through `dependencies.invoke`; the link:{architecture-repository-root}/client/README.md#plugin-runtime[client guide] lists its Vue and runtime services. A separate Vue component export format and broader compatibility verification remain design work.
 
 Connections can use the general local process host on supported desktop platforms instead of requiring a service-specific core interface.
-The current macOS API exposes literal executable/argument execution without per-command consent, with bounded output and duration, workspace change observation and the same action/request drain as other host work.
+The macOS and Windows APIs expose literal executable/argument execution without per-command consent, with bounded output and duration, workspace change observation and the same action/request drain as other host work.
 Synthetic checks match explicit process responses and never start local programs.
 The workspace working directory is not a filesystem sandbox, and code checks neither freeze installed executables nor grant OS permissions or account access.
 Service-specific convenience APIs may supplement this access path; they are not a prerequisite for every integration.

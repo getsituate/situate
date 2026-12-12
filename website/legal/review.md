@@ -2,7 +2,7 @@
 
 ## Scope and operator
 
-The notices cover `getsituate.com`, the preview at `reboot.getsituate.com`, direct macOS delivery and the macOS/iOS client. [messages.en.json](messages.en.json) contains the wording; [pages.json](pages.json) defines sections and links. Source evidence does not establish independent legal review, account-specific agreements or live distribution availability.
+The notices cover `getsituate.com`, the preview at `reboot.getsituate.com`, direct downloads for macOS and Windows, and the macOS, Windows and iOS clients. [messages.en.json](messages.en.json) contains the wording; [pages.json](pages.json) defines sections and links. Source evidence does not establish independent legal review, account-specific agreements or live distribution availability.
 
 Marcus Held remains the operator and contracting party for the existing services. Operator particulars come from the published [legal notice](https://getsituate.com/legal-notice.html); no company entity, register entry or data-protection officer is inferred from the brand. Contact uses the existing Google Workspace mailbox and telephone, without a separate ticketing or support platform.
 
@@ -15,7 +15,7 @@ The new notice does not describe earlier prototype apps. Preserve versioned noti
 - The host's authentication-log configuration uses weekly rotation with four rotations, compression and delayed compression. This is not guaranteed deletion after a fixed number of days. Effective system-journal and provider retention are not established here.
 - PostHog Cloud EU analytics is gated by a public project token, the exact production origin and a 180-day consent preference. It measures site visits, time on page, browser performance, download clicks and waitlist form activity, without form contents or session replay. App participation is separate from website consent. The Situate project uses IP anonymization and one-year event retention; expired events are removed at PostHog's next monthly cleanup. The executed processor agreement incorporates EU Standard Contractual Clauses (Module 2) and permits processing outside the EEA, including in the United States. EU hosting is not an EU-only processing guarantee. Subprocessors and processing locations are listed in [PostHog's public subprocessor list](https://posthog.com/subprocessors). Recheck disclosures when account settings or processor terms change.
 - The optional EmailOctopus form loads on request and contacts EmailOctopus and Google, including reCAPTCHA and form fonts. Its availability and subscription consent are independent of analytics. A successful form callback is not double-opt-in confirmation. Existing subscribers do not acquire beta interest by default.
-- Website downloads use same-origin metadata. Direct macOS updates contact the configured feed and download signed artifacts; signing does not eliminate connection-data processing. Apple manages iOS installation and updates. Disclosures must match the released channels and actual availability.
+- Website downloads use same-origin metadata. Both desktop apps check getsituate.com for updates. The macOS app downloads updates from the same host; the Windows app downloads them from GitHub Releases. Apple manages iOS installation and updates. Disclosures must match the released channels and actual availability.
 
 ## Client processing evidence
 

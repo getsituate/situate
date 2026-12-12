@@ -30,14 +30,12 @@ A failed marker flush fails the open rather than acknowledging completed initial
 See link:{architecture-repository-root}/client/crates/situate-core/src/durable_storage.rs[directory flushing], link:{architecture-repository-root}/client/crates/situate-core/src/content/git_storage.rs[Git object and reference publication] and link:{architecture-repository-root}/client/crates/situate-core/src/content/mod.rs[history file flushing].
 
 These are implementation mechanisms, not formal power-loss qualification or a guarantee against physical storage damage.
-Verify the affected macOS filesystem and iOS app-owned storage paths natively. Read-only provider access does not gain write support from these mechanisms.
+Verify affected macOS and Windows filesystem paths and iOS app-owned storage natively. Read-only provider access does not gain write support from these mechanisms.
 
-==== Deferred-platform constraints
+==== Platform-specific handle constraints
 
-Windows is the next desktop delivery target. Linux desktop and Android remain deferred.
-Their existing implementations have additional handle and filesystem constraints; shared tests do not qualify these platforms.
-Linux directory capabilities opened with `O_PATH` are reopened relative to the held handle before `fsync`.
-Windows directory flushes also acquire a writable handle relative to the held capability; open and flush errors remain failures.
+Linux desktop and Android remain deferred. Linux directory capabilities opened with `O_PATH` are reopened relative to the held handle before `fsync`.
+Windows directory flushes acquire a writable handle relative to the held capability; open and flush errors remain failures.
 
 On Windows, a new writable flush handle cannot be opened for a file carrying the `READONLY` attribute.
 The history-file flush helper rejects such files without changing their attributes.

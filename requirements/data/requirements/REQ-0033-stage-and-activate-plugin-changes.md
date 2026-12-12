@@ -266,7 +266,7 @@ acceptanceCriteria:
 
 The agent creates or edits a plugin draft separately from the active installation, checks it and activates the checked result. When the assignment starts in a separate development conversation, the originating chat remains usable and receives the availability notice defined in REQ-0001. Mutating tests use temporary test data; a complete workspace copy and its independent lifecycle are not required. A mandatory read-only agent verification after activation is not part of this iteration.
 
-Plugin Launchpad supports plugin-owned skills, chat tools, custom Vue views and plugin settings. These capabilities follow the existing contribution descriptions in [REQ-0001](REQ-0001-create-integrations.md), [REQ-0029](REQ-0029-use-integration-tools-in-chat.md), [REQ-0026](REQ-0026-provide-plugin-defined-views.md) and [REQ-0032](REQ-0032-manage-plugin-status-and-disabling.md). Dependencies between plugins, automation and extensions to arbitrary host interface regions are outside this iteration. This milestone targets macOS only, including development, checks, activation, plugin use, management and plugin-free recovery. Windows, Linux, iOS and Android delivery and qualification are deferred. This is a delivery boundary, not a rejection of the longer-term cross-platform requirements in [REQ-0014](REQ-0014-plugin-platform-compatibility.md).
+Plugin Launchpad supports plugin-owned skills, chat tools, custom Vue views and plugin settings. These capabilities follow the existing contribution descriptions in [REQ-0001](REQ-0001-create-integrations.md), [REQ-0029](REQ-0029-use-integration-tools-in-chat.md), [REQ-0026](REQ-0026-provide-plugin-defined-views.md) and [REQ-0032](REQ-0032-manage-plugin-status-and-disabling.md). Dependencies between plugins, automation and extensions to arbitrary host interface regions are outside this iteration. The first iteration covered development, checks, activation, plugin use, management and plugin-free recovery on macOS. [REQ-0012](REQ-0012-platform-availability.md) requires the same workflows on Windows. [REQ-0014](REQ-0014-plugin-platform-compatibility.md) governs platform-specific plugin capabilities.
 
 Plugins reuse existing host functionality for workspace files, network access, credentials and navigation. No additional plugin permission layer is required. Existing versioned-write interfaces, task scope and configured access remain applicable. Specialized host functionality is added only for a concrete use case; this iteration does not require a general-purpose SDK covering anticipated future capabilities. Exact API signatures are implementation decisions within this scope.
 
@@ -338,7 +338,7 @@ Adapting a personal system should not interrupt work already in progress or expo
 
 ## Source
 
-Private first-iteration platform clarification; date not recorded, not publicly available. Plugin Launchpad was scoped to macOS only; other desktop and mobile platforms remain later delivery targets.
+Private first-iteration platform clarification; date not recorded, not publicly available. Plugin Launchpad was originally scoped to macOS only; other platforms were outside that iteration.
 
 Private first-iteration management clarification; date not recorded, not publicly available. The established plugin-management design was selected without a separate simplified list. Failed work remains in its development conversation for user-requested continuation; repairs use the ordinary development workflow rather than a dedicated process or automatic repair.
 

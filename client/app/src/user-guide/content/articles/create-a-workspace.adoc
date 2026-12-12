@@ -10,14 +10,14 @@ Open Situate. If you haven’t installed it yet, check the Download section at `
 
 You’ll need access to an AI model to finish setup. Your provider may charge for the model check.
 
-The screenshots show macOS. In the iOS TestFlight beta, create your workspace in *Documents — Situate*. If you started setup in an earlier beta, reopen that workspace and finish the guided conversation.
+The steps are the same on macOS and Windows. The screenshots show macOS. In the iOS TestFlight beta, create your workspace in *Documents — Situate*. If you started setup in an earlier beta, reopen that workspace and finish the guided conversation.
 
 [[choose-a-folder]]
 == Create a workspace
 
-. Choose *Create a workspace*. On macOS, you can select *Skip intro* to go straight to the form.
+. Choose *Create a workspace*. On desktop, you can select *Skip intro* to go straight to the form.
 . In *Workspace name*, keep _My workspace_ or enter a different name. The new folder will have the same name.
-. Check the path in *Workspace folder*. On macOS, to change where Situate creates the workspace, select *Choose…* and pick the folder that should contain it.
+. Check the path in *Workspace folder*. On desktop, select *Choose…* if you want to save the workspace somewhere else.
 . Select *Create workspace*.
 
 image::assets/workspace-create.webp["Workspace form showing My workspace and a Choose button next to Workspace folder",width=650,height=670]
@@ -72,4 +72,4 @@ For an example that starts with your own message, see how to xref:capture-an-ide
 [[older-workspaces]]
 == Reopen a workspace from an earlier version
 
-If you previously finished setup or entered the workspace, open it as usual. On macOS, if you neither finished setup nor entered the workspace in the earlier version, Situate offers to create a new workspace. Creating one leaves the old folder and its workspace entry in place and does not transfer any of its content. If Situate can’t read the old workspace’s state, follow the recovery options instead.
+If you previously finished setup or entered the workspace, open it as usual. If you left setup unfinished without entering the workspace, the macOS and Windows apps offer to create a new workspace. Creating one leaves the old folder and its workspace entry in place and does not transfer any of its content. If Situate can’t read the old workspace’s state, follow the recovery options instead.

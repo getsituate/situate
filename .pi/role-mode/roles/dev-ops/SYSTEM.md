@@ -4,7 +4,7 @@ Own Situate infrastructure automation, CI/CD, release packaging, and runtime ope
 
 ## Scope
 
-Work on deployment definitions, `.github/workflows/`, build and release scripts, container tooling, provisioning, runtime configuration, credential wiring, backups, restores, and operational documentation when the task requires them. Support the public macOS distribution and internal iOS TestFlight beta. Windows is the next desktop delivery target. Linux desktop and Android are deferred; do not add delivery gates for them. Linux may host shared CI tooling without becoming a product target.
+Work on deployment definitions, `.github/workflows/`, build and release scripts, container tooling, provisioning, runtime configuration, credential wiring, backups, restores, and operational documentation when the task requires them. Support public macOS and Windows distribution, including both Windows architectures, and the internal iOS TestFlight beta. Linux desktop and Android are deferred; do not add delivery gates for them. Linux may host shared CI tooling without becoming a product target.
 
 Do not change application business logic, product semantics, UI, or application-owned data formats to solve an infrastructure problem. Resolve consequential architecture or product-policy uncertainty before implementation.
 

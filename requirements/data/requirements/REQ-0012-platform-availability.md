@@ -12,7 +12,7 @@ goals: [GOAL-0001]
 
 The long-term platform goal is availability on Windows, Linux, macOS, Android and iOS. Personal organization should not be tied to a single operating system. This requirement does not prescribe a technical implementation.
 
-macOS is publicly available through a website download and direct updates. iOS is supported through an internal TestFlight beta for iOS 26 or later. TestFlight availability does not imply a public App Store release or feature parity with macOS. Windows is the next desktop delivery target. Linux desktop and Android remain deferred. See the [platform scope](../foundations.md#mvp-platform-scope).
+The website offers public downloads for macOS and Windows 10 version 22H2 or later (x64 and ARM64). Both desktop apps support direct updates. The iOS 26+ beta is available through internal TestFlight. This does not imply a public App Store release or feature parity with the desktop apps. Linux desktop and Android remain deferred. See the [platform scope](../foundations.md#mvp-platform-scope).
 
 Windows must support every product feature available on macOS, including features that currently require particular Mac hardware, such as dictation. Windows may use different platform mechanisms, but it must preserve the user-visible workflows and guarantees. Features must not be omitted to qualify an initial Windows release. Platform restrictions of individual plugins are governed by [REQ-0014](REQ-0014-plugin-platform-compatibility.md).
 
@@ -38,7 +38,7 @@ Private application-update and compatibility clarification; date not recorded, t
 
 MVP platform prioritization, 2026-11-13. The initial release targeted macOS with a website DMG and direct updates.
 
-Subsequent platform decisions: Windows is the next desktop delivery target, with feature parity, native CI verification and direct distribution. iOS is supported through internal TestFlight. Public App Store release, Linux desktop and Android have no committed delivery dates.
+Subsequent platform decisions required Windows feature parity, native CI verification and direct distribution. The [desktop release v2026.12.28](https://github.com/getsituate/situate/releases/tag/v2026.12.28) includes both Windows installers and the universal macOS package. iOS is supported through internal TestFlight. Public App Store release, Linux desktop and Android have no committed delivery dates.
 
 ## Acceptance criteria
 

@@ -2,7 +2,7 @@
 
 OS component evidence recorded on 2026-10-08 predates the native Rig execution path. Historical platform and live-service observations do not automatically qualify the replacement.
 
-This is the qualification record for the bounded MVP in [REQ-0015](../../requirements/data/requirements/REQ-0015-connect-user-provided-models.md). The requirement defines acceptance; the [agent architecture](../architecture/04-solution-strategy/application-and-agent.adoc) defines the runtime boundary. Implemented source, deterministic fixtures, OS execution and live provider access are different evidence. macOS is publicly available and iOS is supported through internal TestFlight. The matrix records provider-specific evidence, not the distribution status or release qualification of either app. Historical evidence does not establish provider parity or physical-device behavior.
+This is the qualification record for the bounded MVP in [REQ-0015](../../requirements/data/requirements/REQ-0015-connect-user-provided-models.md). The requirement defines acceptance; the [agent architecture](../architecture/04-solution-strategy/application-and-agent.adoc) defines the runtime boundary. Implemented source, deterministic fixtures, OS execution and live provider access are different evidence. macOS and Windows ship publicly. iOS is supported through internal TestFlight. The matrix records provider-specific evidence, not release qualification. Historical evidence does not establish provider parity or physical-device behavior.
 
 ## Native application evidence
 

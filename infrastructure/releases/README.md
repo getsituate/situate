@@ -1,6 +1,6 @@
-# Direct macOS release publication
+# Direct macOS and Windows release publication
 
-Release creation and host publication are separate workflows. Creation verifies reviewed source, reserves identity, generates inputs, builds and qualifies the final macOS packages, then completes a GitHub Release. Publication downloads one exact completed GitHub Release and promotes its unchanged assets to the website/update host. The publisher never builds, notarizes, re-signs, changes DNS, submits to Apple or rolls back an app.
+Release creation and host publication are separate workflows. Creation verifies reviewed source, reserves identity, generates inputs, builds and qualifies the macOS packages and [Windows installers](#windows-direct-releases), then completes a shared GitHub Release. Publication downloads one exact completed GitHub Release and promotes its unchanged assets to the website/update host. The publisher never builds, notarizes, re-signs, changes DNS, submits to Apple or rolls back an app.
 
 Unattended operation is not qualified or provisioned by these scripts. Repository and tag protections, scoped credentials and isolated production-endpoint qualification must be verified before enabling automation. Operational backup, restore, signing-key and account-access recovery evidence is not a release gate. A passing synthetic test or an existing workflow file does not authorize publication.
 
