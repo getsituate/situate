@@ -2541,13 +2541,17 @@ pub enum Request {
     },
 }
 impl Request {
+    fn is_control(&self) -> bool {
+        matches!(self, Self::Activity | Self::Stop)
+    }
+
     fn authorization<R: tauri::Runtime>(
         &self,
         app: &tauri::AppHandle<R>,
         window: &str,
         scope: &str,
     ) -> Result<crate::workspaces::AuthorizationSession, String> {
-        if matches!(self, Self::Activity | Self::Stop) {
+        if self.is_control() {
             crate::workspaces::control_authorization_session(app, window, scope)
         } else {
             crate::workspaces::authorization_session(app, window, scope)
@@ -2596,7 +2600,11 @@ pub async fn plugin_executor(
             authorization,
         }
     };
-    context.validate()?;
+    // Control authorization above checks the session without taking the storage lease.
+    // A read can hold that lease until workspace cancellation stops a running shell.
+    if !request.is_control() {
+        context.validate()?;
+    }
     if let Request::Ai {
         plugin_id,
         generation,
@@ -2714,7 +2722,7 @@ pub async fn plugin_executor(
         }
         _ => {}
     }
-    if matches!(request, Request::Stop | Request::Activity) {
+    if request.is_control() {
         let workspace = lock(&context.app.state::<Executors>().workspaces)?
             .get(&context.scope)
             .cloned();

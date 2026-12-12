@@ -1044,7 +1044,7 @@ textarea::placeholder {
   }
 }
 @container document (max-width: 520px) {
-  .document-mode span {
+  .document-mode:not(.document-mode-with-label) span {
     display: none;
   }
   .document-mode {

@@ -1,0 +1,40 @@
+{
+  "schemaVersion": 2,
+  "id": "workspace-first-steps",
+  "locales": {
+    "en": {
+      "title": "Changes",
+      "entries": [
+        {
+          "id": "workspace-first-steps",
+          "type": "changed",
+          "platforms": ["macos"],
+          "title": "Set up a workspace and start chatting",
+          "paragraphs": [
+            "After checking that your AI model replies, see how Situate works and optionally tell it about yourself. You can open the workspace without choosing a working method or importing files. In a narrow window, the main setup action stays in view, and the examples use readable text.",
+            "In First steps, you can start by setting up your working rules or importing your existing notes. It also shows you how to ask Situate to save a task. Once you have a task, try building a task view for one of your projects. Each new chat recommends what to try next. Other suggestions are under More suggestions. You can dismiss any suggestion without starting it.",
+            "In Settings → Workspace context, read your description and working rules. Edit source opens the document editor without leaving Settings. Edit in chat attaches the document to a new chat so you can describe what to change.",
+            "Workspaces you already entered or finished setting up open as usual. If you never finished setup or entered the workspace in an earlier version, Welcome offers to create a fresh workspace. The old folder stays in place, and its content is not transferred."
+          ]
+        }
+      ]
+    },
+    "de": {
+      "title": "Änderungen",
+      "entries": [
+        {
+          "id": "workspace-first-steps",
+          "type": "changed",
+          "platforms": ["macos"],
+          "title": "Arbeitsbereich einrichten und direkt loschatten",
+          "paragraphs": [
+            "Sobald dein KI-Modell auf die Testanfrage antwortet, siehst du, wie Situate funktioniert. Wenn du möchtest, kannst du etwas über dich erzählen. Du kannst den Arbeitsbereich öffnen, ohne eine Arbeitsmethode auszuwählen oder Dateien zu importieren. Auch in schmalen Fenstern bleibt die wichtigste Schaltfläche sichtbar. Die Beispiele sind als Text lesbar.",
+            "Unter „Erste Schritte“ kannst du zuerst deine Arbeitsweise festlegen oder vorhandene Notizen importieren. Dort siehst du auch, wie du Situate bittest, eine Aufgabe festzuhalten. Sobald du eine Aufgabe gespeichert hast, kannst du eine eigene Aufgabenansicht für eines deiner Projekte entwerfen. Im neuen Chat siehst du, was du als Nächstes ausprobieren kannst. Unter „Weitere Vorschläge“ findest du Alternativen. Einzelne Vorschläge kannst du ausblenden, ohne sie zu starten.",
+            "Unter Einstellungen → Arbeitsbereichskontext findest du deine Beschreibung und deine Arbeitsregeln. Mit „Quelltext bearbeiten“ bleibst du in den Einstellungen. „Im Chat bearbeiten“ fügt das Dokument als Verweis zu einem neuen Chat hinzu. Du beschreibst selbst, was sich ändern soll.",
+            "Arbeitsbereiche, die du bereits geöffnet oder fertig eingerichtet hast, öffnen sich wie gewohnt. Wenn du die Einrichtung in einer früheren Version nicht abgeschlossen und den Arbeitsbereich nie geöffnet hast, kannst du vom Willkommensbildschirm aus einen neuen Arbeitsbereich erstellen. Der alte Ordner bleibt erhalten. Seine Inhalte werden nicht übernommen."
+          ]
+        }
+      ]
+    }
+  }
+}

@@ -11,13 +11,12 @@ ifndef::architecture-diagrams-root[]
 :architecture-diagrams-root: ../diagrams
 endif::[]
 
-This is the selected delivery design, not an operational pipeline.
-The current link:{architecture-repository-root}/docs/development/testing.md#ci-gates[CI gates], link:{architecture-repository-root}/docs/development/release-preparation.md[release preparation] and link:{architecture-repository-root}/client/README.md#apple-distribution[Apple distribution commands] remain the implementation references until the transition is qualified.
-GitHub Actions currently runs quality and tooling workflows; Apple app builds and publication remain operator-invoked.
+This section describes the macOS part of the shared desktop release. The workflow also builds and verifies the link:{architecture-repository-root}/infrastructure/releases/README.md#windows-direct-releases[Windows x64 and ARM64 installers] for the same source revision and version.
+See the link:{architecture-repository-root}/docs/development/testing.md#ci-gates[CI gates], link:{architecture-repository-root}/docs/development/release-preparation.md[release preparation] and link:{architecture-repository-root}/client/README.md#apple-distribution[Apple distribution commands] for the operational workflow.
 
-The target is automatic creation of qualified macOS GitHub Releases followed by a separate host-publication workflow, with no additional routine release approval after a protected merge.
+After a protected merge, the release workflow publishes the qualified macOS packages and Windows installers together in one GitHub Release.
 The host publisher consumes the exact GitHub Release assets; GitHub Release completion and website/update availability are distinct outcomes.
-The pipeline builds and delivers macOS only. iOS and all other product platforms are deferred; no mobile candidates, store submissions or device gates are included.
+The release workflow also signs the internal iOS beta and uploads it to App Store Connect. The IPA is not included in the public GitHub Release or the host publication. See link:{architecture-repository-root}/docs/development/release-preparation.md#ios-beta-archive[iOS beta delivery].
 User-controlled installation remains asynchronous.
 link:{architecture-repository-root}/requirements/data/requirements/REQ-0069-preserve-workspace-version-compatibility.md[REQ-0069] and link:{architecture-repository-root}/requirements/data/requirements/REQ-0070-preserve-plugin-api-compatibility.md[REQ-0070] govern mixed-version use; a shared release date cannot replace compatibility.
 
@@ -26,7 +25,7 @@ link:{architecture-repository-root}/requirements/data/requirements/REQ-0069-pres
 .Target placement and artifact flow. Production credentials never enter PR runners.
 image::{architecture-diagrams-root}/release-trust-boundaries.svg["Reviewed source enters protected release jobs; final packages pass isolated native qualification before artifact storage and channel delivery.",width=760]
 
-* GitHub Actions is one execution adapter for version-controlled scripts. macOS jobs use `macos-latest` and record resolved image, architecture and toolchain identity; additional runner/OS/architecture matrices are outside this increment. Portable checks use the same digest-pinned Linux tool image locally and in CI. Only macOS-specific host behavior and Apple tooling execute natively. Docker-steering integration tests remain host orchestration; ordinary tool containers receive neither a Docker socket nor a privileged nested daemon.
+* GitHub Actions is one execution adapter for version-controlled scripts. macOS jobs use `macos-latest` and record resolved image, architecture and toolchain identity; additional runner/OS/architecture matrices are outside this increment. Portable checks use the same digest-pinned Linux tool image locally and in CI. Apple and Windows jobs run platform-specific checks natively. Docker-steering integration tests remain host orchestration; ordinary tool containers receive neither a Docker socket nor a privileged nested daemon.
 * Qualification uses disposable synthetic workspaces, not personal data or credentials.
 * Supply credentials through supported CI environment variables only to authorized operations, never to dependency installation or ordinary tests. No automatic secret-manager access is introduced.
 * Distribute intended public packages only; signing material and private notarization/publication diagnostics stay outside them.
@@ -58,12 +57,12 @@ PR checks validate the declaration, source review, translations and affected tes
 PR packages are not production releases.
 After merge, determine affected checks and app-release impact before scheduling verification for the integrated source; PR results alone are insufficient.
 Pure developer-tool or documentation changes run their relevant checks without starting client verification or an app release.
-An app-release candidate still requires the complete macOS verification plan, including relevant shared suites, for its exact integrated inputs.
+A desktop release requires the macOS and Windows verification plans, including relevant shared suites, for the exact integrated inputs.
 Under the link:{architecture-repository-root}/requirements/data/foundations.md#platform-specific-verification[platform-specific verification constraint], target platform, execution host and test profile are separate inputs.
-macOS is the only active product target; its component suites report individual results.
-A Linux-hosted shared check contributes to that plan without becoming Linux product qualification, and missing native macOS execution cannot produce a complete passing result.
+The desktop checks run separately from the native iOS Simulator check. A signed TestFlight upload does not establish physical-device workflow qualification.
+Linux-hosted checks do not qualify a Linux product or replace native desktop checks.
 
-Failed shared or macOS qualification blocks publication.
+Failed shared, macOS or required Windows checks block publication.
 Missing prerequisites or evidence, failed cleanup and cancellation are not passing skips.
 Documentation/tooling-only changes need not publish an app, but an empty changelog does not establish that a release is unnecessary.
 Test app-impact selection independently of changelog contents.

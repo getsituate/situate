@@ -4,6 +4,7 @@ import {
   computed,
   defineAsyncComponent,
   nextTick,
+  onMounted,
   ref,
   shallowRef,
   useId,
@@ -43,13 +44,18 @@ const props = defineProps<{
   busy: boolean;
   error: unknown;
   inert?: boolean;
+  beginCreation?: boolean;
 }>();
 const emit = defineEmits<{
   back: [];
   opened: [];
   accent: [accent: Accent];
   analytics: [];
+  "creation-started": [];
 }>();
+const firstDayCreation = computed(
+  () => props.state.firstDayCreation ?? !props.state.mobile,
+);
 const creating = ref(false);
 const welcome = ref(false);
 const motionPaused = ref(false);
@@ -156,7 +162,7 @@ let removeOrigin: string | null = null;
 async function showCreation(): Promise<void> {
   await loadSetupFrame();
   creating.value = true;
-  welcome.value = true;
+  welcome.value = !(props.state.mobile && firstDayCreation.value);
   motionPaused.value = false;
   creationAccent.value = "violet";
   await nextTick();
@@ -246,6 +252,11 @@ function back(): boolean {
   }
   return false;
 }
+onMounted(async () => {
+  if (!props.beginCreation) return;
+  await showCreation();
+  emit("creation-started");
+});
 defineExpose({ back });
 </script>
 
@@ -270,6 +281,7 @@ defineExpose({ back });
       <SetupFrame
         v-else
         class="setup-entry-destination"
+        :first-day="firstDayCreation"
         @vue:mounted="focusCreation"
         continuous
         :step="0"
@@ -799,7 +811,7 @@ defineExpose({ back });
   outline-offset: var(--situate-focus-offset);
 }
 @media (max-width: 700px) {
-  .setup-entry-destination :deep(.frame-stage) {
+  .setup-entry-destination :deep(.frame-stage:where(:not(.quiet-stage))) {
     grid-template-rows: auto minmax(0, 1fr);
   }
   .setup-entry-destination :deep(.frame-art) {
@@ -819,6 +831,11 @@ defineExpose({ back });
   .setup-entry-destination :deep(.setup-steps) {
     margin-top: var(--situate-space-3);
     padding-bottom: 0;
+  }
+}
+@container (max-width: 700px) and (max-height: 500px) {
+  .setup-create :deep(.creation h1) {
+    font-size: var(--situate-text-lead);
   }
 }
 @container (max-width: 700px) and (max-height: 600px) {

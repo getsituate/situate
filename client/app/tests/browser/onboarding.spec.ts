@@ -26,11 +26,15 @@ test.afterEach(async ({ page }, info) => {
 });
 
 test(
-  "workspace overview starts welcome only on Create and proceeds directly to the five-step creation",
+  "workspace overview starts welcome only on Create and proceeds directly to the four-step creation",
   { tag: "@visual-desktop" },
   async ({ page, visual }) => {
     test.setTimeout(60_000);
-    await onboardingFixture(page, { startAtEntry: true, connected: false });
+    await onboardingFixture(page, {
+      startAtEntry: true,
+      connected: false,
+      flow: "firstDay",
+    });
     await page.setViewportSize({ width: 1280, height: 900 });
     await page.emulateMedia({ reducedMotion: "no-preference" });
     await page.goto("/");
@@ -62,7 +66,7 @@ test(
         exact: true,
       }),
     ).toBeFocused();
-    await expect(page.locator(".setup-steps li")).toHaveCount(5);
+    await expect(page.locator(".setup-steps li")).toHaveCount(4);
     await expect(page.locator(".setup-steps li.active")).toHaveAttribute(
       "aria-current",
       "step",
@@ -108,7 +112,7 @@ test(
     await expect(
       page.getByRole("heading", { name: "Choose a provider", exact: true }),
     ).toBeVisible({ timeout: 15_000 });
-    await expect(page.locator(".setup-steps li")).toHaveCount(5);
+    await expect(page.locator(".setup-steps li")).toHaveCount(4);
     await expect(page.locator(".setup-steps li").nth(1)).toHaveAttribute(
       "aria-current",
       "step",
@@ -596,8 +600,9 @@ for (const viewport of [
           exact: true,
         }),
       ).toBeInViewport({ ratio: 1 });
+      // WebKit can round the scroll boundary by a fraction of a CSS pixel.
       if (viewport.height !== 600)
-        await expect(explanation).toBeInViewport({ ratio: 1 });
+        await expect(explanation).toBeInViewport({ ratio: 0.999 });
       await visual.capture("onboarding.conversation.proposal");
       if (viewport.height === 600) {
         await dock(page)

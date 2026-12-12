@@ -2,6 +2,7 @@ import { reactive } from "vue";
 import { diagnosticsFor, type Context } from "../diagnostics";
 import { referenceKey, type ContentReference } from "./content-reference";
 import { resolveReference } from "./reference-operations";
+import { workspaceDescriptionTooLong } from "./workspace-documents";
 import {
   filesRequest,
   type DistributiveOmit,
@@ -467,6 +468,13 @@ export async function saveFile(
       options.choice === "external"
         ? (file.outcome?.external?.text ?? text)
         : text;
+    if (
+      options.choice !== "external" &&
+      workspaceDescriptionTooLong(file.path, submittedText)
+    ) {
+      file.error = "native.onboarding.storage.tooLarge";
+      return false;
+    }
     const logger = diagnosticsFor(session.id);
     const operation = logger.operation(
       "storage",

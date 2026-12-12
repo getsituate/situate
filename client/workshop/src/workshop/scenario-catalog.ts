@@ -7,6 +7,7 @@ import {
 import { scenarioBrowser as c } from "./content";
 
 import { recoveryPresets } from "../chat/recovery";
+import { conversationSetupStates } from "../onboarding/conversation-setup";
 
 type Definition = {
   name: keyof typeof c.screens;
@@ -116,28 +117,22 @@ const definitions = [
   {
     name: "onboardingAi",
     topic: "Onboarding",
-    states: ["first-entry-ai"],
+    states: ["first-entry-ai", "first-entry-model"],
   },
   {
-    name: "onboardingModel",
+    name: "onboardingExplanation",
     topic: "Onboarding",
-    states: ["first-entry-model", "first-entry-paused"],
+    states: ["first-day-explanation", "first-day-plugins"],
   },
   {
-    name: "onboardingConversation",
+    name: "onboardingContext",
     topic: "Onboarding",
-    states: [
-      "setup-conversation-brief",
-      "setup-conversation-fresh",
-      "setup-conversation-keep",
-      "setup-conversation-proposal",
-      "setup-conversation-import",
-      "setup-conversation-app",
-      "setup-conversation-blocked",
-      "setup-conversation-partial",
-      "setup-conversation-support",
-      "setup-conversation-finale",
-    ],
+    states: ["first-day-context"],
+  },
+  {
+    name: "workingMethod",
+    topic: "Onboarding",
+    states: ["first-day-working-method", "first-day-working-method-existing"],
   },
   {
     name: "tabs",
@@ -352,6 +347,11 @@ const definitions = [
   },
   { name: "formats", topic: "Settings", states: ["settings-formats"] },
   {
+    name: "workspaceContext",
+    topic: "Settings",
+    states: ["settings-workspace-context", "settings-workspace-context-empty"],
+  },
+  {
     name: "diagnostics",
     topic: "Settings",
     states: ["settings-diagnostics", "settings-diagnostics-empty"],
@@ -417,23 +417,41 @@ const definitions = [
   },
 ] as const satisfies readonly Definition[];
 
-export const scenarioCatalog = definitions.map((definition) => ({
-  id: definition.states[0],
-  label: c.screens[definition.name],
-  group: definition.topic,
-  states: definition.states.map((id) => {
-    const preset = scenarios.find((s) => s.id === id)!;
-    const label =
-      id in c.states
-        ? c.states[id as keyof typeof c.states]
-        : preset.label.replace(/^(Plugins|Chat) · /, "");
-    return { id, label: label.charAt(0).toUpperCase() + label.slice(1) };
+export interface CatalogScenario {
+  id: Scenario;
+  label: string;
+  group: Definition["topic"];
+  states: readonly { id: Scenario; label: string }[];
+}
+
+export const scenarioCatalog: readonly CatalogScenario[] = definitions.map(
+  (definition) => ({
+    id: definition.states[0],
+    label: c.screens[definition.name],
+    group: definition.topic,
+    states: definition.states.map((id) => {
+      const preset = scenarios.find((s) => s.id === id)!;
+      const label =
+        id in c.states
+          ? c.states[id as keyof typeof c.states]
+          : preset.label.replace(/^(Plugins|Chat) · /, "");
+      return { id, label: label.charAt(0).toUpperCase() + label.slice(1) };
+    }),
   }),
-}));
-export type CatalogScenario = (typeof scenarioCatalog)[number];
+);
+const unlistedSetup: CatalogScenario = {
+  id: "setup-conversation-brief",
+  label: "Guided setup conversation",
+  group: "Onboarding",
+  states: conversationSetupStates,
+};
+
 export function scenarioForState(id: Scenario): CatalogScenario {
+  const canonical = canonicalScenario(id);
+  if (unlistedSetup.states.some((state) => state.id === canonical))
+    return unlistedSetup;
   return scenarioCatalog.find((item) =>
-    item.states.some((state) => state.id === canonicalScenario(id)),
+    item.states.some((state) => state.id === canonical),
   )!;
 }
 export function matchingScenarios(query: string): CatalogScenario[] {

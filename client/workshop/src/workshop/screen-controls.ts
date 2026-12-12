@@ -1,6 +1,7 @@
 import callbackCopy from "../localization/en.auth-callback.json" with { type: "json" };
 import updateCopy from "../localization/en.updates.json" with { type: "json" };
 import historyCopy from "../localization/en.work-history.json" with { type: "json" };
+import firstDayCopy from "../localization/en.first-day.json" with { type: "json" };
 import setupConversationCopy from "../localization/en.setup-conversation.json" with { type: "json" };
 import { setupConversationScreen } from "../onboarding/conversation-setup";
 import { visibleFeedback } from "../dictation/model";
@@ -35,6 +36,7 @@ export type WorkshopScreen =
   | "components"
   | "setup-finale"
   | "first-entry"
+  | "first-day"
   | "onboarding"
   | "setup-conversation"
   | "tabs"
@@ -95,6 +97,7 @@ const screens: Record<WorkshopScreen, ScreenDefinition> = {
     controls: ["setup-finale"],
   },
   "first-entry": { label: "First visit", controls: ["first-entry"] },
+  "first-day": { label: firstDayCopy.scenario, controls: [] },
   onboarding: { label: "Onboarding", controls: ["onboarding"] },
   "setup-conversation": {
     label: setupConversationCopy.scenario,
@@ -126,8 +129,9 @@ export function currentScreen(state: Simulation): WorkshopScreen {
   )
     return "updates";
   if (
-    state.feature === "onboarding" &&
-    state.onboarding.finale.status === "playing"
+    state.firstDay?.finale.status === "playing" ||
+    (state.feature === "onboarding" &&
+      state.onboarding.finale.status === "playing")
   )
     return "setup-finale";
   if (
@@ -206,7 +210,8 @@ export function screenControls(state: Simulation) {
             ...(screen === "first-entry" && state.firstEntry.step === "create"
               ? ["folder" as const, "error" as const]
               : []),
-            ...(screen !== "onboarding" &&
+            ...(!state.firstDay &&
+            screen !== "onboarding" &&
             screen !== "setup-finale" &&
             (state.scenario.startsWith("onboarding-") ||
               state.firstEntry.created) &&
@@ -247,70 +252,79 @@ export function screenControls(state: Simulation) {
                           : state.settings.page === "about"
                             ? updateCopy.about
                             : updateCopy.controls.screenSettings
-          : screen === "setup-conversation"
-            ? setupConversationScreen(state.setupConversation)
-            : state.dictationNavigation
-              ? dictationCopy.controls.warning
-              : dictationNotice
-                ? dictationCopy.controls.notice
-                : screen === "onboarding"
-                  ? state.onboarding.step === "samples"
-                    ? state.onboarding.importFile
-                      ? resultCopy.controls.fileScreen
-                      : resultCopy.controls.overviewScreen
-                    : state.onboarding.instructionsOpen
-                      ? instructionsCopy.controls.screen
-                      : state.onboarding.methodInfo
-                        ? methodCopy.controls.dialogScreen.replace(
-                            "{method}",
-                            methodCopy.methods.find(
-                              (method) =>
-                                method.id === state.onboarding.methodInfo,
-                            )?.name ?? "",
-                          )
-                        : state.onboarding.step === "source-chat"
-                          ? state.onboarding.importHandoff.status === "playing"
-                            ? resultCopy.controls.state
-                            : sourceCopy.controls.screen
-                          : state.onboarding.step === "plan"
-                            ? supportCopy.controls.screen
-                            : `Onboarding · ${state.onboarding.step}`
-                  : modelChoices && conversation.ai.dialog === "model"
-                    ? aiScreenLabel(conversation.ai)
-                    : screen === "documents"
-                      ? documentScreenLabel(state.documents)
-                      : screen === "plugins" || embeddedChat
-                        ? pluginScreenLabel(
-                            embeddedChat
-                              ? {
-                                  ...state.plugins,
-                                  screen: "development",
-                                  developmentId: embeddedChat.id,
-                                }
-                              : state.plugins,
-                          )
-                        : screen === "settings"
-                          ? state.settings.page === "ai" && state.settings.setup
-                            ? aiScreenLabel(state.settings.setup)
-                            : state.settings.page === "appearance"
-                              ? `Settings · ${appearanceCopy.title} · ${appearanceCopy.colors[state.settings.accent]}`
-                              : state.settings.dialog === "rename"
-                                ? connectionCopy.renameTitle
-                                : state.settings.dialog === "disconnect"
-                                  ? `Disconnect ${connectionName(state.settings, state.settings.target)}`
-                                  : `Settings · ${categories.find((c) => c.id === state.settings.page)?.label}`
-                          : screen === "ai"
-                            ? aiScreenLabel(state.ai)
-                            : screen === "editor"
-                              ? editorScreenLabel(state.editor)
-                              : screen === "navigation"
-                                ? navigationScreenLabel(state.navigation)
-                                : topic?.maximized
-                                  ? "Tabs and panes · maximized pane"
-                                  : screens[screen].label,
+          : screen === "first-day"
+            ? state.firstDay?.stage === "brief"
+              ? firstDayCopy.startContext
+              : state.firstDay?.stage === "plugins"
+                ? firstDayCopy.pluginScreen
+                : firstDayCopy.startExplanation
+            : screen === "setup-conversation"
+              ? setupConversationScreen(state.setupConversation)
+              : state.dictationNavigation
+                ? dictationCopy.controls.warning
+                : dictationNotice
+                  ? dictationCopy.controls.notice
+                  : screen === "onboarding"
+                    ? state.onboarding.step === "samples"
+                      ? state.onboarding.importFile
+                        ? resultCopy.controls.fileScreen
+                        : resultCopy.controls.overviewScreen
+                      : state.onboarding.instructionsOpen
+                        ? instructionsCopy.controls.screen
+                        : state.onboarding.methodInfo
+                          ? methodCopy.controls.dialogScreen.replace(
+                              "{method}",
+                              methodCopy.methods.find(
+                                (method) =>
+                                  method.id === state.onboarding.methodInfo,
+                              )?.name ?? "",
+                            )
+                          : state.onboarding.step === "source-chat"
+                            ? state.onboarding.importHandoff.status ===
+                              "playing"
+                              ? resultCopy.controls.state
+                              : sourceCopy.controls.screen
+                            : state.onboarding.step === "plan"
+                              ? supportCopy.controls.screen
+                              : `Onboarding · ${state.onboarding.step}`
+                    : modelChoices && conversation.ai.dialog === "model"
+                      ? aiScreenLabel(conversation.ai)
+                      : screen === "documents"
+                        ? documentScreenLabel(state.documents)
+                        : screen === "plugins" || embeddedChat
+                          ? pluginScreenLabel(
+                              embeddedChat
+                                ? {
+                                    ...state.plugins,
+                                    screen: "development",
+                                    developmentId: embeddedChat.id,
+                                  }
+                                : state.plugins,
+                            )
+                          : screen === "settings"
+                            ? state.settings.page === "ai" &&
+                              state.settings.setup
+                              ? aiScreenLabel(state.settings.setup)
+                              : state.settings.page === "appearance"
+                                ? `Settings · ${appearanceCopy.title} · ${appearanceCopy.colors[state.settings.accent]}`
+                                : state.settings.dialog === "rename"
+                                  ? connectionCopy.renameTitle
+                                  : state.settings.dialog === "disconnect"
+                                    ? `Disconnect ${connectionName(state.settings, state.settings.target)}`
+                                    : `Settings · ${categories.find((c) => c.id === state.settings.page)?.label}`
+                            : screen === "ai"
+                              ? aiScreenLabel(state.ai)
+                              : screen === "editor"
+                                ? editorScreenLabel(state.editor)
+                                : screen === "navigation"
+                                  ? navigationScreenLabel(state.navigation)
+                                  : topic?.maximized
+                                    ? "Tabs and panes · maximized pane"
+                                    : screens[screen].label,
     editing:
       screen === "recovery" ||
       screen === "setup-conversation" ||
+      (screen === "first-day" && state.firstDay?.stage === "brief") ||
       screen === "components" ||
       (screen === "first-entry" && state.firstEntry.step === "create") ||
       (screen === "onboarding" &&
@@ -351,6 +365,7 @@ export function screenControls(state: Simulation) {
     canSetOutcome:
       screen !== "updates" &&
       screen !== "setup-conversation" &&
+      screen !== "first-day" &&
       screen !== "components" &&
       screen !== "setup-finale" &&
       (screen !== "first-entry" || state.firstEntry.step === "create") &&

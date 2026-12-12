@@ -82,6 +82,10 @@ import {
   type HistoryEntry,
 } from "./api";
 import { newMarkdownPath } from "./paths";
+import {
+  workspaceDescriptionTooLong,
+  workspaceDocumentKind,
+} from "./workspace-documents";
 import { diagnosticsFor } from "../diagnostics";
 import "./files.css";
 
@@ -93,6 +97,7 @@ const props = defineProps<{
   target?: FilePaneTarget;
   presentation?: PresentationValue;
   embedded?: boolean;
+  documentOnly?: { title: string };
 }>();
 const emit = defineEmits<{
   navigation: [event: MouseEvent];
@@ -105,6 +110,7 @@ const emit = defineEmits<{
 const visible = inject(paneVisibility, undefined);
 const actionErrorId = useId();
 const browserId = useId();
+const sourceErrorId = useId();
 const session = computed(() =>
   workspaceSession(props.workspaceId, props.pluginId),
 );
@@ -231,7 +237,9 @@ const browserSelection = computed(() => {
 const fileCount = computed(
   () =>
     (session.value.snapshot?.entries ?? []).filter(
-      (entry) => !entry.isDirectory,
+      (entry) =>
+        !entry.isDirectory &&
+        (props.pluginId || !workspaceDocumentKind(entry.path)),
     ).length,
 );
 const isMarkdown = computed(() =>
@@ -298,6 +306,7 @@ const entries = computed(() => {
     .map((file) => ({ path: file.path, isDirectory: false }));
   return [...stored, ...drafts]
     .filter((entry) => {
+      if (!props.pluginId && workspaceDocumentKind(entry.path)) return false;
       if (query.value)
         return entry.path
           .toLocaleLowerCase()
@@ -360,9 +369,16 @@ const needsDestination = computed(() =>
   ),
 );
 const saveErrorOpen = ref(false);
+const documentClosing = ref(false);
+const descriptionTooLong = computed(
+  () =>
+    !!file.value?.dirty &&
+    workspaceDescriptionTooLong(file.value.path, file.value.text),
+);
 const writeFailure = computed(() =>
   file.value?.dirty &&
   file.value.error &&
+  !descriptionTooLong.value &&
   !file.value.outcome &&
   !historical.value &&
   !historicalDeleted.value
@@ -557,7 +573,11 @@ watch(
     if (current !== generation) return;
     documentLoading.value = false;
     await restorePosition();
-    if (current === generation) restoring = false;
+    if (current === generation) {
+      restoring = false;
+      if (props.documentOnly)
+        (source.value ?? documentTitle.value)?.focus({ preventScroll: true });
+    }
   },
   { immediate: true },
 );
@@ -752,12 +772,33 @@ async function select(path: string, keepTree = false): Promise<void> {
   if (documentScroll.value) documentScroll.value.scrollTop = 0;
 }
 async function showTree(): Promise<void> {
+  if (props.documentOnly) return;
   treeOpen.value = true;
   historyOpen.value = false;
   await nextTick();
   filterControl.value?.element?.focus();
 }
 defineExpose({ showTree });
+async function closeDocument() {
+  if (!props.documentOnly || !file.value?.dirty) {
+    emit("leave");
+    return;
+  }
+  if (documentClosing.value) return;
+  const current = generation;
+  const pending = file.value;
+  documentClosing.value = true;
+  try {
+    const saved = await saveFile(session.value, pending);
+    if (current !== generation) return;
+    if (saved && !pending.dirty) emit("leave");
+    else if (pending.outcome) conflictOpen.value = true;
+    else if (descriptionTooLong.value) await switchDocumentMode("source");
+    else if (writeFailure.value) saveErrorOpen.value = true;
+  } finally {
+    documentClosing.value = false;
+  }
+}
 async function sourceMode(): Promise<void> {
   mode.value = "source";
   await nextTick();
@@ -1405,10 +1446,14 @@ async function recoverDeleted(operation: "restore" | "create"): Promise<void> {
     </p>
     <div
       class="file-layout"
-      :class="{ 'tree-open': treeOpen, 'history-open': historyOpen }"
+      :class="{
+        'tree-open': treeOpen && !documentOnly,
+        'history-open': historyOpen,
+      }"
       :style="{ '--file-browser-width': `${browserWidth}px` }"
     >
       <div
+        v-if="!documentOnly"
         v-show="treeOpen"
         :id="browserId"
         class="file-browser"
@@ -1592,21 +1637,29 @@ async function recoverDeleted(operation: "restore" | "create"): Promise<void> {
             @click="emit('navigation', $event)"
           />
           <SituateIconButton
-            v-if="!treeOpen"
+            v-if="!treeOpen && !documentOnly"
             icon="split"
             :label="t('files.expandFileBrowser')"
             @click="showTree()"
           />
           <div class="document-location">
-            <p v-if="documentPath" data-localization-content="user">
+            <p
+              v-if="documentPath && !documentOnly"
+              data-localization-content="user"
+            >
               {{ documentFolder }}
             </p>
             <h3
               ref="documentTitle"
               tabindex="-1"
-              :data-localization-content="documentPath ? 'user' : undefined"
+              :data-localization-content="
+                documentPath && !documentOnly ? 'user' : undefined
+              "
             >
-              {{ itemName(documentPath) || t("navigation.files") }}
+              {{
+                documentOnly?.title ??
+                (itemName(documentPath) || t("navigation.files"))
+              }}
             </h3>
           </div>
           <SituateButton
@@ -1614,6 +1667,9 @@ async function recoverDeleted(operation: "restore" | "create"): Promise<void> {
               !documentLoading && !comparison && ((live && file) || historical)
             "
             class="document-mode text-button"
+            :class="{
+              'document-mode-with-label': documentOnly && mode === 'source',
+            }"
             variant="ghost"
             size="small"
             :title="modeAction"
@@ -1625,7 +1681,7 @@ async function recoverDeleted(operation: "restore" | "create"): Promise<void> {
           </SituateButton>
           <div class="document-actions">
             <SituateIconButton
-              v-if="documentPath && !pluginId"
+              v-if="documentPath && !pluginId && !documentOnly"
               class="document-chat"
               icon="chat"
               :label="t('files.newChatWithThisFile')"
@@ -1641,7 +1697,7 @@ async function recoverDeleted(operation: "restore" | "create"): Promise<void> {
               "
               @click="reference"
             /><SituateIconButton
-              v-if="documentPath"
+              v-if="documentPath && !documentOnly"
               ref="documentActionsControl"
               icon="more"
               :label="t('files.fileActions')"
@@ -1650,8 +1706,15 @@ async function recoverDeleted(operation: "restore" | "create"): Promise<void> {
               @click="openMenu($event, documentPath, false, true)"
             /><SituateIconButton
               icon="close"
-              :label="t('files.closeFiles')"
-              @click="emit('leave')"
+              :label="
+                t(
+                  documentOnly
+                    ? 'workspaceContext.closeDocument'
+                    : 'files.closeFiles',
+                )
+              "
+              :disabled="documentClosing"
+              @click="closeDocument"
             />
           </div>
         </header>
@@ -1732,8 +1795,20 @@ async function recoverDeleted(operation: "restore" | "create"): Promise<void> {
               {{ t("errorRecovery.review") }}
             </SituateButton>
           </div>
+          <p
+            v-else-if="descriptionTooLong && mode === 'read'"
+            class="file-notice"
+            role="status"
+          >
+            {{ t("native.onboarding.storage.tooLarge") }}
+          </p>
           <div
-            v-else-if="file?.error && !historical && !historicalDeleted"
+            v-else-if="
+              file?.error &&
+              !descriptionTooLong &&
+              !historical &&
+              !historicalDeleted
+            "
             class="file-notice"
             role="alert"
           >
@@ -1836,12 +1911,24 @@ async function recoverDeleted(operation: "restore" | "create"): Promise<void> {
                   t(isMarkdown ? 'files.markdownSource' : 'files.textSource')
                 "
                 :value="displayedText"
-                :readonly="!live || !writable"
+                :aria-invalid="descriptionTooLong || undefined"
+                :aria-describedby="
+                  descriptionTooLong ? sourceErrorId : undefined
+                "
+                :readonly="!live || !writable || documentClosing"
                 spellcheck="false"
                 @input="input"
                 @select="rememberSelection"
                 @scroll="rememberSelection"
               />
+              <p
+                v-if="descriptionTooLong"
+                :id="sourceErrorId"
+                class="file-notice"
+                role="status"
+              >
+                {{ t("native.onboarding.storage.tooLarge") }}
+              </p>
             </div>
             <pre
               v-else-if="!isMarkdown"

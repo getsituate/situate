@@ -9,6 +9,7 @@ import {
   watch,
 } from "vue";
 import SetupConversationControls from "../onboarding/SetupConversationControls.vue";
+import firstDayCopy from "../localization/en.first-day.json";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import {
   SituateButton,
@@ -45,6 +46,7 @@ import TabsControls from "../tabs/TabsControls.vue";
 import EditorControls from "../editor/EditorControls.vue";
 import DocumentsControls from "../documents/DocumentsControls.vue";
 import AiControls from "../ai/AiControls.vue";
+import { applyOutcome, cloneAiState } from "../ai/model";
 import OnboardingControls from "../onboarding/OnboardingControls.vue";
 import FinaleControls from "../workspaces/setup-journey/finale/FinaleControls.vue";
 import FirstEntryControls from "../workspaces/FirstEntryControls.vue";
@@ -210,6 +212,41 @@ watch(
   },
   { immediate: true },
 );
+watch(
+  [
+    () => state.value.epoch,
+    () => state.value.ai.screen,
+    () => state.value.ai.attempt,
+    () => state.value.firstEntry.check,
+    () => state.value.firstEntry.attempt,
+  ],
+  (_current, _previous, cleanup) => {
+    const { firstDay, firstEntry, ai, feature } = state.value;
+    if (!firstDay || firstDay.workspaceId || feature !== "ai") return;
+    if (firstEntry.check === "pending") {
+      const timer = setTimeout(
+        () =>
+          dispatch({
+            type: "first-entry",
+            action: {
+              type: "model-result",
+              ok: true,
+              attempt: firstEntry.attempt,
+            },
+          }),
+        450,
+      );
+      cleanup(() => clearTimeout(timer));
+    } else if (ai.screen === "connecting") {
+      const timer = setTimeout(() => {
+        const next = cloneAiState(state.value.ai);
+        applyOutcome(next, "success", ai.attempt);
+        dispatch({ type: "ai", state: next });
+      }, 450);
+      cleanup(() => clearTimeout(timer));
+    }
+  },
+);
 function value(event: Event): string {
   return (event.target as HTMLSelectElement).value;
 }
@@ -358,6 +395,16 @@ onBeforeUnmount(() => {
       />
       <p class="current-screen">
         Current screen: <strong>{{ context.label }}</strong>
+      </p>
+      <p
+        v-if="
+          state.firstDay &&
+          !state.firstDay.workspaceId &&
+          state.firstEntry.check !== 'verified'
+        "
+        class="help"
+      >
+        {{ firstDayCopy.reviewConnection }}
       </p>
       <SituateButton
         variant="secondary"
@@ -624,8 +671,12 @@ onBeforeUnmount(() => {
       />
       <FinaleControls
         v-if="context.controls.includes('setup-finale')"
-        :state="state.onboarding.finale"
-        @action="dispatch({ type: 'onboarding', action: $event })"
+        :state="state.firstDay?.finale ?? state.onboarding.finale"
+        @action="
+          state.firstDay
+            ? dispatch({ type: 'first-day', action: $event })
+            : dispatch({ type: 'onboarding', action: $event })
+        "
       />
       <OnboardingControls
         v-if="context.controls.includes('onboarding')"

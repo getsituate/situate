@@ -38,19 +38,26 @@ precondition(markerContents == ["workspace.json"])
 
 let newSetup = try NewWorkspaceDirectory(parentURL: root, name: "New Setup")
 let initialOnboarding = Data("{\"version\":1,\"record\":{\"step\":\"access\"}}\n".utf8)
-try newSetup.initialize(onboarding: initialOnboarding)
+let initialFirstDay = Data(#"{"version":1,"record":{"stage":"access"}}"#.utf8)
+try newSetup.initialize(onboarding: (initialOnboarding, initialFirstDay))
 let setupContents = try files.contentsOfDirectory(atPath: newSetup.url.path)
 let setupMarker = newSetup.url.appendingPathComponent(".situate")
 let setupMarkerContents = try files.contentsOfDirectory(atPath: setupMarker.path)
 let persistedOnboarding = try Data(
     contentsOf: setupMarker.appendingPathComponent("native-onboarding.json"))
 precondition(setupContents == [".situate"])
-precondition(Set(setupMarkerContents) == Set(["workspace.json", "native-onboarding.json"]))
+let persistedFirstDay = try Data(contentsOf: setupMarker.appendingPathComponent("first-day.json"))
+precondition(
+    Set(setupMarkerContents) == Set(["workspace.json", "native-onboarding.json", "first-day.json"]))
+precondition(persistedFirstDay == initialFirstDay)
 precondition(persistedOnboarding == initialOnboarding)
 precondition(WorkspaceIdentity.admit(at: newSetup.url) != nil)
 
 let incompleteSetup = try NewWorkspaceDirectory(parentURL: root, name: "Incomplete Setup")
-expectFailure { try incompleteSetup.initialize(onboarding: Data()) }
+expectFailure { try incompleteSetup.initialize(onboarding: (Data(), initialFirstDay)) }
+let missingFirstDay = try NewWorkspaceDirectory(parentURL: root, name: "Missing First Day")
+expectFailure { try missingFirstDay.initialize(onboarding: (initialOnboarding, Data())) }
+precondition(!files.fileExists(atPath: missingFirstDay.url.appendingPathComponent(".situate").path))
 precondition(!files.fileExists(atPath: incompleteSetup.url.appendingPathComponent(".situate").path))
 
 let originalIdentity = WorkspaceIdentity.admit(at: garden.url)!

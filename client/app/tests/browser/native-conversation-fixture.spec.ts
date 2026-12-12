@@ -80,7 +80,10 @@ test("sending in a new chat shows the message before native acceptance", async (
     aiHoldResponse: true,
   });
   await page.goto("/");
-  await page.getByLabel("New chat", { exact: true }).click();
+  await page
+    .getByRole("region", { name: "Conversations" })
+    .getByLabel("New chat", { exact: true })
+    .click();
   await page.evaluate(() => {
     const ipc = Reflect.get(window, "__TAURI_INTERNALS__");
     const invoke = ipc.invoke.bind(ipc);

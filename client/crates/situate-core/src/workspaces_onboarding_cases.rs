@@ -96,6 +96,40 @@ fn interruption_never_leaves_a_published_workspace_without_progress() {
 }
 
 #[test]
+fn first_day_pair_is_published_at_the_same_boundary() {
+    use crate::{
+        ai_storage::Storage,
+        first_day::{FirstDay, Stage},
+    };
+    for (point, published) in [(Checkpoint::Progress, false), (Checkpoint::Published, true)] {
+        let parent = tempfile::tempdir().unwrap();
+        let _guard = observe(move |current, _| {
+            if point == current {
+                return Err(io::Error::other("injected interruption"));
+            }
+            Ok(())
+        });
+        assert!(create_for_first_day(parent.path(), "Garden").is_err());
+        let root = parent.path().join("Garden").canonicalize().unwrap();
+        assert_eq!(root.join(".situate").exists(), published);
+        if published {
+            let workspace = inspect(&root).unwrap();
+            let legacy = OnboardingStorage::open(&root, &workspace.id)
+                .unwrap()
+                .load()
+                .unwrap();
+            assert_eq!(legacy.record, Some(OnboardingRecord::default()));
+            let storage = Storage::open(&root, &workspace.id).unwrap();
+            assert_eq!(FirstDay(&storage).stage().unwrap(), Some(Stage::Access));
+        }
+        assert_eq!(
+            create_for_first_day(parent.path(), "Garden").unwrap_err(),
+            "native.workspace.folder.exists"
+        );
+    }
+}
+
+#[test]
 fn failed_initial_writes_and_syncs_preserve_the_publication_boundary() {
     use Checkpoint::*;
     for point in [

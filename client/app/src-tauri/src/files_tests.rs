@@ -1,6 +1,26 @@
 use super::*;
 
 #[test]
+fn a_local_read_distinguishes_an_absent_document_from_empty_or_invalid_content() {
+    let root = workspace();
+    let empty = root.path().join("empty.md");
+    std::fs::write(&empty, "").unwrap();
+    assert_eq!(
+        read_local_if_present(root.path(), "empty.md").unwrap(),
+        Some(vec![])
+    );
+    assert_eq!(
+        read_local_if_present(root.path(), "missing.md").unwrap(),
+        None
+    );
+    assert_eq!(
+        read_local_if_present(root.path(), "absent/missing.md").unwrap(),
+        None
+    );
+    assert!(read_local_if_present(root.path(), "../elsewhere.md").is_err());
+}
+
+#[test]
 fn forced_update_retains_pending_edits_until_commit_and_releases_them_on_failure() {
     let session = Arc::new(Session::default());
     session

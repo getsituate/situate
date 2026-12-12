@@ -17,9 +17,11 @@ import {
   type FirstEntryAction,
 } from "./first-entry";
 import { setupCopy as c } from "./setup-content";
+import firstDayCopy from "../localization/en.first-day.json";
 import { setupStep } from "./setup-transition";
 const props = defineProps<{
   embedded?: boolean;
+  firstDay?: boolean;
   state: FirstEntryState;
   ai: AiState;
   onboarding: OnboardingState;
@@ -76,7 +78,7 @@ onMounted(focusHeading);
       <template #actions>
         <SituateButton
           variant="plain"
-          v-if="state.step !== 'paused'"
+          v-if="!firstDay && state.step !== 'paused'"
           @click="emit('action', { type: 'pause-setup' })"
         >
           {{ c.pause }}
@@ -96,7 +98,7 @@ onMounted(focusHeading);
         </main>
         <main v-else-if="modelStep" class="setup-card">
           <h1 tabindex="-1">{{ c.modelTitle }}</h1>
-          <p>{{ c.modelDetail }}</p>
+          <p>{{ firstDay ? firstDayCopy.modelDetail : c.modelDetail }}</p>
           <label v-if="manual" for="setup-model">{{ c.manualModel }}</label>
           <label v-else for="setup-model">{{ c.modelLabel }}</label>
           <SituateInput
@@ -158,7 +160,9 @@ onMounted(focusHeading);
             :connection-context="{ workspace, connected: [] }"
             @update:state="emit('ai', $event)"
           />
-          <p class="required">{{ c.required }}</p>
+          <p class="required">
+            {{ firstDay ? firstDayCopy.aiRequired : c.required }}
+          </p>
         </div>
         <slot v-else />
       </div>

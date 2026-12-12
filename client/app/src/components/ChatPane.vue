@@ -17,6 +17,18 @@ import { workspaceChat, workspaceChatConnections } from "../ai/chat";
 import { modelRequestError } from "../ai/request-errors";
 import type { ActionIssue } from "../ai/chat-recovery";
 import { isRetiredSetupQuestion } from "../onboarding/questions";
+import FirstSteps from "../onboarding/FirstSteps.vue";
+import {
+  firstDayState,
+  dismissFirstStep,
+  firstDayHasTasks,
+  recommendedFirstSteps,
+  remainingFirstSteps,
+  setFirstStepsVisible,
+  startFirstStepKey,
+  type FirstStepChoice,
+} from "../onboarding/first-day";
+import ErrorDialog from "../errors/ErrorDialog.vue";
 import {
   referenceKey,
   mergeReferences,
@@ -24,6 +36,11 @@ import {
 } from "../files/content-reference";
 import { filesRequest } from "../files/api";
 import { resolveReference } from "../files/reference-operations";
+import {
+  workspaceContextTarget,
+  workspaceDocumentKind,
+  workspaceReferenceLabel,
+} from "../settings/workspace-context";
 import type { PresentationValue, ViewTarget } from "../layout/navigation";
 import { paneVisibility } from "../layout/pane-visibility";
 import { openInNewTabKey } from "../layout/tab-navigation";
@@ -676,6 +693,142 @@ const presentedError = computed(() => {
     return undefined;
   return !unsaved.value && state?.error;
 });
+const startFirstStep = inject(startFirstStepKey, undefined);
+const firstDay = computed(() =>
+  startFirstStep && props.workspaceScope
+    ? firstDayState(props.workspaceScope)
+    : undefined,
+);
+const suppressFirstSteps = computed(() => {
+  const value = props.presentation;
+  return (
+    !!value &&
+    typeof value === "object" &&
+    "suppressFirstSteps" in value &&
+    value.suppressFirstSteps === true
+  );
+});
+const eligibleForFirstSteps = computed(() => {
+  const state = chat.value?.state;
+  const status = aiStatus.value;
+  const firstDayRecord = firstDay.value?.snapshot?.record;
+  const conversationId = props.conversationId;
+  if (
+    !conversationId ||
+    !state ||
+    props.fixedChatMode ||
+    suppressFirstSteps.value ||
+    development.value ||
+    hasHistory.value ||
+    awaitingHistory.value ||
+    awaitingAccess.value ||
+    accessNotice.value ||
+    accessReadError.value ||
+    loadError.value ||
+    state.error ||
+    state.selectionError ||
+    state.selectionUncertain ||
+    unsaved.value ||
+    state.running ||
+    state.submitting ||
+    state.pending.length ||
+    !status?.available ||
+    status.modelError ||
+    !(firstDay.value?.desiredVisibility ?? firstDayRecord?.showSuggestions) ||
+    Object.values(firstDayRecord?.started ?? {}).includes(conversationId)
+  )
+    return false;
+  return firstDayRecord?.stage === "complete";
+});
+const hasSavedTasks = ref<boolean | null>(null);
+watch(
+  [
+    () => props.workspaceScope,
+    () => props.conversationId,
+    () =>
+      visible.value &&
+      eligibleForFirstSteps.value &&
+      !firstDay.value?.snapshot?.record?.started.taskView,
+  ],
+  ([scope, , probe], _, cleanup) => {
+    hasSavedTasks.value = null;
+    if (!scope || !probe) return;
+    let active = true;
+    cleanup(() => {
+      active = false;
+    });
+    void firstDayHasTasks(scope).then((hasTasks) => {
+      if (active) hasSavedTasks.value = hasTasks;
+    });
+  },
+  { immediate: true },
+);
+const firstSteps = computed(() =>
+  eligibleForFirstSteps.value
+    ? remainingFirstSteps(
+        firstDay.value?.snapshot?.record,
+        hasSavedTasks.value,
+      ).filter((id) => !firstDay.value?.dismissing.has(id))
+    : [],
+);
+const recommendations = computed(() =>
+  recommendedFirstSteps(firstSteps.value, hasSavedTasks.value),
+);
+const firstStepsView =
+  useTemplateRef<InstanceType<typeof FirstSteps>>("firstStepsView");
+const firstStepsError = shallowRef<unknown>();
+watch(chat, () => {
+  firstStepsError.value = undefined;
+});
+async function startSuggestion(suggestion: FirstStepChoice) {
+  const { workspaceScope, conversationId } = props;
+  if (
+    !workspaceScope ||
+    !conversationId ||
+    !firstSteps.value.includes(suggestion)
+  )
+    return;
+  const source = chat.value;
+  try {
+    await startFirstStep?.(workspaceScope, conversationId, suggestion);
+  } catch (error) {
+    if (chat.value === source) firstStepsError.value = error;
+  }
+}
+async function hideSuggestion(suggestion: FirstStepChoice) {
+  const scope = props.workspaceScope;
+  if (!scope || !firstSteps.value.includes(suggestion)) return;
+  const source = chat.value;
+  firstStepsError.value = undefined;
+  try {
+    await Promise.all([
+      dismissFirstStep(scope, suggestion),
+      nextTick().then(() => {
+        if (
+          chat.value === source &&
+          visible.value &&
+          !firstStepsView.value?.focusRecommended()
+        )
+          composer.value?.focus();
+      }),
+    ]);
+  } catch (error) {
+    if (chat.value === source) firstStepsError.value = error;
+  }
+}
+async function hideFirstSteps() {
+  if (!props.workspaceScope) return;
+  const source = chat.value;
+  const saved = setFirstStepsVisible(props.workspaceScope, false);
+  await nextTick();
+  if (chat.value === source && visible.value) composer.value?.focus();
+  try {
+    await saved;
+  } catch {
+    if (chat.value === source)
+      firstStepsError.value = "firstSteps.visibilityFailed";
+  }
+}
 const providerRejected = computed(
   () => presentedError.value === "native.ai.protocol.providerRejected",
 );
@@ -757,6 +910,7 @@ function publishPresentation(): void {
     selectionDirection,
     greetingKey,
     greetingSeen: true,
+    ...(suppressFirstSteps.value ? { suppressFirstSteps: true } : {}),
     ...(dismissedProviderWork ? { dismissedProviderWork } : {}),
     ...(developmentPresentation.value !== null
       ? { development: developmentPresentation.value }
@@ -885,7 +1039,7 @@ async function openReference(
   try {
     let path = reference.path;
     if (reference.kind === "live") {
-      if (useDefaultApplication) {
+      if (useDefaultApplication && !workspaceDocumentKind(reference.path)) {
         const reply = await filesRequest({
           workspaceId: scope,
           operation: "openExternal",
@@ -900,6 +1054,14 @@ async function openReference(
       }
     }
     if (!current()) return;
+    const workspaceDocument =
+      reference.kind === "live" && workspaceDocumentKind(path);
+    if (workspaceDocument) {
+      const presentation = { workspaceDocument };
+      if (inNewTab) openInNewTab?.(workspaceContextTarget, presentation);
+      else emit("navigate", workspaceContextTarget, presentation);
+      return;
+    }
     const target: ViewTarget = {
       kind: "view",
       viewId: "files",
@@ -1123,11 +1285,23 @@ defineExpose({
           'has-history': hasHistory,
           'development-chat': development,
           'has-access-welcome': showAccessWelcome,
+          'has-first-steps': firstSteps.length > 0,
         }"
       >
         <div class="welcome">
+          <FirstSteps
+            v-if="firstSteps.length"
+            ref="firstStepsView"
+            class="first-steps-scroll"
+            :suggestions="firstSteps"
+            :recommended="recommendations"
+            :starting="firstDay?.starting ?? false"
+            @start="startSuggestion"
+            @dismiss="hideSuggestion"
+            @hide="hideFirstSteps"
+          />
           <ChatGreeting
-            v-if="!hasHistory && !accessNotice"
+            v-else-if="!hasHistory && !accessNotice"
             :text="development ? t('pluginDevelopment.welcome') : greetingText"
             :active="!greetingSeen"
             :covered="navigationOpen || (!!development && developmentCovered)"
@@ -1553,7 +1727,9 @@ defineExpose({
                         type="button"
                         class="reference-open"
                         :aria-label="
-                          t('references.open', { path: reference.path })
+                          t('references.open', {
+                            path: workspaceReferenceLabel(reference.path),
+                          })
                         "
                         @click="openReference(reference, true)"
                         @mousedown.middle.prevent="
@@ -1565,13 +1741,15 @@ defineExpose({
                           :enabled="mayHaveImagePreview(reference.path)"
                           :target="{ kind: 'reference', reference }"
                           :name="
-                            reference.path.split('/').at(-1) ?? reference.path
+                            workspaceReferenceLabel(reference.path)
+                              .split('/')
+                              .at(-1) ?? reference.path
                           "
                         >
                           <span class="draft-file">
                             <SituateIcon name="notes" />
                             <span data-localization-content="user">{{
-                              reference.path
+                              workspaceReferenceLabel(reference.path)
                             }}</span>
                             <span v-if="reference.kind === 'historical'">{{
                               t("references.historical")
@@ -1583,7 +1761,9 @@ defineExpose({
                         class="remove-attachment"
                         icon="close"
                         :label="
-                          t('references.remove', { path: reference.path })
+                          t('references.remove', {
+                            path: workspaceReferenceLabel(reference.path),
+                          })
                         "
                         @click="removeReference(reference)"
                       />
@@ -1624,6 +1804,11 @@ defineExpose({
         </div>
       </div>
     </component>
+    <ErrorDialog
+      :open="visible && !!firstStepsError"
+      :message="firstStepsError ? localizeError(firstStepsError) : ''"
+      @dismiss="firstStepsError = undefined"
+    />
     <SituateDialog
       v-if="questionPreview"
       class="question-preview-dialog"
@@ -1975,6 +2160,22 @@ h1:focus:where(html:not([data-input-modality="pointer"]) *) {
   flex: 0 0 auto;
   margin: auto;
   padding-bottom: 56px;
+}
+.has-first-steps .welcome {
+  display: flex;
+  flex: 0 1 auto;
+  flex-direction: column;
+  min-height: 0;
+  max-height: 100%;
+  padding-block-end: 0;
+}
+.first-steps-scroll {
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.has-first-steps .chat-footer {
+  flex: none;
 }
 .has-history {
   padding: 0;

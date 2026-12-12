@@ -7,6 +7,11 @@ export interface FinaleState {
   paused: boolean;
   run: number;
 }
+export type FinaleAction =
+  | { type: "finale-finish" }
+  | { type: "finale-pause" }
+  | { type: "finale-replay" }
+  | { type: "finale-time"; timeMs: number };
 export interface Rect {
   x: number;
   y: number;

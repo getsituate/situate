@@ -90,7 +90,10 @@ async function setup(writable = true) {
       return { status: "ok", document: { ...document(), path: request.path } };
     if (request.operation === "stage") return { status: "ok" };
     if (request.operation === "save")
-      return { status: "saved", document: document(request.text, "saved") };
+      return {
+        status: "saved",
+        document: { ...document(request.text, "saved"), path: request.path },
+      };
     throw new Error(`Unexpected operation: ${request.operation}`);
   });
   await loadWorkspace(session);
@@ -281,6 +284,29 @@ describe("retained file sessions", () => {
     await vi.advanceTimersByTimeAsync(4000);
     expect(file.text).toBe("# Original");
     expect(calls().map((call) => call.operation)).toEqual(["snapshot", "read"]);
+  });
+
+  it("retains an oversized workspace description as a draft until it fits the byte limit", async () => {
+    const { session } = await setup();
+    const path = ".situate-context-37eefda8-07a1-4ab9-a59c-101796c0d0dd.md";
+    const file = (await openFile(session, path, false))!;
+    const tooLong = "ä".repeat(8193);
+    editFile(session, file, tooLong);
+    expect(await saveFile(session, file)).toBe(false);
+    expect(calls().filter((call) => call.operation === "save")).toHaveLength(0);
+    expect(file).toMatchObject({
+      text: tooLong,
+      dirty: true,
+      recovery: "persisted",
+      error: "native.onboarding.storage.tooLarge",
+    });
+    const withinLimit = "ä".repeat(8192);
+    editFile(session, file, withinLimit);
+    expect(await saveFile(session, file)).toBe(true);
+    expect(calls().filter((call) => call.operation === "save")).toEqual([
+      expect.objectContaining({ path, text: withinLimit }),
+    ]);
+    expect(file.dirty).toBe(false);
   });
 
   it("applies exactly the successful saved merged content without changing the selected file", async () => {

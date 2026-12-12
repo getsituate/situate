@@ -37,12 +37,27 @@ window.mobileOnboardingSmoke = (() => {
       return state.ready && state.current?.name === name && state.current;
     }, "onboarding-workspace");
 
-  const entered = async (name) => {
-    const { id: scope } = await currentWorkspace(name);
+  const checkEntry = async (scope) => {
     await wait(async () => {
       const state = await snapshot();
       return visible(query(".topic-window")) && !state.onboarding;
     }, "onboarding-entered");
+    assert(
+      !query(".setup-frame, .setup-continuation, .setup-finale-overlay"),
+      "onboarding-guidance-replayed",
+    );
+    const access = await invoke("ai_status", { scope });
+    assert(
+      access.available &&
+        access.config?.provider === "openai" &&
+        access.selectedModel,
+      "onboarding-connection-not-retained",
+    );
+  };
+
+  const entered = async (name) => {
+    const { id: scope } = await currentWorkspace(name);
+    await checkEntry(scope);
     const record = await progress(scope);
     assert(
       scope.startsWith("ios-documents:") &&
@@ -53,10 +68,6 @@ window.mobileOnboardingSmoke = (() => {
         record.conversationId &&
         record.instructionRevision,
       "onboarding-not-retained",
-    );
-    assert(
-      !query(".setup-frame, .setup-continuation, .setup-finale-overlay"),
-      "onboarding-guidance-replayed",
     );
     const instructions = await invoke("files_request", {
       request: {
@@ -73,32 +84,14 @@ window.mobileOnboardingSmoke = (() => {
         ),
       "onboarding-working-method-not-retained",
     );
-    const access = await invoke("ai_status", { scope });
-    assert(
-      access.available &&
-        access.config?.provider === "openai" &&
-        access.selectedModel,
-      "onboarding-connection-not-retained",
-    );
     return record.conversationId;
   };
 
-  const exercise = async (info, stage) => {
-    stage("onboarding-create");
-    await click("Create a workspace");
-    await wait(() => {
-      const skip = query(".unfolding-place button.skip");
-      if (editable(skip)) skip.click();
-      return query("#workspace-parent")?.value;
-    }, "onboarding-default-location");
-    await fill("#workspace-name", info.onboardingWorkspace);
-    await click("Create workspace");
-    const { id: scope } = await currentWorkspace(info.onboardingWorkspace);
-    assert(
-      (await progress(scope))?.step === "access" && !query(".topic-window"),
-      "onboarding-access-not-required",
-    );
+  const context = "I review project notes on Fridays.";
+  const firstDay = (scope) => invoke("first_day_load", { scope });
+  const about = 'textarea[id$="-context"]';
 
+  const connect = async (info, stage) => {
     stage("onboarding-connect");
     await click("OpenAI");
     await click("API key");
@@ -106,7 +99,176 @@ window.mobileOnboardingSmoke = (() => {
     await click("Save AI access");
     stage("onboarding-check");
     await click("Check and continue");
+  };
 
+  const firstChat = async (info) => {
+    const { id: scope } = await currentWorkspace(info.onboardingWorkspace);
+    await checkEntry(scope);
+    if (info.phase === "guided") {
+      const newChat = await wait(
+        () => editable(query(".view-chooser .new-conversation")),
+        "onboarding-unsent-chat-replayed",
+      );
+      newChat.click();
+    }
+    await wait(
+      () =>
+        visible(query(".first-steps")) &&
+        editable(query(".chat-composer textarea")) &&
+        editable(query('[data-first-step="workingMethod"]')) &&
+        editable(query('[data-first-step="notes"]')),
+      "onboarding-first-steps",
+    );
+    const conversations = await invoke("ai_conversations", { scope });
+    assert(conversations.length === 0, "onboarding-unexpected-chats");
+    const { record } = await firstDay(scope);
+    assert(
+      record?.stage === "complete" &&
+        record.showSuggestions &&
+        !Object.keys(record.started).length &&
+        (await progress(scope))?.step === "complete",
+      "onboarding-first-day-not-retained",
+    );
+    const path = await invoke("workspace_context_document", { scope });
+    const reply = await invoke("files_request", {
+      request: { workspaceId: scope, operation: "read", path },
+    });
+    assert(
+      path.startsWith(".situate-context-") &&
+        reply.status === "ok" &&
+        reply.document.version.text === context,
+      "onboarding-workspace-context-not-retained",
+    );
+  };
+
+  const exercise = async (info, stage) => {
+    if (info.phase === "guided") {
+      stage("onboarding-reopen");
+      await firstChat(info);
+      query('[data-first-step="workingMethod"]').click();
+      await click("Show me");
+      await wait(
+        () =>
+          visible(query("[data-working-method-document]")) &&
+          query(".workspace-document-body")?.textContent.includes(context),
+        "onboarding-workspace-context",
+      );
+      await click("Open chat draft");
+      await wait(
+        () =>
+          editable(query(".chat-composer textarea"))?.value?.startsWith(
+            "Help me define a working method",
+          ),
+        "onboarding-unsent-draft",
+      );
+      return guided(info, stage);
+    }
+    if (info.phase === "onboarding") {
+      stage("onboarding-create");
+      await click("Create a workspace");
+      await wait(
+        () => query("#workspace-parent")?.value,
+        "onboarding-default-location",
+      );
+      assert(!query(".unfolding-place, .frame-art"), "onboarding-intro");
+      await fill("#workspace-name", info.onboardingWorkspace);
+      await click("Create workspace");
+    }
+    stage("onboarding-access");
+    const { id: scope } = await currentWorkspace(info.onboardingWorkspace);
+    const workspace = await snapshot();
+    const saved = await firstDay(scope);
+    assert(
+      scope.startsWith("ios-documents:") &&
+        workspace.onboarding &&
+        workspace.onboardingFlow === "firstDay" &&
+        saved.record?.stage === "access" &&
+        !saved.verified &&
+        !query(".topic-window"),
+      "onboarding-access-not-required",
+    );
+    await wait(
+      () => visible(query(".setup-access-panel")),
+      "onboarding-access-visible",
+    );
+    assert(
+      !query(".unfolding-place, .setup-finale-overlay"),
+      "onboarding-intro-replayed",
+    );
+    let rejection;
+    try {
+      await invoke("first_day_update", {
+        scope,
+        expectedRevision: saved.revision,
+        action: { type: "verified" },
+      });
+    } catch (error) {
+      rejection = String(error);
+    }
+    assert(rejection === "onboarding.modelCheckFailed", "unverified-access");
+
+    if (info.phase === "resume") {
+      stage("onboarding-resume");
+      await click("Check and continue");
+      const field = await wait(() => editable(query(about)), "about-resumed");
+      assert(field.value === context, "onboarding-context-lost");
+      await click("Open workspace");
+      stage("onboarding-chat");
+      await firstChat(info);
+      return scope;
+    }
+
+    await connect(info, stage);
+    stage("onboarding-overview");
+    await wait(
+      () =>
+        query(".setup-steps .active")?.textContent.includes(
+          "How Situate works",
+        ) &&
+        visible(query(".example-sources")) &&
+        query(".example-sources").textContent.includes("Project note") &&
+        query(".example-sources").textContent.includes("Task"),
+      "onboarding-note-and-task",
+    );
+    await click("Continue");
+    await wait(
+      () => query(".example-reply")?.textContent.includes("Read-only access"),
+      "onboarding-plugins",
+    );
+    await click("Continue");
+    stage("onboarding-about");
+    await fill(about, context);
+    assert(
+      query(".setup-steps .active")?.textContent.includes("About you"),
+      "onboarding-about-step",
+    );
+    await wait(async () => {
+      const current = await firstDay(scope);
+      return (
+        current.verified &&
+        current.record?.stage === "about" &&
+        current.record.context === context
+      );
+    }, "onboarding-context-saved");
+    return scope;
+  };
+
+  const guided = async (info, stage) => {
+    stage("onboarding-guided");
+    const parent = await invoke("smoke_parent");
+    await invoke("smoke_create_fixture", {
+      parent: parent.id,
+      name: info.guidedWorkspace,
+    });
+    const { id: scope } = await currentWorkspace(info.guidedWorkspace);
+    const workspace = await snapshot();
+    assert(
+      workspace.onboarding &&
+        !workspace.onboardingFlow &&
+        (await progress(scope))?.step === "access",
+      "onboarding-guided-not-required",
+    );
+    await connect(info, stage);
     const fresh = await wait(
       () => editable(query('input[id$="-fresh"]')),
       "onboarding-access-check-completed",
@@ -129,7 +291,7 @@ window.mobileOnboardingSmoke = (() => {
       if (finale) finale.click();
       return visible(query(".topic-window")) && !query(".setup-finale-overlay");
     }, "onboarding-finale");
-    const conversation = await entered(info.onboardingWorkspace);
+    const conversation = await entered(info.guidedWorkspace);
     await wait(async () => {
       const setup = await invoke("ai_conversation_snapshot", {
         scope,

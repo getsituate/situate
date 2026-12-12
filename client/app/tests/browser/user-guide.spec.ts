@@ -149,18 +149,6 @@ test("user guide is a pane view with article history and retained work @visual-d
   await expect(selectedTopic).toHaveCSS("appearance", "none");
   await expect(selectedTopic).toHaveCSS("box-shadow", "none");
   await visual.capture("guide.article");
-  const input = pane.locator(".guide-input pre");
-  await expect(pane.getByText("Example answer", { exact: true })).toBeVisible();
-  await expect(input).toHaveCSS("white-space", "pre-wrap");
-  const proseFont = await pane
-    .locator(".guide-prose")
-    .evaluate((element) => getComputedStyle(element).fontFamily);
-  await expect(input).toHaveCSS("font-family", proseFont);
-  await input.selectText();
-  expect(await page.evaluate(() => getSelection()?.toString())).toBe(
-    "I want one place for everyday tasks, projects at home, and notes I want to keep. I’d like to jot things down quickly and, when I sit down to plan my week, see what still needs doing.",
-  );
-  await page.evaluate(() => getSelection()?.removeAllRanges());
 
   const crossReference = pane.getByRole("link", {
     name: "Connect an AI provider",
@@ -248,6 +236,36 @@ test("user guide is a pane view with article history and retained work @visual-d
   await page.reload();
   await expect(overview).toBeVisible();
   await expect(draft).toHaveValue("Outline the weekend planting plan.");
+});
+
+test("working-method examples in the guide remain selectable", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await workspaceFixture(page, shellState);
+  await page.goto("/");
+  await openSettings(page);
+  await page.getByRole("button", { name: "User guide", exact: true }).click();
+  const guide = page.locator(".guide-view");
+  await guide
+    .getByRole("navigation", { name: "Topics" })
+    .getByRole("button", { name: guideTitle, exact: true })
+    .click();
+  await guide.getByRole("link", { name: "working rules", exact: true }).click();
+
+  const sample = guide.locator(".guide-input pre");
+  await expect(
+    guide.getByText("Example message", { exact: true }),
+  ).toBeVisible();
+  await expect(sample).toHaveCSS("white-space", "pre-wrap");
+  const proseFont = await guide
+    .locator(".guide-prose")
+    .evaluate((element) => getComputedStyle(element).fontFamily);
+  await expect(sample).toHaveCSS("font-family", proseFont);
+  await sample.selectText();
+  expect(await page.evaluate(() => getSelection()?.toString())).toBe(
+    "Update my working method: Keep new ideas for an existing project in its project note. Leave my current notes where they are.",
+  );
 });
 
 test(

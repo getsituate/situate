@@ -964,7 +964,17 @@ fn execute(
             if request.operation == Operation::InspectTasks {
                 markdown(path)?;
             }
-            let bytes = read_bytes(app, location, session.root.as_deref(), path)?;
+            let bytes = if let Some(root) = &session.root {
+                match read_local_if_present(root, path)? {
+                    Some(bytes) => bytes,
+                    None if request.operation == Operation::Read => {
+                        return Ok(json!({"status":"deleted"}));
+                    }
+                    None => return Err("native.files.operation.failed".into()),
+                }
+            } else {
+                read_bytes(app, location, None, path)?
+            };
             if text_from_bytes(&bytes)?.is_none() {
                 return if request.operation == Operation::Read {
                     Ok(json!({"status":"binary"}))
@@ -975,9 +985,7 @@ fn execute(
             let version = if let Some(store) = &mut session.store {
                 store.observe_text(path).map_err(err)?
             } else {
-                let text =
-                    String::from_utf8(read_bytes(app, location, session.root.as_deref(), path)?)
-                        .map_err(err)?;
+                let text = String::from_utf8(bytes).map_err(err)?;
                 TextVersion {
                     revision: "provider-read-only".into(),
                     text,
@@ -1952,22 +1960,31 @@ fn relative_resource(document: &str, target: &str) -> Result<String, String> {
     Ok(result)
 }
 pub(crate) fn read_local(root: &Path, path: &str) -> Result<Vec<u8>, String> {
+    read_local_if_present(root, path)?.ok_or_else(|| "native.files.operation.failed".into())
+}
+
+fn read_local_if_present(root: &Path, path: &str) -> Result<Option<Vec<u8>>, String> {
     use cap_fs_ext::{FollowSymlinks, OpenOptionsFollowExt, OpenOptionsSyncExt};
     use std::io::Read;
     let parts = safe_parts(path)?;
     let mut dir =
         cap_std::fs::Dir::open_ambient_dir(root, cap_std::ambient_authority()).map_err(err)?;
     for part in &parts[..parts.len() - 1] {
-        dir = cap_std::fs::Dir::from_std_file(
-            cap_primitives::fs::open_dir_nofollow(&dir.into_std_file(), Path::new(part))
-                .map_err(err)?,
-        );
+        let next =
+            match cap_primitives::fs::open_dir_nofollow(&dir.into_std_file(), Path::new(part)) {
+                Ok(dir) => dir,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+                Err(error) => return Err(err(error)),
+            };
+        dir = cap_std::fs::Dir::from_std_file(next);
     }
     let mut options = cap_std::fs::OpenOptions::new();
     options.read(true).follow(FollowSymlinks::No).nonblock(true);
-    let file = dir
-        .open_with(parts.last().unwrap(), &options)
-        .map_err(err)?;
+    let file = match dir.open_with(parts.last().unwrap(), &options) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(err(error)),
+    };
     if !file.metadata().map_err(err)?.is_file() {
         return Err("native.files.read.regularOnly".into());
     }
@@ -1978,7 +1995,7 @@ pub(crate) fn read_local(root: &Path, path: &str) -> Result<Vec<u8>, String> {
     if bytes.len() > 16 * 1024 * 1024 {
         return Err("native.files.read.tooLarge".into());
     }
-    Ok(bytes)
+    Ok(Some(bytes))
 }
 fn working_method_version(
     app: &tauri::AppHandle,

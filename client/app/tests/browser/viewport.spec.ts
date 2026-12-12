@@ -1,5 +1,6 @@
 import { expect, test } from "./test";
 import { shellState, workspaceFixture } from "./workspace-fixture";
+import { onboardingFixture } from "./onboarding-fixture";
 
 test.use({ localizationMode: "real" });
 
@@ -17,7 +18,7 @@ test(
     await page.goto("/");
     await expect(page.locator(".topic-window")).toBeVisible();
     const viewport =
-      "width=device-width, initial-scale=1.0, minimum-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover";
+      "width=device-width, initial-scale=1.0, viewport-fit=cover";
     await expect(page.locator('meta[name="viewport"]')).toHaveAttribute(
       "content",
       browserName === "chromium"
@@ -35,23 +36,44 @@ test.describe("touch viewport", () => {
     viewport: { width: 390, height: 844 },
   });
 
-  test("pinching does not change the app's scale", async ({
+  test("pinching can magnify the onboarding text", async ({
     page,
     browserName,
   }) => {
     test.skip(browserName !== "chromium", "Pinch input requires Chromium CDP.");
-    await workspaceFixture(page, { ...shellState, mobile: true });
+    await onboardingFixture(page, { flow: "firstDay" });
     await page.goto("/");
-    await expect(page.locator(".topic-window")).toBeVisible();
+    await expect(
+      page.getByRole("heading", { name: "Choose a model" }),
+    ).toBeVisible();
     const cdp = await page.context().newCDPSession(page);
-    for (const scaleFactor of [2, 0.5]) {
-      await cdp.send("Input.synthesizePinchGesture", {
-        x: 195,
-        y: 422,
-        scaleFactor,
-        gestureSourceType: "touch",
+    const fingers = (distance: number) => [
+      { x: 195 - distance, y: 422, id: 1 },
+      { x: 195 + distance, y: 422, id: 2 },
+    ];
+    await cdp.send("Input.dispatchTouchEvent", {
+      type: "touchStart",
+      touchPoints: fingers(32),
+    });
+    for (const distance of [48, 64, 80, 96, 112, 128]) {
+      await cdp.send("Input.dispatchTouchEvent", {
+        type: "touchMove",
+        touchPoints: fingers(distance),
       });
-      expect(await page.evaluate(() => window.visualViewport?.scale)).toBe(1);
     }
+    await cdp.send("Input.dispatchTouchEvent", {
+      type: "touchEnd",
+      touchPoints: [],
+    });
+    await expect
+      .poll(() => page.evaluate(() => window.visualViewport?.scale ?? 0))
+      .toBeGreaterThan(1.5);
+    expect(
+      await page.evaluate(() =>
+        document.documentElement.style.getPropertyValue(
+          "--app-viewport-height",
+        ),
+      ),
+    ).toBe("");
   });
 });

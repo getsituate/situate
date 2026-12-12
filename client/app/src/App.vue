@@ -92,6 +92,7 @@ const OnboardingHost = defineAsyncComponent(loadOnboardingHost);
 const SetupFinale = defineAsyncComponent(
   () => import("./onboarding/SetupFinale.vue"),
 );
+import { mobileOnboarding } from "./onboarding/platform";
 import { creationTransition } from "./onboarding/creation-transition";
 import { useSetupTransition } from "./onboarding/use-setup-transition";
 import { panelExit, panelHandoff } from "./onboarding/setup-transition";
@@ -135,6 +136,7 @@ async function leaveCreation() {
 }
 const creationAccent = ref<import("./settings/accents").Accent>();
 let onboardingState: typeof import("./onboarding/session") | undefined;
+let firstDayState: typeof import("./onboarding/first-day") | undefined;
 import type { OnboardingRecord } from "./onboarding/types";
 const setupProgress =
   shallowRef<
@@ -154,7 +156,9 @@ watch(
       );
   },
 );
-provide(selectEnvironment, { mobile: computed(() => !!state.value?.mobile) });
+const mobile = computed(() => !!state.value?.mobile);
+provide(selectEnvironment, { mobile });
+provide(mobileOnboarding, mobile);
 const busy = ref(false);
 const closingAction = ref(false);
 const closingLogin = ref(false);
@@ -182,6 +186,7 @@ async function resumeAllPlugins() {
 }
 let pendingAction: Promise<void> | undefined;
 const entryVisible = ref(false);
+const replacementCreation = ref(false);
 const entryAnalyticsOpen = ref(false);
 const workspaceScope = computed(() =>
   entryVisible.value ? null : (state.value?.current?.id ?? null),
@@ -248,7 +253,7 @@ const onboarding =
 const developmentHandoffFailed = ref(false);
 const celebration = ref<{
   scope: string;
-  record: OnboardingRecord;
+  record?: OnboardingRecord;
   generation: number;
   ready: boolean;
   finished: boolean;
@@ -256,16 +261,21 @@ const celebration = ref<{
   scale: number;
 }>();
 let handoffGeneration = 0;
-let celebrationFocusScope: string | undefined;
+let celebrationFocus: { scope: string; firstSteps: boolean } | undefined;
 watch(
   [appShell, celebration],
   ([shell, pending]) => {
     if (shell && pending?.ready && pending.finished) void finishCelebration();
-    if (!pending && shell && celebrationFocusScope === workspaceScope.value) {
-      const scope = celebrationFocusScope;
+    if (
+      !pending &&
+      shell &&
+      celebrationFocus &&
+      celebrationFocus.scope === workspaceScope.value
+    ) {
+      const { scope, firstSteps } = celebrationFocus;
       const generation = handoffGeneration;
       const previousFocus = document.activeElement;
-      celebrationFocusScope = undefined;
+      celebrationFocus = undefined;
       // The async shell's v-show hook can still be queued in this post-flush pass.
       void nextTick(() => {
         if (
@@ -276,7 +286,7 @@ watch(
             document.activeElement === document.body) &&
           !document.querySelector('dialog[open], [aria-modal="true"]')
         )
-          shell.focusNavigation();
+          if (!firstSteps || !shell.focusFirstSteps()) shell.focusNavigation();
       });
     }
   },
@@ -352,11 +362,11 @@ function currentHandoff(scope: string, generation: number) {
   );
 }
 async function enterOnboardingApp(
-  record: OnboardingRecord,
+  record: OnboardingRecord | undefined,
   firstEntry: boolean,
 ) {
   const scope = state.value?.current?.id;
-  if (!scope || !record.instructionRevision) return;
+  if (!scope || (record && !record.instructionRevision)) return;
   if (celebration.value?.scope === scope) return;
   const generation = ++handoffGeneration;
   const showCelebration = firstEntry;
@@ -395,10 +405,7 @@ async function enterOnboardingApp(
     return;
   }
   developmentHandoffFailed.value = false;
-  if (celebration.value?.generation === generation) {
-    celebration.value.ready = true;
-    if (celebration.value.finished) void finishCelebration();
-  }
+  if (record) readyForCelebration(generation);
   try {
     layoutRuntime ??= await import("./layout/runtime");
     const ui = layoutRuntime.workspaceUi(scope);
@@ -407,17 +414,28 @@ async function enterOnboardingApp(
     const layout = ui.session.state.document?.layout;
     await refreshWorkspaceChats(scope);
     if (!currentHandoff(scope, generation)) return;
-    if (record.conversationId) {
+    if (record?.conversationId || (!record && firstEntry)) {
       const isCurrent = () =>
         currentHandoff(scope, generation) &&
         ui.session.state.document?.layout === layout;
       if (!isCurrent()) return;
       try {
-        await ui.coordinator.open(
-          { kind: "conversation", conversationId: record.conversationId },
-          undefined,
-          { isCurrent },
-        );
+        const target = record?.conversationId
+          ? ({
+              kind: "conversation",
+              conversationId: record.conversationId,
+            } as const)
+          : ({
+              kind: "new-conversation",
+              conversationId: await workspaceConversations(scope).create(),
+            } as const);
+        if (target.conversationId && isCurrent()) {
+          await ui.coordinator.open(
+            { kind: target.kind, conversationId: target.conversationId },
+            undefined,
+            { isCurrent },
+          );
+        }
       } catch (cause) {
         if (!isCurrent()) return;
         throw cause;
@@ -425,12 +443,22 @@ async function enterOnboardingApp(
       await ui.session.flush();
     }
     if (!currentHandoff(scope, generation)) return;
-    if (!showCelebration) await dispatchDevelopments(scope, record, generation);
+    if (!record) readyForCelebration(generation);
+    if (!showCelebration && record)
+      await dispatchDevelopments(scope, record, generation);
   } catch (cause) {
     if (!currentHandoff(scope, generation)) return;
     celebration.value = undefined;
     error.value = cause;
   }
+}
+function readyForCelebration(generation: number) {
+  if (celebration.value?.generation !== generation) return;
+  celebration.value.ready = true;
+  if (celebration.value.finished) void finishCelebration();
+}
+function enterFirstDay(firstEntry: boolean) {
+  return enterOnboardingApp(undefined, firstEntry);
 }
 async function finishOnboarding(record: OnboardingRecord) {
   const scope = state.value?.current?.id;
@@ -448,6 +476,8 @@ watch(
     if (
       scope &&
       scope === previousScope &&
+      !state.value?.onboardingFlow &&
+      !celebration.value &&
       previousStep &&
       previousStep !== "complete" &&
       step === "complete" &&
@@ -471,9 +501,14 @@ async function finishCelebration() {
     !currentHandoff(pending.scope, pending.generation)
   )
     return;
-  celebrationFocusScope = pending.scope;
+  celebrationFocus = { scope: pending.scope, firstSteps: !pending.record };
   celebration.value = undefined;
-  await dispatchDevelopments(pending.scope, pending.record, pending.generation);
+  if (pending.record)
+    await dispatchDevelopments(
+      pending.scope,
+      pending.record,
+      pending.generation,
+    );
 }
 async function dispatchDevelopments(
   scope: string,
@@ -558,6 +593,11 @@ const lifecycle = new LifecycleCoordinator(
     if (await hasRunningProcesses(owned.map((id) => ({ id }))))
       throw new Error("native.ai.quit.responsesPending");
     await nextTick();
+    if (
+      !scopes ||
+      (workspaceScope.value && scopes.includes(workspaceScope.value))
+    )
+      await onboarding.value?.flush();
     if (localeSaving.value) throw new Error("native.recovery.failed");
     if (
       !scopes ||
@@ -596,6 +636,7 @@ async function refreshAfterRecovery(scopes: readonly string[]): Promise<void> {
   closeChats(retained);
   layoutRuntime?.retainWorkspaceUi(retained);
   onboardingState?.retainOnboarding(retained);
+  firstDayState?.closeFirstDay(retained);
   for (const session of retainedWorkspaces())
     if (scopes.includes(session.id)) releaseWorkspace(session);
   if (state.value?.current && scopes.includes(state.value.current.id))
@@ -631,13 +672,15 @@ async function readWorkspaceSnapshot(request: number): Promise<void> {
     const value = await snapshot();
     if (alive && request === revision) {
       if (value.open.length) layoutRuntime ??= await import("./layout/runtime");
-      if (value.current)
+      if (value.current) {
         onboardingState ??= await import("./onboarding/session");
+        firstDayState ??= await import("./onboarding/first-day");
+      }
       if (!alive || request !== revision) return;
       if (state.value?.current?.id !== value.current?.id) {
         developmentHandoffFailed.value = false;
         celebration.value = undefined;
-        celebrationFocusScope = undefined;
+        celebrationFocus = undefined;
         handoffGeneration++;
       }
       setupProgress.value = value.current
@@ -665,6 +708,7 @@ async function readWorkspaceSnapshot(request: number): Promise<void> {
       layoutRuntime?.retainWorkspaceUi(
         value.open.map((workspace) => workspace.id),
       );
+      firstDayState?.closeFirstDay(value.open.map((workspace) => workspace.id));
     }
   } catch (e) {
     if (alive && request === revision) error.value = e;
@@ -709,6 +753,8 @@ const run: RunAction = async (command, id, name, accent) => {
     "workspace",
     context,
   );
+  const creationSource =
+    command === "create" ? state.value?.current?.id : undefined;
   const focusBeforeClose = command === "close" ? document.activeElement : null;
   const shellBeforeClose = appShell.value;
   busy.value = true;
@@ -741,6 +787,7 @@ const run: RunAction = async (command, id, name, accent) => {
     await flushAppearance();
     if (ownsClosingFiles) {
       await nextTick();
+      await onboarding.value?.flush();
       await onboardingState?.onboardingSession(id!).flush();
       await saveChatDrafts(id);
       await flushLayouts(id);
@@ -773,7 +820,13 @@ const run: RunAction = async (command, id, name, accent) => {
     }
     operation.finish(changed ? "success" : "rejected");
     await refresh();
-    if (changed && creationPending.value && state.value?.onboarding)
+    if (
+      changed &&
+      creationPending.value &&
+      state.value?.onboarding &&
+      !(state.value.mobile && state.value.onboardingFlow === "firstDay") &&
+      state.value.current?.id !== creationSource
+    )
       await leaveCreation();
     return changed;
   } catch (e) {
@@ -818,6 +871,10 @@ async function showEntry(): Promise<void> {
       error.value = failure;
     }
   } else await run("entry");
+}
+function createReplacementWorkspace() {
+  replacementCreation.value = true;
+  entryVisible.value = true;
 }
 async function backToWorkspace(): Promise<void> {
   entryVisible.value = false;
@@ -1045,6 +1102,7 @@ onBeforeUnmount(() => {
   stopDictationListeners();
   stopUpdatesListeners();
   stopRecoveryLifecycle?.();
+  firstDayState?.closeFirstDay([]);
   alive = false;
   revision++;
   unlisten?.();
@@ -1191,6 +1249,8 @@ onBeforeUnmount(() => {
       :run="run"
       :busy="busy"
       :error="error"
+      :begin-creation="replacementCreation"
+      @creation-started="replacementCreation = false"
       @back="backToWorkspace"
       @opened="entryVisible = false"
       @analytics="entryAnalyticsOpen = true"
@@ -1202,9 +1262,13 @@ onBeforeUnmount(() => {
       :key="`${state.current.id}:${workspaceRenderEpoch}`"
       :scope="state.current.id"
       :workspace-path="state.current.display"
+      :flow="state.onboardingFlow"
       :notice="error"
       :workspace-name="displayWorkspaceName(state.current)"
       @enter="enterOnboardingApp"
+      @enter-first-day="enterFirstDay"
+      @create-workspace="createReplacementWorkspace"
+      @dismiss-notice="error = undefined"
       @workspaces="showEntry"
     />
     <AiSetup

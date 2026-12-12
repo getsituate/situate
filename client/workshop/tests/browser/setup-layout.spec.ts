@@ -24,7 +24,7 @@ test("the overview starts welcome only for creation and existing workspaces open
   await expect(
     preview.locator('.setup-steps [aria-current="step"]'),
   ).toContainText("Create a workspace");
-  await expect(preview.locator(".setup-steps li")).toHaveCount(5);
+  await expect(preview.locator(".setup-steps li")).toHaveCount(4);
   await preview.getByRole("button", { name: "Cancel", exact: true }).click();
   await expect(
     preview.getByRole("heading", { name: "Where would you like to begin?" }),
@@ -175,9 +175,9 @@ for (const [width, height] of [
       ["first-entry-create", "Create a workspace"],
       ["first-entry-ai", "Connect AI"],
       ["first-entry-model", "Connect AI"],
-      ["setup-conversation-brief", "Shape your working method"],
-      ["setup-conversation-import", "Bring your content"],
-      ["setup-conversation-support", "Set up support"],
+      ["first-day-explanation", "How Situate works"],
+      ["first-day-plugins", "How Situate works"],
+      ["first-day-context", "About you"],
     ]) {
       await selectScenario(page, scenario!);
       await expect(preview.locator(".setup-frame")).toHaveCount(1);
@@ -187,7 +187,7 @@ for (const [width, height] of [
       ).toContainText(current!);
       await expect(preview.locator(".actor svg")).toHaveCount(1);
       const panel = (await preview.locator(".setup-panel").boundingBox())!;
-      const art = (await preview.locator(".setup-illustration").boundingBox())!;
+      const art = await preview.locator(".setup-illustration").boundingBox();
       expect(
         await preview
           .locator(".setup-panel")
@@ -197,9 +197,14 @@ for (const [width, height] of [
       ).toBe(true);
       expect(panel.x).toBeGreaterThanOrEqual(0);
       expect(panel.x + panel.width).toBeLessThanOrEqual(width);
-      if (width > 700) expect(art.x + art.width).toBeLessThan(panel.x);
-      else if (await preview.locator(".frame-art").isVisible())
-        expect(art.y + art.height).toBeLessThanOrEqual(panel.y);
+      if (
+        scenario === "first-day-explanation" ||
+        scenario === "first-day-plugins"
+      )
+        await expect(preview.locator(".frame-art")).toBeHidden();
+      else if (art && width > 700)
+        expect(art.x + art.width).toBeLessThan(panel.x);
+      else if (art) expect(art.y + art.height).toBeLessThanOrEqual(panel.y);
       if (scenario === "first-entry-ai") {
         expect(
           await preview

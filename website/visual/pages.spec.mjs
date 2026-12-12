@@ -146,6 +146,7 @@ for (const [index, file] of routes.entries()) {
       [...references[index].slice(0, -1), references[index].at(-1) + ".png"],
       {
         fullPage: true,
+        timeout: 15_000,
       },
     );
   });

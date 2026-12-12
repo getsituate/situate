@@ -11,7 +11,7 @@ endif::[]
 
 Status:: accepted; native conversation ownership and complete product replacement of Pi with Rig selected
 Date:: 2026-11-03
-Current platform scope:: macOS only under link:{architecture-repository-root}/requirements/data/requirements/REQ-0012-platform-availability.md[REQ-0012]; iOS statements below retain earlier design context or evidence, not current delivery gates
+Current platform scope:: public downloads for macOS and Windows; internal TestFlight for iOS under link:{architecture-repository-root}/requirements/data/requirements/REQ-0012-platform-availability.md[REQ-0012]
 Implementation:: native owner, provider/tool adapters and frontend projections integrated; native application fixtures cover macOS and iOS Simulator paths; aggregate and release qualification remain open
 Storage refinement:: <<adr-0016,ADR-0016>> replaces the full-record v2 persistence representation with append-only conversation history; native execution ownership remains unchanged.
 Related decisions:: link:{architecture-docs-root}/09-architecture-decisions/0002-portable-workspace-credentials.adoc[ADR-0002], link:{architecture-docs-root}/09-architecture-decisions/ADR-0001-ui-orchestration.adoc[ADR-0001] and link:{architecture-docs-root}/09-architecture-decisions/ADR-0008-device-local-diagnostics.adoc[ADR-0008]
@@ -36,7 +36,7 @@ Moving the same mutable snapshot between processes, or adding a turn-status read
 The governing boundaries are:
 
 * link:{architecture-repository-root}/requirements/data/requirements/REQ-0011-work-on-topics-in-parallel.md[REQ-0011]: execution belongs to the open workspace and running application, not a visible pane; reopening after application exit waits for user interaction rather than replaying interrupted work.
-* link:{architecture-repository-root}/requirements/data/requirements/REQ-0012-platform-availability.md[REQ-0012]: at acceptance, macOS and iOS were the active MVP targets. The current scope is macOS-only; iOS, Windows, Linux desktop and Android are deferred goals, not additional implementation gates.
+* link:{architecture-repository-root}/requirements/data/requirements/REQ-0012-platform-availability.md[REQ-0012]: macOS and Windows are publicly available. iOS 26 or later is available to internal testers through TestFlight. Linux desktop and Android remain deferred.
 * link:{architecture-repository-root}/requirements/data/requirements/REQ-0015-connect-user-provided-models.md[REQ-0015]: keep device-local credential custody, supported access methods and explicit model selection. A replacement agent must not import its own global credentials or silently retry or switch providers.
 * link:{architecture-repository-root}/requirements/data/requirements/REQ-0005-record-process-history.md[REQ-0005] and link:{architecture-repository-root}/requirements/data/goals/GOAL-0004-decision-authority.md[GOAL-0004]: retain action outcomes and task scope; interruption does not establish that an external effect did not happen.
 * link:{architecture-repository-root}/requirements/data/foundations.md[Foundations]: plain JavaScript/Vue plugins, core-managed versioned writes, portable conversation content and separate device-local AI settings remain in force. Delivery complexity must fit a single developer.
@@ -118,7 +118,7 @@ Persistence, restart and interruption guarantees apply to records created by the
 === Platform qualification
 
 The original replacement qualification included macOS and iOS plus additional Windows, Linux and Android probes.
-Under the current macOS-only scope, qualify macOS; the other platform probes and recorded results are deferred references, not product or release gates.
+Verify affected behavior in the supported macOS, Windows and iOS clients. The original probes are historical evidence; they do not qualify current builds.
 
 == Maintenance and project continuity
 
@@ -196,21 +196,21 @@ Existing Vue plugin views retain their documented availability trade-off; truste
 
 == Platform assessment
 
-The ownership model fits the application-bound lifecycle on both active targets.
+The ownership model fits the application-bound lifecycle on macOS, Windows and iOS.
 That is an architectural assessment, not platform qualification of any engine or agent crate.
 
 [cols="1,3,3",options="header"]
 |===
 |Target |Assessment |Remaining constraint
-|macOS, active MVP
+|macOS, public release
 |An in-process native owner can outlive a UI reload without a server or separate agent executable. System JavaScriptCore and native Rust are credible candidates.
 |Qualify signed/release builds, workspace access, cancellation and independent concurrent conversations. No private API, extra executable-memory entitlement or new JIT requirement should be assumed necessary for the design.
-|iOS, active at acceptance; now deferred
+|iOS, internal TestFlight
 |Use a library inside the signed app, not a desktop CLI/subprocess deployment. JavaScriptCore is a documented system framework; Rust avoids an additional engine for the agent itself.
 |Neither choice grants indefinite background execution. Handle expiration, suspension, termination, protected storage and foreground return. Simulator success does not qualify a physical device. App Store compatibility of generated/downloaded plugin behavior remains a separate unresolved release concern.
-|Windows, deferred
+|Windows, public release
 |Native Rust avoids dependence on an Apple system framework. A QuickJS backend could also fit the same owner boundary.
-|JavaScriptCore is not a Windows system API. The reviewed `rquickjs` matrix labels MSVC engine support experimental. Reassess builds, process cancellation and packaging when this target returns to scope.
+|JavaScriptCore is not a Windows system API. The reviewed `rquickjs` matrix labels MSVC engine support experimental. Verify builds, process cancellation and packaging on Windows.
 |Linux desktop, deferred
 |Native Rust or a separately supplied JavaScript engine could implement the same service.
 |Do not assume JavaScriptCore is installed or that a particular system engine package/version is available. Reassess distribution and dependency terms. Linux CI does not establish desktop qualification.
@@ -226,7 +226,7 @@ A Rust implementation does not change those operating-system limits.
 Apple App Review Guidelines 2.5.1, 2.5.2 and 2.5.4 require public APIs and constrain executable functionality and background services.
 Using a documented scripting framework does not establish that generated plugins, downloaded scripts, arbitrary shell tools or the complete product will be accepted.
 Conversely, the browser-engine rule is not evidence that all non-browser embedded interpreters are prohibited.
-Review the shipped behavior and applicable rules before iOS release; do not claim approval from the engine choice or silently reduce the approved mobile scope.
+Before submitting for public App Store release, review the shipped behavior and applicable rules. Internal TestFlight does not establish App Review approval.
 
 == Implementation evidence
 
@@ -247,7 +247,7 @@ Source integration does not close these delivery gates:
 . Qualify Rig against synthetic, in-process model/tool fixtures, using the existing behavior-focused tests as the integration reference. Prove input ordering, steering/follow-up consumption, cancellation, error handling, tool-call/result pairing, compaction and context updates, direct tool execution and main/comment/title request separation.
 . Route provider requests through Situate's native operation admission, including credential and destination validation. Cover OpenAI Responses, direct ChatGPT, distinct Codex access, Anthropic, OpenRouter and custom/local endpoints without importing upstream authentication storage or enabling automatic retry/fallback. Existing provider qualification limits remain explicit.
 . Prove awaited persistence and failure propagation before effects, after tool cleanup and before run release. Source-level awaited hooks do not establish this contract, particularly where an event callback cannot return a storage error.
-. Build the selected minimal dependency closure for macOS and iOS device/simulator targets. Check public APIs, no-JIT operation where applicable, thread affinity, bounded cancellation, memory/stack behavior, app size and licenses/notices. No numerical performance threshold is selected here.
+. Build the selected minimal dependency closure for macOS, Windows and iOS device/simulator targets. Check public APIs, no-JIT operation where applicable, thread affinity, bounded cancellation, memory/stack behavior, app size and licenses/notices. No numerical performance threshold is selected here.
 . Review maintenance scope and upstream update strategy, including current review activity, release/API-change practices and ownership of the embedding surface. The original plan retained the Pi product path until the replacement passed the required gates. The source cutover is now integrated, but this does not establish that those gates passed. Do not maintain an unbounded compatibility fork or two production implementations by default.
 
 The resulting service needs regression evidence across the real UI/native/storage boundary:

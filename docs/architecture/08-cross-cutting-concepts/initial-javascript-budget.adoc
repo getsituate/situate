@@ -11,7 +11,7 @@ The initial code must stay within the uncompressed budget defined in link:{archi
 
 The uncompressed budget is a coarse safeguard against unexpected code growth, not a measured startup-performance limit.
 It requires deliberate review when legitimate functionality changes the startup cost; exceeding it fails the production build rather than removing code or features automatically.
-The gzip size is informational for the locally packaged macOS and iOS applications, whose startup does not require downloading frontend assets over the internet.
+The gzip size is informational for the locally packaged macOS, Windows and iOS applications, whose startup does not require downloading frontend assets over the internet.
 They do not constrain workspace content, conversation length, model size or the whole installer.
 The report follows static imports only; dynamic imports triggered during startup are not included in the initial graph.
 Smaller initial code is a useful performance safeguard, not a measurement or guarantee of startup latency; first use of a deferred feature can incur additional loading work.

@@ -41,9 +41,9 @@ If the previous VM cannot serve the latest committed state, keep traffic paused 
 ==== Distribution variants and update authority
 
 link:{architecture-repository-root}/docs/architecture/09-architecture-decisions/ADR-0011-build-time-distribution-variants.adoc[ADR-0011] selects build-time distribution variants instead of runtime installation-origin detection.
-The Apple release builder embeds `SITUATE_DISTRIBUTION=direct|external` before signing; only an explicit macOS direct build enables the native updater.
-The current MVP covers macOS direct distribution only. iOS App Store delivery is deferred and is not a current build, submission or release gate.
-Homebrew and other package-manager channels remain deferred, not prerequisites for either release.
+The Apple release builder embeds `SITUATE_DISTRIBUTION=direct|external` before signing. Only explicit direct builds on macOS and Windows enable the native updater.
+Both desktop clients ship through direct distribution. The release workflow also signs and uploads the internal iOS beta to TestFlight; public App Store release is separate.
+Homebrew and other package-manager channels remain deferred.
 The authoritative behavior is recorded in link:{architecture-repository-root}/requirements/data/requirements/REQ-0068-update-direct-desktop-installations.md[REQ-0068] and link:{architecture-repository-root}/requirements/data/requirements/REQ-0071-support-desktop-package-managers.md[REQ-0071].
 
 A distribution variant is a release configuration of the same application source and build pipeline, not a separate product platform or source fork.
@@ -74,17 +74,17 @@ The concrete replacement workflow remains open.
 |Build a separate Homebrew variant from the same source and pipeline; sign and notarize its own payload. The cask references that artifact, not the website DMG. No Homebrew build is introduced until the channel is selected for delivery.
 |Homebrew; no built-in checks, downloads or update promotion.
 
-|iOS App Store and TestFlight (deferred)
-|Retained build/export tooling is reference material only; no iOS delivery pipeline is selected for the current scope.
-|Apple's distribution services; no built-in updater.
+|iOS TestFlight (internal beta)
+|Sign the iOS 26+ archive and upload it to App Store Connect. Do not publish the IPA as a GitHub Release asset.
+|TestFlight; no built-in updater.
 
 |Mac App Store (optional, not selected)
 |Reuse application source with a store-specific export, signing and required sandbox configuration. Store eligibility of plugin execution and local process access needs separate assessment.
 |App Store; no built-in updater.
 
-|Windows website installer (deferred)
-|Build the Windows direct variant and package it in the selected installer and direct-update format.
-|Situate's built-in updater when Windows returns to active scope.
+|Windows website and GitHub Releases
+|Publish separate x64 and ARM64 NSIS installers. The website asks for confirmation before downloading an installer without an Authenticode signature.
+|Situate's built-in updater checks the Windows feed on getsituate.com and downloads the matching installer from GitHub Releases. Updater signatures are required even when Authenticode signing is absent.
 
 |Windows package manager or Microsoft Store (not selected, deferred)
 |Use an externally managed variant. Store/MSIX packaging may also require a separate wrapper and signing profile. Which managers can share an external variant remains open.
@@ -110,13 +110,13 @@ No package-manager identity needs to be selected or implemented for the MVP.
 
 ==== Direct updater
 
-The native Rust Tauri updater plugin handles direct macOS artifact downloads, version-bound signature verification and installation.
+Both desktop clients verify version-bound updater signatures. On macOS, the native Tauri updater plugin installs the application archive. On Windows, the native host verifies the downloaded installer before launching it.
 Situate bounds feed metadata to 1 MiB and a 30-second deadline, enforces HTTPS redirects, and passes accepted metadata through the plugin's version and target validation.
-Situate owns scheduling, application-lifetime update state, UI and reversible shutdown coordination rather than implementing a separate installer.
+Situate handles scheduling, update state, UI and shutdown coordination.
 The host integration resides in `client/app/src-tauri/src/updates/`; the plugin and signing-tool pins must remain compatible with version-bound signatures.
 Host tests and successful compilation do not establish signed native installation or relaunch qualification.
 Tauri documents a macOS application archive and a separate update signature; its required update signature is additional to Apple code signing and notarization.
-The release pipeline must create the updater container from the final signed, notarized and stapled direct-variant payload and verify that order before release publication.
+For macOS, the release pipeline must create the updater container from the final signed, notarized and stapled direct-variant payload and verify that order before release publication.
 The direct update feed must publish only direct-variant payloads, preserving update authority across updates.
 
 Scheduling, quiet notification and user-confirmed restart follow REQ-0068.
@@ -127,7 +127,7 @@ This gate is distinct from link:{architecture-repository-root}/docs/architecture
 
 If actions are running, the user must postpone installation or explicitly abort them.
 Each window prepares its file edits, drafts, layouts and dictation state; replacement can begin only after every participant confirms readiness.
-File sessions are finally closed only after successful replacement. Cancellation or a failure known to leave the bundle unchanged restores prepared sessions without replaying aborted actions.
+On macOS, file sessions are finally closed only after successful replacement. Cancellation or a failure known to leave the bundle unchanged restores prepared sessions without replaying aborted actions.
 The workspace-only *Close anyway…* escape path is unavailable during update preparation.
 See link:{architecture-repository-root}/docs/architecture/index.adoc#current-application-quit[application quit coordination] for the related window-preparation protocol; update installation additionally validates the selected artifact and replacement outcome.
 Native lifecycle and signed two-version update qualification are release gates.
@@ -162,7 +162,7 @@ Account for the pinned updater's peak memory and temporary disk use even when re
 
 ==== Update signing keys
 
-Use one dedicated updater-signing keypair for direct macOS updates, separate from Apple code-signing credentials.
+Use separate updater-signing keys for macOS and Windows. Keep them separate from Apple code-signing credentials. See link:{architecture-repository-root}/infrastructure/releases/README.md#windows-direct-releases[Windows key configuration].
 The operator stores the private key in 1Password and verifies account/key recovery before distributing updater-enabled builds.
 Only the public key is embedded in the application and may be committed to the repository.
 Supply private signing inputs through explicitly supported environment variables or a private key file; release scripts must not invoke 1Password, require its CLI or fetch secrets automatically.

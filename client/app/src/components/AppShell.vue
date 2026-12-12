@@ -77,6 +77,26 @@ import {
 } from "../layout/navigation";
 import ViewHost from "../layout/ViewHost.vue";
 import { guideNavigationKey } from "../user-guide/guide";
+import {
+  ensureFirstDayLoaded,
+  startFirstStep,
+  startFirstStepKey,
+  type FirstStep,
+} from "../onboarding/first-day";
+import { supportsFirstDay } from "../onboarding/platform";
+import GuideOverlay from "../onboarding/GuideOverlay.vue";
+import {
+  methodGuideStep,
+  type MethodPhase,
+} from "../onboarding/working-method-guide";
+import {
+  createWorkspaceContextChat,
+  readWorkspaceDocument,
+  workingMethodPath,
+  workspaceContextTarget,
+  type WorkspaceContextChat,
+} from "../settings/workspace-context";
+import { workspaceSession } from "../files/sessions";
 import WorkspaceLoading from "../layout/components/WorkspaceLoading.vue";
 const WorkspaceLayout = defineAsyncComponent(
   () => import("../layout/components/WorkspaceLayout.vue"),
@@ -196,7 +216,8 @@ watch(
   activeTarget,
   (target) => {
     if (
-      target?.kind !== "new-conversation" ||
+      (target?.kind !== "new-conversation" &&
+        target?.kind !== "conversation") ||
       target.conversationId !== composerFocus.value
     )
       composerFocus.value = undefined;
@@ -430,8 +451,10 @@ const reloadDialogControl = useTemplateRef<InstanceType<typeof SituateDialog>>(
 const reloadDialog = computed(() => reloadDialogControl.value?.element);
 watch(
   () => props.currentWorkspaceId,
-  () => {
+  (scope) => {
     ++workspaceGeneration;
+    if (scope && supportsFirstDay(scope, props.mobile))
+      void ensureFirstDayLoaded(scope).catch(() => undefined);
     composerFocus.value = undefined;
     investigationFocus.value = undefined;
     operationError.value = "";
@@ -773,10 +796,22 @@ async function revealConversation(conversationId: string): Promise<void> {
     throw new Error("plugins.workspaceUnavailable");
   await focusView();
 }
+function focusFirstSteps(): boolean {
+  const paneId = activeTab.value?.activePaneId;
+  const pane = [
+    ...(shell.value?.querySelectorAll<HTMLElement>("[data-pane]") ?? []),
+  ].find((element) => element.dataset.pane === paneId);
+  const heading = pane?.querySelector<HTMLElement>(
+    "[data-first-steps-heading]",
+  );
+  heading?.focus();
+  return !!heading && window.document.activeElement === heading;
+}
 defineExpose({
   back,
   mouseHistory,
   focusNavigation,
+  focusFirstSteps,
   showPlugins,
   showUpdates,
   revealConversation,
@@ -968,6 +1003,228 @@ async function openInNewTab(
     await focusView();
   }
   return true;
+}
+const methodTour = shallowRef<{
+  ticket: NavigationTicket;
+  sourceEntryId: string;
+}>();
+const methodPhase = ref<MethodPhase | "captureTask">("intro");
+const methodBusy = ref(false);
+const workingGuide = computed(() => {
+  const pane = methodTour.value?.ticket.address;
+  if (!pane) return undefined;
+  if (methodPhase.value === "captureTask")
+    return {
+      id: "captureTask",
+      anchors: [
+        {
+          selector: `[data-pane="${CSS.escape(pane.paneId)}"] .chat-composer textarea`,
+        },
+      ],
+      title: t("firstSteps.captureTask.label"),
+      text: t("firstSteps.captureTask.hint"),
+      action: t("firstSteps.captureTask.try"),
+    };
+  return methodGuideStep(methodPhase.value, pane.paneId);
+});
+type MethodTour = NonNullable<typeof methodTour.value>;
+function currentMethodTour(tour: MethodTour): boolean {
+  const address = tour.ticket.address;
+  return (
+    methodTour.value === tour &&
+    !!ui.value?.session.current(tour.ticket) &&
+    activeTab.value?.id === address?.tabId &&
+    activeTab.value?.activePaneId === address?.paneId
+  );
+}
+function onWorkspaceContext(): boolean {
+  const target = activeTarget.value;
+  return (
+    target?.kind === "view" &&
+    target.viewId === "settings" &&
+    target.contentId === "context"
+  );
+}
+function closeWorkingMethod(restoreFocus = true) {
+  const phase = methodPhase.value;
+  methodTour.value = undefined;
+  methodBusy.value = false;
+  if (!restoreFocus) return;
+  void nextTick(() => {
+    const selector =
+      phase === "captureTask"
+        ? '[data-first-step="captureTask"]'
+        : phase === "intro"
+          ? '[data-first-step="workingMethod"]'
+          : "[data-working-method-document] h3";
+    const pane = activeTab.value?.activePaneId;
+    shell.value
+      ?.querySelector(`[data-pane="${CSS.escape(pane ?? "")}"]`)
+      ?.querySelector<HTMLElement>(selector)
+      ?.focus();
+  });
+}
+watch([ui, activeEntry, activeTab, layoutError, methodBusy], () => {
+  const tour = methodTour.value;
+  if (!tour) return;
+  if (!currentMethodTour(tour) || layoutError.value) {
+    closeWorkingMethod(false);
+    return;
+  }
+  if (methodBusy.value) return;
+  const kept =
+    methodPhase.value === "document"
+      ? onWorkspaceContext()
+      : activeEntry.value?.id === tour.sourceEntryId;
+  if (!kept) closeWorkingMethod(false);
+});
+async function advanceWorkingMethod() {
+  const tour = methodTour.value;
+  if (!tour || !currentMethodTour(tour) || methodBusy.value) return;
+  if (methodPhase.value === "captureTask") {
+    const target = activeTarget.value;
+    closeWorkingMethod(false);
+    if (target?.kind === "conversation" || target?.kind === "new-conversation")
+      composerFocus.value = target.conversationId;
+    return;
+  }
+  methodBusy.value = true;
+  try {
+    if (methodPhase.value === "intro") {
+      const current = () => currentMethodTour(tour);
+      const opened = await open(
+        workspaceContextTarget,
+        tour.ticket,
+        { workspaceDocument: "method" },
+        current,
+      );
+      if (!current()) return;
+      if (!opened || !onWorkspaceContext()) {
+        closeWorkingMethod(false);
+        return;
+      }
+      methodPhase.value = "document";
+      return;
+    }
+    const current = () => currentMethodTour(tour) && onWorkspaceContext();
+    const file = await readWorkspaceDocument(
+      workspaceSession(tour.ticket.workspaceId),
+      workingMethodPath,
+    );
+    if (!current()) return;
+    const revision = file?.version.text.trim()
+      ? file.version.revision
+      : undefined;
+    await openFirstStepDraft(
+      tour.ticket.workspaceId,
+      "workingMethod",
+      current,
+      revision,
+    );
+    if (methodTour.value === tour) closeWorkingMethod(false);
+  } catch (error) {
+    if (currentMethodTour(tour)) {
+      closeWorkingMethod(false);
+      operationError.value = error;
+    }
+  } finally {
+    if (methodTour.value === tour) methodBusy.value = false;
+  }
+}
+
+provide(startFirstStepKey, async (scope, sourceId, suggestion) => {
+  const owner = ui.value;
+  const source = activeEntry.value;
+  const target = source?.target;
+  const layoutDocument = document.value;
+  if (
+    !owner ||
+    !source ||
+    !layoutDocument ||
+    owner.session.workspaceId !== scope ||
+    (target?.kind !== "conversation" && target?.kind !== "new-conversation") ||
+    target.conversationId !== sourceId
+  )
+    return;
+  const ticket = owner.session.capture();
+  const generation = workspaceGeneration;
+  const current = () =>
+    generation === workspaceGeneration &&
+    owner.session.current(ticket) &&
+    activeEntry.value?.id === source.id;
+  if (!current()) return;
+  if (suggestion === "workingMethod" || suggestion === "captureTask") {
+    methodPhase.value =
+      suggestion === "workingMethod" ? "intro" : "captureTask";
+    methodBusy.value = false;
+    methodTour.value = { ticket, sourceEntryId: source.id };
+    return;
+  }
+  await openFirstStepDraft(scope, suggestion, current);
+});
+function assertDraftTabAvailable() {
+  if ((document.value?.layout.tabs.length ?? 0) >= MAX_OPEN_TABS)
+    throw { key: "layoutUi.tabLimit", params: { count: MAX_OPEN_TABS } };
+}
+async function openRetainedDraft(
+  id: string | undefined,
+  generation: number,
+  current: () => boolean,
+  presentation?: PresentationValue,
+) {
+  if (!id || generation !== workspaceGeneration) return;
+  void conversations.value?.refresh();
+  if (!current()) return;
+  const result = await layout.value?.openInNewTab(
+    { kind: "conversation", conversationId: id },
+    presentation,
+    current,
+  );
+  if ((!result || result.status === "unavailable") && current())
+    throw new Error("firstSteps.startFailed");
+  const openedTarget = activeTarget.value;
+  if (
+    result?.status === "applied" &&
+    generation === workspaceGeneration &&
+    openedTarget?.kind === "conversation" &&
+    openedTarget.conversationId === id
+  )
+    composerFocus.value = id;
+}
+async function openFirstStepDraft(
+  scope: string,
+  suggestion: FirstStep,
+  current: () => boolean,
+  revision?: string,
+) {
+  assertDraftTabAvailable();
+  const generation = workspaceGeneration;
+  let id: string | undefined;
+  try {
+    id = await startFirstStep(scope, suggestion, !!revision, revision);
+  } catch {
+    throw new Error("firstSteps.startFailed");
+  }
+  await openRetainedDraft(id, generation, current);
+}
+
+async function startWorkspaceContextChat(
+  ticket: NavigationTicket,
+  request: WorkspaceContextChat,
+) {
+  const generation = workspaceGeneration;
+  const entry = activeEntry.value?.id;
+  const current = () =>
+    generation === workspaceGeneration &&
+    !!ui.value?.session.current(ticket) &&
+    activeEntry.value?.id === entry &&
+    onWorkspaceContext();
+  if (!current()) return;
+  assertDraftTabAvailable();
+  const id = await createWorkspaceContextChat(ticket.workspaceId, request);
+  await openRetainedDraft(id, generation, current, {
+    suppressFirstSteps: true,
+  });
 }
 type ChatList = NonNullable<typeof conversations.value>;
 const listFailure = shallowRef<{
@@ -1180,6 +1437,10 @@ const sidebarActions = {
                   (assignment: string) =>
                     developPlugin(ticket, undefined, assignment)
                 "
+                :on-workspace-context-chat="
+                  (request: WorkspaceContextChat) =>
+                    startWorkspaceContextChat(ticket, request)
+                "
                 :shortcuts="ui.shortcuts"
                 :workspace-name="workspaceName"
                 :appearance="appearance"
@@ -1338,6 +1599,15 @@ const sidebarActions = {
     >
       <AppSidebar v-if="!wide" v-bind="sidebar" drawer v-on="sidebarActions" />
     </SituateDialog>
+    <GuideOverlay
+      v-if="workingGuide && shell"
+      :scope="shell"
+      :step="workingGuide"
+      :close-label="t('firstSteps.method.close')"
+      :busy="methodBusy"
+      @close="closeWorkingMethod()"
+      @advance="advanceWorkingMethod"
+    />
     <ErrorDialog
       :open="!!archiveError"
       :message="t('chat.archiveChangeFailed')"

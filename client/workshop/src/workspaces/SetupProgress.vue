@@ -3,6 +3,7 @@ import { setupCopy as c } from "./setup-content";
 import type { SetupTransitionFrame } from "./setup-transition";
 const props = defineProps<{
   step: number;
+  steps?: readonly string[];
   transition?: SetupTransitionFrame;
 }>();
 const completed = (i: number) =>
@@ -19,9 +20,9 @@ const activation = (i: number) =>
 </script>
 <template>
   <nav :aria-label="c.progress" class="setup-steps">
-    <ol>
+    <ol :style="{ '--step-count': steps?.length ?? c.steps.length }">
       <li
-        v-for="(label, i) in c.steps"
+        v-for="(label, i) in steps ?? c.steps"
         :key="label"
         :class="{ active: i === step, done: completed(i) }"
         :aria-current="i === step ? 'step' : undefined"
@@ -191,7 +192,7 @@ li {
 @container setup-progress (max-width: 960px) {
   ol {
     display: grid;
-    grid-template-columns: repeat(5, minmax(0, 1fr));
+    grid-template-columns: repeat(var(--step-count), minmax(0, 1fr));
     gap: 16px;
   }
   li {

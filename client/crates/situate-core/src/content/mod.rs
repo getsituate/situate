@@ -815,6 +815,24 @@ pub fn discard_recovery_draft(root: &Path, path: &str) -> Result<()> {
     Ok(())
 }
 
+// This is an ordinary portable path so older clients also retain it in Git snapshots.
+pub fn workspace_context_path(root: &Path) -> Option<String> {
+    crate::workspace_identity::read(root).map(|id| format!(".situate-context-{id}.md"))
+}
+
+pub(crate) fn read_workspace_context(
+    root: &Path,
+    path: &str,
+    limit: u64,
+) -> Result<Option<TextVersion>> {
+    let dir = Dir::open_ambient_dir(root, ambient_authority())?;
+    match read_file_bounded(&dir, path, limit) {
+        Ok((bytes, _)) => text_version(bytes).map(Some),
+        Err(ContentError::Io(error)) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
 pub fn read_working_method(root: &Path) -> Result<Option<TextVersion>> {
     let root = Dir::open_ambient_dir(root, ambient_authority())?;
     let marker = child_dir(&root, ".situate")?;
@@ -853,6 +871,58 @@ pub fn list_content(root: &Path) -> Result<Vec<ContentEntry>> {
     append_working_method_entry(&marker, &mut entries)?;
     entries.sort_by(|a, b| a.path.cmp(&b.path));
     Ok(entries)
+}
+
+/// A negative result requires inspecting every candidate within the read budget.
+pub fn has_saved_task(root: &Path) -> Result<Option<bool>> {
+    const FILE_LIMIT: u64 = 1024 * 1024;
+    const SCAN_LIMIT: u64 = 16 * FILE_LIMIT;
+    const MAX_FILES: usize = 512;
+    let context = workspace_context_path(root);
+    let root = Dir::open_ambient_dir(root, ambient_authority())?;
+    let mut entries = Vec::new();
+    list_dir(&root, "", &mut entries)?;
+    let mut budget = SCAN_LIMIT;
+    let mut incomplete = false;
+    for (index, entry) in entries
+        .into_iter()
+        .filter(|entry| {
+            !entry.is_directory
+                && is_markdown(&entry.path)
+                && Some(entry.path.as_str()) != context.as_deref()
+        })
+        .enumerate()
+    {
+        if index == MAX_FILES || budget == 0 {
+            return Ok(None);
+        }
+        let limit = budget.min(FILE_LIMIT);
+        let (parent, name) = entry.path.rsplit_once('/').unwrap_or(("", &entry.path));
+        let bytes = (|| {
+            let mut dir = root.try_clone()?;
+            if !parent.is_empty() {
+                for part in parent.split('/') {
+                    dir = child_dir(&dir, part)?;
+                }
+            }
+            read_file_bounded(&dir, name, limit)
+        })();
+        let Ok((bytes, _)) = bytes else {
+            incomplete = true;
+            budget -= limit;
+            continue;
+        };
+        budget -= bytes.len() as u64;
+        let Ok(text) = std::str::from_utf8(&bytes) else {
+            continue;
+        };
+        if text.contains("situate-task-id")
+            && crate::metadata::inspect_tasks(text).is_ok_and(|tasks| !tasks.is_empty())
+        {
+            return Ok(Some(true));
+        }
+    }
+    Ok((!incomplete).then_some(false))
 }
 
 fn read_drafts(directory: &Dir) -> Result<Vec<Draft>> {

@@ -15,37 +15,22 @@ import {
 } from "../workspaces/setup-journey/finale/score";
 
 export const conversationSetupStates = [
-  {
-    id: "setup-conversation-brief",
-    label: "05 · Starting details",
-  },
-  {
-    id: "setup-conversation-fresh",
-    label: "05.1 · Start without existing content",
-  },
-  {
-    id: "setup-conversation-keep",
-    label: "05.2 · Keep an existing working method",
-  },
+  { id: "setup-conversation-brief", label: "Starting details" },
+  { id: "setup-conversation-fresh", label: "Start without existing content" },
+  { id: "setup-conversation-keep", label: "Keep an existing working method" },
   {
     id: "setup-conversation-proposal",
-    label: "05.3 · Review the working method in chat",
+    label: "Review the working method in chat",
   },
-  {
-    id: "setup-conversation-import",
-    label: "05.4 · Import running · guided view",
-  },
-  { id: "setup-conversation-app", label: "05.5 · Import running · app view" },
-  { id: "setup-conversation-blocked", label: "05.6 · Source unavailable" },
-  { id: "setup-conversation-partial", label: "05.7 · Partial import" },
+  { id: "setup-conversation-import", label: "Import running · guided view" },
+  { id: "setup-conversation-app", label: "Import running · app view" },
+  { id: "setup-conversation-blocked", label: "Source unavailable" },
+  { id: "setup-conversation-partial", label: "Partial import" },
   {
     id: "setup-conversation-support",
-    label: "05.8 · Import finished · support choices",
+    label: "Import finished · support choices",
   },
-  {
-    id: "setup-conversation-finale",
-    label: "05.9 · Existing finale · completed setup",
-  },
+  { id: "setup-conversation-finale", label: "Setup celebration" },
 ] as const;
 
 export type SetupPhase = "brief" | "method" | "import" | "support" | "done";

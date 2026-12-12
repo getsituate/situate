@@ -24,7 +24,7 @@ Users retain decision authority. Internal and external actions execute within th
 
 The application should remain meaningfully usable for free on one device with user-provided AI access. Users may still incur costs from their chosen model provider. Purchasing a Situate service is not required for this local use.
 
-macOS is the only active MVP target, delivered through the website DMG and direct updater. iOS, Windows, Linux desktop and Android are deferred and are not currently supported; no activation date or platform delivery sequence is committed. Supported macOS versions and additional delivery channels remain open. Plugin availability may differ by platform; those differences must be visible. See [platform availability](../requirements/data/requirements/REQ-0012-platform-availability.md) and [plugin compatibility](../requirements/data/requirements/REQ-0014-plugin-platform-compatibility.md).
+Situate is publicly available for macOS and Windows. The website offers a universal macOS DMG and Windows installers for x64 and ARM64. Both desktop apps receive direct updates. The iOS 26+ beta is distributed internally through TestFlight, not through the public App Store. Linux desktop and Android remain deferred. Plugin availability may differ by platform; those differences must be visible. See [platform availability](../requirements/data/requirements/REQ-0012-platform-availability.md) and [plugin compatibility](../requirements/data/requirements/REQ-0014-plugin-platform-compatibility.md).
 
 Two optional subscription services form the intended business model:
 

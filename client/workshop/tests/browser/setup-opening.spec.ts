@@ -39,7 +39,7 @@ test("opening reveals progress continuously and keeps the same rigid actor", asy
   const body = await preview
     .locator('[data-bend-part="body"]')
     .evaluate((el) => el.outerHTML);
-  await expect(preview.locator(".setup-steps li")).toHaveCount(5);
+  await expect(preview.locator(".setup-steps li")).toHaveCount(4);
   const playback = preview.evaluate(
     (duration) =>
       new Promise<{ time: number; height: number }[]>((resolve) => {

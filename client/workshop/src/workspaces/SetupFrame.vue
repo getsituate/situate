@@ -12,6 +12,9 @@ const props = defineProps<{
   finaleTime?: number;
   embedded?: boolean;
   focused?: boolean;
+  wide?: boolean;
+  withoutIllustration?: boolean;
+  steps?: readonly string[];
   continuous?: boolean;
   transition?: SetupTransitionFrame;
   opening?: OpeningFrame;
@@ -50,6 +53,8 @@ const uiStyle = computed(() =>
             {
               continuous,
               'focused-chat': focused,
+              'wide-panel': wide,
+              'without-illustration': withoutIllustration,
               'finale-frame': !!finale,
               'finale-compact': finale && finale.height < 450,
               'finale-tiny': finale && finale.height < 320,
@@ -93,6 +98,7 @@ const uiStyle = computed(() =>
           <SetupProgress
             v-if="step !== undefined"
             :step="step"
+            :steps="steps"
             :transition="transition"
             :style="{
               opacity: opening?.progressOpacity ?? progressReveal,
@@ -104,6 +110,7 @@ const uiStyle = computed(() =>
       <SetupProgress
         v-else-if="step !== undefined"
         :step="step"
+        :steps="steps"
         :transition="transition"
       />
       <div
@@ -114,8 +121,9 @@ const uiStyle = computed(() =>
         }"
       >
         <aside
+          v-if="!withoutIllustration"
           ref="art"
-          v-show="!focused"
+          v-show="!focused && !wide"
           class="frame-art"
           :style="finale ? { height: `${placeholderHeight}px` } : undefined"
         >
@@ -250,6 +258,16 @@ const uiStyle = computed(() =>
   position: sticky;
   top: 24px;
   margin-top: 16px;
+}
+.wide-panel .frame-stage,
+.without-illustration .frame-stage {
+  grid-template-columns: minmax(0, 1fr);
+}
+.wide-panel .setup-panel {
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  padding: 0;
 }
 .setup-panel {
   container: setup-task / inline-size;

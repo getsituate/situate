@@ -84,7 +84,8 @@ export function preflight(platform, desktopIssue = nativeDesktopIssue) {
 }
 
 export async function createIsolation(parent = tmpdir()) {
-  const root = await mkdtemp(join(parent, "situate-agent-e2e-"));
+  // Native workspace handles resolve aliases. Leave room for sccache's macOS socket under TMPDIR.
+  const root = await realpath(await mkdtemp(join(parent, "st-e2e-")));
   const owner = randomUUID();
   await writeFile(join(root, ".smoke-owner"), owner, {
     flag: "wx",
@@ -533,6 +534,14 @@ const nativeStages = new Set([
   "conversation-save-error",
   "assistant-stream-error",
   "observation-snapshot-failed",
+  "onboarding-access-not-rendered",
+  "onboarding-access-model-ready",
+  "workspace-context-open",
+  "workspace-context-save",
+  "workspace-context-description-not-saved",
+  "workspace-context-draft",
+  "workspace-context-reference",
+  "workspace-context-reference-draft-not-retained",
   ...["chat", "model"].flatMap((origin) =>
     [
       "history-read",

@@ -38,6 +38,104 @@ async function tick(time: number) {
   }
   await nextTick();
 }
+function resizableFrame(content: string) {
+  const observers = new Set<() => void>();
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      constructor(private callback: () => void) {}
+      observe() {
+        observers.add(this.callback);
+      }
+      disconnect() {
+        observers.delete(this.callback);
+      }
+    },
+  );
+  const view = mount(SetupFrame, {
+    attachTo: document.body,
+    props: { firstDay: true, step: 1 },
+    slots: { default: content },
+  });
+  function resize(height: number) {
+    Object.defineProperty(view.element, "clientHeight", {
+      configurable: true,
+      value: height,
+    });
+    for (const notify of observers) notify();
+  }
+  resize(700);
+  return { view, resize, observers };
+}
+
+it("centers an editable field only when shrinking leaves it behind the access footer", () => {
+  const { view, resize, observers } = resizableFrame(
+    '<div class="setup-access"><input><footer /></div>',
+  );
+  const field = view.get("input").element;
+  const scroll = vi.spyOn(field, "scrollIntoView");
+  vi.spyOn(view.element, "getBoundingClientRect").mockReturnValue(
+    new DOMRect(0, 0, 320, 500),
+  );
+  vi.spyOn(field, "getBoundingClientRect").mockReturnValue(
+    new DOMRect(0, 400, 300, 40),
+  );
+  const footer = vi.spyOn(view.get("footer").element, "getBoundingClientRect");
+  field.focus();
+  footer.mockReturnValue(new DOMRect(0, 440, 320, 60));
+  resize(500);
+  expect(scroll).not.toHaveBeenCalled();
+  footer.mockReturnValue(new DOMRect(0, 420, 320, 60));
+  resize(480);
+  expect(scroll).toHaveBeenCalledExactlyOnceWith({
+    block: "center",
+    inline: "nearest",
+  });
+  resize(600);
+  field.readOnly = true;
+  resize(400);
+  expect(scroll).toHaveBeenCalledOnce();
+  view.unmount();
+  expect(observers.size).toBe(0);
+});
+
+it("uses the nested entry viewport even without a footer and ignores non-text controls", () => {
+  const { view, resize } = resizableFrame(
+    '<div class="entry-layout"><textarea></textarea><input type="checkbox"></div>',
+  );
+  const field = view.get("textarea").element;
+  const scroll = vi.spyOn(field, "scrollIntoView");
+  vi.spyOn(
+    view.get(".entry-layout").element,
+    "getBoundingClientRect",
+  ).mockReturnValue(new DOMRect(0, 80, 320, 300));
+  vi.spyOn(field, "getBoundingClientRect").mockReturnValue(
+    new DOMRect(0, 60, 300, 80),
+  );
+  field.focus();
+  resize(500);
+  expect(scroll).toHaveBeenCalledOnce();
+  const checkbox = view.get("input").element;
+  checkbox.scrollIntoView = vi.fn();
+  checkbox.focus();
+  resize(300);
+  expect(checkbox.scrollIntoView).not.toHaveBeenCalled();
+});
+
+it("uses four steps with or without a managed progress reveal", async () => {
+  const view = mount(SetupFrame, {
+    props: { firstDay: true, step: 2, progressReveal: 1 },
+  });
+  expect(view.findAll("nav li")).toHaveLength(4);
+  expect(view.get("nav [aria-current]").element).toBe(
+    view.findAll("nav li")[2].element,
+  );
+  await view.setProps({ progressReveal: undefined });
+  expect(view.findAll("nav li")).toHaveLength(4);
+  await view.setProps({ step: undefined });
+  expect(view.find("nav").exists()).toBe(false);
+});
+
 function fixture(initial = 1) {
   const step = ref(initial),
     blocked = ref(false),

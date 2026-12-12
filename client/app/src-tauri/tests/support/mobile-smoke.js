@@ -38,7 +38,7 @@
       actual &&
       Object.keys(actual).length === Object.keys(expected).length &&
       Object.keys(expected).every((key) => actual[key] === expected[key]);
-    if (info.phase === "onboarding") {
+    if (["onboarding", "resume", "guided"].includes(info.phase)) {
       const scope = await window.mobileOnboardingSmoke.exercise(
         info,
         (value) => {
@@ -50,7 +50,7 @@
     }
     if (info.phase === "exercise") {
       await progress("onboarding-reopen");
-      await window.mobileOnboardingSmoke.entered(info.onboardingWorkspace);
+      await window.mobileOnboardingSmoke.entered(info.guidedWorkspace);
       stage = "workspace-parent";
       const parent = await invoke("smoke_parent");
       stage = "workspace-create";
@@ -408,7 +408,7 @@
       }, "migration-conversation-presentation");
       await progress("workspace-close");
       const closeArgs = { scope, conversation: `${conversation}-close` };
-      let closing;
+      let closing, pendingList;
       if (info.shellWorker) {
         await invoke("ai_create_conversation", {
           scope,
@@ -438,6 +438,11 @@
           () => invoke("mobile_smoke_shell_close_ready"),
           "close-shell-writing",
         );
+        // The list refresh waits for coordinated storage until the shell releases its write.
+        pendingList = invoke("ai_conversations", { scope }).then(
+          (rows) => rows.some((row) => row.id === closeArgs.conversation),
+          () => false,
+        );
       } else {
         closing = await startWorker(
           "hangClose",
@@ -461,6 +466,8 @@
       assert(window.nativeIOSCloseTrace, "close-trace-installed");
       window.nativeIOSCloseTrace.start();
       await progress("workspace-close-dialog");
+      const workspaceShell = document.querySelector(".app-shell");
+      assert(workspaceShell, "close-workspace-visible");
       const cancelling = await closeDialog();
       await progress("workspace-close-cancel");
       cancelling.querySelectorAll("button")[0].click();
@@ -471,23 +478,28 @@
           ),
         "cancel-close",
       );
-      if (!info.shellWorker) {
-        assert(
-          (await executor({ operation: "activity" })).runningActions > 0,
-          "cancel-kept-worker",
-        );
-      }
+      const activity = await window.nativeSmokeWait.invoke("plugin_executor", {
+        scope,
+        request: { operation: "activity" },
+      });
+      if (info.shellWorker)
+        assert(activity.runningActions === 0, "shell-is-not-a-plugin-worker");
+      else assert(activity.runningActions > 0, "cancel-kept-worker");
       await progress("workspace-close-confirm-dialog");
       const aborting = await closeDialog();
       await progress("workspace-close-drain");
+      assert(workspaceShell.isConnected, "cancel-kept-workspace");
       aborting.querySelectorAll("button")[1].click();
+      // A native snapshot takes the registry lock needed by the abort commands.
       await wait(
         async () =>
+          !workspaceShell.isConnected &&
           !(await invoke("workspace_snapshot")).open.some(
             (entry) => entry.id === scope,
           ),
         "workspace-closed",
       );
+      if (pendingList) assert(await pendingList, "close-list-refreshed");
       if (closing) {
         const closedWorker = await closing.outcome;
         assert(
