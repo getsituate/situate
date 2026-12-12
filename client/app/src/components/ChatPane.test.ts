@@ -10,12 +10,14 @@ import {
   closeFirstDay,
   loadFirstDay,
   startFirstStepKey,
+  type FirstDayRecord,
 } from "../onboarding/first-day";
 import { newOnboardingRecord } from "../onboarding/types";
 import { setupQuestion } from "../onboarding/questions";
 import { dictation, noticePresentation } from "../dictation/runtime";
 import { guideNavigationKey } from "../user-guide/guide";
 import type { PresentationValue } from "../layout/navigation";
+import { openInNewTabKey } from "../layout/tab-navigation";
 import { paneVisibility } from "../layout/pane-visibility";
 
 const mocks = vi.hoisted(() => ({
@@ -483,6 +485,255 @@ test("offers First Steps only in ready ordinary chats without history", async ()
   expect(wrapper.findComponent({ name: "ChatGreeting" }).exists()).toBe(true);
   expect(wrapper.get("textarea").element.value).toBe("Shared draft");
 });
+
+async function suggestionPane({
+  started = {},
+  hasTasks = false,
+  presentation,
+}: {
+  started?: FirstDayRecord["started"];
+  hasTasks?: boolean | Promise<boolean>;
+  presentation?: PresentationValue;
+} = {}) {
+  const chat = service();
+  chat.state.transcript = [];
+  services.set("one:topic", chat);
+  const record: FirstDayRecord = {
+    stage: "complete",
+    context: "",
+    showSuggestions: true,
+    started,
+  };
+  const update = vi.fn();
+  const start = vi.fn();
+  mocks.invoke.mockImplementation(async (command, args) => {
+    if (command === "first_day_load") return { revision: "initial", record };
+    if (command === "first_day_has_tasks") return hasTasks;
+    if (command === "first_day_update") return update(args);
+    return { files: [] };
+  });
+  await loadFirstDay("one");
+  const wrapper = mount(ChatPane, {
+    attachTo: document.body,
+    props: {
+      workspaceScope: "one",
+      conversationId: "topic",
+      embedded: true,
+      presentation,
+    },
+    global: { provide: { [startFirstStepKey]: start } },
+  });
+  await flushPromises();
+  return { wrapper, start, update, chat, record };
+}
+
+test.each([
+  [false, ["captureTask", "notes", "theme"]],
+  [true, ["taskView"]],
+] as const)(
+  "recommends the next steps with saved tasks: %s",
+  async (hasTasks, expected) => {
+    const { wrapper, start, chat } = await suggestionPane({
+      started: { workingMethod: "method" },
+      hasTasks,
+    });
+    const buttons = wrapper.findAll(".recommendations [data-first-step]");
+    expect(
+      buttons.map((button) => button.attributes("data-first-step")),
+    ).toEqual(expected);
+    await buttons[0].trigger("click");
+    expect(start).toHaveBeenCalledExactlyOnceWith("one", "topic", expected[0]);
+    expect(chat.send).not.toHaveBeenCalled();
+    expect(wrapper.get("textarea").element.value).toBe("Shared draft");
+  },
+);
+
+test("ignores a task probe completed after switching workspaces", async () => {
+  let finish!: (value: boolean) => void;
+  const pending = new Promise<boolean>((resolve) => {
+    finish = resolve;
+  });
+  const { wrapper, record } = await suggestionPane({
+    started: { workingMethod: "m" },
+    hasTasks: pending,
+  });
+  const other = service();
+  other.state.transcript = [];
+  services.set("two:topic", other);
+  mocks.invoke.mockImplementation(async (command) => {
+    if (command === "first_day_load") return { revision: "other", record };
+    if (command === "first_day_has_tasks") return true;
+    return { files: [] };
+  });
+  await loadFirstDay("two");
+  await wrapper.setProps({ workspaceScope: "two" });
+  await flushPromises();
+  expect(wrapper.find('[data-first-step="taskView"]').exists()).toBe(true);
+  finish(false);
+  await flushPromises();
+  expect(wrapper.find('[data-first-step="taskView"]').exists()).toBe(true);
+  expect(wrapper.find('[data-first-step="captureTask"]').exists()).toBe(false);
+});
+
+test.each([
+  { hydrated: false },
+  { running: true },
+  { submitting: true },
+  { unsaved: true },
+  { error: "native.ai.protocol.providerRejected" },
+  { selectionUncertain: true },
+  { selectionError: "references.unavailable" },
+])(
+  "does not offer suggestions while chat is unavailable: %j",
+  async (state) => {
+    const { wrapper, chat } = await suggestionPane();
+    expect(wrapper.find(".first-steps").exists()).toBe(true);
+    Object.assign(chat.state, state);
+    await nextTick();
+    expect(wrapper.find(".first-steps").exists()).toBe(false);
+  },
+);
+
+test("suppresses suggestions in a context chat and retains that choice in its presentation", async () => {
+  const { wrapper } = await suggestionPane({
+    presentation: { suppressFirstSteps: true },
+  });
+  expect(wrapper.find(".first-steps").exists()).toBe(false);
+  expect(mocks.invoke).not.toHaveBeenCalledWith(
+    "first_day_has_tasks",
+    expect.anything(),
+  );
+  const input = wrapper.get("textarea");
+  input.element.setSelectionRange(1, 3);
+  await input.trigger("select");
+  expect(wrapper.emitted("presentation")!.at(-1)![0]).toMatchObject({
+    suppressFirstSteps: true,
+    selectionStart: 1,
+    selectionEnd: 3,
+  });
+  await wrapper.setProps({ presentation: { suppressFirstSteps: false } });
+  expect(wrapper.find(".first-steps").exists()).toBe(true);
+});
+
+test("dismisses a suggestion immediately and focuses the next recommendation", async () => {
+  const { wrapper, update, start, record } = await suggestionPane();
+  let save!: () => void;
+  update.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        save = () =>
+          resolve({
+            revision: "saved",
+            record: { ...record, dismissed: ["workingMethod"] },
+          });
+      }),
+  );
+  await wrapper.get(".dismiss-suggestion").trigger("click");
+  await flushPromises();
+  expect(update).toHaveBeenCalledExactlyOnceWith({
+    scope: "one",
+    expectedRevision: "initial",
+    action: { type: "dismissSuggestion", suggestion: "workingMethod" },
+  });
+  expect(wrapper.find('[data-first-step="workingMethod"]').exists()).toBe(
+    false,
+  );
+  expect(document.activeElement).toBe(
+    wrapper.get('[data-first-step="captureTask"]').element,
+  );
+  save();
+  await flushPromises();
+  expect(wrapper.find('[data-first-step="workingMethod"]').exists()).toBe(
+    false,
+  );
+  expect(start).not.toHaveBeenCalled();
+});
+
+test("returns to the composer and greeting when the last suggestion is dismissed", async () => {
+  const { wrapper, record, update } = await suggestionPane({
+    started: {
+      workingMethod: "m",
+      taskView: "v",
+      theme: "t",
+      email: "e",
+      documents: "d",
+      plugins: "p",
+    },
+  });
+  update.mockResolvedValueOnce({
+    revision: "saved",
+    record: { ...record, dismissed: ["notes"] },
+  });
+  await wrapper.get(".dismiss-suggestion").trigger("click");
+  await flushPromises();
+  expect(wrapper.find(".first-steps").exists()).toBe(false);
+  expect(wrapper.findComponent({ name: "ChatGreeting" }).exists()).toBe(true);
+  expect(document.activeElement).toBe(wrapper.get("textarea").element);
+});
+
+test("hides suggestions without dismissing them or changing the draft", async () => {
+  const { wrapper, record, update } = await suggestionPane();
+  update.mockResolvedValueOnce({
+    revision: "hidden",
+    record: { ...record, showSuggestions: false },
+  });
+  await wrapper.get(".first-steps .dismiss").trigger("click");
+  await flushPromises();
+  expect(update).toHaveBeenCalledExactlyOnceWith({
+    scope: "one",
+    expectedRevision: "initial",
+    action: { type: "showSuggestions", visible: false },
+  });
+  expect(wrapper.find(".first-steps").exists()).toBe(false);
+  expect(document.activeElement).toBe(wrapper.get("textarea").element);
+  expect(wrapper.get("textarea").element.value).toBe("Shared draft");
+});
+
+test.each([
+  ['[data-first-step="notes"]', "startFailed"],
+  [".dismiss-suggestion", "dismissFailed"],
+  [".first-steps .dismiss", "visibilityFailed"],
+])(
+  "restores suggestions and reports %s failure in a dismissible dialog",
+  async (selector, error) => {
+    const { wrapper, update, start } = await suggestionPane();
+    update.mockRejectedValueOnce(new Error("offline"));
+    start.mockRejectedValueOnce(new Error("firstSteps.startFailed"));
+    await wrapper.get(selector).trigger("click");
+    await flushPromises();
+    expect(wrapper.get(".error-dialog [role=alert]").text()).toBe(
+      `⟦firstSteps.${error}⟧`,
+    );
+    await wrapper.get(".error-dialog button[autofocus]").trigger("click");
+    expect(wrapper.find(".error-dialog").exists()).toBe(false);
+    expect(wrapper.find(selector).exists()).toBe(true);
+  },
+);
+
+test.each([
+  '[data-first-step="notes"]',
+  ".dismiss-suggestion",
+  ".first-steps .dismiss",
+])(
+  "a late failure from %s does not interrupt the next chat",
+  async (selector) => {
+    const { wrapper, start, update } = await suggestionPane();
+    let fail!: () => void;
+    const pending = new Promise((_, reject) => {
+      fail = () => reject(new Error("firstSteps.startFailed"));
+    });
+    start.mockReturnValueOnce(pending);
+    update.mockReturnValueOnce(pending);
+    await wrapper.get(selector).trigger("click");
+    await flushPromises();
+    expect(start.mock.calls.length + update.mock.calls.length).toBe(1);
+    await wrapper.setProps({ conversationId: "other" });
+    fail();
+    await flushPromises();
+    expect(wrapper.find(".error-dialog").exists()).toBe(false);
+    expect(wrapper.text()).toContain("Earlier message");
+  },
+);
 
 function pane(props: Record<string, unknown> = {}, stubTranscript = true) {
   const wrapper = mount(ChatPane, {
@@ -1796,6 +2047,49 @@ test("reference chips navigate live and historical targets, remove only drafts a
   );
   expect(chat.send).not.toHaveBeenCalled();
 });
+test.each([
+  ["method", ".situate/working-method.md"],
+  ["about", ".situate-context-12345678-1234-4234-8234-123456789abc.md"],
+])(
+  "labels and opens the %s reference in workspace context instead of an external application",
+  async (kind, path) => {
+    const reference = { ...live, path };
+    const chat = service();
+    chat.state.draftReferences = [reference];
+    mocks.chat.mockReturnValue(chat);
+    mocks.files.mockResolvedValue({
+      status: "ok",
+      reference,
+      document: { path },
+    });
+    const openTab = vi.fn();
+    const wrapper = mount(ChatPane, {
+      props: { workspaceScope: "one", conversationId: "topic", embedded: true },
+      global: { provide: { [openInNewTabKey]: openTab } },
+    });
+    const chip = wrapper.get(".draft-references .reference-open");
+    expect(chip.text()).toContain(`⟦workspaceContext.${kind}⟧`);
+    expect(chip.text()).not.toContain(path);
+    const target = { kind: "view", viewId: "settings", contentId: "context" };
+    await chip.trigger("click");
+    await vi.dynamicImportSettled();
+    await flushPromises();
+    expect(wrapper.emitted("navigate")).toEqual([
+      [target, { workspaceDocument: kind }],
+    ]);
+    await chip.trigger("mousedown", { button: 1 });
+    await flushPromises();
+    expect(openTab).toHaveBeenCalledExactlyOnceWith(target, {
+      workspaceDocument: kind,
+    });
+    expect(mocks.files).not.toHaveBeenCalledWith(
+      expect.objectContaining({ operation: "openExternal" }),
+    );
+    await wrapper.get(".draft-references .remove-attachment").trigger("click");
+    expect(chat.removeReference).toHaveBeenCalledWith(reference);
+  },
+);
+
 test("an unresolved reference cannot navigate to a replacement at its old path", async () => {
   const wrapper = pane();
   await flushPromises();
