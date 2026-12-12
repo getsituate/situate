@@ -11,6 +11,7 @@ trap 'rm -rf -- "$ios_tools"' EXIT
 fetch_ios_tool() {
   local url=$1 archive=$2 sha256=$3
   curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+    --retry 3 --retry-all-errors --retry-max-time 180 --connect-timeout 15 --max-time 120 \
     --output "$archive" "$url"
   printf '%s  %s\n' "$sha256" "$archive" | shasum -a 256 --check
 }
