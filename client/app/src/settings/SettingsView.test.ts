@@ -7,6 +7,8 @@ import {
   type LocalizationSnapshot,
 } from "@situate/localization";
 import SettingsView from "./SettingsView.vue";
+import AppearanceSettings from "./AppearanceSettings.vue";
+import WorkspaceContextSettings from "../onboarding/WorkspaceContextSettings.vue";
 import { defaultAiSettings } from "../ai/settings";
 import { getStatus } from "../ai/api";
 import { invoke } from "@tauri-apps/api/core";
@@ -79,6 +81,84 @@ it("offers only Google and does not enable it when the test notice is dismissed"
     await notice.get("button").trigger("click");
     expect(wrapper.find("dialog").exists()).toBe(false);
     expect(invoke).toHaveBeenCalledExactlyOnceWith("google_experiment");
+  } finally {
+    wrapper.unmount();
+  }
+});
+
+it("routes workspace context actions and returns focus to the category on Back", async () => {
+  const startChat = vi.fn();
+  const wrapper = mount(SettingsView, {
+    props: {
+      ...props,
+      workspaceScope: "garden",
+      onWorkspaceContextChat: startChat,
+    },
+    attachTo: document.body,
+    global: { stubs: { WorkspaceContextSettings: true } },
+  });
+  try {
+    const category = wrapper
+      .findAll(".settings-categories button")
+      .find((button) => button.text().includes("Workspace context"))!;
+    await category.trigger("click");
+    expect(wrapper.emitted("navigate")).toEqual([
+      [{ kind: "view", viewId: "settings", contentId: "context" }],
+    ]);
+    await wrapper.setProps({ contentId: "context" });
+    expect(category.attributes("aria-current")).toBe("page");
+    expect(wrapper.get(".settings-page-heading").text()).toBe(
+      "Workspace context",
+    );
+    const context = wrapper.getComponent(WorkspaceContextSettings);
+    expect(context.props("scope")).toBe("garden");
+    expect(context.props("startChat")).toBe(startChat);
+    expect(context.props("focusDocument")).toBeUndefined();
+    await wrapper.setProps({ presentation: { workspaceDocument: "method" } });
+    expect(context.props("focusDocument")).toBe("method");
+    await wrapper.setProps({ presentation: { workspaceDocument: "other" } });
+    expect(context.props("focusDocument")).toBeUndefined();
+    const target = {
+      kind: "view",
+      viewId: "files",
+      contentId: "notes.md",
+    } as const;
+    context.vm.$emit("navigate", target);
+    expect(wrapper.emitted("navigate")?.[1]).toEqual([target]);
+    await wrapper.setProps({ workspaceScope: "other" });
+    const next = wrapper.getComponent(WorkspaceContextSettings);
+    expect(next.props("scope")).toBe("other");
+    expect(next.vm).not.toBe(context.vm);
+    await wrapper.get(".settings-back").trigger("click");
+    expect(wrapper.emitted("overview")).toEqual([[]]);
+    await wrapper.setProps({ contentId: undefined });
+    expect(document.activeElement).toBe(category.element);
+    await wrapper.setProps({ contentId: "appearance" });
+    expect(
+      wrapper.getComponent(AppearanceSettings).props("workspaceScope"),
+    ).toBe("other");
+  } finally {
+    wrapper.unmount();
+  }
+});
+
+it.each([
+  { mobile: true, workspaceScope: "garden" },
+  { mobile: false, workspaceScope: undefined },
+])("rejects workspace context outside a desktop workspace: %j", (options) => {
+  const wrapper = mount(SettingsView, {
+    props: { ...props, ...options, contentId: "context" },
+  });
+  try {
+    expect(wrapper.get(".settings-categories").text()).not.toContain(
+      "Workspace context",
+    );
+    expect(wrapper.findComponent(WorkspaceContextSettings).exists()).toBe(
+      false,
+    );
+    expect(wrapper.get(".settings-page-heading").text()).toBe(
+      "Language & formats",
+    );
   } finally {
     wrapper.unmount();
   }
