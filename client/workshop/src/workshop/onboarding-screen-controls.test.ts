@@ -1,9 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { currentScreen, screenControls } from "./screen-controls";
+import { scenarioForState } from "./scenario-catalog";
 import { scenarios, createSimulation, reduceSimulation } from "./simulation";
 
 describe("screen controls", () => {
-  it("offers only the ordered onboarding workflow and its current states", () => {
+  it("registers the onboarding starting states in order", () => {
     const entries = scenarios.filter(
       (scenario) => scenario.group === "Onboarding",
     );
@@ -12,36 +13,28 @@ describe("screen controls", () => {
       "first-entry-create",
       "first-entry-ai",
       "first-entry-model",
-      "first-entry-paused",
-      "setup-conversation-brief",
-      "setup-conversation-fresh",
-      "setup-conversation-keep",
-      "setup-conversation-proposal",
-      "setup-conversation-import",
-      "setup-conversation-app",
-      "setup-conversation-blocked",
-      "setup-conversation-partial",
-      "setup-conversation-support",
-      "setup-conversation-finale",
-    ]);
-    expect(entries.map(({ label }) => label.split(" · ")[0])).toEqual([
-      "01",
-      "02",
-      "03",
-      "04",
-      "04.1",
-      "05",
-      "05.1",
-      "05.2",
-      "05.3",
-      "05.4",
-      "05.5",
-      "05.6",
-      "05.7",
-      "05.8",
-      "05.9",
+      "first-day-explanation",
+      "first-day-plugins",
+      "first-day-context",
+      "first-day-working-method",
+      "first-day-working-method-existing",
     ]);
   });
+  it("preserves direct links to AI setup and the two steps that follow it", () => {
+    expect(scenarioForState("first-day-example").id).toBe("first-entry-ai");
+    expect(scenarioForState("first-entry-paused").id).toBe("first-entry-ai");
+    expect(
+      scenarioForState("first-day-explanation").states.map(({ id }) => id),
+    ).toEqual(["first-day-explanation", "first-day-plugins"]);
+    expect(currentScreen(createSimulation("first-day-example"))).toBe("ai");
+    expect(currentScreen(createSimulation("first-day-explanation"))).toBe(
+      "first-day",
+    );
+    const plugins = createSimulation("first-day-plugins");
+    expect(plugins.firstDay?.stage).toBe("plugins");
+    expect(screenControls(plugins).label).toBe("Build with plugins");
+  });
+
   it("follows navigation rather than the original scenario", () => {
     const initial = createSimulation("workspaces");
     const creation = reduceSimulation(initial, {

@@ -15,10 +15,9 @@ describe("plugin cards", () => {
         },
       });
       expect(card.attributes("data-plugin-id")).toBe(plugin.id);
-      expect(card.attributes("aria-labelledby")).toBe(
-        card.get("h3").attributes("id"),
-      );
-      expect(card.get("h3").text()).toBe(plugin.name);
+      const labelId = card.attributes("aria-labelledby");
+      expect(labelId).toBeTruthy();
+      expect(card.get("h3").get(`[id="${labelId}"]`).text()).toBe(plugin.name);
       expect(card.get(".plugin-card-top .plugin-availability").text()).toBe(
         "Enabled",
       );
@@ -57,14 +56,17 @@ describe("plugin cards", () => {
     });
     const content = card.get(".plugin-row-content").text();
     const actions = card.get(".plugin-card-actions").text();
-    await card.setProps({ illustrated: true });
+    await card.setProps({ illustrated: true, titleNote: "Example" });
     expect(card.find(".plugin-card-artwork svg").exists()).toBe(true);
     expect(card.findAll("h3")).toHaveLength(1);
-    expect(card.get(".plugin-row-content h3").text()).toBe(
+    const heading = card.get(".plugin-row-content h3");
+    const labelId = card.attributes("aria-labelledby");
+    expect(heading.get(`[id="${labelId}"]`).text()).toBe(
       pluginFixtures[1].name,
     );
+    expect(heading.text()).toContain("Example");
     expect(card.get(".plugin-card-actions").text()).toBe(actions);
-    await card.setProps({ illustrated: false });
+    await card.setProps({ illustrated: false, titleNote: undefined });
     expect(card.find(".plugin-card-artwork").exists()).toBe(false);
     expect(card.get(".plugin-row-content").text()).toBe(content);
     expect(card.get(".plugin-card-actions").text()).toBe(actions);

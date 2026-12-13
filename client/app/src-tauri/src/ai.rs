@@ -2307,6 +2307,34 @@ pub(crate) mod tests {
             }),
         }
     }
+    #[test]
+    fn only_a_pending_token_rotation_keeps_coordinated_access_and_the_credential_lock() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().canonicalize().unwrap();
+        std::fs::create_dir(path.join(".situate")).unwrap();
+        let contender = Storage::open(&path, "one").unwrap();
+        for (connection, rotating) in [
+            (connection(), false),
+            (browser_connection(u64::MAX), false),
+            (browser_connection(0), true),
+        ] {
+            let access = std::sync::Arc::new(());
+            let storage = Storage::open(&path, "one")
+                .unwrap()
+                .with_access_guard(access.clone());
+            let lock = storage.lock_credentials().unwrap();
+            let pending = native_model::rotation_access(&connection, lock, storage);
+            assert_eq!(
+                std::sync::Arc::strong_count(&access),
+                if rotating { 2 } else { 1 }
+            );
+            assert_eq!(contender.lock_credentials().is_err(), rotating);
+            drop(pending);
+            assert_eq!(std::sync::Arc::strong_count(&access), 1);
+            assert!(contender.lock_credentials().is_ok());
+        }
+    }
+
     #[tokio::test]
     async fn same_workspace_preparations_wait_for_rotated_credentials_while_other_scopes_proceed() {
         let directory = tempfile::tempdir().unwrap();

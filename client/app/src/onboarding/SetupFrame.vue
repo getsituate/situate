@@ -1,6 +1,15 @@
 <script setup lang="ts">
 import "@situate/localization/onboarding";
-import { computed, inject, nextTick, onMounted, ref, useId, watch } from "vue";
+import {
+  computed,
+  inject,
+  nextTick,
+  onMounted,
+  onBeforeUnmount,
+  ref,
+  useId,
+  watch,
+} from "vue";
 import { t } from "@situate/localization";
 import wordmark from "../../../../design/brand/assets/wordmark.svg";
 const finaleCopy = computed(() => ({
@@ -13,6 +22,7 @@ import SetupIllustration from "./SetupIllustration.vue";
 import type { SetupTransitionFrame } from "./setup-transition";
 import type { OpeningFrame } from "./setup-journey/opening";
 import { useSetupTransition } from "./use-setup-transition";
+import { mobileOnboarding } from "./platform";
 import { creationTransition } from "./creation-transition";
 const c = computed(() => ({ eyebrow: t("onboarding.frame.eyebrow") }));
 const props = defineProps<{
@@ -21,6 +31,7 @@ const props = defineProps<{
   initialFrom?: number;
   embedded?: boolean;
   focused?: boolean;
+  firstDay?: boolean;
   continuous?: boolean;
   transition?: SetupTransitionFrame;
   opening?: OpeningFrame;
@@ -34,6 +45,8 @@ const props = defineProps<{
 const root = ref<HTMLElement>(),
   art = ref<HTMLElement>(),
   panel = ref<HTMLElement>();
+const mobile = inject(mobileOnboarding, undefined);
+const quiet = computed(() => props.firstDay && mobile?.value);
 const creation = inject(creationTransition, undefined);
 const restoreTaskFocus = creation?.restoreFocus ?? ref(false);
 function taskBlur(event: FocusEvent) {
@@ -46,7 +59,11 @@ function taskBlur(event: FocusEvent) {
 const headingId = `finale-heading-${useId()}`;
 const clock = useSetupTransition(
   root,
-  () => !!props.paused || !!props.blocked || props.finaleTime !== undefined,
+  () =>
+    !!quiet.value ||
+    !!props.paused ||
+    !!props.blocked ||
+    props.finaleTime !== undefined,
   () => null,
 );
 const visualTransition = computed(
@@ -106,12 +123,47 @@ watch(
   },
   { flush: "pre", immediate: true },
 );
+let resize: ResizeObserver | undefined;
 onMounted(() => {
+  const frame = root.value;
+  if (props.firstDay && frame && typeof ResizeObserver !== "undefined") {
+    let previousHeight = frame.clientHeight;
+    resize = new ResizeObserver(() => {
+      const height = frame.clientHeight;
+      const shrank = height < previousHeight;
+      previousHeight = height;
+      const field = document.activeElement;
+      if (
+        shrank &&
+        field instanceof HTMLElement &&
+        frame.contains(field) &&
+        field.matches(
+          "textarea:not([readonly]), input:not([readonly],[type=radio],[type=checkbox])",
+        )
+      ) {
+        const fieldRect = field.getBoundingClientRect();
+        const scroller = field.closest(".entry-layout") ?? frame;
+        const viewport = scroller.getBoundingClientRect();
+        const footer = frame.querySelector(
+          ".setup-bottom-actions, .setup-access > footer",
+        );
+        const bottom = Math.min(
+          viewport.bottom,
+          footer?.getBoundingClientRect().top ?? viewport.bottom,
+        );
+        if (fieldRect.top < viewport.top || fieldRect.bottom > bottom) {
+          field.scrollIntoView({ block: "center", inline: "nearest" });
+        }
+      }
+    });
+    resize.observe(frame);
+  }
   if (creation?.frame.value) return;
   if (props.animateOpening && props.step === 0) clock.startOpening();
   else if (props.initialFrom !== undefined && props.step !== undefined)
     clock.start(props.initialFrom, props.step);
 });
+onBeforeUnmount(() => resize?.disconnect());
 const {
   frame: finale,
   scroll,
@@ -137,6 +189,7 @@ const uiStyle = computed(() =>
             {
               continuous: continuous !== false,
               'focused-chat': focused,
+              'first-day-frame': firstDay,
               'finale-frame': !!finale,
               'finale-compact': finale && finale.height < 450,
               'finale-tiny': finale && finale.height < 320,
@@ -185,6 +238,7 @@ const uiStyle = computed(() =>
         <div class="progress-content">
           <SetupProgress
             v-if="step !== undefined"
+            :first-day="firstDay"
             :step="visualTransition?.activeStep ?? step"
             :transition="visualTransition"
             :style="{
@@ -196,6 +250,7 @@ const uiStyle = computed(() =>
       </div>
       <SetupProgress
         v-else-if="!finale && step !== undefined"
+        :first-day="firstDay"
         :step="visualTransition?.activeStep ?? step"
         :transition="visualTransition"
       />
@@ -204,9 +259,11 @@ const uiStyle = computed(() =>
         :class="{
           'with-progress': step !== undefined,
           'managed-progress': progressReveal !== undefined,
+          'quiet-stage': quiet && !finale,
         }"
       >
         <aside
+          v-if="!quiet || finale"
           ref="art"
           v-show="!focused"
           class="frame-art"
@@ -292,7 +349,9 @@ const uiStyle = computed(() =>
 html[data-workspace-accent]:not([data-workspace-accent="violet"]) .setup-frame {
   --setup-accent: var(--situate-accent);
 }
-.setup-frame :deep(.situate-button--normal:not(:disabled)) {
+.setup-frame:not(.first-day-frame)
+  :deep(.situate-button--normal:not(:disabled)),
+.first-day-frame :deep(.situate-button--primary:not(:disabled)) {
   background: var(--setup-accent);
   color: var(--situate-accent-on, var(--situate-surface));
   border-color: var(--situate-ink);
@@ -397,6 +456,10 @@ html[data-workspace-accent]:not([data-workspace-accent="violet"]) .setup-frame {
     max-height: 100%;
     overflow: auto;
   }
+  .continuous.with-examples .setup-panel {
+    display: flex;
+    flex-direction: column;
+  }
 }
 @media (max-width: 850px) {
   .frame-stage {
@@ -439,6 +502,77 @@ html[data-workspace-accent]:not([data-workspace-accent="violet"]) .setup-frame {
   .frame-art {
     display: none;
   }
+}
+@media (max-width: 700px), (max-width: 900px) and (max-height: 500px) {
+  .conversation-setup.with-setup-footer {
+    container: setup-viewport / size;
+    display: block;
+    scroll-padding-block-end: 6rem;
+    padding-block-start: max(var(--situate-space-4), env(safe-area-inset-top));
+    padding-block-end: 0;
+    padding-left: max(var(--situate-space-4), env(safe-area-inset-left));
+    padding-right: max(var(--situate-space-4), env(safe-area-inset-right));
+  }
+  .with-setup-footer .frame-stage {
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--situate-space-3);
+    margin-block-start: var(--situate-space-4);
+  }
+  .with-setup-footer .frame-art {
+    width: min(30vw, 112px);
+  }
+  .conversation-setup.with-setup-footer .setup-panel {
+    max-height: none;
+    overflow: visible;
+    padding-block-end: 0;
+  }
+  .with-setup-footer :deep(.setup-bottom-actions),
+  .with-setup-footer :deep(.setup-access > footer) {
+    position: sticky;
+    inset-block-end: 0;
+    z-index: 1;
+    justify-content: flex-end;
+    margin: 0;
+    padding: var(--situate-space-2) 0
+      max(
+        var(--situate-space-3),
+        var(--app-safe-area-bottom, env(safe-area-inset-bottom))
+      );
+    background: var(--situate-surface);
+    border-block-start: 1px solid var(--situate-line);
+  }
+  .with-examples {
+    --setup-example-surface: var(--situate-surface);
+    --setup-example-overflow: visible;
+  }
+  .with-examples .frame-art {
+    display: none;
+  }
+  .conversation-setup.with-examples .setup-panel {
+    background: transparent;
+    border: 0;
+    border-radius: 0;
+    padding: 0;
+  }
+  .with-examples :deep(.setup-bottom-actions) {
+    background: var(--situate-paper);
+  }
+  .with-setup-footer :deep(.setup-bottom-actions > button),
+  .with-setup-footer :deep(.setup-access > footer button) {
+    min-inline-size: 0;
+    padding-inline: var(--situate-space-3);
+    overflow-wrap: anywhere;
+  }
+  @container setup-viewport (height < 36rem) {
+    .with-setup-footer .frame-art {
+      display: none;
+    }
+  }
+}
+.frame-stage.quiet-stage {
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  max-width: 760px;
 }
 .finale-frame {
   background: transparent;

@@ -2,7 +2,11 @@
 import { computed, onBeforeUnmount } from "vue";
 import { SituateIcon, SituateButton } from "../ui";
 import { liveFiles, type EditorState, type ItemTarget } from "./model";
-const props = defineProps<{ state: EditorState; readonly?: boolean }>();
+const props = defineProps<{
+  state: EditorState;
+  readonly?: boolean;
+  unopened?: string;
+}>();
 const emit = defineEmits<{
   select: [key: string];
   toggle: [path: string];
@@ -153,9 +157,9 @@ function select(row: Row) {
       :key="row.key"
       class="tree-row"
       :data-current="row.key === state.currentKey"
-      @contextmenu="actions(row.target, $event)"
-      @keydown="key(row.target, $event)"
-      @pointerdown.stop="down(row.target, $event)"
+      @contextmenu="row.key !== unopened && actions(row.target, $event)"
+      @keydown="row.key !== unopened && key(row.target, $event)"
+      @pointerdown.stop="row.key !== unopened && down(row.target, $event)"
     >
       <SituateButton
         variant="plain"
@@ -170,6 +174,7 @@ function select(row: Row) {
         "
         :aria-expanded="row.expanded"
         :title="row.label"
+        :data-file-key="row.target.kind === 'file' ? row.key : undefined"
         @click="select(row)"
       >
         <span
@@ -188,7 +193,7 @@ function select(row: Row) {
       <SituateButton
         variant="plain"
         type="button"
-        v-if="!readonly"
+        v-if="!readonly && row.key !== unopened"
         class="row-menu"
         :aria-label="'Actions for ' + row.label"
         aria-haspopup="menu"

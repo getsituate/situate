@@ -505,6 +505,42 @@ impl ContentStore {
             base: None,
             text: text.into(),
         })?;
+        self.publish_staged_text(path, text, dir, name)
+    }
+
+    pub(crate) fn seed_workspace_context(&mut self, path: &str, text: &str) -> Result<()> {
+        let outcome = match read_file(&self.drafts, &draft_name(path)?) {
+            Ok((bytes, _)) => {
+                let draft = decode_draft(&bytes)?;
+                if draft.base.is_some() || draft.path != path || draft.text != text {
+                    return Err(io::Error::other("native.content.draft.exists").into());
+                }
+                let (dir, name) = self.parent(path)?;
+                require_absent(&dir, &name, "native.content.destination.occupied")?;
+                self.publish_staged_text(path, text, dir, name)?
+            }
+            Err(ContentError::Io(error)) if error.kind() == io::ErrorKind::NotFound => {
+                // A deletion before the setup record was cleared supersedes the seed.
+                if !self.file_history(path)?.is_empty() {
+                    return Ok(());
+                }
+                self.create_text(path, text)?
+            }
+            Err(error) => return Err(error),
+        };
+        match outcome {
+            SaveOutcome::Saved { .. } => Ok(()),
+            _ => Err(io::Error::other("native.onboarding.storage.durability").into()),
+        }
+    }
+
+    fn publish_staged_text(
+        &mut self,
+        path: &str,
+        text: &str,
+        dir: Dir,
+        name: String,
+    ) -> Result<SaveOutcome> {
         self.reviews.retain(|_, review| review.path != path);
         self.record_external_changes()?;
         let temp = temporary_file(&dir, text.as_bytes())?;
@@ -815,6 +851,39 @@ pub fn discard_recovery_draft(root: &Path, path: &str) -> Result<()> {
     Ok(())
 }
 
+// This is an ordinary portable path so older clients also retain it in Git snapshots.
+pub fn workspace_context_path(root: &Path) -> Option<String> {
+    crate::workspace_identity::read(root).map(|id| workspace_context_filename(&id))
+}
+
+pub fn workspace_context_filename(id: &str) -> String {
+    format!(".situate-context-{id}.md")
+}
+
+pub(crate) enum WorkspaceContext {
+    Missing,
+    Oversized,
+    Text(String),
+}
+
+pub(crate) fn read_workspace_context(
+    root: &Path,
+    path: &str,
+    limit: u64,
+) -> Result<WorkspaceContext> {
+    let dir = Dir::open_ambient_dir(root, ambient_authority())?;
+    match read_file_bounded(&dir, path, limit) {
+        Ok((bytes, _)) => Ok(WorkspaceContext::Text(text_version(bytes)?.text)),
+        Err(ContentError::Io(error)) if error.kind() == io::ErrorKind::NotFound => {
+            Ok(WorkspaceContext::Missing)
+        }
+        Err(ContentError::Io(error)) if error.kind() == io::ErrorKind::FileTooLarge => {
+            Ok(WorkspaceContext::Oversized)
+        }
+        Err(error) => Err(error),
+    }
+}
+
 pub fn read_working_method(root: &Path) -> Result<Option<TextVersion>> {
     let root = Dir::open_ambient_dir(root, ambient_authority())?;
     let marker = child_dir(&root, ".situate")?;
@@ -853,6 +922,58 @@ pub fn list_content(root: &Path) -> Result<Vec<ContentEntry>> {
     append_working_method_entry(&marker, &mut entries)?;
     entries.sort_by(|a, b| a.path.cmp(&b.path));
     Ok(entries)
+}
+
+/// A negative result requires inspecting every candidate within the read budget.
+pub fn has_saved_task(root: &Path) -> Result<Option<bool>> {
+    const FILE_LIMIT: u64 = 1024 * 1024;
+    const SCAN_LIMIT: u64 = 16 * FILE_LIMIT;
+    const MAX_FILES: usize = 512;
+    let context = workspace_context_path(root);
+    let root = Dir::open_ambient_dir(root, ambient_authority())?;
+    let mut entries = Vec::new();
+    list_dir(&root, "", &mut entries)?;
+    let mut budget = SCAN_LIMIT;
+    let mut incomplete = false;
+    for (index, entry) in entries
+        .into_iter()
+        .filter(|entry| {
+            !entry.is_directory
+                && is_markdown(&entry.path)
+                && Some(entry.path.as_str()) != context.as_deref()
+        })
+        .enumerate()
+    {
+        if index == MAX_FILES || budget == 0 {
+            return Ok(None);
+        }
+        let limit = budget.min(FILE_LIMIT);
+        let (parent, name) = entry.path.rsplit_once('/').unwrap_or(("", &entry.path));
+        let bytes = (|| {
+            let mut dir = root.try_clone()?;
+            if !parent.is_empty() {
+                for part in parent.split('/') {
+                    dir = child_dir(&dir, part)?;
+                }
+            }
+            read_file_bounded(&dir, name, limit)
+        })();
+        let Ok((bytes, _)) = bytes else {
+            incomplete = true;
+            budget -= limit;
+            continue;
+        };
+        budget -= bytes.len() as u64;
+        let Ok(text) = std::str::from_utf8(&bytes) else {
+            continue;
+        };
+        if text.contains("<!--")
+            && crate::metadata::inspect_tasks(text).is_ok_and(|tasks| !tasks.is_empty())
+        {
+            return Ok(Some(true));
+        }
+    }
+    Ok((!incomplete).then_some(false))
 }
 
 fn read_drafts(directory: &Dir) -> Result<Vec<Draft>> {
@@ -986,7 +1107,9 @@ fn read_file_bounded(dir: &Dir, name: &str, limit: u64) -> Result<(Vec<u8>, same
     let mut bytes = Vec::new();
     file.take(limit.saturating_add(1)).read_to_end(&mut bytes)?;
     if bytes.len() as u64 > limit {
-        return Err(io::Error::other("native.files.read.tooLarge").into());
+        return Err(
+            io::Error::new(io::ErrorKind::FileTooLarge, "native.files.read.tooLarge").into(),
+        );
     }
     Ok((bytes, identity))
 }

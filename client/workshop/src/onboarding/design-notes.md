@@ -22,6 +22,10 @@ The [onboarding foundations](../../../../requirements/data/foundations.md#onboar
 
 ## Motion
 
-The existing finite welcome, paper-garden stage transitions and 5.8-second finale are retained. Both early app entry and completed guided setup use the same finale. It acknowledges entering the workspace, not completed import or development. Pause, immediate skip, reduced motion, deterministic frame inspection and reset remain available. Native window chrome stays outside the app composition.
+On desktop, the finite welcome, paper-garden stage transitions and 5.8-second finale are retained. Both early app entry and completed guided setup use the same finale. It acknowledges entering the workspace, not completed import or development. Pause, immediate skip, reduced motion, deterministic frame inspection and reset remain available. Native window chrome stays outside the app composition.
+
+### Mobile workspace entry
+
+The mobile journey starts at workspace creation and keeps the setup forms still. In [4 · About you](http://localhost:1421/?workshop=controls&scenario=first-day-context&profile=ios), **Open workspace** plays the same full-screen finale as desktop. Users can skip it or go directly to the chat with reduced motion. The mobile chat shows the first steps without a second Bend greeting.
 
 The local brand snapshot and canonical handbook govern the artwork and motion. No external code, fonts or artwork are added by this study. Rendered browser checks cover the simulated flow, not native-device qualification or user-research evidence.

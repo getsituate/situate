@@ -41,7 +41,7 @@ fn root(path: &Path) -> io::Result<Dir> {
     parent.open_dir_nofollow(path.file_name().ok_or_else(|| io::Error::other("root"))?)
 }
 
-fn read_marker(marker: &Dir) -> io::Result<Option<String>> {
+pub(crate) fn read_marker(marker: &Dir) -> io::Result<Option<String>> {
     let mut options = OpenOptions::new();
     options.read(true).follow(FollowSymlinks::No);
     situate_host::fs::nonblocking_file_options(&mut options);

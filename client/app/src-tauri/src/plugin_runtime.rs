@@ -192,7 +192,8 @@ pub async fn plugin_runtime(
     #[cfg(any(target_os = "macos", target_os = "ios", target_os = "windows"))]
     {
         let label = window.label().to_owned();
-        let authorization = crate::workspaces::authorization_session(&app, &label, &scope)?;
+        let authorization =
+            crate::workspaces::authorization_session_async(&app, &label, &scope).await?;
         let failure = if request.mutates() {
             "native.plugins.stateOutcomeUnknown"
         } else {

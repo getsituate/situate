@@ -36,7 +36,7 @@ test("first visit uses Astra and resets its welcome", async ({ page }) => {
   await expect(preview.locator(".unfolding-place")).toBeVisible();
 });
 
-test("guided setup resumes and requires model verification before the working method", async ({
+test("guided setup requires model verification before the explanation", async ({
   page,
 }) => {
   const preview = await openStudy(page);
@@ -50,15 +50,9 @@ test("guided setup resumes and requires model verification before the working me
     preview.getByLabel("Model for setup", { exact: true }),
     "example-chat",
   );
-  await preview
-    .getByRole("button", { name: "Finish later", exact: true })
-    .click();
   await expect(
-    preview.getByRole("heading", { name: "Pick up where you left off." }),
-  ).toBeVisible();
-  await preview
-    .getByRole("button", { name: "Resume setup", exact: true })
-    .click();
+    preview.getByRole("button", { name: "Finish later", exact: true }),
+  ).toHaveCount(0);
   await expect(
     preview.getByLabel("Model for setup", { exact: true }),
   ).toHaveAttribute("data-value", "example-chat");
@@ -66,12 +60,9 @@ test("guided setup resumes and requires model verification before the working me
   await expect(preview.getByRole("status")).toContainText(
     "Checking model access",
   );
-  await page
-    .getByRole("button", { name: "Model check succeeded", exact: true })
-    .click();
   await expect(
     preview.locator('.setup-steps [aria-current="step"]'),
-  ).toContainText("Shape your working method");
+  ).toContainText("How Situate works");
   await page
     .getByRole("button", { name: "Reset scenario", exact: true })
     .click();

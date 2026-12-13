@@ -8,7 +8,7 @@ Marcus Held handles security reports. Do not disclose vulnerability details in p
 
 Include what you can:
 
-- The affected app version, operating system and distribution channel (macOS release or iOS TestFlight).
+- The affected app version, operating system and distribution channel (macOS or Windows direct download, or iOS TestFlight).
 - The potential security impact and any prerequisites for exploiting the issue.
 - Reproduction steps or a minimal proof of concept, preferably using synthetic data.
 
@@ -22,9 +22,9 @@ If credentials are exposed, revoke or rotate them immediately if you control the
 
 ## Versions receiving security fixes
 
-The macOS app is publicly released. The iOS app is available through TestFlight and is not yet publicly released. We accept security reports for both.
+We accept security reports for the public macOS and Windows releases and for the internal iOS TestFlight beta.
 
-Security fixes are delivered in the latest macOS release or a new iOS TestFlight build. We do not promise backports to older versions. Windows, Linux desktop and Android are deferred product targets, not supported releases.
+Security fixes are delivered in the latest release for the affected desktop platform or a new iOS TestFlight build. We do not promise backports to older versions. Linux desktop and Android remain deferred.
 
 ## Response and disclosure
 

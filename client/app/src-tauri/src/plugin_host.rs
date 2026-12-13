@@ -923,7 +923,13 @@ fn dispatch(
                 return serde_json::to_value(saved).map_err(|_| ERROR.into());
             }
             let request=serde_json::from_value(json!({"operation":"write","path":path,"text":text,"expectedRevision":expected_revision})).map_err(|_| ERROR)?;
-            crate::files::agent_request(app, (location, files), request, Some(token.clone()))
+            crate::files::agent_request_in_window(
+                app,
+                &host.window,
+                (location, files),
+                request,
+                Some(token.clone()),
+            )
         }
         Request::ProcessCapability {} => serde_json::to_value(process_capability(
             host.test_id.is_some(),

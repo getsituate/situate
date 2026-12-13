@@ -14,7 +14,9 @@ Follow the guide for your provider, then check that the model can reply. Your pr
 [[add-a-connection]]
 == Find your connection settings
 
-During xref:create-a-workspace.adoc#connect-ai[workspace setup], start at Choose a provider.
+During xref:create-a-workspace.adoc#connect-ai[workspace setup], select your provider on the *Choose a provider* screen.
+
+image::assets/workspace-choose-provider.webp["Setup offers Anthropic, OpenAI, OpenRouter, and an OpenAI-compatible server",width=650,height=504]
 
 In an existing workspace, open *Settings*, then *AI & models*. Under Connections, select *Add connection*.
 
@@ -34,12 +36,12 @@ What you can use still depends on your provider and account. If you pick a model
 . On the Choose a model screen, choose *Recommended* if it’s available. Otherwise, select a model from your provider.
 . Select *Check and continue*. Situate asks for a short reply without sending any workspace content.
 
-If the check succeeds, continue xref:create-a-workspace.adoc#finish-setup[setting up your workspace].
+In a new workspace, a successful check takes you to xref:create-a-workspace.adoc#finish-setup[How Situate works].
 
 [[check-in-an-existing-workspace]]
 === In an existing workspace
 
-This test uses a regular chat. Even a short test message can send your workspace’s working method to the AI provider. If you don’t want to share it, use a workspace with sample content instead.
+This test uses a regular chat. Even a short test message can send workspace context, such as your saved *About you* description or working rules, to the AI provider. If you don’t want to share that context, use a workspace with sample content instead.
 
 . In *Settings*, open *AI & models*.
 . Select your connection under *Default connection for chats*.
@@ -66,7 +68,7 @@ If you’re using an API key, check that it’s still active and that it comes f
 [[model-unavailable]]
 === The connection is saved, but the model isn’t available
 
-During setup, choose a different model and run the check again. If none are available, choose *Change connection*.
+If the model check fails during setup, dismiss the error and select *Try again* to repeat the check. You can also choose another model. If none are available, select *Change connection*.
 
 In an existing workspace, check *Default connection for chats*. Then open *Advanced settings* and select *Refresh models*. Choose a model from the refreshed list.
 

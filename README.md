@@ -5,12 +5,12 @@
   </picture>
 </h1>
 
-<p align="center">An open-source macOS app for organizing your notes and tasks with AI.</p>
+<p align="center">An open-source app for organizing your notes and tasks with AI.</p>
 
 <p align="center">Work with your own context, carry out organizational tasks, and build tools for the way you work.</p>
 
 <p align="center">
-  <a href="https://getsituate.com/#download">Download for macOS</a> ·
+  <a href="https://getsituate.com/#download">Download for macOS or Windows</a> ·
   <a href="#documentation">Documentation</a> ·
   <a href="#contributing">Contributing</a>
 </p>
@@ -35,7 +35,9 @@ The [Product Capability Catalog](docs/product-capability-catalog/README.md) reco
 
 ## Status and direction
 
-Situate is available on **macOS**. Windows is the next platform in development and is not yet available. iOS, Linux desktop and Android remain deferred.
+Situate is publicly available for **macOS** and **Windows 10 (22H2) or later**. [Download](https://getsituate.com/#download) the universal Mac disk image or the Windows installer for x64 or ARM64. Both desktop apps include an updater.
+
+Internal testers can install the beta through **TestFlight** on **iOS 26 or later**. Linux desktop and Android remain deferred.
 
 Notes and tasks live in local workspace files. AI features require configured access to a supported model provider; provider charges may apply, and workspace content used for AI requests can be sent to that provider. See [AI access and supported authentication](client/README.md#workspace-ai-access-and-chat).
 
@@ -45,7 +47,9 @@ Document management is not yet supported. The [product direction](docs/product-c
 
 ## Build from source
 
-Development requires macOS, Git, Python 3, [Volta](https://volta.sh/), Rust through rustup, and Xcode with its Command Line Tools. Volta selects the repository-pinned Node.js and npm versions; the client pins its Rust toolchain. Follow the [setup guide](docs/development/README.md) and [native prerequisites](client/README.md#prerequisites) before running:
+For a native Windows build, see the [Windows prerequisites](client/README.md#prerequisites) and [installer instructions](docs/development/testing.md#windows-installer-preview).
+
+The following macOS setup requires Git, Python 3, [Volta](https://volta.sh/), Rust through rustup, and Xcode with its Command Line Tools. Volta selects the repository-pinned Node.js and npm versions; the client pins its Rust toolchain. Follow the [setup guide](docs/development/README.md) and [native prerequisites](client/README.md#prerequisites) before running:
 
 ```sh
 git clone https://github.com/getsituate/situate.git
@@ -60,7 +64,7 @@ This starts the local development app. Pi, Herdr, an AI subscription and model c
 
 ## Contributing
 
-Bug reports, usability feedback, documentation fixes and code contributions are welcome. [Open an issue](https://github.com/getsituate/situate/issues) with the app and macOS versions, steps to reproduce the problem, and what you expected to happen. Use synthetic examples and remove personal content, credentials and private paths from screenshots and logs.
+Bug reports, usability feedback, documentation fixes and code contributions are welcome. [Open an issue](https://github.com/getsituate/situate/issues) with the app version and build number, operating system version, steps to reproduce the problem, and what you expected to happen. Use synthetic examples and remove personal content, credentials and private paths from screenshots and logs.
 
 For code changes, start with the [developer setup](docs/development/README.md), follow the [repository guidelines](AGENTS.md), and run focused checks for the behavior you change. The [test guide](docs/development/testing.md) explains test selection and prerequisites; the [Verify workflow](https://github.com/getsituate/situate/actions/workflows/verify.yml) runs the broader PR verification plan. Discuss substantial feature or architecture changes in an issue before implementation.
 

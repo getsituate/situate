@@ -4,7 +4,7 @@ endif::[]
 
 === Development environment
 
-Client development uses a macOS workstation with Xcode for the macOS target. iOS runtimes, provisioning and device verification are not current prerequisites.
+Build the macOS and iOS clients on macOS with Xcode. Build the Windows client on Windows with the Visual Studio C++ tools, Windows SDK and WebView2. Desktop-only work does not require the iOS Simulator.
 The developer controls the checkout, local dependencies and test data; this environment is separate from release hosting and optional product services.
 
 [cols="2,3,3",options="header"]
@@ -12,12 +12,16 @@ The developer controls the checkout, local dependencies and test data; this envi
 |Environment |Software and placement |Setup and evidence boundary
 
 |Local client development
-|The client has its own npm and Cargo workspaces under `client/`. Node.js and npm run through Volta's repository-pinned shims; native builds use the pinned Rust toolchain and Xcode.
+|The client has its own npm and Cargo workspaces under `client/`. Node.js and npm run through Volta's repository-pinned shims; native builds use the pinned Rust toolchain and the target platform's build tools.
 |Follow the link:{architecture-repository-root}/client/README.md[client guide] for prerequisites, commands and Apple builds. Client development does not require Pi, Herdr, a backend or model credentials; AI features require suitable configured access.
 
 |Browser and shared checks
 |Repository tooling runs on the development host or a shared CI host. Linux may host platform-independent checks without becoming a product target.
-|The link:{architecture-repository-root}/docs/development/testing.md[test guide] defines profiles and prerequisites. Browser assertions and shared tests do not replace native macOS qualification.
+|The link:{architecture-repository-root}/docs/development/testing.md[test guide] defines profiles and prerequisites. Browser assertions and shared tests do not replace native checks on the affected platforms.
+
+|Native Windows verification and release packaging
+|Windows runners build x64 and ARM64 NSIS installers. The Windows 11 ARM64 runner exercises the ARM64 installer.
+|See link:{architecture-repository-root}/infrastructure/releases/README.md#windows-direct-releases[Windows direct releases] for the limits of installer verification.
 
 |Native macOS verification and release packaging
 |macOS/Xcode builds macOS packages and runs native checks on an isolated macOS host or VM.

@@ -59,8 +59,11 @@ import {
   selectProvider,
   type SettingsPage,
   type SettingsState,
+  type WorkspaceDocument,
 } from "./model";
+import WorkspaceContext from "./WorkspaceContext.vue";
 import AppearanceSettings from "./AppearanceSettings.vue";
+import firstStepsCopy from "../localization/en.first-steps.json";
 import DiagnosticsSettings from "./DiagnosticsSettings.vue";
 import type { DiagnosticsState, DiagnosticsAction } from "./diagnostics";
 import { guideById, type GuideTarget } from "../user-guide/manual";
@@ -90,6 +93,7 @@ const props = defineProps<{
   platform: PlatformId;
   mobile: boolean;
   gmailEnabled?: boolean;
+  showFirstSteps?: boolean;
 }>();
 const emit = defineEmits<{
   "update:state": [state: SettingsState];
@@ -97,6 +101,8 @@ const emit = defineEmits<{
   plugins: [];
   openGuide: [target: GuideTarget, event: MouseEvent];
   gmailToggle: [enabled: boolean];
+  firstStepsChange: [visible: boolean];
+  workspaceContextChat: [document: WorkspaceDocument];
   dictationAction: [action: DictationAction];
   updateAction: [action: UpdateAction];
   diagnosticsAction: [action: DiagnosticsAction];
@@ -119,6 +125,11 @@ function update(change: (state: SettingsState) => void) {
 function set<K extends keyof SettingsState>(key: K, value: SettingsState[K]) {
   update((s) => {
     s[key] = value;
+  });
+}
+function saveWorkspaceDocument(document: WorkspaceDocument, text: string) {
+  update((s) => {
+    if (s.workspaceDocuments) s.workspaceDocuments[document] = text;
   });
 }
 function value(event: Event) {
@@ -153,7 +164,12 @@ onBeforeUnmount(() => resizeObserver?.disconnect());
 const title = ref<HTMLElement>();
 const categoryNav = ref<HTMLElement>();
 const diagnosticsView = ref<InstanceType<typeof DiagnosticsSettings>>();
-defineExpose({ focusIncident: () => diagnosticsView.value?.focusIncident() });
+const workspaceContext = ref<InstanceType<typeof WorkspaceContext>>();
+defineExpose({
+  focusIncident: () => diagnosticsView.value?.focusIncident(),
+  focusWorkspaceDocument: (document: WorkspaceDocument) =>
+    workspaceContext.value?.focusDocument(document),
+});
 const hasConnectionGuide = guideById.has("connect-an-ai-provider");
 
 async function navigate(page: SettingsPage) {
@@ -378,6 +394,7 @@ async function confirmShortcut() {
           v-for="item in categories.filter(
             (item) =>
               (item.id !== 'dictation' || dictation) &&
+              (item.id !== 'workspace-context' || state.workspaceDocuments) &&
               (item.id !== 'experimental' || gmailEnabled !== undefined) &&
               (item.id !== 'updates' ||
                 (updates?.enabled && updates.channel === 'direct')),
@@ -396,6 +413,7 @@ async function confirmShortcut() {
             v-else-if="
               item.id === 'updates' ||
               item.id === 'about' ||
+              item.id === 'workspace-context' ||
               item.id === 'diagnostics'
             "
             :name="item.icon"
@@ -525,12 +543,38 @@ async function confirmShortcut() {
             :state="diagnostics"
             @action="emit('diagnosticsAction', $event)"
           />
-          <AppearanceSettings
-            v-else-if="state.page === 'appearance'"
-            :accent="state.accent"
-            :workspace-name="workspaceName"
-            @select="set('accent', $event)"
+          <WorkspaceContext
+            v-else-if="
+              state.page === 'workspace-context' && state.workspaceDocuments
+            "
+            ref="workspaceContext"
+            :documents="state.workspaceDocuments"
+            @save="saveWorkspaceDocument"
+            @chat="emit('workspaceContextChat', $event)"
           />
+          <template v-else-if="state.page === 'appearance'">
+            <AppearanceSettings
+              :accent="state.accent"
+              :workspace-name="workspaceName"
+              @select="set('accent', $event)"
+            />
+            <div v-if="showFirstSteps !== undefined" class="setting-row">
+              <div>
+                <label for="show-first-steps">{{
+                  firstStepsCopy.settingLabel
+                }}</label>
+                <p id="show-first-steps-help">
+                  {{ firstStepsCopy.settingHelp }}
+                </p>
+              </div>
+              <SituateSwitch
+                id="show-first-steps"
+                :model-value="showFirstSteps"
+                aria-describedby="show-first-steps-help"
+                @update:model-value="emit('firstStepsChange', $event)"
+              />
+            </div>
+          </template>
           <div
             v-else-if="state.page === 'ai' && state.setup"
             class="settings-connection"

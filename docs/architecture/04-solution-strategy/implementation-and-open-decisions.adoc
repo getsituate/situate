@@ -22,7 +22,7 @@ Feasibility prototypes demonstrated runtime JavaScript editing and activation, s
 Commit `82770f1188730fb7e6ef7db0fc72a4ce8aec1a0e` on `prototype/tauri` demonstrated shared host/plugin Vue components, local template editing, container-responsive layouts and view cleanup on Android, the iOS simulator and macOS; `prototypes/tauri/VERIFICATION.md` on that branch records the evidence.
 A central component update changed both consumers without changing stored plugin source. This verifies that scenario, not general SDK compatibility, mobile plugin qualification or store approval.
 Those prototypes used change journals, not Git, and do not verify the current core's Git durability, synchronization or interruption recovery.
-The macOS client supplies declared function exports, required local dependencies and recovery startup; plugin-to-plugin Vue component exports remain design work.
+The macOS and Windows clients supply declared function exports, required local dependencies and recovery startup; plugin-to-plugin Vue component exports remain design work.
 
 === Detailed design and verification work
 
@@ -57,4 +57,4 @@ The following gaps do not imply that all mechanisms are absent or that every ite
 * Import preservation of content, metadata, links, attachments and task field meanings, including unsupported states and malformed metadata.
 * Presentation of retained binary variants, uncertain external continuity, missing restoration parents, whole-version conflicts and failed-save recovery.
 
-Evidence invalidating a central assumption can require revisiting the strategy. iOS, Windows, Linux desktop and Android qualification remain deferred rather than prerequisites for the macOS MVP.
+Evidence invalidating a central assumption can require revisiting the strategy. Verify affected native behavior separately on macOS, Windows and the iOS TestFlight client. Linux desktop and Android remain deferred.

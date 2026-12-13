@@ -51,5 +51,5 @@ The Plugin Runtime must honor the recovery startup gate across every restored or
 Recovery tools must therefore be built-in capabilities rather than depend on the faulty plugin's exports.
 Users may resume individual plugins or all previously enabled plugins without restarting; persistent disabling remains separate.
 Requested development retains ordinary checks and activation for its target without resuming unrelated suspended plugins.
-The macOS `--recovery` startup flag gates restored and newly opened workspaces. Built-in source/check routes remain available; checked activation resumes only its selected targets. Native mobile recovery qualification remains separate work.
+On macOS and Windows, the `--recovery` startup flag gates restored and newly opened workspaces. Built-in source/check routes remain available; checked activation resumes only its selected targets. Native mobile recovery qualification remains separate work.
 See <<strategy-plugin-recovery-start>> and link:{architecture-repository-root}/requirements/data/requirements/REQ-0032-manage-plugin-status-and-disabling.md[REQ-0032].

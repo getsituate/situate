@@ -55,4 +55,4 @@ node tools/run-coordinated.mjs -- node tools/run-coordinated.mjs --resource buil
   cargo test --locked --manifest-path client/Cargo.toml -p situate-agent
 ```
 
-The repository test runner registers this crate as `client-agent-runtime`. Deterministic host fixtures cover domain actions, persistence barriers, cancellation, panic cleanup and observer-independent ownership. They do not qualify provider access, JavaScript executor termination or native macOS/iOS delivery.
+The repository test runner registers this crate as `client-agent-runtime`. Deterministic host fixtures cover domain actions, persistence barriers, cancellation, panic cleanup and observer-independent ownership. They do not qualify provider access, JavaScript executor termination or native delivery on macOS, Windows or iOS.

@@ -1,11 +1,13 @@
 <script setup lang="ts">
 import { nextTick, onBeforeUnmount, onMounted, ref, useId } from "vue";
 import { SituateIconButton, SituateDialog } from "../ui";
-defineProps<{
+const props = defineProps<{
   title: string;
   focusClose?: boolean;
   closeLabel?: string;
+  keepOpenOnBackdrop?: boolean;
 }>();
+
 const emit = defineEmits<{ close: [] }>();
 const dialog = ref<InstanceType<typeof SituateDialog>>();
 const titleId = useId();
@@ -26,7 +28,8 @@ onBeforeUnmount(() => {
   if (invoker?.isConnected) invoker.focus();
 });
 function backdrop(event: MouseEvent) {
-  if (event.target !== dialog.value?.element) return;
+  if (props.keepOpenOnBackdrop || event.target !== dialog.value?.element)
+    return;
   const box = dialog.value!.element!.getBoundingClientRect();
   if (
     event.clientX < box.left ||

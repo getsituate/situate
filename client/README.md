@@ -1,16 +1,16 @@
 # Situate client
 
-**macOS** is the released product platform. Windows is the next delivery target and is not yet qualified for release. iOS, Linux desktop and Android remain deferred; their build and diagnostic instructions are reference material, not support guarantees. See the [platform scope](../requirements/data/foundations.md#mvp-platform-scope).
+[Download Situate](https://getsituate.com/#download) for **macOS** or **Windows 10 (22H2) or later**. The Mac disk image supports Apple silicon and Intel. Windows has separate x64 and ARM64 installers. Both desktop apps receive direct updates. **iOS 26 or later** is supported through the internal TestFlight beta. Linux desktop and Android remain deferred. See the [platform scope](../requirements/data/foundations.md#mvp-platform-scope).
 
-The client opens the last-open workspaces, or shows **Workspaces** when none can be reopened. Each macOS workspace has its own 1280 × 800 px window. The retained, deferred mobile implementation keeps multiple open sessions and displays one at a time. The main screen uses the [production app shell](app/src/components/AppShell.vue) and canonical brand assets. Below 1184 CSS px, the sidebar opens as a modal drawer with keyboard focus handling, Escape and backdrop dismissal.
+The client opens the last-open workspaces, or shows **Workspaces** when none can be reopened. On macOS and Windows, each workspace has its own 1280 × 800 px window. On iOS, Situate can keep multiple workspace sessions open and displays one at a time. The main screen uses the [production app shell](app/src/components/AppShell.vue) and canonical brand assets. Below 1184 CSS px, the sidebar opens as a modal drawer with keyboard focus handling, Escape and backdrop dismissal.
 
 Desktop windows retain separate native titlebars; workspace entry fills the content area beneath them. Creation fields scroll independently of Cancel/Create. On Android, the native WebView container consumes system-bar, cutout and keyboard insets; on iOS, CSS safe areas and the visual viewport constrain content.
 
-The **Files** view provides file navigation, text source editing, rendered Markdown reading, automatic saving, conflict review and history. Chat supports editable drafts and text/image attachments; connecting workspace AI access on macOS enables streaming conversations. On macOS, Settings and the sidebar provide plugin management.
+The **Files** view provides file navigation, text source editing, rendered Markdown reading, automatic saving, conflict review and history. Chat supports editable drafts and text/image attachments; connecting workspace AI access enables streaming conversations. On macOS and Windows, Settings and the sidebar provide plugin management.
 
-Chat dictation requires macOS 14 or later. It uses Parakeet v3 locally on Apple Silicon and Intel Macs and inserts recognized speech into the editable draft without sending it. On Intel Macs, transcription runs on the CPU. Release builds download model files automatically over Wi-Fi or Ethernet; desktop development uses a [local model source](../docs/development/README.md#local-dictation-models). **Settings → Dictation** shows progress and offers a retry after failures. Cellular routes reported by macOS are excluded, but tethered connections can hide their upstream transport. Dictation on iOS is deferred.
+Chat dictation transcribes speech locally and inserts the text into the draft without sending it. Windows uses Sherpa-ONNX with an INT8 conversion of Parakeet v3. On macOS 14 or later, Apple silicon and Intel Macs use the Core ML version. On Intel Macs, transcription runs on the CPU. Release builds download model files automatically over Wi-Fi or Ethernet; macOS development uses a [local model source](../docs/development/README.md#local-dictation-models). **Settings → Dictation** shows progress and offers a retry after failures. Cellular routes reported by macOS are excluded, but tethered connections can hide their upstream transport. The iOS client includes dictation, but the native Simulator smoke build disables it. Verify recording and transcription separately on a device.
 
-During recording, the waveform follows microphone loudness. Situate also attempts to pause the system’s current media session and resume it when recording stops, including on cancellation or failure. Media that was already paused is left alone, and a different current player is not resumed. This macOS integration uses the private MediaRemote framework through a bundled helper loaded by `/usr/bin/perl`; it is best-effort and may stop working after system updates. It is not an App Store-compatible API. Unsupported or unavailable media control does not prevent dictation.
+During recording, the waveform follows microphone loudness. On macOS, Situate also attempts to pause the system’s current media session and resume it when recording stops, including on cancellation or failure. Media that was already paused is left alone, and a different current player is not resumed. This macOS integration uses the private MediaRemote framework through a bundled helper loaded by `/usr/bin/perl`; it is best-effort and may stop working after system updates. It is not an App Store-compatible API. Unsupported or unavailable media control does not prevent dictation.
 
 ## Web research in chat
 
@@ -27,9 +27,9 @@ The assistant can read public HTML, plain-text and Markdown pages, with bounded 
 - Closing a workspace removes it from startup restoration but leaves it listed. Quitting preserves the restore set. Closing all workspaces returns to Workspaces. An inaccessible restored location stays available for Retry or Grant access; other accessible workspaces can still open.
 - **Bring a workspace from sync** is disabled. No synchronization service is contacted.
 
-Creation proposes the OS Documents folder when available. In the retained, deferred Android and iOS implementations, **Documents — Situate** means application-owned Documents, not a shared provider folder. Application-owned data can be removed when the app is uninstalled. Choose another location through the native folder chooser when appropriate; no cache or temporary directory is substituted if Documents is unavailable. iOS application Documents is also exposed through Files.
+Creation proposes the OS Documents folder when available. On iOS, **Documents — Situate** means application-owned Documents, not a shared provider folder. Application-owned data can be removed when the app is uninstalled. Choose another location through the native folder chooser when appropriate; no cache or temporary directory is substituted if Documents is unavailable. iOS application Documents is also exposed through Files.
 
-Deferred mobile reference: Android provider access uses Storage Access Framework tree URIs and persistent grants. iOS provider access uses security-scoped bookmarks and coordinated directory operations. These handles are not ordinary paths. Providers must allow readable, writable directories and the literal `.situate` name. Unavailable, read-only or unsupported locations produce errors, not replacement workspaces. Android providers can rename colliding requests; such a result is rejected and any leftover directory is identified rather than silently accepted.
+iOS provider access uses security-scoped bookmarks and coordinated directory operations. The deferred Android adapter uses Storage Access Framework tree URIs and persistent grants. These handles are not ordinary paths. Providers must allow readable, writable directories and the literal `.situate` name. Unavailable, read-only or unsupported locations produce errors, not replacement workspaces. Android providers can rename colliding requests; such a result is rejected and any leftover directory is identified rather than silently accepted.
 
 Path-backed creation holds the parent and new child directory open, rejects child symlinks and nonempty children, and writes `.situate` relative to the held child. Identity checks before initialization and after location/bookmark creation reject detected replacements. These checks are not a filesystem sandbox: `mkdir` and opening the new directory are separate operations, so an empty directory substituted before the first child handle is acquired cannot reliably be distinguished from the newly created directory. Locations can also change after the final check. Do not move or replace the target during creation. Errors preserve partial directories rather than deleting paths whose ownership may have changed.
 
@@ -47,9 +47,17 @@ Before upgrading, close the workspace in every app installation and back up the 
 
 Submitted inputs are saved, including inputs waiting while another response runs. Unsaved drafts stay with the live conversation owner and may be lost after a crash. Reopening never automatically resumes a model request or repeats a tool call; a call without a saved result has an unknown outcome.
 
-## Plugin-free startup on macOS
+## Plugin-free startup on macOS and Windows
 
-Quit Situate first. If its interface is frozen, force-quit it using macOS; unsaved work may be lost. Then start an installed application in recovery from Terminal:
+Quit Situate first. If you have to force it to quit, you may lose unsaved work.
+
+On Windows, start the installed Situate executable with the `--recovery` argument. In PowerShell, use the path to the executable from the Situate shortcut:
+
+```powershell
+& "C:\path\to\Situate.exe" --recovery
+```
+
+On macOS, start the installed app from Terminal:
 
 ```sh
 open -n -a Situate --args --recovery
@@ -65,7 +73,7 @@ Requested development retains ordinary workspace access, synthetic checks, previ
 
 ## Plugin source inspection
 
-On macOS, chat can inspect workspace-local plugin packages through the built-in `inspect_plugin` tool, including during recovery. Source inspection never enables a plugin, imports JavaScript, or adopts its skills as conversation instructions. Inspection does not install or activate a plugin.
+On macOS and Windows, chat can inspect workspace-local plugin packages through the built-in `inspect_plugin` tool, including during recovery. Source inspection never enables a plugin, imports JavaScript, or adopts its skills as conversation instructions. Inspection does not install or activate a plugin.
 
 Package source lives at `.situate/plugins/<pluginId>/code/`. See [plugin packages](app/src/ai/plugin-authoring/package.md) for the current manifest and entry points.
 
@@ -82,7 +90,7 @@ Source inspection creates no storage or history and exposes no configuration or 
 
 ### Plugin runtime
 
-On macOS, each workspace owns a separate plugin runtime. Retained enabled status and pinned revisions live in `.situate/plugins/<pluginId>/.runtime/runtime-state.json`, with a separate installation identity in `.runtime/identity`. Missing status means disabled, so placing source in a package directory does not execute it. Invalid status fails closed without replacing the file. The native `plugin_runtime({ scope, request })` command supports `list`, `load`, `check`, `setEnabled` and `uninstall`; enabling/disabling requires `pluginId`, `enabled` and the `expectedRevision` from `list` (`null` for absent state). Source loading and invocation checks require enabled status and a plugin that is not temporarily paused. Listing and disabling remain available in recovery. Before execution, enabled unversioned legacy packages are pinned without enabling or resuming other packages. Disabling shows affected consumers, waits for affected running work and persistently disables direct and indirect consumers together. Re-enabling the dependency alone leaves those consumers disabled. Explicit enabling also resumes its target. Settings → Plugins lists installed packages, their status and applicable actions. It provides read-only source inspection, enable/disable, plugin settings, and new or further development. Recovery retains source inspection and ordinary development; installed code remains paused until resumption or checked activation.
+On macOS and Windows, each workspace owns a separate plugin runtime. Retained enabled status and pinned revisions live in `.situate/plugins/<pluginId>/.runtime/runtime-state.json`, with a separate installation identity in `.runtime/identity`. Missing status means disabled, so placing source in a package directory does not execute it. Invalid status fails closed without replacing the file. The native `plugin_runtime({ scope, request })` command supports `list`, `load`, `check`, `setEnabled` and `uninstall`; enabling/disabling requires `pluginId`, `enabled` and the `expectedRevision` from `list` (`null` for absent state). Source loading and invocation checks require enabled status and a plugin that is not temporarily paused. Listing and disabling remain available in recovery. Before execution, enabled unversioned legacy packages are pinned without enabling or resuming other packages. Disabling shows affected consumers, waits for affected running work and persistently disables direct and indirect consumers together. Re-enabling the dependency alone leaves those consumers disabled. Explicit enabling also resumes its target. Settings → Plugins lists installed packages, their status and applicable actions. It provides read-only source inspection, enable/disable, plugin settings, and new or further development. Recovery retains source inspection and ordinary development; installed code remains paused until resumption or checked activation.
 
 Uninstallation removes the complete plugin directory, including configuration, data, drafts and plugin-specific histories. Installed dependents, including disabled ones, and running actions block removal. The client also reconciles external directory deletion while a workspace remains open: tools and views are withdrawn and obsolete plugin navigation is cleared. Ordinary notes, tasks, documents and conversations outside the directory remain intact. A new installation with the same ID does not reuse the removed installation’s execution handles or settings. An uncertain removal is inspected before any further attempt.
 
@@ -113,7 +121,7 @@ After changing a public SDK type or its [registration](app/src/plugins/public-ap
 
 ### Legacy draft storage API
 
-The macOS host command `plugin_drafts({ scope, request })` provides workspace/window-authorized draft storage. Retained legacy conversations use the bound authoring API below; new assignments use shared editable source. Settings → Plugins uses window-authorized source inspection. Source operations remain available in recovery and never execute or activate plugin code.
+The desktop host command `plugin_drafts({ scope, request })` provides workspace/window-authorized draft storage. Retained legacy conversations use the bound authoring API below; new assignments use shared editable source. Settings → Plugins uses window-authorized source inspection. Source operations remain available in recovery and never execute or activate plugin code.
 
 Each draft lives at `.situate/plugins/<pluginId>/drafts/<id>/`, with source in `code/`, independent Git history in `.situate/history.git`, and identity metadata in `.situate/plugin-draft.json`. Creation requires a new canonical UUID and a plugin ID. It copies only the existing plugin's code, including binary assets but excluding technical internals; configuration, data and other workspace files are not copied. A genuinely new plugin starts with empty code. Multiple drafts of the same plugin are independent, and draft writes never replace active code.
 
@@ -133,7 +141,7 @@ Draft storage allows at most 128 drafts, 1,024 source entries per draft, 1 MiB p
 
 ### Workspace-wide development
 
-On macOS, a plugin development request in an ordinary chat can switch that chat to development without resubmitting the request. The mode persists for follow-up work. To start separately, `start_plugin_development` accepts an assignment, relevant context and an optional starting `pluginId`. The new conversation retains the assignment and its origin and submits it once. The selected package is context, not an access boundary. Reopening interrupted work waits for user input. Starting from Settings creates an empty conversation without submitting it or copying plugin code.
+On macOS and Windows, a plugin development request in an ordinary chat can switch that chat to development without resubmitting the request. The mode persists for follow-up work. To start separately, `start_plugin_development` accepts an assignment, relevant context and an optional starting `pluginId`. The new conversation retains the assignment and its origin and submits it once. The selected package is context, not an access boundary. Reopening interrupted work waits for user input. Starting from Settings creates an empty conversation without submitting it or copying plugin code.
 
 Development uses ordinary workspace capabilities, enabled plugin tools and the same direct action execution and task-scope rules as ordinary chat. History and drafts load independently of AI status, without a development-only readiness preflight; execution and tool failures use ordinary chat errors. Related connections, consumers and ordinary files can be changed in one conversation. Workspace edits are durable as they happen, independently of code activation. The development header/background differ, but messages, Activity and content-change presentation use the normal chat components.
 
@@ -167,7 +175,7 @@ See [checking and activating plugins](app/src/ai/plugin-authoring/checks.md) and
 
 Use disposable workspaces for evaluation. An external writer can still race replacement and lose an unobserved change; platform durability is not fully verified.
 
-Current supported editing targets macOS filesystem workspaces. The retained mobile implementation supports application-owned Documents folders, but mobile product support and qualification are deferred. External mobile provider workspaces are read-only: browsing does not initialize history or normalize their content. Text files open internally, including code, structured text and files without an extension. Markdown opens rendered with a source mode; other text opens as source with syntax highlighting where supported. Classification uses file content rather than the extension alone. Binary files open in the default external application; iOS hands a temporary read-only copy to the activity interface. Unreadable files, oversized text and unsupported text encodings produce errors rather than an external handoff. Plugin management uses the same explorer and reading behavior, scoped to the selected plugin’s code and without editing or activation. The document chat button is visible but disabled.
+Editing is available in macOS and Windows filesystem workspaces and in app-owned Documents folders in the iOS beta. External mobile provider workspaces are read-only: browsing does not initialize history or normalize their content. Text files open internally, including code, structured text and files without an extension. Markdown opens rendered with a source mode; other text opens as source with syntax highlighting where supported. Classification uses file content rather than the extension alone. Binary files open in the default external application; iOS hands a temporary read-only copy to the activity interface. Unreadable files, oversized text and unsupported text encodings produce errors rather than an external handoff. Plugin management uses the same explorer and reading behavior, scoped to the selected plugin’s code and without editing or activation. The document chat button is visible but disabled.
 
 Use the document’s **File actions** (`…`) menu to switch between **Read** and **Edit source**. Clicking a rendered text block also opens its source position. Read-only documents and historical versions offer **View source**; switching representation keeps the selected version. File-row menus provide creation, rename, move, duplicate and delete actions. The browser’s **+** menu creates at the workspace root and opens **Deleted files**; contextual creation places new items beside a file or inside a folder. New files without an extension receive `.md`.
 
@@ -199,7 +207,7 @@ Agent `write`, `edit` and `create_batch` use versioned publication and assign fr
 
 Existing manifest-based calls remain accepted: `manifestPath` selects a `.situate/batch-<name>.jsonl` file instead of `entries`, and its `sourcePath` entries remain restricted to `.situate/import-<name>/`. These legacy inputs remain unchanged; they are not automatically deleted.
 
-Deferred mobile adapters expose bounded reads and directory listing through the host for Android document-provider handles and scoped iOS URLs. Native reads are capped at 16 MiB and never silently truncated. Only native-validated application-owned mobile folders become filesystem roots for Git-backed writes; provider handles never become paths. Provider-backed versioned writing still needs a publication protocol. iOS access retains scope and coordination through filesystem work and releases it before external UI handoff. Cross-compilation does not establish real provider grant, interruption or revocation behavior.
+The mobile adapters expose bounded reads and directory listing through the host for scoped iOS URLs and, in the deferred Android implementation, document-provider handles. Native reads are capped at 16 MiB and never silently truncated. Only native-validated application-owned mobile folders become filesystem roots for Git-backed writes; provider handles never become paths. Provider-backed versioned writing still needs a publication protocol. iOS access retains scope and coordination through filesystem work and releases it before external UI handoff. Cross-compilation does not establish real provider grant, interruption or revocation behavior.
 
 On macOS, exercise the native directory and content helpers with:
 
@@ -211,25 +219,24 @@ This runs real Foundation coordination and temporary-file checks, with an inject
 
 ## Tasks
 
-On macOS, add **Tasks** through the view chooser to list identified tasks, filter by status and open their source notes. Completion changes the source checkbox through the same versioned operation used by chat. Unmarked checkboxes remain ordinary checkboxes; see [Markdown metadata](#files-and-history). Duplicate or malformed task identities require review. Notes with unsaved drafts are not changed by task completion.
+On macOS and Windows, add **Tasks** through the view chooser to list identified tasks, filter by status and open their source notes. Completion changes the source checkbox through the same versioned operation used by chat. Unmarked checkboxes remain ordinary checkboxes; see [Markdown metadata](#files-and-history). Duplicate or malformed task identities require review. Notes with unsaved drafts are not changed by task completion.
 
 ## Workspace AI access and chat
 
-New macOS workspaces require connected AI and a successful **Check connection** before working-method guidance. Discuss sources and working preferences in the setup conversation, then confirm the explained method before import starts. The host saves it at `.situate/working-method.md`, which remains editable in Files. Root `AGENTS.md`, `.pi/skills` and visible `Situate/` files are user content, not automatic instructions. Source chats explain partial results and let you retry or continue without the missing scope; they do not require another import approval screen. Explicit optional plugin commissions start separate development chats, including during setup.
+New workspaces on macOS, Windows and iOS (**Documents — Situate**) require a connected AI provider and a successful model check before **How Situate works** and the optional **About you** step. Setup then opens a regular chat. Read or edit the description and working rules in **Settings → Workspace context**. On all three platforms, **First steps** offers optional suggestions in new chats. Workspaces with unfinished setup from an earlier iOS beta resume the original guided conversation on iOS.
 
-**Pause setup** retains answers, reviewed instructions, choices, files and drafts with the workspace. Reopening never sends interrupted requests automatically. On another device, connect local AI access where missing and continue from the retained step. Selected developments that were not started remain available for explicit continuation in the normal workspace; preparation or start failure does not reopen onboarding. Established workspaces remain readable and manually editable without AI. iOS onboarding is deferred.
+Reopening does not send interrupted requests automatically. Established workspaces remain readable and manually editable without AI.
 
 Manage provider access in **Settings → AI access**. Saving access does not choose a model; setup also requires a workspace model. Sign-in failures and failures before file replacement leave the previous connection intact. If replacement occurred but durable storage cannot be confirmed, setup reports an uncertain save rather than success; keep the workspace open and check its connection before retrying.
 
-- **macOS only:** encrypted connection storage uses XChaCha20-Poly1305 in `.situate/ai-connection.json`, with a separate key in macOS Keychain. If Keychain access fails, no plaintext or application-global fallback is used. Copies and moved workspaces may require reauthentication; key provisioning between devices is not implemented. Old keys are retired after durable replacement where possible; interrupted operations or unavailable Keychain cleanup can leave unused key entries.
-- **Windows, Linux, iOS and Android:** connection setup is visibly unavailable. Their secure-key/storage integration has not been implemented. Mobile folder grants and security-scoped access are not bypassed with ordinary filesystem paths.
+- **Credential storage:** macOS and iOS keep encrypted connection records bound to the workspace and separate keys in Keychain. On iOS, the records use protected app storage. Windows stores the keys in Windows Credential Manager for the current user. Keychain access failure never falls back to plaintext. Copying a workspace does not transfer its connection. See [local secret encryption](../docs/architecture/09-architecture-decisions/ADR-0026-standardize-local-secret-encryption.adoc) for legacy formats.
 - **Providers and models:** frontend builds validate the [bundled model catalog](app/src/ai/catalog.provenance.json), a static snapshot from Pi AI 1.1.0. Builds do not install or run Pi to generate it. The [provider policy](app/src/ai/provider-policy.json) controls which providers and sign-in methods Situate offers. A catalog entry alone does not make a provider or model selectable.
-- **Authentication:** OpenAI, Anthropic and OpenRouter support API keys. Compatible endpoints accept an optional bearer token. On macOS, OpenAI also supports **Sign in with ChatGPT** through the system browser, and OpenAI Codex uses a separate device sign-in. Other browser and device flows are unavailable. Situate does not read credentials from environment variables or external profiles, commands or files. Situate managed AI is unavailable.
+- **Authentication:** OpenAI, Anthropic and OpenRouter support API keys. Compatible endpoints accept an optional bearer token. On macOS and Windows, OpenAI also supports **Sign in with ChatGPT** through the system browser, and OpenAI Codex uses a separate device sign-in. Other browser and device flows are unavailable. Situate does not read credentials from environment variables or external profiles, commands or files. Situate managed AI is unavailable.
 - **OpenAI browser sign-in:** choose **Open sign-in in browser**, complete the provider's steps, then return to Situate. Choose the model separately in chat. Model availability depends on the OpenAI account; the catalog is not an entitlement check. The native flow uses dynamic public-client registration, PKCE and a direct-token grant for `https://api.openai.com/v1/responses`. It requires free loopback port **1455** and times out after five minutes. If the port is occupied, close the other pending sign-in yourself and retry; Situate neither opens the provider nor stops other processes in that case. Pasting a return URL is not supported. Cancelling setup or closing the workspace cancels pending sign-in and waits for native work to settle. If saving has already begun, cancellation waits for that save's actual result.
 - **OpenAI credential renewal:** access and refresh tokens, issued client ID, granted scopes and expiry are encrypted with the workspace connection. Before a chat request, tokens within three minutes of provider expiry are refreshed and saved. `.situate/ai-connection.lock` serializes credential changes across local processes; a competing session receives a retryable error rather than using the same rotating token. Once refresh has been sent, Stop waits for its bounded response and persistence, then prevents the chat request. Network loss, storage failure or forced termination during provider-side rotation can still require signing in again. A non-secret installation UUID is retained as `openai-agent-host-id` in application data; it is not an account or credential.
 - **Chat models:** use **Model** below the message field to choose or switch a model of the configured provider. The chooser supports name/ID search; switching applies to the next message, preserves the draft and conversation, and sends no provider request or reauthentication. Selection is blocked while a response, unsaved turn or sign-in is pending. The workspace-local `.situate/chat-model.json` stores the model with its provider/authentication/endpoint association, independently of the encrypted connection and chat history. A legacy model in an older encrypted connection remains usable until a separate preference is saved. A missing, invalid or unavailable selection requires an explicit choice rather than a default or fallback. Admission rejects stale provider/model expectations instead of silently sending to another choice.
 - **Custom endpoints:** choose **Compatible endpoint**, enter its API base URL, and optionally supply a bearer token. Enter the exact model ID separately in the chat model chooser; Situate does not query the endpoint to discover models. The endpoint must implement streaming OpenAI Chat Completions. Hosted endpoints require HTTPS; HTTP is permitted only on localhost/loopback. URL credentials, query parameters and fragments are rejected. Custom models use text input, a 32,768-token context assumption and a 4,096-token output ceiling; protocol compatibility is not a guarantee of model capabilities.
-- **Connection checks:** saving an API key sends no provider request. Browser sign-in exchanges an authorization code and reports connected only after a durable encrypted save. Saving access alone does not send a test chat or guarantee model access. During new macOS setup, **Check connection** exercises the chosen model; otherwise the first chat message does. Either may incur provider charges or consume subscription limits. Rejected access blocks subsequent requests in the open session until access is replaced. Choose another model in chat or reconnect in AI access settings; raw provider error bodies are not displayed.
+- **Connection checks:** saving an API key sends no provider request. Browser sign-in exchanges an authorization code and reports connected only after a durable encrypted save. Saving access alone does not send a test chat or guarantee model access. During new workspace setup on macOS, Windows or iOS, a connection check exercises the chosen model before setup can continue. The check may incur provider charges or consume subscription limits. Rejected access blocks subsequent requests in the open session until access is replaced. Choose another model in chat or reconnect in AI access settings; raw provider error bodies are not displayed.
 - **Conversations:** each conversation and its draft are retained in `.situate/conversation-<id>.json`, without automatic sending on reopen. These records are ordinary local data, not encrypted conversation storage. Each serialized record is capped at 16 MiB.
 - **Stopping and closing:** Stop cancels the native chat request after any already-dispatched credential refresh finishes. Closing an active workspace offers Cancel or Abort now and close. A completed response must be saved before closure; a failed save leaves a retry action. Graceful application quit is blocked while any turn is active or unsaved: finish or stop and save each response, then choose Quit again. Quit also cancels pending browser sign-in and remains blocked until its listener, exchange and storage work settle; choose Quit again afterward. Quitting preserves the remembered open-workspace set. Provider-side work already received may still be charged, and forced OS termination cannot guarantee graceful saving.
 
@@ -251,7 +258,7 @@ The requirements viewer remains a separate npm project.
 
 Use [Volta](../docs/development/README.md#install-volta) for the Node.js and npm versions pinned in the root `package.json`, and Rust installed through rustup. [`rust-toolchain.toml`](rust-toolchain.toml) selects the compiler, formatter, Clippy and LLVM tools. LLVM tools support the Swift bridge's symbol handling with Xcode 27. Keep the rustup-managed executables ahead of any separately installed Rust compiler on `PATH`.
 
-Native builds also need the [Tauri platform prerequisites](https://v2.tauri.app/start/prerequisites/). Only the macOS row is required for current development; iOS runtimes, mobile SDKs and the other rows below are deferred reference material:
+Native builds also need the [Tauri platform prerequisites](https://v2.tauri.app/start/prerequisites/). Install the prerequisites for the client you are working on. Routine macOS-only work does not require the iOS SDK or Simulator runtime:
 
 | Build host   | Additional tools                                                                                                       |
 | ------------ | ---------------------------------------------------------------------------------------------------------------------- |
@@ -338,7 +345,7 @@ Native capture requires Swift, the normal desktop build prerequisites, and macOS
 
 ## Mobile builds
 
-**Deferred reference:** iOS and Android are not currently supported. These retained commands and device instructions are not macOS prerequisites or release gates.
+iOS is supported through internal TestFlight. The commands below build development apps, not signed beta candidates. Android commands are retained for the deferred target. For iOS beta delivery, see [iOS beta archive](../docs/development/release-preparation.md#ios-beta-archive).
 
 Install the Rust target for each build:
 
@@ -407,7 +414,7 @@ These use disposable test-application directories and the SDK's instrumentation 
 
 ### Install on an iPhone
 
-Use an iPhone running iOS 17 or later. Bundled-frontend mode installs an app that runs without a development server:
+Local development builds target iOS 17 or later. The signed TestFlight beta requires iOS 26 or later. Bundled-frontend mode installs a development app that runs without a development server:
 
 ```sh
 rustup target add aarch64-apple-ios
@@ -460,7 +467,7 @@ Native builds share checkout-local locks. After interruption, inspect recorded o
 
 ## Apple distribution
 
-Production delivery uses the shared macOS release creation and publication workflows below. Only universal direct macOS packages are supported; iOS exports, TestFlight uploads and other target packages are not release workflow options. Retained historical artifact readers do not establish current target support.
+The desktop release includes universal macOS packages and [Windows x64 and ARM64 installers](../infrastructure/releases/README.md#windows-direct-releases). The Apple-specific steps below cover signing and notarization. Release creation also signs and uploads the [internal iOS beta](../docs/development/release-preparation.md#ios-beta-archive) to App Store Connect. The IPA is not a public GitHub Release asset, and this workflow does not submit the app for public App Store release.
 
 ### One-time account setup
 
@@ -590,7 +597,7 @@ Leave either secret unset to disable its notifications. Delivery errors appear a
 
 ### Direct macOS releases
 
-The workflow supports universal macOS direct distribution only. Direct builds require `SITUATE_UPDATER_PUBLIC_KEY` and `TAURI_SIGNING_PRIVATE_KEY`, with optional `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`, in the root private `.env` or environment. These are separate from Apple credentials. Explicit environment values, including empty ones, take precedence; CI uses only environment values. The builder does not generate keys or invoke a secret manager.
+The direct artifacts are universal macOS packages. Direct builds require `SITUATE_UPDATER_PUBLIC_KEY` and `TAURI_SIGNING_PRIVATE_KEY`, with optional `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`, in the root private `.env` or environment. These are separate from Apple credentials. Explicit environment values, including empty ones, take precedence; CI uses only environment values. The builder does not generate keys or invoke a secret manager.
 
 The production endpoint is `https://getsituate.com/releases/current/update.json`. The builder embeds direct-distribution configuration and the generated version/history before signing. Frontend and native packaging consume the same `situate-release-history.json` bytes; `SITUATE_RELEASE_VERSION` supplies the reserved frontend and native application version without changing tracked Tauri or Cargo versions. Distribution validation still requires the exact clean reviewed source.
 
@@ -642,7 +649,7 @@ Older iOS archives and `upload.json`/`upload-response.json` files are recovery e
 
 ## Docker builds
 
-Docker hosts shared CI tools and locked visual checks, not a supported Linux or Windows product release. See the [CI image guide](docker/ci-README.md) for image inputs and redistribution obligations. macOS packaging and native qualification require macOS and Xcode.
+Docker hosts shared CI tools and locked visual checks. Windows runners build both installers and test the ARM64 installer. See the [CI image guide](docker/ci-README.md) for image inputs and redistribution obligations. macOS packaging and native qualification require macOS and Xcode.
 
 ## Local data
 

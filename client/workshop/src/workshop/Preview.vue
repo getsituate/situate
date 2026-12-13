@@ -13,6 +13,17 @@ import {
 import { isTauri } from "@tauri-apps/api/core";
 import { SituateButton, SituateIcon } from "../ui";
 import ConversationSetup from "../onboarding/ConversationSetup.vue";
+import FirstDaySetup from "../onboarding/FirstDaySetup.vue";
+import FirstSteps from "../onboarding/FirstSteps.vue";
+import GuideOverlay, { type GuideStep } from "../ui/GuideOverlay.vue";
+import {
+  availableFirstSteps,
+  workingMethodFile,
+  workingMethodName,
+  type FirstDayAction,
+} from "../onboarding/first-day";
+import firstStepsCopy from "../localization/en.first-steps.json";
+import firstDayCopy from "../localization/en.first-day.json";
 import setupConversationCopy from "../localization/en.setup-conversation.json";
 import AuthCallbackView from "../auth-callback/AuthCallbackView.vue";
 import RecoveryView from "../error-recovery/RecoveryView.vue";
@@ -31,6 +42,7 @@ import ImportStatus from "../onboarding/ImportStatus.vue";
 import { f as onboardingFlow } from "../onboarding/flow-content";
 import { selectFile } from "../editor/model";
 import SettingsView from "../settings/SettingsView.vue";
+import type { WorkspaceDocument } from "../settings/model";
 import IncidentIndicator from "../settings/IncidentIndicator.vue";
 import {
   isDiagnosticsScenario,
@@ -49,7 +61,8 @@ import { copy as dictationCopy } from "../dictation/content";
 import QueueView from "../chat-queue/QueueView.vue";
 import TabsView from "../tabs/TabsView.vue";
 import PaneBody from "../tabs/PaneBody.vue";
-import { conversationId, currentView } from "../tabs/model";
+import ConversationBody from "../tabs/ConversationBody.vue";
+import { activeTab, conversationId, currentView } from "../tabs/model";
 import tabCopy from "../localization/en.tabs.json";
 import NavigationView from "../navigation/NavigationView.vue";
 import NavigationSidebar from "../navigation/NavigationSidebar.vue";
@@ -154,7 +167,16 @@ function toggleChatMode() {
   switchChatMode(plugins, mode.active === "chat" ? "development" : "chat");
   dispatch({ type: "plugins", state: plugins });
 }
+const firstDayWorkspace = computed(() => {
+  const day = state.value?.firstDay;
+  return day?.workspaceId &&
+    day.workspaceId === state.value?.snapshot.current?.id
+    ? day
+    : undefined;
+});
 const tabScenario = computed(() => {
+  if (firstDayWorkspace.value || state.value?.settings.workspaceDocuments)
+    return true;
   const scenario = state.value?.scenario;
   return (
     !!scenario &&
@@ -246,22 +268,177 @@ function openPluginAccess(id: string) {
 }
 const onboardingSession = computed(
   () =>
-    state.value?.firstEntry.created ||
-    state.value?.scenario.startsWith("onboarding-"),
+    !!state.value &&
+    !state.value.firstDay &&
+    (state.value.firstEntry.created ||
+      state.value.scenario.startsWith("onboarding-")),
 );
 const finaleTime = ref(0);
+const firstDayHandoff = computed(() => {
+  const finale = firstDayWorkspace.value?.finale;
+  return finale?.status === "playing" ? finale : undefined;
+});
 const finaleActive = computed(
   () =>
-    state.value?.feature === "onboarding" &&
-    state.value.onboarding.finale.status === "playing",
+    !!firstDayHandoff.value ||
+    (state.value?.feature === "onboarding" &&
+      state.value.onboarding.finale.status === "playing"),
 );
 const finale = computed(() => finaleTiming(finaleTime.value));
 const onboardingChat = ref<InstanceType<typeof ChatView>>();
+const firstDayStep = computed(() => {
+  if (firstDayHandoff.value) return 3;
+  const s = state.value;
+  if (!s?.firstDay || s.firstDay.workspaceId) return undefined;
+  if (
+    s.feature === "first-day" ||
+    (s.firstEntry.step === "paused" && s.firstEntry.resume === "working")
+  )
+    return s.firstDay.stage === "brief" ? 3 : 2;
+  return undefined;
+});
+const firstSteps = computed(() =>
+  firstDayWorkspace.value ? availableFirstSteps(firstDayWorkspace.value) : [],
+);
+watch(
+  () => firstDayWorkspace.value?.finale.status,
+  (status, previous) => {
+    if (status === "playing") finaleTime.value = 0;
+    if (previous !== "playing" || status !== "done" || !state.value) return;
+    const pane = activeTab(state.value.tabs)?.active;
+    if (pane) void nextTick(() => focusFirstDayPane(pane, ".first-steps h2"));
+  },
+);
+const methodCopy = firstStepsCopy.workingMethod;
+const showTeachMethod = computed(
+  () =>
+    !!firstDayWorkspace.value &&
+    !firstDayWorkspace.value.hideFirstSteps &&
+    !firstDayWorkspace.value.methodConversation,
+);
+const methodStep = computed(() => firstDayWorkspace.value?.workingMethod);
+const methodPlaceholder = workingMethodFile();
+const fileAnchor = `[data-file-key="${workingMethodName}"]`;
+const methodGuide = computed<GuideStep | undefined>(() => {
+  switch (methodStep.value) {
+    case "intro":
+      return {
+        id: "intro",
+        anchors: [],
+        title: methodCopy.introTitle,
+        text: methodCopy.introHint,
+        progress: methodCopy.progress.replace("{step}", "1"),
+        action: methodCopy.introAction,
+      };
+    case "files":
+      return {
+        id: "files",
+        anchors: [
+          { selector: '[data-guide-anchor="files"]' },
+          {
+            selector: '[data-guide-anchor="workspace-navigation"]',
+            title: methodCopy.navigationTitle,
+            text: methodCopy.navigationHint,
+          },
+        ],
+        title: methodCopy.filesTitle,
+        text: methodCopy.filesHint,
+        progress: methodCopy.progress.replace("{step}", "2"),
+      };
+    case "find":
+      return {
+        id: "find",
+        anchors: [{ selector: fileAnchor }],
+        title: methodCopy.findTitle,
+        text: methodCopy.findHint,
+        progress: methodCopy.progress.replace("{step}", "3"),
+      };
+    case "document":
+      return {
+        id: "document",
+        anchors: [{ selector: `[data-document-key="${workingMethodName}"]` }],
+        title: methodCopy.documentTitle,
+        text: methodCopy.documentHint,
+        progress: methodCopy.progress.replace("{step}", "4"),
+        action: methodCopy.draftButton,
+      };
+    default:
+      return undefined;
+  }
+});
+function showFirstSteps(id: string) {
+  return (
+    (firstSteps.value.length > 0 || showTeachMethod.value) &&
+    id !== firstDayWorkspace.value?.methodConversation &&
+    !Object.values(firstDayWorkspace.value?.started ?? {}).includes(id)
+  );
+}
+function focusVisible(selector: string) {
+  const modal = sceneContent.value?.querySelector("dialog:modal");
+  const elements = (modal ?? sceneContent.value)?.querySelectorAll<HTMLElement>(
+    selector,
+  );
+  for (const element of elements ?? []) {
+    if (
+      element.getClientRects().length &&
+      !element.closest("dialog:not([open])")
+    ) {
+      element.focus();
+      break;
+    }
+  }
+}
+function openFiles(closeNavigation: () => void) {
+  const guided = methodStep.value === "files";
+  if (guided) firstDayAction({ type: "find-method" });
+  else dispatch({ type: "feature", feature: "editor" });
+  closeNavigation();
+}
+function closeWorkingMethod() {
+  const phase = methodStep.value;
+  firstDayAction({ type: "close-method" });
+  void nextTick(() =>
+    focusVisible(
+      phase === "intro" || phase === "files"
+        ? '[data-teach-method], dialog[open] [data-guide-anchor="files"]'
+        : phase === "find"
+          ? ".file-filter"
+          : "[data-file-title]",
+    ),
+  );
+}
+function advanceWorkingMethod() {
+  if (methodStep.value === "intro") {
+    firstDayAction({ type: "show-method-files" });
+    return;
+  }
+  firstDayAction({ type: "draft-method" });
+  const view = state.value && activeTab(state.value.tabs);
+  if (view) void nextTick(() => focusFirstDayPane(view.active, "textarea"));
+}
+function firstDayAction(action: FirstDayAction) {
+  dispatch({ type: "first-day", action });
+  if (
+    action.type === "start-suggestion" ||
+    action.type === "show-suggestions"
+  ) {
+    const pane = action.pane;
+    if (pane) void nextTick(() => focusFirstDayPane(pane, "textarea"));
+  }
+}
+function focusFirstDayPane(id: string, selector: string) {
+  sceneContent.value
+    ?.querySelector<HTMLElement>(
+      `[data-first-day-pane="${CSS.escape(id)}"] ${selector}`,
+    )
+    ?.focus();
+}
 const setupVisible = computed(() => {
   const s = state.value;
   return (
     !!s &&
     (finaleActive.value ||
+      firstDayStep.value !== undefined ||
       ((s.creating || s.feature === "first-entry") &&
         s.firstEntry.step === "create") ||
       (s.feature === "onboarding" &&
@@ -423,6 +600,20 @@ function openGmailSettings(): void {
   void nextTick(() =>
     document.querySelector<HTMLElement>(".settings-page-heading h2")?.focus(),
   );
+}
+function openWorkspaceDocument(document: WorkspaceDocument) {
+  if (!state.value?.settings.workspaceDocuments) return;
+  dispatch({
+    type: "settings",
+    state: {
+      ...state.value.settings,
+      page: "workspace-context",
+      detail: true,
+      notice: "",
+    },
+  });
+  dispatch({ type: "feature", feature: "settings" });
+  void nextTick(() => settingsView.value?.focusWorkspaceDocument(document));
 }
 function openPlugins(): void {
   if (!state.value) return;
@@ -598,6 +789,7 @@ function openImport() {
       <div
         ref="sceneContent"
         class="scene-content"
+        :class="{ 'with-handoff': firstDayHandoff }"
         :inert="!!guide"
         :aria-hidden="guide ? true : undefined"
       >
@@ -614,15 +806,17 @@ function openImport() {
               ? state.firstEntry
               : undefined
           "
+          :steps="state.firstDay ? firstDayCopy.steps : undefined"
+          :handoff="firstDayHandoff"
+          :class="{ 'workspace-handoff': firstDayHandoff }"
           :preparation-step="
             setupVisible
-              ? state.firstEntry.step === 'create'
-                ? 0
-                : 1
+              ? (firstDayStep ?? (state.firstEntry.step === 'create' ? 0 : 1))
               : undefined
           "
           @action="dispatch({ type: 'setup-conversation', action: $event })"
-          @entry-action="dispatch({ type: 'first-entry', action: $event })"
+          @handoff-action="firstDayAction"
+          @handoff-time="finaleTime = $event"
           @navigate="dispatch({ type: 'feature', feature: $event })"
         >
           <template #preparation="{ step }">
@@ -639,8 +833,9 @@ function openImport() {
               @cancel="dispatch({ type: 'creating', value: false })"
             />
             <FirstSetup
-              v-else
+              v-else-if="step === 1 || state.firstEntry.step === 'paused'"
               embedded
+              :first-day="!!state.firstDay"
               :state="{
                 ...state.firstEntry,
                 step: state.firstEntry.step === 'paused' ? 'paused' : 'ai',
@@ -650,6 +845,12 @@ function openImport() {
               :workspace="state.snapshot.current?.name ?? state.draftName"
               @action="dispatch({ type: 'first-entry', action: $event })"
               @ai="dispatch({ type: 'ai', state: $event })"
+            />
+            <FirstDaySetup
+              v-else-if="state.firstDay"
+              :step="step === 2 ? 'explanation' : 'context'"
+              :state="state.firstDay"
+              @action="firstDayAction"
             />
           </template>
         </ConversationSetup>
@@ -764,7 +965,9 @@ function openImport() {
                 :key="state.snapshot.current?.id"
                 :state="state.tabs"
                 :initial-move="initialMove"
-                :conversation-tab-titles="!!modeConversation"
+                :conversation-tab-titles="
+                  !!modeConversation || !!firstDayWorkspace
+                "
                 @initial-move-opened="initialMove = false"
                 :mobile="state.snapshot.mobile"
                 :workspace-name="state.snapshot.current?.name ?? 'Field notes'"
@@ -826,6 +1029,51 @@ function openImport() {
                       </template>
                     </PluginDevelopment>
                   </template>
+                  <ConversationBody
+                    v-else-if="
+                      (firstDayWorkspace ||
+                        state.settings.workspaceDocuments) &&
+                      pane.availability === 'ready' &&
+                      state.tabs.conversations[conversationId(pane)]
+                    "
+                    :key="conversationId(pane)"
+                    :data-first-day-pane="
+                      firstDayWorkspace ? pane.id : undefined
+                    "
+                    :active="active"
+                    :focus-on-mount="!!state.settings.workspaceDocuments"
+                    @open-workspace-document="openWorkspaceDocument"
+                    :conversation="
+                      state.tabs.conversations[conversationId(pane)]!
+                    "
+                    @action="dispatch({ type: 'tabs', action: $event })"
+                  >
+                    <template
+                      v-if="showFirstSteps(conversationId(pane))"
+                      #greeting
+                    >
+                      <FirstSteps
+                        :suggestions="firstSteps"
+                        :teach-method="showTeachMethod"
+                        :mobile="state.snapshot.mobile"
+                        @teach="firstDayAction({ type: 'teach-method' })"
+                        @start="
+                          firstDayAction({
+                            type: 'start-suggestion',
+                            suggestion: $event,
+                            pane: pane.id,
+                          })
+                        "
+                        @hide="
+                          firstDayAction({
+                            type: 'show-suggestions',
+                            visible: false,
+                            pane: pane.id,
+                          })
+                        "
+                      />
+                    </template>
+                  </ConversationBody>
                   <PaneBody
                     v-else
                     :pane="pane"
@@ -928,7 +1176,18 @@ function openImport() {
                 :show-navigation="navigation.showNavigation"
                 @update:state="dispatch({ type: 'settings', state: $event })"
                 :gmail-enabled="state.plugins.gmailExperiment?.enabled"
+                :show-first-steps="
+                  firstDayWorkspace
+                    ? !firstDayWorkspace.hideFirstSteps
+                    : undefined
+                "
                 @gmail-toggle="setGmailEnabled"
+                @workspace-context-chat="
+                  dispatch({ type: 'workspace-context-chat', document: $event })
+                "
+                @first-steps-change="
+                  firstDayAction({ type: 'show-suggestions', visible: $event })
+                "
                 @plugins="openPlugins"
                 @open-guide="openGuide"
                 @open-navigation="navigation.openNavigation"
@@ -965,6 +1224,9 @@ function openImport() {
                 :navigation-id="navigation.navigationId"
                 :navigation-open="navigation.navigationOpen"
                 :show-navigation="navigation.showNavigation"
+                :guided-file="
+                  methodStep === 'find' ? methodPlaceholder : undefined
+                "
                 @update:state="dispatch({ type: 'editor', state: $event })"
                 @open-navigation="navigation.openNavigation"
               />
@@ -1023,18 +1285,18 @@ function openImport() {
                   sidebar.closeNavigation();
                 "
               >
-                <SituateIcon name="split" />{{ tabCopy.backToTabs }}
+                <SituateIcon :name="firstDayWorkspace ? 'chat' : 'split'" />{{
+                  firstDayWorkspace ? methodCopy.backToChat : tabCopy.backToTabs
+                }}
               </SituateButton>
               <SituateButton
                 variant="plain"
-                v-if="!tabScenario"
+                v-if="!tabScenario || firstDayWorkspace"
                 type="button"
                 class="feature-link"
+                data-guide-anchor="files"
                 :aria-current="state.feature === 'editor' ? 'page' : undefined"
-                @click="
-                  dispatch({ type: 'feature', feature: 'editor' });
-                  sidebar.closeNavigation();
-                "
+                @click="openFiles(sidebar.closeNavigation)"
               >
                 <SituateIcon name="folder" />Files
               </SituateButton>
@@ -1091,6 +1353,7 @@ function openImport() {
                 :state="state.navigation"
                 :topics="tabScenario ? state.tabs : undefined"
                 :unlisted-conversation-id="unlistedConversationId"
+                :hide-unused-conversations="!!firstDayWorkspace"
                 @topic-action="dispatch({ type: 'tabs', action: $event })"
                 :hidden-views="tabScenario ? [] : ['documents']"
                 @update:state="dispatch({ type: 'navigation', state: $event })"
@@ -1208,6 +1471,14 @@ function openImport() {
         :state="state.onboarding"
         @open="openImport"
       />
+      <GuideOverlay
+        v-if="methodGuide && sceneContent && !guide"
+        :scope="sceneContent"
+        :step="methodGuide"
+        :close-label="methodCopy.close"
+        @close="closeWorkingMethod"
+        @advance="advanceWorkingMethod"
+      />
       <GuideView
         v-if="guide"
         :key="state.epoch"
@@ -1235,6 +1506,15 @@ function openImport() {
   flex: 1;
   min-height: 0;
   overflow: hidden;
+}
+.with-handoff {
+  position: relative;
+}
+.scene-content > .workspace-handoff {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  background: transparent;
 }
 .feature-link {
   display: flex;

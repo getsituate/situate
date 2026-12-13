@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref } from "vue";
-import { SituateButton, SituateIcon } from "../ui";
+import { SituateButton, SituateDisclosure, SituateIcon } from "../ui";
 import copy from "../localization/en.user-guide.json";
 import GuideContent from "./GuideContent.vue";
 import { guideById, manual, type GuideTarget } from "./manual";
@@ -113,20 +113,24 @@ function escape() {
         >
           {{ copy.allGuides }}
         </SituateButton>
-        <details
+        <SituateDisclosure
           v-for="(chapter, chapterIndex) in manual.chapters"
           :key="chapter.id"
+          class="guide-chapter"
+          :label="chapter.title"
           :open="!props.entry.article && chapterIndex === 0"
+          custom-indicator
         >
-          <summary>{{ chapter.title }}</summary>
-          <details
+          <SituateDisclosure
             v-for="(group, groupIndex) in chapter.groups"
             :key="group.id"
+            class="guide-group"
+            :label="group.title"
             :open="
               !props.entry.article && chapterIndex === 0 && groupIndex === 0
             "
+            custom-indicator
           >
-            <summary>{{ group.title }}</summary>
             <ul>
               <li v-for="id in group.articles" :key="id">
                 <SituateButton
@@ -139,8 +143,8 @@ function escape() {
                 </SituateButton>
               </li>
             </ul>
-          </details>
-        </details>
+          </SituateDisclosure>
+        </SituateDisclosure>
       </nav>
       <main ref="reader" class="guide-reader">
         <article
@@ -255,28 +259,26 @@ function escape() {
   padding: 0;
   list-style: none;
 }
-.guide-topics > details {
+.guide-chapter {
   border-block-end: 1px solid var(--situate-line);
 }
-.guide-topics details details {
+.guide-group {
   margin-inline-start: 12px;
 }
-.guide-topics summary,
+.guide-topics :deep(.situate-disclosure > summary),
 .guide-topics button {
   min-height: 40px;
   line-height: 1.35;
   overflow-wrap: anywhere;
 }
-.guide-topics summary {
-  align-content: center;
+.guide-topics :deep(.situate-disclosure > summary) {
   padding-block: 6px;
   font-size: 14px;
-  cursor: pointer;
 }
-.guide-topics > details > summary {
+.guide-chapter > :deep(summary) {
   font-weight: 650;
 }
-.guide-topics details details > summary {
+.guide-group > :deep(summary) {
   color: var(--situate-muted);
 }
 .guide-topic-link,

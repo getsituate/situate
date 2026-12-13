@@ -4,9 +4,9 @@ endif::[]
 
 === Product environments
 
-macOS is the released product platform, delivered through the website DMG and direct updater.
-Windows is the next delivery target and is not yet released.
-iOS, Linux desktop and Android remain deferred.
+The website offers public downloads for macOS (universal DMG) and Windows (x64 and ARM64 installers). Both desktop apps receive direct updates.
+iOS 26 or later is supported through internal TestFlight; public App Store delivery is separate.
+Linux desktop and Android remain deferred.
 See link:{architecture-repository-root}/requirements/data/foundations.md#mvp-platform-scope[platform scope] and link:{architecture-repository-root}/requirements/data/foundations.md#distribution[distribution constraints].
 
 ==== Software placement and control
@@ -19,12 +19,12 @@ Optional service rows describe required boundaries, not an operational service i
 |Software or dependency |Execution location |Control and communication boundary
 
 |Situate Application: UI, Application Core and Agent Integration
-|The user's macOS device. Vue views run in the application webview; the native host owns conversation execution, storage access and platform integration.
+|The user's Mac, Windows PC or iOS device. Vue views run in the application webview; the native host owns conversation execution, storage access and platform integration.
 |The application uses operating-system permissions for local access. Manual local work requires neither an AI endpoint nor a synchronization service. Platform scope does not imply qualification of every feature.
 
 |Installed plugins
 |Execution contexts on the user's device, within the owning open workspace's lifecycle.
-|Plugins are trusted code, not sandboxed adversaries. They can call external email, calendar and document APIs through configured access. A closed workspace has no always-running service. Mobile suspension remains a deferred-platform consideration.
+|Plugins are trusted code, not sandboxed adversaries. They can call external email, calendar and document APIs through configured access. A closed workspace has no always-running service. On iOS, system suspension can interrupt workspace execution.
 
 |User-configured model endpoints
 |A local process, self-hosted system or remote provider selected for that workspace on that device.
@@ -55,7 +55,7 @@ Synchronization placement follows link:{architecture-repository-root}/requiremen
 |Data or configuration |Location |Portability and recovery boundary
 
 |Workspace content, conversations, plugins and histories
-|The workspace directory on the user's device. MVP versioned writes target macOS filesystem workspaces; retained mobile adapters are outside current product support.
+|The workspace directory on the user's device. Versioned writes support local macOS and Windows workspaces and app-owned iOS Documents folders. External iOS provider workspaces are read-only.
 |Copying a closed workspace can produce a consistent backup; safe live snapshots remain open. External document-provider workspaces remain read-only until versioned writes are implemented and verified. A directory copy does not prove successful restoration.
 
 |Conversation history and metadata

@@ -38,7 +38,10 @@ import schedulingEn from "./catalogs/en.scheduling.json" with { type: "json" };
 import schedulingDe from "./catalogs/de.scheduling.json" with { type: "json" };
 import diagnosticsEn from "./catalogs/en.diagnostics.json" with { type: "json" };
 import diagnosticsDe from "./catalogs/de.diagnostics.json" with { type: "json" };
+import firstStepsEn from "./catalogs/en.first-steps.json" with { type: "json" };
+import firstStepsDe from "./catalogs/de.first-steps.json" with { type: "json" };
 export const en = {
+  ...firstStepsEn,
   ...diagnosticsEn,
   ...schedulingEn,
   ...errorRepairEn,
@@ -58,6 +61,7 @@ export const en = {
   ...referencesEn,
 };
 export const de = {
+  ...firstStepsDe,
   ...diagnosticsDe,
   ...schedulingDe,
   ...errorRepairDe,
@@ -83,7 +87,8 @@ export type MessageKey =
   | keyof typeof pluginManagementEn
   | keyof typeof import("./catalogs/en.onboarding.json")
   | keyof typeof import("./catalogs/en.onboarding-conversation.json")
-  | keyof typeof import("./catalogs/en.onboarding-agent.json");
+  | keyof typeof import("./catalogs/en.onboarding-agent.json")
+  | keyof typeof import("./catalogs/en.first-day.json");
 
 export function registerCatalogs(
   english: Record<string, string>,

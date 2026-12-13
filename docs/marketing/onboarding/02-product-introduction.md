@@ -190,9 +190,7 @@ The central idea is not that Situate takes over your life. It reduces the work o
 
 ### 8.1 Main product
 
-The final Situate application currently targets macOS only, with foundations for local workspaces, file editing, AI conversations and custom extensions. iOS is deferred.
-
-The complete experience is not yet established as available end to end or equally ready on both platforms. Detailed status changes quickly.
+The main application is publicly available on macOS and Windows. Internal testers can use the iOS beta on iOS 26 or later through TestFlight. TestFlight is not a public App Store release. Check the [platform requirements](../../../requirements/data/requirements/REQ-0012-platform-availability.md) before describing availability, and verify individual workflows on the platform you show.
 
 ### 8.2 Available prototype
 

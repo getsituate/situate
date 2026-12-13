@@ -748,6 +748,20 @@ test("listing conversations does not read AI access or attach chat owners", asyn
   expect(recoveryState.page).toBeNull();
 });
 
+test("the first local chat survives a pending conversation list refresh", async () => {
+  const list = workspaceConversations("scope");
+  const pending = deferred<unknown[]>();
+  mock.invoke.mockReturnValueOnce(pending.promise);
+  const refresh = list.refresh();
+  expect(list.state.loading).toBe(true);
+  const id = await list.create();
+  pending.resolve([]);
+  await refresh;
+  expect(id).toEqual(expect.any(String));
+  expect(list.isLocalDraft(id!)).toBe(true);
+  expect(list.state.conversations).toEqual([]);
+});
+
 test("list failures open general recovery, retain known conversations and allow a new chat", async () => {
   ensure();
   const list = workspaceConversations("scope");

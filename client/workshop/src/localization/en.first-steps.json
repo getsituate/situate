@@ -1,0 +1,56 @@
+{
+  "heading": "First steps in Situate",
+  "hide": "Don’t show again",
+  "more": "More suggestions",
+  "settingLabel": "Show first steps",
+  "settingHelp": "Show suggestions you haven’t started yet in new conversations.",
+  "workingMethod": {
+    "label": "Teach Situate how you work",
+    "scenario": "Teach Situate how you work",
+    "empty": "No working rules yet",
+    "existing": "One working rule already saved",
+    "introTitle": "Teach Situate a working rule",
+    "introHint": "A working rule tells Situate what to do in future chats, like keeping new ideas in the matching project note. We’ll show you where those rules live, then open a chat where you can add or change one.",
+    "introAction": "Show me",
+    "filesTitle": "Open the file browser",
+    "filesHint": "Select Files in the sidebar.",
+    "navigationTitle": "Open the sidebar",
+    "navigationHint": "Select the menu button to reveal Files.",
+    "findTitle": "Open your working method",
+    "findHint": "Select working-method.md. You can find it by name here whenever you want to check your rules.",
+    "documentTitle": "Your working method",
+    "documentHint": "New chats in this workspace use the rules in this file. Edit it yourself or ask Situate to make a change.",
+    "progress": "{step} of 4",
+    "close": "Close guide",
+    "backToChat": "Back to chat",
+    "draftButton": "Open chat draft",
+    "prompt": "Help me set a working rule for something I do regularly. Ask me how I handle it today. For example, we could decide where to keep new ideas or how to review open tasks. Suggest one concrete rule and save it in .situate/working-method.md only after we agree. Keep other rules and my existing notes and tasks unchanged.",
+    "reviewPrompt": "Help me review my working method. Read .situate/working-method.md and summarize the rules that already apply. Ask what I’d like to change or add. Save only the changes we agree on, and leave the other rules, notes and tasks unchanged."
+  },
+  "groups": {
+    "explore": "Explore Situate",
+    "content": "Use your content"
+  },
+  "items": {
+    "plugins": {
+      "label": "Explore what plugins can do",
+      "prompt": "Explain what Situate plugins can do. Suggest one that might fit the way I work and show me how I could build it with your help. Don’t create or activate anything yet."
+    },
+    "email": {
+      "label": "Connect email",
+      "prompt": "Help me connect my email so I can use relevant messages alongside my notes. Ask which email service I use and explain what access is needed before setting anything up."
+    },
+    "documents": {
+      "label": "Connect documents",
+      "prompt": "Help me use documents I keep elsewhere. Ask where they are and which folders or collections I want to use, then explain my connection options before setting anything up."
+    },
+    "notes": {
+      "label": "Import existing notes",
+      "prompt": "Help me bring some existing notes into this workspace. Ask where they are and what I want to bring over. Explain my options before importing anything, and leave the originals unchanged."
+    },
+    "week": {
+      "label": "Plan my week",
+      "prompt": "Help me plan the coming week. Use the tasks and notes in this workspace, ask about any commitments you’re missing, and suggest what to tackle first."
+    }
+  }
+}

@@ -307,10 +307,7 @@ impl OnboardingStorage {
             .map_references(|r| LocalReference::store(r, &self.0.scope))
             .map_err(|_| INVALID)?;
         let bytes = encode(stored)?;
-        let _lock = self
-            .0
-            .lock_named("native-onboarding.lock")
-            .map_err(|_| "native.onboarding.storage.busy")?;
+        let _lock = lock(&self.0)?;
         let previous = self.read()?;
         let previous_snapshot = previous
             .as_deref()
@@ -350,16 +347,62 @@ impl OnboardingStorage {
         Ok(saved)
     }
     fn read(&self) -> Result<Option<Vec<u8>>, String> {
-        match self.0.dir.symlink_metadata(FILE) {
-            Ok(metadata) if metadata.is_file() => {}
-            Ok(_) => return Err(FAILED.into()),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-            Err(_) => return Err(FAILED.into()),
-        }
-        self.0
-            .read_named(FILE, MAX_BYTES)
-            .map_err(|_| FAILED.into())
+        read(&self.0)
     }
+}
+
+pub(crate) fn lock(storage: &Storage) -> Result<crate::ai_storage::StorageLock, String> {
+    storage
+        .lock_named("native-onboarding.lock")
+        .map_err(|_| "native.onboarding.storage.busy".into())
+}
+
+pub(crate) fn mark_complete(storage: &Storage) -> Result<(), String> {
+    let previous = read(storage)?.ok_or(INVALID)?;
+    let record = decode(&previous, &storage.scope)?.record.ok_or(INVALID)?;
+    if record.entered || record.step == Step::Complete {
+        return Ok(());
+    }
+    let mut raw: serde_json::Value = serde_json::from_slice(&previous).map_err(|_| INVALID)?;
+    raw["record"]["step"] = serde_json::json!(Step::Complete);
+    raw["generation"] = serde_json::json!(uuid::Uuid::new_v4());
+    let bytes = serde_json::to_vec(&raw).map_err(|_| INVALID)?;
+    if bytes.len() as u64 > MAX_BYTES {
+        return Err("native.onboarding.storage.tooLarge".into());
+    }
+    if read(storage)?.as_deref() != Some(&previous) {
+        return Err(CONFLICT.into());
+    }
+    if !storage
+        .replace(
+            FILE,
+            &format!("native-onboarding-{}.tmp", uuid::Uuid::new_v4()),
+            &bytes,
+        )
+        .map_err(|_| FAILED)?
+    {
+        return Err("native.onboarding.storage.durability".into());
+    }
+    Ok(())
+}
+
+pub(crate) fn load(storage: &Storage) -> Result<Option<OnboardingRecord>, String> {
+    read(storage)?
+        .map(|bytes| decode(&bytes, &storage.scope).map(|snapshot| snapshot.record))
+        .transpose()
+        .map(Option::flatten)
+}
+
+fn read(storage: &Storage) -> Result<Option<Vec<u8>>, String> {
+    match storage.dir.symlink_metadata(FILE) {
+        Ok(metadata) if metadata.is_file() => {}
+        Ok(_) => return Err(FAILED.into()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(_) => return Err(FAILED.into()),
+    }
+    storage
+        .read_named(FILE, MAX_BYTES)
+        .map_err(|_| FAILED.into())
 }
 
 fn encode<R: Serialize>(record: OnboardingRecord<R>) -> Result<Vec<u8>, String> {

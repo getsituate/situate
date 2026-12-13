@@ -1175,6 +1175,78 @@ test("onboarding model discovery authenticates the synthetic key and serves one 
   assert.equal((await fetch(models, { headers })).status, 400);
 });
 
+const modelCheck = {
+  model: "gpt-4o-mini",
+  stream: true,
+  input: [
+    {
+      role: "system",
+      content:
+        "Verify that this connection can answer. Reply briefly. Do not use tools or initiate other work.",
+    },
+    {
+      role: "user",
+      content: [
+        {
+          type: "input_text",
+          text: "Reply briefly to confirm that this connection can answer.",
+        },
+      ],
+    },
+  ],
+};
+
+test("First Day checks once per launch and reuses the saved connection before guided setup", async (t) => {
+  const { broker, post, runId, supervisor } = await provider(t);
+  const discover = () =>
+    fetch(new URL("/v1/models", broker.url), {
+      headers: { authorization: `Bearer ${broker.token}` },
+    });
+  for (const phase of ["onboarding", "resume", "guided"]) {
+    broker.startPhase(phase);
+    if (phase !== "resume") assert.equal((await discover()).status, 200);
+    assert.equal((await post("/v1/responses", modelCheck)).status, 200);
+    const launchId = randomUUID();
+    const response = await post("/report", {
+      version: 1,
+      runId,
+      launchId,
+      phase,
+      passed: true,
+      qualification: "debug",
+      supervisorSha256: supervisor,
+    });
+    assert.equal(response.status, 200);
+    const report = await broker.report(launchId, AbortSignal.timeout(1000));
+    assert.equal(report.modelLists, phase === "guided" ? 2 : 1);
+    assert.equal(
+      report.onboardingRequests,
+      { onboarding: 1, resume: 2, guided: 3 }[phase],
+    );
+    assert.equal(report.providerRequests, 0);
+  }
+  broker.startPhase("exercise");
+  assert.equal((await post("/v1/responses", modelCheck)).status, 400);
+});
+
+test("First Day rejects workspace content and repeated model checks", async (t) => {
+  for (const replay of [false, true]) {
+    const { broker, post } = await provider(t);
+    broker.startPhase("onboarding");
+    await fetch(new URL("/v1/models", broker.url), {
+      headers: { authorization: `Bearer ${broker.token}` },
+    });
+    const check = structuredClone(modelCheck);
+    if (replay) assert.equal((await post("/v1/responses", check)).status, 200);
+    else
+      check.input[1].content.push({
+        type: "input_text",
+        text: "Synthetic workspace note",
+      });
+    assert.equal((await post("/v1/responses", check)).status, 400);
+  }
+});
+
 test("an onboarding failure is reported before any seeded workspace can open", async () => {
   const calls = [];
   const source = readFileSync(
@@ -1187,13 +1259,14 @@ test("an onboarding failure is reported before any seeded workspace can open", a
         async invoke(command, args) {
           calls.push([command, args]);
           if (command === "mobile_smoke_info") return { phase: "onboarding" };
+          if (command === "mobile_smoke_progress") return;
           if (command !== "mobile_smoke_finish") assert.fail(command);
         },
       },
       nativeSmokeWait: {},
       mobileOnboardingSmoke: {
         async exercise(_info, stage) {
-          stage("onboarding-connect");
+          await stage("onboarding-connect");
           throw new Error("Synthetic setup failure");
         },
       },
@@ -1201,8 +1274,9 @@ test("an onboarding failure is reported before any seeded workspace can open", a
   });
   assert.deepEqual(
     calls.map(([command]) => command),
-    ["mobile_smoke_info", "mobile_smoke_finish"],
+    ["mobile_smoke_info", "mobile_smoke_progress", "mobile_smoke_finish"],
   );
+  assert.equal(calls[1][1].checkpoints[0][0], "onboarding-connect");
   assert.equal(calls.at(-1)[1].failure, "onboarding-connect");
   assert.equal(nativeFailureStage("onboarding-connect"), "onboarding-connect");
 });
@@ -1633,6 +1707,55 @@ test("a missing app report identifies its launch phase without logging the cause
     },
   );
   assert.deepEqual(calls, ["launch", "stop_app_sim"]);
+});
+
+test("an interrupted guided launch reports only its last recognized checkpoint", async (t) => {
+  const container = directory(t);
+  const runId = randomUUID();
+  claimContainer(container, runId);
+  const apple = {
+    async launchSmokeApp(_simulator, environment) {
+      const id = environment.SITUATE_NATIVE_IOS_LAUNCH_ID;
+      writeFileSync(
+        join(container, `.native-ios-smoke-progress-${id}`),
+        JSON.stringify([
+          ["onboarding-working-method", 1000],
+          ["onboarding-draft", 2000],
+          ["private content", 3000],
+        ]),
+      );
+    },
+    async call() {},
+  };
+  const provider = {
+    async report() {
+      throw new DOMException("Private path", "TimeoutError");
+    },
+  };
+  await assert.rejects(
+    launchPhase(
+      apple,
+      provider,
+      {
+        container,
+        runId,
+        simulatorId: randomUUID(),
+        supervisor: "a".repeat(64),
+        phase: "guided",
+      },
+      AbortSignal.timeout(1000),
+    ),
+    (error) => {
+      assert.deepEqual(error.nativeFailure, {
+        phase: "guided",
+        stage: "app-report",
+        runId,
+        timedOut: true,
+        appStage: "onboarding-draft",
+      });
+      return true;
+    },
+  );
 });
 
 test("a missing report retains the current app checkpoint and pending close IPC", async (t) => {

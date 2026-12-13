@@ -42,7 +42,7 @@ acceptanceCriteria:
 
 ## Description
 
-The first plugin-development milestone, [Plugin Launchpad](REQ-0033-stage-and-activate-plugin-changes.md#first-iteration-plugin-launchpad), delivers and qualifies development and plugin use on macOS only. Other desktop and mobile platforms are deferred for this milestone. The cross-platform target below remains approved for later delivery; macOS-only qualification must not be presented as cross-platform support.
+The first plugin-development milestone, [Plugin Launchpad](REQ-0033-stage-and-activate-plugin-changes.md#first-iteration-plugin-launchpad), originally covered development and plugin use on macOS only. [REQ-0012](REQ-0012-platform-availability.md) also requires these workflows on Windows. The original macOS checks do not qualify other platforms.
 
 Plugins developed for Situate must either be usable on all supported platforms or be explicitly restricted to specific platforms. A restriction is necessary, for example, when a plugin uses system functions unavailable on other platforms.
 
@@ -50,7 +50,7 @@ Cross-platform consistency is the default; restrictions must reflect unavailable
 
 Supported platforms and deliberate restrictions must be apparent. Creating and synchronizing a plugin must not suggest cross-platform usability that does not actually exist.
 
-Workspace-wide development with reusable connections also targets macOS qualification only. Later function- and view-level portability remains approved, with effective availability constrained by required dependencies. The native access route and permissions for each concrete connection require verification; no Apple API, iOS equivalent or distribution eligibility is assumed.
+The initial qualification criteria for workspace-wide development with reusable connections also applied to macOS only. Later function- and view-level portability remains approved, with effective availability constrained by required dependencies. The native access route and permissions for each concrete connection require verification; no Apple API, iOS equivalent or distribution eligibility is assumed.
 
 ## Rationale
 

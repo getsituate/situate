@@ -40,7 +40,7 @@ Each locale object uses this structure; the input file wraps those objects under
 }
 ```
 
-Types are `new`, `changed`, `fixed` and `important`. Entry IDs are lowercase kebab-case strings, at most 80 characters long. New entries target macOS only; historical catalogs retain their original platform metadata. Use plain text without HTML. Describe implemented effects, required actions and limitations, not plans or commit lists.
+Types are `new`, `changed`, `fixed` and `important`. Entry IDs are lowercase kebab-case strings, at most 80 characters long. The declaration validator currently accepts only `["macos"]` for new entries. This restriction applies to changelog metadata, not to the [Windows installers](../../infrastructure/releases/README.md#windows-direct-releases) included in the same release. Historical catalogs retain their original platform metadata. Use plain text without HTML. Describe implemented effects, required actions and limitations, not plans or commit lists.
 
 In the PR review, check that the English text describes the implemented behavior and that each translation preserves the facts, limitations and warnings. CI checks the structure, required languages, entry order, IDs, types and platforms; it does not check what the text means.
 

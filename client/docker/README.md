@@ -1,6 +1,6 @@
 # Container tooling
 
-Containers host shared CI tools, advisory monitoring and locked visual checks. They do not package supported Linux or Windows applications. macOS release packaging, signing and native qualification require macOS and Xcode; see the [release guide](../README.md#build-and-verify).
+Containers host shared CI tools, advisory monitoring and locked visual checks. Windows release packaging and native verification run on Windows. Linux desktop remains deferred. macOS release packaging, signing and native qualification require macOS and Xcode; see the [release guide](../README.md#build-and-verify).
 
 ## CI tool image
 

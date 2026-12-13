@@ -23,6 +23,7 @@ private struct AccessArgs: Decodable {
     var location: Location?
     var name: String?
     var initialOnboarding: String?
+    var initialFirstDay: String?
 }
 private struct ContentArgs: Decodable {
     var operation: String
@@ -446,12 +447,14 @@ class WorkspaceAccessPlugin: Plugin, UIDocumentPickerDelegate {
                     throw AccessError(message: "native.provider.create.checkFailed")
                 }
                 if args.operation == "preflight" { return try self.location(parent) }
-                let onboarding: Data?
+                let onboarding: (native: Data, firstDay: Data)?
                 if args.operation == "createForOnboarding" {
                     guard let initial = args.initialOnboarding,
-                        !initial.isEmpty, initial.utf8.count <= 4096
+                        !initial.isEmpty, initial.utf8.count <= 4096,
+                        let firstDay = args.initialFirstDay,
+                        !firstDay.isEmpty, firstDay.utf8.count <= 4096
                     else { throw AccessError(message: "native.onboarding.storage.invalid") }
-                    onboarding = Data(initial.utf8)
+                    onboarding = (Data(initial.utf8), Data(firstDay.utf8))
                 } else {
                     onboarding = nil
                 }

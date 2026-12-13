@@ -1409,6 +1409,45 @@
         ),
         "ordinary-import-used-setup-tool",
       );
+      stage = "workspace-context-open";
+      const aboutPath = await invoke("workspace_context_document", {
+        scope: info.scope,
+      });
+      const aboutText = "This workspace contains synthetic garden notes.";
+      stage = "workspace-context-save";
+      const about = await files("read", { path: aboutPath });
+      const description =
+        about.status === "deleted"
+          ? await files("create", { path: aboutPath, text: aboutText })
+          : about;
+      assert(
+        description.document?.version.text === aboutText,
+        "workspace-context-description-not-saved",
+      );
+      stage = "workspace-context-draft";
+      const id = await invoke("workspace_context_chat_draft", {
+        scope: info.scope,
+        document: "about",
+        expectedRevision: description.document.version.revision,
+        title: "About you",
+      });
+      stage = "workspace-context-reference";
+      const contextChat = await invoke("ai_conversation_read", {
+        scope: info.scope,
+        conversation: id,
+      });
+      const reference = contextChat.runtime?.draftReferences?.[0];
+      const resolved =
+        reference && (await files("resolveReference", { reference }));
+      assert(
+        reference?.path === aboutPath &&
+          resolved?.document?.version.text === aboutText &&
+          contextChat.draft === "" &&
+          contextChat.runtime.draftReferences.length === 1 &&
+          !contextChat.messages.length &&
+          !contextChat.runtime?.runs?.length,
+        "workspace-context-reference-draft-not-retained",
+      );
     }
     await invoke("agent_e2e_ready");
     await wait(

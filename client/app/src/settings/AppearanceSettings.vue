@@ -6,6 +6,7 @@ import {
   SituateIcon,
   SituateInfoButton,
   SituateLoading,
+  SituateSwitch,
 } from "@situate/ui";
 import {
   computed,
@@ -25,8 +26,15 @@ import {
   type Accent,
 } from "./accents";
 import type { WorkspaceTheme } from "./theme-tokens";
+import ErrorDialog from "../errors/ErrorDialog.vue";
+import {
+  firstDayState,
+  remainingFirstSteps,
+  setFirstStepsVisible,
+} from "../onboarding/first-day";
 
 const props = defineProps<{
+  workspaceScope?: string;
   accent: Accent;
   compact?: boolean;
   swatches?: boolean;
@@ -46,6 +54,28 @@ const emit = defineEmits<{
   theme: [key: string];
   retry: [];
 }>();
+const firstDay = computed(() =>
+  props.workspaceScope ? firstDayState(props.workspaceScope) : undefined,
+);
+const firstStepsRecord = computed(() => firstDay.value?.snapshot?.record);
+const hasFirstSteps = computed(
+  () => remainingFirstSteps(firstStepsRecord.value, true).length > 0,
+);
+const showFirstSteps = computed(
+  () =>
+    firstDay.value?.desiredVisibility ??
+    firstStepsRecord.value?.showSuggestions,
+);
+const visibilityFailed = ref(false);
+async function changeFirstSteps(visible: boolean) {
+  const scope = props.workspaceScope;
+  if (!scope) return;
+  try {
+    await setFirstStepsVisible(scope, visible);
+  } catch {
+    if (props.workspaceScope === scope) visibilityFailed.value = true;
+  }
+}
 const recoveryId = useId();
 const dismissed = ref(false);
 let lastChosenColor: Accent | undefined;
@@ -317,9 +347,40 @@ function colorName(color: Accent): string {
       </label>
     </div>
   </fieldset>
+  <div v-if="hasFirstSteps" class="first-steps-setting">
+    <div>
+      <label :for="`${id}-first-steps`">{{
+        t("firstSteps.settingLabel")
+      }}</label>
+      <p :id="`${id}-first-steps-help`" class="settings-section-help">
+        {{ t("firstSteps.settingHelp") }}
+      </p>
+    </div>
+    <SituateSwitch
+      :id="`${id}-first-steps`"
+      :model-value="showFirstSteps"
+      :aria-describedby="`${id}-first-steps-help`"
+      @update:model-value="changeFirstSteps"
+    />
+  </div>
+  <ErrorDialog
+    :open="visibilityFailed"
+    :message="t('firstSteps.visibilityFailed')"
+    @dismiss="visibilityFailed = false"
+  />
 </template>
 
 <style scoped>
+.first-steps-setting {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--situate-space-4);
+  margin-block-start: var(--situate-space-6);
+}
+.first-steps-setting p {
+  margin: var(--situate-space-1) 0 0;
+}
 .appearance-colors {
   min-width: 0;
   padding: 0;

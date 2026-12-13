@@ -760,7 +760,7 @@ function cancelSkip(): void {
         ><SituateButton
           variant="secondary"
           size="small"
-          v-if="stage === 'form'"
+          v-if="stage === 'form' && (!required || status?.available)"
           type="button"
           :disabled="busy"
           @click="

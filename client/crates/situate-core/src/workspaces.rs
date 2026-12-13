@@ -102,9 +102,11 @@ fn check_directory_write(dir: &Dir, read_only: &str) -> Result<(), String> {
     })
 }
 
+#[derive(Clone, Copy)]
 enum InitialMetadata {
     Identity,
     Onboarding,
+    FirstDay,
 }
 
 /// Publishes identity and initial progress together. Failure may leave a partial
@@ -114,6 +116,13 @@ pub fn create_for_onboarding(parent: &Path, name: &str) -> Result<Location, Stri
         return Err("native.workspace.create.markerFailed".into());
     }
     create_initialized(parent, name, InitialMetadata::Onboarding)
+}
+
+pub fn create_for_first_day(parent: &Path, name: &str) -> Result<Location, String> {
+    if !situate_host::fs::STAGE_WORKSPACE_MARKER {
+        return Err("native.workspace.create.markerFailed".into());
+    }
+    create_initialized(parent, name, InitialMetadata::FirstDay)
 }
 
 pub fn create(parent: &Path, name: &str) -> Result<Location, String> {
@@ -195,7 +204,10 @@ fn check_directory_entry(dir: &Dir, name: &str, held: &Dir) -> std::io::Result<(
     Ok(())
 }
 
-fn prepare_initial_metadata(child: &Dir, onboarding: bool) -> std::io::Result<(String, Dir)> {
+fn prepare_initial_metadata(
+    child: &Dir,
+    metadata: InitialMetadata,
+) -> std::io::Result<(String, Dir)> {
     #[cfg(test)]
     onboarding_tests::checkpoint(onboarding_tests::Checkpoint::Empty, child)?;
     let name = format!(".situate-{}.tmp", uuid::Uuid::new_v4());
@@ -206,8 +218,11 @@ fn prepare_initial_metadata(child: &Dir, onboarding: bool) -> std::io::Result<(S
     crate::workspace_identity::initialize_marker(&marker)?;
     #[cfg(test)]
     onboarding_tests::checkpoint(onboarding_tests::Checkpoint::Identity, child)?;
-    if onboarding {
+    if !matches!(metadata, InitialMetadata::Identity) {
         crate::onboarding::initialize_marker(&marker)?;
+    }
+    if matches!(metadata, InitialMetadata::FirstDay) {
+        crate::first_day::initialize_marker(&marker)?;
     }
     situate_migrations::initialize_fresh(&marker).map_err(std::io::Error::other)?;
     #[cfg(test)]
@@ -244,8 +259,7 @@ fn finish_new_directory(
         return Err(partial("native.workspace.create.markerNonempty"));
     }
     let marker = if situate_host::fs::STAGE_WORKSPACE_MARKER {
-        let onboarding = matches!(metadata, InitialMetadata::Onboarding);
-        let (stage, marker) = prepare_initial_metadata(child, onboarding)
+        let (stage, marker) = prepare_initial_metadata(child, metadata)
             .map_err(|_| partial("native.workspace.create.markerFailed"))?;
         verify()?;
         check_directory_entry(child, &stage, &marker)
@@ -254,7 +268,7 @@ fn finish_new_directory(
         situate_host::fs::publish_workspace_marker(child, &stage, &marker)
             .map_err(|_| partial("native.workspace.create.markerFailed"))?;
         #[cfg(test)]
-        if onboarding {
+        if !matches!(metadata, InitialMetadata::Identity) {
             onboarding_tests::checkpoint(onboarding_tests::Checkpoint::Published, child)
                 .map_err(|_| partial("native.workspace.create.markerFailed"))?;
         }

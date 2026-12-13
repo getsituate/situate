@@ -1,0 +1,29 @@
+{
+  "title": "Workspace context",
+  "populated": "Description and working rules",
+  "empty": "No description or rules yet",
+  "edit": "Edit",
+  "editDocument": "Edit {document}",
+  "editInChat": "Edit in chat",
+  "editDocumentInChat": "Edit in chat: {document}",
+  "writeInChat": "Write in chat",
+  "writeDocumentInChat": "Write in chat: {document}",
+  "save": "Save",
+  "cancel": "Cancel",
+  "openReference": "Open {document}",
+  "removeReference": "Remove reference to {document}",
+  "documents": {
+    "about": {
+      "title": "About you",
+      "empty": "No description yet.",
+      "prompt": "Can you help me update how I describe my work in this workspace?",
+      "startPrompt": "Can you help me write a short description of what I do in this workspace?"
+    },
+    "method": {
+      "title": "Working method",
+      "empty": "No working rules yet.",
+      "prompt": "Can you help me review my working rules and see what I should change?",
+      "startPrompt": "Can you help me write a working rule for something I do regularly?"
+    }
+  }
+}

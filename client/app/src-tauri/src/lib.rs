@@ -29,6 +29,7 @@ mod experimental;
 mod external_links;
 mod file_tool;
 mod files;
+mod first_day;
 mod gmail;
 mod layout;
 mod lifecycle;
@@ -91,6 +92,12 @@ macro_rules! application_handler {
             crate::plugin_recovery::plugin_recovery_state,
             crate::plugin_recovery::plugin_recovery_resume,
             crate::plugins::plugins_source,
+            crate::first_day::first_day_load,
+            crate::first_day::first_day_update,
+            crate::first_day::first_day_start_suggestion,
+            crate::first_day::first_day_has_tasks,
+            crate::first_day::workspace_context_document,
+            crate::first_day::workspace_context_chat_draft,
             crate::onboarding::onboarding_load,
             crate::onboarding::onboarding_preview,
             crate::onboarding::onboarding_prepare_instructions,

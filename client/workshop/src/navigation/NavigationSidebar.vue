@@ -34,6 +34,7 @@ const props = defineProps<{
   topics?: TabsState;
   hiddenViews?: string[];
   unlistedConversationId?: string;
+  hideUnusedConversations?: boolean;
 }>();
 defineSlots<{
   "conversation-actions"?(props: { id: string; close: () => void }): unknown;
@@ -81,7 +82,14 @@ const selected = computed(() => {
 const conversations = computed(() =>
   props.topics
     ? Object.values(props.topics.conversations)
-        .filter((item) => item.id !== props.unlistedConversationId)
+        .filter(
+          (item) =>
+            item.id !== props.unlistedConversationId &&
+            (!props.hideUnusedConversations ||
+              item.draft ||
+              item.messages.length ||
+              item.title !== copy.newConversation),
+        )
         .map((item) => ({ ...item, status: item.activity }))
     : state.value.conversations,
 );

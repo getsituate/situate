@@ -173,7 +173,7 @@ describe("first workspace entry", () => {
         "var(--situate-ink)",
       );
   });
-  it("does not unlock working-method setup from authentication alone", () => {
+  it("does not unlock the next step from authentication alone", () => {
     let s = createSimulation("first-entry-ai");
     s = reduceSimulation(s, { type: "feature", feature: "onboarding" });
     expect(s.feature).toBe("ai");
@@ -224,9 +224,8 @@ describe("first workspace entry", () => {
       action: { type: "model-result", ok: true, attempt: s.firstEntry.attempt },
     });
     expect(s.firstEntry).toMatchObject({ check: "verified", step: "working" });
-    expect(s.setupConversation.phase).toBe("brief");
-    expect(s.setupConversation.transcript).toEqual([]);
-    expect(s.feature).toBe("setup-conversation");
+    expect(s.firstDay?.stage).toBe("overview");
+    expect(s.feature).toBe("first-day");
     expect(s.snapshot.current).toEqual(workspace);
     expect(currentWorkspace(s.ai).model.selected).toBe("example-chat");
   });
@@ -261,7 +260,7 @@ describe("first workspace entry", () => {
     });
     expect(s.snapshot.known).toHaveLength(1);
   });
-  it("keeps the working-method draft when pausing later in setup", () => {
+  it("keeps the workspace brief when pausing later in setup", () => {
     let s = createSimulation("first-entry-model");
     s = reduceSimulation(s, {
       type: "first-entry",
@@ -275,12 +274,16 @@ describe("first workspace entry", () => {
       type: "first-entry",
       action: { type: "model-result", ok: true, attempt: s.firstEntry.attempt },
     });
+    for (const stage of ["plugins", "brief"]) {
+      s = reduceSimulation(s, {
+        type: "first-day",
+        action: { type: "continue" },
+      });
+      expect(s.firstDay?.stage).toBe(stage);
+    }
     s = reduceSimulation(s, {
-      type: "setup-conversation",
-      action: {
-        type: "details",
-        patch: { preferences: "Keep a weekly journal" },
-      },
+      type: "first-day",
+      action: { type: "brief", value: "Keep a weekly journal" },
     });
     s = reduceSimulation(s, {
       type: "first-entry",
@@ -290,7 +293,11 @@ describe("first workspace entry", () => {
       type: "first-entry",
       action: { type: "resume-setup" },
     });
-    expect(s.setupConversation.preferences).toBe("Keep a weekly journal");
+    expect(s.firstDay).toMatchObject({
+      stage: "brief",
+      brief: "Keep a weekly journal",
+    });
+    expect(s.feature).toBe("first-day");
     expect(s.firstEntry.step).toBe("working");
   });
   it("rejects unavailable models and disconnected verification", () => {
@@ -412,26 +419,23 @@ describe("first workspace entry", () => {
       "var(--situate-ink)",
     );
   });
-  it("resumes an already-created workspace without replaying welcome or creation", () => {
-    const paused = createSimulation("first-entry-paused");
-    const workspace = structuredClone(paused.snapshot.current);
-    const saved = structuredClone(paused.onboarding);
-    const state = reduceSimulation(paused, {
-      type: "first-entry",
-      action: { type: "resume-setup" },
-    });
+  it("opens the old pause link at provider selection without replaying welcome or creation", () => {
+    const state = createSimulation("first-entry-paused");
+    expect(state.scenario).toBe("first-entry-ai");
     expect(state.firstEntry).toMatchObject({
       created: true,
       step: "ai",
       openingAvailable: false,
       transitionAvailable: false,
     });
-    expect(state.snapshot.current).toEqual(workspace);
-    expect(state.onboarding).toEqual(saved);
+    expect(state.snapshot.current?.name).toBe("My workspace");
     expect(state.feature).toBe("ai");
-    expect(reduceSimulation(state, { type: "creating", value: false })).toEqual(
-      state,
-    );
+    const afterCancel = reduceSimulation(state, {
+      type: "creating",
+      value: false,
+    });
+    expect(afterCancel.feature).toBe("ai");
+    expect(afterCancel.snapshot.current).toEqual(state.snapshot.current);
   });
   it("returns direct creation to the overview without creating a workspace", () => {
     const initial = createSimulation("first-entry-create");

@@ -115,19 +115,19 @@ final class NewWorkspaceDirectory {
                     "native.provider.create.partialDirectory", path: url.path, error: error))
         }
     }
-    func initialize(onboarding: Data? = nil) throws {
+    func initialize(onboarding: (native: Data, firstDay: Data)? = nil) throws {
         try requireCurrent()
         // mkdirat cannot return a handle atomically. Reject nonempty replacements
         // acquired before openat; subsequent writes use only the held child.
         try child.requireEmpty()
         let markerError = DirectoryCreationError(message: "native.workspace.create.markerFailed")
-        if let onboarding, onboarding.isEmpty { throw markerError }
         let markerName = onboarding == nil ? ".situate" : ".situate-\(UUID().uuidString).tmp"
         guard mkdirat(child.fd, markerName, 0o700) == 0 else { throw markerError }
         let marker = try DirectoryHandle(at: markerName, relativeTo: child.fd)
         guard WorkspaceIdentity.admit(root: child, marker: marker) != nil else { throw markerError }
         if let onboarding {
-            try writeOnboarding(onboarding, in: marker)
+            try writeOnboarding(onboarding.native, named: "native-onboarding.json", in: marker)
+            try writeOnboarding(onboarding.firstDay, named: "first-day.json", in: marker)
             guard fsync(marker.fd) == 0 else { throw markerError }
             try requireCurrent()
             try marker.requireAt(markerName, relativeTo: child.fd)
@@ -140,10 +140,13 @@ final class NewWorkspaceDirectory {
         try requireCurrent()
     }
 
-    private func writeOnboarding(_ data: Data, in marker: DirectoryHandle) throws {
+    private func writeOnboarding(_ data: Data, named name: String, in marker: DirectoryHandle)
+        throws
+    {
         let error = DirectoryCreationError(message: "native.workspace.create.markerFailed")
+        guard !data.isEmpty else { throw error }
         let fd = openat(
-            marker.fd, "native-onboarding.json",
+            marker.fd, name,
             O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
         guard fd >= 0 else { throw error }
         defer { close(fd) }

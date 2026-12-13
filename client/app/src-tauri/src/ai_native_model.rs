@@ -120,6 +120,20 @@ pub(super) async fn execute(
     result
 }
 
+// A queued snapshot can already be waiting for iOS file coordination when
+// the runtime polls the result. Only credential rotation needs continued access.
+pub(super) fn rotation_access(
+    connection: &Connection,
+    lock: situate_core::ai_storage::StorageLock,
+    storage: Storage,
+) -> Option<(situate_core::ai_storage::StorageLock, Storage)> {
+    connection
+        .oauth
+        .as_ref()
+        .is_some_and(|grant| grant.expired())
+        .then_some((lock, storage))
+}
+
 async fn execute_admitted(
     context: &Context,
     request: &NativeRequest,
@@ -149,7 +163,7 @@ async fn execute_admitted(
     let prepared_context = context.clone();
     let prepared_choice = choice.clone();
     let prepared_token = token.clone();
-    let (storage, lock, connection) = context
+    let (connection, rotation) = context
         .blocking(move || {
             prepared_context.with_location(|location| {
                 if prepared_token.is_cancelled() {
@@ -164,12 +178,15 @@ async fn execute_admitted(
                 )?;
                 // Catalog availability is checked at turn admission, not between tool calls.
                 model::validate_snapshot(&prepared_choice, &connection.config)?;
-                Ok((storage, lock, connection))
+                let rotation = rotation_access(&connection, lock, storage);
+                Ok((connection, rotation))
             })
         })
         .await?;
-    let connection = refresh(context, storage, connection, token.clone()).await?;
-    drop(lock);
+    let connection = match rotation {
+        Some((_lock, storage)) => refresh(context, storage, connection, token.clone()).await?,
+        None => connection,
+    };
     drop(gate);
     context.validate()?;
     if token.is_cancelled() {

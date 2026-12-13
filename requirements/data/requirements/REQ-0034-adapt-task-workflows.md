@@ -10,7 +10,7 @@ goals: [GOAL-0001, GOAL-0003, GOAL-0005]
 
 ## Description
 
-Situate must ship a default task workflow plugin and reusable task functions, with an immediately useful view and basic filters rather than a blank canvas. During import or onboarding, the agent can adapt categories, ordering, fields and rules to the user's working method. Placement follows the existing [view contract](REQ-0026-provide-plugin-defined-views.md) and [interface extension capabilities](REQ-0028-extend-interface-elements-and-layout.md), not a new mandatory sidebar or immutable core all-task view.
+Situate must ship a default task workflow plugin and reusable task functions, with an immediately useful view and basic filters rather than a blank canvas. In ordinary chat, including during a requested import, the agent can adapt categories, ordering, fields and rules to the user's working method. Placement follows the existing [view contract](REQ-0026-provide-plugin-defined-views.md) and [interface extension capabilities](REQ-0028-extend-interface-elements-and-layout.md), not a new mandatory sidebar or immutable core all-task view.
 
 Users can keep tasks within project notes, thematic lists or individual Markdown files. Neither a project concept nor a filing structure is mandatory. The default task model contains text, identity and open/completed state only; due, scheduled, start and priority fields are not standard fields at this stage. Users may extend or change state and workflow interfaces through the agent, with affected consumers adapted under [shared interface development](REQ-0001-create-integrations.md).
 
@@ -28,7 +28,7 @@ Private content and workspace architecture clarification, 2026-09-29; not public
 
 - A new setup provides a working task view with basic filters and reusable task functions before custom plugin development.
 - Tasks can be managed in project notes, thematic lists and one-file-per-task arrangements without requiring projects or a prescribed directory layout.
-- During import or onboarding, requested categories, ordering, fields and rules can be adapted through the agent.
+- Requested categories, ordering, fields and rules can be adapted through the agent in ordinary chat, including during import.
 - The default task model requires no date or priority fields and supports text, identity and open/completed state.
 - A requested state or workflow interface change adapts its affected consumers rather than requiring the original interface to remain immutable.
 - Completing the same task from chat or its view invokes the same reusable operation and applies the same configured rule.
@@ -38,4 +38,3 @@ Private content and workspace architecture clarification, 2026-09-29; not public
 ## Open questions
 
 - Which basic filters and initial ordering should the default task view provide?
-- How are workflow changes and their effects presented during onboarding?

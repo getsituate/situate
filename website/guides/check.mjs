@@ -214,7 +214,8 @@ await test(
         await entry.click();
         await page
           .getByRole("link", {
-            name: "learn to research and save findings in chat",
+            name: "research and save findings in chat",
+            exact: true,
           })
           .click();
         await page

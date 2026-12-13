@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import "@situate/localization/onboarding";
-import { computed, useId } from "vue";
+import { computed, useId, useTemplateRef, watch } from "vue";
 import { localizeError, t } from "@situate/localization";
 import {
   SituateButton,
@@ -17,6 +17,7 @@ const props = defineProps<{
   workspaceName?: string;
   initialFrom?: number;
   finaleTime?: number;
+  firstDayStage?: "access" | "overview" | "plugins" | "about" | "legacy";
   busy: boolean;
   connected: boolean;
   access: boolean;
@@ -32,23 +33,32 @@ const emit = defineEmits<{
   ];
 }>();
 const id = useId();
+const modelHeading = useTemplateRef<HTMLElement>("modelHeading");
+watch(modelHeading, (heading) => {
+  if (!props.firstDayStage || !heading) return;
+  const frame = heading.closest(".setup-frame");
+  if (frame) frame.scrollTop = 0;
+  heading.focus({ preventScroll: true });
+});
 const intentLabels = computed(() => ({
   keep: t("onboarding.conversation.keep"),
   change: t("onboarding.conversation.change"),
   help: t("onboarding.conversation.help"),
 }));
 const conversation = computed(
-  () => props.started && !props.access && !props.state.paused,
+  () =>
+    !props.firstDayStage &&
+    props.started &&
+    !props.access &&
+    !props.state.paused,
 );
-const step = computed(() =>
-  props.access
-    ? 1
-    : ["sources", "review"].includes(props.state.step)
-      ? 3
-      : ["support", "complete"].includes(props.state.step)
-        ? 4
-        : 2,
-);
+const step = computed(() => {
+  if (props.firstDayStage === "legacy") return undefined;
+  if (props.access) return 1;
+  if (props.firstDayStage) return props.firstDayStage === "about" ? 3 : 2;
+  if (["sources", "review"].includes(props.state.step)) return 3;
+  return ["support", "complete"].includes(props.state.step) ? 4 : 2;
+});
 function input(event: Event) {
   return (event.target as HTMLTextAreaElement).value;
 }
@@ -57,20 +67,34 @@ function input(event: Event) {
   <SetupFrame
     continuous
     class="conversation-setup"
-    :class="{ 'with-conversation': conversation }"
+    :class="{
+      'with-conversation': conversation,
+      'with-description': firstDayStage === 'about',
+      'with-examples':
+        firstDayStage === 'overview' || firstDayStage === 'plugins',
+      'with-setup-footer': firstDayStage && firstDayStage !== 'legacy',
+    }"
+    :first-day="!!firstDayStage"
     :workspace="workspaceName ?? workspacePath"
     :step="step"
     :initial-from="initialFrom"
     :finale-time="finaleTime"
-    :paused="state.paused"
+    :paused="!firstDayStage && state.paused"
     :blocked="!!error"
     :labelledby="
-      conversation ? undefined : access && !accessConfigured ? 'ai-heading' : id
+      conversation || (firstDayStage && !access)
+        ? undefined
+        : access && !accessConfigured
+          ? 'ai-heading'
+          : id
     "
   >
     <template #finale-actions><slot name="finale-actions" /></template>
     <template #actions>
-      <div v-if="state.instructionRevision" class="conversation-actions">
+      <div
+        v-if="!firstDayStage && state.instructionRevision"
+        class="conversation-actions"
+      >
         <SituateButton
           v-if="
             started &&
@@ -92,7 +116,8 @@ function input(event: Event) {
         >
       </div>
     </template>
-    <div v-if="state.paused" class="setup-message">
+    <slot v-if="firstDayStage && !access" name="first-day" />
+    <div v-else-if="!firstDayStage && state.paused" class="setup-message">
       <h1 :id="id">{{ t("onboarding.paused.title") }}</h1>
       <p>{{ t("onboarding.paused.detail") }}</p>
       <SituateButton :disabled="busy" @click="emit('action', 'resume')">{{
@@ -100,7 +125,7 @@ function input(event: Event) {
       }}</SituateButton>
     </div>
     <div v-else-if="access" class="setup-access-panel">
-      <h1 v-if="accessConfigured" :id="id">
+      <h1 v-if="accessConfigured" :id="id" ref="modelHeading" tabindex="-1">
         {{ t("onboarding.access.modelTitle") }}
       </h1>
       <p v-if="accessConfigured">{{ t("onboarding.access.modelDetail") }}</p>
@@ -230,6 +255,14 @@ function input(event: Event) {
   </SetupFrame>
 </template>
 <style scoped>
+@media (max-width: 700px) {
+  .with-description :deep(.frame-art) {
+    display: none;
+  }
+  .with-setup-footer .setup-access-panel {
+    gap: var(--situate-space-3);
+  }
+}
 .conversation-actions {
   display: flex;
   flex-wrap: wrap;
@@ -288,6 +321,9 @@ h1 {
   line-height: 1.15;
   letter-spacing: -0.035em;
   margin: 0;
+}
+h1[tabindex="-1"]:focus {
+  outline: none;
 }
 p {
   font-size: var(--situate-text-small);

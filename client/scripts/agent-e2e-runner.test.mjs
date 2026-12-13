@@ -1,6 +1,13 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { access, readFile, writeFile, rm } from "node:fs/promises";
+import {
+  access,
+  readFile,
+  realpath,
+  rm,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
 import { join } from "node:path";
 import {
   AgentRunError,
@@ -633,6 +640,22 @@ test("uncertain process cleanup retains the recovery tree and exclusive build lo
   assert.equal(launches, 1);
 });
 
+test("agent fixtures use the native workspace path through temporary directory aliases", async () => {
+  const parent = await createIsolation();
+  try {
+    const alias = join(parent.root, "alias");
+    await symlink(join(parent.root, "tmp"), alias, "junction");
+    const isolated = await createIsolation(alias);
+    const { SITUATE_SMOKE_ROOT: root } = childEnvironment(isolated);
+    assert.equal(root, await realpath(isolated.root));
+    await isolated.cleanup();
+    await assert.rejects(access(root), { code: "ENOENT" });
+    await access(alias);
+  } finally {
+    await parent.cleanup();
+  }
+});
+
 test("cleanup refuses an altered ownership marker", async () => {
   const isolated = await createIsolation();
   try {
@@ -692,6 +715,8 @@ test("native bootstrap and bounded OS status codes remain actionable without arb
     "conversation-save-error",
     "assistant-stream-error",
     "observation-snapshot-failed",
+    "onboarding-access-not-rendered",
+    "onboarding-access-model-ready",
   ])
     assert.deepEqual(safeNativeStage(stage), { stage });
   for (const stage of [

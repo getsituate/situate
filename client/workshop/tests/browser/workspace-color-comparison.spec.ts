@@ -123,9 +123,13 @@ test("the companion tint frames content without filling the surrounding view", a
   );
   await capture("plugins");
 
-  await selectScenario(page, "setup-conversation-support");
-  await expect(preview.locator(".message-file").first()).toBeVisible();
-  await capture("setup");
+  const setupControls = await page.context().newPage();
+  const setupPreview = await openPreview(
+    setupControls,
+    "setup-conversation-support",
+  );
+  await expect(setupPreview.locator(".message-file").first()).toBeVisible();
+  await setupPreview.screenshot({ path: testInfo.outputPath("setup.png") });
 });
 
 test("a warm workspace color gets a cool preview with readable excerpt text", async ({

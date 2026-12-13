@@ -1,10 +1,14 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { enableAutoUnmount, flushPromises, mount } from "@vue/test-utils";
 import { initialFormats, setPreferences } from "@situate/localization";
+import { invoke } from "@tauri-apps/api/core";
+import { closeFirstDay, loadFirstDay } from "../onboarding/first-day";
 import AppearanceSettings from "./AppearanceSettings.vue";
 import type { WorkspaceTheme } from "./theme-tokens";
 
+vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 enableAutoUnmount(afterEach);
+afterEach(() => closeFirstDay([]));
 const props = {
   accent: "violet" as const,
   workspaceName: "Garden notes",
@@ -105,6 +109,119 @@ it("keeps the saved selection visible in read-only workspaces and translates in 
     "Pfirsich mit Himmelblau",
   );
 });
+
+function progress(
+  showSuggestions: boolean,
+  revision: string,
+  dismissed: string[] = [],
+) {
+  return {
+    revision,
+    record: {
+      stage: "complete",
+      context: "",
+      started: {},
+      dismissed,
+      showSuggestions,
+    },
+  };
+}
+
+it("shows the latest visibility choice while opposite changes save in order", async () => {
+  const scope = "garden";
+  const wrapper = mount(AppearanceSettings, {
+    props: { ...props, workspaceScope: scope },
+  });
+  expect(wrapper.find('[role="switch"]').exists()).toBe(false);
+  vi.mocked(invoke).mockResolvedValueOnce(progress(true, "v1"));
+  await loadFirstDay(scope);
+  const toggle = wrapper.get<HTMLInputElement>('[role="switch"]');
+  expect(wrapper.get(`label[for="${toggle.element.id}"]`).text()).toBe(
+    "Show first steps",
+  );
+  expect(
+    wrapper.get(`#${toggle.attributes("aria-describedby")}`).text(),
+  ).toContain("remaining suggestions");
+  expect(toggle.element.checked).toBe(true);
+  let finish!: (value: unknown) => void;
+  vi.mocked(invoke)
+    .mockReturnValueOnce(
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+    )
+    .mockResolvedValueOnce(progress(true, "v3"));
+  await toggle.setValue(false);
+  await flushPromises();
+  expect(toggle.element.checked).toBe(false);
+  await toggle.setValue(true);
+  expect(toggle.element.checked).toBe(true);
+  expect(invoke).toHaveBeenLastCalledWith("first_day_update", {
+    scope,
+    expectedRevision: "v1",
+    action: { type: "showSuggestions", visible: false },
+  });
+  finish(progress(false, "v2"));
+  await flushPromises();
+  expect(invoke).toHaveBeenLastCalledWith("first_day_update", {
+    scope,
+    expectedRevision: "v2",
+    action: { type: "showSuggestions", visible: true },
+  });
+  expect(toggle.element.checked).toBe(true);
+  vi.mocked(invoke).mockResolvedValueOnce(
+    progress(true, "v4", [
+      "workingMethod",
+      "taskView",
+      "notes",
+      "theme",
+      "email",
+      "documents",
+      "plugins",
+    ]),
+  );
+  await loadFirstDay(scope);
+  expect(wrapper.find('[role="switch"]').exists()).toBe(false);
+});
+
+it.each([false, true])(
+  "reconciles a failed visibility change and only reports it in its own workspace (switched: %s)",
+  async (switched) => {
+    const saved = progress(false, "v1");
+    vi.mocked(invoke).mockResolvedValueOnce(saved);
+    await loadFirstDay("garden");
+    const wrapper = mount(AppearanceSettings, {
+      props: { ...props, workspaceScope: "garden" },
+      attachTo: document.body,
+    });
+    const toggle = wrapper.get<HTMLInputElement>('[role="switch"]');
+    expect(toggle.element.checked).toBe(false);
+    let fail!: (error: Error) => void;
+    vi.mocked(invoke)
+      .mockReturnValueOnce(
+        new Promise((_, reject) => {
+          fail = reject;
+        }),
+      )
+      .mockResolvedValueOnce(saved);
+    await toggle.setValue(true);
+    await flushPromises();
+    expect(toggle.element.checked).toBe(true);
+    if (switched) await wrapper.setProps({ workspaceScope: "other" });
+    fail(new Error("unwritable"));
+    await flushPromises();
+    if (switched) {
+      expect(wrapper.find('[role="switch"]').exists()).toBe(false);
+    } else {
+      expect(toggle.element.checked).toBe(false);
+      expect(wrapper.get("dialog").text()).toContain(
+        "change to first steps couldn’t be confirmed",
+      );
+      await wrapper.get("dialog button").trigger("click");
+    }
+    expect(wrapper.find("dialog").exists()).toBe(false);
+  },
+);
 
 const mist: WorkspaceTheme = {
   id: "mist",

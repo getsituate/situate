@@ -15,11 +15,14 @@ export function displayWorkspaceName(workspace: Workspace): string {
 export interface Snapshot {
   ready: boolean;
   mobile: boolean;
+  firstDayCreation?: boolean;
+  workspaceContextPath?: string;
   known: Workspace[];
   open: Workspace[];
   current: Workspace | null;
   aiSetup?: boolean;
   onboarding?: boolean;
+  onboardingFlow?: "firstDay" | "legacy";
   failures: { location: Workspace; message: string }[];
   error: string | null;
 }

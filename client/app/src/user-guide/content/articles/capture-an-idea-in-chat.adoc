@@ -3,13 +3,13 @@
 
 You’ve got a sunny balcony and a planter, but you don’t know which herbs will grow well together. Save what you already know, then ask Situate to look up suitable herbs and turn the findings into a care plan you can use when you plant them.
 
-Start in a workspace you’ve already xref:create-a-workspace.adoc[set up]. Your AI provider processes the chat, including your workspace’s working method. Web searches send queries to external services.
+Start in a workspace you’ve already xref:create-a-workspace.adoc[set up]. Your AI provider processes the chat, which can include your saved *About you* description and working rules. Web searches send queries to external services.
 
 [[save-an-idea]]
 == Save what you know
 
-. In the workspace navigation, select the plus button (*New chat*) next to Conversations.
-. Enter the request below. You can type or dictate it.
+. If you already have an empty chat open after setup, use it. Otherwise, select the plus button (*New chat*) next to Conversations. You can enter your own message without choosing a suggestion.
+. Enter the request below.
 +
 [.guide-input]
 .Example message
@@ -17,13 +17,14 @@ Start in a workspace you’ve already xref:create-a-workspace.adoc[set up]. Your
 My balcony gets direct sun most of the afternoon. I have a deep planter and want to grow two herbs for cooking. Save this in a note called Plan the balcony.
 ....
 +
-TIP: To speak your request, select the microphone button (*Dictate text*), then *Stop recording and transcribe* when you’re done. Check the draft before sending. If the microphone isn’t ready, you can type the request. *Settings* → *Dictation* shows whether speech recognition is ready.
-. Select *Send message*. Situate saves the balcony details in a note.
+TIP: You can also dictate your request on Windows and on Macs running macOS 14 or later. Select the microphone button (*Dictate text*), then *Stop recording and transcribe* when you’re done. Check the draft before sending. If the microphone isn’t ready, you can type the request. *Settings* → *Dictation* shows whether speech recognition is ready.
+. Select *Send message*. If Situate asks where to save the note, tell it which folder to use.
+. Open *Files* and look for `Plan the balcony.md`. Check that it mentions both the afternoon sun and the planter. If the details appear only in chat, ask Situate to save them in the note or xref:write-your-first-note.adoc[create the note yourself].
 
 [[research-planters]]
 == Research and save in one request
 
-In the same chat, ask Situate to use your note to find two herbs and save a care plan:
+Return to the same chat. Ask Situate to use your note to find two herbs and save a care plan:
 
 [.guide-input]
 .Example message
@@ -32,14 +33,16 @@ Use my balcony note to find two culinary herbs that grow well together in a sunn
 ....
 
 [[add-to-the-same-note]]
-Situate reads the note, searches the web and adds what it finds without replacing your original details. To see the search, expand the work history for the reply, then open the search entry.
+In this example, Situate read the note and searched the web. To check what it searched for, expand the work history for the reply and open the search entry, if present.
 
 image::assets/balcony-research-history.webp["Expanded work history showing the balcony note was read, followed by a web search and page fetch",width=676,height=309]
 
 [[check-the-note]]
 == Open the finished plan
 
-Open *Files* and find `Plan the balcony.md`. The example note now has a plan for thyme and oregano: use a container with drainage holes, space the herbs 15–20 cm apart, and water when the compost dries out. The note links to the https://www.rhs.org.uk/advice/grow-your-own/containers/june-edible-container-idea[Royal Horticultural Society’s container guide] if you want to read more when you plant them.
+In *Files*, reopen `Plan the balcony.md`. Check that the original details are still there and that the plan and source link appear in the note, not just in chat.
+
+The example note has a plan for thyme and oregano: use a container with drainage holes, space the herbs 15–20 cm apart, and water when the compost dries out. The note links to the https://www.rhs.org.uk/advice/grow-your-own/containers/june-edible-container-idea[Royal Horticultural Society’s container guide] if you want to read more when you plant them.
 
 image::assets/balcony-note-result.webp["The saved balcony note with the original details, a thyme and oregano care plan, and a link to the RHS guide",width=555,height=380]
 

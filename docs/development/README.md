@@ -16,7 +16,7 @@ Follow the [client setup guide](../../client/README.md) for native prerequisites
 - Python 3 for coordinated test and dependency commands.
 - [sccache](https://github.com/mozilla/sccache) is recommended for reusing Rust compilation results across local builds.
 
-Develop and verify the released macOS client with Xcode. Windows is the next delivery target; work on Windows-native features requires the relevant Windows toolchain and verification. iOS, Linux desktop and Android remain deferred and do not require compatibility work, SDK setup, simulators or store provisioning. Linux-hosted shared CI tooling remains useful, but does not establish Linux product support. See the [platform scope](../../requirements/data/foundations.md#mvp-platform-scope) and [test tiers](testing.md#profiles-and-change-selection).
+Both macOS and Windows ship publicly. Use Xcode for macOS and the [Windows build prerequisites](../../client/README.md#prerequisites) for Windows. iOS is supported through internal TestFlight; for changes that affect the beta, use the [native iOS journey](testing.md#native-ios-application-journey) and the [iOS development setup](../../client/README.md#develop-in-xcode). Linux desktop and Android remain deferred; Linux-hosted CI does not qualify the Linux client. See the [platform scope](../../requirements/data/foundations.md#mvp-platform-scope) and [test tiers](testing.md#profiles-and-change-selection).
 
 ## Install Volta
 
@@ -195,7 +195,7 @@ node tools/test.mjs --changed --base origin/main --list
 node tools/test.mjs --suite <id>
 ```
 
-Run new or modified tests and the regression, lint, type or build checks relevant to the task. Profiles and `--changed` select whole suites; use narrower project commands when appropriate. CI runs the broader PR verification plan; a full local run is not required before a PR. The unfiltered `node tools/test.mjs` remains available for explicit full-host verification and runs supported suites available on the current host. Portable suites use the same pinned Linux tool image locally and in CI; start a Linux Docker engine first. Only native macOS suites need host Apple/Rust tools. Quick checks and selection previews do not start Docker. Use `node tools/test.mjs --extended` for the complete current-host inventory, including deferred sweeps. The [test suite guide](testing.md) describes prerequisites, fast and long-running categories, affected-suite selection, and machine-readable results. Project-specific commands below remain available for targeted work.
+Run new or modified tests and the regression, lint, type or build checks relevant to the task. Profiles and `--changed` select whole suites; use narrower project commands when appropriate. CI runs the broader PR verification plan; a full local run is not required before a PR. The unfiltered `node tools/test.mjs` remains available for explicit full-host verification and runs supported suites available on the current host. Portable suites use the same pinned Linux tool image locally and in CI; start a Linux Docker engine first. Native suites require the toolchain for the platform under test. Quick checks and selection previews do not start Docker. Use `node tools/test.mjs --extended` for the complete current-host inventory, including deferred sweeps. The [test suite guide](testing.md) describes prerequisites, fast and long-running categories, affected-suite selection, and machine-readable results. Project-specific commands below remain available for targeted work.
 
 ## Development terminal
 
@@ -261,7 +261,7 @@ Open `R`, then select:
 
 Use Tab/Down to select the next field, Shift+Tab/Up for the previous field, and Backspace to edit. Enter requests a plan. Review its identities, selected lanes, stages and authorization digest; `y` authorizes that exact plan, while Esc closes it without starting execution. Changes require a new plan. Mandatory verification and final-artifact qualification cannot be skipped or overridden in the console.
 
-Creation requires the exact clean source checkout and complete required history. It can build and qualify a universal direct macOS app and complete a GitHub Release, but never activates the host pointer. Publication downloads and verifies the exact completed GitHub Release; it does not accept an arbitrary local build, rebuild packages or re-sign them. See [creation](../../client/README.md#build-and-verify) and [publication](../../infrastructure/releases/README.md#plan-and-run-publication) for the corresponding CLI commands and evidence requirements.
+Local creation requires the exact clean source checkout and complete required history. It can build and qualify a universal direct macOS app and complete a GitHub Release, but never activates the host pointer. The protected release workflow also builds and qualifies [Windows installers](../../infrastructure/releases/README.md#windows-direct-releases). Publication downloads and verifies the exact completed GitHub Release; it does not accept an arbitrary local build, rebuild packages or re-sign them. See [creation](../../client/README.md#build-and-verify) and [publication](../../infrastructure/releases/README.md#plan-and-run-publication) for the corresponding CLI commands and evidence requirements.
 
 The run list reports workflow events/results and retains logs for inspection. Failed, cancelled, missing or incomplete evidence does not count as a pass. Source-only verification is not signed-package or update qualification. Release runs cannot overlap client, test or other release work in the console.
 
@@ -360,7 +360,7 @@ Tests use the repository-local pinned Pi package. To deliberately test another i
 
 ## Mobile prototype toolchains on macOS
 
-The retained instructions below are deferred mobile reference material, not current macOS setup. Do not install iOS runtimes, Android SDKs, simulators or emulators for routine macOS work. Install requested host tools once rather than separately in every worktree; framework dependencies belong to the individual prototype.
+These commands are for the historical mobile prototypes. They are not prerequisites for routine macOS work or for the [iOS TestFlight client](../../client/README.md#develop-in-xcode). Install prototype tools only when working on a prototype.
 
 Only for explicitly requested mobile work, install Xcode from Apple, complete its first-launch setup, and install an iOS simulator runtime. Keep the separate Command Line Tools current through Software Update as well; Homebrew may reject source builds when they are older than the installed OS.
 

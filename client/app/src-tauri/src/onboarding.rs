@@ -9,7 +9,8 @@ pub async fn onboarding_load(
     scope: String,
 ) -> Result<Snapshot, String> {
     let label = window.label().to_owned();
-    let authorization = crate::workspaces::authorization_session(&app, &label, &scope)?;
+    let authorization =
+        crate::workspaces::authorization_session_async(&app, &label, &scope).await?;
     tauri::async_runtime::spawn_blocking(move || {
         crate::workspaces::with_authorization_session(&app, &label, &authorization, |location| {
             OnboardingStorage::from_storage(crate::ai::local_storage(&app, location)?).load()

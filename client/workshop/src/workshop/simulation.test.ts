@@ -77,6 +77,39 @@ describe("design scenarios", () => {
     expect(reset.epoch).toBe(waiting.epoch + 1);
   });
 
+  it("starts mobile setup at the creation form without the illustrated opening", () => {
+    const mobile = createSimulation("first-entry", true);
+    expect(mobile.firstEntry.step).toBe("create");
+    expect(mobile.firstEntry.openingAvailable).toBe(false);
+  });
+
+  it("plays the workspace finale once before handing the mobile chat over", () => {
+    const open = { type: "first-day", action: { type: "open" } } as const;
+    const opening = step(
+      createSimulation("first-day-context", true),
+      { type: "first-day", action: { type: "brief", value: " Field notes " } },
+      open,
+    );
+    expect(opening.feature).toBe("tabs");
+    expect(opening.firstDay).toMatchObject({
+      workspaceId: opening.snapshot.current?.id,
+      brief: "Field notes",
+      finale: { status: "playing", run: 1 },
+    });
+    const finished = step(
+      opening,
+      {
+        type: "first-day",
+        action: { type: "finale-finish" },
+      },
+      open,
+    );
+    expect(finished.firstDay?.finale).toMatchObject({ status: "done", run: 1 });
+    expect(Object.values(finished.tabs.conversations)).toMatchObject([
+      { draft: "", messages: [] },
+    ]);
+  });
+
   it("preserves platform on scenario changes and resets all transient settings", () => {
     const changed = step(
       createSimulation(),

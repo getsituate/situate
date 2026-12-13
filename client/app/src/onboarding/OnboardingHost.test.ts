@@ -3,12 +3,15 @@ import { t, type MessageKey } from "@situate/localization";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { enableAutoUnmount, flushPromises, mount } from "@vue/test-utils";
 import { reactive, shallowReactive } from "vue";
+import type { FirstDaySnapshot, FirstDayStage } from "./first-day";
 import type { Status } from "../ai/api";
 import { newOnboardingRecord } from "./types";
 import OnboardingHost from "./OnboardingHost.vue";
 import OnboardingView from "./OnboardingView.vue";
 
 const mock = vi.hoisted(() => ({
+  loadFirstDay: vi.fn(),
+  updateFirstDay: vi.fn(),
   check: vi.fn(),
   update: vi.fn(),
   retry: vi.fn(),
@@ -36,6 +39,10 @@ const mock = vi.hoisted(() => ({
       ) => Promise<() => void>
     >(),
   state: { record: null as unknown, loading: false },
+}));
+vi.mock("./first-day", () => ({
+  loadFirstDay: mock.loadFirstDay,
+  updateFirstDay: mock.updateFirstDay,
 }));
 vi.mock("./session", () => ({
   currentOnboarding: () => ({ state: mock.state }),
@@ -90,10 +97,17 @@ vi.mock("../files/RenderedFile.vue", () => ({
 }));
 vi.mock("./OnboardingView.vue", () => ({
   default: {
-    props: ["canContinueSupport", "busy", "error", "access", "connected"],
+    props: [
+      "canContinueSupport",
+      "busy",
+      "error",
+      "access",
+      "connected",
+      "firstDayStage",
+    ],
     emits: ["action"],
     template:
-      '<div><slot v-if="access" name="access" /><slot v-else name="start-recovery" /><button data-support :disabled="busy || !canContinueSupport" @click="$emit(\'action\', \'support\')">Continue</button><button data-finish :disabled="busy" @click="$emit(\'action\', \'finish\')">Finish setup</button><slot name="notices" /></div>',
+      '<div><slot v-if="access" name="access" /><slot v-else-if="firstDayStage" name="first-day" /><slot v-else name="start-recovery" /><button data-support :disabled="busy || !canContinueSupport" @click="$emit(\'action\', \'support\')">Continue</button><button data-finish :disabled="busy" @click="$emit(\'action\', \'finish\')">Finish setup</button><slot name="notices" /></div>',
   },
 }));
 enableAutoUnmount(afterEach);
@@ -123,10 +137,11 @@ beforeEach(() => {
     Object.assign(mock.state.record!, patch),
   );
 });
-async function host() {
+async function host(flow?: "legacy" | "firstDay") {
   const wrapper = mount(OnboardingHost, {
     props: {
       scope: "test-workspace",
+      flow,
       workspaceName: "Test",
       workspacePath: "/synthetic",
     },
@@ -426,4 +441,269 @@ it("stops the exact check and offers an explicit retry without reporting a faile
   );
   expect(button(wrapper, "onboarding.access.retry").exists()).toBe(true);
   expect(mock.update).not.toHaveBeenCalled();
+});
+
+function snapshot(
+  stage: FirstDayStage,
+  context = "",
+  revision = "one",
+): FirstDaySnapshot {
+  return {
+    revision,
+    verified: stage !== "access",
+    record: { stage, context, showSuggestions: true, started: {} },
+  };
+}
+
+it.each([{ entered: true }, { step: "complete" }])(
+  "opens established legacy workspaces without replaying setup: %o",
+  async (progress) => {
+    mock.state.record = { ...newOnboardingRecord(), ...progress };
+    const wrapper = await host("legacy");
+    expect(wrapper.emitted("enter-first-day")).toEqual([[false]]);
+    expect(mock.getStatus).not.toHaveBeenCalled();
+    expect(mock.restore).not.toHaveBeenCalled();
+    expect(mock.loadFirstDay).not.toHaveBeenCalled();
+  },
+);
+
+it("offers creation or the workspace list without changing unfinished legacy progress", async () => {
+  const wrapper = await host("legacy");
+  expect(wrapper.get("h1").text()).toBe(
+    t("onboarding.firstDay.legacy.heading"),
+  );
+  await button(wrapper, "onboarding.firstDay.legacy.workspaces").trigger(
+    "click",
+  );
+  expect(wrapper.emitted("workspaces")).toHaveLength(1);
+  await button(wrapper, "onboarding.firstDay.legacy.create").trigger("click");
+  expect(wrapper.emitted("create-workspace")).toHaveLength(1);
+  expect(wrapper.emitted("enter-first-day")).toBeUndefined();
+  expect(mock.update).not.toHaveBeenCalled();
+  expect(mock.updateFirstDay).not.toHaveBeenCalled();
+  expect(mock.restore).not.toHaveBeenCalled();
+});
+
+it("retries a failed first-day load and opens completed setup offline without a finale", async () => {
+  mock.getStatus.mockResolvedValue({ ...connectedStatus, available: false });
+  mock.loadFirstDay
+    .mockRejectedValueOnce(new Error("firstSteps.readFailed"))
+    .mockResolvedValueOnce(snapshot("complete"));
+  const wrapper = await host("firstDay");
+  expect(wrapper.text()).toContain(t("onboarding.loadFailed"));
+  expect(wrapper.emitted("enter-first-day")).toBeUndefined();
+  await button(wrapper, "onboarding.retry").trigger("click");
+  await flushPromises();
+  expect(wrapper.emitted("enter-first-day")).toEqual([[false]]);
+  expect(wrapper.find(".picker").exists()).toBe(false);
+  expect(mock.check).not.toHaveBeenCalled();
+  expect(mock.retry).not.toHaveBeenCalled();
+});
+
+it("requires local verification before resuming saved examples and reports failures only in the dialog", async () => {
+  mock.loadFirstDay.mockResolvedValue({
+    ...snapshot("plugins"),
+    verified: false,
+  });
+  mock.check.mockRejectedValueOnce(new Error("Provider details"));
+  const wrapper = await host("firstDay");
+  expect(mock.check).not.toHaveBeenCalled();
+  await button(wrapper, "onboarding.access.check").trigger("click");
+  await flushPromises();
+  expect(wrapper.get(".error-dialog [role=alert]").text()).toBe(
+    t("onboarding.access.failure"),
+  );
+  expect(wrapper.get("[role=status]").text()).toBe(
+    t("onboarding.access.checkDetail"),
+  );
+  expect(wrapper.text()).not.toContain("Provider details");
+  expect(mock.updateFirstDay).not.toHaveBeenCalled();
+  await button(wrapper, "errorRecovery.dismiss").trigger("click");
+  expect(wrapper.find(".error-dialog").exists()).toBe(false);
+  expect(wrapper.emitted("dismiss-notice")).toHaveLength(1);
+
+  mock.updateFirstDay.mockResolvedValueOnce(snapshot("plugins"));
+  await button(wrapper, "onboarding.access.retry").trigger("click");
+  await flushPromises();
+  expect(mock.check).toHaveBeenCalledTimes(2);
+  expect(mock.updateFirstDay).toHaveBeenCalledExactlyOnceWith(
+    "test-workspace",
+    "one",
+    { type: "verified" },
+  );
+  expect(wrapper.get("h1").text()).toBe(
+    t("onboarding.firstDay.plugins.heading"),
+  );
+  expect(mock.update).not.toHaveBeenCalled();
+  expect(mock.restore).not.toHaveBeenCalled();
+});
+
+it("saves both directions through the examples and returns to the saved description", async () => {
+  mock.loadFirstDay.mockResolvedValue(snapshot("overview", "My work"));
+  const wrapper = await host("firstDay");
+  for (const [action, stage] of [
+    ["onboarding.continue", "plugins"],
+    ["onboarding.continue", "about"],
+    ["onboarding.back", "plugins"],
+    ["onboarding.back", "overview"],
+  ] as const) {
+    mock.updateFirstDay.mockResolvedValueOnce(snapshot(stage, "My work"));
+    await button(wrapper, action).trigger("click");
+    await flushPromises();
+    expect(mock.updateFirstDay).toHaveBeenLastCalledWith(
+      "test-workspace",
+      "one",
+      { type: "navigate", stage },
+    );
+    expect(wrapper.get("h1").text()).toBe(
+      t(`onboarding.firstDay.${stage}.heading`),
+    );
+    if (stage === "about")
+      expect(wrapper.get("textarea").element.value).toBe("My work");
+  }
+  expect(wrapper.emitted("enter-first-day")).toBeUndefined();
+});
+
+it("flushes edits before completing setup and waits for confirmation before first entry", async () => {
+  mock.loadFirstDay.mockResolvedValue(snapshot("about"));
+  let confirm!: (snapshot: FirstDaySnapshot) => void;
+  const saved = new Promise<FirstDaySnapshot>((resolve) => {
+    confirm = resolve;
+  });
+  mock.updateFirstDay
+    .mockResolvedValueOnce(snapshot("about", "Design", "two"))
+    .mockReturnValueOnce(saved);
+  const wrapper = await host("firstDay");
+  await wrapper.get("textarea").setValue("Design");
+  await wrapper.get("form").trigger("submit");
+  await flushPromises();
+  expect(mock.updateFirstDay.mock.calls).toEqual([
+    ["test-workspace", "one", { type: "context", context: "Design" }],
+    ["test-workspace", "two", { type: "complete", context: "Design" }],
+  ]);
+  expect(wrapper.emitted("enter-first-day")).toBeUndefined();
+  expect(wrapper.get("textarea").element.readOnly).toBe(true);
+  confirm(snapshot("complete", "Design", "three"));
+  await flushPromises();
+  expect(wrapper.emitted("enter-first-day")).toEqual([[true]]);
+});
+
+it("does not enter after leaving while a completion write is still pending", async () => {
+  mock.loadFirstDay.mockResolvedValue(snapshot("about"));
+  let confirm!: (snapshot: FirstDaySnapshot) => void;
+  mock.updateFirstDay.mockImplementationOnce(
+    () =>
+      new Promise<FirstDaySnapshot>((resolve) => {
+        confirm = resolve;
+      }),
+  );
+  const wrapper = await host("firstDay");
+  await wrapper.get("form").trigger("submit");
+  await flushPromises();
+  expect(mock.updateFirstDay).toHaveBeenCalledExactlyOnceWith(
+    "test-workspace",
+    "one",
+    { type: "complete", context: "" },
+  );
+  const leaving = wrapper.vm.cancelAndWait();
+  confirm(snapshot("complete"));
+  await leaving;
+  expect(wrapper.emitted("enter-first-day")).toBeUndefined();
+});
+
+it("opens without replaying the finale if a failed completion was already saved", async () => {
+  mock.loadFirstDay
+    .mockResolvedValueOnce(snapshot("about"))
+    .mockResolvedValueOnce(snapshot("complete", "", "two"));
+  mock.updateFirstDay.mockRejectedValueOnce(new Error("firstSteps.readFailed"));
+  const wrapper = await host("firstDay");
+  await wrapper.get("form").trigger("submit");
+  await flushPromises();
+  expect(wrapper.emitted("enter-first-day")).toBeUndefined();
+  expect(wrapper.get(".error-dialog [role=alert]").text()).toBe(
+    t("firstSteps.readFailed"),
+  );
+  await button(wrapper, "errorRecovery.dismiss").trigger("click");
+  await wrapper.get("form").trigger("submit");
+  await flushPromises();
+  expect(wrapper.emitted("enter-first-day")).toEqual([[false]]);
+  expect(mock.updateFirstDay).toHaveBeenCalledOnce();
+});
+
+it("reports a legacy entry notice separately from the retained setup", async () => {
+  const wrapper = await host("legacy");
+  await wrapper.setProps({ notice: new Error("onboarding.loadFailed") });
+  expect(wrapper.get(".error-dialog [role=alert]").text()).toBe(
+    t("onboarding.loadFailed"),
+  );
+  expect(wrapper.getComponent(OnboardingView).props("error")).toBeUndefined();
+  await button(wrapper, "errorRecovery.dismiss").trigger("click");
+  expect(wrapper.emitted("dismiss-notice")).toHaveLength(1);
+  await wrapper.setProps({ notice: undefined });
+  expect(wrapper.find(".error-dialog").exists()).toBe(false);
+});
+
+it("returns to access when the model check expires during completion", async () => {
+  mock.loadFirstDay.mockResolvedValue(snapshot("about", "Design"));
+  mock.updateFirstDay.mockRejectedValueOnce("onboarding.modelCheckFailed");
+  const wrapper = await host("firstDay");
+  await wrapper.get("form").trigger("submit");
+  await flushPromises();
+  expect(wrapper.emitted("enter-first-day")).toBeUndefined();
+  expect(wrapper.get(".error-dialog [role=alert]").text()).toBe(
+    t("onboarding.access.failure"),
+  );
+  await button(wrapper, "errorRecovery.dismiss").trigger("click");
+  mock.updateFirstDay.mockResolvedValueOnce(snapshot("about", "Design"));
+  await button(wrapper, "onboarding.access.retry").trigger("click");
+  await flushPromises();
+  expect(wrapper.get("textarea").element.value).toBe("Design");
+});
+
+it.each(["about", "complete"] as const)(
+  "keeps a conflicting draft until explicit reload of %s progress",
+  async (stage) => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      mock.loadFirstDay
+        .mockResolvedValueOnce(snapshot("about"))
+        .mockResolvedValue(snapshot(stage, "Other edit", "two"));
+      mock.updateFirstDay.mockRejectedValue(
+        new Error("native.onboarding.storage.conflict"),
+      );
+      const wrapper = await host("firstDay");
+      await wrapper.get("textarea").setValue("Local draft");
+      await vi.advanceTimersByTimeAsync(200);
+      expect(wrapper.get(".error-dialog [role=alert]").text()).toBe(
+        t("onboarding.firstDay.about.conflict"),
+      );
+      expect(wrapper.get("textarea").element.value).toBe("Local draft");
+      expect(wrapper.emitted("enter-first-day")).toBeUndefined();
+      await button(wrapper, "onboarding.firstDay.about.reload").trigger(
+        "click",
+      );
+      await flushPromises();
+      expect(wrapper.find(".error-dialog").exists()).toBe(false);
+      expect(mock.updateFirstDay).toHaveBeenCalledOnce();
+      if (stage === "complete")
+        expect(wrapper.emitted("enter-first-day")).toEqual([[false]]);
+      else expect(wrapper.get("textarea").element.value).toBe("Other edit");
+    } finally {
+      vi.useRealTimers();
+    }
+  },
+);
+
+it("saves pending first-day edits when leaving without completing setup", async () => {
+  mock.loadFirstDay.mockResolvedValue(snapshot("about"));
+  mock.updateFirstDay.mockResolvedValue(snapshot("about", "Pending"));
+  const wrapper = await host("firstDay");
+  await wrapper.get("textarea").setValue("Pending");
+  await wrapper.vm.cancelAndWait();
+  expect(mock.updateFirstDay).toHaveBeenCalledExactlyOnceWith(
+    "test-workspace",
+    "one",
+    { type: "context", context: "Pending" },
+  );
+  expect(wrapper.emitted("enter-first-day")).toBeUndefined();
 });

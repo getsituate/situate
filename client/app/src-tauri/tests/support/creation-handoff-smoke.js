@@ -100,10 +100,32 @@
       stored.accent === accent && stored.revision && stored.writable,
       "Creation appearance was not persisted",
     );
-    const progress = await invoke("onboarding_load", { scope });
+    const progress = await invoke("first_day_load", { scope });
+    const legacy = await invoke("onboarding_load", { scope });
+    const workspace = await snapshot();
     assert(
-      progress.record.step === "access" && !progress.record.entered,
-      "Creation did not retain required AI setup",
+      workspace.onboarding &&
+        workspace.onboardingFlow === "firstDay" &&
+        progress.record?.stage === "access" &&
+        progress.revision &&
+        !progress.verified &&
+        legacy.record?.step === "access" &&
+        !legacy.record.entered,
+      "Workspace did not retain required AI setup and compatible progress",
+    );
+    let rejection;
+    try {
+      await invoke("first_day_update", {
+        scope,
+        expectedRevision: progress.revision,
+        action: { type: "verified" },
+      });
+    } catch (error) {
+      rejection = String(error);
+    }
+    assert(
+      rejection === "onboarding.modelCheckFailed",
+      "Workspace accepted unverified access",
     );
   }
   async function unchanged(before, originalDocument) {
@@ -285,6 +307,18 @@
       );
       await unchanged(created.before, created.originalDocument);
       await invoke("smoke_failure_cases");
+      // The fixture requests Quit while a turn is active, before testing a separate window close.
+      const quitFeedback = await wait(
+        () =>
+          [...document.querySelectorAll("dialog[open]")].find(
+            (dialog) =>
+              dialog.querySelector('[role="alert"]')?.textContent.trim() ===
+              "Close the workspace before quitting.",
+          ),
+        "The induced quit rejection did not show feedback",
+      );
+      quitFeedback.querySelector("button").click();
+      await wait(() => !quitFeedback.open, "Quit feedback did not dismiss");
       const second = (await snapshot()).open.find(
         (entry) => entry.id !== created.current.id,
       );

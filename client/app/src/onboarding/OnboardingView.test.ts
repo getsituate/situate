@@ -11,6 +11,7 @@ beforeEach(() =>
 );
 function render(patch: Partial<OnboardingRecord> = {}, extra = {}) {
   return mount(OnboardingView, {
+    attachTo: document.body,
     props: {
       state: { ...newOnboardingRecord(), step: "method", ...patch },
       workspacePath: "/Example/Workspace",
@@ -22,15 +23,24 @@ function render(patch: Partial<OnboardingRecord> = {}, extra = {}) {
       ...extra,
     },
     slots: {
+      "first-day": "<section data-first-day>Examples</section>",
       conversation: "<div data-conversation>Conversation</div>",
       access: "<div data-access>Access</div>",
     },
     global: {
       stubs: {
         SetupFrame: {
-          props: ["workspace", "step", "finaleTime", "initialFrom"],
+          props: [
+            "workspace",
+            "step",
+            "finaleTime",
+            "initialFrom",
+            "firstDay",
+            "labelledby",
+            "paused",
+          ],
           template:
-            '<div><slot name="actions"><span data-default-actions>Setup heading</span></slot><slot/><slot name="finale-actions"/></div>',
+            '<div class="setup-frame"><slot name="actions"><span data-default-actions>Setup heading</span></slot><slot/><slot name="finale-actions"/></div>',
         },
       },
     },
@@ -43,6 +53,62 @@ function button(view: ReturnType<typeof render>, text: string) {
   expect(found).toBeDefined();
   return found!;
 }
+describe("first-day presentation", () => {
+  it("moves focus and the scroll position from connection setup to the model heading", async () => {
+    const view = render(
+      {},
+      { firstDayStage: "access", access: true, accessConfigured: false },
+    );
+    const frame = view.getComponent(SetupFrame);
+    expect(frame.props("labelledby")).toBe("ai-heading");
+    expect(frame.props("step")).toBe(1);
+    expect(view.find("[data-first-day]").exists()).toBe(false);
+    view.element.scrollTop = 320;
+    await view.setProps({ accessConfigured: true });
+    const heading = view.get("h1");
+    expect(heading.text()).toBe(t("onboarding.access.modelTitle"));
+    expect(frame.props("labelledby")).toBe(heading.attributes("id"));
+    expect(document.activeElement).toBe(heading.element);
+    expect(view.element.scrollTop).toBe(0);
+    await view.setProps({ access: false, firstDayStage: "overview" });
+    expect(frame.props("labelledby")).toBeUndefined();
+    expect(view.find("[data-access]").exists()).toBe(false);
+    expect(view.find("[data-first-day]").exists()).toBe(true);
+  });
+
+  it("shares one step for both examples and suppresses retained conversation controls", async () => {
+    const view = render(
+      { step: "sources", instructionRevision: "a".repeat(40) },
+      { started: true, firstDayStage: "overview" },
+    );
+    const frame = view.getComponent(SetupFrame);
+    expect(frame.props()).toMatchObject({ firstDay: true, step: 2 });
+    expect(view.find("[data-conversation]").exists()).toBe(false);
+    expect(view.find(".conversation-actions").exists()).toBe(false);
+    await view.setProps({ firstDayStage: "plugins" });
+    expect(frame.props("step")).toBe(2);
+    expect(frame.classes()).toContain("with-examples");
+    await view.setProps({ firstDayStage: "about" });
+    expect(frame.props("step")).toBe(3);
+    expect(frame.classes()).not.toContain("with-examples");
+    expect(frame.classes()).toContain("with-description");
+    expect(view.find("[data-first-day]").exists()).toBe(true);
+  });
+
+  it("shows legacy recovery without steps or a resume action for paused conversations", () => {
+    const view = render(
+      { paused: true },
+      { started: true, firstDayStage: "legacy" },
+    );
+    const frame = view.getComponent(SetupFrame);
+    expect(frame.props("step")).toBeUndefined();
+    expect(frame.props("paused")).toBe(false);
+    expect(frame.classes()).not.toContain("with-setup-footer");
+    expect(view.find("[data-first-day]").exists()).toBe(true);
+    expect(view.text()).not.toContain(t("onboarding.resume"));
+  });
+});
+
 describe("conversational setup presentation", () => {
   it("retains the frame heading until setup actions become available", async () => {
     const view = render();

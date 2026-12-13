@@ -36,6 +36,9 @@ defineExpose({ focus: () => composer.value?.focus() });
     @stop="emit('stop')"
     @send="emit('send')"
   >
+    <template v-if="$slots.attachments" #attachments
+      ><slot name="attachments"
+    /></template>
     <template v-if="$slots.options" #options><slot name="options" /></template>
   </ChatComposer>
 </template>

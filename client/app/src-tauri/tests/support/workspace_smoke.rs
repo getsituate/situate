@@ -49,6 +49,10 @@ pub async fn smoke_create_fixture(
         let state = app.state::<Workspaces>();
         let mut inner = state.inner.lock().unwrap();
         let parent = inner.parents.get(&parent).ok_or("No fixture parent")?;
+        #[cfg(desktop)]
+        let location =
+            situate_core::workspaces::create_for_onboarding(Path::new(&parent.handle), &name)?;
+        #[cfg(mobile)]
         let location =
             native(&app, "create", Some(parent), Some(&name))?.ok_or("No fixture workspace")?;
         #[cfg(target_os = "ios")]
