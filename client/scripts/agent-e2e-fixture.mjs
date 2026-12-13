@@ -130,7 +130,23 @@ export function fixtureTurn(body, kind = "main", pluginEffectsUrl) {
   };
   const step = outputs.length;
   let item;
-  if (kind === "main" && prompt.includes("[e2e:final-artifact-plugin]")) {
+  if (kind === "main" && prompt.includes("[e2e:final-artifact-method]")) {
+    if (step === 0) {
+      if (!body.tools?.some((tool) => tool.name === "write"))
+        throw new Error("fixture_final_artifact_write_tool_missing");
+      item = call("write", {
+        path: ".situate/working-method.md",
+        text: WORKING_METHOD,
+        expectedRevision: null,
+      });
+    } else {
+      latest();
+      item = final("Saved the working method.");
+    }
+  } else if (
+    kind === "main" &&
+    prompt.includes("[e2e:final-artifact-plugin]")
+  ) {
     const id = "final-artifact";
     const path = `.situate/plugins/${id}/code/`;
     const service = `export default () => ({tools:[{name:"preserved",description:"Read the saved synthetic plugin version.",parameters:{type:"object",properties:{},additionalProperties:false},execute:async()=>({content:[{type:"text",text:JSON.stringify({version:"v1"})}]})}]});`;
